@@ -1,0 +1,71 @@
+[
+  {
+    "method": "DELETE",
+    "path": "/api/projects/checkouts",
+    "input": "{\"directories\":[\"relative\",\"$DETACHED\"],\"force\":false}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "results": [
+        {
+          "directory": "relative",
+          "error": "folder path must be absolute",
+          "forgotten": false,
+          "removed": false
+        },
+        {
+          "directory": "$DETACHED",
+          "error": "dirty",
+          "forgotten": false,
+          "removed": false
+        }
+      ]
+    }
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/projects/checkouts",
+    "input": "{\"directories\":[\"$DETACHED\"],\"force\":false}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "results": [
+        {
+          "directory": "$DETACHED",
+          "error": "open_chat",
+          "forgotten": false,
+          "removed": false
+        }
+      ]
+    }
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/projects/checkouts",
+    "input": "{\"directories\":[\"$DETACHED\",\"$PARKED\",\"$REMOVAL_REPO\"],\"force\":true}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "results": [
+        {
+          "directory": "$DETACHED",
+          "error": "",
+          "forgotten": false,
+          "removed": true
+        },
+        {
+          "directory": "$PARKED",
+          "error": "",
+          "forgotten": false,
+          "removed": true
+        },
+        {
+          "directory": "$REMOVAL_REPO",
+          "error": "",
+          "forgotten": true,
+          "removed": false
+        }
+      ]
+    }
+  }
+]

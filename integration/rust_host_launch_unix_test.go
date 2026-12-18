@@ -169,7 +169,8 @@ func testRustClaudeLaunchGoParity(t *testing.T, mode string, directMCP, external
 	t.Setenv("AGENTPACK_FULL_VERIFY", "")
 	t.Setenv("AGENTPACK_SESSION_WORKER", "")
 	fake := filepath.Join(t.TempDir(), "claude")
-	write(fake, "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$@\"\n", 0700)
+	const fakeScript = "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$@\"\n"
+	write(fake, fakeScript, 0700)
 	t.Setenv("CLAUDE_CODE_PATH", fake)
 	if err := manifest.WriteStub(project, "fixture", "1.0.0"); err != nil {
 		t.Fatal(err)
@@ -265,6 +266,7 @@ disabled = false
 	}
 	lock.Packages = []lockfile.Package{{Module: "local/fixture", Kind: kind, Owner: "path", Repo: "fixture", URL: cache.FileURL(source), Commit: commit, CacheKey: key, ContentHash: content}}
 	var bareKey string
+	sources := map[string]string{key: source}
 	if hooks {
 		bare := t.TempDir()
 		if err := os.Mkdir(filepath.Join(bare, "hooks"), 0700); err != nil {
@@ -278,6 +280,7 @@ disabled = false
 			t.Fatal(err)
 		}
 		bareKey = key
+		sources[bareKey] = bare
 		lock.Packages = append(lock.Packages, lockfile.Package{Module: "local/bare", Kind: lockfile.PackageSkill, Owner: "path", Repo: "bare", URL: cache.FileURL(bare), Commit: commit, CacheKey: key, ContentHash: content})
 	}
 	lockData, err := lock.SaveBytes(project)
@@ -319,6 +322,13 @@ disabled = false
 		write(nativeSkill, "---\nname: Fixture\ndescription: Native project skill\n---\nNative body\n", 0644)
 	}
 	args = append(args, "claude", "--workspace", workspace, "--mode", mode, "--yolo", "fixture", "--", "--mode=child")
+	recording := goParityFixtureDir(t) != ""
+	if recording {
+		recordFrozenInputs(t, project, os.Getenv("AGENTPACK_HOME"), sources, nil)
+		if external {
+			recordGoParity(t, "workspace.json", captureStagingReplayTree(t, workspace, "workspace", strings.NewReplacer()))
+		}
+	}
 	var goOut, goErr bytes.Buffer
 	runner := cli.NewRunner()
 	runner.Stdin, runner.Stdout, runner.Stderr = strings.NewReader(""), &goOut, &goErr
@@ -389,6 +399,7 @@ disabled = false
 			}
 		}
 		var expected settings
+		var specs []string
 		for _, bundle := range []string{goBundle, rustBundle} {
 			file := filepath.Join(bundle, "hooks", "hooks.json")
 			data, err := os.ReadFile(file)
@@ -421,6 +432,9 @@ disabled = false
 				}
 				command, _ := group.Hooks[0]["command"].(string)
 				spec := filepath.Join(bundle, "hooks", "_packages", want.key, "specs", want.spec)
+				if bundle == goBundle {
+					specs = append(specs, filepath.Join("hooks", "_packages", want.key, "specs", want.spec))
+				}
 				if !strings.Contains(command, "hook-exec command --target claude --spec ") || !strings.Contains(command, spec) {
 					t.Fatalf("hook command does not use staged spec %s: %s", spec, command)
 				}
@@ -437,6 +451,8 @@ disabled = false
 				t.Fatalf("Claude hook projections differ: Go %+v, Rust %+v", expected, rendered)
 			}
 		}
+		recordGoParity(t, "hooks.json", []settings{expected})
+		recordGoParity(t, "hook-specs.json", specs)
 	} else {
 		wantDigest, err := cache.TreeDigest(goBundle)
 		if err != nil {
@@ -504,8 +520,18 @@ disabled = false
 		}
 		return entries
 	}
-	if want, got := inventory(goBundle), inventory(rustBundle); !reflect.DeepEqual(got, want) {
-		t.Fatalf("Rust inventory %v, Go inventory %v", got, want)
+	wantInventory := inventory(goBundle)
+	if got := inventory(rustBundle); !reflect.DeepEqual(got, wantInventory) {
+		t.Fatalf("Rust inventory %v, Go inventory %v", got, wantInventory)
+	}
+	if recording {
+		normalize := strings.NewReplacer(goBundle, "$BUNDLE", project, "$ROOT/project", workspace, "$ROOT/workspace")
+		digest, err := cache.TreeDigest(goBundle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		recordLaunchObservation(t, normalize, args, wantArgs, fakeScript, "CLAUDE_CODE_PATH", "claude", mode, digest, wantInventory,
+			map[string]bool{"authored": authored, "external": external, "hooks": hooks, "direct_mcp": directMCP})
 	}
 	if authored {
 		for _, source := range []string{authoredSkill, authoredCommand} {

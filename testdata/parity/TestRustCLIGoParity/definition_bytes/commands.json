@@ -1,0 +1,441 @@
+[
+  {
+    "args": [
+      "--no-progress",
+      "init",
+      "--name",
+      "fixture",
+      "--version",
+      "1.2.3"
+    ],
+    "exit_code": 0,
+    "stdout": "Initializing agentpack…\nCreated $ROOT/project/agentpack.toml and $ROOT/project/pack.lock\n",
+    "stderr": "",
+    "manifest": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.2.3\"\n\n[dependencies]\n# \"github.com/owner/repo/path\" = {}\n",
+    "lock": "lockfile_version = 2\n\n[meta]\nname = 'fixture'\nversion = '1.2.3'\n"
+  },
+  {
+    "args": [
+      "--no-progress",
+      "init",
+      "--name",
+      "exists"
+    ],
+    "exit_code": 1,
+    "stdout": "Initializing agentpack…\n",
+    "stderr": "          \n   ERROR  \n          \n  Create manifest $ROOT/project/agentpack.toml: open                         \n  $ROOT/project/agentpack.toml: file exists.                                 \n\n",
+    "manifest": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.2.3\"\n\n[dependencies]\n# \"github.com/owner/repo/path\" = {}\n",
+    "lock": "lockfile_version = 2\n\n[meta]\nname = 'fixture'\nversion = '1.2.3'\n"
+  },
+  {
+    "args": [
+      "--no-progress",
+      "add",
+      "invalid",
+      "--plugin",
+      "fixture"
+    ],
+    "exit_code": 1,
+    "stdout": "Adding: plugin fixture of marketplace invalid\n",
+    "stderr": "          \n   ERROR  \n          \n  --Plugin needs a marketplace repository as owner/repo[@ref], got \"invalid\".                                         \n\n",
+    "manifest": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.2.3\"\n\n[dependencies]\n# \"github.com/owner/repo/path\" = {}\n",
+    "lock": "lockfile_version = 2\n\n[meta]\nname = 'fixture'\nversion = '1.2.3'\n"
+  },
+  {
+    "args": [
+      "--no-progress",
+      "add",
+      "./fixture"
+    ],
+    "exit_code": 0,
+    "stdout": "Adding: ./fixture\nRecorded fixture in agentpack.toml and refreshed pack.lock.\n",
+    "stderr": "",
+    "manifest": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.2.3\"\n\n[dependencies]\nfixture = { path = \"fixture\" }\n# \"github.com/owner/repo/path\" = {}\n",
+    "lock": "lockfile_version = 3\n\n[meta]\nname = 'fixture'\nversion = '1.2.3'\n\n[[packages]]\nmodule = 'fixture'\ndirect = true\nkind = 'skill'\nurl = 'file://$ROOT/project/fixture'\nowner = 'path'\nrepo = 'fixture'\ncommit = 'f84b88c92872a6059d82902bc2c795a450f7415b'\ncache_key = '05db663631e16b759d872ab09e98a16dab27ee7abe0d2c3058c50522515a1899'\ncontent_hash = 'sha256-tree-v2:f414074eb5175b2e90c45be55d2ebdf75fecf56c9f4fc86065d1951e28dd7ad9'\n"
+  },
+  {
+    "args": [
+      "--no-progress",
+      "lock",
+      "--update",
+      "--allow-unpinned-mcp"
+    ],
+    "exit_code": 0,
+    "stdout": "Wrote $ROOT/project/pack.lock (1 package(s)).\n",
+    "stderr": "",
+    "manifest": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.2.3\"\n\n[dependencies]\nfixture = { path = \"fixture\" }\n# \"github.com/owner/repo/path\" = {}\n",
+    "lock": "lockfile_version = 3\n\n[meta]\nname = 'fixture'\nversion = '1.2.3'\n\n[[packages]]\nmodule = 'fixture'\ndirect = true\nkind = 'skill'\nurl = 'file://$ROOT/project/fixture'\nowner = 'path'\nrepo = 'fixture'\ncommit = 'f84b88c92872a6059d82902bc2c795a450f7415b'\ncache_key = '05db663631e16b759d872ab09e98a16dab27ee7abe0d2c3058c50522515a1899'\ncontent_hash = 'sha256-tree-v2:f414074eb5175b2e90c45be55d2ebdf75fecf56c9f4fc86065d1951e28dd7ad9'\n"
+  },
+  {
+    "args": [
+      "--no-progress",
+      "list"
+    ],
+    "exit_code": 0,
+    "stdout": "MODULE\tKIND\tSCOPE\tSELECTOR\tCOMMIT\nfixture\tskill\tdirect\tpath:fixture\tf84b88c92872\n",
+    "stderr": "",
+    "manifest": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.2.3\"\n\n[dependencies]\nfixture = { path = \"fixture\" }\n# \"github.com/owner/repo/path\" = {}\n",
+    "lock": "lockfile_version = 3\n\n[meta]\nname = 'fixture'\nversion = '1.2.3'\n\n[[packages]]\nmodule = 'fixture'\ndirect = true\nkind = 'skill'\nurl = 'file://$ROOT/project/fixture'\nowner = 'path'\nrepo = 'fixture'\ncommit = 'f84b88c92872a6059d82902bc2c795a450f7415b'\ncache_key = '05db663631e16b759d872ab09e98a16dab27ee7abe0d2c3058c50522515a1899'\ncontent_hash = 'sha256-tree-v2:f414074eb5175b2e90c45be55d2ebdf75fecf56c9f4fc86065d1951e28dd7ad9'\n"
+  },
+  {
+    "args": [
+      "--no-progress",
+      "list",
+      "--quiet"
+    ],
+    "exit_code": 0,
+    "stdout": "",
+    "stderr": "",
+    "manifest": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.2.3\"\n\n[dependencies]\nfixture = { path = \"fixture\" }\n# \"github.com/owner/repo/path\" = {}\n",
+    "lock": "lockfile_version = 3\n\n[meta]\nname = 'fixture'\nversion = '1.2.3'\n\n[[packages]]\nmodule = 'fixture'\ndirect = true\nkind = 'skill'\nurl = 'file://$ROOT/project/fixture'\nowner = 'path'\nrepo = 'fixture'\ncommit = 'f84b88c92872a6059d82902bc2c795a450f7415b'\ncache_key = '05db663631e16b759d872ab09e98a16dab27ee7abe0d2c3058c50522515a1899'\ncontent_hash = 'sha256-tree-v2:f414074eb5175b2e90c45be55d2ebdf75fecf56c9f4fc86065d1951e28dd7ad9'\n"
+  },
+  {
+    "args": [
+      "--no-progress",
+      "--project-root",
+      "$ROOT/project",
+      "list",
+      "--workspace",
+      "$ROOT/project",
+      "--definition-root",
+      "$ROOT/project"
+    ],
+    "exit_code": 0,
+    "stdout": "MODULE\tKIND\tSCOPE\tSELECTOR\tCOMMIT\nfixture\tskill\tdirect\tpath:fixture\tf84b88c92872\n",
+    "stderr": "",
+    "manifest": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.2.3\"\n\n[dependencies]\nfixture = { path = \"fixture\" }\n# \"github.com/owner/repo/path\" = {}\n",
+    "lock": "lockfile_version = 3\n\n[meta]\nname = 'fixture'\nversion = '1.2.3'\n\n[[packages]]\nmodule = 'fixture'\ndirect = true\nkind = 'skill'\nurl = 'file://$ROOT/project/fixture'\nowner = 'path'\nrepo = 'fixture'\ncommit = 'f84b88c92872a6059d82902bc2c795a450f7415b'\ncache_key = '05db663631e16b759d872ab09e98a16dab27ee7abe0d2c3058c50522515a1899'\ncontent_hash = 'sha256-tree-v2:f414074eb5175b2e90c45be55d2ebdf75fecf56c9f4fc86065d1951e28dd7ad9'\n"
+  },
+  {
+    "args": [
+      "--no-progress",
+      "update",
+      "fixture"
+    ],
+    "exit_code": 0,
+    "stdout": "Updated fixture and refreshed $ROOT/project/pack.lock.\n",
+    "stderr": "",
+    "manifest": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.2.3\"\n\n[dependencies]\nfixture = { path = \"fixture\" }\n# \"github.com/owner/repo/path\" = {}\n",
+    "lock": "lockfile_version = 3\n\n[meta]\nname = 'fixture'\nversion = '1.2.3'\n\n[[packages]]\nmodule = 'fixture'\ndirect = true\nkind = 'skill'\nurl = 'file://$ROOT/project/fixture'\nowner = 'path'\nrepo = 'fixture'\ncommit = 'f84b88c92872a6059d82902bc2c795a450f7415b'\ncache_key = '05db663631e16b759d872ab09e98a16dab27ee7abe0d2c3058c50522515a1899'\ncontent_hash = 'sha256-tree-v2:f414074eb5175b2e90c45be55d2ebdf75fecf56c9f4fc86065d1951e28dd7ad9'\n"
+  },
+  {
+    "args": [
+      "--no-progress",
+      "update"
+    ],
+    "exit_code": 0,
+    "stdout": "Updated floating dependencies and refreshed $ROOT/project/pack.lock (1 package(s)).\n",
+    "stderr": "",
+    "manifest": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.2.3\"\n\n[dependencies]\nfixture = { path = \"fixture\" }\n# \"github.com/owner/repo/path\" = {}\n",
+    "lock": "lockfile_version = 3\n\n[meta]\nname = 'fixture'\nversion = '1.2.3'\n\n[[packages]]\nmodule = 'fixture'\ndirect = true\nkind = 'skill'\nurl = 'file://$ROOT/project/fixture'\nowner = 'path'\nrepo = 'fixture'\ncommit = 'f84b88c92872a6059d82902bc2c795a450f7415b'\ncache_key = '05db663631e16b759d872ab09e98a16dab27ee7abe0d2c3058c50522515a1899'\ncontent_hash = 'sha256-tree-v2:f414074eb5175b2e90c45be55d2ebdf75fecf56c9f4fc86065d1951e28dd7ad9'\n"
+  },
+  {
+    "args": [
+      "--no-progress",
+      "mode",
+      "list"
+    ],
+    "exit_code": 0,
+    "stdout": "default: base=all, enable=0, disable=0\n",
+    "stderr": "",
+    "manifest": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.2.3\"\n\n[dependencies]\nfixture = { path = \"fixture\" }\n# \"github.com/owner/repo/path\" = {}\n",
+    "lock": "lockfile_version = 3\n\n[meta]\nname = 'fixture'\nversion = '1.2.3'\n\n[[packages]]\nmodule = 'fixture'\ndirect = true\nkind = 'skill'\nurl = 'file://$ROOT/project/fixture'\nowner = 'path'\nrepo = 'fixture'\ncommit = 'f84b88c92872a6059d82902bc2c795a450f7415b'\ncache_key = '05db663631e16b759d872ab09e98a16dab27ee7abe0d2c3058c50522515a1899'\ncontent_hash = 'sha256-tree-v2:f414074eb5175b2e90c45be55d2ebdf75fecf56c9f4fc86065d1951e28dd7ad9'\n"
+  },
+  {
+    "args": [
+      "--no-progress",
+      "mode",
+      "create",
+      "release"
+    ],
+    "exit_code": 0,
+    "stdout": "Updated mode \"release\".\n",
+    "stderr": "",
+    "manifest": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.2.3\"\n\n[dependencies]\nfixture = { path = \"fixture\" }\n# \"github.com/owner/repo/path\" = {}\n\n[modes.release]\nbase = \"all\"\n",
+    "lock": "lockfile_version = 3\n\n[meta]\nname = 'fixture'\nversion = '1.2.3'\n\n[[packages]]\nmodule = 'fixture'\ndirect = true\nkind = 'skill'\nurl = 'file://$ROOT/project/fixture'\nowner = 'path'\nrepo = 'fixture'\ncommit = 'f84b88c92872a6059d82902bc2c795a450f7415b'\ncache_key = '05db663631e16b759d872ab09e98a16dab27ee7abe0d2c3058c50522515a1899'\ncontent_hash = 'sha256-tree-v2:f414074eb5175b2e90c45be55d2ebdf75fecf56c9f4fc86065d1951e28dd7ad9'\n"
+  },
+  {
+    "args": [
+      "--no-progress",
+      "mode",
+      "disable",
+      "release",
+      "package:fixture"
+    ],
+    "exit_code": 0,
+    "stdout": "Updated mode \"release\".\n",
+    "stderr": "",
+    "manifest": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.2.3\"\n\n[dependencies]\nfixture = { path = \"fixture\" }\n# \"github.com/owner/repo/path\" = {}\n\n[modes.release]\nbase = \"all\"\ndisable = [\"package:fixture\"]\n",
+    "lock": "lockfile_version = 3\n\n[meta]\nname = 'fixture'\nversion = '1.2.3'\n\n[[packages]]\nmodule = 'fixture'\ndirect = true\nkind = 'skill'\nurl = 'file://$ROOT/project/fixture'\nowner = 'path'\nrepo = 'fixture'\ncommit = 'f84b88c92872a6059d82902bc2c795a450f7415b'\ncache_key = '05db663631e16b759d872ab09e98a16dab27ee7abe0d2c3058c50522515a1899'\ncontent_hash = 'sha256-tree-v2:f414074eb5175b2e90c45be55d2ebdf75fecf56c9f4fc86065d1951e28dd7ad9'\n"
+  },
+  {
+    "args": [
+      "--no-progress",
+      "mode",
+      "enable",
+      "release",
+      "package-path:fixture:SKILL.md"
+    ],
+    "exit_code": 0,
+    "stdout": "Updated mode \"release\".\n",
+    "stderr": "",
+    "manifest": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.2.3\"\n\n[dependencies]\nfixture = { path = \"fixture\" }\n# \"github.com/owner/repo/path\" = {}\n\n[modes.release]\nbase = \"all\"\nenable = [\"package-path:fixture:SKILL.md\"]\ndisable = [\"package:fixture\"]\n",
+    "lock": "lockfile_version = 3\n\n[meta]\nname = 'fixture'\nversion = '1.2.3'\n\n[[packages]]\nmodule = 'fixture'\ndirect = true\nkind = 'skill'\nurl = 'file://$ROOT/project/fixture'\nowner = 'path'\nrepo = 'fixture'\ncommit = 'f84b88c92872a6059d82902bc2c795a450f7415b'\ncache_key = '05db663631e16b759d872ab09e98a16dab27ee7abe0d2c3058c50522515a1899'\ncontent_hash = 'sha256-tree-v2:f414074eb5175b2e90c45be55d2ebdf75fecf56c9f4fc86065d1951e28dd7ad9'\n"
+  },
+  {
+    "args": [
+      "--no-progress",
+      "mode",
+      "base",
+      "release",
+      "none"
+    ],
+    "exit_code": 0,
+    "stdout": "Updated mode \"release\".\n",
+    "stderr": "",
+    "manifest": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.2.3\"\n\n[dependencies]\nfixture = { path = \"fixture\" }\n# \"github.com/owner/repo/path\" = {}\n\n[modes.release]\nbase = \"none\"\nenable = [\"package-path:fixture:SKILL.md\"]\ndisable = [\"package:fixture\"]\n",
+    "lock": "lockfile_version = 3\n\n[meta]\nname = 'fixture'\nversion = '1.2.3'\n\n[[packages]]\nmodule = 'fixture'\ndirect = true\nkind = 'skill'\nurl = 'file://$ROOT/project/fixture'\nowner = 'path'\nrepo = 'fixture'\ncommit = 'f84b88c92872a6059d82902bc2c795a450f7415b'\ncache_key = '05db663631e16b759d872ab09e98a16dab27ee7abe0d2c3058c50522515a1899'\ncontent_hash = 'sha256-tree-v2:f414074eb5175b2e90c45be55d2ebdf75fecf56c9f4fc86065d1951e28dd7ad9'\n"
+  },
+  {
+    "args": [
+      "--no-progress",
+      "mode",
+      "show",
+      "release"
+    ],
+    "exit_code": 0,
+    "stdout": "mode: release\nbase: none\nenable: [\"package-path:fixture:SKILL.md\"]\ndisable: [\"package:fixture\"]\n",
+    "stderr": "",
+    "manifest": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.2.3\"\n\n[dependencies]\nfixture = { path = \"fixture\" }\n# \"github.com/owner/repo/path\" = {}\n\n[modes.release]\nbase = \"none\"\nenable = [\"package-path:fixture:SKILL.md\"]\ndisable = [\"package:fixture\"]\n",
+    "lock": "lockfile_version = 3\n\n[meta]\nname = 'fixture'\nversion = '1.2.3'\n\n[[packages]]\nmodule = 'fixture'\ndirect = true\nkind = 'skill'\nurl = 'file://$ROOT/project/fixture'\nowner = 'path'\nrepo = 'fixture'\ncommit = 'f84b88c92872a6059d82902bc2c795a450f7415b'\ncache_key = '05db663631e16b759d872ab09e98a16dab27ee7abe0d2c3058c50522515a1899'\ncontent_hash = 'sha256-tree-v2:f414074eb5175b2e90c45be55d2ebdf75fecf56c9f4fc86065d1951e28dd7ad9'\n"
+  },
+  {
+    "args": [
+      "--no-progress",
+      "sync",
+      "--dry-run",
+      "--mode",
+      "release"
+    ],
+    "exit_code": 0,
+    "stdout": "Dry-run: would sync 1 skill(s), 0 plugin(s); 0 skill(s) shadowed by plugins (omitted from staging); no changes made.\n",
+    "stderr": "",
+    "manifest": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.2.3\"\n\n[dependencies]\nfixture = { path = \"fixture\" }\n# \"github.com/owner/repo/path\" = {}\n\n[modes.release]\nbase = \"none\"\nenable = [\"package-path:fixture:SKILL.md\"]\ndisable = [\"package:fixture\"]\n",
+    "lock": "lockfile_version = 3\n\n[meta]\nname = 'fixture'\nversion = '1.2.3'\n\n[[packages]]\nmodule = 'fixture'\ndirect = true\nkind = 'skill'\nurl = 'file://$ROOT/project/fixture'\nowner = 'path'\nrepo = 'fixture'\ncommit = 'f84b88c92872a6059d82902bc2c795a450f7415b'\ncache_key = '05db663631e16b759d872ab09e98a16dab27ee7abe0d2c3058c50522515a1899'\ncontent_hash = 'sha256-tree-v2:f414074eb5175b2e90c45be55d2ebdf75fecf56c9f4fc86065d1951e28dd7ad9'\n"
+  },
+  {
+    "args": [
+      "--no-progress",
+      "mcp",
+      "add",
+      "local",
+      "--command",
+      "cat",
+      "--env",
+      "A=B",
+      "--",
+      "--help"
+    ],
+    "exit_code": 0,
+    "stdout": "Added MCP server \"local\" to agentpack.toml\n",
+    "stderr": "",
+    "manifest": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.2.3\"\n\n[dependencies]\nfixture = { path = \"fixture\" }\n# \"github.com/owner/repo/path\" = {}\n\n[modes.release]\nbase = \"none\"\nenable = [\"package-path:fixture:SKILL.md\"]\ndisable = [\"package:fixture\"]\n\n[mcp.servers]\nlocal = { command = \"cat\", args = [\"--help\"], env = { A = \"B\" } }\n",
+    "lock": "lockfile_version = 3\n\n[meta]\nname = 'fixture'\nversion = '1.2.3'\n\n[[packages]]\nmodule = 'fixture'\ndirect = true\nkind = 'skill'\nurl = 'file://$ROOT/project/fixture'\nowner = 'path'\nrepo = 'fixture'\ncommit = 'f84b88c92872a6059d82902bc2c795a450f7415b'\ncache_key = '05db663631e16b759d872ab09e98a16dab27ee7abe0d2c3058c50522515a1899'\ncontent_hash = 'sha256-tree-v2:f414074eb5175b2e90c45be55d2ebdf75fecf56c9f4fc86065d1951e28dd7ad9'\n\n[[mcp_servers]]\nname = 'local'\nsource = 'manifest'\nlauncher = 'command'\nstatus = 'unpinnable'\ndefinition = 'sha256:bb6d274bb59bb878415288227ab25df87938c329a21630daa0a1722fbea492dd'\ncommand = 'cat'\nreason = 'local command: agentpack does not manage what it runs'\n"
+  },
+  {
+    "args": [
+      "--no-progress",
+      "mcp",
+      "add",
+      "remote",
+      "--url",
+      "https://example.test/mcp",
+      "--header",
+      "X-Test=fixture",
+      "--type=http",
+      "--allow-unpinned"
+    ],
+    "exit_code": 0,
+    "stdout": "Added MCP server \"remote\" to agentpack.toml\n",
+    "stderr": "",
+    "manifest": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.2.3\"\n\n[dependencies]\nfixture = { path = \"fixture\" }\n# \"github.com/owner/repo/path\" = {}\n\n[modes.release]\nbase = \"none\"\nenable = [\"package-path:fixture:SKILL.md\"]\ndisable = [\"package:fixture\"]\n\n[mcp.servers]\nlocal = { command = \"cat\", args = [\"--help\"], env = { A = \"B\" } }\nremote = { type = \"http\", url = \"https://example.test/mcp\", headers = { X-Test = \"fixture\" } }\n",
+    "lock": "lockfile_version = 3\n\n[meta]\nname = 'fixture'\nversion = '1.2.3'\n\n[[packages]]\nmodule = 'fixture'\ndirect = true\nkind = 'skill'\nurl = 'file://$ROOT/project/fixture'\nowner = 'path'\nrepo = 'fixture'\ncommit = 'f84b88c92872a6059d82902bc2c795a450f7415b'\ncache_key = '05db663631e16b759d872ab09e98a16dab27ee7abe0d2c3058c50522515a1899'\ncontent_hash = 'sha256-tree-v2:f414074eb5175b2e90c45be55d2ebdf75fecf56c9f4fc86065d1951e28dd7ad9'\n\n[[mcp_servers]]\nname = 'local'\nsource = 'manifest'\nlauncher = 'command'\nstatus = 'unpinnable'\ndefinition = 'sha256:bb6d274bb59bb878415288227ab25df87938c329a21630daa0a1722fbea492dd'\ncommand = 'cat'\nreason = 'local command: agentpack does not manage what it runs'\n\n[[mcp_servers]]\nname = 'remote'\nsource = 'manifest'\nlauncher = 'remote'\nstatus = 'unpinnable'\ndefinition = 'sha256:40b8ddade6b29c9fa6abc794a4702d1b30961ff85b294948ce22dc3c9211ffc3'\nhost = 'example.test'\nreason = 'remote server: the host decides what runs'\n"
+  },
+  {
+    "args": [
+      "--no-progress",
+      "mcp",
+      "add",
+      "npm",
+      "--command",
+      "bunx",
+      "--",
+      "@agentpack/fixture@latest"
+    ],
+    "exit_code": 0,
+    "stdout": "Added MCP server \"npm\" to agentpack.toml\n",
+    "stderr": "",
+    "manifest": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.2.3\"\n\n[dependencies]\nfixture = { path = \"fixture\" }\n# \"github.com/owner/repo/path\" = {}\n\n[modes.release]\nbase = \"none\"\nenable = [\"package-path:fixture:SKILL.md\"]\ndisable = [\"package:fixture\"]\n\n[mcp.servers]\nlocal = { command = \"cat\", args = [\"--help\"], env = { A = \"B\" } }\nremote = { type = \"http\", url = \"https://example.test/mcp\", headers = { X-Test = \"fixture\" } }\nnpm = { command = \"bunx\", args = [\"@agentpack/fixture@latest\"] }\n",
+    "lock": "lockfile_version = 3\n\n[meta]\nname = 'fixture'\nversion = '1.2.3'\n\n[[packages]]\nmodule = 'fixture'\ndirect = true\nkind = 'skill'\nurl = 'file://$ROOT/project/fixture'\nowner = 'path'\nrepo = 'fixture'\ncommit = 'f84b88c92872a6059d82902bc2c795a450f7415b'\ncache_key = '05db663631e16b759d872ab09e98a16dab27ee7abe0d2c3058c50522515a1899'\ncontent_hash = 'sha256-tree-v2:f414074eb5175b2e90c45be55d2ebdf75fecf56c9f4fc86065d1951e28dd7ad9'\n\n[[mcp_servers]]\nname = 'local'\nsource = 'manifest'\nlauncher = 'command'\nstatus = 'unpinnable'\ndefinition = 'sha256:bb6d274bb59bb878415288227ab25df87938c329a21630daa0a1722fbea492dd'\ncommand = 'cat'\nreason = 'local command: agentpack does not manage what it runs'\n\n[[mcp_servers]]\nname = 'npm'\nsource = 'manifest'\nlauncher = 'npm'\nstatus = 'pinned'\ndefinition = 'sha256:6a6b883bc90df475e8bff3ed25480b11c709be6fa64e6492c18c9566c508ab1e'\nrequested = '@agentpack/fixture@latest'\npackage = '@agentpack/fixture'\nversion = '1.2.3'\nintegrity = 'sha512-fixture'\nregistry = '$NPM'\n\n[[mcp_servers]]\nname = 'remote'\nsource = 'manifest'\nlauncher = 'remote'\nstatus = 'unpinnable'\ndefinition = 'sha256:40b8ddade6b29c9fa6abc794a4702d1b30961ff85b294948ce22dc3c9211ffc3'\nhost = 'example.test'\nreason = 'remote server: the host decides what runs'\n"
+  },
+  {
+    "args": [
+      "--no-progress",
+      "mcp",
+      "add",
+      "unpinned",
+      "--command",
+      "bunx",
+      "--allow-unpinned",
+      "--",
+      "other@latest"
+    ],
+    "exit_code": 0,
+    "stdout": "Added MCP server \"unpinned\" to agentpack.toml\n",
+    "stderr": "warning: MCP server \"unpinned\" recorded as unpinned (registry $NPM has no other@latest)\nwarning: MCP server(s) unpinned are recorded as unpinned in pack.lock: what they run can change between launches\n",
+    "manifest": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.2.3\"\n\n[dependencies]\nfixture = { path = \"fixture\" }\n# \"github.com/owner/repo/path\" = {}\n\n[modes.release]\nbase = \"none\"\nenable = [\"package-path:fixture:SKILL.md\"]\ndisable = [\"package:fixture\"]\n\n[mcp.servers]\nlocal = { command = \"cat\", args = [\"--help\"], env = { A = \"B\" } }\nremote = { type = \"http\", url = \"https://example.test/mcp\", headers = { X-Test = \"fixture\" } }\nnpm = { command = \"bunx\", args = [\"@agentpack/fixture@latest\"] }\nunpinned = { command = \"bunx\", args = [\"other@latest\"] }\n",
+    "lock": "lockfile_version = 3\n\n[meta]\nname = 'fixture'\nversion = '1.2.3'\n\n[[packages]]\nmodule = 'fixture'\ndirect = true\nkind = 'skill'\nurl = 'file://$ROOT/project/fixture'\nowner = 'path'\nrepo = 'fixture'\ncommit = 'f84b88c92872a6059d82902bc2c795a450f7415b'\ncache_key = '05db663631e16b759d872ab09e98a16dab27ee7abe0d2c3058c50522515a1899'\ncontent_hash = 'sha256-tree-v2:f414074eb5175b2e90c45be55d2ebdf75fecf56c9f4fc86065d1951e28dd7ad9'\n\n[[mcp_servers]]\nname = 'local'\nsource = 'manifest'\nlauncher = 'command'\nstatus = 'unpinnable'\ndefinition = 'sha256:bb6d274bb59bb878415288227ab25df87938c329a21630daa0a1722fbea492dd'\ncommand = 'cat'\nreason = 'local command: agentpack does not manage what it runs'\n\n[[mcp_servers]]\nname = 'npm'\nsource = 'manifest'\nlauncher = 'npm'\nstatus = 'pinned'\ndefinition = 'sha256:6a6b883bc90df475e8bff3ed25480b11c709be6fa64e6492c18c9566c508ab1e'\nrequested = '@agentpack/fixture@latest'\npackage = '@agentpack/fixture'\nversion = '1.2.3'\nintegrity = 'sha512-fixture'\nregistry = '$NPM'\n\n[[mcp_servers]]\nname = 'remote'\nsource = 'manifest'\nlauncher = 'remote'\nstatus = 'unpinnable'\ndefinition = 'sha256:40b8ddade6b29c9fa6abc794a4702d1b30961ff85b294948ce22dc3c9211ffc3'\nhost = 'example.test'\nreason = 'remote server: the host decides what runs'\n\n[[mcp_servers]]\nname = 'unpinned'\nsource = 'manifest'\nlauncher = 'npm'\nstatus = 'unpinned'\ndefinition = 'sha256:0af9373f66caa3e62abc26672e7a6ea7540d1f1e40e3414ef7a62d4e971379d8'\nrequested = 'other@latest'\npackage = 'other'\nregistry = '$NPM'\nallow_unpinned = true\nreason = 'the registry could not be asked at lock time'\n"
+  },
+  {
+    "args": [
+      "--no-progress",
+      "mcp",
+      "remove",
+      "unpinned"
+    ],
+    "exit_code": 0,
+    "stdout": "",
+    "stderr": "",
+    "manifest": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.2.3\"\n\n[dependencies]\nfixture = { path = \"fixture\" }\n# \"github.com/owner/repo/path\" = {}\n\n[modes.release]\nbase = \"none\"\nenable = [\"package-path:fixture:SKILL.md\"]\ndisable = [\"package:fixture\"]\n\n[mcp.servers]\nlocal = { command = \"cat\", args = [\"--help\"], env = { A = \"B\" } }\nremote = { type = \"http\", url = \"https://example.test/mcp\", headers = { X-Test = \"fixture\" } }\nnpm = { command = \"bunx\", args = [\"@agentpack/fixture@latest\"] }\n",
+    "lock": "lockfile_version = 3\n\n[meta]\nname = 'fixture'\nversion = '1.2.3'\n\n[[packages]]\nmodule = 'fixture'\ndirect = true\nkind = 'skill'\nurl = 'file://$ROOT/project/fixture'\nowner = 'path'\nrepo = 'fixture'\ncommit = 'f84b88c92872a6059d82902bc2c795a450f7415b'\ncache_key = '05db663631e16b759d872ab09e98a16dab27ee7abe0d2c3058c50522515a1899'\ncontent_hash = 'sha256-tree-v2:f414074eb5175b2e90c45be55d2ebdf75fecf56c9f4fc86065d1951e28dd7ad9'\n\n[[mcp_servers]]\nname = 'local'\nsource = 'manifest'\nlauncher = 'command'\nstatus = 'unpinnable'\ndefinition = 'sha256:bb6d274bb59bb878415288227ab25df87938c329a21630daa0a1722fbea492dd'\ncommand = 'cat'\nreason = 'local command: agentpack does not manage what it runs'\n\n[[mcp_servers]]\nname = 'npm'\nsource = 'manifest'\nlauncher = 'npm'\nstatus = 'pinned'\ndefinition = 'sha256:6a6b883bc90df475e8bff3ed25480b11c709be6fa64e6492c18c9566c508ab1e'\nrequested = '@agentpack/fixture@latest'\npackage = '@agentpack/fixture'\nversion = '1.2.3'\nintegrity = 'sha512-fixture'\nregistry = '$NPM'\n\n[[mcp_servers]]\nname = 'remote'\nsource = 'manifest'\nlauncher = 'remote'\nstatus = 'unpinnable'\ndefinition = 'sha256:40b8ddade6b29c9fa6abc794a4702d1b30961ff85b294948ce22dc3c9211ffc3'\nhost = 'example.test'\nreason = 'remote server: the host decides what runs'\n"
+  },
+  {
+    "args": [
+      "--no-progress",
+      "mcp",
+      "add",
+      "missing",
+      "--command",
+      "bunx",
+      "--",
+      "missing@latest"
+    ],
+    "exit_code": 1,
+    "stdout": "Added MCP server \"missing\" to agentpack.toml\n",
+    "stderr": "          \n   ERROR  \n          \n  Cannot pin MCP server \"missing\" (npm package missing@latest): registry $NPM has no missing@latest;\n  nothing was written to pack.lock; retry when the registry is reachable, or run `agentpack lock --allow-unpinned-mcp`\n  to record this server as unpinned.                                                                                  \n\n",
+    "manifest": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.2.3\"\n\n[dependencies]\nfixture = { path = \"fixture\" }\n# \"github.com/owner/repo/path\" = {}\n\n[modes.release]\nbase = \"none\"\nenable = [\"package-path:fixture:SKILL.md\"]\ndisable = [\"package:fixture\"]\n\n[mcp.servers]\nlocal = { command = \"cat\", args = [\"--help\"], env = { A = \"B\" } }\nremote = { type = \"http\", url = \"https://example.test/mcp\", headers = { X-Test = \"fixture\" } }\nnpm = { command = \"bunx\", args = [\"@agentpack/fixture@latest\"] }\nmissing = { command = \"bunx\", args = [\"missing@latest\"] }\n",
+    "lock": "lockfile_version = 3\n\n[meta]\nname = 'fixture'\nversion = '1.2.3'\n\n[[packages]]\nmodule = 'fixture'\ndirect = true\nkind = 'skill'\nurl = 'file://$ROOT/project/fixture'\nowner = 'path'\nrepo = 'fixture'\ncommit = 'f84b88c92872a6059d82902bc2c795a450f7415b'\ncache_key = '05db663631e16b759d872ab09e98a16dab27ee7abe0d2c3058c50522515a1899'\ncontent_hash = 'sha256-tree-v2:f414074eb5175b2e90c45be55d2ebdf75fecf56c9f4fc86065d1951e28dd7ad9'\n\n[[mcp_servers]]\nname = 'local'\nsource = 'manifest'\nlauncher = 'command'\nstatus = 'unpinnable'\ndefinition = 'sha256:bb6d274bb59bb878415288227ab25df87938c329a21630daa0a1722fbea492dd'\ncommand = 'cat'\nreason = 'local command: agentpack does not manage what it runs'\n\n[[mcp_servers]]\nname = 'npm'\nsource = 'manifest'\nlauncher = 'npm'\nstatus = 'pinned'\ndefinition = 'sha256:6a6b883bc90df475e8bff3ed25480b11c709be6fa64e6492c18c9566c508ab1e'\nrequested = '@agentpack/fixture@latest'\npackage = '@agentpack/fixture'\nversion = '1.2.3'\nintegrity = 'sha512-fixture'\nregistry = '$NPM'\n\n[[mcp_servers]]\nname = 'remote'\nsource = 'manifest'\nlauncher = 'remote'\nstatus = 'unpinnable'\ndefinition = 'sha256:40b8ddade6b29c9fa6abc794a4702d1b30961ff85b294948ce22dc3c9211ffc3'\nhost = 'example.test'\nreason = 'remote server: the host decides what runs'\n"
+  },
+  {
+    "args": [
+      "--no-progress",
+      "lock",
+      "--allow-unpinned-mcp"
+    ],
+    "exit_code": 0,
+    "stdout": "Wrote $ROOT/project/pack.lock (1 package(s)).\n",
+    "stderr": "warning: MCP server \"missing\" recorded as unpinned (registry $NPM has no missing@latest)\nwarning: MCP server(s) missing are recorded as unpinned in pack.lock: what they run can change between launches\n",
+    "manifest": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.2.3\"\n\n[dependencies]\nfixture = { path = \"fixture\" }\n# \"github.com/owner/repo/path\" = {}\n\n[modes.release]\nbase = \"none\"\nenable = [\"package-path:fixture:SKILL.md\"]\ndisable = [\"package:fixture\"]\n\n[mcp.servers]\nlocal = { command = \"cat\", args = [\"--help\"], env = { A = \"B\" } }\nremote = { type = \"http\", url = \"https://example.test/mcp\", headers = { X-Test = \"fixture\" } }\nnpm = { command = \"bunx\", args = [\"@agentpack/fixture@latest\"] }\nmissing = { command = \"bunx\", args = [\"missing@latest\"] }\n",
+    "lock": "lockfile_version = 3\n\n[meta]\nname = 'fixture'\nversion = '1.2.3'\n\n[[packages]]\nmodule = 'fixture'\ndirect = true\nkind = 'skill'\nurl = 'file://$ROOT/project/fixture'\nowner = 'path'\nrepo = 'fixture'\ncommit = 'f84b88c92872a6059d82902bc2c795a450f7415b'\ncache_key = '05db663631e16b759d872ab09e98a16dab27ee7abe0d2c3058c50522515a1899'\ncontent_hash = 'sha256-tree-v2:f414074eb5175b2e90c45be55d2ebdf75fecf56c9f4fc86065d1951e28dd7ad9'\n\n[[mcp_servers]]\nname = 'local'\nsource = 'manifest'\nlauncher = 'command'\nstatus = 'unpinnable'\ndefinition = 'sha256:bb6d274bb59bb878415288227ab25df87938c329a21630daa0a1722fbea492dd'\ncommand = 'cat'\nreason = 'local command: agentpack does not manage what it runs'\n\n[[mcp_servers]]\nname = 'missing'\nsource = 'manifest'\nlauncher = 'npm'\nstatus = 'unpinned'\ndefinition = 'sha256:295bd4b18c6d2c59a51302ef6722b9283d270da0cc23d50653080c6784e213ef'\nrequested = 'missing@latest'\npackage = 'missing'\nregistry = '$NPM'\nallow_unpinned = true\nreason = 'the registry could not be asked at lock time'\n\n[[mcp_servers]]\nname = 'npm'\nsource = 'manifest'\nlauncher = 'npm'\nstatus = 'pinned'\ndefinition = 'sha256:6a6b883bc90df475e8bff3ed25480b11c709be6fa64e6492c18c9566c508ab1e'\nrequested = '@agentpack/fixture@latest'\npackage = '@agentpack/fixture'\nversion = '1.2.3'\nintegrity = 'sha512-fixture'\nregistry = '$NPM'\n\n[[mcp_servers]]\nname = 'remote'\nsource = 'manifest'\nlauncher = 'remote'\nstatus = 'unpinnable'\ndefinition = 'sha256:40b8ddade6b29c9fa6abc794a4702d1b30961ff85b294948ce22dc3c9211ffc3'\nhost = 'example.test'\nreason = 'remote server: the host decides what runs'\n"
+  },
+  {
+    "args": [
+      "--no-progress",
+      "mcp",
+      "list"
+    ],
+    "exit_code": 0,
+    "stdout": "  local: cat --help [from manifest] (unpinnable)\n  missing: bunx missing@latest [from manifest] (unpinned)\n  npm: bunx @agentpack/fixture@latest [from manifest] (pinned @agentpack/fixture@1.2.3)\n  remote: https://example.test/mcp [from manifest] (unpinnable)\n",
+    "stderr": "",
+    "manifest": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.2.3\"\n\n[dependencies]\nfixture = { path = \"fixture\" }\n# \"github.com/owner/repo/path\" = {}\n\n[modes.release]\nbase = \"none\"\nenable = [\"package-path:fixture:SKILL.md\"]\ndisable = [\"package:fixture\"]\n\n[mcp.servers]\nlocal = { command = \"cat\", args = [\"--help\"], env = { A = \"B\" } }\nremote = { type = \"http\", url = \"https://example.test/mcp\", headers = { X-Test = \"fixture\" } }\nnpm = { command = \"bunx\", args = [\"@agentpack/fixture@latest\"] }\nmissing = { command = \"bunx\", args = [\"missing@latest\"] }\n",
+    "lock": "lockfile_version = 3\n\n[meta]\nname = 'fixture'\nversion = '1.2.3'\n\n[[packages]]\nmodule = 'fixture'\ndirect = true\nkind = 'skill'\nurl = 'file://$ROOT/project/fixture'\nowner = 'path'\nrepo = 'fixture'\ncommit = 'f84b88c92872a6059d82902bc2c795a450f7415b'\ncache_key = '05db663631e16b759d872ab09e98a16dab27ee7abe0d2c3058c50522515a1899'\ncontent_hash = 'sha256-tree-v2:f414074eb5175b2e90c45be55d2ebdf75fecf56c9f4fc86065d1951e28dd7ad9'\n\n[[mcp_servers]]\nname = 'local'\nsource = 'manifest'\nlauncher = 'command'\nstatus = 'unpinnable'\ndefinition = 'sha256:bb6d274bb59bb878415288227ab25df87938c329a21630daa0a1722fbea492dd'\ncommand = 'cat'\nreason = 'local command: agentpack does not manage what it runs'\n\n[[mcp_servers]]\nname = 'missing'\nsource = 'manifest'\nlauncher = 'npm'\nstatus = 'unpinned'\ndefinition = 'sha256:295bd4b18c6d2c59a51302ef6722b9283d270da0cc23d50653080c6784e213ef'\nrequested = 'missing@latest'\npackage = 'missing'\nregistry = '$NPM'\nallow_unpinned = true\nreason = 'the registry could not be asked at lock time'\n\n[[mcp_servers]]\nname = 'npm'\nsource = 'manifest'\nlauncher = 'npm'\nstatus = 'pinned'\ndefinition = 'sha256:6a6b883bc90df475e8bff3ed25480b11c709be6fa64e6492c18c9566c508ab1e'\nrequested = '@agentpack/fixture@latest'\npackage = '@agentpack/fixture'\nversion = '1.2.3'\nintegrity = 'sha512-fixture'\nregistry = '$NPM'\n\n[[mcp_servers]]\nname = 'remote'\nsource = 'manifest'\nlauncher = 'remote'\nstatus = 'unpinnable'\ndefinition = 'sha256:40b8ddade6b29c9fa6abc794a4702d1b30961ff85b294948ce22dc3c9211ffc3'\nhost = 'example.test'\nreason = 'remote server: the host decides what runs'\n"
+  },
+  {
+    "args": [
+      "--no-progress",
+      "mcp",
+      "remove",
+      "local"
+    ],
+    "exit_code": 0,
+    "stdout": "",
+    "stderr": "",
+    "manifest": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.2.3\"\n\n[dependencies]\nfixture = { path = \"fixture\" }\n# \"github.com/owner/repo/path\" = {}\n\n[modes.release]\nbase = \"none\"\nenable = [\"package-path:fixture:SKILL.md\"]\ndisable = [\"package:fixture\"]\n\n[mcp.servers]\nremote = { type = \"http\", url = \"https://example.test/mcp\", headers = { X-Test = \"fixture\" } }\nnpm = { command = \"bunx\", args = [\"@agentpack/fixture@latest\"] }\nmissing = { command = \"bunx\", args = [\"missing@latest\"] }\n",
+    "lock": "lockfile_version = 3\n\n[meta]\nname = 'fixture'\nversion = '1.2.3'\n\n[[packages]]\nmodule = 'fixture'\ndirect = true\nkind = 'skill'\nurl = 'file://$ROOT/project/fixture'\nowner = 'path'\nrepo = 'fixture'\ncommit = 'f84b88c92872a6059d82902bc2c795a450f7415b'\ncache_key = '05db663631e16b759d872ab09e98a16dab27ee7abe0d2c3058c50522515a1899'\ncontent_hash = 'sha256-tree-v2:f414074eb5175b2e90c45be55d2ebdf75fecf56c9f4fc86065d1951e28dd7ad9'\n\n[[mcp_servers]]\nname = 'missing'\nsource = 'manifest'\nlauncher = 'npm'\nstatus = 'unpinned'\ndefinition = 'sha256:295bd4b18c6d2c59a51302ef6722b9283d270da0cc23d50653080c6784e213ef'\nrequested = 'missing@latest'\npackage = 'missing'\nregistry = '$NPM'\nallow_unpinned = true\nreason = 'the registry could not be asked at lock time'\n\n[[mcp_servers]]\nname = 'npm'\nsource = 'manifest'\nlauncher = 'npm'\nstatus = 'pinned'\ndefinition = 'sha256:6a6b883bc90df475e8bff3ed25480b11c709be6fa64e6492c18c9566c508ab1e'\nrequested = '@agentpack/fixture@latest'\npackage = '@agentpack/fixture'\nversion = '1.2.3'\nintegrity = 'sha512-fixture'\nregistry = '$NPM'\n\n[[mcp_servers]]\nname = 'remote'\nsource = 'manifest'\nlauncher = 'remote'\nstatus = 'unpinnable'\ndefinition = 'sha256:40b8ddade6b29c9fa6abc794a4702d1b30961ff85b294948ce22dc3c9211ffc3'\nhost = 'example.test'\nreason = 'remote server: the host decides what runs'\n"
+  },
+  {
+    "args": [
+      "--no-progress",
+      "mcp",
+      "remove",
+      "missing"
+    ],
+    "exit_code": 0,
+    "stdout": "",
+    "stderr": "",
+    "manifest": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.2.3\"\n\n[dependencies]\nfixture = { path = \"fixture\" }\n# \"github.com/owner/repo/path\" = {}\n\n[modes.release]\nbase = \"none\"\nenable = [\"package-path:fixture:SKILL.md\"]\ndisable = [\"package:fixture\"]\n\n[mcp.servers]\nremote = { type = \"http\", url = \"https://example.test/mcp\", headers = { X-Test = \"fixture\" } }\nnpm = { command = \"bunx\", args = [\"@agentpack/fixture@latest\"] }\n",
+    "lock": "lockfile_version = 3\n\n[meta]\nname = 'fixture'\nversion = '1.2.3'\n\n[[packages]]\nmodule = 'fixture'\ndirect = true\nkind = 'skill'\nurl = 'file://$ROOT/project/fixture'\nowner = 'path'\nrepo = 'fixture'\ncommit = 'f84b88c92872a6059d82902bc2c795a450f7415b'\ncache_key = '05db663631e16b759d872ab09e98a16dab27ee7abe0d2c3058c50522515a1899'\ncontent_hash = 'sha256-tree-v2:f414074eb5175b2e90c45be55d2ebdf75fecf56c9f4fc86065d1951e28dd7ad9'\n\n[[mcp_servers]]\nname = 'npm'\nsource = 'manifest'\nlauncher = 'npm'\nstatus = 'pinned'\ndefinition = 'sha256:6a6b883bc90df475e8bff3ed25480b11c709be6fa64e6492c18c9566c508ab1e'\nrequested = '@agentpack/fixture@latest'\npackage = '@agentpack/fixture'\nversion = '1.2.3'\nintegrity = 'sha512-fixture'\nregistry = '$NPM'\n\n[[mcp_servers]]\nname = 'remote'\nsource = 'manifest'\nlauncher = 'remote'\nstatus = 'unpinnable'\ndefinition = 'sha256:40b8ddade6b29c9fa6abc794a4702d1b30961ff85b294948ce22dc3c9211ffc3'\nhost = 'example.test'\nreason = 'remote server: the host decides what runs'\n"
+  },
+  {
+    "args": [
+      "--no-progress",
+      "mcp",
+      "remove",
+      "npm"
+    ],
+    "exit_code": 0,
+    "stdout": "",
+    "stderr": "",
+    "manifest": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.2.3\"\n\n[dependencies]\nfixture = { path = \"fixture\" }\n# \"github.com/owner/repo/path\" = {}\n\n[modes.release]\nbase = \"none\"\nenable = [\"package-path:fixture:SKILL.md\"]\ndisable = [\"package:fixture\"]\n\n[mcp.servers]\nremote = { type = \"http\", url = \"https://example.test/mcp\", headers = { X-Test = \"fixture\" } }\n",
+    "lock": "lockfile_version = 3\n\n[meta]\nname = 'fixture'\nversion = '1.2.3'\n\n[[packages]]\nmodule = 'fixture'\ndirect = true\nkind = 'skill'\nurl = 'file://$ROOT/project/fixture'\nowner = 'path'\nrepo = 'fixture'\ncommit = 'f84b88c92872a6059d82902bc2c795a450f7415b'\ncache_key = '05db663631e16b759d872ab09e98a16dab27ee7abe0d2c3058c50522515a1899'\ncontent_hash = 'sha256-tree-v2:f414074eb5175b2e90c45be55d2ebdf75fecf56c9f4fc86065d1951e28dd7ad9'\n\n[[mcp_servers]]\nname = 'remote'\nsource = 'manifest'\nlauncher = 'remote'\nstatus = 'unpinnable'\ndefinition = 'sha256:40b8ddade6b29c9fa6abc794a4702d1b30961ff85b294948ce22dc3c9211ffc3'\nhost = 'example.test'\nreason = 'remote server: the host decides what runs'\n"
+  },
+  {
+    "args": [
+      "--no-progress",
+      "remove",
+      "fixture"
+    ],
+    "exit_code": 0,
+    "stdout": "Removed fixture from $ROOT/project/agentpack.toml and refreshed $ROOT/project/pack.lock.\n",
+    "stderr": "",
+    "manifest": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.2.3\"\n\n[dependencies]\n# \"github.com/owner/repo/path\" = {}\n\n[mcp.servers]\nremote = { type = \"http\", url = \"https://example.test/mcp\", headers = { X-Test = \"fixture\" } }\n\n[modes.release]\nbase = \"none\"\n",
+    "lock": "lockfile_version = 3\n\n[meta]\nname = 'fixture'\nversion = '1.2.3'\n\n[[mcp_servers]]\nname = 'remote'\nsource = 'manifest'\nlauncher = 'remote'\nstatus = 'unpinnable'\ndefinition = 'sha256:40b8ddade6b29c9fa6abc794a4702d1b30961ff85b294948ce22dc3c9211ffc3'\nhost = 'example.test'\nreason = 'remote server: the host decides what runs'\n"
+  },
+  {
+    "args": [
+      "--no-progress",
+      "mode",
+      "delete",
+      "release"
+    ],
+    "exit_code": 0,
+    "stdout": "Updated mode \"release\".\n",
+    "stderr": "",
+    "manifest": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.2.3\"\n\n[dependencies]\n# \"github.com/owner/repo/path\" = {}\n\n[mcp.servers]\nremote = { type = \"http\", url = \"https://example.test/mcp\", headers = { X-Test = \"fixture\" } }\n",
+    "lock": "lockfile_version = 3\n\n[meta]\nname = 'fixture'\nversion = '1.2.3'\n\n[[mcp_servers]]\nname = 'remote'\nsource = 'manifest'\nlauncher = 'remote'\nstatus = 'unpinnable'\ndefinition = 'sha256:40b8ddade6b29c9fa6abc794a4702d1b30961ff85b294948ce22dc3c9211ffc3'\nhost = 'example.test'\nreason = 'remote server: the host decides what runs'\n"
+  },
+  {
+    "args": [
+      "--no-progress",
+      "sync",
+      "--dry-run"
+    ],
+    "exit_code": 0,
+    "stdout": "Dry-run: would sync 0 skill(s), 0 plugin(s); 0 skill(s) shadowed by plugins (omitted from staging); no changes made.\n",
+    "stderr": "",
+    "manifest": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.2.3\"\n\n[dependencies]\n# \"github.com/owner/repo/path\" = {}\n\n[mcp.servers]\nremote = { type = \"http\", url = \"https://example.test/mcp\", headers = { X-Test = \"fixture\" } }\n",
+    "lock": "lockfile_version = 3\n\n[meta]\nname = 'fixture'\nversion = '1.2.3'\n\n[[mcp_servers]]\nname = 'remote'\nsource = 'manifest'\nlauncher = 'remote'\nstatus = 'unpinnable'\ndefinition = 'sha256:40b8ddade6b29c9fa6abc794a4702d1b30961ff85b294948ce22dc3c9211ffc3'\nhost = 'example.test'\nreason = 'remote server: the host decides what runs'\n"
+  },
+  {
+    "args": [
+      "--no-progress",
+      "sync",
+      "--verify-only"
+    ],
+    "exit_code": 1,
+    "stdout": "",
+    "stderr": "          \n   ERROR  \n          \n  Cannot verify staging: no sync by this version of agentpack has recorded what it staged for mode \"default\"; run     \n  `agentpack sync` once.                                                                                              \n\n",
+    "manifest": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.2.3\"\n\n[dependencies]\n# \"github.com/owner/repo/path\" = {}\n\n[mcp.servers]\nremote = { type = \"http\", url = \"https://example.test/mcp\", headers = { X-Test = \"fixture\" } }\n",
+    "lock": "lockfile_version = 3\n\n[meta]\nname = 'fixture'\nversion = '1.2.3'\n\n[[mcp_servers]]\nname = 'remote'\nsource = 'manifest'\nlauncher = 'remote'\nstatus = 'unpinnable'\ndefinition = 'sha256:40b8ddade6b29c9fa6abc794a4702d1b30961ff85b294948ce22dc3c9211ffc3'\nhost = 'example.test'\nreason = 'remote server: the host decides what runs'\n"
+  }
+]

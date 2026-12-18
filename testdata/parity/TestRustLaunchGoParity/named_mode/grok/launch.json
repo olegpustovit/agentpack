@@ -1,0 +1,44 @@
+[
+  {
+    "args": [
+      "--debug",
+      "grok",
+      "--workspace",
+      "$ROOT/project",
+      "--mode",
+      "keep-fixture",
+      "--yolo",
+      "fixture",
+      "--",
+      "--mode=child"
+    ],
+    "argv": [
+      "$ROOT/project",
+      "$NATIVE_STAGE",
+      "--always-approve",
+      "--cwd",
+      "$ROOT/project",
+      "fixture",
+      "--",
+      "--mode=child",
+      ""
+    ],
+    "binary_key": "GROK_PATH",
+    "digest": "sha256-tree-v2:f7332c72712d3129eb84499796934bce1d283fa100aaf2e47f17e7c3193c49aa",
+    "fake": "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$GROK_HOME\" \"$@\"\n",
+    "flags": {
+      "direct_mcp": false
+    },
+    "inventory": {
+      "grok": {
+        "skills/fixture/SKILL.md": {
+          "digest": "242275f04b88b0ebdca8d0f213ca9cbd270d2f189f5d6a5c4eb26d9efb05e43a",
+          "kind": "f",
+          "size": 58
+        }
+      }
+    },
+    "mode": "keep-fixture",
+    "target": "grok"
+  }
+]

@@ -1,0 +1,3 @@
+[
+  "lockfile_version = 3\n\n[meta]\nname = 'repair'\nversion = '0.0.1'\n\n[[packages]]\nmodule = 'fixture'\ndirect = true\nkind = 'skill'\nurl = 'file://$ROOT/full-staging/path-skill'\nowner = 'path'\nrepo = 'fixture'\ncommit = '590a7e7246b69b6043cdeec81c7fb11279b4691e'\ncache_key = '3b652ec0cf778b03282133bf420fa6815755b43f1c46dd225dcd66d5557a6491'\ncontent_hash = 'sha256-tree-v2:029ffe5891798ca9fe5baf44dc6eb52f0cea16e04e8cbf1182ab161a5172bd1b'\n"
+]

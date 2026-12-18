@@ -1,0 +1,3 @@
+[
+  "{\"schema_version\":1,\"requirements\":[\n\t\t\t\t\t{\"id\":\"command\",\"selector\":{\"category\":\"command\",\"name\":\"inspect\"},\"predicate\":\"present\"},\n\t\t\t\t\t{\"id\":\"agent\",\"selector\":{\"category\":\"agent\",\"name\":\"review\"},\"predicate\":\"present\"},\n\t\t\t\t\t{\"id\":\"rule\",\"selector\":{\"category\":\"skill\",\"name\":\"scoped\"},\"predicate\":\"present\"}\n\t\t\t\t]}"
+]

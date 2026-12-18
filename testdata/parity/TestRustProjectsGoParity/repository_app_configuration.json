@@ -1,0 +1,82 @@
+[
+  {
+    "method": "PUT",
+    "path": "/api/projects/apps/repo",
+    "input": "{\"app\":{\"run\":\"echo repo\",\"url_path\":\"/health\"},\"directory\":\"$PROJECT\"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "name": "repo",
+      "saved": true
+    }
+  },
+  {
+    "method": "PUT",
+    "path": "/api/projects/app-env/PROJECT_FLAG",
+    "input": "{\"directory\":\"$PROJECT\",\"entry\":{\"value\":\"from-repo\"}}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "bound": false,
+      "name": "PROJECT_FLAG",
+      "optional": false,
+      "secret": false
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/api/projects/apps?directory=$PROJECT",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "apps": [
+        {
+          "instances": [],
+          "name": "repo",
+          "run": "echo repo",
+          "url_path": "/health"
+        }
+      ],
+      "env": [
+        {
+          "bound": false,
+          "name": "PROJECT_FLAG",
+          "optional": false,
+          "secret": false,
+          "value": "from-repo"
+        }
+      ],
+      "project_key": "github.com/test/fixture",
+      "source": "repo"
+    },
+    "etag": true
+  },
+  {
+    "method": "GET",
+    "path": "/api/projects/mcp-command?directory=$PROJECT\u0026name=fixture",
+    "account": "member",
+    "status": 403,
+    "body": "only the owner can change this\n"
+  },
+  {
+    "method": "GET",
+    "path": "/api/projects/mcp-command?directory=$PROJECT\u0026name=missing",
+    "account": "owner",
+    "status": 404,
+    "body": "project MCP command not found\n"
+  },
+  {
+    "method": "GET",
+    "path": "/api/projects/mcp-command?directory=$PROJECT\u0026name=fixture",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "args": [
+        "--test"
+      ],
+      "command": "tool-fixture",
+      "cwd": "./fixture",
+      "name": "fixture"
+    }
+  }
+]

@@ -1,0 +1,91 @@
+[
+  {
+    "kind": "trace",
+    "method": "GET",
+    "path": "/api/agents/defaults",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, private",
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": ""
+    },
+    "binds": {
+      "trace": "$ID_016"
+    }
+  },
+  {
+    "kind": "trace",
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer $ID_008",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"list_secrets\",\"arguments\":{}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": ""
+    },
+    "binds": {
+      "trace": "$ID_017"
+    }
+  },
+  {
+    "kind": "failed_trace",
+    "method": "GET",
+    "path": "/api/logs/traces/$ID_017",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "reply": {
+      "status": 200,
+      "body": "true"
+    }
+  },
+  {
+    "kind": "clean_trace",
+    "method": "GET",
+    "path": "/api/logs/traces/$ID_016",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "reply": {
+      "status": 200,
+      "body": "false"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer $ID_008",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"list_secrets\",\"arguments\":{}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":2,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"GitHub identities unavailable\",\"type\":\"text\"}],\"isError\":true}}"
+    }
+  }
+]

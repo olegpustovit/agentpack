@@ -1,0 +1,58 @@
+[
+  {
+    "path": "project/agentpack.toml",
+    "mode": 420,
+    "body": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.0.0\"\n\n[dependencies]\n# \"github.com/owner/repo/path\" = {}\n"
+  },
+  {
+    "path": "project/pack.lock",
+    "mode": 420,
+    "body": "lockfile_version = 3\n\n[meta]\nname = '007'\nversion = '0.0.1'\n\n[config]\ndisabled_plugins = ['8035620521b6f207']\n\n[[packages]]\nmodule = 'local/disabled'\nkind = 'skill'\nurl = 'file://$ROOT/sources/8035620521b6f2071353146aaa881c0f81badce52c64d2231556e6b87899b2cf'\nowner = 'path'\nrepo = 'disabled'\ncommit = '1a307cf653b23508fd1e5e84c1bc7c3917f82db4'\ncache_key = '8035620521b6f2071353146aaa881c0f81badce52c64d2231556e6b87899b2cf'\ncontent_hash = 'sha256-tree-v2:e9a7f4b1148fd364b31996862f48035324c4f2e3900ec128177ecdb76ce252db'\n\n[[packages]]\nmodule = 'local/restore'\nkind = 'skill'\nurl = 'file://$ROOT/sources/c70ea2f92331dad98ef701084dbd6ce0320a018f67a67da3209a602ce046c7bd'\nowner = 'path'\nrepo = 'restore'\ncommit = '49c6f54e267cab28634ca48c5079f4cee31d3b02'\ncache_key = 'c70ea2f92331dad98ef701084dbd6ce0320a018f67a67da3209a602ce046c7bd'\ncontent_hash = 'sha256-tree-v2:e58b9ed83c188423c1313b35e330c3f48bfc9f793158b6e56878ec8ae1870b2b'\n\n[[packages]]\nmodule = 'local/warm'\nkind = 'skill'\nurl = 'https://github.com/acme/repo'\nowner = 'acme'\nrepo = 'repo'\ncommit = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'\ncache_key = '2e62c237e3968facc8387ca41b06c5bc5c60e0eba01ae4d8cd746286f0f6d7bd'\ncontent_hash = 'sha256-tree-v2:a97b670dd70c0d46adce99e3f354f9960cb3d4b42bb44ff29662a6521b949f1e'\n"
+  },
+  {
+    "path": "sources/8035620521b6f2071353146aaa881c0f81badce52c64d2231556e6b87899b2cf/SKILL.md",
+    "mode": 384,
+    "body": "---\nname: disabled\ndescription: Tests the frozen sync path\n---\nUse the fixture"
+  },
+  {
+    "path": "sources/8035620521b6f2071353146aaa881c0f81badce52c64d2231556e6b87899b2cf/bin/run",
+    "mode": 489,
+    "body": "#!/bin/sh\nexit 0\n"
+  },
+  {
+    "path": "sources/8035620521b6f2071353146aaa881c0f81badce52c64d2231556e6b87899b2cf/bin.before",
+    "mode": 384,
+    "body": "sibling of bin"
+  },
+  {
+    "path": "sources/8035620521b6f2071353146aaa881c0f81badce52c64d2231556e6b87899b2cf/linked",
+    "mode": 0,
+    "body": "",
+    "link": "SKILL.md"
+  },
+  {
+    "path": "home/cache/8035620521b6f2071353146aaa881c0f81badce52c64d2231556e6b87899b2cf/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: disabled\ndescription: Tests the frozen sync path\n---\nUse the fixture"
+  },
+  {
+    "path": "home/cache/8035620521b6f2071353146aaa881c0f81badce52c64d2231556e6b87899b2cf/bin/run",
+    "mode": 493,
+    "body": "#!/bin/sh\nexit 0\n"
+  },
+  {
+    "path": "home/cache/8035620521b6f2071353146aaa881c0f81badce52c64d2231556e6b87899b2cf/bin.before",
+    "mode": 420,
+    "body": "sibling of bin"
+  },
+  {
+    "path": "sources/c70ea2f92331dad98ef701084dbd6ce0320a018f67a67da3209a602ce046c7bd/SKILL.md",
+    "mode": 384,
+    "body": "---\nname: restore\ndescription: Tests the frozen sync path\n---\nUse the fixture"
+  },
+  {
+    "path": "sources/c70ea2f92331dad98ef701084dbd6ce0320a018f67a67da3209a602ce046c7bd/bin/run",
+    "mode": 489,
+    "body": "#!/bin/sh\nexit 0\n"
+  }
+]

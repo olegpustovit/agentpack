@@ -1,0 +1,5 @@
+[
+  "{\"title\":\"Card\",\"markdown\":\"**m**\",\"table\":{\"columns\":[\"a\",\"b\"],\"rows\":[[\"1\"]]}}",
+  "{\"title\":\"Chart\",\"html\":{\"blob\":\"sha256:31d8e07ec305ac4e2515d1f0b1c8c603b3858044eb7d97807d6d0970838cb0be\",\"title\":\"Chart\",\"height\":2000}}",
+  "{\"title\":\"Shot\",\"image\":{\"blob\":\"sha256:bd54b02fae14b6b9ed73887ded339b8ef846fbcba0d4e5f9d95470ac23ade242\",\"mime\":\"image/png\"}}"
+]

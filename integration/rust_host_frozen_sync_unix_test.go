@@ -117,6 +117,15 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("AGENTPACK_HOME", rustHome)
+	recording := goParityFixtureDir(t) != ""
+	var keySources map[string]string
+	if recording {
+		keySources = make(map[string]string, len(lock.Packages))
+		for _, entry := range lock.Packages {
+			keySources[entry.CacheKey] = sources[entry.Repo]
+		}
+		recordFrozenInputs(t, project, rustHome, keySources, nil)
+	}
 	run := func(binary, destination string) ([]byte, int) {
 		t.Helper()
 		output, err := exec.CommandContext(t.Context(), binary, "pm", "frozen-sync", project, destination).CombinedOutput()
@@ -184,6 +193,13 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 	actualSkills, actualErr := cache.TreeDigest(filepath.Join(destination, "skills"))
 	if err != nil || actualErr != nil || actualSkills != wantSkills {
 		t.Fatalf("skills digest differs from Go: got %s (%v), want %s (%v)", actualSkills, actualErr, wantSkills, err)
+	}
+	if recording {
+		details := map[string]any{"skills_digest": wantSkills, "stage_digest": receipt.StageDigest, "staged_skills": receipt.StagedSkills,
+			"local_restores": receipt.LocalRestores, "disabled": lock.Packages[0].CacheKey, "restore": lock.Packages[1].CacheKey,
+			"warm": lock.Packages[2].CacheKey, "disabled_hash": lock.Packages[0].ContentHash, "restore_hash": lock.Packages[1].ContentHash}
+		recordGoParity(t, "projection.json", []any{details})
+		recordGoParity(t, "skills.json", captureStagingReplayTree(t, filepath.Join(goBundle, "skills"), "skills", strings.NewReplacer()))
 	}
 	if _, err := os.Stat(filepath.Join(rustHome, "cache", lock.Packages[1].CacheKey)); !os.IsNotExist(err) {
 		t.Fatalf("private restore changed the shared cache: %v", err)
@@ -286,6 +302,7 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 		if output := check(0); json.Unmarshal(output, &candidate) != nil || candidate.StageDigest != want || candidate.BundleDigest != wantBundle || candidate.LockDigest != receipt.LockDigest || !strings.HasPrefix(candidate.CheckedGeneration, "default-g-") {
 			t.Fatalf("unpublished Rust overlay differs from Go (%s): %s", want, output)
 		}
+		recordGoParity(t, "canonical.json", []any{map[string]string{"stage_digest": want, "bundle_digest": wantBundle}})
 		// A pin mismatch occurs during projection, after allocating the candidate.
 		bad := filepath.Join(goHome, "cache", lock.Packages[2].CacheKey, "SKILL.md")
 		original := read(bad)
@@ -533,6 +550,17 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 		if want := read(liveLaunch); !bytes.Equal(launchData, want) {
 			t.Fatalf("launch record differs from Go\nRust %s\nGo   %s", launchData, want)
 		}
+		if recording {
+			var launch map[string]any
+			if err := json.Unmarshal(launchData, &launch); err != nil {
+				t.Fatal(err)
+			}
+			if launch["root"] != candidate || len(fmt.Sprint(launch["digest"])) != 64 {
+				t.Fatalf("Go launch record did not bind the candidate: %s", launchData)
+			}
+			launch["root"], launch["digest"] = "$GENERATION", "$DIGEST"
+			recordGoParity(t, "record-shape.json", []any{map[string]any{"launch": launch, "materialization_keys": []string{"digest"}}})
+		}
 		if err := paths.WriteAtomic(liveLaunch, launchData, 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -625,6 +653,15 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 				if !slices.Equal(rustCommand.Args, goCommand.Args) {
 					t.Fatalf("Go reader launch arguments differ: got %v, want %v", rustCommand.Args, goCommand.Args)
 				}
+				if recording {
+					argv := make([]string, len(goCommand.Args))
+					normalize := strings.NewReplacer(bundle, "$BUNDLE", definition, "$ROOT/project")
+					for i, arg := range goCommand.Args {
+						argv[i] = normalize.Replace(arg)
+					}
+					recordGoParity(t, "bundle.json", []any{map[string]any{"keep": sample.keep, "digest": report.BundleDigest, "argv": argv}})
+					recordGoParity(t, "files.json", captureStagingReplayTree(t, wantBundle, "bundle", normalize))
+				}
 				active, closeLease, err := paths.LeaseStagingRoot(definition, mode.DefaultName, "")
 				if err != nil || closeLease == nil || filepath.Join(active, "plugins", paths.StagedAgentpackBundleName) != wantBundle {
 					t.Fatalf("Rust bundle changed the active Go generation: %q (%v)", active, err)
@@ -680,6 +717,9 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 		entry.Commit = strings.Repeat("a", 40)
 		if err := wrong.Save(project); err != nil {
 			t.Fatal(err)
+		}
+		if recording {
+			recordFrozenInputs(t, project, rustHome, keySources, nil)
 		}
 		t.Cleanup(func() { write(lockPath, string(original), 0644) })
 		file := filepath.Join(rustHome, "cache", lock.Packages[0].CacheKey, "SKILL.md")

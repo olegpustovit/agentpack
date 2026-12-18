@@ -1,0 +1,17 @@
+[
+  {
+    "path": "source-check/agentpack.toml",
+    "mode": 384,
+    "body": "description = 'Source identity fixture'\n[modes.review]\nbase = 'all'\ndisable = ['mcp:local']\n[mcp.servers.local]\ncommand = '/usr/bin/tool'\nargs = ['--password', 'example-secret', '--token=example-secret', 'first']\nenv = { FIXTURE = 'example-secret' }\ncwd = './bin/../server'\n[mcp.servers.remote]\nurl = 'https://fixture:example-secret@example.invalid/api?token=example-secret\u0026format=json'\n"
+  },
+  {
+    "path": "source-check/contract.json",
+    "mode": 384,
+    "body": "{\"schema_version\":1,\"requirements\":[],\"unknown_required\":\"allow\"}"
+  },
+  {
+    "path": "source-check/pack.lock",
+    "mode": 420,
+    "body": "lockfile_version = 4\n\n[meta]\nname = '001'\nversion = '0.0.1'\n\n[[mcp_servers]]\nname = 'locked'\nsource = 'manifest'\nlauncher = 'npm'\nstatus = 'pinned'\ndefinition = ''\npackage = 'fixture'\nversion = '1.0.0'\nbin = 'cli.js'\ntree_digest = 'sha256-npm-tree-v1:f9a2657e2e5810417ee8c7f9e1b7516bc5d3c10258284b8c649903e6fec10e5d'\n\n[[mcp_servers.tree]]\npath = 'node_modules/fixture'\nversion = '1.0.0'\nintegrity = 'sha512-fixture'\nos = ['linux', 'darwin']\n"
+  }
+]

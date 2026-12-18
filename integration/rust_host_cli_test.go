@@ -3,6 +3,7 @@ package integration
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -160,6 +162,22 @@ func TestRustCLIGoParity(t *testing.T) {
 		}
 		return result{code, stdout.String(), stderr.String()}
 	}
+	type cliRecording struct {
+		Args     []string `json:"args"`
+		ExitCode int      `json:"exit_code"`
+		Stdout   string   `json:"stdout"`
+		Stderr   string   `json:"stderr"`
+		Manifest string   `json:"manifest,omitempty"`
+		Lock     string   `json:"lock,omitempty"`
+	}
+	observe := func(args []string, result result, aliases ...string) cliRecording {
+		replace := strings.NewReplacer(append(aliases, root, "$ROOT")...)
+		normalized := make([]string, len(args))
+		for i, arg := range args {
+			normalized[i] = replace.Replace(arg)
+		}
+		return cliRecording{Args: normalized, ExitCode: result.code, Stdout: replace.Replace(result.stdout), Stderr: replace.Replace(result.stderr)}
+	}
 	compare := func(t *testing.T, args []string, got, want result) {
 		t.Helper()
 		if got != want {
@@ -185,6 +203,13 @@ func TestRustCLIGoParity(t *testing.T) {
 			matrix = append(matrix, []string{"completion", shell, "--help"})
 			matrix = append(matrix, []string{"completion", shell}, []string{"completion", shell, "--no-descriptions"})
 		}
+		var replay []cliRecording
+		var replayMu sync.Mutex
+		recording := goParityFixtureDir(t) != ""
+		t.Cleanup(func() {
+			slices.SortFunc(replay, func(a, b cliRecording) int { return slices.Compare(a.Args, b.Args) })
+			recordGoParity(t, "front-end.json", replay)
+		})
 		for _, args := range matrix {
 			name := strings.Join(args, " ")
 			if name == "" {
@@ -200,6 +225,15 @@ func TestRustCLIGoParity(t *testing.T) {
 					want.stdout = string(version)
 				}
 				compare(t, args, got, want)
+				if recording {
+					recorded := observe(args, want)
+					if len(args) == 1 && (args[0] == "--version" || args[0] == "-V") {
+						recorded.Stdout = "$VERSION"
+					}
+					replayMu.Lock()
+					replay = append(replay, recorded)
+					replayMu.Unlock()
+				}
 			})
 		}
 	})
@@ -225,6 +259,8 @@ func TestRustCLIGoParity(t *testing.T) {
 		git("init", "-q")
 		git("remote", "add", "origin", "https://github.com/fixture/pack.git")
 		args := []string{"--workspace", checkout, "pack"}
+		var outputs []cliRecording
+		t.Cleanup(func() { recordGoParity(t, "commands.json", outputs) })
 		check := func(t *testing.T, location string) {
 			t.Helper()
 			want, got := run(t, goHost, args), run(t, rust, args)
@@ -232,6 +268,7 @@ func TestRustCLIGoParity(t *testing.T) {
 				t.Fatalf("Go pack status: %+v", want)
 			}
 			compare(t, args, got, want)
+			outputs = append(outputs, observe(args, want, checkout, "$ROOT/pack-checkout"))
 		}
 		t.Run("no_pack", func(t *testing.T) { check(t, "none (none)") })
 		manifest := filepath.Join(checkout, "agentpack.toml")
@@ -250,6 +287,9 @@ func TestRustCLIGoParity(t *testing.T) {
 		const key = "github.com/fixture/pack"
 		if err := store.PutProjectPack(t.Context(), state.ProjectPack{Key: key, Location: "agentpack", Name: "fixture", AgentpackID: registry.KeyedProjectID(key)}); err != nil {
 			t.Fatal(err)
+		}
+		if goParityFixtureDir(t) != "" {
+			recordGoParity(t, "pack-state.json", goParitySeedRows(t, store.DB, "project_packs", "key,location,agentpack_id,name"))
 		}
 		t.Run("folded", func(t *testing.T) { check(t, "agentpack (folded)") })
 		if os.Getenv("AGENTPACK_RUST_PM") != "" {
@@ -271,8 +311,18 @@ func TestRustCLIGoParity(t *testing.T) {
 				t.Fatal(err)
 			}
 			input.ID = registry.KeyedProjectID(key)
+			input.Project = "/fixture/pack"
+			input.SourceNode = "fixture-pack-node"
+			input.CreatedAt = time.Unix(1, 0)
 			if _, _, err := lib.Capture(input); err != nil {
 				t.Fatal(err)
+			}
+			if goParityFixtureDir(t) != "" {
+				var seed []string
+				for _, columns := range [][2]string{{"registry_objects", "digest,body"}, {"registry_names", "digest,body"}, {"registry_heads", "agentpack_id,body"}} {
+					seed = append(seed, goParitySeedRows(t, store.DB, columns[0], columns[1])...)
+				}
+				recordGoParity(t, "library-state.json", seed)
 			}
 			t.Run("matches_library_head", func(t *testing.T) { check(t, "agentpack (folded)") })
 			write("agentpack.toml", "name = 'edited'\nversion = '0.0.1'\n")
@@ -303,11 +353,18 @@ func TestRustCLIGoParity(t *testing.T) {
 			}
 		}
 		git(checkout, "init", "-q")
+		var outputs []cliRecording
+		t.Cleanup(func() { recordGoParity(t, "commands.json", outputs) })
 		for _, host := range []struct{ exe, name string }{{goHost, "fold-go-home"}, {rust, "fold-rust-home"}} {
 			setParityAgentpackHome(t, root, host.name)
 			home := os.Getenv("AGENTPACK_HOME")
-			if result := run(t, host.exe, []string{"--workspace", checkout, "--quiet", "add", "./tools/example"}); result.code != 0 {
+			args := []string{"--workspace", checkout, "--quiet", "add", "./tools/example"}
+			result := run(t, host.exe, args)
+			if result.code != 0 {
 				t.Fatalf("%s first install: %+v", host.name, result)
+			}
+			if host.exe == goHost {
+				outputs = append(outputs, observe(args, result))
 			}
 			for _, name := range []string{"agentpack.toml", "pack.lock"} {
 				if _, err := os.Lstat(filepath.Join(checkout, name)); !errors.Is(err, os.ErrNotExist) {
@@ -315,8 +372,13 @@ func TestRustCLIGoParity(t *testing.T) {
 				}
 			}
 			git(checkout, "remote", "add", "origin", "https://"+key+".git")
-			if got := run(t, host.exe, []string{"--workspace", checkout, "pack"}); got.code != 0 || !strings.Contains(got.stdout, "Key: "+key+"\nLocation: agentpack (folded)") {
-				t.Fatalf("%s could not promote the local pack: %+v", host.name, got)
+			args = []string{"--workspace", checkout, "pack"}
+			result = run(t, host.exe, args)
+			if result.code != 0 || !strings.Contains(result.stdout, "Key: "+key+"\nLocation: agentpack (folded)") {
+				t.Fatalf("%s could not promote the local pack: %+v", host.name, result)
+			}
+			if host.exe == goHost {
+				outputs = append(outputs, observe(args, result))
 			}
 			store, err := registry.New(home)
 			if err != nil {
@@ -332,6 +394,9 @@ func TestRustCLIGoParity(t *testing.T) {
 				t.Fatalf("Go rejected folded revision: %+v, %v", revs, err)
 			}
 			definition := paths.FoldedPackRoot(home, key)
+			if host.exe == goHost {
+				recordGoParity(t, "folded.json", []string{key, pack.AgentpackID, filepath.Base(definition)})
+			}
 			binding, found, err := environment.LoadBinding(checkout)
 			if err != nil || !found || binding.DefinitionRoot != definition || binding.FolderID == "" {
 				t.Fatalf("folded binding: %+v, %v", binding, err)
@@ -346,8 +411,13 @@ func TestRustCLIGoParity(t *testing.T) {
 			}
 			git(fresh, "init", "-q")
 			git(fresh, "remote", "add", "origin", "https://"+key+".git")
-			if result := run(t, host.exe, []string{"--workspace", filepath.Join(fresh, "subfolder"), "--quiet", "list"}); result.code != 0 {
+			args = []string{"--workspace", filepath.Join(fresh, "subfolder"), "--quiet", "list"}
+			result = run(t, host.exe, args)
+			if result.code != 0 {
 				t.Fatalf("%s could not reopen its folded definition from a fresh checkout: %+v", host.name, result)
+			}
+			if host.exe == goHost {
+				outputs = append(outputs, observe(args, result, home, "$ROOT/fold-home", fresh, "$ROOT/fresh"))
 			}
 			git(checkout, "remote", "remove", "origin")
 		}
@@ -390,9 +460,17 @@ func TestRustCLIGoParity(t *testing.T) {
 					t.Fatal(err)
 				}
 				git("add", "--", "unrelated")
+				var observations []cliRecording
+				if host.exe == goHost {
+					t.Cleanup(func() { recordGoParity(t, "commands.json", observations) })
+				}
 				move := func(action, location string) {
 					t.Helper()
-					result := run(t, host.exe, []string{"--workspace", checkout, "pack", action})
+					args := []string{"--workspace", checkout, "pack", action}
+					result := run(t, host.exe, args)
+					if host.exe == goHost {
+						observations = append(observations, observe(args, result, checkout, "$ROOT/move-pack", os.Getenv("AGENTPACK_HOME"), "$ROOT/move-home"))
+					}
 					if result.code != 0 || !strings.Contains(result.stdout, "Location: "+location+"\n") {
 						t.Fatalf("%s: %+v", action, result)
 					}
@@ -404,6 +482,10 @@ func TestRustCLIGoParity(t *testing.T) {
 					}
 					if err := store.BeginPackFold(registry.PackFold{Key: "github.com/fixture/moves", Directory: checkout}, registry.Revision{}); err != nil {
 						t.Fatal(err)
+					}
+					if goParityFixtureDir(t) != "" {
+						files := captureStagingReplayTree(t, filepath.Join(os.Getenv("AGENTPACK_HOME"), "registry", "transactions"), "transactions", strings.NewReplacer(checkout, "$ROOT/move-pack"))
+						recordGoParity(t, "journal.json", files)
 					}
 					if err := store.Close(); err != nil {
 						t.Fatal(err)
@@ -488,15 +570,20 @@ func TestRustCLIGoParity(t *testing.T) {
 			return ids[0]
 		}
 		before := identity()
+		if goParityFixtureDir(t) != "" {
+			recordGoParity(t, "workspace.json", captureStagingReplayTree(t, workspace, "source-check", strings.NewReplacer()))
+		}
 		rotated := strings.ReplaceAll(project, "example-secret", "rotated-fixture-secret")
 		writeDefinition(rotated)
 		if changed := identity(); changed != before {
 			t.Fatalf("rotating MCP credentials changed source identity: %s to %s", before, changed)
 		}
 		writeDefinition(strings.Replace(rotated, "'first'", "'second'", 1))
-		if changed := identity(); changed == before {
+		changed := identity()
+		if changed == before {
 			t.Fatal("changing public arguments kept the same identity")
 		}
+		recordGoParity(t, "identities.json", []string{before, changed})
 	})
 	t.Run("preflight_inputs", func(t *testing.T) {
 		setParityAgentpackHome(t, root, "preflight-home")
@@ -510,6 +597,7 @@ func TestRustCLIGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		roots := []string{"--definition-root", definition, "--workspace", definition}
+		var initial []cliRecording
 		for _, command := range [][]string{
 			{"preflight", "--policy", "bogus", "--json"},
 			{"preflight", "--target", "bogus", "--json"},
@@ -523,6 +611,7 @@ func TestRustCLIGoParity(t *testing.T) {
 		} {
 			args := append(slices.Clone(roots), command...)
 			got, want := run(t, rust, args), run(t, goHost, args)
+			initial = append(initial, observe(args, want))
 			if want.stdout != "" {
 				decode := func(payload string) any {
 					var value any
@@ -538,6 +627,7 @@ func TestRustCLIGoParity(t *testing.T) {
 			}
 			compare(t, args, got, want)
 		}
+		recordGoParity(t, "initial.json", initial)
 		if data, err := os.ReadFile(manifest); err != nil || string(data) != definitionText {
 			t.Fatalf("preflight changed manifest: %q, %v", data, err)
 		}
@@ -579,6 +669,7 @@ func TestRustCLIGoParity(t *testing.T) {
 			}
 			return stage
 		}
+		recordGoParity(t, "missing-staging.json", stageFindings(want.stdout))
 		if left, right := stageFindings(got.stdout), stageFindings(want.stdout); len(right) != 2 || !reflect.DeepEqual(left, right) {
 			t.Errorf("staging findings differ: Rust %s; Go %s", left, right)
 		}
@@ -598,6 +689,7 @@ func TestRustCLIGoParity(t *testing.T) {
   ],
   "allowances": [{"requirement_id":"specific-allowance","rationale":"workspace overlay is approved for the fixture"}]
 }`
+		recordGoParity(t, "requirements.json", []string{contract})
 		if err := os.WriteFile(contractPath, []byte(contract), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -615,6 +707,13 @@ func TestRustCLIGoParity(t *testing.T) {
 			return report.ContractResults
 		}
 		left, right := results(rust), results(goHost)
+		if goParityFixtureDir(t) != "" {
+			data, err := json.Marshal(right)
+			if err != nil {
+				t.Fatal(err)
+			}
+			recordGoParity(t, "contract-results.json", json.RawMessage(strings.ReplaceAll(string(data), root, "$ROOT")))
+		}
 		if len(right) != 4 || !reflect.DeepEqual(left, right) {
 			t.Fatalf("Rust contract results %v; Go %v", left, right)
 		}
@@ -749,6 +848,7 @@ FIXTURE_TRACE = ''
 				t.Fatal(err)
 			}
 			path := filepath.Join(t.TempDir(), "contract.json")
+			recordGoParity(t, "contract.json", []string{string(data)})
 			if err := os.WriteFile(path, data, 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -782,6 +882,14 @@ FIXTURE_TRACE = ''
 					Evidence: environment.EvidenceObserved, EvidenceRef: evidencePath, Method: "fixture catalog",
 					EvidenceDigest: fmt.Sprintf("sha256:%x", sha256.Sum256(evidence)),
 				})
+			}
+			if goParityFixtureDir(t) != "" {
+				// References are restored to the replay's isolated evidence file.
+				data, err := json.Marshal(receipt)
+				if err != nil {
+					t.Fatal(err)
+				}
+				recordGoParity(t, "receipt.json", []string{strings.ReplaceAll(string(data), evidencePath, "$EVIDENCE")})
 			}
 			if _, err := environment.SaveReceipt(definition, receipt); err != nil {
 				t.Fatal(err)
@@ -838,6 +946,7 @@ FIXTURE_TRACE = ''
 				"  *'plugin details agentpack-bundle@fixture') printf '%s\\n' 'Skills (1) fixture' ;;\n" +
 				"  '-p '*'--strict-mcp-config --settings '*disableAllHooks*) printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"skills\":[\"agentpack-bundle:fixture\"],\"apiKeySource\":\"none\"}'; exit 1 ;;\n" +
 				"  *) exit 127 ;;\nesac\n"
+			recordGoParity(t, "adapter.json", []string{script})
 			if err := os.WriteFile(fake, []byte(script), 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -873,6 +982,7 @@ FIXTURE_TRACE = ''
 				}
 				if host == goHost {
 					expected = receipt
+					recordGoParity(t, "receipt.json", []environment.Receipt{receipt})
 				} else if !reflect.DeepEqual(receipt, expected) {
 					t.Fatalf("Rust receipt %+v; Go receipt %+v", receipt, expected)
 				}
@@ -950,6 +1060,10 @@ FIXTURE_TRACE = ''
 		write("opencode", script, 0700)
 		write("opencode.jsonc", "{\n // native input substitutions\n \"mcp\": {}, \"instructions\": [\"{env:AGENTPACK_FIXTURE_INSTRUCTIONS}\", \"{file:./reference.md}\"],\n}\n", 0644)
 		write("reference.md", "first reference\n", 0644)
+		if goParityFixtureDir(t) != "" {
+			recordGoParity(t, "workspace.json", captureStagingReplayTree(t, folder, "native-probe", strings.NewReplacer(cache.FileURL(source), "file://$ROOT/source")))
+			recordGoParity(t, "cache.json", captureStagingReplayTree(t, filepath.Join(os.Getenv("AGENTPACK_HOME"), "cache", key), "cache/"+key, strings.NewReplacer()))
+		}
 		t.Setenv("OPENCODE_PATH", filepath.Join(folder, "opencode"))
 		t.Setenv("OPENCODE_CONFIG", filepath.Join(folder, "opencode.jsonc"))
 		t.Setenv("AGENTPACK_FIXTURE_INSTRUCTIONS", "fixture.md")
@@ -995,6 +1109,9 @@ FIXTURE_TRACE = ''
 					return property.ArtifactID == "skills/fixture" && property.Property == "winner" && property.Value == "package"
 				}) {
 					t.Fatalf("%s selected the wrong OpenCode skill: %+v", filepath.Base(host), receipt.Properties)
+				}
+				if host == goHost {
+					recordGoParity(t, "properties.json", nativeProbeProperties(receipt.Properties))
 				}
 				if _, err := environment.LoadReceipt(folder, receipt.ReceiptID); err != nil {
 					t.Fatalf("%s wrote an unreadable receipt: %v", filepath.Base(host), err)
@@ -1063,6 +1180,10 @@ FIXTURE_TRACE = ''
 				t.Fatal(err)
 			}
 		}
+		if goParityFixtureDir(t) != "" {
+			recordGoParity(t, "workspace.json", captureStagingReplayTree(t, folder, "native-probe", strings.NewReplacer(cache.FileURL(source), "file://$ROOT/source")))
+			recordGoParity(t, "cache.json", captureStagingReplayTree(t, filepath.Join(os.Getenv("AGENTPACK_HOME"), "cache", key), "cache/"+key, strings.NewReplacer()))
+		}
 		t.Setenv("CODEX_PATH", filepath.Join(folder, "codex"))
 		args := []string{"--workspace", folder, "--no-progress"}
 		if result := run(t, goHost, append(slices.Clone(args), "codex")); result.code != 1 {
@@ -1080,6 +1201,9 @@ FIXTURE_TRACE = ''
 				return property.ArtifactID == "skills/fixture" && property.Property == "winner" && property.Value == "package"
 			}) {
 				t.Fatalf("%s selected the wrong Codex skill: %+v", filepath.Base(host), receipt.Properties)
+			}
+			if host == goHost {
+				recordGoParity(t, "properties.json", nativeProbeProperties(receipt.Properties))
 			}
 			if _, err := environment.LoadReceipt(folder, receipt.ReceiptID); err != nil {
 				t.Fatalf("%s wrote an unreadable receipt: %v", filepath.Base(host), err)
@@ -1110,6 +1234,7 @@ FIXTURE_TRACE = ''
 			".codex/config.toml":             "# personal\nmodel = \"fixture\"\n\n[mcp_servers.demo]\ncommand = \"cat\"\n",
 			"AGENTS.md":                      "# Mine\n\n<!-- agentpack:eject:begin -->\nbundle\n<!-- agentpack:eject:end -->\n",
 		}
+		recordGoParity(t, "files.json", []map[string]string{files})
 		results := map[string]result{}
 		for engine, executable := range map[string]string{"go": goHost, "rust": rust} {
 			dir := filepath.Join(root, "eject-"+engine)
@@ -1151,6 +1276,7 @@ FIXTURE_TRACE = ''
 				t.Error("Rust removed a personal TOML comment")
 			}
 		}
+		recordGoParity(t, "commands.json", []cliRecording{observe([]string{"--workspace", "$ROOT/eject", "eject", "--remove"}, results["go"])})
 		compare(t, []string{"eject", "--remove"}, results["rust"], results["go"])
 	})
 
@@ -1225,6 +1351,17 @@ FIXTURE_TRACE = ''
 		for _, args := range matrix {
 			want = append(want, snapshotAt(run(t, goHost, append([]string{"--no-progress"}, args...))))
 		}
+		if goParityFixtureDir(t) != "" {
+			var steps []cliRecording
+			replace := strings.NewReplacer(root, "$ROOT", registry.URL, "$NPM")
+			for i, out := range want {
+				step := observe(append([]string{"--no-progress"}, matrix[i]...), out.result, registry.URL, "$NPM")
+				step.Manifest = replace.Replace(out.manifest)
+				step.Lock = replace.Replace(out.lock)
+				steps = append(steps, step)
+			}
+			recordGoParity(t, "commands.json", steps)
+		}
 		for _, file := range []string{"agentpack.toml", "pack.lock"} {
 			if err := os.Remove(filepath.Join(workspace, file)); err != nil {
 				t.Fatal(err)
@@ -1279,6 +1416,8 @@ FIXTURE_TRACE = ''
 		if want.code == 0 || !strings.Contains(want.stderr, "modified  "+path) {
 			t.Fatalf("Go did not detect the staged change: %+v", want)
 		}
+		observations := []cliRecording{observe(args, want, path, "$STAGED_FILE")}
+		recordGoParity(t, "inventory.json", []string{record})
 		compare(t, args, run(t, rust, args), want)
 		generation, err := paths.BeginStagingGeneration(projectRoot, "default")
 		if err != nil {
@@ -1299,6 +1438,8 @@ FIXTURE_TRACE = ''
 		if want.code == 0 || !strings.Contains(want.stderr, "modified  "+filepath.Join(generation.Root(), "grok", "agentpack-bundle", "skills", "fixture", "SKILL.md")) {
 			t.Fatalf("Go did not detect the change in the published generation: %+v", want)
 		}
+		observations = append(observations, observe(args, want, filepath.Join(generation.Root(), "grok", "agentpack-bundle", "skills", "fixture", "SKILL.md"), "$STAGED_FILE"))
+		recordGoParity(t, "commands.json", observations)
 		compare(t, args, run(t, rust, args), want)
 	})
 	t.Run("projected_artifact_contract", func(t *testing.T) {
@@ -1336,6 +1477,12 @@ FIXTURE_TRACE = ''
 		definition.Packages = []lockfile.Package{{Module: "local/fixture", Kind: lockfile.PackagePlugin, Owner: "path", Repo: "fixture", URL: cache.FileURL(source), Commit: commit, CacheKey: key, ContentHash: content}}
 		if err := definition.Save(project); err != nil {
 			t.Fatal(err)
+		}
+		if goParityFixtureDir(t) != "" {
+			paths := strings.NewReplacer(cache.FileURL(source), "file://$ROOT/source")
+			recordGoParity(t, "project.json", captureStagingReplayTree(t, project, "project", paths))
+			recordGoParity(t, "source.json", captureStagingReplayTree(t, source, "source", strings.NewReplacer()))
+			recordGoParity(t, "cache.json", captureStagingReplayTree(t, filepath.Join(os.Getenv("AGENTPACK_HOME"), "cache", key), filepath.Join("cache", key), strings.NewReplacer()))
 		}
 		for _, target := range []string{"claude", "codex", "cursor", "agy", "opencode", "omp", "grok"} {
 			t.Run(target, func(t *testing.T) {
@@ -1375,6 +1522,18 @@ FIXTURE_TRACE = ''
 					return artifacts, report
 				}
 				want, goReport := inspect(goHost)
+				if goParityFixtureDir(t) != "" {
+					contract, err := os.ReadFile(filepath.Join(project, "contract.json"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					recordGoParity(t, "contract.json", []string{string(contract)})
+					value, err := json.Marshal(map[string]any{"artifacts": want, "contract_results": goReport.ContractResults})
+					if err != nil {
+						t.Fatal(err)
+					}
+					recordGoParity(t, "report.json", []json.RawMessage{json.RawMessage(strings.NewReplacer(project, "$ROOT/project", source, "$ROOT/source").Replace(string(value)))})
+				}
 				got, rustReport := inspect(rust)
 				count := 5
 				if target == "claude" || target == "codex" {
@@ -1630,6 +1789,8 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 				t.Fatal(err)
 			}
 		}
+		normalize := strings.NewReplacer(cache.FileURL(source), "file://$ROOT/source", cache.FileURL(pluginSource), "file://$ROOT/plugin-source", cache.FileURL(ruleSource), "file://$ROOT/rule-source", root, "$ROOT")
+		var observations []cliRecording
 		stageSnapshots := map[string]map[string]map[string]map[string]any{}
 		mcpSnapshots := map[string]map[string]map[string]map[string]any{}
 		mcpCode := map[string][]byte{}
@@ -1662,6 +1823,20 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 			if err := os.WriteFile(paths.LockPath(fixture), lock, 0644); err != nil {
 				t.Fatal(err)
 			}
+			if candidate.name == "go" && goParityFixtureDir(t) != "" {
+				for i, pin := range definition.Packages {
+					prefix := filepath.Join("cache", pin.CacheKey)
+					recordGoParity(t, fmt.Sprintf("cache-%d.json", i), captureStagingReplayTree(t, filepath.Join(os.Getenv("AGENTPACK_HOME"), prefix), prefix, strings.NewReplacer()))
+				}
+				for _, tree := range []struct{ file, path, prefix string }{
+					{"workspace.json", fixture, "full-staging"},
+					{"source.json", source, "source"},
+					{"plugin-source.json", pluginSource, "plugin-source"},
+					{"rule-source.json", ruleSource, "rule-source"},
+				} {
+					recordGoParity(t, tree.file, captureStagingReplayTree(t, tree.path, tree.prefix, normalize))
+				}
+			}
 			homes, err := codex.ProjectHomes(fixture)
 			if err != nil {
 				t.Fatal(err)
@@ -1679,6 +1854,9 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 						t.Fatal(err)
 					}
 					refused := run(t, candidate.executable, append(slices.Clone(args), "sync"))
+					if candidate.name == "go" {
+						observations = append(observations, observe(append(slices.Clone(args), "sync"), refused, source, "$ROOT/source"))
+					}
 					if refused.code == 0 {
 						t.Fatalf("%s sync accepted tampered cached bytes", candidate.name)
 					}
@@ -1694,6 +1872,7 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 				key := strings.Join(command, " ")
 				if candidate.name == "go" {
 					wantOutput[key] = got.stdout
+					observations = append(observations, observe(invocation, got, source, "$ROOT/source"))
 				} else if got.stdout != wantOutput[key] {
 					t.Errorf("%q: Rust stdout %q, Go stdout %q", command, got.stdout, wantOutput[key])
 				}
@@ -1730,6 +1909,8 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 			}
 			stageSnapshots[candidate.name] = inventory
 			if candidate.name == "go" {
+				recordGoParity(t, "commands.json", observations)
+				recordGoParity(t, "inventory.json", []any{inventory})
 				contract := filepath.Join(t.TempDir(), "contract.json")
 				data := []byte("{\"schema_version\":1,\"requirements\":[{\"id\":\"pack-skill\",\"selector\":{\"category\":\"skill\",\"name\":\"fixture\"},\"predicate\":\"present\"}]}")
 				if err := os.WriteFile(contract, data, 0600); err != nil {
@@ -1754,7 +1935,9 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 					}
 					return out
 				}
-				if want, got := inspectSkills(goHost), inspectSkills(rust); len(want) < 4 || !reflect.DeepEqual(got, want) {
+				want, got := inspectSkills(goHost), inspectSkills(rust)
+				recordGoParity(t, "artifacts.json", []any{want})
+				if len(want) < 4 || !reflect.DeepEqual(got, want) {
 					t.Fatalf("Claude artifact plan differs: Rust %+v, Go %+v", got, want)
 				}
 			}
@@ -1879,6 +2062,17 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 			if err := definition.Save(fixture); err != nil {
 				t.Fatal(err)
 			}
+			if candidate.name == "go" && goParityFixtureDir(t) != "" {
+				files := []string{}
+				for _, name := range []string{"agentpack.toml", "pack.lock"} {
+					data, err := os.ReadFile(filepath.Join(fixture, name))
+					if err != nil {
+						t.Fatal(err)
+					}
+					files = append(files, normalize.Replace(string(data)))
+				}
+				recordGoParity(t, "mcp-inputs.json", files)
+			}
 			mcpArgs := []string{"--workspace", fixture, "--mode", "mcp-review", "--no-progress"}
 			for _, command := range [][]string{{"sync"}, {"sync", "--verify-only"}, {"env", "restore"}} {
 				if result := run(t, candidate.executable, append(slices.Clone(mcpArgs), command...)); result.code != 0 {
@@ -1906,6 +2100,10 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 			mcpCode[candidate.name], err = os.ReadFile(filepath.Join(mcpStage, "plugins", "agentpack-bundle", "mcp-code-servers.json"))
 			if err != nil {
 				t.Fatal(err)
+			}
+			if candidate.name == "go" {
+				recordGoParity(t, "mcp-inventory.json", []any{mcpInventory})
+				recordGoParity(t, "mcp-code.json", []string{string(mcpCode[candidate.name])})
 			}
 			var codeTargets map[string]map[string]json.RawMessage
 			if err := json.Unmarshal(mcpCode[candidate.name], &codeTargets); err != nil {
@@ -1937,6 +2135,19 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 			})
 			if err := definition.Save(fixture); err != nil {
 				t.Fatal(err)
+			}
+			if candidate.name == "go" && goParityFixtureDir(t) != "" {
+				files := []string{}
+				for _, name := range []string{"agentpack.toml", "pack.lock"} {
+					data, err := os.ReadFile(filepath.Join(fixture, name))
+					if err != nil {
+						t.Fatal(err)
+					}
+					files = append(files, normalize.Replace(string(data)))
+				}
+				prefix := filepath.Join("cache", ruleKey)
+				recordGoParity(t, "cache-2.json", captureStagingReplayTree(t, filepath.Join(os.Getenv("AGENTPACK_HOME"), prefix), prefix, strings.NewReplacer()))
+				recordGoParity(t, "eject-inputs.json", files)
 			}
 			for attempt := 1; attempt <= 2; attempt++ {
 				result := run(t, candidate.executable, append(slices.Clone(mcpArgs), "eject"))
@@ -1987,6 +2198,10 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 			}
 			if candidate.name == "go" {
 				goEject = projection
+				if goParityFixtureDir(t) != "" {
+					recordGoParity(t, "eject-projection.json", []any{projection})
+					recordGoParity(t, "go-eject-tree.json", captureStagingReplayTree(t, fixture, "full-staging", normalize))
+				}
 			} else if !reflect.DeepEqual(projection, goEject) {
 				t.Errorf("Rust eject %v; Go eject %v", projection, goEject)
 			}
@@ -2048,6 +2263,7 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 				}
 				if firstLock == nil {
 					firstLock = data
+					recordGoParity(t, "repair-lock.json", []string{normalize.Replace(string(data))})
 				} else if !bytes.Equal(firstLock, data) {
 					t.Fatalf("resolved lock differs from Go\nRust: %s\nGo: %s", data, firstLock)
 				}
@@ -2106,10 +2322,17 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 			{"env", "list"},
 			{"env", "unuse"},
 		}
-		var want []result
-		for _, args := range matrix {
-			want = append(want, run(t, goHost, args))
+		if goParityFixtureDir(t) != "" {
+			recordGoParity(t, "files.json", captureStagingReplayTree(t, workspace, "project", strings.NewReplacer(root, "$ROOT")))
 		}
+		var want []result
+		var observations []cliRecording
+		for _, args := range matrix {
+			outcome := run(t, goHost, args)
+			want = append(want, outcome)
+			observations = append(observations, observe(args, outcome))
+		}
+		recordGoParity(t, "commands.json", observations)
 		read := func(name string) []byte {
 			data, err := os.ReadFile(filepath.Join(home, "environments", "imported", name))
 			if err != nil {
@@ -2118,6 +2341,13 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 			return data
 		}
 		manifest, lock := read("agentpack.toml"), read("pack.lock")
+		if goParityFixtureDir(t) != "" {
+			bytes, err := os.ReadFile(bundle)
+			if err != nil {
+				t.Fatal(err)
+			}
+			recordGoParity(t, "bundle.json", []string{base64.StdEncoding.EncodeToString(bytes), string(manifest), string(lock)})
+		}
 		assertExternal := func(t *testing.T) {
 			t.Helper()
 			for _, name := range []string{"agentpack.toml", "pack.lock"} {
@@ -2168,7 +2398,8 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 		}
 		dst := filepath.Join(workspace, ".claude", "skills", "fixture", "SKILL.md")
 		dry := []string{"extra", "sync-claude", "--dry-run"}
-		compare(t, dry, run(t, rust, dry), run(t, goHost, dry))
+		dryGo := run(t, goHost, dry)
+		compare(t, dry, run(t, rust, dry), dryGo)
 		if _, err := os.Lstat(dst); !os.IsNotExist(err) {
 			t.Fatalf("dry run wrote %s: %v", dst, err)
 		}
@@ -2186,7 +2417,10 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 		if err != nil || !bytes.Equal(gotFile, wantFile) {
 			t.Fatalf("Rust skill copy differs: %v", err)
 		}
-		compare(t, args, run(t, rust, args), run(t, goHost, args))
+		again := run(t, goHost, args)
+		compare(t, args, run(t, rust, args), again)
+		recordGoParity(t, "commands.json", []cliRecording{observe(dry, dryGo), observe(args, want), observe(args, again)})
+		recordGoParity(t, "skill.json", []string{string(wantFile)})
 	})
 	t.Run("receipts", func(t *testing.T) {
 		setParityAgentpackHome(t, root, "receipt-home")
@@ -2197,8 +2431,23 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 				t.Fatal(err)
 			}
 		}
+		var observations []cliRecording
 		for _, args := range [][]string{{"config", "compare", left, right}, {"config", "compare", "--json", left, right}, {"config", "compare", "latest", right}, {"support", "export", left}} {
-			compare(t, args, run(t, rust, args), run(t, goHost, args))
+			want := run(t, goHost, args)
+			observations = append(observations, observe(args, want))
+			compare(t, args, run(t, rust, args), want)
+		}
+		recordGoParity(t, "commands.json", observations)
+		if goParityFixtureDir(t) != "" {
+			var inputs [][]byte
+			for _, p := range []string{left, right} {
+				data, err := os.ReadFile(p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				inputs = append(inputs, data)
+			}
+			recordGoParity(t, "inputs.json", []string{string(inputs[0]), string(inputs[1])})
 		}
 		output := filepath.Join(root, "capsule.json")
 		args := []string{"support", "export", left, "--output", output, "--json"}
@@ -2227,8 +2476,20 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 			}
 			return string(canonical)
 		}
-		if want, got := capsule(run(t, goHost, args)), capsule(run(t, rust, args)); want != got {
+		want, got := capsule(run(t, goHost, args)), capsule(run(t, rust, args))
+		if want != got {
 			t.Errorf("support capsule differs\nGo: %s\nRust: %s", want, got)
 		}
+		recordGoParity(t, "capsule.json", []json.RawMessage{json.RawMessage(want)})
 	})
+}
+
+// Probe paths and evidence digests depend on the isolated checkout.
+func nativeProbeProperties(properties []environment.ObservedProperty) []environment.ObservedProperty {
+	stable := slices.Clone(properties)
+	for i := range stable {
+		stable[i].EvidenceRef = ""
+		stable[i].EvidenceDigest = ""
+	}
+	return stable
 }

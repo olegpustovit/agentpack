@@ -1,0 +1,137 @@
+[
+  {
+    "event": "turn_end",
+    "fields": {
+      "stopReason": "end_turn"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/conversation/prompt",
+    "input": "{\"text\":\"hold this prompt\"}",
+    "status": 200
+  },
+  {
+    "event": "prompt",
+    "fields": {
+      "text": {
+        "text": "hold this prompt"
+      }
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/conversation/prompt",
+    "input": "{\"text\":\"steer me\"}",
+    "status": 200,
+    "produces": {
+      "queued": "$CONTROL_1"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/conversation/queue/$CONTROL_1/steer",
+    "status": 200
+  },
+  {
+    "event": "prompt",
+    "fields": {
+      "steered": true,
+      "text": {
+        "text": "steer me"
+      }
+    }
+  },
+  {
+    "event": "turn_end",
+    "fields": {
+      "stopReason": "end_turn"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/conversation/goal",
+    "input": "{\"objective\":\"goal proof\"}",
+    "status": 200
+  },
+  {
+    "event": "goal_update",
+    "fields": {
+      "engine": "gateway",
+      "state": "active"
+    }
+  },
+  {
+    "event": "goal_update",
+    "fields": {
+      "engine": "gateway",
+      "state": "met"
+    }
+  },
+  {
+    "method": "DELETE",
+    "path": "/conversation/goal",
+    "status": 200
+  },
+  {
+    "event": "goal_update",
+    "fields": {
+      "engine": "gateway",
+      "state": "cleared"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/conversation/goal",
+    "input": "{\"objective\":\"metered goal\",\"limits\":{\"tokens\":128}}",
+    "status": 200
+  },
+  {
+    "event": "goal_update",
+    "fields": {
+      "engine": "gateway",
+      "state": "active"
+    }
+  },
+  {
+    "event": "goal_update",
+    "fields": {
+      "engine": "gateway",
+      "last_reason": "token limit reached",
+      "state": "limited"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/conversation/goal",
+    "input": "{\"objective\":\"hold this prompt\"}",
+    "status": 200
+  },
+  {
+    "event": "prompt",
+    "fields": {
+      "text": {
+        "text": "Continue working toward this goal.\n\nGoal: hold this prompt\n\nBefore you stop, audit the work against the goal: check what is actually finished and verified, not what you intended. If anything remains and you can do it, do it now instead of describing it.\n\nEnd your reply with exactly one final line, and nothing after it:\nGOAL: met\nGOAL: continue\nGOAL: blocked \u003creason\u003e\n\nUse \"met\" only when the audit shows the goal is fully achieved, \"blocked\" only when you cannot make progress without the user, and \"continue\" otherwise."
+      }
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/conversation/cancel",
+    "status": 200
+  },
+  {
+    "event": "goal_update",
+    "fields": {
+      "engine": "gateway",
+      "last_reason": "stopped by the user",
+      "state": "paused"
+    }
+  },
+  {
+    "event": "turn_end",
+    "fields": {
+      "stopReason": "cancelled"
+    }
+  }
+]

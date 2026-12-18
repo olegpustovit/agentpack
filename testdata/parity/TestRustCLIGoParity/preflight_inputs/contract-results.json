@@ -1,0 +1,25 @@
+[
+  {
+    "finding_code": "WORKSPACE_WRITE_REQUIRED",
+    "message": "planned workspace writes: $ROOT/preflight/.agents/plugins/agentpack-bundle",
+    "requirement_id": "prevent-write",
+    "result": "violated"
+  },
+  {
+    "finding_code": "ALLOWED",
+    "message": "scoped allowance accepted: planned workspace writes: $ROOT/preflight/.agents/plugins/agentpack-bundle",
+    "requirement_id": "specific-allowance",
+    "result": "satisfied"
+  },
+  {
+    "message": "target out of scope",
+    "requirement_id": "claude-only",
+    "result": "not_applicable"
+  },
+  {
+    "finding_code": "OBSERVATION_UNAVAILABLE",
+    "message": "required property evidence is unavailable or incomplete",
+    "requirement_id": "skill-observed",
+    "result": "unknown"
+  }
+]

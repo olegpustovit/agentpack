@@ -1,0 +1,17 @@
+[
+  {
+    "path": "project/agentpack.toml",
+    "mode": 420,
+    "body": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.2.3\"\n\n[dependencies]\n# \"github.com/owner/repo/path\" = {}\n\n[mcp.servers]\nremote = { type = \"http\", url = \"https://example.test/mcp\", headers = { X-Test = \"fixture\" } }\n"
+  },
+  {
+    "path": "project/fixture/SKILL.md",
+    "mode": 384,
+    "body": "---\nname: fixture\ndescription: Hello\n---\nhi\n"
+  },
+  {
+    "path": "project/pack.lock",
+    "mode": 420,
+    "body": "lockfile_version = 3\n\n[meta]\nname = 'fixture'\nversion = '1.2.3'\n\n[[mcp_servers]]\nname = 'remote'\nsource = 'manifest'\nlauncher = 'remote'\nstatus = 'unpinnable'\ndefinition = 'sha256:40b8ddade6b29c9fa6abc794a4702d1b30961ff85b294948ce22dc3c9211ffc3'\nhost = 'example.test'\nreason = 'remote server: the host decides what runs'\n"
+  }
+]

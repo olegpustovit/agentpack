@@ -1,0 +1,41 @@
+[
+  {
+    "worker_key": "wrong-worker-secret",
+    "query": "",
+    "status": 404
+  },
+  {
+    "worker_key": "aabbccddaabbccddaabbccddaabbccddaabbccddaabbccddaabbccddaabbccdd",
+    "query": "\u0026node=",
+    "status": 404
+  },
+  {
+    "worker_key": "aabbccddaabbccddaabbccddaabbccddaabbccddaabbccddaabbccddaabbccdd",
+    "query": "",
+    "status": 409
+  },
+  {
+    "worker_key": "",
+    "query": "",
+    "status": 404,
+    "binding": "fixture-other"
+  },
+  {
+    "worker_key": "",
+    "query": "",
+    "status": 200,
+    "binding": "fixture-env"
+  },
+  {
+    "worker_key": "aabbccddaabbccddaabbccddaabbccddaabbccddaabbccddaabbccddaabbccdd",
+    "query": "",
+    "status": 200,
+    "env": {
+      "APP_PARITY_VALUE": "fixture-delivered",
+      "GH_TOKEN": "fixture-github-token",
+      "GITHUB_TOKEN": "fixture-github-token",
+      "GIT_CONFIG_KEY_1": "http.https://github.com/.extraHeader",
+      "GIT_SSH_COMMAND": "ssh -i '$HOME_DIR/git-identities/fixture-git/8a55a2b8bbc1a349721611913b8517df90390967a4622b2d420eabc4d7c7f7ea/id_ed25519' -o IdentitiesOnly=yes -o IdentityAgent=none"
+    }
+  }
+]

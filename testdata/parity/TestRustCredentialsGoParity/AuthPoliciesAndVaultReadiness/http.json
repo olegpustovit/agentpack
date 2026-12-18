@@ -1,0 +1,54 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/agents",
+    "status": 401
+  },
+  {
+    "method": "GET",
+    "path": "/api/agents/shared",
+    "cookie": "member",
+    "status": 403
+  },
+  {
+    "method": "GET",
+    "path": "/api/agents/shared",
+    "cookie": "owner",
+    "status": 200
+  },
+  {
+    "method": "GET",
+    "path": "/api/git-identities",
+    "cookie": "member",
+    "status": 403
+  },
+  {
+    "method": "GET",
+    "path": "/api/git-identities",
+    "cookie": "owner",
+    "status": 200
+  },
+  {
+    "method": "GET",
+    "path": "/api/mcp/credentials",
+    "status": 401
+  },
+  {
+    "method": "GET",
+    "path": "/api/mcp/credentials",
+    "cookie": "owner",
+    "status": 200
+  },
+  {
+    "method": "GET",
+    "path": "/api/library/replication/vault-readiness",
+    "cookie": "member",
+    "status": 403
+  },
+  {
+    "method": "GET",
+    "path": "/api/library/replication/vault-readiness",
+    "cookie": "owner",
+    "status": 404
+  }
+]

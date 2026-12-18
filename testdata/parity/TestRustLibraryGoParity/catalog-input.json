@@ -1,0 +1,3 @@
+[
+  "{\"plugins\":[{\"name\":\"fixture-local\",\"description\":\"Fixture catalog entry\",\"source\":\"./plugins/fixture\"},{\"name\":\"fixture-external\",\"source\":{\"repo\":\"fixtures/example\",\"path\":\"tools\",\"ref\":\"v1\"}},{\"name\":\"fixture-pinned\",\"source\":{\"url\":\"https://github.com/fixtures/pinned.git\",\"path\":\"./plugins/sub/../pinned\",\"ref\":\"main\",\"sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}},{\"name\":\"fixture-unsupported\",\"source\":{\"url\":\"https://elsewhere.invalid/fixtures/pinned.git\"}},{\"name\":\"fixture-traversal\",\"source\":\"../outside\"}]}"
+]

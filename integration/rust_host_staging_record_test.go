@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/olegpustovit/agentpack/internal/cache"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 )
 
@@ -61,7 +62,8 @@ func recordFrozenInputs(t *testing.T, project, home string, sources map[string]s
 	paths := []string{project, "$ROOT/project"}
 	for _, entry := range lock.Packages {
 		if source := sources[entry.CacheKey]; source != "" {
-			paths = append(paths, source, "$ROOT/sources/"+entry.CacheKey)
+			mapped := "$ROOT/sources/" + entry.CacheKey
+			paths = append(paths, cache.FileURL(source), "file://"+mapped, source, mapped)
 		}
 	}
 	normalize := strings.NewReplacer(paths...)
