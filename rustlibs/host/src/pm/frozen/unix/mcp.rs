@@ -8,7 +8,7 @@ use std::{
 
 pub(super) struct Trees {
     root: PathBuf,
-    files: Vec<(PathBuf, Spec)>,
+    pub(super) files: Vec<(PathBuf, Spec)>,
 }
 
 impl Trees {

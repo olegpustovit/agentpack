@@ -139,13 +139,7 @@ pub(super) fn prepare(
 pub(super) fn companions(
     library: &mut crate::libraries::Handle,
 ) -> Result<(bool, Vec<u8>), String> {
-    let keep_attribution = matches!(
-        env::var("AGENTPACK_KEEP_ATTRIBUTION")
-            .unwrap_or_default()
-            .to_ascii_lowercase()
-            .as_str(),
-        "1" | "true" | "yes"
-    );
+    let keep_attribution = keep_attribution();
     let (status, [companions]) = library.invoke(
         OP_FROZEN_COMPANIONS,
         &[if keep_attribution { b"true" } else { b"false" }],
@@ -157,6 +151,13 @@ pub(super) fn companions(
     Ok((keep_attribution, companions))
 }
 
+pub(crate) fn keep_attribution() -> bool {
+    matches!(
+        env::var("AGENTPACK_KEEP_ATTRIBUTION").unwrap_or_default().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes"
+    )
+}
+
 pub(super) fn stage_direct_mcp(
     library: &mut crate::libraries::Handle,
     bundle: &Path,
@@ -164,31 +165,10 @@ pub(super) fn stage_direct_mcp(
     mcp: &Value,
 ) -> Result<(), String> {
     let Some(projection) = project_mcp(mcp)? else { return Ok(()) };
-    for (name, field) in projection.omissions {
+    for (name, field) in &projection.omissions {
         eprintln!("warning: {}", mcp_warning(name, field));
     }
-    let names = serde_json::to_string_pretty(&projection.servers.keys().collect::<Vec<_>>())
-        .map_err(|_| "encode Claude MCP allowlist")?;
-    let servers = serde_json::to_string_pretty(&projection.servers).map_err(|_| "encode Claude MCP config")?;
-    let names = crate::pm::go_json_escapes(&names);
-    let servers = crate::pm::go_json_escapes(&servers);
-    let (status, [data]) = library.invoke(
-        OP_STAGE_MCP,
-        &[
-            if attribution { b"true" } else { b"false" },
-            names.as_bytes(),
-            servers.as_bytes(),
-        ],
-        1 << 20,
-    )?;
-    let invalid_response = || "invalid Claude MCP staging response".to_owned();
-    let mut files = data
-        .strip_prefix(b"mcp\0")
-        .filter(|_| status == ap_abi::ERR_OK)
-        .ok_or_else(invalid_response)?
-        .splitn(2, |byte| *byte == 0);
-    let settings = files.next().unwrap();
-    let config = files.next().ok_or_else(invalid_response)?;
+    let [settings, config] = projection.render(library, attribution)?;
     std::fs::write(bundle.join("agentpack-settings.json"), settings)
         .and_then(|()| std::fs::write(bundle.join(".mcp.json"), config))
         .map_err(|error| format!("stage Claude MCP configuration: {error}"))?;
@@ -199,6 +179,38 @@ pub(crate) struct McpProjection<'a> {
     servers: Map<String, Value>,
     code: BTreeMap<&'a String, super::mcp::CodeServer>,
     pub(crate) omissions: BTreeMap<&'a str, &'static str>,
+}
+
+impl McpProjection<'_> {
+    pub(crate) fn render(
+        &self,
+        library: &mut crate::libraries::Handle,
+        attribution: bool,
+    ) -> Result<[Vec<u8>; 2], String> {
+        let names = serde_json::to_string_pretty(&self.servers.keys().collect::<Vec<_>>())
+            .map_err(|_| "encode Claude MCP allowlist")?;
+        let servers = serde_json::to_string_pretty(&self.servers).map_err(|_| "encode Claude MCP config")?;
+        let names = crate::pm::go_json_escapes(&names);
+        let servers = crate::pm::go_json_escapes(&servers);
+        let (status, [data]) = library.invoke(
+            OP_STAGE_MCP,
+            &[
+                if attribution { b"true" } else { b"false" },
+                names.as_bytes(),
+                servers.as_bytes(),
+            ],
+            1 << 20,
+        )?;
+        let invalid_response = || "invalid Claude MCP staging response".to_owned();
+        let mut files = data
+            .strip_prefix(b"mcp\0")
+            .filter(|_| status == ap_abi::ERR_OK)
+            .ok_or_else(invalid_response)?
+            .splitn(2, |byte| *byte == 0);
+        let settings = files.next().unwrap();
+        let config = files.next().ok_or_else(invalid_response)?;
+        Ok([settings.to_vec(), config.to_vec()])
+    }
 }
 
 pub(crate) fn mcp_warning(name: &str, field: &str) -> String {

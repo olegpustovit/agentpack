@@ -56,7 +56,7 @@ row; WP15 decides which of them ship.
 <!-- inventory:summary -->
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| commands | 209 | 159 | 47 | 0 | 3 |
+| commands | 209 | 160 | 46 | 0 | 3 |
 | routes | 238 | 224 | 13 | 0 | 1 |
 | side-routes | 47 | 47 | 0 | 0 | 0 |
 | tasks | 63 | 59 | 4 | 0 | 0 |
@@ -148,8 +148,10 @@ preflight reports package source artifacts and the Claude and
 Codex authored projections. The contract fixture checks that a workspace skill can shadow
 a package source in that view. Preflight reports inherited configuration paths and unset secret
 names without exposing values. For supported projections, the fixture compares readiness and exit
-codes for local and CI policy, stale staging, and receipt-backed requirements. Broader effective
-artifact planning and contract evaluation remain open.
+codes for local and CI policy, stale staging, and receipt-backed requirements. Strict launches
+accept fresh receipts and refuse changed evidence before spawning the harness. Claude preflight
+uses the pinned MCP renderer to report configuration and package asset digests before staging.
+Broader effective artifact planning and contract evaluation remain open.
 
 
 ### WP04 Launchers, staging publication and launch-side helpers
@@ -561,7 +563,7 @@ recorded and has a replay.
 | `ap --project-root` | partial | `rustlibs/host/src/cli/definition.rs#fn resolve` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `ap --proxy` | done | `rustlibs/host/src/launch/claude/proxy.rs#struct Proxy` | `integration/rust_host_claude_proxy_test.go#TestRustClaudeProxyGoParity` | WP04 |
 | `ap --quiet` | partial | `rustlibs/host/src/cli/definition.rs#fn resolve` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
-| `ap --strict-external` | partial | `rustlibs/host/src/cli/parse.rs#fn launcher_options_keep_harness_arguments` | `rustlibs/host/src/cli/parse.rs#fn launcher_options_keep_harness_arguments` | WP03 |
+| `ap --strict-external` | done | `rustlibs/host/src/launch/mod.rs#fn strict_refusal` | `integration/rust_host_launch_unix_test.go#strict_contract` | WP03 |
 | `ap --version` | done | `rustlibs/host/src/main.rs#"--version"` | `integration/rust_host_entrypoint_unix_test.go#TestRustGatewayEntrypointGoParity`; `rustlibs/host/tests/parity_replay/integration_entrypoint.rs#fn recorded_integration_gateway_entrypoint_concurrent_start` | — |
 | `ap --workspace` | partial | `rustlibs/host/src/cli/definition.rs#fn resolve` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
 | `ap --yolo` | partial | `rustlibs/host/src/cli/parse.rs#fn launcher_options_keep_harness_arguments` | `rustlibs/host/src/cli/parse.rs#fn launcher_options_keep_harness_arguments` | WP03 |

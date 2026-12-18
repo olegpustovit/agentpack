@@ -124,6 +124,10 @@ func TestRustCLIGoParity(t *testing.T) {
 	if db := os.Getenv("AGENTPACK_RUST_DB"); db != "" {
 		installProjectParityLibrary(t, root, "db", db)
 	}
+	claudeLibrary := os.Getenv("AGENTPACK_RUST_CLAUDE")
+	if claudeLibrary != "" {
+		appendLaunchLibrary(t, rust, "harness_claude", claudeLibrary)
+	}
 	assertHomes(t)
 	version, err := exec.CommandContext(t.Context(), rust, "--version").Output()
 	if err != nil {
@@ -734,6 +738,9 @@ func TestRustCLIGoParity(t *testing.T) {
 			return
 		}
 		t.Run("inheritance_and_secret_names", func(t *testing.T) {
+			if claudeLibrary == "" {
+				t.Skip("set candidate Claude library")
+			}
 			project := t.TempDir()
 			write := func(path, contents string) {
 				t.Helper()
@@ -1486,6 +1493,9 @@ FIXTURE_TRACE = ''
 		}
 		for _, target := range []string{"claude", "codex", "cursor", "agy", "opencode", "omp", "grok"} {
 			t.Run(target, func(t *testing.T) {
+				if target == "claude" && claudeLibrary == "" {
+					t.Skip("set candidate Claude library")
+				}
 				if target == "agy" {
 					library := os.Getenv("AGENTPACK_RUST_AGY")
 					if library == "" {
@@ -1678,6 +1688,9 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 			for _, policy := range []string{"local", "ci"} {
 				for _, target := range []string{"claude", "grok"} {
 					t.Run(target+"_"+policy, func(t *testing.T) {
+						if target == "claude" && claudeLibrary == "" {
+							t.Skip("set candidate Claude library")
+						}
 						args := []string{"--workspace", project, "preflight", "--target", target, "--policy", policy, "--json"}
 						inspect := func(binary string) (map[string]environment.ArtifactRecord, map[string]environment.Finding) {
 							response := run(t, binary, args)
@@ -1803,7 +1816,9 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 			}
 		})
 		for target, suffix := range targets {
-			appendLaunchLibrary(t, rust, "harness_"+target, os.Getenv("AGENTPACK_RUST_"+suffix))
+			if target != "claude" {
+				appendLaunchLibrary(t, rust, "harness_"+target, os.Getenv("AGENTPACK_RUST_"+suffix))
+			}
 		}
 		fixture := filepath.Join(root, "full-staging")
 		if err := os.Mkdir(fixture, 0700); err != nil {

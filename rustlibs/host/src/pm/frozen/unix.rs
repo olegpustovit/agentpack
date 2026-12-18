@@ -96,12 +96,16 @@ struct Manifest {
     modes: std::collections::BTreeMap<String, ModeDefinition>,
 }
 
-fn plugin_data_dir(project: &Path, module: &str) -> Result<PathBuf, Error> {
+fn plugin_data_path(project: &Path, module: &str) -> Result<PathBuf, Error> {
     let (_, state, _) = generation::locations(project)?;
     let directory: String = module.chars().map(|ch| {
         if ch.is_ascii_alphanumeric() { ch.to_ascii_lowercase() } else { '-' }
     }).collect();
-    let data = state.join("plugin-data").join(directory.trim_matches('-'));
+    Ok(state.join("plugin-data").join(directory.trim_matches('-')))
+}
+
+fn plugin_data_dir(project: &Path, module: &str) -> Result<PathBuf, Error> {
+    let data = plugin_data_path(project, module)?;
     fs::create_dir_all(&data).map_err(|error| io_error(&data, error))?;
     Ok(data)
 }

@@ -4,6 +4,7 @@ package integration
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -12,9 +13,11 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/olegpustovit/agentpack/internal/cache"
 	"github.com/olegpustovit/agentpack/internal/cli"
+	"github.com/olegpustovit/agentpack/internal/environment"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/manifest"
 	"github.com/olegpustovit/agentpack/internal/mcp"
@@ -179,6 +182,77 @@ func testRustStrictContractLaunchGoParity(t *testing.T) {
 			}
 		})
 	}
+	t.Run("observed", func(t *testing.T) {
+		write("contract.json", `{"schema_version":1,"requirements":[{"id":"fixture","selector":{"category":"skill","name":"fixture","scope":"native_catalog"},"predicate":"present","minimum_evidence":"observed"}]}`)
+		for i, engine := range []string{goHost, binary} {
+			t.Run([]string{"go", "rust"}[i], func(t *testing.T) {
+				t.Setenv("AGENTPACK_HOME", t.TempDir())
+				t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+				run := func(code int, args ...string) []byte {
+					t.Helper()
+					command := exec.CommandContext(t.Context(), engine, append([]string{"--workspace", project, "--strict-external"}, args...)...)
+					out, err := command.Output()
+					if code == 0 && err == nil {
+						return out
+					}
+					if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != code {
+						t.Fatalf("expected exit %d: %v: %s", code, err, out)
+					}
+					if bytes.Contains(out, []byte("launched-fixture")) {
+						t.Fatalf("the refused agent ran: %s", out)
+					}
+					return out
+				}
+				run(4, "claude")
+				var preflight environment.Report
+				if err := json.Unmarshal(run(4, "preflight", "--target", "claude", "--json"), &preflight); err != nil {
+					t.Fatal(err)
+				}
+				evidencePath := filepath.Join(t.TempDir(), "catalog.json")
+				evidence := []byte("fixture observation\n")
+				if err := os.WriteFile(evidencePath, evidence, 0600); err != nil {
+					t.Fatal(err)
+				}
+				receipt := environment.Receipt{
+					SchemaVersion: 1, Phase: "probe", ReceiptID: "fixture-receipt", CreatedAt: time.Now().UTC(),
+					SourceIdentity: preflight.SourceIdentity, LockDigest: preflight.LockDigest, Mode: preflight.Mode,
+					WorkspaceDigest: preflight.WorkspaceDigest, GenerationID: preflight.GenerationID, PolicyDigest: preflight.PolicyDigest,
+					Target: preflight.ExpectedTarget, OverallStatus: "ready", Termination: environment.Termination{Status: "completed"},
+					Coverage: []environment.CoverageNote{{Category: "skill", Scope: "native_catalog", Completeness: "complete"}},
+					Properties: []environment.ObservedProperty{{Category: "skill", Scope: "native_catalog", ArtifactID: "fixture", Property: "presence", Value: true,
+						Evidence: environment.EvidenceObserved, EvidenceRef: evidencePath, Method: "fixture catalog", EvidenceDigest: fmt.Sprintf("sha256:%x", sha256.Sum256(evidence))}},
+				}
+				if _, err := environment.SaveReceipt(project, receipt); err != nil {
+					t.Fatal(err)
+				}
+				if out := run(0, "claude"); !bytes.Contains(out, []byte("launched-fixture")) {
+					t.Fatalf("fresh observation did not allow the launch: %s", out)
+				}
+				if err := os.WriteFile(evidencePath, []byte("changed fixture observation\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				run(5, "claude")
+			})
+		}
+	})
+	t.Run("overlay_refusal", func(t *testing.T) {
+		library := os.Getenv("AGENTPACK_RUST_AGY")
+		if library == "" {
+			t.Skip("set candidate Antigravity library")
+		}
+		appendLaunchLibrary(t, binary, "harness_agy", library)
+		t.Setenv("AGY_PATH", filepath.Join(project, "claude"))
+		for _, engine := range []string{goHost, binary} {
+			command := exec.CommandContext(t.Context(), engine, "--workspace", project, "--strict-external", "agy")
+			out, err := command.CombinedOutput()
+			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 || !bytes.Contains(out, []byte("overlay")) || bytes.Contains(out, []byte("launched-fixture")) {
+				t.Fatalf("%s strict Antigravity launch: %v: %s", filepath.Base(engine), err, out)
+			}
+		}
+		if _, err := os.Lstat(filepath.Join(project, ".agents", "plugins")); !os.IsNotExist(err) {
+			t.Fatalf("strict Antigravity launch wrote a workspace overlay: %v", err)
+		}
+	})
 }
 
 func testRustLaunchModeGoParity(t *testing.T, mode string) {
@@ -783,6 +857,32 @@ hidden = false
 		t.Fatal(err)
 	}
 	write(paths.LockPath(project), string(data), 0600)
+	if scoped {
+		inspect := func(binary string) map[string]environment.ArtifactRecord {
+			t.Helper()
+			command := exec.CommandContext(t.Context(), binary, "preflight", "--workspace", project, "--target", "claude", "--json")
+			out, err := command.Output()
+			if err != nil {
+				t.Fatalf("%s MCP preflight: %v: %s", filepath.Base(binary), err, out)
+			}
+			var report environment.Report
+			if err := json.Unmarshal(out, &report); err != nil {
+				t.Fatal(err)
+			}
+			records := map[string]environment.ArtifactRecord{}
+			for _, record := range report.Artifacts {
+				if strings.HasPrefix(record.Kind, "mcp_") || record.Kind == "settings_file" {
+					records[record.ID] = record
+				}
+			}
+			return records
+		}
+		want, got := inspect(CompiledGoCLI(t)), inspect(binary)
+		service := "mcp-plugin-file:local/plugin:plugin-roots/" + key[:16] + "/scripts/service.sh"
+		if want[service].Properties["mode"] != float64(0755) || want["mcp-file:claude:.mcp.json"].Properties["scope_digest"] == nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("Claude MCP plan Rust %+v, Go %+v", got, want)
+		}
+	}
 	args := []string{"claude", "--workspace", project}
 	var want map[string]mcp.CodeServer
 	var wantNative map[string]any
