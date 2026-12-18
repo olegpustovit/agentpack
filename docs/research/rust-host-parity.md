@@ -56,13 +56,13 @@ row; WP15 decides which of them ship.
 <!-- inventory:summary -->
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| commands | 209 | 160 | 46 | 0 | 3 |
+| commands | 209 | 161 | 45 | 0 | 3 |
 | routes | 238 | 224 | 13 | 0 | 1 |
 | side-routes | 47 | 47 | 0 | 0 | 0 |
 | tasks | 63 | 59 | 4 | 0 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
-| harness | 83 | 71 | 11 | 1 | 0 |
-| packages | 45 | 17 | 22 | 2 | 4 |
+| harness | 83 | 73 | 9 | 1 | 0 |
+| packages | 45 | 18 | 21 | 2 | 4 |
 <!-- /inventory:summary -->
 
 ## Work packages
@@ -231,7 +231,10 @@ file when adding generated guidance, preserving the authored source. Grok and OM
 receive the same rule guidance in their native locations. The mode fixture compares
 the complete guidance files with attribution enabled and disabled. Antigravity uses the
 same pinned rule renderer for staging and preflight, preserving scope and converting
-only `.mdc` extensions.
+only `.mdc` extensions. The Unix launch fixtures compare the private workspace overlay,
+the selected mode, the native MCP configuration, and the pinned launch plan. They
+verify that an existing user plugin survives staging and that explicit empty
+and Unicode arguments reach the native process unchanged.
 Package language servers merge default files, declared paths,
 and inline settings from verified package snapshots. The mode fixture compares the
 Claude, OMP and Grok files byte for byte after normalizing generation paths, and checks
@@ -586,7 +589,7 @@ recorded and has a replay.
 | `ap add` | partial | `rustlibs/host/src/cli/definition/package.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
 | `ap add --plugin` | partial | `rustlibs/host/src/cli/definition/github.rs#fn catalog_plugin` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
 | `ap agent` | partial | `rustlibs/host/src/launch/cursor.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs` | WP04 |
-| `ap agy` | partial | `rustlibs/host/src/launch/agy.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs` | WP04 |
+| `ap agy` | done | `rustlibs/host/src/launch/agy.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_agy_unowned_overlay` | WP04 |
 | `ap ap` | partial | `rustlibs/host/src/cli/mod.rs#fn dispatch` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
 | `ap claude` | partial | `rustlibs/host/src/launch/claude.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs` | WP04 |
 | `ap codex` | partial | `rustlibs/host/src/launch/codex.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs` | WP04 |
@@ -1217,12 +1220,12 @@ recorded and has a replay.
 | --- | --- | --- | --- | --- |
 | `agy/acp.go` | done | `rustlibs/host/src/worker/conversation/agent.rs#fn spawn` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity`; `rustlibs/host/tests/parity_replay/integration_staging.rs#fn recorded_integration_worker_selected_environment_claude` | — |
 | `agy/artifacts.go` | done | `rustlibs/harness_agy/src/staging.rs#fn rule`; `rustlibs/host/src/pm/frozen/unix/plugin/named.rs#fn render` | `integration/rust_host_mode_hooks_unix_test.go#testRustFullModeHooksGoParity`; `integration/rust_host_cli_test.go#projected_artifact_contract`; `rustlibs/host/tests/parity_replay/integration_cli.rs#recorded_cli_projected_contract_agy` | WP04 |
-| `agy/harness.go` | partial | `rustlibs/host/src/launch/agy.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
+| `agy/harness.go` | done | `rustlibs/host/src/launch/agy.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_agy_unowned_overlay` | WP04 |
 | `agy/hooks.go` | done | `rustlibs/harness_agy/src/staging.rs#fn hook` | `integration/rust_host_launch_unix_test.go#agy_hooks` | WP04 |
 | `agy/limits.go` | done | `rustlibs/harness_agy/src/limits.rs#fn project` | `integration/rust_host_usage_push_test.go#TestRustLimitsGoParity`; `rustlibs/harness_agy/src/limits.rs#limit_window_matches_fixture` | — |
 | `agy/login.go` | done | `rustlibs/harness_agy/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#HarnessKind` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `agy/mcp.go` | done | `rustlibs/host/src/launch/agy.rs#fn stage_mcp` | `integration/rust_host_launch_unix_test.go#agy_direct_mcp` | WP04 |
-| `agy/native.go` | partial | `rustlibs/harness_agy/src/lib.rs` | `rustlibs/harness_agy/src/lib.rs#[test]`; `internal/harness/agy/native_test.go` | WP04 |
+| `agy/native.go` | done | `rustlibs/harness_agy/src/lib.rs` | `internal/harness/agy/native_test.go#TestNativePlansMatchGo`; `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_agy_unowned_overlay` | WP04 |
 | `claude/acp.go` | done | `rustlibs/host/src/worker/conversation/agent.rs#fn spawn`; `rustlibs/host/src/claude_acp.rs`; `rustlibs/host/src/gateway/claude_launch.rs` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity`; `integration/rust_host_claude_launch_linux_test.go#TestRustGatewayClaudeLaunch`; `rustlibs/host/tests/host.rs#claude_acp_dispatches_pinned_library_and_verified_adapter`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity` | — |
 | `claude/guidance.go` | done | `rustlibs/host/src/pm/frozen/unix/plugin/rules.rs#struct Guidance`; `rustlibs/harness_claude/src/staging.rs#fn hook_command` | `integration/rust_host_mode_hooks_unix_test.go#testRustFullModeHooksGoParity` | — |
 | `claude/harness.go` | partial | `rustlibs/host/src/launch/claude.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
@@ -1323,7 +1326,7 @@ recorded and has a replay.
 | `internal/gateway/projectartifacts` | partial | `rustlibs/host/src/gateway/projects/artifacts/moves.rs`; `rustlibs/host/src/gateway/projects/library/merge.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity`; `integration/rust_host_projects_test.go#TestRustLibraryGoParity`; `internal/gateway/rust_library_parity_test.go#TestRustLibrarySavedPackageGoParity` | WP12 |
 | `internal/github` | partial | `rustlibs/host/src/cli/definition/github.rs` | — | WP03 |
 | `internal/harness` | missing | — | — | WP04 |
-| `internal/harness/agy` | partial | `rustlibs/harness_agy/src/lib.rs` | `rustlibs/harness_agy/src/lib.rs#[test]` | WP04 |
+| `internal/harness/agy` | done | `rustlibs/harness_agy/src/lib.rs` | `internal/harness/agy/native_test.go#TestNativePlansMatchGo`; `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_agy_unowned_overlay` | WP04 |
 | `internal/harness/claude` | partial | `rustlibs/harness_claude/src/lib.rs` | `rustlibs/harness_claude/src/lib.rs#[test]` | WP04 |
 | `internal/harness/codex` | partial | `rustlibs/harness_codex/src/lib.rs` | `rustlibs/harness_codex/src/lib.rs#[test]` | WP04 |
 | `internal/harness/cursor` | done | `rustlibs/harness_cursor/src/lib.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_cursor`; `rustlibs/harness_cursor/src/lib.rs#[test]` | — |

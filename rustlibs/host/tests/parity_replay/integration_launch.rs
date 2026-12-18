@@ -599,6 +599,34 @@ fn staged_hooks(kind: &'static str) {
 }
 
 #[test]
+fn recorded_integration_launch_agy_unowned_overlay() {
+    #[derive(Deserialize)]
+    struct Observation {
+        args: Vec<String>,
+        argv: Vec<String>,
+        content: String,
+    }
+
+    let Some(mut test) = Case::new("agy") else { return };
+    test.launch(false, &[]);
+    let want = test.read_record::<Observation>("user-overlay.json").pop().unwrap();
+    let overlay = test.project.join(".agents/plugins/agentpack-bundle");
+    fs::remove_dir_all(&overlay).unwrap();
+    fs::create_dir(&overlay).unwrap();
+    let plugin = overlay.join("plugin.json");
+    fs::write(&plugin, &want.content).unwrap();
+    test.want.args = want.args;
+    let output = test.invoke(&[]);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = String::from_utf8(output.stdout).unwrap();
+    let argv = output.replace(test.root.to_str().unwrap(), "$ROOT");
+    assert_eq!(argv.split('\0').collect::<Vec<_>>(), want.argv);
+    assert_eq!(fs::read_to_string(plugin).unwrap(), want.content);
+    assert!(!overlay.join(".agentpack-overlay").exists());
+    test.replay.check_budget(NAME);
+}
+
+#[test]
 fn recorded_integration_launch_grok_disabled_bundle() {
     let Some(test) = Case::new("grok") else {
         return;
@@ -850,6 +878,7 @@ launch_cases!(cursor_switch;
 );
 
 launch_cases!(staged_hooks;
+    recorded_integration_launch_agy_hooks: "agy_hooks",
     recorded_integration_launch_cursor_hooks: "cursor_hooks",
     recorded_integration_launch_grok_hooks: "grok_hooks",
     recorded_integration_launch_omp_hooks: "omp_hooks",

@@ -48,7 +48,8 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 		}
 	}
 	apHome := os.Getenv("AGENTPACK_HOME")
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	goStageRoot := t.TempDir()
+	t.Setenv("AGENTPACK_STAGING_ROOT", goStageRoot)
 	for _, key := range []string{"AGENTPACK_KEEP_ATTRIBUTION", "OMP_PROFILE", "PI_CONFIG_FILES", "AGENTPACK_SESSION_WORKER"} {
 		t.Setenv(key, "")
 	}
@@ -509,6 +510,50 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 	info, err := os.Lstat(overlayRoot)
 	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
 		t.Fatalf("workspace overlay must be a private, discoverable directory: %v, %v", info, err)
+	}
+	if mode == "default" && !withMCP && !withHooks {
+		rustStageRoot := os.Getenv("AGENTPACK_STAGING_ROOT")
+		userPlugin := filepath.Join(overlayRoot, "plugin.json")
+		const userContents = `{"name":"fixture-owned"}`
+		resetOverlay := func() {
+			t.Helper()
+			if err := os.RemoveAll(overlayRoot); err != nil {
+				t.Fatal(err)
+			}
+			write(userPlugin, userContents, 0600)
+		}
+		checkOverlay := func() {
+			t.Helper()
+			data, err := os.ReadFile(userPlugin)
+			if err != nil || string(data) != userContents {
+				t.Fatalf("user overlay changed: %q, %v", data, err)
+			}
+			if _, err := os.Lstat(marker); !os.IsNotExist(err) {
+				t.Fatalf("user overlay gained an ownership marker: %v", err)
+			}
+		}
+		args := append(append([]string(nil), args[:len(args)-2]...), "--add-dir=", "--", "--mode=child", "", "雪")
+		resetOverlay()
+		t.Setenv("AGENTPACK_STAGING_ROOT", goStageRoot)
+		goOut.Reset()
+		if code, err := runner.Execute(t.Context(), args); err != nil || code != 0 {
+			t.Fatalf("Go launch with user overlay: %d, %v", code, err)
+		}
+		checkOverlay()
+		resetOverlay()
+		t.Setenv("AGENTPACK_STAGING_ROOT", rustStageRoot)
+		if actual, err := exec.CommandContext(t.Context(), binary, args...).Output(); err != nil || !bytes.Equal(actual, goOut.Bytes()) {
+			t.Fatalf("Rust argv %q (%v), Go argv %q", actual, err, goOut.Bytes())
+		}
+		checkOverlay()
+		if record {
+			normalize := strings.NewReplacer(project, "$ROOT/project")
+			recordGoParity(t, "user-overlay.json", []any{map[string]any{
+				"args":    strings.Split(normalize.Replace(strings.Join(args, "\x00")), "\x00"),
+				"argv":    strings.Split(normalize.Replace(goOut.String()), "\x00"),
+				"content": userContents,
+			}})
+		}
 	}
 }
 
