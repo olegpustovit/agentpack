@@ -1,4 +1,5 @@
 mod diagnostics;
+mod legacy_auth;
 mod reply;
 mod request;
 mod upstream;

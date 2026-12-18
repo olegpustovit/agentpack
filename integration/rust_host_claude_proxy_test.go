@@ -74,6 +74,7 @@ func TestRustClaudeProxyGoParity(t *testing.T) {
 	var mode string
 	var sent []map[string]any
 	var transport []string
+	authFile := filepath.Join(t.TempDir(), "auth.json")
 	events := []string{
 		"{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"fixture-message\"}}",
 		"{\"type\":\"response.output_text.delta\",\"item_id\":\"fixture-message\",\"delta\":\"hello fixture\"}",
@@ -86,6 +87,13 @@ func TestRustClaudeProxyGoParity(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
+		if mode == "credential_rotation" && r.Header.Get("Authorization") == "Bearer synthetic-stale-access" {
+			if err := os.WriteFile(authFile, []byte(`{"tokens":{"access_token":"upstream-fixture-only","account_id":"fixture"}}`), 0600); err != nil {
+				t.Error(err)
+			}
+			http.Error(w, "fixture rotated", http.StatusUnauthorized)
+			return
+		}
 		if r.Header.Get("Authorization") != "Bearer upstream-fixture-only" || r.Header.Get("Session_Id") != "fixture-session" {
 			t.Error("proxy omitted the bound upstream headers")
 			http.Error(w, "fixture rejected headers", 400)
@@ -171,15 +179,26 @@ func TestRustClaudeProxyGoParity(t *testing.T) {
 		}
 		return result
 	}
-	for _, selected := range []string{"http", "websocket", "auto"} {
+	for _, selected := range []string{"http", "websocket", "auto", "credential_rotation"} {
 		t.Run(selected, func(t *testing.T) {
-			t.Setenv("AGENTPACK_PROXY_TRANSPORT", selected)
+			if selected == "credential_rotation" {
+				t.Setenv("OPENAI_API_KEY", "")
+				t.Setenv("AGENTPACK_PROXY_AUTH_JSON", authFile)
+				t.Setenv("AGENTPACK_PROXY_TRANSPORT", "http")
+			} else {
+				t.Setenv("AGENTPACK_PROXY_TRANSPORT", selected)
+			}
 			args := []string{"--workspace", project, "--proxy", "--no-progress", "claude"}
 			var expectedOutput []any
 			var expectedRequests []map[string]any
 			var expectedTransport []string
 			var expectedTrace []map[string]any
 			for _, engine := range []string{"go", "rust"} {
+				if selected == "credential_rotation" {
+					if err := os.WriteFile(authFile, []byte(`{"tokens":{"access_token":"synthetic-stale-access","account_id":"fixture"}}`), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
 				t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
 				logs := t.TempDir()
 				t.Setenv("AGENTPACK_PROXY_LOG_DIR", "  "+logs+"  ")
@@ -244,7 +263,7 @@ func readProxyTrace(t *testing.T, directory string) []map[string]any {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, secret := range []string{"upstream-fixture-only", "downstream-fixture-only", "agentpack-proxy-", "fixture-session", "Review fixture", "hello fixture", "fixture.md", "12345678"} {
+	for _, secret := range []string{"upstream-fixture-only", "downstream-fixture-only", "synthetic-stale-access", "agentpack-proxy-", "fixture-session", "Review fixture", "hello fixture", "fixture.md", "12345678"} {
 		if bytes.Contains(trace, []byte(secret)) {
 			t.Errorf("proxy trace retained private fixture data %q", secret)
 		}

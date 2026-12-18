@@ -177,6 +177,9 @@ The full-mode fixture executes both layers and compares each harness’s generat
 The Claude proxy handles HTTP, WebSocket, and pre-event transport fallback against a loopback fixture.
 Its per-project JSONL trace reproduces transport selection, fallback and response byte counts.
 The fixture checks the trace index and verifies that payloads and credentials stay out of it.
+An explicit proxy launch can import the legacy encrypted Codex store or the native credential
+store. The synthetic import test covers the legacy encodings, private persistence and logout
+marker. A loopback fixture also rotates a synthetic token after an upstream 401.
 Additional hook, credential and artifact projections keep their partial status.
 
 ### WP05 Session worker and PTY runtime

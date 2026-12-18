@@ -173,7 +173,8 @@ impl Upstream {
         if current.token != original.token {
             return Ok(Some(current.clone()));
         }
-        let (next, _) = file_auth(path)?;
+        let next_path = super::legacy_auth::resolve(false).unwrap_or_else(|_| path.clone());
+        let (next, _) = file_auth(&next_path)?;
         if next.path.is_some() && next.token != original.token {
             *current = next.clone();
             Ok(Some(next))
@@ -378,21 +379,14 @@ fn load_auth() -> Result<(Auth, &'static str), String> {
             OPENAI_URL,
         ));
     }
-    let override_path = env::var_os("AGENTPACK_PROXY_AUTH_JSON").map(PathBuf::from);
-    let native = crate::launch::user_home()?.join(".codex/auth.json");
-    let shared = crate::libraries::agentpack_home().map(|home| home.join("shared/codex/auth.json"));
-    let path = override_path
-        .into_iter()
-        .chain([native])
-        .chain(shared)
-        .find(|path| path.is_file())
-        .ok_or("OPENAI_API_KEY is unset and no Codex auth.json is available for proxy auth")?;
+    let path = super::legacy_auth::resolve(true)?;
     file_auth(&path)
 }
 
 fn file_auth(path: &Path) -> Result<(Auth, &'static str), String> {
-    let bytes =
-        crate::launch::files::read_regular(path)?.ok_or("cannot read Codex proxy credentials")?;
+    let bytes = zeroize::Zeroizing::new(
+        crate::launch::files::read_regular(path)?.ok_or("cannot read Codex proxy credentials")?,
+    );
     let value =
         serde_json::from_slice::<Value>(&bytes).map_err(|_| "invalid Codex proxy credentials")?;
     for (field, account) in [
