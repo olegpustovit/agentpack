@@ -304,11 +304,7 @@ fn check_saved_install(db: &mut Handle, home: &Path, workspace: &Path, definitio
     }
     let Some(lock) = packages::read_optional(&definition.join("pack.lock"))? else { return Ok(()); };
     let mut pm = libraries::load_pinned("pm").and_then(|lib| lib.allocate()).map_err(|_| UNAVAILABLE)?;
-    #[cfg(unix)]
-    crate::pm::frozen::check_artifact_providers(&mut pm, home, &lock, selection.iter().map(String::as_str), Some(&offer.module))
-        .map_err(|_| SOURCE_CONFLICT)?;
-    #[cfg(not(unix))]
-    if library::packages::decode_lock(&mut pm, &lock)?.iter().any(|pin| pin["module"] != offer.module) {
+    if !artifacts::inventory::providers(&mut pm, home, &lock, selection.iter().map(String::as_str), Some(&offer.module)).map_err(|_| SOURCE_CONFLICT)? {
         return Err(SOURCE_CONFLICT);
     }
     Ok(())

@@ -419,7 +419,12 @@ fn prepare_target<T>(
         trees.write()?;
         super::mcp_stage::publish(&connected, &root.join(BUNDLE), target)?;
         let selected = super::Selection::new(manifest.as_ref().and_then(|manifest| manifest.modes.get(mode))).map_err(rejected)?;
-        authored.write(workspace, target, &bundle, false, &selected, &std::collections::BTreeSet::new())?;
+        let ejected_files = std::collections::BTreeSet::new();
+        let guidance = authored.guidance(&selected, &ejected_files)?;
+        if !guidance.is_empty() {
+            return Err(super::unsupported("authored rule guidance requires the full mode publisher"));
+        }
+        authored.write(workspace, target, &bundle, false, &selected, &ejected_files)?;
         write_inventory(&mut pm, &project.join(".agents"), root, [(target, bundle.as_path())])?;
         authored.validate(&mut pm, workspace)?;
         if document(&project.join("pack.lock"))? != raw_lock

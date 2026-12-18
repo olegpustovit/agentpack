@@ -5,7 +5,7 @@ pub(crate) struct Rule<'a> {
     pub(crate) body: &'a str,
     pub(crate) always: bool,
     pub(crate) globs: Vec<String>,
-    description: String,
+    pub(crate) description: String,
     disable_model_invocation: bool,
 }
 

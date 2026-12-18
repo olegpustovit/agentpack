@@ -390,56 +390,6 @@ fn render_packages(
     result
 }
 
-pub(crate) fn check_artifact_providers<'a>(
-    pm: &mut Handle,
-    home: &Path,
-    bytes: &[u8],
-    selection: impl IntoIterator<Item = &'a str>,
-    replacement: Option<&str>,
-) -> Result<(), String> {
-    let lock = read_lock(pm, Some(bytes)).map_err(super::launch_error)?;
-    if lock.packages.is_empty() {
-        return Ok(());
-    }
-    let names = selection.into_iter().map(str::to_uppercase)
-        .collect::<std::collections::BTreeSet<_>>();
-    check_pins(pm, &lock.packages).map_err(super::launch_error)?;
-    let cache = home.join("cache");
-    for entry in &lock.packages {
-        if replacement == Some(entry.module.as_str()) { continue; }
-        validate_cache_key(entry).map_err(super::launch_error)?;
-        let root = cache.join(&entry.cache_key);
-        if entry.content_hash.is_empty() { return Err("verify the existing packages with agentpack lock".into()); }
-        verify(pm, &root, &entry.content_hash)?;
-        let found = if entry.kind == "skill" {
-            names.contains(&format!("skill:{}", skill_folder(entry).map_err(super::launch_error)?).to_uppercase())
-        } else {
-            list_files(pm, &root).map_err(super::launch_error)?.iter().any(|path| {
-                let relative = path.to_str().unwrap();
-                let (first, tail) = relative.split_once('/').unwrap_or((relative, ""));
-                let relative = match first {
-                    ".agents" | ".claude" | ".cursor" | ".opencode" | ".grok" | ".omp" => tail,
-                    _ => relative,
-                };
-                let Some((component, tail)) = relative.split_once('/') else { return false; };
-                let id = match component {
-                    "skills" => tail.split_once('/').filter(|(_, file)| *file == "SKILL.md")
-                        .map(|(name, _)| format!("skill:{name}")),
-                    "commands" | "agents" if plugin::named_artifact(tail.rsplit('/').next().unwrap()) => {
-                        tail.rsplit_once('.').map(|(name, _)| format!("{}:{name}", component.trim_end_matches('s')))
-                    }
-                    _ => None,
-                };
-                id.is_some_and(|id| names.contains(&id.to_uppercase()))
-            })
-        };
-        if found {
-            return Err("an installed package already provides the selected artifact".into());
-        }
-    }
-    Ok(())
-}
-
 fn read_lock(pm: &mut Handle, input: Option<&[u8]>) -> Result<Lock, Error> {
     match input {
         Some(input) => decode(pm, OP_PM_DECODE_PROJECT_LOCK, &[input], "pack.lock"),

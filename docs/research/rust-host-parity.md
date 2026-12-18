@@ -57,7 +57,7 @@ row; WP15 decides which of them ship.
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | commands | 209 | 153 | 53 | 3 | 0 |
-| routes | 238 | 216 | 17 | 4 | 1 |
+| routes | 238 | 217 | 16 | 4 | 1 |
 | side-routes | 47 | 43 | 4 | 0 | 0 |
 | tasks | 63 | 53 | 7 | 3 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
@@ -285,11 +285,15 @@ The round-trip fixture compares skill, command and agent output digests and auth
 across all seven harnesses. It exercises package-path, authored-file and MCP selectors in three
 modes, including a mode with base none, and checks the Git index and a competing skill provider.
 A process-kill test covers recovery of the selected index entries, definition files and mode pointers.
-Moves remain partial for inputs the frozen publisher cannot yet stage, including unverified packages
-and unsupported authored resource types. Extract also refuses a source projection when a harness
-reports that it would lose tool or model settings. The Go
-`/api/library/` fallback exists for gateways without a Library store. The Rust gateway opens the
-registry tables through the required state database.
+The artifact inventory verifies each installed pin before looking for duplicates, including files
+projected by a plugin's declared paths. Both hosts report an incomplete inventory and refuse moves
+when a competing installed pin lacks a verified digest. The move fixture also verifies authored
+Claude and Codex instructions and rules survive publication. Moves remain partial for authored
+resources the frozen publisher refuses, including project hook definitions and native configuration
+outside the supported resource trees. Extract also refuses a source projection when a harness
+reports that it would lose tool or model settings. The Rust gateway opens the Library registry
+through the required state database. The transitional Go gateway registers Library routes when it
+has a Library store.
 
 ### WP13 Crew completion
 
@@ -645,7 +649,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `GET /api/projects/apps` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/projects/apps`; `rustlibs/host/src/gateway/projects/apps.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity`; `integration/rust_host_project_apps_test.go#TestRustProjectAppWorkersGoParity` | — |
 | `GET /api/projects/apps/{name}/instance` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/projects/apps/{name}/instance`; `rustlibs/host/src/gateway/projects/apps.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity`; `integration/rust_host_project_apps_test.go#TestRustProjectAppWorkersGoParity` | — |
 | `GET /api/projects/apps/{name}/logs` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/projects/apps/{name}/logs`; `rustlibs/host/src/gateway/projects/apps/worker.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity`; `integration/rust_host_project_apps_test.go#TestRustProjectAppWorkersGoParity` | — |
-| `GET /api/projects/artifacts` | partial | `rustlibs/host/src/gateway/projects/artifacts/mod.rs#fn list` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | WP12 |
+| `GET /api/projects/artifacts` | done | `rustlibs/host/src/gateway/projects/artifacts/mod.rs#fn list` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | — |
 | `GET /api/projects/files` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/projects/files`; `rustlibs/host/src/gateway/projects/files.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | — |
 | `GET /api/projects/mcp-command` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/projects/mcp-command`; `rustlibs/host/src/gateway/projects/packages.rs#mcp_command` | `integration/rust_host_project_contents_test.go#TestRustProjectContentsGoParity`; `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | — |
 | `GET /api/push/key` | done | `rustlibs/host/src/gateway/push.rs#fn key` | `integration/rust_host_usage_push_test.go#TestRustPushGoParity` | — |

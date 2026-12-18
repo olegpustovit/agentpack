@@ -15,7 +15,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-const COMPONENTS: [&str; 5] = ["skills", "commands", "agents", "claude", "codex"];
+const COMPONENTS: [&str; 6] = ["skills", "commands", "agents", "rules", "claude", "codex"];
 
 pub(super) fn component(name: &std::ffi::OsStr) -> bool {
     COMPONENTS.iter().any(|component| name == *component)
@@ -85,6 +85,57 @@ impl Authored {
         Ok(())
     }
 
+    pub(super) fn guidance(&self, selection: &Selection, ejected_files: &BTreeSet<PathBuf>) -> Result<String, Error> {
+        let mut guidance = String::new();
+        let mut seen = std::collections::BTreeSet::new();
+        let Some((_, tree)) = self
+            .trees
+            .iter()
+            .find(|(component, _)| *component == "rules")
+        else {
+            return Ok(guidance);
+        };
+        for path in &tree.files {
+            let Some(extension) = path.extension() else {
+                continue;
+            };
+            if !extension.eq_ignore_ascii_case("md") && !extension.eq_ignore_ascii_case("mdc") {
+                continue;
+            }
+            let relative = Path::new("rules").join(path);
+            if ejected_files.contains(&tree.root.join(path)) || !selection.authored(
+                relative
+                    .to_str()
+                    .ok_or_else(|| rejected("invalid authored rule path"))?,
+            ) {
+                continue;
+            }
+            let bytes = super::required_document(&tree.root.join(path))?;
+            let Some(stem) = path.file_name().and_then(std::ffi::OsStr::to_str)
+                .and_then(crate::launch::staging::rule::markdown_stem) else {
+                continue;
+            };
+            let text = std::str::from_utf8(&bytes).map_err(|_| rejected("authored rule is not UTF-8"))?;
+            let rule = crate::launch::staging::rule::Rule::parse(text, stem);
+            if !rule.always {
+                continue;
+            }
+            let (name, description, body) = (rule.name, rule.description, rule.body);
+            if guidance.is_empty() {
+                guidance.push_str("# Agentpack-injected guidance\n\n_The following rules were declared with \x60alwaysApply: true\x60 in one or more pinned plugins. They are injected into every supported harness for consistency._\n\n");
+            }
+            if seen.insert(name.clone()) {
+                use std::fmt::Write as _;
+                writeln!(guidance, "---\n\n## {name}\n").unwrap();
+                if !description.trim().is_empty() {
+                    writeln!(guidance, "_{}_\n", description.trim()).unwrap();
+                }
+                writeln!(guidance, "{}\n", body.trim()).unwrap();
+            }
+        }
+        Ok(guidance)
+    }
+
     pub(super) fn write(
         &self,
         workspace: &Path,
@@ -94,7 +145,35 @@ impl Authored {
         selection: &Selection,
         ejected_files: &BTreeSet<PathBuf>,
     ) -> Result<(), Error> {
-        if std::env::var_os("AGENTPACK_DOT_AGENTS").as_deref() == Some("0".as_ref()) {
+        let enabled = std::env::var_os("AGENTPACK_DOT_AGENTS").as_deref() != Some("0".as_ref());
+        if let Some((_, tree)) = self
+            .trees
+            .iter()
+            .find(|(component, _)| *component == "rules")
+        {
+            for relative in &tree.files {
+                let Some(extension) = relative.extension() else {
+                    continue;
+                };
+                if !extension.eq_ignore_ascii_case("md") && !extension.eq_ignore_ascii_case("mdc") {
+                    continue;
+                }
+                let source = tree.root.join(relative);
+                let name = relative
+                    .to_str()
+                    .ok_or_else(|| rejected("invalid authored rule path"))?;
+                if ejected_files.contains(&source) || !selection.authored(&format!("rules/{name}")) {
+                    continue;
+                }
+                if enabled && target == "claude" && extension.eq_ignore_ascii_case("mdc") {
+                    let output = bundle
+                        .join("rules")
+                        .join(format!("dot-agents--{}", name.replace('/', "--")));
+                    link(&source, tree.open(relative)?, &output, require_links)?;
+                }
+            }
+        }
+        if !enabled {
             return Ok(());
         }
         if let Some((_, tree)) = self
@@ -102,13 +181,32 @@ impl Authored {
             .iter()
             .find(|(component, _)| *component == target)
         {
-            tree.link(bundle, require_links, |relative| {
-                !ejected_files.contains(&tree.root.join(relative))
-                    && selection.authored(Path::new(target).join(relative).to_str().unwrap())
-            })?;
+            for relative in &tree.files {
+                let selected = Path::new(target).join(relative);
+                if ejected_files.contains(&tree.root.join(relative)) || !selection.authored(selected.to_str().unwrap()) {
+                    continue;
+                }
+                let resource = relative
+                    .iter()
+                    .next()
+                    .and_then(|part| part.to_str())
+                    .unwrap_or_default();
+                if !matches!(resource, "skills" | "agents" | "commands" | "rules") {
+                    return Err(super::unsupported(
+                        "authored native configuration outside resource trees",
+                    ));
+                }
+                let source = tree.root.join(relative);
+                link(
+                    &source,
+                    tree.open(relative)?,
+                    &bundle.join(relative),
+                    require_links,
+                )?;
+            }
         }
         for (component, tree) in &self.trees {
-            if matches!(*component, "claude" | "codex") {
+            if matches!(*component, "claude" | "codex" | "rules") {
                 continue;
             }
             if target == "claude" {

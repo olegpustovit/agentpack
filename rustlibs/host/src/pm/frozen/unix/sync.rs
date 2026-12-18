@@ -183,6 +183,7 @@ pub(super) fn stage_mode(
     for (target, root) in &harnesses.roots {
         authored.write(authored_workspace, target, root, authored_workspace != stage.workspace, &selected, ejected_files)?;
     }
+    harnesses.write_guidance(&authored.guidance(&selected, ejected_files)?)?;
     let project_agents = if stage.definition == stage.workspace {
         authored_workspace
     } else {

@@ -40,6 +40,10 @@ func TestRustLibraryRestoreGoParity(t *testing.T) {
 		}
 	}
 	write("pack.lock", "lockfile_version = 2\n")
+	if err := os.MkdirAll(filepath.Join(checkout, ".agents", "rules"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	write(".agents/rules/fixture.mdc", "---\nname: Fixture guidance\ndescription: Check restored rules\nalwaysApply: true\n---\nRead the fixture carefully.\n")
 	for _, home := range []string{goHome, rustHome} {
 		seedProjectPackageSession(t, home, checkout, time.Now())
 	}
@@ -101,8 +105,13 @@ func TestRustLibraryRestoreGoParity(t *testing.T) {
 			if err != nil {
 				t.Fatalf("restoring with restart disabled did not publish review mode: %v", err)
 			}
-			if _, err := os.Stat(filepath.Join(modes, strings.TrimSpace(string(pointer)), ".staged.json")); err != nil {
+			generation := filepath.Join(modes, strings.TrimSpace(string(pointer)))
+			if _, err := os.Stat(filepath.Join(generation, ".staged.json")); err != nil {
 				t.Fatal(err)
+			}
+			guidance, err := os.ReadFile(filepath.Join(generation, "plugins", "agentpack-bundle", "_agentpack", "guidance.md"))
+			if err != nil || !strings.Contains(string(guidance), "## Fixture guidance\n\n_Check restored rules_\n\nRead the fixture carefully.") {
+				t.Fatalf("restored mode did not publish its authored guidance: %q, %v", guidance, err)
 			}
 			if contents, err := os.ReadFile(filepath.Join(checkout, "agentpack.toml")); err != nil || !strings.Contains(string(contents), "restored") {
 				t.Fatalf("restore did not install the selected manifest: %v", err)

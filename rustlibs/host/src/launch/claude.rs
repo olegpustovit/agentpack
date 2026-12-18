@@ -192,3 +192,29 @@ pub(super) fn stage_direct_mcp(
         .map_err(|error| format!("stage Claude MCP configuration: {error}"))?;
     super::mcp::write_code_servers(bundle, "claude", code)
 }
+
+#[cfg(unix)]
+pub(super) fn stage_guidance(bundle: &std::path::Path, guidance: &str) -> Result<(), String> {
+    use serde_json::{Value, json};
+    let guidance_path = bundle.join("_agentpack/guidance.md");
+    let hooks_path = bundle.join("hooks/hooks.json");
+    for path in [&guidance_path, &hooks_path] {
+        std::fs::create_dir_all(path.parent().ok_or("invalid Claude guidance path")?).map_err(|error| error.to_string())?;
+    }
+    super::files::write_private(&guidance_path, guidance.as_bytes())?;
+    let bytes = super::files::read_regular(&hooks_path)?;
+    let mut settings: Value = match bytes {
+        Some(bytes) => serde_json::from_slice(&bytes).map_err(|_| "invalid staged Claude hooks")?,
+        None => json!({"hooks":{}}),
+    };
+    let hooks = settings["hooks"].as_object_mut().ok_or("invalid staged Claude hooks")?;
+    let start = hooks.entry("SessionStart").or_insert_with(|| json!([])).as_array_mut().ok_or("invalid staged Claude SessionStart")?;
+    start.retain(|group| !group.to_string().contains(" hook-exec inject-guidance "));
+    let quote = |word: &str| format!("'{}'", word.replace('\'', "'\\''"));
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let command = format!("{} hook-exec inject-guidance --target claude --event SessionStart --file {}",
+        quote(executable.to_str().ok_or("invalid hook executable")?), quote(guidance_path.to_str().ok_or("invalid guidance file path")?));
+    start.push(json!({"hooks":[{"type":"command","command":command}]}));
+    let data = serde_json::to_string_pretty(&settings).map_err(|_| "encode Claude guidance hook")?;
+    super::files::write_private(&hooks_path, crate::pm::go_json_escapes(&data).as_bytes())
+}

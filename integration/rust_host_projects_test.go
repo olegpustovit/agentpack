@@ -1995,7 +1995,19 @@ func TestRustLibraryGoParity(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(provider, "SKILL.md"), []byte("---\nname: companion\ndescription: Already installed\n---\nBody\n"), 0644); err != nil {
 			t.Fatal(err)
 		}
-		var companion lockfile.Package
+		declaredRoot := t.TempDir()
+		for name, data := range map[string]string{
+			".claude-plugin/plugin.json":          "{\"name\":\"declared\",\"commands\":\"extra/*\"}",
+			"extra/bucket/team/review-fixture.md": "# Provider command\n",
+		} {
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(declaredRoot, name)), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(declaredRoot, name), []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var companion, declaredPin lockfile.Package
 		for _, home := range []string{rustHome, goHome} {
 			t.Setenv("AGENTPACK_HOME", home)
 			key, commit, _, content, err := cache.CopyPackageDirToCache(provider, "artifact-move:companion")
@@ -2004,6 +2016,11 @@ func TestRustLibraryGoParity(t *testing.T) {
 			}
 			companion = lockfile.Package{Module: "companion", Kind: lockfile.PackageSkill, Owner: "path", Repo: "companion",
 				URL: cache.FileURL(provider), Commit: commit, CacheKey: key, ContentHash: content}
+			key, commit, _, content, err = cache.CopyPackageDirToCache(declaredRoot, "artifact-move:declared")
+			if err != nil {
+				t.Fatal(err)
+			}
+			declaredPin = lockfile.Package{Module: "declared", Kind: lockfile.PackagePlugin, Owner: "path", Repo: "declared", URL: cache.FileURL(declaredRoot), Commit: commit, CacheKey: key, ContentHash: content}
 		}
 		publicationClient := &http.Client{Timeout: 15 * time.Second}
 		var projected [2]map[string]string
@@ -2014,9 +2031,9 @@ func TestRustLibraryGoParity(t *testing.T) {
 			}
 		})
 		for i, tc := range []struct {
-			name, base string
-			store      *registry.Store
-		}{{"go", goURL, library}, {"rust", rustURL, rustLibrary}} {
+			name, base, home string
+			store            *registry.Store
+		}{{"go", goURL, goHome, library}, {"rust", rustURL, rustHome, rustLibrary}} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				checkout := filepath.Join(root, "move-"+tc.name)
@@ -2027,6 +2044,7 @@ func TestRustLibraryGoParity(t *testing.T) {
 				const commandText = "---\nname: review-fixture\ndescription: Review the fixture\nallowed-tools: [Read, Grep]\nargument-hint: [path] [--strict]\nmodel: fixture/review\n---\n\nReview it carefully\n"
 				const agentText = "---\nname: check-fixture\ndescription: Check the fixture\ntools: [Read, Grep]\ndisallowedTools: [Grep]\nmodel: fixture/review\ncolor: blue\n---\n\nCheck it carefully\n"
 				const keep = ".agents/skills/keep/SKILL.md"
+				const rule = "---\ndescription: Fixture rule\nalwaysApply: false\n---\nUse the fixture.\n"
 				const definition = `name = "move-fixture"
 [modes.review]
 base = "all"
@@ -2041,7 +2059,7 @@ command = "/fixture/bin/checks"
 				if err := os.MkdirAll(filepath.Dir(filepath.Join(checkout, script)), 0700); err != nil {
 					t.Fatal(err)
 				}
-				for path, data := range map[string]string{skill: skillText, command: commandText, agent: agentText, script: "#!/bin/sh\n", keep: "# Keep this skill\n", ".agents/mcp.json": `{"mcpServers":{"local-checks":{"command":"/fixture/bin/local-checks"}}}`, "unrelated": "original", "agentpack.toml": definition} {
+				for path, data := range map[string]string{skill: skillText, command: commandText, agent: agentText, script: "#!/bin/sh\n", keep: "# Keep this skill\n", ".agents/mcp.json": `{"mcpServers":{"local-checks":{"command":"/fixture/bin/local-checks"}}}`, "unrelated": "original", "agentpack.toml": definition, ".agents/CLAUDE.md": "# Claude fixture\n", ".agents/AGENTS.md": "# Codex fixture\n", ".agents/rules/team/style.mdc": rule} {
 					mode := os.FileMode(0600)
 					if path == script {
 						mode = 0755
@@ -2118,6 +2136,7 @@ command = "/fixture/bin/checks"
 				}
 				extract := map[string]any{"directory": checkout, "operation_id": op, "name": "extract-" + tc.name, "items": selection}
 				before.Packages[0].Repo = "build"
+				before.Packages = append(before.Packages, declaredPin)
 				competing, err := before.SaveBytes(checkout)
 				if err != nil {
 					t.Fatal(err)
@@ -2125,12 +2144,45 @@ command = "/fixture/bin/checks"
 				if err := os.WriteFile(paths.LockPath(checkout), competing, 0600); err != nil {
 					t.Fatal(err)
 				}
+				declared := projectParityRequest(t, client, tc.base, "GET", "/api/projects/artifacts?directory="+url.QueryEscape(checkout), "", "owner", "")
+				if declared.code != 200 {
+					t.Fatalf("list duplicate: %+v", declared)
+				}
+				var matched, declaredMatch bool
+				for _, value := range declared.body.(map[string]any)["items"].([]any) {
+					item := value.(map[string]any)
+					if item["id"] == "skill:build" {
+						matched = reflect.DeepEqual(item["duplicates"], []any{map[string]any{"module": "companion", "commit": companion.Commit, "match": "name_collision"}})
+					}
+					if item["id"] == "command:team/review-fixture" {
+						declaredMatch = reflect.DeepEqual(item["duplicates"], []any{map[string]any{"module": "declared", "commit": declaredPin.Commit, "match": "name_collision"}})
+					}
+				}
+				if !matched || !declaredMatch || declared.body.(map[string]any)["duplicate_check"] != nil {
+					t.Fatalf("verified duplicate listing: %+v", declared)
+				}
 				body, err := json.Marshal(extract)
 				if err != nil {
 					t.Fatal(err)
 				}
 				if response := projectParityRequest(t, client, tc.base, "POST", "/api/projects/artifacts/extract", string(body), "owner", ""); response.code != 409 {
 					t.Fatalf("extract accepted a competing skill provider: %d", response.code)
+				}
+				unverified := companion
+				unverified.ContentHash = ""
+				before.Packages = []lockfile.Package{unverified}
+				legacy, err := before.SaveBytes(checkout)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(paths.LockPath(checkout), legacy, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if incomplete := projectParityRequest(t, client, tc.base, "GET", "/api/projects/artifacts?directory="+url.QueryEscape(checkout), "", "owner", ""); incomplete.code != 200 || incomplete.body.(map[string]any)["duplicate_check"] != "incomplete" {
+					t.Fatalf("unverified duplicate listing: %+v", incomplete)
+				}
+				if response := projectParityRequest(t, client, tc.base, "POST", "/api/projects/artifacts/extract", string(body), "owner", ""); response.code != 409 {
+					t.Fatalf("extract accepted an unverified installed provider: %+v", response)
 				}
 				if err := os.WriteFile(paths.LockPath(checkout), lock, 0600); err != nil {
 					t.Fatal(err)
@@ -2159,6 +2211,25 @@ command = "/fixture/bin/checks"
 							t.Fatal(err)
 						}
 						generation := filepath.Join(modes, strings.TrimSpace(string(pointer)))
+						codexPointer := filepath.Join(tc.home, "projects", fmt.Sprintf("%x", key[:8]), "codex-generations", paths.ModePathComponent(mode)+".current")
+						codexHome, err := os.ReadFile(codexPointer)
+						if err != nil {
+							t.Fatal(err)
+						}
+						for file, expected := range map[string]string{
+							filepath.Join(generation, "plugins", "agentpack-bundle", "rules", "dot-agents--team--style.mdc"): rule,
+							filepath.Join(generation, "plugins", "agentpack-bundle", "CLAUDE.md"):                            "# Claude fixture\n",
+							filepath.Join(strings.TrimSpace(string(codexHome)), "AGENTS.md"):                                 "# Codex fixture\n",
+						} {
+							data, err := os.ReadFile(file)
+							if mode == "minimal" {
+								if err != nil && !errors.Is(err, os.ErrNotExist) || string(data) == expected {
+									t.Fatalf("%s unexpectedly included %s: %q, %v", mode, file, data, err)
+								}
+							} else if err != nil || string(data) != expected {
+								t.Fatalf("%s did not retain %s: %q, %v", mode, file, data, err)
+							}
+						}
 						data, err := os.ReadFile(filepath.Join(generation, ".staged.json"))
 						if err != nil {
 							t.Fatal(err)
@@ -2207,6 +2278,32 @@ command = "/fixture/bin/checks"
 				}
 				projected[i] = inventories(20)
 				putBack := map[string]any{"directory": checkout, "operation_id": fmt.Sprintf("%032x", i+30), "receipt": op}
+				active, err := os.ReadFile(paths.LockPath(checkout))
+				if err != nil {
+					t.Fatal(err)
+				}
+				installed, err := lockfile.Parse(active)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for j := range installed.Packages {
+					if installed.Packages[j].Module == companion.Module {
+						installed.Packages[j].ContentHash = ""
+					}
+				}
+				if err := installed.Save(checkout); err != nil {
+					t.Fatal(err)
+				}
+				request, err := json.Marshal(putBack)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if refused := projectParityRequest(t, client, tc.base, "POST", "/api/projects/artifacts/put-back", string(request), "owner", ""); refused.code != 409 {
+					t.Fatalf("put-back accepted an unverified installed provider: %+v", refused)
+				}
+				if err := os.WriteFile(paths.LockPath(checkout), active, 0600); err != nil {
+					t.Fatal(err)
+				}
 				putBack["preview_digest"] = post("put-back", putBack)["preview_digest"]
 				restored := post("put-back", putBack)
 				if restored["restored"] != true || !reflect.DeepEqual(post("put-back", putBack), restored) {
