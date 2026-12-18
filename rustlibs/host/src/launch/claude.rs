@@ -26,6 +26,9 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
             prepared.warm
         );
     }
+    if let Some(code) = launch.strict_refusal(mode) {
+        return Ok(code);
+    }
     let bundle = prepared.root.join("plugins/agentpack-bundle");
     let settings = crate::pm::frozen::claude_settings(&bundle)?;
     let mut args = vec![

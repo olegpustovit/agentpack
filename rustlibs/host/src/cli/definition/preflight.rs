@@ -52,7 +52,7 @@ struct ErrorReport<'a> {
 pub(super) fn run(inv: &Invocation, args: &[&str], roots: &Roots) -> Result<(), Failure> {
     let probe = inv.command.path == "probe";
     let report = inputs(inv, args, probe).and_then(|options| {
-        inspect(inv, roots, options).map(|(report, complete)| (options, report, complete))
+        inspect(roots, options).map(|(report, complete)| (options, report, complete))
     });
     let report = match report {
         Ok((options, report, complete)) if probe => return run_probe(inv, roots, options, &report, complete),
@@ -90,7 +90,11 @@ pub(super) fn run(inv: &Invocation, args: &[&str], roots: &Roots) -> Result<(), 
 struct Options<'a> {
     policy: &'static str,
     target: &'a str,
+    mode: &'a str,
     strict: bool,
+    probe: bool,
+    contract: &'a str,
+    receipt: &'a str,
 }
 
 fn inputs<'a>(inv: &'a Invocation, args: &[&str], probe: bool) -> Result<Options<'a>, Failure> {
@@ -142,11 +146,15 @@ fn inputs<'a>(inv: &'a Invocation, args: &[&str], probe: bool) -> Result<Options
     Ok(Options {
         policy,
         target,
+        mode: inv.global("mode"),
         strict: inv.global("strict-external") == "true",
+        probe,
+        contract: inv.flag("contract"),
+        receipt: inv.flag("receipt"),
     })
 }
 
-fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<(Value, bool), Failure> {
+fn inspect(roots: &Roots, options: Options<'_>) -> Result<(Value, bool), Failure> {
     let operational = |error| Failure::command(5, error);
     let invalid = |error| Failure::command(2, error);
     let root = &roots.definition;
@@ -206,11 +214,10 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<(Val
     })?;
     let lock =
         lock::load_text(&mut pm, &lock_path, &lock_text).map_err(|error| invalid(error.message))?;
-    let selected_mode = inv.global("mode");
-    let mode = if selected_mode.is_empty() {
+    let mode = if options.mode.is_empty() {
         "default"
     } else {
-        selected_mode
+        options.mode
     };
     if mode != "default"
         && project
@@ -226,7 +233,7 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<(Val
             root.join(MANIFEST).display()
         )));
     }
-    let contract_flag = inv.flag("contract");
+    let contract_flag = options.contract;
     let path = if contract_flag.is_empty() {
         root.join("contract.json")
     } else {
@@ -285,7 +292,7 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<(Val
         ];
         argv.extend_from_slice(action);
         item["remedy"] = json!(materialize);
-        if inv.command.path == "preflight" {
+        if !options.probe {
             item["remediation"] = json!({"message": materialize, "argv": argv});
         }
         item
@@ -522,7 +529,7 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<(Val
                 "",
             );
             item["source"] = json!(changes[..changes.len().min(5)].join("; "));
-            if inv.command.path == "preflight" {
+            if !options.probe {
                 item["property"] = json!("staged_content");
                 item["consequence"] =
                     json!("Staged files differ from the last recorded materialization.");
@@ -589,8 +596,8 @@ strict={}
         ambient::append(&mut report, workspace, &native_home, options);
     }
     append_artifact_findings(&mut report, options);
-    if inv.command.path == "preflight" && !inv.flag("receipt").is_empty() {
-        freshness::apply_receipt(&mut report, workspace, inv.flag("receipt"));
+    if !options.probe && !options.receipt.is_empty() {
+        freshness::apply_receipt(&mut report, workspace, options.receipt);
     }
     if let Some(contract) = contract {
         contract.apply(&mut report);
@@ -718,53 +725,92 @@ fn run_probe(inv: &Invocation, roots: &Roots, options: Options<'_>, report: &Val
     Err(Failure::command(4, "probe observation unknown"))
 }
 
+#[cfg(unix)]
+pub(crate) fn strict_launch(
+    definition: &Path,
+    workspace: &Path,
+    mode: &str,
+    target: &str,
+    print_findings: bool,
+) -> Result<(), (u8, String)> {
+    let contract = read(&definition.join("contract.json"))
+        .and_then(|text| text.as_deref().map(contract::Contract::parse).transpose())
+        .map_err(|error| (2, error))?;
+    let mut receipt = "";
+    if contract.is_some_and(|contract| contract.needs_observation(target)) {
+        let home = home().map_err(|error| (5, error))?;
+        match fs::metadata(state_dir(&home, workspace).join("probe-receipts")) {
+            Ok(_) => receipt = "latest",
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err((5, io_detail(&error))),
+        }
+    }
+    let roots = Roots { definition: definition.to_owned(), workspace: workspace.to_owned() };
+    let options = Options { policy: "local", target, mode, strict: true, probe: false, contract: "", receipt };
+    let (report, _) = inspect(&roots, options).map_err(|failure| (5, failure.message))?;
+    if report["ok"] == true {
+        return Ok(());
+    }
+    if print_findings {
+        print_report(&report);
+    }
+    Err(match report["overall_status"].as_str() {
+        Some("unknown") => (4, format!("strict launch requires fresh observation; run agentpack probe --agent {target} --strict-external")),
+        Some("error") => (5, "strict launch preflight operational failure; resolve findings before launch".into()),
+        _ => (3, "strict launch preflight failed; resolve findings before launch".into()),
+    })
+}
+
+fn print_report(report: &Value) {
+    let field = |key: &str| report[key].as_str().unwrap_or_default();
+    println!(
+        "preflight status={} mode={} policy={}",
+        field("overall_status"),
+        field("mode"),
+        field("policy")
+    );
+    println!(
+        "definition	{}
+workspace	{}
+lock_digest	{}",
+        field("definition_root"),
+        field("workspace_root"),
+        field("lock_digest")
+    );
+    if !field("target").is_empty() {
+        println!("target	{}", field("target"));
+    }
+    println!(
+        "packages	{} skill(s), {} plugin(s), {} shadowed",
+        report["skills"], report["plugins"], report["shadowed"]
+    );
+    if report["strict_external"] == true {
+        println!("strict_external	true");
+    }
+    for item in report["findings"].as_array().into_iter().flatten() {
+        let field = |key: &str| item[key].as_str().unwrap_or_default();
+        print!(
+            "{}	{}	{}",
+            field("severity"),
+            field("code"),
+            field("message")
+        );
+        for key in ["source", "target", "evidence", "remedy"] {
+            if !field(key).is_empty() {
+                print!("	{key}={}", field(key));
+            }
+        }
+        println!();
+    }
+}
+
 fn conclude(inv: &Invocation, report: &Value) -> Result<(), Failure> {
     if inv.flag("json") == "true" {
         write_report(report)?;
+    } else if inv.global("quiet") != "true" {
+        print_report(report);
     }
-    let field = |key: &str| report[key].as_str().unwrap_or_default();
-    if inv.flag("json") != "true" && inv.global("quiet") != "true" {
-        println!(
-            "preflight status={} mode={} policy={}",
-            field("overall_status"),
-            field("mode"),
-            field("policy")
-        );
-        println!(
-            "definition	{}
-workspace	{}
-lock_digest	{}",
-            field("definition_root"),
-            field("workspace_root"),
-            field("lock_digest")
-        );
-        if !field("target").is_empty() {
-            println!("target	{}", field("target"));
-        }
-        println!(
-            "packages	{} skill(s), {} plugin(s), {} shadowed",
-            report["skills"], report["plugins"], report["shadowed"]
-        );
-        if report["strict_external"] == true {
-            println!("strict_external	true");
-        }
-        for item in report["findings"].as_array().into_iter().flatten() {
-            let field = |key: &str| item[key].as_str().unwrap_or_default();
-            print!(
-                "{}	{}	{}",
-                field("severity"),
-                field("code"),
-                field("message")
-            );
-            for key in ["source", "target", "evidence", "remedy"] {
-                if !field(key).is_empty() {
-                    print!("	{key}={}", field(key));
-                }
-            }
-            println!();
-        }
-    }
-    match field("overall_status") {
+    match report["overall_status"].as_str().unwrap_or_default() {
         "ready" | "ready_with_warnings" => Ok(()),
         "violated" => Err(Failure::command(3, "preflight violated policy")),
         "unknown" => Err(Failure::command(4, "preflight required observation unknown")),

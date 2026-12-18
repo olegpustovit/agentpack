@@ -456,12 +456,14 @@ fn workspace_config(workspace: &Path) -> io::Result<(PathBuf, Vec<PathBuf>)> {
             .ok_or_else(unsupported_path)?,
     );
     let mut roots = vec![
-        workspace.join(".agents"),
         workspace.join("AGENTS.md"),
         workspace.join("CLAUDE.md"),
         home.join(".claude/skills"),
         home.join(".grok/skills"),
     ];
+    roots.extend([
+        "agents", "claude", "codex", "commands", "hooks", "rules", "skills", "mcp.json", "AGENTS.md", "CLAUDE.md",
+    ].map(|name| workspace.join(".agents").join(name)));
     for directory in [".claude", ".cursor"] {
         for name in [
             "settings.json",

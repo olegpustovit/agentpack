@@ -50,6 +50,9 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
             prepared.warm,
         );
     }
+    if let Some(code) = launch.strict_refusal(mode) {
+        return Ok(code);
+    }
     let root = prepared.root.join("opencode");
     command.envs(profile.environment(&mut library, &root, launch.yolo)?);
     let _signals = super::process::Signals::install()?;

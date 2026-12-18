@@ -59,6 +59,9 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
             prepared.warm,
         );
     }
+    if let Some(code) = launch.strict_refusal(mode) {
+        return Ok(code);
+    }
     let mut fields = vec![if launch.yolo {
         b"true".as_slice()
     } else {
