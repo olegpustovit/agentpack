@@ -1,0 +1,189 @@
+use super::super::{fs, recording, Duration, Replay};
+use super::replication::browser;
+use super::{await_state, db_value, gateway_db, mesh, peer_http, pin_home, seed_mesh_owner, serve, sql};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde_json::{json, Value};
+use std::io::Read;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::mpsc;
+
+fn git_env(command: &mut Command, path: &Path) {
+    command.env("PATH",path).env("GIT_CONFIG_GLOBAL","/dev/null").env("GIT_CONFIG_NOSYSTEM","1")
+        .env("GIT_AUTHOR_NAME","Test").env("GIT_AUTHOR_EMAIL","test@example.com")
+        .env("GIT_COMMITTER_NAME","Test").env("GIT_COMMITTER_EMAIL","test@example.com")
+        .env("GIT_AUTHOR_DATE","2025-01-01T00:00:00Z").env("GIT_COMMITTER_DATE","2025-01-01T00:00:00Z");
+}
+
+fn git_bin(replay: &Replay) -> PathBuf {
+    let bin = replay.root().join("git-bin");
+    fs::create_dir(&bin).unwrap();
+    std::os::unix::fs::symlink("/usr/bin/git",bin.join("git")).unwrap();
+    bin
+}
+
+fn git(replay: &Replay, bin: &Path, dir: &Path, args: &[&str]) -> String {
+    let mut isolated = replay.command();
+    git_env(&mut isolated,bin);
+    let mut git = Command::new(bin.join("git"));
+    git.env_clear().envs(isolated.get_envs().filter_map(|(name,value)|value.map(|v|(name,v))));
+    let output = git.current_dir(dir).args(args).output().unwrap();
+    assert!(output.status.success(), "git {args:?}: {}",String::from_utf8_lossy(&output.stderr));
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn verify_files(root: &Path, files: &Value) {
+    for (name, value) in files.as_object().unwrap() {
+        assert_eq!(fs::read_to_string(root.join(name)).unwrap(),value.as_str().unwrap());
+    }
+}
+
+#[test]
+fn recorded_gateway_move_destination() {
+    let name = "TestRustMoveGoParity";
+    let replay = Replay::new();
+    let Some(library) = pin_home(&replay.home, "db") else { return };
+    let mut db = gateway_db(&replay, &library);
+    seed_mesh_owner(&mut db);
+    sql(&mut db,"INSERT INTO registry_peers(node_id,mesh) VALUES('go-node',1)");
+    let offer = recording::<mesh::Exchange>(name,"to-rust.json").pop().unwrap();
+    let sequence = recording::<mesh::Exchange>(name,"to-go.json");
+    let mut pending = std::collections::VecDeque::from(sequence);
+    let want = recording::<Value>(name,"state.json").pop().unwrap();
+    let (send, receive) = mpsc::sync_channel(1);
+    let root = replay.root().canonicalize().unwrap();
+    let (peer, remote) = mesh::FakeServer::tcp(move |request| {
+        if !request.url().starts_with("/api/mesh/moves/") {
+            return mesh::discovery(request);
+        }
+        let exchange = pending.pop_front().unwrap();
+        if exchange.path.ends_with("/ready") {
+            exchange.respond_with(request,|body| {
+                let directory = Path::new(body["directory"].as_str().unwrap());
+                let worktree = Path::new(body["worktree_of"].as_str().unwrap());
+                assert!(directory.starts_with(&root) && worktree.starts_with(&root));
+                assert_eq!(body["folder_id"],format!("{:x}",fs::metadata(directory).unwrap().ino()));
+                verify_files(directory,&want["files"]);
+                body["directory"] = json!("$DESTINATION");
+                body["worktree_of"] = json!("$WORKTREE");
+                body["folder_id"] = json!("$FOLDER");
+            });
+            assert!(pending.is_empty());
+            send.send(()).unwrap();
+        } else {
+            exchange.respond(request);
+        }
+    });
+    let mesh = mesh::Mesh::new(remote);
+    let mut command = replay.command();
+    mesh.configure(&mut command);
+    git_env(&mut command,&git_bin(&replay));
+    command.args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
+    let (server,_) = serve(command);
+    mesh.ready();
+    let request = peer_http(&offer.method,&offer.path,json!(offer.request),&offer.input);
+    assert_eq!(request.request(mesh.inbound).status,offer.status);
+    receive.recv_timeout(Duration::from_secs(1)).unwrap();
+    drop((server,mesh,peer));
+    replay.check_budget(name);
+}
+
+#[test]
+fn recorded_gateway_move_source() {
+    replay_source("TestRustMoveSourceGoParity",false);
+}
+
+#[test]
+fn recorded_gateway_move_failure() {
+    replay_source("TestRustMoveFailureGoParity",true);
+}
+
+fn replay_source(name: &str, fail: bool) {
+    let replay = Replay::new();
+    let Some(library) = pin_home(&replay.home,"db") else { return };
+    let mut db = gateway_db(&replay,&library);
+    seed_mesh_owner(&mut db);
+    let bin = git_bin(&replay);
+    let checkout = replay.root().join("001");
+    fs::create_dir(&checkout).unwrap();
+    let checkout = checkout.canonicalize().unwrap();
+    git(&replay,&bin,&checkout,&["init","-q","-b","main"]);
+    fs::write(checkout.join("README.md"),"hello
+").unwrap();
+    fs::write(checkout.join(".gitignore"),".env
+secrets/
+node_modules/
+").unwrap();
+    git(&replay,&bin,&checkout,&["add","-A"]);
+    git(&replay,&bin,&checkout,&["commit","-q","-m","initial"]);
+    let want = recording::<Value>(name,"state.json").pop().unwrap();
+    for (file,value) in want["files"].as_object().unwrap() { fs::write(checkout.join(file),value.as_str().unwrap()).unwrap(); }
+    let id = "session-move2";
+    sql(&mut db,&format!(r#"INSERT INTO registry_peers(node_id,mesh) VALUES('go-node',1);
+        INSERT INTO sessions(id,node_id,directory,harness,transport,agent_session_id,started_by,ended_at) VALUES
+        ('{id}','rust-node','{}','claude','acp','native','{{"kind":"browser","incarnation":"mesh-owner","user":"owner@example.com"}}',1750000000000000000)"#,checkout.display()));
+    let received = recording::<mesh::Exchange>(name,"to-go.json").pop().unwrap();
+    let (offer_send, offer_seen) = mpsc::sync_channel(1);
+    let (peer,remote) = mesh::FakeServer::tcp(move |request| {
+        if request.url() == "/api/mesh/moves" {
+            received.respond(request);
+            offer_send.send(()).unwrap();
+        } else { mesh::discovery(request); }
+    });
+    let mesh = mesh::Mesh::new(remote);
+    let mut command = replay.command();
+    mesh.configure(&mut command);
+    git_env(&mut command,&bin);
+    command.args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
+    let (server,address) = serve(command);
+    browser("POST",&format!("/api/sessions/{id}/move"),r#"{"to":"go-node"}"#,address,200);
+    offer_seen.recv_timeout(Duration::from_secs(1)).unwrap();
+    mesh.ready();
+    let target = replay.root().join("destination");
+    fs::create_dir(&target).unwrap();
+    for exchange in recording::<mesh::Exchange>(name,"to-rust.json") {
+        let input = exchange.input.replace("$CHECKOUT",checkout.to_str().unwrap())
+            .replace("$DESTINATION",target.to_str().unwrap()).replace("$WORKTREE",target.to_str().unwrap());
+        let reply = peer_http(&exchange.method,&exchange.path,json!(exchange.request),&input).request(mesh.inbound);
+        assert_eq!(reply.status,exchange.status,"{}: {}",exchange.path,String::from_utf8_lossy(&reply.body));
+        if exchange.path.ends_with("?includes=1") {
+            let archive = tar::Archive::new(reply.body.as_slice());
+            let recorded = STANDARD.decode(&exchange.body_b64).unwrap();
+            let want_contents = included(tar::Archive::new(recorded.as_slice()));
+            assert_eq!(included(archive),want_contents);
+            for (file,data) in want_contents { fs::write(target.join(file),data).unwrap(); }
+        } else if exchange.path.ends_with("/bundle") {
+            let bundle = replay.root().join("received.bundle");
+            fs::write(&bundle,&reply.body).unwrap();
+            let reference = replay.root().join("recorded.bundle");
+            fs::write(&reference, STANDARD.decode(&exchange.body_b64).unwrap()).unwrap();
+            assert_eq!(git(&replay,&bin,&checkout,&["bundle","list-heads",bundle.to_str().unwrap()]),git(&replay,&bin,&checkout,&["bundle","list-heads",reference.to_str().unwrap()]));
+            git(&replay,&bin,&target,&["init","-q"]);
+            git(&replay,&bin,&target,&["fetch","-q",bundle.to_str().unwrap(),&format!("refs/agentpack/moves/{id}")]);
+            let pending = git(&replay,&bin,&target,&["show","FETCH_HEAD:pending"]);
+            fs::write(target.join("pending"),pending).unwrap();
+        } else {
+            assert_eq!(serde_json::from_slice::<Value>(&reply.body).unwrap(),serde_json::from_str::<Value>(&exchange.body).unwrap());
+        }
+    }
+    assert_eq!(db_value(&mut db,&format!("SELECT json_array(node_id,agent_session_id,worktree_of<>'',folder_id<>'') FROM sessions WHERE id='{id}'")),json!([want["node"],want["agent_session_id"],i64::from(!fail),i64::from(!fail)]));
+    if fail {
+        let notices = format!("SELECT json_group_array(code) FROM (SELECT json_extract(body,'$.payload.code') code FROM conversation_events WHERE session_id='{id}' AND kind='notice' ORDER BY seq)");
+        await_state(&mut db,&notices,&want["notices"]);
+    }
+    verify_files(if fail { &checkout } else { &target },&want["files"]);
+    drop((server,mesh,peer));
+    replay.check_budget(name);
+}
+
+fn included<R: Read>(mut archive: tar::Archive<R>) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    archive.entries().unwrap().map(|entry| {
+        let mut file = entry.unwrap();
+        let path = file.path().unwrap().into_owned();
+        assert_eq!(path,Path::new(".env"));
+        let mut data = Vec::new();
+        file.read_to_end(&mut data).unwrap();
+        (path,data)
+    }).collect()
+}
