@@ -39,6 +39,9 @@ func TestRustEventRelayGoParity(t *testing.T) {
 	reference := eventsGateway(nil, func(context.Context) ([]mesh.Node, error) {
 		return []mesh.Node{{ID: "go-node", Name: "go"}}, nil
 	}, func(context.Context, string) (*url.URL, error) { return url.Parse(fixture.URL) })
+	done := make(chan struct{})
+	reference.done = done
+	t.Cleanup(func() { close(done) })
 	changes, release := reference.subscribe()
 	t.Cleanup(release)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
