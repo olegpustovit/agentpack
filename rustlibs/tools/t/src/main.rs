@@ -154,14 +154,18 @@ impl TestHome {
                 command.env(key, value);
             }
         }
-        let paths: [(&str, OsString); 5] = [
+        let paths: [(&str, OsString); 8] = [
             ("HOME", home.clone().into()),
             ("USERPROFILE", home.clone().into()),
             ("APPDATA", home.join("AppData").join("Roaming").into()),
             ("LOCALAPPDATA", home.join("AppData").join("Local").into()),
             ("AGENTPACK_HOME", self.0.join("agentpack").into()),
+            ("AGENTPACK_TEST_HOME", self.0.join("agentpack").into()),
+            ("TS_SOCKET", self.0.join("no-tailscale.sock").into()),
+            ("AGENTPACK_ACTIVE_PROBES", "0".into()),
         ];
         command.envs(paths);
+        command.env_remove("AGENTPACK_TEST_ALLOW_DETACHED_GATEWAY");
         for key in AGENT_HOME_VARIABLES.into_iter().chain(GIT_LOCAL_VARIABLES) {
             command.env_remove(key);
         }
@@ -321,6 +325,12 @@ mod tests {
             value("AGENTPACK_HOME"),
             Some(Some(root.join("agentpack").as_os_str()))
         );
+        assert_eq!(value("AGENTPACK_TEST_HOME"), value("AGENTPACK_HOME"));
+        assert_eq!(
+            value("TS_SOCKET"),
+            Some(Some(root.join("no-tailscale.sock").as_os_str()))
+        );
+        assert_eq!(value("AGENTPACK_ACTIVE_PROBES"), Some(Some("0".as_ref())));
         assert_eq!(value("CLAUDE_CONFIG_DIR"), Some(None));
         assert_eq!(value("OPENCODE_DATA_DIR"), Some(None));
         assert_eq!(value("GIT_DIR"), Some(None));

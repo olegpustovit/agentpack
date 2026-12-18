@@ -22,6 +22,7 @@ import (
 )
 
 func TestCompiledCLISharedTerminalSurvivesGatewayAndRestart(t *testing.T) {
+	t.Setenv("AGENTPACK_TEST_ALLOW_DETACHED_GATEWAY", "1")
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

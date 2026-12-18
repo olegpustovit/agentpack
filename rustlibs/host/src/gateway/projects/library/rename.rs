@@ -86,7 +86,10 @@ fn name(db: &mut Handle, pack: &[u8], project: &str, id: &str) -> Result<String,
         .unwrap_or_else(|| id.to_owned()))
 }
 
-pub(super) fn agentpack(db: &mut Handle, id: &str) -> Result<Agentpack, Failure> {
+pub(in crate::gateway::projects) fn agentpack(
+    db: &mut Handle,
+    id: &str,
+) -> Result<Agentpack, Failure> {
     if !valid_id(id) {
         return Err(MISSING);
     }

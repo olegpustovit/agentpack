@@ -247,6 +247,60 @@ impl TryFrom<Manifest> for Config {
     }
 }
 
+pub(super) fn replace_config(
+    document: &mut toml_edit::DocumentMut,
+    config: Config,
+) -> Result<(), Failure> {
+    const REFUSED: Failure = (409, "Cannot update project app manifest");
+    let updated = Manifest {
+        apps: config.apps,
+        env: config
+            .env
+            .into_iter()
+            .map(|(name, entry)| {
+                let value = match entry.value {
+                    Some(value) => ManifestEntry::Plain(value),
+                    None => ManifestEntry::Vault(VaultEntry {
+                        secret: true,
+                        optional: entry.optional,
+                    }),
+                };
+                (name, value)
+            })
+            .collect(),
+    };
+    let mut replacement = toml_edit::ser::to_document(&updated).map_err(|_| REFUSED)?;
+    for (key, empty) in [
+        ("env", updated.env.is_empty()),
+        ("apps", updated.apps.is_empty()),
+    ] {
+        document.remove(key);
+        if !empty {
+            document.insert(key, replacement.remove(key).ok_or(REFUSED)?);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn parse_config(bytes: &[u8]) -> Result<Config, Failure> {
+    toml_edit::de::from_slice::<Manifest>(bytes)
+        .map_err(|_| BAD_MANIFEST)?
+        .try_into()
+}
+
+pub(super) fn stored_config(db: &mut Handle, key: &str) -> Result<Config, Failure> {
+    let config = scalar(
+        db,
+        b"SELECT spec FROM project_app_configs WHERE project_key=?",
+        &[&text_param(key)],
+    )?
+    .map(|body| serde_json::from_str::<Config>(&body).map_err(|_| BAD_CONFIG))
+    .transpose()?
+    .unwrap_or_default();
+    config.validate().map_err(|_| BAD_CONFIG)?;
+    Ok(config)
+}
+
 #[derive(Default)]
 pub(super) struct AppProject {
     pub key: String,
@@ -284,9 +338,7 @@ impl AppProject {
     pub(super) fn config(&self, db: &mut Handle) -> Result<(&'static str, Config), Failure> {
         if let Some(path) = &self.manifest {
             let data = checkout::metadata(path, 8 << 20).map_err(|_| BAD_MANIFEST)?;
-            let manifest =
-                toml_edit::de::from_slice::<Manifest>(&data).map_err(|_| BAD_MANIFEST)?;
-            return Ok(("repo", manifest.try_into()?));
+            return Ok(("repo", parse_config(&data)?));
         }
         let param = text_param(&self.key);
         let source = if scalar(
@@ -302,17 +354,7 @@ impl AppProject {
         } else {
             "folded"
         };
-        let config = scalar(
-            db,
-            b"SELECT spec FROM project_app_configs WHERE project_key=?",
-            &[&param],
-        )
-        .map_err(|_| BAD_CONFIG)?
-        .map(|body| serde_json::from_str::<Config>(&body).map_err(|_| BAD_CONFIG))
-        .transpose()?
-        .unwrap_or_default();
-        config.validate().map_err(|_| BAD_CONFIG)?;
-        Ok((source, config))
+        Ok((source, stored_config(db, &self.key)?))
     }
 
     pub(super) fn edit(
@@ -372,33 +414,7 @@ impl AppProject {
         if serde_json::to_vec(&config).map_err(|_| REFUSED)? == before {
             return Ok(());
         }
-        let updated = Manifest {
-            apps: config.apps,
-            env: config
-                .env
-                .into_iter()
-                .map(|(name, entry)| {
-                    let value = match entry.value {
-                        Some(value) => ManifestEntry::Plain(value),
-                        None => ManifestEntry::Vault(VaultEntry {
-                            secret: true,
-                            optional: entry.optional,
-                        }),
-                    };
-                    (name, value)
-                })
-                .collect(),
-        };
-        let mut replacement = toml_edit::ser::to_document(&updated).map_err(|_| REFUSED)?;
-        for (key, empty) in [
-            ("env", updated.env.is_empty()),
-            ("apps", updated.apps.is_empty()),
-        ] {
-            document.remove(key);
-            if !empty {
-                document.insert(key, replacement.remove(key).ok_or(REFUSED)?);
-            }
-        }
+        replace_config(&mut document, config)?;
         let mut temporary = tempfile::NamedTempFile::new_in(root).map_err(|_| REFUSED)?;
         let permissions = fs::symlink_metadata(path)
             .map_err(|_| REFUSED)?

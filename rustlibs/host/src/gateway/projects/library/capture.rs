@@ -11,31 +11,38 @@ pub(in crate::gateway::projects) struct Input {
     pub label: String,
     pub mode: String,
     pub auto_capture: bool,
+    #[serde(skip)]
+    pub parent_revision: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
 pub(in crate::gateway::projects) struct Revision {
     pub id: String,
-    schema: u8,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(super) schema: u8,
     pub agentpack_id: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    parent_ids: Vec<String>,
+    pub(super) parent_ids: Vec<String>,
     pub manifest: String,
     pub lock: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    package_ids: Vec<String>,
+    pub(super) package_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    source_node: String,
+    pub(super) source_node: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    project: String,
+    pub(super) project: String,
     #[serde(serialize_with = "time")]
-    created_at: DateTime<Utc>,
+    pub(super) created_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    label: String,
+    pub(super) label: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    mode: String,
+    pub mode: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub needs_local_configuration: bool,
+}
+
+fn is_zero(number: &u8) -> bool {
+    *number == 0
 }
 
 #[derive(Serialize)]
@@ -137,10 +144,18 @@ pub(in crate::gateway::projects) fn capture(
             }
             Err(error) => return Err(error),
         };
-        if pack.heads.len() > 1 {
-            return Err((400, "resolve the Library heads before capturing the pack"));
-        }
-        if let Some(head) = pack.heads.first() {
+        let parent_ids = if let Some(parent) = &input.parent_revision {
+            if !pack.revisions.contains(parent) {
+                return Err(MISSING);
+            }
+            vec![parent.clone()]
+        } else {
+            if pack.heads.len() > 1 {
+                return Err((400, "resolve the Library heads before capturing the pack"));
+            }
+            pack.heads.clone()
+        };
+        for head in &pack.heads {
             let known = revision(db, head)?;
             if known.mode == input.mode
                 && same_document(&known.manifest, &manifest)
@@ -164,7 +179,7 @@ pub(in crate::gateway::projects) fn capture(
             id: String::new(),
             schema: 1,
             agentpack_id: id.clone(),
-            parent_ids: pack.heads.clone(),
+            parent_ids: parent_ids.clone(),
             manifest,
             lock,
             package_ids,
@@ -181,7 +196,9 @@ pub(in crate::gateway::projects) fn capture(
             rename::write_name(db, &pack, &node, created_at)?;
         }
         pack.revisions.push(revision.id.clone());
-        pack.heads = vec![revision.id.clone()];
+        pack.heads.retain(|head| !parent_ids.contains(head));
+        pack.heads.push(revision.id.clone());
+        pack.heads.sort_unstable();
         rename::write_metadata(db, &pack)?;
         publish_fold(db, folded_key, definition, &pack, &revision.id)?;
         Ok(Captured {
@@ -191,7 +208,10 @@ pub(in crate::gateway::projects) fn capture(
     })
 }
 
-fn revision(db: &mut Handle, id: &str) -> Result<Revision, Failure> {
+pub(in crate::gateway::projects) fn revision(
+    db: &mut Handle,
+    id: &str,
+) -> Result<Revision, Failure> {
     let body = scalar(
         db,
         b"SELECT body FROM registry_objects WHERE digest=?",
@@ -207,7 +227,7 @@ fn revision(db: &mut Handle, id: &str) -> Result<Revision, Failure> {
     Ok(revision)
 }
 
-fn same_document(a: &str, b: &str) -> bool {
+pub(in crate::gateway::projects) fn same_document(a: &str, b: &str) -> bool {
     let left = toml_edit::de::from_str::<Value>(a);
     let right = toml_edit::de::from_str::<Value>(b);
     matches!((left, right), (Ok(a), Ok(b)) if a == b)
@@ -237,7 +257,7 @@ pub(super) fn store_object(db: &mut Handle, body: String) -> Result<String, Fail
     Ok(id)
 }
 
-fn put_bindings(
+pub(super) fn put_bindings(
     db: &mut Handle,
     id: &str,
     bindings: &BTreeMap<String, String>,

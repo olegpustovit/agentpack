@@ -11,6 +11,7 @@ use crate::libraries::{self, Handle};
 
 const OP_LAUNCH: u32 = 8;
 const OP_STAGE_COMPANION: u32 = 11;
+const OP_STAGE_MCP: u32 = 12;
 const WORKSPACE_BUNDLE: &str = ".agents/plugins/agentpack-bundle";
 const MARKER: &str = ".agentpack-overlay";
 const MANIFEST: &str = "agy-overlay.manifest";
@@ -72,10 +73,7 @@ pub(super) fn prepare(
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .ok_or("cannot find the user home")?;
-    let inherited = [
-        home.join(".gemini/settings.json"),
-        home.join(".gemini/GEMINI.md"),
-    ];
+    let inherited = config_inputs(&home);
     let overlay = workspace.join(WORKSPACE_BUNDLE);
     crate::pm::frozen::prepare_agy(
         definition,
@@ -84,12 +82,58 @@ pub(super) fn prepare(
         strict_external,
         &inherited,
         |bundle, state| verify_overlay(bundle, &overlay, state),
-        |bundle, state| {
+        |bundle, state, mcp| {
             write_companions(library, bundle)?;
+            if let Some(mcp) = mcp {
+                stage_mcp(library, bundle, mcp)?;
+            }
             Overlay::install(bundle, &overlay, workspace, state)
         },
         Overlay::commit,
     )
+}
+
+pub(super) fn config_inputs(home: &Path) -> [PathBuf; 2] {
+    [home.join(".gemini/settings.json"), home.join(".gemini/GEMINI.md")]
+}
+
+fn stage_mcp(library: &mut Handle, bundle: &Path, mcp: &serde_json::Value) -> Result<(), String> {
+    let Some(entries) = mcp.get("servers").and_then(serde_json::Value::as_object) else {
+        return Ok(());
+    };
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let mut tokens = Vec::new();
+    let mut code = std::collections::BTreeMap::new();
+    for (name, server) in entries {
+        let config = super::mcp::local_server(name, server)?;
+        let disabled = super::mcp::disabled(mcp, name, server);
+        let args = (!config.args.is_empty()).then(|| serde_json::json!(config.args));
+        let vars = (!config.env.is_empty()).then(|| serde_json::json!(config.env));
+        for value in [
+            Some(serde_json::json!(name)),
+            args,
+            Some(serde_json::json!(config.command)),
+            config.cwd.as_ref().map(|cwd| serde_json::json!(cwd)),
+            disabled.map(|disabled| serde_json::json!(disabled)),
+            vars,
+        ] {
+            let token = value.as_ref().map(serde_json::to_string_pretty).transpose()
+                .map_err(|_| "encode Antigravity MCP config")?.unwrap_or_default();
+            tokens.push(crate::pm::go_json_escapes(&token));
+        }
+        if disabled != Some(true) {
+            code.insert(name, config);
+        }
+    }
+    let input = tokens.iter().map(|token| token.as_bytes()).collect::<Vec<_>>();
+    let (status, [data]) = library.invoke(OP_STAGE_MCP, &input, 1 << 20)?;
+    let data = data.strip_prefix(b"plan\0").filter(|_| status == ap_abi::ERR_OK)
+        .ok_or("invalid Antigravity MCP staging response")?;
+    super::files::write_private(&bundle.join("mcp_config.json"), data)?;
+    let stage = bundle.parent().and_then(Path::parent).ok_or("missing Antigravity staging generation")?;
+    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "agy", code)
 }
 
 pub(super) fn write_companions(library: &mut Handle, root: &Path) -> Result<(), String> {

@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -151,6 +153,27 @@ func WriteSharingConfig(store *state.Store, config SharingConfig) error {
 var Tailscale local.Client
 var tailnetStatusRequests singleflight.Group
 
+// LocalAPI pins explicitly configured sockets and bypasses macOS app port and token discovery.
+func LocalAPI() *local.Client {
+	socket := os.Getenv("TS_SOCKET")
+	if home := os.Getenv("AGENTPACK_TEST_HOME"); socket == "" && home != "" {
+		socket = filepath.Join(home, "no-tailscale.sock")
+	}
+	if socket == "" {
+		return &Tailscale
+	}
+	if Tailscale.Socket != "" {
+		socket = Tailscale.Socket
+	}
+	return &local.Client{
+		Socket:        socket,
+		UseSocketOnly: true,
+		OmitAuth:      true,
+		Dial:          Tailscale.Dial,
+		Transport:     Tailscale.Transport,
+	}
+}
+
 const tailscaleTimeout = 3 * time.Second
 
 func Snapshot(ctx context.Context) (Status, error) {
@@ -168,7 +191,7 @@ func Snapshot(ctx context.Context) (Status, error) {
 func readSnapshot(ctx context.Context) (Status, error) {
 	ctx, cancel := context.WithTimeout(ctx, tailscaleTimeout)
 	defer cancel()
-	raw, err := Tailscale.Status(ctx)
+	raw, err := LocalAPI().Status(ctx)
 	if err != nil {
 		return Status{}, fmt.Errorf("Tailscale is unavailable: %w", err)
 	}
@@ -262,7 +285,7 @@ func (c *Cache) Whois(ctx context.Context, address netip.Addr) (Identity, error)
 func whois(ctx context.Context, address netip.Addr) (Identity, error) {
 	ctx, cancel := context.WithTimeout(ctx, tailscaleTimeout)
 	defer cancel()
-	raw, err := Tailscale.WhoIs(ctx, address.String())
+	raw, err := LocalAPI().WhoIs(ctx, address.String())
 	if err != nil {
 		return Identity{}, err
 	}
