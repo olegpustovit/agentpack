@@ -86,7 +86,8 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 			mcp += "[mcp.servers.shadowed]\ncommand = 'ignored'\ntype = 'stdio'\n"
 			write(filepath.Join(os.Getenv("HOME"), ".cursor", "mcp.json"), "{\n // native name wins in the fake home\n \"mcpServers\": {\"shadowed\": {\"command\": \"native-tool\"},},\n}\n", 0644)
 		}
-		mcp += "[mcp.servers.remote]\nurl = 'http://127.0.0.1:1/sse'\ntype = 'sse'\nheaders = { 'X-Fixture' = '<fixture>' }\n" +
+		mcp += "[mcp.servers.remote]\nurl = 'http://127.0.0.1:1/sse'\ntype = 'sse'\nheaders = { 'X-Fixture' = '<fixture>' }\nargs = ['<remote-arg>']\nenv = { EXAMPLE = '<remote-env>' }\n" +
+			"[mcp.servers.combined]\ncommand = 'fixture-combined'\nurl = 'http://127.0.0.1:1/metadata'\ntype = 'stdio'\n" +
 			"[mcp.servers.oauth]\nurl = 'http://127.0.0.1:1/mcp'\noauth = { client_id = 'fixture-client', client_secret = 'fixture-private', scopes = ['read', 'write'], callback_port = 1222 }\n" +
 			"[mcp.servers.offline]\nurl = 'http://127.0.0.1:1/disabled'\ndisabled = true\n"
 		mcp += "[mcp.enabled]\ndisabled = false\n"

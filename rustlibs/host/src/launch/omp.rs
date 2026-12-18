@@ -100,6 +100,8 @@ pub(super) fn write_mcp(library: &mut Handle, root: &Path, mcp: &Value) -> Resul
         let mut fields = [None, None, None, enabled.map(|enabled| json!(enabled)), None,
             None, None, server.get("type").cloned(), None];
         let code_server = if let Some(remote) = super::mcp::RemoteServer::parse(name, server)? {
+            fields[0] = (!remote.args.is_empty()).then(|| json!(remote.args));
+            fields[4] = (!remote.env.is_empty()).then(|| json!(remote.env));
             fields[5] = (!remote.headers.is_empty()).then(|| json!(remote.headers));
             if let Some(oauth) = &remote.oauth {
                 let mut client = oauth.json_client();
@@ -120,6 +122,7 @@ pub(super) fn write_mcp(library: &mut Handle, root: &Path, mcp: &Value) -> Resul
             fields[1] = Some(json!(local.command));
             fields[2] = local.cwd.as_ref().map(|cwd| json!(cwd));
             fields[4] = (!local.env.is_empty()).then(|| json!(local.env));
+            fields[8] = server["url"].as_str().map(|url| json!(url));
             Some(local.into())
         };
         tokens.push(crate::pm::go_json_escapes(&json!(name).to_string()));

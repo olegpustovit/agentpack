@@ -52,12 +52,8 @@ pub(super) fn disabled(mcp: &serde_json::Value, name: &str, server: &serde_json:
 
 #[cfg(unix)]
 pub(super) fn local_server(name: &str, server: &serde_json::Value) -> Result<LocalServer, String> {
-    if server.get("url").is_some()
-        || server.get("oauth").is_some()
-        || server["credential"].as_str().is_some_and(|credential| !credential.is_empty())
-        || server.get("type").is_some_and(|kind| kind != "stdio")
-    {
-        return Err(format!("MCP server {name:?} requires an unsupported connection or transport"));
+    if server["credential"].as_str().is_some_and(|credential| !credential.is_empty()) {
+        return Err(format!("MCP server {name:?} requires an unresolved credential"));
     }
     let config: LocalServer = serde_json::from_value(server.clone())
         .map_err(|_| format!("invalid MCP command configuration for {name:?}"))?;
@@ -107,6 +103,10 @@ pub(super) struct RemoteServer {
     pub(super) url: String,
     #[serde(rename = "type")]
     pub(super) kind: Option<String>,
+    #[serde(default)]
+    pub(super) args: Vec<String>,
+    #[serde(default)]
+    pub(super) env: BTreeMap<String, String>,
     #[serde(default)]
     pub(super) headers: BTreeMap<String, String>,
     pub(super) oauth: Option<OAuth>,
@@ -159,7 +159,7 @@ pub(super) fn warn_unsupported(agent: &str, name: &str, settings: &[(bool, &str)
 #[cfg(unix)]
 impl RemoteServer {
     pub(super) fn parse(name: &str, value: &serde_json::Value) -> Result<Option<Self>, String> {
-        if value.get("url").is_none() || value.get("command").is_some() {
+        if value["url"].as_str().is_none() || value["command"].as_str().is_some() {
             return Ok(None);
         }
         if value["credential"].as_str().is_some_and(|id| !id.is_empty()) {
