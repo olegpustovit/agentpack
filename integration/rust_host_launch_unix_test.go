@@ -227,7 +227,6 @@ func testRustClaudeLaunchGoParity(t *testing.T, mode string, directMCP, external
 	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
 	t.Setenv("AGENTPACK_DOT_AGENTS", "")
 	t.Setenv("AGENTPACK_KEEP_ATTRIBUTION", "")
-	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	t.Setenv("AGENTPACK_FULL_VERIFY", "")
 	t.Setenv("AGENTPACK_SESSION_WORKER", "")
 	fake := filepath.Join(t.TempDir(), "claude")
@@ -723,7 +722,6 @@ func testRustMCPStagingGoParity(t *testing.T, scoped bool) {
 		t.Fatal(err)
 	}
 	t.Setenv("AGENTPACK_HOME", filepath.Join(root, "agentpack"))
-	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	t.Setenv("AGENTPACK_SESSION_WORKER", "")
 	t.Setenv("AGENTPACK_DOT_AGENTS", "")
 	write := func(path, contents string, mode os.FileMode) {

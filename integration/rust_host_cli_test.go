@@ -47,6 +47,9 @@ var parityHomeDirs = []string{
 
 func isolateParityHomes(t *testing.T, root string) func(*testing.T) {
 	t.Helper()
+	if library := os.Getenv("AGENTPACK_RUST_PM"); library != "" && os.Getenv("AGENTPACK_LIB_PM") == "" {
+		t.Setenv("AGENTPACK_LIB_PM", library)
+	}
 	canonical := func(t *testing.T, path string) string {
 		t.Helper()
 		resolved, err := filepath.EvalSymlinks(path)
@@ -130,7 +133,6 @@ func TestRustCLIGoParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	goHost := CompiledGoCLI(t)
-	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	t.Setenv("NO_COLOR", "1")
 	t.Setenv("__FANG_TEST_WIDTH", "120")
 	workspace := filepath.Join(root, "project")

@@ -212,16 +212,7 @@ func BenchmarkArchivePackagePrefix(b *testing.B) {
 	files["repo/project/SKILL.md"] = "# Skill"
 	archive := materializeTarball(b, files)
 	const blob = "project/docs/guide-0000.md"
-	b.Run("inventory", func(b *testing.B) {
-		b.ReportAllocs()
-		for range b.N {
-			paths, err := githubsource.CollectRepoRelativePaths(bytes.NewReader(archive))
-			got, ok := githubsource.ChoosePackagePrefix(paths, blob, RepoDirIsPackageRoot)
-			if err != nil || got != "project" || !ok {
-				b.Fatalf("inventory package prefix = %q, %t, %v", got, ok, err)
-			}
-		}
-	})
+
 	b.Run("stream", func(b *testing.B) {
 		b.ReportAllocs()
 		for range b.N {

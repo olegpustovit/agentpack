@@ -135,37 +135,6 @@ func archiveEntryFlags(header *tar.Header) byte {
 	return flags
 }
 
-// LinkStaysInside reports whether a symbolic link at relative (inside the
-// extracted tree) may be created as written. The target must be a clean
-// relative path — any ".." only at its start — that still lies inside the
-// tree, so that following it, however links are chained, cannot leave the
-// tree. Every other link (absolute, or reaching a part of the repository
-// that is not extracted) is written as an empty file, as before.
-func LinkStaysInside(relative, target string) bool {
-	if target == "" || strings.ContainsRune(target, '\\') || strings.ContainsRune(target, 0) || path.IsAbs(target) || filepath.VolumeName(target) != "" {
-		return false
-	}
-	if parent, ok := archiveLinkParent(relative); ok {
-		if allowed, checked := native.ArchiveLink(parent, target); checked {
-			return allowed
-		}
-	}
-	clean := path.Clean(target)
-	if trimmed := strings.TrimRight(target, "/"); trimmed != clean && trimmed != "./"+clean {
-		return false
-	}
-	resolved := path.Join(path.Dir(relative), clean)
-	return resolved != ".." && !strings.HasPrefix(resolved, "../")
-}
-
-func archiveLinkParent(relative string) (string, bool) {
-	parent := path.Dir(relative)
-	if parent == "." {
-		return "", true
-	}
-	return parent, !path.IsAbs(parent) && parent != ".." && !strings.HasPrefix(parent, "../")
-}
-
 func belowLink(links map[string]bool, relative string) bool {
 	for current := path.Dir(relative); current != "." && current != "/"; current = path.Dir(current) {
 		if links[current] {
@@ -182,20 +151,6 @@ func PathLooksLikeFile(inRepoPath string) bool {
 
 func ParentDirInRepo(inRepoPath string) string {
 	return cleanRepoParent(path.Dir(strings.Trim(inRepoPath, "/")))
-}
-
-func ChoosePackagePrefix(paths map[string]struct{}, blobPath string, packageRoot func(map[string]struct{}, string) bool) (string, bool) {
-	current := path.Dir(strings.Trim(blobPath, "/"))
-	for current != "." && current != "/" {
-		if packageRoot(paths, current) {
-			return current, true
-		}
-		current = path.Dir(current)
-	}
-	if packageRoot(paths, "") {
-		return "", true
-	}
-	return "", false
 }
 
 func tarReader(input io.Reader) (*tar.Reader, error) {

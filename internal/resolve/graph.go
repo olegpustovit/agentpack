@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 
@@ -142,7 +141,10 @@ func (resolver Resolver) Resolve(ctx context.Context, projectRoot string, projec
 	for len(queue) != 0 {
 		// Each wave fetches its modules in parallel; their dependencies are
 		// then read in queue order, so the result does not depend on timing.
-		wave := resolveWave(queue, resolved)
+		wave, err := resolveWave(queue, resolved)
+		if err != nil {
+			return lockfile.PackLock{}, err
+		}
 		queue = queue[:0]
 		fetched := make([]lockfile.Package, len(wave))
 		group, groupCtx := errgroup.WithContext(fetchCtx)
@@ -204,7 +206,11 @@ func (resolver Resolver) Resolve(ctx context.Context, projectRoot string, projec
 				}
 				merged[child] = current
 				pinned, done := resolved[child]
-				switch resolveEdge(queued[child], done, wasExact, current.Exact, pinned.Commit) {
+				action, err := resolveEdge(queued[child], done, wasExact, current.Exact, pinned.Commit)
+				if err != nil {
+					return lockfile.PackLock{}, fmt.Errorf("resolve dependency %s: %w", child, err)
+				}
+				switch action {
 				case native.ResolveConflict:
 					return lockfile.PackLock{}, fmt.Errorf("transitive dependency %q must be at commit %s (required by %s), but is already pinned at %s", child, current.Exact, module, pinned.Commit)
 				case native.ResolveRepin:
@@ -228,7 +234,7 @@ func (resolver Resolver) Resolve(ctx context.Context, projectRoot string, projec
 	return lock, nil
 }
 
-func resolveEdge(queued, resolved, wasExact bool, exact, commit string) native.ResolveEdgeAction {
+func resolveEdge(queued, resolved, wasExact bool, exact, commit string) (native.ResolveEdgeAction, error) {
 	var flags byte
 	if queued {
 		flags |= native.ResolveWasQueued
@@ -239,26 +245,14 @@ func resolveEdge(queued, resolved, wasExact bool, exact, commit string) native.R
 	if wasExact {
 		flags |= native.ResolveWasExact
 	}
-	if action, ok := native.ResolveEdge(flags, exact, commit); ok {
-		return action
+	action, ok := native.ResolveEdge(flags, exact, commit)
+	if !ok {
+		return native.ResolveKeep, fmt.Errorf("libap_pm could not check the dependency pin")
 	}
-	if resolved {
-		if exact == "" || exact == commit {
-			return native.ResolveKeep
-		}
-		if wasExact {
-			return native.ResolveConflict
-		}
-		return native.ResolveRepin
-	}
-	if !queued {
-		return native.ResolveEnqueue
-	}
-	return native.ResolveKeep
+	return action, nil
 }
 
-func resolveWave(queue []ModuleID, resolved map[ModuleID]lockfile.Package) []ModuleID {
-	var pending strings.Builder
+func resolveWave(queue []ModuleID, resolved map[ModuleID]lockfile.Package) ([]ModuleID, error) {
 	wave := make([]ModuleID, 0, len(queue))
 	for _, module := range queue {
 		if _, done := resolved[module]; !done {
@@ -266,32 +260,23 @@ func resolveWave(queue []ModuleID, resolved map[ModuleID]lockfile.Package) []Mod
 		}
 	}
 	if len(wave) < 2 {
-		return wave
+		return wave, nil
 	}
-	for _, module := range wave {
-		if strings.ContainsRune(string(module), 0) {
-			pending.Reset()
-			break
-		}
-		pending.WriteString(string(module))
-		pending.WriteByte(0)
-	}
-	if pending.Len() != 0 {
-		if modules, ok := native.ResolveWave(pending.String()); ok {
-			wave = wave[:0]
-			for _, module := range modules {
-				wave = append(wave, ModuleID(module))
+	modules, ok := native.ResolveWave(func(yield func(string) bool) {
+		for _, module := range wave {
+			if !yield(string(module)) {
+				return
 			}
-			return wave
 		}
+	})
+	if !ok {
+		return nil, fmt.Errorf("resolve dependencies: libap_pm could not plan the pending modules")
 	}
-	unique := wave[:0]
-	for _, module := range wave {
-		if !slices.Contains(unique, module) {
-			unique = append(unique, module)
-		}
+	wave = wave[:0]
+	for _, module := range modules {
+		wave = append(wave, ModuleID(module))
 	}
-	return unique
+	return wave, nil
 }
 
 // settleContentHash decides the content hash of a materialized package. A hash

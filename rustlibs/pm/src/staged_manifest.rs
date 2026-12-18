@@ -104,6 +104,7 @@ impl Manifest {
                     .next()
                     .and_then(crate::path_bytes)
                     .ok_or(io::ErrorKind::InvalidInput)?;
+                let root: &Path = root.as_ref();
                 if target <= previous || !root.is_absolute() {
                     return Err(io::ErrorKind::InvalidInput.into());
                 }

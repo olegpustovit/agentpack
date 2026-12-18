@@ -73,27 +73,6 @@ func IsPackageRoot(root string) bool {
 		hasMarketplaceManifest(root)
 }
 
-func RepoDirIsPackageRoot(relativePaths map[string]struct{}, directory string) bool {
-	directory = strings.Trim(strings.ReplaceAll(directory, "\\", "/"), "/")
-	join := func(leaf string) string {
-		leaf = strings.ReplaceAll(leaf, "\\", "/")
-		if directory == "" {
-			return leaf
-		}
-		return directory + "/" + leaf
-	}
-	for _, leaf := range []string{
-		".claude-plugin/plugin.json", ".cursor-plugin/plugin.json", ".codex-plugin/plugin.json", ".omp-plugin/plugin.json",
-		"SKILL.md", paths.ManifestName,
-		".claude-plugin/marketplace.json", ".cursor-plugin/marketplace.json", ".agents/plugins/marketplace.json", ".omp-plugin/marketplace.json",
-	} {
-		if _, exists := relativePaths[join(leaf)]; exists {
-			return true
-		}
-	}
-	return false
-}
-
 func EnsurePlugin(root string) error {
 	if !HasPluginManifest(root) {
 		return fmt.Errorf("missing plugin manifest in %s", root)

@@ -73,6 +73,47 @@ published SHA-256
 | CodexSetup/warm | 395008, 287080, 311978, 265405, 282501 | 250594, 271156, 276919, 274619, 288055 |
 | CodexSetup/warm-packages | 8479727, 8034102, 7990325, 9151265, 9170994 | 9352595, 7934581, 9196174, 9799980, 9738008 |
 
+### With PM 0.1.9 linked inventory
+
+Five alternating pairs compared release revisions `e4cacde4` and `52d7cdbe`
+on the same Linux ARM64 reference. Both used the same Codex 0.1.2 library,
+the 32 MiB history fixture, tmpfs, and 40 iterations per sample. The candidate
+Linux ARM64 PM library matched the published SHA-256
+`534467bbe62831af36dc6ef86dcc632ee088484dfe185c97e5c22cc34ed0a5f9`.
+
+| Benchmark | PM 0.1.8 median (ms) | PM 0.1.9 median (ms) | Budget (ms) |
+| --- | ---: | ---: | ---: |
+| `BenchmarkMaterializationHome` | 0.484 | 0.446 | <1 |
+| `BenchmarkCodexSetup/cold` | 5.828 | 5.019 | <20 |
+| `BenchmarkCodexSetup/warm` | 0.313 | 0.286 | <1 |
+
+| Benchmark | PM 0.1.8 samples (ns/op) | PM 0.1.9 samples (ns/op) |
+| --- | --- | --- |
+| MaterializationHome | 745030, 485642, 483824, 478259, 453629 | 418019, 424201, 445886, 474014, 453138 |
+| CodexSetup/cold | 6404063, 5828309, 5383562, 5991821, 5789014 | 5785401, 5405596, 5018900, 4628948, 4680472 |
+| CodexSetup/warm | 464266, 274918, 411677, 266941, 313092 | 265418, 276706, 314275, 296185, 286325 |
+
+
+### With PM 0.1.11 and the Go fallback removed
+
+Five alternating pairs compared the PM 0.1.10 release build at `6328f9a0`
+with the Go cutover at `5d48e58c` on Linux ARM64 Colima (glibc 2.39).
+Both used the 32 MiB history fixture, tmpfs, Codex 0.1.2, and 40 iterations
+per sample. The cutover PM asset matched the published Linux ARM64 file
+with SHA-256 `82c580c0ea845327f6a92c7b196025be31936e20121b844d113a5f7092bed3ce`.
+
+| Benchmark | PM 0.1.10 median (ms) | Cutover median (ms) | Budget (ms) |
+| --- | ---: | ---: | ---: |
+| `BenchmarkMaterializationHome` | 0.583 | 0.532 | <1 |
+| `BenchmarkCodexSetup/cold` | 8.043 | 7.841 | <20 |
+| `BenchmarkCodexSetup/warm` | 0.349 | 0.313 | <1 |
+
+| Benchmark | PM 0.1.10 samples (ns/op) | Cutover samples (ns/op) |
+| --- | --- | --- |
+| MaterializationHome | 1485341, 804990, 560889, 582738, 507992 | 801079, 642657, 515038, 532017, 503409 |
+| CodexSetup/cold | 13401016, 8042800, 8295807, 7527367, 6654288 | 15727429, 9716250, 7840760, 7238669, 7115201 |
+| CodexSetup/warm | 1670214, 335955, 414906, 334905, 348584 | 382718, 381667, 313440, 291119, 264114 |
+
 ## Phase 7 strict-launch preflight (2026-12-18)
 
 Five alternating pairs compared `147a3f49` and `d028ae93` on the shared Apple

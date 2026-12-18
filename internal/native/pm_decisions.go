@@ -1,5 +1,32 @@
 package native
 
+import (
+	"encoding/json"
+	"fmt"
+)
+
+// PMDocumentIssue carries safe parser diagnostics across the ABI.
+type PMDocumentIssue struct {
+	Code         string `json:"error"`
+	Value        json.RawMessage
+	Module       string
+	Fields       []string
+	Line, Column int
+}
+
+func (issue PMDocumentIssue) ValueText() string {
+	var text string
+	_ = json.Unmarshal(issue.Value, &text)
+	return text
+}
+
+func (issue PMDocumentIssue) Syntax() string {
+	if issue.Line > 0 {
+		return fmt.Sprintf("invalid TOML at line %d, column %d", issue.Line, issue.Column)
+	}
+	return "invalid TOML syntax or field type"
+}
+
 // PreparedCacheTree reports the result of native cache preparation.
 type PreparedCacheTree struct {
 	Digest        string

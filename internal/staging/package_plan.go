@@ -63,7 +63,7 @@ func PlanPackageTree(sourceRoot, module, bareSkillName string, effective mode.Ef
 	if err != nil {
 		return PackageTreePlan{}, err
 	}
-	files, err := packageFiles(sourceRoot, module, plugin, listing, false)
+	files, err := packageFiles(sourceRoot, module, plugin, listing)
 	if err != nil {
 		return PackageTreePlan{}, err
 	}
