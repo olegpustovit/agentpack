@@ -1791,3 +1791,25 @@ Go-recorded samples in milliseconds were 29.197, 28.438, 29.050, 31.174 and
 138.916 before, and 29.331, 29.884, 37.114, 31.953 and 31.294 after. These are
 end-to-end HTTP and adapter startup timings. The private writer runs only from
 `ap pm stage-launch-state`.
+
+### Codex Rust launcher on the Linux ARM64 reference host
+
+On December 18, 2026, the Rust host at `384c3629` met all three setup budgets on the
+Colima Linux ARM64 reference host. Each sample averaged 40 iterations. The fixture
+used a 32 MiB ignored history file, temporary homes on `/dev/shm`, and the PM and
+Codex libraries built from the same commit. Cold setup removes the saved launch
+record before each measurement. Warm setup verifies reuse of the published generation.
+
+| Benchmark | Samples in ns/op | Median | Budget |
+| --- | --- | --- | --- |
+| BenchmarkMaterializationHome | 430230, 315302, 242012, 145100, 210523 | 0.242 ms | <1 ms |
+| BenchmarkCodexSetup/cold | 6960665, 6611768, 6677832, 7149151, 6618581 | 6.678 ms | <20 ms |
+| BenchmarkCodexSetup/warm | 134040, 120822, 158729, 112939, 125549 | 0.126 ms | <1 ms |
+
+From `rustlibs/`, build the release tests and PM and Codex libraries for
+`aarch64-unknown-linux-gnu`. On the reference host, point
+`AGENTPACK_RUST_PM` and `AGENTPACK_RUST_CODEX` at those binaries and place
+`HOME`, `AGENTPACK_HOME`, `AGENTPACK_STAGING_ROOT`, and the native home and XDG
+variables checked by the test under a fresh `AGENTPACK_BENCH_SANDBOX`. Run the
+host test binary with `--ignored --exact launch::codex::startup::benchmark_startup
+--nocapture --test-threads=1`.

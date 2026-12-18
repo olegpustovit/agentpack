@@ -197,7 +197,9 @@ The same candidate passed the Codex terminal lifecycle parity fixture. It chains
 user notification after the worker state hook, records the selected launch environment,
 restores credentials after a failed execution, and persists logout and isolated login state.
 The Codex harness ABI warm-call test passed serially with zero allocations across its
-advertised operations.
+advertised operations. Seven Rust-only Codex replays passed, covering launcher, native
+probe, and ACP behavior. All three Linux ARM64 setup medians met the startup budgets
+for this candidate. See the [startup measurements](startup-performance.md#codex-rust-launcher-on-the-linux-arm64-reference-host).
 The legacy lock fixture covers missing and v1 package hashes on cold, warm and fully verified
 launches. Both hosts warn while staging the unchanged lock and honor `AGENTPACK_REQUIRE_VERIFIED`
 even when the launch can reuse a generation.
