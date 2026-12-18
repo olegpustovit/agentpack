@@ -157,12 +157,8 @@ pub(super) fn stage_mode(
     let selected = super::ModeSelection(
         project.as_ref().and_then(|manifest| manifest.modes.get(stage.mode)),
     );
-    let mcp = if selected.all() {
-        project.as_ref().and_then(|manifest| manifest.mcp.as_ref())
-    } else {
-        None
-    };
-    let harnesses = stage.write(pm, &overlay, mcp, |root, companions| {
+    let mcp = super::direct_mcp(project.as_ref(), stage.mode);
+    let harnesses = stage.write(pm, &overlay, mcp.as_deref(), |root, companions| {
         super::claude::write_companions(root, Some(companions)).map_err(super::super::launch_error)
     })?;
     drop(scratch);

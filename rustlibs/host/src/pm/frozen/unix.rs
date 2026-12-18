@@ -26,6 +26,7 @@ use rustix::fs::{CWD, Mode, OFlags, RenameFlags, openat, renameat_with};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     fs::{self, File, OpenOptions},
     io::{self, Read},
     os::unix::{
@@ -104,18 +105,32 @@ impl ModeSelection<'_> {
         self.0.is_none_or(|definition| definition.base == "all")
     }
 
-    fn allows_package(&self, module: &str) -> bool {
+    fn allows(&self, prefix: &str, name: &str) -> bool {
         let Some(definition) = self.0 else {
             return true;
         };
-        let matches = |selector: &String| package_selector(selector) == Some(module);
+        let matches = |selector: &String| selection_name(selector, prefix) == Some(name);
         !definition.disable.iter().any(matches)
             && (self.all() || definition.enable.iter().any(matches))
     }
 }
 
-fn package_selector(selector: &str) -> Option<&str> {
-    selector.trim().strip_prefix("package:").map(str::trim).filter(|module| !module.is_empty())
+fn selection_name<'a>(selector: &'a str, prefix: &str) -> Option<&'a str> {
+    selector.trim().strip_prefix(prefix).map(str::trim).filter(|name| !name.is_empty())
+}
+
+fn direct_mcp<'a>(manifest: Option<&'a Manifest>, mode: &str) -> Option<Cow<'a, serde_json::Value>> {
+    let manifest = manifest?;
+    let mcp = manifest.mcp.as_ref()?;
+    let selection = ModeSelection(manifest.modes.get(mode));
+    let servers = mcp.get("servers")?.as_object()?;
+    if servers.keys().all(|name| selection.allows("mcp:", name)) {
+        return Some(Cow::Borrowed(mcp));
+    }
+    let mut mcp = mcp.clone();
+    let servers = mcp["servers"].as_object_mut().unwrap();
+    servers.retain(|name, _| selection.allows("mcp:", name));
+    (!servers.is_empty()).then_some(Cow::Owned(mcp))
 }
 
 struct Input<'a> {
@@ -536,11 +551,21 @@ fn staging_profile<'a>(
         return Err(rejected("invalid mode base"));
     }
     for selector in definition.enable.iter().chain(&definition.disable) {
-        let module = package_selector(selector).ok_or_else(|| unsupported("mode selector outside package selection"))?;
-        if !lock.packages.iter().any(|entry| entry.module == module)
-            && !manifest.is_some_and(|manifest| manifest.dependencies.contains_key(module))
-        {
-            return Err(rejected(format!("mode: unknown package selector target: {module}")));
+        if let Some(module) = selection_name(selector, "package:") {
+            if !lock.packages.iter().any(|entry| entry.module == module)
+                && !manifest.is_some_and(|manifest| manifest.dependencies.contains_key(module))
+            {
+                return Err(rejected(format!("mode: unknown package selector target: {module}")));
+            }
+        } else if let Some(name) = selection_name(selector, "mcp:") {
+            if manifest.and_then(|manifest| manifest.mcp.as_ref())
+                .and_then(|mcp| mcp.get("servers"))
+                .and_then(|servers| servers.get(name)).is_none()
+            {
+                return Err(rejected(format!("mode: unknown MCP selector target: {name}")));
+            }
+        } else {
+            return Err(unsupported("mode selector outside package and direct MCP selection"));
         }
     }
     Ok(ModeSelection(Some(definition)))
@@ -616,7 +641,7 @@ fn plan_inputs<'a>(
     let mut entries = Vec::new();
     for (entry, flags) in packages.iter().zip(selections) {
         validate_cache_key(entry)?;
-        let stage = mode.allows_package(&entry.module) && *flags == 0;
+        let stage = mode.allows("package:", &entry.module) && *flags == 0;
         let cached = cache.join(&entry.cache_key);
         let (source, restore) = match fs::symlink_metadata(&cached) {
             Ok(info) if info.is_dir() => {

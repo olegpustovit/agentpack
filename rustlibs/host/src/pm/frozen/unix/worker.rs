@@ -121,7 +121,7 @@ fn selected(
             .map_err(|error| io_error(&root, error.into()))?;
         verify(&mut pm, &root, &package.content_hash)?;
         let is_plugin = package.kind == "plugin";
-        if !effective.allows_package(&package.module)
+        if !effective.allows("package:", &package.module)
             || is_plugin
                 && disabled
                     .iter()
@@ -178,32 +178,32 @@ fn selected(
             }
             authored.validate(&mut pm)?;
         }
-        if let Some(mcp) = manifest.as_ref().and_then(|manifest| manifest.mcp.as_ref()) {
-            if let Some(servers) = mcp["servers"].as_object() {
-                for (name, server) in servers {
-                    let mut server: LocalServer = serde_json::from_value(server.clone())
-                        .map_err(|_| rejected(format!("invalid MCP server {name:?}")))?;
-                    if let Some(enabled) = mcp["enabled"][name].as_bool() {
-                        server.disabled = Some(!enabled);
-                    }
-                    #[derive(Serialize)]
-                    #[serde(rename_all = "PascalCase")]
-                    struct Record<'a> {
-                        name: &'a str,
-                        server: LocalServer,
-                        #[serde(rename = "OAuth")]
-                        oauth: (),
-                    }
-                    hash_record(
-                        &mut hash,
-                        &Record {
-                            name,
-                            server,
-                            oauth: (),
-                        },
-                    )?;
-                    items.insert(format!("MCP {name}"));
+    }
+    if let Some(mcp) = super::direct_mcp(manifest.as_ref(), mode) {
+        if let Some(servers) = mcp["servers"].as_object() {
+            for (name, server) in servers {
+                let mut server: LocalServer = serde_json::from_value(server.clone())
+                    .map_err(|_| rejected(format!("invalid MCP server {name:?}")))?;
+                if let Some(enabled) = mcp["enabled"][name].as_bool() {
+                    server.disabled = Some(!enabled);
                 }
+                #[derive(Serialize)]
+                #[serde(rename_all = "PascalCase")]
+                struct Record<'a> {
+                    name: &'a str,
+                    server: LocalServer,
+                    #[serde(rename = "OAuth")]
+                    oauth: (),
+                }
+                hash_record(
+                    &mut hash,
+                    &Record {
+                        name,
+                        server,
+                        oauth: (),
+                    },
+                )?;
+                items.insert(format!("MCP {name}"));
             }
         }
     }

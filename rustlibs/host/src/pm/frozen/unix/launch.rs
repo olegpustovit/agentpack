@@ -45,8 +45,8 @@ pub(in crate::pm::frozen) fn prepare(
                 super::super::Output::ClaudeLaunch(bundle, companions),
                 pm,
             )?;
-            if let Some(mcp) = direct_mcp(manifest, mode) {
-                render_mcp(bundle, mcp)?;
+            if let Some(mcp) = super::direct_mcp(manifest, mode) {
+                render_mcp(bundle, &mcp)?;
             }
             Ok((bundle.to_owned(), ()))
         },
@@ -80,7 +80,7 @@ pub(in crate::pm::frozen) fn prepare_omp(
                 super::super::Output::LaunchOverlay(root, "omp"),
                 pm,
             )?;
-            render(root, direct_mcp(manifest, mode))?;
+            render(root, super::direct_mcp(manifest, mode).as_deref())?;
             Ok((root.to_owned(), ()))
         },
         |()| Ok(()),
@@ -115,18 +115,10 @@ pub(in crate::pm::frozen) fn prepare_agy<T>(
                 super::super::Output::LaunchOverlay(root, "agy"),
                 pm,
             )?;
-            Ok((root.to_owned(), render(root, state, direct_mcp(manifest, mode))?))
+            Ok((root.to_owned(), render(root, state, super::direct_mcp(manifest, mode).as_deref())?))
         },
         finish,
     )
-}
-
-fn direct_mcp<'a>(manifest: Option<&'a super::Manifest>, mode: &str) -> Option<&'a serde_json::Value> {
-    let manifest = manifest?;
-    if !super::ModeSelection(manifest.modes.get(mode)).all() {
-        return None;
-    }
-    manifest.mcp.as_ref()
 }
 
 pub(in crate::pm::frozen) fn prepare_codex<T>(
@@ -162,7 +154,7 @@ pub(in crate::pm::frozen) fn prepare_codex<T>(
                 super::super::Output::LaunchOverlay(root, "codex"),
                 pm,
             )?;
-            Ok(render(root, state, pm, direct_mcp(manifest, mode))?)
+            Ok(render(root, state, pm, super::direct_mcp(manifest, mode).as_deref())?)
         },
         finish,
     )
@@ -196,7 +188,7 @@ pub(in crate::pm::frozen) fn prepare_grok<T>(
                 super::super::Output::LaunchOverlay(root, "grok"),
                 pm,
             )?;
-            Ok((root.to_owned(), render(root, state, direct_mcp(manifest, mode))?))
+            Ok((root.to_owned(), render(root, state, super::direct_mcp(manifest, mode).as_deref())?))
         },
         finish,
     )
@@ -228,7 +220,7 @@ pub(in crate::pm::frozen) fn prepare_cursor(
                 super::super::Output::LaunchOverlay(root, "cursor"),
                 pm,
             )?;
-            render(root, pm, direct_mcp(manifest, mode))?;
+            render(root, pm, super::direct_mcp(manifest, mode).as_deref())?;
             Ok((root.to_owned(), ()))
         },
         |()| Ok(()),
@@ -262,7 +254,7 @@ pub(in crate::pm::frozen) fn prepare_opencode(
                 super::super::Output::LaunchOverlay(root, "opencode"),
                 pm,
             )?;
-            render(root, direct_mcp(manifest, mode))?;
+            render(root, super::direct_mcp(manifest, mode).as_deref())?;
             Ok((root.to_owned(), ()))
         },
         |()| Ok(()),

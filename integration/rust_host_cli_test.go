@@ -868,7 +868,9 @@ func TestRustCLIGoParity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			const commandMCP = "\n[modes.mcp-review]\nbase = 'all'\n[mcp.servers.fixture]\ncommand = 'tool'\nargs = ['<value>']\nenv = { EXAMPLE = '<fixture>' }\ncwd = '/fixture'\n"
+			const commandMCP = "\n[modes.mcp-review]\nbase = 'all'\nenable = ['mcp:ignored']\ndisable = ['mcp:ignored']\n" +
+				"[mcp.servers.fixture]\ncommand = 'tool'\nargs = ['<value>']\nenv = { EXAMPLE = '<fixture>' }\ncwd = '/fixture'\n" +
+				"[mcp.servers.ignored]\ncommand = 'unselected-tool'\n"
 			if err := os.WriteFile(paths.ManifestPath(fixture), append(bytes.Clone(manifest), commandMCP...), 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -905,8 +907,8 @@ func TestRustCLIGoParity(t *testing.T) {
 				t.Fatal(err)
 			}
 			for target := range targets {
-				if codeTargets[target]["fixture"] == nil {
-					t.Fatalf("%s omitted code-mode MCP for %s", candidate.name, target)
+				if servers := codeTargets[target]; len(servers) != 1 || servers["fixture"] == nil {
+					t.Fatalf("%s selected the wrong code-mode MCP servers for %s: %v", candidate.name, target, servers)
 				}
 			}
 			if err := os.WriteFile(paths.ManifestPath(fixture), manifest, 0700); err != nil {
