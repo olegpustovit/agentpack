@@ -163,7 +163,7 @@ entry per harness. The CLI parity fixture checks staged inventory and code-mode 
 verification and restore. Authored workspace
 skills remain hard-linked to the checkout where Go expects links. Publication can prepare leased
 candidates against proposed authored skill files and verify their identity after checkout changes.
-Claude also stages direct HTTP and SSE servers and projects the OAuth client settings it supports.
+Claude and OpenCode stage direct HTTP and SSE servers and project the OAuth client settings they support.
 Claude terminal staging renders default packaged hooks and wraps command hooks through its pinned
 library. The parity fixture executes both hosts’ staged specs and checks the support assets. The
 Claude proxy handles HTTP, WebSocket, and pre-event transport fallback against a loopback fixture.
@@ -1057,7 +1057,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `opencode/limits.go` | done | `rustlibs/harness_opencode/src/limits.rs#fn project` | `integration/rust_host_usage_push_test.go#TestRustLimitsGoParity`; `rustlibs/harness_opencode/src/limits.rs#limit_window_matches_fixture` | — |
 | `opencode/login.go` | done | `rustlibs/harness_opencode/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#borrow_opencode` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `opencode/lsp.go` | missing | — | — | WP04 |
-| `opencode/mcp.go` | partial | `rustlibs/harness_opencode/src/staging.rs#fn local_mcp` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
+| `opencode/mcp.go` | partial | `rustlibs/harness_opencode/src/staging.rs#fn mcp` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `opencode/native_config.go` | partial | `rustlibs/host/src/launch/opencode.rs#fn configure` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `opencode/pack_content.go` | partial | `rustlibs/host/src/launch/opencode.rs#fn setup` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `opencode/probe.go` | partial | `rustlibs/host/src/cli/definition/preflight/probe/opencode.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |

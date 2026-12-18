@@ -19,6 +19,7 @@ pub(crate) mod inputs;
 const OP_LAUNCH: u32 = 5;
 const OP_STAGE_COMPANION: u32 = 10;
 const OP_STAGE_MCP: u32 = 11;
+const OP_STAGE_REMOTE_MCP: u32 = 12;
 const INSTRUCTIONS: &str = "agentpack-no-attribution.md";
 const PLUGIN: &str = "agentpack-hooks/index.js";
 const CLASSIC_CONFIG: &str = "opencode.json";
@@ -175,28 +176,44 @@ fn write_mcp(
         if servers.contains_key(name) {
             continue;
         }
-        let config = super::mcp::local_server(name, server)?;
         let enabled = super::mcp::disabled(mcp, name, server) != Some(true);
-        let command = std::iter::once(&config.command)
-            .chain(&config.args)
-            .collect::<Vec<_>>();
-        let command = serde_json::to_vec(&command).map_err(|_| "encode OpenCode MCP command")?;
-        let cwd = config
-            .cwd
-            .as_ref()
-            .map(serde_json::to_vec)
-            .transpose()
-            .map_err(|_| "encode OpenCode MCP working directory")?
-            .unwrap_or_default();
-        let environment = if config.env.is_empty() {
-            Vec::new()
-        } else {
-            serde_json::to_vec(&config.env).map_err(|_| "encode OpenCode MCP environment")?
-        };
+        let (op, endpoint, options, variables, code_server) =
+            if let Some(remote) = super::mcp::RemoteServer::parse(name, server)? {
+                let mut client = BTreeMap::new();
+                if let Some(oauth) = &remote.oauth {
+                    client = oauth.json_client();
+                    for (set, setting) in [
+                        (oauth.callback_port != 0, "an OAuth callback port"),
+                        (!oauth.metadata_url.is_empty(), "an OAuth metadata URL"),
+                    ] {
+                        if set {
+                            eprintln!("warning: MCP server {name}: OpenCode has no setting for {setting}; the server is staged for it without it");
+                        }
+                    }
+                }
+                (
+                    OP_STAGE_REMOTE_MCP,
+                    serde_json::to_vec(&remote.url),
+                    (!client.is_empty()).then(|| serde_json::to_vec(&client)),
+                    (!remote.headers.is_empty()).then(|| serde_json::to_vec(&remote.headers)),
+                    remote.code(),
+                )
+            } else {
+                let local = super::mcp::local_server(name, server)?;
+                let command = std::iter::once(&local.command).chain(&local.args).collect::<Vec<_>>();
+                (
+                    OP_STAGE_MCP,
+                    serde_json::to_vec(&command),
+                    local.cwd.as_ref().map(serde_json::to_vec),
+                    (!local.env.is_empty()).then(|| serde_json::to_vec(&local.env)),
+                    Some(local.into()),
+                )
+            };
+        let endpoint = endpoint.map_err(|_| "encode OpenCode MCP endpoint")?;
+        let options = options.transpose().map_err(|_| "encode OpenCode MCP options")?.unwrap_or_default();
+        let variables = variables.transpose().map_err(|_| "encode OpenCode MCP variables")?.unwrap_or_default();
         let (status, [data]) = library.invoke(
-            OP_STAGE_MCP,
-            &[&command, &cwd, boolean(enabled), &environment],
-            1 << 20,
+            op, &[&endpoint, &options, boolean(enabled), &variables], 1 << 20,
         )?;
         let data = data
             .strip_prefix(b"mcp\0")
@@ -205,7 +222,7 @@ fn write_mcp(
         let value = serde_json::from_slice(data).map_err(|_| "invalid OpenCode MCP server JSON")?;
         servers.insert(name.clone(), value);
         if enabled {
-            code.insert(name, config);
+            code.extend(code_server.map(|server| (name, server)));
         }
     }
     super::files::write_private(path, pretty(&Value::Object(config), false)?.as_bytes())?;

@@ -18,6 +18,7 @@ const OP_CHILD_UPDATES: u32 = 8;
 const OP_CODE_MODE_TOOLS: u32 = 9;
 const OP_STAGE_COMPANION: u32 = 10;
 const OP_STAGE_MCP: u32 = 11;
+const OP_STAGE_REMOTE_MCP: u32 = 12;
 const MCP_TAG: &[u8] = b"mcp\0";
 thread_local! {
     static MCP_CONFIG: Output = const { Output::new() };
@@ -74,8 +75,11 @@ pub unsafe extern "C" fn libap_harness_opencode_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 4;
-    info.caps = 0b111111 | (1 << (OP_STAGE_MCP - OP_LAUNCH)) | (1 << (OP_LIMITS - OP_LAUNCH));
+    info.abi_minor = 5;
+    info.caps = 0b111111
+        | (1 << (OP_STAGE_MCP - OP_LAUNCH))
+        | (1 << (OP_STAGE_REMOTE_MCP - OP_LAUNCH))
+        | (1 << (OP_LIMITS - OP_LAUNCH));
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -123,13 +127,13 @@ pub unsafe extern "C" fn libap_harness_opencode_call(
         unsafe { out.write(window) };
         return ERR_OK;
     }
-    if op == OP_STAGE_MCP {
-        let [command, cwd, enabled, environment] = input else {
+    if matches!(op, OP_STAGE_MCP | OP_STAGE_REMOTE_MCP) {
+        let [endpoint, options, enabled, variables] = input else {
             return ERR_UNSUPPORTED;
         };
-        let fields = [command, cwd, enabled, environment].map(|buf| unsafe { input_bytes(buf) });
+        let fields = [endpoint, options, enabled, variables].map(|buf| unsafe { input_bytes(buf) });
         let mut config = MCP_CONFIG.with(Output::take);
-        if staging::local_mcp(fields, &mut config).is_none() {
+        if staging::mcp(fields, op == OP_STAGE_REMOTE_MCP, &mut config).is_none() {
             MCP_CONFIG.with(|slot| slot.recycle(config));
             return ERR_UNSUPPORTED;
         }
@@ -245,6 +249,7 @@ fn warm_calls_do_not_allocate() {
         (OP_STAGE_COMPANION, &[input(b"instructions")]),
         (OP_STAGE_COMPANION, &[input(b"plugin")]),
         (OP_STAGE_MCP, &[input(br#"["tool","arg"]"#), input(br#""/fixture""#), input(b"false"), input(br#"{"FOO":"bar"}"#)]),
+        (OP_STAGE_REMOTE_MCP, &[input(br#""http://127.0.0.1:1/mcp""#), input(br#"{"clientId":"fixture"}"#), input(b"true"), input(br#"{"X-Fixture":"bar"}"#)]),
     ] {
         let call = || {
             let mut out = input(b"");

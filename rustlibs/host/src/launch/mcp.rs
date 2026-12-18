@@ -116,6 +116,25 @@ pub(crate) struct OAuth {
 }
 
 #[cfg(unix)]
+impl OAuth {
+    pub(super) fn json_client(&self) -> BTreeMap<&'static str, String> {
+        let mut client = BTreeMap::new();
+        if !self.client_id.is_empty() {
+            client.insert("clientId", self.client_id.clone());
+        }
+        if !self.client_secret.is_empty() {
+            client.insert("clientSecret", self.client_secret.clone());
+        }
+        if let Some(scopes) = &self.scopes {
+            if !scopes.is_empty() {
+                client.insert("scope", scopes.join(" "));
+            }
+        }
+        client
+    }
+}
+
+#[cfg(unix)]
 impl RemoteServer {
     pub(super) fn parse(name: &str, value: &serde_json::Value) -> Result<Option<Self>, String> {
         if value.get("url").is_none() || value.get("command").is_some() {
