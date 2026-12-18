@@ -105,6 +105,7 @@ func TestRustEventsGoParity(t *testing.T) {
 	t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", fixture)
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
+	t.Setenv("AGENTPACK_TEST_STATE_POLL", "50ms")
 	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
 	seedWorkerCancellation(t, goHome)
 	goRecord, rustRecord := startCrewThreadParity(t, root, goHome, rustHome, host, library)
@@ -171,9 +172,9 @@ func TestRustEventsGoParity(t *testing.T) {
 	const stored = "session-follow-stored"
 	const live = "session-follow-live"
 	for _, home := range []string{goHome, rustHome} {
-		seedLiveChat(t, home, stored)
-		seedLiveChat(t, home, live)
 		store := openCrewThreadStore(t, home)
+		seedLiveChat(t, store.DB, stored)
+		seedLiveChat(t, store.DB, live)
 		for seq, body := range []string{
 			`{"seq":1,"ts":5,"kind":"prompt","payload":{"text":{"text":"stored <one>"}}}`,
 			`{ "kind": "agent_message_chunk", "seq": 2, "ts": 6, "payload": { "text": {"text":"two"} } }`,

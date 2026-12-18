@@ -161,13 +161,15 @@ func startCrewThreadParity(t *testing.T, root, goHome, rustHome, host, library s
 	binary := installBrowserParity(t, root, host, library)
 
 	// The Go lifecycle subprocess uses a scratch Tailscale socket and only loopback.
-	command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRustGatewayLifecycleGoParity$")
+	// Its in-process workers must still be available to later test cleanups.
+	command := exec.Command(os.Args[0], "-test.run=^TestRustGatewayLifecycleGoParity$")
 	command.Env = append(os.Environ(), lifecycleGoFixture+"="+goHome)
 	command.Stderr = os.Stderr
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = command.Process.Kill(); _ = command.Wait() })
+	rustRecord, _, _ := startManagedRust(t, binary, rustHome)
 	if err := gateway.WaitForGateway(t.Context(), goHome); err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +177,6 @@ func startCrewThreadParity(t *testing.T, root, goHome, rustHome, host, library s
 	if err != nil {
 		t.Fatal(err)
 	}
-	rustRecord, _, _ := startManagedRust(t, binary, rustHome)
 	return goRecord, rustRecord
 }
 

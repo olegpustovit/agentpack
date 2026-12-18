@@ -89,7 +89,7 @@ pub(in crate::gateway) fn canonical(path: &Path) -> io::Result<PathBuf> {
     Ok(real)
 }
 
-fn normalize_origin(raw: &str) -> Option<String> {
+pub(in crate::gateway) fn normalize_origin(raw: &str) -> Option<String> {
     let raw = raw.trim();
     let url = url::Url::parse(raw).ok();
     let (host, path) = match url

@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -299,6 +300,29 @@ func TestSessionGitCommitAndPullRequest(t *testing.T) {
 	w = call("POST", "/api/sessions/"+info.ID+"/git/pr", `{}`)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "https://github.com/o/r/compare/main...ap%2Freplay-offset?expand=1") {
 		t.Fatalf("compare: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestBareWorktreeFixturesIgnoreInheritedGitDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" || !gitAvailable() {
+		t.Skip("the worktree fixtures require Git and a POSIX shell")
+	}
+	decoy := emptyGitRepo(t)
+	gitDir := filepath.Join(decoy, ".git")
+	config := filepath.Join(gitDir, "config")
+	before, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^Test(SessionGitCommitAndPullRequest|CloseRemovesWorktreeOfMergedPullRequest)$")
+	child.Env = append(os.Environ(), "GIT_DIR="+gitDir)
+	out, runErr := child.CombinedOutput()
+	after, err := os.ReadFile(config)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Errorf("worktree fixtures changed the inherited repository's config: %v", err)
+	}
+	if runErr != nil {
+		t.Fatalf("worktree fixtures: %v\n%s", runErr, out)
 	}
 }
 

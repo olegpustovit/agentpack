@@ -26,7 +26,7 @@ pub(in crate::gateway) fn spawn(
         return fail(&logs, "gateway.reaper", "open state");
     };
     reap(&mut db, &home, &sessions, &logs);
-    if let Err(e) = end_leftover_starts(&mut db, &home, &logs) {
+    if let Err(e) = end_leftover_starts(&mut db, &home, &sessions, &logs) {
         fail(&logs, "end_leftover_starts", &e);
     }
     let interval = std::env::var("AGENTPACK_TEST_REAP_INTERVAL")
@@ -81,10 +81,16 @@ fn worker_path(home: &Path, id: &str) -> std::path::PathBuf {
 fn end_leftover_starts(
     db: &mut Handle,
     home: &Path,
+    sessions: &Sessions,
     logs: &obs::runtime::Runtime,
 ) -> Result<(), String> {
-    for (row, _) in rows(db, "conversation_state='starting' AND ended_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1)", &[])? {
-        if worker_path(home, &row.id).exists() {
+    for (row, _) in rows(
+        db,
+        "conversation_state='starting' AND ended_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1)",
+        &[],
+    )? {
+        // The first reap may already have claimed the chat for automatic resume.
+        if sessions.starting(&row.id) || worker_path(home, &row.id).exists() {
             continue;
         }
         let cause = format!("the gateway restarted before {} was ready", row.harness);
@@ -95,16 +101,17 @@ fn end_leftover_starts(
 
 // reapStoppedChats
 fn reap(db: &mut Handle, home: &Path, sessions: &Sessions, logs: &Arc<obs::runtime::Runtime>) {
-    // shortcut: workers that outlived their agent (retireDeadAgents), project app workers (WP12) and
-    // code-mode MCP clients (WP08) are not reaped by the Rust gateway yet.
+    // shortcut: project app workers (WP12) and code-mode MCP clients (WP08) have their own runtimes.
     let mut failures = Vec::new();
     reap_endpoints(db, home, &mut failures);
     let now = now_nanos();
+    if let Err(e) = retire_dead_agents(db, home, sessions, now) {
+        failures.push(e);
+    }
     let filter = "archived_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1)
  AND ((ended_at>0 AND transport='acp' AND (conversation_state<>'idle' OR subagents<>'' OR waiting<>'' OR json_extract(state,'$.running') OR ended_at>?2))
  OR (ended_at=0 AND closed_at>0)
  OR (ended_at=0 AND last_used<?1 AND (transport<>'acp' OR conversation_state='starting')))";
-    // shortcut: a cut-off chat's automatic resume needs the Rust start path; such a chat resumes on its next message.
     let window = 10 * 60 * 1_000_000_000;
     let found = match rows(
         db,
@@ -139,7 +146,12 @@ fn reap(db: &mut Handle, home: &Path, sessions: &Sessions, logs: &Arc<obs::runti
                 continue;
             }
             if !sessions.starting(&row.id) && !worker_path(home, &row.id).exists() {
-                if let Err(e) = fail_interrupted_start(db, logs, &row, "Startup was interrupted before the agent connected. Send a message to try again.") {
+                if let Err(e) = fail_interrupted_start(
+                    db,
+                    logs,
+                    &row,
+                    "Startup was interrupted before the agent connected. Send a message to try again.",
+                ) {
                     failures.push(e);
                 }
             }
@@ -191,6 +203,76 @@ fn reap(db: &mut Handle, home: &Path, sessions: &Sessions, logs: &Arc<obs::runti
     if !failures.is_empty() {
         fail(logs, "reap_stopped_chats", &failures.join("; "));
     }
+}
+
+// A worker can answer /state after its agent dies. Give it 15 seconds to replace its agent before
+// stopping it and allowing a resume, except when the person explicitly asks to resume it.
+fn retire_dead_agents(
+    db: &mut Handle,
+    home: &Path,
+    sessions: &Sessions,
+    now: i64,
+) -> Result<(), String> {
+    let quiet_since = integer(now - 15 * 1_000_000_000);
+    let mut ids = Vec::new();
+    bound_rows(
+        db,
+        DB_PREPARE,
+        b"SELECT id FROM sessions WHERE transport='acp' AND ended_at=0 AND closed_at=0 AND archived_at=0
+         AND conversation_state<>'starting' AND last_event_at<? AND node_id=(SELECT node_id FROM local_node WHERE id=1)",
+        &[&quiet_since],
+        1,
+        |row| {
+            ids.push(db_string(row)?);
+            Ok(())
+        },
+    )?;
+    let failures = ids
+        .iter()
+        .filter_map(|id| retire_dead_agent(db, home, sessions, id).err())
+        .collect::<Vec<_>>();
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("; "))
+    }
+}
+
+pub(super) fn retire_dead_agent(
+    db: &mut Handle,
+    home: &Path,
+    sessions: &Sessions,
+    id: &str,
+) -> Result<bool, String> {
+    if sessions.starting(id) {
+        return Ok(false);
+    }
+    let Ok(record) = WorkerRecord::load(home, id) else {
+        return Ok(false);
+    };
+    let Ok(state) = record.state() else {
+        return Ok(false);
+    };
+    if state.running || state.restarting {
+        return Ok(false);
+    }
+    // The background pass and a manual resume may have probed the same worker.
+    let Some(_claim) = SessionClaim::take(&sessions.retiring, id) else {
+        return Ok(false);
+    };
+    let active = integer_query(db, b"SELECT ended_at=0 AND closed_at=0 AND archived_at=0 AND conversation_state<>'starting' FROM sessions WHERE id=? AND node_id=(SELECT node_id FROM local_node WHERE id=1)", &[&text_param(id)])?;
+    if active != Some(1) || !stop_and_wait(db, &record, id)? {
+        return Ok(false);
+    }
+    record_stop(
+        db,
+        id,
+        Some(serde_json::json!({
+            "title": "The agent stopped unexpectedly",
+            "description": "Send a message to resume the chat.",
+        })),
+    )?;
+    Ok(true)
 }
 
 const AUTO_RESUME_PROMPT: &str = "Your last turn was cut off because this machine went offline or restarted. Continue where you left off.";
