@@ -16,6 +16,7 @@ use std::{
 use toml_edit::{Document, TableLike};
 
 const EJECT: &str = ".agentpack/eject";
+const JOURNAL: &str = ".agentpack/eject/manifest.json";
 const BEGIN: &str = "<!-- agentpack:eject:begin -->";
 const END: &str = "<!-- agentpack:eject:end -->";
 
@@ -71,18 +72,25 @@ pub(super) fn run(inv: &Invocation, args: &[&str], roots: &Roots) -> Result<(), 
     Ok(())
 }
 
-fn remove(workspace: &Path) -> Result<usize, String> {
-    let path = project_file(workspace, ".agentpack/eject/manifest.json")?;
-    let journal =
-        read(&path)?.ok_or("nothing to remove: .agentpack/eject/manifest.json has no manifest")?;
+fn read_manifest(workspace: &Path) -> Result<Option<Manifest>, String> {
+    let path = project_file(workspace, JOURNAL)?;
+    let Some(journal) = read(&path)? else {
+        return Ok(None);
+    };
     let manifest: Manifest = serde_json::from_str(&journal)
-        .map_err(|error| format!("parse .agentpack/eject/manifest.json: {error}"))?;
+        .map_err(|error| format!("parse {JOURNAL}: {error}"))?;
     if manifest.version != 1 {
         return Err(format!(
             "unsupported eject manifest version {}",
             manifest.version
         ));
     }
+    Ok(Some(manifest))
+}
+
+fn remove(workspace: &Path) -> Result<usize, String> {
+    let manifest = read_manifest(workspace)?
+        .ok_or("nothing to remove: .agentpack/eject/manifest.json has no manifest")?;
     let files = manifest
         .files
         .iter()

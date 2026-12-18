@@ -1,6 +1,6 @@
 use super::{
     BEGIN, EJECT, END, Entry, Failure, Invocation, Key, Manifest, Roots, io_detail, project_file,
-    remove,
+    read_manifest, remove,
 };
 use crate::cli::definition::{home, mode_component, package::Staging, state_dir};
 use crate::launch::codex::generation::Home;
@@ -22,7 +22,6 @@ use toml_edit::{DocumentMut, Item, Table};
 const TARGETS: [&str; 4] = ["claude", "cursor", "codex", "agy"];
 const GUIDANCE_BEGIN: &str = "<!-- agentpack:guidance:begin -->";
 const GUIDANCE_END: &str = "<!-- agentpack:guidance:end -->";
-const JOURNAL: &str = ".agentpack/eject/manifest.json";
 
 pub(super) fn run(inv: &Invocation, args: &[&str], roots: &Roots) -> Result<(), Failure> {
     let mut targets = Vec::new();
@@ -54,8 +53,15 @@ pub(super) fn run(inv: &Invocation, args: &[&str], roots: &Roots) -> Result<(), 
     let definition = &roots.definition;
     let checkout = fs::File::open(workspace).map_err(io_message)?;
     checkout.lock().map_err(io_message)?;
+    let previous = read_manifest(workspace)?;
+    let ejected_files = previous.iter().flat_map(|manifest| manifest.files.iter().flatten())
+        .map(|name| project_file(workspace, name))
+        .collect::<Result<BTreeSet<_>, _>>()?;
     let mut pm = libraries::load_pinned("pm")?.allocate()?;
-    frozen::synchronize(&mut pm, definition, workspace, mode, Default::default())?;
+    frozen::synchronize(&mut pm, definition, workspace, mode, frozen::SyncOptions {
+        ejected_files,
+        ..Default::default()
+    })?;
     let state = state_dir(&home()?, definition);
     let staging = Staging::read(&state, &mode_component(mode))?;
     let codex = targets
@@ -65,7 +71,6 @@ pub(super) fn run(inv: &Invocation, args: &[&str], roots: &Roots) -> Result<(), 
                 .ok_or_else(|| "no Codex home is staged".to_owned())
         })
         .transpose()?;
-    let journal = project_file(workspace, JOURNAL)?;
     let output = workspace.join(EJECT);
     let parent = output.parent().unwrap();
     fs::create_dir_all(parent).map_err(io_message)?;
@@ -104,7 +109,7 @@ pub(super) fn run(inv: &Invocation, args: &[&str], roots: &Roots) -> Result<(), 
             )?;
         }
     }
-    if journal.exists() {
+    if previous.is_some() {
         remove(workspace).map_err(|error| format!("remove the previous eject: {error}"))?;
         fs::create_dir_all(parent).map_err(io_message)?;
     } else if output.symlink_metadata().is_ok() {

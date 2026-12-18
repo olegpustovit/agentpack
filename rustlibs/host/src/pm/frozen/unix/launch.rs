@@ -416,7 +416,7 @@ fn prepare_target<T>(
         let selected = super::ModeSelection(manifest.as_ref().and_then(|manifest| manifest.modes.get(mode)));
         if target == "claude" {
             if let Some(authored) = &authored {
-                authored.write(&bundle, selected, false)?;
+                authored.write(&bundle, selected, false, &std::collections::BTreeSet::new())?;
             }
         }
         write_inventory(&mut pm, &project.join(".agents"), root, [(target, bundle.as_path())])?;

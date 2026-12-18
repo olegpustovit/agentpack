@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -33,6 +32,7 @@ type Pipeline struct {
 	Manifest      *manifest.Manifest
 	Mode          mode.Effective
 	Target        *base.Target
+	EjectedFiles  map[string]struct{}
 	// StrictExternal refuses workspace overlay materialization.
 	StrictExternal bool
 	// Info receives lines that report what staging did and need no action,
@@ -128,7 +128,8 @@ func (pipeline Pipeline) Rebuild() (_ []string, rebuildErr error) {
 		return nil, err
 	}
 	var mcpPluginPlan MCPPluginPlan
-	dotPlan, err := PlanDotAgents(paths.ProjectDotAgentsDir(pipeline.workspace()), pipeline.Mode, pipeline.Target)
+	effective := pipeline.Mode.WithoutEjectedFiles(pipeline.EjectedFiles)
+	dotPlan, err := PlanDotAgents(paths.ProjectDotAgentsDir(pipeline.workspace()), effective, pipeline.Target)
 	if err != nil {
 		return nil, err
 	}
@@ -143,7 +144,7 @@ func (pipeline Pipeline) Rebuild() (_ []string, rebuildErr error) {
 	for i, candidate := range harnesses {
 		if candidate.ProjectSkillsShadow {
 			projectSkills := filepath.Join(pipeline.workspace(), filepath.FromSlash(candidate.ProjectSkillRoot))
-			if err := omitProjectSkillDuplicates(projectSkills, roots[i].Path, base.DisplayName(candidate.Target)); err != nil {
+			if err := omitProjectSkillDuplicates(projectSkills, roots[i].Path, base.DisplayName(candidate.Target), candidate.ProjectSkillRoot, pipeline.EjectedFiles); err != nil {
 				return nil, err
 			}
 		}
@@ -341,11 +342,13 @@ func (pipeline Pipeline) verify(ctx base.StageContext) error {
 			return err
 		}
 		if candidate.ProjectSkillsShadow {
-			projectNames, err := ShadowingProjectSkillNames(pipeline.workspace(), candidate.ProjectSkillRoot)
+			projectNames, err := shadowingProjectSkillDirs(filepath.Join(pipeline.workspace(), filepath.FromSlash(candidate.ProjectSkillRoot)), candidate.ProjectSkillRoot, pipeline.EjectedFiles)
 			if err != nil {
 				return err
 			}
-			maps.Copy(names, projectNames)
+			for name := range projectNames {
+				names[name] = struct{}{}
+			}
 		}
 		nativeSkills[candidate.Target] = names
 	}

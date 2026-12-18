@@ -4,7 +4,7 @@ use super::{
 use crate::libraries::Handle;
 use rustix::fs::{openat, Mode, CWD};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io,
     os::unix::{
@@ -75,14 +75,18 @@ impl Skills {
         bundle: &Path,
         selected: super::ModeSelection<'_>,
         require_links: bool,
+        ejected_files: &BTreeSet<PathBuf>,
     ) -> Result<(), Error> {
         if std::env::var_os("AGENTPACK_DOT_AGENTS").as_deref() == Some("0".as_ref()) {
             return Ok(());
         }
         let staged = bundle.join("skills");
         for relative in self.files.iter().filter(|path| selected.allows_authored_skill(path)) {
-            let mut input = self.open(relative)?;
             let source = self.root.join(relative);
+            if ejected_files.contains(&source) {
+                continue;
+            }
+            let mut input = self.open(relative)?;
             let info = input.metadata().map_err(|error| io_error(&source, error))?;
             if !info.is_file() {
                 return Err(rejected(format!(

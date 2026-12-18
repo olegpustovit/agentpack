@@ -1061,9 +1061,11 @@ func TestRustCLIGoParity(t *testing.T) {
 					t.Fatalf("%s selected the wrong code-mode MCP servers for %s: %v", candidate.name, target, servers)
 				}
 			}
-			result := run(t, candidate.executable, append(slices.Clone(mcpArgs), "eject"))
-			if result.code != 0 || !strings.Contains(result.stdout, "Ejected mode mcp-review for [claude cursor codex agy]") {
-				t.Fatalf("%s eject: %+v", candidate.name, result)
+			for attempt := 1; attempt <= 2; attempt++ {
+				result := run(t, candidate.executable, append(slices.Clone(mcpArgs), "eject"))
+				if result.code != 0 || !strings.Contains(result.stdout, "Ejected mode mcp-review for [claude cursor codex agy]") {
+					t.Fatalf("%s eject attempt %d: %+v", candidate.name, attempt, result)
+				}
 			}
 			projection := map[string]any{}
 			for _, name := range []string{
