@@ -6,7 +6,7 @@ mod worker_credentials;
 pub(crate) const LSP_INPUT: &str = ".agentpack-lsp.json";
 
 #[cfg(unix)]
-mod agy;
+pub(crate) mod agy;
 #[cfg(unix)]
 pub(crate) mod claude;
 #[cfg(unix)]

@@ -61,7 +61,7 @@ row; WP15 decides which of them ship.
 | side-routes | 47 | 47 | 0 | 0 | 0 |
 | tasks | 63 | 59 | 4 | 0 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
-| harness | 83 | 50 | 32 | 1 | 0 |
+| harness | 83 | 51 | 31 | 1 | 0 |
 | packages | 45 | 13 | 26 | 2 | 4 |
 <!-- /inventory:summary -->
 
@@ -220,7 +220,9 @@ compares both files byte for byte with Go. Authored `CLAUDE.md` and `AGENTS.md`
 retain their checkout inodes when linked as-is. Both hosts write a separate Codex
 file when adding generated guidance, preserving the authored source. Grok and OMP
 receive the same rule guidance in their native locations. The mode fixture compares
-the complete guidance files with attribution enabled and disabled.
+the complete guidance files with attribution enabled and disabled. Antigravity uses the
+same pinned rule renderer for staging and preflight, preserving scope and converting
+only `.mdc` extensions.
 Package language servers merge default files, declared paths,
 and inline settings from verified package snapshots. The mode fixture compares the
 Claude, OMP and Grok files byte for byte after normalizing generation paths, and checks
@@ -1190,7 +1192,7 @@ recorded and has a replay.
 | Go item | Rust | Rust ref | Proof | WP |
 | --- | --- | --- | --- | --- |
 | `agy/acp.go` | done | `rustlibs/host/src/worker/conversation/agent.rs#fn spawn` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity`; `rustlibs/host/tests/parity_replay/integration_staging.rs#fn recorded_integration_worker_selected_environment_claude` | — |
-| `agy/artifacts.go` | partial | `rustlibs/harness_agy/src/staging.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
+| `agy/artifacts.go` | done | `rustlibs/harness_agy/src/staging.rs#fn rule`; `rustlibs/host/src/pm/frozen/unix/plugin/named.rs#fn render` | `integration/rust_host_mode_hooks_unix_test.go#testRustFullModeHooksGoParity`; `integration/rust_host_cli_test.go#projected_artifact_contract`; `rustlibs/host/tests/parity_replay/integration_cli.rs#recorded_cli_projected_contract_agy` | WP04 |
 | `agy/harness.go` | partial | `rustlibs/host/src/launch/agy.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `agy/hooks.go` | done | `rustlibs/harness_agy/src/staging.rs#fn hook` | `integration/rust_host_launch_unix_test.go#agy_hooks` | WP04 |
 | `agy/limits.go` | done | `rustlibs/harness_agy/src/limits.rs#fn project` | `integration/rust_host_usage_push_test.go#TestRustLimitsGoParity`; `rustlibs/harness_agy/src/limits.rs#limit_window_matches_fixture` | — |

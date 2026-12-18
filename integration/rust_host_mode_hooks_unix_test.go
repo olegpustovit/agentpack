@@ -96,6 +96,8 @@ func testRustFullModeHooksProfile(t *testing.T, nativeOpenCode bool) {
 	write(os.Getenv("HOME"), ".claude/commands/team/NATIVE-SHADOW-COMMAND.md", "Native user command.\n", 0644)
 	write(os.Getenv("HOME"), ".grok/agents/team/NATIVE-SHADOW-AGENT.md", "Native Grok agent.\n", 0644)
 	write(source, "rules/fixture.mdc", "---\ndescription: Project guidance\nalwaysApply: true\n---\nUse the fixture guidance.\n", 0644)
+	write(source, "rules/team/review.MD", "---\ndescription: Review changes\n---\nReview this file.\n", 0644)
+	write(source, "rules/team/scoped.MDC", "---\ndescription: Review Go files\nglobs: ['**/*.go', '**/*.mod']\n---\nReview the Go changes.\n", 0644)
 	write(project, ".agents/hooks/hooks.json", `{"hooks":{"PreToolUse":[{"matcher":"AuthoredFixture","hooks":[{"type":"command","command":"sh","args":["${PLUGIN_ROOT}/hooks/project.sh"]}]}]}}`, 0644)
 	write(project, ".agents/hooks/project.sh", "#!/bin/sh\ntest -x \"$PLUGIN_ROOT/hooks/project.sh\"\n", 0755)
 	write(project, ".agents/commands/project-check.md", "---\nname: Project check\ndescription: Check project files\n---\nCheck project files.\n", 0644)
@@ -285,6 +287,9 @@ func testRustFullModeHooksProfile(t *testing.T, nativeOpenCode bool) {
 				agent = "agents/team/review.md"
 			}
 			files = []string{command, agent}
+			if target == "agy" {
+				files = append(files, "rules/fixture.md", "rules/team/review.MD", "rules/team/scoped.md")
+			}
 			if target == "claude" {
 				files = append(files, "commands/project-check.md", "agents/team/project-review.md")
 				for _, file := range files[2:] {

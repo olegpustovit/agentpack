@@ -46,6 +46,7 @@ fn plan(
     super::validate_selectors(&selected, workspace, &cache, Some(&manifest), &lock)?;
     let mut plan = Vec::new();
     let mut mcp = BTreeMap::new();
+    let mut agy = None;
     for (package, flags) in packages {
         validate_cache_key(package)?;
         let source = cache.join(&package.cache_key);
@@ -176,14 +177,12 @@ fn plan(
                     "name":stem,"module":package.module,"winner":"package","evidence":"generated",
                     "properties":{"source_digest":digest(&contents),"source_kind":"rule"},
                 });
-                if target.is_empty() {
+                if target.is_empty() || omission.is_some() {
                     add_artifact(&mut plan, record, "", &[], omission);
                     continue;
                 }
-                let mut unused_names = BTreeSet::new();
-                let names = if omission.is_none() { &mut skill_names } else { &mut unused_names };
-                let rule = project_rule(path, text, target, names, None).unwrap();
-                let converted = rule.path.starts_with("skills") && omission.is_none();
+                let rule = project_rule(path, stem, text, target, &mut skill_names, None, &mut agy)?;
+                let converted = rule.path.starts_with("skills");
                 if converted {
                     record["kind"] = "skill".into();
                     record["name"] = rule.path.parent().unwrap().file_name().unwrap().to_str().unwrap().into();

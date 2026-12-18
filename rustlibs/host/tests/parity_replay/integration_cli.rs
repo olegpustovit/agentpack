@@ -1152,7 +1152,10 @@ fn recorded_cli_opencode_stale_native_inputs() {
 }
 
 fn projected_contract(target: &str) {
-    let Some(test) = Cli::new() else { return };
+    let Some(mut test) = Cli::new() else { return };
+    if target == "agy" && test.replay.pin("harness_agy").is_none() {
+        return;
+    }
     for (directory, file) in [(&test.root, "project.json"), (&test.root, "source.json"), (&test.replay.home, "cache.json")] {
         unpack(directory, &recording(CLI, &format!("projected_artifact_contract/{file}")));
     }

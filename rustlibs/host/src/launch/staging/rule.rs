@@ -85,33 +85,20 @@ impl<'a> Rule<'a> {
         self.finish(output)
     }
 
-    pub(crate) fn native(&self, target: &str) -> String {
+    pub(crate) fn native(&self) -> String {
         let mut output = format!("---\ndescription: {}\n", scalar(&self.description));
-        if target == "agy" {
-            if self.always {
-                output.push_str("trigger: always_on\n");
-            } else if self.globs.is_empty() {
-                output.push_str("trigger: model_decision\n");
-            } else {
-                output.push_str(&format!(
-                    "trigger: glob\nglobs: {}\n",
-                    scalar(&self.globs.join(","))
-                ));
-            }
-        } else {
-            match self.globs.as_slice() {
-                [] => (),
-                [glob] => output.push_str(&format!("globs: {}\n", scalar(glob))),
-                globs => {
-                    output.push_str("globs:\n");
-                    for glob in globs {
-                        output.push_str(&format!("- {}\n", scalar(glob)));
-                    }
+        match self.globs.as_slice() {
+            [] => (),
+            [glob] => output.push_str(&format!("globs: {}\n", scalar(glob))),
+            globs => {
+                output.push_str("globs:\n");
+                for glob in globs {
+                    output.push_str(&format!("- {}\n", scalar(glob)));
                 }
             }
-            if self.always {
-                output.push_str("alwaysApply: true\n");
-            }
+        }
+        if self.always {
+            output.push_str("alwaysApply: true\n");
         }
         output.push_str("---\n\n");
         self.finish(output)

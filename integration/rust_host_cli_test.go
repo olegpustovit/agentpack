@@ -1486,6 +1486,23 @@ FIXTURE_TRACE = ''
 		}
 		for _, target := range []string{"claude", "codex", "cursor", "agy", "opencode", "omp", "grok"} {
 			t.Run(target, func(t *testing.T) {
+				if target == "agy" {
+					library := os.Getenv("AGENTPACK_RUST_AGY")
+					if library == "" {
+						t.Skip("set candidate Antigravity library")
+					}
+					pinFile := filepath.Join(root, "release-manifest.json")
+					original, err := os.ReadFile(pinFile)
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() {
+						if err := os.WriteFile(pinFile, original, 0600); err != nil {
+							t.Error(err)
+						}
+					})
+					appendLaunchLibrary(t, rust, "harness_agy", library)
+				}
 				command, agent, rule := "command", "agent", "rule"
 				if target == "codex" || target == "agy" {
 					command = "skill"
