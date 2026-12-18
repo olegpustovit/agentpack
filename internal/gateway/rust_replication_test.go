@@ -59,6 +59,10 @@ func TestRustReplicationGoParity(t *testing.T) {
 	rustWrite := func(sql string) { t.Helper(); _, err := rustNode.store.DB.Exec(sql); check(err) }
 	goWrite("INSERT INTO sessions(id,node_id,name) VALUES ('replicated','go-node','go')")
 	goWrite("INSERT INTO agent_credentials(key,value) VALUES ('fixture',json_object('rev',3))")
+	recordOrigin(t, goNode, "origin.json", func(c state.Change) bool {
+		return (c.Table == "sessions" && strings.Contains(string(c.PK), "replicated")) ||
+			(c.Table == "agent_credentials" && strings.Contains(string(c.PK), "fixture"))
+	})
 	rustWrite("INSERT INTO agent_credentials(key,value) VALUES ('fixture',json_object('rev',2))")
 	rustWrite("INSERT INTO mesh_settings(key,value) VALUES ('from-rust','ok')")
 	// The first pull also enrolls the caller at the verified peer boundary.
@@ -89,6 +93,9 @@ func TestRustReplicationGoParity(t *testing.T) {
 		var name, setting string
 		var rev int
 		check(g.store.Reader.QueryRow("SELECT name,(SELECT value FROM mesh_settings WHERE key='from-rust'),(SELECT json_extract(value,'$.rev') FROM agent_credentials WHERE key='fixture') FROM sessions WHERE id='replicated'").Scan(&name, &setting, &rev))
+		if g == goNode {
+			recordGoParity(t, "state.json", []any{name, setting, rev})
+		}
 		if name != "shared" || setting != "ok" || rev != 3 {
 			t.Fatalf("convergence: name=%s setting=%s rev=%d", name, setting, rev)
 		}
@@ -103,13 +110,17 @@ func TestRustReplicationGoParity(t *testing.T) {
 	if page.Transfer == nil {
 		t.Fatal("expected oversized transaction")
 	}
-	_, err = fetchStateTransfer(ctx, client, target, page)
+	changes, err := fetchStateTransfer(ctx, client, target, page)
 	check(err)
+	if len(changes) == 0 {
+		t.Fatal("empty state transfer")
+	}
 	events, err := client.Get(target.String() + "/api/sync/events")
 	check(err)
 	event, err := bufio.NewReader(events.Body).ReadString('\n')
 	events.Body.Close()
 	check(err)
+	recordGoParity(t, "sse.json", []string{event, events.Header.Get("Content-Type")})
 	if event != "event: state\n" || events.Header.Get("Content-Type") != "text/event-stream" {
 		t.Fatal("missing state SSE")
 	}
@@ -199,6 +210,9 @@ func TestRustAutoResumeFromMainGoParity(t *testing.T) {
 
 	_, err := goNode.store.DB.Exec("INSERT INTO mesh_settings(key,value) VALUES ('fixture-auto-resume-pull','ready')")
 	check(err)
+	recordOrigin(t, goNode, "origin.json", func(c state.Change) bool {
+		return c.Table == "mesh_settings" && strings.Contains(string(c.PK), "fixture-auto-resume-pull")
+	})
 	request("POST", "/api/library/replication/sync", `{"peer":"go-node"}`)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -231,6 +245,7 @@ func TestRustAutoResumeFromMainGoParity(t *testing.T) {
  FROM sessions WHERE id=?`, id).Scan(&resumed))
 		return resumed
 	})
+	recordGoParity(t, "resume.json", []any{true, 0, "idle"})
 }
 
 func rustMoveRepo(t *testing.T) string {
@@ -238,6 +253,8 @@ func rustMoveRepo(t *testing.T) string {
 	if os.Getenv("AGENTPACK_RUST_HOST") == "" || os.Getenv("AGENTPACK_RUST_DB") == "" {
 		t.Skip("requires Rust host and DB")
 	}
+	t.Setenv("GIT_AUTHOR_DATE", "2025-01-01T00:00:00Z")
+	t.Setenv("GIT_COMMITTER_DATE", "2025-01-01T00:00:00Z")
 	repo := gitRepo(t)
 	write(t, filepath.Join(repo, "pending"), "uncommitted")
 
@@ -247,11 +264,13 @@ func rustMoveRepo(t *testing.T) string {
 
 func TestRustMoveGoParity(t *testing.T) {
 	repo := rustMoveRepo(t)
-	goNode, rustNode, _, _, addr := rustMeshPair(t, false)
+	var tape moveTape
+	goNode, rustNode, _, _, addr := rustMeshPairObserved(t, false, tape.peer(t))
 	target, err := url.Parse("http://" + addr)
 	if err != nil {
 		t.Fatal(err)
 	}
+	target = tape.proxy(t, target)
 	pair := &movePair{a: goNode, b: rustNode, bID: "rust-node"}
 	if err := goNode.options.Library.Store.EnrollPeer(pair.bID); err != nil {
 		t.Fatal(err)
@@ -271,6 +290,7 @@ func TestRustMoveGoParity(t *testing.T) {
 			}
 			fileIs(t, filepath.Join(row.Directory, "pending"), "uncommitted")
 			fileIs(t, filepath.Join(row.Directory, ".env"), "included")
+			tape.record(t, row, nil, repo)
 			return
 		}
 		codes, last := pair.notices(t, id)
@@ -286,11 +306,13 @@ func TestRustMoveFailureGoParity(t *testing.T) { rustMoveSource(t, true) }
 func rustMoveSource(t *testing.T, fail bool) {
 	t.Helper()
 	repo := rustMoveRepo(t)
-	goNode, rustNode, _, base, addr := rustMeshPair(t, false)
+	var tape moveTape
+	goNode, rustNode, _, base, addr := rustMeshPairObserved(t, false, tape.peer(t))
 	target, err := url.Parse("http://" + addr)
 	if err != nil {
 		t.Fatal(err)
 	}
+	target = tape.proxy(t, target)
 	pair := &movePair{a: rustNode, b: goNode, bID: "go-node"}
 	if err := goNode.options.Library.Store.EnrollPeer("rust-node"); err != nil {
 		t.Fatal(err)
@@ -326,6 +348,7 @@ func rustMoveSource(t *testing.T, fail bool) {
 			t.Fatal("failed transfer lost its source", codes)
 		}
 		fileIs(t, filepath.Join(repo, "pending"), "uncommitted")
+		tape.record(t, row, codes, repo)
 		return
 	}
 	if row.NodeID != pair.bID || row.AgentSessionID != "" || row.WorktreeOf == "" || row.FolderID == "" {
@@ -334,6 +357,7 @@ func rustMoveSource(t *testing.T, fail bool) {
 	}
 	fileIs(t, filepath.Join(row.Directory, "pending"), "uncommitted")
 	fileIs(t, filepath.Join(row.Directory, ".env"), "included")
+	tape.record(t, row, nil, repo)
 }
 
 func TestRustContentLocationsGoParity(t *testing.T) {

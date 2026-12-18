@@ -1,0 +1,65 @@
+[
+  {
+    "events": [
+      {
+        "error_trace": true,
+        "kind": "http",
+        "name": "parent",
+        "original_node": true,
+        "trace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      {
+        "error_trace": true,
+        "kind": "worker",
+        "name": "failure",
+        "original_node": true,
+        "trace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    ],
+    "method": "POST",
+    "path": "/api/logs/ingest",
+    "status": 503
+  },
+  {
+    "events": [
+      {
+        "error_trace": true,
+        "kind": "http",
+        "name": "parent",
+        "original_node": true,
+        "trace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      {
+        "error_trace": true,
+        "kind": "worker",
+        "name": "failure",
+        "original_node": true,
+        "trace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    ],
+    "method": "POST",
+    "path": "/api/logs/ingest",
+    "status": 204
+  },
+  {
+    "events": [
+      {
+        "error_trace": true,
+        "kind": "http",
+        "name": "parent",
+        "original_node": true,
+        "trace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      {
+        "error_trace": true,
+        "kind": "worker",
+        "name": "failure",
+        "original_node": true,
+        "trace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    ],
+    "method": "GET",
+    "path": "/api/logs/trace/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?after=",
+    "status": 200
+  }
+]

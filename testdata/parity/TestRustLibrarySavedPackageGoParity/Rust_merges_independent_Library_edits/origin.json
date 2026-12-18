@@ -1,0 +1,234 @@
+[
+  {
+    "index": {
+      "schema": 1355446320,
+      "site_id": "QkJCQkJCQkJCQkJCQkJCQg==",
+      "positions": [
+        {
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "seq": 15
+        }
+      ],
+      "next": 0
+    },
+    "origin": "42424242424242424242424242424242",
+    "page": {
+      "schema": 1355446320,
+      "site_id": "QkJCQkJCQkJCQkJCQkJCQg==",
+      "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+      "next": 15,
+      "changes": [
+        {
+          "table": "registry_objects",
+          "pk": "WyI2MmQ5YmY0NTY2MTFiNTE0NTRlMTM3NzUzZjc5YTJlZWVhY2I0MDAzZDJkN2U1NTE5ZmQ2YmExMmMyYWNkOGIwIl0=",
+          "column": "body",
+          "value": {
+            "type": "text",
+            "data": "{\"object_type\":\"saved-package-tree\",\"schema\":1,\"content_hash\":\"sha256-tree-v2:5fb419a47c2d2d9b2fffc17a20f51d34bd362eef10b0ca9de37e26e88923b955\",\"files\":[{\"path\":\".claude-plugin/plugin.json\",\"data\":\"eyJuYW1lIjoiZml4dHVyZSJ9Cg==\"},{\"path\":\".codex-plugin/plugin.json\",\"data\":\"ewogICJkZXNjcmlwdGlvbiI6ICIiLAogICJuYW1lIjogImZpeHR1cmUiLAogICJ2ZXJzaW9uIjogIjEuMC4wIgp9\"},{\"path\":\".cursor-plugin/plugin.json\",\"data\":\"ewogICJkZXNjcmlwdGlvbiI6ICIiLAogICJkaXNwbGF5TmFtZSI6ICJmaXh0dXJlIiwKICAibmFtZSI6ICJmaXh0dXJlIiwKICAidmVyc2lvbiI6ICIxLjAuMCIKfQ==\"},{\"path\":\"skills/fixture/SKILL.md\",\"data\":\"IyBTYXZlZCBmaXh0dXJlCg==\"},{\"path\":\"skills/fixture/run.sh\",\"executable\":true,\"data\":\"IyEvYmluL3NoCg==\"}]}"
+          },
+          "hlc": 114688000000000000,
+          "batch": 3,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 3,
+          "node": "go-node",
+          "op": "insert"
+        },
+        {
+          "table": "registry_objects",
+          "pk": "WyJjNmMzZWM3N2QwM2U1MGJjZjIyMmNmOWZmODQxY2UyY2IzNWRiZTg1OWUwOGYxNjhlMTU0MTg2NjUzYzRiMjE0Il0=",
+          "column": "body",
+          "value": {
+            "type": "text",
+            "data": "{\"id\":\"\",\"schema\":1,\"module\":\"library/86a97731764ee408f3c0054155a72289\",\"direct\":true,\"commit\":\"62d9bf456611b51454e137753f79a2eeeacb4003d2d7e5519fd6ba12c2acd8b0\",\"content_hash\":\"sha256-tree-v2:5fb419a47c2d2d9b2fffc17a20f51d34bd362eef10b0ca9de37e26e88923b955\",\"kind\":\"plugin\",\"url\":\"agentpack-library:86a97731764ee408f3c0054155a72289@62d9bf456611b51454e137753f79a2eeeacb4003d2d7e5519fd6ba12c2acd8b0\",\"owner\":\"library\",\"repo\":\"86a97731764ee408f3c0054155a72289\",\"cache_key\":\"fa5ebd848227d02497150352f52c0ec381436e45ec13ce14f41e6f5b3f8cf984\",\"name\":\"fixture\",\"source_node\":\"go-node\",\"project\":\"/fixture/saved-package\"}"
+          },
+          "hlc": 114688000000000000,
+          "batch": 3,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 3,
+          "node": "go-node",
+          "op": "insert"
+        },
+        {
+          "table": "registry_objects",
+          "pk": "WyIzOTlkMDVkNmJlMDkzMTdlMTQyNDY0NWYwY2JmNzdlMzg2YjkzNmIyZWE1MDY5MzNiNzcxODA0ZDE2YTM5OGFhIl0=",
+          "column": "body",
+          "value": {
+            "type": "text",
+            "data": "{\"saved_package\":{\"checkout\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"items\":[{\"id\":\"skill:fixture\",\"paths\":[\".claude/skills/fixture\"],\"content_hash\":\"sha256-tree-v2:e76e1c5c5018f60996e429d2c33f1c483ed6a0c2d5b85455e0879835eb4aa0ef\"}]},\"id\":\"\",\"schema\":1,\"agentpack_id\":\"86a97731764ee408f3c0054155a72289\",\"manifest\":\"[dependencies]\\n\\\"library/86a97731764ee408f3c0054155a72289\\\" = { commit = \\\"62d9bf456611b51454e137753f79a2eeeacb4003d2d7e5519fd6ba12c2acd8b0\\\" }\\n\",\"lock\":\"lockfile_version = 3\\n\\n[meta]\\nname = ''\\nversion = ''\\n\\n[[packages]]\\ncache_key = 'fa5ebd848227d02497150352f52c0ec381436e45ec13ce14f41e6f5b3f8cf984'\\ncommit = '62d9bf456611b51454e137753f79a2eeeacb4003d2d7e5519fd6ba12c2acd8b0'\\ncontent_hash = 'sha256-tree-v2:5fb419a47c2d2d9b2fffc17a20f51d34bd362eef10b0ca9de37e26e88923b955'\\ndirect = true\\nkind = 'plugin'\\nmodule = 'library/86a97731764ee408f3c0054155a72289'\\nname = 'fixture'\\nowner = 'library'\\nrepo = '86a97731764ee408f3c0054155a72289'\\nurl = 'agentpack-library:86a97731764ee408f3c0054155a72289@62d9bf456611b51454e137753f79a2eeeacb4003d2d7e5519fd6ba12c2acd8b0'\\n\",\"package_ids\":[\"c6c3ec77d03e50bcf222cf9ff841ce2cb35dbe859e08f168e154186653c4b214\"],\"source_node\":\"go-node\",\"project\":\"/fixture/saved-package\",\"created_at\":\"2026-12-18T08:47:58.703683Z\"}"
+          },
+          "hlc": 114688000000000000,
+          "batch": 3,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 3,
+          "node": "go-node",
+          "op": "insert"
+        },
+        {
+          "table": "registry_objects",
+          "pk": "WyJhZTI2MmYzYmRlZmI4MTZmYTg4YWQzZTY4MGZjMTMyYzFmYjFlMjQ2YmZmODY1ZjlkOWEwYWVjMDhlNDdhYTI0Il0=",
+          "column": "body",
+          "value": {
+            "type": "text",
+            "data": "{\"object_type\":\"saved-package-operation\",\"schema\":1,\"key\":\"a515a73c71cd53e3aacafa1b1144fba0390c1580758e8cb068765f21af80cce4\",\"request\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"revision\":\"399d05d6be09317e1424645f0cbf77e386b936b2ea506933b771804d16a398aa\",\"changed\":true}"
+          },
+          "hlc": 114688000000000000,
+          "batch": 3,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 3,
+          "node": "go-node",
+          "op": "insert"
+        },
+        {
+          "table": "registry_objects",
+          "pk": "WyJiOTMzYmVjMTQxMDNlY2QwZTBlMDEzOWExYmQyYzQyMDlhNzJiNTIyYjkxZTUwY2UyYzJhYjRlMjc4M2JkNmNiIl0=",
+          "column": "body",
+          "value": {
+            "type": "text",
+            "data": "{\"id\":\"\",\"schema\":1,\"agentpack_id\":\"mergefixture00000000000000000000\",\"manifest\":\"name = 'base'\\n\",\"lock\":\"lockfile_version = 2\\n\",\"source_node\":\"go-node\",\"project\":\"fixture-project\",\"created_at\":\"1970-01-01T00:00:01Z\"}"
+          },
+          "hlc": 114688000121831424,
+          "batch": 4,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 4,
+          "node": "go-node",
+          "op": "insert"
+        },
+        {
+          "table": "registry_heads",
+          "pk": "WyJtZXJnZWZpeHR1cmUwMDAwMDAwMDAwMDAwMDAwMDAwMCJd",
+          "column": "body",
+          "value": {
+            "type": "text",
+            "data": "{\"id\":\"mergefixture00000000000000000000\",\"name\":\"Merge fixture\",\"revisions\":[\"b933bec14103ecd0e0e0139a1bd2c4209a72b522b91e50ce2c2ab4e2783bd6cb\"],\"heads\":[\"b933bec14103ecd0e0e0139a1bd2c4209a72b522b91e50ce2c2ab4e2783bd6cb\"]}"
+          },
+          "hlc": 114688000121962496,
+          "batch": 6,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 6,
+          "node": "go-node",
+          "op": "insert"
+        },
+        {
+          "table": "registry_objects",
+          "pk": "WyIzNTI4Y2JhZjE5ZWU1YjFhYzY3MWFiNGNlZmUwOWMyZWM4ZWFiNzU3MDRjNDIxYjgzMjI4YmYwNjI5OTMxYjcyIl0=",
+          "column": "body",
+          "value": {
+            "type": "text",
+            "data": "{\"id\":\"\",\"schema\":1,\"agentpack_id\":\"mergefixture00000000000000000000\",\"parent_ids\":[\"b933bec14103ecd0e0e0139a1bd2c4209a72b522b91e50ce2c2ab4e2783bd6cb\"],\"manifest\":\"name = 'updated'\\n\",\"lock\":\"lockfile_version = 2\\n\",\"source_node\":\"go-node\",\"project\":\"fixture-project\",\"created_at\":\"1970-01-01T00:00:02Z\",\"label\":\"first\"}"
+          },
+          "hlc": 114688000122028032,
+          "batch": 7,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 7,
+          "node": "go-node",
+          "op": "insert"
+        },
+        {
+          "table": "registry_heads",
+          "pk": "WyJtZXJnZWZpeHR1cmUwMDAwMDAwMDAwMDAwMDAwMDAwMCJd",
+          "column": "body",
+          "value": {
+            "type": "text",
+            "data": "{\"id\":\"mergefixture00000000000000000000\",\"name\":\"Merge fixture\",\"revisions\":[\"b933bec14103ecd0e0e0139a1bd2c4209a72b522b91e50ce2c2ab4e2783bd6cb\",\"3528cbaf19ee5b1ac671ab4cefe09c2ec8eab75704c421b83228bf0629931b72\"],\"heads\":[\"3528cbaf19ee5b1ac671ab4cefe09c2ec8eab75704c421b83228bf0629931b72\"]}"
+          },
+          "hlc": 114688000122093568,
+          "batch": 8,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 8,
+          "node": "go-node",
+          "op": "update"
+        },
+        {
+          "table": "registry_objects",
+          "pk": "WyJiMzAwOTgxODQ0Y2MxYmQ1ZjExNzhkZTEzYTFhY2Q0MzhlNGFkZTI5YjU4NzY3NDJiM2VkNWJhNmUxM2NkMWVjIl0=",
+          "column": "body",
+          "value": {
+            "type": "text",
+            "data": "{\"id\":\"\",\"schema\":1,\"agentpack_id\":\"mergefixture00000000000000000000\",\"parent_ids\":[\"b933bec14103ecd0e0e0139a1bd2c4209a72b522b91e50ce2c2ab4e2783bd6cb\"],\"manifest\":\"name = 'updated'\\n\",\"lock\":\"lockfile_version = 2\\n\",\"source_node\":\"other-node\",\"project\":\"fixture-project\",\"created_at\":\"1970-01-01T00:00:03Z\",\"label\":\"second\"}"
+          },
+          "hlc": 114688000122093569,
+          "batch": 9,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 9,
+          "node": "go-node",
+          "op": "insert"
+        },
+        {
+          "table": "registry_objects",
+          "pk": "WyJiZWZiYmExYTY3ZDYzMjE2YWZlODA0N2U1OGVmYzE4NTkxNTUzNjEwMGRlMjAxZWFhOTJlM2U1ZjQwMDM3NDFkIl0=",
+          "column": "body",
+          "value": {
+            "type": "text",
+            "data": "{\"id\":\"\",\"schema\":1,\"agentpack_id\":\"mergefixture00000000000000000001\",\"manifest\":\"name = 'base'\\n\",\"lock\":\"lockfile_version = 2\\n\",\"source_node\":\"go-node\",\"project\":\"fixture-project\",\"created_at\":\"1970-01-01T00:00:01Z\"}"
+          },
+          "hlc": 114688000188940288,
+          "batch": 10,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 10,
+          "node": "go-node",
+          "op": "insert"
+        },
+        {
+          "table": "registry_heads",
+          "pk": "WyJtZXJnZWZpeHR1cmUwMDAwMDAwMDAwMDAwMDAwMDAwMSJd",
+          "column": "body",
+          "value": {
+            "type": "text",
+            "data": "{\"id\":\"mergefixture00000000000000000001\",\"name\":\"Merge fixture\",\"revisions\":[\"befbba1a67d63216afe8047e58efc185915536100de201eaa92e3e5f4003741d\"],\"heads\":[\"befbba1a67d63216afe8047e58efc185915536100de201eaa92e3e5f4003741d\"]}"
+          },
+          "hlc": 114688000189202432,
+          "batch": 12,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 12,
+          "node": "go-node",
+          "op": "insert"
+        },
+        {
+          "table": "registry_objects",
+          "pk": "WyJjODI2ZTc2YzljYjRiY2ZhNzE5OWZkZjgyOGJlMzliYTU3Y2JlNmVlMGRmMjEwOGY2NmFlZjk2NDMzMzRmZmRlIl0=",
+          "column": "body",
+          "value": {
+            "type": "text",
+            "data": "{\"id\":\"\",\"schema\":1,\"agentpack_id\":\"mergefixture00000000000000000001\",\"parent_ids\":[\"befbba1a67d63216afe8047e58efc185915536100de201eaa92e3e5f4003741d\"],\"manifest\":\"name = 'updated'\\n\",\"lock\":\"lockfile_version = 2\\n\",\"source_node\":\"go-node\",\"project\":\"fixture-project\",\"created_at\":\"1970-01-01T00:00:02Z\",\"label\":\"first\"}"
+          },
+          "hlc": 114688000189857792,
+          "batch": 13,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 13,
+          "node": "go-node",
+          "op": "insert"
+        },
+        {
+          "table": "registry_heads",
+          "pk": "WyJtZXJnZWZpeHR1cmUwMDAwMDAwMDAwMDAwMDAwMDAwMSJd",
+          "column": "body",
+          "value": {
+            "type": "text",
+            "data": "{\"id\":\"mergefixture00000000000000000001\",\"name\":\"Merge fixture\",\"revisions\":[\"befbba1a67d63216afe8047e58efc185915536100de201eaa92e3e5f4003741d\",\"c826e76c9cb4bcfa7199fdf828be39ba57cbe6ee0df2108f66aef9643334ffde\"],\"heads\":[\"c826e76c9cb4bcfa7199fdf828be39ba57cbe6ee0df2108f66aef9643334ffde\"]}"
+          },
+          "hlc": 114688000189923328,
+          "batch": 14,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 14,
+          "node": "go-node",
+          "op": "update"
+        },
+        {
+          "table": "registry_objects",
+          "pk": "WyI4ODFhNGM3YjFlZDljYjgxOGRkZWJhYzkxMDQxNDg2OWZmMjI1OGU3YWRlNjE1NzUwN2M3NWMwMDNkMWRhNGNlIl0=",
+          "column": "body",
+          "value": {
+            "type": "text",
+            "data": "{\"id\":\"\",\"schema\":1,\"agentpack_id\":\"mergefixture00000000000000000001\",\"parent_ids\":[\"befbba1a67d63216afe8047e58efc185915536100de201eaa92e3e5f4003741d\"],\"manifest\":\"name = 'base'\\n[modes]\\n[modes.focused]\\nbase = 'none'\\n\",\"lock\":\"lockfile_version = 2\\n\",\"source_node\":\"other-node\",\"project\":\"fixture-project\",\"created_at\":\"1970-01-01T00:00:03Z\",\"label\":\"second\"}"
+          },
+          "hlc": 114688000190054400,
+          "batch": 15,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 15,
+          "node": "go-node",
+          "op": "insert"
+        }
+      ]
+    }
+  }
+]

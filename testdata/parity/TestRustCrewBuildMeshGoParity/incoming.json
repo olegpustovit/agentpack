@@ -1,0 +1,41 @@
+[
+  {
+    "method": "POST",
+    "path": "/api/mesh/crew-builds",
+    "request": {
+      "Content-Type": "application/json",
+      "X-Agentpack-Browser": "1",
+      "X-Agentpack-Incarnation": "mesh-owner",
+      "X-Agentpack-User": "owner@example.com"
+    },
+    "input": "{\"project_key\":\"$RUST_PROJECT\",\"machine\":\"rust-node\",\"objective\":\"Check the checkout\",\"done_when\":\"Checks pass\",\"thread_id\":\"rust-thread\",\"agent_id\":\"lead\",\"harness\":\"codex\",\"session_id\":\"$BUILD\",\"title\":\"Check the checkout\",\"state\":\"starting\"}",
+    "status": 503,
+    "body": ""
+  },
+  {
+    "method": "POST",
+    "path": "/api/mesh/crew-builds",
+    "request": {
+      "Content-Type": "application/json",
+      "X-Agentpack-Browser": "1",
+      "X-Agentpack-Incarnation": "mesh-owner",
+      "X-Agentpack-User": "owner@example.com"
+    },
+    "input": "{\"project_key\":\"$RUST_PROJECT\",\"machine\":\"rust-node\",\"objective\":\"Check the checkout\",\"done_when\":\"Checks pass\",\"thread_id\":\"go-thread\",\"agent_id\":\"lead\",\"harness\":\"codex\",\"session_id\":\"$BUILD\",\"title\":\"Check the checkout\",\"state\":\"starting\"}",
+    "status": 204,
+    "body": ""
+  },
+  {
+    "method": "POST",
+    "path": "/api/mesh/crew-builds",
+    "request": {
+      "Content-Type": "application/json",
+      "X-Agentpack-Browser": "1",
+      "X-Agentpack-Incarnation": "mesh-owner",
+      "X-Agentpack-User": "owner@example.com"
+    },
+    "input": "{\"project_key\":\"$RUST_PROJECT\",\"machine\":\"rust-node\",\"objective\":\"Check the checkout\",\"done_when\":\"Checks pass\",\"thread_id\":\"go-thread\",\"agent_id\":\"lead\",\"harness\":\"codex\",\"session_id\":\"$BUILD\",\"title\":\"Check the checkout\",\"state\":\"starting\"}",
+    "status": 204,
+    "body": ""
+  }
+]

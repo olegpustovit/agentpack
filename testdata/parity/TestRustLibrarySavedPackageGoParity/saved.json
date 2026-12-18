@@ -1,0 +1,22 @@
+[
+  {
+    "cache_key": "fa5ebd848227d02497150352f52c0ec381436e45ec13ce14f41e6f5b3f8cf984",
+    "content_hash": "sha256-tree-v2:5fb419a47c2d2d9b2fffc17a20f51d34bd362eef10b0ca9de37e26e88923b955",
+    "executable": true,
+    "files": [
+      {
+        "path": "skills/fixture/SKILL.md",
+        "data": "IyBTYXZlZCBmaXh0dXJlCg=="
+      },
+      {
+        "path": "skills/fixture/run.sh",
+        "executable": true,
+        "data": "IyEvYmluL3NoCg=="
+      }
+    ],
+    "id": "86a97731764ee408f3c0054155a72289",
+    "pin_retained": true,
+    "removed": true,
+    "revision": "399d05d6be09317e1424645f0cbf77e386b936b2ea506933b771804d16a398aa"
+  }
+]

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -84,7 +85,7 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	pkg, err := store.SavePackage(ctx, registry.SavePackageInput{
-		Name: "fixture", Node: id, Directory: t.TempDir(), Operation: strings.Repeat("b", 32), RequestDigest: hash,
+		Name: "fixture", Node: id, Directory: "/fixture/saved-package", Operation: strings.Repeat("b", 32), RequestDigest: hash,
 		Source: registry.SavedPackageSource{Checkout: hash, Items: []registry.SavedPackageItem{
 			{ID: "skill:fixture", Paths: []string{".claude/skills/fixture"}, ContentHash: cache.TreeFilesDigest(files)},
 		}},
@@ -93,6 +94,7 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	recordOrigin(t, goNode, "origin.json", libraryReplayChange)
 	peer, err := url.Parse("http://" + addr)
 	if err != nil {
 		t.Fatal(err)
@@ -144,6 +146,10 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 		t.Fatalf("Go received a different saved tree digest: %s (%v)", digest, err)
 	}
 	resp.Body.Close()
+	hasScript, err := os.Stat(filepath.Join(received, "skills/fixture/run.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for range 2 {
 		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, base+"/api/library/packages/"+pkg.ID, nil)
 		if err != nil {
@@ -177,6 +183,33 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 	if _, err := store.LookupSavedPackage(pkg.ID, pkg.Commit, false); err != nil {
 		t.Fatalf("removal lost the pinned revision: %v", err)
 	}
+	if os.Getenv("AGENTPACK_RECORD_PARITY") != "" {
+		var concrete []cache.TreeFile
+		err := filepath.WalkDir(received, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			name, err := filepath.Rel(received, path)
+			if err != nil {
+				return err
+			}
+			body, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			concrete = append(concrete, cache.TreeFile{Path: filepath.ToSlash(name), Data: body, Executable: info.Mode()&0111 != 0})
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		recordGoParity(t, "saved.json", []any{map[string]any{"id": pkg.ID, "cache_key": pkg.CacheKey, "revision": pkg.Revision, "content_hash": pkg.ContentHash,
+			"executable": hasScript.Mode()&0111 != 0, "files": concrete, "removed": true, "pin_retained": true}})
+	}
 	runMerge := func(t *testing.T, packID, siblingManifest string, linked bool) {
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
@@ -186,6 +219,7 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = reference.Close() })
 		var folded string
+		var startingStamp string
 		var restarted <-chan error
 		for _, destination := range []*registry.Store{store, reference} {
 			inputs := registry.CaptureInput{
@@ -214,7 +248,8 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(filepath.Join(folded, ".project-pack"), []byte(parent.ID+" "+digest+"\n"), 0600); err != nil {
+				startingStamp = parent.ID + " " + digest + "\n"
+				if err := os.WriteFile(filepath.Join(folded, ".project-pack"), []byte(startingStamp), 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -252,6 +287,7 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 		if err != nil || len(want.Heads) != 1 || len(want.Revisions) != 4 {
 			t.Fatalf("Go merge: %+v, %v", want, err)
 		}
+		recordOrigin(t, goNode, "origin.json", libraryReplayChange)
 		request, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/library/replication/sync", strings.NewReader(`{"peer":"go-node"}`))
 		if err != nil {
 			t.Fatal(err)
@@ -311,6 +347,13 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 		if err != nil || len(got.Heads) != 1 || got.Heads[0] != want.Heads[0] {
 			t.Fatalf("Go rejected Rust merge: %+v, %v", got, err)
 		}
+		var manifest string
+		for _, revision := range revisions {
+			if revision.ID == want.Heads[0] {
+				manifest = revision.Manifest
+			}
+		}
+		recordGoParity(t, "merge.json", []any{map[string]any{"id": packID, "head": want.Heads[0], "revisions": len(want.Revisions), "manifest": manifest, "starting_stamp": startingStamp}})
 	}
 	t.Run("Rust merges equivalent Library heads", func(t *testing.T) {
 		runMerge(t, "mergefixture00000000000000000000", "", false)
@@ -396,6 +439,7 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 		if b, err := os.ReadFile(filepath.Join(received, "skills", "authored", "SKILL.md")); err != nil || string(b) != content {
 			t.Fatalf("Go got a different authored skill: %v", err)
 		}
+		recordGoParity(t, "authored.json", []any{map[string]any{"location": location, "content": content, "input": json.RawMessage(strings.ReplaceAll(string(body), checkout, "$CHECKOUT")), "status": http.StatusOK, "content_hash": pin.ContentHash}})
 	})
 }
 
@@ -428,6 +472,7 @@ func recordLinkedPackReload(t *testing.T, gateway *Gateway, folded string) <-cha
 			}
 			select {
 			case restarted <- check():
+				recordGoParity(t, "reload.json", []string{r.Method, r.URL.RequestURI()})
 			default:
 			}
 			fmt.Fprint(w, `{"deferred":true}`)
@@ -451,4 +496,8 @@ func recordLinkedPackReload(t *testing.T, gateway *Gateway, folded string) <-cha
 		t.Fatal(err)
 	}
 	return restarted
+}
+
+func libraryReplayChange(c state.Change) bool {
+	return c.Table == "registry_objects" || c.Table == "registry_heads" || c.Table == "registry_tombstones"
 }

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -60,7 +61,18 @@ func TestRustCrewBuildMeshGoParity(t *testing.T) {
 				('rust-thread',1,'build-approval','mesh-owner',1700000000000,'agent','lead','build_request',?,'[]','request-fixture')`, string(network.MustRawJSON(request)))
 		}
 	}
-	goNode, rustNode, owner, base, addr := rustMeshPair(t, false, func(g *Gateway) { seed(g, "rust-node") })
+	var remote []goPeerExchange
+	var mu sync.Mutex
+	goNode, rustNode, owner, base, addr := rustMeshPairObserved(t, false, func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+		if r.URL.Path != crewBuildStartPath || os.Getenv("AGENTPACK_RECORD_PARITY") == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		x := observeGoPeer(w, r, next)
+		mu.Lock()
+		remote = append(remote, x)
+		mu.Unlock()
+	}, func(g *Gateway) { seed(g, "rust-node") })
 	seed(goNode, "go-node")
 	goNode.options.Start = func(_ context.Context, info session.SessionInfo, _ string) (string, error) {
 		return info.ID, nil
@@ -115,6 +127,7 @@ func TestRustCrewBuildMeshGoParity(t *testing.T) {
 			}
 		}
 	})
+	var incoming []goPeerExchange
 	fromGo := func(build state.CrewBuild, status int) {
 		t.Helper()
 		r := httptest.NewRequest(http.MethodPost, "http://localhost"+crewBuildStartPath, bytes.NewReader(network.MustRawJSON(build)))
@@ -124,6 +137,8 @@ func TestRustCrewBuildMeshGoParity(t *testing.T) {
 		if w.Code != status {
 			t.Fatalf("claim remote Build: %d %s", w.Code, w.Body.String())
 		}
+		incoming = append(incoming, goPeerExchange{Method: http.MethodPost, Path: crewBuildStartPath, Input: string(network.MustRawJSON(build)), Status: w.Code, Body: w.Body.String(),
+			Request: map[string]string{"X-Agentpack-User": owner.User, "X-Agentpack-Incarnation": owner.Incarnation, "X-Agentpack-Browser": "1", "Content-Type": "application/json"}})
 	}
 	wrong := rustBuild
 	wrong.ThreadID = "rust-thread"
@@ -146,7 +161,26 @@ func TestRustCrewBuildMeshGoParity(t *testing.T) {
 		}
 		return strings.TrimPrefix(body, "Project: "+build.ProjectKey+"\n\n")
 	}
-	if goPrompt, rustPrompt := verify(goNode, goBuild), verify(rustNode, rustBuild); goPrompt != rustPrompt || !strings.Contains(goPrompt, "Checks pass") {
+	goPrompt, rustPrompt := verify(goNode, goBuild), verify(rustNode, rustBuild)
+	if goPrompt != rustPrompt || !strings.Contains(goPrompt, "Checks pass") {
 		t.Fatalf("Build prompts differ\nGo: %s\nRust: %s", goPrompt, rustPrompt)
 	}
+	if os.Getenv("AGENTPACK_RECORD_PARITY") != "" {
+		replace := strings.NewReplacer(goProject, "$GO_PROJECT", rustProject, "$RUST_PROJECT", goBuild.SessionID, "$BUILD")
+		mu.Lock()
+		defer mu.Unlock()
+		for i := range remote {
+			remote[i].Input = replace.Replace(remote[i].Input)
+		}
+		for i := range incoming {
+			incoming[i].Input = replace.Replace(incoming[i].Input)
+			incoming[i].Body = "" // The live comparison is status-only for Build claims.
+		}
+		goBuild.ProjectKey, goBuild.SessionID = "$GO_PROJECT", "$BUILD"
+		request.ProjectKey = "$GO_PROJECT"
+		recordGoParity(t, "outgoing.json", remote)
+		recordGoParity(t, "incoming.json", incoming)
+		recordGoParity(t, "build.json", []any{request, goBuild, goPrompt})
+	}
+
 }
