@@ -46,7 +46,17 @@ fn plan(
     let cache = home.join("cache");
     super::validate_selectors(&selected, workspace, &cache, Some(&manifest), &lock)?;
     let mut plan = Vec::new();
-    let mut hooks = hooks::HookArtifacts::default();
+    let (_, state, modes) = super::generation::locations(definition)?;
+    let component = crate::cli::definition::mode_component(mode);
+    let published = super::generation::lease_published(&modes, &state, &component)?;
+    let legacy = modes.join(&component);
+    let stage = published.as_ref().map_or(legacy.as_path(), |(root, _)| root);
+    let codex = if matches!(target, "" | "codex") {
+        crate::launch::codex::generation::Home::current(definition, stage, &state, mode)?
+    } else {
+        None
+    };
+    let mut hooks = hooks::HookArtifacts::new(target, stage, codex.as_ref().map(|home| home.root.as_path()));
     let mut mcp = BTreeMap::new();
     let mut agy = None;
     for (package, flags) in packages {
@@ -79,7 +89,7 @@ fn plan(
                 selected.package(&package.module, relative)
             });
             let origin = hooks::Origin { module: &package.module, key: &package.cache_key, layer: if package.kind == "skill" { 2 } else { 1 }, root: &source };
-            hooks.add_origin(pm, target, &origin, &sources, &selected)?;
+            hooks.add_origin(pm, &origin, &sources, &selected)?;
         }
         if package.kind == "skill" {
             let folder = skill_folder(package)?;
@@ -363,13 +373,13 @@ fn plan(
     if selected.authored("hooks/hooks.json") {
         if let Some(source) = hooks::authored_source(&dot_agents)? {
             let origin = hooks::Origin { module: "dot-agents", key: "dot-agents-dot-agents", layer: 3, root: &dot_agents };
-            hooks.add_origin(pm, target, &origin, &[source], &selected)?;
+            hooks.add_origin(pm, &origin, &[source], &selected)?;
         }
     }
-    plan.extend(hooks.records);
+    plan.extend(hooks.finish(workspace)?);
     if target == "claude" {
         let mcp = super::mcp_stage::finish(mcp, authored.mcp().as_ref(), Some(&manifest), &selected);
-        mcp_plan::claude_artifacts(pm, &mut plan, mcp, &lock, &selected, definition, mode)?;
+        mcp_plan::claude_artifacts(pm, &mut plan, mcp, &lock, &selected, definition, &cache, stage)?;
     }
     authored.validate(pm, workspace)?;
     Ok(plan)

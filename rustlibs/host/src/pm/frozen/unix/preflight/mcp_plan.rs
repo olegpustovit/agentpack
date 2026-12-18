@@ -4,7 +4,7 @@ use serde_json::{Value, json, value::RawValue};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt, path::Path};
 
-use super::super::{Lock, Selection, generation, mcp, mcp_stage, open_package_file};
+use super::super::{Lock, Selection, mcp, mcp_stage, open_package_file};
 
 pub(super) fn claude_artifacts(
     pm: &mut Handle,
@@ -13,18 +13,16 @@ pub(super) fn claude_artifacts(
     lock: &Lock,
     selected: &Selection,
     definition: &Path,
-    mode: &str,
+    cache: &Path,
+    stage: &Path,
 ) -> Result<(), Error> {
+    let mut library = libraries::load_pinned("harness_claude")?.allocate()?;
     if entries.is_empty() {
+        let (_, companions) = claude::companions(&mut library)?;
+        let (_, settings) = super::super::claude::split_companions(&companions)?;
+        record_claude_settings(plan, settings);
         return Ok(());
     }
-    let (home, state, modes) = generation::locations(definition)?;
-    let component = crate::cli::definition::mode_component(mode);
-    let published = generation::lease_published(&modes, &state, &component)?;
-    let legacy = modes.join(&component);
-    let stage = published
-        .as_ref()
-        .map_or(legacy.as_path(), |(root, _)| root);
     let mut trees = mcp::Trees::new(stage);
     for (name, entry) in &mut entries {
         if let Some(server) = mcp::pin(name, &entry.server, &lock.mcp_servers, Some(&mut trees))? {
@@ -32,7 +30,7 @@ pub(super) fn claude_artifacts(
         }
     }
     let paths = mcp_stage::project_plugin_paths(&mut entries, lock, definition, stage)?;
-    plugin_artifacts(pm, plan, &home.join("cache"), paths, selected)?;
+    plugin_artifacts(pm, plan, cache, paths, selected)?;
     for (path, spec) in trees.files {
         let name = path.file_name().unwrap().to_string_lossy();
         let output = format!("mcp-trees/{name}");
@@ -55,17 +53,8 @@ pub(super) fn claude_artifacts(
     let config = json!({"servers": definitions});
     let projection = claude::project_mcp(&config)?
         .ok_or_else(|| super::super::rejected("missing Claude MCP projection"))?;
-    let mut library = libraries::load_pinned("harness_claude")?.allocate()?;
     let [settings, config] = projection.render(&mut library, claude::keep_attribution())?;
-    plan.push(json!({
-        "id": "settings:claude:agentpack-overlay", "kind": "settings_file",
-        "name": "agentpack-settings.json", "output_path": "agentpack-settings.json",
-        "winner": "agentpack_overlay", "evidence": "generated",
-        "properties": {
-            "target": "claude", "rendered_digest": digest(&settings),
-            "merge_order": ["agentpack_attribution_policy", "merged_mcp_allowlist"],
-        },
-    }));
+    record_claude_settings(plan, &settings);
     for (name, entry) in entries {
         let mut properties = json!({"target": "claude", "source": entry.source});
         if let Some(field) = projection.omissions.get(name.as_str()) {
@@ -96,6 +85,18 @@ pub(super) fn claude_artifacts(
         },
     }));
     Ok(())
+}
+
+fn record_claude_settings(plan: &mut Vec<Value>, settings: &[u8]) {
+    plan.push(json!({
+        "id": "settings:claude:agentpack-overlay", "kind": "settings_file",
+        "name": "agentpack-settings.json", "output_path": "agentpack-settings.json",
+        "winner": "agentpack_overlay", "evidence": "generated",
+        "properties": {
+            "target": "claude", "rendered_digest": digest(settings),
+            "merge_order": ["agentpack_attribution_policy", "merged_mcp_allowlist"],
+        },
+    }));
 }
 
 fn plugin_artifacts(
