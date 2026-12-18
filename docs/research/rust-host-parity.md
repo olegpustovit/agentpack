@@ -225,6 +225,8 @@ overlay when no MCP servers are present. The seeded Codex case compares hook rec
 rendered digest against a Go-published home, with native user hooks before authored
 `.agents/codex/hooks.json` and package hooks. Targeted reports compare native, emulated, degraded,
 and omitted diagnostics, summary counts, and skips for unsupported events and handler types.
+The code-mode worker fixture and replay verify that pre-tool hooks use the requested
+command directory and return their denial before showing a permission prompt.
 The fixture also checks that truncated and structurally invalid package hook files produce
 diagnostics while valid package and authored hooks still render in order. Missing, absolute,
 and parent-traversing manifest hook paths are skipped with their provenance. Cursor-only

@@ -6,6 +6,11 @@
       "path": "/blobs/e4534cb327318f6ad3d03946dc9b57d9b4b7f70dc8d5c26d5c71f7ee8aeb77be",
       "status": 200
     },
+    "blocked": {
+      "body": "hook ran outside the command directory",
+      "input": "{\"cmd\":\"printf %s $WP08_AGENT_ONLY\"}",
+      "status": 409
+    },
     "commands": [
       {
         "body": {
@@ -61,7 +66,7 @@
           "truncated": false
         },
         "decision": "allow",
-        "input": "{\"cmd\":\"printf %s ${WP08_AGENT_ONLY-isolated}:$WP08_GRANTED; printf err \u003e\u00262; exit 7\",\"timeout_ms\":-1,\"cell\":\"script-cell-0123456789abcdef\"}",
+        "input": "{\"cmd\":\"printf %s ${WP08_AGENT_ONLY-isolated}:$WP08_GRANTED; printf err \u003e\u00262; exit 7\",\"cwd\":\"hook-cwd\",\"timeout_ms\":-1,\"cell\":\"script-cell-0123456789abcdef\"}",
         "path": "/exec",
         "status": 200
       },
@@ -133,6 +138,22 @@
       "\"blob\":\"sha256:e4534cb327318f6ad3d03946dc9b57d9b4b7f70dc8d5c26d5c71f7ee8aeb77be\"",
       "[image not shown: unsupported image type]"
     ],
+    "hook": {
+      "hooks": {
+        "PreToolUse": [
+          {
+            "matcher": "Bash",
+            "hooks": [
+              {
+                "type": "command",
+                "command": "IFS= read -r input; case \"$input\" in *WP08_AGENT_ONLY*) if [ ! -f .fixture-hook-root ]; then printf 'hook ran outside the command directory' \u003e\u00262; exit 2; fi; : \u003e .fixture-hook-ran;; esac"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "hook_directory": "hook-cwd",
     "invalid": {
       "body": "invalid script cell result",
       "input": "{\"cell_id\":\"0123456789abcdef\",\"result\":{\"cell_id\":\"0123456789abcdef\",\"running\":\"true\"}}",
