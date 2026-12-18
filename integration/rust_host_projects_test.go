@@ -2105,13 +2105,6 @@ func startProjectParity(t *testing.T, root, goHome, rustHome, host, db string, o
 			t.Error("Go gateway did not stop")
 		}
 	})
-	if err := gateway.WaitForGateway(ctx, goHome); err != nil {
-		t.Fatal(err)
-	}
-	goURL, err := gateway.GatewayURL(goHome)
-	if err != nil {
-		t.Fatal(err)
-	}
 	binary := installBrowserParity(t, root, host, db)
 	for name, artifact := range projectParityHarnesses() {
 		installProjectParityLibrary(t, root, "harness_"+name, artifact)
@@ -2119,16 +2112,25 @@ func startProjectParity(t *testing.T, root, goHome, rustHome, host, db string, o
 	if pm := os.Getenv("AGENTPACK_RUST_PM"); pm != "" {
 		installProjectParityLibrary(t, root, "pm", pm)
 	}
+	var rustURL string
 	if secrets := os.Getenv("AGENTPACK_RUST_SECRETS"); secrets != "" && runtime.GOOS != "windows" {
 		installProjectParityLibrary(t, root, "secrets", secrets)
 		login, err := user.Current()
 		if err != nil {
 			t.Fatal(err)
 		}
-		rustURL, _ := startRustManagedGateway(t, login.HomeDir, binary, rustHome, os.Getenv("HOME"))
-		return goURL, rustURL
+		rustURL, _ = startRustManagedGateway(t, login.HomeDir, binary, rustHome, os.Getenv("HOME"))
+	} else {
+		rustURL = startRustBrowser(t, binary, rustHome)
 	}
-	return goURL, startRustBrowser(t, binary, rustHome)
+	if err := gateway.WaitForGateway(ctx, goHome); err != nil {
+		t.Fatal(err)
+	}
+	goURL, err := gateway.GatewayURL(goHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return goURL, rustURL
 }
 
 func seedProjectPackageSession(t *testing.T, home, directory string, launched time.Time) {

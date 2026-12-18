@@ -57,10 +57,10 @@ row; WP15 decides which of them ship.
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | commands | 209 | 151 | 55 | 3 | 0 |
-| routes | 238 | 188 | 45 | 4 | 1 |
+| routes | 238 | 189 | 44 | 4 | 1 |
 | side-routes | 47 | 43 | 3 | 1 | 0 |
-| tasks | 63 | 48 | 12 | 3 | 0 |
-| tools | 53 | 51 | 2 | 0 | 0 |
+| tasks | 63 | 49 | 11 | 3 | 0 |
+| tools | 53 | 53 | 0 | 0 | 0 |
 | harness | 83 | 37 | 28 | 18 | 0 |
 | packages | 45 | 7 | 30 | 4 | 4 |
 <!-- /inventory:summary -->
@@ -200,9 +200,11 @@ Accept: `TestRustMCPGoParity` (new; tool list, schemas and results for a scripte
 `TestToolInventory` names served by Rust, OAuth conformance fixture.
 
 `TestRustMCPCodeGoParity` checks the dynamic catalogue and calls through Streamable HTTP, SSE
-and stdio from a private chat snapshot. Full harness staging of remote and plugin bindings
-remains in WP04 and WP12. On-demand OAuth renewal stays on the credential authority until WP11
-exposes delegated refresh to connected calls.
+and stdio from a private chat snapshot. `TestRustMCPStagingGoParity` compares project and plugin
+servers in the launch snapshot. `TestRustMCPPeerOAuthGoParity` checks renewal by Go Main and
+reuse of its new access token before replication, then exercises Rust takeover of an overdue
+credential under WP11’s node-order renewal policy. Native harness projections and pinned npm trees
+remain in WP04.
 
 ### WP09 Mesh, tailnet, public access
 
@@ -900,7 +902,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `ask_owner` | done | `rustlibs/host/src/gateway/crew_threads/tools.rs#"ask_owner"` | `integration/rust_host_crew_tools_test.go#TestRustCrewToolsGoParity` | — |
 | `cancel` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"cancel" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `define_app` | done | `rustlibs/host/src/gateway/mcp/apps.rs#"define_app"` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
-| `execute` | partial | `rustlibs/host/src/gateway/mcp/code.rs#fn call` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity` | WP08 |
+| `execute` | done | `rustlibs/host/src/gateway/mcp/code.rs#fn call` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity`; `integration/rust_host_launch_unix_test.go#TestRustMCPStagingGoParity`; `internal/gateway/rust_mcp_exec_test.go#TestRustMCPPeerOAuthGoParity` | — |
 | `forget` | done | `rustlibs/host/src/gateway/crew_threads/tools.rs#"forget"` | `integration/rust_host_crew_tools_test.go#TestRustCrewToolsGoParity` | — |
 | `fork_session` | done | `rustlibs/host/src/gateway/mcp/chats.rs#fn fork` | `integration/rust_host_mcp_test.go#TestRustMCPSessionStartGoParity` | WP08 |
 | `get_attention` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"get_attention" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
@@ -938,7 +940,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `show` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"show" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `start_app` | done | `rustlibs/host/src/gateway/mcp/apps.rs#"start_app"` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `start_build` | done | `rustlibs/host/src/gateway/crew_threads/tools.rs#fn mcp_build` | `integration/rust_host_crew_tools_test.go#TestRustCrewToolsGoParity`; `integration/rust_host_crew_build_test.go#TestRustCrewBuildGoParity`; `internal/gateway/rust_crew_build_test.go#TestRustCrewBuildMeshGoParity` | — |
-| `start_session` | partial | `rustlibs/host/src/gateway/mcp/chats.rs#fn start_session` | `integration/rust_host_mcp_test.go#TestRustMCPSessionStartGoParity` | WP08 |
+| `start_session` | done | `rustlibs/host/src/gateway/mcp/chats.rs#fn start_session` | `integration/rust_host_mcp_test.go#TestRustMCPSessionStartGoParity`; `integration/rust_host_terminal_start_unix_test.go#TestRustTerminalStartGoParity` | — |
 | `stop_app` | done | `rustlibs/host/src/gateway/mcp/apps.rs#"stop_app"` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `stop_session` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"stop_session" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `tasks` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"tasks" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |

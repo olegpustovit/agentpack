@@ -124,10 +124,8 @@ func TestRustMCPPeerOAuthGoParity(t *testing.T) {
 		}
 	}))
 	t.Cleanup(upstream.Close)
-	expires := time.Now().Add(-time.Second)
-	initial := fmt.Sprintf(`{"status":"connected","generation":1,"renewer":"go-node","token":{"access_token":"fixture-old-access","refresh_token":"fixture-refresh","issued_at":%q,"expiry":%q}}`, expires.Add(-time.Minute).UTC().Format(time.RFC3339), expires.UTC().Format(time.RFC3339))
-	const id = "oauth-fixture"
-	const chat = "session-oauth-fixture"
+	const delegated = "delegated"
+	const takeover = "takeover"
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -137,26 +135,39 @@ func TestRustMCPPeerOAuthGoParity(t *testing.T) {
 	seed := func(g *Gateway) {
 		_, err := g.store.DB.Exec(`INSERT INTO mesh_settings(key,value) VALUES ('main_node','go-node') ON CONFLICT(key) DO UPDATE SET value=excluded.value`)
 		must(err)
-		_, err = g.store.DB.Exec(`INSERT INTO mcp_credentials(id,match,kind,account,client,state,created_node) VALUES(?,?,'oauth',?,?,?,'go-node')`,
-			id, upstream.URL+"/mcp", testBrowserEmail, fmt.Sprintf(`{"client_id":"fixture","token_url":%q}`, upstream.URL+"/token"), initial)
-		must(err)
+		for _, spec := range []struct {
+			id   string
+			late time.Duration
+		}{{delegated, time.Second}, {takeover, time.Hour}} {
+			expires := time.Now().Add(-spec.late).UTC()
+			initial := fmt.Sprintf(`{"status":"connected","generation":1,"renewer":"go-node","token":{"access_token":"fixture-old-access","refresh_token":"fixture-refresh","issued_at":%q,"expiry":%q}}`, expires.Add(-time.Minute).Format(time.RFC3339), expires.Format(time.RFC3339))
+			_, err = g.store.DB.Exec(`INSERT INTO mcp_credentials(id,match,kind,account,client,state,created_node) VALUES(?,?,'oauth',?,?,?,'go-node')`,
+				spec.id, upstream.URL+"/mcp", testBrowserEmail, fmt.Sprintf(`{"client_id":"fixture","token_url":%q}`, upstream.URL+"/token"), initial)
+			must(err)
+		}
 	}
-	goNode, _, _, base, _ := rustMeshPair(t, false, func(g *Gateway) {
+	goNode, rustNode, _, base, _ := rustMeshPair(t, false, func(g *Gateway) {
 		seed(g)
 		owner := session.Actor{Kind: "browser", User: testBrowserEmail, Incarnation: "mesh-owner"}
-		must(session.UpsertSession(t.Context(), g.store.DB, session.SessionInfo{
-			ID: chat, NodeID: "rust-node", Transport: "acp", Directory: t.TempDir(), Harness: "claude", Mode: "default",
-			StartedBy: &owner, Tools: true, CodeMode: true,
-		}))
-		token := network.ChatToolsTokenPath(g.options.Home, chat)
-		must(os.MkdirAll(filepath.Dir(token), 0700))
-		must(os.WriteFile(token, []byte(chat+".fixture"), 0600))
-		must(os.WriteFile(filepath.Join(filepath.Dir(token), "mcp-code-servers.json"), []byte(fmt.Sprintf(`{"remote":{"url":%q,"credential":%q}}`, upstream.URL+"/mcp", id)), 0600))
+		directory := t.TempDir()
+		for _, id := range []string{delegated, takeover} {
+			chat := "session-oauth-" + id
+			must(session.UpsertSession(t.Context(), g.store.DB, session.SessionInfo{
+				ID: chat, NodeID: "rust-node", Transport: "acp", Directory: directory, Harness: "claude", Mode: "default",
+				StartedBy: &owner, Tools: true, CodeMode: true,
+			}))
+			token := network.ChatToolsTokenPath(g.options.Home, chat)
+			must(os.MkdirAll(filepath.Dir(token), 0700))
+			must(os.WriteFile(token, []byte(chat+".fixture"), 0600))
+			must(os.WriteFile(filepath.Join(filepath.Dir(token), "mcp-code-servers.json"), []byte(fmt.Sprintf(`{"remote":{"url":%q,"credential":%q}}`, upstream.URL+"/mcp", id)), 0600))
+		}
 	})
 	seed(goNode)
 	client := &http.Client{Timeout: 4 * time.Second}
 	t.Cleanup(client.CloseIdleConnections)
-	for range 2 {
+	list := func(id string) {
+		t.Helper()
+		chat := "session-oauth-" + id
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`))
 		must(err)
 		req.Header.Set("Content-Type", "application/json")
@@ -180,12 +191,26 @@ func TestRustMCPPeerOAuthGoParity(t *testing.T) {
 			t.Fatalf("delegated server unavailable, status %d, renewals %d", res.StatusCode, renewed.Load())
 		}
 	}
-	if got := renewed.Load(); got != 1 {
-		t.Fatalf("expected one rotation by Go Main, got %d", got)
-	}
-	row, err := goNode.loadMCPCredential(t.Context(), id)
+	list(delegated)
+	list(delegated)
+	row, err := goNode.loadMCPCredential(t.Context(), delegated)
 	must(err)
 	if row.State.Generation != 2 || row.State.Renewer != "go-node" {
 		t.Fatalf("Go Main did not record the rotation")
 	}
+	list(takeover)
+	row, err = rustNode.loadMCPCredential(t.Context(), takeover)
+	must(err)
+	if row.State.Generation != 2 || row.State.Renewer != "rust-node" {
+		t.Fatal("Rust did not take over the overdue renewal")
+	}
+	row, err = goNode.loadMCPCredential(t.Context(), takeover)
+	must(err)
+	if row.State.Generation > 1 && row.State.Renewer != "rust-node" {
+		t.Fatal("Go Main also rotated the overdue credential")
+	}
+	if got := renewed.Load(); got != 2 {
+		t.Fatalf("expected one rotation per credential, got %d", got)
+	}
+
 }

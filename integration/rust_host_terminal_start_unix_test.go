@@ -4,6 +4,7 @@ package integration
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -114,6 +115,11 @@ while IFS= read -r line; do [ "$line" = exit ] && exit 0; done
 		var fingerprint []byte
 		check(store.Reader.QueryRow("SELECT fingerprint FROM session_start_requests WHERE session_id=?", id).Scan(&fingerprint))
 		fingerprints = append(fingerprints, fingerprint)
+		const oauthToken = "fixture-terminal-oauth"
+		origin := "http://" + record.Address
+		_, err = store.DB.Exec("INSERT INTO oauth_tokens(secret_hash,kind,expires_at,resource,email) VALUES(?,'access',?,?,?)",
+			fmt.Sprintf("%x", sha256.Sum256([]byte(oauthToken))), time.Now().Add(time.Minute).UnixMilli(), origin+"/mcp", "owner@example.com")
+		check(err)
 		check(store.Close())
 		finish := func(endpoint network.WorkerRecord) {
 			conn, err := network.AttachWorker(t.Context(), endpoint, true, 0)
@@ -132,6 +138,38 @@ while IFS= read -r line; do [ "$line" = exit ] && exit 0; done
 			check(conn.Close())
 			waitWorkerGone(t, home, endpoint.ID)
 		}
+		finish(endpoint)
+
+		mcpBody := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"start_session","arguments":{"directory":%q,"agent":"opencode","mode":"default","name":"MCP terminal","terminal":true}}}`, project)
+		req, err := http.NewRequestWithContext(t.Context(), "POST", origin+"/mcp", strings.NewReader(mcpBody))
+		check(err)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Authorization", "Bearer "+oauthToken)
+		res, err := client.Do(req)
+		check(err)
+		var reply struct {
+			Result struct {
+				IsError           bool
+				StructuredContent struct {
+					ID, Agent, Name, Directory string
+					Chat                       *bool
+					Reachable                  bool
+				}
+			}
+		}
+		decodeErr := json.NewDecoder(res.Body).Decode(&reply)
+		res.Body.Close()
+		check(decodeErr)
+		terminal := reply.Result.StructuredContent
+		if terminal.ID != "" {
+			stopAtCleanup(t, []string{home}, terminal.ID)
+		}
+		if res.StatusCode != 200 || reply.Result.IsError || terminal.ID == "" || terminal.Chat == nil || *terminal.Chat || terminal.Agent != "opencode" || terminal.Name != "MCP terminal" || terminal.Directory != project || !terminal.Reachable {
+			t.Fatalf("%s MCP terminal: %d %+v", filepath.Base(home), res.StatusCode, reply.Result)
+		}
+		endpoint, err = network.ReadWorkerRecord(home, terminal.ID)
+		check(err)
 		finish(endpoint)
 
 		// Legacy callers with no transport or client ID receive a generated ID.
