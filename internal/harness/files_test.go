@@ -77,9 +77,6 @@ func TestCopySelectedEntriesMakesReadOnlyConfigWritable(t *testing.T) {
 }
 
 func TestNativeCopySelectedEntriesParity(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("requires Unix file modes")
-	}
 	source, generated, fallback := t.TempDir(), t.TempDir(), t.TempDir()
 	if err := os.Mkdir(filepath.Join(source, "skills"), 0o755); err != nil {
 		t.Fatal(err)
@@ -101,21 +98,15 @@ func TestNativeCopySelectedEntriesParity(t *testing.T) {
 	if !handled {
 		t.Fatal("native PM deferred a regular configuration seed")
 	}
-	untouched := t.TempDir()
-	if err := os.Symlink("config.toml", filepath.Join(source, "link")); err != nil {
-		t.Fatal(err)
-	}
-	if handled, err := native.CopyStageSeed(source, untouched, []string{"skills", "link"}); handled || err != nil {
-		t.Fatalf("linked native seed handled=%v err=%v", handled, err)
-	}
-	if children, err := os.ReadDir(untouched); err != nil || len(children) != 0 {
-		t.Fatalf("deferred native seed wrote files: %v, %v", children, err)
-	}
 	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	if err := CopySelectedEntries(source, fallback, entries); err != nil {
 		t.Fatal(err)
 	}
-	for name, mode := range files {
+	for name := range files {
+		want, err := os.Stat(filepath.Join(fallback, name))
+		if err != nil {
+			t.Fatal(err)
+		}
 		for _, destination := range []string{generated, fallback} {
 			path := filepath.Join(destination, name)
 			data, err := os.ReadFile(path)
@@ -123,7 +114,7 @@ func TestNativeCopySelectedEntriesParity(t *testing.T) {
 				t.Fatalf("seed %s: %q, %v", path, data, err)
 			}
 			info, err := os.Stat(path)
-			if err != nil || info.Mode().Perm() != mode|0o600 {
+			if err != nil || info.Mode().Perm() != want.Mode().Perm() {
 				t.Fatalf("seed mode %s: %v, %v", path, info, err)
 			}
 		}

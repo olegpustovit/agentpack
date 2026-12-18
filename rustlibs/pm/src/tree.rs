@@ -79,7 +79,7 @@ pub(crate) struct TreeScratch {
     active: usize,
     paths: Vec<u8>,
     read: Vec<u8>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     snapshot_fields: String,
     #[cfg(windows)]
     walk_path: PathBuf,
@@ -107,11 +107,11 @@ struct Record {
     path: PathBuf,
     kind: u8,
     len: u64,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     snapshot: SnapshotMetadata,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[derive(Default)]
 struct SnapshotMetadata {
     mode: u32,
@@ -155,17 +155,26 @@ impl TreeScratch {
         record.relative = start..self.paths.len();
         record.kind = kind;
         record.len = meta.len();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
-            use std::os::linux::fs::MetadataExt;
+            use std::os::unix::fs::MetadataExt;
             let nanos = |seconds: i64, subseconds: i64| {
                 seconds.wrapping_mul(1_000_000_000).wrapping_add(subseconds)
             };
             record.snapshot = SnapshotMetadata {
-                mode: meta.st_mode(),
-                mtime: nanos(meta.st_mtime(), meta.st_mtime_nsec()),
-                ctime: nanos(meta.st_ctime(), meta.st_ctime_nsec()),
-                ino: meta.st_ino(),
+                mode: meta.mode(),
+                mtime: nanos(meta.mtime(), meta.mtime_nsec()),
+                ctime: nanos(meta.ctime(), meta.ctime_nsec()),
+                ino: meta.ino(),
+            };
+        }
+        #[cfg(windows)]
+        {
+            record.snapshot = SnapshotMetadata {
+                mode: meta.permissions() | if kind == b'x' { 0o111 } else { 0 },
+                mtime: meta.mtime(),
+                ino: 0,
+                ctime: 0,
             };
         }
     }
@@ -456,7 +465,7 @@ fn metadata_kind(meta: &fs::Metadata) -> io::Result<u8> {
     Ok(file_kind(executable))
 }
 
-fn append_relative(output: &mut Vec<u8>, root: &Path, path: &Path) {
+pub(crate) fn append_relative(output: &mut Vec<u8>, root: &Path, path: &Path) {
     let start = output.len();
     for component in path.strip_prefix(root).unwrap().components() {
         if output.len() != start {
@@ -466,14 +475,16 @@ fn append_relative(output: &mut Vec<u8>, root: &Path, path: &Path) {
     }
 }
 
-// Mirrors paths.TreeMetadata on Linux. Symlinks and special files use the
-// existing Go walk so package link discovery and diagnostics stay together.
-#[cfg(target_os = "linux")]
+// Matches the package metadata fingerprint, including platform-specific modes.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 impl TreeScratch {
     pub(crate) fn stage_snapshot(&mut self, root: &Path) -> io::Result<Vec<u8>> {
         use std::fmt::Write;
 
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         self.list_fast(root, true)?;
+        #[cfg(windows)]
+        self.list(root, false)?;
         // WalkDir orders siblings by component, then visits each directory's subtree.
         self.records[..self.active].sort_unstable_by(|a, b| {
             self.paths[a.relative.clone()]
@@ -492,6 +503,12 @@ impl TreeScratch {
                 ino,
                 ctime,
             } = record.snapshot;
+            if record.kind == b'l' {
+                #[cfg(windows)]
+                return Err(io::ErrorKind::Unsupported.into());
+                #[cfg(not(windows))]
+                fields.push('L');
+            }
             for (mask, letter) in [(0o4000, 'u'), (0o2000, 'g'), (0o1000, 't')] {
                 if mode & mask != 0 {
                     fields.push(letter);

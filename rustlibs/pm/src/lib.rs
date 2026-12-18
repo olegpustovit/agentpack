@@ -10,6 +10,7 @@ mod project_text;
 mod resolve;
 mod sha256;
 #[cfg(any(
+    windows,
     target_os = "macos",
     all(
         target_os = "linux",
@@ -79,12 +80,8 @@ const PM_CAPS: u64 = (((1 << OP_PM_STAGE_SEED) - 1)
     } else {
         1 << (OP_PM_MATERIALIZE_LINKED_MARKETPLACE - 1)
     })
-    & !(if cfg!(target_os = "linux") {
-        0
-    } else {
-        1 << (OP_PM_STAGE_SNAPSHOT - 1)
-    })
     & !(if cfg!(any(
+        windows,
         target_os = "macos",
         all(
             target_os = "linux",
@@ -132,6 +129,7 @@ struct Scratch {
     tags: resolve::Tags,
     overlay: staging::OverlayScratch,
     #[cfg(any(
+        windows,
         target_os = "macos",
         all(
             target_os = "linux",
@@ -489,6 +487,7 @@ pub unsafe extern "C" fn ap_pm_call(
         return ERR_FAILED;
     };
     #[cfg(any(
+        windows,
         target_os = "macos",
         all(
             target_os = "linux",
@@ -534,6 +533,7 @@ pub unsafe extern "C" fn ap_pm_call(
         }
         let result = if op == OP_PM_STAGE_SEED {
             #[cfg(any(
+                windows,
                 target_os = "macos",
                 all(
                     target_os = "linux",
@@ -544,6 +544,7 @@ pub unsafe extern "C" fn ap_pm_call(
                 marketplace::seed(path, destination, sources.flatten())
             }
             #[cfg(not(any(
+                windows,
                 target_os = "macos",
                 all(
                     target_os = "linux",
@@ -628,7 +629,7 @@ pub unsafe extern "C" fn ap_pm_call(
         return status;
     }
     if op == OP_PM_STAGE_SNAPSHOT {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if let Ok(snapshot) = tree::with_scratch(|scratch| scratch.stage_snapshot(path)) {
             unsafe { write_output(out, snapshot) };
             return ERR_OK;

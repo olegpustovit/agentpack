@@ -460,9 +460,6 @@ func StageFiles(root string) ([]string, bool) {
 // from one walk. An empty digest with attempted set tells the caller to use
 // the Go walk directly, since the older native listing also needs a regular tree.
 func StageSnapshot(root string) (digest string, files []string, attempted bool) {
-	if runtime.GOOS != "linux" {
-		return "", nil, false
-	}
 	pm := enabledPM()
 	if pm == nil || pm.info.caps&(1<<(pmOpStageSnapshot-1)) == 0 {
 		return "", nil, false
@@ -472,7 +469,8 @@ func StageSnapshot(root string) (digest string, files []string, attempted bool) 
 		return "", nil, true
 	}
 	for _, file := range records[1:] {
-		if !filepath.IsLocal(file) || filepath.Clean(file) != file {
+		local := filepath.FromSlash(file)
+		if !filepath.IsLocal(local) || filepath.ToSlash(filepath.Clean(local)) != file {
 			return "", nil, true
 		}
 	}

@@ -141,25 +141,29 @@ func TestPipelineStagedTreePerHarnessGolden(t *testing.T) {
 }
 
 func TestNativeStagedManifestHardLinksAndSymlinks(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("requires Unix links and modes")
-	}
 	project := t.TempDir()
 	root := filepath.Join(project, "codex")
 	keep := filepath.Join(project, ".agents", "check.mdc")
+	name := "é/test<&>.sh"
+	if runtime.GOOS == "windows" {
+		name = "é/test&.sh"
+	}
 	writeTree(t, project, map[string]string{
-		".agents/check.mdc":         "project rule",
-		"codex/skills/é/test<&>.sh": "executable",
-		"codex/rules/placeholder":   "complete the directory",
+		".agents/check.mdc":       "project rule",
+		"codex/skills/" + name:    "executable",
+		"codex/rules/placeholder": "complete the directory",
 	})
 	if err := os.Link(keep, filepath.Join(root, "rules", "scope--check.mdc")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink("é/test<&>.sh", filepath.Join(root, "skills", "alias")); err != nil {
+	if err := paths.PackageFileMode(filepath.Join(root, "skills", filepath.FromSlash(name)), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(filepath.Join(root, "skills", "é", "test<&>.sh"), 0o755); err != nil {
-		t.Fatal(err)
+	if err := os.Symlink(filepath.FromSlash(name), filepath.Join(root, "skills", "alias")); err != nil {
+		if runtime.GOOS != "windows" {
+			t.Fatal(err)
+		}
+		t.Logf("Windows symlink fixture unavailable: %v", err)
 	}
 	target := base.Codex
 	pipeline := Pipeline{ProjectRoot: project, Mode: mode.ImplicitEffective(), Target: &target}

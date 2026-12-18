@@ -1,15 +1,19 @@
-use crate::{
-    normalize::JsonString,
-    sha256::Sha256,
-    tree::unix::{link_target, open_regular, WalkScratch},
-};
+#[cfg(unix)]
+use crate::tree::unix::{link_target, open_regular, WalkScratch};
+#[cfg(windows)]
+use crate::windows_fs::{self, open_regular, symlink_metadata, Metadata, WalkScratch};
+use crate::{normalize::JsonString, sha256::Sha256, tree::append_relative};
 use std::{
     fmt::Write,
-    fs, io,
+    io,
     io::Read,
     ops::Range,
-    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
+};
+#[cfg(unix)]
+use std::{
+    fs::{symlink_metadata, Metadata},
+    os::unix::fs::MetadataExt,
 };
 
 // The manifest covers authored staging content and excludes runtime state.
@@ -106,17 +110,20 @@ impl Manifest {
     fn project_links(&mut self, project: &Path) -> io::Result<()> {
         self.links.clear();
         self.names.clear();
-        if fs::symlink_metadata(project).is_ok_and(|meta| meta.is_dir()) {
+        if symlink_metadata(project).is_ok_and(|meta| meta.is_dir()) {
             self.walk.walk(project, |path, meta| {
-                if meta.is_file() && meta.nlink() > 1 {
+                if meta.is_file() {
+                    let Some((dev, ino)) = identity(path, &meta)? else {
+                        return Ok(());
+                    };
                     let name = path
                         .file_name()
                         .ok_or(io::ErrorKind::InvalidData)?
-                        .as_bytes();
+                        .as_encoded_bytes();
                     self.links.push(ProjectLink {
                         name: append(&mut self.names, name),
-                        dev: meta.dev(),
-                        ino: meta.ino(),
+                        dev,
+                        ino,
                     });
                 }
                 Ok(())
@@ -130,11 +137,11 @@ impl Manifest {
     fn root(&mut self, root: &Path, out: &mut String) -> io::Result<()> {
         self.paths.clear();
         self.files.clear();
-        let mut record = |path: &Path, meta: fs::Metadata| {
+        let mut record = |path: &Path, meta: Metadata| {
             let kind = if meta.is_symlink() {
                 'l'
             } else if meta.is_file() {
-                if meta.mode() & 0o111 != 0 {
+                if executable(path, &meta)? {
                     'x'
                 } else {
                     'f'
@@ -142,43 +149,48 @@ impl Manifest {
             } else {
                 return Err(io::ErrorKind::Unsupported.into());
             };
-            let relative = path
-                .strip_prefix(root)
-                .map_err(|_| io::ErrorKind::InvalidData)?;
-            let project = if meta.is_file() && meta.nlink() > 1 {
+            let project = if meta.is_file() && !self.links.is_empty() {
                 let name = utf8(
                     path.file_name()
                         .ok_or(io::ErrorKind::InvalidData)?
-                        .as_bytes(),
+                        .as_encoded_bytes(),
                 )?;
                 let name = name.rsplit_once("--").map_or(name, |(_, name)| name);
-                self.links
-                    .binary_search_by(|link| {
-                        (&self.names[link.name.clone()], link.dev, link.ino).cmp(&(
-                            name.as_bytes(),
-                            meta.dev(),
-                            meta.ino(),
-                        ))
+                let first = self
+                    .links
+                    .partition_point(|link| &self.names[link.name.clone()] < name.as_bytes());
+                if self
+                    .links
+                    .get(first)
+                    .is_some_and(|link| &self.names[link.name.clone()] == name.as_bytes())
+                {
+                    identity(path, &meta)?.is_some_and(|(dev, ino)| {
+                        self.links[first..]
+                            .binary_search_by_key(&(name.as_bytes(), dev, ino), |link| {
+                                (&self.names[link.name.clone()], link.dev, link.ino)
+                            })
+                            .is_ok()
                     })
-                    .is_ok()
+                } else {
+                    false
+                }
             } else {
                 false
             };
+            let start = self.paths.len();
+            append_relative(&mut self.paths, root, path);
             self.files.push(Record {
-                path: append(&mut self.paths, relative.as_os_str().as_bytes()),
+                path: start..self.paths.len(),
                 kind,
-                size: meta.size(),
-                mtime: meta
-                    .mtime()
-                    .wrapping_mul(1_000_000_000)
-                    .wrapping_add(meta.mtime_nsec()),
+                size: meta.len(),
+                mtime: mtime(&meta),
                 project,
             });
             Ok(())
         };
         for name in FILES {
             set_path(&mut self.probe, root, name);
-            if let Ok(meta) = fs::symlink_metadata(&self.probe) {
+            if let Ok(meta) = symlink_metadata(&self.probe) {
                 if !meta.is_dir() {
                     record(&self.probe, meta)?;
                 }
@@ -186,7 +198,7 @@ impl Manifest {
         }
         for name in DIRECTORIES {
             set_path(&mut self.probe, root, name);
-            if fs::symlink_metadata(&self.probe).is_ok_and(|meta| meta.is_dir()) {
+            if symlink_metadata(&self.probe).is_ok_and(|meta| meta.is_dir()) {
                 self.walk.walk(&self.probe, &mut record)?;
             }
         }
@@ -196,26 +208,35 @@ impl Manifest {
         for (index, record) in self.files.iter().enumerate() {
             let path = utf8(&self.paths[record.path.clone()])?;
             set_path(&mut self.probe, root, path);
-            let hex;
-            let digest = if record.kind == 'l' {
-                utf8(link_target(&self.probe, &mut self.read)?)?
-            } else {
-                hex = file_hash(&self.probe, &mut self.read)?;
-                utf8(&hex)?
-            };
             if index != 0 {
                 out.push(',');
             }
             write!(
                 out,
-                r#"{}:{{"kind":"{}","digest":{},"size":{},"mtime":{}"#,
+                r#"{}:{{"kind":"{}","digest":"#,
                 JsonString(path),
-                record.kind,
-                JsonString(digest),
-                record.size,
-                record.mtime
+                record.kind
             )
             .unwrap();
+            if record.kind == 'l' {
+                #[cfg(unix)]
+                write!(
+                    out,
+                    "{}",
+                    JsonString(utf8(link_target(&self.probe, &mut self.read)?)?)
+                )
+                .unwrap();
+                #[cfg(windows)]
+                windows_fs::with_link_target(&self.probe, |target| {
+                    let target = utf8(target.as_os_str().as_encoded_bytes())?;
+                    write!(out, "{}", JsonString(target)).unwrap();
+                    Ok::<_, io::Error>(())
+                })??;
+            } else {
+                let hex = file_hash(&self.probe, &mut self.read)?;
+                write!(out, "{}", JsonString(utf8(&hex)?)).unwrap();
+            }
+            write!(out, r#","size":{},"mtime":{}"#, record.size, record.mtime).unwrap();
             if record.project {
                 out.push_str(r#","project":true"#);
             }
@@ -248,7 +269,48 @@ fn append(buffer: &mut Vec<u8>, bytes: &[u8]) -> Range<usize> {
 fn set_path(path: &mut PathBuf, root: &Path, name: &str) {
     path.clear();
     path.push(root);
+    #[cfg(unix)]
     path.push(name);
+    #[cfg(windows)]
+    for component in name.split('/') {
+        windows_fs::push_component(path, component.as_ref());
+    }
+}
+
+fn identity(path: &Path, meta: &Metadata) -> io::Result<Option<(u64, u64)>> {
+    #[cfg(unix)]
+    {
+        let _ = path;
+        Ok((meta.nlink() > 1).then_some((meta.dev(), meta.ino())))
+    }
+    #[cfg(windows)]
+    {
+        let _ = meta;
+        windows_fs::hard_link_identity(path)
+    }
+}
+
+fn executable(path: &Path, meta: &Metadata) -> io::Result<bool> {
+    #[cfg(unix)]
+    {
+        let _ = path;
+        Ok(meta.mode() & 0o111 != 0)
+    }
+    #[cfg(windows)]
+    {
+        let _ = meta;
+        windows_fs::executable(path)
+    }
+}
+
+fn mtime(meta: &Metadata) -> i64 {
+    #[cfg(unix)]
+    return meta
+        .mtime()
+        .wrapping_mul(1_000_000_000)
+        .wrapping_add(meta.mtime_nsec());
+    #[cfg(windows)]
+    return meta.mtime();
 }
 
 fn utf8(data: &[u8]) -> io::Result<&str> {

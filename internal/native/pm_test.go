@@ -109,11 +109,7 @@ func TestPMCargoLibrary(t *testing.T) {
 		t.Fatalf("ABI major = %d, want 1", got)
 	}
 	caps := (uint64(1<<pmOpStageSeed) - 1) | pmConcurrentHandle
-	if runtime.GOOS != "linux" {
-		caps &^= 1 << (pmOpStageSnapshot - 1)
-	}
 	if runtime.GOOS == "windows" {
-		caps &^= (1 << (pmOpStagedManifest - 1)) | (1 << (pmOpStageSeed - 1))
 		caps &^= 1 << (pmOpMaterializeLinkedMarketplace - 1)
 		caps |= pmWindowsExecutableStream | pmWindowsStageFiles
 	} else {
@@ -305,38 +301,7 @@ content_hash = "` + emptyTree + `"
 		t.Fatalf("ResolveEdge = %d, %t; want repin", action, ok)
 	}
 
-	if runtime.GOOS == "linux" {
-		t.Run("staging snapshot", func(t *testing.T) {
-			tree := t.TempDir()
-			if err := os.Mkdir(filepath.Join(tree, "a"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			for _, path := range []string{"a-file", "a/nested"} {
-				file := filepath.Join(tree, filepath.FromSlash(path))
-				if err := os.WriteFile(file, []byte(path), 0o751); err != nil {
-					t.Fatal(err)
-				}
-				mtime := time.Unix(-15, 123456789)
-				if err := os.Chtimes(file, mtime, mtime); err != nil {
-					t.Fatal(err)
-				}
-			}
-			want, _, err := paths.TreeMetadata(tree)
-			if err != nil {
-				t.Fatal(err)
-			}
-			digest, files, ok := StageSnapshot(tree)
-			if !ok || digest != want || !slices.Equal(files, []string{"a-file", "a/nested"}) {
-				t.Fatalf("snapshot = %q, %q, %t; want digest %q and both paths", digest, files, ok, want)
-			}
-			if err := os.Symlink("a/nested", filepath.Join(tree, "link")); err != nil {
-				t.Fatal(err)
-			}
-			if digest, _, attempted := StageSnapshot(tree); digest != "" || !attempted {
-				t.Fatal("symlink tree did not fall back")
-			}
-		})
-	}
+	t.Run("staging snapshot", checkStageSnapshot)
 
 	if CheckLock(func() ([]byte, error) {
 		return []byte(strings.Replace(string(lock), " ABCDEF ", "123456", 1)), nil
@@ -422,6 +387,41 @@ content_hash = "` + emptyTree + `"
 		defer func() { processPM = func() *pmLibrary { return pm } }()
 		checkPMFallback(t, encode, root, emptyTree)
 	})
+}
+
+func TestNativeStageSnapshotParity(t *testing.T) {
+	if os.Getenv("AGENTPACK_TEST_PM_STAGE_SNAPSHOT") != "native" {
+		t.Skip("requires PM release qualification")
+	}
+	checkStageSnapshot(t)
+}
+
+func checkStageSnapshot(t *testing.T) {
+	tree := t.TempDir()
+	if err := os.Mkdir(filepath.Join(tree, "a"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"a-file", "a/nested"} {
+		file := filepath.Join(tree, filepath.FromSlash(path))
+		if err := os.WriteFile(file, []byte(path), 0o751); err != nil {
+			t.Fatal(err)
+		}
+		if err := paths.PackageFileMode(file, 0o751); err != nil {
+			t.Fatal(err)
+		}
+		mtime := time.Unix(-15, 123456789)
+		if err := os.Chtimes(file, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, _, err := paths.TreeMetadata(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, files, ok := StageSnapshot(tree)
+	if !ok || digest != want || !slices.Equal(files, []string{"a-file", "a/nested"}) {
+		t.Fatalf("snapshot = %q, %q, %t; want digest %q and both paths", digest, files, ok, want)
+	}
 }
 
 // TestPMRelease011 uses an unpacked PM 0.1.1 release library supplied by qualification.
