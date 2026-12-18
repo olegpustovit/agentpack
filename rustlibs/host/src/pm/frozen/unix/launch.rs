@@ -388,6 +388,7 @@ fn prepare_target<T>(
             &mut pm,
             &builder.home,
             project,
+            workspace,
             raw_manifest.as_deref().unwrap(),
             false,
             false,

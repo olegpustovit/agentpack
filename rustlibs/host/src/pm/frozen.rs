@@ -65,6 +65,7 @@ pub(crate) struct SyncOptions {
     pub(crate) frozen: bool,
     pub(crate) refresh: bool,
     pub(crate) repair: bool,
+    pub(crate) reuse: bool,
     pub(crate) ejected_files: BTreeSet<PathBuf>,
 }
 

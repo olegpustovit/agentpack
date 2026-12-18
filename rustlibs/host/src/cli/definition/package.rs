@@ -808,10 +808,23 @@ pub(super) fn sync(
         return Ok(());
     }
     if inv.flag("verify-only") == "true" {
-        let lock = lock.as_ref().ok_or_else(|| missing_lock(root))?;
+        #[cfg(unix)]
+        let _guard = project.as_ref().is_some_and(|p| document::table(&p["dependencies"]).next().is_some())
+            .then(|| super::mutation(home, root)).transpose()?;
+        #[cfg(unix)]
+        let refreshed = if _guard.is_some() {
+            let manifest = read(&root.join(MANIFEST))?.ok_or("agentpack.toml required")?;
+            super::resolve_staging_dependencies(pm, home, root, &roots.workspace, manifest.as_bytes(), inv.flag("update-lock") == "true", inv.flag("repair") == "true")?;
+            lock::load(pm, root).map_err(lock::Error::command_message)?
+        } else {
+            None
+        };
+        #[cfg(not(unix))]
+        let refreshed: Option<Lock> = None;
+        let lock = refreshed.as_ref().or(lock.as_ref()).ok_or_else(|| missing_lock(root))?;
         #[cfg(unix)]
         if !lock.packages.is_empty() {
-            crate::pm::frozen::restore_locked_cache(pm, home, root, inv.flag("repair") == "true")?;
+            crate::pm::frozen::restore_locked_cache(pm, home, lock.encode().as_bytes(), inv.flag("repair") == "true")?;
         }
         for pkg in &lock.packages {
             verify(pm, home, pkg)?;
@@ -842,6 +855,7 @@ pub(super) fn sync(
         strict_external: inv.global("strict-external") == "true",
         refresh: inv.flag("update-lock") == "true",
         repair: inv.flag("repair") == "true",
+        reuse: true,
         ..Default::default()
     };
     let (skills, plugins) = crate::pm::frozen::synchronize(pm, root, &roots.workspace, mode, options)?;
@@ -932,8 +946,8 @@ const STAGED_ROOTS: [(&str, &str); 7] = [
     ("opencode", "opencode"),
 ];
 
-pub(super) struct Staging {
-    pub(super) generation: PathBuf,
+pub(crate) struct Staging {
+    pub(crate) generation: PathBuf,
     record: PathBuf,
     #[cfg(unix)]
     _lease: Option<crate::launch::files::LockedFile>,
@@ -982,7 +996,7 @@ impl Staging {
         read(&self.record)
     }
 
-    pub(super) fn read(state: &Path, component: &str) -> Result<Self, String> {
+    pub(crate) fn read(state: &Path, component: &str) -> Result<Self, String> {
         let hash = state.file_name().unwrap().to_string_lossy();
         let stage = env::var_os("AGENTPACK_STAGING_ROOT").map_or_else(
             || env::temp_dir().join(format!("agentpack-{hash}")),
@@ -1009,7 +1023,7 @@ impl Staging {
     }
 }
 
-pub(super) fn staged_drift(
+pub(crate) fn staged_drift(
     pm: &mut Handle,
     staging: &Staging,
     state: &Path,

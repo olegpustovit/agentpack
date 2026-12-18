@@ -1639,6 +1639,21 @@ func TestRustCLIGoParity(t *testing.T) {
 				if got.code != 0 {
 					t.Fatalf("%s %v failed: %+v", candidate.name, command, got)
 				}
+				if slices.Equal(command, []string{"sync"}) {
+					stage, _, err := paths.StagingProjectDir(fixture)
+					if err != nil {
+						t.Fatal(err)
+					}
+					pointer := filepath.Join(stage, "modes", paths.ModePathComponent("review")+".current")
+					before, err := os.ReadFile(pointer)
+					if err != nil {
+						t.Fatal(err)
+					}
+					compare(t, invocation, run(t, candidate.executable, invocation), got)
+					if after, err := os.ReadFile(pointer); err != nil || !bytes.Equal(before, after) {
+						t.Fatalf("%s republished a clean generation: %q -> %q (%v)", candidate.name, before, after, err)
+					}
+				}
 				if changedFile != "" && !strings.Contains(got.stderr, "were replaced from the verified cache: modified "+changedFile) {
 					t.Fatalf("%s did not report staged replacement: %+v", candidate.name, got)
 				}
@@ -2001,6 +2016,15 @@ func TestRustCLIGoParity(t *testing.T) {
 					firstLock = data
 				} else if !bytes.Equal(firstLock, data) {
 					t.Fatalf("resolved lock differs from Go\nRust: %s\nGo: %s", data, firstLock)
+				}
+				if err := os.Remove(paths.LockPath(fixture)); err != nil {
+					t.Fatal(err)
+				}
+				if got := run(t, candidate.executable, append(slices.Clone(args), "--verify-only")); got != (result{stdout: "Staging checks passed\n"}) {
+					t.Fatalf("verify-only did not resolve the missing lock: %+v", got)
+				}
+				if rebuilt, err := os.ReadFile(paths.LockPath(fixture)); err != nil || !bytes.Equal(rebuilt, data) {
+					t.Fatalf("verify-only produced a different lock: %s, %v", rebuilt, err)
 				}
 				lock, err := lockfile.Load(fixture)
 				if err != nil || len(lock.Packages) != 1 {

@@ -43,6 +43,7 @@ pub(in crate::pm::frozen) fn synchronize(
             pm,
             &builder.home,
             definition,
+            workspace,
             manifest_bytes.as_deref().unwrap(),
             options.refresh,
             options.repair,
@@ -67,6 +68,11 @@ pub(in crate::pm::frozen) fn synchronize(
         fs::create_dir_all(&cache).map_err(|error| super::io_error(&cache, error))?;
         super::generation::private_dir(&cache, builder.owner)?;
         restore_packages(pm, &builder.home, &cache, &lock, options.repair && !options.frozen)?;
+    }
+    if options.reuse && !options.strict_external && !options.frozen && options.ejected_files.is_empty()
+        && warm_generation(pm, &builder, definition, workspace, mode, &lock)?
+    {
+        return Ok((skills, plugins));
     }
     let stamp = launch_state::cache_stamp(&cache, &lock.packages)?;
     let reservation = builder.reserve()?;
@@ -130,6 +136,30 @@ pub(in crate::pm::frozen) fn synchronize(
         return Err(error);
     }
     Ok((skills, plugins))
+}
+
+fn warm_generation(
+    pm: &mut Handle,
+    builder: &Builder,
+    definition: &Path,
+    workspace: &Path,
+    mode: &str,
+    lock: &super::Lock,
+) -> Result<bool, Error> {
+    use crate::cli::definition::package::{Staging, staged_drift};
+    let name = builder.state.join(format!("materialized-{}.json", builder.component));
+    let Some(record) = document(&name)? else { return Ok(false); };
+    let stored: super::provenance::Materialized = serde_json::from_slice(&record)
+        .map_err(|error| rejected(format!("read {}: {error}", name.display())))?;
+    let staging = Staging::read(&builder.state, &builder.component)?;
+    let current = super::provenance::full_materialization(
+        &builder.home, &builder.state, definition, workspace, &staging.generation, mode,
+    ).map_err(rejected)?;
+    if current != stored.digest || !staged_drift(pm, &staging, &builder.state, workspace, mode, "")?.is_some_and(|changes| changes.is_empty()) {
+        return Ok(false);
+    }
+    let cache = builder.home.join("cache");
+    Ok(lock.packages.iter().all(|package| super::verify(pm, &cache.join(&package.cache_key), &package.content_hash).is_ok()))
 }
 
 pub(super) fn stage_mode(
@@ -217,12 +247,11 @@ pub(super) fn stage_mode(
 pub(crate) fn restore_locked_cache(
     pm: &mut Handle,
     home: &Path,
-    definition: &Path,
+    lock_bytes: &[u8],
     repair: bool,
 ) -> Result<(), String> {
     let mut restore = || -> Result<(), Error> {
-        let bytes = required_document(&definition.join("pack.lock"))?;
-        let lock = read_lock(pm, Some(&bytes))?;
+        let lock = read_lock(pm, Some(lock_bytes))?;
         check_pins(pm, &lock.packages)?;
         let cache = home.join("cache");
         super::generation::private_dir(&cache, rustix::process::geteuid().as_raw())?;

@@ -6,7 +6,7 @@ pub(crate) mod github;
 pub(crate) mod lock;
 pub(crate) mod mcp;
 pub(crate) mod mode;
-mod package;
+pub(crate) mod package;
 mod preflight;
 mod receipts;
 
@@ -287,6 +287,7 @@ pub(crate) fn resolve_staging_dependencies(
     pm: &mut Handle,
     home: &Path,
     project: &Path,
+    workspace: &Path,
     manifest: &[u8],
     refresh: bool,
     repair: bool,
@@ -306,7 +307,7 @@ pub(crate) fn resolve_staging_dependencies(
     let next = package::resolve(
         pm,
         home,
-        project,
+        crate::gateway::projects::pack::path_base(home, project, workspace),
         &definition,
         &previous,
         false,
