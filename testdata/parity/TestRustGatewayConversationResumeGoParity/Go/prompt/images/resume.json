@@ -1,0 +1,63 @@
+{
+  "adapter": "{\"seq\":1,\"ts\":10,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"resumed\"}}}",
+  "events": [
+    {
+      "kind": "queued_prompt",
+      "text": "resume",
+      "stop": null
+    },
+    {
+      "kind": "prompt",
+      "text": "resume",
+      "stop": null
+    },
+    {
+      "kind": "agent_message_chunk",
+      "text": "resumed",
+      "stop": null
+    },
+    {
+      "kind": "turn_end",
+      "text": null,
+      "stop": "end_turn"
+    }
+  ],
+  "http": [
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-reopen-images/conversation/prompt/images",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Idempotency-Key": "wp06-resume-once",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"text\":\"resume\",\"images\":[]}",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"accepted\":true,\"queued\":\"wp06-resume-once\"}\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-reopen-images/conversation/prompt/images",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Idempotency-Key": "wp06-resume-once",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"text\":\"resume\",\"images\":[]}",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"accepted\":true,\"queued\":\"wp06-resume-once\"}\n"
+      ]
+    }
+  ],
+  "id": "session-reopen-images",
+  "sql": "INSERT INTO sessions(id,node_id,name,directory,folder_id,harness,mode,transport,agent_session_id,conversation_state,state,started_by,last_seq,last_event_at,last_used,started_at,ended_at) VALUES ('session-reopen-images','fixture-cancel-node','','$ROOT','$FOLDER_ID','codex','default','acp','','idle','{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0}','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\",\"node\":\"fixture-cancel-node\"}',0,0,1797599333154906000,1797599333154906000,1797599333156360000)"
+}

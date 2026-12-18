@@ -12,6 +12,9 @@ mod bootstrap;
 #[path = "parity_replay/claude_proxy.rs"]
 mod claude_proxy;
 #[cfg(unix)]
+#[path = "parity_replay/conversation_resume.rs"]
+mod conversation_resume;
+#[cfg(unix)]
 #[path = "parity_replay/crew.rs"]
 mod crew;
 #[path = "parity_replay/db.rs"]

@@ -1429,7 +1429,8 @@ func TestRustGatewayConversationResumeGoParity(t *testing.T) {
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
 	fixture := filepath.Join(root, "reply.jsonl")
-	writeACPFile(t, fixture, `{"seq":1,"ts":10,"kind":"agent_message_chunk","payload":{"text":{"text":"resumed"}}}`)
+	const replay = `{"seq":1,"ts":10,"kind":"agent_message_chunk","payload":{"text":{"text":"resumed"}}}`
+	writeACPFile(t, fixture, replay)
 	t.Setenv("AGENTPACK_TEST_ACP", "2")
 	t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", fixture)
 	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
@@ -1455,6 +1456,17 @@ func TestRustGatewayConversationResumeGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	recording := goParityFixtureDir(t) != ""
+	inputs := make(map[string]string)
+	if recording {
+		for _, row := range goParitySeedRows(t, store.DB, "sessions", "id,node_id,name,directory,folder_id,harness,mode,transport,agent_session_id,conversation_state,state,started_by,last_seq,last_event_at,last_used,started_at,ended_at") {
+			for _, c := range cases {
+				if strings.Contains(row, "VALUES ('"+c.id+"',") {
+					inputs[c.path] = strings.NewReplacer(root, "$ROOT", "'"+folder+"'", "'$FOLDER_ID'").Replace(row)
+				}
+			}
+		}
+	}
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -1469,6 +1481,7 @@ func TestRustGatewayConversationResumeGoParity(t *testing.T) {
 			for _, c := range cases {
 				t.Run(c.path, func(t *testing.T) {
 					t.Cleanup(func() { _ = network.StopWorker(context.Background(), tc.home, c.id) })
+					var observations []goParityHTTP
 					for range 2 {
 						req, err := http.NewRequestWithContext(t.Context(), "POST", base+"/api/sessions/"+c.id+"/conversation/"+c.path, strings.NewReader(c.body))
 						if err != nil {
@@ -1481,7 +1494,16 @@ func TestRustGatewayConversationResumeGoParity(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
+						response, readErr := io.ReadAll(res.Body)
 						res.Body.Close()
+						if readErr != nil {
+							t.Fatal(readErr)
+						}
+						if recording && tc.name == "Go" {
+							observations = append(observations, goParityHTTP{Method: "POST", Path: req.URL.Path, Input: c.body, Status: res.StatusCode,
+								Request: map[string]string{"Origin": "$ORIGIN", "Cookie": "agentpack_session=owner", "Idempotency-Key": operation},
+								Headers: []string{res.Header.Get("Content-Type")}, Body: []string{string(response)}})
+						}
 						if res.StatusCode != 200 {
 							t.Fatalf("submit to stopped chat: %d", res.StatusCode)
 						}
@@ -1494,6 +1516,14 @@ func TestRustGatewayConversationResumeGoParity(t *testing.T) {
 							t.Fatal(err)
 						}
 						if queued == 1 && prompts == 1 && ends == 1 {
+							if recording && tc.name == "Go" {
+								var events string
+								err := db.Reader.QueryRow("SELECT json_group_array(json_object('kind',kind,'text',json_extract(body,'$.payload.text.text'),'stop',json_extract(body,'$.payload.stopReason'))) FROM (SELECT * FROM conversation_events WHERE session_id=? AND kind IN ('queued_prompt','prompt','agent_message_chunk','turn_end') ORDER BY seq)", c.id).Scan(&events)
+								if err != nil {
+									t.Fatal(err)
+								}
+								recordGoParity(t, "resume.json", map[string]any{"id": c.id, "sql": inputs[c.path], "adapter": replay, "http": observations, "events": json.RawMessage(events)})
+							}
 							break
 						}
 						if time.Now().After(deadline) {
