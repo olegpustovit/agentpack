@@ -39,7 +39,7 @@ fn plan(
 ) -> Result<Vec<Value>, Error> {
     let manifest = super::decode_manifest(pm, manifest, definition)?;
     let lock = super::read_lock(pm, Some(lock))?;
-    let selected = staging_profile(workspace, Some(&manifest), &lock, mode, true, false)?;
+    let selected = staging_profile(workspace, Some(&manifest), &lock, mode, true, true)?;
     let flags = overlay(pm, &lock)?;
     let mut packages: Vec<_> = lock.packages.iter().zip(flags).collect();
     packages.sort_by_key(|(package, _)| (package.kind.as_str(), package.cache_key.as_str()));
@@ -73,7 +73,9 @@ fn plan(
             rustix::fs::Mode::empty(),
         )
         .map_err(|error| io_error(&source, error.into()))?;
-        verify(pm, &source, &package.content_hash)?;
+        if !package.content_hash.is_empty() {
+            verify(pm, &source, &package.content_hash)?;
+        }
         if hooks_selected {
             let mut sources = hooks::package_sources(&source, &package.module)?;
             sources.retain(|input| {

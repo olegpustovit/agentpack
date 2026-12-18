@@ -36,6 +36,7 @@ func TestRustLaunchGoParity(t *testing.T) {
 	t.Run("external_definition", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "review", false, true, false, false) })
 	t.Run("external_authored_skills", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "review", false, true, true, false) })
 	t.Run("strict_contract", testRustStrictContractLaunchGoParity)
+	t.Run("legacy_lock", testRustLegacyLockLaunchGoParity)
 	t.Run("claude_worker_state", testRustClaudeWorkerStateLaunchGoParity)
 	t.Run("agy_hooks", func(t *testing.T) {
 		testRustStagedLaunchGoParity(t, "default", "agy", "AGENTPACK_RUST_AGY", "AGY_PATH", false, true)
@@ -67,6 +68,93 @@ func TestRustLaunchGoParity(t *testing.T) {
 	t.Run("cursor_direct_mcp", func(t *testing.T) {
 		testRustStagedLaunchGoParity(t, "mcp-fixture", "cursor", "AGENTPACK_RUST_CURSOR", "CURSOR_AGENT_PATH", true, false)
 	})
+}
+
+func testRustLegacyLockLaunchGoParity(t *testing.T) {
+	isolateRustLaunchFixture(t)
+	host := rustHost(t)
+	pm, claude := os.Getenv("AGENTPACK_RUST_PM"), os.Getenv("AGENTPACK_RUST_CLAUDE")
+	if pm == "" || claude == "" {
+		t.Skip("set candidate PM and Claude libraries")
+	}
+	binary := installFrozenHost(t, host, pm)
+	appendLaunchLibrary(t, binary, "harness_claude", claude)
+	goHost := CompiledGoCLI(t)
+	write := func(path, contents string, mode os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(contents), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake := filepath.Join(t.TempDir(), "claude")
+	write(fake, `#!/bin/sh
+while [ "$#" -ge 2 ]; do
+  if [ "$1" = --plugin-dir ]; then exec cat "$2/skills/fixture/SKILL.md"; fi
+  shift
+done
+exit 1
+`, 0700)
+	t.Setenv("CLAUDE_CODE_PATH", fake)
+	source := t.TempDir()
+	const skill = "---\nname: fixture\ndescription: Tests legacy cache staging\n---\nfixture body\n"
+	write(filepath.Join(source, "SKILL.md"), skill, 0644)
+	key, revision, _, digest, err := cache.CopyPackageDirToCache(source, "fixture:legacy-launch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range []struct{ name, digest, warning string }{
+		{"absent", "", "1 package(s) in pack.lock have no content hash and are not verified"},
+		{"v1", strings.Replace(digest, "sha256-tree-v2:", "sha256-tree-v1:", 1), "pack.lock has v1 content hashes"},
+	} {
+		t.Run(record.name, func(t *testing.T) {
+			for _, engine := range []struct{ name, binary string }{{"go", goHost}, {"rust", binary}} {
+				t.Run(engine.name, func(t *testing.T) {
+					project := t.TempDir()
+					if err := manifest.WriteStub(project, "fixture", "1.0.0"); err != nil {
+						t.Fatal(err)
+					}
+					lock := lockfile.EmptyForProject(project)
+					lock.Packages = []lockfile.Package{{Module: "local/fixture", Kind: lockfile.PackageSkill, Owner: "path", Repo: "fixture", URL: cache.FileURL(source), Commit: revision, CacheKey: key, ContentHash: digest}}
+					if record.digest == "" {
+						lock.Packages[0].ContentHash = ""
+					}
+					data, err := lock.SaveBytes(project)
+					if err != nil {
+						t.Fatal(err)
+					}
+					lockText := strings.Replace(string(data), digest, record.digest, 1)
+					lockPath := paths.LockPath(project)
+					write(lockPath, lockText, 0644)
+					t.Setenv("AGENTPACK_REQUIRE_VERIFIED", "")
+					t.Setenv("AGENTPACK_FULL_VERIFY", "")
+					invoke := func() (string, string, error) {
+						var diagnostics bytes.Buffer
+						cmd := exec.CommandContext(t.Context(), engine.binary, "--debug", "--workspace", project, "claude")
+						cmd.Stderr = &diagnostics
+						out, err := cmd.Output()
+						return string(out), diagnostics.String(), err
+					}
+					for _, stage := range []string{"cold", "warm", "full verification"} {
+						if stage == "full verification" {
+							t.Setenv("AGENTPACK_FULL_VERIFY", "1")
+						}
+						out, diagnostics, err := invoke()
+						if err != nil || !strings.HasSuffix(out, "fixture body\n") || strings.Count(diagnostics, record.warning) != 1 || !strings.Contains(diagnostics, fmt.Sprintf("fast-sync=%t", stage != "cold")) {
+							t.Fatalf("%s launch: %v, output %q, stderr %s", stage, err, out, diagnostics)
+						}
+					}
+					t.Setenv("AGENTPACK_REQUIRE_VERIFIED", "YeS")
+					out, diagnostics, err := invoke()
+					if err == nil || out != "" || !strings.Contains(diagnostics, "without a content hash (local/fixture) and AGENTPACK_REQUIRE_VERIFIED is set") {
+						t.Fatalf("require verified after warm launch: %v, output %q, stderr %s", err, out, diagnostics)
+					}
+					if after, err := os.ReadFile(lockPath); err != nil || string(after) != lockText {
+						t.Fatalf("launch changed pack.lock: %q, %v", after, err)
+					}
+				})
+			}
+		})
+	}
 }
 
 func testRustClaudeWorkerStateLaunchGoParity(t *testing.T) {

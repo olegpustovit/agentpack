@@ -233,6 +233,7 @@ fn prepare(
     for mode in ordered.values() {
         super::staging_profile(&workspace, Some(&manifest), &lock, mode, true, true)?;
     }
+    super::check_unverified(&definition, &lock, false)?;
     sync::restore_packages(pm, &first_builder.home, &lock.packages, false)?;
     let others = ordered
         .keys()

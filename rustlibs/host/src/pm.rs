@@ -71,7 +71,11 @@ fn verify(pm: &mut Handle, path: &Path, expected: &str) -> Result<(), String> {
 }
 
 fn valid_digest(value: &str) -> bool {
-    value.strip_prefix(DIGEST_PREFIX).is_some_and(|hex| {
+    valid_digest_with_prefix(value, DIGEST_PREFIX)
+}
+
+fn valid_digest_with_prefix(value: &str, prefix: &str) -> bool {
+    value.strip_prefix(prefix).is_some_and(|hex| {
         hex.len() == 64
             && hex
                 .bytes()

@@ -173,6 +173,9 @@ environment restore use the same writers and publish a single code-mode configur
 entry per harness. The CLI parity fixture checks staged inventory and code-mode bytes after sync,
 verification and restore. The Codex launch fixture leases a Rust-published home from Go,
 keeps that home through a rebuild, then observes reclamation after releasing the lease.
+The legacy lock fixture covers missing and v1 package hashes on cold, warm and fully verified
+launches. Both hosts warn while staging the unchanged lock and honor `AGENTPACK_REQUIRE_VERIFIED`
+even when the launch can reuse a generation.
 Authored workspace
 skills remain hard-linked to the checkout where Go expects links. Publication can prepare leased
 candidates against proposed authored skill files and verify their identity after checkout changes.

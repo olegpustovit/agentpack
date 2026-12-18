@@ -106,12 +106,7 @@ pub(super) fn resolve_plugin_paths(
         let roots = root.parent().unwrap();
         fs::create_dir_all(roots).map_err(|error| super::io_error(roots, error))?;
         let scratch = tempfile::tempdir_in(roots).map_err(|error| super::io_error(roots, error))?;
-        super::copy_input(&input, scratch.path())?;
-        if input.restore {
-            super::prepare_local(pm, scratch.path(), package)?;
-        } else {
-            super::verify(pm, scratch.path(), &package.content_hash)?;
-        }
+        super::prepare_snapshot(pm, &input, scratch.path())?;
         super::select_package_files(pm, scratch.path(), package, mode, false)?;
         if super::exists(&root)? {
             fs::remove_dir_all(&root).map_err(|error| super::io_error(&root, error))?;

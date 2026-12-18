@@ -215,7 +215,7 @@ fn render_packages(
         &lock,
         mode,
         supports_mcp,
-        matches!(output, Output::ModeOverlay(..)),
+        supports_mcp,
     )?;
     let selections = overlay(pm, &lock)?;
     let cache = libraries::agentpack_home()
@@ -297,19 +297,9 @@ fn render_packages(
             }
             let snapshot = tempfile::tempdir_in(scratch.path())
                 .map_err(|error| io_error(scratch.path(), error))?;
-            // Legacy pins still stage from a coherent private copy of the cache entry.
-            let observed = if !entry.restore && entry.package.content_hash.is_empty() {
-                Some(digest(pm, entry.source.as_os_str().as_encoded_bytes())?)
-            } else {
-                None
-            };
-            copy_input(&entry, snapshot.path())?;
+            prepare_snapshot(pm, &entry, snapshot.path())?;
             if entry.restore {
-                prepare_local(pm, snapshot.path(), entry.package)?;
                 restored += 1;
-            } else {
-                // Verify the exact private bytes the projection will consume.
-                verify(pm, snapshot.path(), observed.as_deref().unwrap_or(&entry.package.content_hash))?;
             }
             if entry.stage {
                 let module = &entry.package.module;
@@ -655,6 +645,33 @@ fn check_pins(pm: &mut Handle, packages: &[Package]) -> Result<(), Error> {
     }
 }
 
+const REQUIRE_VERIFIED: &str = "AGENTPACK_REQUIRE_VERIFIED";
+
+fn check_unverified(project: &Path, lock: &Lock, warn: bool) -> Result<(), Error> {
+    let unverified = || lock.packages.iter().filter(|entry| {
+        !entry.cache_key.is_empty() && entry.content_hash.is_empty()
+    });
+    let count = unverified().count();
+    if count == 0 {
+        return Ok(());
+    }
+    if launch::enabled(REQUIRE_VERIFIED) {
+        let modules = unverified().map(|entry| entry.module.as_str()).collect::<Vec<_>>().join(", ");
+        return Err(rejected(format!(
+            "{} has {count} package(s) without a content hash ({modules}) and {REQUIRE_VERIFIED} is set; run `agentpack lock` to record them",
+            project.join("pack.lock").display(),
+        )));
+    }
+    if warn {
+        if lock.legacy_content_hashes != 0 {
+            eprintln!("warning: pack.lock has v1 content hashes; run `agentpack lock` to record v2 ({count} package(s) are not verified)");
+        } else {
+            eprintln!("warning: {count} package(s) in pack.lock have no content hash and are not verified; run `agentpack lock` to record them");
+        }
+    }
+    Ok(())
+}
+
 fn staging_profile(
     project: &Path,
     manifest: Option<&Manifest>,
@@ -673,9 +690,7 @@ fn staging_profile(
     {
         return Err(unsupported("MCP staging"));
     }
-    let unverified = lock.packages.iter().filter(|entry| entry.content_hash.is_empty()).count();
-    let require_verified = std::env::var("AGENTPACK_REQUIRE_VERIFIED").is_ok_and(|value| matches!(value.to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
-    if (!allow_legacy || require_verified) && (unverified != 0 || lock.legacy_content_hashes != 0) {
+    if !allow_legacy && lock.packages.iter().any(|entry| entry.content_hash.is_empty()) {
         return Err(unsupported("frozen staging requires content-hashed skill or plugin packages"));
     }
     if lock.packages.iter().any(|entry| {
@@ -991,6 +1006,22 @@ fn list_files(pm: &mut Handle, source: &Path) -> Result<Vec<PathBuf>, Error> {
             }
         })
         .collect()
+}
+
+fn prepare_snapshot(pm: &mut Handle, entry: &Input<'_>, output: &Path) -> Result<(), Error> {
+    // Legacy pins still stage from a coherent private copy of the cache entry.
+    let observed = if !entry.restore && entry.package.content_hash.is_empty() {
+        Some(digest(pm, entry.source.as_os_str().as_encoded_bytes())?)
+    } else {
+        None
+    };
+    copy_input(entry, output)?;
+    if entry.restore {
+        prepare_local(pm, output, entry.package)?;
+    } else {
+        verify(pm, output, observed.as_deref().unwrap_or(&entry.package.content_hash))?;
+    }
+    Ok(())
 }
 
 fn copy_input(entry: &Input<'_>, output: &Path) -> Result<(), Error> {
