@@ -507,6 +507,15 @@ pub(super) fn read_private_session_file(
     id: &str,
     name: &str,
 ) -> Result<Vec<u8>, Failure> {
+    read_private_session_file_bounded(home, id, name, 4096)
+}
+
+pub(super) fn read_private_session_file_bounded(
+    home: &Path,
+    id: &str,
+    name: &str,
+    max: usize,
+) -> Result<Vec<u8>, Failure> {
     if !id.starts_with("session-")
         || !id
             .bytes()
@@ -516,10 +525,10 @@ pub(super) fn read_private_session_file(
     }
     let mut data = Vec::new();
     open_private_session_file(home, id, name)?
-        .take(4097)
+        .take(max as u64 + 1)
         .read_to_end(&mut data)
         .map_err(|_| MISSING)?;
-    if data.len() > 4096 {
+    if data.len() > max {
         return Err(MISSING);
     }
     Ok(data)

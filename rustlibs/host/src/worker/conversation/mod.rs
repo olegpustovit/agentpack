@@ -453,6 +453,14 @@ impl Chat<'_> {
                 &self.session
             };
             native_owner(self.log.db, &self.launch.session, native, false)?;
+            options::snapshot_code_servers(
+                &self.endpoint.dir,
+                &env.prepared.staged,
+                field(&self.launch.session, "harness"),
+                self.launch.session["tools"] == true
+                    && self.launch.session["code_mode"] == true
+                    && self.tools_relay.is_some(),
+            )?;
             let mut agent = Agent::spawn(
                 self.launch,
                 self.home,

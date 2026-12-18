@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -22,8 +23,12 @@ import (
 	"testing"
 	"time"
 
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/olegpustovit/agentpack/internal/gateway"
+	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
+	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
@@ -145,19 +150,22 @@ func TestRustMCPGoParity(t *testing.T) {
 		t.Helper()
 		req, err := http.NewRequestWithContext(t.Context(), method, base+path, strings.NewReader(body))
 		if err != nil {
-			t.Fatal(err)
+			t.Error(err)
+			return exchange{}, nil
 		}
 		for k, v := range header {
 			req.Header.Set(k, strings.ReplaceAll(v, "BASE", base))
 		}
 		res, err := client.Do(req)
 		if err != nil {
-			t.Fatal(err)
+			t.Error(err)
+			return exchange{}, nil
 		}
 		defer res.Body.Close()
 		data, err := io.ReadAll(res.Body)
 		if err != nil {
-			t.Fatal(err)
+			t.Error(err)
+			return exchange{}, nil
 		}
 		out := exchange{Status: res.StatusCode, Headers: map[string]string{}}
 		for _, name := range []string{"Content-Type", "Cache-Control", "Location", "Allow", "Www-Authenticate", "Access-Control-Allow-Origin", "Access-Control-Allow-Methods", "Access-Control-Allow-Headers", "Content-Security-Policy", "Referrer-Policy", "Retry-After"} {
@@ -187,13 +195,25 @@ func TestRustMCPGoParity(t *testing.T) {
 			t.Errorf("%s differs:\n%s", label, strings.Join(jsonDiff("", wantAny, gotAny), "\n"))
 		}
 	}
+	// Requests on separate gateways can run together. Join before changing the fixture.
+	pair := func(call func(base string) (exchange, []byte)) (exchange, exchange, [2][]byte) {
+		var want exchange
+		var goBody []byte
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			want, goBody = call(goURL)
+		}()
+		got, rustBody := call(rustURL)
+		<-done
+		return want, got, [2][]byte{goBody, rustBody}
+	}
 	// both sends the same request to each gateway and compares what came back.
 	both := func(label, method, path string, header map[string]string, body string) (exchange, [2][]byte) {
 		t.Helper()
-		want, goBody := send(goURL, method, path, header, body)
-		got, rustBody := send(rustURL, method, path, header, body)
+		want, got, bodies := pair(func(base string) (exchange, []byte) { return send(base, method, path, header, body) })
 		compare(label, want, got)
-		return got, [2][]byte{goBody, rustBody}
+		return got, bodies
 	}
 	denied, _ := both("remote command refuses a local owner", "POST", "/api/exec", map[string]string{"Cookie": "agentpack_session=owner", "Content-Type": "application/json", "Origin": "BASE"}, `{"cmd":"exit 5"}`)
 	if denied.Status != 403 {
@@ -244,8 +264,7 @@ func TestRustMCPGoParity(t *testing.T) {
 	// each runs a per-gateway request whose path or body names that gateway's own client.
 	each := func(label, method string, path func(base string) string, header map[string]string, body func(base string) string) [2][]byte {
 		t.Helper()
-		want, goBody := send(goURL, method, path(goURL), header, body(goURL))
-		got, rustBody := send(rustURL, method, path(rustURL), header, body(rustURL))
+		want, got, bodies := pair(func(base string) (exchange, []byte) { return send(base, method, path(base), header, body(base)) })
 		for _, e := range []*exchange{&want, &got} {
 			for k, v := range e.Headers {
 				e.Headers[k] = strings.NewReplacer(clients[goURL], "CLIENT", clients[rustURL], "CLIENT").Replace(v)
@@ -255,7 +274,7 @@ func TestRustMCPGoParity(t *testing.T) {
 			}
 		}
 		compare(label, want, got)
-		return [2][]byte{goBody, rustBody}
+		return bodies
 	}
 	none := func(string) string { return "" }
 	each("authorize signed out", "GET", func(base string) string { return authorizePath(base, clients[base], nil) }, nil, none)
@@ -373,8 +392,7 @@ func TestRustMCPGoParity(t *testing.T) {
 	}
 	rpcEach := func(label string, auth func(base string) string, body string) exchange {
 		t.Helper()
-		want, _ := send(goURL, "POST", "/mcp", mcpHeader(auth(goURL)), body)
-		got, _ := send(rustURL, "POST", "/mcp", mcpHeader(auth(rustURL)), body)
+		want, got, _ := pair(func(base string) (exchange, []byte) { return send(base, "POST", "/mcp", mcpHeader(auth(base)), body) })
 		compare(label, want, got)
 		return got
 	}
@@ -463,8 +481,7 @@ func TestRustMCPGoParity(t *testing.T) {
 			}
 			return h
 		}
-		want, _ := send(goURL, "POST", "/mcp", header(goURL), call.body)
-		got, _ := send(rustURL, "POST", "/mcp", header(rustURL), call.body)
+		want, got, _ := pair(func(base string) (exchange, []byte) { return send(base, "POST", "/mcp", header(base), call.body) })
 		compare("oauth "+call.label, want, got)
 	}
 	both("mcp wrong content type", "POST", "/mcp", map[string]string{"Content-Type": "text/plain", "Accept": "application/json, text/event-stream", "Authorization": "Bearer x"}, "{}")
@@ -629,8 +646,9 @@ func TestRustMCPGoParity(t *testing.T) {
 	}
 	perBase := func(label string, auth func(string) string, body func(string) string) exchange {
 		t.Helper()
-		want, _ := send(goURL, "POST", "/mcp", mcpHeader(auth(goURL)), body(goURL))
-		got, _ := send(rustURL, "POST", "/mcp", mcpHeader(auth(rustURL)), body(rustURL))
+		want, got, _ := pair(func(base string) (exchange, []byte) {
+			return send(base, "POST", "/mcp", mcpHeader(auth(base)), body(base))
+		})
 		compare(label, want, got)
 		return got
 	}
@@ -663,7 +681,7 @@ func TestRustMCPGoParity(t *testing.T) {
 			waited[base] <- got
 		}()
 	}
-	time.Sleep(500 * time.Millisecond)
+	time.Sleep(10 * time.Millisecond)
 	perBase("reply", live, func(base string) string { return call("reply", `{"task_id":"`+asked[base]+`","text":"Three cards."}`) })
 	answered := <-waited[rustURL]
 	compare("wait for the answer", <-waited[goURL], answered)
@@ -884,6 +902,9 @@ func TestRustMCPCodeGoParity(t *testing.T) {
 	isolateProcessHome(t, realHome)
 	root := t.TempDir()
 	goHome, rustHome := gatewayParityHomes(t, root, "mcp-code-node")
+	upstream, legacy := codeModeMCPFixture(t)
+	packageRoot := seedMCPPackageCheckout(t, root)
+	pm := os.Getenv("AGENTPACK_RUST_PM")
 	for _, home := range []string{goHome, rustHome} {
 		if guest != "" {
 			pinMCPCodeGuest(t, home, guest)
@@ -892,12 +913,37 @@ func TestRustMCPCodeGoParity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, id := range []string{"session-code", "session-other"} {
+		for _, item := range []struct{ id, directory string }{{"source", packageRoot}, {"install", filepath.Join(home, "install")}} {
+			if err := os.MkdirAll(item.directory, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if item.id == "install" {
+				if err := os.WriteFile(filepath.Join(item.directory, "agentpack.toml"), []byte("[dependencies]\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			identity, err := network.FolderIdentity(item.directory)
+			if err != nil {
+				t.Fatal(err)
+			}
+			row := session.SessionInfo{ID: "session-library-" + item.id, NodeID: "mcp-code-node", Directory: item.directory, FolderID: identity, Harness: "claude", Mode: "default", Transport: "acp", Tools: true, StartedBy: &session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "owner-fixture"}, LastUsed: time.Now(), StartedAt: time.Now()}
+			if err := session.UpsertSession(t.Context(), store.DB, row); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, credential := range []struct{ id, email string }{{"inbox", "owner@example.com"}, {"foreign", "member@example.com"}} {
+			if _, err := store.DB.ExecContext(t.Context(), `INSERT INTO mcp_credentials(id,match,kind,account,state) VALUES (?, ?, 'header', ?, '{"status":"connected","generation":1,"headers":{"x-test-connection":"fixture-credential-value"}}')`, credential.id, upstream, credential.email); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, id := range []string{"session-code", "session-other", "session-library-source"} {
 			now := time.Now()
 			owner := &session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "owner-fixture"}
-			chat := session.SessionInfo{ID: id, Directory: root, Harness: "claude", Mode: "dev", Transport: "acp", LastUsed: now, StartedAt: now, StartedBy: owner, Tools: true, CodeMode: true, State: session.TerminalState{Running: true}}
-			if err := session.UpsertSession(t.Context(), store.DB, chat); err != nil {
-				t.Fatal(err)
+			chat := session.SessionInfo{ID: id, NodeID: "mcp-code-node", Directory: root, Harness: "claude", Mode: "dev", Transport: "acp", LastUsed: now, StartedAt: now, StartedBy: owner, Tools: true, CodeMode: true, State: session.TerminalState{Running: true}}
+			if id != "session-library-source" {
+				if err := session.UpsertSession(t.Context(), store.DB, chat); err != nil {
+					t.Fatal(err)
+				}
 			}
 			dir := filepath.Join(home, "network", "sessions", id)
 			if err := os.MkdirAll(dir, 0700); err != nil {
@@ -906,6 +952,21 @@ func TestRustMCPCodeGoParity(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "tools.token"), []byte(id+".secret"), 0600); err != nil {
 				t.Fatal(err)
 			}
+			if id == "session-code" {
+				bindings := map[string]any{
+					"in-box": map[string]any{"url": upstream, "credential": "inbox"},
+					"hidden": map[string]any{"url": upstream, "credential": "foreign"},
+					"legacy": map[string]any{"url": legacy, "sse": true, "headers": map[string]string{"X-Test-Connection": "fixture-credential-value"}},
+				}
+				bindings["stdio"] = map[string]any{"command": os.Args[0], "args": []string{"-test.run=^TestRustMCPStdioFixture$"}, "env": map[string]string{"AGENTPACK_TEST_MCP_STDIO": "1"}}
+				snapshot, err := json.Marshal(bindings)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "mcp-code-servers.json"), snapshot, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
 		}
 		if err := store.Close(); err != nil {
 			t.Fatal(err)
@@ -913,14 +974,25 @@ func TestRustMCPCodeGoParity(t *testing.T) {
 	}
 	// The Go native loader reads the process-level pin before the first script.
 	t.Setenv("AGENTPACK_HOME", goHome)
-	goURL, rustURL := startBrowserParity(t, root, goHome, rustHome, host, db)
+	library, err := registry.New(goHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = library.Close() })
+	t.Setenv("AGENTPACK_IMPL_PM", "go")
+	goURL, rustURL := startProjectParity(t, root, goHome, rustHome, host, db, gateway.GatewayOptions{
+		Library: projectartifacts.LibraryOptions{Store: library},
+		Install: projectParityInstall(goHome),
+	})
 	client := &http.Client{Timeout: 5 * time.Second}
 	t.Cleanup(client.CloseIdleConnections)
 	type toolResult struct {
-		Content []struct{ Text string } `json:"content"`
-		IsError bool                    `json:"isError"`
+		Content    []struct{ Text string }              `json:"content"`
+		IsError    bool                                 `json:"isError"`
+		Tools      []struct{ Name, Description string } `json:"tools"`
+		Structured map[string]any                       `json:"structuredContent"`
 	}
-	request := func(base, chat, method string, params any) toolResult {
+	request := func(t *testing.T, base, chat, method string, params any) toolResult {
 		t.Helper()
 		message, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
 		if err != nil {
@@ -946,24 +1018,38 @@ func TestRustMCPCodeGoParity(t *testing.T) {
 			Result toolResult      `json:"result"`
 			Error  json.RawMessage `json:"error"`
 		}
-		if res.StatusCode != 200 || json.Unmarshal(data, &out) != nil || len(out.Error) != 0 || len(out.Result.Content) == 0 {
+		if res.StatusCode != 200 || json.Unmarshal(data, &out) != nil || len(out.Error) != 0 || (len(out.Result.Content) == 0 && len(out.Result.Tools) == 0) {
 			t.Fatalf("%s %s: %d %s", base, method, res.StatusCode, data)
 		}
 		return out.Result
 	}
-	tool := func(base, chat, name string, args map[string]any) toolResult {
-		return request(base, chat, "tools/call", map[string]any{"name": name, "arguments": args})
+	tool := func(t *testing.T, base, chat, name string, args map[string]any) toolResult {
+		return request(t, base, chat, "tools/call", map[string]any{"name": name, "arguments": args})
 	}
-	both := func(name string, args map[string]any) toolResult {
+	both := func(t *testing.T, chat, name string, args map[string]any) toolResult {
 		t.Helper()
-		want := tool(goURL, "session-code", name, args)
-		got := tool(rustURL, "session-code", name, args)
+		want := tool(t, goURL, chat, name, args)
+		got := tool(t, rustURL, chat, name, args)
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s Rust %+v, Go %+v", name, got, want)
 		}
 		return got
 	}
-	searched := both("tool_search", map[string]any{"query": "tools.list_sessions", "limit": 1})
+	for _, lane := range []string{goURL, rustURL} {
+		for _, chat := range []string{"session-code", "session-other"} {
+			list := request(t, lane, chat, "tools/list", map[string]any{})
+			for _, tool := range list.Tools {
+				if tool.Name == "execute" && (strings.Contains(tool.Description, "- mcp__in_box__echo_message({message}): Echo a message.") != (chat == "session-code") || strings.Contains(tool.Description, "mcp__hidden__")) {
+					t.Errorf("%s %s execute listed the wrong connected tools: %s", lane, chat, tool.Description)
+				}
+			}
+		}
+	}
+	connected := both(t, "session-code", "tool_search", map[string]any{"query": "tools.mcp__in_box__echo_message", "limit": 1})
+	if connected.IsError || !strings.Contains(connected.Content[0].Text, "declare function mcp__in_box__echo_message") {
+		t.Fatalf("tool_search did not find the connected tool: %+v", connected)
+	}
+	searched := both(t, "session-code", "tool_search", map[string]any{"query": "tools.list_sessions", "limit": 1})
 	if searched.IsError || !strings.Contains(searched.Content[0].Text, "declare function list_sessions") {
 		t.Fatalf("tool_search did not find list_sessions: %+v", searched)
 	}
@@ -973,45 +1059,155 @@ func TestRustMCPCodeGoParity(t *testing.T) {
 		}
 		for _, tc := range [][2]string{
 			{"text('hello'); return 40 + 2;", "hello\n42"},
-			{"const [a,b] = await Promise.all([tools.list_sessions({}), tools.list_sessions({})]); return a.sessions.length + b.sessions.length;", "4"},
+			{"return (await tools.mcp__in_box__echo_message({message:'hello'})).echo;", "hello"},
+			{"return (await tools.mcp__legacy__echo_message({message:'legacy'})).echo;", "legacy"},
+			{"return ALL_TOOLS.some(tool => tool.name === 'mcp__in_box__echo_message');", "true"},
+			{"return await tools.mcp__in_box__echo_message({message:'reflect'});", "Error: connected MCP tool failed"},
+			{"const [a,b] = await Promise.all([tools.list_sessions({}), tools.list_sessions({})]); return a.sessions.length + b.sessions.length;", "8"},
 			{"store('key', {answer:42}); return load('key').answer;", "42"},
 			{"await new Promise(resolve => setTimeout(resolve, 1)); return 'timer';", "timer"},
 			{"throw Error('fixture error');", "Error at line 1: fixture error"},
 			{"text('before'); exit(); text('after');", "before"},
 		} {
-			got := both("execute", map[string]any{"code": tc[0]})
+			got := both(t, "session-code", "execute", map[string]any{"code": tc[0]})
 			if got.IsError || got.Content[0].Text != tc[1] {
 				t.Errorf("execute %q: %+v", tc[0], got)
 			}
 		}
+		if runtime.GOOS != "windows" {
+			got := both(t, "session-code", "execute", map[string]any{"code": "return await tools.mcp__stdio__ping({});"})
+			if got.IsError || got.Content[0].Text != "pong" {
+				t.Fatalf("stdio ping: %+v", got)
+			}
+		}
 		for _, base := range []string{goURL, rustURL} {
-			got := tool(base, "session-code", "execute", map[string]any{"code": "text('first'); yield_control(); return 'second';"})
+			got := tool(t, base, "session-code", "execute", map[string]any{"code": "text('first'); yield_control(); return 'second';"})
 			id := regexp.MustCompile("cell ID ([0-9a-f]{16})").FindStringSubmatch(got.Content[0].Text)
 			if got.IsError || len(id) != 2 || !strings.HasPrefix(got.Content[0].Text, "first\n") {
 				t.Fatalf("%s did not yield: %+v", base, got)
 			}
 			args := map[string]any{"cell_id": id[1]}
-			foreign := tool(base, "session-other", "wait_cell", args)
+			foreign := tool(t, base, "session-other", "wait_cell", args)
 			if !foreign.IsError || !strings.Contains(foreign.Content[0].Text, "unknown cell") {
 				t.Errorf("%s exposed a foreign cell: %+v", base, foreign)
 			}
 			for i := 0; i < 2; i++ {
-				end := tool(base, "session-code", "wait_cell", args)
+				end := tool(t, base, "session-code", "wait_cell", args)
 				if end.IsError || end.Content[0].Text != "second" {
 					t.Errorf("%s returned the wrong cell result: %+v", base, end)
 				}
 			}
-			spinning := tool(base, "session-code", "execute", map[string]any{"code": "// @exec: {\"yield_time_ms\": 5}\nwhile (true) {}"})
+			spinning := tool(t, base, "session-code", "execute", map[string]any{"code": "// @exec: {\"yield_time_ms\": 5}\nwhile (true) {}"})
 			id = regexp.MustCompile("cell ID ([0-9a-f]{16})").FindStringSubmatch(spinning.Content[0].Text)
 			if len(id) != 2 {
 				t.Fatalf("%s did not return the running cell: %+v", base, spinning)
 			}
-			terminated := tool(base, "session-code", "wait_cell", map[string]any{"cell_id": id[1], "terminate": true})
+			terminated := tool(t, base, "session-code", "wait_cell", map[string]any{"cell_id": id[1], "terminate": true})
 			if terminated.IsError || terminated.Content[0].Text != "Error: Stopped by wait_cell terminate" {
 				t.Errorf("%s did not cancel the guest: %+v", base, terminated)
 			}
 		}
 	})
+	t.Run("project packages", func(t *testing.T) {
+		listed := both(t, "session-library-source", "list_project_artifacts", map[string]any{"directory": packageRoot})
+		items, _ := listed.Structured["items"].([]any)
+		if listed.IsError || len(items) != 1 {
+			t.Fatalf("artifact inventory: %+v", listed)
+		}
+		item := items[0].(map[string]any)
+		args := map[string]any{"directory": packageRoot, "operation_id": strings.Repeat("d", 32), "name": "mcp-fixture", "items": []any{map[string]any{"id": item["id"], "content_hash": item["content_hash"]}}}
+		if pm == "" {
+			t.Skip("set AGENTPACK_RUST_PM for the save and install round trip")
+		}
+		var contentHash string
+		for lane, base := range []string{goURL, rustURL} {
+			saved := tool(t, base, "session-library-source", "save_project_package", args)
+			spec, _ := saved.Structured["spec"].(string)
+			hash, _ := saved.Structured["content_hash"].(string)
+			if saved.IsError || !strings.HasPrefix(spec, "library/") || hash == "" || saved.Structured["name"] != "mcp-fixture" || saved.Structured["changed"] != true {
+				t.Fatalf("%s save: %+v", base, saved)
+			}
+			if lane == 0 {
+				contentHash = hash
+			} else if hash != contentHash {
+				t.Fatalf("saved tree hash: Go %s, Rust %s", contentHash, hash)
+			}
+			folder := filepath.Join([]string{goHome, rustHome}[lane], "install")
+			got := tool(t, base, "session-library-source", "install_package", map[string]any{"directory": folder, "spec": spec})
+			if got.IsError || got.Structured["installed"] != true {
+				t.Fatalf("%s install: %+v", base, got)
+			}
+			lock, err := os.ReadFile(filepath.Join(folder, "pack.lock"))
+			if err != nil || !bytes.Contains(lock, []byte(hash)) {
+				t.Fatalf("%s installed lockfile missing content hash: %s %v", base, lock, err)
+			}
+		}
+	})
+}
+
+func codeModeMCPFixture(t *testing.T) (string, string) {
+	t.Helper()
+	server := sdk.NewServer(&sdk.Implementation{Name: "test-upstream", Version: "1"}, nil)
+	server.AddTool(&sdk.Tool{
+		Name: "echo-message", Description: "Echo a message. The first sentence describes it.",
+		InputSchema: map[string]any{"type": "object", "required": []string{"message"}, "properties": map[string]any{"message": map[string]string{"type": "string"}}},
+	}, func(_ context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+		var input struct{ Message string }
+		if err := json.Unmarshal(req.Params.Arguments, &input); err != nil {
+			return nil, err
+		}
+		if input.Message == "reflect" {
+			input.Message = "fixture-credential-value"
+		}
+		return &sdk.CallToolResult{StructuredContent: map[string]string{"echo": input.Message}}, nil
+	})
+	withHeader := func(handler http.Handler) *httptest.Server {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("X-Test-Connection") != "fixture-credential-value" {
+				t.Error("connected MCP did not attach the selected account's credential")
+				http.Error(w, "credential required", http.StatusUnauthorized)
+				return
+			}
+			handler.ServeHTTP(w, r)
+		}))
+		t.Cleanup(func() { upstream.CloseClientConnections(); upstream.Close() })
+		return upstream
+	}
+	factory := func(*http.Request) *sdk.Server { return server }
+	httpServer := withHeader(sdk.NewStreamableHTTPHandler(factory, &sdk.StreamableHTTPOptions{JSONResponse: true}))
+	sseServer := withHeader(sdk.NewSSEHandler(factory, nil))
+	return httpServer.URL, sseServer.URL
+}
+
+func TestRustMCPStdioFixture(t *testing.T) {
+	if os.Getenv("AGENTPACK_TEST_MCP_STDIO") == "" {
+		t.Skip("connected MCP child process")
+	}
+	server := sdk.NewServer(&sdk.Implementation{Name: "stdio-fixture", Version: "1"}, nil)
+	sdk.AddTool(server, &sdk.Tool{Name: "ping", Description: "Ping"}, func(_ context.Context, _ *sdk.CallToolRequest, _ struct{}) (*sdk.CallToolResult, any, error) {
+		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: "pong"}}}, nil, nil
+	})
+	if err := server.Run(context.Background(), &sdk.StdioTransport{}); err != nil {
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+func seedMCPPackageCheckout(t *testing.T, root string) string {
+	t.Helper()
+	checkout := filepath.Join(root, "package-source")
+	skill := filepath.Join(checkout, ".agents", "skills", "proof", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(skill), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(skill, []byte("# Proof\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git := exec.CommandContext(t.Context(), "git", "init", "-q", checkout)
+	if out, err := git.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	return checkout
 }
 
 func pinMCPCodeGuest(t *testing.T, home, path string) {
@@ -1335,7 +1531,12 @@ func TestRustMCPSessionStartGoParity(t *testing.T) {
 	}
 	client := &http.Client{Timeout: 4 * time.Second}
 	t.Cleanup(client.CloseIdleConnections)
-	stopAtCleanup(t, []string{goHome, rustHome}, ended.ID)
+	homes := []string{goHome, rustHome}
+	stopAtCleanup(t, homes, ended.ID)
+	stores := []*state.Store{openCrewThreadStore(t, goHome), openCrewThreadStore(t, rustHome)}
+	for _, store := range stores {
+		defer store.Close()
+	}
 	parentTest := t
 	for _, test := range []struct{ name, args string }{
 		{"start_session", fmt.Sprintf(`{"directory":%q,"agent":"codex","mode":"default","name":"MCP start","prompt":"Please verify the fixture."}`, workspace)},
@@ -1375,7 +1576,7 @@ func TestRustMCPSessionStartGoParity(t *testing.T) {
 					t.Fatalf("%s %s: %d %s", []string{"Go", "Rust"}[lane], test.name, res.StatusCode, raw)
 				}
 				started := ended.ID
-				home := []string{goHome, rustHome}[lane]
+				home := homes[lane]
 				result := out.Result.StructuredContent
 				if test.name == "run_helper" {
 					if id, _ := result["task_id"].(string); !strings.HasPrefix(id, "t_") {
@@ -1397,8 +1598,7 @@ func TestRustMCPSessionStartGoParity(t *testing.T) {
 						t.Fatalf("unexpected started chat: %#v", result)
 					}
 					if test.name == "top_level" {
-						store := openCrewThreadStore(t, []string{goHome, rustHome}[lane])
-						defer store.Close()
+						store := stores[lane]
 						var origin string
 						if err := store.Reader.QueryRow("SELECT origin_id FROM sessions WHERE id=?", id).Scan(&origin); err != nil || origin != base.ID {
 							t.Fatalf("top-level creator = %q, err=%v", origin, err)
@@ -1426,9 +1626,7 @@ func TestRustMCPSessionStartGoParity(t *testing.T) {
 					delete(result, "last_event_at")
 				}
 				if lane == 1 {
-					store := openCrewThreadStore(t, rustHome)
-					defer store.Close()
-					awaitStart(t, store.Reader, started, 0)
+					awaitStart(t, stores[lane].Reader, started, 0)
 				}
 				answers = append(answers, result)
 			}
