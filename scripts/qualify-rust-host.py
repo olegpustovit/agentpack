@@ -33,7 +33,7 @@ def native_target():
 def isolated_env(root):
     env = {key: value for key, value in os.environ.items()
            if not key.upper().startswith(('AGENTPACK_', 'INSTALLER_', 'MACOS_SIGNING_', 'XDG_'))
-           and key.upper() not in ('GH_TOKEN', 'GITHUB_TOKEN', 'CODEX_CONFIG', 'OPENCODE_CONFIG',
+           and key.upper() not in ('GH_TOKEN', 'GITHUB_TOKEN', 'TS_SOCKET', 'CODEX_CONFIG', 'OPENCODE_CONFIG',
                                    'OPENCODE_CONFIG_CONTENT', 'PI_CONFIG_FILES')}
     for key in ('HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TMPDIR', 'TEMP', 'TMP',
                 'AGENTPACK_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME',
@@ -45,6 +45,8 @@ def isolated_env(root):
         directory.mkdir(mode=0o700, parents=True)
         env[key] = str(directory)
     env['AGENTPACK_HEADLESS'] = '1'
+    env['AGENTPACK_TEST_HOME'] = env['AGENTPACK_HOME']
+    env['AGENTPACK_ACTIVE_PROBES'] = '0'
     env['NO_PROXY'] = '127.0.0.1,localhost'
     return env
 
