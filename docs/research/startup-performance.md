@@ -163,6 +163,7 @@ of history. Medians are in milliseconds.
 | `4ac0242c` (full-mode hooks and Codex home reservation) | 0.089 | 4.543 | 0.106 |
 | `3cc6e48e` (legacy proxy credential import) | 0.169 | 4.449 | 0.113 |
 | `928c9563` (authored commands and agents) | 0.157 | 4.162 | 0.099 |
+| `5dd59419` (authored instructions and native MCP) | 0.151 | 4.917 | 0.107 |
 
 From `rustlibs/`, cross-build the pinned libraries and the host test binary.
 Use the executable for the `ap-host` test target from Cargo's JSON output.
