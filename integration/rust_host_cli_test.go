@@ -430,8 +430,12 @@ func TestRustCLIGoParity(t *testing.T) {
 		if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 			return
 		}
+		// Gateway startup publishes the MCP credential index asynchronously, changing staging inputs.
+		t.Setenv("AGENTPACK_SESSION_WORKER", "1")
 		args = append(slices.Clone(roots), "claude")
-		run(t, goHost, args)
+		if result := run(t, goHost, args); result.code != 1 {
+			t.Fatalf("Go launch did not return the fake CLI exit: %+v", result)
+		}
 		if err := os.Remove(marker); err != nil {
 			t.Fatalf("Go launch did not publish the targeted fixture: %v", err)
 		}
