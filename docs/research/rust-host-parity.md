@@ -385,8 +385,8 @@ The recorded suites cover static HTTP, gateway headers and account reset, worker
 state hooks, hook dispatch, Main and archive readiness, mesh commands, PM digests and pin
 precedence, staged inventory, state inspection and cutover status across SQLite transactions, WAL
 self-check, the version-58 state upgrade, Crew agent edits, answers, thread reads, memories, wake
-schedules, replies and Build results, worker conversations, answer races, cancellation, restarts and
-app logs, shell launches, POSIX terminal attachment and restart, browser claims and startup, gateway
+schedules, replies and Build results, worker conversations, answer races, prompt capacity and queue
+controls, cancellation, restarts and app logs, shell launches, POSIX terminal attachment and restart, browser claims and startup, gateway
 event streams and disconnects, Library invalidation, session reaping and automatic resume, fresh
 state bootstrap, usage scope, and diagnostics
 queries, routes, redacted bundles and the graceful shutdown trace. The Crew recorder captures the
@@ -407,7 +407,7 @@ recorded and has a replay.
    gateway deployment scripts and exercise them against a scratch target.
 2. Require `scripts/host-parity.py --replays` to report full coverage of the live
    `TestRust…GoParity` inventory. The WP15 branch at the `1716a04e` integration checkpoint
-   covers 48 of 113 scenarios. Port the remaining installer and release checks to run without Go.
+   covers 49 of 113 scenarios. Port the remaining installer and release checks to run without Go.
    While the inventory can still run against Go, regenerate both route goldens and save the reviewed
    final inventory with its proof links. Switch the
    checker to the frozen inventory and recorded coverage before deleting their Go sources.

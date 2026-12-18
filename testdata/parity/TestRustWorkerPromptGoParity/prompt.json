@@ -1,0 +1,449 @@
+{
+  "denials": 8,
+  "health": {
+    "method": "GET",
+    "path": "/healthz",
+    "request": {
+      "Origin": "$ORIGIN",
+      "X-Agentpack-From": "{\"session\":\"other\",\"task\":\"fake\",\"kind\":\"ask\"}",
+      "X-Agentpack-Mentions": "[{\"id\":\"fake\",\"name\":\"Spoof\"}]"
+    },
+    "status": 200,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"ok\":true}\n"
+    ]
+  },
+  "public": [
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/prompt",
+      "request": {
+        "Origin": "$ORIGIN",
+        "X-Agentpack-From": "{\"session\":\"other\",\"task\":\"fake\",\"kind\":\"ask\"}",
+        "X-Agentpack-Mentions": "[{\"id\":\"fake\",\"name\":\"Spoof\"}]"
+      },
+      "input": "{\"text\":\"  fixture repeated  \"}",
+      "status": 401,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "login required\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/prompt",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "X-Agentpack-From": "{\"session\":\"other\",\"task\":\"fake\",\"kind\":\"ask\"}",
+        "X-Agentpack-Mentions": "[{\"id\":\"fake\",\"name\":\"Spoof\"}]"
+      },
+      "input": "{\"text\":\"  fixture repeated  \"}",
+      "status": 403,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "origin required\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/prompt",
+      "request": {
+        "Cookie": "agentpack_session=member",
+        "Origin": "$ORIGIN",
+        "X-Agentpack-From": "{\"session\":\"other\",\"task\":\"fake\",\"kind\":\"ask\"}",
+        "X-Agentpack-Mentions": "[{\"id\":\"fake\",\"name\":\"Spoof\"}]"
+      },
+      "input": "{\"text\":\"  fixture repeated  \"}",
+      "status": 403,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "read-only actor cannot modify this session\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/prompt?node=foreign-fixture",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN",
+        "X-Agentpack-From": "{\"session\":\"other\",\"task\":\"fake\",\"kind\":\"ask\"}",
+        "X-Agentpack-Mentions": "[{\"id\":\"fake\",\"name\":\"Spoof\"}]"
+      },
+      "input": "{\"text\":\"  fixture repeated  \"}",
+      "status": 400,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "session belongs to another node\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-private/conversation/prompt",
+      "request": {
+        "Cookie": "agentpack_session=member",
+        "Origin": "$ORIGIN",
+        "X-Agentpack-From": "{\"session\":\"other\",\"task\":\"fake\",\"kind\":\"ask\"}",
+        "X-Agentpack-Mentions": "[{\"id\":\"fake\",\"name\":\"Spoof\"}]"
+      },
+      "input": "{\"text\":\"  fixture repeated  \"}",
+      "status": 404,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "session not found\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-archived/conversation/prompt",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN",
+        "X-Agentpack-From": "{\"session\":\"other\",\"task\":\"fake\",\"kind\":\"ask\"}",
+        "X-Agentpack-Mentions": "[{\"id\":\"fake\",\"name\":\"Spoof\"}]"
+      },
+      "input": "{\"text\":\"  fixture repeated  \"}",
+      "status": 409,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "archived\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-missing/conversation/prompt",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN",
+        "X-Agentpack-From": "{\"session\":\"other\",\"task\":\"fake\",\"kind\":\"ask\"}",
+        "X-Agentpack-Mentions": "[{\"id\":\"fake\",\"name\":\"Spoof\"}]"
+      },
+      "input": "{\"text\":\"  fixture repeated  \"}",
+      "status": 404,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "session unavailable\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-remote/conversation/prompt?node=foreign-fixture",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN",
+        "X-Agentpack-From": "{\"session\":\"other\",\"task\":\"fake\",\"kind\":\"ask\"}",
+        "X-Agentpack-Mentions": "[{\"id\":\"fake\",\"name\":\"Spoof\"}]"
+      },
+      "input": "{\"text\":\"  fixture repeated  \"}",
+      "status": 502,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "The machine is unavailable. Try again when it reconnects.\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/prompt",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Idempotency-Key": "short",
+        "Origin": "$ORIGIN",
+        "X-Agentpack-From": "{\"session\":\"other\",\"task\":\"fake\",\"kind\":\"ask\"}",
+        "X-Agentpack-Mentions": "[{\"id\":\"fake\",\"name\":\"Spoof\"}]"
+      },
+      "input": "{\"text\":\"  fixture repeated  \"}",
+      "status": 400,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "invalid Idempotency-Key\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/prompt",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN",
+        "X-Agentpack-From": "{\"session\":\"other\",\"task\":\"fake\",\"kind\":\"ask\"}",
+        "X-Agentpack-Mentions": "[{\"id\":\"fake\",\"name\":\"Spoof\"}]"
+      },
+      "input": "{\"text\":\"fixture\",\"from\":{}}",
+      "status": 400,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "invalid request\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/prompt/images",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN",
+        "X-Agentpack-From": "{\"session\":\"other\",\"task\":\"fake\",\"kind\":\"ask\"}",
+        "X-Agentpack-Mentions": "[{\"id\":\"fake\",\"name\":\"Spoof\"}]"
+      },
+      "input": "{\"text\":\"fixture\",\"images\":[{\"sha\":\"bad\"}]}",
+      "status": 400,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "invalid image\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/prompt",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN",
+        "X-Agentpack-From": "{\"session\":\"other\",\"task\":\"fake\",\"kind\":\"ask\"}",
+        "X-Agentpack-Mentions": "[{\"id\":\"fake\",\"name\":\"Spoof\"}]"
+      },
+      "input": "$OVERSIZED_WHITESPACE",
+      "status": 400,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "invalid request\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/prompt/images",
+      "request": {
+        "Authorization": "Bearer $NODE_TOKEN",
+        "Idempotency-Key": "fixture-prompt-images-002",
+        "X-Agentpack-From": "{\"session\":\"other\",\"task\":\"fake\",\"kind\":\"ask\"}",
+        "X-Agentpack-Mentions": "[{\"id\":\"fake\",\"name\":\"Spoof\"}]"
+      },
+      "input": "{\"images\":[{\"sha\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"name\":\"fixture.png\",\"width\":6,\"height\":7}]}",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"accepted\":true,\"delivered\":false,\"queued\":\"fixture-prompt-images-002\"}\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/prompt",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Idempotency-Key": "fixture-prompt-resource-003",
+        "Origin": "$ORIGIN",
+        "X-Agentpack-From": "{\"session\":\"other\",\"task\":\"fake\",\"kind\":\"ask\"}",
+        "X-Agentpack-Mentions": "[{\"id\":\"fake\",\"name\":\"Spoof\"}]"
+      },
+      "input": "{\"resource_link\":{\"sha\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"name\":\"fixture.txt\"}}",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"accepted\":true,\"delivered\":false,\"queued\":\"fixture-prompt-resource-003\"}\n"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/sessions/session-cancel-fixture/conversation/queue/fixture-cancel-queued",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN",
+        "X-Agentpack-From": "{\"session\":\"other\",\"task\":\"fake\",\"kind\":\"ask\"}",
+        "X-Agentpack-Mentions": "[{\"id\":\"fake\",\"name\":\"Spoof\"}]"
+      },
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"accepted\":true}\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/cancel",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Idempotency-Key": "cancel-fixture-request",
+        "Origin": "$ORIGIN",
+        "X-Agentpack-From": "{\"session\":\"other\",\"task\":\"fake\",\"kind\":\"ask\"}",
+        "X-Agentpack-Mentions": "[{\"id\":\"fake\",\"name\":\"Spoof\"}]"
+      },
+      "input": "{}",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"cancelled\":true}\n"
+      ]
+    }
+  ],
+  "race": [
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/prompt",
+      "request": {
+        "Authorization": "Bearer $NODE_TOKEN",
+        "Idempotency-Key": "fixture-prompt-same-001",
+        "X-Agentpack-From": "{\"session\":\"other\",\"task\":\"fake\",\"kind\":\"ask\"}",
+        "X-Agentpack-Mentions": "[{\"id\":\"fake\",\"name\":\"Spoof\"}]"
+      },
+      "input": "{\"text\":\"  fixture repeated  \"}",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"accepted\":true,\"delivered\":false,\"queued\":\"fixture-prompt-same-001\"}\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/prompt",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Idempotency-Key": "fixture-prompt-same-001",
+        "Origin": "$ORIGIN",
+        "X-Agentpack-From": "{\"session\":\"other\",\"task\":\"fake\",\"kind\":\"ask\"}",
+        "X-Agentpack-Mentions": "[{\"id\":\"fake\",\"name\":\"Spoof\"}]"
+      },
+      "input": "{\"text\":\"  fixture repeated  \"}",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"accepted\":true,\"delivered\":false,\"queued\":\"fixture-prompt-same-001\"}\n"
+      ]
+    }
+  ],
+  "sql": [
+    "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-alias','fixture-cancel-node','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)",
+    "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-archived','fixture-cancel-node','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,1)",
+    "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-fixture','fixture-cancel-node','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)",
+    "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-missing','fixture-cancel-node','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)",
+    "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-private','fixture-cancel-node','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',1,0)",
+    "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-redirect','fixture-cancel-node','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)",
+    "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-remote','foreign-fixture','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)",
+    "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-wrong-record','fixture-cancel-node','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)"
+  ],
+  "worker": [
+    {
+      "method": "POST",
+      "path": "/conversation/prompt",
+      "request": {
+        "Idempotency-Key": "fixture-prompt-same-001"
+      },
+      "input": "{\"text\":\"  fixture repeated  \"}",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"accepted\":true,\"delivered\":false,\"queued\":\"fixture-prompt-same-001\"}\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/conversation/prompt",
+      "request": {
+        "Idempotency-Key": "fixture-prompt-same-001"
+      },
+      "input": "{\"text\":\"  fixture repeated  \"}",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"accepted\":true,\"delivered\":false,\"queued\":\"fixture-prompt-same-001\"}\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/conversation/prompt/images",
+      "request": {
+        "Idempotency-Key": "fixture-prompt-images-002"
+      },
+      "input": "{\"images\":[{\"sha\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"name\":\"fixture.png\",\"width\":6,\"height\":7}]}",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"accepted\":true,\"delivered\":false,\"queued\":\"fixture-prompt-images-002\"}\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/conversation/prompt",
+      "request": {
+        "Idempotency-Key": "fixture-prompt-resource-003"
+      },
+      "input": "{\"resource_link\":{\"sha\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"name\":\"fixture.txt\"}}",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"accepted\":true,\"delivered\":false,\"queued\":\"fixture-prompt-resource-003\"}\n"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/conversation/queue/fixture-cancel-queued",
+      "request": {
+        "Idempotency-Key": ""
+      },
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"accepted\":true}\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/conversation/cancel",
+      "request": {
+        "Idempotency-Key": "cancel-fixture-request"
+      },
+      "input": "{}",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"cancelled\":true}\n"
+      ]
+    }
+  ]
+}

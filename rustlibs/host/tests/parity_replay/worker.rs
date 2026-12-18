@@ -13,6 +13,10 @@ mod restart;
 mod reaper;
 
 #[cfg(unix)]
+#[path = "worker_prompt.rs"]
+mod prompt;
+
+#[cfg(unix)]
 #[path = "shell_start.rs"]
 mod shell;
 
@@ -26,6 +30,59 @@ mod answer;
 #[cfg(unix)]
 #[path = "worker_app.rs"]
 mod app;
+
+#[cfg(unix)]
+fn mock_worker_record(
+    home: &std::path::Path,
+    directory: &str,
+    id: &str,
+    address: std::net::SocketAddr,
+    secret: &str,
+) -> std::path::PathBuf {
+    use serde_json::json;
+    use std::{
+        fs,
+        os::unix::fs::{DirBuilderExt, PermissionsExt},
+    };
+    let dir = home.join("network/sessions").join(directory);
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&dir)
+        .unwrap();
+    let path = dir.join("worker.json");
+    fs::write(
+        &path,
+        json!({"id":id,"address":address.to_string(),"secret":secret,"pid":std::process::id()})
+            .to_string(),
+    )
+    .unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    path
+}
+
+#[cfg(unix)]
+fn assert_worker_reply(step: &super::http::HttpObservation, reply: &super::http::HttpReply) {
+    assert_eq!(reply.status, step.status, "{} {}", step.method, step.path);
+    assert_eq!([reply.header("Content-Type")].as_slice(), step.headers);
+    assert_eq!(
+        std::str::from_utf8(&reply.body).unwrap(),
+        step.body.as_ref().unwrap()[0]
+    );
+}
+
+#[cfg(unix)]
+fn send_worker_reply(req: tiny_http::Request, step: &super::http::HttpObservation) {
+    use tiny_http::{Header, Response};
+    let mut reply = Response::from_data(step.body.as_ref().unwrap()[0].as_bytes().to_vec())
+        .with_status_code(step.status);
+    let content_type = &step.headers[0];
+    if !content_type.is_empty() {
+        reply =
+            reply.with_header(Header::from_bytes("Content-Type", content_type.as_str()).unwrap());
+    }
+    req.respond(reply).unwrap();
+}
 
 // Gateway exit leaves spawned workers running.
 #[cfg(unix)]
