@@ -28,11 +28,13 @@ func TestRustProjectAppWorkersGoParity(t *testing.T) {
 		t.Skip("requires POSIX app workers")
 	}
 	rust := installBrowserParity(t, root, host, db)
+	recorder := newProjectCutoverRecorder(t, root)
 	checkout := filepath.Join(root, "apps-checkout")
 	if err := os.Mkdir(checkout, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(checkout, "agentpack.toml"), []byte("[dependencies]\n"), 0600); err != nil {
+	const manifest = "[dependencies]\n"
+	if err := os.WriteFile(filepath.Join(checkout, "agentpack.toml"), []byte(manifest), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("AGENTPACK_IMPL_PM", "go")
@@ -84,10 +86,47 @@ func TestRustProjectAppWorkersGoParity(t *testing.T) {
 				t.Fatal(err)
 			}
 
+			if lane.name == "go" && recorder != nil {
+				recordGoParity(t, "files.json", []map[string]string{{"manifest": manifest, "tail": "{\"text\":\"safe tail\",\"truncated\":false}", "ports": "[12345]", "local_run": localRun}})
+				seed := goParitySeedRows(t, store.DB, "app_instances", "node_id,directory,name,project_key,run_id,account_id,state,url_path,port,started_at,updated_at")
+				for i := range seed {
+					seed[i] = strings.ReplaceAll(seed[i], root, "$ROOT")
+				}
+				recordGoParity(t, "app-seed.json", seed)
+			}
 			base := startProjectCommandGateway(t, lane.binary, lane.home, filepath.Join(root, "offline.sock"))
 			request := func(method, path, body string, status int) map[string]any {
 				t.Helper()
-				return requestProjectApp(t, client, base, method, apps+path, body, status)
+				result := projectParityRequest(t, client, base, method, apps+path, body, "owner", "")
+				view, ok := result.body.(map[string]any)
+				if result.code != status || !ok {
+					t.Fatalf("%s %s: got %+v, want %d and an app object", method, path, result, status)
+				}
+				if lane.name == "go" && recorder != nil {
+					var fields []string
+					var binds map[string]string
+					switch {
+					case strings.Contains(path, "&node="):
+						fields = []string{""}
+					case strings.HasPrefix(path, "/lost/instance"):
+						fields = []string{"error_code", "state", "listening_ports"}
+					case strings.HasPrefix(path, "/lost/logs"):
+						fields = []string{"text"}
+					case path == "/demo/start" && status == 202:
+						fields = []string{"run_id"}
+						if len(recorder.steps) == 4 {
+							binds = map[string]string{"run_id": "$RUN"}
+						}
+					case strings.HasPrefix(path, "/demo/instance") && status == 200:
+						fields = []string{"run_id"}
+					case path == "/demo/stop":
+						fields = []string{"run_id", "state"}
+					case strings.HasPrefix(path, "/demo/logs"):
+						fields = []string{"run_id", "text", "truncated"}
+					}
+					recorder.observe(t, method, apps+path, body, result, binds, fields...)
+				}
+				return view
 			}
 			offline := request("GET", query+"&node="+remote, "", 200)
 			view := offline["apps"].([]any)[0].(map[string]any)["instance"].(map[string]any)
@@ -135,6 +174,9 @@ func TestRustProjectAppWorkersGoParity(t *testing.T) {
 			}
 			if !strings.Contains(scan.Text(), "app-ready") {
 				t.Fatalf("live app output: %v", scan.Err())
+			}
+			if lane.name == "go" {
+				recordGoParity(t, "stream.json", []map[string]string{{"content_type": stream.Header.Get("Content-Type"), "cache_control": stream.Header.Get("Cache-Control"), "line_contains": "app-ready"}})
 			}
 			if stopped := request("POST", "/demo/stop", requestBody(nil), 200); stopped["run_id"] != run || stopped["state"] != "stopped" {
 				t.Fatalf("stopped instance: %+v", stopped)

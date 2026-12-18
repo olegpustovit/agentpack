@@ -27,6 +27,7 @@ func TestRustLibraryRestoreGoParity(t *testing.T) {
 	for name, artifact := range projectParityHarnesses() {
 		installProjectParityLibrary(t, root, "harness_"+name, artifact)
 	}
+	recorder := newProjectCutoverRecorder(t, root)
 	checkout := filepath.Join(root, "restore-library")
 	if err := os.Mkdir(checkout, 0700); err != nil {
 		t.Fatal(err)
@@ -39,11 +40,15 @@ func TestRustLibraryRestoreGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("pack.lock", "lockfile_version = 2\n")
+	const lock = "lockfile_version = 2\n"
+	const rule = "---\nname: Fixture guidance\ndescription: Check restored rules\nalwaysApply: true\n---\nRead the fixture carefully.\n"
+	const guidanceExcerpt = "## Fixture guidance\n\n_Check restored rules_\n\nRead the fixture carefully."
+	recordGoParity(t, "inputs.json", []map[string]string{{"manifest": manifest, "edited": edited, "lock": lock, "rule": rule, "guidance": guidanceExcerpt, "pointer": paths.ModePathComponent("review") + ".current"}})
+	write("pack.lock", lock)
 	if err := os.MkdirAll(filepath.Join(checkout, ".agents", "rules"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	write(".agents/rules/fixture.mdc", "---\nname: Fixture guidance\ndescription: Check restored rules\nalwaysApply: true\n---\nRead the fixture carefully.\n")
+	write(".agents/rules/fixture.mdc", rule)
 	for _, home := range []string{goHome, rustHome} {
 		seedProjectPackageSession(t, home, checkout, time.Now())
 	}
@@ -69,6 +74,19 @@ func TestRustLibraryRestoreGoParity(t *testing.T) {
 				response := projectParityRequest(t, client, base, method, path, string(encoded), "owner", "")
 				if response.code != status {
 					t.Fatalf("%s %s: %+v", method, path, response)
+				}
+				if lane.name == "go" {
+					var binds map[string]string
+					var fields []string
+					switch {
+					case method == "POST" && path == "/api/library/agentpacks":
+						binds = map[string]string{"agentpack.id": "$PACK", "revision.id": "$REVISION", "revision.source_node": "$HOSTNAME"}
+						fields = []string{"agentpack.id", "revision.id", "revision.source_node", "revision.mode"}
+					case strings.Contains(path, "/restore-preview?"):
+						binds = map[string]string{"preview_digest": "$PREVIEW"}
+						fields = []string{"mode", "preview_digest"}
+					}
+					recorder.observe(t, method, path, string(encoded), response, binds, fields...)
 				}
 				result, _ := response.body.(map[string]any)
 				return result
@@ -110,7 +128,7 @@ func TestRustLibraryRestoreGoParity(t *testing.T) {
 				t.Fatal(err)
 			}
 			guidance, err := os.ReadFile(filepath.Join(generation, "plugins", "agentpack-bundle", "_agentpack", "guidance.md"))
-			if err != nil || !strings.Contains(string(guidance), "## Fixture guidance\n\n_Check restored rules_\n\nRead the fixture carefully.") {
+			if err != nil || !strings.Contains(string(guidance), guidanceExcerpt) {
 				t.Fatalf("restored mode did not publish its authored guidance: %q, %v", guidance, err)
 			}
 			if contents, err := os.ReadFile(filepath.Join(checkout, "agentpack.toml")); err != nil || !strings.Contains(string(contents), "restored") {

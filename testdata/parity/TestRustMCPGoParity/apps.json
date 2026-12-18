@@ -1,0 +1,240 @@
+[
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer $ID_008",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":60,\"method\":\"tools/call\",\"params\":{\"name\":\"list_apps\",\"arguments\":{}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":60,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"Supply the checkout directory\",\"type\":\"text\"}],\"isError\":true}}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer $ID_008",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":60,\"method\":\"tools/call\",\"params\":{\"name\":\"list_apps\",\"arguments\":{\"directory\":\"$APPDIR\"}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":60,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"apps\\\":[],\\\"env\\\":[],\\\"project_key\\\":\\\"dir:mcp-node:$APPDIR\\\",\\\"source\\\":\\\"repo\\\"}\",\"type\":\"text\"}],\"structuredContent\":{\"apps\":[],\"env\":[],\"project_key\":\"dir:mcp-node:$APPDIR\",\"source\":\"repo\"}}}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer $ID_008",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":60,\"method\":\"tools/call\",\"params\":{\"name\":\"define_app\",\"arguments\":{\"directory\":\"$APPDIR\",\"name\":\"web\",\"app\":{\"run\":\"true\"}}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":60,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"name\\\":\\\"web\\\",\\\"saved\\\":true}\",\"type\":\"text\"}],\"structuredContent\":{\"name\":\"web\",\"saved\":true}}}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer $ID_008",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":60,\"method\":\"tools/call\",\"params\":{\"name\":\"read_app_logs\",\"arguments\":{\"directory\":\"$APPDIR\",\"name\":\"web\"}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":60,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"state\\\":\\\"never_started\\\"}\",\"type\":\"text\"}],\"structuredContent\":{\"state\":\"never_started\"}}}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer $ID_008",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":60,\"method\":\"tools/call\",\"params\":{\"name\":\"stop_app\",\"arguments\":{\"directory\":\"$APPDIR\",\"name\":\"web\"}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":60,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"state\\\":\\\"never_started\\\"}\",\"type\":\"text\"}],\"structuredContent\":{\"state\":\"never_started\"}}}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer $ID_008",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":60,\"method\":\"tools/call\",\"params\":{\"name\":\"start_app\",\"arguments\":{\"directory\":\"$APPDIR\",\"name\":\"missing\"}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":60,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"error\\\":\\\"App definition not found\\\",\\\"trace_id\\\":\\\"145117e672119fff56be7cbdcf7acaf9\\\"}\",\"type\":\"text\"}],\"isError\":true}}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer $ID_008",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":60,\"method\":\"tools/call\",\"params\":{\"name\":\"list_apps\",\"arguments\":{\"directory\":\"$APPDIR\"}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":60,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"apps\\\":[{\\\"instances\\\":[],\\\"name\\\":\\\"web\\\",\\\"run\\\":\\\"true\\\"}],\\\"env\\\":[],\\\"project_key\\\":\\\"dir:mcp-node:$APPDIR\\\",\\\"source\\\":\\\"repo\\\"}\",\"type\":\"text\"}],\"structuredContent\":{\"apps\":[{\"instances\":[],\"name\":\"web\",\"run\":\"true\"}],\"env\":[],\"project_key\":\"dir:mcp-node:$APPDIR\",\"source\":\"repo\"}}}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer $ID_008",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":60,\"method\":\"tools/call\",\"params\":{\"name\":\"define_app\",\"arguments\":{\"directory\":\"$APPDIR\",\"name\":\"web\",\"app\":{\"run\":\"x\",\"command\":[\"npm\"]}}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":60,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"validating \\\"arguments\\\": validating root: validating /properties/app: anyOf: did not validate against any of [\\u003canonymous schema\\u003e \\u003canonymous schema\\u003e]:\\nvalidating /properties/app/anyOf/0: unexpected additional properties [\\\"command\\\"]\\nvalidating /properties/app/anyOf/1: type: map[command:[npm] run:x] has type \\\"object\\\", want \\\"null\\\"\",\"type\":\"text\"}],\"isError\":true}}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer $ID_008",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":60,\"method\":\"tools/call\",\"params\":{\"name\":\"define_app\",\"arguments\":{\"directory\":\"$APPDIR\",\"name\":\"Web App\",\"app\":{\"run\":\"x\"}}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":60,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"validating \\\"arguments\\\": validating root: validating /properties/name: pattern: \\\"Web App\\\" does not match regular expression \\\"^[a-z0-9][a-z0-9-]{0,62}$\\\"\",\"type\":\"text\"}],\"isError\":true}}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer $ID_008",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":60,\"method\":\"tools/call\",\"params\":{\"name\":\"set_project_env\",\"arguments\":{\"directory\":\"$APPDIR\",\"name\":\"PORT\",\"entry\":{\"value\":\"1\"}}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":60,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"error\\\":\\\"Invalid name\\\",\\\"trace_id\\\":\\\"44e610d3b88a3fd1743214366cee752c\\\"}\",\"type\":\"text\"}],\"isError\":true}}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer session-chat.secret",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":60,\"method\":\"tools/call\",\"params\":{\"name\":\"list_apps\",\"arguments\":{}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":60,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"Checkout unavailable\",\"type\":\"text\"}],\"isError\":true}}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer session-chat.secret",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":60,\"method\":\"tools/call\",\"params\":{\"name\":\"list_apps\",\"arguments\":{\"directory\":\"$APPDIR\"}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":60,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"apps\\\":[{\\\"instances\\\":[],\\\"name\\\":\\\"web\\\",\\\"run\\\":\\\"true\\\"}],\\\"env\\\":[],\\\"project_key\\\":\\\"dir:mcp-node:$APPDIR\\\",\\\"source\\\":\\\"repo\\\"}\",\"type\":\"text\"}],\"structuredContent\":{\"apps\":[{\"instances\":[],\"name\":\"web\",\"run\":\"true\"}],\"env\":[],\"project_key\":\"dir:mcp-node:$APPDIR\",\"source\":\"repo\"}}}"
+    }
+  }
+]

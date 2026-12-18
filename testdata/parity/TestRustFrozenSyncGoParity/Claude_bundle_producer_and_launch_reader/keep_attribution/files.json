@@ -1,0 +1,32 @@
+[
+  {
+    "path": "bundle/.claude-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\"name\":\"agentpack-bundle\",\"version\":\"1.0.0\",\"description\":\"Merged pack.lock plugins/skills; optional user settings.json and .claude.json\"}"
+  },
+  {
+    "path": "bundle/agentpack-settings.json",
+    "mode": 420,
+    "body": "{\n  \"enabledMcpjsonServers\": []\n}"
+  },
+  {
+    "path": "bundle/skills/restore/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: restore\ndescription: Tests the frozen sync path\n---\n\nUse the fixture\n"
+  },
+  {
+    "path": "bundle/skills/restore/bin/run",
+    "mode": 493,
+    "body": "#!/bin/sh\nexit 0\n"
+  },
+  {
+    "path": "bundle/skills/warm/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: warm\ndescription: Tests the frozen sync path\n---\n\n"
+  },
+  {
+    "path": "bundle/skills/warm/bin/run",
+    "mode": 493,
+    "body": "#!/bin/sh\nexit 0\n"
+  }
+]

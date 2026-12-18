@@ -1,0 +1,35 @@
+[
+  {
+    "args": [
+      "--workspace",
+      "$ROOT/first-install",
+      "--quiet",
+      "add",
+      "./tools/example"
+    ],
+    "exit_code": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--workspace",
+      "$ROOT/first-install",
+      "pack"
+    ],
+    "exit_code": 0,
+    "stdout": "Key: github.com/fixture/fold\nLocation: agentpack (folded)\nDefinition root: $ROOT/fold-go-home/environments/pack-github-com-fixture-fold-f6ee46c4d6bbb94f\nCheckouts:\n  $ROOT/first-install\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--workspace",
+      "$ROOT/fold-home-fresh/subfolder",
+      "--quiet",
+      "list"
+    ],
+    "exit_code": 0,
+    "stdout": "",
+    "stderr": ""
+  }
+]

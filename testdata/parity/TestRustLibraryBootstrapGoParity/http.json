@@ -1,0 +1,53 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/library/packages",
+    "status": 200,
+    "body": {
+      "0": {
+        "cache_key": "intact-skill",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "id": "c8e8342894e4011d97afbfc7c0589c8518b3e6203034cc55d92c5067b9a85e4c",
+        "kind": "skill",
+        "module": "github.com/fixture/skills/intact-skill",
+        "name": "intact-skill",
+        "owner": "Fixture",
+        "path": "intact-skill",
+        "repo": "Skills",
+        "schema": 1,
+        "url": "https://github.com/fixture/skills"
+      }
+    },
+    "fields": [
+      "0"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/library/agentpacks?include=revisions",
+    "status": 200,
+    "body": {
+      "0.agentpack.heads.0": "$REVISION",
+      "0.agentpack.id": "$PACK",
+      "0.agentpack.name": "recent-library-project",
+      "0.revisions.0.id": "$REVISION",
+      "0.revisions.0.mode": "default",
+      "0.revisions.0.project": "$ROOT/recent-library-project",
+      "0.revisions.0.source_node": "$HOSTNAME"
+    },
+    "fields": [
+      "0.agentpack.id",
+      "0.agentpack.name",
+      "0.agentpack.heads.0",
+      "0.revisions.0.id",
+      "0.revisions.0.source_node",
+      "0.revisions.0.project",
+      "0.revisions.0.mode"
+    ],
+    "binds": {
+      "0.agentpack.id": "$PACK",
+      "0.revisions.0.id": "$REVISION",
+      "0.revisions.0.source_node": "$HOSTNAME"
+    }
+  }
+]

@@ -246,7 +246,7 @@ mod tests {
         }
         let want: Vec<Value> = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../testdata/parity/TestRustLaunchGoParity/opencode/probe.json",
+            "/../../testdata/parity/TestRustCLIGoParity/opencode_native_inputs/native_probe/properties.json",
         )))
         .unwrap();
         assert_eq!(*observed, want);

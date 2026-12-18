@@ -11,7 +11,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -47,6 +49,12 @@ func TestRustWorktreesGoParity(t *testing.T) {
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("GIT_OPTIONAL_LOCKS", "0")
+	t.Setenv("GIT_AUTHOR_NAME", "Fixture")
+	t.Setenv("GIT_AUTHOR_EMAIL", "fixture@example.com")
+	t.Setenv("GIT_COMMITTER_NAME", "Fixture")
+	t.Setenv("GIT_COMMITTER_EMAIL", "fixture@example.com")
+	t.Setenv("GIT_AUTHOR_DATE", "2023-11-14T22:13:20Z")
+	t.Setenv("GIT_COMMITTER_DATE", "2023-11-14T22:13:20Z")
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
 	git := func(dir string, args ...string) string {
@@ -130,6 +138,10 @@ func TestRustWorktreesGoParity(t *testing.T) {
 	}
 	goRecord, rustRecord := startCrewThreadParity(t, root, goHome, rustHome, host, library)
 	client := &http.Client{Timeout: 20 * time.Second}
+	var mu sync.Mutex
+	var exchanges []goParityHTTP
+	recording := goParityFixtureDir(t) != ""
+	normalize := strings.NewReplacer(parent, "$WORKTREES", root, "$ROOT")
 	call := func(t *testing.T, record network.NodeRecord, method, path, body string) (int, string) {
 		t.Helper()
 		origin := "http://" + record.Address
@@ -147,6 +159,34 @@ func TestRustWorktreesGoParity(t *testing.T) {
 		data, err := io.ReadAll(response.Body)
 		if err != nil {
 			return 0, err.Error()
+		}
+		if recording && record.Address == goRecord.Address {
+			recordedBody := normalize.Replace(string(data))
+			if method == "GET" && strings.HasPrefix(path, "/api/worktrees") && response.StatusCode == 200 {
+				var list struct {
+					Git       bool             `json:"git"`
+					Worktrees []map[string]any `json:"worktrees"`
+				}
+				if err := json.Unmarshal([]byte(recordedBody), &list); err != nil {
+					return 0, err.Error()
+				}
+				for _, tree := range list.Worktrees {
+					if tree["orphaned"] == false {
+						tree["size"] = tree["size"].(float64) - float64(len(root))
+					}
+					if len(tree["sessions"].([]any)) == 0 {
+						delete(tree, "last_used")
+					}
+				}
+				data, err := json.Marshal(list)
+				if err != nil {
+					return 0, err.Error()
+				}
+				recordedBody = string(data)
+			}
+			mu.Lock()
+			exchanges = append(exchanges, goParityHTTP{Method: method, Path: normalize.Replace(path), Input: normalize.Replace(body), Status: response.StatusCode, Body: []string{recordedBody}})
+			mu.Unlock()
 		}
 		return response.StatusCode, string(data)
 	}
@@ -217,7 +257,10 @@ func TestRustWorktreesGoParity(t *testing.T) {
 			t.Fatalf("%s remove: %d %s", record.Address, status, body)
 		}
 		select {
-		case <-stopped:
+		case request := <-stopped:
+			if i == 0 {
+				recordGoParity(t, "app-stop.json", []string{request})
+			}
 		default:
 			t.Fatalf("%s removed a worktree without stopping its app", record.Address)
 		}
@@ -287,14 +330,26 @@ func TestRustWorktreesGoParity(t *testing.T) {
 			time.Sleep(50 * time.Millisecond)
 		}
 	}
+	for i := 0; i < len(exchanges); {
+		end := i + 1
+		if exchanges[i].Method == "GET" {
+			for end < len(exchanges) && exchanges[end].Method == "GET" {
+				end++
+			}
+			slices.SortFunc(exchanges[i:end], func(a, b goParityHTTP) int { return strings.Compare(a.Path, b.Path) })
+		}
+		i = end
+	}
+	recordGoParity(t, "worktrees.json", exchanges)
+	recordGoParity(t, "gh.json", []string{fake})
 }
 
-func fixtureWorktreeApp(t *testing.T, home, path string) <-chan struct{} {
+func fixtureWorktreeApp(t *testing.T, home, path string) <-chan string {
 	t.Helper()
 	const node = "fixture-worktree-node"
 	secret := strings.Repeat("a", 64)
 	run := network.NewSessionID()
-	stopped := make(chan struct{}, 1)
+	stopped := make(chan string, 1)
 	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+secret {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -307,7 +362,7 @@ func fixtureWorktreeApp(t *testing.T, home, path string) <-chan struct{} {
 				t.Errorf("app stopped after worktree removal: %v", err)
 			}
 			select {
-			case stopped <- struct{}{}:
+			case stopped <- r.Method + " " + r.URL.RequestURI():
 			default:
 				t.Error("app received a duplicate stop")
 			}

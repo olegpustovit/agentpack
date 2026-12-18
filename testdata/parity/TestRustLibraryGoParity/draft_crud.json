@@ -1,0 +1,90 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/library/drafts",
+    "account": "owner",
+    "status": 200,
+    "body": [],
+    "etag": true
+  },
+  {
+    "method": "POST",
+    "path": "/api/library/drafts",
+    "input": "{}",
+    "account": "owner",
+    "status": 400,
+    "body": "draft item, node, directory, reason and folder identity are required\n"
+  },
+  {
+    "method": "POST",
+    "path": "/api/library/drafts",
+    "input": "{\"unknown\":true}",
+    "account": "owner",
+    "status": 400,
+    "body": "invalid request\n"
+  },
+  {
+    "method": "POST",
+    "path": "/api/library/drafts",
+    "input": "{\"item\":\"example\",\"node\":\"local\",\"directory\":\"$ROOT\",\"reason\":\"fixture\",\"folder_identity\":\"abc\",\"expected_pins\":null}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "created_at": "$PACK_002",
+      "directory": "$ROOT",
+      "expected_pins": {},
+      "folder_identity": "abc",
+      "id": "$PACK_001",
+      "item": "example",
+      "node": "local",
+      "reason": "fixture"
+    },
+    "binds": {
+      "created_at": "$PACK_002",
+      "id": "$PACK_001"
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/api/library/drafts",
+    "account": "owner",
+    "status": 200,
+    "body": [
+      {
+        "created_at": "$PACK_002",
+        "directory": "$ROOT",
+        "expected_pins": {},
+        "folder_identity": "abc",
+        "id": "$PACK_001",
+        "item": "example",
+        "node": "local",
+        "reason": "fixture"
+      }
+    ],
+    "etag": true
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/library/drafts/$PACK_001",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "discarded": true
+    }
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/library/drafts/$PACK_001",
+    "account": "owner",
+    "status": 404,
+    "body": "library item not found\n"
+  },
+  {
+    "method": "GET",
+    "path": "/api/library/drafts",
+    "account": "owner",
+    "status": 200,
+    "body": [],
+    "etag": true
+  }
+]

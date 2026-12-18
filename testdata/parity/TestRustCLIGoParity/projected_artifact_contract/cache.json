@@ -1,0 +1,32 @@
+[
+  {
+    "path": "cache/cb2edf7ab09ad00a94f8b6cf0dc9ec11a9f8f527d046c1c3240b1847cb51ecc9/.claude-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\"name\":\"fixture\"}"
+  },
+  {
+    "path": "cache/cb2edf7ab09ad00a94f8b6cf0dc9ec11a9f8f527d046c1c3240b1847cb51ecc9/.codex-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"name\": \"fixture\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "cache/cb2edf7ab09ad00a94f8b6cf0dc9ec11a9f8f527d046c1c3240b1847cb51ecc9/.cursor-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"displayName\": \"fixture\",\n  \"name\": \"fixture\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "cache/cb2edf7ab09ad00a94f8b6cf0dc9ec11a9f8f527d046c1c3240b1847cb51ecc9/agents/team/review.md",
+    "mode": 420,
+    "body": "---\nname: Review\ndescription: Review changes\n---\nReview the changes.\n"
+  },
+  {
+    "path": "cache/cb2edf7ab09ad00a94f8b6cf0dc9ec11a9f8f527d046c1c3240b1847cb51ecc9/commands/inspect.md",
+    "mode": 420,
+    "body": "---\nname: Inspect\ndescription: Inspect changes\n---\nInspect the changes.\n"
+  },
+  {
+    "path": "cache/cb2edf7ab09ad00a94f8b6cf0dc9ec11a9f8f527d046c1c3240b1847cb51ecc9/rules/scoped.mdc",
+    "mode": 420,
+    "body": "---\ndescription: Review Go code\nglobs: ['**/*.go']\n---\nCheck the changed code.\n"
+  }
+]

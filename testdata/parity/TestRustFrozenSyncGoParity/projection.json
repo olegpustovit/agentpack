@@ -1,0 +1,13 @@
+[
+  {
+    "disabled": "8035620521b6f2071353146aaa881c0f81badce52c64d2231556e6b87899b2cf",
+    "disabled_hash": "sha256-tree-v2:e9a7f4b1148fd364b31996862f48035324c4f2e3900ec128177ecdb76ce252db",
+    "local_restores": 1,
+    "restore": "c70ea2f92331dad98ef701084dbd6ce0320a018f67a67da3209a602ce046c7bd",
+    "restore_hash": "sha256-tree-v2:e58b9ed83c188423c1313b35e330c3f48bfc9f793158b6e56878ec8ae1870b2b",
+    "skills_digest": "sha256-tree-v2:7ea07e987624b85c011ddf29fac80fb4ccda8abf8daf9a097c200cdca0bb27fe",
+    "stage_digest": "sha256-tree-v2:124d8aea131b7a07cc6ce068450e06b05d1ad8a130fc3cdf7f6b2c7442c07eeb",
+    "staged_skills": 2,
+    "warm": "387a343611ec861429d4e9bdd3a0ef9b5a11e623595bbde636856bd272c6ff0d"
+  }
+]

@@ -4,6 +4,10 @@ use std::io::PipeReader;
 use std::net::TcpStream;
 use std::process::Stdio;
 
+#[cfg(all(test, unix))]
+#[path = "tests/shell_replay.rs"]
+mod replay;
+
 const LIMIT: usize = 1 << 20;
 const DRAIN: Duration = Duration::from_millis(250);
 

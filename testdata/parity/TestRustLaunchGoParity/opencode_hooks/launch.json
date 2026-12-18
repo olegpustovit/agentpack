@@ -1,15 +1,33 @@
 [
   {
+    "args": [
+      "--debug",
+      "opencode",
+      "--workspace",
+      "$ROOT/project",
+      "--mode",
+      "default",
+      "--yolo",
+      "fixture",
+      "--",
+      "--mode=child"
+    ],
     "argv": [
       "$ROOT/project",
-      "$NATIVE",
+      "$BUNDLE",
       "{\"permission\":\"allow\"}",
       "fixture",
       "--",
       "--mode=child",
       ""
     ],
-    "hooks": true,
+    "binary_key": "OPENCODE_PATH",
+    "digest": "sha256-tree-v2:9d2ec052b02462dde1869d13425c31db70f38514c5ef5ab0d4e78840e09b9854",
+    "fake": "#!/bin/sh\nif [ \"$1\" = --version ]; then exit 1; fi\nprintf '%s\\0' \"$PWD\" \"$OPENCODE_CONFIG_DIR\" \"$OPENCODE_CONFIG_CONTENT\" \"$@\"\n",
+    "flags": {
+      "direct_mcp": false,
+      "hooks": true
+    },
     "inventory": {
       "opencode": {
         "agentpack-hooks/assets/b465470bf4d754a577e5737e9fe0e32e01fee88c19a5668e676362c055a583cf/package/.claude-plugin/plugin.json": {

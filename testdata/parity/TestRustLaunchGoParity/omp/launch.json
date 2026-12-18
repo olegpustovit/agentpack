@@ -1,9 +1,21 @@
 [
   {
+    "args": [
+      "--debug",
+      "omp",
+      "--workspace",
+      "$ROOT/project",
+      "--mode",
+      "default",
+      "--yolo",
+      "fixture",
+      "--",
+      "--mode=child"
+    ],
     "argv": [
       "$ROOT/project",
       "--plugin-dir",
-      "$NATIVE",
+      "$BUNDLE",
       "--config",
       "$ROOT/home/omp/settings.yml",
       "--yolo",
@@ -12,7 +24,13 @@
       "--mode=child",
       ""
     ],
-    "hooks": false,
+    "binary_key": "OMP_PATH",
+    "digest": "sha256-tree-v2:9a6c64413dc0e54e8a3720c575527aa3633f55792db7bfaaff8611ba9889dfc4",
+    "fake": "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$@\"\n",
+    "flags": {
+      "direct_mcp": false,
+      "hooks": false
+    },
     "inventory": {
       "omp": {
         ".claude-plugin/plugin.json": {

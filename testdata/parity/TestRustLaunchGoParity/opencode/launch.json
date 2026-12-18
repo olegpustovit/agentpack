@@ -1,15 +1,33 @@
 [
   {
+    "args": [
+      "--debug",
+      "opencode",
+      "--workspace",
+      "$ROOT/project",
+      "--mode",
+      "default",
+      "--yolo",
+      "fixture",
+      "--",
+      "--mode=child"
+    ],
     "argv": [
       "$ROOT/project",
-      "$NATIVE",
+      "$BUNDLE",
       "{\"permission\":\"allow\"}",
       "fixture",
       "--",
       "--mode=child",
       ""
     ],
-    "hooks": false,
+    "binary_key": "OPENCODE_PATH",
+    "digest": "sha256-tree-v2:1c639f3d768791bd8c6644702094024159c3e17a85bdddd761000274b6a3d7b5",
+    "fake": "#!/bin/sh\nif [ \"$1\" = --version ]; then exit 1; fi\nprintf '%s\\0' \"$PWD\" \"$OPENCODE_CONFIG_DIR\" \"$OPENCODE_CONFIG_CONTENT\" \"$@\"\n",
+    "flags": {
+      "direct_mcp": false,
+      "hooks": false
+    },
     "inventory": {
       "opencode": {
         "agentpack-no-attribution.md": {

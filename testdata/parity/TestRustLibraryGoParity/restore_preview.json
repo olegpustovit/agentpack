@@ -1,0 +1,40 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/library/agentpacks/d3333333333333333333333333333333/revisions/e6e7f9e540d6bc1d4661070449d1d7fa911cd854d24acddd664d1b64746cdd15/restore-preview?directory=$WORKSPACE",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "add": [],
+      "mode": "",
+      "preview_digest": "$PACK_003",
+      "remove": [
+        "github.com/fixture/old"
+      ],
+      "update": []
+    },
+    "etag": true,
+    "binds": {
+      "preview_digest": "$PACK_003"
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/api/library/agentpacks/d3333333333333333333333333333333/revisions/e6e7f9e540d6bc1d4661070449d1d7fa911cd854d24acddd664d1b64746cdd15/restore-preview?directory=$WORKSPACE",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "add": [],
+      "mode": "",
+      "preview_digest": "$PACK_004",
+      "remove": [
+        "github.com/fixture/old"
+      ],
+      "update": []
+    },
+    "etag": true,
+    "binds": {
+      "preview_digest": "$PACK_004"
+    }
+  }
+]

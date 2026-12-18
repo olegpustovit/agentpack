@@ -54,26 +54,17 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 	}
 	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	fake := filepath.Join(t.TempDir(), target)
-	withProbe := target == "opencode" && !withMCP && !withHooks && mode == "default"
+	var fakeScript string
 	if target == "cursor" {
-		write(fake, "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$HOME\" \"$@\"\n", 0700)
+		fakeScript = "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$HOME\" \"$@\"\n"
 	} else if target == "opencode" {
-		version := "exit 1"
-		if withProbe {
-			version = "case \"$HOME\" in */probe-diagnostics/*) echo 1.17.11; exit 0 ;; esac; exit 1"
-		}
-		write(fake, "#!/bin/sh\nif [ \"$1\" = --version ]; then "+version+"; fi\n"+
-			"if [ \"$*\" = 'debug skill --pure' ]; then\n"+
-			"  case \"$HOME\" in */probe-diagnostics/*) ;; *) exit 1 ;; esac\n"+
-			"  test -f \"$OPENCODE_CONFIG_DIR/skills/fixture/SKILL.md\" || exit 1\n"+
-			"  printf '[{\"name\":\"fixture\",\"location\":\"%s/skills/fixture/SKILL.md\"}]\\n' \"$OPENCODE_CONFIG_DIR\"\n"+
-			"  exit 0\nfi\n"+
-			"printf '%s\\0' \"$PWD\" \"$OPENCODE_CONFIG_DIR\" \"$OPENCODE_CONFIG_CONTENT\" \"$@\"\n", 0700)
+		fakeScript = "#!/bin/sh\nif [ \"$1\" = --version ]; then exit 1; fi\nprintf '%s\\0' \"$PWD\" \"$OPENCODE_CONFIG_DIR\" \"$OPENCODE_CONFIG_CONTENT\" \"$@\"\n"
 	} else if target == "grok" {
-		write(fake, "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$GROK_HOME\" \"$@\"\n", 0700)
+		fakeScript = "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$GROK_HOME\" \"$@\"\n"
 	} else {
-		write(fake, "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$@\"\n", 0700)
+		fakeScript = "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$@\"\n"
 	}
+	write(fake, fakeScript, 0700)
 	t.Setenv(binaryKey, fake)
 	overlay := filepath.Join(apHome, "omp", "settings.yml")
 	write(overlay, "theme: fixture\n", 0600)
@@ -151,12 +142,26 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 	}
 	write(paths.LockPath(project), string(lockData), 0644)
 
-	record := recordStagedLaunchInputs(t, target, project, source, key, fake)
 	launcher := target
 	if target == "cursor" {
 		launcher = "cursor-agent"
 	}
 	args := []string{"--debug", launcher, "--workspace", project, "--mode", mode, "--yolo", "fixture", "--", "--mode=child"}
+	record := goParityFixtureDir(t) != ""
+	if record {
+		recordFrozenInputs(t, project, apHome, map[string]string{key: source}, nil)
+		var inputs []stagingReplayFile
+		switch {
+		case target == "grok" || target == "cursor" && (withMCP || withHooks):
+			native := "." + target
+			inputs = captureStagingReplayTree(t, filepath.Join(os.Getenv("HOME"), native), "HOME/"+native, strings.NewReplacer())
+		case target == "opencode" && withMCP:
+			inputs = captureStagingReplayTree(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "opencode"), "XDG_CONFIG_HOME/opencode", strings.NewReplacer())
+		}
+		if len(inputs) > 0 {
+			recordGoParity(t, "native.json", inputs)
+		}
+	}
 	var goOut, goErr bytes.Buffer
 	runner := cli.NewRunner()
 	runner.Stdin, runner.Stdout, runner.Stderr = strings.NewReader(""), &goOut, &goErr
@@ -196,19 +201,6 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 		return string(data)
 	}
 	goBundle := getBundle(wantArgs)
-	var probe []environment.ObservedProperty
-	probeArgs := []string{"--workspace", project, "--mode", mode, "probe", "--agent", "opencode", "--json"}
-	if withProbe {
-		goOut.Reset()
-		goErr.Reset()
-		if code, err := runner.Execute(t.Context(), probeArgs); err != nil || code != 0 {
-			t.Fatalf("Go OpenCode probe status %d, %v: %s", code, err, goErr.Bytes())
-		}
-		probe = stagedLaunchProbe(t, goOut.Bytes())
-		if record {
-			recordGoParity(t, "probe.json", probe)
-		}
-	}
 	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
 	var rustHarnessHome string
 	run := func(warm bool) string {
@@ -248,16 +240,6 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 		return bundle
 	}
 	rustBundle := run(false)
-	if withProbe {
-		command := exec.CommandContext(t.Context(), binary, probeArgs...)
-		data, err := command.Output()
-		if err != nil {
-			t.Fatalf("Rust OpenCode probe: %v", err)
-		}
-		if got := stagedLaunchProbe(t, data); !reflect.DeepEqual(got, probe) {
-			t.Fatalf("Rust OpenCode probe %v, Go %v", got, probe)
-		}
-	}
 	if warm := run(true); warm != rustBundle {
 		t.Fatalf("warm launch used %q, want %q", warm, rustBundle)
 	}
@@ -275,6 +257,9 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 		got, rustErr := os.ReadFile(filepath.Join(rustHarnessHome, "lsp.json"))
 		if goErr != nil || rustErr != nil || !bytes.Equal(got, want) {
 			t.Fatalf("Rust Grok language servers %s (%v), Go %s (%v)", got, rustErr, want, goErr)
+		}
+		if record {
+			recordGoParity(t, "lsp.json", []json.RawMessage{want})
 		}
 	}
 	digest := func(bundle string) (string, error) {
@@ -330,13 +315,24 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 		if got := stagedCursorHooks(t, rustHarnessHome, rustBundle); !reflect.DeepEqual(got, want) {
 			t.Fatalf("Rust Cursor fake-home hooks %v, Go %v", got, want)
 		}
+		if record {
+			recordGoParity(t, "cursor-hooks.json", []any{want})
+		}
 	}
 	wantInventory, gotInventory := inventory(goBundle), inventory(rustBundle)
 	if !reflect.DeepEqual(gotInventory, wantInventory) {
 		t.Fatalf("Rust inventory %v, Go inventory %v", gotInventory, wantInventory)
 	}
 	if record {
-		recordStagedLaunch(t, target, mode, project, goBundle, wantArgs, wantInventory, withMCP, withHooks)
+		mapping := []string{goBundle, "$BUNDLE", project, "$ROOT/project"}
+		if target == "grok" || target == "cursor" {
+			mapping = append(mapping, string(wantArgs[1]), "$NATIVE_STAGE")
+		}
+		if target == "omp" {
+			mapping = append(mapping, apHome, "$ROOT/home")
+		}
+		recordLaunchObservation(t, strings.NewReplacer(mapping...), args, wantArgs, fakeScript, binaryKey, target, mode, wantDigest,
+			wantInventory, map[string]bool{"direct_mcp": withMCP, "hooks": withHooks && target != "grok"})
 	}
 	if mode != "default" {
 		assertRustPreflightMaterialization(t, binary, project, mode, target)
@@ -387,6 +383,18 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 		}
 		if got, want := codeServers(rustBundle), codeServers(goBundle); !bytes.Equal(got, want) {
 			t.Fatalf("%s code-mode MCP config differs from Go", target)
+		}
+		if record {
+			var goConfig string
+			switch target {
+			case "grok":
+				goConfig = string(read(filepath.Join(string(wantArgs[1]), "config.toml")))
+			case "cursor":
+				goConfig = string(read(filepath.Join(string(wantArgs[1]), ".cursor", config)))
+			default:
+				goConfig = string(read(filepath.Join(goBundle, config)))
+			}
+			recordGoParity(t, "projection.json", []any{map[string]string{"native": goConfig, "code": string(codeServers(goBundle)), "config": config}})
 		}
 	}
 	if target == "grok" && !withMCP && !withHooks && mode == "default" {

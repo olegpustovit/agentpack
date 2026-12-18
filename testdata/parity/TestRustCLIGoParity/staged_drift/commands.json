@@ -1,0 +1,24 @@
+[
+  {
+    "args": [
+      "--workspace",
+      "$ROOT/staged-project",
+      "sync",
+      "--verify-only"
+    ],
+    "exit_code": 1,
+    "stdout": "",
+    "stderr": "staged tree does not match the last sync\n  modified  $STAGED_FILE\n  fix       agentpack sync   (rebuilds staging from the verified cache and reports what it replaced)\n          \n   ERROR  \n          \n  Staged tree does not match the last sync: 1 file(s) differ.                                                         \n\n"
+  },
+  {
+    "args": [
+      "--workspace",
+      "$ROOT/staged-project",
+      "sync",
+      "--verify-only"
+    ],
+    "exit_code": 1,
+    "stdout": "",
+    "stderr": "staged tree does not match the last sync\n  modified  $STAGED_FILE\n  fix       agentpack sync   (rebuilds staging from the verified cache and reports what it replaced)\n          \n   ERROR  \n          \n  Staged tree does not match the last sync: 1 file(s) differ.                                                         \n\n"
+  }
+]

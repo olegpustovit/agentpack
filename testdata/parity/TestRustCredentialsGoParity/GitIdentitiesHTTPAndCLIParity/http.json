@@ -1,0 +1,109 @@
+[
+  {
+    "method": "POST",
+    "path": "/api/git-identities",
+    "local": true,
+    "input": "{\"email\":\"alice@example.com\",\"key\":\"create\",\"label\":\"work\",\"name\":\"Alice Example\"}",
+    "status": 200,
+    "produces": "$ID_1"
+  },
+  {
+    "method": "GET",
+    "path": "/api/git-identities",
+    "local": true,
+    "status": 200,
+    "contains": "$ID_1"
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/git-identities/$ID_1",
+    "local": true,
+    "input": "{\"email\":\"alice@example.com\",\"label\":\"work-updated\",\"name\":\"Alice Updated\"}",
+    "status": 200
+  },
+  {
+    "method": "PUT",
+    "path": "/api/git-identities/default",
+    "local": true,
+    "input": "{\"id\":\"$ID_1\"}",
+    "status": 200
+  },
+  {
+    "method": "PUT",
+    "path": "/api/git-identity-bindings",
+    "local": true,
+    "input": "{\"identity\":\"$ID_1\",\"path\":\"$HOME/repo\",\"scope\":\"folder\"}",
+    "status": 200
+  },
+  {
+    "method": "PUT",
+    "path": "/api/git-identity-bindings",
+    "local": true,
+    "input": "{\"identity\":\"$ID_1\",\"path\":\"$HOME/repo/nested\",\"scope\":\"folder\"}",
+    "status": 200
+  },
+  {
+    "method": "GET",
+    "path": "/api/git-identity?path=$HOME_QUERY%2Frepo",
+    "local": true,
+    "status": 200,
+    "fields": {
+      "identity": "$ID_1",
+      "target": "$HOME/repo",
+      "via": "folder"
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/api/git-identity?path=$HOME_QUERY%2Frepo%2Fnested%2Fleaf",
+    "local": true,
+    "status": 200,
+    "fields": {
+      "identity": "$ID_1",
+      "target": "$HOME/repo/nested",
+      "via": "folder"
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/api/git-identity?path=$HOME_QUERY%2Frepo-sibling",
+    "local": true,
+    "status": 200,
+    "fields": {
+      "identity": "$ID_1",
+      "target": "",
+      "via": "default"
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/api/git-identity?path=$HOME_QUERY%2Frepo%2Fmissing%2F..%2F..%2Frepo-sibling",
+    "local": true,
+    "status": 200,
+    "fields": {
+      "identity": "$ID_1",
+      "target": "",
+      "via": "default"
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/api/sessions/sess-cred-1/git-identity",
+    "local": true,
+    "status": 200,
+    "contains": "$ID_1"
+  },
+  {
+    "method": "GET",
+    "path": "/api/sessions/sess-cred-1/agent-env?git=1",
+    "local": true,
+    "status": 200,
+    "contains": "GIT_AUTHOR_EMAIL"
+  },
+  {
+    "method": "GET",
+    "path": "/api/git-identities/scan",
+    "local": true,
+    "status": 200
+  }
+]

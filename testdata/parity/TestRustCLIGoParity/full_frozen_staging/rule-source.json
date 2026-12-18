@@ -1,0 +1,22 @@
+[
+  {
+    "path": "rule-source/.claude-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\"name\":\"rule-fixture\"}"
+  },
+  {
+    "path": "rule-source/.cursor/rules/optional.mdc",
+    "mode": 420,
+    "body": "---\ndescription: Optional guidance\n---\nCall when needed.\n"
+  },
+  {
+    "path": "rule-source/rules/always.mdc",
+    "mode": 420,
+    "body": "---\ndescription: All files\nalwaysApply: true\n---\n Always here. \n"
+  },
+  {
+    "path": "rule-source/rules/scoped.mdc",
+    "mode": 420,
+    "body": "---\nname: scoped-code\ndescription: Scope by path\nglobs:\n  - '**/*.go'\n  - 'scripts/*.sh'\n---\nRun the path checks.\n"
+  }
+]

@@ -1,0 +1,24 @@
+[
+  {
+    "args": [
+      "--workspace",
+      "$ROOT/move-pack",
+      "pack",
+      "fold"
+    ],
+    "exit_code": 0,
+    "stdout": "Key: github.com/fixture/moves\nLocation: agentpack (folded)\nDefinition root: $ROOT/move-pack-home/environments/pack-github-com-fixture-moves-45848f90d8ba606a\nCheckouts:\n  $ROOT/move-pack\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--workspace",
+      "$ROOT/move-pack",
+      "pack",
+      "eject"
+    ],
+    "exit_code": 0,
+    "stdout": "Key: github.com/fixture/moves\nLocation: repo (ejected)\nDefinition root: $ROOT/move-pack\nCheckouts:\n  $ROOT/move-pack\n",
+    "stderr": ""
+  }
+]

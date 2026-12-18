@@ -1,10 +1,5 @@
 [
   {
-    "path": "stub",
-    "mode": 448,
-    "body": "#!/bin/sh\nif [ \"$1\" = --version ]; then case \"$HOME\" in */probe-diagnostics/*) echo 1.17.11; exit 0 ;; esac; exit 1; fi\nif [ \"$*\" = 'debug skill --pure' ]; then\n  case \"$HOME\" in */probe-diagnostics/*) ;; *) exit 1 ;; esac\n  test -f \"$OPENCODE_CONFIG_DIR/skills/fixture/SKILL.md\" || exit 1\n  printf '[{\"name\":\"fixture\",\"location\":\"%s/skills/fixture/SKILL.md\"}]\\n' \"$OPENCODE_CONFIG_DIR\"\n  exit 0\nfi\nprintf '%s\\0' \"$PWD\" \"$OPENCODE_CONFIG_DIR\" \"$OPENCODE_CONFIG_CONTENT\" \"$@\"\n"
-  },
-  {
     "path": "project/agentpack.toml",
     "mode": 420,
     "body": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.0.0\"\n\n[dependencies]\n# \"github.com/owner/repo/path\" = {}\n"
@@ -12,10 +7,10 @@
   {
     "path": "project/pack.lock",
     "mode": 420,
-    "body": "lockfile_version = 3\n\n[meta]\nname = '003'\nversion = '0.0.1'\n\n[[packages]]\nmodule = 'local/fixture'\nkind = 'skill'\nurl = 'file://$ROOT/source'\nowner = 'path'\nrepo = 'fixture'\ncommit = '3b70be767429b96db763d6e37c18213ca68bb78f'\ncache_key = 'f4dfcdb49f6517ed852c2c5ffb808551678c6e910ca074b2a0bac15831d23f68'\ncontent_hash = 'sha256-tree-v2:2677a4c3b5089ed47b7670f6a8e21762f62effec15778a6194a4b922a4d11b4d'\n"
+    "body": "lockfile_version = 3\n\n[meta]\nname = '003'\nversion = '0.0.1'\n\n[[packages]]\nmodule = 'local/fixture'\nkind = 'skill'\nurl = 'file://$ROOT/sources/f4dfcdb49f6517ed852c2c5ffb808551678c6e910ca074b2a0bac15831d23f68'\nowner = 'path'\nrepo = 'fixture'\ncommit = '3b70be767429b96db763d6e37c18213ca68bb78f'\ncache_key = 'f4dfcdb49f6517ed852c2c5ffb808551678c6e910ca074b2a0bac15831d23f68'\ncontent_hash = 'sha256-tree-v2:2677a4c3b5089ed47b7670f6a8e21762f62effec15778a6194a4b922a4d11b4d'\n"
   },
   {
-    "path": "source/SKILL.md",
+    "path": "sources/f4dfcdb49f6517ed852c2c5ffb808551678c6e910ca074b2a0bac15831d23f68/SKILL.md",
     "mode": 420,
     "body": "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n"
   },
@@ -23,10 +18,5 @@
     "path": "home/cache/f4dfcdb49f6517ed852c2c5ffb808551678c6e910ca074b2a0bac15831d23f68/SKILL.md",
     "mode": 420,
     "body": "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n"
-  },
-  {
-    "path": "home/omp/settings.yml",
-    "mode": 384,
-    "body": "theme: fixture\n"
   }
 ]

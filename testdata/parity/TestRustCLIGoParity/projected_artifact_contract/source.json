@@ -1,0 +1,22 @@
+[
+  {
+    "path": "source/.claude-plugin/plugin.json",
+    "mode": 384,
+    "body": "{\"name\":\"fixture\"}"
+  },
+  {
+    "path": "source/agents/team/review.md",
+    "mode": 384,
+    "body": "---\nname: Review\ndescription: Review changes\n---\nReview the changes.\n"
+  },
+  {
+    "path": "source/commands/inspect.md",
+    "mode": 384,
+    "body": "---\nname: Inspect\ndescription: Inspect changes\n---\nInspect the changes.\n"
+  },
+  {
+    "path": "source/rules/scoped.mdc",
+    "mode": 384,
+    "body": "---\ndescription: Review Go code\nglobs: ['**/*.go']\n---\nCheck the changed code.\n"
+  }
+]

@@ -1,8 +1,20 @@
 [
   {
+    "args": [
+      "--debug",
+      "grok",
+      "--workspace",
+      "$ROOT/project",
+      "--mode",
+      "default",
+      "--yolo",
+      "fixture",
+      "--",
+      "--mode=child"
+    ],
     "argv": [
       "$ROOT/project",
-      "$NATIVE",
+      "$NATIVE_STAGE",
       "--always-approve",
       "--cwd",
       "$ROOT/project",
@@ -11,7 +23,13 @@
       "--mode=child",
       ""
     ],
-    "hooks": true,
+    "binary_key": "GROK_PATH",
+    "digest": "sha256-tree-v2:0671b3369a0c954b7fa7846f0c298240d4ccf365050d2aaaf93704718575e225",
+    "fake": "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$GROK_HOME\" \"$@\"\n",
+    "flags": {
+      "direct_mcp": false,
+      "hooks": false
+    },
     "inventory": {
       "grok": {
         "hooks/check.sh": {
@@ -28,14 +46,6 @@
           "digest": "242275f04b88b0ebdca8d0f213ca9cbd270d2f189f5d6a5c4eb26d9efb05e43a",
           "kind": "f",
           "size": 58
-        }
-      }
-    },
-    "lsp": {
-      "fixture": {
-        "command": "fixture-lsp",
-        "extensionToLanguage": {
-          ".go": "go"
         }
       }
     },

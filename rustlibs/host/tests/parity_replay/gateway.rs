@@ -27,22 +27,34 @@ mod moves;
 mod oauth;
 #[path = "gateway_pin.rs"]
 mod pin;
-use pin::pin_home;
 #[cfg(windows)]
-#[path = "windows_gateway.rs"]
-mod windows_gateway;
+#[path = "integration_windows_gateway.rs"]
+mod integration_windows_gateway;
+use pin::pin_home;
 #[cfg(unix)]
 #[path = "gateway_mesh_cases.rs"]
 mod mesh_cases;
 #[cfg(unix)]
+#[path = "integration_mcp.rs"]
+mod integration_mcp;
+#[cfg(unix)]
 #[path = "integration_mcp_exec.rs"]
 mod integration_mcp_exec;
+#[cfg(unix)]
+#[path = "integration_credentials.rs"]
+mod integration_credentials;
+#[cfg(unix)]
+#[path = "integration_mcp_code.rs"]
+mod integration_mcp_code;
 #[cfg(unix)]
 #[path = "integration_mcp_start.rs"]
 mod integration_mcp_start;
 #[cfg(unix)]
 #[path = "integration_mcp_worker.rs"]
 mod integration_mcp_worker;
+#[cfg(unix)]
+#[path = "integration_cli.rs"]
+mod integration_cli;
 #[cfg(unix)]
 #[path = "integration_checkout.rs"]
 mod integration_checkout;
@@ -53,8 +65,20 @@ mod integration_entrypoint;
 #[path = "integration_update.rs"]
 mod integration_update;
 #[cfg(unix)]
+#[path = "integration_worktrees.rs"]
+mod integration_worktrees;
+#[cfg(unix)]
 #[path = "integration_mesh_settings.rs"]
 mod integration_mesh_settings;
+#[cfg(unix)]
+#[path = "integration_library.rs"]
+mod integration_library;
+#[cfg(unix)]
+#[path = "integration_projects.rs"]
+mod integration_projects;
+#[cfg(unix)]
+#[path = "integration_project_cutover.rs"]
+mod integration_project_cutover;
 #[cfg(unix)]
 #[path = "integration_library_upgrade.rs"]
 mod integration_library_upgrade;
@@ -74,11 +98,20 @@ mod integration_presence;
 #[path = "integration_launchd.rs"]
 mod integration_launchd;
 #[cfg(unix)]
+#[path = "integration_launch.rs"]
+mod integration_launch;
+#[cfg(target_os = "linux")]
+#[path = "integration_systemd.rs"]
+mod integration_systemd;
+#[cfg(unix)]
 #[path = "integration_staging.rs"]
 mod integration_staging;
 #[cfg(unix)]
-#[path = "integration_staged_launch.rs"]
-mod integration_staged_launch;
+#[path = "integration_frozen_sync.rs"]
+mod integration_frozen_sync;
+#[cfg(unix)]
+#[path = "integration_harness_controls.rs"]
+mod integration_harness_controls;
 #[cfg(unix)]
 #[path = "gateway_replication.rs"]
 mod replication;

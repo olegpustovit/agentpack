@@ -27,6 +27,10 @@ pub(super) fn pin_home(home: &Path, library: &str) -> Option<PathBuf> {
         );
         return None;
     };
+    Some(pin_home_file(home, library, Path::new(&source)))
+}
+
+pub(super) fn pin_home_file(home: &Path, library: &str, source: &Path) -> PathBuf {
     let target = target();
     let source = fs::canonicalize(source).unwrap();
     let contents = fs::read(&source).unwrap();
@@ -64,5 +68,5 @@ pub(super) fn pin_home(home: &Path, library: &str) -> Option<PathBuf> {
         pins["pins"][library] = manifest;
     }
     fs::write(lock, pins.to_string()).unwrap();
-    Some(path)
+    path
 }

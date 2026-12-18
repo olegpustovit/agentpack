@@ -1,10 +1,5 @@
 [
   {
-    "path": "stub",
-    "mode": 448,
-    "body": "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$GROK_HOME\" \"$@\"\n"
-  },
-  {
     "path": "project/agentpack.toml",
     "mode": 420,
     "body": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.0.0\"\n\n[dependencies]\n# \"github.com/owner/repo/path\" = {}\n"
@@ -12,42 +7,32 @@
   {
     "path": "project/pack.lock",
     "mode": 420,
-    "body": "lockfile_version = 3\n\n[meta]\nname = '003'\nversion = '0.0.1'\n\n[[packages]]\nmodule = 'local/fixture'\nkind = 'plugin'\nurl = 'file://$ROOT/source'\nowner = 'path'\nrepo = 'fixture'\ncommit = 'f1bb975e79f71920c0ba863c65e3d7e469435add'\ncache_key = '1a6b94ff112809bc50fb43a24e111ac2adce63c2697a915d204f1f8b96ac91b9'\ncontent_hash = 'sha256-tree-v2:e487bb75ce5c277c761771d3b11c01c62b44499a6148b41914e961395f134f07'\n"
+    "body": "lockfile_version = 3\n\n[meta]\nname = '003'\nversion = '0.0.1'\n\n[[packages]]\nmodule = 'local/fixture'\nkind = 'plugin'\nurl = 'file://$ROOT/sources/1a6b94ff112809bc50fb43a24e111ac2adce63c2697a915d204f1f8b96ac91b9'\nowner = 'path'\nrepo = 'fixture'\ncommit = 'f1bb975e79f71920c0ba863c65e3d7e469435add'\ncache_key = '1a6b94ff112809bc50fb43a24e111ac2adce63c2697a915d204f1f8b96ac91b9'\ncontent_hash = 'sha256-tree-v2:e487bb75ce5c277c761771d3b11c01c62b44499a6148b41914e961395f134f07'\n"
   },
   {
-    "path": "source/.claude-plugin/plugin.json",
+    "path": "sources/1a6b94ff112809bc50fb43a24e111ac2adce63c2697a915d204f1f8b96ac91b9/.claude-plugin/plugin.json",
     "mode": 420,
     "body": "{\"name\":\"fixture\"}"
   },
   {
-    "path": "source/.lsp.json",
+    "path": "sources/1a6b94ff112809bc50fb43a24e111ac2adce63c2697a915d204f1f8b96ac91b9/.lsp.json",
     "mode": 420,
     "body": "{\"fixture\":{\"command\":\"fixture-lsp\",\"extensionToLanguage\":{\".go\":\"go\"}}}"
   },
   {
-    "path": "source/hooks/check.sh",
+    "path": "sources/1a6b94ff112809bc50fb43a24e111ac2adce63c2697a915d204f1f8b96ac91b9/hooks/check.sh",
     "mode": 493,
     "body": "#!/bin/sh\ntest -f \"$PLUGIN_ROOT/.claude-plugin/plugin.json\" || exit 1\necho '{\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"fixture rule\"}'\n"
   },
   {
-    "path": "source/hooks/hooks.json",
+    "path": "sources/1a6b94ff112809bc50fb43a24e111ac2adce63c2697a915d204f1f8b96ac91b9/hooks/hooks.json",
     "mode": 420,
     "body": "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash\",\"hooks\":[{\"type\":\"command\",\"command\":\"sh\",\"args\":[\"${PLUGIN_ROOT}/hooks/check.sh\"],\"timeout\":3}]}],\"PermissionRequest\":[{\"matcher\":\"Edit\",\"hooks\":[{\"type\":\"command\",\"command\":\"true\",\"timeout\":5}]}]}}"
   },
   {
-    "path": "source/skills/fixture/SKILL.md",
+    "path": "sources/1a6b94ff112809bc50fb43a24e111ac2adce63c2697a915d204f1f8b96ac91b9/skills/fixture/SKILL.md",
     "mode": 420,
     "body": "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n"
-  },
-  {
-    "path": "user/.grok/auth.json",
-    "mode": 384,
-    "body": "{\"fixture\":\"isolated\"}"
-  },
-  {
-    "path": "user/.grok/config.toml",
-    "mode": 384,
-    "body": "[plugins]\nenabled = [\"fixture-plugin\"]\n"
   },
   {
     "path": "home/cache/1a6b94ff112809bc50fb43a24e111ac2adce63c2697a915d204f1f8b96ac91b9/.claude-plugin/plugin.json",
@@ -83,10 +68,5 @@
     "path": "home/cache/1a6b94ff112809bc50fb43a24e111ac2adce63c2697a915d204f1f8b96ac91b9/skills/fixture/SKILL.md",
     "mode": 420,
     "body": "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n"
-  },
-  {
-    "path": "home/omp/settings.yml",
-    "mode": 384,
-    "body": "theme: fixture\n"
   }
 ]

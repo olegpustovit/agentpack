@@ -1,17 +1,33 @@
 [
   {
+    "args": [
+      "--debug",
+      "opencode",
+      "--workspace",
+      "$ROOT/project",
+      "--mode",
+      "mcp-fixture",
+      "--yolo",
+      "fixture",
+      "--",
+      "--mode=child"
+    ],
     "argv": [
       "$ROOT/project",
-      "$NATIVE",
+      "$BUNDLE",
       "{\"permission\":\"allow\"}",
       "fixture",
       "--",
       "--mode=child",
       ""
     ],
-    "catalogue": "{\"opencode\":{\"combined\":{\"command\":\"fixture-combined\"},\"fixture\":{\"command\":\"tool\",\"args\":[\"\\u003cvalue\\u003e\"],\"env\":{\"EXAMPLE\":\"\\u003cfixture\\u003e\"},\"cwd\":\"/fixture\"},\"remote\":{\"url\":\"http://127.0.0.1:1/sse\",\"sse\":true,\"headers\":{\"X-Fixture\":\"\\u003cfixture\\u003e\"}}}}",
-    "config": "{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"mcp\": {\n    \"combined\": {\n      \"command\": [\n        \"fixture-combined\"\n      ],\n      \"enabled\": true,\n      \"type\": \"local\"\n    },\n    \"disabled\": {\n      \"command\": [\n        \"disabled-tool\"\n      ],\n      \"enabled\": false,\n      \"type\": \"local\"\n    },\n    \"fixture\": {\n      \"command\": [\n        \"tool\",\n        \"\\u003cvalue\\u003e\"\n      ],\n      \"cwd\": \"/fixture\",\n      \"enabled\": true,\n      \"environment\": {\n        \"EXAMPLE\": \"\\u003cfixture\\u003e\"\n      },\n      \"type\": \"local\"\n    },\n    \"oauth\": {\n      \"enabled\": true,\n      \"oauth\": {\n        \"clientId\": \"fixture-client\",\n        \"clientSecret\": \"fixture-private\",\n        \"scope\": \"read write\"\n      },\n      \"type\": \"remote\",\n      \"url\": \"http://127.0.0.1:1/mcp\"\n    },\n    \"offline\": {\n      \"enabled\": false,\n      \"type\": \"remote\",\n      \"url\": \"http://127.0.0.1:1/disabled\"\n    },\n    \"remote\": {\n      \"enabled\": true,\n      \"headers\": {\n        \"X-Fixture\": \"\\u003cfixture\\u003e\"\n      },\n      \"type\": \"remote\",\n      \"url\": \"http://127.0.0.1:1/sse\"\n    },\n    \"shadowed\": {\n      \"command\": [\n        \"native-tool\"\n      ],\n      \"type\": \"local\"\n    }\n  }\n}",
-    "hooks": false,
+    "binary_key": "OPENCODE_PATH",
+    "digest": "sha256-tree-v2:257de9dd286de63d09d55d466776426cad0d3297de2086c8a477ab94c3048232",
+    "fake": "#!/bin/sh\nif [ \"$1\" = --version ]; then exit 1; fi\nprintf '%s\\0' \"$PWD\" \"$OPENCODE_CONFIG_DIR\" \"$OPENCODE_CONFIG_CONTENT\" \"$@\"\n",
+    "flags": {
+      "direct_mcp": true,
+      "hooks": false
+    },
     "inventory": {
       "opencode": {
         "agentpack-no-attribution.md": {

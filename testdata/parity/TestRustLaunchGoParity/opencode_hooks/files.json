@@ -1,10 +1,5 @@
 [
   {
-    "path": "stub",
-    "mode": 448,
-    "body": "#!/bin/sh\nif [ \"$1\" = --version ]; then exit 1; fi\nif [ \"$*\" = 'debug skill --pure' ]; then\n  case \"$HOME\" in */probe-diagnostics/*) ;; *) exit 1 ;; esac\n  test -f \"$OPENCODE_CONFIG_DIR/skills/fixture/SKILL.md\" || exit 1\n  printf '[{\"name\":\"fixture\",\"location\":\"%s/skills/fixture/SKILL.md\"}]\\n' \"$OPENCODE_CONFIG_DIR\"\n  exit 0\nfi\nprintf '%s\\0' \"$PWD\" \"$OPENCODE_CONFIG_DIR\" \"$OPENCODE_CONFIG_CONTENT\" \"$@\"\n"
-  },
-  {
     "path": "project/agentpack.toml",
     "mode": 420,
     "body": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.0.0\"\n\n[dependencies]\n# \"github.com/owner/repo/path\" = {}\n"
@@ -12,40 +7,40 @@
   {
     "path": "project/pack.lock",
     "mode": 420,
-    "body": "lockfile_version = 3\n\n[meta]\nname = '003'\nversion = '0.0.1'\n\n[[packages]]\nmodule = 'local/fixture'\nkind = 'plugin'\nurl = 'file://$ROOT/source'\nowner = 'path'\nrepo = 'fixture'\ncommit = '4e28c4a0aa4399603abc7e3145c0e89b806e8647'\ncache_key = 'b465470bf4d754a577e5737e9fe0e32e01fee88c19a5668e676362c055a583cf'\ncontent_hash = 'sha256-tree-v2:861baf977490d520db20820d7f57388ddb90a266e8f1c5944db475c54849f367'\n"
+    "body": "lockfile_version = 3\n\n[meta]\nname = '003'\nversion = '0.0.1'\n\n[[packages]]\nmodule = 'local/fixture'\nkind = 'plugin'\nurl = 'file://$ROOT/sources/b465470bf4d754a577e5737e9fe0e32e01fee88c19a5668e676362c055a583cf'\nowner = 'path'\nrepo = 'fixture'\ncommit = '4e28c4a0aa4399603abc7e3145c0e89b806e8647'\ncache_key = 'b465470bf4d754a577e5737e9fe0e32e01fee88c19a5668e676362c055a583cf'\ncontent_hash = 'sha256-tree-v2:861baf977490d520db20820d7f57388ddb90a266e8f1c5944db475c54849f367'\n"
   },
   {
-    "path": "source/.claude-plugin/plugin.json",
+    "path": "sources/b465470bf4d754a577e5737e9fe0e32e01fee88c19a5668e676362c055a583cf/.claude-plugin/plugin.json",
     "mode": 420,
     "body": "{\"name\":\"fixture\"}"
   },
   {
-    "path": "source/.lsp.json",
+    "path": "sources/b465470bf4d754a577e5737e9fe0e32e01fee88c19a5668e676362c055a583cf/.lsp.json",
     "mode": 420,
     "body": "{\"fixture\":{\"command\":\"fixture-lsp\",\"extensionToLanguage\":{\".go\":\"go\"}}}"
   },
   {
-    "path": "source/agents/fixture-review.md",
+    "path": "sources/b465470bf4d754a577e5737e9fe0e32e01fee88c19a5668e676362c055a583cf/agents/fixture-review.md",
     "mode": 420,
     "body": "---\nname: Fixture review\ndescription: Tests native agent projection\ntools: [Read, Grep]\nmodel: inherit\n---\nReview the fixture.\n"
   },
   {
-    "path": "source/commands/fixture-check.md",
+    "path": "sources/b465470bf4d754a577e5737e9fe0e32e01fee88c19a5668e676362c055a583cf/commands/fixture-check.md",
     "mode": 420,
     "body": "---\ndescription: Tests native command projection\nallowed-tools: [Read]\nargument-hint: file\n---\nInspect $ARGUMENTS.\n"
   },
   {
-    "path": "source/hooks/check.sh",
+    "path": "sources/b465470bf4d754a577e5737e9fe0e32e01fee88c19a5668e676362c055a583cf/hooks/check.sh",
     "mode": 493,
     "body": "#!/bin/sh\ntest -f \"$PLUGIN_ROOT/.claude-plugin/plugin.json\" || exit 1\necho '{\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"fixture rule\"}'\n"
   },
   {
-    "path": "source/hooks/hooks.json",
+    "path": "sources/b465470bf4d754a577e5737e9fe0e32e01fee88c19a5668e676362c055a583cf/hooks/hooks.json",
     "mode": 420,
     "body": "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash\",\"hooks\":[{\"type\":\"command\",\"command\":\"sh\",\"args\":[\"${PLUGIN_ROOT}/hooks/check.sh\"],\"timeout\":3}]}],\"PermissionRequest\":[{\"matcher\":\"Edit\",\"hooks\":[{\"type\":\"command\",\"command\":\"true\",\"timeout\":5}]}]}}"
   },
   {
-    "path": "source/skills/fixture/SKILL.md",
+    "path": "sources/b465470bf4d754a577e5737e9fe0e32e01fee88c19a5668e676362c055a583cf/skills/fixture/SKILL.md",
     "mode": 420,
     "body": "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n"
   },
@@ -93,10 +88,5 @@
     "path": "home/cache/b465470bf4d754a577e5737e9fe0e32e01fee88c19a5668e676362c055a583cf/skills/fixture/SKILL.md",
     "mode": 420,
     "body": "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n"
-  },
-  {
-    "path": "home/omp/settings.yml",
-    "mode": 384,
-    "body": "theme: fixture\n"
   }
 ]

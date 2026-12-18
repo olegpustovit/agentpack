@@ -1,0 +1,27 @@
+[
+  {
+    "path": "cache/5194b19b1577d9697b0f7cf922e107166355254816acd74d6f1f39dafe2808b8/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: companion\ndescription: Already installed\n---\nBody\n"
+  },
+  {
+    "path": "cache/7e8d266abca3427a4d31794c4e327719c54ed3e95ef705dc18de6c5e6819f794/.claude-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\"name\":\"declared\",\"commands\":\"extra/*\"}"
+  },
+  {
+    "path": "cache/7e8d266abca3427a4d31794c4e327719c54ed3e95ef705dc18de6c5e6819f794/.codex-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"name\": \"declared\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "cache/7e8d266abca3427a4d31794c4e327719c54ed3e95ef705dc18de6c5e6819f794/.cursor-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"displayName\": \"declared\",\n  \"name\": \"declared\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "cache/7e8d266abca3427a4d31794c4e327719c54ed3e95ef705dc18de6c5e6819f794/extra/bucket/team/review-fixture.md",
+    "mode": 420,
+    "body": "# Provider command\n"
+  }
+]

@@ -1,8 +1,20 @@
 [
   {
+    "args": [
+      "--debug",
+      "cursor-agent",
+      "--workspace",
+      "$ROOT/project",
+      "--mode",
+      "default",
+      "--yolo",
+      "fixture",
+      "--",
+      "--mode=child"
+    ],
     "argv": [
       "$ROOT/project",
-      "$NATIVE",
+      "$NATIVE_STAGE",
       "--force",
       "--workspace",
       "$ROOT/project",
@@ -11,32 +23,13 @@
       "--mode=child",
       ""
     ],
-    "cursor_hooks": {
-      "version": 1,
-      "hooks": {
-        "preToolUse": [
-          {
-            "command": "native-fixture-hook"
-          },
-          {
-            "command": "agentpack hook-exec dispatch --target cursor --event PermissionRequest --specs-dir $BUNDLE/hooks/_packages",
-            "failClosed": true,
-            "type": "command"
-          },
-          {
-            "command": "agentpack hook-exec dispatch --target cursor --event PreToolUse --specs-dir $BUNDLE/hooks/_packages",
-            "failClosed": true,
-            "type": "command"
-          },
-          {
-            "command": "agentpack hook-exec code-mode --target cursor",
-            "matcher": "^(Write|Delete|Shell|WriteShellStdin|ComputerUse|MCP:(?!(execute|wait_cell|tool_search)$).*)$",
-            "type": "command"
-          }
-        ]
-      }
+    "binary_key": "CURSOR_AGENT_PATH",
+    "digest": "sha256-tree-v2:83b175d82c81aebb5f2568c4bc225e5b1218891ca84209b38583594433bb6cbb",
+    "fake": "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$HOME\" \"$@\"\n",
+    "flags": {
+      "direct_mcp": false,
+      "hooks": true
     },
-    "hooks": true,
     "inventory": {
       "cursor": {
         "agents/fixture-review.md": {

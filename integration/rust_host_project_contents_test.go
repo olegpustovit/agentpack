@@ -25,6 +25,7 @@ func TestRustProjectContentsGoParity(t *testing.T) {
 	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	rust := installBrowserParity(t, root, host, db)
 	installProjectParityLibrary(t, root, "pm", pm)
+	recorder := newProjectCutoverRecorder(t, root)
 	checkout := filepath.Join(root, "contents")
 	if err := os.Mkdir(checkout, 0700); err != nil {
 		t.Fatal(err)
@@ -35,7 +36,9 @@ func TestRustProjectContentsGoParity(t *testing.T) {
 		"[mcp.servers.remote]\nurl = 'https://example.test/mcp'\ntype = 'sse'\n" +
 		"[mcp.servers.private]\nurl = 'https://example.test/mcp?token=hidden-fixture'\n[mcp.enabled]\nremote = false\n"
 	lock := "lockfile_version = 2\n[[packages]]\nmodule = '" + module + "'\ncommit = '0123456789abcdef0123456789abcdef01234567'\nkind = 'skill'\ncache_key = 'fixture-cache'\nname = 'fixture'\ndirect = true\n"
-	for name, data := range map[string]string{"agentpack.toml": manifest, "pack.lock": lock} {
+	files := map[string]string{"agentpack.toml": manifest, "pack.lock": lock}
+	recordGoParity(t, "files.json", []map[string]string{files})
+	for name, data := range files {
 		if err := os.WriteFile(filepath.Join(checkout, name), []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -64,6 +67,9 @@ func TestRustProjectContentsGoParity(t *testing.T) {
 		}
 		if _, err := index.Exec("INSERT INTO github_metadata(bucket,key,body) VALUES(?,?,?)", []byte("github_repo_name"), []byte("prior-owner\x00prior-repo"), []byte("{\"name\":\"current-owner/current-repo\",\"checked_at_unix\":2000000000}")); err != nil {
 			t.Fatal(err)
+		}
+		if home == goHome && recorder != nil {
+			recordGoParity(t, "index.json", goParitySeedRows(t, index, "github_metadata", "bucket,key,body"))
 		}
 		if err := index.Close(); err != nil {
 			t.Fatal(err)
@@ -99,6 +105,9 @@ func TestRustProjectContentsGoParity(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 		store.Close()
+		if home == goHome {
+			recordGoParity(t, "reconciled.json", []string{key, origin})
+		}
 	}
 	client := &http.Client{Timeout: 4 * time.Second}
 	t.Cleanup(client.CloseIdleConnections)
@@ -108,6 +117,9 @@ func TestRustProjectContentsGoParity(t *testing.T) {
 		result := projectParityRequest(t, client, base, "GET", "/api/projects"+query, "", "owner", "")
 		if result.code != 200 {
 			t.Fatalf("project contents: %+v", result)
+		}
+		if base == goURL {
+			recorder.observe(t, "GET", "/api/projects"+query, "", result, nil, "0.packages", "0.modes", "0.mcp")
 		}
 		row := result.body.([]any)[0].(map[string]any)
 		return map[string]any{"packages": row["packages"], "modes": row["modes"], "mcp": row["mcp"]}
@@ -127,6 +139,7 @@ func TestRustProjectContentsGoParity(t *testing.T) {
 	for _, path := range []string{"/api/packages" + linkedQuery, "/api/projects/mcp-command" + linkedQuery + "&name=local"} {
 		want := projectParityRequest(t, client, goURL, "GET", path, "", "owner", "")
 		got := projectParityRequest(t, client, rustURL, "GET", path, "", "owner", "")
+		recorder.observe(t, "GET", path, "", want, nil, "")
 		if want.code != 200 || got.code != 200 || !reflect.DeepEqual(want.body, got.body) {
 			t.Fatalf("%s: Go %+v, Rust %+v", path, want, got)
 		}

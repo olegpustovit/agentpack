@@ -1,0 +1,14 @@
+[
+  {
+    "argv": [
+      "/usr/bin/true",
+      "--settings",
+      "{\n  \"enabledMcpjsonServers\": []\n}",
+      "--plugin-dir",
+      "$BUNDLE",
+      "fixture"
+    ],
+    "digest": "sha256-tree-v2:5d539fcd876e6cb8909f5117d1bad092c5e99f6b69a3e9c9b9a11a56129e0d71",
+    "keep": "YeS"
+  }
+]

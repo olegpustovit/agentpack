@@ -1,0 +1,15 @@
+[
+  {
+    "code": "STAGING_INPUTS_UNKNOWN",
+    "evidence": "unknown",
+    "message": "no materialization input identity is recorded",
+    "remedy": "run `agentpack sync` to materialize current inputs before probing",
+    "severity": "warning"
+  },
+  {
+    "code": "STAGING_NOT_RECORDED",
+    "message": "no staged record for mode \"default\"",
+    "remedy": "run `agentpack sync` to materialize current inputs before probing",
+    "severity": "warning"
+  }
+]

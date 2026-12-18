@@ -1,8 +1,20 @@
 [
   {
+    "args": [
+      "--debug",
+      "grok",
+      "--workspace",
+      "$ROOT/project",
+      "--mode",
+      "mcp-fixture",
+      "--yolo",
+      "fixture",
+      "--",
+      "--mode=child"
+    ],
     "argv": [
       "$ROOT/project",
-      "$NATIVE",
+      "$NATIVE_STAGE",
       "--always-approve",
       "--cwd",
       "$ROOT/project",
@@ -11,47 +23,13 @@
       "--mode=child",
       ""
     ],
-    "catalogue": "{\"grok\":{\"combined\":{\"command\":\"fixture-combined\"},\"fixture\":{\"command\":\"tool\",\"args\":[\"\\u003cvalue\\u003e\"],\"env\":{\"EXAMPLE\":\"\\u003cfixture\\u003e\"},\"cwd\":\"/fixture\"},\"remote\":{\"url\":\"http://127.0.0.1:1/sse\",\"sse\":true,\"headers\":{\"X-Fixture\":\"\\u003cfixture\\u003e\"}}}}",
-    "grok_config": {
-      "mcp_servers": {
-        "combined": {
-          "command": "fixture-combined"
-        },
-        "disabled": {
-          "command": "disabled-tool",
-          "enabled": false
-        },
-        "fixture": {
-          "args": [
-            "\u003cvalue\u003e"
-          ],
-          "command": "tool",
-          "env": {
-            "EXAMPLE": "\u003cfixture\u003e"
-          }
-        },
-        "oauth": {
-          "url": "http://127.0.0.1:1/mcp"
-        },
-        "offline": {
-          "enabled": false,
-          "url": "http://127.0.0.1:1/disabled"
-        },
-        "remote": {
-          "headers": {
-            "X-Fixture": "\u003cfixture\u003e"
-          },
-          "url": "http://127.0.0.1:1/sse"
-        }
-      },
-      "plugins": {
-        "enabled": [
-          "fixture-plugin",
-          "agentpack-bundle"
-        ]
-      }
+    "binary_key": "GROK_PATH",
+    "digest": "sha256-tree-v2:f7332c72712d3129eb84499796934bce1d283fa100aaf2e47f17e7c3193c49aa",
+    "fake": "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$GROK_HOME\" \"$@\"\n",
+    "flags": {
+      "direct_mcp": true,
+      "hooks": false
     },
-    "hooks": false,
     "inventory": {
       "grok": {
         "skills/fixture/SKILL.md": {
