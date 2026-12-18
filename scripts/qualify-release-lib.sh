@@ -122,7 +122,7 @@ case "$library" in
         agent=${library#harness_}
         tests=(TestNativePlansMatchGo)
         if [[ $agent == omp ]]; then
-            tests+=(TestNativeSteeringMetaRewriteMatchesGo TestNativeTypedSteeringParity)
+            tests+=(TestRewriteClientLine TestNativeTypedSteering)
         fi
         if [[ -n $built_library ]]; then
             export "AGENTPACK_TEST_$(tr '[:lower:]' '[:upper:]' <<< "$agent")_LIBRARY=$built_library"

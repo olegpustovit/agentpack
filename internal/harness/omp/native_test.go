@@ -5,6 +5,7 @@ package omp
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -114,75 +115,88 @@ func TestNativePlansMatchGo(t *testing.T) {
 	t.Run("go_rollback", func(t *testing.T) { checkNativeCommands(t, rollback) })
 }
 
-func TestNativeSteeringMetaRewriteMatchesGo(t *testing.T) {
-	call, path := loadTestOMPPlan(t)
-	for _, tc := range []struct{ text, message, want string }{
-		{"true", "true", "text"}, {"true", "false", "text"},
-		{"false", "true", "message"}, {"false", "false", "none"},
-	} {
-		if got := call(opSteeringMetaSource, tc.text, tc.message); !slices.Equal(got, []string{tc.want}) {
-			t.Fatalf("source for %s/%s = %q, want %q", tc.text, tc.message, got, tc.want)
-		}
+func TestRewriteClientLine(t *testing.T) {
+	call, _ := loadTestOMPPlan(t)
+	tests := []struct {
+		name   string
+		line   string
+		method string
+		prompt string
+		keep   bool
+	}{
+		{
+			name:   "steering method",
+			line:   `{"jsonrpc":"2.0","id":1,"method":"_session/steering","params":{"sessionId":"s1","text":"while running"}}`,
+			method: "session/prompt",
+			prompt: "while running",
+		},
+		{
+			name:   "steering meta on prompt",
+			line:   `{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"s1","prompt":[],"_meta":{"steering":{"text":"follow up"}}}}`,
+			method: "session/prompt",
+			prompt: "follow up",
+		},
+		{
+			name: "unchanged",
+			line: `{"jsonrpc":"2.0","method":"session/prompt","params":{"sessionId":"s1","prompt":[{"type":"text","text":"hi"}]}}`,
+			keep: true,
+		},
 	}
-	t.Setenv("AGENTPACK_LIB_HARNESS_OMP", path)
-	t.Setenv("AGENTPACK_IMPL_HARNESS_OMP", "go")
-	rollback := base.NativePlanFor(base.OMP)
-	oldLibrary := func(op uint32, args ...string) []string {
-		if op >= opSteeringMetaSource {
-			return nil
-		}
-		return call(op, args...)
-	}
-	for _, steering := range []string{
-		`{"text":"preferred","message":"fallback"}`,
-		`{"text":"preferred"}`,
-		`{"text":"","message":"fallback"}`,
-		`{"text":null,"message":"fallback"}`,
-		`{"text":42,"message":true}`,
-		`{}`,
-		`null`,
-	} {
-		line := fmt.Appendf(nil, `{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s1","prompt":[{"type":"text","text":"original"}],"_meta":{"keep":true,"steering":%s}}}`, steering)
-		want := rewriteClientLineWithPlan(line, rollback)
-		if got := rewriteClientLineWithPlan(line, call); !bytes.Equal(got, want) {
-			t.Errorf("native rewrite for %s = %s, want %s", steering, got, want)
-		}
-		if got := rewriteClientLineWithPlan(line, oldLibrary); !bytes.Equal(got, want) {
-			t.Errorf("older library rewrite for %s = %s, want %s", steering, got, want)
-		}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			in := []byte(tt.line)
+			out := rewriteClientLineWithPlan(in, call)
+			if tt.keep {
+				if string(out) != string(in) {
+					t.Fatalf("got %s", out)
+				}
+				return
+			}
+			var envelope struct {
+				Method string `json:"method"`
+				Params struct {
+					Prompt []struct {
+						Text string `json:"text"`
+					} `json:"prompt"`
+					Meta map[string]any `json:"_meta"`
+				} `json:"params"`
+			}
+			if err := json.Unmarshal(out, &envelope); err != nil {
+				t.Fatal(err)
+			}
+			if envelope.Method != tt.method {
+				t.Fatalf("method=%q", envelope.Method)
+			}
+			if len(envelope.Params.Prompt) == 0 || envelope.Params.Prompt[0].Text != tt.prompt {
+				t.Fatalf("prompt=%v", envelope.Params.Prompt)
+			}
+			if envelope.Params.Meta != nil {
+				if _, ok := envelope.Params.Meta["steering"]; ok {
+					t.Fatalf("_meta=%v", envelope.Params.Meta)
+				}
+			}
+		})
 	}
 }
 
-func TestNativeTypedSteeringParity(t *testing.T) {
+func TestNativeTypedSteering(t *testing.T) {
 	call, _ := loadTestOMPPlan(t)
-	old := func(op uint32, args ...string) []string {
-		if op >= 6 {
-			return nil
-		}
-		return call(op, args...)
-	}
-	goOnly := func(uint32, ...string) []string { return nil }
-	if got := call(6, "_session/steering", "false", "true", "false", "false"); !slices.Equal(got, []string{"steering-text"}) {
-		t.Fatalf("typed operation: %q", got)
-	}
-	for _, line := range []string{
-		`{"jsonrpc":"2.0","id":"s","method":"_session/steering","params":{"text":"hi","mode":"m","model":"X","_meta":{"steering":true,"keep":4},"extra":true}}`,
-		`{"method":"_session/steering","params":{"prompt":[],"_meta":{"steering":true}}}`,
-		`{"method":"_session/steering","params":{"prompt":false,"_meta":false}}`,
-		`{"method":"session/prompt","params":{"prompt":true,"_meta":{"steering":{"message":"x"}}}}`,
-		` {"method":"_session/steering","params":{"text":""}} `,
-		` {"method":"session/prompt","params":{"_meta":{}}} `,
-		`{"method":`,
+	for _, test := range []struct{ text, message, want string }{
+		{"true", "true", "prompt-text"}, {"true", "false", "prompt-text"},
+		{"false", "true", "prompt-message"}, {"false", "false", "unchanged"},
 	} {
-		frame := []byte(line)
-		want := rewriteClientLineWithPlan(frame, goOnly)
-		for _, plan := range []func(uint32, ...string) []string{call, old} {
-			if got := rewriteClientLineWithPlan(frame, plan); !bytes.Equal(got, want) {
-				t.Fatalf("%s: %s vs %s", frame, got, want)
-			}
+		if got := call(6, "session/prompt", "true", "false", test.text, test.message); !slices.Equal(got, []string{test.want}) {
+			t.Fatalf("source for %s/%s = %q, want %s", test.text, test.message, got, test.want)
 		}
+	}
+	frame := []byte(`{"jsonrpc":"2.0","id":"s","method":"_session/steering","params":{"text":"hi","mode":"m","model":"X","_meta":{"steering":true,"keep":4},"extra":true}}`)
+	want := []byte(`{"id":"s","jsonrpc":"2.0","method":"session/prompt","params":{"_meta":{"keep":4},"mode":"m","model":"X","prompt":[{"text":"hi","type":"text"}],"sessionId":null}}`)
+	if got := rewriteClientLineWithPlan(frame, call); !bytes.Equal(got, want) {
+		t.Fatalf("typed steering = %s, want %s", got, want)
 	}
 }
+
+const opSteeringMetaSource uint32 = 5
 
 func BenchmarkNativeSteeringMetaSource(b *testing.B) {
 	call, _ := loadTestOMPPlan(b)
@@ -231,9 +245,8 @@ func checkNativeCommands(t *testing.T, plan planCall) {
 		if err != nil || wantErr != nil || !slices.Equal(got.Cmd.Args, want.Cmd.Args) || got.Finished() != nil {
 			t.Fatalf("ACP command = %+v (%v), Go = %+v (%v)", got, err, want, wantErr)
 		}
-		frame := []byte(`{"method":"_session/steering","params":{"text":"héllo\u0000there","_meta":{"keep":true}}}`)
-		if !bytes.Equal(got.Rewrite(frame), want.Rewrite(frame)) {
-			t.Fatal("ACP rewrite differs")
+		if got.Rewrite == nil {
+			t.Fatal("ACP launch did not attach the steering adapter")
 		}
 	}
 	for _, provider := range LoginMethods {

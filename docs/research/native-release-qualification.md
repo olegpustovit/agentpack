@@ -271,6 +271,21 @@ Secrets now uses the native Keychain modification-time parser and normal
 pin discovery. The Go envelope and delivery code still supports the optional
 library when there is no installed pin.
 
+The product executable from `e684e40ddbbd763b493df9bc5e51b6ff193d7b0a`
+had SHA-256 `feea6a2a9fa41c32d6db848536cd4d09a19ca3ae585e70a6a6217a31a52257a6`.
+The following installed-product lanes each passed pin discovery and the named
+parity checks. Claude also passed the rebuilt ABI 1.1 and 1.2 stdio lanes.
+
+| Tag | Successful release run | Installed dylib SHA-256 |
+| --- | --- | --- |
+| `lib/harness/omp/v0.1.1` | [50258935262](https://github.com/olegpustovit/agentpack/actions/runs/50258935262) | `25f7ae44dc6d40e7ab27b9caa5afd07b95e7bd747ffc40c05a898b53d2033f73` |
+| `lib/harness/cursor/v0.1.2` | [50261449710](https://github.com/olegpustovit/agentpack/actions/runs/50261449710) | `9bd03f07cb086b3c5d767aa0c47ba6964e6c95a7b1071c6f076d591a3274137c` |
+| `lib/harness/claude/v0.1.2` | [50259626745](https://github.com/olegpustovit/agentpack/actions/runs/50259626745) | `f3d92164d7cdec4d3268fcaf70973d298e856506d79abfef949d1a6d151e78ff` |
+
+OMP now uses native op 6 for steering classification. The Go adapter still
+owns ACP envelopes and preserves the user's prompt content. Antigravity uses
+native quota and prompt-steering decisions.
+
 ## Remaining cutover gates
 
 - Phase 5 supports host-only product tags through a committed UI and source-map pin. Tagged staging and publication use the same verified UI, and both Darwin archives supply the resources before the universal app is signed. Complete the hosted snapshot matrix and qualify the signed external-only snapshot and native installers before adding the first production pin.
