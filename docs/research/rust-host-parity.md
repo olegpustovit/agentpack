@@ -174,6 +174,8 @@ raw plugin hook files. Full-mode sync stages those same hooks together and write
 against the leased durable home, including hooks from its native seed. Workspace `.agents` hooks
 use a verified snapshot for handlers and support files and keep their order after package hooks.
 The full-mode fixture executes both layers and compares each harness’s generated configuration.
+A malformed packaged hook declaration is skipped as a unit, preserving the valid files
+and their execution order. Malformed authored hooks still fail staging.
 It also executes Claude’s always-on rule guidance hook and compares each harness’s command and
 agent files, including Codex custom-agent TOML and command-to-skill conversion. Preflight
 uses the staging projection for packaged commands and agents on all seven harnesses. The

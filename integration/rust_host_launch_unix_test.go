@@ -185,8 +185,9 @@ disabled = false
 				t.Fatal(err)
 			}
 		}
-		write(filepath.Join(source, ".claude-plugin", "plugin.json"), `{"name":"fixture","hooks":["./hooks/hooks.json","./hooks/other.json","./hooks/other.json",{"SessionStart":[{"matcher":"inline","hooks":[{"type":"command","command":"sh","args":["${PLUGIN_ROOT}/hooks/check.sh"]}]}]}]}`, 0644)
+		write(filepath.Join(source, ".claude-plugin", "plugin.json"), `{"name":"fixture","hooks":["./hooks/hooks.json","./hooks/other.json","./hooks/other.json","./hooks/malformed.json",{"SessionStart":[{"matcher":"inline","hooks":[{"type":"command","command":"sh","args":["${PLUGIN_ROOT}/hooks/check.sh"]}]}]}]}`, 0644)
 		write(filepath.Join(source, "hooks", "other.json"), `{"hooks":{"SessionStart":[{"matcher":"declared","hooks":[{"type":"command","command":"sh","args":["${PLUGIN_ROOT}/hooks/check.sh"]}]}]}}`, 0644)
+		write(filepath.Join(source, "hooks", "malformed.json"), `{"hooks":{"SessionStart":[{"matcher":"omit-invalid-source","hooks":[{"type":"command","command":"true"}]}],"Stop":null}}`, 0644)
 		write(filepath.Join(source, "hooks", "hooks.json"), "{\"hooks\":{\"SessionStart\":[{\"matcher\":\"startup\",\"hooks\":[{\"type\":\"command\",\"command\":\"sh\",\"args\":[\"${PLUGIN_ROOT}/hooks/check.sh\"],\"timeout\":5,\"statusMessage\":\"Checking fixture\"},{\"type\":\"prompt\",\"prompt\":\"Check the fixture\"}]}]}}", 0644)
 		write(filepath.Join(source, ".codex-plugin", "plugin.json"), `{"name":"fixture"}`, 0644)
 		write(filepath.Join(source, "hooks.json"), `{"hooks":{"SessionStart":[{"matcher":"codex","hooks":[{"type":"command","command":"sh","args":["${PLUGIN_ROOT}/hooks/check.sh"],"async":true}]}]}}`, 0644)

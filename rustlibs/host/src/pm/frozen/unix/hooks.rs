@@ -87,7 +87,7 @@ pub(super) fn authored_snapshot(
     }
     let stamp = super::provenance::dot_agents(&source).map_err(|error| io_error(&source, error))?;
     let snapshot = tempfile::tempdir_in(scratch).map_err(|error| io_error(scratch, error))?;
-    let entries = ["hooks", "skills", "mcp.json"].map(std::ffi::OsString::from);
+    let entries = ["hooks", "skills", "mcp.json", "commands", "agents"].map(std::ffi::OsString::from);
     crate::launch::copy_seed_using(pm, &source, snapshot.path(), &entries)?;
     for path in super::list_files(pm, snapshot.path())? {
         if !selected.allows_authored_path(&path) {
@@ -101,6 +101,9 @@ pub(super) fn authored_snapshot(
     let bytes = super::required_document(&snapshot.path().join(relative))?;
     let hooks =
         serde_json::from_slice(&bytes).map_err(|_| rejected("invalid authored hook JSON"))?;
+    if !valid_source(&hooks, Dialect::Claude) {
+        return Err(rejected("invalid authored hook events"));
+    }
     Ok(Some((snapshot, hooks)))
 }
 
@@ -211,9 +214,7 @@ impl Hooks {
         for (relative, root, dialect) in sources {
             let dialect = *dialect;
             let mut next_offset = offset;
-            let events = root["hooks"]
-                .as_object()
-                .ok_or_else(|| rejected(format!("missing hooks object in {module}")))?;
+            let Some(events) = root["hooks"].as_object() else { continue };
             for (index, (name, groups)) in events.iter().enumerate() {
                 let event_index = offset + index;
                 let Some(event) = event_name(name, dialect) else {
@@ -862,6 +863,42 @@ fn has_handler(groups: &Value, dialect: Dialect) -> bool {
     })
 }
 
+fn valid_source(root: &Value, dialect: Dialect) -> bool {
+    let valid_handler = |value: &Value| {
+        let Some(handler) = value.as_object() else { return false };
+        let kind = match handler.get("type") {
+            None if dialect == Dialect::Cursor => return valid_command(handler),
+            Some(Value::String(kind)) => kind.as_str(),
+            _ => return false,
+        };
+        match kind {
+            "command" => valid_command(handler),
+            "http" | "prompt" | "agent" => execution_handler(handler).is_some(),
+            _ => true,
+        }
+    };
+    root["hooks"].as_object().is_some_and(|events| {
+        events.iter().all(|(name, groups)| {
+            let Some(event) = event_name(name, dialect) else { return true };
+            if dialect != Dialect::Cursor && !EVENTS.contains(&event) {
+                return true;
+            }
+            groups.as_array().is_some_and(|groups| groups.iter().all(|group| {
+                if dialect == Dialect::Cursor {
+                    valid_handler(group)
+                } else {
+                    group["hooks"].as_array().is_some_and(|handlers| handlers.iter().all(valid_handler))
+                }
+            }))
+        })
+    })
+}
+
+fn valid_command(handler: &Map<String, Value>) -> bool {
+    handler.get("command").is_some_and(Value::is_string)
+        && handler.get("args").and_then(Value::as_array).is_none_or(|args| args.iter().all(Value::is_string))
+}
+
 pub(super) fn package_sources(
     snapshot: &Path,
     module: &str,
@@ -880,12 +917,7 @@ pub(super) fn package_sources(
         if !canonical.starts_with(&root) || !files.insert(canonical.clone()) {
             return Ok(None);
         }
-        document(&canonical)?
-            .map(|bytes| {
-                serde_json::from_slice(&bytes)
-                    .map_err(|_| rejected(format!("invalid hook JSON in {module}: {relative}")))
-            })
-            .transpose()
+        Ok(document(&canonical)?.map(|bytes| serde_json::from_slice(&bytes).unwrap_or(Value::Null)))
     };
     let mut sources = Vec::new();
     let default = "hooks/hooks.json";
@@ -940,6 +972,12 @@ pub(super) fn package_sources(
                 json!({"hooks": value})
             };
             sources.push((format!("{manifest}#hooks[{index}]"), value, dialect));
+        }
+    }
+    for (relative, value, dialect) in &mut sources {
+        if !valid_source(value, *dialect) {
+            eprintln!("warning: {module} {relative}: skipping invalid hook file");
+            *value = Value::Null;
         }
     }
     Ok(sources)
