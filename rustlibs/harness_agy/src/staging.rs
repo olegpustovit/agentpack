@@ -1,7 +1,40 @@
 use super::{ApBuf, PLAN_LIMIT, input_bytes};
 
-pub(super) fn mcp(input: &[ApBuf], output: &mut Vec<u8>) -> Option<()> {
-    let fields = [b"args".as_slice(), b"command", b"cwd", b"disabled", b"env"];
+pub(super) fn hook(input: &[ApBuf], output: &mut Vec<u8>) -> Option<()> {
+    let [executable, event, assets] = input else { return None };
+    let [executable, event, assets] = [executable, event, assets].map(|arg| unsafe { input_bytes(arg) });
+    let native: &[u8] = match event {
+        b"PreToolUse" | b"PermissionRequest" => b"PreToolUse\0grouped\0",
+        b"PostToolUse" => b"PostToolUse\0grouped\0",
+        b"UserPromptSubmit" => b"PreInvocation\0flat\0",
+        b"SessionStart" => b"SessionStart\0flat\0",
+        b"Stop" => b"Stop\0flat\0",
+        _ => b"",
+    };
+    if [executable, assets].into_iter().any(|path| {
+        path.is_empty() || path.len() > 4096 || path.contains(&0) || std::str::from_utf8(path).is_err()
+    }) {
+        return None;
+    }
+    output.extend_from_slice(b"plan\0");
+    if native.is_empty() {
+        return Some(());
+    }
+    output.extend_from_slice(native);
+    ap_abi::output::shell_word(output, executable);
+    output.extend_from_slice(b" hook-exec dispatch --target agy --event ");
+    output.extend_from_slice(event);
+    output.extend_from_slice(b" --specs-dir ");
+    ap_abi::output::shell_word(output, assets);
+    Some(())
+}
+
+pub(super) fn mcp(input: &[ApBuf], remote: bool, output: &mut Vec<u8>) -> Option<()> {
+    let fields: &[&[u8]] = if remote {
+        &[b"args", b"command", b"cwd", b"disabled", b"env", b"headers", b"oauth", b"serverUrl"]
+    } else {
+        &[b"args", b"command", b"cwd", b"disabled", b"env"]
+    };
     let servers = input.chunks_exact(fields.len() + 1);
     if !servers.remainder().is_empty() {
         return None;

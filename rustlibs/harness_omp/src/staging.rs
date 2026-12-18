@@ -1,14 +1,24 @@
+pub(super) fn hook(event: &[u8]) -> &'static [u8] {
+    match event {
+        b"PreToolUse" | b"PermissionRequest" => b"tool_call",
+        b"PostToolUse" | b"PostToolUseFailure" => b"tool_result",
+        b"UserPromptSubmit" => b"input",
+        b"Stop" => b"session_stop",
+        b"SessionStart" => b"session_start",
+        b"SessionEnd" => b"session_shutdown",
+        b"PreCompact" => b"session.compacting",
+        b"script" => include_bytes!("../../../internal/harness/omp/hooks.js"),
+        _ => b"",
+    }
+}
 use super::{input_bytes, ApBuf, PLAN_LIMIT};
 
-pub(super) fn mcp(input: &[ApBuf], output: &mut Vec<u8>) -> Option<()> {
-    let fields = [
-        b"args".as_slice(),
-        b"command",
-        b"cwd",
-        b"enabled",
-        b"env",
-        b"type",
-    ];
+pub(super) fn mcp(input: &[ApBuf], remote: bool, output: &mut Vec<u8>) -> Option<()> {
+    let fields: &[&[u8]] = if remote {
+        &[b"args", b"command", b"cwd", b"enabled", b"env", b"headers", b"oauth", b"type", b"url"]
+    } else {
+        &[b"args", b"command", b"cwd", b"enabled", b"env", b"type"]
+    };
     let servers = input.chunks_exact(fields.len() + 1);
     if !servers.remainder().is_empty() {
         return None;

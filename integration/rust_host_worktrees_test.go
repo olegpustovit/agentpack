@@ -3,8 +3,10 @@ package integration
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/session"
+	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 func TestRustWorktreesGoParity(t *testing.T) {
@@ -98,7 +101,7 @@ func TestRustWorktreesGoParity(t *testing.T) {
 	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
 	seedLifecycleState(t, goHome, "fixture-worktree-node")
 	store := openCrewThreadStore(t, goHome)
-	if _, err := store.DB.Exec(`INSERT INTO node_settings(node_id,key,value) VALUES('fixture-worktree-node','sharing','{"enabled":false}')`); err != nil {
+	if _, err := store.DB.Exec(`INSERT INTO node_settings(node_id,key,value) VALUES('fixture-worktree-node','sharing','{"enabled":false}'),('fixture-worktree-node','worktree_clean_after','never')`); err != nil {
 		t.Fatal(err)
 	}
 	owner := session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "owner-fixture"}
@@ -208,8 +211,15 @@ func TestRustWorktreesGoParity(t *testing.T) {
 	compare(t, "POST", "/api/worktrees/remove", "{\"path\":\""+busy+"\"}", 409)
 	compare(t, "POST", "/api/worktrees/remove", "{\"path\":\""+dirty+"\"}", 409)
 	for i, record := range []network.NodeRecord{goRecord, rustRecord} {
+		home := []string{goHome, rustHome}[i]
+		stopped := fixtureWorktreeApp(t, home, removable[i])
 		if status, body := call(t, record, "POST", "/api/worktrees/remove", "{\"path\":\""+removable[i]+"\"}"); status != 200 || body != "{\"removed\":true}\n" {
 			t.Fatalf("%s remove: %d %s", record.Address, status, body)
+		}
+		select {
+		case <-stopped:
+		default:
+			t.Fatalf("%s removed a worktree without stopping its app", record.Address)
 		}
 		if _, err := os.Stat(removable[i]); !os.IsNotExist(err) {
 			t.Fatalf("worktree %s still exists: %v", removable[i], err)
@@ -277,4 +287,52 @@ func TestRustWorktreesGoParity(t *testing.T) {
 			time.Sleep(50 * time.Millisecond)
 		}
 	}
+}
+
+func fixtureWorktreeApp(t *testing.T, home, path string) <-chan struct{} {
+	t.Helper()
+	const node = "fixture-worktree-node"
+	secret := strings.Repeat("a", 64)
+	run := network.NewSessionID()
+	stopped := make(chan struct{}, 1)
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+secret {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "GET /state":
+		case "POST /stop":
+			if _, err := os.Stat(path); err != nil {
+				t.Errorf("app stopped after worktree removal: %v", err)
+			}
+			select {
+			case stopped <- struct{}{}:
+			default:
+				t.Error("app received a duplicate stop")
+			}
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(worker.Close)
+	dir := filepath.Join(home, "network", "apps", run)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	record, err := json.Marshal(network.WorkerRecord{ID: run, Address: strings.TrimPrefix(worker.URL, "http://"), Secret: secret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "worker.json"), record, 0600); err != nil {
+		t.Fatal(err)
+	}
+	store := openCrewThreadStore(t, home)
+	app := state.AppInstance{NodeID: node, Directory: path, Name: "fixture", RunID: run, State: "running"}
+	if won, err := store.ClaimApp(t.Context(), app, "fixture", false); err != nil || !won {
+		t.Fatalf("claim fixture app: %v, %v", won, err)
+	}
+	return stopped
 }

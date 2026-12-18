@@ -1,0 +1,322 @@
+[
+  {
+    "method": "GET",
+    "path": "/library/package/github.com/x",
+    "status": 200,
+    "headers": [
+      "bytes",
+      "",
+      "",
+      "no-cache",
+      "Accept-Encoding",
+      "",
+      "",
+      "text/html; charset=utf-8"
+    ],
+    "body": [
+      "\u003chtml\u003eapp\u003c/html\u003e"
+    ]
+  },
+  {
+    "method": "HEAD",
+    "path": "/assets/asset.js",
+    "status": 200,
+    "headers": [
+      "bytes",
+      "",
+      "",
+      "public, max-age=31536000, immutable",
+      "Accept-Encoding",
+      "",
+      "",
+      "text/javascript; charset=utf-8"
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/assets/asset.js",
+    "request": {
+      "Range": "bytes=0-6"
+    },
+    "status": 206,
+    "headers": [
+      "bytes",
+      "bytes 0-6/14",
+      "",
+      "public, max-age=31536000, immutable",
+      "Accept-Encoding",
+      "",
+      "",
+      "text/javascript; charset=utf-8"
+    ],
+    "body": [
+      "console"
+    ]
+  },
+  {
+    "method": "HEAD",
+    "path": "/assets/asset.js",
+    "request": {
+      "Range": "bytes=-3"
+    },
+    "status": 206,
+    "headers": [
+      "bytes",
+      "bytes 11-13/14",
+      "",
+      "public, max-age=31536000, immutable",
+      "Accept-Encoding",
+      "",
+      "",
+      "text/javascript; charset=utf-8"
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/assets/asset.js",
+    "request": {
+      "Range": "bytes=0-1,12-13"
+    },
+    "status": 206,
+    "headers": [
+      "bytes",
+      "",
+      "",
+      "public, max-age=31536000, immutable",
+      "Accept-Encoding",
+      "",
+      "",
+      "multipart/byteranges"
+    ],
+    "body": [
+      "bytes 0-1/14",
+      "text/javascript; charset=utf-8",
+      "co",
+      "bytes 12-13/14",
+      "text/javascript; charset=utf-8",
+      "1)"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/assets/asset.js",
+    "request": {
+      "Range": "bytes=2-99,99-"
+    },
+    "status": 206,
+    "headers": [
+      "bytes",
+      "bytes 2-13/14",
+      "",
+      "public, max-age=31536000, immutable",
+      "Accept-Encoding",
+      "",
+      "",
+      "text/javascript; charset=utf-8"
+    ],
+    "body": [
+      "nsole.log(1)"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/assets/asset.js",
+    "request": {
+      "Range": "bytes=0-13,1-13"
+    },
+    "status": 200,
+    "headers": [
+      "bytes",
+      "",
+      "",
+      "public, max-age=31536000, immutable",
+      "Accept-Encoding",
+      "",
+      "",
+      "text/javascript; charset=utf-8"
+    ],
+    "body": [
+      "console.log(1)"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/assets/asset.js",
+    "request": {
+      "Range": "bytes=99-"
+    },
+    "status": 416,
+    "headers": [
+      "",
+      "bytes */14",
+      "",
+      "",
+      "Accept-Encoding",
+      "",
+      "",
+      "text/plain; charset=utf-8"
+    ],
+    "body": [
+      "invalid range: failed to overlap\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/assets/empty.js",
+    "request": {
+      "Range": "bytes=99-"
+    },
+    "status": 200,
+    "headers": [
+      "bytes",
+      "",
+      "",
+      "public, max-age=31536000, immutable",
+      "Accept-Encoding",
+      "",
+      "",
+      "text/javascript; charset=utf-8"
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/assets/asset.js",
+    "request": {
+      "Range": "bogus"
+    },
+    "status": 416,
+    "headers": [
+      "",
+      "",
+      "",
+      "",
+      "Accept-Encoding",
+      "",
+      "",
+      "text/plain; charset=utf-8"
+    ],
+    "body": [
+      "invalid range\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/assets/asset.js",
+    "request": {
+      "If-Match": "\"x\"",
+      "If-None-Match": "*"
+    },
+    "status": 412,
+    "headers": [
+      "",
+      "",
+      "",
+      "public, max-age=31536000, immutable",
+      "Accept-Encoding",
+      "",
+      "",
+      "text/javascript; charset=utf-8"
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/assets/asset.js",
+    "request": {
+      "Accept-Encoding": "gzip",
+      "If-Match": "*",
+      "If-None-Match": "W/\"x\", *"
+    },
+    "status": 304,
+    "headers": [
+      "",
+      "",
+      "",
+      "public, max-age=31536000, immutable",
+      "Accept-Encoding",
+      "",
+      "",
+      ""
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/assets/asset.js",
+    "request": {
+      "If-Modified-Since": "Wed, 21 Oct 2015 07:28:00 GMT",
+      "If-Unmodified-Since": "Wed, 21 Oct 2015 07:28:00 GMT"
+    },
+    "status": 200,
+    "headers": [
+      "bytes",
+      "",
+      "",
+      "public, max-age=31536000, immutable",
+      "Accept-Encoding",
+      "",
+      "",
+      "text/javascript; charset=utf-8"
+    ],
+    "body": [
+      "console.log(1)"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/assets/asset.js",
+    "request": {
+      "If-Range": "\"x\"",
+      "Range": "bytes=0-2"
+    },
+    "status": 200,
+    "headers": [
+      "bytes",
+      "",
+      "",
+      "public, max-age=31536000, immutable",
+      "Accept-Encoding",
+      "",
+      "",
+      "text/javascript; charset=utf-8"
+    ],
+    "body": [
+      "console.log(1)"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/assets/asset.js",
+    "request": {
+      "Accept-Encoding": "gzip",
+      "Range": "bytes=0-2"
+    },
+    "status": 206,
+    "headers": [
+      "bytes",
+      "bytes 0-2/12",
+      "gzip",
+      "public, max-age=31536000, immutable",
+      "Accept-Encoding",
+      "",
+      "",
+      "text/javascript; charset=utf-8"
+    ],
+    "body": [
+      "gzi"
+    ]
+  }
+]

@@ -4,10 +4,12 @@ package integration
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -68,6 +70,25 @@ func TestRustStageInventoryGoParity(t *testing.T) {
 	}
 	record := filepath.Join(root, ".staged.json")
 	expected := read(record)
+	type stageFile struct {
+		Text string      `json:"text"`
+		Mode os.FileMode `json:"mode"`
+	}
+	files := make(map[string]stageFile)
+	if goParityFixtureDir(t) != "" {
+		var entries map[string]map[string]json.RawMessage
+		if err := json.Unmarshal(expected, &entries); err != nil {
+			t.Fatal(err)
+		}
+		for name := range entries["claude"] {
+			path := filepath.Join(bundle, filepath.FromSlash(name))
+			info, err := os.Lstat(path)
+			if err != nil || !info.Mode().IsRegular() {
+				t.Fatalf("expected a regular synthetic staged file at %s: %v", path, err)
+			}
+			files[name] = stageFile{string(read(path)), info.Mode().Perm()}
+		}
+	}
 	if !bytes.Contains(expected, []byte("run\\u003c\\u0026\\u003e.sh")) {
 		t.Fatalf("Go inventory omitted executable fixture: %s", expected)
 	}
@@ -169,4 +190,15 @@ func TestRustStageInventoryGoParity(t *testing.T) {
 	if _, err := os.Lstat(record); !os.IsNotExist(err) {
 		t.Fatalf("unsupported write left a record: %v", err)
 	}
+	relative, err := filepath.Rel(root, bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mtime := regexp.MustCompile(`"mtime":-?[0-9]+`)
+	recordGoParity(t, "stage.json", struct {
+		Bundle    string               `json:"bundle"`
+		Inventory string               `json:"inventory"`
+		Drift     string               `json:"drift"`
+		Files     map[string]stageFile `json:"files"`
+	}{filepath.ToSlash(relative), mtime.ReplaceAllString(string(expected), `"mtime":0`), strings.ReplaceAll(details, root, "$GENERATION"), files})
 }

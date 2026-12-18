@@ -11,7 +11,7 @@ use crate::{
 };
 use ap_abi::{ERR_OK, OP_PM_CACHE_VERIFY};
 use rustix::fs::{renameat_with, RenameFlags, CWD};
-use std::{fs, io, path::Path};
+use std::{collections::BTreeSet, fs, io, path::{Path, PathBuf}};
 
 pub(in crate::pm::frozen) fn synchronize(
     pm: &mut Handle,
@@ -101,6 +101,7 @@ pub(in crate::pm::frozen) fn synchronize(
             workspace,
             manifest_bytes.as_deref(),
             lock_bytes.as_deref().unwrap(),
+            &options.ejected_files,
         )?;
         if document(&manifest_path)? != manifest_bytes
             || document(&lock_path)? != lock_bytes
@@ -110,13 +111,23 @@ pub(in crate::pm::frozen) fn synchronize(
                 "project definition or cache changed during staging",
             ));
         }
-        if !options.strict_external {
-            crate::launch::cursor::clear_overlay(&builder.state, workspace)?;
-        }
-        let published =
-            publication::publish_generation(&builder, root, &[], || harnesses.publish_codex(root));
+        let cursor = (!options.strict_external)
+            .then(|| crate::launch::cursor::Overlay::install(None, &builder.state, workspace))
+            .transpose()?;
+        let digest = super::provenance::full_materialization(
+            &builder.home, &builder.state, definition, workspace, root, mode,
+        ).map_err(rejected)?;
+        let materialized = serde_json::to_string(&super::provenance::Materialized { digest })
+            .map_err(|error| rejected(error.to_string()))?;
+        let name = format!("materialized-{}.json", builder.component);
+        let published = publication::publish_generation(&builder, root, &[(&name, &materialized)], || {
+            harnesses.publish_codex(root)
+        });
         if published.is_ok() || referenced() {
             harnesses.retain_grok();
+            if let Some(cursor) = cursor {
+                cursor.commit()?;
+            }
         }
         published
     })();
@@ -135,17 +146,23 @@ pub(super) fn stage_mode(
     authored_workspace: &Path,
     manifest: Option<&[u8]>,
     lock: &[u8],
+    ejected_files: &BTreeSet<PathBuf>,
 ) -> Result<StagedHarnesses, Error> {
-    let authored = super::authored::Skills::read(pm, authored_workspace)?;
+    let authored_root = authored_workspace.join(super::authored::SKILLS);
+    let authored = super::authored::Tree::read(pm, authored_root.clone())?;
+    let codex = crate::launch::codex::LaunchHome::reserve(
+        stage.definition, stage.mode, stage.state,
+        &crate::launch::user_home()?.join(".codex"), stage.agentpack,
+    )?;
     let scratch =
         tempfile::tempdir_in(stage.root).map_err(|error| super::io_error(stage.root, error))?;
     let overlay = scratch.path().join("skills-overlay");
     let mut servers = std::collections::BTreeMap::new();
     render_packages(
         stage.definition,
-        stage.workspace,
+        authored_workspace,
         stage.mode,
-        Output::ModeOverlay(&overlay),
+        Output::ModeOverlay(&overlay, stage.root, codex.root()),
         pm,
         None,
         manifest,
@@ -160,22 +177,32 @@ pub(super) fn stage_mode(
         project.as_ref().and_then(|manifest| manifest.modes.get(stage.mode)),
     );
     let project_mcp = project.as_ref().and_then(|manifest| manifest.mcp.as_ref());
-    if let Some(mcp) = project_mcp.filter(|_| selected.all()) {
-        crate::cli::definition::mcp::manifest_entries(&mut servers, mcp);
-    }
-    let mcp = crate::launch::mcp::bindings::apply(stage.agentpack, stage.state, servers, project_mcp)?;
-    let harnesses = stage.write(pm, &overlay, mcp.as_ref(), |root, companions| {
-        super::claude::write_companions(root, Some(companions)).map_err(super::super::launch_error)
-    })?;
-    drop(scratch);
-    if let Some(authored) = &authored {
-        if selected.all() {
-            let (_, claude) = harnesses.roots.iter()
-                .find(|(target, _)| *target == "claude")
-                .unwrap();
-            authored.write(claude, authored_workspace != stage.workspace)?;
+    crate::cli::definition::mcp::merge_project(&mut servers, authored_workspace, project_mcp.unwrap_or(&serde_json::Value::Null));
+    servers.retain(|name, _| selected.allows("mcp:", name));
+    let mut trees = super::mcp::Trees::new(stage.root);
+    if !servers.is_empty() {
+        let lock = read_lock(pm, Some(lock))?;
+        for (name, entry) in &mut servers {
+            if let Some(server) =
+                super::mcp::pin(name, &entry.server, &lock.mcp_servers, Some(&mut trees))?
+            {
+                entry.server = server;
+            }
         }
     }
+    let mcp = crate::launch::mcp::bindings::apply(stage.agentpack, stage.state, servers, project_mcp)?;
+    let harnesses = stage.write(pm, &overlay, mcp.as_ref(), codex, |root, companions| {
+        super::claude::write_companions(root, Some(companions)).map_err(super::super::launch_error)
+    })?;
+    trees.write()?;
+    drop(scratch);
+    let (_, claude) = harnesses.roots.iter()
+        .find(|(target, _)| *target == "claude")
+        .unwrap();
+    if let Some(authored) = &authored {
+        authored.write(claude, selected, authored_workspace != stage.workspace, ejected_files)?;
+    }
+    super::authored::write_named(pm, stage.workspace, claude, selected, "claude")?;
     let project_agents = if stage.definition == stage.workspace {
         authored_workspace
     } else {
@@ -190,7 +217,8 @@ pub(super) fn stage_mode(
             .iter()
             .map(|(target, path)| (*target, path.as_path())),
     )?;
-    super::authored::validate(authored.as_ref(), pm, authored_workspace)?;
+    super::check_dot_agents(authored_workspace)?;
+    super::authored::validate_input(authored.as_ref(), pm, &authored_root)?;
     Ok(harnesses)
 }
 

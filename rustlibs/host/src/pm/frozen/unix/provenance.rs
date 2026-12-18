@@ -2,9 +2,9 @@ use super::{document, input_flags, Manifest, ModeDefinition};
 use rustix::fs::{openat, Mode, OFlags, CWD};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::fs::{self, File, Metadata};
+use std::fs::{self, File, FileType, Metadata};
 use std::io::{self, Read};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 const MISSING: &str = "__missing__";
@@ -127,6 +127,15 @@ pub(crate) fn fingerprints_for(
     inherited: &[PathBuf],
 ) -> Result<(String, String), &'static str> {
     let base = staged_base(home, state, definition, workspace, stage, mode, target)?;
+    if target == "opencode" {
+        let (native, inherited) = crate::launch::opencode::inputs::fingerprint(workspace)
+            .map_err(|_| "cannot fingerprint OpenCode configuration")?;
+        let staged = hex(&with_target_input(base, target, &native).finalize());
+        let ambient = ambient(workspace, target, &inherited)
+            .map_err(|_| "cannot fingerprint workspace configuration")?;
+        let materialized = materialization_digest(&staged, &ambient)?;
+        return Ok((launch_overlay_digest(staged), materialized));
+    }
     let staged = launch_digest(base.clone(), target, inherited)?;
     let (portable_staged, inherited) = match target {
         "codex" => (hex(&base.finalize()), inherited.get(..2).ok_or("missing Codex inputs")?),
@@ -139,14 +148,48 @@ pub(crate) fn fingerprints_for(
     };
     let ambient = ambient(workspace, target, inherited)
         .map_err(|_| "cannot fingerprint workspace configuration")?;
-    let attribution = env_string("AGENTPACK_KEEP_ATTRIBUTION")?;
-    let materialized = format!(
-        "sha256:{}",
-        hex(&Sha256::digest(format!(
-            "{portable_staged}\0ambient\0{ambient}\0attribution\0{attribution}"
-        )))
-    );
+    let materialized = materialization_digest(&portable_staged, &ambient)?;
     Ok((launch_overlay_digest(staged), materialized))
+}
+
+pub(crate) fn full_materialization(
+    home: &Path,
+    state: &Path,
+    definition: &Path,
+    workspace: &Path,
+    stage: &Path,
+    mode: &str,
+) -> Result<String, &'static str> {
+    let base = staged_base(home, state, definition, workspace, stage, mode, "__none__")?;
+    let inputs = |target| crate::launch::config_inputs(workspace, target)
+        .map_err(|_| "cannot fingerprint harness configuration");
+    let cursor = inputs("cursor")?;
+    let codex = inputs("codex")?;
+    let omp = inputs("omp")?;
+    let (opencode_digest, opencode_paths) = crate::launch::opencode::inputs::fingerprint(workspace)
+        .map_err(|_| "cannot fingerprint OpenCode configuration")?;
+    let cursor_digest = fingerprint_files(&cursor[2..3])
+        .map_err(|_| "cannot fingerprint Cursor configuration")?;
+    let omp_digest = fingerprint_files(&omp)
+        .map_err(|_| "cannot fingerprint OMP configuration")?;
+    let base = with_target_input(base, "cursor", &cursor_digest);
+    let base = with_target_input(base, "omp", &omp_digest);
+    let staged = hex(&with_target_input(base, "opencode", &opencode_digest).finalize());
+    let mut inherited = cursor[..3].to_vec();
+    inherited.extend_from_slice(&codex[..2]);
+    inherited.extend(opencode_paths);
+    inherited.extend(inputs("grok")?);
+    inherited.extend(inputs("agy")?);
+    inherited.extend(omp);
+    let ambient = ambient(workspace, "", &inherited)
+        .map_err(|_| "cannot fingerprint workspace configuration")?;
+    materialization_digest(&staged, &ambient)
+}
+
+fn materialization_digest(staged: &str, ambient: &str) -> Result<String, &'static str> {
+    let attribution = env_string("AGENTPACK_KEEP_ATTRIBUTION")?;
+    let digest = Sha256::digest(format!("{staged}\0ambient\0{ambient}\0attribution\0{attribution}"));
+    Ok(format!("sha256:{}", hex(&digest)))
 }
 
 pub(super) fn staged_for(
@@ -160,6 +203,11 @@ pub(super) fn staged_for(
     inherited: &[PathBuf],
 ) -> Result<String, &'static str> {
     let base = staged_base(home, state, definition, workspace, stage, mode, target)?;
+    if target == "opencode" {
+        let (native, _) = crate::launch::opencode::inputs::fingerprint(workspace)
+            .map_err(|_| "cannot fingerprint OpenCode configuration")?;
+        return Ok(launch_overlay_digest(hex(&with_target_input(base, target, &native).finalize())));
+    }
     launch_digest(base, target, inherited).map(launch_overlay_digest)
 }
 
@@ -172,17 +220,21 @@ fn launch_overlay_digest(staged: String) -> String {
 }
 
 fn launch_digest(base: Sha256, target: &str, inherited: &[PathBuf]) -> Result<String, &'static str> {
-    if matches!(target, "omp" | "codex" | "cursor" | "grok" | "opencode") {
+    if matches!(target, "omp" | "codex" | "cursor" | "grok") {
         target_digest(base, target, inherited)
     } else {
         Ok(hex(&base.finalize()))
     }
 }
 
-fn target_digest(mut base: Sha256, target: &str, files: &[PathBuf]) -> Result<String, &'static str> {
+fn target_digest(base: Sha256, target: &str, files: &[PathBuf]) -> Result<String, &'static str> {
     let digest = fingerprint_files(files).map_err(|_| "cannot fingerprint harness configuration")?;
+    Ok(hex(&with_target_input(base, target, &digest).finalize()))
+}
+
+fn with_target_input(mut base: Sha256, target: &str, digest: &str) -> Sha256 {
     base.update(format!("\0{target}\0{digest}"));
-    Ok(hex(&base.finalize()))
+    base
 }
 
 fn staged_base(
@@ -243,7 +295,7 @@ fn env_string(name: &str) -> Result<String, &'static str> {
         .map_err(|_| "non-UTF-8 staging environment")
 }
 
-fn mode_input(
+pub(crate) fn mode_input(
     definition: &Path,
     manifest: Option<&[u8]>,
     mode: &str,
@@ -291,7 +343,7 @@ fn mode_input(
     ))
 }
 
-fn dot_agents(root: &Path) -> io::Result<String> {
+pub(super) fn dot_agents(root: &Path) -> io::Result<String> {
     fn collect(root: &Path, path: &Path, files: &mut Vec<(PathBuf, u64)>) -> io::Result<()> {
         for entry in fs::read_dir(path)? {
             let entry = entry?;
@@ -343,6 +395,38 @@ fn dot_agents(root: &Path) -> io::Result<String> {
 }
 
 fn ambient(workspace: &Path, target: &str, inherited: &[PathBuf]) -> io::Result<String> {
+    let (home, mut roots) = workspace_config(workspace)?;
+    if matches!(target, "" | "claude") {
+        roots.extend([
+            home.join(".claude.json"),
+            home.join(".claude/settings.json"),
+        ]);
+    }
+    roots.extend_from_slice(inherited);
+    fingerprint_files(&roots)
+}
+
+pub(crate) fn preflight_workspace(workspace: &Path, target: &str) -> Result<String, String> {
+    let (home, mut roots) = workspace_config(workspace).map_err(|error| error.to_string())?;
+    roots.extend([workspace.join(".codex/skills"), workspace.join(".opencode/skills")]);
+    let inherited = match target {
+        "claude" => vec![home.join(".claude.json"), home.join(".claude/settings.json")],
+        "opencode" => crate::launch::opencode::inputs::fingerprint(workspace)?.1,
+        _ => {
+            let mut paths = crate::launch::config_inputs(workspace, target)?;
+            match target {
+                "codex" => paths.truncate(2),
+                "cursor" => paths.truncate(3),
+                _ => {}
+            }
+            paths
+        }
+    };
+    roots.extend(inherited);
+    fingerprint_files(&roots).map_err(|error| error.to_string())
+}
+
+fn workspace_config(workspace: &Path) -> io::Result<(PathBuf, Vec<PathBuf>)> {
     let home = PathBuf::from(
         std::env::var_os("HOME")
             .filter(|value| !value.is_empty())
@@ -375,14 +459,7 @@ fn ambient(workspace: &Path, target: &str, inherited: &[PathBuf]) -> io::Result<
             roots.push(workspace.join(directory).join(name));
         }
     }
-    if target == "claude" {
-        roots.extend([
-            home.join(".claude.json"),
-            home.join(".claude/settings.json"),
-        ]);
-    }
-    roots.extend_from_slice(inherited);
-    fingerprint_files(&roots)
+    Ok((home, roots))
 }
 
 pub(crate) fn fingerprint_files(roots: &[PathBuf]) -> io::Result<String> {
@@ -452,14 +529,18 @@ fn visit(
     }
 }
 
-pub(super) fn go_mode(info: &Metadata) -> String {
-    let mut mode = String::new();
-    if info.is_dir() {
-        mode.push('d');
-    }
-    if info.is_symlink() {
-        mode.push('L');
-    }
+pub(crate) fn go_file_kind(kind: FileType) -> &'static str {
+    if kind.is_dir() { "d" }
+    else if kind.is_symlink() { "L" }
+    else if kind.is_fifo() { "p" }
+    else if kind.is_socket() { "S" }
+    else if kind.is_char_device() { "Dc" }
+    else if kind.is_block_device() { "D" }
+    else { "" }
+}
+
+pub(crate) fn go_mode(info: &Metadata) -> String {
+    let mut mode = go_file_kind(info.file_type()).to_owned();
     for (bit, flag) in [(0o4000, 'u'), (0o2000, 'g'), (0o1000, 't')] {
         if info.mode() & bit != 0 {
             mode.push(flag);
@@ -491,7 +572,7 @@ fn unsupported_path() -> io::Error {
     io::Error::other("unsupported configuration input")
 }
 
-fn regular(path: &Path, nofollow: bool) -> io::Result<File> {
+pub(crate) fn regular(path: &Path, nofollow: bool) -> io::Result<File> {
     let flags = if nofollow {
         input_flags()
     } else {
@@ -515,6 +596,6 @@ fn hash_file(file: &mut File, hash: &mut Sha256) -> io::Result<()> {
     }
 }
 
-pub(super) fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }

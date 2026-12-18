@@ -97,13 +97,14 @@ pub(super) fn json_text(value: &impl Serialize, pretty: bool) -> Result<String, 
 fn text<'a>(item: &'a Value, key: &str) -> &'a str {
     item[key].as_str().unwrap_or_default()
 }
+pub(super) const NO_RECEIPT: &str = "no successful current-format probe receipt; run probe";
+
 pub(super) fn load(workspace: &Path, id: &str) -> Result<Value, String> {
     let root = state_dir(&home()?, workspace).join("probe-receipts");
-    let missing = "no successful current-format probe receipt; run probe";
     if id == "latest" {
         let entries = match fs::read_dir(root) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(missing.into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(NO_RECEIPT.into()),
             Err(error) => return Err(io_detail(&error)),
         };
         let mut entries = entries
@@ -128,7 +129,7 @@ pub(super) fn load(workspace: &Path, id: &str) -> Result<Value, String> {
         }
         return latest
             .map(|(_, receipt)| receipt)
-            .ok_or_else(|| missing.into());
+            .ok_or_else(|| NO_RECEIPT.into());
     }
     let named = Path::new(id);
     let path = if named.is_absolute() || named.is_file() {
@@ -236,7 +237,7 @@ fn items<'a>(value: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
     value[key].as_array().into_iter().flatten()
 }
 
-fn completed(value: &Value) -> bool {
+pub(super) fn completed(value: &Value) -> bool {
     value["termination"]["status"] == "completed"
         && value["termination"]["native_exit_code"]
             .as_i64()

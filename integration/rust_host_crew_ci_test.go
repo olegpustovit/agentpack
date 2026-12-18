@@ -2,12 +2,14 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -31,6 +33,12 @@ func TestRustCrewCIWakeGoParity(t *testing.T) {
 	var health atomic.Value
 	health.Store("in_progress")
 	var unauthorized atomic.Int32
+	type ciCheck struct {
+		Path     string          `json:"path"`
+		Response json.RawMessage `json:"response"`
+	}
+	goChecks := make(chan ciCheck, 4)
+	var recordingGo atomic.Bool
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+token || r.URL.Path != "/repos/Owner/repo/commits/refs%2Fheads%2Fmain/check-runs" && r.URL.RawPath != "/repos/Owner/repo/commits/refs%2Fheads%2Fmain/check-runs" {
 			unauthorized.Add(1)
@@ -41,7 +49,15 @@ func TestRustCrewCIWakeGoParity(t *testing.T) {
 		if health.Load() == "in_progress" {
 			status, conclusion = "in_progress", ""
 		}
-		fmt.Fprintf(w, `{"check_runs":[{"status":"completed","conclusion":"success"},{"status":%q,"conclusion":%q}]}`, status, conclusion)
+		body := fmt.Sprintf(`{"check_runs":[{"status":"completed","conclusion":"success"},{"status":%q,"conclusion":%q}]}`, status, conclusion)
+		if recordingGo.Load() {
+			select {
+			case goChecks <- ciCheck{r.URL.RequestURI(), json.RawMessage(body)}:
+			default:
+				t.Error("too many GitHub checks for the recording")
+			}
+		}
+		fmt.Fprint(w, body)
 	}))
 	t.Cleanup(github.Close)
 
@@ -50,25 +66,41 @@ func TestRustCrewCIWakeGoParity(t *testing.T) {
 	t.Setenv("AGENTPACK_GITHUB_API_URL", github.URL)
 	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
 	seedCrewThreadWrites(t, goHome, "fixture-ci")
-	now := time.Now().UnixMilli()
-	execCrew(t, goHome,
+	const past, future int64 = 1700000000000, 9000000000000
+	seed := []string{
 		`UPDATE crew_threads SET node_id='fixture-ci',spec=json_set(spec,'$.archived_at',0) WHERE id='legacy'`,
 		`UPDATE crew_agents SET spec=json_set(spec,'$.retired_at',0) WHERE id='lead'`,
 		`INSERT INTO git_identities(id,account,label,secret) VALUES('fixture-identity','owner@example.com','Fixture','{"gh_token":"fixture-github-token"}')`,
 		`INSERT INTO git_identity_defaults(account,identity_id) VALUES('owner@example.com','fixture-identity')`,
 		`INSERT INTO sessions(id,node_id,transport,owner_email,started_by,project_key,directory,last_used) VALUES('session-ci-checkout','fixture-ci','acp','owner@example.com','{"incarnation":"owner-fixture"}','github.com/owner/repo','/fixture/repo',1)`,
 		fmt.Sprintf(`INSERT INTO crew_wakes(id,account,thread_id,agent_id,spec) VALUES('ci','owner-fixture','legacy','lead',
-			'{"schedule_key":"key-ci","id":"ci","agent_id":"lead","thread_id":"legacy","name":"CI","kind":"ci","spec":{"time":"","tz":"","project_key":"github.com/owner/repo","repo":"Owner/repo","branch":"main"},"enabled":true,"next_due":%d,"expires_at":%d,"rev":1}')`, now-1, now+86_400_000))
+			'{"schedule_key":"key-ci","id":"ci","agent_id":"lead","thread_id":"legacy","name":"CI","kind":"ci","spec":{"time":"","tz":"","project_key":"github.com/owner/repo","repo":"Owner/repo","branch":"main"},"enabled":true,"next_due":%d,"expires_at":%d,"rev":1}')`, past, future),
+	}
+	execCrew(t, goHome, seed...)
 	if err := os.Mkdir(rustHome, 0700); err != nil {
 		t.Fatal(err)
 	}
 	copyParityFile(t, filepath.Join(goHome, "state.db"), filepath.Join(rustHome, "state.db"), 0600)
 	goStore, rustStore := openCrewThreadStore(t, goHome), openCrewThreadStore(t, rustHome)
 
+	record := goParityFixtureDir(t) != ""
+	const projection = `SELECT json_array(json_extract(runtime,'$.ci_state'),coalesce(json_extract(runtime,'$.last_slot'),''),json_extract(runtime,'$.next_due')>strftime('%s','now')*1000,
+		(SELECT json_group_array(json_array(r.slot,t.id<>'')) FROM crew_wake_runs r JOIN crew_items i ON i.kind='wake' AND json_extract(i.body,'$.wake_id')=r.wake_id AND json_extract(i.body,'$.slot')=r.slot JOIN crew_turns t ON t.id=i.op_id WHERE r.wake_id='ci')) FROM crew_wakes WHERE id='ci'`
+	read := func() json.RawMessage {
+		t.Helper()
+		var state string
+		if err := goStore.Reader.QueryRow(projection).Scan(&state); err != nil {
+			t.Fatal(err)
+		}
+		return json.RawMessage(state)
+	}
 	// Go's scheduler, with the token its gateway would resolve for this project.
 	runGo := func() {
 		t.Helper()
 		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		recordingGo.Store(record)
+		defer recordingGo.Store(false)
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
@@ -85,12 +117,13 @@ func TestRustCrewCIWakeGoParity(t *testing.T) {
 	rust, _, _ := startManagedRust(t, installBrowserParity(t, root, host, library), rustHome)
 	waitWake(t, rustStore, func(w state.CrewWake) bool { return w.NextDue > time.Now().UnixMilli() })
 	compareCIWakes(t, goStore, rustStore, "pending")
+	initial := read()
 
 	// The checks fail. Both runs are due again; only a wake edit wakes the Rust scheduler early.
 	health.Store("failed")
-	due := time.Now().UnixMilli() - 1
+	update := fmt.Sprintf("UPDATE crew_wakes SET runtime=json_set(runtime,'$.next_due',%d) WHERE id='ci'", past+1)
 	for _, store := range []*state.Store{goStore, rustStore} {
-		if _, err := store.DB.Exec("UPDATE crew_wakes SET runtime=json_set(runtime,'$.next_due',?) WHERE id='ci'", due); err != nil {
+		if _, err := store.DB.Exec(update); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -113,6 +146,16 @@ func TestRustCrewCIWakeGoParity(t *testing.T) {
 	compareCIWakes(t, goStore, rustStore, "failed")
 	if unauthorized.Load() != 0 {
 		t.Fatalf("GitHub received %d requests without the project token", unauthorized.Load())
+	}
+	if record {
+		if len(goChecks) != 2 {
+			t.Fatalf("expected two recorded CI polls, got %d", len(goChecks))
+		}
+		for i, query := range seed {
+			seed[i] = strings.ReplaceAll(query, token, "$GITHUB_TOKEN")
+		}
+		recordGoParity(t, "ci.json", map[string]any{"sql": append(append([]string(nil), crewThreadFixtureSQL...), seed...),
+			"update": update, "query": projection, "states": []json.RawMessage{initial, read()}, "checks": []ciCheck{<-goChecks, <-goChecks}})
 	}
 }
 

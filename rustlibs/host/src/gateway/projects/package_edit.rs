@@ -32,7 +32,9 @@ pub(in crate::gateway) fn install(
         return Err((404, "404 page not found"));
     }
     let change = edit(
-        g,
+        g.db,
+        g.archive.home,
+        &g.events,
         &input.directory,
         "add",
         &[input.spec],
@@ -63,7 +65,7 @@ pub(in crate::gateway) fn remove(
     if input.module.trim().is_empty() {
         return Err((400, "choose a direct package dependency"));
     }
-    let change = edit(g, &input.directory, "remove", &[input.module], "", None)?;
+    let change = edit(g.db, g.archive.home, &g.events, &input.directory, "remove", &[input.module], "", None)?;
     reload(g, change, false)
         .map_err(|_| (502, "Package removed, but a session could not reload."))?;
     Ok(Response::from_data(Vec::new()).with_status_code(204))
@@ -71,7 +73,7 @@ pub(in crate::gateway) fn remove(
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct Settings {
+pub(in crate::gateway) struct Settings {
     directory: String,
     add: Vec<String>,
     servers: Vec<mcp_settings::Server>,
@@ -80,6 +82,20 @@ struct Settings {
     logins: Option<BTreeMap<String, String>>,
     plugin_logins: Option<BTreeMap<String, mcp_settings::PluginLogin>>,
     mcp_enabled: BTreeMap<String, bool>,
+    #[serde(skip)]
+    start_account: String,
+}
+
+impl Settings {
+    pub(in crate::gateway) fn for_start(servers: Vec<mcp_settings::Server>, account: String) -> Self {
+        Self {
+            servers,
+            logins: Some(BTreeMap::new()),
+            plugin_logins: Some(BTreeMap::new()),
+            start_account: account,
+            ..Self::default()
+        }
+    }
 }
 
 pub(in crate::gateway) fn settings(
@@ -116,14 +132,16 @@ pub(in crate::gateway) fn settings(
         || !urls.is_empty()
         || !plugins.is_empty())
     .then_some(&input);
-    let change = edit(g, &input.directory, "add", &input.add, "", settings)?;
+    let change = edit(g.db, g.archive.home, &g.events, &input.directory, "add", &input.add, "", settings)?;
     reload(g, change, false)
         .map_err(|_| (502, "A session could not reload. Save again to retry."))?;
     Ok(Response::from_data(Vec::new()).with_status_code(204))
 }
 
-fn edit(
-    g: &mut Gateway,
+pub(in crate::gateway) fn edit(
+    db: &mut Handle,
+    home: &Path,
+    events: &events::Hub,
     directory: &str,
     action: &str,
     specs: &[String],
@@ -134,8 +152,7 @@ fn edit(
         return Ok(None);
     }
     let workspace = checkout::canonical(Path::new(directory)).map_err(|_| FAILED)?;
-    let home = g.archive.home;
-    let node = mesh::node_id(g.db)?;
+    let node = mesh::node_id(db)?;
     let mut definition = packages::definition(home, &workspace, &node)?;
     let (repo, repo_definition) = checkout::definition(&workspace);
     let creates_definition =
@@ -163,7 +180,7 @@ fn edit(
         let checkout = repo.ok_or(FAILED)?;
         let key = checkout::key(checkout, &node).ok_or(FAILED)?;
         let root = checkout::folded_root(home, &key);
-        let state = pack::status(g.db, home, &key, checkout)?;
+        let state = pack::status(db, home, &key, checkout)?;
         if state.heads.len() > 1 || state.location == "repo" && definition == root {
             return Err((409, "Resolve the project pack state before editing"));
         }
@@ -193,20 +210,10 @@ fn edit(
         }
     }
     let original = pack::journal::Journal::from_snapshot(&definition, before)?;
-    let bindings = settings
-        .map(|settings| {
-            if !settings.logins.as_ref().unwrap().is_empty() || !settings.plugin_logins.as_ref().unwrap().is_empty() {
-                super::super::credentials::mcp::write_index(g.db, home)?;
-            }
-            mcp_bindings::prepare(
-                home,
-                &definition,
-                settings.logins.as_ref().unwrap(),
-                settings.plugin_logins.as_ref().unwrap(),
-            )
-        })
-        .transpose()?
-        .unwrap_or_default();
+    let before_mcp = settings
+        .filter(|settings| !specs.is_empty() && !settings.start_account.is_empty())
+        .map(|_| mcp_settings::project_entries(home, &workspace, &definition))
+        .transpose()?;
     for spec in specs {
         if let Err(failure) =
             crate::cli::definition::edit_dependency(home, &workspace, &definition, action, spec)
@@ -230,14 +237,38 @@ fn edit(
             return Err(failure);
         }
     }
-    let after = Snapshot::read(&definition)?;
+    let saved = (|| {
+        let after = Snapshot::read(&definition)?;
+        let mut bindings = Vec::new();
+        if let Some(settings) = settings {
+            let urls = settings.logins.as_ref().unwrap();
+            let mut plugins = settings.plugin_logins.as_ref().unwrap().clone();
+            if let Some(before) = &before_mcp {
+                plugins.extend(mcp_bindings::for_started_plugins(
+                    db, home, &workspace, &definition, &settings.start_account, before,
+                )?);
+            }
+            if !urls.is_empty() || !plugins.is_empty() {
+                super::super::credentials::mcp::write_index(db, home)?;
+                bindings = mcp_bindings::prepare(home, &definition, urls, &plugins)?;
+                mcp_bindings::apply(&bindings)?;
+            }
+        }
+        Ok((after, bindings))
+    })();
+    let (after, bindings) = match saved {
+        Ok(saved) => saved,
+        Err(failure) => {
+            original.restore()?;
+            return Err(failure);
+        }
+    };
     let definition_changed = after.manifest != original.manifest || after.lock != original.lock;
-    if let Err(failure) = mcp_bindings::apply(&bindings) {
-        original.restore()?;
-        return Err(failure);
-    }
     if let Some(first) = initial {
-        first.publish().map_err(|_| FAILED)?;
+        if first.publish().is_err() {
+            mcp_bindings::restore(&bindings)?;
+            return Err(FAILED);
+        }
     } else if let Some((checkout, key, root, id, _guard)) =
         mirror.filter(|_| definition_changed && after.manifest.is_some() && after.lock.is_some())
     {
@@ -250,7 +281,7 @@ fn edit(
             },
             ..Default::default()
         };
-        let result = match capture::capture(g.db, &definition, &node, &input, None) {
+        let result = match capture::capture(db, &definition, &node, &input, None) {
             Ok(value) => value,
             Err(failure) => {
                 let binding_restore = mcp_bindings::restore(&bindings);
@@ -266,7 +297,7 @@ fn edit(
             "repo"
         };
         pack::moves::publish_mirror(
-            g.db,
+            db,
             &root,
             &snapshot,
             &result.revision.id,
@@ -275,11 +306,11 @@ fn edit(
             &result.agentpack.name,
             location,
         )?;
-        pack::bind_project(g.db, home, &root, checkout, &node, &key)?;
+        pack::bind_project(db, home, &root, checkout, &node, &key)?;
     }
     let changed = definition_changed || !bindings.is_empty();
     if changed {
-        g.events.emit(events::Message::topic("projects"));
+        events.emit(events::Message::topic("projects"));
     }
     // A previous request may have saved the definition and failed before reloading.
     Ok(Some(definition))

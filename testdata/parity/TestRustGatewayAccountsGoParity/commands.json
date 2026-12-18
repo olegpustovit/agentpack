@@ -1,0 +1,128 @@
+[
+  {
+    "args": [
+      "gateway",
+      "user"
+    ],
+    "exit_code": 0,
+    "stdout": "Manage gateway accounts offline USAGE ap gateway user [command] [--flags] COMMANDS add EMAIL Gateway user add EMAIL disable EMAIL Gateway user disable EMAIL list Gateway user list FLAGS --debug Print launch diagnostics --definition-root External directory holding agentpack.toml and pack.lock --env External environment name or path (fails if missing; no fallthrough) -h --help Help for user --mode Project-Local mode to stage --no-progress Disable progress output --project-root Legacy single root (definition+workspace when no split flags) --proxy Route Claude through the agentpack proxy -q --quiet Suppress status output --strict-external Refuse workspace overlay writes (Cursor/Agy) -v --version Print the agentpack version --workspace Checkout / agent cwd for .agents and overlays --yolo Enable unattended harness execution",
+    "fold_whitespace": true
+  },
+  {
+    "args": [
+      "gateway",
+      "user",
+      "unknown"
+    ],
+    "exit_code": 2,
+    "stdout": ""
+  },
+  {
+    "args": [
+      "gateway",
+      "whoami"
+    ],
+    "exit_code": 2,
+    "stdout": ""
+  },
+  {
+    "args": [
+      "gateway",
+      "reset-owner",
+      "unexpected"
+    ],
+    "exit_code": 2,
+    "stdout": ""
+  },
+  {
+    "args": [
+      "gateway",
+      "status",
+      "unexpected"
+    ],
+    "exit_code": 2,
+    "stdout": ""
+  },
+  {
+    "args": [
+      "gateway",
+      "restart",
+      "unexpected"
+    ],
+    "exit_code": 2,
+    "stdout": ""
+  },
+  {
+    "args": [
+      "gateway",
+      "desktop-enable",
+      "unexpected"
+    ],
+    "exit_code": 2,
+    "stdout": ""
+  },
+  {
+    "args": [
+      "gateway",
+      "whoami",
+      "Member@Example.com"
+    ],
+    "exit_code": 0,
+    "stdout": "Local gateway actions now use Member@Example.com\n"
+  },
+  {
+    "args": [
+      "gateway",
+      "whoami",
+      "disabled@example.com"
+    ],
+    "exit_code": 1,
+    "stdout": ""
+  },
+  {
+    "args": [
+      "gateway",
+      "whoami",
+      "missing@example.com"
+    ],
+    "exit_code": 1,
+    "stdout": ""
+  },
+  {
+    "args": [
+      "gateway",
+      "reset-owner"
+    ],
+    "exit_code": 1,
+    "stdout": "",
+    "stderr_contains": [
+      "Type reset to remove every gateway account and revoke all logins:"
+    ],
+    "stdin": "cancel\n"
+  },
+  {
+    "args": [
+      "gateway",
+      "reset-owner"
+    ],
+    "exit_code": 1,
+    "stdout": "",
+    "stderr_contains": [
+      "Type reset to remove every gateway account and revoke all logins:"
+    ],
+    "stdin": "reset"
+  },
+  {
+    "args": [
+      "gateway",
+      "reset-owner"
+    ],
+    "exit_code": 0,
+    "stdout": "Owner reset. Open the gateway to claim it again.\n",
+    "stderr_contains": [
+      "Type reset to remove every gateway account and revoke all logins:"
+    ],
+    "state": "check-binding",
+    "stdin": "reset\n"
+  }
+]

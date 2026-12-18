@@ -9,7 +9,7 @@ use crate::libraries::Handle;
 use crate::pm::frozen::launch_error;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -278,6 +278,7 @@ fn prepare(
                 .map_or(workspace.as_path(), FutureSkills::workspace),
             Some(proposed.manifest),
             proposed.lock,
+            &BTreeSet::new(),
         )?);
         candidate.inventory = super::required_document(&candidate.root.join(".staged.json"))?;
         candidate.digest = format!(

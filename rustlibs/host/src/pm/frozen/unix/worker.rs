@@ -90,7 +90,7 @@ fn selected(
     definition: &Path,
     workspace: &Path,
     mode: &str,
-    target: &str,
+    _target: &str,
 ) -> Result<SelectedEnvironment, Error> {
     let mut pm = staging_pm()?;
     let (home, _, _) = generation::locations(definition)?;
@@ -102,18 +102,13 @@ fn selected(
         .as_deref()
         .map(|bytes| decode_manifest(&mut pm, bytes, definition))
         .transpose()?;
-    let effective = staging_profile(
-        workspace,
-        manifest.as_ref(),
-        &lock,
-        mode,
-        super::supports_direct_mcp(target),
-    )?;
+    let effective = staging_profile(workspace, manifest.as_ref(), &lock, mode, true)?;
     let mut hash = Sha256::new();
     let mut items = BTreeSet::new();
     lock.packages
         .sort_by(|left, right| left.module.cmp(&right.module));
     let disabled = &lock.config.disabled_plugins;
+    let mut servers = BTreeMap::new();
     for package in &lock.packages {
         validate_cache_key(package)?;
         let root = home.join("cache").join(&package.cache_key);
@@ -121,13 +116,17 @@ fn selected(
             .map_err(|error| io_error(&root, error.into()))?;
         verify(&mut pm, &root, &package.content_hash)?;
         let is_plugin = package.kind == "plugin";
-        if !effective.allows_package(&package.module)
+        if !effective.allows("package:", &package.module)
             || is_plugin
                 && disabled
                     .iter()
                     .any(|key| key == &package.cache_key || key == &package.cache_key[..16])
         {
             continue;
+        }
+        if is_plugin {
+            let entries = servers.entry(&package.cache_key).or_default();
+            crate::cli::definition::mcp::plugin_entries(entries, &root, &package.module);
         }
         let mut files = list_files(&mut pm, &root)?;
         files.sort_by(|a, b| {
@@ -138,13 +137,10 @@ fn selected(
         for path in files {
             let virtual_path = path.to_str().unwrap();
             if plugin::MANIFESTS.contains(&virtual_path) {
-                plugin::check_manifest(&root.join(&path), virtual_path, &package.module)?;
+                plugin::check_manifest_fields(&root.join(&path), virtual_path, &package.module, true, false)?;
                 continue;
             }
             if matches!(virtual_path, "mcp.json" | ".mcp.json") {
-                if is_plugin {
-                    return Err(unsupported("plugin MCP identity"));
-                }
                 continue;
             }
             if is_plugin
@@ -165,45 +161,40 @@ fn selected(
             hash_record(&mut hash, &file)?;
         }
     }
-    if effective.all() {
-        if let Some(authored) = super::authored::Skills::read(&mut pm, workspace)? {
-            for path in &authored.files {
-                let relative = format!("skills/{}", path.to_str().unwrap());
-                let file = SelectedFile::read(authored.open(path)?, ".agents", "", &relative)
-                    .map_err(|error| io_error(&workspace.join(".agents").join(&relative), error))?;
-                if let Some(item) = file.item() {
-                    items.insert(item);
-                }
-                hash_record(&mut hash, &file)?;
+    if let Some(authored) = super::authored::Tree::read(&mut pm, workspace.join(super::authored::SKILLS))? {
+        for path in authored.files.iter().filter(|path| effective.allows_authored_skill(path)) {
+            let relative = format!("skills/{}", path.to_str().unwrap());
+            let file = SelectedFile::read(authored.open(path)?, ".agents", "", &relative)
+                .map_err(|error| io_error(&workspace.join(".agents").join(&relative), error))?;
+            if let Some(item) = file.item() {
+                items.insert(item);
             }
-            authored.validate(&mut pm)?;
+            hash_record(&mut hash, &file)?;
         }
-        if let Some(mcp) = manifest.as_ref().and_then(|manifest| manifest.mcp.as_ref()) {
-            if let Some(servers) = mcp["servers"].as_object() {
-                for (name, server) in servers {
-                    let mut server: LocalServer = serde_json::from_value(server.clone())
-                        .map_err(|_| rejected(format!("invalid MCP server {name:?}")))?;
-                    if let Some(enabled) = mcp["enabled"][name].as_bool() {
-                        server.disabled = Some(!enabled);
-                    }
-                    #[derive(Serialize)]
-                    #[serde(rename_all = "PascalCase")]
-                    struct Record<'a> {
-                        name: &'a str,
-                        server: LocalServer,
-                        #[serde(rename = "OAuth")]
-                        oauth: (),
-                    }
-                    hash_record(
-                        &mut hash,
-                        &Record {
-                            name,
-                            server,
-                            oauth: (),
-                        },
-                    )?;
-                    items.insert(format!("MCP {name}"));
-                }
+        authored.validate(&mut pm)?;
+    }
+    let entries = servers.into_values().flatten().collect();
+    let servers = super::mcp_stage::finish(entries, workspace, manifest.as_ref(), &effective);
+    #[derive(Serialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Record<'a> {
+        name: &'a str,
+        server: SelectedServer,
+        #[serde(rename = "OAuth")]
+        oauth: Option<crate::launch::mcp::OAuth>,
+    }
+    for (name, entry) in servers {
+        let pinned = super::mcp::pin(&name, &entry.server, &lock.mcp_servers, None)?;
+        let value = pinned.unwrap_or_else(|| entry.server.clone());
+        let mut server: SelectedServer = serde_json::from_value(value)
+            .map_err(|_| rejected(format!("invalid MCP server {name:?}")))?;
+        let oauth = server.oauth.take();
+        hash_record(&mut hash, &Record { name: &name, server, oauth })?;
+        items.insert(format!("MCP {name}"));
+        for record in lock.mcp_servers.iter().filter(|record| record["name"] == name) {
+            if let Some(spec) = crate::launch::mcp::Spec::from_record(record, &entry.server)? {
+                spec.check_digest()?;
+                hash_record(&mut hash, &spec)?;
             }
         }
     }
@@ -213,11 +204,10 @@ fn selected(
     })
 }
 
-// shortcut: store the full portable server identity when staging supports remote MCP.
 #[derive(Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[derive(Default)]
-struct LocalServer {
+struct SelectedServer {
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -227,11 +217,17 @@ struct LocalServer {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     env: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     disabled: Option<bool>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     headers: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cwd: Option<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    credential: String,
+    #[serde(skip_serializing)]
+    oauth: Option<crate::launch::mcp::OAuth>,
 }
 
 #[derive(Serialize)]

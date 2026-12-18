@@ -1079,7 +1079,7 @@ func TestPreflightMCPUsesHarnessProjectionWithoutExposingValues(t *testing.T) {
 	}
 	lock := lockfile.PackLock{Packages: []lockfile.Package{{Module: "github.com/acme/plugin", Kind: lockfile.PackagePlugin, CacheKey: cacheKey, Name: "demo-plugin"}}}
 	for relative, content := range map[string]string{
-		".config/opencode/opencode.json": `{"mcp":{"lookup":{"type":"local","command":["user"],"enabled":true}}}`,
+		".config/opencode/opencode.json": `{ "mcp": { /* native lookup wins */ "lookup": {"type":"local","command":["user"],"enabled":true,},},}`,
 		".codex/config.toml":             "[mcp_servers.lookup]\ncommand = \"user\"\n",
 		".grok/config.toml":              "[plugins]\nenabled = [\"other\"]\n\n[mcp_servers.lookup]\ncommand = \"user\"\n",
 		".cursor/mcp.json":               `{"mcpServers":{"lookup":{"command":"user"}}}`,

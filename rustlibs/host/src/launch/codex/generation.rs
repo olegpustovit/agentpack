@@ -20,7 +20,25 @@ const MAX_SOCKET: usize = if cfg!(target_os = "macos") { 104 } else { 108 };
 const SOCKET: &str = "/app-server-control/app-server-control.sock";
 const LEASE: &str = "lease";
 
-pub(super) struct Home {
+pub(crate) fn lease_for_observation(
+    project: &Path,
+    mode: &str,
+    generation: &Path,
+    root: &Path,
+) -> Result<Option<LockedFile>, String> {
+    if root == generation.join("codex-home") {
+        return Ok(None);
+    }
+    if root.parent() != Some(&homes(project, mode)?) || !generation_name(root) {
+        return Err("Codex home pointer points outside its mode".into());
+    }
+    let lease = lock_file(&root.with_extension(LEASE))?;
+    lease.lock_shared().map_err(|error| error.to_string())?;
+    validate_dir(root)?;
+    Ok(Some(lease))
+}
+
+pub(crate) struct Home {
     pub root: PathBuf,
     pointer: PathBuf,
     _lease: LockedFile,

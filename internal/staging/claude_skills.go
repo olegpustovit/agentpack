@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -19,7 +20,7 @@ import (
 // skill root, propagating errors when a skill cannot be inspected.
 func ShadowingProjectSkillNames(projectRoot, root string) (map[string]struct{}, error) {
 	names := make(map[string]struct{})
-	dirs, err := shadowingProjectSkillDirs(filepath.Join(projectRoot, filepath.FromSlash(root)))
+	dirs, err := shadowingProjectSkillDirs(filepath.Join(projectRoot, filepath.FromSlash(root)), root, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -45,8 +46,8 @@ func ProjectSkillNames(projectRoot, root string) (map[string]struct{}, error) {
 
 // omitProjectSkillDuplicates removes staged skills already provided by a
 // native project skill root. Hashes distinguish identical copies from overrides.
-func omitProjectSkillDuplicates(localRoot, bundle, displayName string) error {
-	localNames, err := shadowingProjectSkillDirs(localRoot)
+func omitProjectSkillDuplicates(localRoot, bundle, displayName, relativeRoot string, ejected map[string]struct{}) error {
+	localNames, err := shadowingProjectSkillDirs(localRoot, relativeRoot, ejected)
 	if err != nil {
 		return err
 	}
@@ -88,7 +89,7 @@ func omitProjectSkillDuplicates(localRoot, bundle, displayName string) error {
 	return nil
 }
 
-func shadowingProjectSkillDirs(root string) (map[string]string, error) {
+func shadowingProjectSkillDirs(root, relativeRoot string, ejected map[string]struct{}) (map[string]string, error) {
 	dirs := make(map[string]string)
 	entries, err := os.ReadDir(root)
 	if os.IsNotExist(err) {
@@ -99,6 +100,9 @@ func shadowingProjectSkillDirs(root string) (map[string]string, error) {
 	}
 	for _, entry := range entries {
 		if !entry.IsDir() {
+			continue
+		}
+		if _, exported := ejected[path.Join(relativeRoot, entry.Name(), "SKILL.md")]; exported {
 			continue
 		}
 		info, err := os.Stat(filepath.Join(root, entry.Name(), "SKILL.md"))

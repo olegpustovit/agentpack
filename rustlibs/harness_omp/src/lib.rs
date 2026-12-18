@@ -18,6 +18,8 @@ const OP_LOGIN: u32 = 8;
 const OP_ACCOUNT: u32 = 9;
 const OP_STAGE_COMPANION: u32 = 10;
 const OP_STAGE_MCP: u32 = 11;
+const OP_STAGE_REMOTE_MCP: u32 = 12;
+const OP_STAGE_HOOK: u32 = 13;
 const CAP_LAUNCH: u64 = 1;
 const CAP_LOGIN: u64 = 1 << 1;
 const CAP_ACCOUNT: u64 = 1 << 2;
@@ -38,9 +40,10 @@ pub unsafe extern "C" fn libap_harness_omp_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 5;
+    info.abi_minor = 7;
     info.caps = CAP_LAUNCH | CAP_LOGIN | CAP_ACCOUNT
-        | (1 << (OP_STAGE_COMPANION - OP_LAUNCH)) | (1 << (OP_STAGE_MCP - OP_LAUNCH)) | (1 << (OP_LIMITS - OP_LAUNCH));
+        | (1 << (OP_STAGE_COMPANION - OP_LAUNCH)) | (1 << (OP_STAGE_MCP - OP_LAUNCH))
+        | (1 << (OP_STAGE_REMOTE_MCP - OP_LAUNCH)) | (1 << (OP_STAGE_HOOK - OP_LAUNCH)) | (1 << (OP_LIMITS - OP_LAUNCH));
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -151,9 +154,9 @@ pub unsafe extern "C" fn libap_harness_omp_call(
         unsafe { out.write(plan) };
         return ERR_OK;
     }
-    if op == OP_STAGE_MCP {
+    if matches!(op, OP_STAGE_MCP | OP_STAGE_REMOTE_MCP) {
         let mut config = PLAN.with(Output::take);
-        if staging::mcp(input, &mut config).is_none() {
+        if staging::mcp(input, op == OP_STAGE_REMOTE_MCP, &mut config).is_none() {
             PLAN.with(|slot| slot.recycle(config));
             return ERR_UNSUPPORTED;
         }
@@ -161,6 +164,7 @@ pub unsafe extern "C" fn libap_harness_omp_call(
         return ERR_OK;
     }
     let output: &[u8] = match (op, input) {
+        (OP_STAGE_HOOK, [event]) => staging::hook(unsafe { input_bytes(event) }),
         (1, []) => b"--plugin-dir\0--config\0--yolo",
         (2, [provider]) => {
             if login_plan(unsafe { input_bytes(provider) }) == b"invalid" {
@@ -280,8 +284,11 @@ fn warm_calls_do_not_allocate() {
         (OP_LOGIN, &[input(b"anthropic")]),
         (OP_ACCOUNT, &[]),
         (OP_STAGE_COMPANION, &[input(b"manifest")]),
+        (OP_STAGE_HOOK, &[input(b"script")]),
+        (OP_STAGE_HOOK, &[input(b"PreToolUse")]),
         (OP_STAGE_COMPANION, &[input(b"attribution")]),
         (OP_STAGE_MCP, &[input(br#""fixture""#), input(b""), input(br#""tool""#), input(br#""/fixture""#), input(b"false"), input(b""), input(br#""stdio""#)]),
+        (OP_STAGE_REMOTE_MCP, &[input(br#""fixture""#), input(b""), input(b""), input(b""), input(b"false"), input(b""), input(br#"{"X-Fixture":"value"}"#), input(br#"{"clientId":"fixture"}"#), input(br#""http""#), input(br#""http://127.0.0.1:1/mcp""#)]),
         (OP_LAUNCH, &[input(b"code-acp-with-task"), input(b"/bundle"), input(b"/overlay"), input(b"true")]),
     ] {
         let call = || {

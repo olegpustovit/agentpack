@@ -1,0 +1,690 @@
+[
+  {
+    "method": "POST",
+    "path": "/",
+    "request": {
+      "Origin": "$ORIGIN"
+    },
+    "status": 405,
+    "headers": [
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+      "nosniff",
+      "no-referrer",
+      "",
+      "text/plain; charset=utf-8",
+      "",
+      "",
+      "GET, HEAD"
+    ],
+    "body": [
+      "method not allowed\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/unknown",
+    "request": {
+      "Origin": "$ORIGIN"
+    },
+    "status": 401,
+    "headers": [
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+      "nosniff",
+      "no-referrer",
+      "no-store",
+      "text/plain; charset=utf-8",
+      "",
+      "",
+      ""
+    ],
+    "body": [
+      "login required\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/unknown",
+    "request": {
+      "Authorization": "Bearer session-invalid.test",
+      "Origin": "$ORIGIN"
+    },
+    "status": 401,
+    "headers": [
+      "",
+      "nosniff",
+      "no-referrer",
+      "no-store",
+      "application/json",
+      "",
+      "",
+      ""
+    ],
+    "body": [
+      "{\"error\":\"invalid_token\"}\n"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/agents/defaults",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 404,
+    "headers": [
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+      "nosniff",
+      "no-referrer",
+      "no-store",
+      "application/json",
+      "",
+      "",
+      ""
+    ],
+    "body": [
+      "{\"error\":\"not found\"}\n"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/agents/defaults",
+    "request": {
+      "Cookie": "agentpack_session=member",
+      "Origin": "$ORIGIN"
+    },
+    "status": 403,
+    "headers": [
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+      "nosniff",
+      "no-referrer",
+      "no-store",
+      "text/plain; charset=utf-8",
+      "",
+      "",
+      ""
+    ],
+    "body": [
+      "only the owner can change this\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 404,
+    "headers": [
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+      "nosniff",
+      "no-referrer",
+      "no-store",
+      "application/json",
+      "Accept-Encoding",
+      "",
+      ""
+    ],
+    "body": [
+      "{\"error\":\"not found\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 404,
+    "headers": [
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+      "nosniff",
+      "no-referrer",
+      "no-store",
+      "application/json",
+      "",
+      "",
+      ""
+    ],
+    "body": [
+      "{\"error\":\"not found\"}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/unknown",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 404,
+    "headers": [
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+      "nosniff",
+      "no-referrer",
+      "no-store",
+      "application/json",
+      "Accept-Encoding",
+      "",
+      ""
+    ],
+    "body": [
+      "{\"error\":\"not found\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/unknown",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 404,
+    "headers": [
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+      "nosniff",
+      "no-referrer",
+      "no-store",
+      "application/json",
+      "",
+      "",
+      ""
+    ],
+    "body": [
+      "{\"error\":\"not found\"}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/unknown/nested",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 404,
+    "headers": [
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+      "nosniff",
+      "no-referrer",
+      "no-store",
+      "application/json",
+      "Accept-Encoding",
+      "",
+      ""
+    ],
+    "body": [
+      "{\"error\":\"not found\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/unknown/nested",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 404,
+    "headers": [
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+      "nosniff",
+      "no-referrer",
+      "no-store",
+      "application/json",
+      "",
+      "",
+      ""
+    ],
+    "body": [
+      "{\"error\":\"not found\"}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/healthz",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "If-None-Match": "*",
+      "Origin": "$ORIGIN"
+    },
+    "status": 200,
+    "headers": [
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+      "nosniff",
+      "no-referrer",
+      "",
+      "application/json",
+      "",
+      "",
+      ""
+    ],
+    "body": [
+      "{\"ok\":true}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/config",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "If-None-Match": "*",
+      "Origin": "$ORIGIN"
+    },
+    "status": 200,
+    "headers": [
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+      "nosniff",
+      "no-referrer",
+      "no-store",
+      "application/json",
+      "",
+      "",
+      ""
+    ],
+    "body": null
+  },
+  {
+    "method": "GET",
+    "path": "/api/status",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "If-None-Match": "*",
+      "Origin": "$ORIGIN"
+    },
+    "status": 200,
+    "headers": [
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+      "nosniff",
+      "no-referrer",
+      "no-store",
+      "application/json",
+      "",
+      "",
+      ""
+    ],
+    "body": null
+  },
+  {
+    "method": "GET",
+    "path": "/api/agents/defaults?stream=1",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "If-None-Match": "*",
+      "Origin": "$ORIGIN"
+    },
+    "status": 200,
+    "headers": [
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+      "nosniff",
+      "no-referrer",
+      "no-store",
+      "application/json",
+      "",
+      "",
+      ""
+    ],
+    "body": [
+      "{\"agentpack_tools\":true,\"replace_subagents\":true,\"bypass_permissions\":false,\"auto_approve_helpers\":false,\"code_mode\":true,\"remote_commands\":true}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/agents/defaults",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 200,
+    "headers": [
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+      "nosniff",
+      "no-referrer",
+      "no-cache, private",
+      "application/json",
+      "Accept-Encoding",
+      "\"290c9a9f416264a2\"",
+      ""
+    ],
+    "body": [
+      "{\"agentpack_tools\":true,\"replace_subagents\":true,\"bypass_permissions\":false,\"auto_approve_helpers\":false,\"code_mode\":true,\"remote_commands\":true}\n"
+    ]
+  },
+  {
+    "method": "HEAD",
+    "path": "/api/agents/defaults",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 200,
+    "headers": [
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+      "nosniff",
+      "no-referrer",
+      "no-cache, private",
+      "application/json",
+      "Accept-Encoding",
+      "\"290c9a9f416264a2\"",
+      ""
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/agents/defaults",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "If-None-Match": "\"stale\", W/\"290c9a9f416264a2\"",
+      "Origin": "$ORIGIN"
+    },
+    "status": 304,
+    "headers": [
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+      "nosniff",
+      "no-referrer",
+      "no-cache, private",
+      "",
+      "",
+      "\"290c9a9f416264a2\"",
+      ""
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "HEAD",
+    "path": "/api/agents/defaults",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "If-None-Match": "\"290c9a9f416264a2\"",
+      "Origin": "$ORIGIN"
+    },
+    "status": 304,
+    "headers": [
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+      "nosniff",
+      "no-referrer",
+      "no-cache, private",
+      "",
+      "",
+      "\"290c9a9f416264a2\"",
+      ""
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/sessions",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 200,
+    "headers": [
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+      "nosniff",
+      "no-referrer",
+      "no-cache, private",
+      "application/json",
+      "Accept-Encoding",
+      "\"37517e5f3dc66819\"",
+      ""
+    ],
+    "body": [
+      "[]\n"
+    ]
+  },
+  {
+    "method": "HEAD",
+    "path": "/api/sessions",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 200,
+    "headers": [
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+      "nosniff",
+      "no-referrer",
+      "no-cache, private",
+      "application/json",
+      "Accept-Encoding",
+      "\"37517e5f3dc66819\"",
+      ""
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/sessions",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "If-None-Match": "\"stale\", W/\"37517e5f3dc66819\"",
+      "Origin": "$ORIGIN"
+    },
+    "status": 304,
+    "headers": [
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+      "nosniff",
+      "no-referrer",
+      "no-cache, private",
+      "",
+      "",
+      "\"37517e5f3dc66819\"",
+      ""
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "HEAD",
+    "path": "/api/sessions",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "If-None-Match": "\"37517e5f3dc66819\"",
+      "Origin": "$ORIGIN"
+    },
+    "status": 304,
+    "headers": [
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+      "nosniff",
+      "no-referrer",
+      "no-cache, private",
+      "",
+      "",
+      "\"37517e5f3dc66819\"",
+      ""
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/sessions?history=1",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 200,
+    "headers": [
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+      "nosniff",
+      "no-referrer",
+      "no-cache, private",
+      "application/json",
+      "Accept-Encoding",
+      "\"2ed2b24a8cf366b4\"",
+      ""
+    ],
+    "body": [
+      "{\"sessions\":[],\"next\":\"\"}\n"
+    ]
+  },
+  {
+    "method": "HEAD",
+    "path": "/api/sessions?history=1",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 200,
+    "headers": [
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+      "nosniff",
+      "no-referrer",
+      "no-cache, private",
+      "application/json",
+      "Accept-Encoding",
+      "\"2ed2b24a8cf366b4\"",
+      ""
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/sessions?history=1",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "If-None-Match": "\"stale\", W/\"2ed2b24a8cf366b4\"",
+      "Origin": "$ORIGIN"
+    },
+    "status": 304,
+    "headers": [
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+      "nosniff",
+      "no-referrer",
+      "no-cache, private",
+      "",
+      "",
+      "\"2ed2b24a8cf366b4\"",
+      ""
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "HEAD",
+    "path": "/api/sessions?history=1",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "If-None-Match": "\"2ed2b24a8cf366b4\"",
+      "Origin": "$ORIGIN"
+    },
+    "status": 304,
+    "headers": [
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+      "nosniff",
+      "no-referrer",
+      "no-cache, private",
+      "",
+      "",
+      "\"2ed2b24a8cf366b4\"",
+      ""
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 200,
+    "headers": [
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+      "nosniff",
+      "no-referrer",
+      "no-cache, private",
+      "application/json",
+      "Accept-Encoding",
+      "\"0d6fac198261ed47\"",
+      ""
+    ],
+    "body": [
+      "{\"threads\":[]}\n"
+    ]
+  },
+  {
+    "method": "HEAD",
+    "path": "/api/crew/threads",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 200,
+    "headers": [
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+      "nosniff",
+      "no-referrer",
+      "no-cache, private",
+      "application/json",
+      "Accept-Encoding",
+      "\"0d6fac198261ed47\"",
+      ""
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "If-None-Match": "\"stale\", W/\"0d6fac198261ed47\"",
+      "Origin": "$ORIGIN"
+    },
+    "status": 304,
+    "headers": [
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+      "nosniff",
+      "no-referrer",
+      "no-cache, private",
+      "",
+      "",
+      "\"0d6fac198261ed47\"",
+      ""
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "HEAD",
+    "path": "/api/crew/threads",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "If-None-Match": "\"0d6fac198261ed47\"",
+      "Origin": "$ORIGIN"
+    },
+    "status": 304,
+    "headers": [
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+      "nosniff",
+      "no-referrer",
+      "no-cache, private",
+      "",
+      "",
+      "\"0d6fac198261ed47\"",
+      ""
+    ],
+    "body": [
+      ""
+    ]
+  }
+]

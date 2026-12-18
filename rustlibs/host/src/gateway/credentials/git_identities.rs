@@ -583,7 +583,10 @@ fn require_git_owner(db: &mut Handle, call: &Call) -> Result<String, Failure> {
     Ok(acct.email)
 }
 
-fn load_identities(db: &mut Handle, account: &str) -> Result<Vec<GitIdentityRow>, Failure> {
+pub(in crate::gateway) fn load_identities(
+    db: &mut Handle,
+    account: &str,
+) -> Result<Vec<GitIdentityRow>, Failure> {
     let mut rows = Vec::new();
     bound_rows(
         db,
@@ -609,7 +612,7 @@ fn load_identities(db: &mut Handle, account: &str) -> Result<Vec<GitIdentityRow>
     Ok(rows)
 }
 
-fn load_identity(
+pub(in crate::gateway) fn load_identity(
     db: &mut Handle,
     account: &str,
     id: &str,

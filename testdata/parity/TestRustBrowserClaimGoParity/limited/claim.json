@@ -1,0 +1,228 @@
+{
+  "epoch_increase_ms": 3600000,
+  "joining": false,
+  "legacy": true,
+  "legacy_password": "legacy fixture password",
+  "steps": [
+    {
+      "method": "GET",
+      "path": "/api/claim",
+      "status": 403,
+      "headers": [
+        "no-store",
+        "false"
+      ],
+      "body": [
+        "unclaimed\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/claim",
+      "input": "{\"email\":\"  Owner@Example.COM  \",\"password\":\"fresh fixture password\",\"current_password\":\"legacy fixture password\"}",
+      "status": 403,
+      "headers": [
+        "no-store",
+        "false"
+      ],
+      "body": [
+        "origin required\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/claim",
+      "request": {
+        "Origin": "https://elsewhere.example"
+      },
+      "input": "{\"email\":\"  Owner@Example.COM  \",\"password\":\"fresh fixture password\",\"current_password\":\"legacy fixture password\"}",
+      "status": 403,
+      "headers": [
+        "no-store",
+        "false"
+      ],
+      "body": [
+        "cross-origin access refused\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/claim",
+      "request": {
+        "Host": "rebind.example",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"email\":\"  Owner@Example.COM  \",\"password\":\"fresh fixture password\",\"current_password\":\"legacy fixture password\"}",
+      "status": 403,
+      "headers": [
+        "no-store",
+        "false"
+      ],
+      "body": [
+        "unrecognized gateway host\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/claim",
+      "request": {
+        "Origin": "$ORIGIN",
+        "X-Forwarded-Host": "proxy.example"
+      },
+      "input": "{\"email\":\"  Owner@Example.COM  \",\"password\":\"fresh fixture password\",\"current_password\":\"legacy fixture password\"}",
+      "status": 403,
+      "headers": [
+        "no-store",
+        "false"
+      ],
+      "body": [
+        "unrecognized gateway host\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/claim",
+      "request": {
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"email\":\"\"}",
+      "status": 400,
+      "headers": [
+        "no-store",
+        "false"
+      ],
+      "body": [
+        "email must contain 1 to 254 bytes\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/claim",
+      "request": {
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"email\":\"Name \u003cowner@example.com\u003e\"}",
+      "status": 400,
+      "headers": [
+        "no-store",
+        "false"
+      ],
+      "body": [
+        "enter an email address without a display name\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/claim",
+      "request": {
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"email\":\"  Owner@Example.COM  \",\"password\":\"fresh fixture password\",\"current_password\":\"legacy fixture password\"} {}",
+      "status": 400,
+      "headers": [
+        "no-store",
+        "false"
+      ],
+      "body": [
+        "expected one JSON object\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/claim",
+      "request": {
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"email\":\"owner@example.com\",\"password\":\"fresh fixture password\",\"current_password\":\"wrong\"}",
+      "status": 401,
+      "headers": [
+        "no-store",
+        "false"
+      ],
+      "body": [
+        "invalid current password\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/claim",
+      "request": {
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"email\":\"owner@example.com\",\"password\":\"fresh fixture password\",\"current_password\":\"wrong\"}",
+      "status": 401,
+      "headers": [
+        "no-store",
+        "false"
+      ],
+      "body": [
+        "invalid current password\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/claim",
+      "request": {
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"email\":\"owner@example.com\",\"password\":\"fresh fixture password\",\"current_password\":\"wrong\"}",
+      "status": 401,
+      "headers": [
+        "no-store",
+        "false"
+      ],
+      "body": [
+        "invalid current password\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/claim",
+      "request": {
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"email\":\"owner@example.com\",\"password\":\"fresh fixture password\",\"current_password\":\"wrong\"}",
+      "status": 401,
+      "headers": [
+        "no-store",
+        "false"
+      ],
+      "body": [
+        "invalid current password\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/claim",
+      "request": {
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"email\":\"owner@example.com\",\"password\":\"fresh fixture password\",\"current_password\":\"wrong\"}",
+      "status": 401,
+      "headers": [
+        "no-store",
+        "false"
+      ],
+      "body": [
+        "invalid current password\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/claim",
+      "request": {
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"email\":\"  Owner@Example.COM  \",\"password\":\"fresh fixture password\",\"current_password\":\"legacy fixture password\"}",
+      "status": 429,
+      "headers": [
+        "no-store",
+        "true"
+      ],
+      "body": [
+        "too many attempts; retry later\n"
+      ]
+    }
+  ],
+  "success": null
+}

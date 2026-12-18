@@ -171,12 +171,12 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         sessions: sessions::Sessions::default(),
         events: hub,
         wakes: Default::default(),
-        crew_relay: Default::default(),
-        turns: Default::default(),
         updates: Default::default(),
         usage_limits: Default::default(),
         limits_clients: Default::default(),
         push_tests: Default::default(),
+        crew_relay: Default::default(),
+        turns: Default::default(),
         #[cfg(target_os = "linux")]
         launches: claude_launch::Launches::default(),
     };
@@ -198,6 +198,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         );
         let stop = lc.stop_signal();
         push::spawn(home.clone(), gateway.logs.hook.logs(), stop.clone());
+        worktrees::clean::spawn(home.clone(), gateway.mesh.sender.clone(), gateway.logs.hook.logs(), stop.clone());
         usage::after_turns(home.clone(), gateway.usage_limits.clone(), stop.clone(), gateway.logs.hook.logs());
         credentials::agent_sync::spawn_agent_credentials_loop(
             home.clone(),
@@ -257,7 +258,8 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         }
         gateway.dispatch(&routes::ROUTER, request, None);
     }
-    Ok(())
+    // Background loops still own the diagnostics writer when the gateway exits.
+    gateway.logs.hook.logs.import(Vec::new())
 }
 
 struct Gateway<'a> {
@@ -279,13 +281,13 @@ struct Gateway<'a> {
     sessions: sessions::Sessions,
     events: events::Hub,
     wakes: crew_threads::WakeSignal,
-    crew_relay: crew_threads::WakeSignal,
-    // Wakes the Crew turn dispatcher after a write that may queue or cancel a turn.
-    turns: crew_threads::Dispatcher,
     updates: update::Updates,
     usage_limits: usage::Control,
     limits_clients: Arc<std::sync::atomic::AtomicUsize>,
     push_tests: Arc<std::sync::atomic::AtomicUsize>,
+    crew_relay: crew_threads::WakeSignal,
+    // Wakes the Crew turn dispatcher after a write that may queue or cancel a turn.
+    turns: crew_threads::Dispatcher,
     #[cfg(target_os = "linux")]
     launches: claude_launch::Launches,
 }

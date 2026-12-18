@@ -1,5 +1,5 @@
 use super::{
-    base, decode_manifest, env, fs, home, io_detail, libraries, lock, no_args, package, read,
+    base, decode_manifest, fs, home, io_detail, libraries, lock, no_args, package, read,
     state_dir, Failure, Invocation, Roots, LOCK, MANIFEST,
 };
 use serde::Serialize;
@@ -11,6 +11,10 @@ use std::{
 };
 
 mod contract;
+mod freshness;
+#[cfg(unix)]
+mod probe;
+mod source;
 
 #[derive(Serialize)]
 struct Target<'a> {
@@ -45,9 +49,12 @@ struct ErrorReport<'a> {
 
 pub(super) fn run(inv: &Invocation, args: &[&str], roots: &Roots) -> Result<(), Failure> {
     let probe = inv.command.path == "probe";
-    let report = inputs(inv, args, probe).and_then(|options| inspect(inv, roots, options));
+    let report = inputs(inv, args, probe).and_then(|options| {
+        inspect(inv, roots, options).map(|(report, complete)| (options, report, complete))
+    });
     let report = match report {
-        Ok(report) => return conclude(inv, &report, probe),
+        Ok((options, report, complete)) if probe => return run_probe(inv, roots, options, &report, complete),
+        Ok((_, report, _)) => return conclude(inv, &report),
         Err(failure) => failure,
     };
     if !probe && inv.flag("json") == "true" {
@@ -77,6 +84,7 @@ pub(super) fn run(inv: &Invocation, args: &[&str], roots: &Roots) -> Result<(), 
     Err(report)
 }
 
+#[derive(Clone, Copy)]
 struct Options<'a> {
     policy: &'static str,
     target: &'a str,
@@ -136,7 +144,7 @@ fn inputs<'a>(inv: &'a Invocation, args: &[&str], probe: bool) -> Result<Options
     })
 }
 
-fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<Value, Failure> {
+fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<(Value, bool), Failure> {
     let operational = |error| Failure::command(5, error);
     let invalid = |error| Failure::command(2, error);
     let root = &roots.definition;
@@ -216,26 +224,39 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<Valu
             root.join(MANIFEST).display()
         )));
     }
-    let contract = inv.flag("contract");
-    let path = if contract.is_empty() {
+    let contract_flag = inv.flag("contract");
+    let path = if contract_flag.is_empty() {
         root.join("contract.json")
     } else {
-        Path::new(contract).to_owned()
+        Path::new(contract_flag).to_owned()
     };
     let contract_text = read(&path).map_err(operational)?;
-    if !contract.is_empty() && contract_text.is_none() {
+    if !contract_flag.is_empty() && contract_text.is_none() {
         return Err(operational(format!(
-            "load contract: open {contract}: no such file or directory"
+            "load contract: open {contract_flag}: no such file or directory"
         )));
     }
     let contract = contract_text.as_deref().map(contract::Contract::parse).transpose().map_err(|error| {
-        let context = if contract.is_empty() {
+        let context = if contract_flag.is_empty() {
             "identify source: load contract for source identity"
         } else {
             "load contract"
         };
         invalid(format!("{context}: {error}"))
     })?;
+    let embedded_contract = if contract_flag.is_empty() {
+        None
+    } else {
+        read(&root.join("contract.json"))
+            .map_err(operational)?
+            .as_deref()
+            .map(contract::Contract::parse)
+            .transpose()
+            .map_err(|error| invalid(format!("identify source: load contract for source identity: {error}")))?
+    };
+    let source_contract = if contract_flag.is_empty() { contract.as_ref() } else { embedded_contract.as_ref() };
+    let source_id = source::digest(project.as_ref().unwrap(), &lock, source_contract)
+        .map_err(operational)?;
     let mut findings = Vec::new();
     let workspace = &roots.workspace;
     let (materialize, action) = if root == workspace {
@@ -367,6 +388,15 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<Valu
     }
     let mut expected_target = json!({"adapter": options.target});
     if let Some(target) = target {
+        if let Some(capability) = match target.name {
+            "claude" => Some("claude-probe-v4"),
+            "codex" => Some("codex-probe-v4"),
+            "opencode" => Some("opencode-probe-v1"),
+            _ => None,
+        } {
+            expected_target["adapter_revision"] = json!(format!("{}-observe-2026-10", target.name));
+            expected_target["capability_revision"] = json!(capability);
+        }
         let mut item = match locate(target) {
             Ok(path) => {
                 if let Ok(identity) = executable_identity(&path) {
@@ -418,14 +448,20 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<Valu
                     "unknown",
                 )),
                 #[cfg(unix)]
-                Some(recorded) if !matches!(record_target, "" | "opencode") => {
+                Some(recorded) => {
                     if let Ok(stage) = &stage {
-                        let identity = crate::launch::config_inputs(workspace, record_target)
-                            .and_then(|inputs| crate::pm::frozen::provenance::fingerprints_for(
-                                &home, &state, root, workspace, &stage.generation, mode, record_target, &inputs,
-                            ).map_err(str::to_owned));
+                        let identity = if record_target.is_empty() {
+                            crate::pm::frozen::provenance::full_materialization(
+                                &home, &state, root, workspace, &stage.generation, mode,
+                            ).map_err(str::to_owned)
+                        } else {
+                            crate::launch::config_inputs(workspace, record_target)
+                                .and_then(|inputs| crate::pm::frozen::provenance::fingerprints_for(
+                                    &home, &state, root, workspace, &stage.generation, mode, record_target, &inputs,
+                                ).map(|(_, current)| current).map_err(str::to_owned))
+                        };
                         match identity {
-                            Ok((_, current)) if current != recorded => findings.push(staging(
+                            Ok(current) if current != recorded => findings.push(staging(
                                 "STAGING_INPUTS_STALE",
                                 "violation",
                                 "staged configuration was built from different definition, mode, workspace, or inherited inputs",
@@ -436,14 +472,15 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<Valu
                         }
                     }
                 }
+                #[cfg(not(unix))]
                 _ => {
                     let _ = record_target;
                 }
             }
         }
     }
-    match stage.and_then(|stage| {
-        package::staged_drift(&mut pm, &stage, &state, workspace, mode, options.target)
+    match stage.as_ref().map_err(Clone::clone).and_then(|stage| {
+        package::staged_drift(&mut pm, stage, &state, workspace, mode, options.target)
     }) {
         Ok(None) => findings.push(staging(
             "STAGING_NOT_RECORDED",
@@ -472,11 +509,6 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<Valu
         Err(error) => findings.push(staging("STAGING_UNREADABLE", "error", &error, "")),
         _ => {}
     }
-    if inv.command.path == "preflight" && !inv.flag("receipt").is_empty() {
-        if let Err(error) = super::receipts::load(workspace, inv.flag("receipt")) {
-            findings.push(finding("RECEIPT_STALE", "error", &error, "unknown"));
-        }
-    }
     // shortcut: the portable artifact plan and stage fingerprints must also match before reporting readiness.
     findings.push(finding("OBSERVATION_UNAVAILABLE", "violation", "effective artifact and materialization input verification is unavailable in this Rust host", "unknown"));
     let overall_status = if findings.iter().any(|item| item["severity"] == "error") {
@@ -488,7 +520,7 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<Valu
     let mut report = json!({
         "schema_version": 1, "phase": "preflight", "definition_root": root, "workspace_root": workspace,
         "mode": mode, "policy": options.policy, "strict_external": options.strict,
-        "expected_target": expected_target,
+        "expected_target": expected_target, "source_identity": source_id,
         "lock_digest": digest(&lock_text),
         "policy_digest": digest(&format!("policy={}
 strict={}
@@ -507,10 +539,44 @@ strict={}
             report["planned_writes"] = json!([workspace.join(path)]);
         }
     }
+    #[cfg(unix)]
+    let mut complete = false;
+    #[cfg(not(unix))]
+    let complete = false;
+    #[cfg(unix)]
+    if !options.target.is_empty()
+        && !report["findings"].as_array().unwrap().iter().any(|finding| finding["code"] == "CACHE_INTEGRITY")
+    {
+        if let Some(artifacts) = crate::pm::frozen::planned_artifacts(
+            &mut pm, root, workspace, mode, options.target, manifest.as_deref().unwrap().as_bytes(), lock_text.as_bytes(), &home,
+        ).map_err(operational)? {
+            complete = true;
+            let count = |kind| artifacts.iter().filter(|item| item["kind"] == kind && item["omitted"] != true).count();
+            report["skills"] = count("skill").into();
+            report["plugins"] = count("plugin").into();
+            if !artifacts.is_empty() {
+                report["artifacts"] = artifacts.into();
+            }
+        }
+    }
+    #[cfg(unix)]
+    if let Ok(stage) = &stage {
+        let (workspace, generation) = freshness::identities(
+            stage, roots, &state, mode, options.target, &source_id, manifest.as_deref().unwrap(),
+        ).map_err(operational)?;
+        report["workspace_digest"] = workspace.into();
+        report["generation_id"] = generation.into();
+    }
+    if inv.command.path == "preflight" && !inv.flag("receipt").is_empty() {
+        freshness::apply_receipt(&mut report, workspace, inv.flag("receipt"));
+        if report["findings"].as_array().unwrap().iter().any(|finding| finding["severity"] == "error") {
+            report["overall_status"] = "error".into();
+        }
+    }
     if let Some(contract) = contract {
         contract.apply(&mut report);
     }
-    Ok(report)
+    Ok((report, complete))
 }
 
 fn remedy(item: &mut Value, message: &str) {
@@ -526,30 +592,33 @@ fn finding(code: &str, severity: &str, message: &str, evidence: &str) -> Value {
     item
 }
 
-fn conclude(inv: &Invocation, report: &Value, probe: bool) -> Result<(), Failure> {
+fn run_probe(inv: &Invocation, roots: &Roots, options: Options<'_>, report: &Value, complete: bool) -> Result<(), Failure> {
+    let findings = report["findings"].as_array().expect("preflight findings");
+    if let Some(blocker) = findings.iter().find(|item| {
+        item["severity"] == "error"
+            || item["severity"] == "violation" && item["code"] != "OBSERVATION_UNAVAILABLE"
+            || matches!(item["code"].as_str(), Some("STAGING_INPUTS_UNKNOWN" | "STAGING_NOT_RECORDED"))
+    }) {
+        if inv.flag("json") == "true" {
+            write_report(report)?;
+        }
+        let code = blocker["code"].as_str().unwrap_or_default();
+        return Err(Failure::command(5, format!("probe cannot observe current staging: {code}; restore/sync and resolve preflight findings first")));
+    }
+    #[cfg(unix)]
+    if complete && matches!(options.target, "claude" | "codex" | "opencode") {
+        return probe::observe(inv, roots, options, report);
+    }
+    let _ = (roots, options, complete);
     if inv.flag("json") == "true" {
         write_report(report)?;
     }
-    if probe {
-        let findings = report["findings"].as_array().expect("preflight findings");
-        if let Some(blocker) = findings.iter().find(|item| {
-            item["severity"] == "error"
-                || matches!(
-                    item["code"].as_str(),
-                    Some(
-                        "STAGING_INPUTS_UNKNOWN" | "STAGING_INPUTS_STALE" | "STAGING_NOT_RECORDED"
-                    )
-                )
-        }) {
-            let code = blocker["code"].as_str().unwrap_or_default();
-            return Err(Failure::command(
-                5,
-                format!(
-                    "probe cannot observe current staging: {code}; restore/sync and resolve preflight findings first"
-                ),
-            ));
-        }
-        return Err(Failure::command(4, "probe observation unknown"));
+    Err(Failure::command(4, "probe observation unknown"))
+}
+
+fn conclude(inv: &Invocation, report: &Value) -> Result<(), Failure> {
+    if inv.flag("json") == "true" {
+        write_report(report)?;
     }
     let field = |key: &str| report[key].as_str().unwrap_or_default();
     if inv.flag("json") != "true" && inv.global("quiet") != "true" {
@@ -674,39 +743,7 @@ const TARGETS: &[Harness] = &[
 ];
 
 fn locate(target: &Harness) -> Result<PathBuf, String> {
-    let specified = env::var(target.override_var).unwrap_or_default();
-    let program = match specified.trim() {
-        "" => target.program,
-        value => value,
-    };
-    if Path::new(program).is_absolute() || program.contains(['/', '\\']) {
-        return Path::new(program)
-            .is_file()
-            .then(|| PathBuf::from(program))
-            .ok_or_else(|| format!("could not find {program:?}"));
-    }
-    let search = env::var_os("PATH").unwrap_or_default();
-    for directory in env::split_paths(&search).filter(|path| path.is_absolute()) {
-        let path = directory.join(program);
-        #[cfg(unix)]
-        if fs::metadata(&path).is_ok_and(|info| {
-            use std::os::unix::fs::PermissionsExt;
-            info.is_file() && info.permissions().mode() & 0o111 != 0
-        }) {
-            return Ok(path);
-        }
-        #[cfg(windows)]
-        if path.is_file() || path.with_extension("exe").is_file() {
-            return Ok(if path.is_file() {
-                path
-            } else {
-                path.with_extension("exe")
-            });
-        }
-    }
-    Err(format!(
-        "could not find {program:?}: exec: {program:?}: executable file not found in $PATH"
-    ))
+    crate::launch::resolve_binary(target.override_var, target.program)
 }
 
 fn executable_identity(path: &Path) -> io::Result<String> {

@@ -10,6 +10,7 @@ use worker_conversation::WorkerRecord;
 pub(super) mod agents;
 pub(super) mod folders;
 pub(super) mod follow;
+pub(super) mod github;
 pub(super) mod paths;
 pub(super) mod reaper;
 pub(super) mod recent;

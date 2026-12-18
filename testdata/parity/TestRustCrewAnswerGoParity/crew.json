@@ -1,0 +1,18 @@
+{
+  "node": "fixture-answer",
+  "sql": [
+    "INSERT INTO crew_agents(id,account,spec) VALUES ('lead','owner-fixture','{}'),('peer','owner-fixture','{}'),('retired','owner-fixture','{\"retired_at\":1}'),('member-agent','member-fixture','{}')",
+    "INSERT INTO crew_threads(id,account,created_at,node_id,spec) VALUES ('legacy','owner-fixture',1700000000123,'','{\"lead\":\"lead\",\"title\":\"legacy\",\"summary\":\"preserve this\",\"summary_through\":3,\"rev\":1}'),('offline','owner-fixture',1700000000123,'unavailable-node','{\"lead\":\"lead\",\"rev\":1}'),('foreign','member-fixture',1700000000123,'','{\"lead\":\"member-agent\",\"rev\":1}')",
+    "INSERT INTO crew_members(thread_id,agent_id,account,spec) VALUES ('legacy','lead','owner-fixture','{\"active\":true,\"joined_seq\":2,\"rev\":1}')",
+    "INSERT INTO crew_items(thread_id,seq,id,account,at,author_kind,kind,body) VALUES ('legacy',5,'fixture-post','owner-fixture',1700000000456,'owner','message','{\"text\":\"keep\"}')",
+    "CREATE TRIGGER fixture_reject_edit BEFORE UPDATE OF spec ON crew_threads WHEN json_extract(NEW.spec,'$.title')='failed commit' BEGIN SELECT RAISE(ABORT,'fixture write failure'); END",
+    "INSERT INTO crew_members(thread_id,agent_id,account,spec) VALUES('legacy','peer','owner-fixture','{\"active\":true,\"joined_seq\":2,\"rev\":1}')",
+    "INSERT INTO crew_items(thread_id,seq,id,account,at,author_kind,author_id,kind,body,op_id) VALUES('legacy',6,'fixture-question','owner-fixture',1700000000457,'agent','peer','question','{\"question\":\"Ship it?\"}','question:waiting')",
+    "INSERT INTO crew_turns(id,account,thread_id,agent_id,trigger_seq,chain_root,chain_depth,execution) VALUES('waiting','owner-fixture','legacy','peer',5,'waiting',1,'{\"status\":\"needs_you\",\"rev\":1}')",
+    "INSERT INTO crew_turns(id,account,thread_id,agent_id,trigger_seq,chain_root,chain_depth,execution) VALUES('capped','owner-fixture','legacy','lead',5,'capped',4,'{\"status\":\"completed\",\"rev\":2}')",
+    "INSERT INTO crew_items(thread_id,seq,id,account,at,author_kind,kind,body,targets,op_id) VALUES('legacy',7,'fixture-cap','owner-fixture',1700000000458,'system','notice','{\"to\":\"peer\",\"from\":\"lead\",\"objective\":\"Check \u003cit\u003e\",\"mode\":\"handoff\",\"turn_id\":\"capped\",\"extra\":true}','[\"peer\"]','cap:capped')"
+  ],
+  "normalize": [
+    "run-status"
+  ]
+}

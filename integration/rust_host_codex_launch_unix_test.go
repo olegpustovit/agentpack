@@ -74,6 +74,8 @@ func testRustCodexLaunchGoParity(t *testing.T, mode string, withMCP bool) {
 		t.Fatal(err)
 	}
 	writeLaunchMode(t, project, mode)
+	write(filepath.Join(project, ".agents", "commands", "project-check.md"), "---\nname: Project check\ndescription: Check project files\n---\nCheck project files.\n", 0644)
+	write(filepath.Join(project, ".agents", "agents", "project-review.md"), "---\nname: Project review\ndescription: Review project files\n---\nReview project files.\n", 0644)
 	if withMCP {
 		path := paths.ManifestPath(project)
 		data, err := os.ReadFile(path)
@@ -81,7 +83,10 @@ func testRustCodexLaunchGoParity(t *testing.T, mode string, withMCP bool) {
 			t.Fatal(err)
 		}
 		const mcp = "\n[mcp.servers.fixture]\ncommand = 'tool'\nargs = ['<value>']\nenv = { EXAMPLE = '<fixture>' }\ncwd = '/fixture'\n" +
-			"[mcp.servers.disabled]\ncommand = 'disabled-tool'\n[mcp.servers.shadowed]\ncommand = 'ignored'\n[mcp.enabled]\ndisabled = false\n"
+			"[mcp.servers.disabled]\ncommand = 'disabled-tool'\n[mcp.servers.shadowed]\ncommand = 'ignored'\n" +
+			"[mcp.servers.remote]\nurl = 'http://127.0.0.1:1/sse'\ntype = 'sse'\nheaders = { 'X-Fixture' = '<fixture>' }\n" +
+			"[mcp.servers.oauth]\nurl = 'http://127.0.0.1:1/mcp'\noauth = { client_id = 'fixture-client', client_secret = 'fixture-private', scopes = ['read', 'write'], callback_port = 1222 }\n" +
+			"[mcp.servers.offline]\nurl = 'http://127.0.0.1:1/disabled'\ndisabled = true\n[mcp.enabled]\ndisabled = false\n"
 		write(path, string(data)+mcp, 0644)
 	}
 	lock := lockfile.EmptyForProject(project)
@@ -145,6 +150,13 @@ func testRustCodexLaunchGoParity(t *testing.T, mode string, withMCP bool) {
 		return home
 	}
 	rustHome := run(false)
+	for _, skill := range []string{"project-check", "project-review"} {
+		for _, home := range []string{goHome, rustHome} {
+			if _, err := os.Stat(filepath.Join(home, "skills", skill, "SKILL.md")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	if warm := run(true); warm != rustHome {
 		t.Fatalf("warm launch used %q, want %q", warm, rustHome)
 	}

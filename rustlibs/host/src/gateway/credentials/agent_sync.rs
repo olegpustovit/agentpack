@@ -2,22 +2,22 @@
 //! (gateway.agent_credentials, gateway.reload_sessions, gateway.reload_signed_out_chats).
 
 use super::harnesses::{
-    atomic_write_private, borrow_omp, borrow_opencode, sync_local_grok_sign_in, AgentLoans,
-    HarnessKind, RefreshOutcome, ALL_HARNESSES,
+    ALL_HARNESSES, AgentLoans, HarnessKind, RefreshOutcome, atomic_write_private, borrow_omp,
+    borrow_opencode, sync_local_grok_sign_in,
 };
 use super::secrets::{
-    decode_agent_sign_in_json, load_mesh_secret_key, AgentSignIn, SecretRecord, SecretsCodec,
-    VaultEnvelope, AGENT_CREDENTIAL_LIMIT, VAULT_SEAL_FORMAT,
+    AGENT_CREDENTIAL_LIMIT, AgentSignIn, SecretRecord, SecretsCodec, VAULT_SEAL_FORMAT,
+    VaultEnvelope, decode_agent_sign_in_json, load_mesh_secret_key,
 };
 use super::vault_fence::{is_sealed_cell, vault_authority_staged};
 use crate::libraries::Handle;
-use crate::state::obs::{runtime::Runtime, Event};
+use crate::state::obs::{Event, runtime::Runtime};
 use crate::state::{
-    bound_rows, db_string, execute, integer, take_integer, text_param, DB_EXEC, DB_PREPARE,
+    DB_EXEC, DB_PREPARE, bound_rows, db_string, execute, integer, take_integer, text_param,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -72,18 +72,20 @@ pub(crate) struct MainRoles {
 impl MainRoles {
     pub(crate) fn load(db: &mut Handle, self_node: &str) -> Result<Self, String> {
         let mut main_node = String::new();
-        let _ = bound_rows(
+        let mut released = false;
+        bound_rows(
             db,
             DB_PREPARE,
-            b"SELECT value FROM mesh_settings WHERE key='main_node'",
+            b"SELECT coalesce((SELECT value FROM mesh_settings WHERE key='main_node'),''), EXISTS(SELECT 1 FROM main_release WHERE epoch>=coalesce((SELECT CAST(value AS INTEGER) FROM mesh_settings WHERE key='main_epoch'),0))",
             &[],
-            1,
+            2,
             |row| {
                 main_node = db_string(row)?;
+                released = take_integer(row)? != 0;
                 Ok(())
             },
-        );
-        let acting_main = !main_node.is_empty() && main_node == self_node;
+        )?;
+        let acting_main = !main_node.is_empty() && main_node == self_node && !released;
         Ok(Self {
             main_node,
             acting_main,
@@ -429,7 +431,7 @@ pub(crate) fn renewal_turn(
         return Ok(Duration::ZERO);
     }
     let mut nodes = Vec::new();
-    let _ = bound_rows(
+    bound_rows(
         db,
         DB_PREPARE,
         b"SELECT node_id FROM mesh_nodes ORDER BY node_id",
@@ -439,7 +441,7 @@ pub(crate) fn renewal_turn(
             nodes.push(db_string(row)?);
             Ok(())
         },
-    );
+    )?;
     let mut turn: u64 = 1;
     for other in nodes {
         if other == self_node {
@@ -763,8 +765,8 @@ pub(crate) fn shared_sign_ins(
             continue;
         };
         let cell = if is_sealed_cell(&raw) {
-            let parsed: SealedAgentCell = serde_json::from_str(&raw)
-                .map_err(|_| "invalid sealed agent sign-in metadata")?;
+            let parsed: SealedAgentCell =
+                serde_json::from_str(&raw).map_err(|_| "invalid sealed agent sign-in metadata")?;
             if parsed.envelope.seal_format != VAULT_SEAL_FORMAT
                 || parsed.envelope.seal_revision == 0
             {

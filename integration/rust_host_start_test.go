@@ -205,7 +205,10 @@ func awaitStart(t *testing.T, db *sql.DB, id string, completedTurns int) {
 			return
 		}
 		if ended > 0 || time.Now().After(deadline) {
-			t.Fatalf("%s did not settle (state %q, ended %d, turns %d of %d)", id, state, ended, turns, completedTurns)
+			var description string
+			_ = db.QueryRow(`SELECT coalesce(json_extract(body, '$.payload.description'), '') FROM conversation_events
+				WHERE session_id=? AND kind='notice' ORDER BY seq DESC LIMIT 1`, id).Scan(&description)
+			t.Fatalf("%s did not settle (state %q, ended %d, turns %d of %d, notice %q)", id, state, ended, turns, completedTurns, description)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

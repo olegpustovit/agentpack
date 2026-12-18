@@ -196,17 +196,7 @@ esac
 			}
 			return mcp.ServerInput{}, os.ErrNotExist
 		},
-		Packages: func(_ context.Context, directory string) (network.ProjectContents, error) {
-			lock, err := lockfile.LoadFromPath(filepath.Join(directory, "pack.lock"))
-			if err != nil && !errors.Is(err, os.ErrNotExist) {
-				return network.ProjectContents{}, err
-			}
-			packages := make([]network.ProjectPackage, 0, len(lock.Packages))
-			for _, p := range lock.Packages {
-				packages = append(packages, network.ProjectPackage{Module: p.Module, Commit: p.Commit, ContentHash: p.ContentHash, CacheKey: p.CacheKey, Kind: string(p.Kind), Name: p.Name, URL: p.URL, Direct: p.Direct})
-			}
-			return network.ProjectContents{Packages: packages}, nil
-		},
+		Packages: projectParityContents,
 	})
 	client := &http.Client{Timeout: 5 * time.Second}
 	t.Cleanup(client.CloseIdleConnections)
@@ -2196,6 +2186,18 @@ func projectParityHarnesses() map[string]string {
 		}
 	}
 	return artifacts
+}
+
+func projectParityContents(_ context.Context, directory string) (network.ProjectContents, error) {
+	lock, err := lockfile.LoadFromPath(filepath.Join(directory, "pack.lock"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return network.ProjectContents{}, err
+	}
+	packages := make([]network.ProjectPackage, 0, len(lock.Packages))
+	for _, p := range lock.Packages {
+		packages = append(packages, network.ProjectPackage{Module: p.Module, Commit: p.Commit, ContentHash: p.ContentHash, CacheKey: p.CacheKey, Kind: string(p.Kind), Name: p.Name, URL: p.URL, Direct: p.Direct})
+	}
+	return network.ProjectContents{Packages: packages}, nil
 }
 
 func projectParityInstall(goHome string) func(context.Context, string, string, bool, string) error {

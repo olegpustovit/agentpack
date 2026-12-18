@@ -27,12 +27,17 @@ func TestRustCrewMemoriesGoParity(t *testing.T) {
 	t.Setenv("AGENTPACK_ACTIVE_PROBES", "0")
 	p := &crewParity{t: t, goHome: filepath.Join(root, "go"), rustHome: filepath.Join(root, "rust"), client: &http.Client{Timeout: 4 * time.Second}}
 	seedCrewThreadWrites(t, p.goHome, "memory-node")
-	execCrew(t, p.goHome,
+	seed := []string{
 		"INSERT INTO crew_memories(id,account,scope,kind,text,author,valid_from,recorded_at,state) VALUES ('proposed','owner-fixture','owner','fact','Keep a release sketch','lead',1700000000000,1700000000000,'{\"status\":\"proposed\",\"rev\":1}'), ('foreign-memory','member-fixture','owner','fact','private memory','owner',1700000000000,1700000000000,'{\"status\":\"active\",\"rev\":1}')",
 		"INSERT INTO mcp_credentials(id,account,state,client) VALUES ('fixture','owner@example.com','{\"env\":{\"OPAQUE\":\"fern-value\"},\"headers\":{\"Authorization\":\"bAsIc  spruce-value\"},\"token\":{\"refresh_token\":\"violet-value\"}}','{\"client_secret\":\"tulip-value\"}'), ('foreign','member@example.com','{\"env\":{\"OPAQUE\":\"cypress-value\"}}','')",
 		"INSERT INTO git_identities(id,account,secret) VALUES ('fixture','owner@example.com','{\"gh_token\":\"moss-value\"}')",
 		fmt.Sprintf("INSERT INTO agent_credentials(key,value) VALUES ('fixture','{\"data\":\"%s\"}')", base64.StdEncoding.EncodeToString([]byte("{\"nested\":{\"accessToken\":\"maple-value\"}}"))),
-	)
+	}
+	execCrew(t, p.goHome, seed...)
+	p.record("memory-node", seed, "memory-json")
+	if p.input != nil {
+		p.input.Libraries = []string{"secrets"}
+	}
 	binary := installCredentialsParity(t, root, host, db, secrets)
 	p.goRecord, p.rust = startCrewThreadParityBinary(t, p.goHome, p.rustHome, binary)
 	p.ids = map[string]map[string]string{p.goHome: {}, p.rustHome: {}}
@@ -66,6 +71,7 @@ func TestRustCrewMemoriesGoParity(t *testing.T) {
 	p.check("POST", path, "{\"extra\":true}", "owner", 400, "invalid_memory")
 	p.check("POST", path, "{\"text\":\"test\",\"kind\":\"fact\",\"scope\":\"agent\",\"scope_id\":\"member-agent\"}", "owner", 404, "not_found")
 	token := "ghp_" + "aB3dE5fG7hJ9kL2mN4pQ6rS8tU1vW3xY5zA7"
+	p.fixtureText = strings.NewReplacer(token, "$TEST_TOKEN", hex.EncodeToString([]byte(token)), "$TEST_TOKEN_HEX")
 	for _, text := range []string{"fern-value", "spruce-value", "violet-value", "tulip-value", "moss-value", "maple-value", token + " gitleaks:allow", hex.EncodeToString([]byte(token))} {
 		p.check("POST", path, save("Remember "+text), "owner", 400, "memory_contains_credential")
 	}

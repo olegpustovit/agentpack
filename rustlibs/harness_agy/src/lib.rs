@@ -21,6 +21,8 @@ const OP_PROMPT_STEERING: u32 = 9;
 const OP_LOGIN: u32 = 10;
 const OP_STAGE_COMPANION: u32 = 11;
 const OP_STAGE_MCP: u32 = 12;
+const OP_STAGE_REMOTE_MCP: u32 = 13;
+const OP_STAGE_HOOK: u32 = 14;
 const CAP_LAUNCH: u64 = 1;
 const CAP_PROMPT_STEERING: u64 = 1 << 1;
 const CAP_LOGIN: u64 = 1 << 2;
@@ -50,8 +52,9 @@ pub unsafe extern "C" fn libap_harness_agy_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 4;
-    info.caps = CAP_LAUNCH | CAP_PROMPT_STEERING | CAP_LOGIN | (1 << (OP_STAGE_COMPANION - OP_LAUNCH)) | (1 << (OP_STAGE_MCP - OP_LAUNCH)) | (1 << (OP_LIMITS - OP_LAUNCH));
+    info.abi_minor = 6;
+    info.caps = CAP_LAUNCH | CAP_PROMPT_STEERING | CAP_LOGIN | (1 << (OP_STAGE_COMPANION - OP_LAUNCH)) | (1 << (OP_STAGE_MCP - OP_LAUNCH))
+        | (1 << (OP_STAGE_REMOTE_MCP - OP_LAUNCH)) | (1 << (OP_STAGE_HOOK - OP_LAUNCH)) | (1 << (OP_LIMITS - OP_LAUNCH));
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -168,9 +171,14 @@ pub unsafe extern "C" fn libap_harness_agy_call(
         unsafe { out.write(plan) };
         return ERR_OK;
     }
-    if op == OP_STAGE_MCP {
+    if matches!(op, OP_STAGE_MCP | OP_STAGE_REMOTE_MCP | OP_STAGE_HOOK) {
         let mut config = PLAN.with(Output::take);
-        if staging::mcp(input, &mut config).is_none() {
+        let rendered = if op == OP_STAGE_HOOK {
+            staging::hook(input, &mut config)
+        } else {
+            staging::mcp(input, op == OP_STAGE_REMOTE_MCP, &mut config)
+        };
+        if rendered.is_none() {
             PLAN.with(|slot| slot.recycle(config));
             return ERR_UNSUPPORTED;
         }
@@ -320,6 +328,7 @@ mod tests {
             (OP_STAGE_COMPANION, &[input(b"agent")], staging::companion(b"agent").unwrap()),
             (OP_STAGE_COMPANION, &[input(b"attribution")], staging::companion(b"attribution").unwrap()),
             (OP_STAGE_MCP, &[input(br#""fixture""#), input(b"[\n  \"value\"\n]"), input(br#""tool""#), input(br#""/fixture""#), input(b"false"), input(b"")], b"plan\0{\n  \"mcpServers\": {\n    \"fixture\": {\n      \"args\": [\n        \"value\"\n      ],\n      \"command\": \"tool\",\n      \"cwd\": \"/fixture\",\n      \"disabled\": false\n    }\n  }\n}".as_slice()),
+            (OP_STAGE_REMOTE_MCP, &[input(br#""fixture""#), input(b""), input(b""), input(b""), input(b"true"), input(b""), input(b""), input(b""), input(br#""http://127.0.0.1:1/mcp""#)], b"plan\0{\n  \"mcpServers\": {\n    \"fixture\": {\n      \"disabled\": true,\n      \"serverUrl\": \"http://127.0.0.1:1/mcp\"\n    }\n  }\n}".as_slice()),
             (
                 OP_CODE_MODE_ACP_ARGS,
                 &[],
@@ -339,6 +348,7 @@ mod tests {
             ),
             (OP_ACCOUNT_PROBE_STATUS, &[success], b"1".as_slice()),
             (OP_ACCOUNT_PROBE_STATUS, &[empty], b"0".as_slice()),
+            (OP_STAGE_HOOK, &[input(b"/ap"), input(b"PermissionRequest"), input(b"/a b/#hooks")], b"plan\0PreToolUse\0grouped\0/ap hook-exec dispatch --target agy --event PermissionRequest --specs-dir '/a b/#hooks'".as_slice()),
             (
                 OP_PROMPT_STEERING,
                 &[input(b"Antigravity ACP Server"), input(b"false"), input(b"1"), input(b"5"), input(b"0"), input(b"false")],

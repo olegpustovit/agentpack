@@ -22,6 +22,8 @@ const OP_TERMINAL_SESSION: u32 = 10;
 const OP_ACP_BOOTSTRAP: u32 = 11;
 const OP_FROZEN_COMPANIONS: u32 = 12;
 const OP_STAGE_MCP: u32 = 13;
+const OP_STAGE_HOOK_COMMAND: u32 = 14;
+const OP_STAGE_GUIDANCE: u32 = 15;
 
 const ACP_BOOTSTRAP: &str = concat!(
     "@agentclientprotocol/claude-agent-acp@0.100.0\0",
@@ -38,11 +40,13 @@ pub unsafe extern "C" fn libap_harness_claude_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 6;
+    info.abi_minor = 8;
     info.caps = (1 << (OP_TERMINAL_SESSION - 1))
         | (1 << (OP_ACP_BOOTSTRAP - 1))
         | (1 << (OP_FROZEN_COMPANIONS - 1))
-        | (1 << (OP_STAGE_MCP - 1)) | (1 << (OP_LIMITS - 1));
+        | (1 << (OP_STAGE_MCP - 1)) | (1 << (OP_STAGE_HOOK_COMMAND - 1))
+        | (1 << (OP_STAGE_GUIDANCE - 1))
+        | (1 << (OP_LIMITS - 1));
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -99,6 +103,18 @@ pub unsafe extern "C" fn libap_harness_claude_call(
         let [keep, names, servers] =
             [keep, names, servers].map(|field| unsafe { input_bytes(field) });
         if !staging::mcp_companions(&mut output, keep, names, servers) {
+            PLAN.with(|plan| plan.recycle(output));
+            return ERR_UNSUPPORTED;
+        }
+        return unsafe { write_plan(output, out) };
+    }
+    if matches!(op, OP_STAGE_HOOK_COMMAND | OP_STAGE_GUIDANCE) {
+        let [executable, spec] = input else {
+            return ERR_UNSUPPORTED;
+        };
+        let mut output = PLAN.with(Output::take);
+        let [executable, spec] = [executable, spec].map(|field| unsafe { input_bytes(field) });
+        if !staging::hook_command(&mut output, executable, spec, op == OP_STAGE_GUIDANCE) {
             PLAN.with(|plan| plan.recycle(output));
             return ERR_UNSUPPORTED;
         }
@@ -337,6 +353,8 @@ fn warm_calls_do_not_allocate() {
         (OP_ACP_BOOTSTRAP, &[input(b"false")]),
         (OP_FROZEN_COMPANIONS, &[input(b"true")]),
         (OP_FROZEN_COMPANIONS, &[input(b"false")]),
+        (OP_STAGE_HOOK_COMMAND, &[input(b"/fixture/ap"), input(b"/fixture/hook's spec.json")]),
+        (OP_STAGE_GUIDANCE, &[input(b"/fixture/ap"), input(b"/fixture/project guidance.md")]),
         (
             OP_STAGE_MCP,
             &[
@@ -371,6 +389,11 @@ fn warm_calls_do_not_allocate() {
     );
     let mut out = input(b"");
     for (op, args, expected) in [
+        (
+            OP_STAGE_HOOK_COMMAND,
+            &[input(b"/fixture/ap"), input(b"/fixture/hook's spec.json")][..],
+            &b"plan\0/fixture/ap hook-exec command --target claude --spec '/fixture/hook'\\''s spec.json'"[..],
+        ),
         (
             4,
             &[input(b"true"), input(b"0"), input(b"--"), input(b"")][..],

@@ -1,3 +1,5 @@
+mod proxy;
+
 use std::{env, path::Path, process::ExitCode};
 
 use serde_json::{Map, Value};
@@ -7,9 +9,6 @@ const OP_FROZEN_COMPANIONS: u32 = 12;
 const OP_STAGE_MCP: u32 = 13;
 
 pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
-    if launch.proxy {
-        return Err("Claude proxy is unavailable in the Rust host".into());
-    }
     let (definition, workspace, mode) = launch.frozen_roots()?;
     let mut library = crate::libraries::load_pinned("harness_claude")?.allocate()?;
     let prepared = prepare(
@@ -47,6 +46,13 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
         return Err("invalid Claude terminal plan".into());
     };
     let mut command = super::process::command("Claude", "CLAUDE_CODE_PATH", "claude", &workspace)?;
+    let proxy = launch
+        .proxy
+        .then(|| proxy::Proxy::start(&definition))
+        .transpose()?;
+    if let Some(proxy) = &proxy {
+        proxy.apply(&mut command, launch.debug);
+    }
     let _signals = super::process::Signals::install()?;
     let child = command
         .arg("--settings")
@@ -111,9 +117,40 @@ pub(super) fn stage_direct_mcp(
         return Ok(());
     }
     let mut servers = Map::new();
-    let mut local = std::collections::BTreeMap::new();
+    let mut code = std::collections::BTreeMap::new();
     for (name, server) in entries {
         if super::mcp::disabled(mcp, name, server) == Some(true) {
+            continue;
+        }
+        if let Some(remote) = super::mcp::RemoteServer::parse(name, server)? {
+            let mut projection = serde_json::json!({"url": remote.url, "type": remote.kind.as_deref().unwrap_or("http")});
+            if !remote.headers.is_empty() {
+                projection["headers"] = serde_json::json!(remote.headers);
+            }
+            if let Some(oauth) = &remote.oauth {
+                let mut client = Map::new();
+                for (field, value) in [("clientId", &oauth.client_id), ("authServerMetadataUrl", &oauth.metadata_url)] {
+                    if !value.is_empty() {
+                        client.insert(field.into(), Value::String(value.clone()));
+                    }
+                }
+                if oauth.callback_port != 0 {
+                    client.insert("callbackPort".into(), oauth.callback_port.into());
+                }
+                if let Some(scopes) = oauth.scopes.as_ref().filter(|scopes| !scopes.is_empty()) {
+                    client.insert("scopes".into(), scopes.join(" ").into());
+                }
+                if !oauth.client_secret.is_empty() {
+                    eprintln!("agentpack: MCP server {name}: Claude Code has no setting for an OAuth client secret in the file (set MCP_CLIENT_SECRET or use claude mcp add --client-secret); the server is staged for it without it");
+                }
+                if !client.is_empty() {
+                    projection["oauth"] = client.into();
+                }
+            }
+            if let Some(server) = remote.code() {
+                code.insert(name, server);
+            }
+            servers.insert(name.clone(), projection);
             continue;
         }
         let config = super::mcp::local_server(name, server)?;
@@ -128,7 +165,7 @@ pub(super) fn stage_direct_mcp(
         if server.get("type").is_some() {
             object.insert("type".into(), "stdio".into());
         }
-        local.insert(name, config);
+        code.insert(name, config.into());
         servers.insert(name.clone(), projection);
     }
     let names = serde_json::to_string_pretty(&servers.keys().collect::<Vec<_>>())
@@ -156,5 +193,5 @@ pub(super) fn stage_direct_mcp(
     std::fs::write(bundle.join("agentpack-settings.json"), settings)
         .and_then(|()| std::fs::write(bundle.join(".mcp.json"), config))
         .map_err(|error| format!("stage Claude MCP configuration: {error}"))?;
-    super::mcp::write_code_servers(bundle, "claude", local)
+    super::mcp::write_code_servers(bundle, "claude", code)
 }

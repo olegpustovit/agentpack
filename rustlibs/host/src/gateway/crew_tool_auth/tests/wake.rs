@@ -24,14 +24,37 @@ struct Case {
     want_silent: i64,
 }
 
-#[test]
-#[ignore = "requires AGENTPACK_RUST_DB pointing to a locally built libap_db"]
-fn scheduled_turns_account_for_exact_wake_outcomes() {
-    let cases: Vec<Case> = serde_json::from_str(include_str!("wake_cases.json")).unwrap();
-    for case in cases {
-        eprintln!("wake outcome fixture: {}", case.name);
-        wake_fixture(case);
-    }
+fn replay_wake_outcome(name: &str) {
+    let started = std::time::Instant::now();
+    // Recorded by "TestRustCrewWakeOutcomesGoParity".
+    let cases: Vec<Case> = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../testdata/parity/TestRustCrewWakeOutcomesGoParity/outcomes.json"
+    )))
+    .unwrap();
+    let case = cases.into_iter().find(|case| case.name == name).unwrap();
+    wake_fixture(case);
+    assert!(started.elapsed() < Duration::from_secs(2), "{name}");
+}
+
+macro_rules! wake_replays {
+    ($($test:ident: $name:literal),+ $(,)?) => {$ (
+        #[test]
+        #[ignore = "requires AGENTPACK_RUST_DB pointing to a locally built libap_db"]
+        fn $test() {
+            replay_wake_outcome($name);
+        }
+    )+};
+}
+
+wake_replays! {
+    recorded_crew_wake_visible: "visible",
+    recorded_crew_wake_silent_limit: "silent_limit",
+    recorded_crew_wake_failure_limit: "failure_limit",
+    recorded_crew_wake_interrupted: "interrupted",
+    recorded_crew_wake_once: "once",
+    recorded_crew_wake_expired: "expired",
+    recorded_crew_wake_replaced: "replaced",
 }
 
 fn wake_fixture(case: Case) {

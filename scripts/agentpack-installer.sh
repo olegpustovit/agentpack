@@ -147,27 +147,36 @@ fi
 unpacked=$temporary/unpacked
 manifest=$unpacked/release-manifest.json
 [ -f "$manifest" ] || fail "release-manifest.json is missing from $archive"
-# The release generator emits one field per line and exactly one library (pm).
-awk -F '"' '$2 == "abi_major" && $3 ~ /^: *1, *$/ { abi++ }
-    $2 == "name" && $4 == "pm" { pm++ }
-    END { exit !(abi == 1 && pm == 1) }' "$manifest" || fail "invalid PM release manifest"
-version=$(awk -F '"' '$2 == "version" { print $4 }' "$manifest")
-case "$version" in
-    ''|[!0-9]*|*[!0-9A-Za-z.+-]*) fail "invalid PM version in release manifest" ;;
-esac
-expected=$(awk -F '"' -v target="$os/$arch" '$2 == target { print $4 }' "$manifest")
-case "$expected" in
-    *[!0-9a-f]*) fail "invalid PM hash in release manifest" ;;
-esac
-[ "${#expected}" -eq 64 ] || fail "invalid PM hash in release manifest"
+# Both release generators emit one field per line, with name and version before hashes.
+pins=$temporary/pins
+awk -F '"' -v target="$os/$arch" '
+    $2 == "abi_major" { if ($3 !~ /^: *1, *$/) exit 1; abi++ }
+    $2 == "name" {
+        if (name != "" && hash == "") exit 1
+        name = $4; version = ""; hash = ""
+        if (name !~ /^(pm|db|secrets|codemode|harness_(agy|claude|codex|cursor|grok|omp|opencode))$/ || seen[name]++) exit 1
+    }
+    $2 == "version" {
+        if (name == "" || version != "" || $4 !~ /^[0-9][0-9A-Za-z.+-]*$/) exit 1
+        version = $4
+    }
+    $2 == target {
+        if (version == "" || hash != "" || length($4) != 64 || $4 ~ /[^0-9a-f]/) exit 1
+        hash = $4
+        print name, version, hash
+    }
+    END { if (abi != 1 || seen["pm"] != 1 || hash == "") exit 1 }
+' "$manifest" > "$pins" || fail "invalid release manifest for $os/$arch"
 case "$os" in
-    darwin) library=libap_pm.dylib ;;
-    linux) library=libap_pm.so ;;
-    windows) library=libap_pm.dll ;;
+    darwin) library_suffix=dylib ;;
+    linux) library_suffix=so ;;
+    windows) library_suffix=dll ;;
 esac
-relative=agentpack-libs/pm/$version/$library
-[ -f "$unpacked/$relative" ] && [ ! -L "$unpacked/$relative" ] || fail "$relative is missing from $archive"
-[ "$(sha256 "$unpacked/$relative")" = "$expected" ] || fail "checksum mismatch for $relative"
+while read -r name version expected; do
+    relative=agentpack-libs/$name/$version/libap_$name.$library_suffix
+    [ -f "$unpacked/$relative" ] && [ ! -L "$unpacked/$relative" ] || fail "$relative is missing from $archive"
+    [ "$(sha256 "$unpacked/$relative")" = "$expected" ] || fail "checksum mismatch for $relative"
+done < "$pins"
 
 ui_hash=$(cat "$unpacked/ui.current")
 case "$ui_hash" in
@@ -187,11 +196,14 @@ fi
 mv "$unpacked/ui.current" "$install_dir/ui.current.new"
 mv -f "$install_dir/ui.current.new" "$install_dir/ui.current"
 
-mkdir -p "$install_dir/${relative%/*}"
-if [ ! -f "$install_dir/$relative" ] || [ "$(sha256 "$install_dir/$relative")" != "$expected" ]; then
-    mv "$unpacked/$relative" "$install_dir/$relative.new"
-    mv -f "$install_dir/$relative.new" "$install_dir/$relative"
-fi
+while read -r name version expected; do
+    relative=agentpack-libs/$name/$version/libap_$name.$library_suffix
+    mkdir -p "$install_dir/${relative%/*}"
+    if [ ! -f "$install_dir/$relative" ] || [ "$(sha256 "$install_dir/$relative")" != "$expected" ]; then
+        mv "$unpacked/$relative" "$install_dir/$relative.new"
+        mv -f "$install_dir/$relative.new" "$install_dir/$relative"
+    fi
+done < "$pins"
 mv "$manifest" "$install_dir/release-manifest.json.new"
 mv -f "$install_dir/release-manifest.json.new" "$install_dir/release-manifest.json"
 chmod 755 "$temporary/unpacked/$binary_name"

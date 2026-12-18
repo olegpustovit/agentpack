@@ -5,7 +5,7 @@ mod extra;
 pub(crate) mod github;
 pub(crate) mod lock;
 pub(crate) mod mcp;
-mod mode;
+pub(crate) mod mode;
 mod package;
 mod preflight;
 mod receipts;
@@ -78,7 +78,7 @@ pub(super) fn run(inv: &Invocation) -> Result<(), Failure> {
     let action = inv.command.path;
     let args = inv.args()?;
     if action == "eject" {
-        return eject::run(inv, &args, &roots.workspace);
+        return eject::run(inv, &args, &roots);
     }
     if matches!(action, "preflight" | "probe") {
         return preflight::run(inv, &args, &roots);
@@ -509,7 +509,7 @@ fn base(path: &Path) -> &str {
         .unwrap_or("project")
 }
 
-fn state_dir(home: &Path, root: &Path) -> PathBuf {
+pub(crate) fn state_dir(home: &Path, root: &Path) -> PathBuf {
     home.join("projects")
         .join(hex(&Sha256::digest(root.as_os_str().as_encoded_bytes()))[..16].to_owned())
 }

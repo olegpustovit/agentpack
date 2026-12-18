@@ -16,6 +16,7 @@ const OP_ACP_COMMAND: u32 = 14;
 const OP_REFUSE_TOOL: u32 = 15;
 const OP_STAGE_COMPANION: u32 = 16;
 const OP_STAGE_MCP: u32 = 17;
+const OP_STAGE_REMOTE_MCP: u32 = 18;
 
 /// # Safety
 /// `out` must be null or writable for one ABI record.
@@ -25,11 +26,12 @@ pub unsafe extern "C" fn libap_harness_grok_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 4;
+    info.abi_minor = 5;
     info.caps = (1 << (OP_ACP_COMMAND - 1))
         | (1 << (OP_REFUSE_TOOL - 1))
         | (1 << (OP_STAGE_COMPANION - 1))
         | (1 << (OP_STAGE_MCP - 1))
+        | (1 << (OP_STAGE_REMOTE_MCP - 1))
         | (1 << (OP_LIMITS - 1));
     unsafe { out.write(info) };
     ERR_OK
@@ -81,9 +83,9 @@ pub unsafe extern "C" fn libap_harness_grok_call(
     if matches!(op, 12..=OP_ACP_COMMAND) {
         return unsafe { command_plan(op, input, out) };
     }
-    if op == OP_STAGE_MCP {
+    if matches!(op, OP_STAGE_MCP | OP_STAGE_REMOTE_MCP) {
         let mut config = PLAN.with(Output::take);
-        if staging::local_mcp(input, &mut config).is_none() {
+        if staging::mcp(input, op == OP_STAGE_REMOTE_MCP, &mut config).is_none() {
             PLAN.with(|slot| slot.recycle(config));
             return ERR_UNSUPPORTED;
         }
@@ -288,6 +290,7 @@ fn warm_calls_do_not_allocate() {
         (OP_STAGE_COMPANION, &[input(b"plugin")]),
         (OP_STAGE_COMPANION, &[input(b"attribution")]),
         (OP_STAGE_MCP, &[input(b"fixture"), input(br#""tool""#), input(b""), input(b"true"), input(b"FOO"), input(br#""bar""#)]),
+        (OP_STAGE_REMOTE_MCP, &[input(b"fixture"), input(br#""http://127.0.0.1:1/mcp""#), input(b""), input(b"true"), input(b"X-Fixture"), input(br#""bar""#)]),
         (OP_ACP_COMMAND, &[input(b"/grok"), input(b"/workspace"), input(b"true"), input(b"true")]),
     ] {
         let call = || {

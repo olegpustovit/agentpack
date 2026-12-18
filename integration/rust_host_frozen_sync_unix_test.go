@@ -733,7 +733,7 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 	t.Run("older pinned capability", func(t *testing.T) {
 		legacy := os.Getenv("AGENTPACK_RUST_PM_LEGACY")
 		if legacy == "" {
-			t.Skip("set AGENTPACK_RUST_PM_LEGACY to an official older PM dylib")
+			t.Skip("set AGENTPACK_RUST_PM_LEGACY to PM v0.1.2")
 		}
 		older := installFrozenHost(t, host, legacy)
 		path := newOutput()
@@ -742,6 +742,21 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 			t.Fatalf("older library exited %d: %s", code, out)
 		}
 		assertNoOutput(path)
+	})
+	t.Run("pinned v0.1.3 projection", func(t *testing.T) {
+		legacy := os.Getenv("AGENTPACK_RUST_PM_013")
+		if legacy == "" {
+			t.Skip("set AGENTPACK_RUST_PM_013 to PM v0.1.3")
+		}
+		older := installFrozenHost(t, host, legacy)
+		path := newOutput()
+		if out, code := run(older, path); code != 0 {
+			t.Fatalf("PM v0.1.3 exited %d: %s", code, out)
+		}
+		if digest, err := cache.TreeDigest(path); err != nil || digest != receipt.StageDigest {
+			t.Fatalf("PM v0.1.3 staged digest %q, want %q (%v)", digest, receipt.StageDigest, err)
+		}
+		assertOriginalLock()
 	})
 }
 

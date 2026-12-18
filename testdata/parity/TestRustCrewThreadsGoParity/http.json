@@ -1,0 +1,1177 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/crew/threads",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "status": 200,
+    "headers": [
+      "application/json",
+      "\"f6febcbddf68d85b\"",
+      "no-cache, private"
+    ],
+    "body": [
+      "{\"threads\":[{\"id\":\"offline\",\"title\":\"Review \\u003cplan\\u003e\",\"lead\":\"lead\",\"project_key\":\"\",\"summary\":\"Review \\u0026 decide\",\"summary_through\":1,\"rev\":2,\"harness\":\"codex\",\"model\":\"fixture\",\"created_at\":\"2023-11-14T22:13:20.12Z\",\"members\":[{\"thread_id\":\"offline\",\"agent_id\":\"lead\",\"active\":true,\"joined_seq\":0,\"rev\":2},{\"thread_id\":\"offline\",\"agent_id\":\"reviewer\",\"active\":true,\"joined_seq\":2,\"rev\":1}],\"last_item\":{\"thread_id\":\"offline\",\"seq\":8,\"id\":\"build-update\",\"author_kind\":\"agent\",\"author_id\":\"reviewer\",\"kind\":\"build\",\"body\":{\"session_id\":\"build-1\",\"state\":\"working\"},\"to\":[],\"reply_to\":0,\"op_id\":\"update\",\"at\":\"2023-11-14T22:13:20.123Z\"},\"asks\":2,\"asking_agent\":\"reviewer\",\"working\":true,\"working_agent\":\"lead\",\"builds\":[{\"session_id\":\"build-1\",\"agent_id\":\"reviewer\",\"state\":\"working\"}],\"working_builds\":1},{\"id\":\"archived\",\"title\":\"Archive\",\"lead\":\"\",\"project_key\":\"\",\"summary\":\"\",\"summary_through\":0,\"rev\":0,\"harness\":\"\",\"model\":\"\",\"created_at\":\"2023-11-14T22:13:20.119Z\",\"archived_at\":\"2023-11-14T22:13:20.12Z\",\"members\":[],\"asks\":0,\"working\":false,\"last_turn\":\"failed\",\"builds\":[],\"working_builds\":0}]}\n"
+    ]
+  },
+  {
+    "method": "HEAD",
+    "path": "/api/crew/threads",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "status": 200,
+    "headers": [
+      "application/json",
+      "\"f6febcbddf68d85b\"",
+      "no-cache, private"
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "If-None-Match": "\"stale\", W/\"f6febcbddf68d85b\""
+    },
+    "status": 304,
+    "headers": [
+      "",
+      "\"f6febcbddf68d85b\"",
+      "no-cache, private"
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "status": 200,
+    "headers": [
+      "application/json",
+      "\"3fc9e7852620e37b\"",
+      "no-cache, private"
+    ],
+    "body": [
+      "{\"id\":\"offline\",\"title\":\"Review \\u003cplan\\u003e\",\"lead\":\"lead\",\"project_key\":\"\",\"summary\":\"Review \\u0026 decide\",\"summary_through\":1,\"rev\":2,\"harness\":\"codex\",\"model\":\"fixture\",\"created_at\":\"2023-11-14T22:13:20.12Z\",\"members\":[{\"thread_id\":\"offline\",\"agent_id\":\"lead\",\"active\":true,\"joined_seq\":0,\"rev\":2},{\"thread_id\":\"offline\",\"agent_id\":\"reviewer\",\"active\":true,\"joined_seq\":2,\"rev\":1}],\"last_item\":{\"thread_id\":\"offline\",\"seq\":8,\"id\":\"build-update\",\"author_kind\":\"agent\",\"author_id\":\"reviewer\",\"kind\":\"build\",\"body\":{\"session_id\":\"build-1\",\"state\":\"working\"},\"to\":[],\"reply_to\":0,\"op_id\":\"update\",\"at\":\"2023-11-14T22:13:20.123Z\"},\"asks\":2,\"asking_agent\":\"reviewer\",\"working\":true,\"working_agent\":\"lead\",\"builds\":[{\"session_id\":\"build-1\",\"agent_id\":\"reviewer\",\"state\":\"working\"}],\"working_builds\":1}\n"
+    ]
+  },
+  {
+    "method": "HEAD",
+    "path": "/api/crew/threads/offline",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "status": 200,
+    "headers": [
+      "application/json",
+      "\"3fc9e7852620e37b\"",
+      "no-cache, private"
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "If-None-Match": "\"stale\", W/\"3fc9e7852620e37b\""
+    },
+    "status": 304,
+    "headers": [
+      "",
+      "\"3fc9e7852620e37b\"",
+      "no-cache, private"
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/archived",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "status": 200,
+    "headers": [
+      "application/json",
+      "\"17f2beebfb596344\"",
+      "no-cache, private"
+    ],
+    "body": [
+      "{\"id\":\"archived\",\"title\":\"Archive\",\"lead\":\"\",\"project_key\":\"\",\"summary\":\"\",\"summary_through\":0,\"rev\":0,\"harness\":\"\",\"model\":\"\",\"created_at\":\"2023-11-14T22:13:20.119Z\",\"archived_at\":\"2023-11-14T22:13:20.12Z\",\"members\":[],\"asks\":0,\"working\":false,\"last_turn\":\"failed\",\"builds\":[],\"working_builds\":0}\n"
+    ]
+  },
+  {
+    "method": "HEAD",
+    "path": "/api/crew/threads/archived",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "status": 200,
+    "headers": [
+      "application/json",
+      "\"17f2beebfb596344\"",
+      "no-cache, private"
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/archived",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "If-None-Match": "\"stale\", W/\"17f2beebfb596344\""
+    },
+    "status": 304,
+    "headers": [
+      "",
+      "\"17f2beebfb596344\"",
+      "no-cache, private"
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline?node=offline-machine",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "status": 200,
+    "headers": [
+      "application/json",
+      "\"3fc9e7852620e37b\"",
+      "no-cache, private"
+    ],
+    "body": [
+      "{\"id\":\"offline\",\"title\":\"Review \\u003cplan\\u003e\",\"lead\":\"lead\",\"project_key\":\"\",\"summary\":\"Review \\u0026 decide\",\"summary_through\":1,\"rev\":2,\"harness\":\"codex\",\"model\":\"fixture\",\"created_at\":\"2023-11-14T22:13:20.12Z\",\"members\":[{\"thread_id\":\"offline\",\"agent_id\":\"lead\",\"active\":true,\"joined_seq\":0,\"rev\":2},{\"thread_id\":\"offline\",\"agent_id\":\"reviewer\",\"active\":true,\"joined_seq\":2,\"rev\":1}],\"last_item\":{\"thread_id\":\"offline\",\"seq\":8,\"id\":\"build-update\",\"author_kind\":\"agent\",\"author_id\":\"reviewer\",\"kind\":\"build\",\"body\":{\"session_id\":\"build-1\",\"state\":\"working\"},\"to\":[],\"reply_to\":0,\"op_id\":\"update\",\"at\":\"2023-11-14T22:13:20.123Z\"},\"asks\":2,\"asking_agent\":\"reviewer\",\"working\":true,\"working_agent\":\"lead\",\"builds\":[{\"session_id\":\"build-1\",\"agent_id\":\"reviewer\",\"state\":\"working\"}],\"working_builds\":1}\n"
+    ]
+  },
+  {
+    "method": "HEAD",
+    "path": "/api/crew/threads/offline?node=offline-machine",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "status": 200,
+    "headers": [
+      "application/json",
+      "\"3fc9e7852620e37b\"",
+      "no-cache, private"
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline?node=offline-machine",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "If-None-Match": "\"stale\", W/\"3fc9e7852620e37b\""
+    },
+    "status": 304,
+    "headers": [
+      "",
+      "\"3fc9e7852620e37b\"",
+      "no-cache, private"
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline/items",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "status": 200,
+    "headers": [
+      "application/json",
+      "\"43ca3739b511cd34\"",
+      "no-cache, private"
+    ],
+    "body": [
+      "{\"high_water\":12,\"items\":[{\"thread_id\":\"offline\",\"seq\":1,\"id\":\"post\",\"author_kind\":\"owner\",\"author_id\":\"\",\"kind\":\"message\",\"body\":{\"text\":\"Check \\u003cx\\u003e \\u0026 whitespace and a \\\" quote\",\"n\":1.0,\"a\":{}},\"to\":[\"lead\"],\"reply_to\":0,\"op_id\":\"post\",\"at\":\"2023-11-14T22:13:20.123Z\"},{\"thread_id\":\"offline\",\"seq\":2,\"id\":\"ask-post\",\"author_kind\":\"agent\",\"author_id\":\"reviewer\",\"kind\":\"question\",\"body\":{\"text\":\"Continue?\"},\"to\":[],\"reply_to\":1,\"op_id\":\"question:ask\",\"at\":\"2023-11-14T22:13:20.123Z\"},{\"thread_id\":\"offline\",\"seq\":3,\"id\":\"request\",\"author_kind\":\"agent\",\"author_id\":\"reviewer\",\"kind\":\"build_request\",\"body\":{\"title\":\"Needs approval\"},\"to\":[],\"reply_to\":0,\"op_id\":\"request\",\"at\":\"2023-11-14T22:13:20.123Z\"},{\"thread_id\":\"offline\",\"seq\":4,\"id\":\"request-done\",\"author_kind\":\"agent\",\"author_id\":\"reviewer\",\"kind\":\"build_request\",\"body\":{\"title\":\"Already answered\"},\"to\":[],\"reply_to\":0,\"op_id\":\"already\",\"at\":\"2023-11-14T22:13:20.123Z\"},{\"thread_id\":\"offline\",\"seq\":5,\"id\":\"answer\",\"author_kind\":\"owner\",\"author_id\":\"\",\"kind\":\"answer\",\"body\":{\"value\":\"yes\"},\"to\":null,\"reply_to\":4,\"op_id\":\"answer\",\"at\":\"2023-11-14T22:13:20.123Z\"},{\"thread_id\":\"offline\",\"seq\":7,\"id\":\"build-start\",\"author_kind\":\"agent\",\"author_id\":\"lead\",\"kind\":\"build\",\"body\":{\"session_id\":\"build-1\",\"state\":\"starting\"},\"to\":[],\"reply_to\":0,\"op_id\":\"start\",\"at\":\"2023-11-14T22:13:20.123Z\"},{\"thread_id\":\"offline\",\"seq\":8,\"id\":\"build-update\",\"author_kind\":\"agent\",\"author_id\":\"reviewer\",\"kind\":\"build\",\"body\":{\"session_id\":\"build-1\",\"state\":\"working\"},\"to\":[],\"reply_to\":0,\"op_id\":\"update\",\"at\":\"2023-11-14T22:13:20.123Z\"},{\"thread_id\":\"offline\",\"seq\":12,\"id\":\"notice\",\"author_kind\":\"system\",\"author_id\":\"\",\"kind\":\"notice\",\"body\":{\"text\":\"Queue acknowledgement\"},\"to\":[],\"reply_to\":0,\"op_id\":\"queued-follow-up:notice\",\"at\":\"2023-11-14T22:13:20.123Z\"}],\"turns\":[{\"session_id\":\"restored-session\",\"id\":\"finished\",\"agent_id\":\"lead\",\"trigger_seq\":1,\"status\":\"finished\",\"started_at\":\"2023-11-14T22:13:20.12Z\",\"ended_at\":\"2023-11-14T22:13:20.123Z\"},{\"id\":\"ask\",\"agent_id\":\"reviewer\",\"trigger_seq\":2,\"status\":\"needs_you\"},{\"id\":\"queued\",\"agent_id\":\"reviewer\",\"trigger_seq\":3,\"status\":\"queued\"},{\"id\":\"running\",\"agent_id\":\"lead\",\"trigger_seq\":4,\"status\":\"running\"}]}\n"
+    ]
+  },
+  {
+    "method": "HEAD",
+    "path": "/api/crew/threads/offline/items",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "status": 200,
+    "headers": [
+      "application/json",
+      "\"43ca3739b511cd34\"",
+      "no-cache, private"
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline/items",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "If-None-Match": "\"stale\", W/\"43ca3739b511cd34\""
+    },
+    "status": 304,
+    "headers": [
+      "",
+      "\"43ca3739b511cd34\"",
+      "no-cache, private"
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline/it%65ms?after=%ZZ\u0026limit=1",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "status": 200,
+    "headers": [
+      "application/json",
+      "\"3d9fa411db6ed4d1\"",
+      "no-cache, private"
+    ],
+    "body": [
+      "{\"high_water\":12,\"items\":[{\"thread_id\":\"offline\",\"seq\":12,\"id\":\"notice\",\"author_kind\":\"system\",\"author_id\":\"\",\"kind\":\"notice\",\"body\":{\"text\":\"Queue acknowledgement\"},\"to\":[],\"reply_to\":0,\"op_id\":\"queued-follow-up:notice\",\"at\":\"2023-11-14T22:13:20.123Z\"}],\"turns\":[{\"session_id\":\"restored-session\",\"id\":\"finished\",\"agent_id\":\"lead\",\"trigger_seq\":1,\"status\":\"finished\",\"started_at\":\"2023-11-14T22:13:20.12Z\",\"ended_at\":\"2023-11-14T22:13:20.123Z\"},{\"id\":\"ask\",\"agent_id\":\"reviewer\",\"trigger_seq\":2,\"status\":\"needs_you\"},{\"id\":\"queued\",\"agent_id\":\"reviewer\",\"trigger_seq\":3,\"status\":\"queued\"},{\"id\":\"running\",\"agent_id\":\"lead\",\"trigger_seq\":4,\"status\":\"running\"}]}\n"
+    ]
+  },
+  {
+    "method": "HEAD",
+    "path": "/api/crew/threads/offline/it%65ms?after=%ZZ\u0026limit=1",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "status": 200,
+    "headers": [
+      "application/json",
+      "\"3d9fa411db6ed4d1\"",
+      "no-cache, private"
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline/it%65ms?after=%ZZ\u0026limit=1",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "If-None-Match": "\"stale\", W/\"3d9fa411db6ed4d1\""
+    },
+    "status": 304,
+    "headers": [
+      "",
+      "\"3d9fa411db6ed4d1\"",
+      "no-cache, private"
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline/items?limit=1",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "status": 200,
+    "headers": [
+      "application/json",
+      "\"3d9fa411db6ed4d1\"",
+      "no-cache, private"
+    ],
+    "body": [
+      "{\"high_water\":12,\"items\":[{\"thread_id\":\"offline\",\"seq\":12,\"id\":\"notice\",\"author_kind\":\"system\",\"author_id\":\"\",\"kind\":\"notice\",\"body\":{\"text\":\"Queue acknowledgement\"},\"to\":[],\"reply_to\":0,\"op_id\":\"queued-follow-up:notice\",\"at\":\"2023-11-14T22:13:20.123Z\"}],\"turns\":[{\"session_id\":\"restored-session\",\"id\":\"finished\",\"agent_id\":\"lead\",\"trigger_seq\":1,\"status\":\"finished\",\"started_at\":\"2023-11-14T22:13:20.12Z\",\"ended_at\":\"2023-11-14T22:13:20.123Z\"},{\"id\":\"ask\",\"agent_id\":\"reviewer\",\"trigger_seq\":2,\"status\":\"needs_you\"},{\"id\":\"queued\",\"agent_id\":\"reviewer\",\"trigger_seq\":3,\"status\":\"queued\"},{\"id\":\"running\",\"agent_id\":\"lead\",\"trigger_seq\":4,\"status\":\"running\"}]}\n"
+    ]
+  },
+  {
+    "method": "HEAD",
+    "path": "/api/crew/threads/offline/items?limit=1",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "status": 200,
+    "headers": [
+      "application/json",
+      "\"3d9fa411db6ed4d1\"",
+      "no-cache, private"
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline/items?limit=1",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "If-None-Match": "\"stale\", W/\"3d9fa411db6ed4d1\""
+    },
+    "status": 304,
+    "headers": [
+      "",
+      "\"3d9fa411db6ed4d1\"",
+      "no-cache, private"
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline/items?after=1\u0026after=999\u0026limit=1",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "status": 200,
+    "headers": [
+      "application/json",
+      "\"dd3dde4d42c63deb\"",
+      "no-cache, private"
+    ],
+    "body": [
+      "{\"high_water\":12,\"items\":[{\"thread_id\":\"offline\",\"seq\":2,\"id\":\"ask-post\",\"author_kind\":\"agent\",\"author_id\":\"reviewer\",\"kind\":\"question\",\"body\":{\"text\":\"Continue?\"},\"to\":[],\"reply_to\":1,\"op_id\":\"question:ask\",\"at\":\"2023-11-14T22:13:20.123Z\"}],\"turns\":[{\"session_id\":\"restored-session\",\"id\":\"finished\",\"agent_id\":\"lead\",\"trigger_seq\":1,\"status\":\"finished\",\"started_at\":\"2023-11-14T22:13:20.12Z\",\"ended_at\":\"2023-11-14T22:13:20.123Z\"},{\"id\":\"ask\",\"agent_id\":\"reviewer\",\"trigger_seq\":2,\"status\":\"needs_you\"},{\"id\":\"queued\",\"agent_id\":\"reviewer\",\"trigger_seq\":3,\"status\":\"queued\"},{\"id\":\"running\",\"agent_id\":\"lead\",\"trigger_seq\":4,\"status\":\"running\"}]}\n"
+    ]
+  },
+  {
+    "method": "HEAD",
+    "path": "/api/crew/threads/offline/items?after=1\u0026after=999\u0026limit=1",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "status": 200,
+    "headers": [
+      "application/json",
+      "\"dd3dde4d42c63deb\"",
+      "no-cache, private"
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline/items?after=1\u0026after=999\u0026limit=1",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "If-None-Match": "\"stale\", W/\"dd3dde4d42c63deb\""
+    },
+    "status": 304,
+    "headers": [
+      "",
+      "\"dd3dde4d42c63deb\"",
+      "no-cache, private"
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline/items?after=12\u0026limit=900",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "status": 200,
+    "headers": [
+      "application/json",
+      "\"d1de4e3bfd6066a6\"",
+      "no-cache, private"
+    ],
+    "body": [
+      "{\"high_water\":12,\"items\":[],\"turns\":[{\"session_id\":\"restored-session\",\"id\":\"finished\",\"agent_id\":\"lead\",\"trigger_seq\":1,\"status\":\"finished\",\"started_at\":\"2023-11-14T22:13:20.12Z\",\"ended_at\":\"2023-11-14T22:13:20.123Z\"},{\"id\":\"ask\",\"agent_id\":\"reviewer\",\"trigger_seq\":2,\"status\":\"needs_you\"},{\"id\":\"queued\",\"agent_id\":\"reviewer\",\"trigger_seq\":3,\"status\":\"queued\"},{\"id\":\"running\",\"agent_id\":\"lead\",\"trigger_seq\":4,\"status\":\"running\"}]}\n"
+    ]
+  },
+  {
+    "method": "HEAD",
+    "path": "/api/crew/threads/offline/items?after=12\u0026limit=900",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "status": 200,
+    "headers": [
+      "application/json",
+      "\"d1de4e3bfd6066a6\"",
+      "no-cache, private"
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline/items?after=12\u0026limit=900",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "If-None-Match": "\"stale\", W/\"d1de4e3bfd6066a6\""
+    },
+    "status": 304,
+    "headers": [
+      "",
+      "\"d1de4e3bfd6066a6\"",
+      "no-cache, private"
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/%6fffline",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "status": 200,
+    "headers": [
+      "application/json",
+      "\"3fc9e7852620e37b\"",
+      "no-cache, private"
+    ],
+    "body": [
+      "{\"id\":\"offline\",\"title\":\"Review \\u003cplan\\u003e\",\"lead\":\"lead\",\"project_key\":\"\",\"summary\":\"Review \\u0026 decide\",\"summary_through\":1,\"rev\":2,\"harness\":\"codex\",\"model\":\"fixture\",\"created_at\":\"2023-11-14T22:13:20.12Z\",\"members\":[{\"thread_id\":\"offline\",\"agent_id\":\"lead\",\"active\":true,\"joined_seq\":0,\"rev\":2},{\"thread_id\":\"offline\",\"agent_id\":\"reviewer\",\"active\":true,\"joined_seq\":2,\"rev\":1}],\"last_item\":{\"thread_id\":\"offline\",\"seq\":8,\"id\":\"build-update\",\"author_kind\":\"agent\",\"author_id\":\"reviewer\",\"kind\":\"build\",\"body\":{\"session_id\":\"build-1\",\"state\":\"working\"},\"to\":[],\"reply_to\":0,\"op_id\":\"update\",\"at\":\"2023-11-14T22:13:20.123Z\"},\"asks\":2,\"asking_agent\":\"reviewer\",\"working\":true,\"working_agent\":\"lead\",\"builds\":[{\"session_id\":\"build-1\",\"agent_id\":\"reviewer\",\"state\":\"working\"}],\"working_builds\":1}\n"
+    ]
+  },
+  {
+    "method": "HEAD",
+    "path": "/api/crew/threads/%6fffline",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "status": 200,
+    "headers": [
+      "application/json",
+      "\"3fc9e7852620e37b\"",
+      "no-cache, private"
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/%6fffline",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "If-None-Match": "\"stale\", W/\"3fc9e7852620e37b\""
+    },
+    "status": 304,
+    "headers": [
+      "",
+      "\"3fc9e7852620e37b\"",
+      "no-cache, private"
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline/turns/ask/receipt",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "status": 200,
+    "headers": [
+      "application/json",
+      "\"7ffc15f768b0fd30\"",
+      "no-cache, private"
+    ],
+    "body": [
+      "{\"usage\":{\"used\":null,\"size\":null,\"input\":null,\"output\":null,\"cost\":1e-8}}\n"
+    ]
+  },
+  {
+    "method": "HEAD",
+    "path": "/api/crew/threads/offline/turns/ask/receipt",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "status": 200,
+    "headers": [
+      "application/json",
+      "\"7ffc15f768b0fd30\"",
+      "no-cache, private"
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline/turns/ask/receipt",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "If-None-Match": "\"stale\", W/\"7ffc15f768b0fd30\""
+    },
+    "status": 304,
+    "headers": [
+      "",
+      "\"7ffc15f768b0fd30\"",
+      "no-cache, private"
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline/turns/finished/receipt",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "status": 200,
+    "headers": [
+      "application/json",
+      "\"2ec0971ce6c38164\"",
+      "no-cache, private"
+    ],
+    "body": [
+      "{\"body\":\"ok\",\"session_id\":\"restored-session\",\"usage\":{\"used\":20,\"size\":100,\"input\":null,\"output\":2,\"cost\":0.125},\"z\":{\"second\":2.0,\"first\":\"\\u003cdone\\u003e\"}}\n"
+    ]
+  },
+  {
+    "method": "HEAD",
+    "path": "/api/crew/threads/offline/turns/finished/receipt",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "status": 200,
+    "headers": [
+      "application/json",
+      "\"2ec0971ce6c38164\"",
+      "no-cache, private"
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline/turns/finished/receipt",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "If-None-Match": "\"stale\", W/\"2ec0971ce6c38164\""
+    },
+    "status": 304,
+    "headers": [
+      "",
+      "\"2ec0971ce6c38164\"",
+      "no-cache, private"
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/private",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "status": 404,
+    "headers": [
+      "application/json",
+      "",
+      "no-store"
+    ],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/private/items",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "status": 404,
+    "headers": [
+      "application/json",
+      "",
+      "no-store"
+    ],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline/turns/private-turn/receipt",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "status": 404,
+    "headers": [
+      "application/json",
+      "",
+      "no-store"
+    ],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/archived/turns/finished/receipt",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "status": 404,
+    "headers": [
+      "application/json",
+      "",
+      "no-store"
+    ],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline/turns/queued/receipt",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "status": 404,
+    "headers": [
+      "application/json",
+      "",
+      "no-store"
+    ],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline/items?after=-1",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "status": 400,
+    "headers": [
+      "application/json",
+      "",
+      "no-store"
+    ],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline/items?after=9223372036854775808",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "status": 400,
+    "headers": [
+      "application/json",
+      "",
+      "no-store"
+    ],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline/items?limit=no",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "status": 400,
+    "headers": [
+      "application/json",
+      "",
+      "no-store"
+    ],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline/items?limit=0",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "status": 400,
+    "headers": [
+      "application/json",
+      "",
+      "no-store"
+    ],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads",
+    "request": {
+      "Cookie": "agentpack_session=member"
+    },
+    "status": 404,
+    "headers": [
+      "application/json",
+      "",
+      "no-store"
+    ],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads",
+    "status": 401,
+    "headers": [
+      "text/plain; charset=utf-8",
+      "",
+      "no-store"
+    ],
+    "body": [
+      "login required\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads",
+    "request": {
+      "Cookie": "agentpack_session=disabled"
+    },
+    "status": 401,
+    "headers": [
+      "text/plain; charset=utf-8",
+      "",
+      "no-store"
+    ],
+    "body": [
+      "login required\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads",
+    "request": {
+      "Cookie": "agentpack_session=expired"
+    },
+    "status": 401,
+    "headers": [
+      "text/plain; charset=utf-8",
+      "",
+      "no-store"
+    ],
+    "body": [
+      "login required\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads",
+    "request": {
+      "Cookie": "agentpack_session=revoked"
+    },
+    "status": 401,
+    "headers": [
+      "text/plain; charset=utf-8",
+      "",
+      "no-store"
+    ],
+    "body": [
+      "login required\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline",
+    "request": {
+      "Cookie": "agentpack_session=member"
+    },
+    "status": 404,
+    "headers": [
+      "application/json",
+      "",
+      "no-store"
+    ],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline",
+    "status": 401,
+    "headers": [
+      "text/plain; charset=utf-8",
+      "",
+      "no-store"
+    ],
+    "body": [
+      "login required\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline",
+    "request": {
+      "Cookie": "agentpack_session=disabled"
+    },
+    "status": 401,
+    "headers": [
+      "text/plain; charset=utf-8",
+      "",
+      "no-store"
+    ],
+    "body": [
+      "login required\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline",
+    "request": {
+      "Cookie": "agentpack_session=expired"
+    },
+    "status": 401,
+    "headers": [
+      "text/plain; charset=utf-8",
+      "",
+      "no-store"
+    ],
+    "body": [
+      "login required\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline",
+    "request": {
+      "Cookie": "agentpack_session=revoked"
+    },
+    "status": 401,
+    "headers": [
+      "text/plain; charset=utf-8",
+      "",
+      "no-store"
+    ],
+    "body": [
+      "login required\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline/items?limit=0",
+    "request": {
+      "Cookie": "agentpack_session=member"
+    },
+    "status": 404,
+    "headers": [
+      "application/json",
+      "",
+      "no-store"
+    ],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline/items?limit=0",
+    "status": 401,
+    "headers": [
+      "text/plain; charset=utf-8",
+      "",
+      "no-store"
+    ],
+    "body": [
+      "login required\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline/items?limit=0",
+    "request": {
+      "Cookie": "agentpack_session=disabled"
+    },
+    "status": 401,
+    "headers": [
+      "text/plain; charset=utf-8",
+      "",
+      "no-store"
+    ],
+    "body": [
+      "login required\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline/items?limit=0",
+    "request": {
+      "Cookie": "agentpack_session=expired"
+    },
+    "status": 401,
+    "headers": [
+      "text/plain; charset=utf-8",
+      "",
+      "no-store"
+    ],
+    "body": [
+      "login required\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline/items?limit=0",
+    "request": {
+      "Cookie": "agentpack_session=revoked"
+    },
+    "status": 401,
+    "headers": [
+      "text/plain; charset=utf-8",
+      "",
+      "no-store"
+    ],
+    "body": [
+      "login required\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline/turns/finished/receipt",
+    "request": {
+      "Cookie": "agentpack_session=member"
+    },
+    "status": 404,
+    "headers": [
+      "application/json",
+      "",
+      "no-store"
+    ],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline/turns/finished/receipt",
+    "status": 401,
+    "headers": [
+      "text/plain; charset=utf-8",
+      "",
+      "no-store"
+    ],
+    "body": [
+      "login required\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline/turns/finished/receipt",
+    "request": {
+      "Cookie": "agentpack_session=disabled"
+    },
+    "status": 401,
+    "headers": [
+      "text/plain; charset=utf-8",
+      "",
+      "no-store"
+    ],
+    "body": [
+      "login required\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline/turns/finished/receipt",
+    "request": {
+      "Cookie": "agentpack_session=expired"
+    },
+    "status": 401,
+    "headers": [
+      "text/plain; charset=utf-8",
+      "",
+      "no-store"
+    ],
+    "body": [
+      "login required\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/offline/turns/finished/receipt",
+    "request": {
+      "Cookie": "agentpack_session=revoked"
+    },
+    "status": 401,
+    "headers": [
+      "text/plain; charset=utf-8",
+      "",
+      "no-store"
+    ],
+    "body": [
+      "login required\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads",
+    "request": {
+      "X-Agentpack-User": "owner@example.com"
+    },
+    "status": 401,
+    "headers": [
+      "text/plain; charset=utf-8",
+      "",
+      "no-store"
+    ],
+    "body": [
+      "login required\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads",
+    "request": {
+      "Authorization": "Bearer $NODE_TOKEN"
+    },
+    "status": 200,
+    "headers": [
+      "application/json",
+      "\"f6febcbddf68d85b\"",
+      "no-cache, private"
+    ],
+    "body": [
+      "{\"threads\":[{\"id\":\"offline\",\"title\":\"Review \\u003cplan\\u003e\",\"lead\":\"lead\",\"project_key\":\"\",\"summary\":\"Review \\u0026 decide\",\"summary_through\":1,\"rev\":2,\"harness\":\"codex\",\"model\":\"fixture\",\"created_at\":\"2023-11-14T22:13:20.12Z\",\"members\":[{\"thread_id\":\"offline\",\"agent_id\":\"lead\",\"active\":true,\"joined_seq\":0,\"rev\":2},{\"thread_id\":\"offline\",\"agent_id\":\"reviewer\",\"active\":true,\"joined_seq\":2,\"rev\":1}],\"last_item\":{\"thread_id\":\"offline\",\"seq\":8,\"id\":\"build-update\",\"author_kind\":\"agent\",\"author_id\":\"reviewer\",\"kind\":\"build\",\"body\":{\"session_id\":\"build-1\",\"state\":\"working\"},\"to\":[],\"reply_to\":0,\"op_id\":\"update\",\"at\":\"2023-11-14T22:13:20.123Z\"},\"asks\":2,\"asking_agent\":\"reviewer\",\"working\":true,\"working_agent\":\"lead\",\"builds\":[{\"session_id\":\"build-1\",\"agent_id\":\"reviewer\",\"state\":\"working\"}],\"working_builds\":1},{\"id\":\"archived\",\"title\":\"Archive\",\"lead\":\"\",\"project_key\":\"\",\"summary\":\"\",\"summary_through\":0,\"rev\":0,\"harness\":\"\",\"model\":\"\",\"created_at\":\"2023-11-14T22:13:20.119Z\",\"archived_at\":\"2023-11-14T22:13:20.12Z\",\"members\":[],\"asks\":0,\"working\":false,\"last_turn\":\"failed\",\"builds\":[],\"working_builds\":0}]}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads",
+    "request": {
+      "Authorization": "Bearer $NODE_TOKEN",
+      "Origin": "$ORIGIN"
+    },
+    "status": 401,
+    "headers": [
+      "text/plain; charset=utf-8",
+      "",
+      "no-store"
+    ],
+    "body": [
+      "login required\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads",
+    "request": {
+      "Authorization": "Bearer $NODE_TOKEN",
+      "Host": "other.example"
+    },
+    "status": 0,
+    "headers": [],
+    "body": null,
+    "denied": true
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads",
+    "request": {
+      "Authorization": "Bearer $NODE_TOKEN",
+      "Origin": "http://other.example"
+    },
+    "status": 0,
+    "headers": [],
+    "body": null,
+    "denied": true
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads",
+    "request": {
+      "Authorization": "Bearer $NODE_TOKEN",
+      "X-Forwarded-Host": "other.example"
+    },
+    "status": 0,
+    "headers": [],
+    "body": null,
+    "denied": true
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/offline/items",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 503,
+    "headers": [
+      "application/json",
+      "",
+      "no-store"
+    ],
+    "body": [
+      "{\"error\":\"thread_offline\"}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads",
+    "request": {
+      "Authorization": "Bearer $NODE_TOKEN"
+    },
+    "status": 404,
+    "headers": [
+      "application/json",
+      "",
+      "no-store"
+    ],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ],
+    "before_sql": "UPDATE local_node SET account_email='member@example.com' WHERE id=1"
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "status": 200,
+    "headers": [
+      "application/json",
+      "\"f6febcbddf68d85b\"",
+      "no-cache, private"
+    ],
+    "body": [
+      "{\"threads\":[{\"id\":\"offline\",\"title\":\"Review \\u003cplan\\u003e\",\"lead\":\"lead\",\"project_key\":\"\",\"summary\":\"Review \\u0026 decide\",\"summary_through\":1,\"rev\":2,\"harness\":\"codex\",\"model\":\"fixture\",\"created_at\":\"2023-11-14T22:13:20.12Z\",\"members\":[{\"thread_id\":\"offline\",\"agent_id\":\"lead\",\"active\":true,\"joined_seq\":0,\"rev\":2},{\"thread_id\":\"offline\",\"agent_id\":\"reviewer\",\"active\":true,\"joined_seq\":2,\"rev\":1}],\"last_item\":{\"thread_id\":\"offline\",\"seq\":8,\"id\":\"build-update\",\"author_kind\":\"agent\",\"author_id\":\"reviewer\",\"kind\":\"build\",\"body\":{\"session_id\":\"build-1\",\"state\":\"working\"},\"to\":[],\"reply_to\":0,\"op_id\":\"update\",\"at\":\"2023-11-14T22:13:20.123Z\"},\"asks\":2,\"asking_agent\":\"reviewer\",\"working\":true,\"working_agent\":\"lead\",\"builds\":[{\"session_id\":\"build-1\",\"agent_id\":\"reviewer\",\"state\":\"working\"}],\"working_builds\":1},{\"id\":\"archived\",\"title\":\"Archive\",\"lead\":\"\",\"project_key\":\"\",\"summary\":\"\",\"summary_through\":0,\"rev\":0,\"harness\":\"\",\"model\":\"\",\"created_at\":\"2023-11-14T22:13:20.119Z\",\"archived_at\":\"2023-11-14T22:13:20.12Z\",\"members\":[],\"asks\":0,\"working\":false,\"last_turn\":\"failed\",\"builds\":[],\"working_builds\":0}]}\n"
+    ]
+  }
+]

@@ -272,7 +272,8 @@ func TestRustMoveGoParity(t *testing.T) {
 			return
 		}
 		codes, last := pair.notices(t, id)
-		if len(codes) > 1 || time.Now().After(deadline) {
+		// The move can commit between reading the session and reading its notices.
+		if last["code"] == "move_failed" || time.Now().After(deadline) {
 			t.Fatal(codes, last)
 		}
 		runtime.Gosched()

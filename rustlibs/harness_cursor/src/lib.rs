@@ -19,6 +19,8 @@ const OP_REFUSE: u32 = 9;
 const OP_STAGE_BUNDLE: u32 = 10;
 const OP_STAGE_POLICY: u32 = 11;
 const OP_STAGE_MCP: u32 = 12;
+const OP_STAGE_REMOTE_MCP: u32 = 13;
+const OP_STAGE_HOOK: u32 = 14;
 const STAGE_BUNDLE: &[u8] = concat!(
     r#"{
   "metadata": {
@@ -77,8 +79,9 @@ pub unsafe extern "C" fn libap_harness_cursor_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 5;
-    info.caps = 0b11_1111 | (1 << (OP_STAGE_MCP - OP_LAUNCH)) | (1 << (OP_LIMITS - OP_LAUNCH));
+    info.abi_minor = 7;
+    info.caps = 0b11_1111 | (1 << (OP_STAGE_MCP - OP_LAUNCH))
+        | (1 << (OP_STAGE_REMOTE_MCP - OP_LAUNCH)) | (1 << (OP_STAGE_HOOK - OP_LAUNCH)) | (1 << (OP_LIMITS - OP_LAUNCH));
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -210,9 +213,14 @@ pub unsafe extern "C" fn libap_harness_cursor_call(
         unsafe { out.write(plan) };
         return ERR_OK;
     }
-    if op == OP_STAGE_MCP {
+    if matches!(op, OP_STAGE_MCP | OP_STAGE_REMOTE_MCP | OP_STAGE_HOOK) {
         let mut output = PLAN.with(Output::take);
-        if staging::mcp(input, &mut output).is_none() {
+        let rendered = if op == OP_STAGE_HOOK {
+            staging::hook(input, &mut output)
+        } else {
+            staging::mcp(input, op == OP_STAGE_REMOTE_MCP, &mut output)
+        };
+        if rendered.is_none() {
             output.fill(0);
             PLAN.with(|slot| slot.recycle(output));
             return ERR_UNSUPPORTED;
@@ -342,6 +350,16 @@ fn warm_calls_do_not_allocate() {
         (OP_REFUSE, &[input(b"execute")]),
         (OP_STAGE_BUNDLE, &[input(b"agentpack-bundle")]),
         (OP_STAGE_POLICY, &[]),
+        (OP_STAGE_HOOK, &[input(b"/ap"), input(b"SessionStart"), input(b"dispatch"), input(b"/hooks/_packages")]),
+        (OP_STAGE_HOOK, &[input(b"/ap"), input(b"afterShellExecution"), input(b"native"), input(b"/hooks/fixture's spec.json")]),
+        (
+            OP_STAGE_REMOTE_MCP,
+            &[
+                input(br#""fixture""#), input(b""), input(br#"{"CLIENT_ID":"fixture"}"#),
+                input(b""), input(b"false"), input(b""), input(b""), input(br#""sse""#),
+                input(br#""http://127.0.0.1:1/sse""#),
+            ],
+        ),
         (
             OP_STAGE_MCP,
             &[

@@ -12,6 +12,7 @@ use crate::libraries::{self, Handle};
 const OP_LAUNCH: u32 = 8;
 const OP_STAGE_COMPANION: u32 = 11;
 const OP_STAGE_MCP: u32 = 12;
+const OP_STAGE_REMOTE_MCP: u32 = 13;
 const WORKSPACE_BUNDLE: &str = ".agents/plugins/agentpack-bundle";
 const MARKER: &str = ".agentpack-overlay";
 const MANIFEST: &str = "agy-overlay.manifest";
@@ -108,31 +109,53 @@ pub(super) fn stage_mcp(
     if entries.is_empty() {
         return Ok(());
     }
+    use serde_json::json;
+    let any_remote = entries.values().any(|server| server["url"].is_string());
     let mut tokens = Vec::new();
     let mut code = std::collections::BTreeMap::new();
     for (name, server) in entries {
-        let config = super::mcp::local_server(name, server)?;
         let disabled = super::mcp::disabled(mcp, name, server);
-        let args = (!config.args.is_empty()).then(|| serde_json::json!(config.args));
-        let vars = (!config.env.is_empty()).then(|| serde_json::json!(config.env));
-        for value in [
-            Some(serde_json::json!(name)),
-            args,
-            Some(serde_json::json!(config.command)),
-            config.cwd.as_ref().map(|cwd| serde_json::json!(cwd)),
-            disabled.map(|disabled| serde_json::json!(disabled)),
-            vars,
-        ] {
+        let mut fields = [None, None, None, disabled.map(|disabled| json!(disabled)), None, None, None, None];
+        let [args, command, cwd, _, env, headers, auth, url] = &mut fields;
+        let code_server = if let Some(remote) = super::mcp::RemoteServer::parse(name, server)? {
+            *headers = (!remote.headers.is_empty()).then(|| json!(remote.headers));
+            if let Some(oauth) = &remote.oauth {
+                if !oauth.client_id.is_empty() {
+                    let mut client = json!({"clientId": oauth.client_id});
+                    if !oauth.client_secret.is_empty() {
+                        client["clientSecret"] = oauth.client_secret.as_str().into();
+                    }
+                    *auth = Some(client);
+                }
+                super::mcp::warn_unsupported("Antigravity", name, &[
+                    (oauth.scopes.as_ref().is_some_and(|scopes| !scopes.is_empty()), "OAuth scopes"),
+                    (oauth.callback_port != 0, "an OAuth callback port"),
+                    (!oauth.metadata_url.is_empty(), "an OAuth metadata URL"),
+                ]);
+            }
+            *url = Some(json!(remote.url));
+            remote.code()
+        } else {
+            let local = super::mcp::local_server(name, server)?;
+            *args = (!local.args.is_empty()).then(|| json!(local.args));
+            *command = Some(json!(local.command));
+            *cwd = local.cwd.as_ref().map(|cwd| json!(cwd));
+            *env = (!local.env.is_empty()).then(|| json!(local.env));
+            Some(local.into())
+        };
+        let len = if any_remote { fields.len() } else { 5 };
+        for value in std::iter::once(Some(json!(name))).chain(fields.into_iter().take(len)) {
             let token = value.as_ref().map(serde_json::to_string_pretty).transpose()
                 .map_err(|_| "encode Antigravity MCP config")?.unwrap_or_default();
             tokens.push(crate::pm::go_json_escapes(&token));
         }
         if disabled != Some(true) {
-            code.insert(name, config);
+            code.extend(code_server.map(|server| (name, server)));
         }
     }
     let input = tokens.iter().map(|token| token.as_bytes()).collect::<Vec<_>>();
-    let (status, [data]) = library.invoke(OP_STAGE_MCP, &input, 1 << 20)?;
+    let op = if any_remote { OP_STAGE_REMOTE_MCP } else { OP_STAGE_MCP };
+    let (status, [data]) = library.invoke(op, &input, 1 << 20)?;
     let data = data.strip_prefix(b"plan\0").filter(|_| status == ap_abi::ERR_OK)
         .ok_or("invalid Antigravity MCP staging response")?;
     super::files::write_private(&bundle.join("mcp_config.json"), data)?;
