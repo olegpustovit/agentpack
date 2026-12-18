@@ -33,7 +33,6 @@ struct Entry {
 #[derive(Clone, Copy, Default)]
 struct LinkWalk {
     links: u8,
-    parents: u8,
 }
 
 #[derive(Default)]
@@ -88,10 +87,10 @@ pub fn materialize_linked_marketplace(
     materialize(root, destination, sources.iter().copied(), true)
 }
 
-pub(crate) fn materialize<'a>(
+pub(crate) fn materialize(
     root: &Path,
     destination: &Path,
-    sources: impl Iterator<Item = &'a Path>,
+    sources: impl Iterator<Item = impl AsRef<Path>>,
     follow_links: bool,
 ) -> Result<(), MarketplaceError> {
     use MarketplaceError::Unsupported;
@@ -156,7 +155,7 @@ pub(crate) fn materialize<'a>(
         for provider in sources {
             source.clear();
             source.push(root);
-            for component in provider.components() {
+            for component in provider.as_ref().components() {
                 let Component::Normal(name) = component else {
                     return Err(Unsupported);
                 };
@@ -197,10 +196,10 @@ pub(crate) fn materialize<'a>(
         any(target_arch = "x86_64", target_arch = "aarch64")
     )
 ))]
-pub(crate) fn seed<'a>(
+pub(crate) fn seed(
     root: &Path,
     destination: &Path,
-    entries: impl Iterator<Item = &'a Path>,
+    entries: impl Iterator<Item = impl AsRef<Path>>,
 ) -> Result<(), MarketplaceError> {
     use MarketplaceError::Unsupported;
     if !root.is_absolute() || !destination.is_absolute() {
@@ -264,7 +263,7 @@ pub(crate) fn seed<'a>(
         }
         plan.used = 0;
         for entry in entries {
-            let mut components = entry.components();
+            let mut components = entry.as_ref().components();
             let (Some(Component::Normal(name)), None) = (components.next(), components.next())
             else {
                 return Err(Unsupported);
@@ -329,10 +328,6 @@ impl Planner<'_> {
         mut walk: LinkWalk,
     ) -> Result<(), MarketplaceError> {
         use MarketplaceError::Unsupported;
-        // Bound stack use and open directory descriptors when following nested providers.
-        if depth == 64 && self.seed_destination.is_none() {
-            return Err(Unsupported);
-        }
         let meta = symlink_metadata(&source)?;
         if is_link(&meta) {
             if let Some(seed_root) = self.seed_destination {
@@ -460,8 +455,8 @@ impl Planner<'_> {
             }
         }
         self.plan.add(source, destination, None);
-        if self.seed_destination.is_some() && depth >= 64 {
-            // Close these directories before descending into deep user configuration trees.
+        if depth >= 64 {
+            // Close the directory before descending into unusually deep trees.
             let names = std::fs::read_dir(source.as_path())?
                 .map(|entry| entry.map(|entry| entry.file_name()))
                 .collect::<io::Result<Vec<_>>>()?;
@@ -653,11 +648,10 @@ impl LinkScratch {
                 continue;
             }
             if name == ".." {
-                if directory == root || walk.parents == 8 {
+                if directory == root {
                     return Err(Unsupported);
                 }
                 directory.pop();
-                walk.parents += 1;
                 continue;
             }
             push_component(directory, name);
@@ -736,6 +730,26 @@ impl LinkScratch {
             if !windows_relative_target(target) {
                 return Err(Unsupported);
             }
+            // Windows collapses name/.. before opening any component of the target.
+            let start = self.pending.len();
+            for component in target.components() {
+                match component {
+                    Component::Normal(name) => self.push(name),
+                    Component::ParentDir => {
+                        if self.pending.len() > start
+                            && self.names[self.pending.last().unwrap().clone()] != *b".."
+                        {
+                            self.pending.pop();
+                        } else {
+                            self.push(OsStr::new(".."));
+                        }
+                    }
+                    Component::CurDir => {}
+                    _ => return Err(Unsupported),
+                }
+            }
+            self.pending[start..].reverse();
+            return Ok(());
         } else if bytes.ends_with(b"/") || bytes.ends_with(b"/.") {
             // Path components discard terminal separators that require a directory.
             self.push(OsStr::new("."));
@@ -753,13 +767,10 @@ impl LinkScratch {
 }
 
 fn windows_relative_target(target: &Path) -> bool {
-    let mut leading = true;
     for component in target.components() {
         match component {
-            Component::Normal(name) if windows_name(name) => leading = false,
-            Component::CurDir => (),
-            Component::ParentDir if leading => (),
-            // Windows collapses name/.. before opening name. Leave those paths to Go.
+            Component::Normal(name) if windows_name(name) => (),
+            Component::CurDir | Component::ParentDir => (),
             _ => return false,
         }
     }
@@ -769,25 +780,31 @@ fn windows_relative_target(target: &Path) -> bool {
 fn windows_name(name: &std::ffi::OsStr) -> bool {
     let bytes = name.as_encoded_bytes();
     if bytes.is_empty()
-        || bytes.starts_with(b" ")
-        || bytes.ends_with(b" ")
-        || bytes.ends_with(b".")
-        || bytes
-            .iter()
-            .any(|byte| !byte.is_ascii_alphanumeric() && !matches!(byte, b'-' | b'_' | b'.' | b' '))
+        || bytes.iter().any(|byte| {
+            matches!(
+                byte,
+                0..=31 | b':' | b'?' | b'"' | b'*' | b'<' | b'>' | b'|' | b'/' | b'\\'
+            )
+        })
     {
         return false;
     }
-    let stem = bytes
-        .split(|&byte| matches!(byte, b'.' | b' '))
-        .next()
-        .unwrap_or_default();
-    ![b"CON", b"PRN", b"AUX", b"NUL"]
-        .iter()
-        .any(|reserved| stem.eq_ignore_ascii_case(*reserved))
-        && !(stem.len() == 4
-            && stem[3].is_ascii_digit()
-            && (stem[..3].eq_ignore_ascii_case(b"COM") || stem[..3].eq_ignore_ascii_case(b"LPT")))
+    #[cfg(windows)]
+    return !windows_fs::is_dos_device(name);
+    #[cfg(not(windows))]
+    {
+        let stem = bytes
+            .split(|&byte| matches!(byte, b'.' | b' '))
+            .next()
+            .unwrap_or_default();
+        ![b"CON", b"PRN", b"AUX", b"NUL"]
+            .iter()
+            .any(|reserved| stem.eq_ignore_ascii_case(*reserved))
+            && !(stem.len() == 4
+                && stem[3].is_ascii_digit()
+                && (stem[..3].eq_ignore_ascii_case(b"COM")
+                    || stem[..3].eq_ignore_ascii_case(b"LPT")))
+    }
 }
 
 #[cfg(all(test, windows))]
@@ -798,6 +815,9 @@ fn windows_links_require_plain_relative_components() {
         r".\assets\",
         r"assets\.",
         r"docs\my notes.txt",
+        r"missing\..\assets",
+        r"assets\café (logo).svg",
+        r"dir.\file",
     ] {
         assert!(windows_relative_target(Path::new(path)), "{path}");
     }
@@ -806,10 +826,8 @@ fn windows_links_require_plain_relative_components() {
         r"C:\assets",
         r"\assets",
         r"\\?\C:\assets",
-        r"missing\..\assets",
         r"note.txt:stream",
-        r"dir.\file",
-        r"CoM1.txt",
+        r"CoM1",
     ] {
         assert!(!windows_relative_target(Path::new(path)), "{path}");
     }

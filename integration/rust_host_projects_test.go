@@ -2313,7 +2313,7 @@ command = "/fixture/bin/checks"
 					}
 				}
 				if tc.name == "go" && parity != nil {
-					recordGoParity(t, "files.json", captureStagingReplayTree(t, checkout, "move-go", strings.NewReplacer()))
+					recordGoParity(t, "files.json", captureStagingReplayTree(t, checkout, "move-go", strings.NewReplacer(checkout, "$ROOT/move-go")))
 				}
 				before := lockfile.EmptyForProject(checkout)
 				before.Packages = []lockfile.Package{companion}

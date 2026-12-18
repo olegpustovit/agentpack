@@ -2,9 +2,10 @@ mod proxy;
 
 use std::{collections::BTreeMap, env, path::Path, process::ExitCode};
 
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 const OP_TERMINAL_PLAN: u32 = 4;
+const OP_TERMINAL_SESSION: u32 = 10;
 const OP_FROZEN_COMPANIONS: u32 = 12;
 const OP_STAGE_MCP: u32 = 13;
 
@@ -30,7 +31,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
         return Ok(code);
     }
     let bundle = prepared.root.join("plugins/agentpack-bundle");
-    let settings = crate::pm::frozen::claude_settings(&bundle)?;
+    let settings = terminal_settings(&mut library, &bundle)?;
     let mut args = vec![
         if launch.yolo {
             b"true".as_slice()
@@ -66,6 +67,55 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     let status = super::presence::wait(child, &workspace, "claude")?;
     drop(prepared);
     Ok(ExitCode::from(status.code().unwrap_or(-1) as u8))
+}
+
+fn terminal_settings(library: &mut crate::libraries::Handle, bundle: &Path) -> Result<String, String> {
+    let data = crate::pm::frozen::claude_settings(bundle)?;
+    let mut settings: Map<String, Value> = serde_json::from_str(&data)
+        .map_err(|error| format!("parse staged Claude settings: {error}"))?;
+    let session = env::var_os("AGENTPACK_SESSION_ID").filter(|id| !id.is_empty());
+    let Some(session) = session.filter(|_| env::var_os("AGENTPACK_SESSION_WORKER").as_deref() == Some("1".as_ref())) else {
+        return Ok(data);
+    };
+    let executable = env::current_exe().map_err(|error| format!("locate terminal hook executable: {error}"))?;
+    let (status, [plan]) = library.invoke(OP_TERMINAL_SESSION, &[], 4096)?;
+    let plan = std::str::from_utf8(&plan).map_err(|_| "invalid Claude terminal session plan")?;
+    let mut fields = plan.split('\0');
+    let resume = fields.next().filter(|flag| !flag.is_empty());
+    let timeout = fields.next().and_then(|field| field.parse::<u64>().ok()).filter(|timeout| *timeout > 0);
+    let payload: Vec<_> = fields.collect();
+    let groups = payload.chunks_exact(3);
+    let (Some(_), Some(timeout)) = (resume, timeout) else {
+        return Err("invalid Claude terminal session plan".into());
+    };
+    if status != ap_abi::ERR_OK || groups.len() == 0 || !groups.remainder().is_empty() {
+        return Err("invalid Claude terminal session plan".into());
+    }
+    let hooks = settings.entry("hooks").or_insert_with(|| json!({}));
+    if !hooks.is_object() {
+        *hooks = json!({});
+    }
+    for fields in groups {
+        let [event, matcher, state] = fields else { unreachable!() };
+        let mut command = Vec::new();
+        ap_abi::output::shell_word(&mut command, executable.as_os_str().as_encoded_bytes());
+        command.extend_from_slice(b" hook-exec session-state --target claude --session ");
+        ap_abi::output::shell_word(&mut command, session.as_encoded_bytes());
+        command.extend_from_slice(b" --state ");
+        ap_abi::output::shell_word(&mut command, state.as_bytes());
+        let command = String::from_utf8(command).map_err(|_| "invalid Claude terminal session command")?;
+        let mut group = json!({"hooks": [{"type": "command", "command": command, "timeout": timeout}]});
+        if !matcher.is_empty() {
+            group["matcher"] = (*matcher).into();
+        }
+        let event = &mut hooks[*event];
+        if !event.is_array() {
+            *event = json!([]);
+        }
+        event.as_array_mut().unwrap().push(group);
+    }
+    let settings = serde_json::to_string(&settings).map_err(|error| format!("encode Claude terminal settings: {error}"))?;
+    Ok(crate::pm::go_json_escapes(&settings))
 }
 
 pub(super) fn prepare(

@@ -1,12 +1,13 @@
 pub(crate) mod hook;
 pub(crate) mod mcp;
+pub(crate) mod registry;
 mod worker_credentials;
 
 #[cfg(unix)]
 pub(crate) const LSP_INPUT: &str = ".agentpack-lsp.json";
 
 #[cfg(unix)]
-mod agy;
+pub(crate) mod agy;
 #[cfg(unix)]
 pub(crate) mod claude;
 #[cfg(unix)]
@@ -16,7 +17,7 @@ pub(crate) mod cursor;
 #[cfg(unix)]
 pub(crate) mod files;
 #[cfg(unix)]
-mod grok;
+pub(crate) mod grok;
 #[cfg(unix)]
 mod omp;
 #[cfg(unix)]
@@ -240,12 +241,11 @@ pub(crate) fn selected_environment(
     }
 }
 
-fn worker_target(target: &str) -> Result<&str, String> {
-    match target {
-        "agent" | "cursor-agent" => Ok("cursor"),
-        "agy" | "claude" | "codex" | "cursor" | "grok" | "omp" | "opencode" => Ok(target),
-        _ => Err(format!("unknown worker target {target}")),
-    }
+fn worker_target(target: &str) -> Result<&'static str, String> {
+    use crate::gateway::credentials::harnesses::HarnessKind;
+    HarnessKind::from_name(target)
+        .map(HarnessKind::target_name)
+        .ok_or_else(|| format!("unknown worker target {target}"))
 }
 
 #[cfg(unix)]

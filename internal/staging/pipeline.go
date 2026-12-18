@@ -352,7 +352,11 @@ func (pipeline Pipeline) verify(ctx base.StageContext) error {
 		}
 		nativeSkills[candidate.Target] = names
 	}
-	for _, skill := range PlanPackOverlay(pipeline.Lock) {
+	overlay, err := PlanPackOverlay(pipeline.Lock)
+	if err != nil {
+		return err
+	}
+	for _, skill := range overlay {
 		if skill.Kind != lockfile.PackageSkill || skill.Disabled || skill.DisabledShort || skill.Shadowed {
 			continue
 		}

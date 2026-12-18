@@ -2,12 +2,13 @@ use super::{
     base, decode_manifest, fs, home, io_detail, libraries, lock, no_args, package, read,
     state_dir, Failure, Invocation, Roots, LOCK, MANIFEST,
 };
+use crate::launch::registry::{by_target, HARNESSES};
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::Digest;
 use std::{
     io::{self, Read, Write},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 #[cfg(unix)]
@@ -127,19 +128,14 @@ fn inputs<'a>(inv: &'a Invocation, args: &[&str], probe: bool) -> Result<Options
         }
         no_args(args, 2)?;
     }
-    match target {
-        "" | "claude" | "codex" | "opencode" => (),
-        "cursor" | "grok" | "agy" | "omp" if !probe => (),
-        "cursor" | "grok" | "agy" | "omp" => {
+    if !target.is_empty() {
+        let harness = by_target(target).ok_or_else(|| {
+            Failure::command(2, format!("unknown harness target {target:?}"))
+        })?;
+        if probe && harness.probe_revision.is_none() {
             return Err(Failure::command(
                 2,
                 format!("probe currently supports claude, codex and opencode only (got {target})"),
-            ));
-        }
-        _ => {
-            return Err(Failure::command(
-                2,
-                format!("unknown harness target {target:?}"),
             ));
         }
     }
@@ -309,7 +305,7 @@ fn inspect(roots: &Roots, options: Options<'_>) -> Result<(Value, bool), Failure
         findings.push(finding("CACHE_INTEGRITY", "error", &issue, ""));
         break;
     }
-    let target = TARGETS.iter().find(|target| target.name == options.target);
+    let target = by_target(options.target);
     let notes = [
         Some("credentials, remote MCP services, npm/npx installs, and model answers stay outside the portable closure"),
         target.map(|target| target.inheritance),
@@ -346,7 +342,7 @@ fn inspect(roots: &Roots, options: Options<'_>) -> Result<(Value, bool), Failure
                     "violation",
                     &format!(
                         "{} requires a workspace write ({})",
-                        target.name,
+                        target.target(),
                         target
                             .capability
                             .split_once(": ")
@@ -418,16 +414,11 @@ fn inspect(roots: &Roots, options: Options<'_>) -> Result<(Value, bool), Failure
     }
     let mut expected_target = json!({"adapter": options.target});
     if let Some(target) = target {
-        if let Some(capability) = match target.name {
-            "claude" => Some("claude-probe-v4"),
-            "codex" => Some("codex-probe-v4"),
-            "opencode" => Some("opencode-probe-v1"),
-            _ => None,
-        } {
-            expected_target["adapter_revision"] = json!(format!("{}-observe-2026-10", target.name));
+        if let Some(capability) = target.probe_revision {
+            expected_target["adapter_revision"] = json!(format!("{}-observe-2026-10", target.target()));
             expected_target["capability_revision"] = json!(capability);
         }
-        let mut item = match locate(target) {
+        let mut item = match target.executable() {
             Ok(path) => {
                 if let Ok(identity) = executable_identity(&path) {
                     expected_target["executable_identity"] = json!(identity);
@@ -445,7 +436,7 @@ fn inspect(roots: &Roots, options: Options<'_>) -> Result<(Value, bool), Failure
                 item
             }
         };
-        item["target"] = json!(target.name);
+        item["target"] = json!(target.target());
         findings.push(item);
     }
     let component = super::mode_component(mode);
@@ -552,7 +543,7 @@ strict={}
         "plugins": lock.packages.iter().filter(|pkg| pkg.kind == "plugin").count(),
         "shadowed": package::shadowed(&mut pm, &lock).map_err(operational)?,
         "inheritance": notes,
-        "capabilities": TARGETS.iter().map(|target| (target.name, target.capability)).collect::<std::collections::BTreeMap<_, _>>(),
+        "capabilities": HARNESSES.iter().map(|target| (target.target(), target.capability)).collect::<std::collections::BTreeMap<_, _>>(),
         "coverage": [{"category": "skill", "scope": "native_catalog", "completeness": "none", "reason": "pure preflight does not execute native CLI discovery"}],
         "findings": findings,
     });
@@ -715,7 +706,7 @@ fn run_probe(inv: &Invocation, roots: &Roots, options: Options<'_>, report: &Val
         return Err(Failure::command(5, format!("probe cannot observe current staging: {code}; restore/sync and resolve preflight findings first")));
     }
     #[cfg(unix)]
-    if complete && matches!(options.target, "claude" | "codex" | "opencode") {
+    if complete && by_target(options.target).is_some_and(|target| target.probe_revision.is_some()) {
         return probe::observe(inv, roots, options, report);
     }
     let _ = (roots, options, complete);
@@ -826,79 +817,6 @@ fn write_report(report: &impl Serialize) -> Result<(), Failure> {
         super::receipts::json_text(report, false)?
     )
     .map_err(|error| Failure::command(1, format!("write JSON: {}", io_detail(&error))))
-}
-
-struct Harness {
-    name: &'static str,
-    program: &'static str,
-    override_var: &'static str,
-    capability: &'static str,
-    inheritance: &'static str,
-    overlay: Option<&'static str>,
-}
-
-const TARGETS: &[Harness] = &[
-    Harness {
-        name: "claude",
-        program: "claude",
-        override_var: "CLAUDE_CODE_PATH",
-        capability: "external: uses --plugin-dir and --settings; no workspace overlay",
-        inheritance: "Claude still reads real ~/.claude.json and ~/.claude/settings.json; agentpack only adds --plugin-dir/--settings",
-        overlay: None,
-    },
-    Harness {
-        name: "codex",
-        program: "codex",
-        override_var: "CODEX_PATH",
-        capability: "external-home: uses CODEX_HOME; native project instructions may still apply",
-        inheritance: "Codex keeps native history/auth continuity under CODEX_HOME bridging",
-        overlay: None,
-    },
-    Harness {
-        name: "opencode",
-        program: "opencode",
-        override_var: "OPENCODE_PATH",
-        capability: "external: uses OPENCODE_CONFIG_DIR; no workspace overlay",
-        inheritance: "OpenCode keeps its native config root; agentpack composes pack assets with native config and plugins",
-        overlay: None,
-    },
-    Harness {
-        name: "grok",
-        program: "grok",
-        override_var: "GROK_PATH",
-        capability: "external-home: uses GROK_HOME; also reads real ~/.claude and ~/.grok",
-        inheritance: "Grok reads real ~/.grok and ~/.claude in addition to GROK_HOME",
-        overlay: None,
-    },
-    Harness {
-        name: "cursor",
-        program: "cursor-agent",
-        override_var: "CURSOR_AGENT_PATH",
-        capability: "workspace-write: writes .cursor/agents when agent artifacts exist",
-        inheritance: "Cursor fake HOME bridges user cli-config/mcp, seeds ~/.cursor/skills, and may write .cursor/agents in the workspace",
-        overlay: Some(".cursor/agents"),
-    },
-    Harness {
-        name: "agy",
-        program: "agy",
-        override_var: "AGY_PATH",
-        capability: "workspace-write: writes .agents/plugins/agentpack-bundle",
-        inheritance: "Antigravity leaves HOME untouched and writes a copy of the pack as a workspace plugin",
-        overlay: Some(".agents/plugins/agentpack-bundle"),
-    },
-    Harness {
-        name: "omp",
-        program: "omp",
-        override_var: "OMP_PATH",
-        capability:
-            "external: uses --plugin-dir; native profile, settings and credentials remain in place",
-        inheritance: "OMP uses an additive --plugin-dir and keeps native profile settings, credentials, sessions and project discovery",
-        overlay: None,
-    },
-];
-
-fn locate(target: &Harness) -> Result<PathBuf, String> {
-    crate::launch::resolve_binary(target.override_var, target.program)
 }
 
 fn executable_identity(path: &Path) -> io::Result<String> {

@@ -21,7 +21,6 @@ func TestRustLibraryRestoreGoParity(t *testing.T) {
 	if pm == "" || len(projectParityHarnesses()) != 7 {
 		t.Skip("requires pinned PM and seven harnesses")
 	}
-	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	rust := installBrowserParity(t, root, host, db)
 	installProjectParityLibrary(t, root, "pm", pm)
 	for name, artifact := range projectParityHarnesses() {

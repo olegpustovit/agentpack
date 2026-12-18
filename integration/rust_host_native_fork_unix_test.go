@@ -20,7 +20,6 @@ import (
 
 func TestRustNativeForkGoParity(t *testing.T) {
 	t.Setenv("AGENTPACK_TEST_ACP", "")
-	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	const adapter = `#!/bin/sh
 if [ "$1" = --version ]; then echo 1.0.0; exit; fi
 while IFS= read -r line; do

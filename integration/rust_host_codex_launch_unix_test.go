@@ -56,7 +56,6 @@ func testRustCodexLaunchGoParity(t *testing.T, mode string, withMCP bool) {
 	cleanHomes()
 	t.Setenv("AGENTPACK_KEEP_ATTRIBUTION", "")
 	t.Setenv("AGENTPACK_SESSION_WORKER", "")
-	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	fake := filepath.Join(t.TempDir(), "codex")
 	const fakeScript = "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$CODEX_HOME\" \"$@\"\n"
 	write(fake, fakeScript, 0700)

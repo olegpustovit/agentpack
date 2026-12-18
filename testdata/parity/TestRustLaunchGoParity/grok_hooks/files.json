@@ -1,0 +1,72 @@
+[
+  {
+    "path": "project/agentpack.toml",
+    "mode": 420,
+    "body": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.0.0\"\n\n[dependencies]\n# \"github.com/owner/repo/path\" = {}\n"
+  },
+  {
+    "path": "project/pack.lock",
+    "mode": 420,
+    "body": "lockfile_version = 3\n\n[meta]\nname = '003'\nversion = '0.0.1'\n\n[[packages]]\nmodule = 'local/fixture'\nkind = 'plugin'\nurl = 'file://$ROOT/sources/1a6b94ff112809bc50fb43a24e111ac2adce63c2697a915d204f1f8b96ac91b9'\nowner = 'path'\nrepo = 'fixture'\ncommit = 'f1bb975e79f71920c0ba863c65e3d7e469435add'\ncache_key = '1a6b94ff112809bc50fb43a24e111ac2adce63c2697a915d204f1f8b96ac91b9'\ncontent_hash = 'sha256-tree-v2:e487bb75ce5c277c761771d3b11c01c62b44499a6148b41914e961395f134f07'\n"
+  },
+  {
+    "path": "sources/1a6b94ff112809bc50fb43a24e111ac2adce63c2697a915d204f1f8b96ac91b9/.claude-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\"name\":\"fixture\"}"
+  },
+  {
+    "path": "sources/1a6b94ff112809bc50fb43a24e111ac2adce63c2697a915d204f1f8b96ac91b9/.lsp.json",
+    "mode": 420,
+    "body": "{\"fixture\":{\"command\":\"fixture-lsp\",\"extensionToLanguage\":{\".go\":\"go\"}}}"
+  },
+  {
+    "path": "sources/1a6b94ff112809bc50fb43a24e111ac2adce63c2697a915d204f1f8b96ac91b9/hooks/check.sh",
+    "mode": 493,
+    "body": "#!/bin/sh\ntest -f \"$PLUGIN_ROOT/.claude-plugin/plugin.json\" || exit 1\necho '{\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"fixture rule\"}'\n"
+  },
+  {
+    "path": "sources/1a6b94ff112809bc50fb43a24e111ac2adce63c2697a915d204f1f8b96ac91b9/hooks/hooks.json",
+    "mode": 420,
+    "body": "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash\",\"hooks\":[{\"type\":\"command\",\"command\":\"sh\",\"args\":[\"${PLUGIN_ROOT}/hooks/check.sh\"],\"timeout\":3}]}],\"PermissionRequest\":[{\"matcher\":\"Edit\",\"hooks\":[{\"type\":\"command\",\"command\":\"true\",\"timeout\":5}]}]}}"
+  },
+  {
+    "path": "sources/1a6b94ff112809bc50fb43a24e111ac2adce63c2697a915d204f1f8b96ac91b9/skills/fixture/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n"
+  },
+  {
+    "path": "home/cache/1a6b94ff112809bc50fb43a24e111ac2adce63c2697a915d204f1f8b96ac91b9/.claude-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\"name\":\"fixture\"}"
+  },
+  {
+    "path": "home/cache/1a6b94ff112809bc50fb43a24e111ac2adce63c2697a915d204f1f8b96ac91b9/.codex-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"name\": \"fixture\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "home/cache/1a6b94ff112809bc50fb43a24e111ac2adce63c2697a915d204f1f8b96ac91b9/.cursor-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"displayName\": \"fixture\",\n  \"name\": \"fixture\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "home/cache/1a6b94ff112809bc50fb43a24e111ac2adce63c2697a915d204f1f8b96ac91b9/.lsp.json",
+    "mode": 420,
+    "body": "{\"fixture\":{\"command\":\"fixture-lsp\",\"extensionToLanguage\":{\".go\":\"go\"}}}"
+  },
+  {
+    "path": "home/cache/1a6b94ff112809bc50fb43a24e111ac2adce63c2697a915d204f1f8b96ac91b9/hooks/check.sh",
+    "mode": 493,
+    "body": "#!/bin/sh\ntest -f \"$PLUGIN_ROOT/.claude-plugin/plugin.json\" || exit 1\necho '{\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"fixture rule\"}'\n"
+  },
+  {
+    "path": "home/cache/1a6b94ff112809bc50fb43a24e111ac2adce63c2697a915d204f1f8b96ac91b9/hooks/hooks.json",
+    "mode": 420,
+    "body": "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash\",\"hooks\":[{\"type\":\"command\",\"command\":\"sh\",\"args\":[\"${PLUGIN_ROOT}/hooks/check.sh\"],\"timeout\":3}]}],\"PermissionRequest\":[{\"matcher\":\"Edit\",\"hooks\":[{\"type\":\"command\",\"command\":\"true\",\"timeout\":5}]}]}}"
+  },
+  {
+    "path": "home/cache/1a6b94ff112809bc50fb43a24e111ac2adce63c2697a915d204f1f8b96ac91b9/skills/fixture/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n"
+  }
+]

@@ -1,0 +1,102 @@
+[
+  {
+    "args": [
+      "--debug",
+      "agy",
+      "--workspace",
+      "$ROOT/project",
+      "--mode",
+      "default",
+      "--yolo",
+      "fixture",
+      "--",
+      "--mode=child"
+    ],
+    "argv": [
+      "$ROOT/project",
+      "--dangerously-skip-permissions",
+      "--add-dir",
+      "$ROOT/project",
+      "fixture",
+      "--",
+      "--mode=child",
+      ""
+    ],
+    "binary_key": "AGY_PATH",
+    "digest": "sha256-tree-v2:f396e4fac50ca329068cd55cccecd272355e4e47e46f2f9cd6a23f07865aff1a",
+    "fake": "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$@\"\n",
+    "flags": {
+      "direct_mcp": false,
+      "hooks": true
+    },
+    "inventory": {
+      "agy": {
+        "agents/agentpack-code-mode.md": {
+          "digest": "d6fdf9da1bec3441d83d65e5ba485242fea555bbee034af104260e4e4094e2fe",
+          "kind": "f",
+          "size": 243
+        },
+        "hooks/_packages/1ad3d9d0f4b267f21a823e517d2dc7ff7ab0d4ec8743a31fd19d7618ff51a4ef/package/.claude-plugin/plugin.json": {
+          "digest": "c04ab18e6ea42f6580a0a9f8da5d560d5e5a5ee13c45d27263e242befa64671d",
+          "kind": "f",
+          "size": 18
+        },
+        "hooks/_packages/1ad3d9d0f4b267f21a823e517d2dc7ff7ab0d4ec8743a31fd19d7618ff51a4ef/package/.codex-plugin/plugin.json": {
+          "digest": "38d6f1ddd2cf54465d4da2281046f5e98453d596daf0d738b105b1c84f5a5c36",
+          "kind": "f",
+          "size": 66
+        },
+        "hooks/_packages/1ad3d9d0f4b267f21a823e517d2dc7ff7ab0d4ec8743a31fd19d7618ff51a4ef/package/.cursor-plugin/plugin.json": {
+          "digest": "7c1ae42d9ce14d8f6fe1f12a3a30429aed78c36ddb829f7ba6e393748f4eb486",
+          "kind": "f",
+          "size": 94
+        },
+        "hooks/_packages/1ad3d9d0f4b267f21a823e517d2dc7ff7ab0d4ec8743a31fd19d7618ff51a4ef/package/hooks/check.sh": {
+          "digest": "c19cdd514865708fc7fff525af6655631b52d32c7b07ec7f8efd049ee457a1ed",
+          "kind": "x",
+          "size": 149
+        },
+        "hooks/_packages/1ad3d9d0f4b267f21a823e517d2dc7ff7ab0d4ec8743a31fd19d7618ff51a4ef/package/hooks/hooks.json": {
+          "digest": "3612bfcc10d4cbbe16bce056ac0fa60e12efbf0a8cf372d15b0e421f60d4eee5",
+          "kind": "f",
+          "size": 787
+        },
+        "hooks/_packages/1ad3d9d0f4b267f21a823e517d2dc7ff7ab0d4ec8743a31fd19d7618ff51a4ef/package/skills/fixture/SKILL.md": {
+          "digest": "1d9cad76cb44473cf828190a6cd38ce9cb545c4cc3fa7a7c7bca63852b4b26b2",
+          "kind": "f",
+          "size": 57
+        },
+        "hooks/_packages/1ad3d9d0f4b267f21a823e517d2dc7ff7ab0d4ec8743a31fd19d7618ff51a4ef/specs/000-000-000.json": {
+          "kind": "f"
+        },
+        "hooks/_packages/1ad3d9d0f4b267f21a823e517d2dc7ff7ab0d4ec8743a31fd19d7618ff51a4ef/specs/001-000-000.json": {
+          "kind": "f"
+        },
+        "hooks/_packages/1ad3d9d0f4b267f21a823e517d2dc7ff7ab0d4ec8743a31fd19d7618ff51a4ef/specs/003-000-000.json": {
+          "kind": "f"
+        },
+        "hooks/_packages/1ad3d9d0f4b267f21a823e517d2dc7ff7ab0d4ec8743a31fd19d7618ff51a4ef/specs/004-000-000.json": {
+          "kind": "f"
+        },
+        "hooks/_packages/1ad3d9d0f4b267f21a823e517d2dc7ff7ab0d4ec8743a31fd19d7618ff51a4ef/specs/005-000-000.json": {
+          "kind": "f"
+        },
+        "hooks/_packages/1ad3d9d0f4b267f21a823e517d2dc7ff7ab0d4ec8743a31fd19d7618ff51a4ef/specs/006-000-000.json": {
+          "kind": "f"
+        },
+        "rules/agentpack-no-attribution.md": {
+          "digest": "b9feaa65a63710003d28eff01f95a4bc6897b6ab58920b98e263ed4dd5345fbd",
+          "kind": "f",
+          "size": 494
+        },
+        "skills/fixture/SKILL.md": {
+          "digest": "242275f04b88b0ebdca8d0f213ca9cbd270d2f189f5d6a5c4eb26d9efb05e43a",
+          "kind": "f",
+          "size": 58
+        }
+      }
+    },
+    "mode": "default",
+    "target": "agy"
+  }
+]

@@ -22,10 +22,11 @@
       ""
     ],
     "binary_key": "OPENCODE_PATH",
-    "digest": "sha256-tree-v2:10ef721b561599e9ab31bf1e3cee2e1e09bb765a3a9ff66a5d22fd9e1e9896db",
+    "digest": "sha256-tree-v2:257de9dd286de63d09d55d466776426cad0d3297de2086c8a477ab94c3048232",
     "fake": "#!/bin/sh\nif [ \"$1\" = --version ]; then exit 1; fi\nprintf '%s\\0' \"$PWD\" \"$OPENCODE_CONFIG_DIR\" \"$OPENCODE_CONFIG_CONTENT\" \"$@\"\n",
     "flags": {
-      "direct_mcp": true
+      "direct_mcp": true,
+      "hooks": false
     },
     "inventory": {
       "opencode": {
@@ -35,9 +36,9 @@
           "size": 422
         },
         "opencode.json": {
-          "digest": "91e454bdab33a806584987101dfa862f88144b1d7510ca38f0a470cbbad2c790",
+          "digest": "02bd4fc17fd324b5385b015d3b2558451448b8794215f0a6522fe4534104d349",
           "kind": "f",
-          "size": 965
+          "size": 1187
         },
         "skills/fixture/SKILL.md": {
           "digest": "242275f04b88b0ebdca8d0f213ca9cbd270d2f189f5d6a5c4eb26d9efb05e43a",

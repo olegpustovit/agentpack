@@ -1,0 +1,7 @@
+[
+  {
+    "path": "HOME/.cursor/hooks.json",
+    "mode": 384,
+    "body": "{\n // Keep user hooks ahead of packaged hooks.\n \"hooks\": {\"preToolUse\": [{\"command\":\"native-fixture-hook\"}],},\n}"
+  }
+]
