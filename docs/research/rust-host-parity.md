@@ -261,6 +261,9 @@ and inline settings from verified package snapshots. The mode fixture compares t
 Claude, OMP and Grok files byte for byte after normalizing generation paths, and checks
 OpenCode’s projected settings and the executable package asset. The OpenCode 2 fixture
 also checks that a project-native server takes precedence over a package declaration.
+Targeted Claude and OMP preflight report the language server file digest after substituting
+plugin paths. Their fixture checks that a malformed server is reported and the valid server
+still appears in the projected file.
 Full-mode staging keeps executable package scripts in the layouts that support them.
 Manifest-declared skill, command, agent, and rule paths and globs resolve within the
 package. The frozen plugin fixture compares the rendered trees and executable skill

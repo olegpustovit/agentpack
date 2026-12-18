@@ -67,6 +67,7 @@ fn plan(
     let mut hooks = hooks::HookArtifacts::new(target, stage, codex.as_deref());
     hooks.read_codex_seed(pm, &selected)?;
     let mut mcp = BTreeMap::new();
+    let mut language_servers = super::lsp::LanguageServers::default();
     let mut agy = None;
     for (package, flags) in packages {
         validate_cache_key(package)?;
@@ -119,6 +120,9 @@ fn plan(
                 target,
             )?;
         } else {
+            if matches!(target, "claude" | "omp") && flags == 0 {
+                language_servers.collect_sources(&source, package, &selected)?;
+            }
             if matches!(target, "claude" | "agy" | "omp") && flags == 0
                 && selected.package(&package.module, "mcp.json")
             {
@@ -390,6 +394,23 @@ fn plan(
     if matches!(target, "claude" | "agy" | "omp") {
         let mcp = super::mcp_stage::finish(mcp, authored.mcp().as_ref(), Some(&manifest), &selected);
         mcp_plan::artifacts(pm, &mut plan, mcp, &lock, &selected, definition, &cache, stage, target)?;
+    }
+    if matches!(target, "claude" | "omp") {
+        for (index, (source, warning)) in language_servers.warnings.iter().enumerate() {
+            plan.push(json!({
+                "id": format!("lsp-source-omission:{index}"), "kind": "lsp_omission",
+                "name": source, "winner": "omitted", "omitted": true,
+                "reason": warning, "evidence": "generated",
+            }));
+        }
+        let contents = language_servers.render(definition, stage, None)?;
+        plan.push(json!({
+            "id": format!("lsp-file:{target}:.lsp.json"), "kind": "lsp_file",
+            "name": ".lsp.json", "winner": "merged", "output_path": ".lsp.json",
+            "evidence": "generated", "properties": {
+                "target": target, "scope": "lsp", "rendered_digest": digest(contents.as_bytes()),
+            },
+        }));
     }
     authored.validate(pm, workspace)?;
     Ok(ArtifactPlan { artifacts: plan, findings })

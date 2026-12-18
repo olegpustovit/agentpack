@@ -1478,6 +1478,8 @@ FIXTURE_TRACE = ''
 		write(source, ".claude/skills/native-skill/SKILL.md", "---\nname: Native skill\ndescription: Native-prefixed package skill\n---\nUse native guidance.\n")
 		write(source, "rules/scoped.mdc", "---\ndescription: Review Go code\nglobs: ['**/*.go']\n---\nCheck the changed code.\n")
 		write(source, ".mcp.json", "{\"service\":{\"command\":\"fixture-tool\",\"cwd\":\"/fixture\"}}")
+		write(source, ".lsp.json", `{"fixture":{"command":"node","args":["${CLAUDE_PLUGIN_ROOT}/lsp.js"],"extensionToLanguage":{".go":"go"}},"incomplete":{"command":"node"}}`)
+		write(source, "lsp.js", "fixture server input")
 		key, commit, _, content, err := cache.CopyPackageDirToCache(source, "fixture:preflight-projections")
 		if err != nil {
 			t.Fatal(err)
@@ -1580,6 +1582,21 @@ FIXTURE_TRACE = ''
 				for _, outcome := range rustReport.ContractResults {
 					if outcome.Result != "satisfied" {
 						t.Fatalf("contract outcome %+v", outcome)
+					}
+				}
+				if target == "claude" || target == "omp" {
+					lsp := func(report environment.Report) map[string]environment.ArtifactRecord {
+						files := map[string]environment.ArtifactRecord{}
+						for _, item := range report.Artifacts {
+							if item.Kind == "lsp_file" || item.Kind == "lsp_omission" {
+								files[item.ID] = item
+							}
+						}
+						return files
+					}
+					wantLSP, gotLSP := lsp(goReport), lsp(rustReport)
+					if len(wantLSP) != 2 || !reflect.DeepEqual(gotLSP, wantLSP) {
+						t.Fatalf("Rust %s LSP plan %+v, Go %+v", target, gotLSP, wantLSP)
 					}
 				}
 				if target == "agy" || target == "omp" {
