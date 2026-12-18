@@ -59,10 +59,10 @@ row; WP15 decides which of them ship.
 | commands | 209 | 154 | 52 | 0 | 3 |
 | routes | 238 | 222 | 15 | 0 | 1 |
 | side-routes | 47 | 47 | 0 | 0 | 0 |
-| tasks | 63 | 58 | 5 | 0 | 0 |
+| tasks | 63 | 59 | 4 | 0 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
 | harness | 83 | 38 | 40 | 5 | 0 |
-| packages | 45 | 12 | 27 | 2 | 4 |
+| packages | 45 | 13 | 26 | 2 | 4 |
 <!-- /inventory:summary -->
 
 ## Work packages
@@ -267,6 +267,14 @@ Owns `rustlibs/host/src/gateway/replication/`.
 Accept: `TestRustReplicationGoParity` (new; mixed Go/Rust mesh converges), `TestRustCrewArchiveGoParity`,
 `TestRustStateInspectionGoParity`, move handover fixture.
 
+The live move fixtures exercise an accepted thin bundle after a local clone, a full-history retry
+when prerequisites are absent, source acknowledgments before background bundling, and source
+ownership after a failed transfer. The Git LFS case compares committed bytes in the destination
+checkout with edited bytes in its linked worktree. The destination installs each validated object
+through the repository’s configured LFS store and removes the private incoming ref after each attempt.
+GitHub move clones use the forwarded account’s session override, project binding, owner login, or
+default identity. Organization discovery and SSH origin preparation still need parity coverage.
+
 ### WP11 Credentials
 
 Agent sign-ins (hidden login terminals, `/api/agents`, shared rows, renewal turns, lending,
@@ -310,9 +318,11 @@ A process-kill test covers recovery of the selected index entries, definition fi
 The artifact inventory verifies each installed pin before looking for duplicates, including files
 projected by a plugin's declared paths. Both hosts report an incomplete inventory and refuse moves
 when a competing installed pin lacks a verified digest. The move fixture also verifies authored
-Claude and Codex instructions and rules survive publication. Moves remain partial for authored
-resources the frozen publisher refuses, including project hook definitions and native configuration
-outside the supported resource trees. Extract also refuses a source projection when a harness
+Claude and Codex instructions and rules survive publication. The move fixture also checks the
+authored hook tree, Claude output styles, and selected native settings on both sides of the move,
+including managed MCP fields and the unchanged authored configuration. Moves remain partial for
+authored native resources that need a publisher projection, such as a Codex hook seed alongside
+managed project hooks. Extract also refuses a source projection when a harness
 reports that it would lose tool or model settings. The Rust gateway opens the Library registry
 through the required state database. The transitional Go gateway registers Library routes when it
 has a Library store.
@@ -454,7 +464,7 @@ archives and starts the universal bundled host in a temporary home.
    or intentional retirement. Replace the three `ap deploy` forms with the local release and
    gateway deployment scripts and exercise them against a scratch target.
 2. Require `scripts/host-parity.py --replays` to report full coverage of the live
-   `TestRust…GoParity` inventory. This branch freezes 100 replays for 117 scenarios at the staged
+   `TestRust…GoParity` inventory. This branch freezes 101 replays for 117 scenarios at the staged
    cutover checkpoint. Port the remaining installer and release checks to run without Go.
    While the inventory can still run against Go, regenerate both route goldens and save the reviewed
    final inventory with its proof links. Switch the
@@ -1040,7 +1050,7 @@ archives and starts the universal bundled host in a temporary home.
 | `gateway.reaper` | partial | `rustlibs/host/src/gateway/sessions/reaper.rs#fn reap` | `integration/rust_host_reaper_test.go#TestRustReaperGoParity` | WP07 |
 | `gateway.reload_sessions` | done | `rustlibs/host/src/gateway/credentials/agent_sync.rs#reload_sessions_for_credential` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `gateway.reload_signed_out_chats` | done | `rustlibs/host/src/gateway/credentials/agent_sync.rs#reload_signed_out_chats` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
-| `gateway.replication_effects` | partial | `rustlibs/host/src/gateway/replication/mod.rs#fn background` | `internal/gateway/rust_replication_test.go#TestRustReplicationGoParity`; `rustlibs/host/tests/parity_replay/gateway_replication.rs#fn recorded_gateway_replication` | WP10 |
+| `gateway.replication_effects` | done | `rustlibs/host/src/gateway/replication/mod.rs#fn background` | `internal/gateway/rust_replication_test.go#TestRustReplicationGoParity`; `rustlibs/host/tests/parity_replay/gateway_replication.rs#fn recorded_gateway_replication` | WP10 |
 | `gateway.restore_legacy_history` | done | `rustlibs/host/src/gateway/replication/migrations.rs#fn restore_history` | `internal/gateway/rust_replication_test.go#TestRustLegacyHistoryGoParity`; `rustlibs/host/tests/parity_replay/gateway.rs#fn recorded_gateway_legacy_history` | — |
 | `gateway.start_session` | partial | `rustlibs/host/src/gateway/sessions/start.rs#fn spawn` | `integration/rust_host_start_test.go#TestRustSessionStartGoParity`; `integration/rust_host_worktree_start_test.go#TestRustWorktreeStartGoParity` | WP07 |
 | `gateway.state_peer` | done | `rustlibs/host/src/gateway/replication/mod.rs#fn state_peer` | `internal/gateway/rust_replication_test.go#TestRustReplicationGoParity`; `rustlibs/host/tests/parity_replay/gateway_replication.rs#fn recorded_gateway_replication` | — |
@@ -1230,7 +1240,7 @@ archives and starts the universal bundled host in a temporary home.
 | `internal/gateway/crew` | done | `rustlibs/host/src/gateway/crew_threads.rs` | `integration/rust_host_crew_threads_test.go#TestRustCrewThreadsGoParity`; `integration/rust_host_crew_writes_test.go#TestRustCrewThreadWritesGoParity`; `integration/rust_host_crew_tools_test.go#TestRustCrewToolsGoParity`; `integration/rust_host_crew_wakes_test.go#TestRustCrewWakeScheduleGoParity`; `internal/gateway/rust_crew_build_test.go#TestRustCrewBuildMeshGoParity`; `rustlibs/host/tests/parity_replay/crew_tools.rs#fn recorded_crew_tools_handoff` | — |
 | `internal/gateway/mcp` | done | `rustlibs/host/src/gateway/mcp/mod.rs` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `internal/gateway/mesh` | done | `rustlibs/host/src/gateway/mesh/` | `internal/gateway/rust_mesh_test.go#TestRustMeshGoParity`; `rustlibs/host/tests/parity_replay/gateway_mesh_cases.rs#fn recorded_gateway_mesh` | — |
-| `internal/gateway/projectartifacts` | partial | `rustlibs/host/src/gateway/projects/apps.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | WP12 |
+| `internal/gateway/projectartifacts` | partial | `rustlibs/host/src/gateway/projects/artifacts/moves.rs`; `rustlibs/host/src/gateway/projects/library/merge.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity`; `integration/rust_host_projects_test.go#TestRustLibraryGoParity`; `internal/gateway/rust_library_parity_test.go#TestRustLibrarySavedPackageGoParity` | WP12 |
 | `internal/github` | partial | `rustlibs/host/src/cli/definition/github.rs` | — | WP03 |
 | `internal/harness` | missing | — | — | WP04 |
 | `internal/harness/agy` | partial | `rustlibs/harness_agy/src/lib.rs` | `rustlibs/harness_agy/src/lib.rs#[test]` | WP04 |
@@ -1256,7 +1266,7 @@ archives and starts the universal bundled host in a temporary home.
 | `internal/session` | partial | `rustlibs/host/src/gateway/saved_sessions.rs` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity` | WP07 |
 | `internal/sqlite` | drop | `rustlibs/host/src/state.rs` | `integration/rust_host_state_test.go#TestRustStateSelfcheckGoParity` | WP15 |
 | `internal/staging` | partial | `rustlibs/pm/src/staging.rs`; `rustlibs/host/src/pm/frozen/unix.rs` | `integration/rust_host_frozen_sync_unix_test.go#TestRustFrozenSyncGoParity`; `integration/rust_stage_inventory_unix_test.go#TestRustStageInventoryGoParity` | WP04 |
-| `internal/state` | partial | `rustlibs/host/src/gateway/replication/migrations.rs#fn upgrade`; `rustlibs/host/src/gateway/replication/apply.rs`; `rustlibs/host/src/state.rs`; `rustlibs/host/src/state/bootstrap.rs` | `integration/rust_host_replication_test.go#TestRustStateUpgradeGoParity`; `integration/rust_host_bootstrap_test.go#TestRustFreshBootstrapGoParity`; `integration/rust_host_state_test.go#TestRustStateInspectionGoParity` | WP10 |
+| `internal/state` | done | `rustlibs/host/src/gateway/replication/migrations.rs#fn upgrade`; `rustlibs/host/src/gateway/replication/apply.rs`; `rustlibs/host/src/state.rs`; `rustlibs/host/src/state/bootstrap.rs` | `integration/rust_host_replication_test.go#TestRustStateUpgradeGoParity`; `integration/rust_host_bootstrap_test.go#TestRustFreshBootstrapGoParity`; `integration/rust_host_state_test.go#TestRustStateInspectionGoParity` | WP10 |
 | `internal/state/statetest` | drop | `rustlibs/host/tests/parity_replay.rs` | `integration/rust_host_state_test.go#TestRustStateCutoverStatusGoParity` | WP15 |
 | `internal/sync` | partial | `rustlibs/host/src/pm/frozen/unix.rs` | `integration/rust_host_frozen_sync_unix_test.go#TestRustFrozenSyncGoParity` | WP04 |
 | `internal/vaultfence` | done | `rustlibs/host/src/gateway/credentials/vault_fence.rs#Authority` | `rustlibs/host/src/gateway/credentials/tests.rs`; `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity` | WP11 |

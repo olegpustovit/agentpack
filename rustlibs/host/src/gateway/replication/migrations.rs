@@ -217,12 +217,16 @@ pub(crate) fn upgrade(db: &mut Handle) -> Result<(), String> {
     atomic(db, |db| {
         let current = scalar(
             db,
-            "SELECT CASE WHEN count(*)=1 THEN max(version) END FROM schema_meta",
+            "SELECT CASE WHEN count(*)=1 THEN coalesce(max(version),0) ELSE 0 END FROM schema_meta",
             &[],
-        )? as usize;
-        if current == 0 || current > SCRIPTS.len() {
-            return Err(format!("unsupported state schema {current}"));
+        )?;
+        if current < 1 {
+            return Err("invalid state schema version".into());
         }
+        if current > SCRIPTS.len() as i64 {
+            return Err(format!("state schema {current} requires a newer agentpack (supports {})", SCRIPTS.len()));
+        }
+        let current = current as usize;
         if current == SCRIPTS.len() {
             return Ok(());
         }

@@ -306,8 +306,9 @@ fn fetch(
 pub(super) fn pull(
     db: &mut Handle,
     peer: &str,
+    changed: &mut HashSet<String>,
     mut get: impl FnMut(&str) -> Result<Vec<u8>, String>,
-) -> Result<(i64, HashSet<String>, usize), String> {
+) -> Result<(i64, usize), String> {
     let local = site(db)?;
     let index = fetch(&mut get, "")?;
     if index.site_id == local
@@ -318,7 +319,6 @@ pub(super) fn pull(
         return Err("invalid peer index".into());
     }
     let mut high = 0;
-    let mut changed = HashSet::new();
     let mut rejected = 0;
     for p in index.positions {
         if p.origin == local {
@@ -406,7 +406,7 @@ pub(super) fn pull(
             }
         }
     }
-    Ok((high, changed, rejected))
+    Ok((high, rejected))
 }
 
 #[cfg(test)]

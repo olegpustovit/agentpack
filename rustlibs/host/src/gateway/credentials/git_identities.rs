@@ -746,6 +746,78 @@ pub(crate) fn crew_github_token(db: &mut Handle, home: &Path, incarnation: &str,
     Ok(token)
 }
 
+pub(in crate::gateway) fn move_github_token(
+    db: &mut Handle,
+    home: &Path,
+    account: &gateway::lifecycle::LocalAccount,
+    peer: &str,
+    id: &str,
+    origin: &str,
+) -> Result<Zeroizing<String>, String> {
+    let empty = || Zeroizing::new(String::new());
+    let Ok(url) = url::Url::parse(origin) else {
+        return Ok(empty());
+    };
+    if url.scheme() != "https"
+        || url.host_str() != Some("github.com")
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Ok(empty());
+    }
+    let remote = git_remote_key(origin);
+    let (_, owner_repo) = remote.split_once('/').ok_or("invalid GitHub move origin")?;
+    let (owner, _) = owner_repo
+        .split_once('/')
+        .ok_or("invalid GitHub move origin")?;
+    let mut directory = String::new();
+    let mut override_id = None;
+    bound_rows(db, DB_PREPARE, b"SELECT CASE WHEN worktree_of<>'' THEN worktree_of ELSE directory END, git_identity FROM sessions
+        WHERE id=? AND node_id=? AND json_valid(started_by) AND json_extract(started_by,'$.incarnation')=? AND json_extract(started_by,'$.user')=?",
+        &[&text_param(id), &text_param(peer), &text_param(&account.incarnation), &text_param(&account.email)], 2, |row| {
+            directory = db_string(row)?;
+            if row.first() != Some(&5) {
+                override_id = Some(db_string(row)?);
+            }
+            Ok(())
+        })?;
+    let unavailable = |_| "load account Git identity".to_owned();
+    let bindings = load_bindings(db, &account.email).map_err(unavailable)?;
+    let chosen = override_id.as_deref().or_else(|| {
+        binding_for(&bindings, &directory, peer, &remote)
+            .map(|binding| binding.identity_id.as_str())
+    });
+    let mut codec = SecretsCodec::load_pinned().ok();
+    let valid = |token: &str| !token.is_empty() && !token.contains(['\r', '\n', '\0']);
+    if chosen.is_none() {
+        for row in load_identities(db, &account.email).map_err(unavailable)? {
+            let identity = deliver_git_identity(home, &mut codec, &row)?;
+            if identity.gh_login.eq_ignore_ascii_case(owner) && valid(&identity.gh_token) {
+                return Ok(identity.gh_token);
+            }
+        }
+    }
+    let id = match chosen {
+        Some(id) => id.to_owned(),
+        None => load_default_id(db, &account.email).map_err(unavailable)?,
+    };
+    if id.is_empty() {
+        return Ok(empty());
+    }
+    let Some(row) = load_identity(db, &account.email, &id).map_err(unavailable)? else {
+        return Ok(empty());
+    };
+    let material = deliver_git_identity(home, &mut codec, &row)?;
+    Ok(if valid(&material.gh_token) {
+        material.gh_token
+    } else {
+        empty()
+    })
+}
+
 fn git_identity_folder(path: &str) -> String {
     let mut clean = PathBuf::new();
     for component in Path::new(path).components() {

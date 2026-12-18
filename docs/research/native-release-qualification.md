@@ -535,7 +535,21 @@ data in Resources and universal libraries in Frameworks. It also checks the serv
 against the pinned archive on the read-only mount. Runs `50328610977` and `50330078080`
 were canceled while queued.
 
-The staged release gate checks 738 inventory entries. It reports 146 missing or partial
-rows and 100 replays for 117 Go scenarios at this checkpoint. The product-tag release
-path stays gated on inventory closure and full replay coverage. Sparkle feed publication
-and a rolling upgrade against running peers remain cutover checks.
+## Sparkle appcast snapshot
+
+Run **50333119073**, attempt 2, generated an appcast from the stapled Rust host DMG
+on `macos-26-intel` (job `155269075710`, workflow revision `ce5da1eb`). Sparkle
+verified both the enclosure signature and the signed feed with the configured release key.
+The downloaded artifact `17243952774` contains the DMG and an appcast with a
+`snapshot.invalid` enclosure URL and the matching 38,690,444-byte length. The
+appcast SHA-256 is `d9909a4006b2c16fb3e4773dac6036388cc1931888deedce13ad2dedb9078c4c`.
+The DMG SHA-256 is `2ab76a318b0b7c12c932069f3aaef5c8f062b9d0cd25bdef876635da8154cf2a`.
+The first attempt stopped during Developer ID timestamping. The successful attempt
+produced workflow artifacts and skipped the release publication job.
+
+## Staged cutover gate
+
+At the `853804eb` dev2 checkpoint the release gate checks 738 entries and flags 144
+missing or partial rows. The frozen inventory has 101 replays for 117 Go scenarios.
+The product-tag release path stays gated on inventory closure and full replay coverage.
+A rolling upgrade against running peers remains a cutover check.

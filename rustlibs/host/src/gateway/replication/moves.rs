@@ -3,7 +3,6 @@ use std::{
     fs,
     io::{self, Seek},
     path::PathBuf,
-    process::{Command, Stdio},
 };
 use tempfile::TempDir;
 const BUSY: Failure = (409, "this chat is already moving");
@@ -32,7 +31,7 @@ impl Moves {
             .collect();
         for (id, state) in expired {
             let result = transaction(db, true, |db| {
-                if integer_query(db,b"SELECT last_seq FROM sessions WHERE id=? AND node_id=(SELECT node_id FROM local_node)",&[&text_param(&id)]).map_err(|_|UNAVAILABLE)?==Some(state.seq){notice(db,&id,"move_failed","Move timed out")?;}
+                if integer_query(db,b"SELECT last_seq FROM sessions WHERE id=? AND node_id=(SELECT node_id FROM local_node)",&[&text_param(&id)]).map_err(|_|UNAVAILABLE)?==Some(state.seq){notice(db,&id,"move_failed","Move timed out",None)?;}
                 Ok(())
             });
             failure(
@@ -51,6 +50,8 @@ struct Pending {
     temporary: TempDir,
     head: String,
     snap: String,
+    commits: u64,
+    files: usize,
     expires: Instant,
 }
 #[derive(Serialize, Deserialize)]
@@ -88,43 +89,33 @@ fn valid(id: &str) -> bool {
 fn local(path: &Path) -> bool {
     path.components().all(|p|matches!(p,std::path::Component::Normal(s) if !s.to_string_lossy().eq_ignore_ascii_case(".git")&&!s.to_string_lossy().contains([':', '\\'])))
 }
-fn mover(g: &mut Gateway, call: &Call) -> Result<(String, String), Failure> {
+fn mover(g: &mut Gateway, call: &Call) -> Result<(String, lifecycle::LocalAccount), Failure> {
     let node = peer(g.db, call)?;
     let actor = account(g.db, call)?;
     if actor.email.is_empty() {
         return Err(DENIED);
     }
-    Ok((node.into(), actor.email))
+    Ok((node.into(), actor))
 }
 fn git(dir: &Path, index: Option<&Path>, args: &[&str]) -> Result<String, Failure> {
-    let mut command = Command::new("git");
-    command
-        .current_dir(dir)
-        .args([
-            "-c",
-            "core.hooksPath=",
-            "-c",
-            "user.name=Agentpack",
-            "-c",
-            "user.email=agentpack@localhost",
-        ])
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_LFS_SKIP_SMUDGE", "1")
-        .stdin(Stdio::null());
+    let mut env = vec![("GIT_LFS_SKIP_SMUDGE", "1")];
     if let Some(index) = index {
-        command.env("GIT_INDEX_FILE", index);
+        env.push(("GIT_INDEX_FILE", index.to_str().ok_or(GIT)?));
     }
-    let output = command.output().map_err(|_| GIT)?;
-    if !output.status.success() {
-        return Err(GIT);
-    }
-    Ok(String::from_utf8(output.stdout)
-        .map_err(|_| GIT)?
-        .trim_end_matches(['\r', '\n'])
-        .into())
+    let mut git_args = vec![
+        "-c",
+        "core.hooksPath=",
+        "-c",
+        "user.name=Agentpack",
+        "-c",
+        "user.email=agentpack@localhost",
+    ];
+    git_args.extend_from_slice(args);
+    worktrees::git::run_env(dir, Duration::from_secs(90), &env, &git_args)
+        .map(|out| out.trim_end_matches(['\r', '\n']).to_owned())
+        .map_err(|_| GIT)
 }
-fn notice(db: &mut Handle, id: &str, code: &str, title: &str) -> Result<i64, Failure> {
+fn notice(db: &mut Handle, id: &str, code: &str, title: &str, detail: Option<&str>) -> Result<i64, Failure> {
     let now = state::now_ms().map_err(|_| UNAVAILABLE)?;
     let id = text_param(id);
     let mut seq = integer_query(
@@ -136,7 +127,10 @@ fn notice(db: &mut Handle, id: &str, code: &str, title: &str) -> Result<i64, Fai
     )
     .map_err(|_| UNAVAILABLE)?
     .ok_or(CHANGED)?;
-    let payload = json!({"sessionUpdate":"notice","code":code,"title":title,"severity":if code=="move_failed"{"error"}else{"info"}});
+    let mut payload = json!({"sessionUpdate":"notice","code":code,"title":title,"severity":if code=="move_failed"{"error"}else{"info"}});
+    if let Some(detail) = detail {
+        payload["description"] = detail.into();
+    }
     for (kind, payload) in [("notice", payload), ("agent_exit", json!({}))] {
         seq = seq.checked_add(1).ok_or(CHANGED)?;
         let body = json!({"seq":seq,"ts":now,"kind":kind,"payload":payload});
@@ -253,22 +247,67 @@ fn snapshot(
     run(&["read-tree", &head])?;
     run(&["add", "-A"])?;
     let tree = run(&["write-tree"])?;
-    let snap = run(&["commit-tree", &tree, "-p", &head, "-m", "Agentpack move"])?;
-    let reference = format!("refs/agentpack/moves/{id}");
-    git(&top, None, &["update-ref", &reference, &snap, ""])?;
-    let file = temporary.path().join("move.bundle");
-    let result = git(
-        &top,
-        None,
-        &["bundle", "create", file.to_str().ok_or(GIT)?, &reference],
-    );
-    git(&top, None, &["update-ref", "-d", &reference, &snap])?;
-    result?;
+    let snap = if run(&["show", "-s", "--format=%T", &head])? == tree {
+        head.clone()
+    } else {
+        run(&["commit-tree", &tree, "-p", &head, "-m", "Agentpack move"])?
+    };
     let name = top.file_name().ok_or(GIT)?.to_string_lossy().into_owned();
     let origin = git(&top, None, &["remote", "get-url", "origin"])
         .ok()
-        .filter(|s| safe_origin(s))
+        .and_then(|raw| move_origin(&raw))
         .unwrap_or_default();
+    let base = if origin.is_empty() {
+        None
+    } else {
+        [
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+            "refs/remotes/origin/master",
+        ]
+        .into_iter()
+        .find_map(|reference| git(&top, None, &["rev-parse", "-q", "--verify", reference]).ok())
+        .and_then(|oid| git(&top, None, &["merge-base", &head, &oid]).ok())
+    };
+    let revision = base
+        .as_deref()
+        .map_or_else(|| head.clone(), |base| format!("{base}..{head}"));
+    let commits = git(&top, None, &["rev-list", "--count", &revision])
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_default();
+    let list = match &base {
+        Some(base) => git(&top, None, &["diff", "--name-only", "-z", base, &snap]),
+        None => git(&top, None, &["ls-tree", "-r", "--name-only", "-z", &snap]),
+    };
+    let files = list.map_or(0, |names| names.split_terminator('\0').count());
+    let reference = format!("refs/agentpack/moves/{id}");
+    git(&top, None, &["update-ref", &reference, &snap, ""])?;
+    let result = (|| {
+        let file = temporary.path().join("move.bundle");
+        git(
+            &top,
+            None,
+            &["bundle", "create", file.to_str().ok_or(GIT)?, &reference],
+        )?;
+        if let Some(base) = base.filter(|base| base != &snap) {
+            let file = temporary.path().join("move-thin.bundle");
+            git(
+                &top,
+                None,
+                &[
+                    "bundle",
+                    "create",
+                    file.to_str().ok_or(GIT)?,
+                    &reference,
+                    &format!("^{base}"),
+                ],
+            )?;
+        }
+        Ok::<_, Failure>(())
+    })();
+    git(&top, None, &["update-ref", "-d", &reference, &snap])?;
+    result?;
     let offer = Offer {
         id: id.into(),
         head: head.clone(),
@@ -295,20 +334,47 @@ fn snapshot(
             temporary,
             head,
             snap,
+            commits,
+            files,
             expires: Instant::now() + Duration::from_secs(1800),
         },
         offer,
     ))
 }
+fn move_origin(raw: &str) -> Option<String> {
+    let mut origin = if Path::new(raw).is_absolute() {
+        url::Url::from_file_path(raw).ok()?
+    } else {
+        url::Url::parse(raw).ok()?
+    };
+    if matches!(origin.scheme(), "http" | "https") {
+        origin.set_password(None).ok()?;
+        origin.set_username("").ok()?;
+    }
+    origin.set_query(None);
+    origin.set_fragment(None);
+    safe_origin(origin.as_str()).then(|| origin.into())
+}
+
 fn safe_origin(raw: &str) -> bool {
-    url::Url::parse(raw).is_ok_and(|u| {
-        u.scheme() == "https"
-            && u.username().is_empty()
-            && u.password().is_none()
-            && u.query().is_none()
-            && u.fragment().is_none()
+    if Path::new(raw).is_absolute() {
+        return !projects::protected::background_read_blocked(Path::new(raw));
+    }
+    url::Url::parse(raw).is_ok_and(|url| {
+        url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && match url.scheme() {
+                "http" | "https" => url.host_str().is_some(),
+                "file" => url
+                    .to_file_path()
+                    .is_ok_and(|path| !projects::protected::background_read_blocked(&path)),
+                _ => false,
+            }
     })
 }
+
 pub(in crate::gateway) fn start(g: &mut Gateway, mut request: Request, call: &Call) {
     #[derive(Deserialize)]
     struct Input {
@@ -370,35 +436,40 @@ pub(in crate::gateway) fn start(g: &mut Gateway, mut request: Request, call: &Ca
     }
     std::thread::spawn(move || {
         let _slot = slot;
-        let result = (|| {
+        let setup = (|| {
             let mut db = connection().map_err(|_| UNAVAILABLE)?;
             git(Path::new(&dir), None, &["rev-parse", "--show-toplevel"])?;
             stop(&mut db, &id, &home)?;
             let seq = transaction(&mut db, true, |db| {
-                notice(db, &id, "moving", &format!("Moving to {to}…"))
+                notice(db, &id, "moving", &format!("Moving to {to}…"), None)
             })?;
-            let operation = (|| {
-                let (state, offer) = snapshot(&id, &dir, to.clone(), email.clone(), seq)?;
-                pending.lock().unwrap().insert(id.clone(), Arc::new(state));
-                post(&mut db, &to, &email, "/api/mesh/moves", json!(offer))
-            })();
-            if operation.is_err() {
-                pending.lock().unwrap().remove(&id);
-                transaction(&mut db, true, |db| {
-                    notice(db, &id, "move_failed", "Move failed")
-                })?;
-            }
-            operation
+            Ok((db, seq))
         })();
-        incoming.lock().unwrap().remove(&id);
-        let reply = match result {
-            Ok(()) => json_response(json!({"moving":true}).to_string()),
+        let (mut db, seq) = match setup {
+            Ok(state) => state,
             Err((status, message)) => {
+                incoming.lock().unwrap().remove(&id);
                 failure(&logs, "gateway.move_out", message);
-                error(status, message)
+                let _ = request.respond(secure_headers(error(status, message), true));
+                return;
             }
         };
-        let _ = request.respond(secure_headers(reply, true));
+        let _ = request.respond(secure_headers(json_response(json!({"moving":true}).to_string()), true));
+        let result = (|| {
+            let (state, offer) = snapshot(&id, &dir, to.clone(), email.clone(), seq)?;
+            pending.lock().unwrap().insert(id.clone(), Arc::new(state));
+            post(&mut db, &to, &email, "/api/mesh/moves", json!(offer))
+        })();
+        if let Err((_, message)) = result {
+            failure(&logs, "gateway.move_out", message);
+            pending.lock().unwrap().remove(&id);
+            if let Err((_, reason)) = transaction(&mut db, true, |db| {
+                notice(db, &id, "move_failed", "Move failed", Some(message))
+            }) {
+                failure(&logs, "gateway.move_out", reason);
+            }
+        }
+        incoming.lock().unwrap().remove(&id);
     });
 }
 fn pending(g: &mut Gateway, call: &Call, consume: bool) -> Result<(String, Arc<Pending>), Failure> {
@@ -407,7 +478,7 @@ fn pending(g: &mut Gateway, call: &Call, consume: bool) -> Result<(String, Arc<P
     let mut pending = g.replication.moves.pending.lock().unwrap();
     let state = pending
         .get(&id)
-        .filter(|s| s.peer == node && s.email == user && s.expires > Instant::now())
+        .filter(|s| s.peer == node && s.email == user.email && s.expires > Instant::now())
         .cloned()
         .ok_or(MISSING)?;
     if consume {
@@ -450,7 +521,16 @@ pub(in crate::gateway) fn finish(
             {
                 return Err(INVALID);
             }
-            notice(db, &id, "moved", &format!("Moved to {}", state.peer))?;
+            let local = mesh::node_id(db)?;
+            let label = |db: &mut Handle, id: &str| {
+                strings(db, "SELECT name FROM mesh_nodes WHERE node_id=?", &[&text_param(id)], 1)
+                    .ok().and_then(|mut rows| rows.pop()).and_then(|mut row| row.pop())
+                    .filter(|name| !name.is_empty()).unwrap_or_else(|| id.into())
+            };
+            let title = format!("Moved from {} to {}", label(db, &local), label(db, &state.peer));
+            let detail = format!("{} · {} commit{} · {} changed file{}", ready.branch, state.commits,
+                if state.commits == 1 { "" } else { "s" }, state.files, if state.files == 1 { "" } else { "s" });
+            notice(db, &id, "moved", &title, Some(&detail))?;
             exec(
                 db,
                 &[
@@ -465,7 +545,7 @@ pub(in crate::gateway) fn finish(
                 ],
             )?;
         } else {
-            notice(db, &id, "move_failed", "Move failed")?;
+            notice(db, &id, "move_failed", "Move failed", None)?;
         }
         Ok(())
     })?;
@@ -548,6 +628,17 @@ fn lfs(top: &Path, head: &str, snap: &str) -> Result<HashMap<String, u64>, Failu
     }
     Ok(objects)
 }
+fn lfs_storage(top: &Path) -> Result<PathBuf, Failure> {
+    git(top, None, &["lfs", "env"])?
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("LocalMediaDir=")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+        })
+        .ok_or(GIT)
+}
+
 fn object_path(store: &Path, oid: &str) -> PathBuf {
     store.join(&oid[..2]).join(&oid[2..4]).join(oid)
 }
@@ -555,10 +646,7 @@ fn extra(st: &Pending, objects: bool) -> Result<fs::File, Failure> {
     let mut archive = tar::Builder::new(tempfile::tempfile().map_err(|_| GIT)?);
     archive.follow_symlinks(false);
     if objects {
-        let store = st
-            .top
-            .join(git(&st.top, None, &["rev-parse", "--git-common-dir"])?)
-            .join("lfs/objects");
+        let store = lfs_storage(&st.top)?;
         for (oid, size) in lfs(&st.top, &st.head, &st.snap)? {
             let path = object_path(&store, &oid);
             if !path.exists() {
@@ -594,6 +682,7 @@ pub(in crate::gateway) fn bundle(g: &mut Gateway, request: Request, call: &Call)
         Err(e) => return call.finish(request, Err(e)),
     };
     let query = |name: &str| call.query.iter().any(|(k, v)| k == name && v == "1");
+    let full = query("full");
     let objects = query("lfs");
     let extras = objects || query("includes");
     let logs = g.logs.hook.logs.clone();
@@ -605,7 +694,9 @@ pub(in crate::gateway) fn bundle(g: &mut Gateway, request: Request, call: &Call)
         let file = if extras {
             extra(&state, objects)
         } else {
-            fs::File::open(state.temporary.path().join("move.bundle")).map_err(|_| GIT)
+            let root = state.temporary.path();
+            let thin = if full { None } else { fs::File::open(root.join("move-thin.bundle")).ok() };
+            thin.map_or_else(|| fs::File::open(root.join("move.bundle")).map_err(|_| GIT), Ok)
         };
         match file {
             Ok(file) => {
@@ -670,16 +761,16 @@ fn unpack(
                 .parent()
                 .ok_or(INVALID)?,
         )?;
-        let mut file = fs::File::create_new(&path).map_err(|_| GIT)?;
-        if io::copy(&mut entry, &mut file).map_err(|_| GIT)? != entry.size() {
-            return Err(GIT);
-        }
         if objects.is_some() {
+            let mut file = tempfile::NamedTempFile::new_in(path.parent().ok_or(INVALID)?).map_err(|_| GIT)?;
+            if io::copy(&mut entry, &mut file).map_err(|_| GIT)? != entry.size() {
+                return Err(GIT);
+            }
+            file.rewind().map_err(|_| GIT)?;
             let mut hash = Sha256::new();
-            let mut data = fs::File::open(&path).map_err(|_| GIT)?;
             let mut chunk = [0; 65536];
             loop {
-                let len = data.read(&mut chunk).map_err(|_| GIT)?;
+                let len = file.read(&mut chunk).map_err(|_| GIT)?;
                 if len == 0 {
                     break;
                 }
@@ -688,20 +779,36 @@ fn unpack(
             if name != Path::new(&hex(&hash.finalize())) {
                 return Err(INVALID);
             }
+            file.persist(&path).map_err(|_| GIT)?;
+        } else {
+            let mut file = fs::File::create_new(&path).map_err(|_| GIT)?;
+            if io::copy(&mut entry, &mut file).map_err(|_| GIT)? != entry.size() {
+                return Err(GIT);
+            }
         }
     }
     Ok(())
 }
-fn checkout(db: &mut Handle, node: &str, email: &str, offer: &Offer) -> Result<Ready, Failure> {
+fn checkout(
+    db: &mut Handle,
+    node: &str,
+    account: &lifecycle::LocalAccount,
+    offer: &Offer,
+) -> Result<Ready, Failure> {
     let addr = target(db, node)?;
     let client = lifecycle::local_client(Duration::from_secs(900));
     let fetch = |query: &str| {
+        let suffix = if query.is_empty() {
+            String::new()
+        } else {
+            format!("?{query}=1")
+        };
         let response = client
             .get(format!(
-                "http://{addr}/api/mesh/moves/{}/bundle?{query}=1",
+                "http://{addr}/api/mesh/moves/{}/bundle{suffix}",
                 offer.id
             ))
-            .header("X-Agentpack-User", email)
+            .header("X-Agentpack-User", &account.email)
             .call()
             .map_err(|_| OFFLINE)?;
         if !response.status().is_success() {
@@ -722,7 +829,7 @@ fn checkout(db: &mut Handle, node: &str, email: &str, offer: &Offer) -> Result<R
         _ => lifecycle::home().map_err(|_| UNAVAILABLE)?,
     };
     let projects = workspace.join("projects");
-    fs::create_dir_all(&projects).map_err(|_| GIT)?;
+    worktrees::files::private_dir(&projects).map_err(|_| GIT)?;
     let slug: String = offer
         .name
         .chars()
@@ -735,7 +842,13 @@ fn checkout(db: &mut Handle, node: &str, email: &str, offer: &Offer) -> Result<R
     } else {
         offer.origin_key.clone()
     };
-    let (path, reused) = sessions::folders::resolve_checkout(db, &home, &origin, &slug)?;
+    let existing = if !origin.is_empty() {
+        let (path, reused) = sessions::folders::resolve_checkout(db, &home, &origin, &slug)?;
+        reused.then_some(path)
+    } else {
+        None
+    };
+    let reused = existing.is_some();
     let temporary = if reused {
         None
     } else {
@@ -746,90 +859,222 @@ fn checkout(db: &mut Handle, node: &str, email: &str, offer: &Offer) -> Result<R
                 .map_err(|_| GIT)?,
         )
     };
-    let top = temporary.as_ref().map_or(path.as_path(), |t| t.path());
+    let top = existing.as_deref().or_else(|| temporary.as_ref().map(TempDir::path)).ok_or(GIT)?;
     let run = |args: &[&str]| git(top, None, args);
-    if !reused {
+    let token = credentials::git_identities::move_github_token(
+        db,
+        &home,
+        account,
+        node,
+        &offer.id,
+        &offer.origin,
+    )
+    .map_err(|_| (502, "could not load the account’s Git identity"))?;
+    let cloned = !reused
+        && safe_origin(&offer.origin)
+        && worktrees::git::run_github(
+            &projects,
+            Duration::from_secs(120),
+            &token,
+            &offer.origin,
+            &[
+                "clone",
+                "--quiet",
+                "--no-checkout",
+                "--",
+                &offer.origin,
+                top.to_str().ok_or(GIT)?,
+            ],
+        )
+        .is_ok();
+    if !reused && !cloned {
         run(&["init", "-q"])?;
     }
     let mut file = tempfile::NamedTempFile::new().map_err(|_| GIT)?;
-    if io::copy(&mut fetch("full")?, &mut file).map_err(|_| GIT)? > LIMIT {
-        return Err(INVALID);
-    }
-    let bundle = file.path().to_str().ok_or(GIT)?;
-    run(&["bundle", "verify", bundle])?;
+    let download = |file: &mut tempfile::NamedTempFile, query| {
+        file.as_file_mut().set_len(0).map_err(|_| GIT)?;
+        file.rewind().map_err(|_| GIT)?;
+        if io::copy(&mut fetch(query)?, file).map_err(|_| GIT)? > LIMIT {
+            return Err(INVALID);
+        }
+        Ok(())
+    };
+    let bundle = file.path().to_str().ok_or(GIT)?.to_owned();
     let exported = format!("refs/agentpack/moves/{}", offer.id);
     let snap = format!("refs/agentpack/incoming/{}", offer.id);
-    run(&["fetch", "--no-tags", bundle, &format!("{exported}:{snap}")])?;
-    run(&["cat-file", "-e", &format!("{}^{{commit}}", offer.head)])?;
-    let objects = lfs(top, &offer.head, &snap)?;
-    if !objects.is_empty() {
-        let store = top.join(".git/lfs/objects");
-        fs::create_dir_all(&store).map_err(|_| GIT)?;
-        unpack(fetch("lfs")?, &store, Some(objects))?;
-    }
-    if !reused {
-        run(&["reset", "--hard", &offer.head])?;
-        if safe_origin(&offer.origin) {
-            run(&["remote", "add", "origin", &offer.origin])?;
+    let import = || run(&["fetch", "--no-tags", &bundle, &format!("+{exported}:{snap}")]);
+    let outcome = (|| {
+        download(&mut file, "")?;
+        let mut imported = import();
+        if imported.is_err() && reused && safe_origin(&offer.origin) {
+            if let Ok(remote) = run(&["remote", "get-url", "origin"]) {
+                if safe_origin(&remote)
+                    && projects::checkout::origin_key(&home, &remote)
+                        == projects::checkout::origin_key(&home, &offer.origin)
+                    && worktrees::git::run_github(top, Duration::from_secs(90), &token, &remote,
+                        &["fetch", "--quiet", "origin"]).is_ok()
+                {
+                    imported = import();
+                }
+            }
         }
-    }
-    let real = projects::checkout::canonical(top).map_err(|_| GIT)?;
-    let worktrees = workspace
-        .join("worktrees")
-        .join(worktrees::git::project_hash(&real.to_string_lossy()));
-    fs::create_dir_all(&worktrees).map_err(|_| GIT)?;
-    let linked = tempfile::Builder::new()
-        .prefix(&format!("{slug}-"))
-        .tempdir_in(worktrees)
-        .map_err(|_| GIT)?;
-    let root = linked.path();
-    let branch = format!(
-        "ap/{}",
-        root.file_name().and_then(|part| part.to_str()).ok_or(GIT)?
-    );
-    run(&[
-        "worktree",
-        "add",
-        "-b",
-        &branch,
-        root.to_str().ok_or(GIT)?,
-        &offer.head,
-    ])?;
-    git(
-        root,
-        None,
-        &[
-            "restore",
-            &format!("--source={snap}"),
-            "--worktree",
-            "--",
-            ".",
-        ],
-    )?;
-    unpack(fetch("includes")?, root, None)?;
-    let directory = folder(root, Path::new(&offer.folder))?;
-    let main = folder(top, Path::new(&offer.folder))?;
-    let folder_id = worker::os::identity(&directory).map_err(|_| GIT)?;
-    let ready = Ready {
-        directory: directory.to_string_lossy().into_owned(),
-        worktree_of: main.to_string_lossy().into_owned(),
-        definition_root: String::new(),
-        branch,
-        folder_id,
-    };
+        if imported.is_err() {
+            download(&mut file, "full")?;
+            import()?;
+        }
+        run(&["cat-file", "-e", &format!("{}^{{commit}}", offer.head)])?;
+        let objects = lfs(top, &offer.head, &snap)?;
+        let has_lfs = !objects.is_empty();
+        if has_lfs {
+            let store = lfs_storage(top)?;
+            fs::create_dir_all(&store).map_err(|_| GIT)?;
+            unpack(fetch("lfs")?, &store, Some(objects))?;
+        }
+        if !reused {
+            run(&["reset", "--hard", if cloned { "HEAD" } else { &offer.head }])?;
+            if has_lfs {
+                run(&["lfs", "checkout"])?;
+            }
+            if !cloned && safe_origin(&offer.origin) {
+                run(&["remote", "add", "origin", &offer.origin])?;
+            }
+        }
+        let real = projects::checkout::canonical(top).map_err(|_| GIT)?;
+        let worktrees = workspace
+            .join("worktrees")
+            .join(worktrees::git::project_hash(&real.to_string_lossy()));
+        worktrees::files::private_dir(&worktrees).map_err(|_| GIT)?;
+        let (root, branch, new_branch) = add_worktree(top, &worktrees, offer)?;
+        let prepared = (|| {
+            if has_lfs {
+                git(&root, None, &["lfs", "checkout"])?;
+            }
+            if run(&["rev-parse", &snap])? != offer.head {
+                let args = [
+                    "restore",
+                    &format!("--source={snap}"),
+                    "--worktree",
+                    "--",
+                    ".",
+                ];
+                if has_lfs {
+                    worktrees::git::run_env(
+                        &root,
+                        Duration::from_secs(90),
+                        &[("GIT_LFS_SKIP_SMUDGE", "0")],
+                        &args,
+                    )
+                    .map_err(|_| GIT)?;
+                } else {
+                    git(&root, None, &args)?;
+                }
+            }
+            if !reused || !worktrees::files::copy_includes(top, &root).map_err(|_| GIT)? {
+                unpack(fetch("includes")?, &root, None)?;
+            }
+            let directory = folder(&root, Path::new(&offer.folder))?;
+            let main = fs::canonicalize(top.join(&offer.folder))
+                .ok()
+                .filter(|path| path.starts_with(top) && path.is_dir())
+                .unwrap_or_else(|| top.to_owned());
+            let folder_id = worker::os::identity(&directory).map_err(|_| GIT)?;
+            Ok(Ready {
+                directory: directory.to_string_lossy().into_owned(),
+                worktree_of: main.to_string_lossy().into_owned(),
+                definition_root: worktrees::definition_root_for(db, &main.to_string_lossy()),
+                branch: branch.clone(),
+                folder_id,
+            })
+        })();
+        if prepared.is_err() {
+            if let Some(root) = root.to_str() {
+                if run(&["worktree", "remove", "--force", root]).is_ok() && new_branch {
+                    let _ = run(&["branch", "-D", &branch]);
+                }
+            }
+        }
+        prepared
+    })();
     let _ = run(&["update-ref", "-d", &snap]);
+    let ready = outcome?;
     if let Some(temporary) = temporary {
         let _ = temporary.keep();
     }
-    let _ = linked.keep();
     Ok(ready)
+}
+
+fn add_worktree(
+    top: &Path,
+    root: &Path,
+    offer: &Offer,
+) -> Result<(PathBuf, String, bool), Failure> {
+    let slug = worktrees::git::worktree_slug(offer.branch.trim_start_matches("ap/"));
+    let slug = if slug.is_empty() {
+        format!("session-{}", &offer.head[..6])
+    } else {
+        slug
+    };
+    let mut active = None;
+    for n in 1..=50 {
+        let name = if n == 1 {
+            slug.clone()
+        } else {
+            format!("{slug}-{n}")
+        };
+        let branch = format!("ap/{name}");
+        let path = root.join(name);
+        if !path
+            .symlink_metadata()
+            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        {
+            continue;
+        }
+        let checkout = path.to_str().ok_or(GIT)?;
+        let exists = git(
+            top,
+            None,
+            &[
+                "show-ref",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{branch}"),
+            ],
+        )
+        .is_ok();
+        if exists {
+            if active.get_or_insert_with(|| worktrees::git::list(top).unwrap_or_default()).iter().any(|entry| entry.branch == branch)
+                || git(
+                    top,
+                    None,
+                    &["merge-base", "--is-ancestor", &branch, &offer.head],
+                )
+                .is_err()
+            {
+                continue;
+            }
+            git(top, None, &["worktree", "add", checkout, &branch])?;
+            if let Err(failure) = git(&path, None, &["merge", "--quiet", "--ff-only", &offer.head])
+            {
+                let _ = git(top, None, &["worktree", "remove", "--force", checkout]);
+                return Err(failure);
+            }
+        } else {
+            git(
+                top,
+                None,
+                &["worktree", "add", "-b", &branch, checkout, &offer.head],
+            )?;
+        }
+        return Ok((path, branch, !exists));
+    }
+    Err((409, "no free branch name for this worktree"))
 }
 pub(in crate::gateway) fn receive(
     g: &mut Gateway,
     req: &mut Request,
     call: &Call,
 ) -> Result<Reply, Failure> {
-    let (node, email) = mover(g, call)?;
+    let (node, account) = mover(g, call)?;
     let offer: Offer = read(req)?;
     if !valid(&offer.id)
         || !(40..=64).contains(&offer.head.len())
@@ -848,6 +1093,9 @@ pub(in crate::gateway) fn receive(
     {
         return Err(INVALID);
     }
+    if !worktrees::git::available() {
+        return Err((503, "git is not installed on this machine"));
+    }
     let slot = worker_conversation::DispatchSlot::take(&g.replication.streams, 32).ok_or(BUSY)?;
     let incoming = g.replication.moves.incoming.clone();
     let logs = g.logs.hook.logs.clone();
@@ -858,7 +1106,7 @@ pub(in crate::gateway) fn receive(
         let _slot = slot;
         let result = (|| {
             let mut db = connection().map_err(|_| UNAVAILABLE)?;
-            let (path, body) = match checkout(&mut db, &node, &email, &offer) {
+            let (path, body) = match checkout(&mut db, &node, &account, &offer) {
                 Ok(ready) => ("ready", json!(ready)),
                 Err((_, reason)) => {
                     failure(&logs, "gateway.move_in", reason);
@@ -868,7 +1116,7 @@ pub(in crate::gateway) fn receive(
             post(
                 &mut db,
                 &node,
-                &email,
+                &account.email,
                 &format!("/api/mesh/moves/{}/{path}", offer.id),
                 body,
             )
