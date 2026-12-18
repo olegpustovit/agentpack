@@ -144,8 +144,9 @@ with isolated homes for verified skill plans, then saves evidence-bound receipts
 hosts. Targetless preflight reports authored artifacts across Claude and Codex,
 including when a cache entry is unavailable. It reports redacted native settings,
 default language-server settings, and direct Claude MCP configurations and
-omissions. Full preflight parity still requires the WP04 projections for hook
-files, declared language servers, and the remaining native and packaged MCP layouts.
+omissions. Direct Claude MCP applies matching top-level npm pins and ignores stale
+pins. Full preflight parity still requires the WP04 projections for hook files,
+declared language servers, and the remaining native and packaged MCP layouts.
 
 
 ### WP04 Launchers, staging publication and launch-side helpers

@@ -29,15 +29,18 @@ pub(super) fn claude(
         },
     );
     entries.retain(|name, _| mode.allows("mcp:", name));
-    if entries
-        .values()
-        .any(|entry| !mcp_stage::native_server(entry))
-        || lock
-            .mcp_servers
-            .iter()
-            .any(|record| record["status"] == "pinned")
-    {
-        return Ok(None);
+    for (name, entry) in &mut entries {
+        if !mcp_stage::native_server(entry) {
+            return Ok(None);
+        }
+        if let Some((index, argument, record)) =
+            crate::cli::definition::mcp::pinned_argument(name, &entry.server, &lock.mcp_servers)
+        {
+            if crate::launch::mcp::Spec::from_record(record, &entry.server)?.is_some() {
+                return Ok(None);
+            }
+            entry.server["args"][index] = argument.into();
+        }
     }
     let attribution = matches!(
         std::env::var("AGENTPACK_KEEP_ATTRIBUTION")

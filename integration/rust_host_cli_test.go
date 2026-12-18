@@ -686,7 +686,7 @@ func TestRustCLIGoParity(t *testing.T) {
 		}
 		t.Setenv("CLAUDE_CODE_PATH", binary)
 		for path, data := range map[string]string{
-			"agentpack.toml": "name = 'mcp'\n[mcp.servers.local]\ncommand = 'fixture'\nargs = ['--health']\n[mcp.servers.local.env]\nTOKEN = 'mcp-preflight-fixture-value'\n[mcp.servers.remote]\nurl = 'https://example.test/mcp'\n[mcp.enabled]\nremote = false\n",
+			"agentpack.toml": "name = 'mcp'\n[mcp.servers.local]\ncommand = 'bunx'\nargs = ['fixture-tool@latest', '--health']\n[mcp.servers.local.env]\nTOKEN = 'mcp-preflight-fixture-value'\n[mcp.servers.remote]\nurl = 'https://example.test/mcp'\n[mcp.enabled]\nremote = false\n",
 			"pack.lock":      "lockfile_version = 2\n",
 		} {
 			if err := os.WriteFile(filepath.Join(project, path), []byte(data), 0600); err != nil {
@@ -712,6 +712,28 @@ func TestRustCLIGoParity(t *testing.T) {
 		want, got := inspect(goHost), inspect(rust)
 		if len(want.Artifacts) != 7 || got.OverallStatus != want.OverallStatus || !reflect.DeepEqual(got.Artifacts, want.Artifacts) {
 			t.Fatalf("MCP preflight differs\nGo: %s %+v\nRust: %s %+v", want.OverallStatus, want.Artifacts, got.OverallStatus, got.Artifacts)
+		}
+
+		command := "bunx"
+		entry := mcp.Entry{Source: mcp.Manifest, Server: mcp.Server{
+			Command: &command, Args: []string{"fixture-tool@latest", "--health"},
+		}}
+		pin := mcp.Describe("local", entry)
+		pin.Status, pin.Version = mcp.Pinned, "1.2.3"
+		for _, current := range []bool{true, false} {
+			if !current {
+				entry.Server.Args[1] = "--stale"
+				pin.Definition = entry.Server.Definition()
+			}
+			lock := lockfile.PackLock{MCPServers: []mcp.LockedServer{pin}}
+			if err := lock.Save(project); err != nil {
+				t.Fatal(err)
+			}
+			pinned, rustPinned := inspect(goHost), inspect(rust)
+			changed := !reflect.DeepEqual(want.Artifacts, pinned.Artifacts)
+			if changed != current || !reflect.DeepEqual(pinned.Artifacts, rustPinned.Artifacts) {
+				t.Fatalf("MCP preflight differs with current pin=%t\nGo: %+v\nRust: %+v", current, pinned.Artifacts, rustPinned.Artifacts)
+			}
 		}
 	})
 	t.Run("ambient_preflight", func(t *testing.T) {
