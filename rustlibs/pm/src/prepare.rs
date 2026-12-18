@@ -1,7 +1,7 @@
 #[cfg(windows)]
 use crate::windows_fs::{self, Metadata};
 use crate::{
-    normalize::{manifest_stubs, project_manifest_stubs},
+    normalize::{manifest_stubs, project_tree_stubs},
     tree, Digest,
 };
 #[cfg(not(windows))]
@@ -33,6 +33,8 @@ struct LayoutPaths {
     probe: PathBuf,
     legacy_mcp: PathBuf,
     canonical_mcp: PathBuf,
+    canonical_root: PathBuf,
+    canonical_probe: PathBuf,
     json: Vec<u8>,
 }
 
@@ -69,6 +71,7 @@ pub struct PreparedTree {
 pub enum PrepareTreeError {
     Unsupported,
     NeedsProjectManifest,
+    NeedsMarketplace,
     InvalidLayout,
     Mismatch(PreparedTree),
     Io(io::Error),
@@ -99,6 +102,24 @@ pub fn prepare_tree_with_project(
     expected: &[u8],
     project: Option<ProjectMetadata<'_>>,
 ) -> Result<PreparedTree, PrepareTreeError> {
+    prepare_raw_tree(
+        root,
+        expected,
+        project.map(|project| {
+            [
+                project.name.as_bytes(),
+                project.version.as_bytes(),
+                project.description.as_bytes(),
+            ]
+        }),
+    )
+}
+
+pub(crate) fn prepare_raw_tree(
+    root: &Path,
+    expected: &[u8],
+    project: Option<[&[u8]; 3]>,
+) -> Result<PreparedTree, PrepareTreeError> {
     let kind = normalize_tree(root, project)?;
     let digest = io_at(
         "hash package tree",
@@ -114,7 +135,7 @@ pub fn prepare_tree_with_project(
 
 pub(crate) fn normalize_tree(
     root: &Path,
-    project: Option<ProjectMetadata<'_>>,
+    project: Option<[&[u8]; 3]>,
 ) -> Result<PreparedKind, PrepareTreeError> {
     PATHS.with_borrow_mut(|paths| {
         let result = normalize_layout(root, project, paths);
@@ -127,11 +148,11 @@ pub(crate) fn normalize_tree(
 
 fn normalize_layout(
     root: &Path,
-    project: Option<ProjectMetadata<'_>>,
+    project: Option<[&[u8]; 3]>,
     paths: &mut LayoutPaths,
 ) -> Result<PreparedKind, PrepareTreeError> {
     use PrepareTreeError::{InvalidLayout, NeedsProjectManifest, Unsupported};
-    if metadata(root, true)?.is_none() {
+    if !symlink_metadata(root).is_ok_and(|meta| meta.is_dir()) {
         return Err(Unsupported);
     }
     let LayoutPaths {
@@ -140,8 +161,13 @@ fn normalize_layout(
         probe,
         legacy_mcp,
         canonical_mcp,
+        canonical_root,
+        canonical_probe,
         json,
     } = paths;
+    let mut metadata = |path: &Path, directory: bool| {
+        checked_metadata(root, path, directory, canonical_root, canonical_probe)
+    };
     let mut directories = [false; 3];
     let mut present = [false; 3];
     for (i, vendor) in VENDOR_DIRS.into_iter().enumerate() {
@@ -160,28 +186,38 @@ fn normalize_layout(
                 json.clear();
                 let mut file = io_at("open JSON", path, open_read(path))?;
                 io_at("read JSON", path, file.read_to_end(json))?;
-                Some(manifest_stubs(json).ok_or(Unsupported)?)
+                Some(manifest_stubs(json).ok_or_else(|| {
+                    PrepareTreeError::Io(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("parse JSON {}: invalid plugin manifest", path.display()),
+                    ))
+                })?)
             }
             None => {
-                let project = project.ok_or(NeedsProjectManifest)?;
-                Some(
-                    project_manifest_stubs(
-                        project.name.as_bytes(),
-                        project.version.as_bytes(),
-                        project.description.as_bytes(),
-                    )
-                    .ok_or(Unsupported)?,
-                )
+                let [name, version, description] = project.ok_or(NeedsProjectManifest)?;
+                Some(project_tree_stubs(name, version, description).ok_or(Unsupported)?)
             }
         };
+        let legacy = join(legacy_mcp, root, ".mcp.json");
+        let canonical = join(canonical_mcp, root, "mcp.json");
+        let copy_mcp = match metadata(legacy, false)? {
+            Some(meta) if metadata(canonical, false)?.is_none() => Some(io_at(
+                "inspect executable mode",
+                legacy,
+                copy_mode(legacy, &meta),
+            )?),
+            _ => None,
+        };
         let result = apply_plugin_layout(
+            root,
             parents,
             manifests,
             directories,
             present,
             stubs.as_deref(),
-            join(legacy_mcp, root, ".mcp.json"),
-            join(canonical_mcp, root, "mcp.json"),
+            legacy,
+            canonical,
+            copy_mcp,
         );
         if let Some(stubs) = stubs {
             crate::output::VARIABLE.with(|slot| slot.recycle(stubs));
@@ -198,13 +234,14 @@ fn normalize_layout(
         .iter()
         .any(|name| is_file(join(probe, root, name)))
     {
-        Err(Unsupported)
+        Err(PrepareTreeError::NeedsMarketplace)
     } else {
         Err(InvalidLayout)
     }
 }
 
 fn apply_plugin_layout(
+    root: &Path,
     parents: &[PathBuf; 3],
     manifests: &[PathBuf; 3],
     directories: [bool; 3],
@@ -212,23 +249,14 @@ fn apply_plugin_layout(
     stubs: Option<&[u8]>,
     legacy_mcp: &Path,
     canonical_mcp: &Path,
+    copy_mcp: Option<u32>,
 ) -> Result<(), PrepareTreeError> {
-    // Work out all fallback cases before writing either manifests or MCP config.
-    let copy_mcp = match metadata(legacy_mcp, false)? {
-        Some(meta) if metadata(canonical_mcp, false)?.is_none() => Some(io_at(
-            "inspect executable mode",
-            legacy_mcp,
-            copy_mode(legacy_mcp, &meta),
-        )?),
-        _ => None,
-    };
     if let Some(stubs) = stubs {
-        let end = stubs
-            .iter()
-            .position(|&b| b == 0)
-            .ok_or(PrepareTreeError::Unsupported)?;
-        let (plain, cursor) = (&stubs[..end], &stubs[end + 1..]);
-        for i in 0..manifests.len() {
+        let mut stubs = stubs.split(|&byte| byte == 0);
+        let plain = stubs.next().unwrap();
+        let cursor = stubs.next().ok_or(PrepareTreeError::Unsupported)?;
+        let codex = stubs.next().unwrap_or(plain);
+        for (i, stub) in [plain, cursor, codex].into_iter().enumerate() {
             if present[i] {
                 continue;
             }
@@ -240,12 +268,8 @@ fn apply_plugin_layout(
                 )?;
             }
             let path = &manifests[i];
-            let mut file = io_at("create JSON", path, create_file(path, 0o644))?;
-            io_at(
-                "write JSON",
-                path,
-                file.write_all(if i == 1 { cursor } else { plain }),
-            )?;
+            let mut file = io_at("create JSON", path, create_manifest(root, path))?;
+            io_at("write JSON", path, file.write_all(stub))?;
         }
     }
     if let Some(mode) = copy_mcp {
@@ -256,6 +280,39 @@ fn apply_plugin_layout(
         )?;
     }
     Ok(())
+}
+
+fn create_manifest(root: &Path, path: &Path) -> io::Result<File> {
+    if !symlink_metadata(path).is_ok_and(|meta| is_link(&meta)) {
+        return create_file(path, 0o644);
+    }
+    // A dangling vendor manifest link can still name a writable in-package file.
+    let root = root.canonicalize()?;
+    let mut resolved = path.to_path_buf();
+    for _ in 0..40 {
+        let target = std::fs::read_link(&resolved)?;
+        let next = resolved
+            .parent()
+            .ok_or(io::ErrorKind::InvalidInput)?
+            .join(target);
+        let parent = next
+            .parent()
+            .ok_or(io::ErrorKind::InvalidInput)?
+            .canonicalize()?;
+        if !parent.starts_with(&root) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        resolved = parent.join(next.file_name().ok_or(io::ErrorKind::InvalidInput)?);
+        match symlink_metadata(&resolved) {
+            Ok(meta) if is_link(&meta) => continue,
+            Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return create_file(&resolved, 0o644);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::ErrorKind::InvalidData.into())
 }
 
 #[cfg(windows)]
@@ -355,12 +412,37 @@ fn create_file(path: &Path, _mode: u32) -> io::Result<File> {
     options.open(path)
 }
 
-fn metadata(path: &Path, directory: bool) -> Result<Option<Metadata>, PrepareTreeError> {
-    let meta = match symlink_metadata(path) {
+fn checked_metadata(
+    root: &Path,
+    path: &Path,
+    directory: bool,
+    resolved_root: &mut PathBuf,
+    resolved_path: &mut PathBuf,
+) -> Result<Option<Metadata>, PrepareTreeError> {
+    let mut meta = match symlink_metadata(path) {
         Ok(meta) => meta,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(PrepareTreeError::Unsupported),
     };
+    if is_link(&meta) {
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+        {
+            crate::package_inventory::canonical(root, resolved_root)
+                .map_err(|_| PrepareTreeError::Unsupported)?;
+            match crate::package_inventory::canonical(path, resolved_path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(_) => return Err(PrepareTreeError::Unsupported),
+            }
+            if !resolved_path.starts_with(resolved_root) {
+                return Err(PrepareTreeError::Unsupported);
+            }
+            meta = symlink_metadata(resolved_path.as_path())
+                .map_err(|_| PrepareTreeError::Unsupported)?;
+        }
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+        return Err(PrepareTreeError::Unsupported);
+    }
     let matches_type = if directory {
         meta.is_dir()
     } else {
@@ -369,7 +451,7 @@ fn metadata(path: &Path, directory: bool) -> Result<Option<Metadata>, PrepareTre
     if matches_type && !is_link(&meta) {
         Ok(Some(meta))
     } else {
-        Err(PrepareTreeError::Unsupported)
+        Ok(None)
     }
 }
 

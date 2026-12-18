@@ -102,7 +102,7 @@ fn digest_of_normalized_plugin_is_pinned() {
 
 #[cfg(unix)]
 #[test]
-fn prepare_defers_linked_vendor_directories_before_writing() {
+fn prepare_normalizes_contained_vendor_directories() {
     let root = Temp::new();
     let manifest = root.0.join(".claude-plugin/plugin.json");
     fs::create_dir(manifest.parent().unwrap()).unwrap();
@@ -110,12 +110,30 @@ fn prepare_defers_linked_vendor_directories_before_writing() {
     fs::create_dir(root.0.join("vendor")).unwrap();
     std::os::unix::fs::symlink("vendor", root.0.join(".cursor-plugin")).unwrap();
     fs::write(root.0.join(".mcp.json"), b"{}").unwrap();
+    let prepared = prepare_tree(&root.0, b"").unwrap();
+    assert_eq!(prepared.digest.as_slice(), Handle::new().digest(&root.0));
+    assert!(root.0.join("vendor/plugin.json").is_file());
+    assert!(root.0.join(".cursor-plugin").is_symlink());
+
+    fs::remove_file(root.0.join(".claude-plugin/plugin.json")).unwrap();
+    std::os::unix::fs::symlink(
+        "../vendor/claude.json",
+        root.0.join(".claude-plugin/plugin.json"),
+    )
+    .unwrap();
+    prepare_tree(&root.0, b"").unwrap();
+    assert!(root.0.join("vendor/claude.json").is_file());
+
+    let outside = Temp::new();
+    fs::remove_file(root.0.join(".cursor-plugin")).unwrap();
+    std::os::unix::fs::symlink(&outside.0, root.0.join(".cursor-plugin")).unwrap();
     let before = Handle::new().digest(&root.0);
     assert!(matches!(
         prepare_tree(&root.0, b""),
         Err(PrepareTreeError::Unsupported)
     ));
     assert_eq!(Handle::new().digest(&root.0), before);
+    assert!(!outside.0.join("plugin.json").exists());
 }
 
 #[cfg(unix)]

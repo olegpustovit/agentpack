@@ -87,6 +87,7 @@ case "$library" in
             AGENTPACK_TEST_PM_STAGE_OVERLAY="$dispatch" require_tests "pm-overlay-$dispatch" ./internal/staging TestPackOverlayParity
             AGENTPACK_TEST_PM_LOCK_PINS="$dispatch" require_tests "pm-lock-pins-$dispatch" ./internal/cache TestNativeLockPinsParity
             AGENTPACK_TEST_PM_PREPARE_TREE="$dispatch" require_tests "pm-prepare-tree-$dispatch" ./internal/cache TestPrepareCacheTreeParity
+            AGENTPACK_TEST_PM_NORMALIZATION="$dispatch" require_tests "pm-normalize-json-$dispatch" ./internal/cache TestNormalizePluginManifestParity
             AGENTPACK_TEST_PM_PROJECT_PREPARE="$dispatch" require_tests "pm-prepare-project-$dispatch" ./internal/cache TestNormalizeProjectManifestParity
             AGENTPACK_TEST_PM_MARKETPLACE="$dispatch" require_tests "pm-marketplace-$dispatch" ./internal/cache TestMarketplaceMergesProvidersInDeterministicPriority
             AGENTPACK_TEST_PM_PROJECT_LOCK="$dispatch" require_tests "pm-project-lock-$dispatch" ./internal/lockfile TestNativeProjectLockParity

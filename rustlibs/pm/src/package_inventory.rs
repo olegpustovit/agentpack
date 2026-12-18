@@ -55,7 +55,7 @@ pub(crate) fn under_component(relative: &[u8]) -> bool {
     matches!(part, Some(b"skills" | b"commands" | b"agents" | b"rules")) && parts.next().is_some()
 }
 
-fn canonical(path: &Path, output: &mut PathBuf) -> io::Result<()> {
+pub(crate) fn canonical(path: &Path, output: &mut PathBuf) -> io::Result<()> {
     #[cfg(windows)]
     return crate::windows_fs::canonical(path, output);
 

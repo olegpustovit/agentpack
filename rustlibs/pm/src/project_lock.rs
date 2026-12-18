@@ -5,7 +5,7 @@ use crate::{
     project_text::{Document, Text, TextScratch},
     ProjectHash,
 };
-use std::{fmt::Write, ops::Range};
+use std::{borrow::Cow, fmt::Write, ops::Range};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ProjectLockDecodeError<L = String> {
@@ -147,6 +147,69 @@ impl Section {
             | (Self::Tree, "optional") => Some(Bool),
             (Self::Config, "disabled_plugins") | (Self::Tree, "os" | "cpu") => Some(Strings),
             _ => None,
+        }
+    }
+}
+
+pub(crate) fn structural_error(data: &[u8], out: &mut String) {
+    let parsed = std::str::from_utf8(data)
+        .ok()
+        .and_then(|text| toml_edit::Document::parse(text).ok());
+    if let Some(doc) = parsed {
+        let mut unknown = Vec::new();
+        collect_unknown(doc.as_table(), Section::Root, "", &mut unknown);
+        if !unknown.is_empty() {
+            out.push_str(r#"{"error":"unknownFields","fields":["#);
+            for (index, field) in unknown.iter().enumerate() {
+                comma(out, index);
+                write!(out, "{}", JsonString(field)).unwrap();
+            }
+            out.push_str("]}");
+            return;
+        }
+    }
+    crate::project_text::syntax_error(data, out);
+}
+
+fn collect_unknown(
+    table: &dyn toml_edit::TableLike,
+    section: Section,
+    prefix: &str,
+    unknown: &mut Vec<String>,
+) {
+    for (raw, item) in table.iter() {
+        let key = canonical_field(raw);
+        let path = || {
+            if prefix.is_empty() {
+                raw.to_owned()
+            } else {
+                format!("{prefix}.{raw}")
+            }
+        };
+        let child = match (section, key.as_ref()) {
+            (Section::Root, "lockfile_version" | "lockfile-version") => continue,
+            (Section::Root, "meta") => Section::Meta,
+            (Section::Root, "config") => Section::Config,
+            (Section::Root, "packages") => Section::Package,
+            (Section::Root, "mcp_servers") => Section::Server,
+            (Section::Server, "tree") => Section::Tree,
+            _ if section.field(&key).is_some() => continue,
+            _ => {
+                unknown.push(path());
+                continue;
+            }
+        };
+        let path = path();
+        if let Some(table) = item.as_table_like() {
+            collect_unknown(table, child, &path, unknown);
+        } else if let Some(tables) = item.as_array_of_tables() {
+            for table in tables.iter() {
+                collect_unknown(table, child, &path, unknown);
+            }
+        } else if let Some(array) = item.as_array() {
+            for table in array.iter().filter_map(toml_edit::Value::as_inline_table) {
+                collect_unknown(table, child, &path, unknown);
+            }
         }
     }
 }
@@ -329,20 +392,24 @@ impl LockScratch {
         let lock = toml_edit::Document::parse(doc.input).ok()?;
         let (mut current, mut legacy) = (0, 0);
         for (key, item) in lock.iter() {
-            match key {
+            let key = canonical_field(key);
+            match key.as_ref() {
                 "lockfile_version" => current = item.as_integer()?.try_into().ok()?,
                 "lockfile-version" => legacy = item.as_integer()?.try_into().ok()?,
-                "meta" => self.meta = Some(self.read_record(item.as_table_like()?, Section::Meta)?),
+                "meta" => {
+                    self.meta = Some(self.read_record(doc, item.as_table_like()?, Section::Meta)?)
+                }
                 "config" => {
-                    self.config = Some(self.read_record(item.as_table_like()?, Section::Config)?)
+                    self.config =
+                        Some(self.read_record(doc, item.as_table_like()?, Section::Config)?)
                 }
                 "packages" => {
-                    let records = self.read_records(item, Section::Package)?;
+                    let records = self.read_records(doc, item, Section::Package)?;
                     self.packages.extend(records);
                     self.packages_present = true;
                 }
                 "mcp_servers" => {
-                    let records = self.read_records(item, Section::Server)?;
+                    let records = self.read_records(doc, item, Section::Server)?;
                     self.servers.extend(records);
                     self.servers_present = true;
                 }
@@ -352,40 +419,64 @@ impl LockScratch {
         Some((current, legacy))
     }
 
-    fn read_records(&mut self, item: &toml_edit::Item, section: Section) -> Option<Vec<usize>> {
+    fn read_records(
+        &mut self,
+        doc: &Document<'_>,
+        item: &toml_edit::Item,
+        section: Section,
+    ) -> Option<Vec<usize>> {
         if let Some(tables) = item.as_array_of_tables() {
             return tables
                 .iter()
-                .map(|table| self.read_record(table, section))
+                .map(|table| self.read_record(doc, table, section))
                 .collect();
         }
         item.as_array()?
             .iter()
-            .map(|value| self.read_record(value.as_inline_table()?, section))
+            .map(|value| self.read_record(doc, value.as_inline_table()?, section))
             .collect()
     }
 
-    fn read_record(&mut self, table: &dyn toml_edit::TableLike, section: Section) -> Option<usize> {
+    fn read_record(
+        &mut self,
+        doc: &Document<'_>,
+        table: &dyn toml_edit::TableLike,
+        section: Section,
+    ) -> Option<usize> {
         let index = self.record();
         for (key, item) in table.iter() {
+            let key = canonical_field(key);
             if matches!(section, Section::Server) && key == "tree" {
-                self.records[index].tree = self.read_records(item, Section::Tree)?;
+                self.records[index].tree = self.read_records(doc, item, Section::Tree)?;
                 self.records[index].tree_present = true;
                 continue;
             }
-            let value = match section.field(key)? {
+            let value = match section.field(&key)? {
                 Field::String => Value::String(self.text.store(item.as_str()?)),
                 Field::Bool => Value::Bool(item.as_bool()?),
                 Field::Strings => Value::Strings(self.text.store_strings(item.as_array()?)?),
             };
-            self.records[index]
-                .fields
-                .push((self.text.store(key), value));
+            let fields = &mut self.records[index].fields;
+            if let Some((_, existing)) = fields
+                .iter_mut()
+                .find(|(name, _)| doc.get(&self.text, *name) == key)
+            {
+                *existing = value;
+            } else {
+                fields.push((self.text.store(&key), value));
+            }
         }
         Some(index)
     }
 
-    fn json(&self, doc: &Document<'_>, out: &mut String, version: u32, legacy_hashes: usize, drop_legacy: bool) {
+    fn json(
+        &self,
+        doc: &Document<'_>,
+        out: &mut String,
+        version: u32,
+        legacy_hashes: usize,
+        drop_legacy: bool,
+    ) {
         write!(
             out,
             r#"{{"lockfileVersion":{version},"legacyContentHashes":{legacy_hashes}"#
@@ -420,7 +511,13 @@ impl LockScratch {
         out.push('}');
     }
 
-    fn write_records(&self, doc: &Document<'_>, out: &mut String, records: &[usize], drop_legacy: bool) {
+    fn write_records(
+        &self,
+        doc: &Document<'_>,
+        out: &mut String,
+        records: &[usize],
+        drop_legacy: bool,
+    ) {
         out.push('[');
         for (index, &record) in records.iter().enumerate() {
             comma(out, index);
@@ -428,6 +525,18 @@ impl LockScratch {
             out.push('}');
         }
         out.push(']');
+    }
+}
+
+fn canonical_field(key: &str) -> Cow<'_, str> {
+    if key.is_ascii() && key.bytes().all(|byte| !byte.is_ascii_uppercase()) {
+        Cow::Borrowed(key)
+    } else {
+        Cow::Owned(
+            key.chars()
+                .map(|rune| rune.to_lowercase().next().unwrap())
+                .collect(),
+        )
     }
 }
 
@@ -455,12 +564,19 @@ impl Record {
             })
     }
 
-    fn start_json(&self, doc: &Document<'_>, text: &TextScratch, out: &mut String, drop_legacy: bool) {
+    fn start_json(
+        &self,
+        doc: &Document<'_>,
+        text: &TextScratch,
+        out: &mut String,
+        drop_legacy: bool,
+    ) {
         out.push('{');
         for &(key, ref value) in &self.fields {
             let key = doc.get(text, key);
             if let Value::String(value) = value {
-                if drop_legacy && key == "content_hash"
+                if drop_legacy
+                    && key == "content_hash"
                     && project_hash(Some(doc.get(text, *value).as_bytes())) == ProjectHash::Legacy
                 {
                     continue;

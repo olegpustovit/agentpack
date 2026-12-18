@@ -85,13 +85,18 @@ func Parse(data []byte) (*Manifest, error) {
 }
 
 func parse(data []byte, projectRoot string) (*Manifest, error) {
-	if manifest, ok := decodeNative(data, projectRoot); ok {
-		return manifest, nil
+	if manifest, handled, err := readNative(data, projectRoot); handled {
+		return manifest, err
 	}
 	return parseGo(data, projectRoot)
 }
 
 func decodeNative(data []byte, projectRoot string) (*Manifest, bool) {
+	manifest, handled, err := readNative(data, projectRoot)
+	return manifest, handled && err == nil
+}
+
+func readNative(data []byte, projectRoot string) (*Manifest, bool, error) {
 	var decoded struct {
 		Apps                       map[string]AppSpec
 		Env                        map[string]any
@@ -108,15 +113,29 @@ func decodeNative(data []byte, projectRoot string) (*Manifest, bool) {
 		}
 	}
 	directory := filepath.Base(projectRoot)
-	if !native.DecodeProjectManifest(data, directory, &decoded) {
-		return nil, false
+	issue, handled := native.ReadProjectManifest(data, directory, &decoded)
+	if !handled && !native.DecodeProjectManifest(data, directory, &decoded) {
+		return nil, false, nil
+	}
+	switch issue.Code {
+	case "":
+	case "invalidModeBase":
+		return nil, true, fmt.Errorf("parse agentpack.toml: %w", new(mode.Base).UnmarshalText([]byte(issue.ValueText())))
+	case "invalidDependency":
+		return nil, true, fmt.Errorf("parse agentpack.toml: dependency %q must be a string or table", issue.Module)
+	case "invalidDependencyField":
+		return nil, true, fmt.Errorf("parse agentpack.toml: dependency %q field %q must be a string", issue.Module, issue.ValueText())
+	case "unknownLibraryField":
+		return nil, true, fmt.Errorf("unknown Library dependency field %q", issue.ValueText())
+	default:
+		return nil, true, fmt.Errorf("parse agentpack.toml: %s", issue.Syntax())
 	}
 	if decoded.NameFromDirectory {
 		decoded.Name = directory
 	}
 	config, err := decodeAppConfig(decoded.Apps, decoded.Env)
 	if err != nil {
-		return nil, false
+		return nil, true, fmt.Errorf("parse agentpack.toml apps: %w", err)
 	}
 	settings := MCPSection{Enabled: decoded.MCP.Enabled}
 	if decoded.MCP.Servers != nil {
@@ -131,7 +150,7 @@ func decodeNative(data []byte, projectRoot string) (*Manifest, bool) {
 		AppConfig: config,
 		Name:      decoded.Name, Version: decoded.Version, Description: decoded.Description,
 		Dependencies: decoded.Dependencies, MCP: settings, Modes: decoded.Modes,
-	}, true
+	}, true, nil
 }
 
 func parseGo(data []byte, projectRoot string) (*Manifest, error) {

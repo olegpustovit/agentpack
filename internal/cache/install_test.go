@@ -58,7 +58,7 @@ func TestPrepareCacheTreeParity(t *testing.T) {
 			".claude-plugin/marketplace.json":         `{"plugins":[{"name":"demo","source":"./plugins/demo"}]}`,
 			"plugins/demo/.claude-plugin/plugin.json": `{"name":"demo"}`,
 		}, deferToGo: true},
-		{name: "Go JSON replacement", files: map[string]string{".claude-plugin/plugin.json": "{\"name\":\"demo\xff\"}"}, deferToGo: true},
+		{name: "JSON replacement", files: map[string]string{".claude-plugin/plugin.json": "{\"name\":\"demo\xff\"}"}},
 		{name: "invalid layout", files: map[string]string{"README.md": "# Not a package"}},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
@@ -75,7 +75,7 @@ func TestPrepareCacheTreeParity(t *testing.T) {
 				return value
 			}
 			before := digest(root)
-			probe, checked, err := native.PrepareCacheTree(root, "", nil)
+			probe, checked, err := native.PrepareCacheTree(root, "", nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -104,7 +104,7 @@ func TestPrepareCacheTreeParity(t *testing.T) {
 			}
 			pkg.ContentHash = lockfile.ContentHashPrefix + strings.Repeat("0", 64)
 			if checked {
-				mismatch, called, err := native.PrepareCacheTree(root, pkg.ContentHash, nil)
+				mismatch, called, err := native.PrepareCacheTree(root, pkg.ContentHash, nil, nil)
 				if err != nil || !called || !mismatch.Mismatch || mismatch.Digest != want {
 					t.Fatalf("mismatch: called=%v result=%+v err=%v", called, mismatch, err)
 				}

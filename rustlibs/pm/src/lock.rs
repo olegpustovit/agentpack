@@ -257,7 +257,6 @@ pub fn project_hash(content_hash: Option<&[u8]>) -> ProjectHash<'_> {
 pub enum LockPinError {
     MissingGitHubPins,
     Inconsistent([u8; 64]),
-    UnsupportedIdentity,
 }
 
 /// Checks source identity using the effective hash after project or snapshot
@@ -310,19 +309,14 @@ pub fn check_lock_pin(pin: LockPin<'_>) -> Result<(), LockPinError> {
     {
         return Ok(());
     }
-    let expected = github_cache_key(pin.owner, pin.repo, pin.path, pin.commit)?;
+    let expected = github_cache_key(pin.owner, pin.repo, pin.path, pin.commit);
     if pin.cache_key != expected {
         return Err(LockPinError::Inconsistent(expected));
     }
     Ok(())
 }
 
-pub(crate) fn github_cache_key(
-    owner: &[u8],
-    repo: &[u8],
-    path: &[u8],
-    commit: &[u8],
-) -> Result<[u8; 64], LockPinError> {
+pub(crate) fn github_cache_key(owner: &[u8], repo: &[u8], path: &[u8], commit: &[u8]) -> [u8; 64] {
     let mut hash = Sha256::new();
     hash.update(b"github:");
     lowercase(owner, |bytes| hash.update(bytes));
@@ -332,12 +326,14 @@ pub(crate) fn github_cache_key(
     hash.update(path);
     hash.update(b"\0");
     lowercase(trim_coordinate(commit), |bytes| hash.update(bytes));
-    Ok(hash.hex())
+    hash.hex()
 }
 
 fn trim_coordinate(field: &[u8]) -> &[u8] {
     let mut chunks = field.utf8_chunks();
-    let Some(first) = chunks.next() else { return field };
+    let Some(first) = chunks.next() else {
+        return field;
+    };
     if first.invalid().is_empty() {
         return first.valid().trim().as_bytes();
     }
@@ -379,62 +375,67 @@ fn supported_kind(kind: &[u8]) -> bool {
     matches!(kind, b"" | b"skill" | b"plugin")
 }
 
-pub(crate) fn pins_wire(wire: &[u8]) -> Result<Option<Vec<u8>>, ()> {
-    let (&mode, records) = wire.split_first().ok_or(())?;
-    if mode > 1 {
-        return Err(());
+pub(crate) fn pins_wire(wire: &[u8]) -> Option<Vec<u8>> {
+    let (&mode, mut records) = wire.split_first()?;
+    if mode > 3 {
+        return None;
     }
     let mut first = None;
     let mut legacy = 0;
-    if !records.is_empty() {
-        let mut fields = records.strip_suffix(b"\0").ok_or(())?.split(|&b| b == 0);
-        let mut index = 0;
-        while let Some(record) = fields.next() {
-            let (&present, module) = record.split_first().ok_or(())?;
-            let mut field = || fields.next().ok_or(());
-            let mut pin = LockPin {
-                module,
-                kind: field()?,
-                url: field()?,
-                owner: field()?,
-                repo: field()?,
-                path: field()?,
-                commit: field()?,
-                cache_key: field()?,
-                content_hash: match (present, field()?) {
-                    (b'0', b"") => None,
-                    (b'1', value) => Some(value),
-                    _ => return Err(()),
-                },
-            };
-            if mode == 1 {
-                if !supported_kind(pin.kind) {
-                    return Ok(Some(pin_result(4, index)));
-                }
-                match project_hash(pin.content_hash) {
-                    ProjectHash::Malformed => return Ok(Some(pin_result(3, index))),
-                    ProjectHash::Legacy => {
-                        pin.content_hash = None;
-                        legacy += 1;
-                    }
-                    _ => {}
-                }
+    let mut index = 0;
+    while !records.is_empty() {
+        let mut field = || {
+            if mode & 2 != 0 {
+                crate::resolve::take_field(&mut records)
+            } else {
+                let end = records.iter().position(|&byte| byte == 0)?;
+                let result = &records[..end];
+                records = &records[end + 1..];
+                Some(result)
             }
-            if first.is_none() {
-                first = check_lock_pin(pin).err().map(|error| (index, error));
+        };
+        let (&present, module) = field()?.split_first()?;
+        let mut pin = LockPin {
+            module,
+            kind: field()?,
+            url: field()?,
+            owner: field()?,
+            repo: field()?,
+            path: field()?,
+            commit: field()?,
+            cache_key: field()?,
+            content_hash: match (present, field()?) {
+                (b'0', b"") => None,
+                (b'1', value) => Some(value),
+                _ => return None,
+            },
+        };
+        if mode & 1 != 0 {
+            if !supported_kind(pin.kind) {
+                return Some(pin_result(4, index));
             }
-            index += 1;
+            match project_hash(pin.content_hash) {
+                ProjectHash::Malformed => return Some(pin_result(3, index)),
+                ProjectHash::Legacy => {
+                    pin.content_hash = None;
+                    legacy += 1;
+                }
+                _ => {}
+            }
         }
+        if first.is_none() {
+            first = check_lock_pin(pin).err().map(|error| (index, error));
+        }
+        index += 1;
     }
-    Ok(match first {
-        None => Some(pin_result(0, legacy)),
-        Some((index, LockPinError::MissingGitHubPins)) => Some(pin_result(1, index)),
+    Some(match first {
+        None => pin_result(0, legacy),
+        Some((index, LockPinError::MissingGitHubPins)) => pin_result(1, index),
         Some((index, LockPinError::Inconsistent(expected))) => {
             let mut result = pin_result(2, index);
             result.extend_from_slice(&expected);
-            Some(result)
+            result
         }
-        Some((_, LockPinError::UnsupportedIdentity)) => None,
     })
 }
 
@@ -505,7 +506,7 @@ mod tests {
         record(&mut wire, stale);
         let mut expected = pin_result(2, 1);
         expected.extend_from_slice(key);
-        assert_eq!(pins_wire(&wire), Ok(Some(expected)));
+        assert_eq!(pins_wire(&wire), Some(expected));
         let mut legacy = *hash;
         legacy[b"sha256-tree-v".len()] = b'1';
         stale.content_hash = Some(&legacy);
@@ -518,7 +519,7 @@ mod tests {
                 ..valid
             },
         );
-        assert_eq!(pins_wire(&wire), Ok(Some(pin_result(0, 1))));
+        assert_eq!(pins_wire(&wire), Some(pin_result(0, 1)));
         record(
             &mut wire,
             LockPin {
@@ -526,8 +527,8 @@ mod tests {
                 ..valid
             },
         );
-        assert_eq!(pins_wire(&wire), Ok(Some(pin_result(3, 2))));
-        assert_eq!(pins_wire(&wire[..wire.len() - 1]), Err(()));
+        assert_eq!(pins_wire(&wire), Some(pin_result(3, 2)));
+        assert_eq!(pins_wire(&wire[..wire.len() - 1]), None);
         let mut wire = vec![1];
         record(
             &mut wire,
@@ -536,7 +537,7 @@ mod tests {
                 ..valid
             },
         );
-        assert_eq!(pins_wire(&wire), Ok(Some(pin_result(4, 0))));
+        assert_eq!(pins_wire(&wire), Some(pin_result(4, 0)));
         let mut wire = vec![0];
         record(
             &mut wire,
@@ -546,9 +547,12 @@ mod tests {
             },
         );
         let mut inconsistent = pin_result(2, 0);
-        inconsistent.extend_from_slice(
-            &github_cache_key(b"i", valid.repo, valid.path, valid.commit).unwrap(),
-        );
-        assert_eq!(pins_wire(&wire), Ok(Some(inconsistent)));
+        inconsistent.extend_from_slice(&github_cache_key(
+            b"i",
+            valid.repo,
+            valid.path,
+            valid.commit,
+        ));
+        assert_eq!(pins_wire(&wire), Some(inconsistent));
     }
 }

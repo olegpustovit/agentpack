@@ -48,6 +48,18 @@ const UNC: &[u16] = &[
 const EXEC_STREAM: &str = ":agentpack-executable:$DATA";
 const NO_FOLLOW: u32 = FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS;
 
+pub(crate) fn is_dos_device(name: &OsStr) -> bool {
+    let mut name_wide = [0; 256];
+    for (index, word) in name.encode_wide().enumerate() {
+        if index == name_wide.len() - 1 {
+            return true;
+        }
+        name_wide[index] = word;
+    }
+    // The local buffer includes a zero terminator.
+    unsafe { windows_sys::Wdk::Storage::FileSystem::RtlIsDosDeviceName_U(name_wide.as_ptr()) != 0 }
+}
+
 pub(crate) fn push_component(path: &mut PathBuf, name: &OsStr) {
     debug_assert!(Path::new(name).components().eq([Component::Normal(name)]));
     if matches!(path.components().next(), Some(Component::Prefix(prefix)) if prefix.kind().is_verbatim())

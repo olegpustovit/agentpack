@@ -64,8 +64,8 @@ use std::{
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
 
-// 1.31 adds staged link inventory, byte fields and resolver tie selection.
-const PM_ABI_MINOR: u16 = 31;
+// 1.32 adds marketplace preparation requests and byte fields for staged overlays and pins.
+const PM_ABI_MINOR: u16 = 32;
 const PM_WINDOWS_EXECUTABLE_STREAM: u64 = 1 << 32;
 const PM_WINDOWS_STAGE_FILES: u64 = 1 << 33;
 const PM_CONCURRENT_HANDLE: u64 = 1 << 34;
@@ -104,6 +104,7 @@ const PM_CAPS: u64 = (((1 << OP_PM_STAGE_SEED) - 1)
 pub const ERR_CACHE_MISMATCH: i32 = 3;
 pub const ERR_PACKAGE_LAYOUT: i32 = 4;
 pub const ERR_NEEDS_PROJECT_MANIFEST: i32 = 5;
+pub const ERR_NEEDS_MARKETPLACE: i32 = 6;
 
 /// # Safety
 /// out must be null or writable for one AbiInfo.
@@ -228,6 +229,7 @@ pub unsafe extern "C" fn ap_pm_call(
         OP_PM_PREPARE_PROJECT_TREE if nin == 5 => (5, 1),
         OP_PM_NORMALIZE_TREE if nin == 1 => (1, 1),
         OP_PM_NORMALIZE_TREE if nin == 4 => (4, 1),
+        OP_PM_STAGE_OVERLAY if nin == 3 => (3, 1),
         OP_PM_GITHUB_CACHE_KEY => (4, 1),
         OP_PM_RESOLVE_EDGE
         | OP_PM_GIT_REF
@@ -266,9 +268,7 @@ pub unsafe extern "C" fn ap_pm_call(
         else {
             return ERR_FAILED;
         };
-        let Ok(key) = lock::github_cache_key(first, repo, path, commit) else {
-            return ERR_UNSUPPORTED;
-        };
+        let key = lock::github_cache_key(first, repo, path, commit);
         unsafe { write_fixed_output(out, key) };
         return ERR_OK;
     }
@@ -322,15 +322,23 @@ pub unsafe extern "C" fn ap_pm_call(
             let Some(directory_name) = (unsafe { bytes(&input[1]) }) else {
                 return ERR_FAILED;
             };
-            let project_config = match input.get(2).and_then(|arg| unsafe { bytes(arg) }) {
-                None if nin == 2 => false,
-                Some(b"project-config") => true,
+            let (project_config, diagnostics) = match input.get(2).and_then(|arg| unsafe { bytes(arg) }) {
+                None if nin == 2 => (false, false),
+                Some(b"project-config") => (true, false),
+                Some(b"project-config-diagnostics") => (true, true),
                 _ => return ERR_FAILED,
             };
             let directory_name = std::str::from_utf8(directory_name).ok();
             let status = match manifest.decode(first, directory_name, project_config, output) {
                 Ok(()) => ERR_OK,
+                Err(ProjectManifestDecodeError::Unsupported) if diagnostics => {
+                    project_text::syntax_error(first, output);
+                    ERR_FAILED
+                }
                 Err(ProjectManifestDecodeError::Unsupported) => ERR_UNSUPPORTED,
+                Err(ProjectManifestDecodeError::InvalidDependency(_)
+                    | ProjectManifestDecodeError::InvalidDependencyField { .. }
+                    | ProjectManifestDecodeError::UnknownLibraryField(_)) if !diagnostics => ERR_UNSUPPORTED,
                 Err(error) => {
                     error.json(output);
                     ERR_FAILED
@@ -339,13 +347,19 @@ pub unsafe extern "C" fn ap_pm_call(
             manifest.clear();
             status
         } else {
-            let drop_legacy = match input.get(1).and_then(|arg| unsafe { bytes(arg) }) {
-                None if nin == 1 => true,
-                Some(b"library-snapshot") => false,
+            let (drop_legacy, diagnostics) = match input.get(1).and_then(|arg| unsafe { bytes(arg) }) {
+                None if nin == 1 => (true, false),
+                Some(b"library-snapshot") => (false, false),
+                Some(b"project-diagnostics") => (true, true),
+                Some(b"library-snapshot-diagnostics") => (false, true),
                 _ => return ERR_FAILED,
             };
             let status = match lock.decode(first, drop_legacy, output) {
                 Ok(()) => ERR_OK,
+                Err(ProjectLockDecodeError::UnsupportedSyntax) if diagnostics => {
+                    project_lock::structural_error(first, output);
+                    ERR_FAILED
+                }
                 Err(ProjectLockDecodeError::UnsupportedSyntax) => ERR_UNSUPPORTED,
                 Err(error) => {
                     error.json(output);
@@ -363,12 +377,11 @@ pub unsafe extern "C" fn ap_pm_call(
     }
     if op == OP_PM_LOCK_PINS {
         return match lock::pins_wire(first) {
-            Ok(Some(result)) => {
+            Some(result) => {
                 unsafe { write_output(out, result) };
                 ERR_OK
             }
-            Ok(None) => ERR_UNSUPPORTED,
-            Err(()) => ERR_FAILED,
+            None => ERR_FAILED,
         };
     }
     if matches!(op, OP_PM_MANIFEST_STUBS | OP_PM_PROJECT_MANIFEST_STUBS) {
@@ -494,7 +507,12 @@ pub unsafe extern "C" fn ap_pm_call(
         let Ok(mut scratch) = scratch.lock() else {
             return ERR_FAILED;
         };
-        let Some(decisions) = scratch.overlay.wire(first, disabled) else {
+        let sized = match input.get(2).and_then(|arg| unsafe { bytes(arg) }) {
+            None if nin == 2 => false,
+            Some(b"sized") => true,
+            _ => return ERR_FAILED,
+        };
+        let Some(decisions) = scratch.overlay.wire(first, disabled, sized) else {
             return ERR_FAILED;
         };
         unsafe { write_output(out, decisions) };
@@ -594,22 +612,14 @@ pub unsafe extern "C" fn ap_pm_call(
         let normalize_only = op == OP_PM_NORMALIZE_TREE;
         let offset = if normalize_only { 1 } else { 2 };
         let project = if nin == offset + 3 {
-            let mut fields = [""; 3];
+            let mut fields = [&b""[..]; 3];
             for (field, buffer) in fields.iter_mut().zip(&input[offset..]) {
                 let Some(raw) = (unsafe { bytes(buffer) }) else {
                     return ERR_FAILED;
                 };
-                let Ok(value) = std::str::from_utf8(raw) else {
-                    return ERR_UNSUPPORTED;
-                };
-                *field = value;
+                *field = raw;
             }
-            let [name, version, description] = fields;
-            Some(ProjectMetadata {
-                name,
-                version,
-                description,
-            })
+            Some(fields)
         } else {
             None
         };
@@ -617,6 +627,7 @@ pub unsafe extern "C" fn ap_pm_call(
             return match prepare::normalize_tree(path, project) {
                 Ok(_) | Err(PrepareTreeError::InvalidLayout) => ERR_OK,
                 Err(PrepareTreeError::NeedsProjectManifest) => ERR_NEEDS_PROJECT_MANIFEST,
+                Err(PrepareTreeError::NeedsMarketplace) => ERR_NEEDS_MARKETPLACE,
                 Err(PrepareTreeError::Unsupported) => ERR_UNSUPPORTED,
                 Err(PrepareTreeError::Io(error)) => {
                     unsafe { write_output(out, error.to_string().into_bytes()) };
@@ -631,7 +642,7 @@ pub unsafe extern "C" fn ap_pm_call(
         let prepared = if op == OP_PM_PREPARE_TREE {
             prepare_tree(path, expected)
         } else {
-            prepare_tree_with_project(path, expected, project)
+            prepare::prepare_raw_tree(path, expected, project)
         };
         let (tree, status) = match prepared {
             Ok(tree) => (tree, ERR_OK),
@@ -639,6 +650,7 @@ pub unsafe extern "C" fn ap_pm_call(
             Err(PrepareTreeError::InvalidLayout) => return ERR_PACKAGE_LAYOUT,
             Err(PrepareTreeError::Unsupported) => return ERR_UNSUPPORTED,
             Err(PrepareTreeError::NeedsProjectManifest) => return ERR_NEEDS_PROJECT_MANIFEST,
+            Err(PrepareTreeError::NeedsMarketplace) => return ERR_NEEDS_MARKETPLACE,
             Err(PrepareTreeError::Io(error)) => {
                 unsafe { write_output(out, error.to_string().into_bytes()) };
                 return ERR_FAILED;

@@ -16,11 +16,11 @@ func TreeDigest(string) (string, error) {
 	return "", errors.New("libap_pm is unavailable for this platform")
 }
 
-func PrepareCacheTree(string, string, func() (string, string, string, error)) (PreparedCacheTree, bool, error) {
+func PrepareCacheTree(string, string, func() (string, string, string, error), func() error) (PreparedCacheTree, bool, error) {
 	return PreparedCacheTree{}, false, nil
 }
 
-func NormalizeCacheTree(string, func() (string, string, string, error)) (bool, error) {
+func NormalizeCacheTree(string, func() (string, string, string, error), func() error) (bool, error) {
 	return false, nil
 }
 
@@ -33,6 +33,12 @@ func MaterializeMarketplace(string, string, []string) (bool, error) { return fal
 func DecodeProjectLock([]byte, any) bool { return false }
 
 func DecodeLibraryLock([]byte, any) bool { return false }
+
+func ReadProjectLock([]byte, bool, any) (PMDocumentIssue, bool) { return PMDocumentIssue{}, false }
+
+func ReadProjectManifest([]byte, string, any) (PMDocumentIssue, bool) {
+	return PMDocumentIssue{}, false
+}
 
 func DecodeProjectManifest([]byte, string, any) bool { return false }
 

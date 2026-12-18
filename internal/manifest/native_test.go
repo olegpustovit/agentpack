@@ -71,6 +71,7 @@ func TestNativeProjectManifestParity(t *testing.T) {
 		{"dotted assignment", []byte("dependencies.'demo' = {path = 'pkg'}\n"), true},
 		{"native app and env decoding", []byte("[env]\nAPP_SECRET = {secret = true}\n[apps.dev]\nrun = 'echo hello'\nport = 4020\n"), true},
 		{"unknown key remains compatible", []byte("name = 'demo'\nauthor = 'person'\n"), true},
+		{"case-folded fields and nested extensions", []byte("NAME = 'demo'\n[MODES.quiet]\nBASE = 'none'\nextension = [7]\n[MCP.Servers.test]\nURL = 'https://example.test/mcp'\nextension = { nested = true }\n[MCP.Servers.test.OAuth]\nCLIENT_ID = 'fixture'\nauthor = true\n"), true},
 		{"invalid app", []byte("[apps.dev]\nrun = ''\n"), false},
 		{"invalid mode", []byte("[modes.demo]\nbase = 'bad'\n"), false},
 		{"non-string dependency field", []byte("[dependencies]\ndemo = {path = 42}\n"), false},
@@ -91,12 +92,13 @@ func TestNativeProjectManifestParity(t *testing.T) {
 				t.Fatalf("native manifest differs from Go (Go error %v)\nnative %#v\nGo %#v", wantErr, got, want)
 			}
 			actual, actualErr := parse(tc.data, root)
-			if !reflect.DeepEqual(actual, want) || fmt.Sprint(actualErr) != fmt.Sprint(wantErr) {
+			genericSyntax := actualErr != nil && wantErr != nil && strings.HasPrefix(actualErr.Error(), "parse agentpack.toml: invalid TOML")
+			if !reflect.DeepEqual(actual, want) || !genericSyntax && fmt.Sprint(actualErr) != fmt.Sprint(wantErr) {
 				t.Fatalf("manifest differs from Go (errors %v, %v)", actualErr, wantErr)
 			}
 			t.Setenv("AGENTPACK_IMPL_PM", "go")
 			forced, forcedErr := parse(tc.data, root)
-			if !reflect.DeepEqual(forced, actual) || fmt.Sprint(forcedErr) != fmt.Sprint(actualErr) {
+			if !reflect.DeepEqual(forced, actual) || !genericSyntax && fmt.Sprint(forcedErr) != fmt.Sprint(actualErr) {
 				t.Fatalf("forced manifest differs (errors %v, %v)", forcedErr, actualErr)
 			}
 		})

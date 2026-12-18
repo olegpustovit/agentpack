@@ -2,6 +2,7 @@ package lockfile
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -203,6 +204,26 @@ func Parse(data []byte) (PackLock, error) {
 
 func parse(data []byte, path string, dropLegacy bool) (PackLock, error) {
 	var lock PackLock
+	if issue, handled := native.ReadProjectLock(data, dropLegacy, &lock); handled {
+		switch issue.Code {
+		case "":
+			return lock, nil
+		case "versionConflict":
+			return PackLock{}, fmt.Errorf("parse lockfile: conflicting lockfile_version values in %s", path)
+		case "unsupportedVersion":
+			var version uint32
+			_ = json.Unmarshal(issue.Value, &version)
+			return PackLock{}, fmt.Errorf("parse lockfile: unsupported lockfile_version %d (expected %d to %d); run `agentpack lock` to regenerate %s", version, baseVersion, Version, path)
+		case "invalidKind":
+			return PackLock{}, fmt.Errorf("parse lockfile: unknown package kind %q", issue.ValueText())
+		case "malformedHash":
+			return PackLock{}, &ContentHashError{Module: issue.Module, Value: issue.ValueText(), Path: path}
+		case "unknownFields":
+			return PackLock{}, fmt.Errorf("parse lockfile: unsupported field(s) %s in %s; run `agentpack lock` to regenerate it", strings.Join(issue.Fields, ", "), path)
+		default:
+			return PackLock{}, fmt.Errorf("parse lockfile: %s", issue.Syntax())
+		}
+	}
 	if dropLegacy && native.DecodeProjectLock(data, &lock) || !dropLegacy && native.DecodeLibraryLock(data, &lock) {
 		return lock, nil
 	}

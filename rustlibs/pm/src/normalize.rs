@@ -1,13 +1,37 @@
 use std::{
     borrow::Cow,
+    cell::RefCell,
     fmt::{self, Write},
     io::Write as _,
 };
 
+thread_local! {
+    static SOURCE_JSON: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
 // The host resolves the source manifest and applies these bytes to missing layouts.
 pub(crate) fn manifest_stubs(json: &[u8]) -> Option<Vec<u8>> {
-    let [name, version, description, display_name] =
-        manifest_fields(std::str::from_utf8(json).ok()?)?;
+    if let Ok(json) = std::str::from_utf8(json) {
+        return manifest_stubs_utf8(json);
+    }
+    SOURCE_JSON.with_borrow_mut(|text| {
+        for chunk in json.utf8_chunks() {
+            text.push_str(chunk.valid());
+            for _ in chunk.invalid() {
+                text.push('\u{fffd}');
+            }
+        }
+        let result = manifest_stubs_utf8(text);
+        crate::project_text::erase(text);
+        if text.capacity() > 128 * 1024 {
+            *text = String::new();
+        }
+        result
+    })
+}
+
+fn manifest_stubs_utf8(json: &str) -> Option<Vec<u8>> {
+    let [name, version, description, display_name] = manifest_fields(json)?;
     fn or_default<'a>(value: &'a str, default: &'a str) -> &'a str {
         if value.is_empty() {
             default
@@ -19,7 +43,12 @@ pub(crate) fn manifest_stubs(json: &[u8]) -> Option<Vec<u8>> {
     let display = or_default(&display_name, name);
     let description = or_default(&description, &display_name);
     let version = or_default(&version, "1.0.0");
-    Some(render_stubs(name, version, description, display))
+    Some(render_stubs(
+        JsonString(name),
+        JsonString(version),
+        JsonString(description),
+        JsonString(display),
+    ))
 }
 
 // TOML validation and project-directory defaults precede this projection.
@@ -28,20 +57,47 @@ pub(crate) fn project_manifest_stubs(
     version: &[u8],
     description: &[u8],
 ) -> Option<Vec<u8>> {
-    let name = std::str::from_utf8(name).ok()?;
-    let version = std::str::from_utf8(version).ok()?;
-    let description = std::str::from_utf8(description).ok()?;
     if name.is_empty() || version.is_empty() {
         return None;
     }
-    Some(render_stubs(name, version, description, name))
+    let name = EscapedJsonBytes(name);
+    Some(render_stubs(
+        name,
+        EscapedJsonBytes(version),
+        EscapedJsonBytes(description),
+        name,
+    ))
 }
 
-fn render_stubs(name: &str, version: &str, description: &str, display: &str) -> Vec<u8> {
-    let name = JsonString(name);
-    let version = JsonString(version);
-    let description = JsonString(description);
-    let display = JsonString(display);
+pub(crate) fn project_tree_stubs(
+    name: &[u8],
+    version: &[u8],
+    description: &[u8],
+) -> Option<Vec<u8>> {
+    let mut output = project_manifest_stubs(name, version, description)?;
+    if [name, version, description]
+        .iter()
+        .any(|bytes| std::str::from_utf8(bytes).is_err())
+    {
+        // Codex was synthesized from Claude's written JSON and receives literal replacement runes.
+        write!(
+            &mut output,
+            "\0{{\n  \"description\": {},\n  \"name\": {},\n  \"version\": {}\n}}",
+            JsonBytes(description),
+            JsonBytes(name),
+            JsonBytes(version)
+        )
+        .unwrap();
+    }
+    Some(output)
+}
+
+fn render_stubs(
+    name: impl fmt::Display,
+    version: impl fmt::Display,
+    description: impl fmt::Display,
+    display: impl fmt::Display,
+) -> Vec<u8> {
     let mut output = crate::output::VARIABLE.with(ap_abi::output::Output::take);
     write!(
         output,
@@ -64,15 +120,28 @@ pub(crate) struct JsonBytes<'a>(pub(crate) &'a [u8]);
 
 impl fmt::Display for JsonBytes<'_> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        out.write_char('"')?;
-        for chunk in self.0.utf8_chunks() {
-            escape_json(chunk.valid(), out)?;
-            for _ in chunk.invalid() {
-                out.write_char('\u{fffd}')?;
-            }
-        }
-        out.write_char('"')
+        json_bytes(self.0, "\u{fffd}", out)
     }
+}
+
+#[derive(Clone, Copy)]
+struct EscapedJsonBytes<'a>(&'a [u8]);
+
+impl fmt::Display for EscapedJsonBytes<'_> {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        json_bytes(self.0, "\\ufffd", out)
+    }
+}
+
+fn json_bytes(bytes: &[u8], replacement: &str, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+    out.write_char('"')?;
+    for chunk in bytes.utf8_chunks() {
+        escape_json(chunk.valid(), out)?;
+        for _ in chunk.invalid() {
+            out.write_str(replacement)?;
+        }
+    }
+    out.write_char('"')
 }
 
 fn escape_json(value: &str, out: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -109,7 +178,7 @@ fn manifest_fields(mut json: &str) -> Option<[Cow<'_, str>; 4]> {
             if let Some(index) = index.filter(|_| json.starts_with('"')) {
                 fields[index] = string(&mut json)?;
             } else {
-                value(&mut json, 0)?;
+                value(&mut json)?;
                 if let Some(index) = index {
                     fields[index] = Cow::Borrowed("");
                 }
@@ -190,43 +259,58 @@ fn code_unit(json: &mut &str) -> Option<u32> {
     u32::from_str_radix(digits, 16).ok()
 }
 
-fn value(json: &mut &str, depth: usize) -> Option<()> {
-    if depth == 128 {
-        return None;
-    }
-    if json.starts_with('"') {
-        string(json)?;
-    } else if let Some(open @ ('{' | '[')) = json.chars().next() {
-        let close = if open == '{' { '}' } else { ']' };
-        *json = ws(&json[1..]);
-        if !json.starts_with(close) {
-            loop {
-                if open == '{' {
+fn value(json: &mut &str) -> Option<()> {
+    // The top-level manifest object consumes one of Go's 10,000 levels.
+    let mut stack = ['\0'; 9_999];
+    let mut depth = 0;
+    loop {
+        if json.starts_with('"') {
+            string(json)?;
+        } else if let Some(open @ ('{' | '[')) = json.chars().next() {
+            let close = if open == '{' { '}' } else { ']' };
+            *stack.get_mut(depth)? = close;
+            *json = ws(&json[1..]);
+            if let Some(rest) = json.strip_prefix(close) {
+                *json = rest;
+            } else {
+                depth += 1;
+                if close == '}' {
                     string(json)?;
                     *json = ws(ws(json).strip_prefix(':')?);
                 }
-                value(json, depth + 1)?;
-                *json = ws(json);
-                let Some(rest) = json.strip_prefix(',') else {
-                    break;
-                };
-                *json = ws(rest);
+                continue;
+            }
+        } else {
+            let end = json
+                .find([',', '}', ']', ' ', '\n', '\r', '\t'])
+                .unwrap_or(json.len());
+            let (atom, rest) = json.split_at(end);
+            if !matches!(atom, "true" | "false" | "null")
+                && !(number(atom) && atom.parse::<f64>().is_ok_and(f64::is_finite))
+            {
+                return None;
+            }
+            *json = rest;
+        }
+        loop {
+            if depth == 0 {
+                return Some(());
+            }
+            let close = stack[depth - 1];
+            *json = ws(json);
+            if let Some(rest) = json.strip_prefix(close) {
+                depth -= 1;
+                *json = rest;
+            } else {
+                *json = ws(json.strip_prefix(',')?);
+                if close == '}' {
+                    string(json)?;
+                    *json = ws(ws(json).strip_prefix(':')?);
+                }
+                break;
             }
         }
-        *json = json.strip_prefix(close)?;
-    } else {
-        let end = json
-            .find([',', '}', ']', ' ', '\n', '\r', '\t'])
-            .unwrap_or(json.len());
-        let (atom, rest) = json.split_at(end);
-        if !matches!(atom, "true" | "false" | "null")
-            && !(number(atom) && atom.parse::<f64>().is_ok_and(f64::is_finite))
-        {
-            return None;
-        }
-        *json = rest;
     }
-    Some(())
 }
 
 fn number(mut atom: &str) -> bool {

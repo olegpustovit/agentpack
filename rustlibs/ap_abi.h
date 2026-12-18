@@ -154,6 +154,18 @@ typedef struct {
    Op 23 accepts library-snapshot as a second input to retain legacy hashes.
    Op 24 accepts an opaque directory basename and returns nameFromDirectory
    when the caller must use those bytes as the effective name.
+   ABI 1.32 accepts sized as a third input to op 16. The record kind is
+   unchanged. The five record fields and disabled keys use uint32 byte lengths.
+   In op 17, mode bit 1 enables the same sizing. The ASCII hash presence byte
+   is inside the first field, just before the module bytes.
+   Ops 18, 19 and 25 can return status 6 when a catalog must be materialized
+   before package preparation. The host resolves the catalog and retries on
+   the prepared provider tree. The metadata retry of ops 19 and 25 accepts raw
+   name, version and description bytes. Op 15 accepts the same byte fields.
+   In op 23, project-diagnostics and library-snapshot-diagnostics select the
+   existing legacy-hash policies and return JSON errors for malformed TOML.
+   In op 24, project-config-diagnostics includes app and environment records
+   and returns structured syntax and project configuration errors.
    Manifest decode output is caller-owned sensitive configuration. It may include
    MCP env, header and OAuth values and must stay out of logs.
    PM capability bit 32 advertises Windows executable streams for tree digest,

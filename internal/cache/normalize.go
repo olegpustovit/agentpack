@@ -12,7 +12,17 @@ import (
 )
 
 func prepareFetchedTree(root, expected string) (native.PreparedCacheTree, bool, error) {
-	return native.PrepareCacheTree(root, expected, loadProjectMetadata(root))
+	return native.PrepareCacheTree(root, expected, loadProjectMetadata(root), resolveMarketplace(root))
+}
+
+func resolveMarketplace(root string) func() error {
+	return func() error {
+		materialized, err := materializeSinglePluginMarketplace(root)
+		if err == nil && !materialized {
+			return fmt.Errorf("marketplace manifest missing from %s", root)
+		}
+		return err
+	}
 }
 
 func loadProjectMetadata(root string) func() (string, string, string, error) {
@@ -29,7 +39,7 @@ func loadProjectMetadata(root string) func() (string, string, string, error) {
 }
 
 func NormalizePluginLayout(root string) error {
-	if handled, err := native.NormalizeCacheTree(root, loadProjectMetadata(root)); handled || err != nil {
+	if handled, err := native.NormalizeCacheTree(root, loadProjectMetadata(root), resolveMarketplace(root)); handled || err != nil {
 		return err
 	}
 	return normalizePluginLayoutGo(root)

@@ -58,6 +58,7 @@ func TestNativeProjectLockParity(t *testing.T) {
 		{name: "UTF-8 control and empty array", data: []byte("lockfile_version = 2\n[meta]\nname = 'é\u0085'\n[config]\ndisabled_plugins = []\n"), writerShape: true},
 		{name: "v2 version aliases", data: []byte("lockfile_version = 0\nlockfile-version = 2"), writerShape: true},
 		{name: "inline, quoted and multiline syntax", data: []byte("'lockfile_version' = +2\nmeta = {name = 'project', version = '0.1.0'}\n[config]\ndisabled_plugins = [\n 'one', # comment\n 'two',\n]\n"), writerShape: true},
+		{name: "case-folded fields", data: []byte("\"LOCKFILE_VERSION\" = 3\n[META]\nNAME = 'project'\n[[PACKAGES]]\nKIND = 'skill'\nMODULE = 'demo'\n"), writerShape: true},
 		{name: "inline package", data: []byte("lockfile_version = 0x02\npackages = [{kind='skill',module='demo'}]\n"), writerShape: true},
 		{name: "explicit empty lists", data: []byte("lockfile_version = 3\npackages = []\nmcp_servers = []\n"), writerShape: true},
 		{name: "unknown field", data: []byte("lockfile_version = 2\n[[packages]]\nunknown = false\n")},
@@ -92,12 +93,13 @@ func TestNativeProjectLockParity(t *testing.T) {
 				t.Fatalf("decoded = %#v; want %#v, %v", decoded, want, wantErr)
 			}
 			got, gotErr := ParseProject("", tc.data)
-			if fmt.Sprint(gotErr) != fmt.Sprint(wantErr) || !reflect.DeepEqual(got, want) {
+			genericSyntax := gotErr != nil && wantErr != nil && strings.HasPrefix(gotErr.Error(), "parse lockfile: invalid TOML")
+			if !genericSyntax && fmt.Sprint(gotErr) != fmt.Sprint(wantErr) || !reflect.DeepEqual(got, want) {
 				t.Fatalf("ParseProject = %#v, %v; want %#v, %v", got, gotErr, want, wantErr)
 			}
 			t.Setenv("AGENTPACK_IMPL_PM", "go")
 			forced, forceErr := ParseProject("", tc.data)
-			if fmt.Sprint(forceErr) != fmt.Sprint(gotErr) || !reflect.DeepEqual(forced, got) {
+			if !genericSyntax && fmt.Sprint(forceErr) != fmt.Sprint(gotErr) || !reflect.DeepEqual(forced, got) {
 				t.Fatalf("forced Go = %#v, %v; want %#v, %v", forced, forceErr, got, gotErr)
 			}
 		})

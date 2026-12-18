@@ -155,6 +155,18 @@ func TestPackOverlayParity(t *testing.T) {
 		return plan, staged
 	}
 	plan, staged := stage()
+	if os.Getenv("AGENTPACK_TEST_PM_REQUIRE_CURRENT") == "1" && os.Getenv("AGENTPACK_TEST_PM_STAGE_OVERLAY") == "native" {
+		opaque := lockfile.PackLock{
+			Config: lockfile.Config{DisabledPlugins: []string{"opaque\x00key"}},
+			Packages: []lockfile.Package{
+				{Kind: lockfile.PackagePlugin, CacheKey: "opaque\x00key", Owner: "ow\x00ner", Repo: "repo", Commit: "pin", Path: "tools"},
+				{Kind: lockfile.PackageSkill, CacheKey: "skill", Owner: "ow\x00ner", Repo: "repo", Commit: "pin", Path: "tools/example"},
+			},
+		}
+		if flags, ok := packOverlayFlags(opaque); !ok || !reflect.DeepEqual(flags, []byte{disabled, shadowed}) {
+			t.Fatalf("opaque overlay: flags %v, dispatched %v", flags, ok)
+		}
+	}
 	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	if _, ok := packOverlayFlags(lock); ok {
 		t.Fatal("op 16 dispatched with Go forced")

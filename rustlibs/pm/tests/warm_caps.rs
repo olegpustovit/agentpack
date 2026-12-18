@@ -65,13 +65,44 @@ fn warm_advertised_operations_do_not_allocate() {
         std::os::unix::fs::symlink("../demo", fixture.0.join("source/linked/dir")).unwrap();
         std::os::unix::fs::symlink("staged.md", fixture.0.join("source/skills/alias")).unwrap();
         for index in 0..50 {
-            let target = if index == 49 { "staged.md".to_owned() } else { format!("chain-{}", index + 1) };
-            std::os::unix::fs::symlink(target, fixture.0.join(format!("source/skills/chain-{index}"))).unwrap();
+            let target = if index == 49 {
+                "staged.md".to_owned()
+            } else {
+                format!("chain-{}", index + 1)
+            };
+            std::os::unix::fs::symlink(
+                target,
+                fixture.0.join(format!("source/skills/chain-{index}")),
+            )
+            .unwrap();
         }
     }
     let candidate = [0; 33];
     let tied_candidates = [0; 66];
+    let mut sized_pins = vec![2];
+    for field in [
+        b"0de\0mo".as_slice(),
+        b"plugin",
+        b"",
+        b"",
+        b"",
+        b"\xff",
+        b"",
+        b"key",
+        b"",
+    ] {
+        sized_pins.extend_from_slice(&(field.len() as u32).to_le_bytes());
+        sized_pins.extend_from_slice(field);
+    }
+    let mut sized_overlay = vec![b'p'];
+    for field in [b"de\0mo".as_slice(), b"o", b"r", b"c", b""] {
+        sized_overlay.extend_from_slice(&(field.len() as u32).to_le_bytes());
+        sized_overlay.extend_from_slice(field);
+    }
     let fixtures: &[(u32, &[&[u8]], usize)] = &[
+        (OP_PM_STAGE_OVERLAY, &[&sized_overlay, b"\x05\0\0\0de\0mo", b"sized"], 1),
+        (OP_PM_LOCK_PINS, &[&sized_pins], 1),
+        (OP_PM_MANIFEST_STUBS, &[b"{\"name\":\"A\xff\"}"], 1),
         (OP_PM_DIGEST, &[skill], 1),
         (OP_PM_LOCK_CHECK, &[lock], 0),
         (OP_PM_CACHE_VERIFY, &[skill, &digest], 0),
@@ -131,6 +162,11 @@ fn warm_advertised_operations_do_not_allocate() {
             1,
         ),
         (
+            OP_PM_PREPARE_PROJECT_TREE,
+            &[project_path, b"", b"demo\xff", b"1.0.0", b"An example"],
+            1,
+        ),
+        (
             OP_PM_MATERIALIZE_MARKETPLACE,
             &[root, destination, b"demo"],
             1,
@@ -146,6 +182,7 @@ fn warm_advertised_operations_do_not_allocate() {
             1,
         ),
         (OP_PM_DECODE_PROJECT_LOCK, &[lock], 1),
+        (OP_PM_DECODE_PROJECT_LOCK, &[lock, b"project-diagnostics"], 1),
         (
             OP_PM_DECODE_PROJECT_LOCK,
             &[b"lockfile_version = 3\n[[packages]]\ncontent_hash = 'sha256-tree-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'\n", b"library-snapshot"],
@@ -154,6 +191,11 @@ fn warm_advertised_operations_do_not_allocate() {
         (
             OP_PM_DECODE_PROJECT_MANIFEST,
             &[b"name = ''\n", b"demo\xff", b"project-config"],
+            1,
+        ),
+        (
+            OP_PM_DECODE_PROJECT_MANIFEST,
+            &[b"NAME = 'demo'\n[MODES.default]\nBASE = 'none'\nextension = true\n", b"demo", b"project-config-diagnostics"],
             1,
         ),
         (

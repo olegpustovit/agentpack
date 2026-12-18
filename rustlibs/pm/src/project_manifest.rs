@@ -9,6 +9,9 @@ use std::{fmt::Write, ops::Range};
 pub enum ProjectManifestDecodeError<L = String> {
     Unsupported,
     InvalidModeBase { mode: L, value: L },
+    InvalidDependency(L),
+    InvalidDependencyField { module: L, field: L },
+    UnknownLibraryField(L),
 }
 
 /// Decodes the project manifest used for package and harness staging.
@@ -37,6 +40,12 @@ impl<L> ProjectManifestDecodeError<L> {
                 mode: convert(mode),
                 value: convert(value),
             },
+            InvalidDependency(module) => InvalidDependency(convert(module)),
+            InvalidDependencyField { module, field } => InvalidDependencyField {
+                module: convert(module),
+                field: convert(field),
+            },
+            UnknownLibraryField(field) => UnknownLibraryField(convert(field)),
         }
     }
 }
@@ -50,6 +59,25 @@ impl ProjectManifestDecodeError<&str> {
                 r#"{{"error":"invalidModeBase","mode":{},"value":{}}}"#,
                 JsonString(mode),
                 JsonString(value)
+            )
+            .unwrap(),
+            Self::InvalidDependency(module) => write!(
+                out,
+                r#"{{"error":"invalidDependency","module":{}}}"#,
+                JsonString(module)
+            )
+            .unwrap(),
+            Self::InvalidDependencyField { module, field } => write!(
+                out,
+                r#"{{"error":"invalidDependencyField","module":{},"value":{}}}"#,
+                JsonString(module),
+                JsonString(field)
+            )
+            .unwrap(),
+            Self::UnknownLibraryField(field) => write!(
+                out,
+                r#"{{"error":"unknownLibraryField","value":{}}}"#,
+                JsonString(field)
             )
             .unwrap(),
         }
@@ -121,14 +149,35 @@ impl ManifestScratch {
             let parsed = toml_edit::Document::parse(doc.input).map_err(|_| Unsupported)?;
             self.read_table(&doc, parsed.as_table(), TableKind::Implicit);
         }
-        let name_from_directory = directory.is_none() && self.search(&doc, 0, "name")
-            .map_or(true, |index| matches!(self.tables[0].fields[index].1,
-                Value::String(value) if doc.get(&self.text, value).is_empty()));
+        self.struct_fields(
+            &doc,
+            0,
+            &[
+                "name",
+                "version",
+                "description",
+                "dependencies",
+                "modes",
+                "mcp",
+                "apps",
+                "env",
+            ],
+        );
+        let name_from_directory = directory.is_none()
+            && self.search(&doc, 0, "name").map_or(true, |index| {
+                matches!(self.tables[0].fields[index].1,
+                Value::String(value) if doc.get(&self.text, value).is_empty())
+            });
         if let Err(error) = self.validate(&doc, project_config) {
             return Err(error.map(|text| doc.get(&self.text, text)));
         }
         if name_from_directory {
-            self.field(&doc, 0, Text::Literal("nameFromDirectory"), Value::Bool(true));
+            self.field(
+                &doc,
+                0,
+                Text::Literal("nameFromDirectory"),
+                Value::Bool(true),
+            );
         }
         self.write_table(&doc, 0, out);
         Ok(())
@@ -165,6 +214,39 @@ impl ManifestScratch {
         &mut fields[index].1
     }
 
+    fn struct_fields(&mut self, doc: &Document<'_>, table: usize, known: &[&'static str]) {
+        let fields = &mut self.tables[table].fields;
+        let mut renamed = false;
+        fields.retain_mut(|(key, _)| {
+            let raw = doc.get(&self.text, *key);
+            let Some(name) = known.iter().copied().find(|name| {
+                raw.eq_ignore_ascii_case(name)
+                    || !raw.is_ascii()
+                        && raw
+                            .chars()
+                            .map(|rune| rune.to_lowercase().next().unwrap())
+                            .eq(name.chars())
+            }) else {
+                return false;
+            };
+            if raw != name {
+                *key = Text::Literal(name);
+                renamed = true;
+            }
+            true
+        });
+        if renamed {
+            fields.sort_by_key(|(key, _)| doc.get(&self.text, *key));
+            fields.dedup_by(|next, previous| {
+                if doc.get(&self.text, next.0) != doc.get(&self.text, previous.0) {
+                    return false;
+                }
+                previous.1 = next.1.clone();
+                true
+            });
+        }
+    }
+
     fn validate(
         &mut self,
         doc: &Document<'_>,
@@ -184,19 +266,6 @@ impl ManifestScratch {
                 }
             }
         }
-        self.tables[0].fields.retain(|(key, _)| {
-            matches!(
-                doc.get(&self.text, *key),
-                "name"
-                    | "version"
-                    | "description"
-                    | "dependencies"
-                    | "modes"
-                    | "mcp"
-                    | "apps"
-                    | "env"
-            )
-        });
         let name_declared = self.search(doc, 0, "name").is_ok();
         for (key, fallback) in [
             ("name", Text::Directory),
@@ -249,16 +318,25 @@ impl ManifestScratch {
                             };
                             let library = doc.get(&self.text, name).starts_with("library/");
                             let fields = &mut self.tables[entry].fields;
-                            if fields.iter().any(|(key, value)| {
-                                !matches!(value, Value::String(_))
-                                    || library && !known(doc.get(&self.text, *key))
-                            }) {
-                                return Err(Unsupported);
+                            for (field, value) in fields.iter() {
+                                if !matches!(value, Value::String(_)) {
+                                    return Err(
+                                        ProjectManifestDecodeError::InvalidDependencyField {
+                                            module: name,
+                                            field: *field,
+                                        },
+                                    );
+                                }
+                                if library && !known(doc.get(&self.text, *field)) {
+                                    return Err(ProjectManifestDecodeError::UnknownLibraryField(
+                                        *field,
+                                    ));
+                                }
                             }
                             fields.retain(|(key, _)| known(doc.get(&self.text, *key)));
                             Value::TableDependency(entry)
                         }
-                        _ => return Err(Unsupported),
+                        _ => return Err(ProjectManifestDecodeError::InvalidDependency(name)),
                     };
                 } else {
                     self.validate_mode(doc, name, value.table().ok_or(Unsupported)?)?;
@@ -268,27 +346,44 @@ impl ManifestScratch {
         Ok(())
     }
 
-    fn valid_app_fields(&self, doc: &Document<'_>, table: usize) -> bool {
-        self.tables[table].fields.iter().all(|(_, app)| {
-            app.table().is_some_and(|app| {
-                self.tables[app]
-                    .fields
-                    .iter()
-                    .all(|(key, value)| match doc.get(&self.text, *key) {
-                        "run" | "cwd" | "url_path" | "ready_path" | "git_identity" => {
-                            matches!(value, Value::String(_))
+    fn valid_app_fields(&mut self, doc: &Document<'_>, table: usize) -> bool {
+        (0..self.tables[table].fields.len()).all(|index| {
+            self.tables[table].fields[index]
+                .1
+                .table()
+                .is_some_and(|app| {
+                    self.struct_fields(
+                        doc,
+                        app,
+                        &[
+                            "run",
+                            "cwd",
+                            "url_path",
+                            "ready_path",
+                            "git_identity",
+                            "prepare",
+                            "port",
+                            "env",
+                        ],
+                    );
+                    self.drop_empty_maps(doc, app, &["env"]);
+                    self.tables[app].fields.iter().all(|(key, value)| {
+                        match doc.get(&self.text, *key) {
+                            "run" | "cwd" | "url_path" | "ready_path" | "git_identity" => {
+                                matches!(value, Value::String(_))
+                            }
+                            "prepare" => matches!(value, Value::Strings(_)),
+                            "port" => matches!(value, Value::Integer(_)),
+                            "env" => value.table().is_some_and(|env| {
+                                self.tables[env]
+                                    .fields
+                                    .iter()
+                                    .all(|(_, value)| matches!(value, Value::String(_)))
+                            }),
+                            _ => true,
                         }
-                        "prepare" => matches!(value, Value::Strings(_)),
-                        "port" => matches!(value, Value::Integer(_)),
-                        "env" => value.table().is_some_and(|env| {
-                            self.tables[env]
-                                .fields
-                                .iter()
-                                .all(|(_, value)| matches!(value, Value::String(_)))
-                        }),
-                        _ => true,
                     })
-            })
+                })
         })
     }
 
@@ -299,6 +394,7 @@ impl ManifestScratch {
         mode: usize,
     ) -> Result<(), ProjectManifestDecodeError<Text>> {
         use ProjectManifestDecodeError::*;
+        self.struct_fields(doc, mode, &["base", "enable", "disable"]);
         if self.tables[mode].fields.iter().any(|(key, value)| {
             !matches!(
                 (doc.get(&self.text, *key), value),
@@ -325,8 +421,8 @@ impl ManifestScratch {
         Ok(())
     }
 
-    fn drop_empty_maps(&mut self, doc: &Document<'_>, table: usize, keys: [&str; 2]) {
-        for key in keys {
+    fn drop_empty_maps(&mut self, doc: &Document<'_>, table: usize, keys: &[&str]) {
+        for &key in keys {
             if let Ok(index) = self.search(doc, table, key) {
                 if let Some(value) = self.tables[table].fields[index].1.table() {
                     let value = &self.tables[value];
@@ -340,7 +436,8 @@ impl ManifestScratch {
     }
 
     fn validate_mcp(&mut self, doc: &Document<'_>, mcp: usize) -> Option<()> {
-        self.drop_empty_maps(doc, mcp, ["servers", "enabled"]);
+        self.struct_fields(doc, mcp, &["enabled", "servers"]);
+        self.drop_empty_maps(doc, mcp, &["servers", "enabled"]);
         for index in 0..self.tables[mcp].fields.len() {
             let (key, value) = &self.tables[mcp].fields[index];
             let table = value.table()?;
@@ -363,7 +460,23 @@ impl ManifestScratch {
     }
 
     fn validate_server(&mut self, doc: &Document<'_>, server: usize) -> Option<()> {
-        self.drop_empty_maps(doc, server, ["env", "headers"]);
+        self.struct_fields(
+            doc,
+            server,
+            &[
+                "type",
+                "command",
+                "url",
+                "cwd",
+                "credential",
+                "disabled",
+                "args",
+                "env",
+                "headers",
+                "oauth",
+            ],
+        );
+        self.drop_empty_maps(doc, server, &["env", "headers"]);
         for index in 0..self.tables[server].fields.len() {
             let (key, value) = &self.tables[server].fields[index];
             match (doc.get(&self.text, *key), value) {
@@ -383,6 +496,17 @@ impl ManifestScratch {
     }
 
     fn validate_oauth(&mut self, doc: &Document<'_>, table: usize) -> Option<()> {
+        self.struct_fields(
+            doc,
+            table,
+            &[
+                "client_id",
+                "client_secret",
+                "metadata_url",
+                "callback_port",
+                "scopes",
+            ],
+        );
         let fields = &mut self.tables[table].fields;
         for (key, value) in fields.iter_mut() {
             *key = match (doc.get(&self.text, *key), value) {

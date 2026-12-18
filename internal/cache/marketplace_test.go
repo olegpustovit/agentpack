@@ -119,6 +119,7 @@ func TestMarketplaceLinkedAssetsParity(t *testing.T) {
 		writeTestFile(t, filepath.Join(root, ".claude-plugin/marketplace.json"), `{"plugins":[{"name":"demo","source":"./demo"}]}`)
 		script := filepath.Join(root, "assets", "script.sh")
 		writeTestFile(t, script, "#!/bin/sh\n")
+		writeTestFile(t, filepath.Join(root, "assets", "café (logo).svg"), "catalog asset")
 		if err := paths.PackageFileMode(script, 0o751); err != nil {
 			t.Fatal(err)
 		}
@@ -128,6 +129,11 @@ func TestMarketplaceLinkedAssetsParity(t *testing.T) {
 			marketplaceTestLink(t, target, filepath.Join(provider, link))
 		}
 		marketplaceTestLink(t, "../demo", filepath.Join(root, "assets", "cycle"))
+		target := "../assets/café (logo).svg"
+		if runtime.GOOS == "windows" {
+			target = "missing/../../assets/café (logo).svg"
+		}
+		marketplaceTestLink(t, target, filepath.Join(provider, "logo.svg"))
 		return root
 	}
 	root := seed(t)
@@ -183,6 +189,9 @@ func TestMarketplaceLinkedAssetsParity(t *testing.T) {
 		if _, err := os.Lstat(filepath.Join(root, name)); !os.IsNotExist(err) {
 			t.Fatalf("%s should be skipped, got %v", name, err)
 		}
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "logo.svg")); string(data) != "catalog asset" || err != nil {
+		t.Fatalf("linked logo = %q, %v", data, err)
 	}
 }
 

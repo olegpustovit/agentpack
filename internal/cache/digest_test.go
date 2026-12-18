@@ -121,7 +121,7 @@ func TestTreeDigestOfNormalizedPluginIsPinned(t *testing.T) {
 		t.Fatal(err)
 	}
 	if os.Getenv("AGENTPACK_TEST_PM_NORMALIZE_TREE") == "native" {
-		if handled, err := native.NormalizeCacheTree(root, loadProjectMetadata(root)); !handled || err != nil {
+		if handled, err := native.NormalizeCacheTree(root, loadProjectMetadata(root), nil); !handled || err != nil {
 			t.Fatalf("native normalization = %t, %v", handled, err)
 		}
 	}
@@ -272,6 +272,7 @@ func TestNativeLockPinsParity(t *testing.T) {
 		{"library pin", []lockfile.Package{git, wrongLibrary}, false},
 		{"library module", []lockfile.Package{git, unknownLibrary}, false},
 		{"unicode identity", []lockfile.Package{valid("İΣ", "demo")}, false},
+		{"opaque identity", []lockfile.Package{valid("owner\x00", "repo\xff")}, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			lock := lockfile.PackLock{LockfileVersion: lockfile.Version, Packages: test.packages}
