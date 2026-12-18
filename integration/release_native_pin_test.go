@@ -20,6 +20,14 @@ func TestInstalledReleaseNativePin(t *testing.T) {
 	}) {
 		t.Fatalf("Go loader did not discover %s at the active release pin %s", name, path)
 	}
+	if name == "pm" {
+		t.Setenv("AGENTPACK_LIB_PM", "")
+		t.Setenv("AGENTPACK_IMPL_PM", "")
+		const emptyTree = "sha256-tree-v2:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+		if digest, err := native.TreeDigest(t.TempDir()); digest != emptyTree || err != nil {
+			t.Fatalf("installed PM digest = %q, %v", digest, err)
+		}
+	}
 	if agent, ok := strings.CutPrefix(name, "harness_"); ok {
 		suffix := strings.ToUpper(agent)
 		t.Setenv("AGENTPACK_LIB_HARNESS_"+suffix, "")
