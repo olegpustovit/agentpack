@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -551,12 +552,36 @@ func TestRustBrowserClaimGoParity(t *testing.T) {
 				return result{response.StatusCode, string(data), response.Header.Get("Cache-Control"), response.Header.Get("Retry-After") != "", response.Cookies(), err}
 			}
 			sameOrigin := map[string]string{"Origin": "same"}
+			var observations []goParityHTTP
+			var success map[string]any
+			record := func(path, body string, headers map[string]string, got result) goParityHTTP {
+				method := http.MethodGet
+				if body != "" {
+					method = http.MethodPost
+				}
+				request := maps.Clone(headers)
+				if request["Origin"] == "same" {
+					request["Origin"] = "$ORIGIN"
+				}
+				return goParityHTTP{Method: method, Path: path, Request: request, Input: body,
+					Status: got.status, Body: []string{got.body}, Headers: []string{got.cache, strconv.FormatBool(got.retry)}}
+			}
+			t.Cleanup(func() {
+				if !t.Failed() {
+					recordGoParity(t, "claim.json", map[string]any{"steps": observations, "success": success,
+						"legacy": legacy, "joining": scenario == "joining", "legacy_password": legacyPassword,
+						"epoch_increase_ms": time.Hour.Milliseconds()})
+				}
+			})
 			compare := func(path, body string, headers map[string]string, status int, message string) {
 				t.Helper()
 				for _, base := range []string{goURL, rustURL} {
 					got := call(base, path, body, headers, nil)
 					if got.err != nil || got.status != status || got.body != message+"\n" || got.cache != "no-store" || len(got.cookies) != 0 || got.retry != (status == http.StatusTooManyRequests) {
 						t.Fatalf("%s %s: wanted %d %q, got %d %q (cache %q, retry %t, %v)", base, path, status, message, got.status, got.body, got.cache, got.retry, got.err)
+					}
+					if base == goURL && os.Getenv("AGENTPACK_RECORD_PARITY") != "" {
+						observations = append(observations, record(path, body, headers, got))
 					}
 				}
 			}
@@ -635,9 +660,18 @@ func TestRustBrowserClaimGoParity(t *testing.T) {
 						t.Fatalf("legacy file %s survived claim: %v", name, err)
 					}
 				}
-				login := call(base, "/api/login", fmt.Sprintf(`{"email":%q,"password":%q}`, email, activePassword), sameOrigin, nil)
+				loginBody := fmt.Sprintf(`{"email":%q,"password":%q}`, email, activePassword)
+				login := call(base, "/api/login", loginBody, sameOrigin, nil)
 				if login.err != nil || login.status != 200 || len(login.cookies) != 1 {
 					t.Fatalf("new owner cannot log in: %d %v", login.status, login.err)
+				}
+				if base == goURL && os.Getenv("AGENTPACK_RECORD_PARITY") != "" {
+					success = map[string]any{
+						"winner": record(path, claim, sameOrigin, winner), "loser": record(path, claim, sameOrigin, loser),
+						"defaults": record("/api/agents/defaults", "", map[string]string{"Cookie": "agentpack_session=$CLAIM_COOKIE"}, defaults),
+						"login":    record("/api/login", loginBody, sameOrigin, login),
+						"owner":    map[string]any{"role": role, "incarnation_length": len(incarnation), "captures": captures},
+					}
 				}
 			}
 		})

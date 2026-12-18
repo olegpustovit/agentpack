@@ -5,6 +5,9 @@ use super::{
 use base64::prelude::*;
 use sha2::Digest;
 
+#[path = "browser_claim.rs"]
+mod claim;
+
 #[derive(Default, Deserialize)]
 pub(super) struct HttpObservation {
     pub(super) method: String,

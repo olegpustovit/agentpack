@@ -1,0 +1,88 @@
+{
+  "epoch_increase_ms": 3600000,
+  "joining": true,
+  "legacy": false,
+  "legacy_password": "legacy fixture password",
+  "steps": [
+    {
+      "method": "POST",
+      "path": "/api/claim",
+      "input": "{\"email\":\"  Owner@Example.COM  \",\"password\":\"fresh fixture password\",\"current_password\":\"legacy fixture password\"}",
+      "status": 403,
+      "headers": [
+        "no-store",
+        "false"
+      ],
+      "body": [
+        "origin required\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/claim",
+      "request": {
+        "Origin": "https://elsewhere.example"
+      },
+      "input": "{\"email\":\"  Owner@Example.COM  \",\"password\":\"fresh fixture password\",\"current_password\":\"legacy fixture password\"}",
+      "status": 403,
+      "headers": [
+        "no-store",
+        "false"
+      ],
+      "body": [
+        "cross-origin access refused\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/claim",
+      "request": {
+        "Host": "rebind.example",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"email\":\"  Owner@Example.COM  \",\"password\":\"fresh fixture password\",\"current_password\":\"legacy fixture password\"}",
+      "status": 403,
+      "headers": [
+        "no-store",
+        "false"
+      ],
+      "body": [
+        "unrecognized gateway host\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/claim",
+      "request": {
+        "Origin": "$ORIGIN",
+        "X-Forwarded-Host": "proxy.example"
+      },
+      "input": "{\"email\":\"  Owner@Example.COM  \",\"password\":\"fresh fixture password\",\"current_password\":\"legacy fixture password\"}",
+      "status": 403,
+      "headers": [
+        "no-store",
+        "false"
+      ],
+      "body": [
+        "unrecognized gateway host\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/claim",
+      "request": {
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"email\":\"  Owner@Example.COM  \",\"password\":\"fresh fixture password\",\"current_password\":\"legacy fixture password\"}",
+      "status": 409,
+      "headers": [
+        "no-store",
+        "false"
+      ],
+      "body": [
+        "gateway already claimed\n"
+      ]
+    }
+  ],
+  "success": null
+}
