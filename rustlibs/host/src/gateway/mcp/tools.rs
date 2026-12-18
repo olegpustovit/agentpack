@@ -211,6 +211,27 @@ pub(super) fn call(ctx: &Ctx, name: &str, input: Value) -> Result<Value, String>
                 .collect();
             Ok(json!({"folders": if folders.is_empty() { Value::Null } else { folders.into() }}))
         }
+        "get_limits" => get(ctx, &on_node("/api/limits", &field("node"))),
+        "get_usage" => {
+            let parse = |value: &str| {
+                if value.is_empty() {
+                    return Ok(None);
+                }
+                chrono::DateTime::parse_from_rfc3339(value)
+                    .map(|date| Some(date.timestamp()))
+                    .map_err(|_| "from and to must be RFC 3339 times")
+            };
+            let to = parse(&field("to"))?.unwrap_or_else(|| {
+                chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).timestamp()
+            });
+            let from = parse(&field("from"))?.unwrap_or(to - 7 * 86400);
+            let path = format!("/api/usage?from={from}&to={to}");
+            let data = ctx.api(Method::Get, &path, Vec::new()).map_err(|e| e.1)?;
+            if data.len() > RESULT_LIMIT / 3 {
+                return Err("usage for this range is too large; narrow from and to".into());
+            }
+            Ok(json!({"usage": decode(data)?}))
+        }
         "list_project_artifacts" => {
             let path = format!(
                 "/api/projects/artifacts?directory={}",

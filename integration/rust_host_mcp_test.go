@@ -1108,6 +1108,26 @@ func TestRustMCPCodeGoParity(t *testing.T) {
 			}
 		}
 	})
+	t.Run("usage and limits", func(t *testing.T) {
+		const chat = "session-library-source"
+		for _, options := range []map[string]any{{}, {"node": "mcp-code-node"}} {
+			limits := both(t, chat, "get_limits", options)
+			if _, ok := limits.Structured["limits"]; limits.IsError || !ok {
+				t.Fatalf("limits: %+v", limits)
+			}
+		}
+		usage := both(t, chat, "get_usage", map[string]any{"from": "2026-01-01T04:00:00+02:00", "to": "2026-01-02T00:00:00Z"})
+		report, _ := usage.Structured["usage"].(map[string]any)
+		for _, key := range []string{"hourly", "sessions", "samples", "coverage"} {
+			if _, ok := report[key]; usage.IsError || !ok {
+				t.Fatalf("usage has no %s: %+v", key, usage)
+			}
+		}
+		invalid := both(t, chat, "get_usage", map[string]any{"from": "2026-01-01"})
+		if !invalid.IsError || invalid.Content[0].Text != "from and to must be RFC 3339 times" {
+			t.Fatalf("invalid usage range: %+v", invalid)
+		}
+	})
 	t.Run("project packages", func(t *testing.T) {
 		listed := both(t, "session-library-source", "list_project_artifacts", map[string]any{"directory": packageRoot})
 		items, _ := listed.Structured["items"].([]any)
