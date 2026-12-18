@@ -1831,7 +1831,9 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 		write(project, ".agents/hooks/hooks.json", `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"fixture-must-not-run"},{"type":"http","url":"http://127.0.0.1:1/hooks"},{"type":"fixture-unsupported"}]}],"UnknownEvent":[]}}`)
 		write(project, ".agents/scripts/support.sh", "authored support bytes")
 		write(project, ".agents/.agentpack-bundle-fixture/output", "generated overlay bytes")
-		write(source, ".claude-plugin/plugin.json", `{"name":"fixture","hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"fixture-must-not-run"}]}]}}`)
+		write(source, ".claude-plugin/plugin.json", `{"name":"fixture","hooks":["hooks/truncated.json","hooks/invalid.json",{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"fixture-must-not-run"}]}]}]}`)
+		write(source, "hooks/truncated.json", `{"hooks":`)
+		write(source, "hooks/invalid.json", `{"hooks":{"PreToolUse":[{"hooks":[{"type":"command"}]}]}}`)
 		write(source, "scripts/support.sh", "package support bytes")
 		key, commit, _, content, err := cache.CopyPackageDirToCache(source, "fixture:preflight-hooks")
 		if err != nil {
@@ -1858,7 +1860,7 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				if tc.name == "codex_seeded" {
-					write(os.Getenv("HOME"), ".codex/hooks.json", `{"PostToolUse":[{"matcher":"shell_command","type":"command","command":"fixture-native-command","timeout":2}]}`)
+					write(os.Getenv("HOME"), ".codex/hooks.json", `{"post-tool-use":[{"matcher":"shell_command","type":"command","command":"fixture-native-command","timeout":2}]}`)
 					fake := filepath.Join(t.TempDir(), "codex")
 					if err := os.WriteFile(fake, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
 						t.Fatal(err)

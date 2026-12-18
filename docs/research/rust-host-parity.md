@@ -212,7 +212,8 @@ full-mode output plans, covers a mode that excludes authored hooks, and checks t
 overlay when no MCP servers are present. The seeded Codex case compares hook records and every
 rendered digest against a Go-published home. Targeted reports compare native, emulated, degraded,
 and omitted diagnostics, summary counts, and skips for unsupported events and handler types.
-Preflight still needs malformed package-source diagnostics.
+The fixture also checks that truncated and structurally invalid package hook files produce
+diagnostics while valid package and authored hooks still render in order.
 Claude terminal workers append four state hooks from the pinned library plan to their own inline
 settings. The launch fixture checks shell quoting and confirms that a subsequent launch has no
 session hooks in its staged settings.
