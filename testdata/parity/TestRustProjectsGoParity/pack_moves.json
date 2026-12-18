@@ -1,0 +1,69 @@
+[
+  {
+    "method": "POST",
+    "path": "/api/projects/pack",
+    "input": "{\"key\":\"github.com/test/fixture\",\"directory\":\"$PROJECT\",\"action\":\"fold\"}",
+    "account": "member",
+    "status": 403,
+    "body": "only the owner can change this\n"
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/pack",
+    "input": "{\"key\":\"github.com/test/fixture\",\"directory\":\"$PROJECT\",\"action\":\"fold\"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "pack": {
+        "added": 0,
+        "agentpack_id": "348ece089ac527f331959db0b9465e4a",
+        "changed": 0,
+        "definition_root": "$ROOT/go/environments/pack-github-com-test-fixture-a66c2c89e258eb5e",
+        "heads": [
+          "$PACK_004"
+        ],
+        "location": "agentpack",
+        "preview_digest": "$PACK_003",
+        "removed": 0,
+        "state": "folded"
+      }
+    },
+    "binds": {
+      "pack.heads.0": "$PACK_004",
+      "pack.preview_digest": "$PACK_003"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/pack",
+    "input": "{\"key\":\"github.com/test/fixture\",\"directory\":\"$PROJECT\",\"action\":\"eject\",\"preview_digest\":\"stale\"}",
+    "account": "owner",
+    "status": 409,
+    "body": "the project changed. Review the change again\n"
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/pack",
+    "input": "{\"key\":\"github.com/test/fixture\",\"directory\":\"$PROJECT\",\"action\":\"eject\",\"preview_digest\":\"$PACK_003\"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "pack": {
+        "added": 0,
+        "agentpack_id": "348ece089ac527f331959db0b9465e4a",
+        "changed": 0,
+        "definition_root": "$PROJECT",
+        "heads": [
+          "$PACK_004"
+        ],
+        "location": "repo",
+        "preview_digest": "$PACK_005",
+        "removed": 0,
+        "state": "ejected"
+      }
+    },
+    "binds": {
+      "pack.preview_digest": "$PACK_005"
+    }
+  }
+]

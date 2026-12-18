@@ -86,6 +86,15 @@ esac
 			t.Fatalf("git %v: %v %s", args, err, out)
 		}
 	}
+	parity := newProjectReadRecorder(t, root)
+	parity.path(t, project, "$PROJECT")
+	if parity != nil {
+		recordGoParity(t, "tracked-input.json", []string{"fixture"})
+		executable, err := os.ReadFile(ompExecutable)
+		if err == nil {
+			recordGoParity(t, "omp-adapter.json", []string{string(executable)})
+		}
+	}
 	launched := time.Now()
 	seedProjectPackageSession(t, goHome, project, launched)
 	seedProjectPackageSession(t, rustHome, project, launched)
@@ -212,6 +221,7 @@ esac
 		if want.code != status || want.code != got.code || !reflect.DeepEqual(want.body, got.body) {
 			t.Fatalf("%s %s expected %d; Go %+v, Rust %+v", method, path, status, want, got)
 		}
+		parity.observe(t, method, path, body, account, want, false)
 		return got
 	}
 	t.Run("project reads", func(t *testing.T) {
@@ -228,8 +238,14 @@ esac
 		if files.etag == "" {
 			t.Fatal("project files response missing ETag")
 		}
-		if res := projectParityRequest(t, client, rustURL, "GET", path, "", "member", files.etag); res.code != 304 {
-			t.Fatalf("project files conditional read: %+v", res)
+		for _, base := range []string{goURL, rustURL} {
+			res := projectParityRequest(t, client, base, "GET", path, "", "member", files.etag)
+			if res.code != 304 {
+				t.Fatalf("project files conditional read: %+v", res)
+			}
+			if base == goURL {
+				parity.observe(t, "GET", path, "", "member", res, true)
+			}
 		}
 		check(t, "GET", "/api/projects/files?directory=relative", "", "owner", 400)
 		check(t, "GET", "/api/projects/files?directory="+url.QueryEscape(filepath.Join(root, "absent")), "", "owner", 400)
@@ -249,6 +265,7 @@ kind = "plugin"
 cache_key = "fixture-project"
 direct = true
 `
+			recordGoParity(t, "lock.json", []string{lock})
 			lockPath := filepath.Join(project, "pack.lock")
 			if err := os.WriteFile(lockPath, []byte(lock), 0600); err != nil {
 				t.Fatal(err)
@@ -264,10 +281,19 @@ direct = true
 	})
 	t.Run("OMP overlay", func(t *testing.T) {
 		for _, home := range []string{goHome, rustHome} {
-			data, err := os.ReadFile(filepath.Join(home, "omp", "settings.yml"))
+			path := filepath.Join(home, "omp", "settings.yml")
+			data, err := os.ReadFile(path)
+			deadline := time.Now().Add(2 * time.Second)
+			for errors.Is(err, os.ErrNotExist) && time.Now().Before(deadline) {
+				time.Sleep(5 * time.Millisecond)
+				data, err = os.ReadFile(path)
+			}
 			var overlay map[string]any
 			if err != nil || yaml.Unmarshal(data, &overlay) != nil || !reflect.DeepEqual(overlay, map[string]any{"modelRoles": map[string]any{"default": "fixture/initial"}}) {
 				t.Fatalf("startup OMP overlay: %+v, %v", overlay, err)
+			}
+			if home == goHome {
+				recordGoParity(t, "overlay-initial.json", []map[string]any{overlay})
 			}
 		}
 		models := check(t, "GET", "/api/omp/models", "", "owner", 200)
@@ -297,6 +323,7 @@ direct = true
 				t.Fatalf("invalid OMP overlay in %s: %v %+v", home, err, overlay)
 			}
 		}
+		recordGoParity(t, "overlay-edited.json", []map[string]any{want})
 		check(t, "DELETE", "/api/omp/settings/modelRoles", "", "owner", 200)
 		check(t, "DELETE", "/api/omp/settings/edit.fuzzyMatch", "", "owner", 200)
 		for _, home := range []string{goHome, rustHome} {
@@ -332,6 +359,7 @@ direct = true
 	t.Run("repository_app_configuration", func(t *testing.T) {
 		manifest := filepath.Join(project, "agentpack.toml")
 		const authored = "# Authored settings\n[dependencies]\n[mcp.servers.fixture]\ncommand = 'tool-fixture'\nargs = ['--test']\ncwd = './fixture'\n[mcp.servers.fixture.env]\nTOKEN = 'hidden-fixture'\n"
+		recordGoParity(t, "authored-manifest.json", []string{authored})
 		define := appBody(map[string]any{"app": map[string]any{"run": "echo repo", "url_path": "/health"}})
 		plain := appBody(map[string]any{"entry": map[string]any{"value": "from-repo"}})
 		views := make([]any, 0, 2)
@@ -339,9 +367,13 @@ direct = true
 			if err := os.WriteFile(manifest, []byte(authored), 0600); err != nil {
 				t.Fatal(err)
 			}
-			for route, body := range map[string]string{apps + "/repo": define, "/api/projects/app-env/PROJECT_FLAG": plain} {
-				if res := projectParityRequest(t, client, base, "PUT", route, body, "owner", ""); res.code != 200 {
-					t.Fatalf("app manifest edit %s: %+v", route, res)
+			for _, edit := range [][2]string{{apps + "/repo", define}, {"/api/projects/app-env/PROJECT_FLAG", plain}} {
+				res := projectParityRequest(t, client, base, "PUT", edit[0], edit[1], "owner", "")
+				if res.code != 200 {
+					t.Fatalf("app manifest edit %s: %+v", edit[0], res)
+				}
+				if base == goURL {
+					parity.observe(t, "PUT", edit[0], edit[1], "owner", res, false)
 				}
 			}
 			view := projectParityRequest(t, client, base, "GET", apps+query, "", "owner", "")
@@ -349,6 +381,9 @@ direct = true
 				t.Fatalf("app manifest view: %+v", view)
 			}
 			views = append(views, view.body)
+			if base == goURL {
+				parity.observe(t, "GET", apps+query, "", "owner", view, false)
+			}
 		}
 		data, err := os.ReadFile(manifest)
 		if err != nil || !bytes.Contains(data, []byte(authored)) || !reflect.DeepEqual(views[0], views[1]) {
@@ -371,8 +406,29 @@ direct = true
 	}
 	if runtime.GOOS != "windows" {
 		t.Run("app worker logs", func(t *testing.T) {
+			var observations []projectReplayStep
+			t.Cleanup(func() { recordGoParity(t, "worker.json", observations) })
 			request := func(method, path, body string) projectParityResponse {
-				return projectParityRequest(t, client, rustURL, method, apps+path, body, "owner", "")
+				response := projectParityRequest(t, client, rustURL, method, apps+path, body, "owner", "")
+				if parity != nil {
+					var data any
+					if response.code == 202 {
+						data = map[string]any{"same_run": true}
+					}
+					if method == "GET" && strings.HasPrefix(path, "/run/logs") {
+						data = map[string]any{"contains": "Starting on port"}
+					}
+					if path == "/run/stop" && response.code == 200 {
+						data = map[string]any{"state": response.body.(map[string]any)["state"]}
+					}
+					payload, err := json.Marshal(data)
+					if err != nil {
+						t.Fatal(err)
+					}
+					replace := strings.NewReplacer(project, "$PROJECT", url.QueryEscape(project), "$PROJECT")
+					observations = append(observations, projectReplayStep{Method: method, Path: replace.Replace(apps + path), Input: replace.Replace(body), Account: "owner", Status: response.code, Body: payload})
+				}
+				return response
 			}
 			defined := request("PUT", "/run", appBody(map[string]any{"app": map[string]any{"run": "printf 'worker starting\\n'; sleep 60"}}))
 			if defined.code != 200 {
@@ -412,9 +468,11 @@ direct = true
 				t.Fatalf("app follow response: %s %q", response.Status, response.Header.Get("Content-Type"))
 			}
 			reader := bufio.NewReader(response.Body)
-			if event, err := reader.ReadString('\n'); err != nil || event != "event: line\n" {
+			event, err := reader.ReadString('\n')
+			if err != nil || event != "event: line\n" {
 				t.Fatalf("app follow stream first event: %q, %v", event, err)
 			}
+			recordGoParity(t, "event.json", []string{event})
 			stopped := request("POST", "/run/stop", appBody(map[string]any{}))
 			if stopped.code != 200 || stopped.body.(map[string]any)["state"] != "stopped" {
 				t.Fatalf("stop worker fixture: %+v", stopped)
@@ -444,6 +502,7 @@ direct = true
 				t.Fatalf("git fixture: %v %s", err, out)
 			}
 		}
+		parity.path(t, clone, "$CLONE")
 		identity, err := network.FolderIdentity(clone)
 		if err != nil {
 			t.Fatal(err)
@@ -460,13 +519,20 @@ direct = true
 				t.Fatal(err)
 			}
 		}
+		if parity != nil {
+			bytes, err := os.ReadFile(filepath.Join(project, "agentpack.toml"))
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+			recordGoParity(t, "manifest.json", []string{string(bytes)})
+		}
 		grouped := check(t, "GET", "/api/projects", "", "owner", 200).body.([]any)
 		if len(grouped) != 1 || grouped[0].(map[string]any)["project_origin"] != "github.com/test/fixture" || len(grouped[0].(map[string]any)["checkouts"].([]any)) != 2 {
 			t.Fatalf("project clones did not group by origin: %+v", grouped)
 		}
 	})
 	t.Run("checkout removal", func(t *testing.T) {
-		testProjectCheckoutRemoval(t, client, goURL, goHome, rustURL, rustHome)
+		testProjectCheckoutRemoval(t, client, goURL, goHome, rustURL, rustHome, parity)
 	})
 	t.Run("package edits", func(t *testing.T) {
 		if os.Getenv("AGENTPACK_RUST_PM") == "" {
@@ -482,6 +548,12 @@ direct = true
 					}
 					if err := os.WriteFile(filepath.Join(path, "SKILL.md"), []byte("---\nname: "+name+"\ndescription: Fixture skill\n---\n"), 0600); err != nil {
 						t.Fatal(err)
+					}
+				}
+				if host.name == "go" {
+					parity.path(t, work, "$PACKAGES")
+					if parity != nil {
+						recordGoParity(t, "project-files.json", captureStagingReplayTree(t, work, "packages", strings.NewReplacer()))
 					}
 				}
 				identity, err := network.FolderIdentity(work)
@@ -506,6 +578,9 @@ direct = true
 					result := projectParityRequest(t, client, host.base, method, path, string(body), "owner", "")
 					if result.code != status {
 						t.Fatalf("%s %s: %+v, want %d", method, path, result, status)
+					}
+					if host.name == "go" {
+						parity.observe(t, method, path, string(body), "owner", result, false)
 					}
 				}
 				pins := func(expected ...string) {
@@ -633,6 +708,9 @@ direct = true
 						handler.ServeHTTP(w, r)
 					}))
 					t.Cleanup(upstream.Close)
+					if host.name == "go" && parity != nil {
+						parity.names = append(parity.names, upstream.URL, "$MCP_UPSTREAM")
+					}
 					canonical := upstream.URL + "/docs"
 					raw := canonical + "/"
 					const credential = "fixture-owner-mcp"
@@ -660,6 +738,13 @@ direct = true
 						if _, err := store.DB.ExecContext(t.Context(), "INSERT INTO mcp_credentials(id,match,kind,account,state) VALUES(?,?,?,?,?)", data.id, canonical, data.kind, data.account, "{}"); err != nil {
 							t.Fatal(err)
 						}
+					}
+					if host.name == "go" && parity != nil {
+						seed := goParitySeedRows(t, store.DB, "mcp_credentials", "id,match,kind,account,state")
+						for i, row := range seed {
+							seed[i] = strings.ReplaceAll(row, upstream.URL, "$MCP_UPSTREAM")
+						}
+						recordGoParity(t, "credentials-seed.json", seed)
 					}
 					read := func(name string) map[string]any {
 						t.Helper()
@@ -723,6 +808,14 @@ direct = true
 					want := map[string]any{"docs": map[string]any{"module": module, "url": canonical, "credential": credential}}
 					if got := read("mcp-plugin-logins.json"); !reflect.DeepEqual(got, want) {
 						t.Fatalf("plugin login binding mismatch: %+v", got)
+					}
+					if host.name == "go" && parity != nil {
+						snapshots, err := json.Marshal(want)
+						if err != nil {
+							t.Fatal(err)
+						}
+						recordGoParity(t, "bindings.json", []json.RawMessage{json.RawMessage(strings.ReplaceAll(string(snapshots), upstream.URL, "$MCP_UPSTREAM"))})
+						recordGoParity(t, "plugin.json", captureStagingReplayTree(t, path, "binding-plugin", strings.NewReplacer(upstream.URL, "$MCP_UPSTREAM")))
 					}
 					direct(raw, "", 204)
 					if read("mcp-logins.json") != nil {
@@ -803,6 +896,9 @@ direct = true
 			}
 			gitRun("init", "-q")
 			gitRun("remote", "add", "origin", "https://github.com/Test/App-Only.git")
+			if host.base == goURL {
+				parity.path(t, checkout, "$APP_ONLY")
+			}
 			folder, err := network.FolderIdentity(checkout)
 			if err != nil {
 				t.Fatal(err)
@@ -828,6 +924,9 @@ direct = true
 				response := projectParityRequest(t, client, host.base, method, path, string(body), "owner", "")
 				if response.code != status {
 					t.Fatalf("%s %s: %+v, want %d", method, path, response, status)
+				}
+				if host.base == goURL {
+					parity.observe(t, method, path, string(body), "owner", response, false)
 				}
 				return response
 			}
@@ -880,6 +979,9 @@ direct = true
 			if res.code != status {
 				t.Fatalf("%s: %+v, want %d", action, res, status)
 			}
+			if base == goURL {
+				parity.observe(t, "POST", path, string(body), account, res, false)
+			}
 			if status != 200 {
 				return nil
 			}
@@ -909,7 +1011,7 @@ direct = true
 	})
 }
 
-func testProjectCheckoutRemoval(t *testing.T, client *http.Client, goURL, goHome, rustURL, rustHome string) {
+func testProjectCheckoutRemoval(t *testing.T, client *http.Client, goURL, goHome, rustURL, rustHome string, parity *projectReadRecorder) {
 	t.Helper()
 	type checkout struct {
 		home, base, main, linked, managed string
@@ -941,6 +1043,9 @@ func testProjectCheckoutRemoval(t *testing.T, client *http.Client, goURL, goHome
 			}
 		}
 	}
+	parity.path(t, checkouts[0].main, "$REMOVAL_REPO")
+	parity.path(t, checkouts[0].linked, "$DETACHED")
+	parity.path(t, checkouts[0].managed, "$PARKED")
 	call := func(t *testing.T, base string, force bool, directories ...string) []map[string]any {
 		t.Helper()
 		body, err := json.Marshal(map[string]any{"force": force, "directories": directories})
@@ -950,6 +1055,9 @@ func testProjectCheckoutRemoval(t *testing.T, client *http.Client, goURL, goHome
 		response := projectParityRequest(t, client, base, "DELETE", "/api/projects/checkouts", string(body), "owner", "")
 		if response.code != 200 {
 			t.Fatalf("checkout removal: %+v", response)
+		}
+		if base == goURL {
+			parity.observe(t, "DELETE", "/api/projects/checkouts", string(body), "owner", response, false)
 		}
 		results := response.body.(map[string]any)["results"].([]any)
 		if len(results) != len(directories) {
@@ -1105,6 +1213,16 @@ func testSealedAppEnvironment(t *testing.T, client *http.Client, project string,
 		t.Fatal(err)
 	}
 	defer os.Remove(folder)
+	recordGoParity(t, "manifest.json", []string{manifest})
+	type workerEnvStep struct {
+		Header  string            `json:"worker_key"`
+		Query   string            `json:"query"`
+		Status  int               `json:"status"`
+		Binding string            `json:"binding,omitempty"`
+		Env     map[string]string `json:"env,omitempty"`
+	}
+	var delivery []workerEnvStep
+	t.Cleanup(func() { recordGoParity(t, "delivery.json", delivery) })
 	for _, home := range []string{goHome, rustHome} {
 		key := projectFixtureMeshKey(t, home)
 		store, err := state.Open(home)
@@ -1146,6 +1264,16 @@ func testSealedAppEnvironment(t *testing.T, client *http.Client, project string,
 		if _, err := store.DB.Exec("INSERT INTO app_instances(node_id,directory,name,project_key,run_id,account_id,state,port,url_path,started_at,updated_at) VALUES ('projects-node',?,'secure',?,?,'owner-fixture','starting',0,'/',1,1)", project, checkoutKey, run); err != nil {
 			t.Fatal(err)
 		}
+		if home == goHome && goParityFixtureDir(t) != "" {
+			var seed []string
+			for _, table := range [][2]string{{"mcp_credentials", "id,kind,account,state"}, {"git_identities", "id,account,name,email,secret"}, {"app_instances", "node_id,directory,name,project_key,run_id,account_id,state,port,url_path,started_at,updated_at"}} {
+				seed = append(seed, goParitySeedRows(t, store.DB, table[0], table[1])...)
+			}
+			for i, row := range seed {
+				seed[i] = strings.ReplaceAll(row, project, "$PROJECT")
+			}
+			recordGoParity(t, "seed.json", seed)
+		}
 		worker := filepath.Join(home, "network", "apps", run)
 		if err := os.MkdirAll(worker, 0700); err != nil {
 			t.Fatal(err)
@@ -1176,6 +1304,12 @@ func testSealedAppEnvironment(t *testing.T, client *http.Client, project string,
 			if resp.StatusCode != status {
 				t.Fatalf("worker env got status %d, want %d", resp.StatusCode, status)
 			}
+			step := workerEnvStep{Header: workerSecret, Query: suffix, Status: status}
+			defer func() {
+				if g.base == goURL && goParityFixtureDir(t) != "" {
+					delivery = append(delivery, step)
+				}
+			}()
 			if status != 200 {
 				return nil
 			}
@@ -1185,6 +1319,10 @@ func testSealedAppEnvironment(t *testing.T, client *http.Client, project string,
 			var env map[string]string
 			if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
 				t.Fatal("decode app environment")
+			}
+			step.Env = map[string]string{}
+			for _, key := range []string{variable, "GITHUB_TOKEN", "GH_TOKEN", "GIT_CONFIG_KEY_1", "GIT_SSH_COMMAND"} {
+				step.Env[key] = strings.ReplaceAll(env[key], g.home, "$HOME_DIR")
 			}
 			return env
 		}
@@ -1199,6 +1337,9 @@ func testSealedAppEnvironment(t *testing.T, client *http.Client, project string,
 			}
 			if got := projectParityRequest(t, client, g.base, "PUT", "/api/projects/app-env/"+variable+"/binding", string(body), "owner", ""); got.code != status {
 				t.Fatalf("app binding got status %d, want %d", got.code, status)
+			}
+			if g.base == goURL && goParityFixtureDir(t) != "" {
+				delivery = append(delivery, workerEnvStep{Binding: id, Status: status})
 			}
 		}
 		bind("fixture-other", 404)
@@ -1235,6 +1376,7 @@ func testSealedAppEnvironment(t *testing.T, client *http.Client, project string,
 		res := projectParityRequest(t, client, rustURL, "GET", app+"/logs?directory="+url.QueryEscape(project), "", "owner", "")
 		if data, ok := res.body.(map[string]any); ok {
 			if log, ok := data["text"].(string); ok && strings.Contains(log, "sealed-worker-ok") {
+				recordGoParity(t, "worker-output.json", []string{"sealed-worker-ok"})
 				return
 			}
 		}

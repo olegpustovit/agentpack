@@ -65,6 +65,9 @@ mod integration_worktrees;
 #[path = "integration_mesh_settings.rs"]
 mod integration_mesh_settings;
 #[cfg(unix)]
+#[path = "integration_projects.rs"]
+mod integration_projects;
+#[cfg(unix)]
 #[path = "integration_library_upgrade.rs"]
 mod integration_library_upgrade;
 #[cfg(unix)]
