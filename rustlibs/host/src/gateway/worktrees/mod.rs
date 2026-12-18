@@ -336,10 +336,23 @@ fn list_rows(
         }
     }
     let open: Vec<&Listed> = all.iter().filter(|s| !s.closed).collect();
-    let mut rows: Vec<Row> = directories
-        .iter()
-        .map(|path| row(roots, path, &open, all, idle))
-        .collect();
+    // Up to eight worktrees are read at once, as Go's errgroup limit does.
+    let open = &open;
+    let mut rows: Vec<Row> = std::thread::scope(|scope| {
+        directories
+            .chunks(8)
+            .flat_map(|chunk| {
+                let reads: Vec<_> = chunk
+                    .iter()
+                    .map(|path| scope.spawn(move || row(roots, path, open, all, idle)))
+                    .collect();
+                reads
+                    .into_iter()
+                    .map(|read| read.join().unwrap_or_default())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    });
     if directory.is_empty() {
         rows.extend(parked_rows(roots, all, &mut seen));
     }

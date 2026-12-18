@@ -361,6 +361,11 @@ func controlWorker(ctx context.Context, home, id, action, operationID string) er
 func ControlWorkerRecord(ctx context.Context, record WorkerRecord, action, operationID string) error {
 	response, err := WorkerRequest(ctx, record, "POST", "/"+action, operationID)
 	if err != nil {
+		// A worker closes its listener before removing worker.json. A stop retry
+		// can still find the old record during that window.
+		if action == "stop" && errors.Is(err, syscall.ECONNREFUSED) {
+			return nil
+		}
 		return err
 	}
 	defer response.Body.Close()

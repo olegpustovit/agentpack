@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"io"
@@ -46,8 +47,19 @@ func TestRustSessionStartGoParity(t *testing.T) {
 	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
 	seedLifecycleState(t, goHome, "fixture-start-node")
 	store := openCrewThreadStore(t, goHome)
-	owner := session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "owner-fixture"}
+	owner := session.BrowserActor("owner@example.com")
+	owner.Incarnation = "owner-fixture"
 	if err := session.UpsertSession(t.Context(), store.DB, session.SessionInfo{ID: "session-start-known", Directory: project, FolderID: identity, Harness: "codex", Mode: "default", Transport: "acp", StartedBy: &owner, LastUsed: time.Unix(1700000000, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	const sourceID = "session-private-fork-source"
+	if err := session.UpsertSession(t.Context(), store.DB, session.SessionInfo{
+		ID: sourceID, Directory: project, FolderID: identity, Harness: "codex", Mode: "default",
+		Transport: "acp", StartedBy: &owner, AgentSessionID: "fixture-native-source", AccountPrivate: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.EndSession(t.Context(), store.DB, sourceID, session.TerminalState{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Close(); err != nil {
@@ -95,26 +107,14 @@ func TestRustSessionStartGoParity(t *testing.T) {
 	compare(`{"id":"`+id+`","directory":"`+project+`","harness":"codex","mode":"default","transport":"acp","name":"`+strings.Repeat("x", 81)+`"}`, 400)
 	compare(`{"id":"`+id+`","directory":"`+project+`","harness":"codex","mode":"default","transport":"acp","model":" padded"}`, 400)
 	compare(`{"id":"`+id+`","directory":"`+project+`","harness":"codex","mode":"default","transport":"acp","unknown":1}`, 400)
+	stopAtCleanup(t, []string{goHome, rustHome}, id)
 	compare(start, 200)
 	compare(strings.Replace(start, "hello", "other", 1), 409)
 	// Both workers start from the queued first message.
 	for _, home := range []string{goHome, rustHome} {
 		db := openCrewThreadStore(t, home)
-		deadline := time.Now().Add(5 * time.Second)
-		for {
-			var state, native string
-			var ended int64
-			if err := db.Reader.QueryRow("SELECT conversation_state,ended_at,agent_session_id FROM sessions WHERE id=?", id).Scan(&state, &ended, &native); err != nil && err != sql.ErrNoRows {
-				t.Fatal(err)
-			}
-			if state != "" && state != "starting" {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("%s: chat did not start (state %q, ended %d)", home, state, ended)
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
+		// A starting worker can briefly publish idle before replaying its queued prompt.
+		awaitStart(t, db.Reader, id, 1)
 		var first string
 		if err := db.Reader.QueryRow("SELECT body FROM conversation_events WHERE session_id=? ORDER BY seq LIMIT 1", id).Scan(&first); err != nil {
 			t.Fatal(err)
@@ -129,6 +129,7 @@ func TestRustSessionStartGoParity(t *testing.T) {
 	// Every chat agent starts the same way on both gateways.
 	for i, harness := range []string{"claude", "codex", "opencode", "cursor", "grok", "omp", "agy"} {
 		chat := fmt.Sprintf("session-%032x", i+1)
+		stopAtCleanup(t, []string{goHome, rustHome}, chat)
 		compare(`{"id":"`+chat+`","directory":"`+project+`","harness":"`+harness+`","mode":"default","transport":"acp"}`, 200)
 	}
 
@@ -160,8 +161,69 @@ func TestRustSessionStartGoParity(t *testing.T) {
 	compare(`{"text":1}`, 400)
 	compare(`{"text":"again"}`, 200)
 	compare(`{"text":"again"}`, 409)
+	for _, home := range []string{goHome, rustHome} {
+		awaitStart(t, openCrewThreadStore(t, home).Reader, id, 2)
+	}
 	path = "/api/sessions/" + id + "/harness"
 	compare(`{"harness":"nobody"}`, 400)
+	if switched := compare(`{"harness":"grok"}`, 200); !strings.Contains(switched, `"harness":"grok"`) {
+		t.Fatalf("switched session still has its original harness: %s", switched)
+	}
 	path = "/api/sessions/session-unknown/resume"
 	compare(`{}`, 404)
+	const forkID = "session-11111111111111111111111111111111"
+	stopAtCleanup(t, []string{goHome, rustHome}, forkID)
+	path = "/api/sessions/" + sourceID + "/fork"
+	if forked := compare(`{"id":"`+forkID+`","name":"Private fork"}`, 200); !strings.Contains(forked, `"account_private":true`) {
+		t.Fatalf("the fork lost the source chat's privacy: %s", forked)
+	}
+	for _, home := range []string{goHome, rustHome} {
+		db := openCrewThreadStore(t, home).Reader
+		awaitStart(t, db, id, 2)
+	}
+	// The replay agent in the Go worker has no native fork method. This case proves the gateway
+	// claim and privacy flags. Wait for the Rust replay worker so cleanup can stop it.
+	awaitStart(t, openCrewThreadStore(t, rustHome).Reader, forkID, 0)
+}
+
+func awaitStart(t *testing.T, db *sql.DB, id string, completedTurns int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var state string
+		var ended int64
+		var turns int
+		if err := db.QueryRow(`SELECT conversation_state,ended_at,(SELECT count(*) FROM conversation_events
+			WHERE session_id=sessions.id AND kind='turn_end') FROM sessions WHERE id=?`, id).Scan(&state, &ended, &turns); err != nil && err != sql.ErrNoRows {
+			t.Fatal(err)
+		}
+		if state == "idle" && ended == 0 && turns >= completedTurns {
+			return
+		}
+		if ended > 0 || time.Now().After(deadline) {
+			t.Fatalf("%s did not settle (state %q, ended %d, turns %d of %d)", id, state, ended, turns, completedTurns)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// stopAtCleanup stops a started chat's worker before its home is removed, so no ap-host outlives the test.
+func stopAtCleanup(t *testing.T, homes []string, id string) {
+	t.Cleanup(func() {
+		for _, home := range homes {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			// A worker refuses to stop while its agent starts, so ask until it has gone.
+			for ; ; time.Sleep(20 * time.Millisecond) {
+				stopErr := network.StopWorker(ctx, home, id)
+				if _, err := network.ReadWorkerRecord(home, id); err != nil {
+					break
+				}
+				if ctx.Err() != nil {
+					t.Errorf("worker %s in %s did not stop: %v", id, home, stopErr)
+					break
+				}
+			}
+			cancel()
+		}
+	})
 }

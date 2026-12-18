@@ -12,7 +12,13 @@ for dir in harness_*/; do
     packages+=("ap_${dir%/}")
 done
 
-for package in "${packages[@]}" ap-host; do
+case "$#:${1:-}" in
+    1:ap_secrets) packages=(ap_secrets); checked=(ap_secrets) ;;
+    0:|1:--deps-only) checked=("${packages[@]}" ap-host) ;;
+    *) echo 'Usage: scripts/rust-budgets.sh [--deps-only | ap_secrets]' >&2; exit 2 ;;
+esac
+
+for package in "${checked[@]}"; do
     tree=$(cargo tree --locked --offline -p "$package" --target all --all-features --prefix none --format '{p}')
     while read -r dependency _ source; do
         [[ "$dependency" == "$package" ]] && continue
@@ -27,17 +33,11 @@ for package in "${packages[@]}" ap-host; do
             echo "ap-host has an unexpected path dependency: $dependency $source" >&2
             exit 1
         fi
-    done <<< "$tree"
+    done < <(printf '%s\n' "$tree")
 done
 
 if [[ ${1:-} == --deps-only ]]; then
     exit 0
-fi
-if [[ ${1:-} == ap_secrets && $# == 1 ]]; then
-    packages=(ap_secrets)
-elif [[ $# != 0 ]]; then
-    echo 'Usage: scripts/rust-budgets.sh [--deps-only | ap_secrets]' >&2
-    exit 2
 fi
 
 scratch=$(mktemp -d)

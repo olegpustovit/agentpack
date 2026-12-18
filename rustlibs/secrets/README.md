@@ -544,7 +544,8 @@ codec fragments.
 
 Run scripts/rust-budgets.sh ap_secrets to enforce the existing 10 s clean
 build and 1 s warm check ceilings. On the shared macOS arm64 host with Rust
-1.99.1, the initial three clean builds with the dependency took 29.01, 14.55,
-and 19.15 s. Warm checks in the same targets took 0.12, 0.23, and 0.09 s.
-A separate trial lowering the dependency optimization level reached 14.93 s
-for one clean build. The clean-build budget remains unmet on those trials.
+1.99.1, the three-trial clean-build median for a60f22df before screening was
+15.590 s (22.38, 15.59, 14.40 s). The screening build's median was 19.412 s
+(+3.822 s across these runs) and the warm edit check median was 0.339 s.
+Both clean-build measurements exceeded the ceiling while the host was shared.
+The dependency gate and the warm check passed.

@@ -221,6 +221,12 @@ impl Hub {
     }
 
     fn poll(&self, topic: &topics::Topic, stop: &AtomicBool) {
+        // Parity tests shorten the state poll on both gateways (AGENTPACK_TEST_STATE_POLL, "<n>ms").
+        let interval = std::env::var("AGENTPACK_TEST_STATE_POLL")
+            .ok()
+            .filter(|_| topic.name == "state")
+            .and_then(|v| v.strip_suffix("ms").and_then(|n| n.parse().ok()))
+            .map_or(topic.interval, Duration::from_millis);
         let name = format!("gateway.events.{}", topic.name);
         let mut db = match sessions::connection() {
             Ok(db) => db,
@@ -256,9 +262,9 @@ impl Hub {
                 }
                 Err(_) => {}
             }
-            let deadline = Instant::now() + topic.interval;
+            let deadline = Instant::now() + interval;
             while !stop.load(Ordering::Acquire) && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(100).min(topic.interval));
+                std::thread::sleep(Duration::from_millis(100).min(interval));
             }
         }
     }

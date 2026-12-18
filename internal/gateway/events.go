@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -205,7 +206,7 @@ func (g *Gateway) startEventLoops(ctx context.Context) {
 func (g *Gateway) defaultEventTopics() []eventTopic {
 	home := g.options.Home
 	topics := []eventTopic{
-		{name: "state", interval: 2 * time.Second, digest: g.stateDigest, detail: g.changedTables},
+		{name: "state", interval: cmp.Or(g.options.StatePollInterval, 2*time.Second), digest: g.stateDigest, detail: g.changedTables},
 		// The fallback catches terminal-only state that workers do not persist.
 		{name: "sessions", interval: 30 * time.Second, digest: func(ctx context.Context) (string, error) {
 			entries, err := session.QuerySessions(ctx, g.store.Reader, "SELECT "+session.SessionColumns+

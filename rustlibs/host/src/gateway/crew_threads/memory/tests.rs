@@ -36,7 +36,7 @@ fn memory_tools_use_the_captured_turn_and_current_audience() {
           ('thread',2,'trigger','account','owner','message','{"text":"Remember everywhere: Use raven sketches"}');
         INSERT INTO crew_turns(id,account,thread_id,agent_id,trigger_seq,execution) VALUES
           ('turn','account','thread','agent',2,'{"status":"running","attempt":1,"session_id":"session","receipt":{},"rev":1}');
-        INSERT INTO mcp_credentials(id,account,state) VALUES('test','owner@example.com','{"env":{"OPAQUE":"fern-value"}}');
+        INSERT INTO mcp_credentials(id,account,state) VALUES('test','owner@example.com','{"env":{"OPAQUE":"fern-value"},"headers":{"Authorization":"Ba\u017fic spruce-value"}}');
     "#]).unwrap();
     let binding = Attempt {
         session: "session",
@@ -71,6 +71,10 @@ fn memory_tools_use_the_captured_turn_and_current_audience() {
     assert_eq!(recalled["memories"].as_array().unwrap().len(), 2);
     assert_eq!(recalled["history"].as_array().unwrap().len(), 1);
     assert_eq!(recalled["history"][0]["seq"], 1);
+    assert_eq!(
+        screen_text(&mut db, "account", &["Use spruce-value"]),
+        Err(CREDENTIAL)
+    );
     assert_eq!(
         invoke(
             &mut db,
@@ -118,4 +122,13 @@ fn memory_tools_use_the_captured_turn_and_current_audience() {
         invoke(&mut db, "recall", json!({"query":"raven"})),
         Err(CONFLICT)
     );
+    exec(
+        &mut db,
+        &[b"UPDATE users SET disabled=1 WHERE incarnation='account'"],
+    )
+    .unwrap();
+    assert!(matches!(
+        select(&mut db, "account", "thread", "agent", "raven"),
+        Err(NOT_FOUND)
+    ));
 }

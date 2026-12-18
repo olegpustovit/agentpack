@@ -2,14 +2,18 @@ package integration
 
 import (
 	"database/sql"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/session"
 )
 
@@ -40,6 +44,7 @@ func TestRustReaperGoParity(t *testing.T) {
 	for _, row := range []struct{ id, transport, state string }{
 		{"session-reap-starting", "acp", "starting"},
 		{"session-reap-closed", "acp", "idle"},
+		{"session-reap-dead-agent", "acp", "idle"},
 		{"session-reap-terminal", "", ""},
 		{"session-reap-working", "acp", "working"},
 		{"session-reap-settled", "acp", "idle"},
@@ -66,6 +71,35 @@ func TestRustReaperGoParity(t *testing.T) {
 		db := openCrewThreadStore(t, home)
 		// A close replicated from another machine: only the row changes here.
 		if _, err := db.DB.Exec("UPDATE sessions SET closed_at=? WHERE id='session-reap-closed'", time.Now().UnixNano()); err != nil {
+			t.Fatal(err)
+		}
+		const dead = "session-reap-dead-agent"
+		secret := strings.Repeat("a", 64)
+		worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer "+secret {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			switch r.Method + " " + r.URL.Path {
+			case "GET /state":
+				network.WriteJSON(w, session.TerminalState{})
+			case "POST /stop":
+				if err := session.EndSession(r.Context(), db.DB, dead, session.TerminalState{}); err != nil {
+					t.Error(err)
+					http.Error(w, "end failed", http.StatusInternalServerError)
+					return
+				}
+				network.WriteJSON(w, map[string]bool{"stopped": true})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(worker.Close)
+		directory := filepath.Join(home, "network", "sessions", dead)
+		if err := os.MkdirAll(directory, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := network.PublishWorkerEndpoint(directory, network.WorkerRecord{ID: dead, Address: worker.Listener.Addr().String(), Secret: secret}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -96,7 +130,7 @@ func TestRustReaperGoParity(t *testing.T) {
 		}
 		return out
 	}
-	ids := []string{"session-reap-starting", "session-reap-closed", "session-reap-terminal", "session-reap-working", "session-reap-settled"}
+	ids := []string{"session-reap-starting", "session-reap-closed", "session-reap-terminal", "session-reap-working", "session-reap-settled", "session-reap-dead-agent"}
 	goStore, rustStore := openCrewThreadStore(t, goHome), openCrewThreadStore(t, rustHome)
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -104,7 +138,7 @@ func TestRustReaperGoParity(t *testing.T) {
 		for _, id := range ids {
 			goRows, rustRows = append(goRows, read(goStore.Reader, id)), append(rustRows, read(rustStore.Reader, id))
 		}
-		reaped := goRows[1].ended && goRows[2].ended && goRows[3].state == "idle"
+		reaped := goRows[1].ended && goRows[2].ended && goRows[3].state == "idle" && goRows[5].ended && strings.Contains(goRows[5].events, "The agent stopped unexpectedly")
 		if reaped && slices.Equal(goRows, rustRows) {
 			break
 		}
@@ -120,5 +154,74 @@ func TestRustReaperGoParity(t *testing.T) {
 	}
 	for _, home := range []string{goHome, rustHome} {
 		waitWorkerGone(t, home, "session-reap-closed")
+	}
+}
+
+func TestRustAutoResumeGoParity(t *testing.T) {
+	host := rustHost(t)
+	library := os.Getenv("AGENTPACK_RUST_DB")
+	if library == "" {
+		t.Skip("set AGENTPACK_RUST_DB to the real DB dylib")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("shared managed gateway fixture checks Unix file modes")
+	}
+	root := t.TempDir()
+	fixture := filepath.Join(root, "replay.jsonl")
+	if err := os.WriteFile(fixture, []byte("{\"seq\":1,\"ts\":1000,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"reply\"}}}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTPACK_TEST_ACP", "2")
+	t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", fixture)
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	t.Setenv("AGENTPACK_PUBLIC_URL", "")
+	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
+	seedLifecycleState(t, goHome, "fixture-auto-resume-node")
+	store := openCrewThreadStore(t, goHome)
+	identity, err := network.FolderIdentity(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "session-22222222222222222222222222222222"
+	owner := session.BrowserActor("owner@example.com")
+	owner.Incarnation = "owner-fixture"
+	if err := session.UpsertSession(t.Context(), store.DB, session.SessionInfo{
+		ID: id, Directory: root, FolderID: identity, Harness: "codex", Mode: "default",
+		Transport: "acp", AgentSessionID: "test-session", ConversationState: "working", StartedBy: &owner,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB.Exec("UPDATE sessions SET ended_at=?,last_seq=1 WHERE id=?", time.Now().UnixNano(), id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB.Exec("INSERT INTO conversation_events(session_id,seq,body) VALUES(?,1,?)", id,
+		`{"seq":1,"ts":1000,"kind":"prompt","payload":{"text":{"text":"Interrupted"}}}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	startCrewThreadParity(t, root, goHome, rustHome, host, library)
+	stopAtCleanup(t, []string{goHome, rustHome}, id)
+	for _, home := range []string{goHome, rustHome} {
+		db := openCrewThreadStore(t, home).Reader
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			var state string
+			var ended int64
+			var prompts int
+			if err := db.QueryRow(`SELECT conversation_state,ended_at,(SELECT count(*) FROM conversation_events
+				WHERE session_id=sessions.id AND kind='prompt' AND json_extract(body,'$.payload.text.text')
+				LIKE 'Your last turn was cut off%') FROM sessions WHERE id=?`, id).Scan(&state, &ended, &prompts); err != nil {
+				t.Fatal(err)
+			}
+			if ended == 0 && state == "idle" && prompts == 1 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s did not resume once (state %q, ended %d, prompts %d)", home, state, ended, prompts)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
 	}
 }

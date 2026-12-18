@@ -1,7 +1,7 @@
 use std::path::Path;
 
 #[cfg(not(target_os = "macos"))]
-pub(super) fn background_read_blocked(_: &Path) -> bool {
+pub(in crate::gateway) fn background_read_blocked(_: &Path) -> bool {
     false
 }
 
@@ -102,7 +102,7 @@ fn blocked(path: &Path) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn background_read_blocked(directory: &Path) -> bool {
+pub(in crate::gateway) fn background_read_blocked(directory: &Path) -> bool {
     if blocked(directory) {
         return true;
     }
