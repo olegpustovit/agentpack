@@ -1311,6 +1311,15 @@ func testSealedAppEnvironment(t *testing.T, client *http.Client, project string,
 		Binding string            `json:"binding,omitempty"`
 		Env     map[string]string `json:"env,omitempty"`
 	}
+	workerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/state" || r.Header.Get("Authorization") != "Bearer "+workerKey {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(workerServer.Close)
+	workerAddress := workerServer.Listener.Addr().String()
 	var delivery []workerEnvStep
 	t.Cleanup(func() { recordGoParity(t, "delivery.json", delivery) })
 	for _, home := range []string{goHome, rustHome} {
@@ -1368,7 +1377,7 @@ func testSealedAppEnvironment(t *testing.T, client *http.Client, project string,
 		if err := os.MkdirAll(worker, 0700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(worker, "worker.json"), []byte(`{"id":"`+run+`","secret":"`+workerKey+`","address":"127.0.0.1:41234"}`), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(worker, "worker.json"), []byte(`{"id":"`+run+`","secret":"`+workerKey+`","address":"`+workerAddress+`"}`), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}

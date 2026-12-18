@@ -1133,6 +1133,15 @@ fn recorded_integration_project_sealed_app_delivery() {
     }
     let run = "session-appparity-vault";
     const KEY: &str = "aabbccddaabbccddaabbccddaabbccddaabbccddaabbccddaabbccddaabbccdd";
+    let (_worker, worker_address) = FakeServer::tcp(|request| {
+        let authorized = request.url() == "/state"
+            && request.headers().iter().any(|header| {
+                header.field.equiv("Authorization")
+                    && header.value.as_str().strip_prefix("Bearer ") == Some(KEY)
+            });
+        let status = if authorized { 204 } else { 404 };
+        request.respond(tiny_http::Response::empty(status)).unwrap();
+    });
     let mesh_key = test.replay.home.join("vault-keys/mesh.key");
     private_write(&mesh_key, "");
     fs::write(mesh_key, Sha256::digest(b"project parity fixture")).unwrap();
@@ -1143,7 +1152,7 @@ fn recorded_integration_project_sealed_app_delivery() {
             .join("network/apps")
             .join(run)
             .join("worker.json"),
-        &json!({"id":run,"secret":KEY,"address":"127.0.0.1:41234"}).to_string(),
+        &json!({"id":run,"secret":KEY,"address":worker_address}).to_string(),
     );
     std::os::unix::fs::symlink("/bin/sleep", test.bin.join("sleep")).unwrap();
     let mut command = test.command();

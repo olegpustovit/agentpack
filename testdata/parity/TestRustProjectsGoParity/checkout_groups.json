@@ -47,7 +47,14 @@
           }
         ],
         "mcp": [],
-        "modes": [],
+        "modes": [
+          {
+            "name": "default",
+            "off_mcp": [],
+            "off_packages": [],
+            "partial_packages": []
+          }
+        ],
         "name": "fixture",
         "pack": {
           "added": 0,
