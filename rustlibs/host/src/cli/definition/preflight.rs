@@ -580,21 +580,19 @@ strict={}
     #[cfg(not(unix))]
     let pure = false;
     #[cfg(unix)]
-    if cache_ready {
-        if let Some((artifacts, complete_inputs)) = crate::pm::frozen::planned_artifacts(
-            &mut pm, root, workspace, mode, options.target, manifest.as_deref().unwrap().as_bytes(), lock_text.as_bytes(), &home,
-        ).map_err(operational)? {
-            complete = true;
-            pure = complete_inputs;
-            let count = |kind| artifacts.iter().filter(|item| item["kind"] == kind && item["omitted"] != true).count();
-            report["skills"] = count("skill").into();
-            report["plugins"] = count("plugin").into();
-            if !artifacts.is_empty() {
-                report["artifacts"] = artifacts.into();
-            }
+    if let Some((artifacts, complete_inputs)) = crate::pm::frozen::planned_artifacts(
+        &mut pm, root, workspace, mode, options.target, manifest.as_deref().unwrap().as_bytes(), lock_text.as_bytes(), &home, cache_ready,
+    ).map_err(operational)? {
+        complete = true;
+        pure = complete_inputs;
+        let count = |kind| artifacts.iter().filter(|item| item["kind"] == kind && item["omitted"] != true).count();
+        report["skills"] = count("skill").into();
+        report["plugins"] = count("plugin").into();
+        if !artifacts.is_empty() {
+            report["artifacts"] = artifacts.into();
         }
     }
-    if !cache_ready {
+    if !cache_ready && report["artifacts"].is_null() {
         let mut packages: Vec<_> = lock.packages.iter().collect();
         packages.sort_by_key(|pkg| (pkg.kind.as_str(), pkg.cache_key.as_str()));
         report["artifacts"] = packages.into_iter().map(|pkg| {
@@ -637,12 +635,12 @@ strict={}
     if let Some(contract) = contract {
         contract.apply(&mut report);
     }
-    let empty_definition = lock.packages.is_empty() && lock.mcp_servers.is_empty()
+    let empty_definition = lock.packages.is_empty() && lock.mcp_servers.is_empty() && !workspace.join(".agents/mcp.json").exists()
         && project.as_ref().is_some_and(|p| {
             p["mcp"].as_object().is_none_or(|settings| settings.is_empty())
                 && super::document::table(&p["dependencies"]).next().is_none()
         });
-    let verified_inputs = (pure || empty_definition) && workspace_artifacts_supported(workspace);
+    let verified_inputs = (pure || empty_definition) && !workspace.join(".agents/hooks").exists();
     let findings = report["findings"].as_array_mut().unwrap();
     let status = match overall_status(findings) {
         "ready" | "ready_with_warnings" if !verified_inputs => {
@@ -692,13 +690,6 @@ fn run_probe(inv: &Invocation, roots: &Roots, options: Options<'_>, report: &Val
         write_report(report)?;
     }
     Err(Failure::command(4, "probe observation unknown"))
-}
-
-fn workspace_artifacts_supported(workspace: &Path) -> bool {
-    let missing = |path: PathBuf| {
-        path.symlink_metadata().is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
-    };
-    [".agents/hooks", ".agents/mcp.json", ".mcp.json"].into_iter().all(|rel| missing(workspace.join(rel)))
 }
 
 fn overall_status(findings: &[Value]) -> &'static str {

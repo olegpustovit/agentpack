@@ -540,6 +540,11 @@ func TestRustCLIGoParity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			authored := filepath.Join(project, ".agents", "skills", "diagnose")
+			if err := os.MkdirAll(authored, 0700); err != nil {
+				t.Fatal(err)
+			}
+			copyParityFile(t, filepath.Join(fixture, "SKILL.md"), filepath.Join(authored, "SKILL.md"), 0644)
 			compareCacheFailure := func() {
 				t.Helper()
 				inspect := func(binary string) (string, []environment.ArtifactRecord) {
@@ -551,7 +556,7 @@ func TestRustCLIGoParity(t *testing.T) {
 					}
 					for _, finding := range report.Findings {
 						if finding.Code == "CACHE_INTEGRITY" && finding.Severity == environment.SeverityError {
-							return finding.Message, packageArtifacts(report)
+							return finding.Message, report.Artifacts
 						}
 					}
 					t.Fatalf("%s did not describe invalid cache contents: %+v", filepath.Base(binary), report.Findings)
@@ -559,7 +564,7 @@ func TestRustCLIGoParity(t *testing.T) {
 				}
 				wantMsg, want := inspect(goHost)
 				gotMsg, got := inspect(rust)
-				if wantMsg != gotMsg || len(want) != 1 || !reflect.DeepEqual(got, want) {
+				if wantMsg != gotMsg || len(want) != 3 || !reflect.DeepEqual(got, want) {
 					t.Fatalf("cache diagnostics differ\nGo: %s %+v\nRust: %s %+v", wantMsg, want, gotMsg, got)
 				}
 			}
@@ -662,6 +667,16 @@ func TestRustCLIGoParity(t *testing.T) {
 		if runtime.GOOS == "windows" || os.Getenv("AGENTPACK_RUST_CLAUDE") == "" {
 			t.Skip("requires pinned Claude staging library on Unix")
 		}
+		pinPath := filepath.Join(root, "release-manifest.json")
+		pins, err := os.ReadFile(pinPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.WriteFile(pinPath, pins, 0600); err != nil {
+				t.Error(err)
+			}
+		})
 		installProjectParityLibrary(t, root, "harness_claude", os.Getenv("AGENTPACK_RUST_CLAUDE"))
 		setParityAgentpackHome(t, root, "preflight-claude-mcp")
 		project := t.TempDir()
@@ -678,6 +693,13 @@ func TestRustCLIGoParity(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		dot := filepath.Join(project, ".agents")
+		if err := os.Mkdir(dot, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dot, "mcp.json"), []byte(`{"mcpServers":{"authored":{"command":"authored-fixture"},"bad":{}}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
 		inspect := func(binary string) environment.Report {
 			t.Helper()
 			result := run(t, binary, []string{"--definition-root", project, "--workspace", project, "preflight", "--agent", "claude", "--json"})
@@ -688,7 +710,7 @@ func TestRustCLIGoParity(t *testing.T) {
 			return report
 		}
 		want, got := inspect(goHost), inspect(rust)
-		if len(want.Artifacts) != 5 || got.OverallStatus != want.OverallStatus || !reflect.DeepEqual(got.Artifacts, want.Artifacts) {
+		if len(want.Artifacts) != 7 || got.OverallStatus != want.OverallStatus || !reflect.DeepEqual(got.Artifacts, want.Artifacts) {
 			t.Fatalf("MCP preflight differs\nGo: %s %+v\nRust: %s %+v", want.OverallStatus, want.Artifacts, got.OverallStatus, got.Artifacts)
 		}
 	})
@@ -2088,7 +2110,7 @@ func TestRustCLIGoParity(t *testing.T) {
 						t.Fatalf("%s preflight: %+v (%v)", filepath.Base(host), result, err)
 					}
 					if len(report.ContractResults) != 1 || report.ContractResults[0].Result != "satisfied" {
-						t.Fatalf("%s generated skill contract: %+v", filepath.Base(host), report.ContractResults)
+						t.Fatalf("%s generated skill contract: %+v, result: %+v", filepath.Base(host), report.ContractResults, result)
 					}
 					out := map[string]environment.ArtifactRecord{}
 					for _, item := range report.Artifacts {

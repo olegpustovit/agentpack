@@ -5,6 +5,7 @@ use serde_json::value::RawValue;
 use std::{collections::BTreeMap, path::Path};
 
 pub(super) struct Claude {
+    pub(super) warnings: Vec<Value>,
     pub(super) settings: Vec<u8>,
     pub(super) artifacts: Vec<Value>,
 }
@@ -15,7 +16,19 @@ pub(super) fn claude(
     lock: &Lock,
     mode: ModeSelection<'_>,
 ) -> Result<Option<Claude>, Error> {
-    let mut entries = mcp_stage::finish(BTreeMap::new(), workspace, Some(manifest), &mode);
+    let mut entries = BTreeMap::new();
+    let mut warnings = Vec::new();
+    crate::cli::definition::mcp::merge_project(
+        &mut entries,
+        workspace,
+        manifest.mcp.as_ref().unwrap_or(&Value::Null),
+        mode.allows_authored_path(Path::new("mcp.json")),
+        |name, reason| {
+            warnings.push(json!({"id":format!("mcp-omission:{}", warnings.len()),
+            "kind":"mcp_omission","name":name,"winner":"omitted","omitted":true,"reason":reason,"evidence":"generated"}))
+        },
+    );
+    entries.retain(|name, _| mode.allows("mcp:", name));
     if entries
         .values()
         .any(|entry| !mcp_stage::native_server(entry))
@@ -38,6 +51,7 @@ pub(super) fn claude(
     let Some(plan) = crate::launch::claude::plan_direct_mcp(&mut library, attribution, &config)?
     else {
         return Ok(Some(Claude {
+            warnings,
             settings: super::super::claude::settings_bytes(),
             artifacts: Vec::new(),
         }));
@@ -76,6 +90,7 @@ pub(super) fn claude(
             "merge_order":["plugin definitions","agentpack.toml",".agents/mcp.json"],
         }}));
     Ok(Some(Claude {
+        warnings,
         settings: plan.settings,
         artifacts,
     }))

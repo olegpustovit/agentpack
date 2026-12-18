@@ -141,7 +141,11 @@ applies staged skills and direct command MCP for Claude, Cursor, Codex and Antig
 eject writes always-on and path-scoped rules and retains optional rules as skills. Each host can
 remove the other host’s eject. Rust probes the validated Claude, Codex, and OpenCode catalogs
 with isolated homes for verified skill plans, then saves evidence-bound receipts readable by both
-hosts. Broader effective artifact planning and contract evaluation remain open.
+hosts. Targetless preflight reports authored artifacts across Claude and Codex,
+including when a cache entry is unavailable. It reports redacted native settings,
+default language-server settings, and direct Claude MCP configurations and
+omissions. Full preflight parity still requires the WP04 projections for hook
+files, declared language servers, and the remaining native and packaged MCP layouts.
 
 
 ### WP04 Launchers, staging publication and launch-side helpers

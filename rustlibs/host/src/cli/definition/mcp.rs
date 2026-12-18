@@ -230,18 +230,24 @@ pub(super) fn entries(
         let root = home.join("cache").join(&plugin.cache_key);
         plugin_entries(&mut output, &root, &plugin.module);
     }
-    merge_project(&mut output, root, &project["mcp"], true);
+    merge_project(&mut output, root, &project["mcp"], true, mcp_warning);
     output
 }
 
-pub(crate) fn merge_project(output: &mut BTreeMap<String, Entry>, root: &Path, project_mcp: &Value, include_authored: bool) {
+pub(crate) fn merge_project(
+    output: &mut BTreeMap<String, Entry>,
+    root: &Path,
+    project_mcp: &Value,
+    include_authored: bool,
+    mut warn: impl FnMut(&str, &str),
+) {
     manifest_entries(output, project_mcp);
     let dot = root.join(".agents/mcp.json");
     if include_authored && dot.is_file() {
         if let Some(value) = read_jsonc(&dot) {
-            merge_file(output, &value, ".agents", None, ".agents/mcp.json");
+            merge_file(output, &value, ".agents", None, ".agents/mcp.json", &mut warn);
         } else {
-            mcp_warning(".agents/mcp.json", "invalid MCP definition");
+            warn(".agents/mcp.json", "invalid MCP definition");
         }
     }
     for (name, enabled) in document::table(&project_mcp["enabled"]) {
@@ -281,7 +287,7 @@ pub(crate) fn plugin_entries(output: &mut BTreeMap<String, Entry>, root: &Path, 
     let mut file = |relative: &Path, output: &mut BTreeMap<String, Entry>| {
         if let Some(path) = inside(relative).filter(|path| read.insert(path.clone())) {
             if let Some(value) = read_jsonc(&path) {
-                merge_file(output, &value, "plugin", Some(module), &format!("{module} {}", relative.display()));
+                merge_file(output, &value, "plugin", Some(module), &format!("{module} {}", relative.display()), &mut mcp_warning);
             } else {
                 mcp_warning(&format!("{module} {}", relative.display()), "invalid MCP definition");
             }
@@ -310,7 +316,7 @@ pub(crate) fn plugin_entries(output: &mut BTreeMap<String, Entry>, root: &Path, 
             }
         }
         for inline in items.iter().filter(|item| item.is_object()) {
-            merge_file(output, inline, "plugin", Some(module), &format!("{module} {leaf} mcpServers"));
+            merge_file(output, inline, "plugin", Some(module), &format!("{module} {leaf} mcpServers"), &mut mcp_warning);
         }
     }
 }
@@ -327,16 +333,17 @@ fn merge_file(
     source: &'static str,
     module: Option<&str>,
     label: &str,
+    warn: &mut impl FnMut(&str, &str),
 ) {
     let servers = file.get("mcpServers").unwrap_or(file);
     if !servers.is_object() && !servers.is_null() {
-        mcp_warning(label, "invalid MCP definition");
+        warn(label, "invalid MCP definition");
         return;
     }
     for (name, server) in document::table(servers).filter(|(name, _)| !name.starts_with('$')) {
         if !server.is_object() && !server.is_null() {
             let kind = if server.is_array() { "array" } else if server.is_string() { "string" } else if server.is_boolean() { "bool" } else { "number" };
-            mcp_warning(label, &format!("invalid server entry: MCP server {name:?}: it is not a server definition (json: cannot unmarshal {kind} into Go value of type mcp.Server)"));
+            warn(label, &format!("invalid server entry: MCP server {name:?}: it is not a server definition (json: cannot unmarshal {kind} into Go value of type mcp.Server)"));
             continue;
         }
         let kinds = [
@@ -344,7 +351,7 @@ fn merge_file(
             ("url", server["url"].as_str()),
         ];
         if !kinds.iter().any(|(_, val)| val.is_some()) {
-            mcp_warning(label, &format!("invalid server entry: MCP server {name:?}: it has neither command nor url"));
+            warn(label, &format!("invalid server entry: MCP server {name:?}: it has neither command nor url"));
             continue;
         }
         let oauth = decode_oauth(server);
@@ -360,7 +367,7 @@ fn merge_file(
         });
         if !dropped.is_empty() {
             dropped.sort_unstable();
-            mcp_warning(label, &format!("invalid server entry: field(s) {} of MCP server {name:?}, which agentpack does not carry over; the server is staged without them", dropped.join(", ")));
+            warn(label, &format!("invalid server entry: field(s) {} of MCP server {name:?}, which agentpack does not carry over; the server is staged without them", dropped.join(", ")));
         }
         if let Some(oauth) = oauth {
             server.insert("oauth".into(), oauth);
@@ -376,7 +383,7 @@ fn merge_file(
     }
 }
 
-fn mcp_warning(label: &str, message: &str) {
+pub(crate) fn mcp_warning(label: &str, message: &str) {
     eprintln!("warning: {label}: {message}");
 }
 

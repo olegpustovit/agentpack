@@ -10,6 +10,9 @@ pub(super) fn append(
 ) -> Result<(), Error> {
     let home =
         std::env::home_dir().ok_or_else(|| super::super::rejected("cannot find the user home"))?;
+    if let Some(mcp) = mcp {
+        plan.extend(mcp.warnings.iter().cloned());
+    }
     let mut language_configs = Vec::new();
     for current in [
         "claude", "cursor", "codex", "opencode", "grok", "agy", "omp",

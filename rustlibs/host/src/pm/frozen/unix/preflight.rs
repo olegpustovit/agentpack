@@ -19,9 +19,10 @@ pub(crate) fn planned_artifacts(
     manifest: &[u8],
     lock: &[u8],
     home: &Path,
+    cache_ready: bool,
 ) -> Result<Option<(Vec<Value>, bool)>, String> {
     match plan(
-        pm, definition, workspace, mode, target, manifest, lock, home,
+        pm, definition, workspace, mode, target, manifest, lock, home, cache_ready,
     ) {
         Ok(plan) => Ok(Some(plan)),
         Err(Error::Unsupported(_)) => Ok(None),
@@ -38,6 +39,7 @@ fn plan(
     manifest: &[u8],
     lock: &[u8],
     home: &Path,
+    cache_ready: bool,
 ) -> Result<(Vec<Value>, bool), Error> {
     let manifest = super::decode_manifest(pm, manifest, definition)?;
     let lock = super::read_lock(pm, Some(lock))?;
@@ -47,8 +49,15 @@ fn plan(
     packages.sort_by_key(|(package, _)| (package.kind.as_str(), package.cache_key.as_str()));
     let cache = home.join("cache");
     let mut plan = Vec::new();
-    let mut pure = true;
+    let mut pure = cache_ready;
     for (package, flags) in packages {
+        if !cache_ready {
+            let name = if package.kind == "skill" { skill_folder(package)? } else { package.name.clone() };
+            plan.push(json!({"id":package.module,"kind":package.kind,"name":name,"module":package.module,
+                "winner":"package","evidence":"declared","omitted":true,"reason":"locked cache unavailable",
+                "properties":{"source_digest":package.content_hash}}));
+            continue;
+        }
         validate_cache_key(package)?;
         let source = cache.join(&package.cache_key);
         let flags = if package.kind == "skill" { flags & 3 } else { flags & 1 };
@@ -254,9 +263,10 @@ fn plan(
             plan_authored(pm, &mut plan, workspace, target, tree, selected)?;
         }
     }
-    let clean_mcp = manifest.mcp.as_ref().and_then(Value::as_object).is_none_or(|config| config.is_empty())
-        && lock.mcp_servers.is_empty();
-    let direct = if pure && target == "claude" && !clean_mcp && !workspace.join(".agents/mcp.json").exists() {
+    let authored_mcp = selected.allows_authored_path(Path::new("mcp.json")) && workspace.join(".agents/mcp.json").exists();
+    let clean_mcp = !authored_mcp && lock.mcp_servers.is_empty()
+        && manifest.mcp.as_ref().and_then(Value::as_object).is_none_or(|config| config.is_empty());
+    let direct = if pure && target == "claude" && !clean_mcp {
         mcp::claude(workspace, &manifest, &lock, selected)?
     } else {
         None

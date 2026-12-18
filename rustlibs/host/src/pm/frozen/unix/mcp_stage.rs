@@ -1,5 +1,5 @@
 use super::{Error, Manifest, ModeSelection, rejected};
-use crate::cli::definition::mcp::{Entry, merge_project};
+use crate::cli::definition::mcp::{Entry, mcp_warning, merge_project};
 use serde::Serialize;
 use serde_json::Value;
 use std::{collections::BTreeMap, fs, path::Path};
@@ -28,6 +28,7 @@ pub(super) fn finish(
             .and_then(|m| m.mcp.as_ref())
             .unwrap_or(&Value::Null),
         mode.allows_authored_path(Path::new("mcp.json")),
+        mcp_warning,
     );
     entries.retain(|name, _| mode.allows("mcp:", name));
     entries
