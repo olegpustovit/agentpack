@@ -46,17 +46,21 @@ fn plan(
     let cache = home.join("cache");
     super::validate_selectors(&selected, workspace, &cache, Some(&manifest), &lock)?;
     let mut plan = Vec::new();
-    let (_, state, modes) = super::generation::locations(definition)?;
+    let (_, state, _) = super::generation::locations(definition)?;
     let component = crate::cli::definition::mode_component(mode);
-    let published = super::generation::lease_published(&modes, &state, &component)?;
-    let legacy = modes.join(&component);
-    let stage = published.as_ref().map_or(legacy.as_path(), |(root, _)| root);
-    let codex = if matches!(target, "" | "codex") {
-        crate::launch::codex::generation::Home::current(definition, stage, &state, mode)?
-    } else {
-        None
-    };
-    let mut hooks = hooks::HookArtifacts::new(target, stage, codex.as_ref().map(|home| home.root.as_path()));
+    let staging = crate::cli::definition::package::Staging::read(&state, &component)?;
+    let stage = &staging.generation;
+    let codex = matches!(target, "" | "codex")
+        .then(|| staging.harness_root(&state, &component, "codex"))
+        .transpose()?;
+    let _codex_lease = codex
+        .as_ref()
+        .map(|root| {
+            crate::launch::codex::generation::lease_for_observation(definition, mode, stage, root)
+        })
+        .transpose()?;
+    let mut hooks = hooks::HookArtifacts::new(target, stage, codex.as_deref());
+    hooks.read_codex_seed(pm, &selected)?;
     let mut mcp = BTreeMap::new();
     let mut agy = None;
     for (package, flags) in packages {

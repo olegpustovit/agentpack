@@ -6,7 +6,7 @@ pub(crate) mod github;
 pub(crate) mod lock;
 pub(crate) mod mcp;
 pub(crate) mod mode;
-mod package;
+pub(crate) mod package;
 pub(crate) mod preflight;
 mod receipts;
 

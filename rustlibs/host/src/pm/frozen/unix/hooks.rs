@@ -270,6 +270,7 @@ pub(super) struct HookArtifacts {
     records: Vec<Value>,
     outputs: BTreeMap<String, usize>,
     renderers: BTreeMap<&'static str, (PathBuf, Hooks)>,
+    codex_seed: Option<Vec<u8>>,
 }
 
 impl HookArtifacts {
@@ -293,7 +294,74 @@ impl HookArtifacts {
             records: Vec::new(),
             outputs: BTreeMap::new(),
             renderers,
+            codex_seed: None,
         }
+    }
+
+    pub(super) fn read_codex_seed(
+        &mut self,
+        pm: &mut Handle,
+        selection: &Selection,
+    ) -> Result<(), Error> {
+        if !self.renderers.contains_key("codex") {
+            return Ok(());
+        }
+        let root = crate::launch::user_home()?.join(".codex");
+        let Some(bytes) = document(&root.join("hooks.json"))? else {
+            return Ok(());
+        };
+        let value: Value = serde_json::from_slice(&bytes)
+            .map_err(|_| rejected("invalid native Codex hooks"))?;
+        let events = value["hooks"]
+            .as_object()
+            .or_else(|| value.as_object())
+            .ok_or_else(|| rejected("invalid native Codex hook events"))?;
+        let mut normalized = Map::new();
+        for (event, groups) in events {
+            if !EVENTS.contains(&event.as_str()) {
+                normalized.insert(event.clone(), Value::Array(Vec::new()));
+                continue;
+            }
+            let groups = groups
+                .as_array()
+                .ok_or_else(|| rejected("invalid native Codex hook groups"))?;
+            let mut entries = Vec::new();
+            for entry in groups {
+                if entry["hooks"].is_array() {
+                    entries.push(entry.clone());
+                    continue;
+                }
+                let mut handler = entry
+                    .as_object()
+                    .cloned()
+                    .ok_or_else(|| rejected("invalid native Codex hook"))?;
+                let matcher = handler.remove("matcher");
+                let mut group = json!({"hooks": [handler]});
+                if let Some(matcher) = matcher {
+                    group["matcher"] = matcher;
+                }
+                entries.push(group);
+            }
+            normalized.insert(event.clone(), entries.into());
+        }
+        let source = Source {
+            relative: "hooks.json".into(),
+            value: json!({"hooks": normalized}),
+            dialect: Dialect::Codex,
+            digest: super::provenance::hex(&Sha256::digest(&bytes)),
+        };
+        if !valid_source(&source.value, Dialect::Codex) {
+            return Err(rejected("invalid native Codex hooks"));
+        }
+        let origin = Origin {
+            module: "seeded-codex-user",
+            key: "seeded-seeded-codex-user",
+            layer: 0,
+            root: &root,
+        };
+        self.add_origin(pm, &origin, &[source], selection)?;
+        self.codex_seed = Some(bytes);
+        Ok(())
     }
 
     pub(super) fn add_origin(
@@ -312,6 +380,9 @@ impl HookArtifacts {
         }
         let mut files = None;
         for (&target, (stage, renderer)) in &mut self.renderers {
+            if origin.layer == 0 && target != "codex" {
+                continue;
+            }
             let selected = dialect_for(target, &inputs);
             let mut origins = BTreeMap::new();
             for hook in inputs
@@ -332,7 +403,7 @@ impl HookArtifacts {
                     },
                 }));
             }
-            if origins.is_empty() {
+            if origins.is_empty() || origin.layer == 0 {
                 continue;
             }
             if files.is_none() {
@@ -375,6 +446,8 @@ impl HookArtifacts {
 
     pub(super) fn finish(mut self, workspace: &Path) -> Result<Vec<Value>, Error> {
         for (target, (root, renderer)) in self.renderers {
+            let seed = self.codex_seed.as_deref().filter(|_| target == "codex");
+            let mut codex_hooks = None;
             let mut did_render = false;
             let mut record = |path: &Path, contents: String| {
                 let relative = path
@@ -393,8 +466,23 @@ impl HookArtifacts {
             };
             renderer.render(&root, |path, contents| {
                 did_render = true;
+                if seed.is_some() {
+                    codex_hooks = Some(contents);
+                    return Ok(());
+                }
                 record(path, contents)
             })?;
+            if let Some(seed) = seed {
+                let mut library = libraries::load_pinned("harness_codex")?.allocate()?;
+                let hooks = crate::launch::codex::render_seeded_hooks(
+                    &mut library,
+                    seed,
+                    codex_hooks.as_deref().map(str::as_bytes),
+                )?;
+                if let Some(hooks) = hooks {
+                    record(&root.join("hooks.json"), hooks)?;
+                }
+            }
             if target == "opencode" && did_render {
                 let (path, contents) =
                     crate::launch::opencode::project_hook_settings(&root, workspace)?;

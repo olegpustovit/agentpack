@@ -1803,6 +1803,14 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 		}
 		// Rendered commands contain the executable path, so compare both hosts at the same path.
 		executable := filepath.Join(filepath.Dir(rust), "hook-preflight-host")
+		runAtPath := func(t *testing.T, binary string, args []string) result {
+			t.Helper()
+			if err := os.Link(binary, executable); err != nil {
+				t.Fatal(err)
+			}
+			defer os.Remove(executable)
+			return run(t, executable, args)
+		}
 		opencode := filepath.Join(t.TempDir(), "opencode")
 		if err := os.WriteFile(opencode, []byte("#!/bin/sh\nprintf '2.1.0\\n'\n"), 0700); err != nil {
 			t.Fatal(err)
@@ -1842,16 +1850,25 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 			{"claude", []string{"--agent", "claude"}, 3},
 			{"all", nil, 18},
 			{"without_authored", []string{"--target", "claude", "--mode", "review"}, 1},
+			{"codex_seeded", []string{"--target", "codex"}, 4},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				inspect := func(binary string) map[string]environment.ArtifactRecord {
-					t.Helper()
-					if err := os.Link(binary, executable); err != nil {
+				if tc.name == "codex_seeded" {
+					write(os.Getenv("HOME"), ".codex/hooks.json", `{"PostToolUse":[{"matcher":"shell_command","type":"command","command":"fixture-native-command","timeout":2}]}`)
+					fake := filepath.Join(t.TempDir(), "codex")
+					if err := os.WriteFile(fake, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
 						t.Fatal(err)
 					}
-					defer os.Remove(executable)
+					t.Setenv("CODEX_PATH", fake)
+					launch := runAtPath(t, goHost, []string{"--workspace", project, "codex"})
+					if launch.code != 0 {
+						t.Fatalf("publish Go Codex generation: %+v", launch)
+					}
+				}
+				inspect := func(binary string) map[string]environment.ArtifactRecord {
+					t.Helper()
 					command := append([]string{"--workspace", project, "preflight", "--json"}, tc.args...)
-					response := run(t, executable, command)
+					response := runAtPath(t, binary, command)
 					var report environment.Report
 					if err := json.Unmarshal([]byte(response.stdout), &report); err != nil {
 						t.Fatalf("%s: %+v: %v", binary, response, err)

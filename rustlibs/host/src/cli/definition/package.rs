@@ -908,15 +908,15 @@ const STAGED_ROOTS: [(&str, &str); 7] = [
     ("opencode", "opencode"),
 ];
 
-pub(super) struct Staging {
-    pub(super) generation: PathBuf,
+pub(crate) struct Staging {
+    pub(crate) generation: PathBuf,
     record: PathBuf,
     #[cfg(any(unix, windows))]
     _lease: Option<crate::launch::files::LockedFile>,
 }
 
 impl Staging {
-    pub(super) fn harness_root(
+    pub(crate) fn harness_root(
         &self,
         state: &Path,
         component: &str,
@@ -958,7 +958,7 @@ impl Staging {
         read(&self.record)
     }
 
-    pub(super) fn read(state: &Path, component: &str) -> Result<Self, String> {
+    pub(crate) fn read(state: &Path, component: &str) -> Result<Self, String> {
         let hash = state.file_name().unwrap().to_string_lossy();
         let stage = env::var_os("AGENTPACK_STAGING_ROOT").map_or_else(
             || env::temp_dir().join(format!("agentpack-{hash}")),
