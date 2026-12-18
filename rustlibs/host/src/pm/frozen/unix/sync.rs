@@ -3,7 +3,7 @@ use super::{
     io_error, launch::write_inventory, launch_state, publication, read_lock, rejected, render_packages,
     required_document, staging_profile, Error,
 };
-use crate::cli::definition::github;
+use crate::cli::definition::{github, package::{Staging, staged_drift}};
 use crate::{
     launch::staging::{ModeStage, StagedHarnesses},
     libraries::Handle,
@@ -65,13 +65,17 @@ pub(in crate::pm::frozen) fn synchronize(
     let cache = builder.home.join("cache");
     restore_packages(pm, &builder.home, &lock.packages, options.repair && !options.frozen)?;
     super::check_unverified(definition, &lock, true)?;
+    let changes = {
+        let current = Staging::read(&builder.state, &component)?;
+        staged_drift(pm, &current, &builder.state, definition, mode, "", false)?.unwrap_or_default()
+    };
     let stamp = launch_state::cache_stamp(&cache, &lock.packages)?;
     let reservation = builder.reserve()?;
     let root = &reservation.root;
     let pointer = builder.pointer();
     let synced_name = format!("synced-{component}.json");
     let referenced = || {
-        publication::referenced(&builder, root, &synced_name)
+        super::generation::named_by_record(&builder.state, root, &component).unwrap_or(true)
             || super::exists(&pointer).unwrap_or(true)
             && super::generation::read_pointer_file(&pointer, builder.owner, &component)
                 .map_or(true, |name| {
@@ -138,6 +142,16 @@ pub(in crate::pm::frozen) fn synchronize(
             reservation.discard()?;
         }
         return Err(error);
+    }
+    if !changes.is_empty() {
+        let mut shown: Vec<_> = changes.iter().take(5).map(|change| {
+            let (kind, path) = change.split_once(' ').unwrap();
+            format!("{kind} {}", path.trim_start())
+        }).collect();
+        if changes.len() > shown.len() {
+            shown.push(format!("and {} more", changes.len() - shown.len()));
+        }
+        eprintln!("warning: {} staged file(s) changed since the last sync and were replaced from the verified cache: {}", changes.len(), shown.join("; "));
     }
     builder.reclaim_obsolete("sync", std::time::Duration::from_millis(200));
     Ok((skills, plugins))

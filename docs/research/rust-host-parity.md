@@ -132,7 +132,9 @@ The front-end parity fixture compares bash, zsh, fish and PowerShell scripts byt
 with and without descriptions. The preflight fixture checks portable source identities, contract parsing, generated-write
 outcomes and stale targeted and full-mode materialization. The sync dry run validates the
 effective mode, including workspace-authored selectors, before reporting counts. Its fixture
-checks that an invalid selector leaves staging untouched. Preflight also covers OpenCode file and environment
+checks that an invalid selector leaves staging untouched. Plain sync reports replaced
+staged files from the metadata check, and verify-only checks their content. The fixture edits a
+staged skill and verifies that the replacement generation contains the cache bytes. Preflight also covers OpenCode file and environment
 substitutions. Preflight checks Go-written receipt identities and retained native evidence before
 evaluating observed requirements against the receipt's scope and coverage. For the supported
 Claude layout, preflight plans generated package and authored skill records, native commands

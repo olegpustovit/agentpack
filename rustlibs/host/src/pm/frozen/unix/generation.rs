@@ -461,7 +461,7 @@ fn can_reclaim(root: &Path) -> bool {
     true
 }
 
-fn named_by_record(state: &Path, root: &Path, component: &str) -> Result<bool, Error> {
+pub(super) fn named_by_record(state: &Path, root: &Path, component: &str) -> Result<bool, Error> {
     #[derive(serde::Deserialize)]
     struct Record {
         root: PathBuf,

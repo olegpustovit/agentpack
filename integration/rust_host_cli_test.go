@@ -2361,6 +2361,29 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 			if err := os.WriteFile(workspaceSkill, original, 0644); err != nil {
 				t.Fatal(err)
 			}
+			relative := filepath.Join("plugins", "agentpack-bundle", "skills", "fixture", "SKILL.md")
+			stagedSkill := filepath.Join(stage, relative)
+			originalStage, err := os.ReadFile(stagedSkill)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(stagedSkill, append(bytes.Clone(originalStage), byte('!')), 0644); err != nil {
+				t.Fatal(err)
+			}
+			rebuilt := run(t, candidate.executable, append(slices.Clone(args), "sync"))
+			if rebuilt.code != 0 || !strings.Contains(rebuilt.stderr, "1 staged file(s) changed since the last sync and were replaced from the verified cache: modified "+stagedSkill) {
+				t.Fatalf("%s did not report the replaced staged skill: %+v", candidate.name, rebuilt)
+			}
+			if err := paths.ReleaseStagingSelections(filepath.Dir(filepath.Dir(stage))); err != nil {
+				t.Fatal(err)
+			}
+			fresh, err := paths.StagingRootForMode(fixture, "review")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if repaired, err := os.ReadFile(filepath.Join(fresh, relative)); err != nil || fresh == stage || !bytes.Equal(repaired, originalStage) {
+				t.Fatalf("%s did not publish the verified replacement: %q, %v", candidate.name, repaired, err)
+			}
 			for _, selected := range []struct {
 				name, present, absent string
 			}{

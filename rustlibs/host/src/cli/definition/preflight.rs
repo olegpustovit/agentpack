@@ -501,7 +501,7 @@ fn inspect(roots: &Roots, options: Options<'_>) -> Result<(Value, bool), Failure
         }
     }
     match stage.as_ref().map_err(Clone::clone).and_then(|stage| {
-        package::staged_drift(&mut pm, stage, &state, workspace, mode, options.target)
+        package::staged_drift(&mut pm, stage, &state, root, mode, options.target, true)
     }) {
         Ok(None) => findings.push(staging(
             "STAGING_NOT_RECORDED",

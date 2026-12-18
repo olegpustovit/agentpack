@@ -812,7 +812,7 @@ pub(super) fn sync(
         for pkg in &lock.packages {
             verify(pm, home, pkg)?;
         }
-        verify_staging(pm, home, root, &roots.workspace, mode)?;
+        verify_staging(pm, home, root, mode)?;
         if !quiet {
             println!("Staging checks passed");
         }
@@ -886,12 +886,11 @@ fn verify_staging(
     pm: &mut Handle,
     home: &Path,
     root: &Path,
-    workspace: &Path,
     mode: &str,
 ) -> Result<(), String> {
     let state = super::state_dir(home, root);
     let staging = Staging::read(&state, &super::mode_component(mode))?;
-    let changes = staged_drift(pm, &staging, &state, workspace, mode, "")?.ok_or_else(|| format!("cannot verify staging: no sync by this version of agentpack has recorded what it staged for mode {mode:?}; run \x60agentpack sync\x60 once"))?;
+    let changes = staged_drift(pm, &staging, &state, root, mode, "", true)?.ok_or_else(|| format!("cannot verify staging: no sync by this version of agentpack has recorded what it staged for mode {mode:?}; run \x60agentpack sync\x60 once"))?;
     if changes.is_empty() {
         return Ok(());
     }
@@ -992,20 +991,22 @@ impl Staging {
     }
 }
 
-pub(super) fn staged_drift(
+pub(crate) fn staged_drift(
     pm: &mut Handle,
     staging: &Staging,
     state: &Path,
-    workspace: &Path,
+    definition: &Path,
     mode: &str,
     selected_target: &str,
+    full: bool,
 ) -> Result<Option<Vec<String>>, String> {
     let component = super::mode_component(mode);
     let Some(staged) = staging.manifest()? else {
         return Ok(None);
     };
-    let expected: Value = serde_json::from_str(&staged)
-        .map_err(|error| format!("read staged manifest {}: {error}", staging.record.display()))?;
+    let Ok(expected @ Value::Object(_)) = serde_json::from_str(&staged) else {
+        return Ok(None);
+    };
     let mut roots = Vec::new();
     let mut paths = Vec::new();
     let mut changes = Vec::new();
@@ -1017,7 +1018,7 @@ pub(super) fn staged_drift(
         }
         let path = staging.harness_root(state, &component, target)?;
         if !path.is_dir() {
-            if expected[target]
+            if full && expected[target]
                 .as_object()
                 .is_some_and(|files| !files.is_empty())
             {
@@ -1031,10 +1032,14 @@ pub(super) fn staged_drift(
         roots.push(0);
         paths.push((target, path));
     }
-    let agents = workspace.join(".agents");
+    let agents = definition.join(".agents");
+    let mut inputs = vec![agents.as_os_str().as_encoded_bytes(), &roots];
+    if !full {
+        inputs.push(b"metadata");
+    }
     let (status, [actual]) = pm.invoke(
         ap_abi::OP_PM_STAGED_MANIFEST,
-        &[agents.as_os_str().as_encoded_bytes(), &roots],
+        &inputs,
         32 << 20,
     )?;
     if status != ERR_OK {
@@ -1049,7 +1054,7 @@ pub(super) fn staged_drift(
             if after.is_null() {
                 changes.push(format!("missing   {}", file.display()));
             } else if !(before["project"] == true && after["project"] == true)
-                && ["kind", "size", "digest"]
+                && ["kind", "size", if full { "digest" } else { "mtime" }]
                     .iter()
                     .any(|key| before[*key] != after[*key])
             {
