@@ -178,6 +178,18 @@
   {
     "method": "POST",
     "path": "/api/library/latest",
+    "input": "{\"owner\":\"fixtures\",\"repo\":\"fallback\",\"path\":\"skill\"}",
+    "account": "member",
+    "status": 200,
+    "body": {
+      "commit": "dddddddddddddddddddddddddddddddddddddddd",
+      "current": [],
+      "exact": false
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/library/latest",
     "input": "{\"owner\":\"../unsafe\",\"repo\":\"fixture\"}",
     "account": "member",
     "status": 500,

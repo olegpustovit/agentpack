@@ -15,6 +15,121 @@ use std::{
     },
 };
 
+#[cfg(target_os = "linux")]
+fn app_boot() -> Result<String> {
+    Ok(fs::read_to_string("/proc/sys/kernel/random/boot_id")?
+        .trim()
+        .to_owned())
+}
+
+#[cfg(target_os = "linux")]
+fn app_birth(pid: i32) -> Result<String> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat"))?;
+    let start = stat
+        .rsplit_once(')')
+        .and_then(|(_, s)| s.split_whitespace().nth(19))
+        .ok_or("app birth unavailable")?;
+    Ok(format!("{}:{start}", app_boot()?))
+}
+
+#[cfg(target_os = "macos")]
+fn app_birth(pid: i32) -> Result<String> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+    if unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    } != size
+    {
+        return Err("app birth unavailable".into());
+    }
+    let info = unsafe { info.assume_init() };
+    Ok((info.pbi_start_tvsec * 1_000_000_000 + info.pbi_start_tvusec * 1000).to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn app_rebooted(birth: &str) -> Result<bool> {
+    let (boot, ticks) = birth.split_once(':').ok_or("invalid app birth")?;
+    let _: u64 = ticks.parse()?;
+    Ok(boot != app_boot()?)
+}
+
+#[cfg(target_os = "macos")]
+fn app_rebooted(birth: &str) -> Result<bool> {
+    let started: i64 = birth.parse()?;
+    let mut boot = std::mem::MaybeUninit::<libc::timeval>::uninit();
+    let mut len = std::mem::size_of::<libc::timeval>();
+    let code = unsafe {
+        libc::sysctlbyname(
+            c"kern.boottime".as_ptr(),
+            boot.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if code != 0 || len != std::mem::size_of::<libc::timeval>() {
+        return Err("app boot time unavailable".into());
+    }
+    let boot = unsafe { boot.assume_init() };
+    Ok(started < boot.tv_sec * 1_000_000_000 + i64::from(boot.tv_usec) * 1000)
+}
+
+pub(in crate::gateway) fn recover_app_process(record: &[u8]) -> Result<()> {
+    use nix::{errno::Errno, sys::signal::kill};
+    #[derive(Deserialize)]
+    struct Recorded {
+        #[serde(rename = "PID")]
+        pid: i32,
+        #[serde(rename = "Birth")]
+        birth: String,
+    }
+    let recorded: Recorded = serde_json::from_slice(record)?;
+    if recorded.pid < 2 || recorded.birth.is_empty() {
+        return Err("invalid app process identity".into());
+    }
+    if app_rebooted(&recorded.birth)? {
+        return Ok(());
+    }
+    let pid = Pid::from_raw(recorded.pid);
+    let owned = || -> Result<bool> {
+        match killpg(pid, None) {
+            Err(Errno::ESRCH) => return Ok(false),
+            Err(e) if e != Errno::EPERM => return Err(e.into()),
+            _ => {}
+        }
+        match app_birth(recorded.pid) {
+            Ok(birth) => Ok(birth == recorded.birth),
+            // An exited leader's PID cannot be reused until its surviving group also exits.
+            Err(_) if kill(pid, None) == Err(Errno::ESRCH) => Ok(true),
+            Err(e) => Err(e),
+        }
+    };
+    for (signal, grace) in [(Signal::SIGTERM, 5), (Signal::SIGKILL, 1)] {
+        if !owned()? {
+            return Ok(());
+        }
+        match killpg(pid, signal) {
+            Ok(()) => {}
+            Err(Errno::ESRCH) => return Ok(()),
+            Err(e) => return Err(e.into()),
+        }
+        let deadline = Instant::now() + Duration::from_secs(grace);
+        while Instant::now() < deadline {
+            if !owned()? {
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    Err("app process group is still running".into())
+}
+
 pub fn identity(path: &Path) -> Result<String> {
     let meta = path.metadata()?;
     if !meta.is_dir() {
@@ -132,34 +247,7 @@ impl Pty {
 
     pub fn record_app(&self, dir: &Path) -> Result<()> {
         let pid = self.pid.as_raw();
-        #[cfg(target_os = "linux")]
-        let birth = {
-            let stat = fs::read_to_string(format!("/proc/{pid}/stat"))?;
-            let start = stat
-                .rsplit_once(')')
-                .and_then(|(_, s)| s.split_whitespace().nth(19))
-                .ok_or("app birth unavailable")?;
-            format!(
-                "{}:{start}",
-                fs::read_to_string("/proc/sys/kernel/random/boot_id")?.trim()
-            )
-        };
-        #[cfg(target_os = "macos")]
-        let birth = unsafe {
-            let mut info: libc::proc_bsdinfo = std::mem::zeroed();
-            let size = std::mem::size_of_val(&info) as i32;
-            if libc::proc_pidinfo(
-                pid,
-                libc::PROC_PIDTBSDINFO,
-                0,
-                (&mut info as *mut libc::proc_bsdinfo).cast(),
-                size,
-            ) != size
-            {
-                return Err("app birth unavailable".into());
-            }
-            (info.pbi_start_tvsec * 1_000_000_000 + info.pbi_start_tvusec * 1000).to_string()
-        };
+        let birth = app_birth(pid)?;
         publish_private(
             &dir.join("child.json"),
             json!({"PID":pid,"Birth":birth}).to_string().as_bytes(),

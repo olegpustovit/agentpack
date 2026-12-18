@@ -1,5 +1,5 @@
-use super::{Error, Manifest, ModeSelection, rejected};
-use crate::cli::definition::mcp::{Entry, merge_project};
+use super::{Error, Manifest, Selection, rejected};
+use crate::cli::definition::mcp::{Entry, apply_enabled, authored_entries, manifest_entries};
 use serde::Serialize;
 use serde_json::Value;
 use std::{collections::BTreeMap, fs, path::Path};
@@ -17,18 +17,17 @@ pub(super) fn native_server(entry: &Entry) -> bool {
 
 pub(super) fn finish(
     mut entries: BTreeMap<String, Entry>,
-    workspace: &Path,
+    authored: Option<&Value>,
     manifest: Option<&Manifest>,
-    mode: &ModeSelection<'_>,
+    mode: &Selection,
 ) -> BTreeMap<String, Entry> {
-    merge_project(
-        &mut entries,
-        workspace,
-        manifest
-            .and_then(|m| m.mcp.as_ref())
-            .unwrap_or(&Value::Null),
-    );
-    entries.retain(|name, _| mode.allows("mcp:", name));
+    let project = manifest.and_then(|m| m.mcp.as_ref()).unwrap_or(&Value::Null);
+    manifest_entries(&mut entries, project);
+    if let Some(authored) = authored.filter(|_| mode.authored("mcp.json")) {
+        authored_entries(&mut entries, authored);
+    }
+    apply_enabled(&mut entries, project);
+    entries.retain(|name, _| mode.mcp(name));
     entries
 }
 

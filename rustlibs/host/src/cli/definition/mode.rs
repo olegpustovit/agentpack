@@ -7,13 +7,13 @@ use std::{collections::BTreeMap, fmt::Write};
 
 #[derive(Deserialize)]
 #[serde(default)]
-struct Mode {
-    base: String,
-    enable: Vec<String>,
-    disable: Vec<String>,
+pub(crate) struct ModeDefinition {
+    pub(crate) base: String,
+    pub(crate) enable: Vec<String>,
+    pub(crate) disable: Vec<String>,
 }
 
-impl Default for Mode {
+impl Default for ModeDefinition {
     fn default() -> Self {
         Self {
             base: "all".to_owned(),
@@ -63,7 +63,7 @@ pub(super) fn run(
         "base" if args.len() != 2 => return Err("mode base requires a name and all|none".into()),
         _ => {}
     }
-    let implicit = Mode::default();
+    let implicit = ModeDefinition::default();
     let selected = modes
         .get(name)
         .or_else(|| (name == "default").then_some(&implicit));
@@ -92,7 +92,7 @@ pub(super) fn run(
             if modes.contains_key(canonical) {
                 return Err(format!("mode already exists: {canonical}").into());
             }
-            modes.insert(canonical.to_owned(), Mode::default());
+            modes.insert(canonical.to_owned(), ModeDefinition::default());
         }
         "delete" => {
             if name == "default" {
@@ -163,7 +163,7 @@ fn mode_name(name: &str) -> Result<&str, String> {
     Ok(name)
 }
 
-fn load(project: &Value) -> Result<BTreeMap<String, Mode>, String> {
+fn load(project: &Value) -> Result<BTreeMap<String, ModeDefinition>, String> {
     document::table(&project["modes"])
         .map(|(key, value)| {
             serde_json::from_value(value.clone())
@@ -173,7 +173,7 @@ fn load(project: &Value) -> Result<BTreeMap<String, Mode>, String> {
         .collect()
 }
 
-fn render(modes: &BTreeMap<String, Mode>) -> String {
+fn render(modes: &BTreeMap<String, ModeDefinition>) -> String {
     let mut text = String::new();
     for (name, mode) in modes {
         if !text.is_empty() {
@@ -222,77 +222,141 @@ pub(super) fn remove_dependency(
     document::move_sections(&manifest, "modes", &render(&modes))
 }
 
-fn selector(
-    raw: &str,
-    project: &Value,
-    lock: Option<&Lock>,
-    workspace: &Path,
-    home: &Path,
-) -> Result<String, String> {
-    let value = raw.trim();
-    let (kind, target) = value.split_once(':').unwrap_or(("", ""));
-    let mut target = target.trim();
-    let is_file = |path: &Path| path.symlink_metadata().is_ok_and(|info| !info.is_dir());
-    match kind {
-        "package" | "package-path" => {
-            let (module, rel) = if kind == "package-path" {
-                let (module, path) = target.split_once(':').ok_or_else(|| {
-                    format!(
-                        "mode: invalid selector {value:?}: expected package-path:<module>:<path>"
-                    )
-                })?;
-                (module.trim(), Some(normalize_relative_selector(path)?))
-            } else {
-                (target, None)
-            };
-            if module.is_empty() {
-                return Err("mode: module selector cannot be empty".into());
+pub(crate) enum Selector {
+    Package(String, Option<String>),
+    Mcp(String),
+    Authored(String),
+}
+
+impl Selector {
+    pub(crate) fn parse(raw: &str) -> Result<Self, String> {
+        let raw = raw.trim();
+        let (kind, target) = raw.split_once(':').unwrap_or_default();
+        let target = target.trim();
+        match kind {
+            "package" | "package-path" => {
+                let (module, path) = if kind == "package-path" {
+                    let (module, path) = target.split_once(':').ok_or_else(|| format!(
+                        "mode: invalid selector {raw:?}: expected package-path:<module>:<path>"
+                    ))?;
+                    (module.trim(), Some(normalize_relative_selector(path)?))
+                } else {
+                    (target, None)
+                };
+                if module.is_empty() {
+                    return Err("mode: module selector cannot be empty".into());
+                }
+                Ok(Self::Package(module.into(), path))
             }
-            let pkg = lock.and_then(|lock| lock.packages.iter().find(|p| p.module == module));
+            "mcp" if !target.is_empty() => Ok(Self::Mcp(target.into())),
+            "mcp" => Err(format!("mode: invalid selector {raw:?}: MCP name cannot be empty")),
+            ".agents" => Ok(Self::Authored(normalize_relative_selector(target)?)),
+            _ => Err(format!(
+                "mode: invalid selector {raw:?}: expected package:, package-path:, mcp:, or .agents:"
+            )),
+        }
+    }
+
+    fn canonical(&self) -> String {
+        match self {
+            Self::Package(module, Some(path)) => format!("package-path:{module}:{path}"),
+            Self::Package(module, None) => format!("package:{module}"),
+            Self::Mcp(name) => format!("mcp:{name}"),
+            Self::Authored(path) => format!(".agents:{path}"),
+        }
+    }
+}
+
+pub(crate) struct Selection {
+    all: bool,
+    enabled: Vec<Selector>,
+    disabled: Vec<Selector>,
+}
+
+impl Selection {
+    pub(crate) fn new(mode: Option<&ModeDefinition>) -> Result<Self, String> {
+        let parse = |values: &[String]| values.iter().map(|value| Selector::parse(value)).collect::<Result<Vec<_>, _>>();
+        match mode {
+            Some(mode) => {
+                if !matches!(mode.base.as_str(), "all" | "none") {
+                    return Err("invalid mode base".into());
+                }
+                Ok(Self { all: mode.base == "all", enabled: parse(&mode.enable)?, disabled: parse(&mode.disable)? })
+            }
+            None => Ok(Self { all: true, enabled: Vec::new(), disabled: Vec::new() }),
+        }
+    }
+
+    pub(crate) fn selectors(&self) -> impl Iterator<Item = &Selector> {
+        self.enabled.iter().chain(&self.disabled)
+    }
+
+    fn allows(&self, matches: impl Fn(&Selector) -> Option<usize>) -> bool {
+        let enabled = self.enabled.iter().filter_map(&matches).max();
+        let disabled = self.disabled.iter().filter_map(matches).max();
+        if enabled.is_none() && disabled.is_none() { self.all } else { enabled > disabled }
+    }
+
+    pub(crate) fn package(&self, module: &str, path: &str) -> bool {
+        self.allows(|selector| match selector {
+            Selector::Package(name, None) if name == module => Some(1),
+            Selector::Package(name, Some(prefix)) if name == module => specificity(prefix, path),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn any_package(&self, module: &str) -> bool {
+        self.package(module, "") || self.enabled.iter().any(|selector|
+            matches!(selector, Selector::Package(name, Some(path)) if name == module && self.package(module, path)))
+    }
+
+    pub(crate) fn authored(&self, path: &str) -> bool {
+        self.allows(|selector| match selector {
+            Selector::Authored(prefix) => specificity(prefix, path),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn mcp(&self, name: &str) -> bool {
+        self.allows(|selector| matches!(selector, Selector::Mcp(selected) if selected == name).then_some(1))
+    }
+
+}
+
+fn specificity(prefix: &str, path: &str) -> Option<usize> {
+    (path == prefix || path.strip_prefix(prefix).is_some_and(|tail| tail.starts_with('/')))
+        .then(|| 10 + prefix.split('/').count())
+}
+
+fn selector(raw: &str, project: &Value, lock: Option<&Lock>, workspace: &Path, home: &Path) -> Result<String, String> {
+    let selector = Selector::parse(raw)?;
+    let is_file = |path: &Path| path.symlink_metadata().is_ok_and(|info| !info.is_dir());
+    match &selector {
+        Selector::Package(module, rel) => {
+            let pkg = lock.and_then(|lock| lock.packages.iter().find(|p| p.module == *module));
             if pkg.is_none() && project["dependencies"].get(module).is_none() {
                 return Err(format!("mode: unknown package selector target: {module}"));
             }
             if let Some(rel) = rel {
-                if !pkg.is_some_and(|p| {
-                    super::package::valid_cache_key(&p.cache_key)
-                        && is_file(&home.join("cache").join(&p.cache_key).join(&rel))
-                }) {
-                    return Err(format!(
-                        "mode: unknown package path selector target: {module}:{rel}"
-                    ));
+                if !pkg.is_some_and(|p| super::package::valid_cache_key(&p.cache_key)
+                    && is_file(&home.join("cache").join(&p.cache_key).join(rel))) {
+                    return Err(format!("mode: unknown package path selector target: {module}:{rel}"));
                 }
-                return Ok(format!("{kind}:{module}:{rel}"));
-            }
-            target = module;
-        }
-        "mcp" => {
-            if target.is_empty() {
-                return Err(format!(
-                    "mode: invalid selector {value:?}: MCP name cannot be empty"
-                ));
-            }
-            if project["mcp"]["servers"].get(target).is_none()
-                && !lock.is_some_and(|lock| {
-                    super::mcp::entries(home, workspace, lock, project).contains_key(target)
-                })
-            {
-                return Err(format!("mode: unknown MCP selector target: {target}"));
             }
         }
-        ".agents" => {
-            let rel = normalize_relative_selector(target)?;
-            if !is_file(&workspace.join(".agents").join(&rel)) {
-                return Err(format!("mode: unknown .agents selector target: {rel}"));
+        Selector::Mcp(name) => {
+            if project["mcp"]["servers"].get(name).is_none() && !lock.is_some_and(|lock|
+                super::mcp::entries(home, workspace, lock, project).contains_key(name)) {
+                return Err(format!("mode: unknown MCP selector target: {name}"));
             }
-            return Ok(format!("{kind}:{rel}"));
         }
-        _ => {
-            return Err(format!(
-            "mode: invalid selector {value:?}: expected package:, package-path:, mcp:, or .agents:"
-        ))
+        Selector::Authored(path) => {
+            if !is_file(&workspace.join(".agents").join(path)) {
+                return Err(format!("mode: unknown .agents selector target: {path}"));
+            }
         }
     }
-    Ok(format!("{kind}:{target}"))
+    Ok(selector.canonical())
 }
 
 pub(crate) fn normalize_relative_selector(value: &str) -> Result<String, String> {
@@ -313,4 +377,24 @@ pub(crate) fn normalize_relative_selector(value: &str) -> Result<String, String>
         return Err("mode: selector path cannot be empty".into());
     }
     Ok(parts.join("/"))
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+
+    #[test]
+    fn path_selectors_override_package_defaults_and_ties_disable() {
+        let mode = ModeDefinition {
+            base: "none".into(),
+            enable: vec!["package-path:demo:skills/build/SKILL.md".into(), ".agents:commands/check.md".into(), "mcp:checks".into()],
+            disable: vec!["package:demo".into(), "mcp:checks".into()],
+        };
+        let selected = Selection::new(Some(&mode)).unwrap();
+        assert!(selected.any_package("demo"));
+        assert!(selected.package("demo", "skills/build/SKILL.md"));
+        assert!(!selected.package("demo", "skills/build/bin/run"));
+        assert!(selected.authored("commands/check.md"));
+        assert!(!selected.mcp("checks"));
+    }
 }

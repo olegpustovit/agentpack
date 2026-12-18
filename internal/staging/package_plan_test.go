@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -14,7 +13,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
-func TestPackageListingPlanOrderAndMetadataParity(t *testing.T) {
+func TestPackagePlanRetainsSourceMetadata(t *testing.T) {
 	source := t.TempDir()
 	writeTree(t, source, map[string]string{
 		"skills/demo/SKILL.md": `---
@@ -34,20 +33,15 @@ exit 0
 	}
 	roots := []HarnessRoot{{Target: harness.Codex, Path: t.TempDir()}}
 	const module = "github.com/team/pack"
-	plan := func(backend string) PackageTreePlan {
-		t.Helper()
-		t.Setenv("AGENTPACK_IMPL_PM", backend)
-		got, err := PlanPackageTree(source, module, "", mode.ImplicitEffective(), roots, true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return got
+	plan, err := PlanPackageTree(source, module, "", mode.ImplicitEffective(), roots, true)
+	if err != nil {
+		t.Fatal(err)
 	}
-	got, want := plan(""), plan("go")
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("native and Go plans differ: %+v vs %+v", got, want)
+	want, _, err := paths.TreeMetadata(source)
+	if err != nil || plan.SourceDigest != want {
+		t.Fatalf("source metadata: %q, want %q (%v)", plan.SourceDigest, want, err)
 	}
-	for _, file := range got.Files {
+	for _, file := range plan.Files {
 		if file.SourceRelative == "skills/demo/scripts/run.sh" && file.ExecuteBits != 0 {
 			return
 		}

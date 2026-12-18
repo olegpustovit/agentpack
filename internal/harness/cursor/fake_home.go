@@ -8,6 +8,7 @@ import (
 	"runtime"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/tailscale/hujson"
 )
@@ -116,7 +117,7 @@ func linkOrCopyPresent(source, destination string) error {
 		return nil
 	}
 	if info.IsDir() {
-		return base.CopySelectedEntries(source, destination, entriesIn(source))
+		return native.CopyStageSeed(source, destination, entriesIn(source))
 	}
 	data, err := os.ReadFile(source)
 	if err != nil {

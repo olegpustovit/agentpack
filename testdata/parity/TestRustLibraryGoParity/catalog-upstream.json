@@ -3,36 +3,56 @@
     "Host": "registry.modelcontextprotocol.io",
     "Path": "/v0/servers?limit=100\u0026search=fixture\u0026version=latest",
     "Status": 200,
+    "ContentType": "application/json",
     "Body": "{\"servers\":[{\"server\":{\"name\":\"examples/docs\",\"description\":\"Fixture docs\",\"remotes\":[{\"type\":\"streamable-http\",\"url\":\"https://fixture.invalid/mcp?team=docs\u0026region=local\"}]}},{\"server\":{\"name\":\"examples/unsupported\",\"packages\":[{\"registryType\":\"unsupported\",\"identifier\":\"ignored\",\"transport\":{\"type\":\"stdio\"}}]}}]}"
   },
   {
     "Host": "registry.modelcontextprotocol.io",
     "Path": "/v0/servers?limit=100\u0026version=latest\u0026search=fixture",
     "Status": 200,
+    "ContentType": "application/json",
     "Body": "{\"servers\":[{\"server\":{\"name\":\"examples/docs\",\"description\":\"Fixture docs\",\"remotes\":[{\"type\":\"streamable-http\",\"url\":\"https://fixture.invalid/mcp?team=docs\u0026region=local\"}]}},{\"server\":{\"name\":\"examples/unsupported\",\"packages\":[{\"registryType\":\"unsupported\",\"identifier\":\"ignored\",\"transport\":{\"type\":\"stdio\"}}]}}]}"
   },
   {
     "Host": "api.github.com",
     "Path": "/repos/fixtures/pinned/commits?per_page=1\u0026path=plugins%2Fpinned",
     "Status": 200,
+    "ContentType": "application/json",
     "Body": "[{\"sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"commit\":{\"committer\":{\"date\":\"2025-01-02T03:04:05Z\"}}}]"
   },
   {
     "Host": "api.github.com",
     "Path": "/repos/fixtures/pinned/compare/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa...bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "Status": 200,
+    "ContentType": "application/json",
     "Body": "{\"status\":\"ahead\"}"
   },
   {
     "Host": "registry.modelcontextprotocol.io",
     "Path": "/v0/servers?limit=100\u0026search=offline\u0026version=latest",
     "Status": 503,
+    "ContentType": "application/json",
     "Body": "[]"
+  },
+  {
+    "Host": "api.github.com",
+    "Path": "/repos/fixtures/fallback/commits?per_page=1\u0026path=skill",
+    "Status": 503,
+    "ContentType": "application/json",
+    "Body": "[]"
+  },
+  {
+    "Host": "github.com",
+    "Path": "/fixtures/fallback.git/info/refs?service=git-upload-pack",
+    "Status": 200,
+    "ContentType": "application/x-git-upload-pack-advertisement",
+    "Body": "001e# service=git-upload-pack\n0000004edddddddddddddddddddddddddddddddddddddddd HEAD\u0000symref=HEAD:refs/heads/main\n003ddddddddddddddddddddddddddddddddddddddddd refs/heads/main\n0000"
   },
   {
     "Host": "registry.modelcontextprotocol.io",
     "Path": "/v0/servers?limit=100\u0026version=latest\u0026search=offline",
     "Status": 503,
+    "ContentType": "application/json",
     "Body": "[]"
   }
 ]

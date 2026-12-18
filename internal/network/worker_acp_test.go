@@ -24,7 +24,6 @@ import (
 	"github.com/olegpustovit/agentpack/internal/acp"
 	"github.com/olegpustovit/agentpack/internal/acp/acptest"
 	base "github.com/olegpustovit/agentpack/internal/harness"
-	"github.com/olegpustovit/agentpack/internal/harness/registry"
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/mode"
 	"github.com/olegpustovit/agentpack/internal/paths"
@@ -1363,26 +1362,10 @@ func (a *fakeAntigravityAgent) Prompt(ctx context.Context, req sdkacp.PromptRequ
 	}
 }
 
-func newFakeAntigravitySession(t *testing.T, agent *fakeAntigravityAgent) (*ConversationSession, *acpPrompter) {
+func newFakeAntigravitySession(t *testing.T, agent *fakeAntigravityAgent, canSteer bool) (*ConversationSession, *acpPrompter) {
 	t.Helper()
 	dir := t.TempDir()
-	stub := filepath.Join(dir, "agy")
-	if err := os.WriteFile(stub, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("AGY_PATH", stub)
-	agyHarness, err := registry.ByTarget(base.Agy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	acpLaunch, err := agyHarness.LaunchACP(base.LaunchContext{
-		ProjectRoot:   dir,
-		WorkspaceRoot: dir,
-		Mode:          mode.ImplicitEffective(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	launch := base.ACPLaunch{PromptSteers: func(base.ACPInitializeInfo) bool { return canSteer }}
 	log := acp.NewEventLog(0)
 	prompter := &acpPrompter{log: log, harness: "agy"}
 	broker := prompter.broker()
@@ -1410,7 +1393,7 @@ func newFakeAntigravitySession(t *testing.T, agent *fakeAntigravityAgent) (*Conv
 	conv.agentVersion = setup.InitInfo.AgentVersion
 	conv.agentSessionID = setup.AgentSessionID
 	conv.SetAgentCapabilities(setup.AgentCapabilities)
-	configureACPSteering(conv, prompter, acpLaunch, setup)
+	configureACPSteering(conv, prompter, launch, setup)
 	return conv, prompter
 }
 
@@ -1436,7 +1419,7 @@ func TestAntigravityPromptSteerReachesBlockedTurnWithoutCancel(t *testing.T) {
 				echoSteerLate:           true,
 				steerAnswersImmediately: tc.steerAnswersImmediately,
 			}
-			conv, prompter := newFakeAntigravitySession(t, agent)
+			conv, prompter := newFakeAntigravitySession(t, agent, true)
 			if caps := conv.AgentCapabilitiesView(); caps == nil || !caps.Steering {
 				t.Fatalf("Antigravity 1.5.17 capabilities = %+v, want Steering=true", caps)
 			}
@@ -1533,7 +1516,7 @@ func TestAntigravityPromptSteerIdleAndTurnEndRaces(t *testing.T) {
 			releaseFirst: make(chan struct{}),
 			cancelled:    make(chan struct{}, 1),
 		}
-		conv, prompter := newFakeAntigravitySession(t, agent)
+		conv, prompter := newFakeAntigravitySession(t, agent, true)
 		close(agent.releaseFirst)
 
 		if _, _, err := conv.Submit(t.Context(), acp.PromptInput{QueueID: "idle-steer", Text: "start fresh"}, true); err != nil {
@@ -1571,7 +1554,7 @@ func TestAntigravityPromptSteerIdleAndTurnEndRaces(t *testing.T) {
 			cancelled:       make(chan struct{}, 1),
 			wireTurnEndRace: true,
 		}
-		conv, prompter := newFakeAntigravitySession(t, agent)
+		conv, prompter := newFakeAntigravitySession(t, agent, true)
 
 		if _, _, err := conv.Submit(t.Context(), acp.PromptInput{Text: "first"}, false); err != nil {
 			t.Fatal(err)
@@ -1636,7 +1619,7 @@ func TestAntigravityPromptSteerIdleAndTurnEndRaces(t *testing.T) {
 	})
 }
 
-func TestAntigravityPromptSteerVersionFence(t *testing.T) {
+func TestAntigravityWithoutNativeSteeringCancelsTurn(t *testing.T) {
 	agent := &fakeAntigravityAgent{
 		ReplayAgent:  acptest.NewReplayAgent(nil),
 		agentName:    "Antigravity ACP Server",
@@ -1648,7 +1631,7 @@ func TestAntigravityPromptSteerVersionFence(t *testing.T) {
 		releaseSteer: make(chan struct{}),
 		cancelled:    make(chan struct{}, 1),
 	}
-	conv, _ := newFakeAntigravitySession(t, agent)
+	conv, _ := newFakeAntigravitySession(t, agent, false)
 	if caps := conv.AgentCapabilitiesView(); caps != nil && caps.Steering {
 		t.Fatalf("Antigravity 1.4.12 should not advertise Steering: %+v", caps)
 	}

@@ -110,11 +110,6 @@ impl Library {
         let mut observed = actual.clone();
         let mut wanted: Value =
             serde_json::from_str(&self.expand(&expected.body.to_string(), false)).unwrap();
-        if expected.path.contains("%2Fmove-go") {
-            if let Some(flag) = observed.as_object_mut().unwrap().remove("duplicate_check") {
-                assert_eq!(flag, "incomplete");
-            }
-        }
         if expected.path == "/api/library/catalog?q=offline" {
             for body in [&mut observed, &mut wanted] {
                 let error = &mut body["sources"][1]["error"];
@@ -223,6 +218,9 @@ fn recorded_integration_library_restore() {
     let Some(mut library) = Library::new() else {
         return;
     };
+    if all_harnesses(&library.test.replay.home).is_none() {
+        return;
+    }
     let files = recording::<String>(LIBRARY, "restore_preview/workspace.json");
     let manifest = library.workspace.join("agentpack.toml");
     let lock = library.workspace.join("pack.lock");
@@ -458,6 +456,8 @@ fn recorded_integration_library_go_receipt() {
 }
 
 const MOVE_SKILL: &str = ".agents/skills/build/SKILL.md";
+const MOVE_AGENT: &str = ".agents/agents/team/check-fixture.md";
+const MOVE_COMMAND: &str = ".agents/commands/team/review-fixture.md";
 const MOVE_SCRIPT: &str = ".agents/skills/build/bin/run.sh";
 
 struct ArtifactMove {
@@ -465,6 +465,7 @@ struct ArtifactMove {
     workspace: PathBuf,
     before: String,
     competing: String,
+    legacy: String,
     index: String,
     steps: Vec<Step>,
 }
@@ -486,22 +487,18 @@ impl ArtifactMove {
             &mut library.test.db,
             "UPDATE sessions SET ended_at=1000000000 WHERE id='library-artifacts'",
         );
-        let provider = library.test.root.join("provider");
-        fs::create_dir(&provider).unwrap();
-        fs::write(
-            provider.join("SKILL.md"),
-            b"---\nname: companion\ndescription: Already installed\n---\nBody\n",
-        )
-        .unwrap();
-        library
-            .names
-            .insert("$PROVIDER".into(), provider.to_str().unwrap().into());
+        for (dir, symbol) in [("provider", "$PROVIDER"), ("declared", "$DECLARED")] {
+            unpack(&library.test.root, &recording(LIBRARY, &format!("artifact_move_apply/{dir}.json")));
+            let path = library.test.root.join(dir);
+            library.names.insert(symbol.to_owned(), path.to_str().unwrap().into());
+        }
         library
             .names
             .insert("$CHECKOUT".into(), workspace.to_str().unwrap().into());
         let locks = recording::<String>(LIBRARY, "artifact_move_apply/go/locks.json");
         let before = library.expand(&locks[0], false);
         let competing = library.expand(&locks[1], false);
+        let legacy = library.expand(&locks[2], false);
         fs::write(workspace.join("pack.lock"), &before).unwrap();
         library.git(&workspace, &["add", "."]);
         library.git(&workspace, &["commit", "-qm", "Track skill"]);
@@ -514,6 +511,7 @@ impl ArtifactMove {
             workspace,
             before,
             competing,
+            legacy,
             index,
             steps,
         })
@@ -525,7 +523,7 @@ impl ArtifactMove {
         let extracted = recording::<String>(LIBRARY, "artifact_move_apply/go/extracted.json");
         let directory = &self.workspace;
         let lib = &mut self.library;
-        lib.git(directory, &["rm", "-r", "--", ".agents/skills/build"]);
+        lib.git(directory, &["rm", "-r", "--", ".agents/skills/build", MOVE_AGENT, MOVE_COMMAND]);
         fs::write(
             directory.join("agentpack.toml"),
             lib.expand(&extracted[0], false),
@@ -586,6 +584,10 @@ fn recorded_integration_library_competing_artifact_provider() {
     fixture.library.step(address, &fixture.steps[0]);
     fs::write(fixture.workspace.join("pack.lock"), &fixture.competing).unwrap();
     fixture.library.step(address, &fixture.steps[1]);
+    fixture.library.step(address, &fixture.steps[2]);
+    fs::write(fixture.workspace.join("pack.lock"), &fixture.legacy).unwrap();
+    fixture.library.step(address, &fixture.steps[3]);
+    fixture.library.step(address, &fixture.steps[4]);
     assert!(fixture.workspace.join(MOVE_SKILL).is_file());
     fixture.library.check_budget();
 }
@@ -597,15 +599,30 @@ fn recorded_integration_library_extract_artifact() {
     };
     let (_server, address) = fixture.library.server();
     let library = &mut fixture.library;
-    library.step(address, &fixture.steps[2]);
-    let extracted = library.step(address, &fixture.steps[3]);
-    assert_eq!(library.step(address, &fixture.steps[4]), extracted);
-    assert!(!fixture.workspace.join(MOVE_SKILL).exists());
+    library.step(address, &fixture.steps[5]);
+    let extracted = library.step(address, &fixture.steps[6]);
+    assert_eq!(library.step(address, &fixture.steps[7]), extracted);
+    for path in [MOVE_AGENT, MOVE_COMMAND, MOVE_SKILL, MOVE_SCRIPT] {
+        assert!(!fixture.workspace.join(path).exists(), "extraction retained {path}");
+    }
     assert_eq!(
         library.git(&fixture.workspace, &["diff", "--cached", "--name-status"]),
         format!("D\t{MOVE_SKILL}\nD\t{MOVE_SCRIPT}\nM\tunrelated\n")
     );
+    verify_artifact_stage(library, &fixture.workspace, "extracted");
     library.check_budget();
+}
+
+#[test]
+fn recorded_integration_library_put_back_refuses_unverified_provider() {
+    let Some(mut fixture) = ArtifactMove::new() else { return };
+    fixture.stage_go_extraction();
+    let unverified = recording::<String>(LIBRARY, "artifact_move_apply/go/unverified-installed.json");
+    fs::write(fixture.workspace.join("pack.lock"), fixture.library.expand(&unverified[0], false)).unwrap();
+    let (_server, address) = fixture.library.server();
+    fixture.library.step(address, &fixture.steps[8]);
+    assert!(!fixture.workspace.join(MOVE_SKILL).exists());
+    fixture.library.check_budget();
 }
 
 #[test]
@@ -615,13 +632,13 @@ fn recorded_integration_library_put_back_go_artifact() {
         return;
     };
     let checkout = fixture.workspace.clone();
-    let contents = fs::read(checkout.join(MOVE_SKILL)).unwrap();
+    let contents = [MOVE_SKILL, MOVE_AGENT, MOVE_COMMAND].map(|path| (path, fs::read(checkout.join(path)).unwrap()));
     fixture.stage_go_extraction();
     let (_server, address) = fixture.library.server();
     let library = &mut fixture.library;
-    library.step(address, &fixture.steps[5]);
-    let restored = library.step(address, &fixture.steps[6]);
-    assert_eq!(library.step(address, &fixture.steps[7]), restored);
+    library.step(address, &fixture.steps[9]);
+    let restored = library.step(address, &fixture.steps[10]);
+    assert_eq!(library.step(address, &fixture.steps[11]), restored);
     assert_eq!(
         library.git(&checkout, &["ls-files", "--stage", "-z"]),
         fixture.index
@@ -631,7 +648,9 @@ fn recorded_integration_library_put_back_go_artifact() {
         packages(&fs::read_to_string(checkout.join("pack.lock")).unwrap()),
         packages(&fixture.before)
     );
-    assert_eq!(fs::read(checkout.join(MOVE_SKILL)).unwrap(), contents);
+    for (path, data) in contents {
+        assert_eq!(fs::read(checkout.join(path)).unwrap(), data);
+    }
     assert_eq!(
         fs::metadata(checkout.join(MOVE_SCRIPT))
             .unwrap()
@@ -640,7 +659,52 @@ fn recorded_integration_library_put_back_go_artifact() {
             & 0o777,
         0o755
     );
+    verify_artifact_stage(library, &checkout, "restored");
     library.check_budget();
+}
+
+fn verify_artifact_stage(library: &Library, checkout: &std::path::Path, state: &str) {
+    use sha2::{Digest, Sha256};
+    let key = Sha256::digest(checkout.as_os_str().as_encoded_bytes())[..8]
+        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let modes = library.test.replay.root().join("AGENTPACK_STAGING_ROOT/projects").join(&key).join("modes");
+    let codex = library.test.replay.home.join("projects").join(&key).join("codex-generations");
+    let mut files = BTreeMap::new();
+    for mode in ["default", "review", "minimal"] {
+        let pointer = format!("{mode}.current");
+        let generation = modes.join(fs::read_to_string(modes.join(&pointer)).unwrap().trim());
+        let bundle = generation.join("plugins/agentpack-bundle");
+        let codex_home = std::path::PathBuf::from(fs::read_to_string(codex.join(&pointer)).unwrap().trim());
+        for (path, content) in [
+            (bundle.join("rules/dot-agents--team--style.mdc"), "---\ndescription: Fixture rule\nalwaysApply: false\n---\nUse the fixture.\n"),
+            (bundle.join("CLAUDE.md"), "# Claude fixture\n"),
+            (codex_home.join("AGENTS.md"), "# Codex fixture\n"),
+        ] {
+            let data = fs::read_to_string(&path).unwrap_or_else(|error| {
+                assert_eq!(error.kind(), std::io::ErrorKind::NotFound, "{}", path.display());
+                String::new()
+            });
+            assert_eq!(data == content, mode != "minimal", "{} {mode}", path.display());
+        }
+        let mcp = fs::read_to_string(bundle.join(".mcp.json")).unwrap_or_default();
+        for command in ["/fixture/bin/checks", "/fixture/bin/local-checks"] {
+            assert_eq!(mcp.contains(command), mode != "review", "{mode} {command}");
+        }
+        let inventory: BTreeMap<String, BTreeMap<String, Value>> = serde_json::from_slice(
+            &fs::read(generation.join(".staged.json")).unwrap(),
+        ).unwrap();
+        assert_eq!(inventory["claude"].contains_key("skills/keep/SKILL.md"), mode != "review");
+        assert_eq!(inventory["claude"].contains_key("skills/companion/SKILL.md"), mode == "default");
+        for (target, entries) in inventory {
+            for (file, info) in entries {
+                if file.contains("review-fixture") || file.contains("check-fixture") || file == "skills/build/SKILL.md" {
+                    files.insert(format!("{mode}/{target}/{file}"), format!("{}/{}", info["Digest"].as_str().unwrap(), info["Project"].as_bool().unwrap()));
+                }
+            }
+        }
+    }
+    let expected = recording::<BTreeMap<String, String>>(LIBRARY, &format!("artifact_move_apply/go/stage-{state}.json"));
+    assert_eq!(files, expected[0]);
 }
 
 #[derive(Deserialize)]
@@ -649,15 +713,21 @@ struct CatalogExchange {
     host: String,
     path: String,
     status: u16,
+    #[serde(default = "catalog_json")]
+    content_type: String,
     body: String,
+}
+
+fn catalog_json() -> String {
+    "application/json".into()
 }
 
 #[test]
 fn recorded_integration_library_catalog() {
-    use super::integration_update::{accept, header, provider, response, tunnel};
+    use super::integration_update::{accept, header, provider, tunnel};
     use base64::{Engine, engine::general_purpose::STANDARD};
     use std::{
-        io::BufReader,
+        io::{BufReader, Write},
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
     let Some(mut library) = Library::new() else {
@@ -707,12 +777,12 @@ fn recorded_integration_library_catalog() {
     let fixture_server = std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(2);
         let mut observed = Vec::new();
-        for _ in 0..4 {
+        for _ in 0..6 {
             let socket = accept(&proxy, deadline);
             let (authority, _, mut stream) = tunnel(
                 socket,
                 &tls,
-                &["registry.modelcontextprotocol.io:443", "api.github.com:443"],
+                &["registry.modelcontextprotocol.io:443", "api.github.com:443", "github.com:443"],
             );
             let (line, fields) = header(&mut BufReader::new(&mut stream));
             assert!(line.starts_with("GET "));
@@ -728,15 +798,19 @@ fn recorded_integration_library_catalog() {
             observed.push(path.to_owned());
             let status = match exchange.status {
                 200 => "200 OK",
+                404 => "404 Not Found",
                 503 => "503 Service Unavailable",
                 other => panic!("unexpected recorded HTTP status {other}"),
             };
-            response(stream, status, &exchange.body);
+            write!(stream, "HTTP/1.1 {status}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", exchange.content_type, exchange.body.len(), exchange.body).unwrap();
+            stream.conn.send_close_notify();
+            stream.flush().unwrap();
         }
         observed
     });
     library.phase(address, "catalog");
     let observed = fixture_server.join().unwrap();
+    assert!(observed.iter().any(|path| path.starts_with("/fixtures/fallback.git/info/refs?")));
     assert_eq!(
         observed
             .iter()

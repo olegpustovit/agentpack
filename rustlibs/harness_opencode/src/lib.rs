@@ -19,6 +19,7 @@ const OP_CODE_MODE_TOOLS: u32 = 9;
 const OP_STAGE_COMPANION: u32 = 10;
 const OP_STAGE_MCP: u32 = 11;
 const OP_STAGE_REMOTE_MCP: u32 = 12;
+const OP_STAGE_HOOK: u32 = 13;
 const MCP_TAG: &[u8] = b"mcp\0";
 thread_local! {
     static MCP_CONFIG: Output = const { Output::new() };
@@ -75,10 +76,11 @@ pub unsafe extern "C" fn libap_harness_opencode_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 5;
+    info.abi_minor = 6;
     info.caps = 0b111111
         | (1 << (OP_STAGE_MCP - OP_LAUNCH))
         | (1 << (OP_STAGE_REMOTE_MCP - OP_LAUNCH))
+        | (1 << (OP_STAGE_HOOK - OP_LAUNCH))
         | (1 << (OP_LIMITS - OP_LAUNCH));
     unsafe { out.write(info) };
     ERR_OK
@@ -141,6 +143,7 @@ pub unsafe extern "C" fn libap_harness_opencode_call(
         return ERR_OK;
     }
     let output: &[u8] = match (op, input) {
+        (OP_STAGE_HOOK, [event]) => staging::hook(unsafe { input_bytes(event) }),
         (1, []) => b"OPENCODE_CONFIG_DIR=\0OPENCODE_CONFIG_CONTENT=",
         (2, [major]) if (unsafe { input_bytes(major) }) == b"2" => b"auth\0login",
         (2, [_]) => b"auth\0login\0--provider",
@@ -248,6 +251,7 @@ fn warm_calls_do_not_allocate() {
         (OP_STAGE_COMPANION, &[input(b"config")]),
         (OP_STAGE_COMPANION, &[input(b"instructions")]),
         (OP_STAGE_COMPANION, &[input(b"plugin")]),
+        (OP_STAGE_HOOK, &[input(b"PreToolUse")]),
         (OP_STAGE_MCP, &[input(br#"["tool","arg"]"#), input(br#""/fixture""#), input(b"false"), input(br#"{"FOO":"bar"}"#)]),
         (OP_STAGE_REMOTE_MCP, &[input(br#""http://127.0.0.1:1/mcp""#), input(br#"{"clientId":"fixture"}"#), input(b"true"), input(br#"{"X-Fixture":"bar"}"#)]),
     ] {

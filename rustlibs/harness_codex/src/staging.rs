@@ -4,6 +4,26 @@ use ap_abi::{
 };
 
 pub(super) const TAG: &[u8] = b"config\0";
+
+pub(super) fn hook([executable, event, kind, path]: [&[u8]; 4], bytes: &mut Vec<u8>) -> bool {
+    if [executable, path].into_iter().any(|path| path.is_empty() || path.len() > 4096
+        || path.contains(&0) || std::str::from_utf8(path).is_err())
+        || !matches!(kind, b"command" | b"http" | b"agent" | b"prompt")
+    {
+        return false;
+    }
+    bytes.extend_from_slice(b"plan\0");
+    if matches!(event, b"PreToolUse" | b"PermissionRequest" | b"PostToolUse" | b"PreCompact" | b"PostCompact"
+        | b"UserPromptSubmit" | b"SubagentStart" | b"SubagentStop" | b"Stop" | b"SessionStart" | b"SessionEnd")
+    {
+        ap_abi::output::shell_word(bytes, executable);
+        bytes.extend_from_slice(b" hook-exec ");
+        bytes.extend_from_slice(kind);
+        bytes.extend_from_slice(b" --target codex --spec ");
+        ap_abi::output::shell_word(bytes, path);
+    }
+    true
+}
 thread_local! {
     static CONFIG: Output = const { Output::new() };
 }

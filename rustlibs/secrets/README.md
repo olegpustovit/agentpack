@@ -36,10 +36,9 @@ operation requests the item's password. Go validates the calendar time and
 keeps the existing strict older-than comparison at second precision. A missing
 or invalid modification attribute leaves the item intact.
 
-The operation is optional under ABI v1. A v1 library without the metadata
-capability uses the Go parser, as does a missing library or
-`AGENTPACK_IMPL_SECRETS=go`. These paths share the same timestamp and cleanup
-rules. The operation adds no Keychain writes or mesh records. Claude's normal
+The stale-item check requires a library with the metadata capability. If the
+capability is unavailable, the item stays intact. The operation adds no Keychain
+writes or mesh records. Claude's normal
 login remains in its harness. Cursor's fake-home Keychain links and Codex or
 Antigravity keychain-backed logins remain harness-owned. The bridge does not
 copy those Keychain entries into Vault.

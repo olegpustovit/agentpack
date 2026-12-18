@@ -1,6 +1,6 @@
 use super::{normalize, rename, *};
 use crate::gateway::projects::{checkout, snapshot::Snapshot};
-use std::{fs, io};
+use std::{fs, io, path::PathBuf};
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -68,7 +68,8 @@ pub(in crate::gateway) fn save_agentpack(
     let definition = crate::gateway::projects::packages::definition(home, &directory, &node)?;
     let _guard = checkout::mutation_lock(home, &definition)
         .map_err(|_| (400, "project definition is busy"))?;
-    let captured = capture(g.db, &definition, &node, &input, None)?;
+    let hostname = hostname::get().map_err(|_| UNAVAILABLE)?;
+    let captured = capture(g.db, &definition, &hostname.to_string_lossy(), &input, None)?;
     set_capture(
         home,
         &definition,
@@ -151,9 +152,26 @@ pub(in crate::gateway::projects) fn capture(
             vec![parent.clone()]
         } else {
             if pack.heads.len() > 1 {
-                return Err((400, "resolve the Library heads before capturing the pack"));
+                merge::merge_all_heads(db, &id)?;
+                pack = rename::agentpack(db, &id)?;
             }
-            pack.heads.clone()
+            match pack.heads.as_slice() {
+                [] => pack.revisions.last().cloned().into_iter().collect(),
+                [head] => vec![head.clone()],
+                heads => {
+                    let mut parent: Option<(bool, DateTime<Utc>, String)> = None;
+                    for head in heads {
+                        let revision = revision(db, head)?;
+                        let own = revision.source_node == node && revision.project == project;
+                        if parent.as_ref().is_none_or(|(current_own, created_at, _)| {
+                            (own, revision.created_at) > (*current_own, *created_at)
+                        }) {
+                            parent = Some((own, revision.created_at, revision.id));
+                        }
+                    }
+                    parent.map(|(_, _, id)| id).into_iter().collect()
+                }
+            }
         };
         for head in &pack.heads {
             let known = revision(db, head)?;
@@ -269,10 +287,49 @@ pub(super) fn put_bindings(
     exec(db, &[b"INSERT INTO registry_bindings(revision_id,body) VALUES (?,?) ON CONFLICT(revision_id) DO UPDATE SET body=excluded.body WHERE body<>excluded.body", &text_param(id), &text_param(&body)])
 }
 
-fn set_capture(home: &Path, definition: &Path, id: &str, enabled: bool) -> Result<(), Failure> {
+fn capture_path(home: &Path, definition: &Path) -> PathBuf {
     let hash = crate::gateway::projects::snapshot::sha256(definition.to_string_lossy().as_bytes());
-    let directory = home.join("registry").join("captures");
-    let path = directory.join(format!("{}.json", &hash[..16]));
+    home.join("registry/captures")
+        .join(format!("{}.json", &hash[..16]))
+}
+
+pub(in crate::gateway::projects) fn capture_enabled(
+    db: &mut Handle,
+    home: &Path,
+    definition: &Path,
+    workspace: &Path,
+) -> Result<(), Failure> {
+    #[derive(Deserialize)]
+    struct Setting {
+        agentpack_id: String,
+        enabled: bool,
+    }
+    let bytes = match checkout::metadata(&capture_path(home, definition), 8192) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(UNAVAILABLE),
+    };
+    let setting: Setting = serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE)?;
+    if !setting.enabled || !valid_id(&setting.agentpack_id) {
+        return Err(UNAVAILABLE);
+    }
+    let hostname = hostname::get().map_err(|_| UNAVAILABLE)?;
+    capture(
+        db,
+        definition,
+        &hostname.to_string_lossy(),
+        &Input {
+            directory: workspace.to_string_lossy().into_owned(),
+            agentpack_id: setting.agentpack_id,
+            ..Default::default()
+        },
+        None,
+    )?;
+    Ok(())
+}
+
+fn set_capture(home: &Path, definition: &Path, id: &str, enabled: bool) -> Result<(), Failure> {
+    let path = capture_path(home, definition);
     if !enabled {
         return match fs::remove_file(path) {
             Ok(()) => Ok(()),
@@ -280,7 +337,7 @@ fn set_capture(home: &Path, definition: &Path, id: &str, enabled: bool) -> Resul
             Err(_) => Err(UNAVAILABLE),
         };
     }
-    fs::create_dir_all(&directory).map_err(|_| UNAVAILABLE)?;
+    pack::private_dir(path.parent().ok_or(UNAVAILABLE)?).map_err(|_| UNAVAILABLE)?;
     let bytes = json_string(json!({"agentpack_id": id, "enabled": true}))?;
     lifecycle::publish_private(&path, bytes.as_bytes()).map_err(|_| UNAVAILABLE)
 }

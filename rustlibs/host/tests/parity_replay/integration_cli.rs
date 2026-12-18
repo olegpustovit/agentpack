@@ -579,6 +579,10 @@ fn pack_move(resume_go_journal: bool) {
     .unwrap();
     run_git(&["add", "--", "agentpack.toml", "pack.lock"]);
     run_git(&["commit", "-qm", "Author project pack"]);
+    let unrelated = "staged independently
+";
+    fs::write(checkout.join("unrelated"), unrelated).unwrap();
+    run_git(&["add", "--", "unrelated"]);
     let transactions = cli.replay.home.join("registry/transactions");
     if resume_go_journal {
         let fixture = recording::<Value>(CLI, "pack_moves/move-rust/journal.json");
@@ -607,6 +611,7 @@ fn pack_move(resume_go_journal: bool) {
         assert!(checkout.join(file).is_file());
         assert!(!run_git(&["show", &format!(":{file}")]).is_empty());
     }
+    assert_eq!(run_git(&["show", ":unrelated"]), unrelated);
     assert!(fs::read_dir(transactions).unwrap().all(|entry| {
         entry
             .unwrap()
@@ -1144,4 +1149,42 @@ fn recorded_cli_opencode_stale_native_inputs() {
     assert_eq!(stale.len(), 1);
     assert_eq!(stale[0]["code"], "STAGING_INPUTS_STALE");
     fixture.check();
+}
+
+fn projected_contract(target: &str) {
+    let Some(test) = Cli::new() else { return };
+    for (directory, file) in [(&test.root, "project.json"), (&test.root, "source.json"), (&test.replay.home, "cache.json")] {
+        unpack(directory, &recording(CLI, &format!("projected_artifact_contract/{file}")));
+    }
+    let project = test.root.join("project");
+    let contract = project.join("contract.json");
+    let file = |name| format!("projected_artifact_contract/{target}/{name}.json");
+    fs::write(&contract, &recording::<String>(CLI, &file("contract"))[0]).unwrap();
+    let output = test.command().arg("--workspace").arg(&project)
+        .args(["preflight", "--target", target, "--contract"]).arg(contract).arg("--json")
+        .output().unwrap();
+    let data = String::from_utf8(output.stdout).unwrap().replace(test.root.to_str().unwrap(), "$ROOT");
+    let report: Value = serde_json::from_str(&data).unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stderr)));
+    let artifacts: BTreeMap<_, _> = report["artifacts"].as_array().unwrap().iter()
+        .filter(|item| matches!(item["module"].as_str(), Some("local/fixture" | ".agents")))
+        .map(|item| (item["id"].as_str().unwrap(), item)).collect();
+    let expected = recording::<Value>(CLI, &file("report"));
+    assert_eq!(serde_json::to_value(artifacts).unwrap(), expected[0]["artifacts"]);
+    assert_eq!(report["contract_results"], expected[0]["contract_results"]);
+    assert!(report["contract_results"].as_array().unwrap().iter().all(|result| result["result"] == "satisfied"));
+    test.replay.check_budget(CLI);
+}
+
+macro_rules! projection_cases {
+    ($($name:ident => $target:literal),+ $(,)?) => {$ (#[test] fn $name() { projected_contract($target); })+ };
+}
+
+projection_cases! {
+    recorded_cli_projected_contract_claude => "claude",
+    recorded_cli_projected_contract_codex => "codex",
+    recorded_cli_projected_contract_cursor => "cursor",
+    recorded_cli_projected_contract_agy => "agy",
+    recorded_cli_projected_contract_opencode => "opencode",
+    recorded_cli_projected_contract_omp => "omp",
+    recorded_cli_projected_contract_grok => "grok",
 }

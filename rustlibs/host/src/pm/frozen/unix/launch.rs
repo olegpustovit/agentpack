@@ -147,13 +147,6 @@ pub(in crate::pm::frozen) fn prepare_codex<T>(
         &[],
         verify,
         |root, state, pm, mcp| {
-            super::sync_with_pm(
-                project,
-                workspace,
-                mode,
-                super::super::Output::LaunchOverlay(root, "codex"),
-                pm,
-            )?;
             Ok(render(root, state, pm, mcp)?)
         },
         finish,
@@ -386,7 +379,7 @@ fn prepare_target<T>(
         .map(|bytes| decode_manifest(&mut pm, bytes, project))
         .transpose()?;
     let supports_mcp = true;
-    super::staging_profile(workspace, manifest.as_ref(), &lock, mode, supports_mcp)?;
+    super::staging_profile(workspace, manifest.as_ref(), &lock, mode, supports_mcp, false)?;
     if manifest
         .as_ref()
         .is_some_and(|definition| !definition.dependencies.is_empty())
@@ -402,10 +395,10 @@ fn prepare_target<T>(
         raw_lock = document(&project.join("pack.lock"))?;
         lock = super::read_lock(&mut pm, raw_lock.as_deref())?;
         check_pins(&mut pm, &lock.packages)?;
-        super::staging_profile(workspace, manifest.as_ref(), &lock, mode, supports_mcp)?;
+        super::staging_profile(workspace, manifest.as_ref(), &lock, mode, supports_mcp, false)?;
     }
     let stamp = launch_state::cache_stamp(&cache, &lock.packages)?;
-    let authored = super::authored::Skills::read(&mut pm, workspace)?;
+    let authored = super::authored::Authored::read(&mut pm, workspace)?;
     let reservation = builder.reserve()?;
     let result = (|| {
         let root = &reservation.root;
@@ -418,14 +411,15 @@ fn prepare_target<T>(
         let (bundle, staged) = stage(&bundle, &builder.state, &mut pm, mcp.as_ref())?;
         trees.write()?;
         super::mcp_stage::publish(&connected, &root.join(BUNDLE), target)?;
-        let selected = super::ModeSelection(manifest.as_ref().and_then(|manifest| manifest.modes.get(mode)));
-        if target == "claude" {
-            if let Some(authored) = &authored {
-                authored.write(&bundle, selected, false, &std::collections::BTreeSet::new())?;
-            }
+        let selected = super::Selection::new(manifest.as_ref().and_then(|manifest| manifest.modes.get(mode))).map_err(rejected)?;
+        let ejected_files = std::collections::BTreeSet::new();
+        let guidance = authored.guidance(&selected, &ejected_files)?;
+        if !guidance.is_empty() {
+            return Err(super::unsupported("authored rule guidance requires the full mode publisher"));
         }
+        authored.write(workspace, target, &bundle, false, &selected, &ejected_files)?;
         write_inventory(&mut pm, &project.join(".agents"), root, [(target, bundle.as_path())])?;
-        super::authored::validate(authored.as_ref(), &mut pm, workspace)?;
+        authored.validate(&mut pm, workspace)?;
         if document(&project.join("pack.lock"))? != raw_lock
             || document(&project.join("agentpack.toml"))? != raw_manifest
             || launch_state::cache_stamp(&cache, &lock.packages)? != stamp

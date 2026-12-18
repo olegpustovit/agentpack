@@ -248,10 +248,9 @@ func TestCodeModeProfileJoinsSessionRequests(t *testing.T) {
 	}
 }
 
-func TestRefuseOtherMCPKeepsAgentpack(t *testing.T) {
-	for name, refused := range map[string]bool{"probe__secret_word": true, "agentpack__execute": false, "": false} {
-		if got := refuseOtherMCP(map[string]any{"tool_name": name, "variant": "UseTool"}, nativePlan); got != refused {
-			t.Fatalf("%q refused = %v", name, got)
-		}
+func TestRefuseOtherMCPDeniesWithoutNativePolicy(t *testing.T) {
+	unavailable := func(uint32, ...string) []string { return nil }
+	if !refuseOtherMCP(map[string]any{"tool_name": "agentpack__execute"}, unavailable) {
+		t.Fatal("allowed a permission request without a native policy decision")
 	}
 }

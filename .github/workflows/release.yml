@@ -543,6 +543,7 @@ jobs:
         timeout-minutes: 30
         env:
           LIBRARY: ${{ needs.native-selection.outputs.library }}
+          AGENTPACK_TEST_PM_REQUIRE_CURRENT: '1'
           AGENTPACK_TEST_SECRETS_REQUIRE_CURRENT: '1'
         run: |
           reports=.release-assets/qualification
@@ -557,8 +558,7 @@ jobs:
           ./scripts/qualify-release-lib.sh "$NATIVE_RELEASE_TAG" "$reports" "${assets[0]}" 2>&1 | tee "$reports/run.log"
       - uses: actions/upload-artifact@v4
         if: >-
-          !cancelled() && github.event_name == 'workflow_dispatch' && inputs.mode == 'native-qualification' &&
-          hashFiles('.release-assets/qualification/*') != ''
+          !cancelled() && hashFiles('.release-assets/qualification/*') != ''
         with:
           name: qualification-evidence-${{ matrix.runner }}
           path: .release-assets/qualification/
@@ -591,6 +591,7 @@ jobs:
         shell: bash
         env:
           LIBRARY: ${{ needs.native-selection.outputs.library }}
+          AGENTPACK_TEST_PM_REQUIRE_CURRENT: '1'
           AGENTPACK_TEST_SECRETS_REQUIRE_CURRENT: '1'
         run: |
           mkdir -p .release-assets/qualification
@@ -858,7 +859,7 @@ jobs:
       - name: Compare packaged PM archive operations with Go
         env:
           AGENTPACK_TEST_PACKAGED_PM: ${{ github.workspace }}/smoke
-        run: go test -count=1 -v ./internal/cache -run '^TestInstalledPM012ArchiveParity$'
+        run: go test -count=1 -v ./internal/cache -run '^TestPackagedPMArchive$'
       - name: Require parity on the packaged PM pin
         env:
           AGENTPACK_TEST_PACKAGED_PM: smoke
@@ -871,7 +872,7 @@ jobs:
           name: packaged-pm-evidence-${{ matrix.goos }}-${{ matrix.goarch }}
           path: smoke/pm-qualification/
           if-no-files-found: error
-      - name: Compare packaged PM with the Go fallback
+      - name: Verify installed PM reports expected cache mismatches
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
         run: AGENTPACK_RELEASE_AP="$PWD/smoke/ap" AGENTPACK_TRACE_PM_LOADER=1 go test -count=1 -v ./integration -run '^TestInstalledReleasePMParity$'
       - name: Check that the pinned host excludes the embedded UI

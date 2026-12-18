@@ -2,7 +2,6 @@ package claude
 
 import (
 	"encoding/json"
-	"github.com/olegpustovit/agentpack/internal/native"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -97,15 +96,7 @@ func TestStaleSyncedKeychainEntryIsCleared(t *testing.T) {
 	if got := keychainService("/Users/snowbear/.claude/."); got != "Claude Code-credentials-4996049f" {
 		t.Fatalf("service = %s", got)
 	}
-	// Attribute output of security find-generic-password on macOS 26 (secret not requested).
-	out := []byte("keychain: \"/Users/x/Library/Keychains/login.keychain-db\"\n    \"mdat\"<timedate>=0x32303236313230383031303831345A00  \"20261208010814Z\\000\"\n")
-	modified, ok := (native.SecretCodec{}).KeychainModified(out)
-	if !ok || !modified.Equal(time.Date(2026, 12, 8, 1, 8, 14, 0, time.UTC)) {
-		t.Fatalf("modified = %v %t", modified, ok)
-	}
-	if _, ok := (native.SecretCodec{}).KeychainModified([]byte("no item")); ok {
-		t.Fatal("parsed a missing date")
-	}
+	modified := time.Date(2026, 12, 8, 1, 8, 14, 0, time.UTC)
 	oldModified, oldDelete := keychainItemModified, deleteKeychainItem
 	t.Cleanup(func() { keychainItemModified, deleteKeychainItem = oldModified, oldDelete })
 	var deleted []string

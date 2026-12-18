@@ -1,8 +1,38 @@
 [
   {
+    "path": "move-go/.agents/AGENTS.md",
+    "mode": 384,
+    "body": "# Codex fixture\n"
+  },
+  {
+    "path": "move-go/.agents/CLAUDE.md",
+    "mode": 384,
+    "body": "# Claude fixture\n"
+  },
+  {
+    "path": "move-go/.agents/agents/team/check-fixture.md",
+    "mode": 384,
+    "body": "---\nname: check-fixture\ndescription: Check the fixture\ntools: [Read, Grep]\ndisallowedTools: [Grep]\nmodel: fixture/review\ncolor: blue\n---\n\nCheck it carefully\n"
+  },
+  {
+    "path": "move-go/.agents/commands/team/review-fixture.md",
+    "mode": 384,
+    "body": "---\nname: review-fixture\ndescription: Review the fixture\nallowed-tools: [Read, Grep]\nargument-hint: [path] [--strict]\nmodel: fixture/review\n---\n\nReview it carefully\n"
+  },
+  {
+    "path": "move-go/.agents/mcp.json",
+    "mode": 384,
+    "body": "{\"mcpServers\":{\"local-checks\":{\"command\":\"/fixture/bin/local-checks\"}}}"
+  },
+  {
+    "path": "move-go/.agents/rules/team/style.mdc",
+    "mode": 384,
+    "body": "---\ndescription: Fixture rule\nalwaysApply: false\n---\nUse the fixture.\n"
+  },
+  {
     "path": "move-go/.agents/skills/build/SKILL.md",
     "mode": 384,
-    "body": "---\nname: build\ndescription: Build the fixture\n---\n\n[helper](bin/run.sh)\n"
+    "body": "---\nname: build\ndescription: Build the fixture\nmodel: fixture/review\nallowed-tools: [Read]\n---\n\n[helper](bin/run.sh)\n"
   },
   {
     "path": "move-go/.agents/skills/build/bin/run.sh",
@@ -10,9 +40,14 @@
     "body": "#!/bin/sh\n"
   },
   {
+    "path": "move-go/.agents/skills/keep/SKILL.md",
+    "mode": 384,
+    "body": "# Keep this skill\n"
+  },
+  {
     "path": "move-go/agentpack.toml",
     "mode": 384,
-    "body": "name = 'move-fixture'\n[modes.review]\nbase = 'all'\n"
+    "body": "name = \"move-fixture\"\n[modes.review]\nbase = \"all\"\ndisable = [\".agents:skills/keep/SKILL.md\", \"package-path:companion:SKILL.md\", \"mcp:checks\", \".agents:mcp.json\"]\n[modes.minimal]\nbase = \"none\"\nenable = [\".agents:skills/keep/SKILL.md\", \"mcp:checks\", \"mcp:local-checks\", \".agents:mcp.json\"]\n[mcp.servers.checks]\ncommand = \"/fixture/bin/checks\"\n"
   },
   {
     "path": "move-go/unrelated",

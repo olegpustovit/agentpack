@@ -21,8 +21,19 @@ func TestInstalledReleasePMParity(t *testing.T) {
 		t.Skip("set AGENTPACK_RELEASE_AP to an installed or extracted product binary")
 	}
 	trace := os.Getenv("AGENTPACK_TRACE_PM_LOADER") == "1" // glibc hosts
-	t.Setenv("AGENTPACK_IMPL_PM", "go")                    // Reference digests run in this process.
 	home, project := t.TempDir(), t.TempDir()
+	if installed := os.Getenv("AGENTPACK_TEST_INSTALLED_PM_HOME"); installed != "" {
+		if err := os.CopyFS(filepath.Join(home, "agentpack-libs"), os.DirFS(filepath.Join(installed, "agentpack-libs"))); err != nil {
+			t.Fatal(err)
+		}
+		pin, err := os.ReadFile(filepath.Join(installed, "libs.lock"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, "libs.lock"), pin, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	const commit = "1111111111111111111111111111111111111111"
 	source := githubsource.Source{Owner: "acme", Repo: "parity", Path: "demo"}
 	key := cache.ComputeKey(githubsource.NormalizedIdentity(source, commit))
@@ -40,14 +51,18 @@ func TestInstalledReleasePMParity(t *testing.T) {
 	const good = "---\nname: demo\ndescription: Parity fixture\n---\n"
 	write(skill, good)
 	script := filepath.Join(entry, "run.sh")
-	write(script, "#!/bin/sh\nexit 0\n")
+	const scriptBody = "#!/bin/sh\nexit 0\n"
+	write(script, scriptBody)
 	if err := paths.PackageFileMode(script, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	expected, err := cache.TreeDigest(entry)
-	if err != nil {
-		t.Fatal(err)
+	digest := func(skillBody string, executable bool) string {
+		return cache.TreeFilesDigest([]cache.TreeFile{
+			{Path: "SKILL.md", Data: []byte(skillBody)},
+			{Path: "run.sh", Data: []byte(scriptBody), Executable: executable},
+		})
 	}
+	expected := digest(good, true)
 	lock := lockfile.PackLock{Packages: []lockfile.Package{{
 		Module: "github.com/acme/parity/demo", Kind: lockfile.PackageSkill,
 		URL: "https://github.com/acme/parity", Owner: source.Owner, Repo: source.Repo,
@@ -59,7 +74,7 @@ func TestInstalledReleasePMParity(t *testing.T) {
 	}
 	write(filepath.Join(project, "pack.lock"), string(lockBytes))
 
-	run := func(implementation, flag string, wantFailure bool) string {
+	run := func(flag string, wantFailure bool) string {
 		t.Helper()
 		cmd := exec.CommandContext(t.Context(), binary, "sync", flag)
 		cmd.Dir = project
@@ -67,7 +82,7 @@ func TestInstalledReleasePMParity(t *testing.T) {
 			variable = strings.ToUpper(variable)
 			return strings.HasPrefix(variable, "AGENTPACK_") || strings.HasPrefix(variable, "LD_DEBUG")
 		})
-		cmd.Env = append(cmd.Env, "AGENTPACK_HOME="+home, "AGENTPACK_STAGING_ROOT="+filepath.Join(home, "stage"), "AGENTPACK_IMPL_PM="+implementation)
+		cmd.Env = append(cmd.Env, "AGENTPACK_HOME="+home, "AGENTPACK_STAGING_ROOT="+filepath.Join(home, "stage"))
 		if trace {
 			cmd.Env = append(cmd.Env, "LD_DEBUG=files")
 		}
@@ -75,47 +90,38 @@ func TestInstalledReleasePMParity(t *testing.T) {
 		cmd.Stderr = &stderr
 		stdout, err := cmd.Output()
 		if (err != nil) != wantFailure {
-			t.Fatalf("sync %s (%q): %v\n%s\n%s", flag, implementation, err, stdout, stderr.String())
+			t.Fatalf("sync %s: %v\n%s\n%s", flag, err, stdout, stderr.String())
 		}
 		if trace {
 			loaded := false
 			for _, line := range strings.Split(stderr.String(), "\n") {
 				loaded = loaded || strings.Contains(line, "calling init:") && strings.Contains(line, "/libap_pm.so")
 			}
-			if loaded != (implementation != "go") {
-				t.Fatalf("PM loaded=%t in %q mode, want native only", loaded, implementation)
+			if !loaded {
+				t.Fatal("sync did not load the packaged PM library")
 			}
 		}
 		return stderr.String()
 	}
 
-	// Full sync publishes once. The two verify-only runs then read that same tree.
-	run("", "--quiet", false)
-	run("", "--verify-only", false)
-	run("go", "--verify-only", false)
-	checkMismatch := func() {
+	run("--quiet", false)
+	run("--verify-only", false)
+	checkMismatch := func(actual string) {
 		t.Helper()
-		actual, err := cache.TreeDigest(entry)
-		if err != nil || actual == expected {
-			t.Fatalf("Go digest after change = %q, %v; want mismatch with %q", actual, err, expected)
-		}
-		for _, implementation := range []string{"", "go"} {
-			output := run(implementation, "--verify-only", true)
-			for _, part := range []string{lock.Packages[0].Module, expected, actual} {
-				if !strings.Contains(output, part) {
-					t.Fatalf("cache mismatch is missing %q in %q mode", part, implementation)
-				}
+		output := run("--verify-only", true)
+		for _, part := range []string{lock.Packages[0].Module, expected, actual} {
+			if !strings.Contains(output, part) {
+				t.Fatalf("cache mismatch is missing %q", part)
 			}
 		}
-		t.Logf("PM and Go agreed on the cache mismatch (expected %s, actual %s)", expected, actual)
 	}
 	if err := paths.PackageFileMode(script, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	checkMismatch()
+	checkMismatch(digest(good, false))
 	if err := paths.PackageFileMode(script, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	write(skill, good+"edited\n")
-	checkMismatch()
+	checkMismatch(digest(good+"edited\n", true))
 }

@@ -420,10 +420,11 @@ content_hash = 'sha256-tree-v1:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca
         br#"{"error":"malformedHash","package":0,"module":"demo","value":""}"#
     );
     unsafe { ap_pm_free(refused) };
-    let (status, deferred) = call(b"'lockfile_version' = 3\n");
-    assert_eq!(status, ERR_UNSUPPORTED);
-    assert!(deferred.ptr.is_null());
-    assert_eq!(deferred.len, 0);
+    let (status, decoded) = call(b"'lockfile_version' = 3\n");
+    assert_eq!(status, ERR_OK);
+    let data = unsafe { std::slice::from_raw_parts(decoded.ptr, decoded.len) };
+    assert_eq!(data, br#"{"lockfileVersion":3,"legacyContentHashes":0}"#);
+    unsafe { ap_pm_free(decoded) };
     unsafe { ap_pm_close(handle) };
 }
 

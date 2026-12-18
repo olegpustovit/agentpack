@@ -56,25 +56,28 @@ class NativeReleaseTests(unittest.TestCase):
 
     def test_independent_pin_checks_version_digest_and_active_location(self):
         verify = NATIVE['verified_independent_library']
-        target, tag, body = 'linux/amd64', 'lib/db/v0.1.1', b'independent release bytes'
+        target, body = 'linux/amd64', b'independent release bytes'
         sha = hashlib.sha256(body).hexdigest()
-        manifest = {'abi_major': 1, 'libraries': [{'name': 'db', 'version': '0.1.1', 'sha256': {target: sha}}]}
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / 'release-manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
-            asset = root / 'libap_db-linux_amd64.so'
-            asset.write_bytes(body)
-            self.assertEqual(verify(root, target, tag), asset.resolve())
-            (root / 'libs.lock').write_text(json.dumps({'pins': {'db': manifest}}), encoding='utf-8')
-            installed = root / 'agentpack-libs' / 'db' / '0.1.1' / sha / 'libap_db.so'
-            installed.parent.mkdir(parents=True)
-            installed.write_bytes(body)
-            self.assertEqual(verify(root, target, tag, installed=True), installed.resolve())
-            with self.assertRaisesRegex(ValueError, 'expected independent pin'):
-                verify(root, target, 'lib/db/v0.1.0', installed=True)
-            installed.write_bytes(b'wrong bytes')
-            with self.assertRaisesRegex(ValueError, 'hash mismatch'):
-                verify(root, target, tag, installed=True)
+        for name in ('db', 'pm'):
+            tag = f'lib/{name}/v0.1.1'
+            manifest = {'abi_major': 1, 'libraries': [{'name': name, 'version': '0.1.1', 'sha256': {target: sha}}]}
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / 'release-manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+                asset = root / f'libap_{name}-linux_amd64.so'
+                asset.write_bytes(body)
+                self.assertEqual(verify(root, target, tag), asset.resolve())
+                lock = manifest if name == 'pm' else {'pins': {name: manifest}}
+                (root / 'libs.lock').write_text(json.dumps(lock), encoding='utf-8')
+                installed = root / 'agentpack-libs' / name / '0.1.1' / sha / f'libap_{name}.so'
+                installed.parent.mkdir(parents=True)
+                installed.write_bytes(body)
+                self.assertEqual(verify(root, target, tag, installed=True), installed.resolve())
+                with self.assertRaisesRegex(ValueError, 'expected independent pin'):
+                    verify(root, target, f'lib/{name}/v0.1.0', installed=True)
+                installed.write_bytes(b'wrong bytes')
+                with self.assertRaisesRegex(ValueError, 'hash mismatch'):
+                    verify(root, target, tag, installed=True)
 
     def test_pinned_ui_checks_both_hashes_before_staging(self):
         with tempfile.TemporaryDirectory() as directory:

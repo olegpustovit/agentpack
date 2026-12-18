@@ -1,0 +1,125 @@
+[
+  {
+    "artifacts": {
+      ".agents:agents/team/project-review.md:claude": {
+        "properties": {
+          "output_path": "agents/team/project-review.md",
+          "rendered_digest": "sha256:067972569089c9c0dfe28f308829cdb357cf28bfbb5873660ac13d59a04f25e6",
+          "source_digest": "sha256:067972569089c9c0dfe28f308829cdb357cf28bfbb5873660ac13d59a04f25e6",
+          "source_kind": "agent",
+          "target": "claude"
+        },
+        "output_path": "agents/team/project-review.md",
+        "id": ".agents:agents/team/project-review.md:claude",
+        "kind": "agent",
+        "name": "project-review",
+        "module": ".agents",
+        "winner": "project",
+        "evidence": "generated"
+      },
+      ".agents:commands/project-check.md:claude": {
+        "properties": {
+          "output_path": "commands/project-check.md",
+          "rendered_digest": "sha256:437c3512b4ff88b4a5fd48a7e9051715c441088a55c30be7ad4223f9dfbc981f",
+          "source_digest": "sha256:437c3512b4ff88b4a5fd48a7e9051715c441088a55c30be7ad4223f9dfbc981f",
+          "source_kind": "command",
+          "target": "claude"
+        },
+        "output_path": "commands/project-check.md",
+        "id": ".agents:commands/project-check.md:claude",
+        "kind": "command",
+        "name": "project-check",
+        "module": ".agents",
+        "winner": "project",
+        "evidence": "generated"
+      },
+      ".agents:skills/authored/SKILL.md:claude": {
+        "properties": {
+          "output_path": "skills/authored/SKILL.md",
+          "rendered_digest": "sha256:3d4f024c1e9191e4d576d047c40afb71e227dc5569c18a1312ca73505e7af805",
+          "source_digest": "sha256:3d4f024c1e9191e4d576d047c40afb71e227dc5569c18a1312ca73505e7af805",
+          "source_kind": "skill",
+          "target": "claude"
+        },
+        "output_path": "skills/authored/SKILL.md",
+        "id": ".agents:skills/authored/SKILL.md:claude",
+        "kind": "skill",
+        "name": "authored",
+        "module": ".agents",
+        "winner": "project",
+        "evidence": "generated"
+      },
+      "local/fixture": {
+        "properties": {
+          "source_digest": "sha256-tree-v2:3c1b6ced853304d01ee506d10511b3a3f02f56d8acb789623a09db8313c27130"
+        },
+        "id": "local/fixture",
+        "kind": "plugin",
+        "name": "fixture",
+        "module": "local/fixture",
+        "winner": "package",
+        "evidence": "declared"
+      },
+      "local/fixture:agents/team/review.md": {
+        "properties": {
+          "output_path": "agents/review.md",
+          "rendered_digest": "sha256:dde90c8352c771ae240339c28499f73d747f89e5f8cd530f541e487c200e5461",
+          "source_digest": "sha256:59cbb7458415c8005b228f6e2b2b722a71f4f3b2cb320cf54bf5f7b46a52d2c5",
+          "source_kind": "agent"
+        },
+        "output_path": "agents/review.md",
+        "id": "local/fixture:agents/team/review.md",
+        "kind": "agent",
+        "name": "review",
+        "module": "local/fixture",
+        "winner": "package",
+        "evidence": "generated"
+      },
+      "local/fixture:commands/inspect.md": {
+        "properties": {
+          "output_path": "commands/inspect.md",
+          "rendered_digest": "sha256:c50599833d28d26176eaf02b1f79cf9591785167ce16d701b788e56426a3f730",
+          "source_digest": "sha256:103598955f68ace63b02f5544d516b3ec8922aeac8eb14a17ce4877fbf0f0d2d",
+          "source_kind": "command"
+        },
+        "output_path": "commands/inspect.md",
+        "id": "local/fixture:commands/inspect.md",
+        "kind": "command",
+        "name": "inspect",
+        "module": "local/fixture",
+        "winner": "package",
+        "evidence": "generated"
+      },
+      "local/fixture:rules/scoped.mdc": {
+        "properties": {
+          "output_path": "skills/scoped/SKILL.md",
+          "rendered_digest": "sha256:ece86389270aeea9f77804cdf7cacacca4ddf7a1881acc2f1cb82970d42b1dee",
+          "scope_preserved": false,
+          "source_digest": "sha256:22e6b24519cf13f98a1c73850af6aaa221da811ad338829eee03177d263f422d",
+          "source_kind": "rule"
+        },
+        "output_path": "skills/scoped/SKILL.md",
+        "id": "local/fixture:rules/scoped.mdc",
+        "kind": "skill",
+        "name": "scoped",
+        "module": "local/fixture",
+        "winner": "package",
+        "evidence": "generated"
+      }
+    },
+    "contract_results": [
+      {
+        "requirement_id": "command",
+        "result": "satisfied"
+      },
+      {
+        "requirement_id": "agent",
+        "result": "satisfied"
+      },
+      {
+        "requirement_id": "rule",
+        "result": "satisfied"
+      }
+    ]
+  }
+]

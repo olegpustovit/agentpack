@@ -1,6 +1,13 @@
 use super::*;
 use crate::gateway::projects::{checkout, snapshot::Snapshot};
-use std::time::Duration;
+use std::{
+    net::SocketAddr,
+    sync::{Arc, LazyLock, atomic::AtomicUsize},
+    time::Duration,
+};
+
+const REVIEW_LIMIT: usize = 64 << 20;
+static REVIEWS: LazyLock<Arc<AtomicUsize>> = LazyLock::new(Default::default);
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
@@ -27,43 +34,98 @@ struct Review {
     diff: Option<preview::Diff>,
 }
 
-pub(in crate::gateway) fn draft_state(
-    g: &mut Gateway,
-    request: &mut Request,
-    _: &Call,
-) -> Result<Reply, Failure> {
-    let draft: Draft = read(request)?;
-    super::super::json(local(g, &draft)?)
+pub(in crate::gateway) fn draft_state(g: &mut Gateway, mut request: Request, call: &Call) {
+    let input = match read(&mut request) {
+        Ok(input) => input,
+        Err(failure) => return call.finish(request, Err(failure)),
+    };
+    let home = g.archive.home.to_owned();
+    dispatch(g, request, call, move |_| {
+        local(&home, &input).and_then(super::super::json)
+    });
 }
 
-pub(in crate::gateway) fn review(
-    g: &mut Gateway,
-    _: &mut Request,
-    call: &Call,
-) -> Result<Reply, Failure> {
-    let id = call.param("id")?;
-    if !valid_id(&id) {
-        return Err((400, "invalid draft id"));
-    }
-    let body = scalar(
-        g.db,
-        b"SELECT body FROM registry_drafts WHERE id=?",
-        &[&text_param(&id)],
-    )?
-    .ok_or(MISSING)?;
-    let mut draft = decode(&id, &body)?;
-    if is_local(g.db, &draft.input.node)? {
-        draft.input.node = "local".into();
-    }
-    let result = if draft.input.node == "local" {
-        local(g, &draft)
-    } else {
-        remote(g, &draft)
+pub(in crate::gateway) fn review(g: &mut Gateway, request: Request, call: &Call) {
+    let mut prepare = || -> Result<Draft, Failure> {
+        let id = call.param("id")?;
+        if !valid_id(&id) {
+            return Err((400, "invalid draft id"));
+        }
+        let body = scalar(
+            g.db,
+            b"SELECT body FROM registry_drafts WHERE id=?",
+            &[&text_param(&id)],
+        )?
+        .ok_or(MISSING)?;
+        let mut draft = decode(&id, &body)?;
+        if is_local(g.db, &draft.input.node)? {
+            draft.input.node = "local".into();
+        }
+        Ok(draft)
     };
+    let draft = match prepare() {
+        Ok(draft) => draft,
+        Err(failure) => return call.finish(request, Err(failure)),
+    };
+    if draft.input.node == "local" {
+        let home = g.archive.home.to_owned();
+        return dispatch(g, request, call, move |report| {
+            review_state(draft, |draft| local(&home, draft), report)
+        });
+    }
+    let Some(address) = mesh::resolve(g.db)(&draft.input.node) else {
+        return call.finish(request, response(draft, Ok(State::default())));
+    };
+    let parent = trace_parent(g);
+    dispatch(g, request, call, move |report| {
+        review_state(draft, |draft| remote(address, &parent, draft), report)
+    });
+}
+
+fn dispatch(
+    g: &Gateway,
+    request: Request,
+    call: &Call,
+    run: impl FnOnce(&dyn Fn(&str)) -> Result<Reply, Failure> + Send + 'static,
+) {
+    let Some(slot) = worker_conversation::DispatchSlot::take(&REVIEWS, 8) else {
+        return call.finish(request, Err((503, "Too many active Library draft reviews")));
+    };
+    let trace = Arc::clone(&g.logs.hook.current.borrow());
+    let finish = call.responder();
+    if std::thread::Builder::new()
+        .name("library-draft-review".into())
+        .spawn(move || {
+            let _slot = slot;
+            let report = |message: &str| trace.lock().unwrap().fail(message);
+            let result = run(&report);
+            if let Err((_, message)) = result {
+                report(message);
+            }
+            finish(request, result);
+        })
+        .is_err()
+    {
+        g.logs.hook.fail_msg("Could not start Library draft review");
+    }
+}
+
+fn review_state(
+    draft: Draft,
+    read: impl FnOnce(&Draft) -> Result<State, Failure>,
+    report: &dyn Fn(&str),
+) -> Result<Reply, Failure> {
+    let state = read(&draft);
+    if let Err((_, message)) = state {
+        report(message);
+    }
+    response(draft, state)
+}
+
+fn response(draft: Draft, result: Result<State, Failure>) -> Result<Reply, Failure> {
     let state = match result {
         Ok(state) => state,
         Err((_, message)) => {
-            g.logs.hook.fail_msg(message);
             return super::super::json(Review {
                 draft,
                 ready: false,
@@ -123,13 +185,14 @@ pub(in crate::gateway) fn review(
     super::super::json(review)
 }
 
-fn local(g: &mut Gateway, draft: &Draft) -> Result<State, Failure> {
+fn local(home: &Path, draft: &Draft) -> Result<State, Failure> {
+    let mut db = crate::gateway::sessions::connection().map_err(|_| UNAVAILABLE)?;
     let mut state = State {
         reachable: true,
         ..Default::default()
     };
     let path = Path::new(&draft.input.directory);
-    if !path.is_absolute() || !recent_directory(g.db, path)? {
+    if !path.is_absolute() || !recent_directory(&mut db, path)? {
         return Ok(state);
     }
     let workspace = checkout::canonical(path).map_err(|_| (400, "destination folder changed"))?;
@@ -140,9 +203,8 @@ fn local(g: &mut Gateway, draft: &Draft) -> Result<State, Failure> {
     if state.folder_identity != draft.input.folder_identity {
         return Ok(state);
     }
-    let node = mesh::node_id(g.db)?;
-    let definition =
-        crate::gateway::projects::packages::definition(g.archive.home, &workspace, &node)?;
+    let node = mesh::node_id(&mut db)?;
+    let definition = crate::gateway::projects::packages::definition(home, &workspace, &node)?;
     let snapshot = Snapshot::read(&definition)?;
     let lock = snapshot
         .lock
@@ -165,11 +227,11 @@ fn local(g: &mut Gateway, draft: &Draft) -> Result<State, Failure> {
         );
     }
     state.pins = Some(pins);
-    let packages = packages::list(g.db)?;
+    let packages = packages::list(&mut db)?;
     let mut needed = Vec::new();
     if !draft.input.pack_id.is_empty() {
         let item = &draft.input.revision;
-        match preview::preview(g.db, &draft.input.pack_id, item, &definition) {
+        match preview::preview(&mut db, &draft.input.pack_id, item, &definition) {
             Ok(diff) => state.current_diff = Some(diff),
             Err(MISSING) => {
                 state.needed_holder = draft.input.needed_holder.clone();
@@ -178,7 +240,7 @@ fn local(g: &mut Gateway, draft: &Draft) -> Result<State, Failure> {
             }
             Err(failure) => return Err(failure),
         }
-        let revision = capture::revision(g.db, item)?;
+        let revision = capture::revision(&mut db, item)?;
         needed.extend(
             packages
                 .into_iter()
@@ -221,8 +283,8 @@ fn local(g: &mut Gateway, draft: &Draft) -> Result<State, Failure> {
         {
             continue;
         }
-        let cache = g.archive.home.join("cache").join(&pin.cache_key);
-        if !cache.symlink_metadata().is_ok_and(|info| info.is_dir()) {
+        let cache = home.join("cache").join(&pin.cache_key);
+        if !cache.symlink_metadata().is_ok_and(|info| info.is_dir()) || !bootstrap::intact(&cache) {
             state.missing_objects.push(pin.id);
             state.needed_holder = if pin.source_node.is_empty() {
                 draft.input.needed_holder.clone()
@@ -231,7 +293,7 @@ fn local(g: &mut Gateway, draft: &Draft) -> Result<State, Failure> {
             };
             continue;
         }
-        if !pin.content_hash.is_empty() {
+        if pin.content_hash.starts_with("sha256-tree-v2:") {
             let (status, []) = pm
                 .invoke(
                     ap_abi::OP_PM_CACHE_VERIFY,
@@ -250,16 +312,15 @@ fn local(g: &mut Gateway, draft: &Draft) -> Result<State, Failure> {
     Ok(state)
 }
 
-fn remote(g: &mut Gateway, draft: &Draft) -> Result<State, Failure> {
-    let resolve = mesh::resolve(g.db);
-    let Some(address) = resolve(&draft.input.node) else {
-        return Ok(State::default());
-    };
+fn remote(address: SocketAddr, parent: &str, draft: &Draft) -> Result<State, Failure> {
     let body = json_string(draft)?;
+    if body.len() > REVIEW_LIMIT {
+        return Err((400, "draft review request is too large"));
+    }
     let mut response = lifecycle::local_client(Duration::from_secs(15))
         .post(format!("http://{address}/api/library/draft-state"))
         .header("Content-Type", "application/json")
-        .header("traceparent", trace_parent(g))
+        .header("traceparent", parent)
         .send(body.as_bytes())
         .map_err(|_| (503, "draft machine is unreachable"))?;
     if response.status() != 200 {
@@ -268,7 +329,7 @@ fn remote(g: &mut Gateway, draft: &Draft) -> Result<State, Failure> {
     let data = response
         .body_mut()
         .with_config()
-        .limit(64 << 20)
+        .limit(REVIEW_LIMIT as u64)
         .read_to_vec()
         .map_err(|_| (400, "draft review response is too large"))?;
     serde_json::from_slice(&data).map_err(|_| (503, "draft machine could not review this draft"))
