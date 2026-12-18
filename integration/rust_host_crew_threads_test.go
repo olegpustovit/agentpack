@@ -154,11 +154,15 @@ func TestRustCrewThreadsGoParity(t *testing.T) {
 
 func startCrewThreadParity(t *testing.T, root, goHome, rustHome, host, library string) (network.NodeRecord, network.NodeRecord) {
 	t.Helper()
+	return startCrewThreadParityBinary(t, goHome, rustHome, installBrowserParity(t, root, host, library))
+}
+
+func startCrewThreadParityBinary(t *testing.T, goHome, rustHome, binary string) (network.NodeRecord, network.NodeRecord) {
+	t.Helper()
 	if err := os.Mkdir(rustHome, 0700); err != nil {
 		t.Fatal(err)
 	}
 	copyParityFile(t, filepath.Join(goHome, "state.db"), filepath.Join(rustHome, "state.db"), 0600)
-	binary := installBrowserParity(t, root, host, library)
 
 	// The Go lifecycle subprocess uses a scratch Tailscale socket and only loopback.
 	// Its in-process workers must still be available to later test cleanups.
