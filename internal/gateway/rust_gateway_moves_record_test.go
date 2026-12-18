@@ -23,25 +23,30 @@ import (
 type moveTape struct {
 	mu           sync.Mutex
 	toGo, toRust []goPeerExchange
-	ready        chan struct{}
+	finished     chan struct{}
 }
 
 func (tape *moveTape) peer(t *testing.T) func(http.ResponseWriter, *http.Request, http.Handler) {
-	if os.Getenv("AGENTPACK_RECORD_PARITY") == "" {
-		return nil
-	}
-	tape.ready = make(chan struct{}, 1)
+	recording := os.Getenv("AGENTPACK_RECORD_PARITY") != ""
+	tape.finished = make(chan struct{}, 1)
 	return func(w http.ResponseWriter, r *http.Request, target http.Handler) {
 		if !strings.HasPrefix(r.URL.Path, "/api/mesh/moves") {
 			target.ServeHTTP(w, r)
 			return
 		}
-		x := observeGoPeer(w, r, target)
-		tape.mu.Lock()
-		tape.toGo = append(tape.toGo, x)
-		tape.mu.Unlock()
-		if strings.HasSuffix(r.URL.Path, "/ready") {
-			tape.ready <- struct{}{}
+		if recording {
+			x := observeGoPeer(w, r, target)
+			tape.mu.Lock()
+			tape.toGo = append(tape.toGo, x)
+			tape.mu.Unlock()
+		} else {
+			target.ServeHTTP(w, r)
+		}
+		if strings.HasSuffix(r.URL.Path, "/ready") || strings.HasSuffix(r.URL.Path, "/failed") {
+			select {
+			case tape.finished <- struct{}{}:
+			default:
+			}
 		}
 	}
 }
@@ -70,13 +75,6 @@ func (tape *moveTape) record(t *testing.T, row session.SessionInfo, codes []stri
 	t.Helper()
 	if os.Getenv("AGENTPACK_RECORD_PARITY") == "" {
 		return
-	}
-	if row.NodeID == "rust-node" && row.WorktreeOf != "" {
-		select {
-		case <-tape.ready:
-		case <-time.After(time.Second):
-			t.Fatal("destination did not acknowledge the Go offer")
-		}
 	}
 	tape.mu.Lock()
 	defer tape.mu.Unlock()

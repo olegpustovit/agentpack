@@ -25,7 +25,6 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/cache"
 	"github.com/olegpustovit/agentpack/internal/network"
-	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -231,8 +230,7 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 			"executable": hasScript.Mode()&0111 != 0, "files": concrete, "removed": true, "pin_retained": true}})
 	}
 	runMerge := func(t *testing.T, packID, siblingManifest string, linked bool) {
-		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-		defer cancel()
+		ctx := t.Context()
 		reference, err := registry.New(t.TempDir())
 		if err != nil {
 			t.Fatal(err)
@@ -322,9 +320,21 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 		if response.StatusCode != 200 {
 			t.Fatalf("request Library pull: %d", response.StatusCode)
 		}
+		if restarted != nil {
+			select {
+			case err := <-restarted:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-ctx.Done():
+				t.Fatal("linked Library revision did not request an idle reload")
+			}
+		}
+		publication, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
 		for {
 			var available bool
-			if err := rustNode.store.Reader.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM registry_objects WHERE digest=?)", want.Heads[0]).Scan(&available); err != nil {
+			if err := rustNode.store.Reader.QueryRowContext(publication, "SELECT EXISTS(SELECT 1 FROM registry_objects WHERE digest=?)", want.Heads[0]).Scan(&available); err != nil {
 				t.Fatalf("Rust did not publish the same revision as Go: %v", err)
 			}
 			if available && linked {
@@ -338,22 +348,6 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 				break
 			}
 			runtime.Gosched()
-		}
-		if restarted != nil {
-			select {
-			case err := <-restarted:
-				if err != nil {
-					t.Fatal(err)
-				}
-			case <-ctx.Done():
-				events, err := obs.Query(t.Context(), rustNode.options.Home, obs.Filter{})
-				for _, event := range events {
-					if event.Level == "error" {
-						t.Log(event.Name, event.Attrs)
-					}
-				}
-				t.Fatalf("linked Library revision did not request an idle reload (diagnostics: %v)", err)
-			}
 		}
 		if linked {
 			manifest, err := os.ReadFile(filepath.Join(folded, "agentpack.toml"))
@@ -513,18 +507,24 @@ func recordLinkedPackReload(t *testing.T, gateway *Gateway, folded string) <-cha
 		}
 	}))
 	t.Cleanup(worker.Close)
-	now := time.Now()
-	if err := session.UpsertSession(t.Context(), gateway.store.DB, session.SessionInfo{
-		ID: id, Directory: folded, DefinitionRoot: folded, NodeID: "rust-node", Transport: "acp",
-		Harness: "codex", Mode: "default", StartedAt: now, LastUsed: now,
-	}); err != nil {
-		t.Fatal(err)
-	}
 	dir := filepath.Join(gateway.options.Home, "network", "sessions", id)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
 	if err := network.PublishWorkerEndpoint(dir, network.WorkerRecord{ID: id, Address: worker.Listener.Addr().String(), Secret: token}); err != nil {
+		t.Fatal(err)
+	}
+	folder, err := network.FolderIdentity(folded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if err := session.UpsertSession(t.Context(), gateway.store.DB, session.SessionInfo{
+		ID: id, Directory: folded, DefinitionRoot: folded, FolderID: folder,
+		ProjectKey: "github.com/fixture/linked-pack", Transport: "acp", Harness: "codex",
+		Mode: "default", StartedAt: now, LastUsed: now,
+		StartedBy: &session.Actor{Kind: "browser", User: testBrowserEmail, Incarnation: "mesh-owner"},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	return restarted

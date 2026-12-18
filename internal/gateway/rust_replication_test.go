@@ -287,25 +287,22 @@ func TestRustMoveGoParity(t *testing.T) {
 	if err := goNode.startMove(t.Context(), id, pair.bID, testBrowserEmail); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		row := pair.row(t, id)
-		if row.NodeID == pair.bID {
-			if row.AgentSessionID != "" || row.WorktreeOf == "" || row.FolderID == "" {
-				t.Fatal("incomplete handover")
-			}
-			fileIs(t, filepath.Join(row.Directory, "pending"), "uncommitted")
-			fileIs(t, filepath.Join(row.Directory, ".env"), "included")
-			tape.record(t, row, nil, repo)
-			return
-		}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	select {
+	case <-tape.finished:
+	case <-ctx.Done():
 		codes, last := pair.notices(t, id)
-		// The move can commit between reading the session and reading its notices.
-		if last["code"] == "move_failed" || time.Now().After(deadline) {
-			t.Fatal(codes, last)
-		}
-		runtime.Gosched()
+		t.Fatalf("destination did not finish the move: %v %v", codes, last)
 	}
+	row := pair.row(t, id)
+	if row.NodeID != pair.bID || row.AgentSessionID != "" || row.WorktreeOf == "" || row.FolderID == "" {
+		codes, last := pair.notices(t, id)
+		t.Fatal("incomplete handover", codes, last)
+	}
+	fileIs(t, filepath.Join(row.Directory, "pending"), "uncommitted")
+	fileIs(t, filepath.Join(row.Directory, ".env"), "included")
+	tape.record(t, row, nil, repo)
 }
 
 func TestRustMoveSourceGoParity(t *testing.T)  { rustMoveSource(t, false) }
