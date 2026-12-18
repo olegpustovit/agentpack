@@ -53,6 +53,7 @@ func TestRustClaudeProxyGoParity(t *testing.T) {
 		"[ \"$ANTHROPIC_DEFAULT_OPUS_MODEL\" = existing-model ]\n" +
 		"[ \"$CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY\" = 1 ]\n" +
 		"printf '%s\\n' \"$ANTHROPIC_BASE_URL\"\n" +
+		"curl --noproxy '*' -sf \"$ANTHROPIC_BASE_URL/healthz\" >/dev/null\n" +
 		"status=$(curl --noproxy '*' -s -o /dev/null -w '%{http_code}' \"$ANTHROPIC_BASE_URL/v1/models\")\n" +
 		"[ \"$status\" = 401 ]\n" +
 		"curl --noproxy '*' -sf -H \"Authorization: Bearer $ANTHROPIC_AUTH_TOKEN\" \"$ANTHROPIC_BASE_URL/v1/models\"\n" +
@@ -60,7 +61,14 @@ func TestRustClaudeProxyGoParity(t *testing.T) {
 		"for stream in false true; do\n" +
 		"  curl --noproxy '*' -sf -H \"Authorization: Bearer $ANTHROPIC_AUTH_TOKEN\" -H 'x-claude-code-session-id: fixture-session' " +
 		"-d '{\"model\":\"gpt-5.4-fast\",\"system\":[{\"type\":\"text\",\"text\":\"x-anthropic-billing-header: hidden\"},{\"type\":\"text\",\"text\":\"fixture\"}],\"messages\":[{\"role\":\"user\",\"content\":\"Review fixture\"}],\"stream\":'\"$stream\"'}' \"$ANTHROPIC_BASE_URL/v1/messages\"\n" +
-		"done\n"
+		"done\n" +
+		"curl --noproxy '*' -sf \"$ANTHROPIC_BASE_URL/__agentpack/shutdown\" >/dev/null\n" +
+		"for attempt in 1 2 3 4 5 6 7 8 9 10; do\n" +
+		"  status=0; curl --noproxy '*' -s --max-time 0.1 \"$ANTHROPIC_BASE_URL/health\" >/dev/null || status=$?\n" +
+		"  if [ \"$status\" = 7 ]; then exit 0; fi\n" +
+		"  sleep 0.05\n" +
+		"done\n" +
+		"exit 1\n"
 	if err := os.WriteFile(fake, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}

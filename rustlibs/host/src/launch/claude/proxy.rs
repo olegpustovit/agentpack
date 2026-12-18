@@ -28,7 +28,6 @@ const REQUEST_LIMIT: u64 = 32 << 20;
 pub(super) struct Proxy {
     url: String,
     token: String,
-    server: Arc<Server>,
     stopped: Arc<AtomicBool>,
     accept: Option<JoinHandle<()>>,
 }
@@ -51,10 +50,8 @@ impl Proxy {
             .and_then(|port| port.trim().parse::<i32>().ok())
             .unwrap_or_default();
         let port = u16::try_from(port).map_err(|_| "invalid Claude proxy port")?;
-        let server = Arc::new(
-            Server::http((std::net::Ipv4Addr::LOCALHOST, port))
-                .map_err(|error| format!("bind Claude proxy: {error}"))?,
-        );
+        let server = Server::http((std::net::Ipv4Addr::LOCALHOST, port))
+            .map_err(|error| format!("bind Claude proxy: {error}"))?;
         let addr = server
             .server_addr()
             .to_ip()
@@ -78,12 +75,11 @@ impl Proxy {
             active: AtomicUsize::new(0),
             diagnostics,
         });
-        let listener = server.clone();
         let accept = thread::Builder::new()
             .name("claude-proxy".into())
             .spawn(move || {
                 while !state.stopped.load(Ordering::Acquire) {
-                    match listener.recv_timeout(Duration::from_millis(100)) {
+                    match server.recv_timeout(Duration::from_millis(100)) {
                         Ok(Some(request)) => {
                             if state.active.fetch_add(1, Ordering::AcqRel) >= MAX_IN_FLIGHT {
                                 state.active.fetch_sub(1, Ordering::Release);
@@ -111,7 +107,6 @@ impl Proxy {
         Ok(Self {
             url: format!("http://{addr}"),
             token,
-            server,
             stopped,
             accept: Some(accept),
         })
@@ -142,7 +137,6 @@ impl Proxy {
 impl Drop for Proxy {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::Release);
-        self.server.unblock();
         if let Some(accept) = self.accept.take() {
             let _ = accept.join();
         }
