@@ -192,6 +192,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
             Arc::clone(&stop),
             gateway.logs.hook.logs(),
             gateway.sessions.clone(),
+            Arc::clone(&gateway.credentials.agents.cached),
             gateway.replication.caught_up(),
         );
         gateway.crew_relay = crew_threads::spawn_relay(

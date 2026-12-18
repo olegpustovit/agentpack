@@ -4,6 +4,7 @@ use super::attempt::{Attempt, NO_ATTEMPT};
 use super::*;
 use crate::gateway::crew_tool_auth::Dispatch;
 use crate::state::obs::runtime::Runtime;
+use credentials::agent_login::AgentAccountRow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -59,6 +60,7 @@ pub(super) struct Slot {
     pub(super) account: String,
     pub(super) turn: String,
     pub(super) progress: String,
+    pub(super) skill_saved: bool,
     pub(super) cancel: Arc<AtomicBool>,
 }
 
@@ -110,6 +112,7 @@ pub(in crate::gateway) fn spawn(
     stop: Arc<AtomicBool>,
     logs: Arc<Runtime>,
     sessions: sessions::Sessions,
+    accounts: Arc<Mutex<Vec<AgentAccountRow>>>,
     mut caught_up: impl FnMut(&mut Handle) -> bool + Send + 'static,
 ) -> Dispatcher {
     let (sender, signals) = std::sync::mpsc::sync_channel(1);
@@ -138,6 +141,7 @@ pub(in crate::gateway) fn spawn(
                         home: &home,
                         logs: &logs,
                         sessions: &sessions,
+                        accounts: &accounts,
                         slots: &slots,
                         wake: &wake,
                     };
@@ -187,6 +191,7 @@ struct Turns<'a> {
     home: &'a Path,
     logs: &'a Arc<Runtime>,
     sessions: &'a sessions::Sessions,
+    accounts: &'a Arc<Mutex<Vec<AgentAccountRow>>>,
     slots: &'a Slots,
     wake: &'a Signal,
 }
@@ -239,9 +244,11 @@ impl Turns<'_> {
                 account: p.account.clone(),
                 turn: p.id.clone(),
                 progress: String::new(),
+                skill_saved: false,
                 cancel: Arc::clone(&cancel),
             };
             let thread = p.thread.clone();
+            let accounts = Arc::clone(self.accounts);
             let (home, logs, sessions, slots, wake) = (
                 self.home.to_owned(),
                 Arc::clone(self.logs),
@@ -250,8 +257,16 @@ impl Turns<'_> {
                 self.wake.clone(),
             );
             let runner = move || {
-                if execute(&home, &logs, &sessions, &p, &cancel).is_err() {
+                if execute(&home, &logs, &sessions, &accounts, &p, &cancel).is_err() {
                     replication::failure(&logs, "crew.turn", "commit crew outcome");
+                }
+                let skill_saved = slots
+                    .lock()
+                    .unwrap()
+                    .get(&p.thread)
+                    .is_some_and(|slot| slot.skill_saved);
+                if skill_saved && reload_skills(&home, &logs, &p).is_err() {
+                    replication::failure(&logs, "crew.reload_skills", "list Crew chats");
                 }
                 slots.lock().unwrap().remove(&p.thread);
                 wake.notify();
@@ -278,6 +293,33 @@ fn live(db: &mut Handle, slot: &Slot) -> Result<bool, Failure> {
         AND h.node_id=(SELECT node_id FROM local_node WHERE id=1) AND coalesce(json_extract(h.spec,'$.archived_at'),0)=0
         AND json_type(m.spec,'$.active')='true')", &[&text_param(&slot.account), &text_param(&slot.turn)])
         .map_err(|_| crew_failure())? == Some(1))
+}
+
+fn reload_skills(home: &Path, logs: &Runtime, p: &Pending) -> Result<(), Failure> {
+    let mut db = sessions::connection().map_err(|_| crew_failure())?;
+    let directory = workspace(home, &p.agent)?;
+    let chats = rows(
+        &mut db,
+        "SELECT id FROM sessions WHERE directory=? AND transport='acp' AND crew_link<>''
+        AND ended_at=0 AND archived_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1)
+        AND CASE WHEN json_valid(started_by) THEN json_extract(started_by,'$.incarnation')=? END",
+        &[
+            &text_param(&directory.to_string_lossy()),
+            &text_param(&p.account),
+        ],
+        1,
+        db_string,
+    )?;
+    let op = format!("crew-skill-{}", new_id()?);
+    for chat in chats {
+        if WorkerRecord::load(home, &chat)
+            .and_then(|worker| worker.restart_when_idle(&op))
+            .is_err()
+        {
+            replication::failure(logs, "crew.reload_skills", "restart Crew chat when idle");
+        }
+    }
+    Ok(())
 }
 
 // ClaimCrewTurn's routing: a thread with a running turn is busy, and a turn whose thread was
@@ -321,6 +363,7 @@ fn execute(
     home: &Path,
     logs: &Arc<Runtime>,
     sessions: &sessions::Sessions,
+    accounts: &Mutex<Vec<AgentAccountRow>>,
     p: &Pending,
     cancel: &AtomicBool,
 ) -> Result<(), Failure> {
@@ -332,7 +375,7 @@ fn execute(
             thread(db, &account, &text_param(&p.thread))?,
         ))
     })?;
-    let (harness, model, reason) = pick(&agent, &thread_row);
+    let (harness, model, reason) = pick::harness(&mut db, home, accounts, &agent, &thread_row);
     let mut session = String::new();
     let stop = match harness.as_deref() {
         Err(message) => Stop::Failed(message),
@@ -344,7 +387,7 @@ fn execute(
             p,
             &agent,
             &thread_row,
-            (harness, &model, reason),
+            (harness, &model, &reason),
             cancel,
             &mut session,
         ) {
@@ -384,7 +427,7 @@ fn execute(
     };
     let bare = harness.as_ref().ok().map(|harness| {
         serde_json::to_string(&prompt::Receipt::bare(
-            &p.id, &p.agent, harness, &model, reason,
+            &p.id, &p.agent, harness, &model, &reason,
         ))
         .unwrap_or_default()
     });
@@ -497,28 +540,6 @@ fn prepare(
     }
 }
 
-// PickCrewHarness: the thread's override, then the agent's setting.
-// shortcut: automatic choice by sign-in and limits headroom stays in Go until WP14's limits readers land.
-fn pick(
-    agent: &agents::Agent,
-    thread: &Thread,
-) -> (Result<String, &'static str>, String, &'static str) {
-    let (harness, model, reason) = if !thread.harness.is_empty() {
-        (&thread.harness, &thread.model, "Thread override")
-    } else if !thread.model.is_empty() {
-        (&agent.harness, &thread.model, "Thread override")
-    } else {
-        (&agent.harness, &agent.model, "Agent setting")
-    };
-    let target = match harness.as_str() {
-        "" => Err("no signed-in crew harness has enough capacity on this machine"),
-        "agent" | "cursor-agent" => Ok("cursor".to_owned()),
-        "claude" | "codex" | "opencode" | "cursor" | "grok" | "omp" | "agy" => Ok(harness.clone()),
-        _ => Err("unknown crew harness"),
-    };
-    (target, model.clone(), reason)
-}
-
 // crewChat: the agent's turn chat for this thread, started, resumed or reused.
 fn chat(
     db: &mut Handle,
@@ -615,8 +636,9 @@ fn wait_ready(
             return Err(Stop::Failed("crew chat ended before accepting a prompt"));
         }
         if state != "starting" {
-            return WorkerRecord::load(home, id)
-                .map_err(|_| Stop::Failed("locate crew chat worker"));
+            if let Ok(worker) = WorkerRecord::load(home, id) {
+                return Ok(worker);
+            }
         }
         if Instant::now() >= deadline {
             return Err(Stop::Failed("crew chat did not start"));

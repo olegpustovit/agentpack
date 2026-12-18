@@ -316,7 +316,7 @@ pub(super) fn build(
         ) {
             let shown = build.summary(true);
             let line = context_post(item, Some(&json(&shown)?))?;
-            if active_size + line.len() + 1 <= 4 << 10 {
+            if active_size + line.len() < 4 << 10 {
                 active_size += line.len() + 1;
                 active.push(line);
             }

@@ -193,7 +193,7 @@ pub(super) fn commit(
                 &serde_json::json!({"text": text, "turn_id": attempt.turn}).to_string(),
             )
         };
-        let mut body = encode(&text);
+        let mut body = encode(text);
         if body.len() > MAX_REPLY_BYTES {
             body = encode(&text[..text.floor_char_boundary(10 << 10)]);
         }

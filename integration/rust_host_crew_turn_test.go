@@ -30,6 +30,15 @@ func TestRustCrewTurnGoParity(t *testing.T) {
 		"CODEX_HOME", "CLAUDE_CONFIG_DIR", "GROK_HOME", "OPENCODE_DATA_DIR", "AGENTPACK_HOME"} {
 		t.Setenv(name, filepath.Join(root, "isolated", strings.ToLower(name)))
 	}
+	t.Setenv("CODEX_PATH", os.Args[0]) // Passive availability check; ACP still uses the replay fixture.
+	codexHome := filepath.Join(os.Getenv("HOME"), ".codex")
+	t.Setenv("CODEX_HOME", codexHome)
+	if err := os.MkdirAll(codexHome, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), []byte(`{"OPENAI_API_KEY":"test-only"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	fixture := filepath.Join(root, "replay.jsonl")
 	reply := "{\"seq\":1,\"ts\":1000,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"fixture <reply>\"}}}\n"
 	if err := os.WriteFile(fixture, []byte(reply), 0600); err != nil {
@@ -44,13 +53,14 @@ func TestRustCrewTurnGoParity(t *testing.T) {
 	seedLifecycleState(t, goHome, "fixture-turn-node")
 	store := openCrewThreadStore(t, goHome)
 	for _, query := range []string{
-		`INSERT INTO crew_agents(id,account,created_at,spec) VALUES ('lead','owner-fixture',1700000000000,'{"name":"Lead","harness":"codex","job":"Answer <briefly>","handles":["questions"],"builds":"ask","rev":3}')`,
+		`INSERT INTO crew_agents(id,account,created_at,spec) VALUES ('lead','owner-fixture',1700000000000,'{"name":"Lead","job":"Answer <briefly>","handles":["questions"],"builds":"ask","rev":3}')`,
 		`INSERT INTO crew_threads(id,account,created_at,node_id,spec) VALUES ('turns','owner-fixture',1700000000123,'','{"lead":"lead","title":"Turns","project_key":"example.com/p","rev":1}')`,
 		`INSERT INTO crew_members(thread_id,agent_id,account,spec) VALUES ('turns','lead','owner-fixture','{"active":true,"joined_seq":1,"rev":1}')`,
 		`INSERT INTO crew_items(thread_id,seq,id,account,at,author_kind,kind,body,targets) VALUES ('turns',1,'fixture-earlier','owner-fixture',1700000000456,'owner','message','{"text":"earlier & <context>"}','[]')`,
+		`INSERT INTO limits(node_id,harness,snapshot) VALUES ('fixture-turn-node','codex','{"harness":"codex","windows":[{"used_percent":16}]}')`,
 		`INSERT INTO crew_memories(id,account,scope,scope_id,kind,text,author,valid_from,recorded_at,state) VALUES
-			('fixture-memory','owner-fixture','thread','turns','preference','Use a small sketch','owner',1700000000000,1700000000000,'{"status":"active","pinned":true,"rev":1}'),
-			('private-memory','owner-fixture','agent','other','preference','Other agent private note','owner',1700000000000,1700000000000,'{"status":"active","pinned":true,"rev":1}')`,
+			('fixture-memory','owner-fixture','thread','turns','preference','Use a small sketch','owner',1700000000000,1700000000000,'{"status":"active","pinned":true,"rev":1,"valid_to":0}'),
+			('private-memory','owner-fixture','agent','other','preference','Other agent private note','owner',1700000000000,1700000000000,'{"status":"active","pinned":true,"rev":1,"valid_to":0}')`,
 	} {
 		if _, err := store.DB.Exec(query); err != nil {
 			t.Fatal(err)
@@ -191,7 +201,7 @@ func TestRustCrewTurnGoParity(t *testing.T) {
 	if !strings.Contains(goFirst, "fixture \\u003creply\\u003e") || !strings.Contains(goFirst, `"status": "completed"`) {
 		t.Fatalf("turn did not post the reply: %s", goFirst)
 	}
-	if !strings.Contains(goFirst, "Use a small sketch") || !strings.Contains(goFirst, "fixture-memory") || strings.Contains(goFirst, "Other agent private note") {
+	if !strings.Contains(goFirst, "Use a small sketch") || !strings.Contains(goFirst, "fixture-memory") || !strings.Contains(goFirst, "Codex · 84% left") || strings.Contains(goFirst, "Other agent private note") {
 		t.Fatalf("selection did not keep the expected memory audience: %s", goFirst)
 	}
 	image, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aSyQAAAAASUVORK5CYII=")

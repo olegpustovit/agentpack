@@ -1,7 +1,8 @@
 mod agents;
 pub(in crate::gateway) mod attempt;
-pub(in crate::gateway) mod memory;
 mod builds;
+pub(in crate::gateway) mod memory;
+mod pick;
 mod prompt;
 mod relay;
 mod steer;

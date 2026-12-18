@@ -1,6 +1,6 @@
 pub(crate) mod cli;
 mod local;
-mod machine;
+pub(super) mod machine;
 mod nodes;
 mod proxy;
 mod public;

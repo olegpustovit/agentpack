@@ -11,6 +11,7 @@ enum Effect {
     None,
     Visible,
     Progress(String),
+    Skill,
     Wait,
 }
 
@@ -59,10 +60,10 @@ pub(in crate::gateway) fn mcp_tool(
                 let result = memory::call(db, home, attempt, name, input)?;
                 Ok((
                     result,
-                    if name == "recall" {
-                        Effect::None
-                    } else {
-                        Effect::Visible
+                    match name {
+                        "recall" => Effect::None,
+                        "save_skill" => Effect::Skill,
+                        _ => Effect::Visible,
                     },
                 ))
             }
@@ -143,7 +144,7 @@ fn with_attempt<T>(
             let attempt = Attempt::new(chat, &account, &thread, &agent, &turn, number);
             let trigger = attempt.trigger(db, true)?;
             let (output, effect) = call(db, &attempt, trigger, slot)?;
-            if matches!(effect, Effect::Visible) {
+            if matches!(effect, Effect::Visible | Effect::Skill) {
                 exec(db, &[b"UPDATE crew_turns SET execution=json_set(execution,'$.visible',json('true')) WHERE id=? AND account=? AND thread_id=? AND json_extract(execution,'$.visible') IS NOT 1", &text_param(&turn), &text_param(&account), &text_param(&thread)])?;
             }
             Ok((output, thread, effect))
@@ -152,6 +153,7 @@ fn with_attempt<T>(
             match effect {
                 Effect::Wait => slot.cancel.store(true, Ordering::Release),
                 Effect::Progress(text) => slot.progress = text,
+                Effect::Skill => slot.skill_saved = true,
                 _ => {}
             }
         }

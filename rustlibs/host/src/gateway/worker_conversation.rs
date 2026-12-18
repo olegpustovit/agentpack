@@ -331,6 +331,22 @@ impl WorkerRecord {
         Ok(record)
     }
 
+    pub(super) fn restart_when_idle(&self, operation: &str) -> Result<(), Failure> {
+        lifecycle::local_client(Duration::from_secs(10))
+            .post(format!("http://{}/restart?when=idle", self.address))
+            .header("Authorization", format!("Bearer {}", self.secret))
+            .header("Idempotency-Key", operation)
+            .send_empty()
+            .map_err(|_| RESTART_UNAVAILABLE)
+            .and_then(|response| {
+                if response.status().as_u16() == 200 {
+                    Ok(())
+                } else {
+                    Err(RESTART_UNAVAILABLE)
+                }
+            })
+    }
+
     fn forward(&self, request: Request, action: Action, operation: Option<&str>, body: &[u8]) {
         let reply = self
             .send(action, operation, body)
@@ -550,7 +566,7 @@ pub(super) fn read_private_session_file(
 
 #[cfg(target_os = "linux")]
 fn open_private_session_file(home: &Path, id: &str, name: &str) -> Result<File, Failure> {
-    use rustix::fs::{Mode, OFlags, open, openat};
+    use rustix::fs::{open, openat, Mode, OFlags};
     use std::os::unix::fs::MetadataExt;
 
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;

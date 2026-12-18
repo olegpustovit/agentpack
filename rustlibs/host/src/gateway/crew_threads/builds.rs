@@ -1,5 +1,5 @@
-use super::*;
 use super::attempt::Attempt;
+use super::*;
 use crate::state::obs::runtime::Runtime;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -203,7 +203,7 @@ pub(super) fn answer(
         thread,
         Draft {
             author_kind: "owner",
-            author_id: &account_name,
+            author_id: account_name,
             kind: "answer",
             body: &encode(&serde_json::json!({"value":value}))?,
             to: &[],
