@@ -4,9 +4,11 @@ use super::*;
 use crate::state::obs;
 use std::collections::HashMap;
 use std::io::Write;
-use std::sync::Mutex;
+
+mod peers;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const BUFFER: usize = 64;
@@ -15,9 +17,10 @@ const PING: Duration = Duration::from_secs(25);
 const AUTH_CHECK: Duration = Duration::from_secs(30);
 const MAX_STREAMS: usize = 64;
 
-#[derive(Clone, serde::Serialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Message {
     pub topic: String,
+    #[serde(default)]
     pub node: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tables: Option<Vec<String>>,
@@ -131,10 +134,10 @@ impl Hub {
 
     // listen hears emitted events without starting the pollers.
     pub(super) fn listen(&self) -> Subscription {
-        self.subscribe(Kind::Listen)
+        self.subscribe(Kind::Listen, None)
     }
 
-    fn subscribe(&self, kind: Kind) -> Subscription {
+    fn subscribe(&self, kind: Kind, mesh: Option<&mesh::Sender>) -> Subscription {
         let (send, messages) = mpsc::sync_channel(BUFFER);
         let mut inner = self.inner.lock().unwrap();
         let id = inner.next;
@@ -149,8 +152,9 @@ impl Hub {
             }
         }
         if kind == Kind::Browser {
-            // shortcut: peer event relays and the nodes topic arrive with the Rust mesh relay (WP09).
-            let _ = add_watcher(&mut inner.browsers);
+            if let Some(stop) = add_watcher(&mut inner.browsers) {
+                peers::start(self.clone(), mesh.unwrap().clone(), stop);
+            }
         }
         Subscription {
             hub: self.clone(),
@@ -320,7 +324,7 @@ pub(super) fn serve(g: &mut Gateway, request: Request, call: &Call) {
     let Some(slot) = worker_conversation::DispatchSlot::take(&g.events.streams, MAX_STREAMS) else {
         return call.finish(request, Err((503, "too many streams")));
     };
-    let mut subscription = g.events.subscribe(kind);
+    let mut subscription = g.events.subscribe(kind, Some(&g.mesh.sender));
     subscription.follower = sessions::follow::start(g, call, &request, &subscription);
     let logs = g.logs.hook.logs();
     let spawned = std::thread::Builder::new()
@@ -331,7 +335,7 @@ pub(super) fn serve(g: &mut Gateway, request: Request, call: &Call) {
             stream(request, &subscription, || check.allowed(&mut db, &logs));
         });
     if spawned.is_err() {
-        eprintln!("ap-host: could not start an event stream");
+        g.logs.hook.fail_msg("could not start an event stream");
     }
 }
 
@@ -392,6 +396,7 @@ fn stream(mut request: Request, subscription: &Subscription, mut allowed: impl F
             let _ = wake.try_send(Frame::Closed);
         }
     });
+    let sync = request.url().split('?').next() == Some("/api/sync/events");
     let request_query = request
         .url()
         .split_once('?')
@@ -416,6 +421,16 @@ fn stream(mut request: Request, subscription: &Subscription, mut allowed: impl F
         .is_err()
     {
         return;
+    }
+    if sync {
+        let first = "event: state\ndata: {\"topic\":\"state\"}\n\n";
+        if write!(out, "{:x}\r\n{first}\r\n", first.len())
+            .and_then(|_| out.flush())
+            .is_err()
+        {
+            return;
+        }
+        trace.response_bytes += first.len() as u64;
     }
     let mut ping = Instant::now() + PING;
     let mut auth = Instant::now() + AUTH_CHECK;
@@ -447,7 +462,12 @@ fn stream(mut request: Request, subscription: &Subscription, mut allowed: impl F
                     continue;
                 }
                 format!(
-                    "data: {}\n\n",
+                    "{}data: {}\n\n",
+                    if sync && message.topic == "state" {
+                        "event: state\n"
+                    } else {
+                        ""
+                    },
                     serde_json::to_string(&message).unwrap_or_default()
                 )
             }

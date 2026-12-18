@@ -59,7 +59,7 @@ row; WP15 decides which of them ship.
 | commands | 209 | 151 | 55 | 3 | 0 |
 | routes | 238 | 193 | 43 | 1 | 1 |
 | side-routes | 47 | 43 | 3 | 1 | 0 |
-| tasks | 63 | 50 | 10 | 3 | 0 |
+| tasks | 63 | 52 | 10 | 1 | 0 |
 | tools | 53 | 51 | 2 | 0 | 0 |
 | harness | 83 | 37 | 28 | 18 | 0 |
 | packages | 45 | 7 | 30 | 4 | 4 |
@@ -851,8 +851,8 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `gateway.crew_relay` | done | `rustlibs/host/src/gateway/crew_threads/relay.rs#fn spawn` | `integration/rust_host_crew_relay_test.go#TestRustCrewRelayGoParity`; `integration/rust_host_crew_relay_test.go#TestRustCrewTellGoParity`; `integration/rust_host_crew_tell_wake_test.go#TestRustCrewTellWakeGoParity` | — |
 | `gateway.crew_wakes` | done | `rustlibs/host/src/gateway/crew_threads/wakes.rs#fn spawn_scheduler` | `integration/rust_host_crew_wakes_test.go#TestRustCrewWakeScheduleGoParity`; `integration/rust_host_crew_ci_test.go#TestRustCrewCIWakeGoParity` | — |
 | `gateway.events.*` | partial | `rustlibs/host/src/gateway/events.rs#fn poll` | `integration/rust_host_events_test.go#TestRustEventsGoParity` | WP07 |
-| `gateway.events.nodes` | missing | — | — | WP07 |
-| `gateway.events.peer` | missing | — | — | WP07 |
+| `gateway.events.nodes` | done | `rustlibs/host/src/gateway/events/peers.rs#fn poll` | `internal/gateway/rust_events_parity_test.go#TestRustEventRelayGoParity` | — |
+| `gateway.events.peer` | done | `rustlibs/host/src/gateway/events/peers.rs#fn relay` | `internal/gateway/rust_events_parity_test.go#TestRustEventRelayGoParity` | — |
 | `gateway.folders` | done | `rustlibs/host/src/gateway/sessions/folders.rs#gateway.folders` | `integration/rust_host_sessions_test.go#TestRustSessionLifecycleGoParity` | — |
 | `gateway.follow_conversation` | partial | `rustlibs/host/src/gateway/sessions/follow.rs#fn start` | `integration/rust_host_events_test.go#TestRustEventsGoParity` | WP07 |
 | `gateway.github_login` | done | `rustlibs/host/src/gateway/credentials/git_identities.rs#serve_start_github_login` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |

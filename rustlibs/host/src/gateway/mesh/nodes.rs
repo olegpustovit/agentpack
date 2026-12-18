@@ -95,7 +95,7 @@ fn known(
     status: Option<&Status>,
     mut hits: Hits,
     discovery_failed: bool,
-) -> Result<Reply, Failure> {
+) -> Result<Vec<Node>, Failure> {
     let sql=b"SELECT node_id,name,app_version,schema_version FROM mesh_nodes WHERE node_id<>(SELECT node_id FROM local_node WHERE id=1)";
     bound_rows(db, DB_PREPARE, sql, &[], 4, |r| {
         let id = db_string(r)?;
@@ -157,10 +157,40 @@ fn known(
         }
     }
     nodes.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
+    Ok(nodes)
+}
+
+fn nodes_reply(nodes: Vec<Node>) -> Result<Reply, Failure> {
     Ok(json_response(
         serde_json::to_string(&nodes).map_err(|_| UNAVAILABLE)? + "\n",
     ))
 }
+
+pub(in crate::gateway) fn event_peers(
+    db: &mut Handle,
+) -> Result<(String, Vec<(String, SocketAddr, bool)>), Failure> {
+    let sharing = Sharing::read(db)?;
+    let status = if sharing.enabled {
+        Some(local::snapshot())
+    } else {
+        None
+    };
+    let live = status.as_ref().and_then(|s| s.as_ref().ok());
+    let hits = live.map(|s| probe(s, &sharing)).unwrap_or_default();
+    pair(db, &sharing, &hits)?;
+    let nodes = known(db, live, hits, status.as_ref().is_some_and(|s| s.is_err()))?;
+    let mut peers = Vec::new();
+    for node in &nodes {
+        if let Some(address) = live.and_then(|s| s.target(&sharing, &node.id)) {
+            peers.push((node.id.clone(), address, enrolled(db, &node.id)?));
+        }
+    }
+    Ok((
+        serde_json::to_string(&nodes).map_err(|_| UNAVAILABLE)?,
+        peers,
+    ))
+}
+
 fn map(db: &mut Handle, status: &Status, sharing: &Sharing, hits: &Hits) -> Result<Reply, Failure> {
     let main = obs::runtime::main_node(db).map_err(|_| UNAVAILABLE)?;
     let mut peers = status.peers().collect::<Vec<_>>();
@@ -210,7 +240,7 @@ fn map(db: &mut Handle, status: &Status, sharing: &Sharing, hits: &Hits) -> Resu
 
 pub(in crate::gateway) fn nodes(g: &mut Gateway, request: Request, call: &Call) {
     if call.arg("discover") != Some("1") {
-        let result = known(g.db, g.mesh.snapshot().ok(), Hits::new(), false);
+        let result = known(g.db, g.mesh.snapshot().ok(), Hits::new(), false).and_then(nodes_reply);
         return call.finish(request, result);
     }
     discover(g, request, call, false)
@@ -225,7 +255,10 @@ fn discover(g: &mut Gateway, request: Request, call: &Call, topology: bool) {
             Err(e) => return call.finish(request, Err(e)),
         };
     if !topology && !sharing.enabled {
-        return call.finish(request, known(g.db, None, Hits::new(), false));
+        return call.finish(
+            request,
+            known(g.db, None, Hits::new(), false).and_then(nodes_reply),
+        );
     }
     let sender = g.mesh.sender.clone();
     std::thread::spawn(move || {
@@ -243,6 +276,7 @@ fn discover(g: &mut Gateway, request: Request, call: &Call, topology: bool) {
             } else {
                 pair(g.db, &sharing, &hits)
                     .and_then(|_| known(g.db, status.as_ref().ok(), hits, status.is_err()))
+                    .and_then(nodes_reply)
             };
             let response = result
                 .map(|reply| http::conditional(&request, reply))
