@@ -91,7 +91,15 @@ func TestRustGatewayEntrypointWindowsGoParity(t *testing.T) {
 	if err != nil || status.Claimed || status.Joining {
 		t.Fatalf("unexpected fresh account status: %+v %v", status, err)
 	}
-	if warm, err := exec.CommandContext(ctx, binary, "gateway", "start").CombinedOutput(); err != nil || string(warm) != string(out) {
+	warm, err := exec.CommandContext(ctx, binary, "gateway", "start").CombinedOutput()
+	if err != nil || string(warm) != string(out) {
 		t.Fatalf("warm start changed the gateway origin: %v %q", err, warm)
+	}
+	if goParityFixtureDir(t) != "" {
+		recordGoParity(t, "entrypoint.json", []map[string]any{{
+			"cold":    strings.ReplaceAll(string(out), origin, "$ORIGIN"),
+			"warm":    strings.ReplaceAll(string(warm), origin, "$ORIGIN"),
+			"claimed": status.Claimed, "joining": status.Joining, "pipe_eof": true,
+		}})
 	}
 }

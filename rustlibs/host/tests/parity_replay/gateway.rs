@@ -24,6 +24,9 @@ mod moves;
 mod oauth;
 #[path = "gateway_pin.rs"]
 mod pin;
+#[cfg(windows)]
+#[path = "integration_windows_gateway.rs"]
+mod integration_windows_gateway;
 use pin::pin_home;
 #[cfg(unix)]
 #[path = "gateway_mesh_cases.rs"]
