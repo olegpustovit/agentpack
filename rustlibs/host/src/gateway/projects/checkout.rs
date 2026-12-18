@@ -261,7 +261,7 @@ pub(in crate::gateway) fn key(directory: &Path, node: &str) -> Option<String> {
     None
 }
 
-pub(super) fn state_dir(home: &Path, directory: &Path) -> std::path::PathBuf {
+pub(in crate::gateway) fn state_dir(home: &Path, directory: &Path) -> std::path::PathBuf {
     let digest = Sha256::digest(directory.to_string_lossy().as_bytes());
     let id: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
     home.join("projects").join(id)
@@ -344,7 +344,7 @@ pub(super) fn lock_definition(
     Ok(lock)
 }
 
-pub(super) fn metadata(path: &Path, max: u64) -> io::Result<Vec<u8>> {
+pub(in crate::gateway) fn metadata(path: &Path, max: u64) -> io::Result<Vec<u8>> {
     let info = path.symlink_metadata()?;
     if !info.is_file() || info.len() > max {
         return Err(io::Error::other("invalid project file"));
