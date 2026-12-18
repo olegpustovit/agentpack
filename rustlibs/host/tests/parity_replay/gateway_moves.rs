@@ -188,6 +188,7 @@ fn replay_destination(lane: &str, clone: bool, lfs: bool) {
     command.args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
     let (server, _) = serve(command);
     mesh.ready();
+    let startup = replay.started.elapsed();
     let offer_input = offer.input.replace("$UPSTREAM", upstream);
     let request = peer_http(
         &offer.method,
@@ -196,9 +197,10 @@ fn replay_destination(lane: &str, clone: bool, lfs: bool) {
         &offer_input,
     );
     assert_eq!(request.request(mesh.inbound).status, offer.status);
+    let accepted = replay.started.elapsed();
     receive
         .recv_timeout(Duration::from_secs(2).saturating_sub(replay.started.elapsed()))
-        .unwrap();
+        .unwrap_or_else(|error| panic!("Move did not finish: {error} (mesh ready at {startup:?}, offer accepted at {accepted:?})"));
     drop((server, mesh, peer));
     replay.check_budget(name);
 }
