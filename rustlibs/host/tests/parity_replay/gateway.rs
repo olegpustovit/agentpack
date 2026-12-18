@@ -35,6 +35,15 @@ mod integration_mcp_worker;
 #[path = "integration_checkout.rs"]
 mod integration_checkout;
 #[cfg(unix)]
+#[path = "integration_entrypoint.rs"]
+mod integration_entrypoint;
+#[cfg(unix)]
+#[path = "integration_update.rs"]
+mod integration_update;
+#[cfg(unix)]
+#[path = "integration_push.rs"]
+mod integration_push;
+#[cfg(unix)]
 #[path = "integration_accounts.rs"]
 mod integration_accounts;
 #[cfg(unix)]

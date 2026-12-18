@@ -30,7 +30,7 @@ pub(super) struct Node {
     pub(super) secret: String,
 }
 
-fn node(home: &Path) -> Node {
+pub(super) fn node(home: &Path) -> Node {
     let path = home.join("network/node.json");
     let deadline = Instant::now() + Duration::from_secs(1);
     loop {

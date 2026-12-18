@@ -46,13 +46,14 @@ func TestRustGatewayEntrypointGoParity(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		browser = "open"
 	}
+	const opener = `#!/bin/sh
+printf '%s|%s\n' "$1" "${ENTRYPOINT_FIXTURE_SECRET:+inherited}" > "$ENTRYPOINT_BROWSER"
+printf '%s\n' done > "$ENTRYPOINT_BROWSER_READY"
+`
 	for name, script := range map[string]string{
 		"systemctl": "#!/bin/sh\nexit 1\n",
 		"launchctl": "#!/bin/sh\nexit 1\n",
-		browser: `#!/bin/sh
-printf '%s|%s\n' "$1" "${ENTRYPOINT_FIXTURE_SECRET:+inherited}" > "$ENTRYPOINT_BROWSER"
-printf '%s\n' done > "$ENTRYPOINT_BROWSER_READY"
-`,
+		browser:     opener,
 	} {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(script), 0700); err != nil {
 			t.Fatal(err)
@@ -85,6 +86,7 @@ printf '%s\n' done > "$ENTRYPOINT_BROWSER_READY"
 				cmd.Env = environment()
 				return cmd.CombinedOutput()
 			}
+			observed := map[string]string{"opener": opener}
 			if out, err := run(); err != nil || !strings.Contains(strings.ToLower(string(out)), "usage") {
 				t.Fatalf("bare command without a terminal: %v %s", err, out)
 			}
@@ -95,6 +97,8 @@ printf '%s\n' done > "$ENTRYPOINT_BROWSER_READY"
 			status.Env = environment()
 			if out, err := status.Output(); err == nil || status.ProcessState == nil || status.ProcessState.ExitCode() != 1 || string(out) != "{\"running\":false}\n" {
 				t.Fatalf("missing gateway status: %v %q", err, out)
+			} else {
+				observed["missing"] = string(out)
 			}
 			version, err := run("--version")
 			if err != nil || !strings.HasPrefix(string(version), "agentpack ") || len(strings.Fields(string(version))) != 2 {
@@ -156,6 +160,7 @@ printf '%s\n' done > "$ENTRYPOINT_BROWSER_READY"
 			}
 			origin := "http://" + record.Address
 			claim := "UNCLAIMED: open " + origin + " now\n"
+			observed["claim"] = strings.ReplaceAll(claim, origin, "$ORIGIN")
 			for _, result := range starts {
 				if result.err != nil || string(result.out) != claim {
 					t.Fatalf("cold gateway start: %v %q, want %q", result.err, result.out, claim)
@@ -166,6 +171,8 @@ printf '%s\n' done > "$ENTRYPOINT_BROWSER_READY"
 			}
 			if out, err := run("gateway", "status"); err != nil || string(out) != "[]\n\n"+claim {
 				t.Fatalf("unclaimed gateway status: %v %q", err, out)
+			} else {
+				observed["unclaimed"] = strings.ReplaceAll(string(out), origin, "$ORIGIN")
 			}
 			body, err := gateway.NodeRequest(t.Context(), home, "GET", "/api/identity")
 			var identity struct{ Node struct{ Version string } }
@@ -193,6 +200,8 @@ printf '%s\n' done > "$ENTRYPOINT_BROWSER_READY"
 			}
 			if out := onTerminal(); out != origin+"\n"+claim {
 				t.Fatalf("bare terminal command: %q, wanted origin and claim", out)
+			} else {
+				observed["terminal"] = strings.ReplaceAll(out, origin, "$ORIGIN")
 			}
 			out, err := os.ReadFile(browserLog)
 			first, _, complete := strings.Cut(strings.TrimSuffix(string(out), "\n"), "|")
@@ -246,6 +255,8 @@ printf '%s\n' done > "$ENTRYPOINT_BROWSER_READY"
 			}
 			if out, err := run("gateway", "restart"); err != nil || string(out) != "Gateway restart scheduled\n" {
 				t.Fatalf("schedule gateway restart: %v %q", err, out)
+			} else {
+				observed["restart"] = string(out)
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 			defer cancel()
@@ -259,6 +270,11 @@ printf '%s\n' done > "$ENTRYPOINT_BROWSER_READY"
 			}
 			if out, err := run("gateway", "status"); err != nil || string(out) != "[]\n\n" {
 				t.Fatalf("claimed status after gateway restart: %v %q", err, out)
+			} else {
+				observed["claimed"] = string(out)
+			}
+			if impl.name == "go" {
+				recordGoParity(t, "entrypoint.json", []any{observed})
 			}
 		})
 	}
