@@ -187,6 +187,12 @@ of history. Medians are in milliseconds.
 | `3cc6e48e` (legacy proxy credential import) | 0.169 | 4.449 | 0.113 |
 | `928c9563` (authored commands and agents) | 0.157 | 4.162 | 0.099 |
 | `5dd59419` (authored instructions and native MCP) | 0.151 | 4.917 | 0.107 |
+| `e348a86a` (artifact publication merge and PM 0.1.8) | 0.110 | 4.791 | 0.109 |
+
+The `e348a86a` run used the same five batches of 40 on the Linux ARM64 Colima VM.
+Its samples in ns/op were 351919, 110061, 80015, 101456, 122141 for materialization,
+5282910, 4692603, 4790952, 4934122, 4592771 for cold setup, and 114878,
+108445, 109040, 110912, 105633 for warm setup.
 
 From `rustlibs/`, cross-build the pinned libraries and the host test binary.
 Use the executable for the `ap-host` test target from Cargo's JSON output.
