@@ -16,7 +16,8 @@ import (
 	"github.com/olegpustovit/agentpack/internal/native"
 )
 
-func TestNativePlansMatchGo(t *testing.T) {
+func loadTestCursorPlan(t *testing.T) (planCall, string) {
+	t.Helper()
 	path := os.Getenv("AGENTPACK_TEST_CURSOR_LIBRARY")
 	if path == "" {
 		cargo, err := exec.LookPath("cargo")
@@ -43,6 +44,11 @@ func TestNativePlansMatchGo(t *testing.T) {
 		t.Fatalf("could not load Cursor dylib at %s", path)
 	}
 	t.Cleanup(unload)
+	return call, path
+}
+
+func TestNativePlansMatchGo(t *testing.T) {
+	call, path := loadTestCursorPlan(t)
 	t.Run("staged_bundle", func(t *testing.T) {
 		t.Setenv("AGENTPACK_IMPL_HARNESS_CURSOR", "go")
 		root := t.TempDir()
