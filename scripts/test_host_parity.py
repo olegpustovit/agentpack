@@ -67,6 +67,19 @@ class HostParityTest(unittest.TestCase):
                 path.write_text(text)
             self.assertEqual(parity.replay_coverage(root), (2, 4, ["TestRustThreeGoParity", "TestRustTwoGoParity"], ["TestRustRemovedGoParity"]))
 
+    def test_cutover_rejects_the_windows_dispatch_stub_with_closed_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            launch = root / 'rustlibs/host/src/launch/mod.rs'
+            launch.parent.mkdir(parents=True)
+            launch.write_text('Err("frozen launcher staging is unavailable on Windows")')
+            rows = {"commands": {"ap grok": ["done", "rust", "proof", "—"]}}
+            self.assertEqual(parity.cutover_errors(rows, root), [
+                'Windows frozen staging and launcher dispatch are unavailable',
+            ])
+            launch.write_text('grok::run(launch)')
+            self.assertEqual(parity.cutover_errors(rows, root), [])
+
     def test_frozen_inventory_keeps_the_go_reference_after_source_removal(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

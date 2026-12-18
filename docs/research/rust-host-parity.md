@@ -457,7 +457,8 @@ recorded and has a replay.
 The staged cutover uses `testdata/parity/inventory.json` for the Go reference and historical
 proof links. While the final Go source is available, regenerate the inventory and run
 `scripts/host-parity.py --freeze`. After source removal, `scripts/host-parity.py --cutover` gates
-the product release on closed inventory rows and complete replay coverage. For the
+the product release on closed inventory rows and complete replay coverage. It also checks
+that the Windows launcher dispatch no longer reports frozen staging as unavailable. For the
 notarized snapshot, dispatch `host-snapshot` with `sign_snapshot=true` and the successful
 Rust candidate run ID in `rust_candidate_run_id`. The snapshot reuses the already qualified
 archives and starts the universal bundled host in a temporary home.

@@ -566,4 +566,6 @@ check passed. The fixture uses synthetic sign-ins and an empty archive.
 The release gate includes dev2 checkpoint `853804eb` and the rolling-upgrade proof
 from `84e3ed14`. It checks 738 entries and flags 144 missing or partial rows. The
 frozen inventory has 102 replays for 118 Go scenarios. The product-tag release path
-stays gated on inventory closure and full replay coverage.
+stays gated on inventory closure, full replay coverage and the Windows frozen staging
+port. The current Windows launcher dispatch returns an unsupported error and the
+cutover gate reports that blocker independently of the Unix launcher rows.

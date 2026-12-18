@@ -193,6 +193,15 @@ def check_replay_coverage():
         sys.exit(1)
 
 
+def cutover_errors(rows, root):
+    errors = [f"{name} {item}: {row[0]}" for name, section in rows.items()
+              for item, row in section.items() if row[0] in ('missing', 'partial')]
+    dispatch = root / 'rustlibs/host/src/launch/mod.rs'
+    if 'frozen launcher staging is unavailable on Windows' in dispatch.read_text():
+        errors.append('Windows frozen staging and launcher dispatch are unavailable')
+    return errors
+
+
 def main():
     if sys.argv[1:] == ["--replays"]:
         check_replay_coverage()
@@ -216,8 +225,7 @@ def main():
     historical = snapshot['go_refs'] if snapshot else ()
     errors = check(rendered, rows, set(lines("rustlibs/host/tests/routes.txt")), historical)
     if cutover:
-        errors += [f"{name} {item}: {row[0]}" for name, section in rows.items()
-                   for item, row in section.items() if row[0] in ('missing', 'partial')]
+        errors += cutover_errors(rows, ROOT)
         if not errors:
             check_replay_coverage()
     if freeze and not errors:
