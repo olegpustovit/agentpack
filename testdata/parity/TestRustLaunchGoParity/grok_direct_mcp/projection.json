@@ -1,7 +1,7 @@
 [
   {
-    "code": "{\"grok\":{\"fixture\":{\"command\":\"tool\",\"args\":[\"\\u003cvalue\\u003e\"],\"env\":{\"EXAMPLE\":\"\\u003cfixture\\u003e\"},\"cwd\":\"/fixture\"},\"remote\":{\"url\":\"http://127.0.0.1:1/sse\",\"sse\":true,\"headers\":{\"X-Fixture\":\"\\u003cfixture\\u003e\"}}}}",
+    "code": "{\"grok\":{\"combined\":{\"command\":\"fixture-combined\"},\"fixture\":{\"command\":\"tool\",\"args\":[\"\\u003cvalue\\u003e\"],\"env\":{\"EXAMPLE\":\"\\u003cfixture\\u003e\"},\"cwd\":\"/fixture\"},\"remote\":{\"url\":\"http://127.0.0.1:1/sse\",\"sse\":true,\"headers\":{\"X-Fixture\":\"\\u003cfixture\\u003e\"}}}}",
     "config": ".mcp.json",
-    "native": "[mcp_servers]\n[mcp_servers.disabled]\ncommand = 'disabled-tool'\nenabled = false\n\n[mcp_servers.fixture]\nargs = ['\u003cvalue\u003e']\ncommand = 'tool'\n\n[mcp_servers.fixture.env]\nEXAMPLE = '\u003cfixture\u003e'\n\n[mcp_servers.oauth]\nurl = 'http://127.0.0.1:1/mcp'\n\n[mcp_servers.offline]\nenabled = false\nurl = 'http://127.0.0.1:1/disabled'\n\n[mcp_servers.remote]\nurl = 'http://127.0.0.1:1/sse'\n\n[mcp_servers.remote.headers]\nX-Fixture = '\u003cfixture\u003e'\n\n[plugins]\nenabled = ['agentpack-bundle']\n"
+    "native": "[mcp_servers]\n[mcp_servers.combined]\ncommand = 'fixture-combined'\n\n[mcp_servers.disabled]\ncommand = 'disabled-tool'\nenabled = false\n\n[mcp_servers.fixture]\nargs = ['\u003cvalue\u003e']\ncommand = 'tool'\n\n[mcp_servers.fixture.env]\nEXAMPLE = '\u003cfixture\u003e'\n\n[mcp_servers.oauth]\nurl = 'http://127.0.0.1:1/mcp'\n\n[mcp_servers.offline]\nenabled = false\nurl = 'http://127.0.0.1:1/disabled'\n\n[mcp_servers.remote]\nurl = 'http://127.0.0.1:1/sse'\n\n[mcp_servers.remote.headers]\nX-Fixture = '\u003cfixture\u003e'\n\n[plugins]\nenabled = ['fixture-plugin', 'agentpack-bundle']\n"
   }
 ]

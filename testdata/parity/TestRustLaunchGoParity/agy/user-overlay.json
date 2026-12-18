@@ -1,0 +1,31 @@
+[
+  {
+    "args": [
+      "--debug",
+      "agy",
+      "--workspace",
+      "$ROOT/project",
+      "--mode",
+      "default",
+      "--yolo",
+      "fixture",
+      "--add-dir=",
+      "--",
+      "--mode=child",
+      "",
+      "雪"
+    ],
+    "argv": [
+      "$ROOT/project",
+      "--dangerously-skip-permissions",
+      "fixture",
+      "--add-dir=",
+      "--",
+      "--mode=child",
+      "",
+      "雪",
+      ""
+    ],
+    "content": "{\"name\":\"fixture-owned\"}"
+  }
+]

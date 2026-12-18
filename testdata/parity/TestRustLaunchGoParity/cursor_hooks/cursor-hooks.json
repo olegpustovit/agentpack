@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "hooks": {
+      "preToolUse": [
+        {
+          "command": "native-fixture-hook"
+        },
+        {
+          "command": "agentpack hook-exec dispatch --target cursor --event PermissionRequest --specs-dir $BUNDLE/hooks/_packages",
+          "failClosed": true,
+          "type": "command"
+        },
+        {
+          "command": "agentpack hook-exec dispatch --target cursor --event PreToolUse --specs-dir $BUNDLE/hooks/_packages",
+          "failClosed": true,
+          "type": "command"
+        },
+        {
+          "command": "agentpack hook-exec code-mode --target cursor",
+          "matcher": "^(Write|Delete|Shell|WriteShellStdin|ComputerUse|MCP:(?!(execute|wait_cell|tool_search)$).*)$",
+          "type": "command"
+        }
+      ]
+    }
+  }
+]

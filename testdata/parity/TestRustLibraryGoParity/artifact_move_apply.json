@@ -243,55 +243,55 @@
         ".agents/skills/build/SKILL.md",
         ".agents/skills/build/bin/run.sh"
       ],
-      "preview_digest": "$PACK_023"
+      "preview_digest": "$PACK_004"
     },
     "binds": {
-      "preview_digest": "$PACK_023"
+      "preview_digest": "$PACK_004"
     }
   },
   {
     "method": "POST",
     "path": "/api/projects/artifacts/extract",
-    "input": "{\"directory\":\"$ROOT/move-go\",\"items\":[{\"content_hash\":\"sha256-tree-v2:983f3cf9d5915701706c4ab5893cc3cc0bb81143ee7c4711946427a775f8ff1e\",\"id\":\"agent:team/check-fixture\"},{\"content_hash\":\"sha256-tree-v2:eed5f988e6919c58dfb8314e56c87be7bad692c3bfe661bdb89a988f0bcf3749\",\"id\":\"command:team/review-fixture\"},{\"content_hash\":\"sha256-tree-v2:826595f346121aa82346bca605eb1b9db3401f3b230ecc629581d32468e55637\",\"id\":\"skill:build\"}],\"name\":\"extract-go\",\"operation_id\":\"00000000000000000000000000000014\",\"preview_digest\":\"$PACK_023\"}",
+    "input": "{\"directory\":\"$ROOT/move-go\",\"items\":[{\"content_hash\":\"sha256-tree-v2:983f3cf9d5915701706c4ab5893cc3cc0bb81143ee7c4711946427a775f8ff1e\",\"id\":\"agent:team/check-fixture\"},{\"content_hash\":\"sha256-tree-v2:eed5f988e6919c58dfb8314e56c87be7bad692c3bfe661bdb89a988f0bcf3749\",\"id\":\"command:team/review-fixture\"},{\"content_hash\":\"sha256-tree-v2:826595f346121aa82346bca605eb1b9db3401f3b230ecc629581d32468e55637\",\"id\":\"skill:build\"}],\"name\":\"extract-go\",\"operation_id\":\"00000000000000000000000000000014\",\"preview_digest\":\"$PACK_004\"}",
     "account": "owner",
     "status": 200,
     "body": {
-      "cache_key": "$PACK_026",
+      "cache_key": "$PACK_007",
       "changed": true,
       "commit": "198ae43bc2fbcbd6c2d544d5407deb1fc2e5868f474dd08d9c84316d8d66e0ee",
       "content_hash": "sha256-tree-v2:a33493b7a91c5ba366a227788c5cadd584d5119301a737bd2245609ae2f4fc0f",
       "extracted": true,
-      "id": "$PACK_024",
-      "module": "library/$PACK_024",
+      "id": "$PACK_005",
+      "module": "library/$PACK_005",
       "name": "extract-go",
       "receipt": "00000000000000000000000000000014",
-      "revision": "$PACK_025",
-      "spec": "library/$PACK_024@198ae43bc2fbcbd6c2d544d5407deb1fc2e5868f474dd08d9c84316d8d66e0ee"
+      "revision": "$PACK_006",
+      "spec": "library/$PACK_005@198ae43bc2fbcbd6c2d544d5407deb1fc2e5868f474dd08d9c84316d8d66e0ee"
     },
     "binds": {
-      "cache_key": "$PACK_026",
-      "id": "$PACK_024",
-      "revision": "$PACK_025"
+      "cache_key": "$PACK_007",
+      "id": "$PACK_005",
+      "revision": "$PACK_006"
     }
   },
   {
     "method": "POST",
     "path": "/api/projects/artifacts/extract",
-    "input": "{\"directory\":\"$ROOT/move-go\",\"items\":[{\"content_hash\":\"sha256-tree-v2:983f3cf9d5915701706c4ab5893cc3cc0bb81143ee7c4711946427a775f8ff1e\",\"id\":\"agent:team/check-fixture\"},{\"content_hash\":\"sha256-tree-v2:eed5f988e6919c58dfb8314e56c87be7bad692c3bfe661bdb89a988f0bcf3749\",\"id\":\"command:team/review-fixture\"},{\"content_hash\":\"sha256-tree-v2:826595f346121aa82346bca605eb1b9db3401f3b230ecc629581d32468e55637\",\"id\":\"skill:build\"}],\"name\":\"extract-go\",\"operation_id\":\"00000000000000000000000000000014\",\"preview_digest\":\"$PACK_023\"}",
+    "input": "{\"directory\":\"$ROOT/move-go\",\"items\":[{\"content_hash\":\"sha256-tree-v2:983f3cf9d5915701706c4ab5893cc3cc0bb81143ee7c4711946427a775f8ff1e\",\"id\":\"agent:team/check-fixture\"},{\"content_hash\":\"sha256-tree-v2:eed5f988e6919c58dfb8314e56c87be7bad692c3bfe661bdb89a988f0bcf3749\",\"id\":\"command:team/review-fixture\"},{\"content_hash\":\"sha256-tree-v2:826595f346121aa82346bca605eb1b9db3401f3b230ecc629581d32468e55637\",\"id\":\"skill:build\"}],\"name\":\"extract-go\",\"operation_id\":\"00000000000000000000000000000014\",\"preview_digest\":\"$PACK_004\"}",
     "account": "owner",
     "status": 200,
     "body": {
-      "cache_key": "$PACK_026",
+      "cache_key": "$PACK_007",
       "changed": true,
       "commit": "198ae43bc2fbcbd6c2d544d5407deb1fc2e5868f474dd08d9c84316d8d66e0ee",
       "content_hash": "sha256-tree-v2:a33493b7a91c5ba366a227788c5cadd584d5119301a737bd2245609ae2f4fc0f",
       "extracted": true,
-      "id": "$PACK_024",
-      "module": "library/$PACK_024",
+      "id": "$PACK_005",
+      "module": "library/$PACK_005",
       "name": "extract-go",
       "receipt": "00000000000000000000000000000014",
-      "revision": "$PACK_025",
-      "spec": "library/$PACK_024@198ae43bc2fbcbd6c2d544d5407deb1fc2e5868f474dd08d9c84316d8d66e0ee"
+      "revision": "$PACK_006",
+      "spec": "library/$PACK_005@198ae43bc2fbcbd6c2d544d5407deb1fc2e5868f474dd08d9c84316d8d66e0ee"
     }
   },
   {
@@ -325,16 +325,16 @@
         ".agents/skills/build/SKILL.md",
         ".agents/skills/build/bin/run.sh"
       ],
-      "preview_digest": "$PACK_027"
+      "preview_digest": "$PACK_008"
     },
     "binds": {
-      "preview_digest": "$PACK_027"
+      "preview_digest": "$PACK_008"
     }
   },
   {
     "method": "POST",
     "path": "/api/projects/artifacts/put-back",
-    "input": "{\"directory\":\"$ROOT/move-go\",\"operation_id\":\"0000000000000000000000000000001e\",\"preview_digest\":\"$PACK_027\",\"receipt\":\"00000000000000000000000000000014\"}",
+    "input": "{\"directory\":\"$ROOT/move-go\",\"operation_id\":\"0000000000000000000000000000001e\",\"preview_digest\":\"$PACK_008\",\"receipt\":\"00000000000000000000000000000014\"}",
     "account": "owner",
     "status": 200,
     "body": {
@@ -350,7 +350,7 @@
   {
     "method": "POST",
     "path": "/api/projects/artifacts/put-back",
-    "input": "{\"directory\":\"$ROOT/move-go\",\"operation_id\":\"0000000000000000000000000000001e\",\"preview_digest\":\"$PACK_027\",\"receipt\":\"00000000000000000000000000000014\"}",
+    "input": "{\"directory\":\"$ROOT/move-go\",\"operation_id\":\"0000000000000000000000000000001e\",\"preview_digest\":\"$PACK_008\",\"receipt\":\"00000000000000000000000000000014\"}",
     "account": "owner",
     "status": 200,
     "body": {
