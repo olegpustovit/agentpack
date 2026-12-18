@@ -8,7 +8,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -57,6 +59,11 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 		if relative, err := filepath.Rel(strings.ToLower(realHome), strings.ToLower(resolved)); err == nil && filepath.IsLocal(relative) {
 			t.Fatalf("fixture refuses %s inside the login home", key)
 		}
+	}
+	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	canReload := true
+	for _, target := range []string{"AGY", "CLAUDE", "CODEX", "CURSOR", "GROK", "OMP", "OPENCODE"} {
+		canReload = canReload && os.Getenv("AGENTPACK_RUST_"+target) != ""
 	}
 	goNode, rustNode, _, base, addr := rustMeshPair(t, false, func(*Gateway) {})
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -179,6 +186,7 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = reference.Close() })
 		var folded string
+		var restarted <-chan error
 		for _, destination := range []*registry.Store{store, reference} {
 			inputs := registry.CaptureInput{
 				ID: packID, Name: "Merge fixture", Project: "fixture-project", SourceNode: "go-node",
@@ -209,6 +217,9 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(folded, ".project-pack"), []byte(parent.ID+" "+digest+"\n"), 0600); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if linked && destination == store && canReload {
+				restarted = recordLinkedPackReload(t, rustNode, folded)
 			}
 			inputs.ParentIDs = []string{parent.ID}
 			inputs.Manifest = []byte("name = 'updated'\n")
@@ -271,6 +282,16 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 				break
 			}
 			runtime.Gosched()
+		}
+		if restarted != nil {
+			select {
+			case err := <-restarted:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-ctx.Done():
+				t.Fatal("linked Library revision did not request an idle reload")
+			}
 		}
 		if linked {
 			manifest, err := os.ReadFile(filepath.Join(folded, "agentpack.toml"))
@@ -376,4 +397,58 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 			t.Fatalf("Go got a different authored skill: %v", err)
 		}
 	})
+}
+
+func recordLinkedPackReload(t *testing.T, gateway *Gateway, folded string) <-chan error {
+	t.Helper()
+	const id = "session-linked-pack-reload"
+	token := network.RandomToken()
+	restarted := make(chan error, 1)
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/state":
+			fmt.Fprint(w, `{"running":true,"interactive":true}`)
+		case "/restart":
+			check := func() error {
+				if r.Method != http.MethodPost || r.URL.Query().Get("when") != "idle" || r.Header.Get("Idempotency-Key") == "" {
+					return errors.New("linked revision did not request an idempotent idle restart")
+				}
+				bundle, err := paths.StagingBundleDir(folded, "default", "plugins")
+				if err != nil {
+					return err
+				}
+				if _, err := os.Stat(filepath.Join(bundle, "..", "..", ".staged.json")); err != nil {
+					return fmt.Errorf("reloaded before publishing the reconciled stage: %w", err)
+				}
+				return nil
+			}
+			select {
+			case restarted <- check():
+			default:
+			}
+			fmt.Fprint(w, `{"deferred":true}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(worker.Close)
+	now := time.Now()
+	if err := session.UpsertSession(t.Context(), gateway.store.DB, session.SessionInfo{
+		ID: id, Directory: folded, DefinitionRoot: folded, NodeID: "rust-node", Transport: "acp",
+		Harness: "codex", Mode: "default", StartedAt: now, LastUsed: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(gateway.options.Home, "network", "sessions", id)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := network.PublishWorkerEndpoint(dir, network.WorkerRecord{ID: id, Address: worker.Listener.Addr().String(), Secret: token}); err != nil {
+		t.Fatal(err)
+	}
+	return restarted
 }

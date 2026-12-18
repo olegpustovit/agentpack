@@ -2,7 +2,13 @@ use super::*;
 use crate::gateway::projects::{checkout, pack, snapshot::Snapshot};
 use pack::journal::{self, CHANGED, Journal};
 
-pub(super) fn reconcile(db: &mut Handle, home: &Path, node: &str, id: &str) -> Result<(), Failure> {
+pub(super) fn reconcile(
+    db: &mut Handle,
+    home: &Path,
+    node: &str,
+    id: &str,
+    changed: &mut Vec<std::path::PathBuf>,
+) -> Result<(), Failure> {
     let mut keys = Vec::new();
     bound_rows(
         db,
@@ -92,6 +98,7 @@ pub(super) fn reconcile(db: &mut Handle, home: &Path, node: &str, id: &str) -> R
             return Err(failure);
         }
         journal::remove(&path)?;
+        changed.push(root);
     }
     Ok(())
 }

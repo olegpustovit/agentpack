@@ -138,7 +138,7 @@ func TestOMPRealRuntimeWithPackHooksMCPAndLSP(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	command := exec.CommandContext(ctx, agentpackBinary, "--no-progress", "--yolo", "omp", "--", "--print", "--model", "fixture/fixture", "--no-title", "--no-pty", "OMP_SMOKE_RUN")
+	command := exec.CommandContext(ctx, compiledCLI(t), "--no-progress", "--yolo", "omp", "--", "--print", "--model", "fixture/fixture", "--no-title", "--no-pty", "OMP_SMOKE_RUN")
 	command.Dir = workspace
 	output, err := command.CombinedOutput()
 	if err != nil {
@@ -185,7 +185,7 @@ func TestOMPRealRuntimeWithPackHooksMCPAndLSP(t *testing.T) {
 	if result := runCLI(t, workspace, "sync"); result.err != nil {
 		t.Fatalf("rebuild: %v %s", result.err, result.stderr)
 	}
-	resume := exec.CommandContext(ctx, agentpackBinary, "--no-progress", "--yolo", "omp", "--", "--print", "--continue", "--model", "fixture/fixture", "--no-title", "--no-pty", "OMP_RESUME_RUN")
+	resume := exec.CommandContext(ctx, compiledCLI(t), "--no-progress", "--yolo", "omp", "--", "--print", "--continue", "--model", "fixture/fixture", "--no-title", "--no-pty", "OMP_RESUME_RUN")
 	resume.Dir = workspace
 	if output, err := resume.CombinedOutput(); err != nil {
 		t.Fatalf("native resume after rebuild: %v\n%s", err, output)
@@ -197,7 +197,7 @@ func TestOMPRealRuntimeWithPackHooksMCPAndLSP(t *testing.T) {
 	mutex.Lock()
 	beforeDenied := calls
 	mutex.Unlock()
-	denied := exec.CommandContext(ctx, agentpackBinary, "--no-progress", "--yolo", "omp", "--", "--print", "--model", "fixture/fixture", "--no-session", "--no-title", "--no-pty", "OMP_DENY_INPUT")
+	denied := exec.CommandContext(ctx, compiledCLI(t), "--no-progress", "--yolo", "omp", "--", "--print", "--model", "fixture/fixture", "--no-session", "--no-title", "--no-pty", "OMP_DENY_INPUT")
 	denied.Dir = workspace
 	deniedOutput, deniedErr := denied.CombinedOutput()
 	if deniedErr == nil {

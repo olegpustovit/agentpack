@@ -72,7 +72,7 @@ func TestCompiledCLILaunchesUpdatedPackWhileAnotherSessionRuns(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	command := exec.CommandContext(ctx, agentpackBinary, "claude")
+	command := exec.CommandContext(ctx, compiledCLI(t), "claude")
 	command.Dir = project
 	command.Env = installerEnvironment("HOME="+filepath.Join(project, "_home"), "USERPROFILE="+filepath.Join(project, "_home"), "AGENTPACK_HOME="+filepath.Join(project, "_agentpack"), "AGENTPACK_STAGING_ROOT="+filepath.Join(project, "_staging"), "CLAUDE_CODE_PATH="+claude, "TEST_STARTED="+started, "TEST_RELEASE="+release)
 	var output bytes.Buffer
