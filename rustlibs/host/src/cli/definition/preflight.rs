@@ -643,7 +643,7 @@ strict={}
             p["mcp"].as_object().is_none_or(|settings| settings.is_empty())
                 && (pure || super::document::table(&p["dependencies"]).next().is_none())
         })
-        && workspace_artifacts_supported(workspace, options.target);
+        && workspace_artifacts_supported(workspace);
     let findings = report["findings"].as_array_mut().unwrap();
     let status = match overall_status(findings) {
         "ready" | "ready_with_warnings" if !verified_inputs => {
@@ -695,12 +695,11 @@ fn run_probe(inv: &Invocation, roots: &Roots, options: Options<'_>, report: &Val
     Err(Failure::command(4, "probe observation unknown"))
 }
 
-fn workspace_artifacts_supported(workspace: &Path, target: &str) -> bool {
+fn workspace_artifacts_supported(workspace: &Path) -> bool {
     let missing = |path: PathBuf| {
         path.symlink_metadata().is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
     };
     [".agents/hooks", ".agents/mcp.json", ".mcp.json"].into_iter().all(|rel| missing(workspace.join(rel)))
-        && (matches!(target, "claude" | "codex") || missing(workspace.join(".agents")))
 }
 
 fn overall_status(findings: &[Value]) -> &'static str {

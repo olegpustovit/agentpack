@@ -576,6 +576,83 @@ func TestRustCLIGoParity(t *testing.T) {
 			compareCacheFailure()
 		})
 	})
+	t.Run("authored_preflight", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("requires Unix artifact planning")
+		}
+		setParityAgentpackHome(t, root, "authored-preflight")
+		project := t.TempDir()
+		for path, contents := range map[string]string{
+			"agentpack.toml":                   "name = 'authored'\n[dependencies]\n",
+			"pack.lock":                        "lockfile_version = 2\n",
+			".agents/claude/agents/shared.md":  "Native agent.\n",
+			".agents/agents/shared.md":         "---\nname: shared\ndescription: Shared agent\n---\n\nRead the fixture.\n",
+			".agents/skills/fixture/SKILL.md":  "---\nname: fixture\ndescription: Shared skill\n---\n\nRead the fixture.\n",
+			".agents/rules/nested/inspect.mdc": "---\nglobs: ['**/*.go']\n---\nRead the fixture.\n",
+		} {
+			path = filepath.Join(project, path)
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		args := []string{"--definition-root", project, "--workspace", project, "preflight", "--json"}
+		inspect := func(binary string) environment.Report {
+			t.Helper()
+			result := run(t, binary, args)
+			var report environment.Report
+			if err := json.Unmarshal([]byte(result.stdout), &report); err != nil || result.code != 0 || !report.OK {
+				t.Fatalf("%s authored preflight: %+v (%v)", filepath.Base(binary), result, err)
+			}
+			report.Artifacts = slices.DeleteFunc(report.Artifacts, func(record environment.ArtifactRecord) bool {
+				return record.Module != ".agents"
+			})
+			return report
+		}
+		want, got := inspect(goHost), inspect(rust)
+		if len(want.Artifacts) != 6 || got.Skills != want.Skills || got.OverallStatus != want.OverallStatus || !reflect.DeepEqual(got.Artifacts, want.Artifacts) {
+			t.Fatalf("authored preflight differs\nGo: %d %s %+v\nRust: %d %s %+v", want.Skills, want.OverallStatus, want.Artifacts, got.Skills, got.OverallStatus, got.Artifacts)
+		}
+	})
+	t.Run("preflight_settings", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("requires Unix artifact planning")
+		}
+		setParityAgentpackHome(t, root, "preflight-settings")
+		t.Setenv("AGENTPACK_KEEP_ATTRIBUTION", "1")
+		project := t.TempDir()
+		seed := filepath.Join(os.Getenv("HOME"), ".grok", "config.toml")
+		for path, contents := range map[string]string{
+			filepath.Join(project, "agentpack.toml"): "name = 'settings'\n[dependencies]\n",
+			filepath.Join(project, "pack.lock"):      "lockfile_version = 2\n",
+			seed:                                     "[plugins]\nenabled = ['example']\n[fixture]\nsecret = 'preflight-seed-fixture-value'\nflag = true\ncount = 2\n",
+		} {
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Cleanup(func() { _ = os.Remove(seed) })
+		inspect := func(binary string) []environment.ArtifactRecord {
+			t.Helper()
+			result := run(t, binary, []string{"--definition-root", project, "--workspace", project, "preflight", "--json"})
+			var report environment.Report
+			if err := json.Unmarshal([]byte(result.stdout), &report); err != nil || result.code != 0 || !report.OK || strings.Contains(result.stdout, "preflight-seed-fixture-value") {
+				t.Fatalf("%s settings preflight: %+v (%v)", filepath.Base(binary), result, err)
+			}
+			return slices.DeleteFunc(report.Artifacts, func(record environment.ArtifactRecord) bool {
+				return !strings.HasPrefix(record.Kind, "settings_")
+			})
+		}
+		want, got := inspect(goHost), inspect(rust)
+		if len(want) != 6 || !reflect.DeepEqual(got, want) {
+			t.Fatalf("planned settings differ\nGo: %+v\nRust: %+v", want, got)
+		}
+	})
 	t.Run("ambient_preflight", func(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			t.Skip("requires Unix artifact planning")

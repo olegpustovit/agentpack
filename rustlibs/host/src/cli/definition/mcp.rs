@@ -253,7 +253,10 @@ pub(crate) fn merge_project(output: &mut BTreeMap<String, Entry>, root: &Path, p
 
 fn read_jsonc(path: &Path) -> Option<Value> {
     let input = crate::gateway::worker::conversation::cache::small_file(path, 1 << 20).ok()?;
-    let input = std::str::from_utf8(&input).ok()?;
+    parse_jsonc(std::str::from_utf8(&input).ok()?)
+}
+
+pub(crate) fn parse_jsonc(input: &str) -> Option<Value> {
     jsonc_parser::cst::CstRootNode::parse(input, &jsonc_parser::ParseOptions {
         allow_comments: true,
         allow_trailing_commas: true,
