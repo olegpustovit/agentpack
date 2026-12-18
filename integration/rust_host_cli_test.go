@@ -2249,6 +2249,18 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = paths.ReleaseStagingSelections(filepath.Dir(filepath.Dir(stage))) })
+			syncedPath, err := paths.ProjectStateFile(fixture, "synced-"+paths.ModePathComponent("review")+".json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			state, err := os.ReadFile(syncedPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var synced struct{ Digest, Root string }
+			if err := json.Unmarshal(state, &synced); err != nil || synced.Root != stage || !strings.HasPrefix(synced.Digest, "sha256:") {
+				t.Fatalf("%s synced record does not name its full stage %q: %+v, %v", candidate.name, stage, synced, err)
+			}
 			data, err := os.ReadFile(filepath.Join(stage, ".staged.json"))
 			if err != nil {
 				t.Fatal(err)

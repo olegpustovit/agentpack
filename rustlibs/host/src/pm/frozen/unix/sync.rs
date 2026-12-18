@@ -69,8 +69,10 @@ pub(in crate::pm::frozen) fn synchronize(
     let reservation = builder.reserve()?;
     let root = &reservation.root;
     let pointer = builder.pointer();
+    let synced_name = format!("synced-{component}.json");
     let referenced = || {
-        super::exists(&pointer).unwrap_or(true)
+        publication::referenced(&builder, root, &synced_name)
+            || super::exists(&pointer).unwrap_or(true)
             && super::generation::read_pointer_file(&pointer, builder.owner, &component)
                 .map_or(true, |name| {
                     root.file_name().is_some_and(|root| root == name.as_str())
@@ -106,10 +108,21 @@ pub(in crate::pm::frozen) fn synchronize(
         let digest = super::provenance::full_materialization(
             &builder.home, &builder.state, definition, workspace, root, mode,
         ).map_err(rejected)?;
+        let synced = if options.ejected_files.is_empty() {
+            let executable = std::env::current_exe().map_err(|error| io_error(definition, error))?;
+            let executable = launch_state::executable_stamp(&executable)?;
+            Some(launch_state::encode_digest(&format!("{digest}\0{executable}"), root)?)
+        } else {
+            None
+        };
         let materialized = serde_json::to_string(&super::provenance::Materialized { digest })
             .map_err(|error| rejected(error.to_string()))?;
         let name = format!("materialized-{}.json", builder.component);
-        let published = publication::publish_generation(&builder, root, &[(&name, &materialized)], || {
+        let mut records = vec![(name.as_str(), materialized.as_str())];
+        if let Some(synced) = &synced {
+            records.push((&synced_name, synced));
+        }
+        let published = publication::publish_generation(&builder, root, &records, || {
             harnesses.publish_codex(root)
         });
         if published.is_ok() || referenced() {
@@ -126,6 +139,7 @@ pub(in crate::pm::frozen) fn synchronize(
         }
         return Err(error);
     }
+    builder.reclaim_obsolete("sync", std::time::Duration::from_millis(200));
     Ok((skills, plugins))
 }
 

@@ -8,6 +8,7 @@ use std::{
     os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 // The Go definition lock precedes its per-mode publisher lock.
@@ -132,23 +133,34 @@ impl Builder {
         lease_recorded(&self.modes, &self.component, root, self.owner)
     }
 
-    pub(super) fn reclaim_alongside_launch(&self, target: &str) {
-        let command = std::ffi::OsString::from(target);
+    pub(super) fn reclaim_obsolete(&self, command: &str, wait: Duration) {
+        let command = std::ffi::OsString::from(command);
         let background_command = command.clone();
         let modes = self.modes.clone();
         let state = self.state.clone();
         let home = self.home.clone();
         let owner = self.owner;
         let component = self.component.clone();
+        let (completed, receiver) = if wait.is_zero() {
+            (None, None)
+        } else {
+            let (completed, receiver) = std::sync::mpsc::channel();
+            (Some(completed), Some(receiver))
+        };
         let result = std::thread::Builder::new()
             .name("launch-staging-cleanup".into())
             .spawn(move || {
                 if reclaim(&modes, &state, &home, owner, &component).is_err() {
                     crate::state::obs::command_failure(&[background_command]);
                 }
+                if let Some(completed) = completed {
+                    let _ = completed.send(());
+                }
             });
         if result.is_err() {
             crate::state::obs::command_failure(&[command]);
+        } else if let Some(receiver) = receiver {
+            let _ = receiver.recv_timeout(wait);
         }
     }
 
@@ -428,12 +440,25 @@ fn can_reclaim(root: &Path) -> bool {
     else {
         return false;
     };
-    roots.len() == 1
-        && [
-            "agy", "claude", "codex", "cursor", "grok", "omp", "opencode",
-        ]
-        .iter()
-        .any(|target| roots.contains_key(*target))
+    use crate::launch::registry::{by_target, HARNESSES};
+    if roots.len() != 1 && roots.len() != HARNESSES.len()
+        || roots.keys().any(|target| by_target(target).is_none())
+    {
+        return false;
+    }
+    if roots.contains_key("codex") {
+        // Legacy generations may have run Codex inside the staged bundle.
+        let codex = root.join("codex-home");
+        match codex.symlink_metadata() {
+            Ok(info) if info.is_dir() => {
+                return ["auth.json", "sessions", "archived_sessions", "app-server-control"].iter()
+                    .all(|name| !super::exists(&codex.join(name)).unwrap_or(true));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            _ => return false,
+        }
+    }
+    true
 }
 
 fn named_by_record(state: &Path, root: &Path, component: &str) -> Result<bool, Error> {
@@ -616,6 +641,17 @@ mod tests {
         let (live, lease) = create(3);
         let (unused, _) = create(4);
         let (recovery, _) = create(5);
+        let (full, _) = create(6);
+        let (legacy, _) = create(7);
+        let (incomplete, _) = create(8);
+        let inventory: std::collections::BTreeMap<_, _> = crate::launch::registry::HARNESSES.iter()
+            .map(|harness| (harness.target(), serde_json::json!({}))).collect();
+        for root in [&full, &legacy] {
+            fs::write(root.join(".staged.json"), serde_json::to_vec(&inventory).unwrap()).unwrap();
+        }
+        fs::remove_file(incomplete.join(".staged.json")).unwrap();
+        fs::create_dir(legacy.join("codex-home")).unwrap();
+        fs::write(legacy.join("codex-home/auth.json"), b"unmirrored fixture").unwrap();
         let shared = scratch.path().join("shared/grok");
         fs::create_dir_all(&shared).unwrap();
         fs::write(shared.join("auth.json"), b"mirrored fixture").unwrap();
@@ -638,6 +674,8 @@ mod tests {
         reclaim(&modes, &state, scratch.path(), owner, "default").unwrap();
         assert!(current.is_dir() && recorded.is_dir() && live.is_dir());
         assert!(!unused.exists() && !unused.with_extension("lease").exists());
+        assert!(!full.exists() && !full.with_extension("lease").exists());
+        assert!(legacy.is_dir() && incomplete.is_dir());
         assert!(leased_home.is_dir());
         assert!(!mirrored_home.exists());
         assert!(!recovery.exists() && recovery_home.is_dir());
