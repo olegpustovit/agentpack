@@ -238,8 +238,9 @@ that revision. PM capabilities vary by platform.
 PM adds tree normalization (25), peer archive entry classification (26), Git
 ref, cache key and tag handling (27–29), and staged manifests and seeds (30–31).
 After serializing the process-wide allocator tests, PM 0.1.5 passed both Linux
-build lanes. On Windows amd64 the strict allocation test reported the following
-warm-call counts in [run 50260212324](https://github.com/olegpustovit/agentpack/actions/runs/50260212324).
+and both macOS build lanes. On Windows amd64 the strict allocation test reported
+the following warm-call counts in
+[run 50260212324](https://github.com/olegpustovit/agentpack/actions/runs/50260212324).
 
 | PM operation | Allocations | Bytes |
 | --- | ---: | ---: |
@@ -252,7 +253,10 @@ warm-call counts in [run 50260212324](https://github.com/olegpustovit/agentpack/
 | 22 Windows linked marketplace | 70 | 12,815 |
 | 25 Normalize tree | 7 | 1,140 |
 
-Both existing zero-allocation checks remain in force.
+The separate vendor normalization test measured nine allocations totaling
+1,312 bytes on Windows. The Windows walker, execute-stream handling, and
+marketplace cursor still rely on allocating `std::fs` paths. The current PM
+release remains `v0.1.3` and both allocation checks remain in force.
 
 ### macOS arm64 installed-product evidence
 
