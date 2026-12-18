@@ -4,6 +4,9 @@ use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
 use ap_abi::output::{publish, reclaim, Output};
 
 mod staging;
+mod limits;
+
+const OP_LIMITS: u32 = 20;
 
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
@@ -71,8 +74,8 @@ pub unsafe extern "C" fn libap_harness_opencode_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 3;
-    info.caps = 0b111111 | (1 << (OP_STAGE_MCP - OP_LAUNCH));
+    info.abi_minor = 4;
+    info.caps = 0b111111 | (1 << (OP_STAGE_MCP - OP_LAUNCH)) | (1 << (OP_LIMITS - OP_LAUNCH));
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -115,6 +118,11 @@ pub unsafe extern "C" fn libap_harness_opencode_call(
     } else {
         unsafe { std::slice::from_raw_parts(inn, nin) }
     };
+    if op == OP_LIMITS {
+        let Some(window) = limits::project(input) else { return ERR_UNSUPPORTED; };
+        unsafe { out.write(window) };
+        return ERR_OK;
+    }
     if op == OP_STAGE_MCP {
         let [command, cwd, enabled, environment] = input else {
             return ERR_UNSUPPORTED;
@@ -191,6 +199,8 @@ pub unsafe extern "C" fn libap_harness_opencode_free(buf: ApBuf) {
     if !buf.ptr.is_null() && unsafe { input_bytes(&buf) }.starts_with(MCP_TAG) {
         let config = unsafe { reclaim(buf) };
         let _ = MCP_CONFIG.try_with(|slot| slot.recycle(config));
+    } else {
+        limits::free(buf);
     }
 }
 
@@ -216,7 +226,9 @@ fn warm_calls_do_not_allocate() {
     let mut handle = std::ptr::null_mut();
     assert_eq!(unsafe { libap_harness_opencode_open(&mut handle) }, ERR_OK);
     let mut covered = 0;
+    let limits = limits::FIXTURE.map(input);
     for (op, args) in [
+        (OP_LIMITS, &limits[..]),
         (1, &[][..]),
         (2, &[input(b"2")]),
         (3, &[]),
