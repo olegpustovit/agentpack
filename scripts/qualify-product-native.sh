@@ -63,8 +63,8 @@ if ! git diff --quiet HEAD; then
     exit 1
 fi
 build_info=$(go version -m "$product")
-if ! grep -Fxq $'	build	vcs.revision='"$revision" <<< "$build_info" ||
-    ! grep -Fxq $'	build	vcs.modified=false' <<< "$build_info"; then
+if ! printf '%s\n' "$build_info" | grep -Fx $'	build	vcs.revision='"$revision" >/dev/null ||
+    ! printf '%s\n' "$build_info" | grep -Fx $'	build	vcs.modified=false' >/dev/null; then
     echo "Product binary must be built from clean qualification revision $revision" >&2
     exit 1
 fi
