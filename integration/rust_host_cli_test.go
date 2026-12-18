@@ -708,7 +708,9 @@ func TestRustCLIGoParity(t *testing.T) {
     {"id":"prevent-write","selector":{"category":"planned_write"},"predicate":"no_workspace_write"},
     {"id":"specific-allowance","selector":{"category":"planned_write"},"predicate":"no_workspace_write"},
     {"id":"claude-only","target":"claude","selector":{"category":"planned_write"},"predicate":"no_workspace_write"},
-    {"id":"skill-observed","selector":{"category":"skill"},"predicate":"present","minimum_evidence":"observed"}
+    {"id":"skill-observed","selector":{"category":"skill"},"predicate":"present","minimum_evidence":"observed"},
+    {"id":"skill-absent","selector":{"category":"skill","name":"missing"},"predicate":"absent"},
+    {"id":"skill-present","selector":{"category":"skill","name":"required"},"predicate":"present"}
   ],
   "allowances": [{"requirement_id":"specific-allowance","rationale":"workspace overlay is approved for the fixture"}]
 }`
@@ -737,7 +739,7 @@ func TestRustCLIGoParity(t *testing.T) {
 			}
 			recordGoParity(t, "contract-results.json", json.RawMessage(strings.ReplaceAll(string(data), root, "$ROOT")))
 		}
-		if len(right) != 4 || !reflect.DeepEqual(left, right) {
+		if len(right) != 6 || right[4]["result"] != "satisfied" || right[5]["result"] != "violated" || !reflect.DeepEqual(left, right) {
 			t.Fatalf("Rust contract results %v; Go %v", left, right)
 		}
 		invalid := strings.Replace(contract, `"id":"specific-allowance"`, `"id":"prevent-write"`, 1)

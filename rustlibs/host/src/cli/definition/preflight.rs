@@ -593,7 +593,7 @@ strict={}
         freshness::apply_receipt(&mut report, workspace, options.receipt);
     }
     if let Some(contract) = contract {
-        contract.apply(&mut report);
+        contract.apply(&mut report, complete);
     }
     normalize_artifact_findings(&mut report);
     let findings = report["findings"].as_array_mut().expect("preflight findings");
