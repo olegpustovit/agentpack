@@ -1,0 +1,205 @@
+use super::{Replay, pin_home, recording};
+use serde::Deserialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+const NAME: &str = "TestRustLaunchGoParity";
+const SKILL: &str =
+    "---\nname: Fixture\ndescription: Tests Windows staging\n---\nTest the staged fixture.\n";
+
+#[derive(Deserialize)]
+struct Launch {
+    args: Vec<String>,
+    warm: bool,
+    root: bool,
+    skills: Vec<String>,
+}
+
+fn current(stage: &Path, project: &Path) -> PathBuf {
+    let project_hash = Sha256::digest(project.as_os_str().as_encoded_bytes());
+    let hash: String = project_hash[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let modes = stage.join("projects").join(hash).join("modes");
+    let pointer = fs::read_to_string(modes.join("default.current")).unwrap();
+    modes.join(pointer.trim())
+}
+
+#[test]
+fn recorded_integration_windows_launches() {
+    let Some(shim) = std::env::var_os("AGENTPACK_RUST_WINDOWS_LAUNCH_SHIM") else {
+        assert!(
+            std::env::var_os("AGENTPACK_REQUIRE_PARITY_REPLAY").is_none(),
+            "missing Windows launcher fixture"
+        );
+        return;
+    };
+    for (target, key) in [
+        ("agy", "AGY_PATH"),
+        ("claude", "CLAUDE_CODE_PATH"),
+        ("codex", "CODEX_PATH"),
+        ("cursor", "CURSOR_AGENT_PATH"),
+        ("grok", "GROK_PATH"),
+        ("omp", "OMP_PATH"),
+        ("opencode", "OPENCODE_PATH"),
+    ] {
+        let want = recording::<Launch>(NAME, &format!("windows/{target}/launch.json"))
+            .pop()
+            .unwrap();
+        let replay = Replay::new();
+        if pin_home(&replay.home, "pm").is_none()
+            || pin_home(&replay.home, &format!("harness_{target}")).is_none()
+        {
+            return;
+        }
+        if target == "cursor" && pin_home(&replay.home, "harness_claude").is_none() {
+            return;
+        }
+        let home = replay.root().join("HOME");
+        let native = home.join(".codex");
+        fs::create_dir_all(&native).unwrap();
+        fs::write(
+            native.join("auth.json"),
+            br#"{"OPENAI_API_KEY":"synthetic-windows-fixture"}"#,
+        )
+        .unwrap();
+        let project = replay.root().join("fixture project");
+        let skill = project.join(".agents/skills/fixture");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(skill.join("SKILL.md"), SKILL).unwrap();
+        fs::write(
+            project.join("agentpack.toml"),
+            "name = 'fixture'\nversion = '1.0.0'\n",
+        )
+        .unwrap();
+        let project = crate::platform::staging::without_verbatim(project.canonicalize().unwrap());
+        let stage = replay.root().join("AGENTPACK_STAGING_ROOT");
+        let launch = || {
+            let out = replay
+                .command()
+                .current_dir(&project)
+                .env("USERPROFILE", &home)
+                .env("CODEX_HOME", &native)
+                .env(key, &shim)
+                .arg("--workspace")
+                .arg(&project)
+                .arg("--no-progress")
+                .arg(target)
+                .args(&want.args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{target}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let stdout = std::str::from_utf8(&out.stdout).unwrap();
+            let argv: Vec<_> = stdout.strip_suffix('\0').unwrap().split('\0').collect();
+            assert!(argv.len() > want.args.len(), "{target}: {argv:?}");
+            assert!(
+                argv[0].eq_ignore_ascii_case(project.to_str().unwrap()),
+                "{target}: {argv:?}"
+            );
+            assert_eq!(argv[argv.len() - want.args.len()..], want.args, "{target}");
+            current(&stage, &project)
+        };
+        let cold = launch();
+        let warm = launch();
+        assert_eq!(cold == warm, want.warm, "{target} warm generation");
+        let record: Value =
+            serde_json::from_slice(&fs::read(warm.join(".staged.json")).unwrap()).unwrap();
+        assert_eq!(
+            record.get(target).is_some(),
+            want.root,
+            "{target} stage root"
+        );
+        let skills: Vec<_> = record[target]
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|path| path.ends_with("/fixture/SKILL.md"))
+            .cloned()
+            .collect();
+        assert_eq!(skills, want.skills, "{target} staged fixture skill");
+        replay.check_budget(NAME);
+    }
+}
+
+#[derive(Deserialize)]
+struct SyncReceipt {
+    lock: String,
+    skill: String,
+    execute: bool,
+}
+
+#[test]
+fn recorded_integration_windows_frozen_sync() {
+    let mut replay = Replay::new();
+    if replay.pin("pm").is_none() {
+        return;
+    }
+    for target in [
+        "agy", "claude", "codex", "cursor", "grok", "omp", "opencode",
+    ] {
+        if replay.pin(&format!("harness_{target}")).is_none() {
+            return;
+        }
+    }
+    let want = recording::<SyncReceipt>("TestRustFrozenSyncGoParity", "windows/sync.json")
+        .pop()
+        .unwrap();
+    let source = replay.root().join("source");
+    fs::create_dir_all(source.join("bin")).unwrap();
+    let project = replay.root().join("project");
+    fs::create_dir(&project).unwrap();
+    let project = crate::platform::staging::without_verbatim(project.canonicalize().unwrap());
+    fs::write(
+        project.join("agentpack.toml"),
+        "name = 'fixture'\nversion = '1.0.0'\n",
+    )
+    .unwrap();
+    fs::write(source.join("SKILL.md"), SKILL).unwrap();
+    let executable = source.join("bin/fixture.cmd");
+    fs::write(&executable, b"@echo fixture\n").unwrap();
+    crate::platform::staging::set_executable(&executable, true).unwrap();
+    let source = crate::platform::staging::without_verbatim(source.canonicalize().unwrap());
+    let lock = want.lock.replace(
+        "$SOURCE_URL",
+        url::Url::from_file_path(source).unwrap().as_str(),
+    );
+    fs::write(project.join("pack.lock"), &lock).unwrap();
+    let run = |args: &[&str]| {
+        let output = replay
+            .command()
+            .current_dir(&project)
+            .arg("--workspace")
+            .arg(&project)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    run(&["--quiet", "sync"]);
+    run(&["sync", "--verify-only"]);
+    let stage = replay.root().join("AGENTPACK_STAGING_ROOT");
+    let skill = current(&stage, &project).join("plugins/agentpack-bundle/skills/fixture");
+    assert_eq!(
+        fs::read_to_string(skill.join("SKILL.md")).unwrap(),
+        want.skill
+    );
+    assert_eq!(
+        crate::platform::staging::executable(&skill.join("bin/fixture.cmd")).unwrap(),
+        want.execute
+    );
+    assert_eq!(fs::read_to_string(project.join("pack.lock")).unwrap(), lock);
+    replay.check_budget("TestRustFrozenSyncGoParity");
+}

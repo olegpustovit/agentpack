@@ -1,7 +1,7 @@
 use std::{
     ffi::{OsStr, OsString},
     fs::{self, File, OpenOptions},
-    io::{self, Write},
+    io::{self, Read, Write},
     os::windows::{
         ffi::{OsStrExt, OsStringExt},
         fs::{MetadataExt, OpenOptionsExt},
@@ -89,6 +89,10 @@ pub(crate) fn open_relative(directory: &File, name: &OsStr) -> io::Result<File> 
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let size = u16::try_from(name.len() * 2).map_err(|_| io::ErrorKind::InvalidInput)?;
+    name.push(0);
+    if unsafe { RtlIsDosDeviceName_U(name.as_ptr()) } != 0 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     let mut name = UNICODE_STRING {
         Length: size,
         MaximumLength: size,
@@ -321,7 +325,18 @@ fn stream(path: &Path) -> OsString {
 
 pub(crate) fn executable(path: &Path) -> io::Result<bool> {
     match File::open(stream(path)) {
-        Ok(_) => Ok(true),
+        Ok(mut file) => {
+            let mut value = [0];
+            file.read_exact(&mut value)?;
+            let mut trailing = [0];
+            if value != *b"x" || file.read(&mut trailing)? != 0 {
+                return Err(io::Error::other(format!(
+                    "invalid package executable record for {}",
+                    path.display()
+                )));
+            }
+            Ok(true)
+        }
         Err(error) if stream_absent(&error) => Ok(false),
         Err(error) => Err(error),
     }
@@ -329,7 +344,7 @@ pub(crate) fn executable(path: &Path) -> io::Result<bool> {
 
 pub(crate) fn set_executable(path: &Path, executable: bool) -> io::Result<()> {
     if executable {
-        File::create(stream(path))?.write_all(b"1")
+        File::create(stream(path))?.write_all(b"x")
     } else {
         match fs::remove_file(stream(path)) {
             Err(error) if stream_absent(&error) => Ok(()),
@@ -360,5 +375,43 @@ pub(crate) fn without_verbatim(path: PathBuf) -> PathBuf {
             }
         }
         _ => path,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn confined_walk_and_durable_rename_preserve_execute_stream() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        let directory = open(root, true).unwrap();
+        let original = root.join("program.cmd");
+        let renamed = root.join("renamed.cmd");
+        fs::write(&original, b"@echo fixture\n").unwrap();
+        set_executable(&original, true).unwrap();
+        let file = open_relative(&directory, OsStr::new("program.cmd")).unwrap();
+        check_regular(&file, false).unwrap();
+        assert_eq!(
+            identity(&file).unwrap(),
+            identity(&open(&original, false).unwrap()).unwrap()
+        );
+        assert!(open_relative(&directory, OsStr::new("../program.cmd")).is_err());
+        assert!(open_relative(&directory, OsStr::new("NUL")).is_err());
+        rename(&original, &renamed, false).unwrap();
+        assert!(executable(&renamed).unwrap());
+        assert!(!original.exists());
+        fs::write(&original, b"second").unwrap();
+        assert!(rename(&original, &renamed, false).is_err());
+        assert!(same_file(&renamed, &renamed));
+        assert!(!same_file(&original, &renamed));
+        let source = root.join("source");
+        let link = root.join("linked");
+        fs::create_dir(&source).unwrap();
+        directory_link(&source, &link).unwrap();
+        assert!(same_file(&source, &link));
+        let reparse = open_relative(&directory, OsStr::new("linked")).unwrap();
+        assert!(check_regular(&reparse, true).is_err());
     }
 }

@@ -167,7 +167,21 @@ Accept: `TestRustLaunchGoParity` (new; identical staged trees and `.staged.json`
 (`BenchmarkCodexSetup` cold < 20 ms, warm < 1 ms; `BenchmarkMaterializationHome` < 1 ms) on the
 Linux ARM64 reference host.
 
-Windows frozen staging and launcher dispatch have a separate cutover requirement.
+Windows frozen staging and launcher dispatch have separate cutover evidence. The hosted
+`windows-launch-parity` lane runs the Go reference and Rust candidate in temporary homes,
+records the observations, then replays them through Rust with Go off PATH.
+
+| Windows entry point | Status | Required evidence |
+| --- | --- | --- |
+| Frozen sync | Pending | Restore a pinned package offline, preserve its execute stream, verify the staged manifest, and keep lock bytes unchanged. |
+| Antigravity launch | Pending | Go parity and Rust replay for cold and warm launch, working directory, argument quoting, and staged inventory. |
+| Claude launch | Pending | Go parity and Rust replay for cold and warm launch, working directory, argument quoting, and staged inventory. |
+| Codex launch | Pending | Go parity and Rust replay for cold and warm launch, working directory, argument quoting, and staged inventory. |
+| Cursor launch | Pending | Go parity and Rust replay for cold and warm launch, working directory, argument quoting, and staged inventory. |
+| Grok launch | Pending | Go parity and Rust replay for cold and warm launch, working directory, argument quoting, and staged inventory. |
+| OMP launch | Pending | Go parity and Rust replay for cold and warm launch, working directory, argument quoting, and staged inventory. |
+| OpenCode launch | Pending | Go parity and Rust replay for cold and warm launch, working directory, argument quoting, and staged inventory. |
+
 All seven Unix launchers use harness-library writers for direct local command MCP. They apply
 matching npm pins and stage locked npx tree specs without contacting the registry. Full-mode sync and
 environment restore use the same writers and publish a single code-mode configuration with one
