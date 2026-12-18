@@ -27,6 +27,29 @@ binary with Go 1.27.3 and `GOOS=linux GOARCH=arm64 CGO_ENABLED=0`, then run in
 Colima with the libraries, test binaries and isolated test directories under
 `/dev/shm`. Both lanes used `GOMAXPROCS=2` and `-test.cpu=2`.
 
+### With the PM 0.1.6 cutover
+
+Five more alternating pairs compared the same `147a3f49` baseline with
+`97ba4740`, the Go host after retiring the Go tree digest. The baseline
+used PM `v0.1.3`, the cutover used published PM `v0.1.6`, and both used the
+same Codex `v0.1.2` asset. The cutover PM library matched the manifest SHA-256
+`c80050f02a78664215159eeaf648921870f6c0233b5ab783c61f926b61714e8c`.
+All three cutover medians passed their budgets.
+
+| Benchmark | Before median (ms) | Cutover median (ms) | Budget (ms) |
+| --- | ---: | ---: | ---: |
+| `BenchmarkMaterializationHome` | 0.450 | 0.443 | <1 |
+| `BenchmarkCodexSetup/cold` | 7.864 | 5.233 | <20 |
+| `BenchmarkCodexSetup/warm` | 0.280 | 0.264 | <1 |
+| `BenchmarkCodexSetup/warm-packages` | 8.168 | 8.296 | — |
+
+| Benchmark | Baseline samples (ns/op) | Cutover samples (ns/op) |
+| --- | --- | --- |
+| MaterializationHome | 912044, 434192, 444829, 469668, 449828 | 567596, 461412, 402422, 442620, 406421 |
+| CodexSetup/cold | 10282301, 7864289, 4636632, 5271598, 27961742 | 7767375, 6049091, 5233190, 5040496, 4079737 |
+| CodexSetup/warm | 331680, 280006, 280148, 296118, 263583 | 281396, 256524, 264183, 276796, 259947 |
+| CodexSetup/warm-packages | 8395623, 8234370, 7974261, 8157431, 8167859 | 8218985, 8201538, 8837742, 8433267, 8295784 |
+
 ## Phase 7 strict-launch preflight (2026-12-18)
 
 Five alternating pairs compared `147a3f49` and `d028ae93` on the shared Apple
