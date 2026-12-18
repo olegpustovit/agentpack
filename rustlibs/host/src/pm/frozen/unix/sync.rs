@@ -1,5 +1,5 @@
 use super::{
-    check_dot_agents, check_pins, decode_manifest, document, generation::Builder,
+    check_dot_agents, check_pins, decode_manifest, document, fsops, generation::Builder,
     io_error, launch::write_inventory, launch_state, publication, read_lock, rejected, render_packages,
     required_document, staging_profile, Error,
 };
@@ -10,7 +10,6 @@ use crate::{
     pm::frozen::{Output, SyncOptions},
 };
 use ap_abi::{ERR_OK, OP_PM_CACHE_VERIFY};
-use rustix::fs::{renameat_with, RenameFlags, CWD};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, fs, io, path::{Path, PathBuf}};
 
@@ -214,6 +213,7 @@ pub(in crate::pm::frozen) fn synchronize(
         }
         eprintln!("warning: {} staged file(s) changed since the last sync and were replaced from the verified cache: {}", changes.len(), shown.join("; "));
     }
+    #[cfg(unix)]
     super::leftovers::mark(definition, &builder, "sync");
     builder.tidy("sync", std::time::Duration::from_millis(200), true);
     Ok((skills, plugins))
@@ -406,8 +406,8 @@ pub(crate) fn restore_locked_cache(
 pub(super) fn restore_packages(pm: &mut Handle, home: &Path, packages: &[super::Package], repair: bool) -> Result<(), Error> {
     if packages.is_empty() { return Ok(()); }
     let cache = home.join("cache");
-    fs::create_dir_all(&cache).map_err(|error| super::io_error(&cache, error))?;
-    super::generation::private_dir(&cache, rustix::process::geteuid().as_raw())?;
+    fsops::create_private_dir(&cache, true).map_err(|error| super::io_error(&cache, error))?;
+    super::generation::private_dir(&cache, fsops::owner())?;
     for package in packages.iter().filter(|package| !package.cache_key.is_empty()) {
         restore_package(pm, home, &cache, package, repair)?;
     }
@@ -487,9 +487,9 @@ fn restore_package(
         if replace {
             github::replace_cache_tree(prepared.path(), &slot)?;
         } else if let Err(error) =
-            renameat_with(CWD, prepared.path(), CWD, &slot, RenameFlags::NOREPLACE)
+            fsops::rename_noreplace(prepared.path(), &slot)
         {
-            if error != rustix::io::Errno::EXIST {
+            if error.kind() != io::ErrorKind::AlreadyExists {
                 return Err(super::io_error(&slot, error.into()));
             }
             if !package.content_hash.is_empty() {

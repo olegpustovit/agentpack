@@ -25,22 +25,14 @@ impl Group {
         }
         #[cfg(windows)]
         {
-            use std::os::windows::io::AsRawHandle;
-            let mut child = cmd.spawn()?;
-            match os::Job::assign(child.as_raw_handle()) {
-                Ok(job) => Ok((Self { job }, child)),
-                Err(e) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    Err(e)
-                }
-            }
+            let (job, child) = os::Job::spawn(cmd)?;
+            Ok((Self { job }, child))
         }
     }
     pub fn kill(&self) -> Result<()> {
         #[cfg(unix)]
         {
-            use nix::sys::signal::{killpg, Signal};
+            use nix::sys::signal::{Signal, killpg};
             match killpg(self.pid, Signal::SIGKILL) {
                 Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
                 Err(e) => Err(e.into()),

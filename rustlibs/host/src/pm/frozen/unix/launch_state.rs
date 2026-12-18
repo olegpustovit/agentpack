@@ -1,13 +1,14 @@
-use super::{io_error, provenance, rejected, unsupported, validate_cache_key, Error, Package};
+use super::{fsops, io_error, provenance, rejected, unsupported, validate_cache_key, Error, Package};
 #[cfg(target_os = "linux")]
 use rustix::fs::{linkat, openat, unlinkat, AtFlags, Mode, OFlags, CWD};
 use sha2::{Digest, Sha256};
 #[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::{
-    fs::{self, File, Metadata},
+    fs::{self, File},
     io::{self, Write},
-    os::unix::fs::MetadataExt,
     path::Path,
 };
 
@@ -62,19 +63,24 @@ fn tree_metadata(root: &Path, directory: &Path, hash: &mut Sha256) -> io::Result
         if info.is_dir() {
             tree_metadata(root, &path, hash)?;
         } else if info.is_file() || info.is_symlink() {
-            hash.update(
-                path.strip_prefix(root)
-                    .unwrap()
-                    .as_os_str()
-                    .as_encoded_bytes(),
-            );
+            let relative = path.strip_prefix(root).unwrap();
+            #[cfg(unix)]
+            hash.update(relative.as_os_str().as_encoded_bytes());
+            #[cfg(windows)]
+            hash.update(fsops::slash(relative).as_bytes());
+            #[cfg(unix)]
+            let (mode, inode, changed) = (provenance::go_mode(&info), info.ino(), info.ctime().wrapping_mul(1_000_000_000).wrapping_add(info.ctime_nsec()));
+            #[cfg(windows)]
+            let (mode, inode, changed) = {
+                let mut permissions = fsops::permissions(&info);
+                if info.is_file() && fsops::executable(&path, &info)? {
+                    permissions |= 0o111;
+                }
+                (provenance::mode_string(&info, permissions), 0, 0)
+            };
             hash.update(format!(
                 "\0{}\0{}\0{}\0{}\0{}\0",
-                provenance::go_mode(&info),
-                info.size(),
-                modified(&info),
-                info.ino(),
-                nanos(info.ctime(), info.ctime_nsec()),
+                mode, info.len(), fsops::modified(&info), inode, changed,
             ));
         } else {
             return Err(io::Error::other("nonregular cache entry"));
@@ -83,27 +89,21 @@ fn tree_metadata(root: &Path, directory: &Path, hash: &mut Sha256) -> io::Result
     Ok(())
 }
 
-fn nanos(seconds: i64, nanoseconds: i64) -> i64 {
-    seconds
-        .wrapping_mul(1_000_000_000)
-        .wrapping_add(nanoseconds)
-}
-
-fn modified(info: &Metadata) -> i64 {
-    nanos(info.mtime(), info.mtime_nsec())
-}
-
 pub(super) fn executable_stamp(path: &Path) -> Result<String, Error> {
     let info = path.metadata().map_err(|error| io_error(path, error))?;
+    #[cfg(unix)]
+    let executable = fsops::executable(path, &info).map_err(|error| io_error(path, error))?;
+    #[cfg(windows)]
+    let executable = true;
     let path = path
         .to_str()
         .ok_or_else(|| unsupported("non-UTF-8 launch executable"))?;
-    if !info.is_file() || info.mode() & 0o111 == 0 {
+    if !info.is_file() || !executable {
         return Err(rejected(
             "launch executable must be a regular executable file",
         ));
     }
-    Ok(format!("{path}\0{}\0{}", info.size(), modified(&info)))
+    Ok(format!("{path}\0{}\0{}", info.len(), fsops::modified(&info)))
 }
 
 pub(super) fn encode(
@@ -203,6 +203,15 @@ pub(super) fn write(root: &Path, bytes: &[u8]) -> Result<(), Error> {
         return Err(io_error(root, error));
     }
     Ok(())
+}
+
+#[cfg(windows)]
+pub(super) fn write(root: &Path, bytes: &[u8]) -> Result<(), Error> {
+    let path = root.join(RECORD);
+    let parent = root.parent().ok_or_else(|| rejected("staging generation has no parent"))?;
+    let mut file = crate::platform::staging::private_temp(parent).map_err(|error| io_error(parent, error))?;
+    file.write_all(bytes).and_then(|()| file.as_file().sync_all()).map_err(|error| io_error(&path, error))?;
+    fsops::rename_noreplace(file.path(), &path).map_err(|error| io_error(&path, error))
 }
 
 #[cfg(all(test, target_os = "linux"))]

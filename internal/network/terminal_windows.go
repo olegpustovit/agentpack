@@ -16,6 +16,7 @@ import (
 	"unsafe"
 
 	"github.com/charmbracelet/x/conpty"
+	"github.com/olegpustovit/agentpack/internal/acp"
 	"golang.org/x/sys/windows"
 )
 
@@ -56,7 +57,7 @@ func startTerminal(command *exec.Cmd, rows, columns uint16, _ bool) (_ *terminal
 			}
 		}
 	}()
-	terminal.job, err = createKillOnCloseJob()
+	terminal.job, err = acp.NewWindowsJob()
 	if err != nil {
 		return nil, err
 	}
@@ -88,7 +89,7 @@ func startTerminal(command *exec.Cmd, rows, columns uint16, _ bool) (_ *terminal
 	if err != nil {
 		return nil, err
 	}
-	if err := resumeSuspendedProcess(uint32(pid)); err != nil {
+	if err := acp.ResumeWindowsProcess(uint32(pid)); err != nil {
 		return nil, err
 	}
 	return terminal, nil
@@ -133,42 +134,6 @@ func consolePipe() (*os.File, windows.Handle, error) {
 		return nil, 0, err
 	}
 	return file, slave, nil
-}
-
-func createKillOnCloseJob() (windows.Handle, error) {
-	job, err := windows.CreateJobObject(nil, nil)
-	if err != nil {
-		return 0, err
-	}
-	limits := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{}
-	limits.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits))); err != nil {
-		_ = windows.CloseHandle(job)
-		return 0, err
-	}
-	return job, nil
-}
-
-func resumeSuspendedProcess(pid uint32) error {
-	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPTHREAD, 0)
-	if err != nil {
-		return err
-	}
-	defer windows.CloseHandle(snapshot)
-	entry := windows.ThreadEntry32{Size: uint32(unsafe.Sizeof(windows.ThreadEntry32{}))}
-	for err = windows.Thread32First(snapshot, &entry); err == nil; err = windows.Thread32Next(snapshot, &entry) {
-		if entry.OwnerProcessID != pid {
-			continue
-		}
-		thread, err := windows.OpenThread(windows.THREAD_SUSPEND_RESUME, false, entry.ThreadID)
-		if err != nil {
-			return err
-		}
-		_, err = windows.ResumeThread(thread)
-		_ = windows.CloseHandle(thread)
-		return err
-	}
-	return fmt.Errorf("find suspended process thread: %w", err)
 }
 
 func (terminal *terminal) Read(data []byte) (int, error)  { return terminal.output.Read(data) }

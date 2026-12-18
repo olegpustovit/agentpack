@@ -1,0 +1,8 @@
+[
+  {
+    "lock": "lockfile_version = 3\n\n[meta]\nname = 'fixture'\nversion = '0.0.1'\n\n[[packages]]\nmodule = 'local/fixture'\nkind = 'skill'\nurl = '$SOURCE_URL'\nowner = 'path'\nrepo = 'fixture'\ncommit = '5d4cf8074c3afbdb8e2a70321fac1387e70e2170'\ncache_key = '97132dd6e5046b8f910a3837fae92d52a02735bd75ef30e275d0d6de94cf54d0'\ncontent_hash = 'sha256-tree-v2:0a2f072a290f4500e6f3c050ce8730b85ac927eb105f384c65c246e0870658dd'\n",
+    "skill": "---\nname: Fixture\ndescription: Tests Windows staging\n---\n\nTest the staged fixture.\n",
+    "execute": true,
+    "drift": true
+  }
+]

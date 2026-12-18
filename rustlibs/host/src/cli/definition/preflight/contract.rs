@@ -155,7 +155,7 @@ impl Contract {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pub(super) fn needs_observation(&self, target: &str) -> bool {
         self.requirements.iter().flatten().any(|requirement| {
             (matches!(requirement.target.as_str(), "" | "*") || requirement.target == target)

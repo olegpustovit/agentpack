@@ -4,14 +4,13 @@ pub(crate) mod named;
 pub(super) mod rules;
 
 use super::{
-    io_error, list_files, render_markdown_file, required_document, stage_member, unsupported,
+    fsops, io_error, list_files, render_markdown_file, required_document, stage_member, unsupported,
     Error, Handle,
 };
 use std::{
     collections::BTreeSet,
     fs,
     io,
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -113,10 +112,11 @@ pub(super) fn stage(
                 let parent = path.parent().unwrap();
                 fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
                 let mut input = fs::File::open(&source).map_err(|error| io_error(&source, error))?;
-                let mut file = fs::OpenOptions::new().write(true).create_new(true)
-                    .mode(0o644 | info.permissions().mode() & 0o111)
-                    .open(&path).map_err(|error| io_error(&path, error))?;
+                let mode = fsops::stage_file_mode(&source, &info).map_err(|error| io_error(&source, error))?;
+                let mut file = fsops::create_file(&path, mode, true).map_err(|error| io_error(&path, error))?;
                 io::copy(&mut input, &mut file).map_err(|error| io_error(&path, error))?;
+                #[cfg(windows)]
+                fsops::set_mode(&path, mode).map_err(|error| io_error(&path, error))?;
             }
         }
         Ok(())
@@ -217,7 +217,7 @@ fn project_artifacts(
             rule_skills += reserved_skills.len() - before;
         } else if named_artifact(filename) {
             let metadata = input.symlink_metadata().map_err(|error| io_error(&input, error))?;
-            let executable = metadata.permissions().mode() & 0o111 != 0;
+            let executable = fsops::executable(&input, &metadata).map_err(|error| io_error(&input, error))?;
             let bytes = required_document(&input)?;
             if target == "codex" && component == "agents" && codex.is_none() {
                 codex = Some(crate::libraries::load_pinned("harness_codex")?.allocate()?);

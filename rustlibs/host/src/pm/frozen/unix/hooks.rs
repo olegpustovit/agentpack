@@ -885,7 +885,7 @@ impl Hooks {
                         .collect::<std::io::Result<Vec<_>>>()
                 })
                 .map_err(|error| io_error(snapshot, error))?;
-            crate::launch::copy_seed_using(pm, snapshot, &package, &entries)?;
+            crate::launch::copy_staged_packages(pm, snapshot, &package, &entries)?;
             if !planned.is_empty() {
                 let specs = stage_assets.join("specs");
                 fs::create_dir(&specs).map_err(|error| io_error(&specs, error))?;

@@ -14,13 +14,11 @@ use tiny_http::Method;
 pub(crate) const RUNNING: &str = "{\"interactive\":false,\"running\":true,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":-1}\n";
 const ENDED: &str = "{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":-1}";
 
-#[cfg(unix)]
 pub(crate) struct GatewayClient {
     origin: String,
     authorization: String,
 }
 
-#[cfg(unix)]
 impl GatewayClient {
     pub(crate) fn existing(home: &Path) -> Option<Self> {
         let (node, address) = lifecycle::load_node(&home.join("network")).ok()?;

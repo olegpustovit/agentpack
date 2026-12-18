@@ -895,13 +895,21 @@ struct Environment {
 }
 
 fn record_environment(dir: &Path, plan: &crate::launch::PreparedLaunch) -> Result<Option<String>> {
+    record_launch_environment(dir, &plan.stamp, &plan.selected)
+}
+
+pub(crate) fn record_launch_environment(
+    dir: &Path,
+    stamp: &str,
+    selected: &crate::launch::SelectedEnvironment,
+) -> Result<Option<String>> {
     store_environment(
         dir,
         Environment {
             binary: String::new(),
-            stamp: plan.stamp.clone(),
-            digest: plan.selected.digest.clone(),
-            items: plan.selected.items.clone(),
+            stamp: stamp.to_owned(),
+            digest: selected.digest.clone(),
+            items: selected.items.clone(),
         },
     )
 }

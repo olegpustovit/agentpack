@@ -1,5 +1,5 @@
 use std::{
-    env, fs, io,
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -43,10 +43,13 @@ pub(super) fn take_guidance(root: &Path) -> Result<Option<String>, String> {
 }
 
 pub(super) fn write_guidance(path: &Path, base: &str, body: &str) -> Result<(), String> {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     fs::create_dir_all(path.parent().unwrap()).map_err(|error| error.to_string())?;
     super::files::write_private(path, render_guidance(base, body).as_bytes())?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o644)).map_err(|error| error.to_string())
+    #[cfg(unix)]
+    fs::set_permissions(path, fs::Permissions::from_mode(0o644)).map_err(|error| error.to_string())?;
+    Ok(())
 }
 
 pub(crate) struct ModeStage<'a> {
@@ -84,10 +87,7 @@ impl ModeStage<'_> {
         codex: super::codex::LaunchHome,
         mut claude: impl FnMut(&Path, &[u8]) -> Result<(), String>,
     ) -> Result<StagedHarnesses, String> {
-        let home = env::var_os("HOME")
-            .filter(|home| !home.is_empty())
-            .map(PathBuf::from)
-            .ok_or("cannot find the user home")?;
+        let home = super::user_home()?;
         let component = crate::cli::definition::mode_component(self.mode);
         let mut entries = overlay_entries(overlay)?;
         entries.retain(|entry| entry != MODE_ARTIFACTS && entry != MODE_HOOKS);
@@ -102,11 +102,11 @@ impl ModeStage<'_> {
                 .filter(|entry| *entry != "hooks" || matches!(target, "claude" | "cursor" | "omp" | "grok"))
                 .cloned().collect::<Vec<_>>();
             if !raw.is_empty() {
-                super::copy_seed_using(pm, overlay, &root, &raw)?;
+                super::copy_staged_packages(pm, overlay, &root, &raw)?;
             }
             let hooks = overlay.join(MODE_HOOKS).join(target);
             if hooks.is_dir() {
-                super::copy_seed_using(pm, &hooks, &root, &overlay_entries(&hooks)?)?;
+                super::copy_staged_packages(pm, &hooks, &root, &overlay_entries(&hooks)?)?;
             }
             let rules = overlay.join(MODE_ARTIFACTS).join(target);
             if rules.is_dir() {
@@ -121,7 +121,7 @@ impl ModeStage<'_> {
                         }
                     }
                 }
-                super::copy_seed_using(pm, &rules, &root, &overlay_entries(&rules)?)?;
+                super::copy_staged_packages(pm, &rules, &root, &overlay_entries(&rules)?)?;
             }
             let mut library = libraries::load_pinned(&format!("harness_{target}"))?.allocate()?;
             crate::pm::frozen::stage_mode_skills(overlay, &root, skills, target)?;

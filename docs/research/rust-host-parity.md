@@ -56,13 +56,13 @@ row; WP15 decides which of them ship.
 <!-- inventory:summary -->
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| commands | 209 | 204 | 2 | 0 | 3 |
+| commands | 209 | 205 | 1 | 0 | 3 |
 | routes | 238 | 237 | 0 | 0 | 1 |
 | side-routes | 47 | 47 | 0 | 0 | 0 |
 | tasks | 63 | 63 | 0 | 0 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
-| harness | 83 | 80 | 3 | 0 | 0 |
-| packages | 45 | 37 | 4 | 0 | 4 |
+| harness | 83 | 83 | 0 | 0 | 0 |
+| packages | 45 | 38 | 3 | 0 | 4 |
 <!-- /inventory:summary -->
 
 ## Work packages
@@ -184,13 +184,69 @@ Accept: `TestRustLaunchGoParity` (new; identical staged trees and `.staged.json`
 (`BenchmarkCodexSetup` cold < 20 ms, warm < 1 ms; `BenchmarkMaterializationHome` < 1 ms) on the
 Linux ARM64 reference host.
 
-Windows frozen staging and launcher dispatch have a separate cutover requirement.
+Windows release workflow run `50377415679` passed on Windows AMD64 at `70dde88b` on
+December 18, 2026. Go and Rust used temporary homes and a synthetic harness executable.
+Every launch case checked cold and warm staging, the working directory, quoted and Unicode
+arguments, a native skill in a Unicode path, and the child exit status. The Go observations
+matched the eight committed recordings, and Rust replayed all eight scenarios with Go off PATH.
+The confined staging and Cursor overlay unit tests and the PM warm allocation gate also passed.
+
+| Windows entry point | Status | Evidence |
+| --- | --- | --- |
+| Frozen sync | Done | Restores an offline pinned package, retains its execute stream, detects staged drift, and preserves lock bytes. |
+| Antigravity launch | Done | Hosted Go parity and Rust replay for `agy`. |
+| Claude launch | Done | Hosted Go parity and Rust replay verify the staged fixture skill. |
+| Codex launch | Done | Hosted Go parity and Rust replay cover the private short home with synthetic credentials. |
+| Cursor launch | Done | Hosted Go parity and Rust replay through `ap agent`, plus overlay link replacement and cleanup. |
+| Grok launch | Done | Hosted Go parity and Rust replay for `grok`. |
+| OMP launch | Done | Hosted Go parity and Rust replay use an isolated home-relative OMP config root. |
+| OpenCode launch | Done | Hosted Go parity and Rust replay cover native executable discovery and launcher dispatch. |
+
+Windows release workflow run `50394341962` and the native Windows AMD64 run on `kyiv-win-1`
+passed the process-control comparisons at `a8f43638` on December 18, 2026. Go and Rust ran the
+synthetic OpenCode shim in isolated temporary homes. All eleven Go observations matched their
+recordings in both runs. Rust replayed all three process cases with Go removed from PATH and met the
+two-second budget on both machines.
+
+| Windows process behavior | Status | Evidence |
+| --- | --- | --- |
+| Direct Ctrl+C | Done | Both wrappers return the agent's exit code 40 after Ctrl+C in a private console. Rust replay 0.40 s hosted, 0.21 s native. |
+| Targeted Ctrl+Break | Done | Both wrappers return exit code 41 after `CTRL_BREAK_EVENT` targets the launcher process group. Rust replay 0.38 s hosted, 0.20 s native. |
+| ACP worker job teardown | Done | Releasing a terminal kills both processes in its tree and preserves the other terminal. Stopping the worker kills both remaining processes. Rust replay 0.91 s hosted, 0.80 s native. |
+
+Both runs passed the live seven-launch and frozen-sync comparisons and the frozen-sync replay.
+The seven-launch replay also passed on the hosted MSVC build in 1.59 s. The hosted PM
+warm-allocation, confined staging, and Cursor overlay gates passed.
+
+The native Windows GNU build at `b167520a` passed all eleven live comparisons and all five
+Rust replays in isolated homes on `kyiv-win-1`. The seven-launch replay passed in 1.64 s and
+1.46 s on a separate run. The Codex launch stamp already matched on the failing build.
+The staged auth symlink returned a DOS path with the filesystem's directory casing, while
+the expected paths used either the environment spelling or the extended-length prefix.
+Codex now compares the canonical parent and credential filename on both sides. The replay
+forces different casing for the native home. A focused test also verifies dangling targets
+and rejects relative links, unapproved parents, and other filenames.
+
 All seven Unix launchers use harness-library writers for direct local command MCP. They apply
 matching npm pins and stage locked npx tree specs without contacting the registry. Full-mode sync and
 environment restore use the same writers and publish a single code-mode configuration with one
 entry per harness. The CLI parity fixture checks staged inventory and code-mode bytes after sync,
 verification and restore. The Codex launch fixture leases a Rust-published home from Go,
 keeps that home through a rebuild, then observes reclamation after releasing the lease.
+On macOS ARM64, the Codex artifact contract, native probe, and direct MCP Go/Rust cases
+passed against the candidate at `384c3629` on December 18, 2026. The MCP cases include
+named and default modes, local runners, HTTP/SSE, OAuth, and native definitions that
+shadow pack entries. The native probe compares the receipt and its projected artifact
+properties using a synthetic Codex executable and temporary homes.
+The same candidate passed the Codex terminal lifecycle parity fixture. It chains a configured
+user notification after the worker state hook, records the selected launch environment,
+restores credentials after a failed execution, and persists logout and isolated login state.
+The Codex harness ABI warm-call test passed serially with zero allocations across its
+advertised operations. Seven Rust-only Codex replays passed, covering launcher, native
+probe, and ACP behavior. All three Linux ARM64 setup medians met the startup budgets
+for this candidate. See the [startup measurements](startup-performance.md#codex-rust-launcher-on-the-linux-arm64-reference-host).
+The merged host at `1ed1816e` also passed the focused macOS ARM64 launcher, preflight,
+and stage inventory comparisons in isolated homes.
 Full sync records its selected generation and gives reclamation a bounded window.
 A repeated sync reuses that generation after verifying its inputs, staged inventory,
 and pinned cache contents. The lease regression covers full-mode generations and preserves legacy
@@ -683,7 +739,7 @@ recorded and has a replay.
 | `ap agy` | done | `rustlibs/host/src/launch/agy.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_agy_unowned_overlay`; `rustlibs/host/tests/parity_replay/integration_launch.rs` | WP04 |
 | `ap ap` | done | `rustlibs/host/src/cli/mod.rs#fn dispatch` | `integration/rust_host_cli_test.go#front_end`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
 | `ap claude` | done | `rustlibs/host/src/launch/claude.rs`; `rustlibs/host/src/pm/frozen/unix/launch.rs#fn claude_bundle_only` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `integration/rust_host_launch_unix_test.go#claude_extra_bundle`; `rustlibs/host/tests/parity_replay/integration_launch.rs` | WP04 |
-| `ap codex` | partial | `rustlibs/host/src/launch/codex.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs` | WP04 |
+| `ap codex` | done | `rustlibs/host/src/launch/codex.rs` | `integration/rust_host_codex_launch_unix_test.go#testCodexTerminalLifecycle`; `rustlibs/host/tests/parity_replay/integration_launch.rs` | WP04 |
 | `ap config` | done | `rustlibs/host/src/cli/catalog.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | — |
 | `ap config compare` | done | `rustlibs/host/src/cli/definition/receipts.rs#fn compare` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | — |
 | `ap config compare --json` | done | `rustlibs/host/src/cli/definition/receipts.rs#fn compare` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | — |
@@ -1329,20 +1385,20 @@ recorded and has a replay.
 | `claude/probe.go` | done | `rustlibs/host/src/cli/definition/preflight/probe/claude.rs` | `integration/rust_host_cli_test.go#native_probe`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `integration/rust_host_cli_test.go#claude_native_cases`; `rustlibs/host/tests/parity_replay/integration_cli.rs#fn claude_native_case` | WP03 |
 | `claude/settings.go` | done | `rustlibs/harness_claude/src/staging.rs#fn empty_companions`; `rustlibs/harness_claude/src/staging.rs#fn mcp_companions` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `integration/rust_host_mode_hooks_unix_test.go#testRustFullModeHooksProfile` | WP04 |
 | `codex/acp.go` | done | `rustlibs/host/src/worker/conversation/agent.rs#fn spawn` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity` | — |
-| `codex/artifacts.go` | done | `rustlibs/host/src/pm/frozen/unix/plugin/named.rs#fn render` | `integration/rust_host_codex_launch_unix_test.go#testRustCodexLaunchGoParity`; `integration/rust_host_cli_test.go#codex_agent_output_collisions`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_codex` | WP04 |
+| `codex/artifacts.go` | done | `rustlibs/host/src/pm/frozen/unix/plugin/named.rs#fn render` | `integration/rust_host_codex_launch_unix_test.go#testRustCodexLaunchGoParity`; `integration/rust_host_cli_test.go#codex_agent_output_collisions`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_codex`; `integration/rust_host_cli_test.go#projected_artifact_contract` | WP04 |
 | `codex/auth.go` | done | `rustlibs/host/src/gateway/credentials/harnesses.rs#refresh_codex` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `codex/auth_keyring_other.go` | done | `rustlibs/host/src/gateway/credentials/harnesses.rs#HarnessKind` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `codex/auth_keyring_windows.go` | done | `rustlibs/host/src/gateway/credentials/harnesses.rs#HarnessKind` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `codex/daemon.go` | done | `rustlibs/host/src/worker/conversation/mod.rs#fn can_retire_codex` | `rustlibs/host/src/worker/conversation/daemon.rs#fn retire_only_after_empty_loaded_thread_list` | — |
 | `codex/generation.go` | done | `rustlibs/host/src/launch/codex/generation.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
-| `codex/harness.go` | partial | `rustlibs/host/src/launch/codex.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
+| `codex/harness.go` | done | `rustlibs/host/src/launch/codex.rs` | `integration/rust_host_codex_launch_unix_test.go#testCodexTerminalLifecycle` | WP04 |
 | `codex/history.go` | done | `rustlibs/host/src/launch/codex.rs#fn prepare_home` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | — |
 | `codex/hooks.go` | done | `rustlibs/harness_codex/src/staging.rs#fn hook` | `integration/rust_host_mode_hooks_unix_test.go#testRustFullModeHooksGoParity` | WP04 |
 | `codex/limits.go` | done | `rustlibs/harness_codex/src/limits.rs#fn project` | `integration/rust_host_usage_push_test.go#TestRustLimitsGoParity`; `rustlibs/harness_codex/src/limits.rs#limit_window_matches_fixture` | — |
 | `codex/login.go` | done | `rustlibs/harness_codex/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#HarnessKind` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
-| `codex/mcp.go` | partial | `rustlibs/harness_codex/src/staging.rs#fn local_mcp` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
+| `codex/mcp.go` | done | `rustlibs/harness_codex/src/staging.rs#fn local_mcp` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_codex_named_mcp` | WP04 |
 | `codex/mcp_auth.go` | done | `rustlibs/host/src/gateway/credentials/harnesses.rs#codex_reconcile_mcp_credentials` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
-| `codex/native.go` | partial | `rustlibs/harness_codex/src/lib.rs` | `rustlibs/harness_codex/src/lib.rs#[test]`; `internal/harness/codex/native_plan_test.go` | WP04 |
+| `codex/native.go` | done | `rustlibs/harness_codex/src/lib.rs` | `rustlibs/harness_codex/src/lib.rs#[test]`; `internal/harness/codex/native_plan_test.go` | WP04 |
 | `codex/probe.go` | done | `rustlibs/host/src/cli/definition/preflight/probe/codex.rs` | `integration/rust_host_cli_test.go#codex_native_probe`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
 | `codex/probe_prompt.go` | done | `rustlibs/host/src/cli/definition/preflight/probe/codex.rs#fn prompt_skills` | `integration/rust_host_cli_test.go#codex_native_probe`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
 | `codex/retry.go` | done | `rustlibs/host/src/worker/conversation/history.rs#fn retry_wait` | `rustlibs/host/src/worker/conversation/history.rs#fn codex_retry_durations`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity`; `rustlibs/host/tests/parity_replay/integration_harness_controls.rs#recorded_integration_harness_codex` | — |
@@ -1419,7 +1475,7 @@ recorded and has a replay.
 | `internal/harness` | partial | `rustlibs/host/src/launch/registry.rs`; `rustlibs/host/src/launch/mod.rs` | `integration/rust_host_mode_hooks_unix_test.go#testRustFullModeHooksGoParity`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity` | WP04 |
 | `internal/harness/agy` | done | `rustlibs/harness_agy/src/lib.rs` | `internal/harness/agy/native_test.go#TestNativePlansMatchGo`; `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_agy_unowned_overlay` | WP04 |
 | `internal/harness/claude` | done | `rustlibs/harness_claude/src/lib.rs`; `rustlibs/host/src/launch/claude.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `integration/rust_host_launch_unix_test.go#TestRustMCPStagingGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_claude`; `rustlibs/harness_claude/src/lib.rs#warm_calls_do_not_allocate` | — |
-| `internal/harness/codex` | partial | `rustlibs/harness_codex/src/lib.rs` | `rustlibs/harness_codex/src/lib.rs#[test]` | WP04 |
+| `internal/harness/codex` | done | `rustlibs/harness_codex/src/lib.rs` | `rustlibs/harness_codex/src/lib.rs#[test]` | WP04 |
 | `internal/harness/cursor` | done | `rustlibs/harness_cursor/src/lib.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_cursor`; `rustlibs/harness_cursor/src/lib.rs#[test]` | — |
 | `internal/harness/grok` | done | `rustlibs/harness_grok/src/lib.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_grok`; `rustlibs/harness_grok/src/lib.rs#[test]` | — |
 | `internal/harness/omp` | done | `rustlibs/harness_omp/src/lib.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_omp`; `rustlibs/harness_omp/src/lib.rs#[test]` | — |

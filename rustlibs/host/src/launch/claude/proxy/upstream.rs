@@ -173,7 +173,7 @@ impl Upstream {
         if current.token != original.token {
             return Ok(Some(current.clone()));
         }
-        let next_path = super::legacy_auth::resolve(false).unwrap_or_else(|_| path.clone());
+        let next_path = resolve_auth_file(false).unwrap_or_else(|_| path.clone());
         let (next, _) = file_auth(&next_path)?;
         if next.path.is_some() && next.token != original.token {
             *current = next.clone();
@@ -379,8 +379,32 @@ fn load_auth() -> Result<(Auth, &'static str), String> {
             OPENAI_URL,
         ));
     }
-    let path = super::legacy_auth::resolve(true)?;
+    let path = resolve_auth_file(true)?;
     file_auth(&path)
+}
+
+fn resolve_auth_file(import_legacy: bool) -> Result<PathBuf, String> {
+    use crate::launch::codex::legacy_auth;
+
+    const MISSING: &str = "OPENAI_API_KEY is unset and no Codex auth.json is available for proxy auth";
+    if let Some(path) = env::var_os("AGENTPACK_PROXY_AUTH_JSON")
+        .map(PathBuf::from)
+        .filter(|path| path.is_file())
+    {
+        return Ok(path);
+    }
+    let native = crate::launch::user_home()?.join(".codex");
+    let shared = crate::libraries::agentpack_home()
+        .ok_or(MISSING)?
+        .join("shared/codex/auth.json");
+    if let Some(path) = legacy_auth::existing(&native, &shared) {
+        return Ok(path);
+    }
+    // Only the foreground launch may ask the platform credential store for approval.
+    if import_legacy {
+        return legacy_auth::import(&native, &shared)?.ok_or_else(|| MISSING.into());
+    }
+    Err(MISSING.into())
 }
 
 fn file_auth(path: &Path) -> Result<(Auth, &'static str), String> {

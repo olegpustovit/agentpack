@@ -1,14 +1,12 @@
-use super::{Error, claude, generation::Builder, launch_state, provenance, publication};
+use super::{Error, claude, generation::Builder, fsops, launch_state, provenance, publication};
 use super::{
     Lock, check_pins, decode, decode_manifest, digest, document, exists, io_error, libraries,
     overlay, plan_inputs, rejected, required_document, staging_profile, unsupported,
 };
-use rustix::fs::{CWD, RenameFlags, renameat_with};
 use std::{
     ffi::OsStr,
-    fs::{self, File},
+    fs,
     io::Write,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 
@@ -22,8 +20,8 @@ pub(in crate::pm::frozen) fn stage(
     executable: Option<&Path>,
     publish: bool,
 ) -> Result<(), Error> {
-    let project = fs::canonicalize(project).map_err(|error| io_error(project, error))?;
-    let workspace = fs::canonicalize(workspace).map_err(|error| io_error(workspace, error))?;
+    let project = fsops::canonical(project).map_err(|error| io_error(project, error))?;
+    let workspace = fsops::canonical(workspace).map_err(|error| io_error(workspace, error))?;
     if !workspace.is_dir() {
         return Err(rejected("workspace must be a directory"));
     }
@@ -123,7 +121,8 @@ pub(in crate::pm::frozen) fn stage(
             let info = path
                 .symlink_metadata()
                 .map_err(|error| io_error(&path, error))?;
-            if info.mode() & 0o7777 != 0o600 || required_document(&path)? != bytes.as_bytes() {
+            if !fsops::private_record(&path, &info, builder.owner).map_err(|error| io_error(&path, error))?
+                || required_document(&path)? != bytes.as_bytes() {
                 return Err(rejected(
                     "candidate launch record already exists with different bytes or permissions",
                 ));
@@ -131,9 +130,7 @@ pub(in crate::pm::frozen) fn stage(
             if publish {
                 return publication::publish(&builder, &pair, &expected, &bytes);
             }
-            return File::open(&pair.candidate)
-                .and_then(|directory| directory.sync_all())
-                .map_err(|error| io_error(&pair.candidate, error));
+            return publication::sync_directory(&pair.candidate);
         }
         if publish {
             return Err(rejected("candidate requires current private launch state"));
@@ -201,7 +198,7 @@ fn verify_regular_tree(path: &Path, owner: u32) -> Result<(), Error> {
     let info = path
         .symlink_metadata()
         .map_err(|error| io_error(path, error))?;
-    if info.uid() != owner || info.mode() & 0o022 != 0 {
+    if !fsops::owned(path, &info, owner) {
         return Err(rejected(format!("unsafe staged path {}", path.display())));
     }
     if info.is_dir() {
@@ -209,7 +206,7 @@ fn verify_regular_tree(path: &Path, owner: u32) -> Result<(), Error> {
             let entry = entry.map_err(|error| io_error(path, error))?;
             verify_regular_tree(&entry.path(), owner)?;
         }
-    } else if !info.is_file() || info.nlink() != 1 {
+    } else if !info.is_file() || !fsops::single_link(path, &info).map_err(|error| io_error(path, error))? {
         return Err(unsupported(format!(
             "linked or nonregular staged file {}",
             path.display()
@@ -223,18 +220,20 @@ fn write_record(
     path: &Path,
     record: provenance::Materialized,
 ) -> Result<(), Error> {
-    let parent = File::open(directory).map_err(|error| io_error(directory, error))?;
-    let mut file =
-        tempfile::NamedTempFile::new_in(directory).map_err(|error| io_error(directory, error))?;
+    #[cfg(unix)]
+    let file = tempfile::NamedTempFile::new_in(directory);
+    #[cfg(windows)]
+    let file = crate::platform::staging::private_temp(directory);
+    let mut file = file.map_err(|error| io_error(directory, error))?;
     let bytes = serde_json::to_vec(&record).map_err(|error| rejected(error.to_string()))?;
     file.write_all(&bytes)
         .and_then(|()| file.as_file().sync_all())
         .map_err(|error| io_error(path, error))?;
-    renameat_with(CWD, file.path(), CWD, path, RenameFlags::NOREPLACE)
+    fsops::rename_noreplace(file.path(), path)
         .map_err(|error| io_error(path, error.into()))?;
-    if let Err(error) = parent.sync_all() {
+    if let Err(error) = fsops::sync_dir(directory) {
         fs::remove_file(path)
-            .and_then(|()| parent.sync_all())
+            .and_then(|()| fsops::sync_dir(directory))
             .map_err(|rollback| {
                 rejected(format!(
                     "sync materialization record: {error}; rollback: {rollback}"

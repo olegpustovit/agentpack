@@ -3,8 +3,7 @@ pub(crate) mod inventory;
 
 use crate::libraries::{self, Handle};
 use ap_abi::{ERR_OK, OP_PM_CACHE_VERIFY, OP_PM_DIGEST};
-use std::ffi::OsStr;
-use std::path::Path;
+use std::{ffi::OsStr, fmt::Write as _, path::Path, sync::LazyLock};
 
 const DIGEST_PREFIX: &str = "sha256-tree-v2:";
 const DIGEST_LENGTH: usize = DIGEST_PREFIX.len() + 64;
@@ -100,4 +99,31 @@ pub(crate) fn go_json_escapes(json: &str) -> String {
         .replace('&', "\\u0026")
         .replace('\u{2028}', "\\u2028")
         .replace('\u{2029}', "\\u2029")
+}
+
+// Match strconv.Quote for valid UTF-8 paths, including Go's escaping of nonprinting space.
+pub(crate) fn go_quote(value: &str) -> String {
+    static PRINT: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"^[\pL\pM\pN\pP\pS ]$").unwrap());
+    let mut out = String::from("\"");
+    for c in value.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\x07' => out.push_str("\\a"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\x0b' => out.push_str("\\v"),
+            ' '..='~' => out.push(c),
+            '\0'..='\x7f' => write!(out, "\\x{:02x}", c as u32).unwrap(),
+            c if PRINT.is_match(c.encode_utf8(&mut [0; 4])) => out.push(c),
+            c if (c as u32) < 0x10000 => write!(out, "\\u{:04x}", c as u32).unwrap(),
+            c => write!(out, "\\U{:08x}", c as u32).unwrap(),
+        }
+    }
+    out.push('"');
+    out
 }

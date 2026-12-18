@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -813,23 +812,6 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 		}
 		assertNoOutput(path)
 	})
-}
-
-func installFrozenHost(t *testing.T, host, library string) string {
-	t.Helper()
-	root := t.TempDir()
-	binary := filepath.Join(root, "ap-host")
-	copyParityFile(t, host, binary, 0700)
-	libraryDir := filepath.Join(root, "agentpack-libs", "pm", "0.1.0")
-	if err := os.MkdirAll(libraryDir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	data := copyParityFile(t, library, filepath.Join(libraryDir, rustParityLibraryName("pm")), 0700)
-	pin := fmt.Sprintf("{\"abi_major\":1,\"libraries\":[{\"name\":\"pm\",\"version\":\"0.1.0\",\"sha256\":{\"%s/%s\":\"%x\"}}]}", runtime.GOOS, runtime.GOARCH, sha256.Sum256(data))
-	if err := os.WriteFile(filepath.Join(root, "release-manifest.json"), []byte(pin), 0600); err != nil {
-		t.Fatal(err)
-	}
-	return binary
 }
 
 func TestRustStagingOrphansGoParity(t *testing.T) {

@@ -83,7 +83,7 @@ impl LanguageServers {
             let tree = scratch.join(&package.cache_key);
             fs::create_dir_all(&tree).map_err(|error| io_error(&tree, error))?;
             let entries = crate::launch::staging::overlay_entries(&root)?;
-            crate::launch::copy_seed_using(pm, &root, &tree, &entries)?;
+            crate::launch::copy_staged_packages(pm, &root, &tree, &entries)?;
             super::select_package_files(pm, &tree, package, mode, false)?;
         }
         Ok(())

@@ -30,6 +30,9 @@ mod pin;
 #[cfg(windows)]
 #[path = "integration_windows_gateway.rs"]
 mod integration_windows_gateway;
+#[cfg(windows)]
+#[path = "integration_windows_launch.rs"]
+mod integration_windows_launch;
 use pin::pin_home;
 #[cfg(unix)]
 #[path = "gateway_mesh_cases.rs"]

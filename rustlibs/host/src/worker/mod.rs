@@ -133,7 +133,7 @@ fn token() -> Result<String> {
     getrandom::fill(&mut secret).map_err(|_| "randomness unavailable")?;
     Ok(secret.iter().map(|b| format!("{b:02x}")).collect())
 }
-pub(super) fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     id.starts_with("session-")
         && id
             .bytes()
@@ -264,9 +264,10 @@ impl Endpoint {
         {
             crate::platform::private_directory(&root)?;
             if !reuse || !dir.try_exists()? {
-                fs::create_dir(&dir)?;
+                crate::platform::create_directory_exclusive(&dir)?;
+            } else {
+                crate::platform::private_directory(&dir)?;
             }
-            crate::platform::private_directory(&dir)?;
         }
         let claim = if reuse {
             Some(conversation::claim(&dir)?)

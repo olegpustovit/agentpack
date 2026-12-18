@@ -1,11 +1,13 @@
-use super::{document, input_flags, Manifest, ModeDefinition};
+use super::{document, fsops, Manifest, ModeDefinition};
+#[cfg(unix)]
 use rustix::fs::{openat, Mode, OFlags, CWD};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs::{self, File, FileType, Metadata};
 use std::io::{self, Read};
-use std::os::unix::fs::{FileTypeExt, MetadataExt};
+#[cfg(unix)]
+use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 
 const MISSING: &str = "__missing__";
@@ -38,15 +40,15 @@ pub(crate) fn verify_claude(
     };
     for directory in [&projects, &state] {
         match directory.symlink_metadata() {
-            Ok(info) if info.is_dir() && owned(&info, owner) => {}
+            Ok(info) if info.is_dir() && fsops::owned(directory, &info, owner) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => return legacy(),
             _ => return Err("unsafe project state directory"),
         }
     }
     let path = state.join(format!("materialized-{mode_slug}-claude.json"));
-    let mut file = match openat(CWD, &path, input_flags(), Mode::empty()) {
-        Ok(fd) => File::from(fd),
-        Err(rustix::io::Errno::NOENT) => {
+    let mut file = match fsops::open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
             // Go records full sync, target sync, and launch state separately.
             for name in [
                 format!("materialized-{mode_slug}.json"),
@@ -64,7 +66,7 @@ pub(crate) fn verify_claude(
     };
     if !file
         .metadata()
-        .is_ok_and(|info| info.is_file() && owned(&info, owner) && info.len() <= 1024)
+        .is_ok_and(|info| info.is_file() && fsops::file_owned(&file, &info, owner) && info.len() <= 1024)
     {
         return Err("unsafe Claude materialization record");
     }
@@ -90,10 +92,6 @@ pub(crate) fn verify_claude(
         return Err("Claude materialization inputs or generation changed");
     }
     Ok(true)
-}
-
-fn owned(info: &Metadata, owner: u32) -> bool {
-    info.uid() == owner && info.mode() & 0o022 == 0
 }
 
 // Go consumes these records when a verified Go generation is republished.
@@ -458,7 +456,7 @@ pub(crate) fn preflight_workspace(workspace: &Path, inherited: &[PathBuf]) -> Re
 
 fn workspace_config(workspace: &Path) -> io::Result<(PathBuf, Vec<PathBuf>)> {
     let home = PathBuf::from(
-        std::env::var_os("HOME")
+        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
             .filter(|value| !value.is_empty())
             .ok_or_else(unsupported_path)?,
     );
@@ -511,7 +509,7 @@ fn visit(
     if depth >= 128 {
         return Err(unsupported_path());
     }
-    let quoted = go_quote(relative)?;
+    let quoted = go_quote(fsops::slash(Path::new(relative)).as_ref().as_ref())?;
     let info = match path.symlink_metadata() {
         Ok(info) => info,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -562,19 +560,26 @@ fn visit(
 }
 
 pub(crate) fn go_file_kind(kind: FileType) -> &'static str {
-    if kind.is_dir() { "d" }
-    else if kind.is_symlink() { "L" }
-    else if kind.is_fifo() { "p" }
-    else if kind.is_socket() { "S" }
-    else if kind.is_char_device() { "Dc" }
-    else if kind.is_block_device() { "D" }
-    else { "" }
+    if kind.is_dir() { return "d"; }
+    if kind.is_symlink() { return "L"; }
+    #[cfg(unix)]
+    {
+        if kind.is_fifo() { return "p"; }
+        if kind.is_socket() { return "S"; }
+        if kind.is_char_device() { return "Dc"; }
+        if kind.is_block_device() { return "D"; }
+    }
+    ""
 }
 
 pub(crate) fn go_mode(info: &Metadata) -> String {
+    mode_string(info, fsops::permissions(info))
+}
+
+pub(super) fn mode_string(info: &Metadata, permissions: u32) -> String {
     let mut mode = go_file_kind(info.file_type()).to_owned();
     for (bit, flag) in [(0o4000, 'u'), (0o2000, 'g'), (0o1000, 't')] {
-        if info.mode() & bit != 0 {
+        if permissions & bit != 0 {
             mode.push(flag);
         }
     }
@@ -582,7 +587,7 @@ pub(crate) fn go_mode(info: &Metadata) -> String {
         mode.push('-');
     }
     for (index, flag) in "rwxrwxrwx".chars().enumerate() {
-        mode.push(if info.mode() & (1 << (8 - index)) != 0 {
+        mode.push(if permissions & (1 << (8 - index)) != 0 {
             flag
         } else {
             '-'
@@ -592,12 +597,8 @@ pub(crate) fn go_mode(info: &Metadata) -> String {
 }
 
 fn go_quote(value: &std::ffi::OsStr) -> io::Result<String> {
-    // shortcut: printable ASCII quotes match Go %q, extend when Unicode file names need native provenance.
-    let value = value
-        .to_str()
-        .filter(|value| value.bytes().all(|byte| matches!(byte, b' '..=b'~')))
-        .ok_or_else(unsupported_path)?;
-    Ok(serde_json::to_string(value).expect("encode string"))
+    let value = value.to_str().ok_or_else(unsupported_path)?;
+    Ok(crate::pm::go_quote(value))
 }
 
 fn unsupported_path() -> io::Error {
@@ -605,12 +606,15 @@ fn unsupported_path() -> io::Error {
 }
 
 pub(crate) fn regular(path: &Path, nofollow: bool) -> io::Result<File> {
-    let flags = if nofollow {
-        input_flags()
+    let file = if nofollow {
+        fsops::open(path)?
     } else {
-        input_flags() - OFlags::NOFOLLOW
+        #[cfg(unix)]
+        let file = File::from(openat(CWD, path, OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())?);
+        #[cfg(windows)]
+        let file = File::open(path)?;
+        file
     };
-    let file = File::from(openat(CWD, path, flags, Mode::empty())?);
     if !file.metadata()?.is_file() {
         return Err(unsupported_path());
     }

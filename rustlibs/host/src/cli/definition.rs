@@ -282,7 +282,7 @@ pub(crate) fn verify_restore(
 }
 
 // The frozen launcher holds the same project mutation lock as this CLI.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) fn resolve_staging_dependencies(
     pm: &mut Handle,
     home: &Path,
@@ -461,6 +461,11 @@ fn home() -> Result<PathBuf, String> {
 fn ensure_home(home: &Path) -> Result<(), String> {
     for name in ["cache", "local", "projects", "environments"] {
         let path = home.join(name);
+        #[cfg(windows)]
+        if matches!(name, "cache" | "projects") {
+            crate::platform::private_directory(&path)?;
+            continue;
+        }
         fs::create_dir_all(&path)
             .map_err(|error| format!("create {}: {}", path.display(), io_detail(&error)))?;
     }
@@ -479,14 +484,7 @@ fn canonical(path: &Path) -> Result<PathBuf, String> {
         )
     })?;
     #[cfg(windows)]
-    if let Some(value) = resolved.to_str() {
-        if let Some(unc) = value.strip_prefix(r"\\?\UNC\") {
-            return Ok(PathBuf::from(format!("\\\\{unc}")));
-        }
-        if let Some(disk) = value.strip_prefix(r"\\?\") {
-            return Ok(PathBuf::from(disk));
-        }
-    }
+    let resolved = crate::platform::staging::without_verbatim(resolved);
     Ok(resolved)
 }
 

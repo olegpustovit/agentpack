@@ -1,0 +1,13 @@
+[
+  {
+    "args": [
+      "fixture arg \", quoted",
+      "",
+      "résumé"
+    ],
+    "warm": true,
+    "root": true,
+    "skills": [],
+    "exit": 37
+  }
+]

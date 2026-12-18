@@ -1,5 +1,6 @@
 mod credentials;
 pub(crate) mod generation;
+pub(in crate::launch) mod legacy_auth;
 #[cfg(all(test, target_os = "linux"))]
 mod startup;
 
@@ -7,19 +8,24 @@ use std::{
     cell::RefCell,
     ffi::OsString,
     fs::{self, OpenOptions},
-    os::unix::fs::{symlink, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
+#[cfg(unix)]
+use std::os::unix::fs::{symlink as file_link, OpenOptionsExt};
+#[cfg(windows)]
+use std::os::windows::fs::{symlink_file as file_link, OpenOptionsExt};
+
 use toml_edit::{DocumentMut, Item, Key, Table};
 
-use super::files::{read_regular, write_private};
+use super::files::{different_volume, directory_link, read_regular, same_file, write_private};
 use crate::libraries::{self, Handle};
 use credentials::Credentials;
 use generation::Home;
 
 const OP_TERMINAL_PLAN: u32 = 4;
+const OP_AUTH_EXIT: u32 = 9;
 const OP_STAGE_CONFIG: u32 = 14;
 const OP_STAGE_MCP: u32 = 15;
 const OP_STAGE_REMOTE_MCP: u32 = 16;
@@ -61,6 +67,21 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     if let Some(code) = launch.strict_refusal(mode) {
         return Ok(code);
     }
+    let session = if std::env::var_os("AGENTPACK_SESSION_WORKER").as_deref() == Some("1".as_ref()) {
+        std::env::var("AGENTPACK_SESSION_ID").ok().filter(|id| !id.is_empty())
+    } else {
+        None
+    };
+    if let Some(session) = &session {
+        use crate::gateway::worker;
+        if !worker::valid_id(session) {
+            return Err("invalid session ID".into());
+        }
+        let dir = ap_home.join("network/sessions").join(session);
+        let selected = super::selected_environment(&definition, &workspace, mode, "codex")?;
+        worker::conversation::record_launch_environment(&dir, &prepared.stamp, &selected)
+            .map_err(|error| error.to_string())?;
+    }
     let mut fields = vec![if launch.yolo {
         b"true".as_slice()
     } else {
@@ -97,6 +118,11 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
             directory.path()
         });
     let mut command = super::process::command("Codex", "CODEX_PATH", "codex", &workspace)?;
+    if let (None, Some(session)) = (&login, session) {
+        if let Ok(executable) = std::env::current_exe() {
+            command.args(["-c", &session_notify(native_home, &executable, &session)?]);
+        }
+    }
     let _signals = super::process::Signals::install()?;
     let child = command
         .args(arguments)
@@ -108,6 +134,14 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     if let Err(error) = launch_home.credentials.finish_auth(
         &launch_home.home.root,
         login.as_ref().map(|directory| directory.path()),
+        || {
+            let (status, [action]) = library.invoke(OP_AUTH_EXIT, &fields[1..], 32)?;
+            match (status, action.as_slice()) {
+                (ap_abi::ERR_OK, b"logout") => Ok(true),
+                (ap_abi::ERR_OK, b"restore") => Ok(false),
+                _ => Err("invalid Codex credential exit plan".into()),
+            }
+        },
     ) {
         if let Some(directory) = login {
             return Err(format!("{error} ({})", directory.keep().display()));
@@ -118,6 +152,32 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     drop(launch_home);
     drop(prepared);
     Ok(ExitCode::from(status.code().unwrap_or(-1) as u8))
+}
+
+fn session_notify(home: &Path, executable: &Path, session: &str) -> Result<String, String> {
+    let executable = executable.to_string_lossy();
+    let mut command = vec![
+        executable.as_ref(),
+        "hook-exec",
+        "session-state",
+        "--target",
+        "codex",
+        "--session",
+        session,
+        "--state",
+        "idle",
+    ];
+    let bytes = read_regular(&home.join(CONFIG))?.unwrap_or_default();
+    let config = parse_config(&bytes)?;
+    if let Some(notify) = config.get("notify").and_then(Item::as_array) {
+        if !notify.is_empty() && notify.iter().all(|arg| arg.is_str()) {
+            command.push("--");
+            command.extend(notify.iter().filter_map(|arg| arg.as_str()));
+        }
+    }
+    serde_json::to_string(&command)
+        .map(|encoded| format!("notify={encoded}"))
+        .map_err(|error| error.to_string())
 }
 
 pub(super) fn config_inputs(native: &Path) -> [PathBuf; 5] {
@@ -255,7 +315,7 @@ fn prepare_home(
         })
         .map_err(|error| error.to_string())?;
     if !entries.is_empty() {
-        super::copy_seed_using(pm, bundle, root, &entries)?;
+        super::copy_staged_packages(pm, bundle, root, &entries)?;
     }
     if let Some(seed) = seeded_hooks {
         merge_seeded_hooks(library, &hooks, &seed, has_package_hooks)?;
@@ -264,24 +324,23 @@ fn prepare_home(
     for name in DURABLE_DIRECTORIES {
         let directory = native.join(name);
         fs::create_dir_all(&directory)
-            .and_then(|()| symlink(directory, root.join(name)))
+            .and_then(|()| directory_link(&directory, &root.join(name)))
             .map_err(|error| format!("link Codex {name}: {error}"))?;
     }
     let history = native.join(HISTORY);
-    let file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(&history)
+    let mut open = OpenOptions::new();
+    open.create(true).append(true);
+    #[cfg(unix)]
+    open.mode(0o600).custom_flags(libc::O_NONBLOCK);
+    let file = open.open(&history)
         .map_err(|error| format!("open Codex history: {error}"))?;
     if !file.metadata().is_ok_and(|info| info.is_file()) {
         return Err("Codex history must be a regular file".into());
     }
     match fs::hard_link(&history, root.join(HISTORY)) {
         Ok(()) => (),
-        Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
-            symlink(history, root.join(HISTORY))
+        Err(error) if different_volume(&error) => {
+            file_link(history, root.join(HISTORY))
                 .map_err(|error| format!("link Codex history: {error}"))?
         }
         Err(error) => return Err(format!("link Codex history: {error}")),
@@ -401,14 +460,17 @@ fn stage_config(
     }
     config.as_table_mut().sort_values();
     let text = config.to_string();
-    let mut file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .mode(0o644)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-        .open(&file)
+    let mut open = OpenOptions::new();
+    open.create(true).write(true);
+    #[cfg(unix)]
+    open.truncate(true).mode(0o644).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    #[cfg(windows)]
+    open.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    let mut file = open.open(&file)
         .map_err(|error| format!("open staged Codex config: {error}"))?;
+    #[cfg(windows)]
+    crate::platform::staging::check_regular(&file, false).and_then(|()| file.set_len(0))
+        .map_err(|error| format!("update staged Codex config: {error}"))?;
     std::io::Write::write_all(&mut file, text.as_bytes())
         .map_err(|error| format!("write staged Codex config: {error}"))
 }
@@ -541,11 +603,4 @@ fn verify_history(root: &Path, native: &Path) -> bool {
             .join(CONFIG)
             .symlink_metadata()
             .is_ok_and(|info| info.is_file())
-}
-
-fn same_file(left: &Path, right: &Path) -> bool {
-    left.metadata()
-        .ok()
-        .zip(right.metadata().ok())
-        .is_some_and(|(left, right)| (left.dev(), left.ino()) == (right.dev(), right.ino()))
 }

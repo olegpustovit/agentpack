@@ -1,10 +1,9 @@
-use super::{io_error, rejected, Error};
+use super::{fsops, io_error, rejected, Error};
 use serde_json::json;
 use std::{
     collections::BTreeMap,
-    fs::{self, OpenOptions},
+    fs,
     io::Write,
-    os::unix::fs::OpenOptionsExt,
     path::Path,
 };
 
@@ -49,11 +48,7 @@ pub(super) fn settings_bytes() -> Vec<u8> {
 }
 
 fn write(path: &Path, contents: &[u8]) -> Result<(), Error> {
-    OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o644)
-        .open(path)
+    fsops::create_file(path, 0o644, true)
         .and_then(|mut file| file.write_all(contents))
         .map_err(|error| io_error(path, error))
 }

@@ -6,7 +6,6 @@ use std::{
     collections::{BTreeMap, HashSet},
     env, fs,
     io::{self, Read},
-    os::unix::fs::MetadataExt,
     path::{Component, Path, PathBuf},
 };
 
@@ -242,9 +241,11 @@ fn entries(dir: &Path) -> Result<Vec<fs::DirEntry>, String> {
 }
 
 fn modified(info: &fs::Metadata) -> i64 {
-    info.mtime()
-        .wrapping_mul(1_000_000_000)
-        .wrapping_add(info.mtime_nsec())
+    use std::time::UNIX_EPOCH;
+    info.modified().ok().map_or(0, |time| match time.duration_since(UNIX_EPOCH) {
+        Ok(offset) => offset.as_nanos() as i64,
+        Err(error) => (error.duration().as_nanos() as i64).wrapping_neg(),
+    })
 }
 
 fn asset_names(hash: &mut Sha256, root: &Path, path: &Path) -> Result<(), String> {

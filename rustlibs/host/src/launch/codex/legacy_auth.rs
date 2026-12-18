@@ -2,40 +2,43 @@ use crate::launch::files::{lock_file, private_dir, read_regular, write_private};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
-    env, fs,
+    fs,
     io::{self, Read},
     path::{Path, PathBuf},
 };
 use zeroize::Zeroizing;
 
-const MISSING: &str = "OPENAI_API_KEY is unset and no Codex auth.json is available for proxy auth";
 const MAX_AUTH: u64 = 8 << 20;
+pub(super) const LOGGED_OUT: &str = "logged-out";
 
-pub(super) fn resolve(import_legacy: bool) -> Result<PathBuf, String> {
-    if let Some(path) = env::var_os("AGENTPACK_PROXY_AUTH_JSON")
-        .map(PathBuf::from)
-        .filter(|path| path.is_file())
-    {
-        return Ok(path);
-    }
-    let native = crate::launch::user_home()?.join(".codex");
-    let shared = crate::libraries::agentpack_home()
-        .ok_or(MISSING)?
-        .join("shared/codex/auth.json");
-    if let Some(path) = existing(&native, &shared) {
-        return Ok(path);
-    }
-    // Only the explicit foreground launch may ask the platform credential store for approval.
-    if import_legacy {
-        return materialize(&native, &shared, read_keyring)?.ok_or_else(|| MISSING.into());
-    }
-    Err(MISSING.into())
+pub(in crate::launch) fn import(native: &Path, shared: &Path) -> Result<Option<PathBuf>, String> {
+    materialize(native, shared, read_keyring)
 }
 
-fn existing(native: &Path, shared: &Path) -> Option<PathBuf> {
+pub(in crate::launch) fn existing(native: &Path, shared: &Path) -> Option<PathBuf> {
     [native.join("auth.json"), shared.to_owned()]
         .into_iter()
         .find(|path| path.is_file())
+}
+
+fn account_hash(native: &Path) -> String {
+    let canonical = native.canonicalize().unwrap_or_else(|_| native.to_owned());
+    #[cfg(windows)]
+    let canonical = crate::platform::staging::without_verbatim(canonical);
+    crate::pm::frozen::provenance::hex(
+        &Sha256::digest(canonical.as_os_str().as_encoded_bytes())[..8],
+    )
+}
+
+pub(super) fn read_login(home: &Path) -> Option<Zeroizing<Vec<u8>>> {
+    read_keyring("Codex Auth", &format!("cli|{}", account_hash(home)))
+        .ok()
+        .flatten()
+        .map(Zeroizing::new)
+}
+
+pub(super) fn forget_login(home: &Path) {
+    delete_keyring("Codex Auth", &format!("cli|{}", account_hash(home)));
 }
 
 fn materialize(
@@ -44,14 +47,11 @@ fn materialize(
     lookup: impl Fn(&str, &str) -> Result<Option<Vec<u8>>, String>,
 ) -> Result<Option<PathBuf>, String> {
     let directory = shared.parent().unwrap();
-    let marker = directory.join("logged-out");
+    let marker = directory.join(LOGGED_OUT);
     if logged_out(&marker)? {
         return Ok(None);
     }
-    let canonical = native.canonicalize().unwrap_or_else(|_| native.to_owned());
-    let hash = crate::pm::frozen::provenance::hex(
-        &Sha256::digest(canonical.as_os_str().as_encoded_bytes())[..8],
-    );
+    let hash = account_hash(native);
     let mut credential = None;
     if let Some(ciphertext) = read_regular(&native.join("secrets/codex_auth.age"))? {
         if let Some(passphrase) = lookup("codex", &format!("secrets|{hash}"))?.map(Zeroizing::new) {
@@ -148,7 +148,12 @@ fn read_keyring(service: &str, account: &str) -> Result<Option<Vec<u8>>, String>
     decode_keychain(&data).map(Some)
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
+fn delete_keyring(service: &str, account: &str) {
+    let _ = security_framework::passwords::delete_generic_password(service, account);
+}
+
+#[cfg(any(target_os = "macos", all(unix, test)))]
 fn decode_keychain(data: &[u8]) -> Result<Vec<u8>, String> {
     use base64::Engine;
     let error = || "invalid legacy Codex Keychain credential".to_owned();
@@ -192,12 +197,78 @@ fn read_keyring(service: &str, account: &str) -> Result<Option<Vec<u8>>, String>
     Ok(None)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(target_os = "linux")]
+fn delete_keyring(service: &str, account: &str) {
+    use secret_service::{blocking::SecretService, EncryptionType};
+    if let Ok(keyring) = SecretService::connect(EncryptionType::Dh) {
+        if let Ok(results) =
+            keyring.search_items([("service", service), ("username", account)].into())
+        {
+            for item in results.unlocked.into_iter().chain(results.locked) {
+                let _ = item.delete();
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn read_keyring(service: &str, account: &str) -> Result<Option<Vec<u8>>, String> {
+    use windows_sys::Win32::{
+        Foundation::ERROR_NOT_FOUND,
+        Security::Credentials::{CredFree, CredReadW, CRED_TYPE_GENERIC},
+    };
+    for (name, utf16) in [(format!("{account}.{service}"), true), (format!("{service}:{account}"), false)] {
+        let name: Vec<_> = name.encode_utf16().chain([0]).collect();
+        let mut credential = std::ptr::null_mut();
+        if unsafe { CredReadW(name.as_ptr(), CRED_TYPE_GENERIC, 0, &mut credential) } == 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(ERROR_NOT_FOUND as i32) {
+                continue;
+            }
+            return Err(format!("read Codex Windows credential: {error}"));
+        }
+        let record = unsafe { &*credential };
+        let mut data = Zeroizing::new(Vec::new());
+        if record.CredentialBlobSize != 0 {
+            let blob = unsafe { std::slice::from_raw_parts_mut(record.CredentialBlob, record.CredentialBlobSize as usize) };
+            data.extend_from_slice(blob);
+            zeroize::Zeroize::zeroize(blob);
+        }
+        unsafe { CredFree(credential.cast()) };
+        if !utf16 {
+            return Ok(Some(std::mem::take(&mut *data)));
+        }
+        if data.len() % 2 != 0 {
+            return Err("invalid Codex Windows keyring password length".into());
+        }
+        let units = Zeroizing::new(data.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect::<Vec<_>>());
+        return Ok(Some(String::from_utf16_lossy(&units).into_bytes()));
+    }
+    Ok(None)
+}
+
+#[cfg(windows)]
+fn delete_keyring(service: &str, account: &str) {
+    use windows_sys::Win32::{Foundation::ERROR_NOT_FOUND, Security::Credentials::{CredDeleteW, CRED_TYPE_GENERIC}};
+    for name in [format!("{account}.{service}"), format!("{service}:{account}")] {
+        let name: Vec<_> = name.encode_utf16().chain([0]).collect();
+        if unsafe { CredDeleteW(name.as_ptr(), CRED_TYPE_GENERIC, 0) } == 0
+            && io::Error::last_os_error().raw_os_error() != Some(ERROR_NOT_FOUND as i32)
+        {
+            crate::state::obs::command_failure(&["codex".into()]);
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn read_keyring(_: &str, _: &str) -> Result<Option<Vec<u8>>, String> {
     Ok(None)
 }
 
-#[cfg(test)]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+fn delete_keyring(_: &str, _: &str) {}
+
+#[cfg(all(unix, test))]
 mod tests {
     use super::*;
     use std::{io::Write, os::unix::fs::PermissionsExt};

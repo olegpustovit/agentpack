@@ -1,10 +1,11 @@
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Value, json};
+#[cfg(unix)]
+use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt};
 use std::{
     env,
-    fs::{File, OpenOptions},
+    fs::File,
     io::Write,
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::Mutex,
     time::{Instant, SystemTime},
@@ -29,12 +30,15 @@ impl Diagnostics {
         let now = DateTime::<Utc>::from(SystemTime::now());
         let pid = std::process::id();
         let path = directory.join(format!("proxy-{}-{pid}.jsonl", now.format("%Y%m%dT%H%M%SZ")));
+        #[cfg(unix)]
         let file = OpenOptions::new()
             .mode(0o600)
             .create_new(true)
             .write(true)
-            .open(&path)
-            .map_err(|error| format!("create Claude proxy log: {error}"))?;
+            .open(&path);
+        #[cfg(windows)]
+        let file = crate::platform::open_private(&path, true, true);
+        let file = file.map_err(|error| format!("create Claude proxy log: {error}"))?;
         let latest = json!({"path":path,"started_at":stamp(now),"pid":pid});
         crate::launch::files::write_private(
             &directory.join("latest.json"),

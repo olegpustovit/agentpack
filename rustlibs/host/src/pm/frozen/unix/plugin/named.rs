@@ -1,8 +1,8 @@
 use super::{super::Handle, extras};
 use serde_json::{Map, Value};
-use std::collections::BTreeSet;
+use super::super::fsops;
 use crate::launch::staging::rule::{render_frontmatter, split_frontmatter};
-use std::os::unix::fs::OpenOptionsExt;
+use std::collections::BTreeSet;
 use std::{
     fs,
     io::Write,
@@ -210,12 +210,12 @@ pub(crate) fn write(root: &Path, output: Output) -> Result<(), String> {
     let path = root.join(output.path);
     let write = || -> std::io::Result<()> {
         fs::create_dir_all(path.parent().unwrap())?;
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(if output.executable { 0o755 } else { 0o644 })
-            .open(&path)?;
-        file.write_all(&output.bytes)
+        let mode = if output.executable { 0o755 } else { 0o644 };
+        let mut file = fsops::create_file(&path, mode, true)?;
+        file.write_all(&output.bytes)?;
+        #[cfg(windows)]
+        fsops::set_mode(&path, mode)?;
+        Ok(())
     };
     write().map_err(|error| format!("stage {}: {error}", path.display()))
 }

@@ -669,7 +669,12 @@ pub(crate) fn path_package_files(source: &Path) -> Result<Vec<PathBuf>, String> 
         }
     }
 
+    #[cfg(unix)]
     files.sort_unstable();
+    #[cfg(windows)]
+    files.sort_unstable_by(|left, right| {
+        left.as_os_str().as_encoded_bytes().cmp(right.as_os_str().as_encoded_bytes())
+    });
     Ok(files)
 }
 
@@ -751,6 +756,14 @@ fn install_path(
                 ))
                 .map_err(|error| format!("set mode {}: {error}", out.display()))?;
         }
+        #[cfg(windows)]
+        {
+            use crate::platform::staging::{executable, set_executable};
+            let execute = executable(&path)
+                .map_err(|error| format!("read mode {}: {error}", path.display()))?;
+            set_executable(&out, execute)
+                .map_err(|error| format!("set mode {}: {error}", out.display()))?;
+        }
     }
     let commit = hex(&content.finalize())[..40].to_owned();
     let canonical = source
@@ -791,7 +804,7 @@ fn install_path(
     };
     let destination = cache.join(&pkg.cache_key);
     if destination.exists() {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if repair && old.is_some() {
             if let Some(previous) = cache_mismatch(pm, home, &pkg)? {
                 github::replace_cache_tree(staged.path(), &destination)?;
@@ -799,7 +812,7 @@ fn install_path(
             }
             return Ok(pkg);
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         let _ = repair;
         verify(pm, home, &pkg)?;
     } else if let Err(error) = fs::rename(staged.path(), &destination) {
@@ -1117,7 +1130,7 @@ const STAGED_ROOTS: [(&str, &str); 7] = [
 pub(crate) struct Staging {
     pub(crate) generation: PathBuf,
     record: PathBuf,
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     _lease: Option<crate::launch::files::LockedFile>,
 }
 
@@ -1171,9 +1184,9 @@ impl Staging {
             |path| PathBuf::from(path).join("projects").join(hash.as_ref()),
         );
         let modes = stage.join("modes");
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         let published = crate::pm::frozen::lease_published(&modes, state, component)?;
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         let published: Option<(PathBuf, ())> = None;
         let (generation, record) = match &published {
             Some((root, _)) => (root.clone(), root.join(".staged.json")),
@@ -1185,7 +1198,7 @@ impl Staging {
         Ok(Self {
             generation,
             record,
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             _lease: published.map(|(_, lease)| lease),
         })
     }

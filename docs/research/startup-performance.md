@@ -1844,3 +1844,47 @@ exit. The Linux ARM64 setup benchmark measures only setup.
 A fresh build records up to two project markers before starting the background
 sweep. Warm launches return through the existing verified fast path before
 reaching either operation.
+
+### Codex Rust launcher on the Linux ARM64 reference host
+
+On December 18, 2026, the Rust host at `384c3629` met all three setup budgets on the
+Colima Linux ARM64 reference host. Each sample averaged 40 iterations. The fixture
+used a 32 MiB ignored history file, temporary homes on `/dev/shm`, and the PM and
+Codex libraries built from the same commit. Cold setup removes the saved launch
+record before each measurement. Warm setup verifies reuse of the published generation.
+
+| Benchmark | Samples in ns/op | Median | Budget |
+| --- | --- | --- | --- |
+| BenchmarkMaterializationHome | 430230, 315302, 242012, 145100, 210523 | 0.242 ms | <1 ms |
+| BenchmarkCodexSetup/cold | 6960665, 6611768, 6677832, 7149151, 6618581 | 6.678 ms | <20 ms |
+| BenchmarkCodexSetup/warm | 134040, 120822, 158729, 112939, 125549 | 0.126 ms | <1 ms |
+
+The integrated host at `1ed1816e` passed the same benchmark on December 18, 2026,
+after the Windows launcher and staging changes and the shared fingerprint changes.
+
+| Benchmark | Samples in ns/op | Median | Budget |
+| --- | --- | --- | --- |
+| BenchmarkMaterializationHome | 412991, 218455, 209279, 159757, 124624 | 0.209 ms | <1 ms |
+| BenchmarkCodexSetup/cold | 6240861, 5695100, 5583283, 5543302, 5493381 | 5.583 ms | <20 ms |
+| BenchmarkCodexSetup/warm | 166059, 109111, 114793, 113283, 112517 | 0.113 ms | <1 ms |
+
+From `rustlibs/`, build the release tests and PM and Codex libraries for
+`aarch64-unknown-linux-gnu`. On the reference host, point
+`AGENTPACK_RUST_PM` and `AGENTPACK_RUST_CODEX` at those binaries and place
+`HOME`, `AGENTPACK_HOME`, `AGENTPACK_STAGING_ROOT`, and the native home and XDG
+variables checked by the test under a fresh `AGENTPACK_BENCH_SANDBOX`. Run the
+host test binary with `--ignored --exact launch::codex::startup::benchmark_startup
+--nocapture --test-threads=1`.
+
+### Windows Codex warm-generation fix
+
+The Colima Linux ARM64 benchmark passed for the Windows credential-path fix at `b167520a`
+on December 18, 2026. A rerun of the pre-merge launch and staging baseline at `1ed1816e`
+used the same 32 MiB ignored history fixture and five samples of 40 iterations each.
+Warm setup asserts that every iteration reuses the initial generation.
+
+| Benchmark | Baseline samples (ns/op) | Candidate samples (ns/op) | Median baseline → candidate | Budget |
+| --- | --- | --- | ---: | ---: |
+| BenchmarkMaterializationHome | 845276, 112711, 92372, 109469, 83418 | 325027, 107741, 130240, 121109, 111466 | 0.109 → 0.121 ms | <1 ms |
+| BenchmarkCodexSetup/cold | 7878963, 6773646, 6373286, 6239682, 5953908 | 7728569, 7315456, 7376917, 7099607, 6904577 | 6.373 → 7.315 ms | <20 ms |
+| BenchmarkCodexSetup/warm | 124169, 108597, 112625, 118912, 105337 | 141765, 118482, 115647, 107781, 108729 | 0.113 → 0.116 ms | <1 ms |

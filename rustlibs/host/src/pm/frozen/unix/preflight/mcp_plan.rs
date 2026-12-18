@@ -2,9 +2,9 @@ use super::{Error, Handle, digest, io_error};
 use crate::{cli::definition::{document::decode_toml, mcp::Entry}, launch::{agy, claude, codex, cursor, grok, mcp::omission_warning, omp, opencode}, libraries};
 use serde_json::{Value, json, value::RawValue};
 use sha2::{Digest, Sha256};
-use std::{collections::{BTreeMap, BTreeSet}, fs, os::unix::fs::PermissionsExt, path::Path};
+use std::{collections::{BTreeMap, BTreeSet}, fs, path::Path};
 
-use super::super::{Lock, Selection, mcp, mcp_stage, open_package_file};
+use super::super::{Lock, Selection, fsops, mcp, mcp_stage, open_package_file};
 
 #[derive(Default)]
 pub(super) struct Seeds {
@@ -318,8 +318,8 @@ fn plugin_artifacts(
         let dir = super::super::open_package_root(&source)?;
         let root = destination.file_name().unwrap().to_string_lossy();
         for path in super::super::list_files(pm, &source)? {
-            let relative = path.to_str().unwrap();
-            if !selected.package(module, relative) {
+            let relative = fsops::slash(&path);
+            if !selected.package(module, &relative) {
                 continue;
             }
             let file = source.join(&path);
@@ -327,7 +327,7 @@ fn plugin_artifacts(
                 .symlink_metadata()
                 .map_err(|error| io_error(&file, error))?;
             let mut properties =
-                json!({"target": "mcp_plugin_root", "mode": info.permissions().mode() & 0o777});
+                json!({"target": "mcp_plugin_root", "mode": fsops::permissions(&info) & 0o777});
             if info.is_symlink() {
                 if !file
                     .canonicalize()
