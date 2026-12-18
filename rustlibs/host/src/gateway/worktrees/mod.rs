@@ -2,6 +2,7 @@
 use super::*;
 pub(super) mod files;
 pub(super) mod git;
+pub(super) mod clean;
 pub(super) mod restore;
 pub(super) mod session;
 use serde::Deserialize;
@@ -186,6 +187,8 @@ struct Listed {
     directory: String,
     worktree_of: String,
     last_used: i64,
+    transport: String,
+    conversation: String,
     ended: bool,
     closed: bool,
 }
@@ -199,6 +202,8 @@ fn local_sessions(db: &mut Handle) -> Result<Vec<Listed>, Failure> {
             directory: row.directory,
             worktree_of: row.worktree_of,
             last_used,
+            transport: row.transport,
+            conversation: row.conversation_state,
             ended: row.ended_at.is_some(),
             closed: row.closed_at.is_some(),
         })

@@ -57,9 +57,9 @@ row; WP15 decides which of them ship.
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | commands | 209 | 151 | 55 | 3 | 0 |
-| routes | 238 | 193 | 43 | 1 | 1 |
+| routes | 238 | 194 | 43 | 0 | 1 |
 | side-routes | 47 | 43 | 3 | 1 | 0 |
-| tasks | 63 | 52 | 10 | 1 | 0 |
+| tasks | 63 | 52 | 11 | 0 | 0 |
 | tools | 53 | 51 | 2 | 0 | 0 |
 | harness | 83 | 37 | 28 | 18 | 0 |
 | packages | 45 | 7 | 30 | 4 | 4 |
@@ -752,7 +752,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `POST /api/sync/main/release` | done | `rustlibs/host/src/gateway/replication/main.rs#fn release` | `internal/gateway/rust_replication_test.go#TestRustReplicationGoParity` | — |
 | `POST /api/sync/vault/mcp-proof` | done | `rustlibs/host/src/gateway/credentials/vault_fence.rs#serve_mcp_conversion_proof` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
 | `POST /api/telemetry` | done | `rustlibs/host/src/gateway/diagnostics.rs#fn telemetry` | `integration/rust_host_logs_test.go#TestRustLogsRoutesGoParity` | — |
-| `POST /api/worktrees/clean` | missing | — | — | WP07 |
+| `POST /api/worktrees/clean` | done | `rustlibs/host/src/gateway/worktrees/clean.rs#fn serve` | `integration/rust_host_worktree_cleanup_test.go#TestRustWorktreeCleanupGoParity` | — |
 | `POST /api/worktrees/push` | done | `rustlibs/host/src/gateway/worktrees/mod.rs#fn push` | `integration/rust_host_worktrees_test.go#TestRustWorktreesGoParity` | — |
 | `POST /api/worktrees/remove` | partial | `rustlibs/host/src/gateway/worktrees/mod.rs#fn remove` | `integration/rust_host_worktrees_test.go#TestRustWorktreesGoParity` | WP07 |
 | `PUT /api/agents/defaults` | done | `rustlibs/host/src/gateway/routes.rs#PUT /api/agents/defaults` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity` | — |
@@ -883,7 +883,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `gateway.trace_peer` | done | `rustlibs/host/src/obs/trace.rs#fn page` | `internal/gateway/rust_logs_test.go#TestRustLogsForwardGoParity` | — |
 | `gateway.ui_usage` | done | `rustlibs/host/src/obs/store.rs#fn maintain` | `integration/rust_host_logs_test.go#TestRustLogsRoutesGoParity` | — |
 | `gateway.update` | done | `rustlibs/host/src/gateway/update.rs#fn install` | `integration/rust_host_usage_push_test.go#TestRustUpdateGoParity` | — |
-| `gateway.worktrees` | missing | — | — | WP07 |
+| `gateway.worktrees` | partial | `rustlibs/host/src/gateway/worktrees/clean.rs#fn spawn` | `integration/rust_host_worktree_cleanup_test.go#TestRustWorktreeCleanupGoParity` | WP07 |
 | `mcp.first_prompt` | done | `rustlibs/host/src/gateway/mcp/chats.rs#fn first_prompt` | `integration/rust_host_mcp_test.go#TestRustMCPSessionStartGoParity` | WP08 |
 | `worker.acp_agent` | done | `rustlibs/host/src/worker/conversation/mod.rs#fn serve` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity` | — |
 | `worker.chat_tools_relay` | partial | `rustlibs/host/src/worker/conversation/relay.rs#fn serve` | `integration/rust_host_mcp_test.go#TestRustMCPWorkerExecGoParity` | WP08 |

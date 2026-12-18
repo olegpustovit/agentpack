@@ -302,6 +302,7 @@ static ROUTES: &[Route] = &[
     route!("GET /api/agent-snapshot", Serve(sessions::agents::snapshot)),
     route!("GET /api/worktrees/settings", Serve(worktrees::settings), peer: Read),
     route!("GET /api/worktrees", Stream(worktrees::list), peer: Read),
+    route!("POST /api/worktrees/clean", Stream(worktrees::clean::serve), policy: Owner, peer: Write, timeout: Long),
     route!("POST /api/worktrees/remove", Stream(worktrees::remove), policy: Owner, peer: Write),
     route!("POST /api/worktrees/push", Stream(worktrees::push), policy: Owner, peer: Write),
     route!("GET /api/sessions/{id}/git", Stream(worktrees::session::status), peer: Read, session: true),

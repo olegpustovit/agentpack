@@ -226,6 +226,7 @@ POST /api/settings/sharing
 POST /api/sync/main/release
 POST /api/sync/vault/mcp-proof
 POST /api/telemetry
+POST /api/worktrees/clean
 POST /api/worktrees/push
 POST /api/worktrees/remove
 POST /oauth/authorize
