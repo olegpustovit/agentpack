@@ -57,7 +57,7 @@ row; WP15 decides which of them ship.
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | commands | 209 | 149 | 54 | 6 | 0 |
-| routes | 238 | 167 | 32 | 39 | 0 |
+| routes | 238 | 167 | 33 | 38 | 0 |
 | side-routes | 47 | 40 | 1 | 6 | 0 |
 | tasks | 63 | 40 | 8 | 15 | 0 |
 | tools | 53 | 17 | 2 | 34 | 0 |
@@ -541,7 +541,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `GET /api/git-identity` | done | `rustlibs/host/src/gateway/credentials/git_identities.rs#serve_git_identity_resolve` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
 | `GET /api/github/accounts` | missing | — | — | WP07 |
 | `GET /api/github/branches` | missing | — | — | WP07 |
-| `GET /api/github/checkout` | missing | — | — | WP07 |
+| `GET /api/github/checkout` | partial | `rustlibs/host/src/gateway/sessions/folders.rs#fn github_checkout` | `integration/rust_host_sessions_test.go#TestRustSessionLifecycleGoParity` | WP07 |
 | `GET /api/github/repos` | missing | — | — | WP07 |
 | `GET /api/identity` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/identity` | `integration/rust_host_lifecycle_test.go#TestRustGatewayLifecycleGoParity` | — |
 | `GET /api/library/agentpacks` | missing | — | — | WP12 |

@@ -54,7 +54,7 @@ pub(super) fn worktrees(output: &str) -> impl Iterator<Item = Worktree<'_>> {
     })
 }
 
-pub(super) fn definition(directory: &Path) -> (Option<&Path>, Option<&Path>) {
+pub(in crate::gateway) fn definition(directory: &Path) -> (Option<&Path>, Option<&Path>) {
     let mut pack = None;
     for parent in directory.ancestors() {
         if pack.is_none()
@@ -89,7 +89,7 @@ pub(super) fn canonical(path: &Path) -> io::Result<PathBuf> {
     Ok(real)
 }
 
-fn normalize_origin(raw: &str) -> Option<String> {
+pub(in crate::gateway) fn normalize_origin(raw: &str) -> Option<String> {
     let raw = raw.trim();
     let url = url::Url::parse(raw).ok();
     let (host, path) = match url

@@ -80,7 +80,12 @@ fn create_folder(request: &mut Request, call: &Call) -> Result<Reply, Failure> {
 
 const READ_TIMEOUT: Duration = Duration::from_secs(2);
 const SCAN_TIMEOUT: Duration = Duration::from_secs(30);
+const CHECKOUT_TIMEOUT: Duration = Duration::from_secs(4);
+const DISCOVERY_TTL: Duration = Duration::from_secs(600);
 const MAX_ENTRIES: usize = 1000;
+static FOLDER_READS: std::sync::LazyLock<Arc<std::sync::atomic::AtomicUsize>> =
+    std::sync::LazyLock::new(Default::default);
+static FOUND: Mutex<Option<(Instant, BTreeSet<PathBuf>, Vec<Value>)>> = Mutex::new(None);
 
 #[derive(serde::Serialize)]
 struct Entry {
@@ -101,8 +106,8 @@ fn read_off_handler(
     slots: &'static std::sync::LazyLock<Arc<std::sync::atomic::AtomicUsize>>,
     limit: usize,
     read: impl FnOnce(&mut Handle, &Path, &mut crate::state::obs::Event) -> Result<Value, Failure>
-        + Send
-        + 'static,
+    + Send
+    + 'static,
 ) {
     let Some(slot) = worker_conversation::DispatchSlot::take(slots, limit) else {
         g.logs.hook.fail_msg("Folder read timed out.");
@@ -125,6 +130,9 @@ fn read_off_handler(
             let result = connection()
                 .map_err(|_| UNAVAILABLE)
                 .and_then(|mut db| read(&mut db, &home, &mut event));
+            if let Err((500.., message)) = &result {
+                event.fail(message);
+            }
             if event.level == "error" {
                 logs.record(event);
             }
@@ -162,15 +170,13 @@ fn folder_failure(e: &std::io::Error) -> Failure {
 
 // GET /api/folders?path= lists a folder's subfolders (at most 1,000) and its project row.
 pub(in crate::gateway) fn list(g: &mut Gateway, request: Request, call: &Call) {
-    static SLOTS: std::sync::LazyLock<Arc<std::sync::atomic::AtomicUsize>> =
-        std::sync::LazyLock::new(Default::default);
     let path = call.arg("path").unwrap_or_default().to_owned();
     read_off_handler(
         g,
         request,
         call,
         READ_TIMEOUT,
-        &SLOTS,
+        &FOLDER_READS,
         4,
         move |db, home, event| list_folder(db, home, &path, event),
     );
@@ -314,21 +320,17 @@ pub(in crate::gateway) fn found(g: &mut Gateway, request: Request, call: &Call) 
         &SLOTS,
         1,
         |db, home, event| {
-            let user = std::env::var("HOME").map_err(|_| UNAVAILABLE)?;
+            let user = std::env::home_dir().ok_or(UNAVAILABLE)?;
             let node = mesh::node_id(db)?;
             let forgotten = projects::rows::forgotten(db, &node)?;
             // Discovery is cached for ten minutes, or until a checkout is forgotten or restored.
-            static FOUND: Mutex<Option<(Instant, BTreeSet<PathBuf>, Vec<Value>)>> =
-                Mutex::new(None);
             let mut found = FOUND.lock().unwrap_or_else(|poison| poison.into_inner());
             let rows = match &*found {
-                Some((at, seen, rows))
-                    if at.elapsed() < Duration::from_secs(600) && *seen == forgotten =>
-                {
+                Some((at, seen, rows)) if at.elapsed() < DISCOVERY_TTL && *seen == forgotten => {
                     rows.clone()
                 }
                 _ => {
-                    let discovered = discover(Path::new(&user), home);
+                    let discovered = discover(&user, home);
                     let rows = projects::rows::rows_for(
                         db,
                         home,
@@ -362,6 +364,135 @@ pub(in crate::gateway) fn found(g: &mut Gateway, request: Request, call: &Call) 
             Ok(Value::Array(rows))
         },
     );
+}
+
+// Go's GitHub checkout preview selects a matching local checkout or a free clone destination.
+pub(in crate::gateway) fn github_checkout(g: &mut Gateway, request: Request, call: &Call) {
+    let owner = call.arg("owner").unwrap_or_default();
+    let name = call.arg("name").unwrap_or_default();
+    if owner.len() > 39
+        || !owner
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        || !owner
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        || matches!(name, "" | "." | "..")
+        || name.starts_with('-')
+        || name.len() > 100
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return call.finish(
+            request,
+            Err((400, "valid owner and repository name are required")),
+        );
+    }
+    let origin = format!("github.com/{owner}/{name}").to_ascii_lowercase();
+    let name = name.to_ascii_lowercase();
+    read_off_handler(
+        g,
+        request,
+        call,
+        CHECKOUT_TIMEOUT,
+        &FOLDER_READS,
+        4,
+        move |db, home, _| {
+            let (path, reuse) = resolve_checkout(db, home, &origin, &name)?;
+            Ok(serde_json::json!({"path":path,"reuse":reuse}))
+        },
+    );
+}
+
+fn resolve_checkout(
+    db: &mut Handle,
+    home: &Path,
+    origin: &str,
+    name: &str,
+) -> Result<(PathBuf, bool), Failure> {
+    use projects::checkout;
+    let roots = worktrees::trusted_workspaces(db, home);
+    let projects = Path::new(&roots[0]).join("projects");
+    let node = mesh::node_id(db)?;
+    let deadline = Instant::now() + CHECKOUT_TIMEOUT;
+    let mut seen = BTreeSet::new();
+    let mut matches = |directory: &Path| {
+        if Instant::now() >= deadline || projects::protected::background_read_blocked(directory) {
+            return None;
+        }
+        let top = checkout::definition(directory).0?;
+        if !seen.insert(top.to_owned())
+            || roots
+                .iter()
+                .any(|root| worktrees::git::inside_worktrees(root, &top.to_string_lossy()))
+        {
+            return None;
+        }
+        // shortcut: direct Git remotes are normalized here, repository rename and SSH host aliases
+        // need the shared origin resolver once WP10 provides it.
+        let wait = deadline.checked_duration_since(Instant::now())?;
+        let raw = worktrees::git::run(top, wait, &["config", "--get", "remote.origin.url"]).ok()?;
+        (checkout::normalize_origin(raw.trim()).as_deref() == Some(origin)).then(|| top.to_owned())
+    };
+    for row in recent_launches(db, &node, None)? {
+        if let Some(top) = matches(row.directory()) {
+            return Ok((top, true));
+        }
+    }
+    let cached = FOUND.try_lock().ok().and_then(|found| {
+        let (at, _, rows) = found.as_ref()?;
+        (at.elapsed() < DISCOVERY_TTL).then(|| {
+            rows.iter()
+                .flat_map(|row| row["checkouts"].as_array().into_iter().flatten())
+                .filter_map(|row| row["directory"].as_str().map(PathBuf::from))
+                .collect::<Vec<_>>()
+        })
+    });
+    if let Some(checkouts) = cached {
+        if let Some(top) = checkouts.iter().find_map(|dir| matches(dir)) {
+            return Ok((top, true));
+        }
+    } else if let Some(user) = std::env::home_dir() {
+        for row in discover(&user, home) {
+            if let Some(top) = matches(row.directory()) {
+                return Ok((top, true));
+            }
+        }
+    }
+    if Instant::now() >= deadline {
+        return Err((504, "Folder read timed out."));
+    }
+    if let Ok(entries) = std::fs::read_dir(&projects) {
+        let mut dirs: Vec<_> = entries
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .map(|entry| entry.path())
+            .collect();
+        dirs.sort_unstable();
+        if let Some(top) = dirs.iter().find_map(|dir| matches(dir)) {
+            return Ok((top, true));
+        }
+    }
+    let stem = name
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    let stem = if stem.is_empty() {
+        format!("session-{}", start::random_hex(3)?)
+    } else {
+        stem[..stem.len().min(40)].trim_end_matches('-').to_owned()
+    };
+    let mut path = projects.join(&stem);
+    for n in 2..50 {
+        if path.symlink_metadata().is_err() {
+            break;
+        }
+        path = projects.join(format!("{stem}-{n}"));
+    }
+    Ok((path, false))
 }
 
 // discoverFolders: Git checkouts and agentpack projects up to three levels below likely roots.

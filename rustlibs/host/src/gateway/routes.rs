@@ -261,6 +261,7 @@ static ROUTES: &[Route] = &[
     route!("POST /api/folders", Serve(sessions::folders::create), peer: Write),
     route!("GET /api/folders", Stream(sessions::folders::list), peer: Read),
     route!("GET /api/folders/found", Stream(sessions::folders::found), peer: Read, timeout: Timeout::Probe),
+    route!("GET /api/github/checkout", Stream(sessions::folders::github_checkout), peer: Read),
     route!("GET /api/agent-snapshot", Serve(sessions::agents::snapshot)),
     route!("GET /api/worktrees/settings", Serve(worktrees::settings), peer: Read),
     route!("GET /api/worktrees", Stream(worktrees::list), peer: Read),

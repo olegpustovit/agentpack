@@ -244,6 +244,24 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 	if info, err := os.Stat(filepath.Join(root, "ws", "worktrees")); err != nil || !info.IsDir() {
 		t.Fatalf("workspace worktrees folder: %v", err)
 	}
+	same("/api/github/checkout?owner=-bad&name=app", 400)
+	projects := filepath.Join(root, "ws", "projects")
+	claim := "/api/github/checkout?owner=fixture&name=current"
+	if got := same(claim, 200); !strings.Contains(got, filepath.Join(projects, "current")) {
+		t.Fatalf("checkout preview selected the wrong folder: %s", got)
+	}
+	if err := os.MkdirAll(filepath.Join(projects, "current"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got := same(claim, 200); !strings.Contains(got, filepath.Join(projects, "current-2")) {
+		t.Fatalf("checkout preview missed a folder collision: %s", got)
+	}
+	if out, err := exec.Command("git", "-C", discovered, "remote", "add", "origin", "https://github.com/fixture/current.git").CombinedOutput(); err != nil {
+		t.Fatalf("git remote add: %v %s", err, out)
+	}
+	if got := same(claim, 200); !strings.Contains(got, discovered) || !strings.Contains(got, "\"reuse\":true") {
+		t.Fatalf("checkout preview missed the matching checkout: %s", got)
+	}
 
 	// PATCH validation, authority and rename.
 	compare("PATCH", chat, "{\"name\":\"x\"}", "", "", 401)

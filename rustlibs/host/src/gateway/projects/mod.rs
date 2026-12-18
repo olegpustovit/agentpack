@@ -4,12 +4,12 @@ use std::path::Path;
 
 mod apps;
 mod apps_config;
-mod checkout;
+pub(in crate::gateway) mod checkout;
 pub(super) use apps::{apps, environment, logs};
 mod command;
 pub(crate) mod pack;
 mod packages;
-mod protected;
+pub(in crate::gateway) mod protected;
 mod remove;
 pub(in crate::gateway) mod rows;
 mod snapshot;

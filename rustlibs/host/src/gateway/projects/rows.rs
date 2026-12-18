@@ -34,6 +34,10 @@ impl Recent {
         &self.folder_id
     }
 
+    pub(in crate::gateway) fn directory(&self) -> &Path {
+        &self.directory
+    }
+
     fn identity(&self, explicit: bool) -> (bool, bool, &'static str) {
         if !explicit && background_read_blocked(&self.directory) {
             return (
