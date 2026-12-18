@@ -2539,7 +2539,9 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				if tc.name == "codex_seeded" {
-					write(os.Getenv("HOME"), ".codex/hooks.json", `{"post-tool-use":[{"matcher":"shell_command","type":"command","command":"fixture-native-command","timeout":2}]}`)
+					nativeHooks := filepath.Join(os.Getenv("HOME"), ".codex", "hooks.json")
+					write(filepath.Dir(nativeHooks), filepath.Base(nativeHooks), `{"post-tool-use":[{"matcher":"shell_command","type":"command","command":"fixture-native-command","timeout":2}]}`)
+					t.Cleanup(func() { _ = os.Remove(nativeHooks) })
 					write(project, ".agents/codex/hooks.json", `{"hooks":{"PostToolUse":[{"matcher":"shell_command","hooks":[{"type":"command","command":"fixture-workspace-command","timeout":3}]}]}}`)
 					fake := filepath.Join(t.TempDir(), "codex")
 					if err := os.WriteFile(fake, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
@@ -2809,7 +2811,9 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 					if err != nil {
 						t.Fatal(err)
 					}
-					compare(t, invocation, run(t, candidate.executable, invocation), got)
+					if repeated := run(t, candidate.executable, invocation); repeated.code != 0 || repeated.stdout != got.stdout || repeated.stderr != "" {
+						t.Fatalf("%s unchanged sync: %+v", candidate.name, repeated)
+					}
 					if after, err := os.ReadFile(pointer); err != nil || !bytes.Equal(before, after) {
 						t.Fatalf("%s republished a clean generation: %q -> %q (%v)", candidate.name, before, after, err)
 					}

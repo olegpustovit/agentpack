@@ -72,7 +72,9 @@ fn plan(
         .transpose()?;
     let mut hooks = hooks::HookArtifacts::new(target, stage, codex.as_deref());
     let authored = authored::Authored::read(pm, workspace)?;
-    hooks.read_codex_seeds(pm, workspace, &authored, &selected)?;
+    if cache_ready {
+        hooks.read_codex_seeds(pm, workspace, &authored, &selected)?;
+    }
     let mut mcp = BTreeMap::new();
     let mut language_servers = super::lsp::LanguageServers::default();
     let mut agy = None;
@@ -399,6 +401,10 @@ fn plan(
             add_artifact(&mut plan, record, path, bytes, reason);
         }
     }
+    if !cache_ready {
+        authored.validate(pm, workspace)?;
+        return Ok((ArtifactPlan { artifacts: plan, findings: Vec::new() }, false));
+    }
     let dot_agents = workspace.join(".agents");
     if selected.authored("hooks/hooks.json") {
         if let Some(source) = hooks::authored_source(&dot_agents)? {
@@ -416,7 +422,7 @@ fn plan(
     let seeds = mcp_plan::artifacts(pm, &mut plan, mcp, &lock, &selected, definition, workspace, &cache, stage, target)?;
     lsp_artifacts(&mut plan, language_servers, definition, workspace, stage, target, &seeds)?;
     authored.validate(pm, workspace)?;
-    Ok((ArtifactPlan { artifacts: plan, findings }, cache_ready))
+    Ok((ArtifactPlan { artifacts: plan, findings }, true))
 }
 
 fn lsp_artifacts(
