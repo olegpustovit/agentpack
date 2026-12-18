@@ -232,6 +232,7 @@ of history. Medians are in milliseconds.
 | `fa8b8e85` (native package component paths) | 0.195 | 6.912 | 0.126 |
 | `028fec9f` (strict launch contracts and workspace inputs) | 0.247 | 5.905 | 0.104 |
 | `1ce86de0` (authored Codex hooks and PM 0.1.11) | 0.227 | 6.245 | 0.107 |
+| `fe76c6aa` (integrated staging and code-mode hooks) | 0.146 | 6.011 | 0.108 |
 
 The `e348a86a` run used the same five batches of 40 on the Linux ARM64 Colima VM.
 Its samples in ns/op were 351919, 110061, 80015, 101456, 122141 for materialization,
@@ -252,6 +253,11 @@ The `1ce86de0` run used the same Linux ARM64 Colima VM, five batches of 40, and
 32 MiB history fixture. Its samples in ns/op were 482869, 227098, 151795, 239045, 137156
 for materialization, 6364799, 6349094, 6072191, 6245271, 6026251 for cold setup,
 and 113753, 107991, 107097, 103575, 106299 for warm setup.
+
+The `fe76c6aa` release build used the same Linux ARM64 Colima VM, batches and
+32 MiB history fixture. Its samples in ns/op were 337661, 122555, 155604, 146048,
+82672 for materialization, 6484892, 6218833, 6010988, 5968129, 5932522 for cold
+setup, and 128773, 107615, 104507, 102547, 116870 for warm setup.
 
 From `rustlibs/`, cross-build the pinned libraries and the host test binary.
 Use the executable for the `ap-host` test target from Cargo's JSON output.
