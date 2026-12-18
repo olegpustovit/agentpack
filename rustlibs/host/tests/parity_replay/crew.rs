@@ -6,6 +6,9 @@ use super::{
 };
 use base64::prelude::*;
 
+#[path = "crew_build.rs"]
+mod build;
+
 fn replay_crew(name: &str, steps: Option<std::ops::Range<usize>>) {
     #[derive(Deserialize)]
     struct CrewSeed {
