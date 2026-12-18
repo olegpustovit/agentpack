@@ -651,7 +651,7 @@ func TestNormalizeOrigin(t *testing.T) {
 	}
 }
 
-func TestCleanMoveRefsDeletesOnlyDayOldOnes(t *testing.T) {
+func TestCleanMoveRefsPreservesInFlightMoves(t *testing.T) {
 	main := gitRepo(t)
 	g, _ := identityGateway(t, t.TempDir(), nil)
 	tree := git(t, main, "rev-parse", "HEAD^{tree}")
@@ -664,13 +664,30 @@ func TestCleanMoveRefsDeletesOnlyDayOldOnes(t *testing.T) {
 		return strings.TrimSpace(out)
 	}
 	now := time.Now()
-	git(t, main, "update-ref", moveRefPrefix+"old", commit(now.Add(-48*time.Hour).Format(time.RFC3339)))
-	git(t, main, "update-ref", incomingRefPrefix+"old", commit(now.Add(-48*time.Hour).Format(time.RFC3339)))
+	old := commit(now.Add(-48 * time.Hour).Format(time.RFC3339))
+	git(t, main, "update-ref", moveRefPrefix+"old", old)
+	git(t, main, "update-ref", incomingRefPrefix+"old", old)
+	const outbound = "session-outbound"
+	const inbound = "session-inbound"
+	git(t, main, "update-ref", moveRefPrefix+outbound, old)
+	git(t, main, "update-ref", incomingRefPrefix+inbound, old)
+	g.moveOut.Store(outbound, &moveOut{id: outbound})
+	g.moveIn.Store(inbound, struct{}{})
 	git(t, main, "update-ref", moveRefPrefix+"fresh", commit(now.Add(-time.Hour).Format(time.RFC3339)))
 
-	g.cleanMoveRefs(t.Context(), []session.SessionInfo{{ID: "session-x", Directory: main}}, now)
+	sessions := []session.SessionInfo{{ID: "session-x", Directory: main}}
+	g.cleanMoveRefs(t.Context(), sessions, now)
 
 	if refExists(t, main, moveRefPrefix+"old") || refExists(t, main, incomingRefPrefix+"old") || !refExists(t, main, moveRefPrefix+"fresh") {
-		t.Error("the sweep kept an old ref or deleted a fresh one")
+		t.Error("the sweep kept an abandoned ref or deleted a fresh one")
+	}
+	if !refExists(t, main, moveRefPrefix+outbound) || !refExists(t, main, incomingRefPrefix+inbound) {
+		t.Error("the sweep deleted a live move ref")
+	}
+	g.moveOut.Delete(outbound)
+	g.moveIn.Delete(inbound)
+	g.cleanMoveRefs(t.Context(), sessions, now)
+	if refExists(t, main, moveRefPrefix+outbound) || refExists(t, main, incomingRefPrefix+inbound) {
+		t.Error("the sweep kept a ref after the move released it")
 	}
 }

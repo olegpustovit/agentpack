@@ -1,12 +1,12 @@
-use super::super::{Duration, Replay, fs, recording};
+use super::super::{Duration, Replay, fs, libraries, recording};
 use super::replication::browser;
 use super::{
-    await_state, db_value, gateway_db, mesh, peer_http, pin_home, seed_mesh_owner, serve, sql,
+    await_state, db_value, mesh, open_db, peer_http, pin_home, seed_mesh_owner, serve, sql,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::io::Read;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc;
@@ -63,6 +63,33 @@ fn verify_files(root: &Path, files: &Value) {
     }
 }
 
+fn move_db(replay: &Replay, library: &Path) -> libraries::Handle {
+    // Regenerate with a pinned host's `state init` in an empty home, then gzip -n state.db.
+    let schema = include_bytes!(
+        "../../../../testdata/parity/TestRustMoveSourceGoParity/fresh-state-v75.db.gz"
+    );
+    let path = replay.home.join("state.db");
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .unwrap();
+    std::io::copy(
+        &mut flate2::read::GzDecoder::new(schema.as_slice()),
+        &mut file,
+    )
+    .unwrap();
+    let mut db = open_db(library, &path);
+    sql(&mut db, "PRAGMA synchronous=OFF");
+    seed_mesh_owner(&mut db);
+    sql(
+        &mut db,
+        "INSERT INTO registry_peers(node_id,mesh) VALUES('go-node',1)",
+    );
+    db
+}
+
 #[test]
 fn recorded_gateway_move_destination() {
     replay_destination("", false, false);
@@ -84,15 +111,7 @@ fn replay_destination(lane: &str, clone: bool, lfs: bool) {
     let Some(library) = pin_home(&replay.home, "db") else {
         return;
     };
-    let mut db = gateway_db(&replay, &library);
-    seed_mesh_owner(&mut db);
-    // The recorded snapshot commits predate the cleaner's one-day grace period.
-    sql(
-        &mut db,
-        "INSERT INTO registry_peers(node_id,mesh) VALUES('go-node',1);
-         INSERT INTO node_settings(node_id,key,value) VALUES('rust-node','worktree_clean_after','never')",
-    );
-    drop(db);
+    drop(move_db(&replay, &library));
     let input = |file| format!("{lane}{file}");
     let bin = git_bin(&replay);
     let upstream = replay.root().join("upstream");
@@ -145,6 +164,11 @@ fn replay_destination(lane: &str, clone: bool, lfs: bool) {
             panic!("destination rejected the recorded Move: {}", failure["reason"]);
         }
         let exchange = pending.pop_front().unwrap();
+        assert_eq!(
+            request.url(),
+            exchange.path,
+            "unexpected incoming move request"
+        );
         if exchange.path.ends_with("/ready") {
             exchange.respond_with(request, |body| {
                 let directory = Path::new(body["directory"].as_str().unwrap());
@@ -231,8 +255,7 @@ fn replay_source(name: &str, fail: bool) {
     let Some(library) = pin_home(&replay.home, "db") else {
         return;
     };
-    let mut db = gateway_db(&replay, &library);
-    seed_mesh_owner(&mut db);
+    let mut db = move_db(&replay, &library);
     let bin = git_bin(&replay);
     let checkout = replay.root().join("001");
     fs::create_dir(&checkout).unwrap();
@@ -252,9 +275,7 @@ fn replay_source(name: &str, fail: bool) {
     sql(
         &mut db,
         &format!(
-            r#"INSERT INTO registry_peers(node_id,mesh) VALUES('go-node',1);
-        INSERT INTO node_settings(node_id,key,value) VALUES('rust-node','worktree_clean_after','never');
-        INSERT INTO sessions(id,node_id,directory,harness,transport,agent_session_id,started_by,ended_at) VALUES
+            r#"INSERT INTO sessions(id,node_id,directory,harness,transport,agent_session_id,started_by,ended_at) VALUES
         ('{id}','rust-node','{}','claude','acp','native','{{"kind":"browser","incarnation":"mesh-owner","user":"owner@example.com"}}',1750000000000000000)"#,
             checkout.display()
         ),
@@ -321,25 +342,16 @@ fn replay_source(name: &str, fail: bool) {
             fs::write(&bundle, &reply.body).unwrap();
             let reference = replay.root().join("recorded.bundle");
             fs::write(&reference, STANDARD.decode(&exchange.body_b64).unwrap()).unwrap();
-            assert_eq!(
-                git(
-                    &replay,
-                    &bin,
-                    &checkout,
-                    &["bundle", "list-heads", bundle.to_str().unwrap()]
-                ),
-                git(
-                    &replay,
-                    &bin,
-                    &checkout,
-                    &["bundle", "list-heads", reference.to_str().unwrap()]
-                )
+            let reference = git(
+                &replay, &bin, &checkout,
+                &["bundle", "list-heads", reference.to_str().unwrap()],
             );
-            git(&replay, &bin, &target, &["init", "-q"]);
+            let (oid, expected_ref) = reference.trim().split_once(' ').unwrap();
+            assert_eq!(expected_ref, format!("refs/agentpack/moves/{id}"));
             git(
                 &replay,
                 &bin,
-                &target,
+                &checkout,
                 &[
                     "fetch",
                     "-q",
@@ -347,7 +359,12 @@ fn replay_source(name: &str, fail: bool) {
                     &format!("refs/agentpack/moves/{id}"),
                 ],
             );
-            let pending = git(&replay, &bin, &target, &["show", "FETCH_HEAD:pending"]);
+            let fetched = git(
+                &replay, &bin, &checkout,
+                &["show", "--format=%H", "--no-patch", "FETCH_HEAD", "FETCH_HEAD:pending"],
+            );
+            let (fetched_oid, pending) = fetched.split_once('\n').unwrap();
+            assert_eq!(fetched_oid, oid);
             fs::write(target.join("pending"), pending).unwrap();
         } else {
             assert_eq!(

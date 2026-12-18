@@ -380,13 +380,18 @@ fn render_packages(
                 language_servers.write(&lsp_roots, project, root, &[(target, stage.clone())])?;
             },
         }
-        if target == Some("codex") {
+        let codex_hooks = if target == Some("codex") {
             let authored = authored::Authored::read(pm, workspace)?;
-            if let Some(config) = authored.codex_config(&effective, &Default::default())? {
+            let ejected = &Default::default();
+            if let Some(config) = authored.codex_input("config.toml", &effective, ejected)? {
                 crate::launch::files::write_private(&stage.join("config.toml"), &config)?;
             }
+            let hooks = authored.codex_input("hooks.json", &effective, ejected)?;
             authored.validate(pm, workspace)?;
-        }
+            hooks
+        } else {
+            None
+        };
         if let Some(root) = launch_root {
             let authored = authored::mcp(workspace)?;
             let mut servers = mcp_stage::finish(servers, authored.as_ref(), manifest.as_ref(), &effective);
@@ -404,6 +409,11 @@ fn render_packages(
         validate()?;
         for (hooks, path, _) in hooks {
             hooks.write(&path)?;
+        }
+        if let Some(seed) = codex_hooks {
+            let path = stage.join("hooks.json");
+            let mut codex = libraries::load_pinned("harness_codex")?.allocate()?;
+            crate::launch::codex::merge_seeded_hooks(&mut codex, &path, &seed, path.is_file())?;
         }
         if matches!(target, Some("claude" | "codex" | "opencode" | "grok" | "omp")) || matches!(output, Output::ModeOverlay(..)) {
             let initial;

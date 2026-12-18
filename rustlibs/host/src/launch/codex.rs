@@ -290,7 +290,7 @@ fn prepare_home(
     credentials.stage(root)
 }
 
-fn merge_seeded_hooks(library: &mut Handle, path: &Path, seed: &[u8], has_package_hooks: bool) -> Result<(), String> {
+pub(crate) fn merge_seeded_hooks(library: &mut Handle, path: &Path, seed: &[u8], has_package_hooks: bool) -> Result<(), String> {
     use serde_json::{json, Value};
     let seed: Value = serde_json::from_slice(seed).map_err(|_| "invalid native Codex hooks")?;
     let seed = seed.get("hooks").and_then(Value::as_object).or_else(|| seed.as_object())

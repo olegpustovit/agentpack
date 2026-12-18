@@ -753,6 +753,7 @@ pub(in crate::gateway) fn move_github_token(
     peer: &str,
     id: &str,
     origin: &str,
+    trace: Arc<Mutex<Event>>,
 ) -> Result<Zeroizing<String>, String> {
     let empty = || Zeroizing::new(String::new());
     let Ok(url) = url::Url::parse(origin) else {
@@ -793,10 +794,19 @@ pub(in crate::gateway) fn move_github_token(
     let mut codec = SecretsCodec::load_pinned().ok();
     let valid = |token: &str| !token.is_empty() && !token.contains(['\r', '\n', '\0']);
     if chosen.is_none() {
+        let mut candidates = Vec::new();
         for row in load_identities(db, &account.email).map_err(unavailable)? {
             let identity = deliver_git_identity(home, &mut codec, &row)?;
-            if identity.gh_login.eq_ignore_ascii_case(owner) && valid(&identity.gh_token) {
-                return Ok(identity.gh_token);
+            if valid(&identity.gh_token) {
+                if identity.gh_login.eq_ignore_ascii_case(owner) {
+                    return Ok(identity.gh_token);
+                }
+                candidates.push((row.id, identity.gh_login, identity.gh_token));
+            }
+        }
+        if !candidates.is_empty() {
+            if let Some(token) = gateway::sessions::github::organization_token(trace, owner, candidates) {
+                return Ok(token);
             }
         }
     }
