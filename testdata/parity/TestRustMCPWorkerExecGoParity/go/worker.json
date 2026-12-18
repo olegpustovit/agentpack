@@ -1,0 +1,126 @@
+[
+  {
+    "adapter": "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 2.0.0; exit 0; fi\nwhile IFS= read -r line; do\n id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/p')\n case \"$line\" in\n *'\"method\":\"initialize\"'*) result='{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"mcpCapabilities\":{\"http\":true}}}' ;;\n *'\"method\":\"session/new\"'*) printf '%s\\n' \"$line\" \u003e .relay-fixture.json; result='{\"sessionId\":\"mcp-code-worker\"}' ;;\n *'\"id\":'*) result='{}' ;;\n *) continue ;;\n esac\n printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":%s}\\n' \"$id\" \"$result\"\ndone\n",
+    "commands": [
+      {
+        "body": {
+          "done": true
+        },
+        "decision": "",
+        "input": "{\"cell_id\":\"0123456789abcdef\",\"code\":\"return 42;\"}",
+        "path": "/exec/script",
+        "status": 200
+      },
+      {
+        "body": {
+          "call": "$CALL"
+        },
+        "decision": "",
+        "input": "{\"cell\":\"script-cell-0123456789abcdef\",\"title\":\"list_sessions\",\"input\":{}}",
+        "path": "/exec/start",
+        "status": 200
+      },
+      {
+        "body": {
+          "done": true
+        },
+        "decision": "",
+        "input": "{\"call\":\"$CALL\",\"cell\":\"script-cell-0123456789abcdef\",\"result\":{\"output\":\"done\"}}",
+        "path": "/exec/done",
+        "status": 200
+      },
+      {
+        "body": {
+          "done": true
+        },
+        "decision": "",
+        "input": "{\"cell_id\":\"0123456789abcdef\",\"result\":{\"cell_id\":\"0123456789abcdef\",\"result\":42}}",
+        "path": "/exec/script",
+        "status": 200
+      },
+      {
+        "body": {
+          "exit_code": 7,
+          "output": "isolated:[redacted]err",
+          "stdout": "isolated:[redacted]",
+          "stderr": "err",
+          "truncated": false
+        },
+        "decision": "allow",
+        "input": "{\"cmd\":\"printf %s ${WP08_AGENT_ONLY-isolated}:$WP08_GRANTED; printf err \u003e\u00262; exit 7\",\"cell\":\"script-cell-0123456789abcdef\"}",
+        "path": "/exec",
+        "status": 200
+      },
+      {
+        "body": {
+          "call": "$CALL"
+        },
+        "decision": "allow",
+        "input": "{\"cmd\":\"printf harmless\",\"machine\":\"fixture-peer\",\"cell\":\"script-cell-0123456789abcdef\"}",
+        "path": "/exec/ask",
+        "status": 200
+      },
+      {
+        "body": {
+          "done": true
+        },
+        "decision": "",
+        "input": "{\"call\":\"$CALL\",\"cell\":\"script-cell-0123456789abcdef\",\"result\":{\"output\":\"remote result\"}}",
+        "path": "/exec/done",
+        "status": 200
+      },
+      {
+        "body": {
+          "exit_code": 0,
+          "output": "",
+          "stdout": "A nested/proof.txt",
+          "stderr": "",
+          "truncated": false
+        },
+        "decision": "allow",
+        "input": "{\"cell\":\"script-cell-0123456789abcdef\",\"file\":{\"op\":\"patch\",\"patch\":\"*** Begin Patch\\n*** Add File: nested/proof.txt\\n+one\\n+two\\n*** End Patch\"}}",
+        "path": "/exec",
+        "status": 200
+      },
+      {
+        "body": {
+          "exit_code": 0,
+          "output": "",
+          "stdout": "two\n",
+          "stderr": "",
+          "truncated": false
+        },
+        "decision": "",
+        "input": "{\"file\":{\"op\":\"read\",\"path\":\"nested/proof.txt\",\"offset\":2,\"limit\":1}}",
+        "path": "/exec",
+        "status": 200
+      }
+    ],
+    "history": [
+      "\"_cell\":\"script-cell-0123456789abcdef\"",
+      "\"title\":\"execute\"",
+      "\"title\":\"list_sessions\"",
+      "\"rawOutput\":\"done\"",
+      "\"title\":\"apply_patch\"",
+      "\"type\":\"diff\""
+    ],
+    "pings": [
+      {
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "result": {}
+        },
+        "status": 200
+      },
+      {
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "result": {}
+        },
+        "status": 200
+      }
+    ]
+  }
+]

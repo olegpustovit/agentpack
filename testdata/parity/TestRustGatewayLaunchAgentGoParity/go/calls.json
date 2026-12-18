@@ -1,0 +1,12 @@
+[
+  "enable $DOMAIN/space.microapps.agentpack.gateway",
+  "bootstrap $DOMAIN \u003cplist\u003e",
+  "bootstrap $DOMAIN \u003cplist\u003e",
+  "bootout $DOMAIN/space.microapps.agentpack.gateway",
+  "disable $DOMAIN/space.microapps.agentpack.gateway",
+  "enable $DOMAIN/space.microapps.agentpack.gateway",
+  "bootstrap $DOMAIN \u003cplist\u003e",
+  "bootout $DOMAIN/space.microapps.agentpack.gateway",
+  "kickstart $DOMAIN/space.microapps.agentpack.desktop.gateway",
+  "bootout $DOMAIN/space.microapps.agentpack.gateway"
+]

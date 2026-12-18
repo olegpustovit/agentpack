@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -62,6 +63,7 @@ func TestRustGitHubCheckoutGoParity(t *testing.T) {
 
 	client := &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{}}
 	t.Cleanup(client.CloseIdleConnections)
+	var observations []map[string]any
 	for _, record := range []network.NodeRecord{goRecord, rustRecord} {
 		for _, query := range []string{"owner=new-owner&name=new-repo", "owner=prior-owner&name=prior-repo"} {
 			origin := "http://" + record.Address
@@ -77,6 +79,11 @@ func TestRustGitHubCheckoutGoParity(t *testing.T) {
 			if want := "{\"path\":\"" + checkout + "\",\"reuse\":true}\n"; response.StatusCode != 200 || string(body) != want {
 				t.Fatalf("%s %s: %d %s, want %s", record.Address, query, response.StatusCode, body, want)
 			}
+			if record == goRecord {
+				observations = append(observations, map[string]any{"query": query, "status": response.StatusCode, "body": strings.ReplaceAll(string(body), checkout, "$CHECKOUT")})
+			}
 		}
 	}
+	recordGoParity(t, "checkout.json", observations)
+	recordGoParity(t, "ssh.json", []string{script})
 }

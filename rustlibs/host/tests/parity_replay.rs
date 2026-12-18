@@ -13,6 +13,8 @@ mod bootstrap;
 mod crew;
 #[path = "parity_replay/db.rs"]
 mod db;
+#[path = "parity_replay/gateway.rs"]
+mod gateway;
 #[path = "parity_replay/http.rs"]
 mod http;
 #[path = "parity_replay/logs.rs"]

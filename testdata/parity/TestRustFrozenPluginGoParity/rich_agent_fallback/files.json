@@ -1,0 +1,37 @@
+[
+  {
+    "path": "project/pack.lock",
+    "mode": 420,
+    "body": "lockfile_version = 3\n\n[meta]\nname = '004'\nversion = '0.0.1'\n\n[config]\ndisabled_plugins = ['75db8942fec3deec']\n\n[[packages]]\nmodule = 'local/rich-agent'\nkind = 'plugin'\nurl = 'file://$ROOT/sources/8b1583c9414ebabcf7cf756165cf4438c0a70283ac6e6ffa8a21fca5d9ae0a3b'\nowner = 'path'\nrepo = 'rich-agent'\ncommit = 'b9e01e73d20d88defef77883925406e525eec6a1'\ncache_key = '8b1583c9414ebabcf7cf756165cf4438c0a70283ac6e6ffa8a21fca5d9ae0a3b'\ncontent_hash = 'sha256-tree-v2:b2f8474b1127e0a6fbd3ab56a61db566785ea3e394ea24c65e9b76a1d83460fd'\n"
+  },
+  {
+    "path": "sources/8b1583c9414ebabcf7cf756165cf4438c0a70283ac6e6ffa8a21fca5d9ae0a3b/.claude-plugin/plugin.json",
+    "mode": 384,
+    "body": "{\"name\":\"rich-agent\"}"
+  },
+  {
+    "path": "sources/8b1583c9414ebabcf7cf756165cf4438c0a70283ac6e6ffa8a21fca5d9ae0a3b/agents/team/review.md",
+    "mode": 384,
+    "body": "---\nname: Review\ndescription: Tests the agent path\ntools: Read\n---\nBody"
+  },
+  {
+    "path": "home/cache/8b1583c9414ebabcf7cf756165cf4438c0a70283ac6e6ffa8a21fca5d9ae0a3b/.claude-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\"name\":\"rich-agent\"}"
+  },
+  {
+    "path": "home/cache/8b1583c9414ebabcf7cf756165cf4438c0a70283ac6e6ffa8a21fca5d9ae0a3b/.codex-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"name\": \"rich-agent\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "home/cache/8b1583c9414ebabcf7cf756165cf4438c0a70283ac6e6ffa8a21fca5d9ae0a3b/.cursor-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"displayName\": \"rich-agent\",\n  \"name\": \"rich-agent\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "home/cache/8b1583c9414ebabcf7cf756165cf4438c0a70283ac6e6ffa8a21fca5d9ae0a3b/agents/team/review.md",
+    "mode": 420,
+    "body": "---\nname: Review\ndescription: Tests the agent path\ntools: Read\n---\nBody"
+  }
+]

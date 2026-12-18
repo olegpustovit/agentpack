@@ -1,0 +1,26 @@
+[
+  {
+    "project_key": "$GO_PROJECT",
+    "machine": "go-node",
+    "objective": "Check the checkout",
+    "done_when": "Checks pass",
+    "thread_id": "rust-thread",
+    "agent_id": "lead",
+    "harness": "codex",
+    "title": "Check the checkout",
+    "state": "requested"
+  },
+  {
+    "project_key": "$GO_PROJECT",
+    "machine": "go-node",
+    "objective": "Check the checkout",
+    "done_when": "Checks pass",
+    "thread_id": "rust-thread",
+    "agent_id": "lead",
+    "harness": "codex",
+    "session_id": "$BUILD",
+    "title": "Check the checkout",
+    "state": "starting"
+  },
+  "Objective: Check the checkout\n\nDone when: Checks pass\n\nYou are the coordinator for this Agentpack Build. If parallel work helps, start Agentpack helpers with run_helper. Wait for their replies (answers in execute, or wait and tasks) and verify the combined work before giving your final result. Handle follow-ups in this Build."
+]

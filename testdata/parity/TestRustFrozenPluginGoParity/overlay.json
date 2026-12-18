@@ -1,0 +1,182 @@
+[
+  {
+    "path": "skills/restore/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\n\nBody\n"
+  },
+  {
+    "path": "skills/restore/refs/SKILL.md",
+    "mode": 420,
+    "body": "verbatim nested documentation"
+  },
+  {
+    "path": "skills/restore-check/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: restore-check\ndescription: Check the rule\n---\n\n"
+  },
+  {
+    "path": "skills/restore-rule/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: restore-rule\ndescription: Apply the package rule\ndisable-model-invocation: true\n---\n\n## Original rule scope\n- Applies in every session.\n- Original Cursor globs: `src/**/*.rs`\n\nRule body\n"
+  },
+  {
+    "path": "skills/restore-rule-2/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: restore-rule-2\ndescription: Apply the package rule\ndisable-model-invocation: true\n---\n\n## Original rule scope\n- Applies in every session.\n- Original Cursor globs: `src/**/*.rs`\n\nRule body later\n"
+  },
+  {
+    "path": "skills/warm/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\n\nBody\n"
+  },
+  {
+    "path": "skills/warm/refs/SKILL.md",
+    "mode": 420,
+    "body": "verbatim nested documentation"
+  },
+  {
+    "path": "skills/warm-check/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: warm-check\ndescription: Check the rule\n---\n\n"
+  },
+  {
+    "path": "skills/warm-rule/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: warm-rule\ndescription: Apply the package rule\ndisable-model-invocation: true\n---\n\n## Original rule scope\n- Applies in every session.\n- Original Cursor globs: `src/**/*.rs`\n\nRule body\n"
+  },
+  {
+    "path": "skills/warm-rule-2/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: warm-rule-2\ndescription: Apply the package rule\ndisable-model-invocation: true\n---\n\n## Original rule scope\n- Applies in every session.\n- Original Cursor globs: `src/**/*.rs`\n\nRule body later\n"
+  },
+  {
+    "path": "utils/restore",
+    "mode": 493,
+    "body": "#!/bin/sh\nexit 0\n"
+  },
+  {
+    "path": "utils/warm",
+    "mode": 493,
+    "body": "#!/bin/sh\nexit 0\n"
+  },
+  {
+    "path": "commands/restore/README.md",
+    "mode": 493,
+    "body": "verbatim command documentation"
+  },
+  {
+    "path": "commands/restore/assets/template.txt",
+    "mode": 420,
+    "body": "verbatim command support"
+  },
+  {
+    "path": "commands/restore/review.MDC",
+    "mode": 420,
+    "body": "---\ndescription: Tests the plugin path\nname: Fixture\n---\n\nBody\n"
+  },
+  {
+    "path": "commands/restore-check.md",
+    "mode": 420,
+    "body": "---\ndescription: Check the package\nname: restore-check\n---\n\n"
+  },
+  {
+    "path": "commands/warm/README.md",
+    "mode": 493,
+    "body": "verbatim command documentation"
+  },
+  {
+    "path": "commands/warm/assets/template.txt",
+    "mode": 420,
+    "body": "verbatim command support"
+  },
+  {
+    "path": "commands/warm/review.MDC",
+    "mode": 420,
+    "body": "---\ndescription: Tests the plugin path\nname: Fixture\n---\n\nBody\n"
+  },
+  {
+    "path": "commands/warm-check.md",
+    "mode": 420,
+    "body": "---\ndescription: Check the package\nname: warm-check\n---\n\n"
+  },
+  {
+    "path": "agents/restore-a/README.md",
+    "mode": 420,
+    "body": "verbatim agent documentation"
+  },
+  {
+    "path": "agents/restore-a/review-restore.md",
+    "mode": 493,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody first nested"
+  },
+  {
+    "path": "agents/restore-check.md",
+    "mode": 420,
+    "body": "---\nname: restore-check\ndescription: Check the package\n---\n\n"
+  },
+  {
+    "path": "agents/restore-z/review-restore.md",
+    "mode": 420,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\n\nBody second nested\n"
+  },
+  {
+    "path": "agents/review-restore.md",
+    "mode": 420,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\n\nBody top level\n"
+  },
+  {
+    "path": "agents/review-warm.md",
+    "mode": 420,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\n\nBody first nested\n"
+  },
+  {
+    "path": "agents/warm-a/README.md",
+    "mode": 420,
+    "body": "verbatim agent documentation"
+  },
+  {
+    "path": "agents/warm-a/review-warm.md",
+    "mode": 493,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody first nested"
+  },
+  {
+    "path": "agents/warm-check.md",
+    "mode": 420,
+    "body": "---\nname: warm-check\ndescription: Check the package\n---\n\n"
+  },
+  {
+    "path": "agents/warm-z/review-warm.md",
+    "mode": 420,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\n\nBody second nested\n"
+  },
+  {
+    "path": "rules/restore-a/restore.mdc",
+    "mode": 493,
+    "body": "---\nname: Fixture rule\ndescription: Apply the package rule\nalwaysApply: true\nglobs: src/**/*.rs\ndisable-model-invocation: true\n---\nRule body"
+  },
+  {
+    "path": "rules/restore-check.md",
+    "mode": 420,
+    "body": "---\ndescription: Check the rule\n---\n"
+  },
+  {
+    "path": "rules/restore-z/restore.mdc",
+    "mode": 420,
+    "body": "---\nname: Fixture rule\ndescription: Apply the package rule\nalwaysApply: true\nglobs: src/**/*.rs\ndisable-model-invocation: true\n---\nRule body later"
+  },
+  {
+    "path": "rules/warm-a/warm.mdc",
+    "mode": 493,
+    "body": "---\nname: Fixture rule\ndescription: Apply the package rule\nalwaysApply: true\nglobs: src/**/*.rs\ndisable-model-invocation: true\n---\nRule body"
+  },
+  {
+    "path": "rules/warm-check.md",
+    "mode": 420,
+    "body": "---\ndescription: Check the rule\n---\n"
+  },
+  {
+    "path": "rules/warm-z/warm.mdc",
+    "mode": 420,
+    "body": "---\nname: Fixture rule\ndescription: Apply the package rule\nalwaysApply: true\nglobs: src/**/*.rs\ndisable-model-invocation: true\n---\nRule body later"
+  }
+]

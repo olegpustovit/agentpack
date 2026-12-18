@@ -1,0 +1,18 @@
+[
+  {
+    "args": "{\"session_id\":\"session-mcp-stopped\",\"name\":\"MCP fork\"}",
+    "result": {
+      "agent": "codex",
+      "chat": true,
+      "directory": "$WORKSPACE",
+      "mode": "default",
+      "name": "MCP fork",
+      "node_id": "fixture-mcp-start",
+      "parent_id": "session-mcp-root",
+      "reachable": true,
+      "state": "starting",
+      "tools": true
+    },
+    "tool": "fork_session"
+  }
+]

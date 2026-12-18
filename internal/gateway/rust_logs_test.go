@@ -5,6 +5,7 @@ package gateway
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -38,12 +40,32 @@ func TestRustLogsForwardGoParity(t *testing.T) {
 	mux := http.NewServeMux()
 	main.registerDiagnostics(mux)
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var exchanges []any
+	var mu sync.Mutex
+	mainHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && calls.Add(1) == 1 {
 			http.Error(w, "offline", 503)
 			return
 		}
 		mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), replicaPeerKey{}, "source")))
+	})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if os.Getenv("AGENTPACK_RECORD_PARITY") == "" {
+			mainHandler.ServeHTTP(w, r)
+			return
+		}
+		x := observeGoPeer(w, r, mainHandler)
+		var batch traceUpload
+		if x.Method == http.MethodPost {
+			if err := json.Unmarshal([]byte(x.Input), &batch); err != nil {
+				t.Error(err)
+			}
+		} else if err := json.Unmarshal([]byte(x.Body), &batch); err != nil {
+			t.Error(err)
+		}
+		mu.Lock()
+		exchanges = append(exchanges, map[string]any{"method": x.Method, "path": x.Path, "status": x.Status, "events": replayTraceEvents(batch.Events)})
+		mu.Unlock()
 	}))
 	defer server.Close()
 	home := t.TempDir()
@@ -86,4 +108,18 @@ func TestRustLogsForwardGoParity(t *testing.T) {
 	if err != nil || len(events) != 2 || events[0].NodeID == "main" || events[0].NodeID != events[1].NodeID || events[1].Name != "parent" {
 		t.Fatalf("Main retained events %+v %v", events, err)
 	}
+	mu.Lock()
+	defer mu.Unlock()
+	recordGoParity(t, "peer.json", exchanges)
+	recordGoParity(t, "retained.json", replayTraceEvents(events))
+}
+
+func replayTraceEvents(events []obs.Event) []map[string]any {
+	out := make([]map[string]any, 0, len(events))
+	for _, e := range events {
+		// The two spans have generated timestamps and IDs, but the trace and names are fixed.
+		out = append(out, map[string]any{"name": e.Name, "kind": e.Kind, "trace_id": e.TraceID,
+			"error_trace": e.ErrorTrace, "original_node": e.NodeID != "" && e.NodeID != "main"})
+	}
+	return out
 }

@@ -304,7 +304,7 @@ func TestRustPushGoParity(t *testing.T) {
 	subscription := fmt.Sprintf("{\"endpoint\":%q,\"keys\":{\"p256dh\":%q,\"auth\":%q}}", endpoint, enc(receiver.PublicKey().Bytes()), enc(auth))
 	device := fmt.Sprintf("{\"endpoint\":%q}", endpoint)
 	var want map[string]any
-	for _, host := range hosts {
+	for lane, host := range hosts {
 		key := wp14Call(t, host, "GET", "/api/push/key", "owner", "", 200)["public_key"].(string)
 		if key != wp14Call(t, host, "GET", "/api/push/key", "owner", "", 200)["public_key"] {
 			t.Fatal("VAPID key changed")
@@ -327,6 +327,12 @@ func TestRustPushGoParity(t *testing.T) {
 				t.Fatalf("Go push %#v differs from Rust push %#v", want, message)
 			}
 			want = message
+			if lane == 0 {
+				recordGoParity(t, "push.json", []any{map[string]any{
+					"endpoint": endpoint, "message": message,
+					"provider_headers": map[string]string{"content-encoding": packet.headers.Get("Content-Encoding"), "ttl": packet.headers.Get("TTL"), "urgency": packet.headers.Get("Urgency")},
+				}})
+			}
 		default:
 			t.Fatal("push delivery returned before the provider received it")
 		}
@@ -373,12 +379,14 @@ esac
 	}
 	t.Setenv("PATH", bin)
 	t.Setenv("CURSOR_AUTH_TOKEN", "fixture-cursor-token")
+	const cursorPath = "/aiserver.v1.DashboardService/GetCurrentPeriodUsage"
+	const cursorResponse = `{"enabled":true,"billingCycleEnd":1800000000000,"planUsage":{"limit":100,"remaining":75,"apiPercentUsed":12.5}}`
 	wp14TLS(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "POST" || r.URL.Path != "/aiserver.v1.DashboardService/GetCurrentPeriodUsage" || r.Header.Get("Authorization") != "Bearer fixture-cursor-token" {
+		if r.Method != "POST" || r.URL.Path != cursorPath || r.Header.Get("Authorization") != "Bearer fixture-cursor-token" {
 			http.NotFound(w, r)
 			return
 		}
-		io.WriteString(w, "{\"enabled\":true,\"billingCycleEnd\":1800000000000,\"planUsage\":{\"limit\":100,\"remaining\":75,\"apiPercentUsed\":12.5}}")
+		_, _ = io.WriteString(w, cursorResponse)
 	}))
 	hosts := wp14GatewayPair(t, false, nil, func(home string) {
 		pins := map[string]any{}
@@ -457,6 +465,9 @@ esac
 		}
 		sampleWant = samples
 	}
+	if goParityFixtureDir(t) != "" {
+		recordGoParity(t, "limits.json", []any{map[string]any{"probe": probe, "cursor_path": cursorPath, "cursor_response": cursorResponse, "limits": responses[0]["limits"], "samples": usage[0]["samples"]}})
+	}
 }
 
 func TestRustUpdateGoParity(t *testing.T) {
@@ -466,10 +477,13 @@ func TestRustUpdateGoParity(t *testing.T) {
 	}
 	const tag = "v98.1.2"
 	const page = "https://github.com/olegpustovit/agentpack/releases/tag/" + tag
+	metadata := fmt.Sprintf(`{"tag_name":%q,"html_url":%q}`, tag, page)
+	const metadataPath = "/repos/olegpustovit/agentpack/releases/latest"
+	const installerPath = "/olegpustovit/agentpack/releases/download/" + tag + "/agentpack-installer."
 	var requests atomic.Int64
 	downloads := make(chan chan struct{}, 2)
 	wp14TLS(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/olegpustovit/agentpack/releases/download/"+tag+"/agentpack-installer.") {
+		if r.Method == "GET" && strings.HasPrefix(r.URL.Path, installerPath) {
 			release := make(chan struct{})
 			downloads <- release
 			select {
@@ -480,27 +494,35 @@ func TestRustUpdateGoParity(t *testing.T) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		if r.Method != "GET" || r.URL.Path != "/repos/olegpustovit/agentpack/releases/latest" || r.Header.Get("Accept") != "application/vnd.github+json" {
+		if r.Method != "GET" || r.URL.Path != metadataPath || r.Header.Get("Accept") != "application/vnd.github+json" {
 			http.NotFound(w, r)
 			return
 		}
 		requests.Add(1)
-		fmt.Fprintf(w, "{\"tag_name\":%q,\"html_url\":%q}", tag, page)
+		_, _ = io.WriteString(w, metadata)
 	}))
 	hosts := wp14GatewayPair(t, true, nil)
-	for _, host := range hosts {
+	for lane, host := range hosts {
+		var steps []map[string]any
+		call := func(method, path, user string, status int) map[string]any {
+			result := wp14Call(t, host, method, path, user, "", status)
+			if lane == 0 {
+				steps = append(steps, map[string]any{"method": method, "path": path, "user": user, "status": status, "response": result})
+			}
+			return result
+		}
 		for range 2 {
-			release := wp14Call(t, host, "GET", "/api/version/latest", "owner", "", 200)
+			release := call("GET", "/api/version/latest", "owner", 200)
 			if release["version"] != "98.1.2" || release["url"] != page {
 				t.Fatalf("unexpected latest release: %#v", release)
 			}
 		}
-		status := wp14Call(t, host, "GET", "/api/node/update", "owner", "", 200)
+		status := call("GET", "/api/node/update", "owner", 200)
 		if !reflect.DeepEqual(status, map[string]any{"state": "idle", "error": ""}) {
 			t.Fatalf("unexpected update status: %#v", status)
 		}
-		wp14Call(t, host, "POST", "/api/node/update", "member", "", 403)
-		started := wp14Call(t, host, "POST", "/api/node/update", "owner", "", 200)
+		call("POST", "/api/node/update", "member", 403)
+		started := call("POST", "/api/node/update", "owner", 200)
 		if started["started"] != true || started["version"] != "98.1.2" {
 			t.Fatalf("update start: %#v", started)
 		}
@@ -510,7 +532,7 @@ func TestRustUpdateGoParity(t *testing.T) {
 		case <-time.After(time.Second):
 			t.Fatal("update did not request the version-pinned installer")
 		}
-		status = wp14Call(t, host, "GET", "/api/node/update", "owner", "", 200)
+		status = call("GET", "/api/node/update", "owner", 200)
 		close(release)
 		if status["state"] != "running" || status["phase"] != "downloading" {
 			t.Fatalf("update download: %#v", status)
@@ -526,6 +548,10 @@ func TestRustUpdateGoParity(t *testing.T) {
 		}
 		if status["error"] != "could not download the release installer" || status["version"] != "98.1.2" {
 			t.Fatalf("update failure: %#v", status)
+		}
+		if lane == 0 {
+			steps = append(steps, map[string]any{"method": "GET", "path": "/api/node/update", "user": "owner", "status": 200, "response": status})
+			recordGoParity(t, "update.json", []any{map[string]any{"metadata": metadata, "metadata_path": metadataPath, "installer_path": installerPath, "steps": steps}})
 		}
 	}
 	if requests.Load() != 2 {

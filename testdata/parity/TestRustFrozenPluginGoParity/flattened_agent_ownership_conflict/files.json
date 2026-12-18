@@ -1,0 +1,37 @@
+[
+  {
+    "path": "project/pack.lock",
+    "mode": 420,
+    "body": "lockfile_version = 3\n\n[meta]\nname = '004'\nversion = '0.0.1'\n\n[config]\ndisabled_plugins = ['75db8942fec3deec']\n\n[[packages]]\nmodule = 'local/overlap'\nkind = 'plugin'\nurl = 'file://$ROOT/sources/ded0c203f8b785b914ec2c00ee96d6cdc086d25f067e0cdb99d68663af66d297'\nowner = 'path'\nrepo = 'overlap'\ncommit = '5c6c0d92ccdff0c687d1ce45cfdf0c9b3d1ff57d'\ncache_key = 'ded0c203f8b785b914ec2c00ee96d6cdc086d25f067e0cdb99d68663af66d297'\ncontent_hash = 'sha256-tree-v2:c2352f9f5de3a1d2df37d6433971238dbdc578a1f790e64e9c47ec1fb14a8e00'\n\n[[packages]]\nmodule = 'local/warm'\nkind = 'plugin'\nurl = 'file://$ROOT/sources/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770'\nowner = 'path'\nrepo = 'warm'\ncommit = '75e90ffbdb1c60414e243fd81286ba024eaaf2c5'\ncache_key = '9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770'\ncontent_hash = 'sha256-tree-v2:58cecd03cbcd648f2fe9a8fc87f6e6ec57445ba2c95923d8dcf4632b73314adf'\n"
+  },
+  {
+    "path": "sources/ded0c203f8b785b914ec2c00ee96d6cdc086d25f067e0cdb99d68663af66d297/.claude-plugin/plugin.json",
+    "mode": 384,
+    "body": "{\"name\":\"overlap\"}"
+  },
+  {
+    "path": "sources/ded0c203f8b785b914ec2c00ee96d6cdc086d25f067e0cdb99d68663af66d297/agents/other-team/review-warm.md",
+    "mode": 384,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody"
+  },
+  {
+    "path": "home/cache/ded0c203f8b785b914ec2c00ee96d6cdc086d25f067e0cdb99d68663af66d297/.claude-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\"name\":\"overlap\"}"
+  },
+  {
+    "path": "home/cache/ded0c203f8b785b914ec2c00ee96d6cdc086d25f067e0cdb99d68663af66d297/.codex-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"name\": \"overlap\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "home/cache/ded0c203f8b785b914ec2c00ee96d6cdc086d25f067e0cdb99d68663af66d297/.cursor-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"displayName\": \"overlap\",\n  \"name\": \"overlap\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "home/cache/ded0c203f8b785b914ec2c00ee96d6cdc086d25f067e0cdb99d68663af66d297/agents/other-team/review-warm.md",
+    "mode": 420,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody"
+  }
+]
