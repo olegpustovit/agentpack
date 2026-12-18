@@ -1,0 +1,274 @@
+{
+  "adapter": "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.0.0; exit; fi\necho test-terminal-ready\nwhile IFS= read -r line; do [ \"$line\" = exit ] \u0026\u0026 exit 0; done\n",
+  "files": {
+    "agentpack.toml": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.0.0\"\n\n[dependencies]\n# \"github.com/owner/repo/path\" = {}\n",
+    "pack.lock": "lockfile_version = 2\n\n[meta]\nname = 'project'\nversion = '0.0.1'\n"
+  },
+  "git": {
+    "COMMIT_EDITMSG": "Zml4dHVyZQo=",
+    "HEAD": "cmVmOiByZWZzL2hlYWRzL21haW4K",
+    "config": "W2NvcmVdCglyZXBvc2l0b3J5Zm9ybWF0dmVyc2lvbiA9IDAKCWZpbGVtb2RlID0gdHJ1ZQoJYmFyZSA9IGZhbHNlCglsb2dhbGxyZWZ1cGRhdGVzID0gdHJ1ZQoJaWdub3JlY2FzZSA9IHRydWUKCXByZWNvbXBvc2V1bmljb2RlID0gdHJ1ZQo=",
+    "description": "VW5uYW1lZCByZXBvc2l0b3J5OyBlZGl0IHRoaXMgZmlsZSAnZGVzY3JpcHRpb24nIHRvIG5hbWUgdGhlIHJlcG9zaXRvcnkuCg==",
+    "index": "RElSQwAAAAIAAAACayUt3wn5ajprJS3fCflqOgEAAA8jRjNiAACBpAAAAfUAAAAUAAAAvkRMtXzMhmFQflacr1YeWu3oCR3uAA5hZ2VudHBhY2sudG9tbAAAAABrJS3fCuFAfWslLd8K4UB9AQAADyNGM2MAAIGkAAAB9QAAABQAAABA5cLuwbY9XOHqUAaBfq8aFn1ZErkACXBhY2subG9jawBUUkVFAAAAGQAyIDAKf76Pvf+onF2q5cYbxe/ebqrKGfy7dwE/Gd9PMjswRos8ObCmH5zK7w==",
+    "info/exclude": "IyBnaXQgbHMtZmlsZXMgLS1vdGhlcnMgLS1leGNsdWRlLWZyb209LmdpdC9pbmZvL2V4Y2x1ZGUKIyBMaW5lcyB0aGF0IHN0YXJ0IHdpdGggJyMnIGFyZSBjb21tZW50cy4KIyBGb3IgYSBwcm9qZWN0IG1vc3RseSBpbiBDLCB0aGUgZm9sbG93aW5nIHdvdWxkIGJlIGEgZ29vZCBzZXQgb2YKIyBleGNsdWRlIHBhdHRlcm5zICh1bmNvbW1lbnQgdGhlbSBpZiB5b3Ugd2FudCB0byB1c2UgdGhlbSk6CiMgKi5bb2FdCiMgKn4K",
+    "objects/44/4cb57ccc8661507e569caf561e5aede8091dee": "eAFNzTsOwjAQRVFqr2Lk9E5SUlCwBVqEFMeZJIZkxho7fISQWAQrZCXgBtEe6b7XTtxCva5WBWwHpBSsO0EQPqJLMFvyPcYE7+cLOi/ZOgxIHZLzGIFpuhnYLQSN/dUTu1MDiUGwF4wj5E2T1ShFdkbYgO79NS2CWp1RomfKVpvKVFqp/f/HQRWgB5/GpTWO55IvhFIKBi6DTaP+hveH+gA5FEQM",
+    "objects/7f/be8fbdffa89c5daae5c61bc5efde6eaaca19fc": "eAErKUpNVTC3ZDA0MDAzMVFITE/NKylITM7WK8nPzWFw8dlac6YtMaAubM76MLmoty84Zd9BVYIV5eQnZzM8PfTu4DbbmIevAtga69ZLidVGCu0EAFvYIcw=",
+    "objects/9e/9c067ea65bb23f782662ab6a9b3b806f76f939": "eAGdjUsKQjEMRR13FZkL0gr9gYg70C2kaaIPLJVnKi7fCq7AyYVzBudSb21RcGm/0ZUZohROUqoIpky+IrKn4Ap5lsqBEQldFjI49NZXON/5Cpfx1P6amUOfePrO46d21NsRXMzR5xRShq111ppp563y3wEjy1vHyuYDj+w/cQ==",
+    "objects/e5/c2eec1b63d5ce1ea5006817eaf1a167d5912b9": "eAFLyslPUjAzYcjJT85Oy8xJjS9LLSrOzM9TsFUw4uKKzk0tSYzlykvMTQUKqBcU5WelJpeocyEUqRvoGegZqnMBAF7wFjk=",
+    "refs/heads/main": "OWU5YzA2N2VhNjViYjIzZjc4MjY2MmFiNmE5YjNiODA2Zjc2ZjkzOQo="
+  },
+  "http": {
+    "browser": [
+      {
+        "method": "POST",
+        "path": "/api/sessions",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"id\":\"session-ineligible\",\"directory\":\"$PROJECT\",\"harness\":\"opencode\",\"mode\":\"default\",\"transport\":\"terminal\",\"name\":\"Terminal \u003cone\u003e\"}",
+        "status": 400,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "invalid terminal session ID\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"id\":\"session-1123456789abcdef0123456789abcdef\",\"directory\":\"$PROJECT/missing\",\"harness\":\"opencode\",\"mode\":\"default\",\"transport\":\"terminal\",\"name\":\"Terminal \u003cone\u003e\"}",
+        "status": 400,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "choose a recent folder from this node\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"id\":\"session-1123456789abcdef0123456789abcdef\",\"directory\":\"$PROJECT/missing\",\"harness\":\"opencode\",\"mode\":\"default\",\"transport\":\"terminal\",\"name\":\"Terminal \u003cone\u003e\"}",
+        "status": 503,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "terminal launch outcome unknown. Check this session before starting another\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"id\":\"session-1123456789abcdef0123456789abcdef\",\"directory\":\"$PROJECT\",\"harness\":\"opencode\",\"mode\":\"default\",\"transport\":\"terminal\",\"name\":\"Terminal \u003cone\u003e\"}",
+        "status": 409,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "session ID already claimed\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"id\":\"session-0123456789abcdef0123456789abcdef\",\"directory\":\"$PROJECT\",\"harness\":\"opencode\",\"mode\":\"default\",\"transport\":\"terminal\",\"name\":\"Terminal \u003cone\u003e\"}",
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"account\":false,\"actor\":\"browser\",\"definition_root\":\"\",\"directory\":\"$PROJECT\",\"harness\":\"opencode\",\"id\":\"session-0123456789abcdef0123456789abcdef\",\"incarnation\":\"owner-fixture\",\"interactive\":true,\"name\":\"Terminal \\u003cone\\u003e\",\"reachable\":true,\"transport\":\"terminal\",\"worktree_of\":\"\"}"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"id\":\"session-0123456789abcdef0123456789abcdef\",\"directory\":\"$PROJECT\",\"harness\":\"opencode\",\"mode\":\"default\",\"transport\":\"terminal\",\"name\":\"Terminal \u003cone\u003e\"}",
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"account\":false,\"actor\":\"browser\",\"definition_root\":\"\",\"directory\":\"$PROJECT\",\"harness\":\"opencode\",\"id\":\"session-0123456789abcdef0123456789abcdef\",\"incarnation\":\"owner-fixture\",\"interactive\":true,\"name\":\"Terminal \\u003cone\\u003e\",\"reachable\":true,\"transport\":\"terminal\",\"worktree_of\":\"\"}"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"id\":\"session-0123456789abcdef0123456789abcdef\",\"directory\":\"$PROJECT\",\"harness\":\"opencode\",\"mode\":\"default\",\"transport\":\"terminal\",\"name\":\"Terminal \u003ctwo\u003e\"}",
+        "status": 409,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "session ID already claimed\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions",
+        "request": {
+          "Cookie": "agentpack_session=member",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"id\":\"session-0123456789abcdef0123456789abcdef\",\"directory\":\"$PROJECT\",\"harness\":\"opencode\",\"mode\":\"default\",\"transport\":\"terminal\",\"name\":\"Terminal \u003cone\u003e\"}",
+        "status": 409,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "session ID already claimed\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions/$SESSION/input",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "exit\n",
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"accepted\":5}\n"
+        ]
+      }
+    ],
+    "legacy": [
+      {
+        "method": "POST",
+        "path": "/api/sessions",
+        "request": {
+          "Authorization": "Bearer $SECRET"
+        },
+        "input": "{\"directory\":\"$PROJECT\",\"harness\":\"opencode\",\"mode\":\"default\",\"name\":\"Terminal \u003cone\u003e\"}",
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"account\":true,\"actor\":\"local\",\"definition_root\":\"\",\"directory\":\"$PROJECT\",\"harness\":\"opencode\",\"id\":\"$SESSION\",\"incarnation\":\"owner-fixture\",\"interactive\":false,\"name\":\"Terminal \\u003cone\\u003e\",\"reachable\":true,\"transport\":\"\",\"worktree_of\":\"\"}"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions/$SESSION/input",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "exit\n",
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"accepted\":5}\n"
+        ]
+      }
+    ],
+    "mcp": [
+      {
+        "method": "POST",
+        "path": "/mcp",
+        "request": {
+          "Accept": "application/json, text/event-stream",
+          "Authorization": "Bearer fixture-terminal-oauth",
+          "Content-Type": "application/json"
+        },
+        "input": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"start_session\",\"arguments\":{\"directory\":\"$PROJECT\",\"agent\":\"opencode\",\"mode\":\"default\",\"name\":\"MCP terminal\",\"terminal\":true}}}",
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"agent\":\"opencode\",\"chat\":false,\"directory\":\"$PROJECT\",\"id\":\"$SESSION\",\"name\":\"MCP terminal\",\"reachable\":true}"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions/$SESSION/input",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "exit\n",
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"accepted\":5}\n"
+        ]
+      }
+    ],
+    "worktree": [
+      {
+        "method": "POST",
+        "path": "/api/sessions",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"id\":\"session-2123456789abcdef0123456789abcdef\",\"directory\":\"$PROJECT\",\"harness\":\"opencode\",\"mode\":\"default\",\"transport\":\"terminal\",\"name\":\"Terminal \u003cone\u003e\",\"worktree\":\"new\",\"worktree_name\":\"Fixture Terminal lane\"}",
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"account\":false,\"actor\":\"browser\",\"definition_root\":\"$WORKTREE\",\"directory\":\"$WORKTREE\",\"harness\":\"opencode\",\"id\":\"session-2123456789abcdef0123456789abcdef\",\"incarnation\":\"owner-fixture\",\"interactive\":true,\"name\":\"Terminal \\u003cone\\u003e\",\"reachable\":true,\"transport\":\"terminal\",\"worktree_of\":\"$PROJECT\"}"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions/$SESSION/input",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "exit\n",
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"accepted\":5}\n"
+        ]
+      }
+    ]
+  },
+  "marker": "test-terminal-ready",
+  "prior": [
+    "INSERT INTO sessions(id,node_id,name,directory,folder_id,harness,mode,transport,state,started_by,last_used,started_at,ended_at) VALUES ('session-0123456789abcdef0123456789abcdef','fixture-opencode-start-node','Terminal \u003cone\u003e','$PROJECT','$FOLDER_ID','opencode','default','terminal','{\"interactive\":true,\"running\":false,\"restarting\":false,\"shared_input\":true,\"rows\":24,\"columns\":80,\"exit_code\":0}','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\",\"node\":\"Macmini.fritz.box\"}',1797598689625959000,1797598689272515000,1797598689679754000)"
+  ]
+}

@@ -2035,6 +2035,9 @@ func TestRustLibraryGoParity(t *testing.T) {
 				const agentText = "---\nname: check-fixture\ndescription: Check the fixture\ntools: [Read, Grep]\ndisallowedTools: [Grep]\nmodel: fixture/review\ncolor: blue\n---\n\nCheck it carefully\n"
 				const keep = ".agents/skills/keep/SKILL.md"
 				const rule = "---\ndescription: Fixture rule\nalwaysApply: false\n---\nUse the fixture.\n"
+				const hook = `{"hooks":{"PostToolUse":[{"matcher":"Read","hooks":[{"type":"command","command":"true"}]}]}}`
+				codexConfig := fmt.Sprintf("model = \"fixture-native-codex\"\nsqlite_home = %q\ncli_auth_credentials_store = \"file\"\nmcp_oauth_credentials_store = \"file\"\n", filepath.Join(checkout, "fixture-codex-sqlite"))
+				const claudeSettings = `{"model":"fixture-native-claude"}`
 				const definition = `name = "move-fixture"
 [modes.review]
 base = "all"
@@ -2049,7 +2052,7 @@ command = "/fixture/bin/checks"
 				if err := os.MkdirAll(filepath.Dir(filepath.Join(checkout, script)), 0700); err != nil {
 					t.Fatal(err)
 				}
-				for path, data := range map[string]string{skill: skillText, command: commandText, agent: agentText, script: "#!/bin/sh\n", keep: "# Keep this skill\n", ".agents/mcp.json": `{"mcpServers":{"local-checks":{"command":"/fixture/bin/local-checks"}}}`, "unrelated": "original", "agentpack.toml": definition, ".agents/CLAUDE.md": "# Claude fixture\n", ".agents/AGENTS.md": "# Codex fixture\n", ".agents/rules/team/style.mdc": rule} {
+				for path, data := range map[string]string{skill: skillText, command: commandText, agent: agentText, script: "#!/bin/sh\n", keep: "# Keep this skill\n", ".agents/mcp.json": `{"mcpServers":{"local-checks":{"command":"/fixture/bin/local-checks"}}}`, "unrelated": "original", "agentpack.toml": definition, ".agents/CLAUDE.md": "# Claude fixture\n", ".agents/AGENTS.md": "# Codex fixture\n", ".agents/rules/team/style.mdc": rule, ".agents/hooks/hooks.json": hook, ".agents/codex/config.toml": codexConfig, ".agents/claude/settings.json": claudeSettings, ".agents/claude/output-styles/concise.md": "# Concise fixture\n"} {
 					mode := os.FileMode(0600)
 					if path == script {
 						mode = 0755
@@ -2206,10 +2209,20 @@ command = "/fixture/bin/checks"
 						if err != nil {
 							t.Fatal(err)
 						}
+						nativeConfig, err := os.ReadFile(filepath.Join(strings.TrimSpace(string(codexHome)), "config.toml"))
+						if err != nil || strings.Contains(string(nativeConfig), "fixture-native-codex") != (mode != "minimal") {
+							t.Fatalf("%s Codex configuration lost the authored selection: %q, %v", mode, nativeConfig, err)
+						}
+						if strings.Contains(string(nativeConfig), "/fixture/bin/checks") != (mode != "review") {
+							t.Fatalf("%s Codex configuration lost the staged MCP selection: %q", mode, nativeConfig)
+						}
 						for file, expected := range map[string]string{
-							filepath.Join(generation, "plugins", "agentpack-bundle", "rules", "dot-agents--team--style.mdc"): rule,
-							filepath.Join(generation, "plugins", "agentpack-bundle", "CLAUDE.md"):                            "# Claude fixture\n",
-							filepath.Join(strings.TrimSpace(string(codexHome)), "AGENTS.md"):                                 "# Codex fixture\n",
+							filepath.Join(generation, "plugins", "agentpack-bundle", "rules", "dot-agents--team--style.mdc"):                                          rule,
+							filepath.Join(generation, "plugins", "agentpack-bundle", "hooks", "_packages", "dot-agents-dot-agents", "package", "hooks", "hooks.json"): hook,
+							filepath.Join(generation, "plugins", "agentpack-bundle", "CLAUDE.md"):                                                                     "# Claude fixture\n",
+							filepath.Join(generation, "plugins", "agentpack-bundle", "output-styles", "concise.md"):                                                   "# Concise fixture\n",
+							filepath.Join(generation, "plugins", "agentpack-bundle", "settings.json"):                                                                 claudeSettings,
+							filepath.Join(strings.TrimSpace(string(codexHome)), "AGENTS.md"):                                                                          "# Codex fixture\n",
 						} {
 							data, err := os.ReadFile(file)
 							if mode == "minimal" {
@@ -2252,6 +2265,9 @@ command = "/fixture/bin/checks"
 						count := 0
 						for target, entries := range inventory {
 							for path, entry := range entries {
+								if !strings.HasPrefix(path, "agents/") && !strings.HasPrefix(path, "commands/") && !strings.HasPrefix(path, "skills/") {
+									continue
+								}
 								if strings.Contains(path, "review-fixture") || strings.Contains(path, "check-fixture") {
 									count++
 								} else if path != "skills/build/SKILL.md" {
@@ -2307,7 +2323,7 @@ command = "/fixture/bin/checks"
 					t.Fatalf("put-back changed the unrelated package pin: %v", err)
 				}
 				returned[i] = inventories(4)
-				for path, expected := range map[string]string{skill: skillText, command: commandText, agent: agentText} {
+				for path, expected := range map[string]string{skill: skillText, command: commandText, agent: agentText, ".agents/codex/config.toml": codexConfig, ".agents/claude/settings.json": claudeSettings} {
 					if data, err := os.ReadFile(filepath.Join(checkout, path)); err != nil || string(data) != expected {
 						t.Fatalf("restored %s: %q %v", path, data, err)
 					}

@@ -1,7 +1,7 @@
 [
   {
     "method": "GET",
-    "path": "/api/mesh/moves/session-move1/bundle?full=1",
+    "path": "/api/mesh/moves/session-move1/bundle",
     "request": {
       "X-Agentpack-User": "owner@example.com"
     },
@@ -27,7 +27,7 @@
     "request": {
       "X-Agentpack-User": "owner@example.com"
     },
-    "input": "{\"branch\":\"ap/session-move1\",\"definition_root\":\"\",\"directory\":\"$DESTINATION\",\"folder_id\":\"$FOLDER\",\"worktree_of\":\"$WORKTREE\"}",
+    "input": "{\"branch\":\"ap/main\",\"definition_root\":\"$WORKTREE\",\"directory\":\"$DESTINATION\",\"folder_id\":\"$FOLDER\",\"worktree_of\":\"$WORKTREE\"}",
     "status": 200,
     "body": "{\"moved\":true}\n"
   }

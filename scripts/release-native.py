@@ -487,7 +487,7 @@ def stage_pinned_ui(root, maps, ui_pin, maps_pin, external_only=False):
 def copy_pinned_ui(root, pin, output):
     bundle = verify_ui(root, pin)
     shutil.copytree(bundle, output / 'ui' / bundle.name)
-    (output / 'ui.current').write_text(bundle.name + '\n', encoding='ascii')
+    (output / 'ui.current').write_text(bundle.name + '\n', encoding='ascii', newline='\n')
 
 
 

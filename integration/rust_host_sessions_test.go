@@ -28,7 +28,10 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shared managed gateway fixture checks Unix file modes")
 	}
-	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	userHome := filepath.Join(root, "user")
 	discovered := filepath.Join(userHome, "projects", "a-discovered-project")
 	if err := os.MkdirAll(discovered, 0700); err != nil {
@@ -40,7 +43,8 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 	t.Setenv("HOME", userHome)
 	t.Setenv("USERPROFILE", userHome)
 	fixture := filepath.Join(root, "replay.jsonl")
-	if err := os.WriteFile(fixture, []byte("{\"seq\":1,\"ts\":1000,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"reply\"}}}\n"), 0600); err != nil {
+	const adapterEvents = "{\"seq\":1,\"ts\":1000,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"reply\"}}}\n"
+	if err := os.WriteFile(fixture, []byte(adapterEvents), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("AGENTPACK_TEST_ACP", "2")
@@ -52,6 +56,25 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 	folders := seedRecentFolders(t, root, goHome)
 	goRecord, rustRecord := startCrewThreadParity(t, root, goHome, rustHome, host, library)
 	goStore, rustStore := openCrewThreadStore(t, goHome), openCrewThreadStore(t, rustHome)
+	recording := goParityFixtureDir(t) != ""
+	group := "navigation"
+	observations := make(map[string][]goParityHTTP)
+	var seed, snapshots []string
+	normalize := strings.NewReplacer(goHome, "$HOME", root, "$ROOT", url.QueryEscape(root), "$QUERYROOT")
+	if recording {
+		identity, err := network.FolderIdentity(folders.available)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range goParitySeedRows(t, goStore.DB, "sessions", "id,node_id,name,directory,folder_id,harness,mode,transport,started_by,account_private,hidden,last_used,archived_at") {
+			seed = append(seed, normalize.Replace(strings.ReplaceAll(row, "'"+identity+"'", "'$FOLDER_ID'")))
+		}
+		t.Cleanup(func() {
+			if !t.Failed() {
+				recordGoParity(t, "lifecycle.json", map[string]any{"sql": seed, "snapshots": snapshots, "http": observations, "events": adapterEvents})
+			}
+		})
+	}
 
 	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableCompression: true}}
 	t.Cleanup(client.CloseIdleConnections)
@@ -85,6 +108,26 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 		}
 		return reply{status: response.StatusCode, body: string(data), mime: response.Header.Get("Content-Type")}
 	}
+	capture := func(method, path, input, who, key string, want reply) {
+		if !recording {
+			return
+		}
+		header := map[string]string{"Origin": "$ORIGIN"}
+		if who != "" {
+			header["Cookie"] = "agentpack_session=" + who
+		}
+		if key != "" {
+			header["Idempotency-Key"] = key
+		}
+		output := normalize.Replace(want.body)
+		for dir, token := range map[string]string{folders.available: "$FOLDER_ID", filepath.Join(root, "browse"): "$BROWSE_ID", discovered: "$DISCOVERED_ID"} {
+			if identity, err := network.FolderIdentity(dir); err == nil {
+				output = strings.ReplaceAll(output, "\"folder_id\":\""+identity+"\"", "\"folder_id\":\""+token+"\"")
+			}
+		}
+		observations[group] = append(observations[group], goParityHTTP{Method: method, Path: normalize.Replace(path), Input: normalize.Replace(input), Request: header,
+			Status: want.status, Headers: []string{want.mime}, Body: []string{output}})
+	}
 	both := func(method, path, body, who, key string) (reply, reply) {
 		t.Helper()
 		want, got := parityReplies(
@@ -94,6 +137,7 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 		if want.err != nil || got.err != nil {
 			t.Fatalf("%s %s: Go %v, Rust %v", method, path, want.err, got.err)
 		}
+		capture(method, path, body, who, key, want)
 		return want, got
 	}
 	compare := func(method, path, body, who, key string, status int) string {
@@ -129,6 +173,7 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 		t.Fatalf("forgotten folder is still listed: %s", after)
 	}
 
+	group = "folders"
 	// Folder creation for the New session sheet.
 	for i, record := range []network.NodeRecord{goRecord, rustRecord} {
 		parent := filepath.Join(root, "new", []string{"go", "rust"}[i])
@@ -148,8 +193,12 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 			{"{\"parent\":\"" + parent + "/missing\",\"name\":\"x\"}", 404, "Parent folder not found.\n"},
 			{"{\"parent\":\"" + parent + "/\",\"name\":\"made <x>\"}", 200, "{\"path\":\"" + parent + "/made \\u003cx\\u003e\"}\n"},
 		} {
-			if got := call(record, "POST", "/api/folders", c.body, "owner", ""); got.status != c.status || got.body != c.want {
+			got := call(record, "POST", "/api/folders", c.body, "owner", "")
+			if got.status != c.status || got.body != c.want {
 				t.Fatalf("%s POST /api/folders %s: got %+v, want %d %q", record.Address, c.body, got, c.status, c.want)
+			}
+			if i == 0 {
+				capture("POST", "/api/folders", c.body, "owner", "", got)
 			}
 		}
 		if info, err := os.Stat(filepath.Join(parent, "made <x>")); err != nil || info.Mode().Perm() != 0700 {
@@ -208,6 +257,7 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 		t.Fatalf("discovery did not reuse its cached rows: %s", after)
 	}
 
+	group = "snapshots"
 	// Agent snapshots and resumable agent sessions from replicated rows.
 	for _, db := range []*sql.DB{goStore.DB, rustStore.DB} {
 		for _, row := range [][]any{
@@ -222,6 +272,10 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if recording {
+		snapshots = goParitySeedRows(t, goStore.DB, "agent_snapshots", "node_id,harness,definition_root,mode,agent_version,snapshot,updated_at")
+		snapshots = append(snapshots, "UPDATE sessions SET agent_session_id='native-1',name='Named' WHERE id IN ('session-recent-app','session-recent-app-old','session-recent-remote')")
+	}
 	for _, path := range []string{
 		"/api/agent-snapshot?harness=codex&definition_root=/p",
 		"/api/agent-snapshot?harness=codex&definition_root=/p&model_fallback=1",
@@ -234,12 +288,17 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 		compare("GET", path, "", "owner", "", 200)
 	}
 
+	group = "worktree"
 	// Worktree settings: the default workspace is each gateway's home.
 	for i, record := range []network.NodeRecord{goRecord, rustRecord} {
 		home := []string{goHome, rustHome}[i]
 		want := "{\"clean_after\":\"7d\",\"folder\":\"" + home + "\"}\n"
-		if got := call(record, "GET", "/api/worktrees/settings", "", "member", ""); got.status != 200 || got.body != want {
+		got := call(record, "GET", "/api/worktrees/settings", "", "member", "")
+		if got.status != 200 || got.body != want {
 			t.Fatalf("%s worktree settings: %+v, want %q", record.Address, got, want)
+		}
+		if i == 0 {
+			capture("GET", "/api/worktrees/settings", "", "member", "", got)
 		}
 	}
 	compare("PUT", "/api/worktrees/settings", "{\"clean_after\":\"3d\"}", "member", "", 403)
@@ -275,6 +334,7 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 		t.Fatalf("checkout preview missed the matching checkout: %s", got)
 	}
 
+	group = "rename"
 	// PATCH validation, authority and rename.
 	compare("PATCH", chat, "{\"name\":\"x\"}", "", "", 401)
 	compare("PATCH", chat, "not json", "owner", "", 400)
@@ -315,6 +375,7 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 		t.Fatal("reopen kept closed_at")
 	}
 
+	group = "stop"
 	// Stop: validation, a missing worker, and a live worker stopped once per request ID.
 	compare("POST", chat+"/stop", "", "owner", "short", 400)
 	compare("POST", chat+"/stop", "", "member", "", 403)
@@ -357,6 +418,7 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 		}
 	}
 
+	group = "close-live"
 	// Closing a chat with a live worker stops it in the background.
 	const closing = "session-lifecycle-close"
 	stopped = startWorkers(closing)
@@ -365,6 +427,7 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 		wait()
 	}
 
+	group = "stop-all"
 	// Stop all agents skips the chats the caller cannot write.
 	const agent = "session-lifecycle-agents"
 	stopped = startWorkers(agent)

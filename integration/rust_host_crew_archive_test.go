@@ -70,6 +70,23 @@ func TestRustCrewArchiveGoParity(t *testing.T) {
 	const owner = "owner-fixture"
 	const base = "/api/crew/threads/"
 	origin := "http://" + record.Address
+	p := &crewParity{t: t, goHome: goHome, ids: map[string]map[string]string{goHome: {}}}
+	var safety []goParityHTTP
+	captures := map[int][]string{}
+	if goParityFixtureDir(t) != "" {
+		var seed []string
+		for _, table := range []struct{ name, fields string }{
+			{"crew_threads", "id,account,created_at,node_id,spec"},
+			{"crew_turns", "id,account,thread_id,agent_id,trigger_seq,execution"},
+			{"crew_members", "thread_id,agent_id,account,spec"},
+			{"crew_items", "thread_id,seq,id,account,author_kind,kind,body,op_id"},
+			{"sessions", "id,node_id,transport,ended_at,crew_link,started_by"},
+		} {
+			seed = append(seed, goParitySeedRows(t, goStore.DB, table.name, table.fields)...)
+		}
+		seed = append(seed, archiveRollbackTrigger, "INSERT INTO registry_peers(node_id,mesh) VALUES('offline-archive-fixture',1)")
+		p.recordSetup(crewReplayInput{Node: archiveFixtureNode, SQL: seed})
+	}
 	type reply struct {
 		status int
 		body   string
@@ -116,6 +133,17 @@ func TestRustCrewArchiveGoParity(t *testing.T) {
 		if got := call(method, path, body, who); got != want || got.status != status {
 			t.Fatalf("%s %s expected %d, Go %+v, Rust %+v", method, path, status, want, got)
 		}
+		if p.input != nil {
+			headers := map[string]string{"Origin": "$ORIGIN", "Cookie": "agentpack_session=" + who}
+			if who == "cli" {
+				headers = map[string]string{"Authorization": "Bearer $NODE_TOKEN"}
+			}
+			if len(body) > 128<<10 {
+				body = "$OVERSIZE_TITLE"
+			}
+			p.observations = append(p.observations, goParityHTTP{Method: method, Path: path, Input: body,
+				Request: headers, Status: want.status, Headers: []string{}, Body: []string{want.body}})
+		}
 	}
 	type saved struct {
 		thread  state.CrewThread
@@ -156,6 +184,9 @@ func TestRustCrewArchiveGoParity(t *testing.T) {
 		if changes, _, _ := crewBatch(t, rustStore, cursor); len(changes) != 0 {
 			t.Fatalf("no-op or rejected request captured changes after %d: %+v", cursor, changes)
 		}
+		if p.input != nil {
+			captures[len(p.observations)] = []string{}
+		}
 	}
 	replay := func(id string, tables ...string) {
 		t.Helper()
@@ -171,6 +202,9 @@ func TestRustCrewArchiveGoParity(t *testing.T) {
 			if !seen[table] {
 				t.Fatalf("expected capture on %s, got %v", table, seen)
 			}
+		}
+		if p.input != nil {
+			captures[len(p.observations)] = tables
 		}
 		if len(seen) != len(tables) {
 			t.Fatalf("unexpected captured tables: %v", seen)
@@ -210,6 +244,10 @@ func TestRustCrewArchiveGoParity(t *testing.T) {
 		if n, w := normalize(got), normalize(want); !reflect.DeepEqual(n, w) {
 			t.Fatalf("saved state differs for %s\nGo   %+v\nRust %+v", id, w, n)
 		}
+		if p.input != nil {
+			query := strings.ReplaceAll(archiveReplayState, "$THREAD", id)
+			p.recordStateAfter(goStore, query, len(p.observations))
+		}
 		return got
 	}
 
@@ -218,18 +256,39 @@ func TestRustCrewArchiveGoParity(t *testing.T) {
 	compare("POST", base+"remote/stop", "", "cli", 503)
 	compare("POST", base+"unknown/stop", "", "owner", 404)
 	compare("DELETE", base+"archive", strings.Repeat("x", 128<<10+1), "owner", 400)
+	recordSafety := func(method, path, who string, actual reply) {
+		if p.input == nil {
+			return
+		}
+		headers := map[string]string{"Origin": "$ORIGIN", "Cookie": "agentpack_session=" + who}
+		switch who {
+		case "cli":
+			headers = map[string]string{"Authorization": "Bearer $NODE_TOKEN"}
+		case "no-origin":
+			headers = map[string]string{"Cookie": "agentpack_session=owner"}
+		case "":
+			delete(headers, "Cookie")
+		}
+		safety = append(safety, goParityHTTP{Method: method, Path: path, Request: headers, Status: actual.status, Headers: []string{}, Body: []string{actual.body}})
+	}
 	if got := call("POST", base+"archive/stop", "", "no-origin"); got.status != 403 || got.body != "origin required\n" {
 		t.Fatalf("missing origin authenticated a browser write: %+v", got)
+	} else {
+		recordSafety("POST", base+"archive/stop", "no-origin", got)
 	}
 	if got := call("DELETE", base+"archive", "", ""); got.status != 401 {
 		t.Fatalf("anonymous archive was not refused: %+v", got)
+	} else {
+		recordSafety("DELETE", base+"archive", "", got)
 	}
 	for _, id := range []string{"busy", "waiting-live", "waiting-unresolved"} {
 		before := snapshot(rustStore, id)
-		for _, got := range []reply{call("DELETE", base+id, "", "owner"), call("POST", base+id+"/stop", "", "cli")} {
+		for _, step := range []struct{ method, path, who string }{{"DELETE", base + id, "owner"}, {"POST", base + id + "/stop", "cli"}} {
+			got := call(step.method, step.path, "", step.who)
 			if got.status != 409 || got.body != "{\"error\":\"conflict\"}\n" {
 				t.Fatalf("potentially live turn %s was not refused: %+v", id, got)
 			}
+			recordSafety(step.method, step.path, step.who, got)
 		}
 		if got := snapshot(rustStore, id); !reflect.DeepEqual(got, before) {
 			t.Fatalf("refusal changed %s: before %+v, after %+v", id, before, got)
@@ -311,12 +370,31 @@ func TestRustCrewArchiveGoParity(t *testing.T) {
 	})
 	if reply := call("DELETE", base+"active-race", "", "owner"); reply.status != 409 {
 		t.Fatalf("a stale worker reply did not fence the archive: %+v", reply)
+	} else {
+		recordSafety("DELETE", base+"active-race", "owner", reply)
 	}
 	raced := snapshot(rustStore, "active-race")
 	if raced.thread.ArchivedAt != 0 || len(raced.turns) != 1 || raced.turns[0].Status != "running" || raced.turns[0].Attempt != 2 || raced.turns[0].Rev != 4 {
 		t.Fatalf("a newer attempt was changed by the stale stop: %+v", raced)
 	}
+	if p.input != nil {
+		recordGoParity(t, "guards.json", map[string]any{
+			"safety": safety, "captures": captures,
+			"active_path": "/conversation/crew-attempts/" + network.CrewAttemptID("active-working", 1),
+			"race_path":   "/conversation/crew-attempts/" + network.CrewAttemptID("active-race-working", 1),
+		})
+	}
 }
+
+const archiveRollbackTrigger = `CREATE TRIGGER fixture_fail_archive BEFORE UPDATE OF spec ON crew_threads WHEN NEW.id='rollback' AND json_extract(NEW.spec,'$.archived_at')>0 BEGIN SELECT RAISE(ABORT,'archive fixture rollback'); END`
+
+const archiveReplayState = `SELECT json_object(
+  'thread', json((SELECT json_array(node_id,json_set(spec,'$.archived_at',coalesce(json_extract(spec,'$.archived_at'),0)>0)) FROM crew_threads WHERE id='$THREAD')),
+  'turns', json((SELECT json_group_array(json_array(id,account,agent_id,trigger_seq,json_set(execution,'$.ended_at',CASE WHEN json_extract(execution,'$.status')='canceled' THEN json_extract(execution,'$.ended_at')>0 ELSE coalesce(json_extract(execution,'$.ended_at'),0) END))) FROM (SELECT * FROM crew_turns WHERE thread_id='$THREAD' ORDER BY trigger_seq,id))),
+  'items', json((SELECT json_group_array(json_array(seq,CASE WHEN op_id LIKE 'stopped:%' THEN 'STOP-ID' ELSE id END,author_kind,kind,json(body),op_id)) FROM (SELECT * FROM crew_items WHERE thread_id='$THREAD' ORDER BY seq))),
+  'members', json((SELECT json_group_array(json_array(agent_id,json(spec))) FROM (SELECT * FROM crew_members WHERE thread_id='$THREAD' ORDER BY agent_id))),
+  'canceled_at_archive', (SELECT count(*) FROM crew_turns c JOIN crew_threads t ON c.thread_id=t.id WHERE t.id='$THREAD' AND json_extract(c.execution,'$.status')='canceled' AND json_extract(c.execution,'$.ended_at')=json_extract(t.spec,'$.archived_at'))
+)`
 
 func seedCrewArchive(t *testing.T, home, node string) {
 	t.Helper()
@@ -369,7 +447,7 @@ func seedCrewArchive(t *testing.T, home, node string) {
 	} {
 		put("INSERT INTO sessions(id,node_id,ended_at,crew_link,started_by) VALUES(?,?,?,?,?)", chat.id, archiveFixtureNode, chat.ended, chat.link, `{"incarnation":"owner-fixture"}`)
 	}
-	put(`CREATE TRIGGER fixture_fail_archive BEFORE UPDATE OF spec ON crew_threads WHEN NEW.id='rollback' AND json_extract(NEW.spec,'$.archived_at')>0 BEGIN SELECT RAISE(ABORT,'archive fixture rollback'); END`)
+	put(archiveRollbackTrigger)
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}

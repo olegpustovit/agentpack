@@ -327,3 +327,47 @@ fn recorded_gateway_event_worker_follow() {
 fn recorded_gateway_event_worker_stream() {
     replay_events("/api/sessions/session-follow-live/conversation?stream=1");
 }
+
+#[test]
+fn recorded_gateway_library_events() {
+    #[derive(Deserialize)]
+    struct Library {
+        baseline: Frame,
+        changed: Frame,
+        sql: Vec<String>,
+    }
+
+    let name = "TestRustLibraryEventsGoParity";
+    let mut replay = Replay::new();
+    let Some((library, _)) = replay.pin("db") else {
+        return;
+    };
+    let test: Library =
+        serde_json::from_slice(&fs::read(fixture(name).join("library-events.json")).unwrap())
+            .unwrap();
+    let mut db = gateway_state(&replay, &library, "fixture-library-events");
+    sql(
+        &mut db,
+        r#"INSERT INTO node_settings(node_id,key,value) VALUES ('fixture-library-events','sharing','{"enabled":false}')"#,
+    );
+    let mut command = replay.command();
+    command
+        .arg("serve-browser")
+        .env("AGENTPACK_TEST_STATE_POLL", "10ms");
+    let (gateway, address) = serve(command);
+    let (mut owner, client) = stream(address, "/api/events", "owner", false, "no-store");
+    let mut await_topic = |want: &Frame| loop {
+        let got = read_topic(&mut owner);
+        if want.matches(&got) && got.tables.is_empty() {
+            break;
+        }
+    };
+    await_topic(&test.baseline);
+    for query in &test.sql {
+        sql(&mut db, query);
+    }
+    await_topic(&test.changed);
+    client.shutdown();
+    drop(gateway);
+    replay.check_budget(name);
+}

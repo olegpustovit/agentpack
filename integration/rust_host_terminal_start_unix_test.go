@@ -77,11 +77,12 @@ func TestRustTerminalStartGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	project, lanes := startOpenCodeParity(t, `#!/bin/sh
+	const adapter = `#!/bin/sh
 if [ "$1" = --version ]; then echo 1.0.0; exit; fi
 echo test-terminal-ready
 while IFS= read -r line; do [ "$line" = exit ] && exit 0; done
-`)
+`
+	project, lanes := startOpenCodeParity(t, adapter)
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git is required")
 	}
@@ -96,8 +97,48 @@ while IFS= read -r line; do [ "$line" = exit ] && exit 0; done
 	const id = "session-0123456789abcdef0123456789abcdef"
 	body := fmt.Sprintf("{\"id\":%q,\"directory\":%q,\"harness\":\"opencode\",\"mode\":\"default\",\"transport\":\"terminal\",\"name\":\"Terminal <one>\"}", id, project)
 	var fingerprints [][]byte
-	for _, lane := range lanes {
+	recording := goParityFixtureDir(t) != ""
+	observations := make(map[string][]goParityHTTP)
+	files := make(map[string]string)
+	var prior []string
+	gitFiles := make(map[string][]byte)
+	if recording {
+		gitDir := filepath.Join(project, ".git")
+		check(filepath.WalkDir(gitDir, func(path string, entry os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if entry.IsDir() {
+				if entry.Name() == "hooks" || entry.Name() == "logs" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			relative, err := filepath.Rel(gitDir, path)
+			if err != nil {
+				return err
+			}
+			gitFiles[relative], err = os.ReadFile(path)
+			return err
+		}))
+		for _, name := range []string{"agentpack.toml", "pack.lock"} {
+			data, err := os.ReadFile(filepath.Join(project, name))
+			check(err)
+			files[name] = string(data)
+		}
+	}
+	for index, lane := range lanes {
 		home, record := lane.home, lane.record
+		group := "browser"
+		var marker string
+		capture := func(method, path, input string, headers map[string]string, status int, mime, body string) {
+			if recording && index == 0 {
+				key := sha256.Sum256([]byte(project))
+				worktree := filepath.Join(home, "worktrees", fmt.Sprintf("%x", key[:8]), "fixture-terminal-go")
+				substitute := strings.NewReplacer(project, "$PROJECT", worktree, "$WORKTREE", "Fixture Terminal go", "Fixture Terminal lane")
+				observations[group] = append(observations[group], goParityHTTP{Method: method, Path: path, Request: headers, Input: substitute.Replace(input), Status: status, Headers: []string{mime}, Body: []string{substitute.Replace(body)}})
+			}
+		}
 		call := func(path, body, cookie string, want int) string {
 			t.Helper()
 			origin := "http://" + record.Address
@@ -117,6 +158,32 @@ while IFS= read -r line; do [ "$line" = exit ] && exit 0; done
 			if res.StatusCode != want {
 				t.Fatalf("%s %s: %d %s, want %d", filepath.Base(home), path, res.StatusCode, data, want)
 			}
+			if !recording || index != 0 {
+				return string(data)
+			}
+			headers := map[string]string{}
+			if cookie == "" {
+				headers["Authorization"] = "Bearer $SECRET"
+			} else {
+				headers["Origin"] = "$ORIGIN"
+				headers["Cookie"] = "agentpack_session=" + cookie
+			}
+			if strings.HasSuffix(path, "/input") {
+				path = "/api/sessions/$SESSION/input"
+			}
+			expected := string(data)
+			if want == 200 && !strings.HasSuffix(path, "/input") {
+				var info session.SessionInfo
+				check(json.Unmarshal(data, &info))
+				description := map[string]any{"id": info.ID, "directory": info.Directory, "name": info.Name, "harness": info.Harness, "transport": info.Transport, "reachable": info.Reachable, "interactive": info.State.Interactive, "worktree_of": info.WorktreeOf, "definition_root": info.DefinitionRoot, "actor": info.StartedBy.Kind, "account": info.StartedBy.Account, "incarnation": info.StartedBy.Incarnation}
+				if group == "legacy" {
+					description["id"] = "$SESSION"
+				}
+				encoded, err := json.Marshal(description)
+				check(err)
+				expected = string(encoded)
+			}
+			capture("POST", path, body, headers, res.StatusCode, res.Header.Get("Content-Type"), expected)
 			return string(data)
 		}
 		const path = "/api/sessions"
@@ -165,12 +232,28 @@ while IFS= read -r line; do [ "$line" = exit ] && exit 0; done
 					output = append(output, data...)
 				}
 			}
+			marker = "test-terminal-ready"
 			call(path+"/"+endpoint.ID+"/input", "exit\n", "owner", 200)
 			check(conn.Close())
 			waitWorkerGone(t, home, endpoint.ID)
 		}
 		finish(endpoint)
 
+		if recording && index == 0 {
+			store := openCrewThreadStore(t, home)
+			var folder string
+			check(store.Reader.QueryRow("SELECT folder_id FROM sessions WHERE id=?", id).Scan(&folder))
+			if folder == "" {
+				t.Fatal("terminal prerequisite has no folder identity")
+			}
+			for _, row := range goParitySeedRows(t, store.DB, "sessions", "id,node_id,name,directory,folder_id,harness,mode,transport,state,started_by,last_used,started_at,ended_at") {
+				if strings.Contains(row, "VALUES ('"+id+"',") {
+					prior = append(prior, strings.NewReplacer(project, "$PROJECT", "'"+folder+"'", "'$FOLDER_ID'").Replace(row))
+				}
+			}
+			check(store.Close())
+		}
+		group = "mcp"
 		mcpBody := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"start_session","arguments":{"directory":%q,"agent":"opencode","mode":"default","name":"MCP terminal","terminal":true}}}`, project)
 		req, err := http.NewRequestWithContext(t.Context(), "POST", origin+"/mcp", strings.NewReader(mcpBody))
 		check(err)
@@ -199,11 +282,15 @@ while IFS= read -r line; do [ "$line" = exit ] && exit 0; done
 		if res.StatusCode != 200 || reply.Result.IsError || terminal.ID == "" || terminal.Chat == nil || *terminal.Chat || terminal.Agent != "opencode" || terminal.Name != "MCP terminal" || terminal.Directory != project || !terminal.Reachable {
 			t.Fatalf("%s MCP terminal: %d %+v", filepath.Base(home), res.StatusCode, reply.Result)
 		}
+		content, err := json.Marshal(map[string]any{"id": "$SESSION", "agent": terminal.Agent, "name": terminal.Name, "directory": terminal.Directory, "chat": terminal.Chat, "reachable": terminal.Reachable})
+		check(err)
+		capture("POST", "/mcp", mcpBody, map[string]string{"Content-Type": "application/json", "Accept": "application/json, text/event-stream", "Authorization": "Bearer " + oauthToken}, res.StatusCode, res.Header.Get("Content-Type"), string(content))
 		endpoint, err = network.ReadWorkerRecord(home, terminal.ID)
 		check(err)
 		finish(endpoint)
 
 		// Loopback callers keep their local actor and may omit both transport and client ID.
+		group = "legacy"
 		legacy := strings.Replace(strings.Replace(body, `"id":"`+id+`",`, "", 1), `"transport":"terminal",`, "", 1)
 		info = session.SessionInfo{}
 		check(json.Unmarshal([]byte(call(path, legacy, "", 200)), &info))
@@ -215,6 +302,7 @@ while IFS= read -r line; do [ "$line" = exit ] && exit 0; done
 		check(err)
 		finish(endpoint)
 
+		group = "worktree"
 		const newID = "session-2123456789abcdef0123456789abcdef"
 		newName := "Fixture Terminal " + filepath.Base(home)
 		newBody := strings.Replace(strings.Replace(body, id, newID, 1), "}", fmt.Sprintf(",\"worktree\":\"new\",\"worktree_name\":%q}", newName), 1)
@@ -226,6 +314,13 @@ while IFS= read -r line; do [ "$line" = exit ] && exit 0; done
 		finish(endpoint)
 		if info.ID != newID || info.WorktreeOf != project || info.DefinitionRoot != info.Directory || filepath.Base(info.Directory) != "fixture-terminal-"+filepath.Base(home) {
 			t.Fatalf("new terminal worktree start: %+v", info)
+		}
+		if recording && index == 0 {
+			t.Cleanup(func() {
+				if !t.Failed() {
+					recordGoParity(t, "terminal-start.json", map[string]any{"adapter": adapter, "files": files, "marker": marker, "http": observations, "prior": prior, "git": gitFiles})
+				}
+			})
 		}
 	}
 	if !bytes.Equal(fingerprints[0], fingerprints[1]) {

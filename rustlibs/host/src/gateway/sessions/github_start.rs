@@ -1,6 +1,5 @@
 use super::*;
 use crate::cli::definition::mcp::settings::Server;
-use base64::{engine::general_purpose::STANDARD, Engine};
 use projects::package_edit;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -176,7 +175,7 @@ impl ClonePlan {
                     .map_err(github_error)?;
                 base = format!("refs/remotes/origin/{branch}");
                 let refspec = format!("+refs/heads/{branch}:{base}");
-                run(
+                git::run_github(
                     &directory,
                     SLOW,
                     &self.token,
@@ -224,50 +223,11 @@ impl ClonePlan {
             args.extend(["--branch", self.repo.branch.as_str()]);
         }
         args.extend(["--", url, output]);
-        run(root, CLONE, &self.token, url, &args)?;
+        git::run_github(root, CLONE, &self.token, url, &args)?;
         if directory.symlink_metadata().is_ok() {
             return Err("clone destination is already in use".into());
         }
         std::fs::rename(checkout, &directory).map_err(|e| e.to_string())?;
         Ok((directory, false))
     }
-}
-
-fn run(
-    dir: &Path,
-    timeout: Duration,
-    token: &str,
-    remote: &str,
-    args: &[&str],
-) -> Result<(), String> {
-    let allowed = url::Url::parse(remote).is_ok_and(|remote| {
-        remote.scheme() == "https"
-            && remote.host_str() == Some("github.com")
-            && remote.port().is_none()
-    });
-    if !allowed {
-        return git::run(dir, timeout, args).map(|_| ());
-    }
-    let basic = Zeroizing::new(
-        STANDARD.encode(Zeroizing::new(format!("x-access-token:{token}")).as_bytes()),
-    );
-    let header = Zeroizing::new(format!("Authorization: Basic {}", basic.as_str()));
-    git::run_env(
-        dir,
-        timeout,
-        &[
-            ("GIT_CONFIG_COUNT", "2"),
-            ("GIT_CONFIG_KEY_0", "credential.helper"),
-            ("GIT_CONFIG_VALUE_0", ""),
-            ("GIT_CONFIG_KEY_1", "http.https://github.com/.extraHeader"),
-            ("GIT_CONFIG_VALUE_1", header.as_str()),
-        ],
-        args,
-    )
-    .map(|_| ())
-    .map_err(|error| {
-        error
-            .replace(token, "[redacted]")
-            .replace(basic.as_str(), "[redacted]")
-    })
 }

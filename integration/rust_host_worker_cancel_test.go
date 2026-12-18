@@ -315,7 +315,7 @@ func startFixtureConversationWorker(t *testing.T, secret string, beforePrompt fu
 		out := httptest.NewRecorder()
 		mux.ServeHTTP(out, r)
 		input := string(body)
-		if len(input) == 4097 && strings.TrimSpace(input) == "" {
+		if (len(input) == 4097 || len(input) == 1<<20+1) && strings.TrimSpace(input) == "" {
 			input = "$OVERSIZED_WHITESPACE"
 		}
 		observe[0](goParityHTTP{Method: r.Method, Path: strings.TrimSuffix(r.URL.RequestURI(), "?"), Input: input,

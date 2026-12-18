@@ -1,5 +1,7 @@
 // The git executable for chat worktrees: go-git cannot add linked worktrees, so Go runs git too.
 use super::*;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use zeroize::Zeroizing;
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -126,6 +128,20 @@ pub(in crate::gateway) fn run_env(
 
 pub(in crate::gateway) fn line(dir: &Path, args: &[&str]) -> Result<String, String> {
     run(dir, TIMEOUT, args).map(|out| out.trim().to_owned())
+}
+
+pub(in crate::gateway) fn worktree_slug(name: &str) -> String {
+    let words = name
+        .to_lowercase()
+        .split_whitespace()
+        .take(6)
+        .collect::<Vec<_>>()
+        .join("-");
+    let invalid = regex_lite::Regex::new("[^a-z0-9]+").expect("valid worktree slug pattern");
+    let sanitized = invalid.replace_all(&words, "-");
+    let name = sanitized.trim_matches('-');
+    let short = name[..name.len().min(40)].trim_end_matches('-');
+    short.into()
 }
 
 pub(in crate::gateway) struct Worktree {
@@ -490,4 +506,43 @@ mod tests {
         assert!(remove(&folder, &root.to_string_lossy(), true).is_ok());
         assert!(!root.exists());
     }
+}
+
+pub(in crate::gateway) fn run_github(
+    dir: &Path,
+    timeout: Duration,
+    token: &str,
+    remote: &str,
+    args: &[&str],
+) -> Result<(), String> {
+    let allowed = url::Url::parse(remote).is_ok_and(|remote| {
+        remote.scheme() == "https"
+            && remote.host_str() == Some("github.com")
+            && remote.port().is_none()
+    });
+    if !allowed || token.is_empty() {
+        return run(dir, timeout, args).map(|_| ());
+    }
+    let basic = Zeroizing::new(
+        STANDARD.encode(Zeroizing::new(format!("x-access-token:{token}")).as_bytes()),
+    );
+    let header = Zeroizing::new(format!("Authorization: Basic {}", basic.as_str()));
+    run_env(
+        dir,
+        timeout,
+        &[
+            ("GIT_CONFIG_COUNT", "2"),
+            ("GIT_CONFIG_KEY_0", "credential.helper"),
+            ("GIT_CONFIG_VALUE_0", ""),
+            ("GIT_CONFIG_KEY_1", "http.https://github.com/.extraHeader"),
+            ("GIT_CONFIG_VALUE_1", header.as_str()),
+        ],
+        args,
+    )
+    .map(|_| ())
+    .map_err(|error| {
+        error
+            .replace(token, "[redacted]")
+            .replace(basic.as_str(), "[redacted]")
+    })
 }
