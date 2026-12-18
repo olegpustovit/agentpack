@@ -140,6 +140,7 @@ pub(super) fn stage_mode(
     let scratch =
         tempfile::tempdir_in(stage.root).map_err(|error| super::io_error(stage.root, error))?;
     let overlay = scratch.path().join("skills-overlay");
+    let mut servers = std::collections::BTreeMap::new();
     render_packages(
         stage.definition,
         stage.workspace,
@@ -149,6 +150,7 @@ pub(super) fn stage_mode(
         None,
         manifest,
         Some(lock),
+        Some(&mut servers),
         || Ok(()),
     )?;
     let project = manifest
@@ -157,12 +159,12 @@ pub(super) fn stage_mode(
     let selected = super::ModeSelection(
         project.as_ref().and_then(|manifest| manifest.modes.get(stage.mode)),
     );
-    let mcp = if selected.all() {
-        project.as_ref().and_then(|manifest| manifest.mcp.as_ref())
-    } else {
-        None
-    };
-    let harnesses = stage.write(pm, &overlay, mcp, |root, companions| {
+    let project_mcp = project.as_ref().and_then(|manifest| manifest.mcp.as_ref());
+    if let Some(mcp) = project_mcp.filter(|_| selected.all()) {
+        crate::cli::definition::mcp::manifest_entries(&mut servers, mcp);
+    }
+    let mcp = crate::launch::mcp::bindings::apply(stage.agentpack, stage.state, servers, project_mcp)?;
+    let harnesses = stage.write(pm, &overlay, mcp.as_ref(), |root, companions| {
         super::claude::write_companions(root, Some(companions)).map_err(super::super::launch_error)
     })?;
     drop(scratch);

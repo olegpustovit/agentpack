@@ -720,6 +720,48 @@ direct = true
 					if read("mcp-logins.json") != nil {
 						t.Fatal("clearing the final binding did not remove the file")
 					}
+					if runtime.GOOS == "windows" || len(projectParityHarnesses()) != 7 {
+						return
+					}
+					t.Setenv("AGENTPACK_HOME", host.home)
+					if host.name == "go" {
+						// The Go gateway publishes this metadata asynchronously after account changes.
+						index := mcp.CredentialIndex{Credentials: []mcp.CredentialRef{{ID: credential, Match: canonical, Kind: mcp.CredentialHeader}}}
+						data, err := json.Marshal(index)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(filepath.Join(host.home, "mcp-credentials.json"), data, 0600); err != nil {
+							t.Fatal(err)
+						}
+						if _, err := (packSync.Service{WorkspaceRoot: work}).Sync(t.Context(), work, packSync.SyncOptions{Frozen: true}); err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						binary := filepath.Join(root, filepath.Base(os.Getenv("AGENTPACK_RUST_HOST")))
+						cmd := exec.CommandContext(t.Context(), binary, "--quiet", "sync")
+						cmd.Dir = work
+						if out, err := cmd.CombinedOutput(); err != nil {
+							t.Fatalf("full-mode sync: %v %s", err, out)
+						}
+					}
+					bundle, err := paths.StagingBundleDir(work, "default", "plugins")
+					if err != nil {
+						t.Fatal(err)
+					}
+					data, err := os.ReadFile(filepath.Join(bundle, ".mcp.json"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					var config struct {
+						Servers map[string]mcp.Server `json:"mcpServers"`
+					}
+					if err := json.Unmarshal(data, &config); err != nil {
+						t.Fatal(err)
+					}
+					if args := config.Servers["docs"].Args; !reflect.DeepEqual(args, []string{"mcp-bridge", credential, "--url", raw}) {
+						t.Fatalf("full-mode Claude staging did not use the project login: %q", args)
+					}
 				})
 			})
 		}

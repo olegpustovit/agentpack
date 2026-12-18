@@ -13,6 +13,9 @@ use std::{
 #[cfg(unix)]
 use std::collections::BTreeMap;
 
+#[cfg(unix)]
+pub(crate) mod bindings;
+
 const COMPLETE: &str = ".agentpack-tree-complete";
 const PREFIX: &str = "sha256-npm-tree-v1:";
 const MAX_TARBALL: u64 = 512 << 20;
