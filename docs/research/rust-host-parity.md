@@ -61,7 +61,7 @@ row; WP15 decides which of them ship.
 | side-routes | 47 | 47 | 0 | 0 | 0 |
 | tasks | 63 | 55 | 8 | 0 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
-| harness | 83 | 42 | 40 | 1 | 0 |
+| harness | 83 | 43 | 39 | 1 | 0 |
 | packages | 45 | 11 | 28 | 2 | 4 |
 <!-- /inventory:summary -->
 
@@ -171,7 +171,8 @@ The pinned Claude library wraps command hooks. The parity fixture executes
 both hosts’ staged specs and checks the support assets. Antigravity and Cursor dispatch translated
 package hooks, and OpenCode and OMP stage their native JavaScript extensions. Grok preserves its
 raw plugin hook files. Full-mode sync stages those same hooks together and writes Codex wrappers
-against the leased durable home, including hooks from its native seed. Workspace `.agents` hooks
+against the leased durable home. The Codex fixtures check flat and grouped native hook
+inputs, normalized timeouts, and ordering when package hooks are also present. Workspace `.agents` hooks
 use a verified snapshot for handlers and support files and keep their order after package hooks.
 The full-mode fixture executes both layers and compares each harness’s generated configuration.
 A malformed packaged hook declaration is skipped as a unit, preserving the valid files
@@ -1130,7 +1131,7 @@ recorded and has a replay.
 | `codex/generation.go` | partial | `rustlibs/host/src/launch/codex/generation.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `codex/harness.go` | partial | `rustlibs/host/src/launch/codex.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `codex/history.go` | done | `rustlibs/host/src/launch/codex.rs#fn prepare_home` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | — |
-| `codex/hooks.go` | partial | `rustlibs/harness_codex/src/staging.rs#fn hook` | `integration/rust_host_mode_hooks_unix_test.go#testRustFullModeHooksGoParity` | WP04 |
+| `codex/hooks.go` | done | `rustlibs/harness_codex/src/staging.rs#fn hook` | `integration/rust_host_mode_hooks_unix_test.go#testRustFullModeHooksGoParity` | WP04 |
 | `codex/limits.go` | done | `rustlibs/harness_codex/src/limits.rs#fn project` | `integration/rust_host_usage_push_test.go#TestRustLimitsGoParity`; `rustlibs/harness_codex/src/limits.rs#limit_window_matches_fixture` | — |
 | `codex/login.go` | done | `rustlibs/harness_codex/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#HarnessKind` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `codex/mcp.go` | partial | `rustlibs/harness_codex/src/staging.rs#fn local_mcp` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |

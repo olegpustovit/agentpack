@@ -81,7 +81,7 @@ func testRustFullModeHooksProfile(t *testing.T, nativeOpenCode bool) {
 	write(project, ".agents/hooks/project.sh", "#!/bin/sh\ntest -x \"$PLUGIN_ROOT/hooks/project.sh\"\n", 0755)
 	write(project, ".agents/commands/project-check.md", "---\nname: Project check\ndescription: Check project files\n---\nCheck project files.\n", 0644)
 	write(project, ".agents/agents/team/project-review.md", "---\nname: Project review\ndescription: Review project files\n---\nReview project files.\n", 0644)
-	write(os.Getenv("HOME"), ".codex/hooks.json", `{"hooks":{"PreToolUse":[{"matcher":"NativeFixture","hooks":[{"type":"command","command":"true"}]}]}}`, 0600)
+	write(os.Getenv("HOME"), ".codex/hooks.json", `{"PreToolUse":[{"matcher":"NativeFixture","type":"command","command":"true","timeout":2,"async":true}]}`, 0600)
 	fake := filepath.Join(project, "opencode-stub")
 	if nativeOpenCode {
 		write(project, "opencode-stub", "#!/bin/sh\nprintf '2.1.0\\n'\n", 0700)

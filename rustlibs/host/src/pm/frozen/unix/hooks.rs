@@ -1,6 +1,7 @@
 use super::{
     document, io_error, libraries, rejected, write_rendered, Error, Handle, ModeSelection,
 };
+use crate::launch::hook::{execution_handler, payload_timeout};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::{
@@ -770,65 +771,6 @@ impl Hooks {
 
 fn pretty(value: &impl Serialize) -> String {
     crate::pm::go_json_escapes(&serde_json::to_string_pretty(value).unwrap()) + "\n"
-}
-
-fn payload_timeout(handler: &Map<String, Value>) -> Option<u64> {
-    handler
-        .get("type")
-        .and_then(Value::as_str)
-        .filter(|kind| *kind == "command")?;
-    handler.get("timeout").and_then(Value::as_u64)
-}
-
-fn execution_handler(handler: &Map<String, Value>) -> Option<Value> {
-    let text = |name| handler.get(name).and_then(Value::as_str);
-    let (tag, mut fields, keys): (_, _, &[_]) = match text("type")? {
-        "command" => ("Command", json!({"command":text("command")?}), &[]),
-        "http" => ("Http", json!({"url":text("url")?}), &["method"]),
-        "prompt" => ("Prompt", json!({"prompt":text("prompt")?}), &["model"]),
-        "agent" => (
-            "Agent",
-            json!({"prompt":text("prompt").or_else(|| text("instruction"))?}),
-            &["agent", "model"],
-        ),
-        _ => return None,
-    };
-    for &key in keys {
-        if let Some(value) = text(key).filter(|value| !value.is_empty()) {
-            fields[key] = value.into();
-        }
-    }
-    if tag == "Command" {
-        if let Some(args) = handler
-            .get("args")
-            .and_then(Value::as_array)
-            .filter(|args| !args.is_empty())
-        {
-            if !args.iter().all(Value::is_string) {
-                return None;
-            }
-            fields["args"] = args.clone().into();
-        }
-        if let Some(timeout) = payload_timeout(handler) {
-            fields["timeout_secs"] = timeout.into();
-        }
-    } else if tag == "Http" {
-        if let Some(body) = handler.get("body").filter(|value| !value.is_null()) {
-            fields["body"] = body.clone();
-        }
-        if let Some(headers) = handler.get("headers").and_then(Value::as_object) {
-            let headers = Map::from_iter(
-                headers
-                    .iter()
-                    .filter(|(_, value)| value.is_string())
-                    .map(|(key, value)| (key.clone(), value.clone())),
-            );
-            if !headers.is_empty() {
-                fields["headers"] = headers.into();
-            }
-        }
-    }
-    Some(Value::Object(Map::from_iter([(tag.to_owned(), fields)])))
 }
 
 // Native-only hooks still reserve their positions in the package's spec filenames.
