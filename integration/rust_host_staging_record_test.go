@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/olegpustovit/agentpack/internal/lockfile"
 )
 
 type stagingReplayFile struct {
@@ -49,5 +51,50 @@ func captureStagingReplayTree(t *testing.T, directory, prefix string, normalize 
 	if err != nil {
 		t.Fatal(err)
 	}
+	return files
+}
+
+func recordFrozenInputs(t *testing.T, project, home string, sources map[string]string, base []stagingReplayFile) []stagingReplayFile {
+	t.Helper()
+	lock, err := lockfile.Load(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{project, "$ROOT/project"}
+	for _, entry := range lock.Packages {
+		if source := sources[entry.CacheKey]; source != "" {
+			paths = append(paths, source, "$ROOT/sources/"+entry.CacheKey)
+		}
+	}
+	normalize := strings.NewReplacer(paths...)
+	files := captureStagingReplayTree(t, project, "project", normalize)
+	seen := map[string]bool{}
+	for _, entry := range lock.Packages {
+		key := entry.CacheKey
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		if source := sources[key]; source != "" {
+			files = append(files, captureStagingReplayTree(t, source, filepath.Join("sources", key), normalize)...)
+		}
+		cached := filepath.Join(home, "cache", key)
+		if _, err := os.Stat(cached); err == nil {
+			files = append(files, captureStagingReplayTree(t, cached, filepath.Join("home", "cache", key), normalize)...)
+		} else if !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+	}
+	previous := make(map[string]stagingReplayFile, len(base))
+	for _, file := range base {
+		previous[file.Path] = file
+	}
+	var inputs []stagingReplayFile
+	for _, file := range files {
+		if previous[file.Path] != file {
+			inputs = append(inputs, file)
+		}
+	}
+	recordGoParity(t, "files.json", inputs)
 	return files
 }

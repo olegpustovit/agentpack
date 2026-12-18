@@ -93,3 +93,322 @@ fn recorded_integration_mcp_staging() {
     );
     replay.check_budget(name);
 }
+
+const FROZEN_PLUGIN: &str = "TestRustFrozenPluginGoParity";
+
+#[derive(Deserialize)]
+struct PluginOverlay {
+    digests: std::collections::BTreeMap<String, String>,
+    warm: String,
+    restore: String,
+    content_hash: String,
+}
+
+#[derive(Deserialize)]
+struct Refusal {
+    status: i32,
+    diagnostic: String,
+}
+
+fn frozen_inputs(replay: &mut Replay, name: &str) -> Option<PathBuf> {
+    let root = replay.root().canonicalize().unwrap();
+    replay.home = root.join("home");
+    pin_home(&replay.home, "pm")?;
+    unpack(&root, &recording(name, "files.json"));
+    Some(root)
+}
+
+fn frozen_command(replay: &Replay, root: &Path) -> std::process::Command {
+    let mut command = replay.command();
+    command
+        .args(["pm", "frozen-sync"])
+        .arg(root.join("project"))
+        .arg(root.join("output/published"));
+    command
+}
+
+fn tree_digest(replay: &Replay, path: &Path) -> String {
+    let output = replay
+        .command()
+        .args(["pm", "digest"])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+#[test]
+fn recorded_integration_frozen_plugin_overlay() {
+    let mut replay = Replay::new();
+    let Some(root) = frozen_inputs(&mut replay, FROZEN_PLUGIN) else {
+        return;
+    };
+    let lock = root.join("project/pack.lock");
+    let original = fs::read(&lock).unwrap();
+    fs::create_dir(root.join("output")).unwrap();
+    let output = frozen_command(&replay, &root).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(receipt["stagedSkills"], 8);
+    assert_eq!(receipt["stagedPlugins"], 2);
+    assert_eq!(receipt["localRestores"], 1);
+    let published = root.join("output/published");
+    let want = recording::<PluginOverlay>(FROZEN_PLUGIN, "details.json")
+        .pop()
+        .unwrap();
+    for (directory, digest) in want.digests {
+        assert_eq!(tree_digest(&replay, &published.join(directory)), digest);
+    }
+    for file in recording::<TreeFile>(FROZEN_PLUGIN, "overlay.json") {
+        let path = published.join(&file.path);
+        if file.link.is_empty() {
+            assert_eq!(fs::read_to_string(&path).unwrap(), file.body);
+            assert_eq!(
+                fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                file.mode,
+                "{}",
+                file.path.display()
+            );
+        } else {
+            assert_eq!(fs::read_link(path).unwrap(), Path::new(&file.link));
+        }
+    }
+    assert_eq!(
+        tree_digest(&replay, &published),
+        receipt["stageDigest"].as_str().unwrap()
+    );
+    assert_eq!(
+        tree_digest(&replay, &replay.home.join("cache").join(want.warm)),
+        want.content_hash
+    );
+    assert!(!replay.home.join("cache").join(&want.restore).exists());
+    assert!(!root
+        .join("sources")
+        .join(want.restore)
+        .join(".cursor-plugin")
+        .exists());
+    for absent in [
+        ".claude-plugin",
+        "skills/disabled",
+        "commands/disabled",
+        "agents/review-disabled.md",
+    ] {
+        assert!(!published.join(absent).exists());
+    }
+    assert_eq!(fs::read(lock).unwrap(), original);
+    replay.check_budget(FROZEN_PLUGIN);
+}
+
+#[test]
+fn recorded_integration_frozen_plugin_integrity() {
+    plugin_refusals(["changed_local_plugin", "tampered_disabled_plugin"]);
+}
+
+#[test]
+fn recorded_integration_frozen_plugin_unsupported() {
+    plugin_refusals([
+        "declared_component_fallback",
+        "rich_command_fallback",
+        "rich_agent_fallback",
+        "rule_glob_array_fallback",
+    ]);
+}
+
+#[test]
+fn recorded_integration_frozen_plugin_conflicts() {
+    plugin_refusals([
+        "ownership_conflict",
+        "command_subtree_ownership_conflict",
+        "flattened_agent_ownership_conflict",
+        "converted_rule_ownership_conflict",
+    ]);
+}
+
+fn plugin_refusals<const N: usize>(cases: [&str; N]) {
+    let mut replay = Replay::new();
+    let root = replay.root().canonicalize().unwrap();
+    replay.home = root.join("home");
+    if pin_home(&replay.home, "pm").is_none() {
+        return;
+    }
+    let base = recording(FROZEN_PLUGIN, "files.json");
+    fs::create_dir(root.join("output")).unwrap();
+    for case in cases {
+        unpack(&root, &base);
+        unpack(
+            &root,
+            &recording(FROZEN_PLUGIN, &format!("{case}/files.json")),
+        );
+        let expected = recording::<Refusal>(FROZEN_PLUGIN, &format!("{case}/refusal.json"))
+            .pop()
+            .unwrap();
+        let output = frozen_command(&replay, &root).output().unwrap();
+        let status = output.status.code().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(status, expected.status, "{case}: {stderr}");
+        assert!(stderr.contains(&expected.diagnostic), "{case}: {stderr}");
+        assert_eq!(fs::read_dir(root.join("output")).unwrap().count(), 0);
+    }
+    replay.check_budget(FROZEN_PLUGIN);
+}
+
+#[test]
+fn recorded_integration_frozen_plugin_competing_publishers() {
+    let mut replay = Replay::new();
+    let Some(root) = frozen_inputs(&mut replay, FROZEN_PLUGIN) else {
+        return;
+    };
+    fs::create_dir(root.join("output")).unwrap();
+    let first = frozen_command(&replay, &root)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let second = frozen_command(&replay, &root).output();
+    let first = first.wait_with_output().unwrap();
+    let second = second.unwrap();
+    let mut outcomes = [first, second];
+    outcomes.sort_by_key(|out| out.status.code());
+    assert!(outcomes[0].status.success());
+    assert_eq!(outcomes[1].status.code(), Some(1));
+    assert_eq!(fs::read_dir(root.join("output")).unwrap().count(), 1);
+    let receipt: Value = serde_json::from_slice(&outcomes[0].stdout).unwrap();
+    assert_eq!(
+        tree_digest(&replay, &root.join("output/published")),
+        receipt["stageDigest"].as_str().unwrap()
+    );
+    replay.check_budget(FROZEN_PLUGIN);
+}
+
+#[derive(Deserialize)]
+struct NativeFork {
+    adapter: String,
+    source: String,
+    fork: String,
+    native: String,
+    calls: String,
+}
+
+#[test]
+fn recorded_integration_native_fork() {
+    use super::replication::{browser, WorkerCleanup};
+    use super::{await_state, gateway_db, seed_mesh_owner, serve, sql};
+    use serde_json::json;
+    use std::os::unix::fs::symlink;
+    let name = "TestRustNativeForkGoParity";
+    let mut replay = Replay::new();
+    let Some(root) = frozen_inputs(&mut replay, name) else {
+        return;
+    };
+    let Some(library) = pin_home(&replay.home, "db") else {
+        return;
+    };
+    let Some(_) = pin_home(&replay.home, "harness_opencode") else {
+        return;
+    };
+    let mut db = gateway_db(&replay, &library);
+    seed_mesh_owner(&mut db);
+    sql(
+        &mut db,
+        r#"INSERT INTO node_settings(node_id,key,value) VALUES ('rust-node','sharing','{"enabled":false}')"#,
+    );
+    let test = recording::<NativeFork>(name, "go/fork.json").pop().unwrap();
+    let fake = root.join("opencode");
+    fs::write(&fake, &test.adapter).unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+    let tools = root.join("bin");
+    fs::create_dir(&tools).unwrap();
+    symlink("/usr/bin/sed", tools.join("sed")).unwrap();
+    let mut command = replay.command();
+    command.env("OPENCODE_PATH", fake).env("PATH", tools).args([
+        "gateway",
+        "serve",
+        "--listen",
+        "127.0.0.1:0",
+    ]);
+    let (server, address) = serve(command);
+    let project = root.join("project");
+    let launch = json!({"id":test.source,"directory":project,"harness":"opencode","mode":"default","transport":"acp","tools":false});
+    let reply: Value = serde_json::from_slice(&browser(
+        "POST",
+        "/api/sessions",
+        &launch.to_string(),
+        address,
+        200,
+    ))
+    .unwrap();
+    assert_eq!(reply["id"], test.source);
+    let cleanup = |id: &str| {
+        WorkerCleanup(
+            replay
+                .home
+                .join("network/sessions")
+                .join(id)
+                .join("worker.json"),
+        )
+    };
+    let source = cleanup(&test.source);
+    let wait = |db: &mut _, id: &str| {
+        await_state(
+            db,
+            &format!(
+                "SELECT json_array(conversation_state,ended_at) FROM sessions WHERE id='{id}'"
+            ),
+            &json!(["idle", 0]),
+        )
+    };
+    wait(&mut db, &test.source);
+    let body = json!({"id":test.fork});
+    let reply: Value = serde_json::from_slice(&browser(
+        "POST",
+        &format!("/api/sessions/{}/fork", test.source),
+        &body.to_string(),
+        address,
+        200,
+    ))
+    .unwrap();
+    assert_eq!(reply["id"], test.fork);
+    let fork = cleanup(&test.fork);
+    wait(&mut db, &test.fork);
+    assert_eq!(
+        super::db_value(
+            &mut db,
+            &format!(
+                "SELECT json_quote(agent_session_id) FROM sessions WHERE id='{}'",
+                test.fork
+            )
+        ),
+        test.native
+    );
+    assert_eq!(
+        fs::read_to_string(project.join("fork-calls")).unwrap(),
+        test.calls
+    );
+    for (record, id) in [(&fork.0, &test.fork), (&source.0, &test.source)] {
+        browser(
+            "POST",
+            &format!("/api/sessions/{id}/stop"),
+            "",
+            address,
+            200,
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while record.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "worker record survived stop"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    drop((source, fork, server));
+    replay.check_budget(name);
+}

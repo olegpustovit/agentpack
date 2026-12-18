@@ -4,6 +4,7 @@ use super::{gateway_db, peer_http, pin_home, seed_mesh_owner};
 use serde_json::json;
 use std::net::SocketAddr;
 use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use tiny_http::Response;
@@ -24,9 +25,9 @@ fn run(name: &str, replay: &Replay, step: &Observation) {
 }
 
 #[derive(Deserialize)]
-struct Node {
-    address: SocketAddr,
-    secret: String,
+pub(super) struct Node {
+    pub(super) address: SocketAddr,
+    pub(super) secret: String,
 }
 
 fn node(home: &Path) -> Node {
@@ -41,15 +42,25 @@ fn node(home: &Path) -> Node {
     }
 }
 
-struct Process(Option<Child>);
+pub(super) struct Process(pub(super) Option<Child>);
 
 impl Process {
-    fn start(mut command: Command) -> Self {
-        command.stdout(Stdio::piped());
+    pub(super) fn start(mut command: Command) -> Self {
+        command.stdout(Stdio::piped()).process_group(0);
         Self(Some(command.spawn().unwrap()))
     }
 
-    fn finish(mut self) -> Output {
+    pub(super) fn signal(&self, signal: nix::sys::signal::Signal) {
+        let id = self.0.as_ref().unwrap().id();
+        let pid = nix::unistd::Pid::from_raw(i32::try_from(id).unwrap());
+        nix::sys::signal::kill(pid, signal).unwrap();
+    }
+
+    pub(super) fn stderr(&mut self) -> std::process::ChildStderr {
+        self.0.as_mut().unwrap().stderr.take().unwrap()
+    }
+
+    pub(super) fn finish(mut self) -> Output {
         let deadline = Instant::now() + Duration::from_secs(1);
         while self.0.as_mut().unwrap().try_wait().unwrap().is_none() {
             assert!(Instant::now() < deadline, "service process failed to exit");
@@ -62,7 +73,8 @@ impl Process {
 impl Drop for Process {
     fn drop(&mut self) {
         if let Some(mut child) = self.0.take() {
-            let _ = child.kill();
+            let group = nix::unistd::Pid::from_raw(i32::try_from(child.id()).unwrap());
+            let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
             let _ = child.wait();
         }
     }
@@ -179,7 +191,7 @@ struct IdentityCall {
     has_etag: bool,
 }
 
-fn managed(replay: &Replay) -> (Process, Node) {
+pub(super) fn managed(replay: &Replay) -> (Process, Node) {
     let mut serve = command(replay);
     serve.args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
     let process = Process::start(serve);

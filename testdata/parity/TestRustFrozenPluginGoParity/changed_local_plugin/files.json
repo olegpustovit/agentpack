@@ -1,0 +1,7 @@
+[
+  {
+    "path": "sources/ea1101b453a14756770e133bb3fe0d1f624a884c41aa2b01b008499e4371f324/skills/restore/SKILL.md",
+    "mode": 493,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody tampered"
+  }
+]

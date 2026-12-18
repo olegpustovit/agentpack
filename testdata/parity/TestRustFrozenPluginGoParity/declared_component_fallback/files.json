@@ -1,0 +1,37 @@
+[
+  {
+    "path": "project/pack.lock",
+    "mode": 420,
+    "body": "lockfile_version = 3\n\n[meta]\nname = '004'\nversion = '0.0.1'\n\n[config]\ndisabled_plugins = ['75db8942fec3deec']\n\n[[packages]]\nmodule = 'local/declared'\nkind = 'plugin'\nurl = 'file://$ROOT/sources/c3c9f3ca6b4d7d006e9d68936137bee385e7e17529105283cf5600e32445cd9a'\nowner = 'path'\nrepo = 'declared'\ncommit = '64c79c394d94235e822b2a4dc2745b0fa7e330a8'\ncache_key = 'c3c9f3ca6b4d7d006e9d68936137bee385e7e17529105283cf5600e32445cd9a'\ncontent_hash = 'sha256-tree-v2:52c3ae72275224e848eaf6125918f87229cfe572f01cb858550a21c43e1b4f09'\n"
+  },
+  {
+    "path": "sources/c3c9f3ca6b4d7d006e9d68936137bee385e7e17529105283cf5600e32445cd9a/.claude-plugin/plugin.json",
+    "mode": 384,
+    "body": "{\"name\":\"declared\",\"skills\":\"alternate\"}"
+  },
+  {
+    "path": "sources/c3c9f3ca6b4d7d006e9d68936137bee385e7e17529105283cf5600e32445cd9a/alternate/new/SKILL.md",
+    "mode": 384,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody"
+  },
+  {
+    "path": "home/cache/c3c9f3ca6b4d7d006e9d68936137bee385e7e17529105283cf5600e32445cd9a/.claude-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\"name\":\"declared\",\"skills\":\"alternate\"}"
+  },
+  {
+    "path": "home/cache/c3c9f3ca6b4d7d006e9d68936137bee385e7e17529105283cf5600e32445cd9a/.codex-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"name\": \"declared\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "home/cache/c3c9f3ca6b4d7d006e9d68936137bee385e7e17529105283cf5600e32445cd9a/.cursor-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"displayName\": \"declared\",\n  \"name\": \"declared\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "home/cache/c3c9f3ca6b4d7d006e9d68936137bee385e7e17529105283cf5600e32445cd9a/alternate/new/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody"
+  }
+]

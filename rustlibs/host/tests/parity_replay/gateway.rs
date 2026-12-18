@@ -35,6 +35,9 @@ mod integration_checkout;
 #[path = "integration_service.rs"]
 mod integration_service;
 #[cfg(unix)]
+#[path = "integration_presence.rs"]
+mod integration_presence;
+#[cfg(unix)]
 #[path = "integration_staging.rs"]
 mod integration_staging;
 #[cfg(unix)]
