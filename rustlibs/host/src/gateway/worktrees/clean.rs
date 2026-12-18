@@ -276,9 +276,9 @@ fn blocked(sessions: &[&Listed], main: &Path) -> bool {
     })
 }
 
-fn stop_apps(gateway: &mesh::Sender, path: &Path) -> Result<(), String> {
+pub(super) fn stop_apps(gateway: &mesh::Sender, path: &Path) -> Result<(), String> {
     let (tx, rx) = mpsc::sync_channel(1);
-    let path = path.to_owned();
+    let path = projects::checkout::canonical(path).unwrap_or_else(|_| path.to_owned());
     gateway.post(Box::new(move |g, _| {
         let _ = tx.send(projects::apps::stop_in(g, &path));
     }));

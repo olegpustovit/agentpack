@@ -606,18 +606,25 @@ pub(super) fn remove(g: &mut Gateway, request: Request, call: &Call) {
         Err(failure) => return call.finish(request, Err(failure)),
     };
     let route = call.route;
+    let gateway = g.mesh.sender.clone();
+    let trace = Arc::clone(&g.logs.hook.current.borrow());
     let spawned = std::thread::Builder::new()
         .name("worktree-remove".into())
         .spawn(move || {
-            // shortcut: project apps running in the worktree are stopped by the WP12 app runtime.
-            let reply = match git::remove(&folder, &path, discard) {
+            let result = clean::stop_apps(&gateway, Path::new(&path))
+                .map_err(|cause| {
+                    trace.lock().unwrap().fail(&cause);
+                    "Stop the app before removing its worktree".to_owned()
+                })
+                .and_then(|_| git::remove(&folder, &path, discard));
+            let reply = match result {
                 Ok(()) => json_response("{\"removed\":true}\n".into()),
                 Err(message) => json_error(409, &message),
             };
             let _ = request.respond(secure_headers(reply, route.etag()));
         });
     if spawned.is_err() {
-        eprintln!("ap-host: could not remove a worktree");
+        g.logs.hook.fail_msg("could not remove a worktree");
     }
 }
 
