@@ -2,11 +2,13 @@ package integration
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -23,6 +25,7 @@ import (
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/cache"
+	"github.com/olegpustovit/agentpack/internal/cache/indexdb"
 	"github.com/olegpustovit/agentpack/internal/cli"
 	"github.com/olegpustovit/agentpack/internal/environment"
 	"github.com/olegpustovit/agentpack/internal/harness/codex"
@@ -446,6 +449,8 @@ func TestRustCLIGoParity(t *testing.T) {
 		}
 		t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 		t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+		t.Setenv("GIT_AUTHOR_DATE", "2025-01-01T00:00:00Z")
+		t.Setenv("GIT_COMMITTER_DATE", "2025-01-01T00:00:00Z")
 		for _, host := range []struct{ exe, name string }{{goHost, "move-go"}, {rust, "move-rust"}} {
 			t.Run(host.name, func(t *testing.T) {
 				setParityAgentpackHome(t, root, host.name+"-home")
@@ -463,7 +468,7 @@ func TestRustCLIGoParity(t *testing.T) {
 					}
 					return string(out)
 				}
-				git("init", "-q")
+				git("init", "-q", "--template=", "-b", "main")
 				git("remote", "add", "origin", "https://github.com/fixture/moves.git")
 				const definition = "name = 'fixture'\nversion = '0.0.1'\n"
 				const pins = "lockfile_version = 2\n[meta]\nname = 'fixture'\nversion = '0.0.1'\n"
@@ -473,11 +478,33 @@ func TestRustCLIGoParity(t *testing.T) {
 					}
 				}
 				git("add", "--", "agentpack.toml", "pack.lock")
-				git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Author project pack")
+				git("-c", "core.logAllRefUpdates=false", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Author project pack")
 				if err := os.WriteFile(filepath.Join(checkout, "unrelated"), []byte("staged independently\n"), 0600); err != nil {
 					t.Fatal(err)
 				}
 				git("add", "--", "unrelated")
+				record := host.exe == goHost && goParityFixtureDir(t) != ""
+				if record {
+					files := map[string][]byte{}
+					if err := filepath.WalkDir(checkout, func(path string, entry fs.DirEntry, err error) error {
+						if err != nil || entry.IsDir() {
+							return err
+						}
+						name, err := filepath.Rel(checkout, path)
+						if err != nil {
+							return err
+						}
+						name = filepath.ToSlash(name)
+						if name == ".git/COMMIT_EDITMSG" {
+							return nil
+						}
+						files[name], err = os.ReadFile(path)
+						return err
+					}); err != nil {
+						t.Fatal(err)
+					}
+					recordGoParity(t, "checkout.json", []map[string][]byte{files})
+				}
 				var observations []cliRecording
 				if host.exe == goHost {
 					t.Cleanup(func() { recordGoParity(t, "commands.json", observations) })
@@ -512,6 +539,36 @@ func TestRustCLIGoParity(t *testing.T) {
 				move("fold", "agentpack (folded)")
 				if got := git("diff", "--cached", "--name-status", "--", "agentpack.toml", "pack.lock"); got != "D\tagentpack.toml\nD\tpack.lock\n" {
 					t.Fatalf("fold must stage both removals: %q", got)
+				}
+				if record {
+					index, err := os.ReadFile(filepath.Join(checkout, ".git", "index"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					db, err := state.OpenReadOnly(os.Getenv("AGENTPACK_HOME"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = db.Close() })
+					seed := goParitySeedRows(t, db, "project_packs", "key,location,agentpack_id,name")
+					var body []byte
+					if err := db.QueryRow("SELECT body FROM registry_objects").Scan(&body); err != nil {
+						t.Fatal(err)
+					}
+					var revision registry.Revision
+					if err := json.Unmarshal(body, &revision); err != nil {
+						t.Fatal(err)
+					}
+					revision.Project = "/fixture/move-pack"
+					revision.SourceNode = "fixture-node"
+					revision.CreatedAt = time.Unix(1, 0).UTC()
+					body, err = json.Marshal(revision)
+					if err != nil {
+						t.Fatal(err)
+					}
+					seed = append(seed, fmt.Sprintf("INSERT INTO registry_objects(digest,body) VALUES ('%x','%s')", sha256.Sum256(body), strings.ReplaceAll(string(body), "'", "''")))
+					recordGoParity(t, "folded-state.json", seed)
+					recordGoParity(t, "folded-index.json", [][]byte{index})
 				}
 				move("eject", "repo (ejected)")
 				if got := git("show", ":unrelated"); got != "staged independently\n" {
@@ -2869,6 +2926,30 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 				t.Fatalf("%s dry run created staging: %v, %v", candidate.name, entries, err)
 			}
 			if candidate.name == "go" && goParityFixtureDir(t) != "" {
+				index, err := indexdb.Open(false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := index.Close(); err != nil {
+					t.Fatal(err)
+				}
+				indexPath, err := paths.CacheDBPath()
+				if err != nil {
+					t.Fatal(err)
+				}
+				data, err := os.ReadFile(indexPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var compressed bytes.Buffer
+				writer := gzip.NewWriter(&compressed)
+				if _, err := writer.Write(data); err != nil {
+					t.Fatal(err)
+				}
+				if err := writer.Close(); err != nil {
+					t.Fatal(err)
+				}
+				recordGoParity(t, "cache-index.json", [][]byte{compressed.Bytes()})
 				for i, pin := range definition.Packages {
 					prefix := filepath.Join("cache", pin.CacheKey)
 					recordGoParity(t, fmt.Sprintf("cache-%d.json", i), captureStagingReplayTree(t, filepath.Join(os.Getenv("AGENTPACK_HOME"), prefix), prefix, strings.NewReplacer()))

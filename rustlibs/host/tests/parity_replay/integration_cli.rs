@@ -552,40 +552,39 @@ fn recorded_cli_first_git_install() {
     cli.replay.check_budget(CLI);
 }
 
-fn pack_move(resume_go_journal: bool) {
-    use super::moves::{git, git_bin};
-    let Some(mut cli) = Cli::new() else { return };
+const PACK_MOVES: &str = "pack_moves/move-go";
+
+fn pack_checkout() -> Option<(Cli, PathBuf, PathBuf)> {
+    let mut cli = Cli::new()?;
     cli.set_home("move-pack-home");
     let checkout = cli.root.join("move-pack");
-    fs::create_dir(&checkout).unwrap();
-    let bin = git_bin(&cli.replay);
-    let run_git = |args: &[&str]| git(&cli.replay, &bin, &checkout, args);
-    run_git(&["init", "-q"]);
-    run_git(&[
-        "remote",
-        "add",
-        "origin",
-        "https://github.com/fixture/moves.git",
-    ]);
-    fs::write(
-        checkout.join("agentpack.toml"),
-        "name = 'fixture'\nversion = '0.0.1'\n",
-    )
-    .unwrap();
-    fs::write(
-        checkout.join("pack.lock"),
-        "lockfile_version = 2\n[meta]\nname = 'fixture'\nversion = '0.0.1'\n",
-    )
-    .unwrap();
-    run_git(&["add", "--", "agentpack.toml", "pack.lock"]);
-    run_git(&["commit", "-qm", "Author project pack"]);
-    let unrelated = "staged independently
-";
-    fs::write(checkout.join("unrelated"), unrelated).unwrap();
-    run_git(&["add", "--", "unrelated"]);
-    let transactions = cli.replay.home.join("registry/transactions");
+    let files = recording::<BTreeMap<PathBuf, String>>(CLI, &format!("{PACK_MOVES}/checkout.json"));
+    for (name, data) in &files[0] {
+        assert!(name
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_))));
+        let path = checkout.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, BASE64_STANDARD.decode(data).unwrap()).unwrap();
+    }
+    super::restore_gateway_schema(&cli.replay.home);
+    let bin = super::moves::git_bin(&cli.replay);
+    Some((cli, checkout, bin))
+}
+
+fn check_pack_transactions(cli: &Cli) {
+    assert!(fs::read_dir(cli.replay.home.join("registry/transactions"))
+        .unwrap()
+        .all(|entry| entry.unwrap().path().extension().is_none_or(|ext| ext != "json")));
+}
+
+fn pack_move(resume_go_journal: bool) {
+    let Some((cli, checkout, bin)) = pack_checkout() else {
+        return;
+    };
     if resume_go_journal {
         let fixture = recording::<Value>(CLI, "pack_moves/move-rust/journal.json");
+        let transactions = cli.replay.home.join("registry/transactions");
         fs::create_dir_all(&transactions).unwrap();
         fs::write(
             transactions.join(format!("{}.json", checkout_hash(&checkout))),
@@ -593,32 +592,22 @@ fn pack_move(resume_go_journal: bool) {
         )
         .unwrap();
     }
-    let steps = recording::<CliOutput>(CLI, "pack_moves/move-go/commands.json");
+    let steps = recording::<CliOutput>(CLI, &format!("{PACK_MOVES}/commands.json"));
     cli.run(&steps[0], cli.git_command(&bin, &checkout));
-    assert_eq!(
-        run_git(&[
-            "diff",
-            "--cached",
-            "--name-status",
-            "--",
-            "agentpack.toml",
-            "pack.lock"
-        ]),
-        "D\tagentpack.toml\nD\tpack.lock\n"
+    let staged = super::moves::git(
+        &cli.replay,
+        &bin,
+        &checkout,
+        &["diff", "--cached", "--name-status"],
     );
-    cli.run(&steps[1], cli.git_command(&bin, &checkout));
-    for file in ["agentpack.toml", "pack.lock"] {
-        assert!(checkout.join(file).is_file());
-        assert!(!run_git(&["show", &format!(":{file}")]).is_empty());
-    }
-    assert_eq!(run_git(&["show", ":unrelated"]), unrelated);
-    assert!(fs::read_dir(transactions).unwrap().all(|entry| {
-        entry
-            .unwrap()
-            .path()
-            .extension()
-            .is_none_or(|ext| ext != "json")
-    }));
+    assert_eq!(staged, "D\tagentpack.toml\nD\tpack.lock\nA\tunrelated\n");
+    assert_eq!(
+        super::moves::git(&cli.replay, &bin, &checkout, &["show", ":unrelated"]),
+        "staged independently\n"
+    );
+    assert!(!checkout.join("agentpack.toml").exists());
+    assert!(!checkout.join("pack.lock").exists());
+    check_pack_transactions(&cli);
     cli.replay.check_budget(CLI);
 }
 
@@ -630,6 +619,46 @@ fn recorded_cli_pack_move() {
 #[test]
 fn recorded_cli_resume_go_fold() {
     pack_move(true);
+}
+
+#[test]
+fn recorded_cli_pack_eject() {
+    use super::{open_db, pin_home, sql};
+
+    let Some((cli, checkout, bin)) = pack_checkout() else {
+        return;
+    };
+    for name in ["agentpack.toml", "pack.lock"] {
+        fs::remove_file(checkout.join(name)).unwrap();
+    }
+    let indexes = recording::<String>(CLI, &format!("{PACK_MOVES}/folded-index.json"));
+    fs::write(
+        checkout.join(".git/index"),
+        BASE64_STANDARD.decode(&indexes[0]).unwrap(),
+    )
+    .unwrap();
+    let home = &cli.replay.home;
+    let library = pin_home(home, "db").unwrap();
+    let mut db = open_db(&library, &home.join("state.db"));
+    sql(&mut db, "PRAGMA synchronous=OFF");
+    for row in recording::<String>(CLI, &format!("{PACK_MOVES}/folded-state.json")) {
+        sql(&mut db, &row);
+    }
+    drop(db);
+    let steps = recording::<CliOutput>(CLI, &format!("{PACK_MOVES}/commands.json"));
+    cli.run(&steps[1], cli.git_command(&bin, &checkout));
+    let manifest = fs::read_to_string(checkout.join("agentpack.toml")).unwrap();
+    let lock = fs::read_to_string(checkout.join("pack.lock")).unwrap();
+    assert!(!manifest.is_empty() && !lock.is_empty());
+    let staged = super::moves::git(
+        &cli.replay,
+        &bin,
+        &checkout,
+        &["show", ":agentpack.toml", ":pack.lock", ":unrelated"],
+    );
+    assert_eq!(staged, format!("{manifest}{lock}staged independently\n"));
+    check_pack_transactions(&cli);
+    cli.replay.check_budget(CLI);
 }
 
 #[test]

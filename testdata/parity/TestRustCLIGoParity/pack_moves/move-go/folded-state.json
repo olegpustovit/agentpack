@@ -1,0 +1,4 @@
+[
+  "INSERT INTO project_packs(key,location,agentpack_id,name) VALUES ('github.com/fixture/moves','agentpack','1973ff737d1127401afbbde06b316825','move-go')",
+  "INSERT INTO registry_objects(digest,body) VALUES ('fbeb9f54133c585b072d79c93267825096c6b482758066af22ee27b928263083','{\"id\":\"\",\"schema\":1,\"agentpack_id\":\"1973ff737d1127401afbbde06b316825\",\"manifest\":\"name = ''fixture''\\nversion = ''0.0.1''\\n\",\"lock\":\"lockfile_version = 2\\n\\n[meta]\\nname = ''fixture''\\nversion = ''0.0.1''\\n\",\"source_node\":\"fixture-node\",\"project\":\"/fixture/move-pack\",\"created_at\":\"1970-01-01T00:00:01Z\"}')"
+]

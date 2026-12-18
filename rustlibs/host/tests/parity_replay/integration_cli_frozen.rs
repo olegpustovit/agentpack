@@ -1,5 +1,6 @@
 use super::super::super::{fs, recording};
 use super::{CLI, Cli, CliOutput, command, unpack};
+use base64::prelude::*;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -44,7 +45,7 @@ impl Frozen {
         let mut cmd = command(&self.cli.replay, &self.workspace);
         cmd.env("PATH", "/usr/bin:/bin")
             .env("AGENTPACK_STAGING_ROOT", &self.staging)
-            .env("OPENCODE_PATH", self.workspace.join("opencode-stub"))
+            .env("OPENCODE_PATH", self.workspace.join("no-opencode"))
             .env("AGENTPACK_SESSION_WORKER", "1")
             .args(["--mode", mode, "--no-progress"]);
         cmd
@@ -136,13 +137,14 @@ fn cache_path(frozen: &Frozen, lock: &str) -> PathBuf {
         .join("SKILL.md")
 }
 
+const CORRUPT_CACHE: &[u8] = b"modified cache";
+
 #[test]
-fn recorded_cli_frozen_cache_repair() {
+fn recorded_cli_frozen_cache_refusal() {
     let Some(frozen) = Frozen::new() else { return };
     let lock = frozen.lock();
     let cache = cache_path(&frozen, &lock);
-    let content = fs::read(&cache).unwrap();
-    fs::write(&cache, b"modified cache").unwrap();
+    fs::write(&cache, CORRUPT_CACHE).unwrap();
     let commands = fixture::<CliOutput>("commands");
     let refused = frozen.command("review").arg("sync").output().unwrap();
     assert_eq!(refused.status.code(), Some(commands[4].exit_code));
@@ -154,7 +156,25 @@ fn recorded_cli_frozen_cache_repair() {
     for digest in digests {
         assert!(error.contains(digest), "{error}");
     }
+    assert_eq!(fs::read(cache).unwrap(), CORRUPT_CACHE);
     assert_eq!(frozen.lock(), lock);
+    frozen.check();
+}
+
+#[test]
+fn recorded_cli_frozen_cache_repair() {
+    let Some(frozen) = Frozen::new() else { return };
+    let lock = frozen.lock();
+    let cache = cache_path(&frozen, &lock);
+    let content = fs::read(&cache).unwrap();
+    fs::write(&cache, CORRUPT_CACHE).unwrap();
+    let index = BASE64_STANDARD.decode(&fixture::<String>("cache-index")[0]).unwrap();
+    std::io::copy(
+        &mut flate2::read::GzDecoder::new(index.as_slice()),
+        &mut fs::File::create(frozen.cli.replay.home.join("cache/index.db")).unwrap(),
+    )
+    .unwrap();
+    let commands = fixture::<CliOutput>("commands");
     let repaired = frozen
         .command("review")
         .args(["sync", "--repair"])

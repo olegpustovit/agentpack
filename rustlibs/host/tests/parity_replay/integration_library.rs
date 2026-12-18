@@ -33,7 +33,7 @@ struct Library {
 
 impl Library {
     fn new() -> Option<Self> {
-        let mut test = Projects::setup(false)?;
+        let mut test = Projects::setup(false, super::gateway_db)?;
         let workspace = test.root.join("restore\u{a0}preview");
         fs::create_dir(&workspace).unwrap();
         test.seed(
