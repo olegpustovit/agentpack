@@ -33,7 +33,7 @@ func TestCompiledCLIPassesStderrDescriptorDirectlyToAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer stderr.Close()
-	command := exec.Command(agentpackBinary, "codex")
+	command := exec.Command(compiledCLI(t), "codex")
 	command.Dir = project
 	command.Env = installerEnvironment("HOME="+filepath.Join(project, "_home"), "USERPROFILE="+filepath.Join(project, "_home"), "AGENTPACK_HOME="+filepath.Join(project, "_agentpack"), "AGENTPACK_STAGING_ROOT="+filepath.Join(project, "_staging"), "CODEX_PATH="+binary)
 	command.Stderr = stderr

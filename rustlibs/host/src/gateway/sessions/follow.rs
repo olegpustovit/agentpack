@@ -5,7 +5,9 @@ use crate::state::obs;
 use events::{Frame, Subscription};
 use std::io::{BufRead, BufReader};
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
+use std::sync::Arc;
 use std::time::Instant;
 
 const RECHECK: Duration = Duration::from_secs(30);
@@ -29,6 +31,28 @@ struct Follow {
     peer: Option<SocketAddr>,
     user: (String, String),
     send: SyncSender<Frame>,
+    client: ureq::Agent,
+    closed: Arc<AtomicBool>,
+}
+
+#[derive(Clone)]
+pub(in crate::gateway) struct Cancel(Arc<Cancellation>);
+
+struct Cancellation {
+    client: ureq::Agent,
+    closed: Arc<AtomicBool>,
+    stream: SyncSender<Frame>,
+    changes: SyncSender<Frame>,
+}
+
+impl Cancel {
+    pub(in crate::gateway) fn close(&self) {
+        if !self.0.closed.swap(true, Ordering::AcqRel) {
+            self.0.client.clone().shutdown();
+            let _ = self.0.changes.try_send(Frame::Closed);
+            let _ = self.0.stream.try_send(Frame::Closed);
+        }
+    }
 }
 
 pub(in crate::gateway) fn start(
@@ -36,12 +60,10 @@ pub(in crate::gateway) fn start(
     call: &Call,
     request: &Request,
     subscription: &Subscription,
-) {
-    let Some(id) = call.arg("session").map(str::to_owned) else {
-        return;
-    };
+) -> Option<Cancel> {
+    let id = call.arg("session")?.to_owned();
     if !request.url().starts_with("/api/events") || !worker::valid_id(&id) || id.len() > 128 {
-        return;
+        return None;
     }
     let last = unique_header(request, "Last-Event-ID")
         .ok()
@@ -66,6 +88,21 @@ pub(in crate::gateway) fn start(
         .filter(|node| mesh::node_id(g.db).is_ok_and(|local| local != *node));
     let peer = remote.and_then(|node| mesh::target(g, &node).ok());
     let user = viewer.map(|a| (a.email, a.incarnation)).unwrap_or_default();
+    let client = ureq::Agent::config_builder()
+        .proxy(None)
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .timeout_connect(Some(Duration::from_secs(3)))
+        .timeout_recv_response(Some(Duration::from_secs(10)))
+        .build()
+        .new_agent();
+    let changes = g.events.listen();
+    let cancel = Cancel(Arc::new(Cancellation {
+        client: client.clone(),
+        closed: Arc::default(),
+        stream: subscription.sender(),
+        changes: changes.sender(),
+    }));
     let follow = Follow {
         readable,
         id,
@@ -74,15 +111,18 @@ pub(in crate::gateway) fn start(
         peer,
         user,
         send: subscription.sender(),
+        client,
+        closed: Arc::clone(&cancel.0.closed),
     };
-    let changes = g.events.listen();
     let logs = g.logs.hook.logs();
     let spawned = std::thread::Builder::new()
         .name("follow-conversation".into())
         .spawn(move || follow.run(since, &changes, &logs));
     if spawned.is_err() {
         g.logs.hook.fail_msg("start gateway.follow_conversation");
+        return None;
     }
+    Some(cancel)
 }
 
 impl Follow {
@@ -92,8 +132,11 @@ impl Follow {
         };
         let mut delay = Duration::from_secs(1);
         let mut last_failure = String::new();
-        loop {
+        while !self.closed.load(Ordering::Acquire) {
             let (live, result) = self.read(&mut db, &mut since);
+            if self.closed.load(Ordering::Acquire) {
+                return;
+            }
             match result {
                 Err(Failed::Closed) => return,
                 Err(Failed::Unsupported) => {
@@ -112,51 +155,50 @@ impl Follow {
                 }
                 Err(Failed::Unavailable) => {}
             }
-            if live {
-                // The worker's stream ended, so it is restarting or exiting: reconnect promptly.
-                std::thread::sleep(Duration::from_secs(1));
-                continue;
-            }
-            if !last_failure.is_empty() {
-                std::thread::sleep(delay);
+            let waiting = if live {
+                // The worker is restarting or exiting.
+                self.wait(changes, Duration::from_secs(1), |_| false)
+            } else if !last_failure.is_empty() {
+                let waiting = self.wait(changes, delay, |_| false);
                 delay = (delay * 2).min(MAX_DELAY);
-                continue;
-            }
-            // Idle chats and unavailable peers wait for a state or mesh change, or the recheck.
-            let deadline = Instant::now() + RECHECK;
-            loop {
-                let wait = deadline.saturating_duration_since(Instant::now());
-                if wait.is_zero() {
-                    break;
-                }
-                match changes.recv_event(wait) {
-                    Ok(m)
-                        if m.topic == "nodes"
-                            || m.topic == "state"
-                                && m.tables.as_ref().is_none_or(|t| {
-                                    t.iter()
-                                        .any(|t| t == "sessions" || t == "conversation_events")
-                                }) =>
-                    {
-                        break
-                    }
-                    Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
-                }
-            }
-            // A stream that ended leaves the follower nothing to do.
-            if self
-                .send
-                .try_send(Frame::Conversation {
-                    event: "",
-                    seq: -1,
-                    body: String::new(),
+                waiting
+            } else {
+                // Idle chats and unavailable peers wait for a state or mesh change.
+                self.wait(changes, RECHECK, |m| {
+                    m.topic == "nodes"
+                        || m.topic == "state"
+                            && m.tables.as_ref().is_none_or(|t| {
+                                t.iter()
+                                    .any(|t| t == "sessions" || t == "conversation_events")
+                            })
                 })
-                .is_err_and(|e| matches!(e, std::sync::mpsc::TrySendError::Disconnected(_)))
-            {
+            };
+            if !waiting {
                 return;
             }
         }
+    }
+
+    fn wait(
+        &self,
+        changes: &Subscription,
+        duration: Duration,
+        changed: impl Fn(&events::Message) -> bool,
+    ) -> bool {
+        let deadline = Instant::now() + duration;
+        while !self.closed.load(Ordering::Acquire) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return true;
+            }
+            match changes.recv_event(remaining) {
+                Ok(message) if changed(&message) => return true,
+                Ok(_) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return true,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return false,
+            }
+        }
+        false
     }
 
     fn fail(&self, logs: &obs::runtime::Runtime, message: &str) {
@@ -266,15 +308,7 @@ impl Follow {
     }
 
     fn relay(&self, url: &str, bearer: Option<&str>, since: &mut i64) -> Result<(), Failed> {
-        let client = ureq::Agent::config_builder()
-            .proxy(None)
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .timeout_connect(Some(Duration::from_secs(3)))
-            .timeout_recv_response(Some(Duration::from_secs(10)))
-            .build()
-            .new_agent();
-        let mut request = client.get(url).header("Accept", "text/event-stream");
+        let mut request = self.client.get(url).header("Accept", "text/event-stream");
         if let Some(bearer) = bearer {
             request = request.header("Authorization", bearer);
         } else if !self.user.0.is_empty() {

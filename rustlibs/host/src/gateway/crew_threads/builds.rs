@@ -1,5 +1,6 @@
 use super::attempt::Attempt;
 use super::*;
+use crate::gateway::projects::checkout;
 use crate::state::obs::runtime::Runtime;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -584,7 +585,7 @@ impl Launcher {
         let checkouts = checkouts(db, &text_param(account), &build.brief.project_key, &local)?;
         for (project, _, directory) in checkouts {
             if !sessions::known_directory(db, &directory)
-                || checkout_key(Path::new(&directory), &local) != project
+                || checkout::key(Path::new(&directory), &local).as_deref() != Some(&*project)
             {
                 continue;
             }
@@ -629,34 +630,6 @@ impl Launcher {
         }
         Err(REJECTED)
     }
-}
-
-fn checkout_key(directory: &Path, node: &str) -> String {
-    // shortcut: the GitHub rename cache and SSH host aliases are not consulted until the Rust project identity port lands.
-    let git = |args: &[&str]| {
-        worktrees::git::run(directory, Duration::from_secs(2), args).unwrap_or_default()
-    };
-    let origin = git(&["remote", "get-url", "origin"]);
-    let remote = credentials::git_identities::git_remote_key(origin.trim()).to_lowercase();
-    if !remote.is_empty() {
-        return remote
-            .strip_prefix("ssh.github.com/")
-            .map(|path| format!("github.com/{path}"))
-            .unwrap_or(remote);
-    }
-    let common = git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-    let common = Path::new(common.trim());
-    if common.is_absolute() {
-        if let Ok(path) = common.canonicalize() {
-            return format!("local:{node}:{}", path.display());
-        }
-    }
-    if directory.join("agentpack.toml").is_file() {
-        if let Ok(path) = directory.canonicalize() {
-            return format!("dir:{node}:{}", path.display());
-        }
-    }
-    String::new()
 }
 
 fn owner_email(db: &mut Handle, account: &[u8]) -> Result<String, Failure> {

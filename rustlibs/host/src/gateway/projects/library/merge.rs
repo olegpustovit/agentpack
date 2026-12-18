@@ -145,11 +145,15 @@ fn commit(db: &mut Handle, revision: &mut Revision) -> Result<(), Failure> {
     rename::write_metadata(db, &pack)
 }
 
-pub(in crate::gateway) fn reconcile(db: &mut Handle, home: &Path) -> Result<(), Failure> {
+pub(in crate::gateway) fn reconcile(
+    db: &mut Handle,
+    home: &Path,
+    changed: &mut Vec<std::path::PathBuf>,
+) -> Result<(), Failure> {
     let mut failure = None;
     let node = mesh::node_id(db)?;
     for id in details::ids(db)? {
-        if let Err(reason) = linked::reconcile(db, home, &node, &id) {
+        if let Err(reason) = linked::reconcile(db, home, &node, &id, changed) {
             failure.get_or_insert(reason);
         }
     }

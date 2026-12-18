@@ -28,6 +28,7 @@ pub(super) struct Trace {
     status: u16,
     observation: Option<Observation>,
     pub response_bytes: u64,
+    close_stream: bool,
 }
 
 impl Drop for Trace {
@@ -70,7 +71,13 @@ impl Trace {
             reader: reply.into_reader(),
             bytes: &mut self.response_bytes,
         };
-        Response::new(status, headers, body, len, None).with_chunked_threshold(threshold)
+        let response =
+            Response::new(status, headers, body, len, None).with_chunked_threshold(threshold);
+        if self.close_stream {
+            response.with_connection_close()
+        } else {
+            response
+        }
     }
 }
 
@@ -92,6 +99,7 @@ impl Request {
             // tiny_http sends 500 when a handler drops an unanswered request.
             status: 500,
             response_bytes: 0,
+            close_stream: false,
             observation: diagnostics.map(|d| d.start(&raw, raw.method().as_str(), pattern)),
         };
         Self {
@@ -113,6 +121,63 @@ impl Request {
     #[cfg(target_os = "linux")]
     pub(super) fn into_stream(self) -> (Trace, Box<dyn Write + Send>) {
         (self.trace, self.raw.into_writer())
+    }
+}
+
+// The stream owns its read half until the response ends. Peek observes peer EOF without
+// consuming bytes that belong to a subsequent HTTP request.
+pub(super) struct Disconnect(std::net::TcpStream);
+
+impl Drop for Disconnect {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+pub(super) fn watch_disconnect(
+    request: &mut Request,
+    logs: &crate::state::obs::runtime::Runtime,
+    close: impl FnOnce() + Send + 'static,
+) -> Option<Disconnect> {
+    let watch = || -> std::io::Result<_> {
+        let socket = match request.upgrade_socket() {
+            Ok(socket) => socket,
+            Err(err) if err.kind() == std::io::ErrorKind::NotConnected => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        let peer = socket.try_clone()?;
+        std::thread::Builder::new()
+            .name("stream-disconnect".into())
+            .spawn(move || {
+                loop {
+                    match peer.peek(&mut [0u8]) {
+                        Ok(0) => break,
+                        Ok(_) => return,
+                        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
+                    }
+                }
+                close();
+            })?;
+        Ok(Some(Disconnect(socket)))
+    };
+    match watch() {
+        Ok(watch) => {
+            request.trace.close_stream = watch.is_some();
+            watch
+        }
+        Err(err) => {
+            let mut event = crate::state::obs::Event::new(
+                &logs.node,
+                "gateway",
+                "background",
+                "gateway.stream_disconnect",
+                "",
+            );
+            event.fail(&err.to_string());
+            logs.record(event);
+            None
+        }
     }
 }
 

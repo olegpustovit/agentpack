@@ -1020,7 +1020,7 @@ pub(super) fn file(g: &mut Gateway, _: &mut Request, call: &Call) -> Result<Repl
     Err(missing)
 }
 
-pub(super) fn stream(g: &mut Gateway, req: Request, call: &Call) {
+pub(super) fn stream(g: &mut Gateway, mut req: Request, call: &Call) {
     let header = |name| {
         req.headers()
             .iter()
@@ -1069,6 +1069,7 @@ pub(super) fn stream(g: &mut Gateway, req: Request, call: &Call) {
     let Ok((id, worker)) = prepare else {
         return conversation_page(g, req, call);
     };
+    let logs = g.logs.hook.logs();
     std::thread::spawn(move || {
         let client = ureq::Agent::new_with_config(
             ureq::Agent::config_builder()
@@ -1078,6 +1079,8 @@ pub(super) fn stream(g: &mut Gateway, req: Request, call: &Call) {
                 .timeout_recv_response(Some(Duration::from_secs(5)))
                 .build(),
         );
+        let cancel = client.clone();
+        let _disconnect = http::watch_disconnect(&mut req, &logs, move || cancel.shutdown());
         let source = client
             .get(format!(
                 "http://{}/conversation?stream=1&since={since}",

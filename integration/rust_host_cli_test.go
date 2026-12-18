@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/cache"
+	"github.com/olegpustovit/agentpack/internal/cli"
 	"github.com/olegpustovit/agentpack/internal/environment"
 	"github.com/olegpustovit/agentpack/internal/harness/codex"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
@@ -126,12 +127,7 @@ func TestRustCLIGoParity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	goHost := filepath.Join(root, "agentpack-go"+filepath.Ext(host))
-	build := exec.CommandContext(t.Context(), "go", "build", "-ldflags", "-X github.com/olegpustovit/agentpack/internal/cli.Version="+strings.TrimSpace(strings.TrimPrefix(string(version), "agentpack ")), "-o", goHost, "./cmd/agentpack")
-	build.Dir = ".."
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build Go CLI: %v\n%s", err, out)
-	}
+	goHost := CompiledGoCLI(t)
 	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	t.Setenv("NO_COLOR", "1")
 	t.Setenv("__FANG_TEST_WIDTH", "120")
@@ -196,7 +192,14 @@ func TestRustCLIGoParity(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				compare(t, args, run(t, rust, args), run(t, goHost, args))
+				got, want := run(t, rust, args), run(t, goHost, args)
+				if len(args) == 1 && (args[0] == "--version" || args[0] == "-V") {
+					if want.stdout != "agentpack "+cli.Version+"\n" || got.stdout != string(version) {
+						t.Fatalf("version flags disagree with the host version: Go %q, Rust %q", want.stdout, got.stdout)
+					}
+					want.stdout = string(version)
+				}
+				compare(t, args, got, want)
 			})
 		}
 	})

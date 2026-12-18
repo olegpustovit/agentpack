@@ -405,6 +405,47 @@ fn render_packages(
     result
 }
 
+pub(crate) fn check_artifact_providers<'a>(
+    pm: &mut Handle,
+    home: &Path,
+    bytes: &[u8],
+    selection: impl IntoIterator<Item = &'a str>,
+) -> Result<(), String> {
+    let lock = read_lock(pm, Some(bytes)).map_err(super::launch_error)?;
+    if lock.packages.is_empty() {
+        return Ok(());
+    }
+    let names = selection.into_iter()
+        .map(|id| id.strip_prefix("skill:").map(str::to_uppercase))
+        .collect::<Option<std::collections::BTreeSet<_>>>()
+        .ok_or("cannot check non-skill artifact providers")?;
+    check_pins(pm, &lock.packages).map_err(super::launch_error)?;
+    let cache = home.join("cache");
+    for entry in &lock.packages {
+        validate_cache_key(entry).map_err(super::launch_error)?;
+        let root = cache.join(&entry.cache_key);
+        verify(pm, &root, &entry.content_hash)?;
+        let found = if entry.kind == "skill" {
+            names.contains(&skill_folder(entry).map_err(super::launch_error)?.to_uppercase())
+        } else {
+            list_files(pm, &root).map_err(super::launch_error)?.iter().any(|path| {
+                let mut parts = path.iter().map(|part| part.to_str().unwrap());
+                let root = parts.next();
+                let component = match root {
+                    Some(".agents" | ".claude" | ".cursor" | ".codex" | ".opencode" | ".grok" | ".agy" | ".omp") => parts.next(),
+                    other => other,
+                };
+                component == Some("skills") && parts.next().is_some_and(|name| names.contains(&name.to_uppercase()))
+                    && parts.next() == Some("SKILL.md") && parts.next().is_none()
+            })
+        };
+        if found {
+            return Err("an installed package already provides the selected skill".into());
+        }
+    }
+    Ok(())
+}
+
 fn read_lock(pm: &mut Handle, input: Option<&[u8]>) -> Result<Lock, Error> {
     match input {
         Some(input) => decode(pm, OP_PM_DECODE_PROJECT_LOCK, &[input], "pack.lock"),

@@ -20,6 +20,20 @@ const POLL: Duration = Duration::from_millis(250);
 const STARTUP: Duration = Duration::from_secs(7 * 60);
 const TASK: &str = "gateway.crew";
 
+fn poll_interval(default: Duration) -> Duration {
+    #[cfg(any(debug_assertions, test))]
+    if std::env::var_os("AGENTPACK_TEST_HOME").is_some() {
+        if let Some(ms) = std::env::var("AGENTPACK_TEST_CREW_POLL")
+            .ok()
+            .and_then(|value| value.strip_suffix("ms")?.parse().ok())
+            .filter(|&ms| ms > 0)
+        {
+            return Duration::from_millis(ms);
+        }
+    }
+    default
+}
+
 struct Pending {
     account: String,
     id: String,
@@ -62,6 +76,7 @@ pub(super) struct Slot {
     pub(super) progress: String,
     pub(super) skill_saved: bool,
     pub(super) cancel: Arc<AtomicBool>,
+    pub(super) outcome: Arc<Mutex<()>>,
 }
 
 type Slots = Arc<Mutex<HashMap<String, Slot>>>;
@@ -126,6 +141,7 @@ pub(in crate::gateway) fn spawn(
     let slots = dispatcher.slots.clone();
     let posting = dispatcher.posting.clone();
     let run = move || {
+        let tick = poll_interval(TICK);
         let mut db = None;
         let mut builds_repaired = false;
         while !stop.load(Ordering::Relaxed) {
@@ -163,9 +179,9 @@ pub(in crate::gateway) fn spawn(
                 }
                 None => replication::failure(&logs, TASK, "open state"),
             }
-            match signals.recv_timeout(TICK) {
+            match signals.recv_timeout(tick) {
                 Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(TICK),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(tick),
             }
         }
         // Like Go's Run, stop waits for turns to drain; each sees the stop as a cancel.
@@ -240,12 +256,14 @@ impl Turns<'_> {
                 }
             }
             let cancel = Arc::new(AtomicBool::new(false));
+            let outcome = Arc::new(Mutex::new(()));
             let slot = Slot {
                 account: p.account.clone(),
                 turn: p.id.clone(),
                 progress: String::new(),
                 skill_saved: false,
                 cancel: Arc::clone(&cancel),
+                outcome: outcome.clone(),
             };
             let thread = p.thread.clone();
             let accounts = Arc::clone(self.accounts);
@@ -257,7 +275,7 @@ impl Turns<'_> {
                 self.wake.clone(),
             );
             let runner = move || {
-                if execute(&home, &logs, &sessions, &accounts, &p, &cancel).is_err() {
+                if execute(&home, &logs, &sessions, &accounts, &p, &cancel, &outcome).is_err() {
                     replication::failure(&logs, "crew.turn", "commit crew outcome");
                 }
                 let skill_saved = slots
@@ -366,6 +384,7 @@ fn execute(
     accounts: &Mutex<Vec<AgentAccountRow>>,
     p: &Pending,
     cancel: &AtomicBool,
+    outcome: &Mutex<()>,
 ) -> Result<(), Failure> {
     let mut db = sessions::connection().map_err(|_| crew_failure())?;
     let account = text_param(&p.account);
@@ -408,7 +427,7 @@ fn execute(
                     Ok(dispatch)
                 });
                 match admitted {
-                    Ok(dispatch) => return drain(&mut db, &dispatch, cancel),
+                    Ok(dispatch) => return drain(&mut db, &dispatch, cancel, outcome),
                     Err(failure) => Stop::from(failure),
                 }
             }
@@ -482,7 +501,13 @@ fn copy_images(
 }
 
 // The prompt runs until it finishes or Crew cancels it.
-fn drain(db: &mut Handle, dispatch: &Dispatch<'_>, cancel: &AtomicBool) -> Result<(), Failure> {
+fn drain(
+    db: &mut Handle,
+    dispatch: &Dispatch<'_>,
+    cancel: &AtomicBool,
+    outcome: &Mutex<()>,
+) -> Result<(), Failure> {
+    let interval = poll_interval(POLL);
     loop {
         if cancel.load(Ordering::Acquire) {
             if dispatch.interrupt(db).is_err() {
@@ -490,9 +515,13 @@ fn drain(db: &mut Handle, dispatch: &Dispatch<'_>, cancel: &AtomicBool) -> Resul
             }
             return Ok(());
         }
-        match dispatch.finish(db) {
+        let finished = {
+            let _guard = outcome.lock().map_err(|_| crew_failure())?;
+            dispatch.finish(db)
+        };
+        match finished {
             Ok(true) | Err(NO_ATTEMPT) => return Ok(()),
-            Ok(false) => std::thread::sleep(POLL),
+            Ok(false) => std::thread::sleep(interval),
             Err(_) => return dispatch.interrupt(db),
         }
     }
@@ -619,6 +648,7 @@ fn wait_ready(
     cancel: &AtomicBool,
 ) -> Result<WorkerRecord, Stop> {
     let deadline = Instant::now() + STARTUP;
+    let interval = poll_interval(POLL);
     loop {
         if cancel.load(Ordering::Acquire) {
             return Err(Stop::Canceled);
@@ -643,7 +673,7 @@ fn wait_ready(
         if Instant::now() >= deadline {
             return Err(Stop::Failed("crew chat did not start"));
         }
-        std::thread::sleep(POLL);
+        std::thread::sleep(interval);
     }
 }
 

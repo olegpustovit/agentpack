@@ -1,6 +1,8 @@
 // Chat worktrees: the workspace folder, clean-up settings, listing and removal.
 use super::*;
+pub(super) mod files;
 pub(super) mod git;
+pub(super) mod restore;
 pub(super) mod session;
 use serde::Deserialize;
 use sessions::paths;
@@ -406,7 +408,7 @@ fn row(
         row.orphaned = true;
         return row;
     };
-    let Ok((main, _)) = git::worktree_main(folder, path) else {
+    let Ok(git::LinkedWorktree { main, main_head, .. }) = git::worktree_main(folder, path) else {
         row.orphaned = true;
         return row;
     };
@@ -420,19 +422,17 @@ fn row(
     }
     row.base =
         git::line(Path::new(&main), &["symbolic-ref", "--short", "-q", "HEAD"]).unwrap_or_default();
-    if let Ok(main_head) = git::line(Path::new(&main), &["rev-parse", "HEAD"]) {
-        if !row.status.head.is_empty() {
-            (row.merged, row.unpushed) = if row.status.upstream.is_empty() {
-                git::ahead_behind(Path::new(path), &main_head, &row.status.head)
-                    .map_or((false, 0), |(ahead, _)| (ahead == 0, ahead))
-            } else {
-                (
-                    git::merged(Path::new(path), &main_head, &row.status.head),
-                    row.status.ahead,
-                )
-            };
-            row.merged = row.merged || session::pull_request_merged(path, &row.status);
-        }
+    if !main_head.is_empty() && !row.status.head.is_empty() {
+        (row.merged, row.unpushed) = if row.status.upstream.is_empty() {
+            git::ahead_behind(Path::new(path), &main_head, &row.status.head)
+                .map_or((false, 0), |(ahead, _)| (ahead == 0, ahead))
+        } else {
+            (
+                git::merged(Path::new(path), &main_head, &row.status.head),
+                row.status.ahead,
+            )
+        };
+        row.merged = row.merged || session::pull_request_merged(path, &row.status);
     }
     row
 }
@@ -632,7 +632,7 @@ pub(super) fn remove_closed(
     {
         return Ok(());
     }
-    let Ok((main, root)) = git::worktree_main(folder, directory) else {
+    let Ok(git::LinkedWorktree { main, root, .. }) = git::worktree_main(folder, directory) else {
         return Ok(());
     };
     let open = local_sessions(db).map_err(|(_, message)| message.to_owned())?;
