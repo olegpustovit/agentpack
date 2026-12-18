@@ -212,7 +212,8 @@ Preflight exposes hook origin, event, handler type, support file digests and ren
 config digests from the same package and workspace inputs. The fixture compares targeted and
 full-mode output plans, covers a mode that excludes authored hooks, and checks the Claude settings
 overlay when no MCP servers are present. The seeded Codex case compares hook records and every
-rendered digest against a Go-published home. Targeted reports compare native, emulated, degraded,
+rendered digest against a Go-published home, with native user hooks before authored
+`.agents/codex/hooks.json` and package hooks. Targeted reports compare native, emulated, degraded,
 and omitted diagnostics, summary counts, and skips for unsupported events and handler types.
 The fixture also checks that truncated and structurally invalid package hook files produce
 diagnostics while valid package and authored hooks still render in order.

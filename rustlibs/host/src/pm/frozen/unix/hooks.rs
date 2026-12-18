@@ -286,7 +286,7 @@ pub(super) struct HookArtifacts {
     records: Vec<Value>,
     outputs: BTreeMap<String, usize>,
     renderers: BTreeMap<&'static str, (PathBuf, Hooks)>,
-    codex_seed: Option<Vec<u8>>,
+    codex_seeds: Vec<Vec<u8>>,
 }
 
 impl HookArtifacts {
@@ -313,22 +313,38 @@ impl HookArtifacts {
             records: Vec::new(),
             outputs: BTreeMap::new(),
             renderers,
-            codex_seed: None,
+            codex_seeds: Vec::new(),
         }
     }
 
-    pub(super) fn read_codex_seed(
+    pub(super) fn read_codex_seeds(
         &mut self,
         pm: &mut Handle,
+        workspace: &Path,
+        authored: &super::authored::Authored,
         selection: &Selection,
     ) -> Result<(), Error> {
         if !self.renderers.contains_key("codex") {
             return Ok(());
         }
         let root = crate::launch::user_home()?.join(".codex");
-        let Some(bytes) = document(&root.join("hooks.json"))? else {
-            return Ok(());
-        };
+        if let Some(bytes) = document(&root.join("hooks.json"))? {
+            self.add_codex_seed(pm, &root, "seeded-codex-user", bytes, selection)?;
+        }
+        if let Some(bytes) = authored.codex_input("hooks.json", selection, &BTreeSet::new())? {
+            self.add_codex_seed(pm, &workspace.join(".agents/codex"), "seeded-codex-workspace", bytes, selection)?;
+        }
+        Ok(())
+    }
+
+    fn add_codex_seed(
+        &mut self,
+        pm: &mut Handle,
+        root: &Path,
+        module: &str,
+        bytes: Vec<u8>,
+        selection: &Selection,
+    ) -> Result<(), Error> {
         let value: Value = serde_json::from_slice(&bytes)
             .map_err(|_| rejected("invalid native Codex hooks"))?;
         let events = value["hooks"]
@@ -374,13 +390,13 @@ impl HookArtifacts {
             return Err(rejected("invalid native Codex hooks"));
         }
         let origin = Origin {
-            module: "seeded-codex-user",
-            key: "seeded-seeded-codex-user",
+            module,
+            key: "",
             layer: 0,
-            root: &root,
+            root,
         };
         self.add_origin(pm, &origin, &[source], selection)?;
-        self.codex_seed = Some(bytes);
+        self.codex_seeds.push(bytes);
         Ok(())
     }
 
@@ -489,7 +505,7 @@ impl HookArtifacts {
             if let Some(diagnostics) = renderer.diagnostics.take() {
                 findings = diagnostics.findings(target);
             }
-            let seed = self.codex_seed.as_deref().filter(|_| target == "codex");
+            let seeds = if target == "codex" { self.codex_seeds.as_slice() } else { &[] };
             let mut codex_hooks = None;
             let mut did_render = false;
             let mut record = |path: &Path, contents: String| {
@@ -509,20 +525,22 @@ impl HookArtifacts {
             };
             renderer.render(&root, |path, contents| {
                 did_render = true;
-                if seed.is_some() {
+                if !seeds.is_empty() {
                     codex_hooks = Some(contents);
                     return Ok(());
                 }
                 record(path, contents)
             })?;
-            if let Some(seed) = seed {
+            if !seeds.is_empty() {
                 let mut library = libraries::load_pinned("harness_codex")?.allocate()?;
-                let hooks = crate::launch::codex::render_seeded_hooks(
-                    &mut library,
-                    seed,
-                    codex_hooks.as_deref().map(str::as_bytes),
-                )?;
-                if let Some(hooks) = hooks {
+                for seed in seeds.iter().rev() {
+                    if let Some(hooks) = crate::launch::codex::render_seeded_hooks(
+                        &mut library, seed, codex_hooks.as_deref().map(str::as_bytes),
+                    )? {
+                        codex_hooks = Some(hooks);
+                    }
+                }
+                if let Some(hooks) = codex_hooks {
                     record(&root.join("hooks.json"), hooks)?;
                 }
             }

@@ -65,7 +65,8 @@ fn plan(
         })
         .transpose()?;
     let mut hooks = hooks::HookArtifacts::new(target, stage, codex.as_deref());
-    hooks.read_codex_seed(pm, &selected)?;
+    let authored = authored::Authored::read(pm, workspace)?;
+    hooks.read_codex_seeds(pm, workspace, &authored, &selected)?;
     let mut mcp = BTreeMap::new();
     let mut language_servers = super::lsp::LanguageServers::default();
     let mut agy = None;
@@ -257,7 +258,6 @@ fn plan(
         }
         verify(pm, &source, &package.content_hash)?;
     }
-    let authored = authored::Authored::read(pm, workspace)?;
     let authored_targets = ["claude", "codex"].into_iter().filter(|output| target.is_empty() || target == *output);
     let overlay_enabled = std::env::var_os("AGENTPACK_DOT_AGENTS").as_deref() != Some("0".as_ref());
     for target in authored_targets.clone() {
