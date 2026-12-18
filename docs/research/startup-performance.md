@@ -79,6 +79,7 @@ of history. Medians are in milliseconds.
 | `83258b1e` | 0.186 | 4.866 | 0.107 |
 | `2d534038` | 0.161 | 4.546 | 0.103 |
 | `c749f843` (packaged rules and Claude eject) | 0.232 | 5.207 | 0.109 |
+| `44707319` (remote MCP across all harnesses) | 0.293 | 5.829 | 0.107 |
 
 From `rustlibs/`, cross-build the pinned libraries and the host test binary.
 Use the executable for the `ap-host` test target from Cargo's JSON output.
