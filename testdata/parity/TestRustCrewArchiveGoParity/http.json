@@ -1,0 +1,170 @@
+[
+  {
+    "method": "DELETE",
+    "path": "/api/crew/threads/archive",
+    "request": {
+      "Cookie": "agentpack_session=member",
+      "Origin": "$ORIGIN"
+    },
+    "status": 404,
+    "headers": [],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/crew/threads/remote",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 503,
+    "headers": [],
+    "body": [
+      "{\"error\":\"thread_offline\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/remote/stop",
+    "request": {
+      "Authorization": "Bearer $NODE_TOKEN"
+    },
+    "status": 503,
+    "headers": [],
+    "body": [
+      "{\"error\":\"thread_offline\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/unknown/stop",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 404,
+    "headers": [],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/crew/threads/archive",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "$OVERSIZE_TITLE",
+    "status": 400,
+    "headers": [],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/crew/threads/rollback",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 500,
+    "headers": [],
+    "body": [
+      "{\"error\":\"crew_failed\"}\n"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/crew/threads/archive?node=irrelevant",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 204,
+    "headers": [],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/crew/threads/archive",
+    "request": {
+      "Authorization": "Bearer $NODE_TOKEN"
+    },
+    "status": 204,
+    "headers": [],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/archive/stop",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 204,
+    "headers": [],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/stop/stop",
+    "request": {
+      "Authorization": "Bearer $NODE_TOKEN"
+    },
+    "input": "ignored body",
+    "status": 204,
+    "headers": [],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/stop/stop",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 204,
+    "headers": [],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/active/stop",
+    "request": {
+      "Cookie": "agentpack_session=member",
+      "Origin": "$ORIGIN"
+    },
+    "status": 404,
+    "headers": [],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/active/stop",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 204,
+    "headers": [],
+    "body": [
+      ""
+    ]
+  }
+]

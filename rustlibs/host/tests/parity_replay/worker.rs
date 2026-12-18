@@ -13,8 +13,16 @@ mod restart;
 mod reaper;
 
 #[cfg(unix)]
+#[path = "worker_prompt.rs"]
+mod prompt;
+
+#[cfg(unix)]
 #[path = "shell_start.rs"]
 mod shell;
+
+#[cfg(unix)]
+#[path = "terminal.rs"]
+mod terminal;
 
 #[cfg(unix)]
 #[path = "worker_answer.rs"]
@@ -22,6 +30,59 @@ mod answer;
 #[cfg(unix)]
 #[path = "worker_app.rs"]
 mod app;
+
+#[cfg(unix)]
+pub(super) fn mock_worker_record(
+    home: &std::path::Path,
+    directory: &str,
+    id: &str,
+    address: std::net::SocketAddr,
+    secret: &str,
+) -> std::path::PathBuf {
+    use serde_json::json;
+    use std::{
+        fs,
+        os::unix::fs::{DirBuilderExt, PermissionsExt},
+    };
+    let dir = home.join("network/sessions").join(directory);
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&dir)
+        .unwrap();
+    let path = dir.join("worker.json");
+    fs::write(
+        &path,
+        json!({"id":id,"address":address.to_string(),"secret":secret,"pid":std::process::id()})
+            .to_string(),
+    )
+    .unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    path
+}
+
+#[cfg(unix)]
+fn assert_worker_reply(step: &super::http::HttpObservation, reply: &super::http::HttpReply) {
+    assert_eq!(reply.status, step.status, "{} {}", step.method, step.path);
+    assert_eq!([reply.header("Content-Type")].as_slice(), step.headers);
+    assert_eq!(
+        std::str::from_utf8(&reply.body).unwrap(),
+        step.body.as_ref().unwrap()[0]
+    );
+}
+
+#[cfg(unix)]
+fn send_worker_reply(req: tiny_http::Request, step: &super::http::HttpObservation) {
+    use tiny_http::{Header, Response};
+    let mut reply = Response::from_data(step.body.as_ref().unwrap()[0].as_bytes().to_vec())
+        .with_status_code(step.status);
+    let content_type = &step.headers[0];
+    if !content_type.is_empty() {
+        reply =
+            reply.with_header(Header::from_bytes("Content-Type", content_type.as_str()).unwrap());
+    }
+    req.respond(reply).unwrap();
+}
 
 // Gateway exit leaves spawned workers running.
 #[cfg(unix)]
@@ -38,40 +99,46 @@ impl Drop for StopWorkers<'_> {
         let Ok(dirs) = std::fs::read_dir(self.0.join("network/sessions")) else {
             return;
         };
-        for entry in dirs.flatten() {
-            let record = entry.path().join("worker.json");
-            let Ok(bytes) = std::fs::read(&record) else {
-                continue;
-            };
-            let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-                continue;
-            };
-            let (Some(address), Some(secret)) =
-                (value["address"].as_str(), value["secret"].as_str())
-            else {
-                continue;
-            };
-            if !address
-                .parse::<std::net::SocketAddr>()
-                .is_ok_and(|addr| addr.ip().is_loopback())
-            {
-                continue;
+        let checking = !std::thread::panicking();
+        std::thread::scope(|scope| {
+            for entry in dirs.flatten() {
+                let record = entry.path().join("worker.json");
+                let Ok(bytes) = std::fs::read(&record) else {
+                    continue;
+                };
+                let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+                    continue;
+                };
+                let (Some(address), Some(secret)) =
+                    (value["address"].as_str(), value["secret"].as_str())
+                else {
+                    continue;
+                };
+                if !address
+                    .parse::<std::net::SocketAddr>()
+                    .is_ok_and(|addr| addr.ip().is_loopback())
+                {
+                    continue;
+                }
+                let agent = &agent;
+                let address = address.to_owned();
+                let secret = secret.to_owned();
+                scope.spawn(move || {
+                    let result = agent
+                        .post(format!("http://{address}/stop"))
+                        .header("Authorization", format!("Bearer {secret}"))
+                        .send_empty();
+                    let deadline =
+                        std::time::Instant::now() + std::time::Duration::from_millis(300);
+                    while record.exists() && std::time::Instant::now() < deadline {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    if checking {
+                        assert!(!record.exists(), "fixture worker did not stop: {result:?}");
+                    }
+                });
             }
-            let result = agent
-                .post(format!("http://{address}/stop"))
-                .header("Authorization", format!("Bearer {secret}"))
-                .send_empty();
-            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
-            while record.exists() && std::time::Instant::now() < deadline {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            if !std::thread::panicking() {
-                assert!(
-                    result.is_ok() && !record.exists(),
-                    "fixture worker did not stop"
-                );
-            }
-        }
+        });
     }
 }
 

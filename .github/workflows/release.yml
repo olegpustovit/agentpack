@@ -8,7 +8,11 @@ on:
         description: Release work to run
         required: true
         type: choice
-        options: [ui-only, host-snapshot, native-qualification, rust-host-qualification, rust-release, codemode-windows, codemode-macos]
+        options: [ui-only, host-snapshot, native-qualification, rust-host-qualification, rust-release, windows-gateway-parity, codemode-windows, codemode-macos]
+      record_windows_parity:
+        description: Record Go reference responses in the Windows gateway parity job
+        type: boolean
+        default: false
       codemode_sha:
         description: Full owner-approved source commit SHA for codemode-macos
         type: string
@@ -265,6 +269,101 @@ jobs:
         with:
           name: rust-release-candidate
           path: .release-assets/rust-release/
+          if-no-files-found: error
+
+  windows-gateway-parity:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' &&
+      github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+      inputs.mode == 'windows-gateway-parity'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        if: inputs.record_windows_parity
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Record or replay the two Windows gateway parity scenarios
+        env:
+          RECORD_GO: ${{ inputs.record_windows_parity }}
+        shell: pwsh
+        run: |
+          $env:CARGO_HOME = Join-Path $env:USERPROFILE '.cargo'
+          $env:RUSTUP_HOME = Join-Path $env:USERPROFILE '.rustup'
+          if ($env:RECORD_GO -eq 'true') {
+            $env:GOCACHE = go env GOCACHE
+            $env:GOMODCACHE = go env GOMODCACHE
+          }
+          $env:AGENTPACK_TEST_HOME = Join-Path $env:RUNNER_TEMP 'ap-parity'
+          foreach ($name in 'HOME','USERPROFILE','APPDATA','LOCALAPPDATA','XDG_CONFIG_HOME','XDG_DATA_HOME',
+              'XDG_CACHE_HOME','XDG_STATE_HOME','XDG_RUNTIME_DIR','CODEX_HOME','CLAUDE_CONFIG_DIR',
+              'GROK_HOME','OPENCODE_DATA_DIR','AGENTPACK_HOME','AGENTPACK_STAGING_ROOT','TEMP','TMP') {
+            $path = Join-Path $env:AGENTPACK_TEST_HOME $name
+            New-Item -ItemType Directory -Force $path | Out-Null
+            Set-Item "Env:$name" $path
+          }
+          $env:AGENTPACK_ACTIVE_PROBES = '0'
+          $env:TS_SOCKET = Join-Path $env:AGENTPACK_TEST_HOME 'no-tailscale'
+          $env:GIT_CONFIG_GLOBAL = 'NUL'
+          $env:GIT_CONFIG_NOSYSTEM = '1'
+          Remove-Item Env:GH_TOKEN,Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
+          $env:AGENTPACK_RUST_DB = Join-Path $env:GITHUB_WORKSPACE 'rustlibs/target/debug/ap_db.dll'
+          Push-Location rustlibs
+          try {
+            if ($env:RECORD_GO -eq 'true') {
+              cargo build --locked -p ap-host -p ap_db
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            } else {
+              cargo build --locked -p ap_db
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              $build = cargo test --locked -p ap-host --test parity_replay --no-run --message-format=json
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              $replay = ($build | ConvertFrom-Json | Where-Object { $_.target.name -eq 'parity_replay' -and $_.executable }).executable
+              if (!$replay) { throw 'missing parity replay executable' }
+              $env:AGENTPACK_RUST_WINDOWS_SCHEDULER_SHIM = Join-Path $env:AGENTPACK_TEST_HOME 'powershell.exe'
+              rustc --edition 2021 host/tests/parity_replay/windows-scheduler-shim.rs -o $env:AGENTPACK_RUST_WINDOWS_SCHEDULER_SHIM
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          } finally { Pop-Location }
+          if ($env:RECORD_GO -eq 'true') {
+            $env:AGENTPACK_REQUIRE_DB_BOOTSTRAP = '1'
+            $env:AGENTPACK_RUST_HOST = Join-Path $env:GITHUB_WORKSPACE 'rustlibs/target/debug/ap-host.exe'
+            $env:AGENTPACK_RECORD_PARITY = Join-Path $env:GITHUB_WORKSPACE '.release-assets/windows-gateway-parity'
+            $env:AGENTPACK_GO_ENTRYPOINT = Join-Path $env:AGENTPACK_TEST_HOME 'agentpack-go.exe'
+            go build -tags agentpack_integration -o $env:AGENTPACK_GO_ENTRYPOINT ./cmd/agentpack
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            go test -count=1 -timeout=90s -v -run '^TestRustGateway(EntrypointWindows|TaskScheduler)GoParity$' ./integration
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            foreach ($file in 'TestRustGatewayEntrypointWindowsGoParity/entrypoint.json','TestRustGatewayTaskSchedulerGoParity/scheduler.json') {
+              if (!(Test-Path (Join-Path $env:AGENTPACK_RECORD_PARITY $file) -PathType Leaf)) { throw "missing recording $file" }
+            }
+          } else {
+            $env:AGENTPACK_PARITY_PYTHON = (Get-Command python.exe).Source
+            $env:AGENTPACK_REQUIRE_PARITY_REPLAY = '1'
+            $env:PATH = $env:AGENTPACK_TEST_HOME
+            if (Get-Command go.exe -ErrorAction SilentlyContinue) { throw 'Go is on the replay PATH' }
+            $cases = & $replay 'recorded_windows_gateway_' --list | ForEach-Object {
+              if ($_ -match '^(.+): test$') { $Matches[1] }
+            }
+            if ($cases.Count -ne 9) { throw 'expected nine Windows gateway replay cases' }
+            $failed = $false
+            foreach ($case in $cases) {
+              & $replay $case --exact --nocapture
+              if ($LASTEXITCODE -ne 0) { $failed = $true }
+            }
+            if ($failed) { exit 1 }
+          }
+      - uses: actions/upload-artifact@v4
+        if: always() && inputs.record_windows_parity
+        with:
+          name: windows-gateway-parity-recordings
+          path: .release-assets/windows-gateway-parity/
           if-no-files-found: error
 
   ui-only:

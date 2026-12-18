@@ -177,6 +177,11 @@ pub(super) fn stage_mode(
         super::mcp_stage::resolve_plugin_paths(pm, &mut servers, &lock, &selected, stage.definition, stage.root)?;
     }
     let mcp = crate::launch::mcp::bindings::apply(stage.agentpack, stage.state, servers, project_mcp)?;
+    if let Some(config) = authored.codex_config(&selected, ejected_files)? {
+        let root = overlay.join(crate::launch::staging::MODE_ARTIFACTS).join("codex");
+        fs::create_dir_all(&root).map_err(|error| super::io_error(&root, error))?;
+        crate::launch::files::write_private(&root.join("config.toml"), &config)?;
+    }
     let named = super::list_files(pm, &overlay)?.into_iter()
         .filter(|path| path.starts_with("commands") || path.starts_with("agents")
             || path.starts_with("skills") && path.components().count() == 3 && path.file_name().is_some_and(|name| name == "SKILL.md"))

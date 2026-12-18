@@ -1,0 +1,718 @@
+{
+  "http": {
+    "closed": [
+      {
+        "method": "POST",
+        "path": "/api/sessions/session-cancel-missing/conversation/prompt",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Idempotency-Key": "wp06-prompt-operation",
+          "Origin": "$ORIGIN",
+          "X-Agentpack-From": "{\"session\":\"session-spoof\",\"task\":\"t_abcdefgh12345678\"}"
+        },
+        "input": "{\"text\":\" first   prompt \"}",
+        "status": 200,
+        "headers": [
+          "application/json",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "{\"accepted\":true,\"queued\":\"wp06-prompt-operation\"}\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions/session-cancel-missing/conversation/prompt/images",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Idempotency-Key": "wp06-prompt-operation-images",
+          "Origin": "$ORIGIN",
+          "X-Agentpack-From": "{\"session\":\"session-spoof\",\"task\":\"t_abcdefgh12345678\"}"
+        },
+        "input": "{\"text\":\"look\",\"images\":[{\"sha\":\"bd54b02fae14b6b9ed73887ded339b8ef846fbcba0d4e5f9d95470ac23ade242\",\"name\":\"photo.png\"}]}",
+        "status": 200,
+        "headers": [
+          "application/json",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "{\"accepted\":true,\"queued\":\"wp06-prompt-operation-images\"}\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions/session-cancel-missing/conversation/message",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"kind\":\"reply\",\"task\":\"t_wp06reply1234567\",\"from_session\":\"session-sender\",\"operation\":\"wp06-starting-reply\",\"state\":\"completed\",\"text\":\"fixture reply\"}",
+        "status": 409,
+        "headers": [
+          "text/plain; charset=utf-8",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "the asking chat is stopped\n"
+        ]
+      }
+    ],
+    "live-blobs": [
+      {
+        "method": "GET",
+        "path": "/api/sessions/$SESSION/blobs/bd54b02fae14b6b9ed73887ded339b8ef846fbcba0d4e5f9d95470ac23ade242/held",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 200,
+        "headers": [
+          "application/json",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "{\"held\":false}\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions/$SESSION/conversation/blobs",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input_b64": "iVBORw0KGgpmaXh0dXJl",
+        "status": 200,
+        "headers": [
+          "application/json",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "{\"mime\":\"image/png\",\"sha\":\"bd54b02fae14b6b9ed73887ded339b8ef846fbcba0d4e5f9d95470ac23ade242\"}\n"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/api/sessions/$SESSION/blobs/bd54b02fae14b6b9ed73887ded339b8ef846fbcba0d4e5f9d95470ac23ade242/held",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 200,
+        "headers": [
+          "application/json",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "{\"held\":true}\n"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/api/sessions/$SESSION/blobs/bd54b02fae14b6b9ed73887ded339b8ef846fbcba0d4e5f9d95470ac23ade242",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 200,
+        "headers": [
+          "image/png",
+          "sandbox",
+          "inline"
+        ],
+        "body": null,
+        "body_b64": "iVBORw0KGgpmaXh0dXJl"
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions/$SESSION/conversation/blobs",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "\u003c!doctype html\u003e\n\u003chtml\u003e\u003c!-- comment --\u003e\u003chead title='\u003e'\u003e\u003ctitle\u003edemo\u003c/title\u003e",
+        "status": 200,
+        "headers": [
+          "application/json",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "{\"mime\":\"text/plain\",\"sha\":\"4d16076d361b141820d409192469423645b95a29e59197af2094bbf0c26f92ef\"}\n"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/api/sessions/$SESSION/blobs/4d16076d361b141820d409192469423645b95a29e59197af2094bbf0c26f92ef?view=html",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 200,
+        "headers": [
+          "text/html; charset=utf-8",
+          "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
+          "inline"
+        ],
+        "body": [
+          "\u003c!doctype html\u003e\n\u003chtml\u003e\u003c!-- comment --\u003e\u003chead title='\u003e'\u003e\u003cscript\u003e(() =\u003e {\n  const send = (method, params, id) =\u003e {\n    if (parent !== window) parent.postMessage({ jsonrpc: \"2.0\", method, params, ...(id === undefined ? {} : { id }) }, \"*\");\n  };\n  addEventListener(\"message\", ({ source, data }) =\u003e {\n    if (parent === window || source !== parent || data?.jsonrpc !== \"2.0\" || data.method !== \"ui/notifications/host-context-changed\") return;\n    const { theme, styles } = data.params ?? {};\n    if (theme !== \"light\" \u0026\u0026 theme !== \"dark\") return;\n    const style = document.documentElement.style;\n    style.colorScheme = theme;\n    for (const [name, value] of Object.entries(styles?.variables ?? {})) {\n      if (name.startsWith(\"--\") \u0026\u0026 typeof value === \"string\") style.setProperty(name, value);\n    }\n  });\n\n  addEventListener(\"DOMContentLoaded\", () =\u003e {\n    const body = document.body;\n    if (!body) return;\n    new ResizeObserver(() =\u003e {\n      const rect = body.getBoundingClientRect();\n      const height = rect.bottom + scrollY + (parseFloat(getComputedStyle(body).marginBottom) || 0);\n      if (height \u003e 0) send(\"ui/notifications/size-changed\", { height });\n    }).observe(body, { box: \"border-box\" });\n  }, { once: true });\n\n  addEventListener(\"keydown\", (event) =\u003e {\n    if (event.isTrusted \u0026\u0026 event.key === \"Escape\" \u0026\u0026 !event.defaultPrevented \u0026\u0026 !event.isComposing \u0026\u0026 !document.querySelector(\":modal\")) {\n      send(\"agentpack/close-render\");\n    }\n  });\n\n  let linkID = 0;\n  const openLink = (event) =\u003e {\n    if (event.button \u003e 1) return;\n    const anchor = event.composedPath().find(node =\u003e node instanceof Element \u0026\u0026 node.matches(\"a[href], area[href]\"));\n    if (!anchor) return;\n    let url;\n    try { url = new URL(anchor.getAttribute(\"href\"), location.href); } catch { event.preventDefault(); return; }\n    if (url?.href.includes(\"#\") \u0026\u0026 url.href.split(\"#\")[0] === location.href.split(\"#\")[0]) return;\n    event.preventDefault();\n    if (event.isTrusted \u0026\u0026 (url?.protocol === \"https:\" || url?.protocol === \"http:\")) {\n      send(\"ui/open-link\", { url: url.href }, ++linkID);\n    }\n  };\n  addEventListener(\"click\", openLink, true);\n  addEventListener(\"auxclick\", openLink, true);\n})();\n\u003c/script\u003e\u003ctitle\u003edemo\u003c/title\u003e"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/api/sessions/$SESSION/blobs/bd54b02fae14b6b9ed73887ded339b8ef846fbcba0d4e5f9d95470ac23ade242?view=html",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 415,
+        "headers": [
+          "text/plain; charset=utf-8",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "invalid HTML blob\n"
+        ]
+      }
+    ],
+    "live-controls": [
+      {
+        "method": "PATCH",
+        "path": "/api/sessions/$SESSION/conversation/queue/unknown",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"text\":\"edit\"}",
+        "status": 404,
+        "headers": [
+          "text/plain; charset=utf-8",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "prompt is not queued\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions/$SESSION/conversation/queue/unknown/steer",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 404,
+        "headers": [
+          "text/plain; charset=utf-8",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "prompt is not queued\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions/$SESSION/conversation/config",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{}",
+        "status": 400,
+        "headers": [
+          "text/plain; charset=utf-8",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "valid key and value are required\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions/$SESSION/conversation/message",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{}",
+        "status": 400,
+        "headers": [
+          "text/plain; charset=utf-8",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "invalid message\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions/$SESSION/conversation/message",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"kind\":\"status\",\"task\":\"t_abcdefgh12345678\",\"from_session\":\"session-sender\"}",
+        "status": 200,
+        "headers": [
+          "application/json",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "{\"accepted\":true}"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions/$SESSION/conversation/message",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"kind\":\"cancel\",\"task\":\"t_abcdefgh12345678\",\"from_session\":\"session-sender\"}",
+        "status": 410,
+        "headers": [
+          "text/plain; charset=utf-8",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "task not found\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions/$SESSION/conversation/revert",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{}",
+        "status": 409,
+        "headers": [
+          "text/plain; charset=utf-8",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "session has no working directory\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions/$SESSION/conversation/goal",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{}",
+        "status": 400,
+        "headers": [
+          "text/plain; charset=utf-8",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "objective is required\n"
+        ]
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/sessions/$SESSION/conversation/goal",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"action\":\"pause\"}",
+        "status": 404,
+        "headers": [
+          "text/plain; charset=utf-8",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "no goal is set\n"
+        ]
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/sessions/$SESSION/conversation/goal",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 404,
+        "headers": [
+          "text/plain; charset=utf-8",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "no goal is set\n"
+        ]
+      }
+    ],
+    "live-file": [
+      {
+        "method": "GET",
+        "path": "/api/sessions/$SESSION/conversation?stream=1\u0026since=4",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 200,
+        "headers": [
+          "text/event-stream",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "id: 5"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/api/sessions/$SESSION/conversation/file?path=$QUERYROOT%2Fchat.md",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 200,
+        "headers": [
+          "text/plain; charset=utf-8",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "fixture file"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/api/sessions/$SESSION/conversation/file?path=$QUERYROOT%2Fchat.md",
+        "request": {
+          "Cookie": "agentpack_session=member",
+          "Origin": "$ORIGIN"
+        },
+        "status": 403,
+        "headers": [
+          "text/plain; charset=utf-8",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "Only the gateway owner can open files from a chat.\n"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/api/sessions/$SESSION/conversation/file?path=$QUERYROOT%2F.hidden.md",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 404,
+        "headers": [
+          "text/plain; charset=utf-8",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "The file is unavailable on the chat’s machine. It may have moved or been removed.\n"
+        ]
+      }
+    ],
+    "starting": [
+      {
+        "method": "GET",
+        "path": "/api/sessions/session-cancel-missing/blobs/bd54b02fae14b6b9ed73887ded339b8ef846fbcba0d4e5f9d95470ac23ade242",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 200,
+        "headers": [
+          "image/png",
+          "sandbox",
+          "inline"
+        ],
+        "body": null,
+        "body_b64": "iVBORw0KGgpmaXh0dXJl"
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions/session-cancel-missing/conversation/config",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"key\":\"model\",\"value\":\"one\"}",
+        "status": 200,
+        "headers": [
+          "application/json",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "{\"accepted\":true}\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions/session-cancel-missing/conversation/prompt",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Idempotency-Key": "wp06-prompt-operation",
+          "Origin": "$ORIGIN",
+          "X-Agentpack-From": "{\"session\":\"session-spoof\",\"task\":\"t_abcdefgh12345678\"}"
+        },
+        "input": "{\"text\":\" first   prompt \"}",
+        "status": 200,
+        "headers": [
+          "application/json",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "{\"accepted\":true,\"queued\":\"wp06-prompt-operation\"}\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions/session-cancel-missing/conversation/prompt",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Idempotency-Key": "wp06-prompt-operation",
+          "Origin": "$ORIGIN",
+          "X-Agentpack-From": "{\"session\":\"session-spoof\",\"task\":\"t_abcdefgh12345678\"}"
+        },
+        "input": "{\"text\":\" first   prompt \"}",
+        "status": 200,
+        "headers": [
+          "application/json",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "{\"accepted\":true,\"queued\":\"wp06-prompt-operation\"}\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions/session-cancel-missing/conversation/prompt/images",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Idempotency-Key": "wp06-prompt-operation-images",
+          "Origin": "$ORIGIN",
+          "X-Agentpack-From": "{\"session\":\"session-spoof\",\"task\":\"t_abcdefgh12345678\"}"
+        },
+        "input": "{\"text\":\"look\",\"images\":[{\"sha\":\"bd54b02fae14b6b9ed73887ded339b8ef846fbcba0d4e5f9d95470ac23ade242\",\"name\":\"photo.png\"}]}",
+        "status": 200,
+        "headers": [
+          "application/json",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "{\"accepted\":true,\"queued\":\"wp06-prompt-operation-images\"}\n"
+        ]
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/sessions/session-cancel-missing/conversation/queue/wp06-prompt-operation",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 404,
+        "headers": [
+          "text/plain; charset=utf-8",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "session unavailable\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions/session-cancel-missing/conversation/message",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"kind\":\"ask\",\"task\":\"t_abcdefgh12345678\",\"from_session\":\"session-sender\",\"operation\":\"wp06-starting-task\",\"text\":\"fixture ask\"}",
+        "status": 200,
+        "headers": [
+          "application/json",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "{\"accepted\":true}"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions/session-cancel-missing/conversation/message",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"kind\":\"ask\",\"task\":\"t_abcdefgh12345678\",\"from_session\":\"session-sender\",\"operation\":\"wp06-starting-task\",\"text\":\"fixture ask\"}",
+        "status": 200,
+        "headers": [
+          "application/json",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "{\"accepted\":true}"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions/session-cancel-missing/conversation/message",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"kind\":\"cancel\",\"task\":\"t_abcdefgh12345678\",\"from_session\":\"session-sender\"}",
+        "status": 200,
+        "headers": [
+          "application/json",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "{\"accepted\":true}"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions/session-cancel-missing/conversation/message",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"kind\":\"cancel\",\"task\":\"t_abcdefgh12345678\",\"from_session\":\"session-sender\"}",
+        "status": 409,
+        "headers": [
+          "text/plain; charset=utf-8",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "task already ended\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions/session-cancel-missing/conversation/message",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"kind\":\"reply\",\"task\":\"t_wp06reply1234567\",\"from_session\":\"session-sender\",\"operation\":\"wp06-starting-reply\",\"state\":\"completed\",\"text\":\"fixture reply\"}",
+        "status": 410,
+        "headers": [
+          "text/plain; charset=utf-8",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "task not found\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions/session-cancel-missing/conversation/message",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"kind\":\"status\",\"task\":\"t_wp06reply1234567\",\"from_session\":\"session-sender\",\"text\":\"running\"}",
+        "status": 200,
+        "headers": [
+          "application/json",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "{\"accepted\":true}"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions/session-cancel-missing/conversation/message",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"kind\":\"reply\",\"task\":\"t_wp06reply1234567\",\"from_session\":\"session-sender\",\"operation\":\"wp06-starting-reply\",\"state\":\"completed\",\"text\":\"fixture reply\"}",
+        "status": 200,
+        "headers": [
+          "application/json",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "{\"accepted\":true}"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions/session-cancel-missing/conversation/message",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"kind\":\"reply\",\"task\":\"t_wp06reply1234567\",\"from_session\":\"session-sender\",\"operation\":\"wp06-starting-reply\",\"state\":\"completed\",\"text\":\"fixture reply\"}",
+        "status": 200,
+        "headers": [
+          "application/json",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+          ""
+        ],
+        "body": [
+          "{\"accepted\":true}"
+        ]
+      }
+    ]
+  },
+  "proofs": {
+    "closed": 1,
+    "replies": 1,
+    "shared_blob": {
+      "data": "iVBORw0KGgpmaXh0dXJl",
+      "digest": "bd54b02fae14b6b9ed73887ded339b8ef846fbcba0d4e5f9d95470ac23ade242"
+    },
+    "starting": [
+      "first prompt",
+      5,
+      "one",
+      0,
+      1
+    ]
+  },
+  "sql": [
+    "INSERT INTO sessions(id,node_id,name,directory,folder_id,harness,mode,transport,started_by,state,conversation_state,account_private,archived_at) VALUES ('session-cancel-alias','fixture-cancel-node','','','','','','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}','{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0}','',0,0)",
+    "INSERT INTO sessions(id,node_id,name,directory,folder_id,harness,mode,transport,started_by,state,conversation_state,account_private,archived_at) VALUES ('session-cancel-archived','fixture-cancel-node','','','','','','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}','{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0}','',0,1)",
+    "INSERT INTO sessions(id,node_id,name,directory,folder_id,harness,mode,transport,started_by,state,conversation_state,account_private,archived_at) VALUES ('session-cancel-fixture','fixture-cancel-node','','','','','','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}','{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0}','',0,0)",
+    "INSERT INTO sessions(id,node_id,name,directory,folder_id,harness,mode,transport,started_by,state,conversation_state,account_private,archived_at) VALUES ('session-cancel-missing','fixture-cancel-node','','','','','','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}','{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0}','',0,0)",
+    "INSERT INTO sessions(id,node_id,name,directory,folder_id,harness,mode,transport,started_by,state,conversation_state,account_private,archived_at) VALUES ('session-cancel-private','fixture-cancel-node','','','','','','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}','{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0}','',1,0)",
+    "INSERT INTO sessions(id,node_id,name,directory,folder_id,harness,mode,transport,started_by,state,conversation_state,account_private,archived_at) VALUES ('session-cancel-redirect','fixture-cancel-node','','','','','','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}','{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0}','',0,0)",
+    "INSERT INTO sessions(id,node_id,name,directory,folder_id,harness,mode,transport,started_by,state,conversation_state,account_private,archived_at) VALUES ('session-cancel-remote','foreign-fixture','','','','','','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}','{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0}','',0,0)",
+    "INSERT INTO sessions(id,node_id,name,directory,folder_id,harness,mode,transport,started_by,state,conversation_state,account_private,archived_at) VALUES ('session-cancel-wrong-record','fixture-cancel-node','','','','','','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}','{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0}','',0,0)"
+  ]
+}

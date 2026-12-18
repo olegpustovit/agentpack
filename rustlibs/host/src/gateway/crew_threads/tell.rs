@@ -165,7 +165,7 @@ pub(in crate::gateway) fn mcp_tell(
             None => write::new_agent_thread(db, &account, title.into(), id)?,
         };
         let stored_actor =
-            json!({"kind":"mcp","account":true,"incarnation":actor.incarnation,"user":actor.email});
+            json!({"kind":actor.kind,"account":true,"incarnation":actor.incarnation,"user":actor.email});
         write::mutate(db, &[b"INSERT INTO crew_tell_posts(op_id,chat_id,thread_id,agent_id,actor,text) VALUES(?,?,?,?,?,?) ON CONFLICT(op_id) DO NOTHING",
             &text_param(&op), &text_param(chat), &text_param(&thread), &text_param(id), &write::json_param(&stored_actor)?, &text_param(&message)])?;
         Ok((op, name.clone()))

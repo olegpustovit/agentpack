@@ -1,0 +1,68 @@
+[
+  {
+    "calls": [
+      "register",
+      "start",
+      "launch",
+      "disable",
+      "register",
+      "start",
+      "launch",
+      "disable",
+      "register",
+      "start",
+      "launch",
+      "unregister"
+    ],
+    "steps": [
+      {
+        "action": "install",
+        "error": "Windows Task Scheduler unavailable",
+        "exit_code": 1,
+        "output": "ERROR  \n          \n  Windows Task Scheduler unavailable; run gateway start for a detached gateway."
+      },
+      {
+        "action": "install",
+        "error": "",
+        "exit_code": 0,
+        "output": "Gateway starts at login (ap gateway stop to turn off)\nUNCLAIMED: open $ORIGIN now"
+      },
+      {
+        "action": "stop",
+        "error": "",
+        "exit_code": 0,
+        "output": "Gateway service stop complete. Existing CLI sessions keep running."
+      },
+      {
+        "action": "install",
+        "error": "",
+        "exit_code": 0,
+        "output": "Gateway starts at login (ap gateway stop to turn off)\nUNCLAIMED: open $ORIGIN now"
+      },
+      {
+        "action": "stop",
+        "error": "",
+        "exit_code": 0,
+        "output": "Gateway service stop complete. Existing CLI sessions keep running."
+      },
+      {
+        "action": "start",
+        "error": "",
+        "exit_code": 0,
+        "output": "Gateway starts at login (ap gateway stop to turn off)\nUNCLAIMED: open $ORIGIN now"
+      },
+      {
+        "action": "uninstall",
+        "error": "",
+        "exit_code": 0,
+        "output": "Gateway service uninstall complete. Existing CLI sessions keep running."
+      },
+      {
+        "action": "uninstall",
+        "error": "",
+        "exit_code": 0,
+        "output": "Gateway service uninstall complete. Existing CLI sessions keep running."
+      }
+    ]
+  }
+]

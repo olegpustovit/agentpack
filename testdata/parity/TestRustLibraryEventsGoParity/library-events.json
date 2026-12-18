@@ -1,0 +1,13 @@
+{
+  "baseline": {
+    "topic": "library",
+    "node": ""
+  },
+  "changed": {
+    "topic": "library",
+    "node": ""
+  },
+  "sql": [
+    "INSERT INTO registry_objects(digest,body) VALUES ('feb34f5c207127125594dfa4b91120b7a489bc05e96ff14e3b78a13280112227','{\"id\":\"\",\"schema\":1,\"module\":\"github.com/fixture/events\",\"commit\":\"123\",\"kind\":\"skill\",\"url\":\"\",\"owner\":\"\",\"repo\":\"\",\"cache_key\":\"fixture-events\"}')"
+  ]
+}

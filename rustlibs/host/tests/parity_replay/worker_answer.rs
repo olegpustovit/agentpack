@@ -1,16 +1,13 @@
+use super::{assert_worker_reply, mock_worker_record, send_worker_reply};
 use crate::{
     db::sql,
     fixture, fs,
-    http::{gateway_state, serve, HttpObservation, HttpReply},
-    json, Deserialize, Duration, Replay,
+    http::{gateway_state, serve, HttpObservation},
+    Deserialize, Duration, Replay,
 };
 use serde_json::Value;
-use std::{
-    collections::BTreeMap,
-    os::unix::fs::{DirBuilderExt, PermissionsExt},
-    sync::mpsc,
-};
-use tiny_http::{Header, Request, Response, Server};
+use std::{collections::BTreeMap, sync::mpsc};
+use tiny_http::{Response, Server};
 
 #[derive(Deserialize)]
 struct Answers {
@@ -20,26 +17,6 @@ struct Answers {
     after: Vec<HttpObservation>,
     worker: Vec<HttpObservation>,
     result_counts: BTreeMap<String, usize>,
-}
-
-fn assert_reply(step: &HttpObservation, reply: &HttpReply) {
-    assert_eq!(reply.status, step.status, "{} {}", step.method, step.path);
-    assert_eq!([reply.header("Content-Type")].as_slice(), step.headers);
-    assert_eq!(
-        std::str::from_utf8(&reply.body).unwrap(),
-        step.body.as_ref().unwrap()[0]
-    );
-}
-
-fn respond(req: Request, step: &HttpObservation) {
-    let mut reply = Response::from_data(step.body.as_ref().unwrap()[0].as_bytes().to_vec())
-        .with_status_code(step.status);
-    let content_type = &step.headers[0];
-    if !content_type.is_empty() {
-        reply =
-            reply.with_header(Header::from_bytes("Content-Type", content_type.as_str()).unwrap());
-    }
-    req.respond(reply).unwrap();
 }
 
 fn replay_worker_answers(rejections: bool) {
@@ -58,15 +35,13 @@ fn replay_worker_answers(rejections: bool) {
     let fake = Server::http("127.0.0.1:0").unwrap();
     let secret = "f".repeat(64);
     for id in ["session-cancel-fixture", "session-cancel-remote"] {
-        let dir = replay.home.join("network/sessions").join(id);
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .recursive(true)
-            .create(&dir)
-            .unwrap();
-        let record = dir.join("worker.json");
-        fs::write(&record, json!({"id":id,"address":fake.server_addr().to_string(),"secret":secret,"pid":std::process::id()}).to_string()).unwrap();
-        fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).unwrap();
+        mock_worker_record(
+            &replay.home,
+            id,
+            id,
+            fake.server_addr().to_ip().unwrap(),
+            &secret,
+        );
     }
     let mut command = replay.command();
     command.args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
@@ -110,7 +85,7 @@ fn replay_worker_answers(rejections: bool) {
             while let Err(mpsc::TryRecvError::Empty) = closed.try_recv() {
                 if pending.is_some() && proceed.try_recv().is_ok() {
                     let (req, expected) = pending.take().unwrap();
-                    respond(req, expected);
+                    send_worker_reply(req, expected);
                 }
                 let Some(mut req) = fake.recv_timeout(Duration::from_millis(5)).unwrap() else {
                     continue;
@@ -149,7 +124,7 @@ fn replay_worker_answers(rejections: bool) {
                     assert!(pending.replace((req, expected)).is_none());
                     entered.send(()).unwrap();
                 } else {
-                    respond(req, expected);
+                    send_worker_reply(req, expected);
                 }
             }
             assert!(
@@ -160,7 +135,7 @@ fn replay_worker_answers(rejections: bool) {
         });
         // Disconnect the fixture listener before joining the scoped thread on unwind.
         let stop = stop;
-        let call = |step: &HttpObservation| assert_reply(step, &step.request(address));
+        let call = |step: &HttpObservation| assert_worker_reply(step, &step.request(address));
         if rejections {
             for step in &test.before {
                 call(step);
@@ -177,7 +152,7 @@ fn replay_worker_answers(rejections: bool) {
             if let Err(failure) = result {
                 std::panic::resume_unwind(failure);
             }
-            assert_reply(winner, &won.join().unwrap());
+            assert_worker_reply(winner, &won.join().unwrap());
             for step in test.race[3..].iter().chain(&test.after) {
                 call(step);
             }

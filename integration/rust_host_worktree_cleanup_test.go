@@ -1,10 +1,12 @@
 package integration
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -35,6 +37,12 @@ func TestRustWorktreeCleanupGoParity(t *testing.T) {
 	binary := installBrowserParity(t, root, host, db)
 	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{}}
 	t.Cleanup(client.CloseIdleConnections)
+	type parked struct {
+		Tracked, Untracked string
+		DirtyBranch        bool
+		Removed            [2]bool
+	}
+	const base, edited, saved = "base", "edited", "saved"
 	for _, lane := range []string{"Go", "Rust"} {
 		t.Run(lane, func(t *testing.T) {
 			check := func(err error) {
@@ -63,38 +71,73 @@ func TestRustWorktreeCleanupGoParity(t *testing.T) {
 			check(store.Close())
 			check(os.MkdirAll(main, 0700))
 			git(main, "init", "-q", "-b", "main")
-			check(os.WriteFile(filepath.Join(main, "tracked"), []byte("base"), 0600))
+			check(os.WriteFile(filepath.Join(main, "tracked"), []byte(base), 0600))
 			git(main, "add", "tracked")
 			git(main, "commit", "-qm", "base")
 			sum := sha256.Sum256([]byte(git(main, "rev-parse", "--show-toplevel")))
 			parent := filepath.Join(workspace, "worktrees", hex.EncodeToString(sum[:8]))
+			recording := lane == "Go" && goParityFixtureDir(t) != ""
+			capture := func() map[string][]byte {
+				t.Helper()
+				files := make(map[string][]byte)
+				check(filepath.WalkDir(workspace, func(path string, entry os.DirEntry, err error) error {
+					if err != nil {
+						return err
+					}
+					if entry.IsDir() {
+						if entry.Name() == "logs" || entry.Name() == "hooks" {
+							return filepath.SkipDir
+						}
+						return nil
+					}
+					relative, err := filepath.Rel(workspace, path)
+					if err != nil {
+						return err
+					}
+					data, err := os.ReadFile(path)
+					if err != nil {
+						return err
+					}
+					key := strings.ReplaceAll(relative, filepath.Base(parent), "$PROJECT")
+					data = bytes.ReplaceAll(data, []byte(parent), []byte("$WORKSPACE/worktrees/$PROJECT"))
+					files[key] = bytes.ReplaceAll(data, []byte(workspace), []byte("$WORKSPACE"))
+					return nil
+				}))
+				return files
+			}
 			trees := func(prefix string) (dirty, clean string) {
 				t.Helper()
 				dirty, clean = filepath.Join(parent, prefix+"-dirty"), filepath.Join(parent, prefix+"-clean")
 				git(main, "worktree", "add", "-qb", "ap/"+filepath.Base(dirty), dirty)
 				git(main, "worktree", "add", "-qb", "ap/"+filepath.Base(clean), clean)
-				for name, content := range map[string]string{"tracked": "edited", "untracked": "saved"} {
+				for name, content := range map[string]string{"tracked": edited, "untracked": saved} {
 					check(os.WriteFile(filepath.Join(dirty, name), []byte(content), 0600))
 				}
 				return dirty, clean
 			}
-			verify := func(dirty, clean string) {
+			verify := func(dirty, clean string) parked {
 				t.Helper()
-				for _, dir := range []string{dirty, clean} {
+				var state parked
+				for i, dir := range []string{dirty, clean} {
 					if _, err := os.Stat(dir); !os.IsNotExist(err) {
 						t.Fatalf("%s still present: %v", dir, err)
 					}
+					state.Removed[i] = true
 				}
 				ref := "refs/agentpack/park/" + filepath.Base(dirty)
-				if got := git(main, "show", ref+":tracked"); got != "edited" {
-					t.Fatalf("tracked snapshot = %q", got)
+				state.Tracked = git(main, "show", ref+":tracked")
+				state.Untracked = git(main, "show", ref+":untracked")
+				if state.Tracked != edited || state.Untracked != saved {
+					t.Fatalf("parked snapshot = %+v", state)
 				}
-				if got := git(main, "show", ref+":untracked"); got != "saved" {
-					t.Fatalf("untracked snapshot = %q", got)
-				}
-				git(main, "rev-parse", "--verify", "refs/heads/ap/"+filepath.Base(dirty))
+				state.DirtyBranch = git(main, "rev-parse", "--verify", "refs/heads/ap/"+filepath.Base(dirty)) != ""
+				return state
 			}
 			dirty, clean := trees("startup")
+			var startupFiles, manualFiles map[string][]byte
+			if recording {
+				startupFiles = capture()
+			}
 			old := time.Now().Add(-8 * 24 * time.Hour)
 			check(os.Chtimes(dirty, old, old))
 			check(os.Chtimes(clean, old, old))
@@ -127,7 +170,7 @@ func TestRustWorktreeCleanupGoParity(t *testing.T) {
 				}
 				time.Sleep(20 * time.Millisecond)
 			}
-			verify(dirty, clean)
+			startup := verify(dirty, clean)
 			origin := "http://" + record.Address
 			call := func(method, path, body string) *http.Response {
 				t.Helper()
@@ -143,8 +186,21 @@ func TestRustWorktreeCleanupGoParity(t *testing.T) {
 				}
 				return response
 			}
-			call("PUT", "/api/worktrees/settings", "{\"clean_after\":\"never\"}").Body.Close()
+			const setting = "{\"clean_after\":\"never\"}"
+			settings := call("PUT", "/api/worktrees/settings", setting)
+			settingsBody, err := io.ReadAll(settings.Body)
+			settings.Body.Close()
+			check(err)
 			dirty, clean = trees("manual")
+			if recording {
+				manualFiles = capture()
+			}
+			var markers int64
+			for _, tree := range []string{dirty, clean} {
+				info, err := os.Stat(filepath.Join(tree, ".git"))
+				check(err)
+				markers += info.Size()
+			}
 			response := call("POST", "/api/worktrees/clean", "")
 			defer response.Body.Close()
 			var result struct {
@@ -155,7 +211,17 @@ func TestRustWorktreeCleanupGoParity(t *testing.T) {
 			if result.Parked != 1 || result.Removed != 1 || result.Freed < 11 {
 				t.Fatalf("clean returned %+v", result)
 			}
-			verify(dirty, clean)
+			manual := verify(dirty, clean)
+			if recording {
+				recordGoParity(t, "cleanup.json", map[string]any{
+					"startup_files": startupFiles, "manual_files": manualFiles, "startup": startup, "manual": manual,
+					"settings": goParityHTTP{Method: "PUT", Path: "/api/worktrees/settings", Input: setting, Status: settings.StatusCode,
+						Headers: []string{settings.Header.Get("Content-Type")}, Body: []string{strings.ReplaceAll(string(settingsBody), home, "$HOME")}},
+					"clean": goParityHTTP{Method: "POST", Path: "/api/worktrees/clean", Status: response.StatusCode,
+						Headers: []string{response.Header.Get("Content-Type")}},
+					"parked": result.Parked, "removed": result.Removed, "file_bytes": [2]int64{int64(len(edited) + len(saved)), result.Freed - markers - int64(len(edited)+len(saved))},
+				})
+			}
 		})
 	}
 }

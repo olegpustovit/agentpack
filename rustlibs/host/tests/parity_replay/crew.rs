@@ -8,32 +8,43 @@ use base64::prelude::*;
 
 #[path = "crew_build.rs"]
 mod build;
+#[path = "crew_tell_wake.rs"]
+mod tell_wake;
+#[path = "crew_turn.rs"]
+mod turn;
+
+#[path = "crew_archive.rs"]
+mod archive;
+#[cfg(unix)]
+#[path = "crew_tools.rs"]
+mod tools;
+
+#[derive(Deserialize)]
+struct CrewSeed {
+    node: String,
+    sql: Vec<String>,
+    #[serde(default)]
+    normalize: Vec<String>,
+    #[serde(default)]
+    libraries: Vec<String>,
+    #[serde(default)]
+    state: Vec<CrewState>,
+    #[serde(default)]
+    startup: bool,
+    #[serde(default)]
+    tools: Option<String>,
+    #[serde(default)]
+    preview: bool,
+}
+#[derive(Deserialize)]
+struct CrewState {
+    query: String,
+    want: serde_json::Value,
+    #[serde(default)]
+    after_http: usize,
+}
 
 fn replay_crew(name: &str, steps: Option<std::ops::Range<usize>>) {
-    #[derive(Deserialize)]
-    struct CrewSeed {
-        node: String,
-        sql: Vec<String>,
-        #[serde(default)]
-        normalize: Vec<String>,
-        #[serde(default)]
-        libraries: Vec<String>,
-        #[serde(default)]
-        state: Vec<CrewState>,
-        #[serde(default)]
-        startup: bool,
-        #[serde(default)]
-        tools: Option<String>,
-        #[serde(default)]
-        preview: bool,
-    }
-    #[derive(Deserialize)]
-    struct CrewState {
-        query: String,
-        want: serde_json::Value,
-        #[serde(default)]
-        after_http: usize,
-    }
     let resolve_query = |query: &str, ids: &std::collections::BTreeMap<String, String>| {
         let mut query = query.to_owned();
         for (id, alias) in ids {
@@ -94,6 +105,7 @@ fn replay_crew(name: &str, steps: Option<std::ops::Range<usize>>) {
         command.args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
     }
     command.env("AGENTPACK_TEST_CREW_POLL", "50ms");
+    let peer = (name == tell_wake::SCENARIO).then(|| tell_wake::Peer::start(&mut command));
     let (server, address) = serve(command);
     let node: serde_json::Value = if seed.preview {
         serde_json::Value::Null
@@ -193,6 +205,11 @@ fn replay_crew(name: &str, steps: Option<std::ops::Range<usize>>) {
         }
         if !observation.before_sql.is_empty() {
             sql(&mut writer, &observation.before_sql);
+        }
+        if let Some(peer) = &peer {
+            if observation.path == "/api/crew/wakes/retry/run" {
+                peer.reconnect();
+            }
         }
         let label = format!("{} {}", observation.method, observation.path);
         if !observation.race_statuses.is_empty() {
@@ -308,7 +325,9 @@ fn replay_crew(name: &str, steps: Option<std::ops::Range<usize>>) {
                 if got == step.want {
                     break;
                 }
-                if !seed.startup || replay.started.elapsed() >= Duration::from_millis(1700) {
+                if (!seed.startup && peer.is_none())
+                    || replay.started.elapsed() >= Duration::from_millis(1700)
+                {
                     if seed.startup {
                         eprintln!("startup state: {}", db_value(&mut reader, "SELECT json_array((SELECT node_id FROM local_node),(SELECT json_group_array(json_array(id,json(runtime))) FROM crew_wakes),(SELECT json_group_array(node_id) FROM registry_peers),(SELECT json_group_array(title) FROM issues))"));
                     }
@@ -319,6 +338,9 @@ fn replay_crew(name: &str, steps: Option<std::ops::Range<usize>>) {
         }
     }
     drop(server);
+    if let Some(peer) = peer {
+        peer.finish();
+    }
     replay.check_budget(name);
 }
 

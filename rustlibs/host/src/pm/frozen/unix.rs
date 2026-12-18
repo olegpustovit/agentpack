@@ -376,6 +376,13 @@ fn render_packages(
                 language_servers.write(&lsp_roots, project, root, &[(target, stage.clone())])?;
             },
         }
+        if target == Some("codex") {
+            let authored = authored::Authored::read(pm, workspace)?;
+            if let Some(config) = authored.codex_config(&effective, &Default::default())? {
+                crate::launch::files::write_private(&stage.join("config.toml"), &config)?;
+            }
+            authored.validate(pm, workspace)?;
+        }
         if let Some(root) = launch_root {
             let authored = authored::mcp(workspace)?;
             let mut servers = mcp_stage::finish(servers, authored.as_ref(), manifest.as_ref(), &effective);
