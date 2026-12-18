@@ -1,12 +1,16 @@
 # Agentpack for macOS
 
-The desktop shell targets macOS 13 or later. Run `macos/build-shell.sh OUTPUT` with an Xcode toolchain that provides Swift 6 to build the universal native executable. Package it with the universal Go CLI and its embedded web assets using this layout.
+The desktop shell targets macOS 13 or later. Run `macos/build-shell.sh OUTPUT` with an Xcode toolchain that provides Swift 6 to build the universal native executable. Package it with the universal Rust host, pinned libraries, and standalone UI.
 
 ```text
 Agentpack.app/Contents/
   Info.plist
   MacOS/Agentpack
   MacOS/ap
+  MacOS/agentpack-libs/<library>/<version>/<library>.dylib
+  MacOS/release-manifest.json
+  MacOS/ui.current
+  MacOS/ui/<hash>/
   Library/LaunchAgents/space.microapps.agentpack.desktop.gateway.plist
 ```
 

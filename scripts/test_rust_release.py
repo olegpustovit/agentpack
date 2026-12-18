@@ -61,6 +61,12 @@ class RustReleaseTest(unittest.TestCase):
                 qualifier['validate_archive'](archive, target, self.pins)
                 archive.replace(output / archive.name)
         builder['write_release_assets'](output, '1.2.3', release['TARGETS'])
+        cask = builder['homebrew_cask'](output, '1.2.3', 'example/agentpack')
+        for target in ('darwin/amd64', 'darwin/arm64', 'linux/amd64', 'linux/arm64'):
+            archive = qualifier['archive_path'](output, target, '1.2.3')
+            self.assertIn(release['digest'](archive), cask)
+            self.assertIn(archive.name.replace('1.2.3', '#{version}'), cask)
+        self.assertIn('  binary "ap"', cask)
         lines = (output / 'checksums.txt').read_text(encoding='ascii').splitlines()
         self.assertEqual(len(lines), 5)
         for target in release['TARGETS']:

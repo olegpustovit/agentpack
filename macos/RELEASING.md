@@ -20,10 +20,10 @@ Sparkle's signing key is backed by the local Keychain account `space.microapps.a
 
 ## Build and verify locally
 
-On a Mac with Xcode, use a staged GoReleaser build containing both macOS CLI archives and `metadata.json` under `dist/`. Build and smoke-test the installer image.
+On a Mac with Xcode, put the two qualified Rust macOS archives for one version in `dist/`. Build and smoke-test the disk image with their version.
 
 ```sh
-version=$(jq -er .version dist/metadata.json)
+version=VERSION
 ./scripts/build-macos-dmg.sh --unsigned "$version" dist .release-assets/macos
 ```
 
@@ -33,6 +33,7 @@ For a local signed build, import the Developer ID Application identity and store
 
 ```sh
 MACOS_SIGNING_IDENTITY='Developer ID Application: NAME (TEAMID)' \
+MACOS_NOTARY_TEAM_ID=TEAMID \
 MACOS_NOTARY_PROFILE=agentpack \
   ./scripts/build-macos-dmg.sh --release "$version" dist .release-assets/macos
 ```

@@ -24,7 +24,7 @@ On Windows PowerShell:
 irm https://github.com/olegpustovit/agentpack/releases/latest/download/agentpack-installer.ps1 | iex
 ```
 
-Both installers write only the executable to `$HOME/.local/bin` by default and
+Both installers write the executable, pinned libraries, and UI to `$HOME/.local/bin` by default and
 accept `AGENTPACK_INSTALL_DIR` to choose another userspace destination. They do
 not edit shell profiles or the user `PATH`. Downloads are verified against the
 release's `checksums.txt` before installation.
@@ -81,39 +81,35 @@ Pick a specific version from the [releases page](https://github.com/olegpustovit
 
 ## From source
 
-Source builds need the Go version in `go.mod` (currently 1.27.3), Python 3.11+, curl, Make, and a C compiler (Xcode command-line tools on macOS, GCC on Linux). The pinned SQLite extension is downloaded and checksum-verified; Rust is not needed for a normal build.
-
-Then:
+Use the Rust toolchain pinned in `rustlibs/rust-toolchain.toml` and Python 3.13 or newer.
+Linux release builds also use Zig and `cargo-zigbuild` to target glibc 2.17.
 
 ```sh
 git clone https://github.com/olegpustovit/agentpack.git
 cd agentpack
-make ui-stage        # needs Bun 1.4.4; builds the gateway web UI
-CGO_ENABLED=0 go install ./cmd/agentpack
+make build
 ```
 
-Run `make ui-stage` before building: without it the gateway serves a placeholder page instead of the UI. `make build` and `make install` warn when the placeholder is still in place.
-
-This installs `agentpack` under `GOBIN` (or the default Go bin directory); make sure that directory is on your `PATH`. The repo's `Makefile` also offers `make install`, which builds a stripped binary and copies it to `~/.local/bin` (override with `make install INSTALL_DIR=/usr/local/bin`).
-
-On Windows, run the source build in Git Bash.
+This builds the host in `bin/`. To install it with the published library pins and UI, stage the
+release inputs below, then run `make install` with the same input paths. On Windows, run Make in Git Bash.
 
 ## Local release snapshot
 
-Before pushing the first product tag, the independently tagged PM release selected by `scripts/release-pm-version` must provide `release-manifest.json` and all five PM library assets. Product tag builds fetch those files and verify every library against the manifest.
-
-The product snapshot packages a pinned PM library from each of the five targets. On Linux, the cgo-free Go host uses the system GNU dynamic loader for native libraries and imports unversioned glibc symbols. Both Linux hosts passed the state smoke on glibc 2.17. The PM libraries separately target glibc 2.17, with the highest imported versions verified as 2.14 on amd64 and 2.17 on arm64.
-
-To reuse an independent PM release, run these commands from the repository root with GitHub CLI, GoReleaser, Go, Python 3.12 or newer, and Bun available.
+The release workflow pins eleven independent libraries in `scripts/release-library-tags.txt`
+and the standalone UI and source maps in `scripts/release-ui-pin.json`. Use GitHub CLI to
+stage those assets locally, then build and test your native archive.
 
 ```sh
-assets=.release-assets/pm-input
-gh release download "lib/pm/v$(cat scripts/release-pm-version)" \
-  --pattern 'libap_pm-*' --pattern release-manifest.json --dir "$assets"
-make release-check
+export RUST_LIBRARY_TAGS="$(cat scripts/release-library-tags.txt)"
+python3 scripts/rust-release.py fetch-libraries .release-assets/libraries
+read -r run_id ui_sha256 maps_sha256 <<EOF
+$(python3 scripts/release-native.py ui-release-pin scripts/release-ui-pin.json)
+EOF
+gh run download "$run_id" -n standalone-ui -D .release-assets/ui-input
+gh run download "$run_id" -n standalone-ui-maps -D .release-assets/ui-maps
+python3 scripts/release-native.py ui-stage .release-assets/ui-input .release-assets/ui-maps "$ui_sha256" "$maps_sha256"
+make release-check RUST_RELEASE_UI=.release-assets/ui-input RUST_RELEASE_LIBRARIES=.release-assets/libraries
 ```
-
-To check unpublished PM changes, run `scripts/build-release-lib.sh pm GOOS GOARCH OUTPUT` on each target using the toolchain pinned in `rustlibs/rust-toolchain.toml`. Use `linux amd64`, `linux arm64`, `darwin amd64`, `darwin arm64`, and `windows amd64`. Linux requires `cargo-zigbuild` and Zig for the glibc 2.17 build. Collect the five resulting files in one directory and run `python3 scripts/release-native.py pin OUTPUT` there by passing that directory as `OUTPUT`. Run `AGENTPACK_RELEASE_PM_ASSETS=OUTPUT make release-check` with the same directory.
 
 To build the UI alone, run `make ui-bundle UI_BUNDLE_DIR=OUTPUT` or download the
 `standalone-ui` artifact from a successful UI-only workflow run. Use a UI
@@ -133,74 +129,20 @@ bundle and changes the same pointer. Restart the gateway after either command
 to select the active hash. The running process continues to serve the bundle
 it selected at startup.
 
-The macOS DMG seals the UI under `Agentpack.app/Contents/Resources`. Use the
+The macOS DMG seals the UI under `Agentpack.app/Contents/MacOS`. Use the
 signed app update path for that installation. In-place changes would invalidate
 the app's resource seal, so the standalone updater rejects destinations inside
 an app bundle.
 
-To qualify a pinned host snapshot in GitHub Actions, dispatch the Release workflow in
-UI-only mode on the intended source ref. Wait for the standalone browser and unit
-checks and record the successful run ID, `ui_sha256`, and `maps_sha256` from its
-summary. Dispatch the same workflow in `host-snapshot` mode with those three
-values. It fetches the published PM pin and checks both UI digests before staging
-the bundle. This qualification snapshot builds with `agentpack_external_ui`
-and serves the pinned tree without rebuilding Vite. If the external bundle is
-unavailable, browser routes return HTTP 503 while the gateway API stays active.
-A product tag with no `scripts/release-ui-pin.json` keeps the embedded fallback.
-To stage a host-only product release after qualifying the platform matrix, commit
-that file with the same successful UI-only run and digests used by the snapshot.
-All three fields are strings.
+To qualify a hosted snapshot, dispatch the Release workflow in `rust-release` mode on the
+intended branch. The workflow qualifies all five native archives, installers, library
+pins, WAL exchange and gateway UI. Enable `sign_snapshot` to verify signatures on both
+macOS archives.
 
-```json
-{
-  "run_id": "<UI-only workflow run ID>",
-  "ui_sha256": "<UI tree SHA-256>",
-  "maps_sha256": "<source-map tree SHA-256>"
-}
-```
-
-The product tag fetches the pinned artifacts and builds the host with
-`agentpack_external_ui`. The archive smoke checks the active pointer against
-the pin. The publish job reuses the already-staged UI and map files and
-verifies them against the same committed pin. Keep the upstream artifacts
-available until staging completes.
-
-To reproduce the pinned product build locally, download both artifacts from
-that run and pass the same external-UI build tag used by the hosted workflow.
-Run this after fetching the pinned PM assets above.
-
-```sh
-read -r run_id ui_sha256 maps_sha256 <<EOF
-$(python3 scripts/release-native.py ui-release-pin scripts/release-ui-pin.json)
-EOF
-gh run download "$run_id" -n standalone-ui -D .release-assets/ui-input
-gh run download "$run_id" -n standalone-ui-maps -D .release-assets/ui-maps
-AGENTPACK_RELEASE_UI_ROOT=.release-assets/ui-input \
-AGENTPACK_RELEASE_UI_MAPS=.release-assets/ui-maps \
-AGENTPACK_RELEASE_UI_SHA256="$ui_sha256" \
-AGENTPACK_RELEASE_UI_MAPS_SHA256="$maps_sha256" \
-AGENTPACK_EXTERNAL_UI=1 GOFLAGS=-tags=agentpack_external_ui make release-check
-```
-
-The hosted snapshot uses an unsigned DMG by default. The repository owner can
-dispatch `host-snapshot` on a trusted branch with `sign_snapshot` enabled to
-download a notarized DMG from the run's `signed-macos-snapshot` artifact. The
-owner also initiates any reruns. This dispatch skips GitHub release publication
-and Sparkle appcast generation.
-
-An authorized signer can also qualify an external-only snapshot using both
-verified Darwin archives on a signing Mac. Run the following with the existing
-Developer ID and Apple notarization configuration. Use the GoReleaser version
-string from `dist/metadata.json`.
-
-```sh
-./scripts/build-macos-dmg.sh --signed-snapshot VERSION dist .release-assets/macos
-```
-
-This produces a separate notarized snapshot with the production feed removed.
-The builder mounts the result read-only and compares the gateway's index and
-entry assets with the sealed resource tree. The ordinary signed release keeps
-the same hardened runtime, Team ID checks, notarization and Sparkle policy.
+Dispatch `host-snapshot` with the successful candidate run ID in `rust_candidate_run_id` and
+`sign_snapshot` enabled to sign, notarize and smoke-test a universal DMG from those archives.
+Download it from the `signed-macos-snapshot` artifact. Snapshot dispatches leave the production
+Sparkle update feed untouched. See [macOS release signing](../../../macos/RELEASING.md).
 
 ## Optional native library upgrades
 
