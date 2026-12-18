@@ -56,6 +56,7 @@ struct Node {
 struct WindowsGateway {
     replay: Replay,
     bin: PathBuf,
+    database_library: PathBuf,
 }
 
 impl WindowsGateway {
@@ -64,7 +65,7 @@ impl WindowsGateway {
         if let Some(binary) = std::env::var_os("AGENTPACK_RUST_HOST") {
             replay.binary = PathBuf::from(binary);
         }
-        replay.pin("db")?;
+        let (database_library, _) = replay.pin("db")?;
         let root = replay.root().to_owned();
         let bundle = root.join("Agent & 雪");
         fs::create_dir(&bundle).unwrap();
@@ -75,7 +76,12 @@ impl WindowsGateway {
         replay.home = root.join(home);
         let bin = root.join("fixture-bin");
         fs::create_dir(&bin).unwrap();
-        Some(Self { replay, bin })
+        let database_library = bundle.join(database_library.strip_prefix(&root).unwrap());
+        Some(Self {
+            replay,
+            bin,
+            database_library,
+        })
     }
 
     fn command(&self) -> Command {

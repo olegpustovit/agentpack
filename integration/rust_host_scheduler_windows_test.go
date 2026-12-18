@@ -71,7 +71,7 @@ func fakeTaskScheduler(t *testing.T, root string) {
 	}
 }
 
-const fakeSchedulerScript = `param([string]$encoded)
+const fakeSchedulerScript = `param([string]$encoded, [switch]$Setup)
 $ErrorActionPreference = 'Stop'
 Import-Module Microsoft.PowerShell.Management, Microsoft.PowerShell.Utility
 $PSModuleAutoLoadingPreference = 'None'
@@ -162,7 +162,7 @@ function Unregister-ScheduledTask {
     Remove-Item -LiteralPath $definition
     Add-Content -LiteralPath $calls -Value 'unregister'
 }
-& ([scriptblock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($encoded))))
+if (!$Setup) { & ([scriptblock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($encoded)))) }
 `
 
 func recordSchedulerTask(t *testing.T, name string, data []byte, home, binaryPath string) {

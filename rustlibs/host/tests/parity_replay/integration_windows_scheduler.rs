@@ -1,3 +1,4 @@
+use super::super::{init_db, sql};
 use super::{Deserialize, WindowsGateway, fs, windows_recording};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -48,6 +49,14 @@ impl Scheduler {
     fn new(running: bool) -> Option<Self> {
         let gateway = WindowsGateway::new("home & Snow's 雪")?;
         let root = gateway.replay.root();
+        {
+            // The live scheduler scenario binds its state database before the first registration.
+            let mut db = init_db(&gateway.replay, &gateway.database_library);
+            sql(
+                &mut db,
+                "UPDATE local_node SET node_id='scheduler-fixture' WHERE id=1",
+            );
+        }
         let startup = running.then(|| {
             let log = fs::File::create(root.join("startup.log")).unwrap();
             let mut child = gateway
@@ -75,8 +84,6 @@ impl Scheduler {
             &windows_recording::<String>(SCHEDULER, "scheduler-script.json")[0],
         )
         .unwrap();
-        let source = root.join("scheduler-shim.cs");
-        fs::write(&source, include_str!("windows_scheduler_shim.cs")).unwrap();
         let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
         let server = root.join("scheduler-server.ps1");
         fs::write(&server, include_str!("windows_scheduler_server.ps1")).unwrap();
@@ -112,6 +119,8 @@ impl Scheduler {
                 fs::copy(prebuilt, &shim).unwrap();
             }
         } else {
+            let source = root.join("scheduler-shim.cs");
+            fs::write(&source, include_str!("windows_scheduler_shim.cs")).unwrap();
             let compiler = system.join("Microsoft.NET/Framework64/v4.0.30319/csc.exe");
             let built = fixture_command(&gateway, &compiler)
                 .arg("/nologo")
@@ -249,7 +258,12 @@ impl Scheduler {
     }
 
     fn seed(&self, name: &str) {
-        fs::write(self.task(), self.state(name).to_string()).unwrap();
+        let state = self.state(name);
+        fs::write(self.task(), state.to_string()).unwrap();
+        if state["Enabled"] == false {
+            fs::create_dir_all(self.disabled().parent().unwrap()).unwrap();
+            fs::write(self.disabled(), b"disabled\n").unwrap();
+        }
     }
 
     fn task_state(&self) -> Value {
