@@ -23,6 +23,9 @@ mod crew;
 #[path = "parity_replay/db.rs"]
 mod db;
 #[cfg(unix)]
+#[path = "parity_replay/gateway_conversation.rs"]
+mod gateway_conversation;
+#[cfg(unix)]
 #[path = "parity_replay/github_start.rs"]
 mod github_start;
 #[path = "parity_replay/http.rs"]

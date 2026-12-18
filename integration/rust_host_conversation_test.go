@@ -628,9 +628,27 @@ func TestRustGatewayConversationGoParity(t *testing.T) {
 	t.Setenv("AGENTPACK_TEST_ACP", "1")
 	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
 	seedWorkerCancellation(t, goHome)
-	g, r := startCrewThreadParity(t, root, goHome, rustHome, host, lib)
+	recording := goParityFixtureDir(t) != ""
+	group := "live-file"
+	observations := make(map[string][]goParityHTTP)
+	var setup []string
+	proofs := make(map[string]any)
+	if recording {
+		store := openCrewThreadStore(t, goHome)
+		setup = goParitySeedRows(t, store.DB, "sessions", "id,node_id,name,directory,folder_id,harness,mode,transport,started_by,state,conversation_state,account_private,archived_at")
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if !t.Failed() {
+				recordGoParity(t, "conversation.json", map[string]any{"sql": setup, "http": observations, "proofs": proofs})
+			}
+		})
+	}
+	binary := installBrowserParity(t, root, host, lib)
+	g, r := startCrewThreadParityBinary(t, goHome, rustHome, binary)
 	gw := conversationWorker(t, goHome, "", root, "opencode")
-	rw := conversationWorker(t, rustHome, filepath.Join(root, filepath.Base(host)), root, "opencode")
+	rw := conversationWorker(t, rustHome, binary, root, "opencode")
 	file := filepath.Join(root, "chat.md")
 	if err := os.WriteFile(file, []byte("fixture file"), 0600); err != nil {
 		t.Fatal(err)
@@ -657,6 +675,37 @@ func TestRustGatewayConversationGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer res.Body.Close()
+		capture := func(response string) {
+			if !recording || node.Address != g.Address {
+				return
+			}
+			headers := map[string]string{"Origin": "$ORIGIN", "Cookie": "agentpack_session=" + who}
+			for _, field := range []string{"Idempotency-Key", "X-Agentpack-From"} {
+				if value := req.Header.Get(field); value != "" {
+					headers[field] = value
+				}
+			}
+			replace := strings.NewReplacer(gw.ID, "$SESSION", root, "$ROOT", url.QueryEscape(root), "$QUERYROOT")
+			path := "/api/sessions/" + id + path
+			if strings.HasPrefix(group, "live-") {
+				path = replace.Replace(path)
+			} else {
+				path = strings.ReplaceAll(path, root, "$ROOT")
+			}
+			step := goParityHTTP{Method: method, Path: path, Status: res.StatusCode, Request: headers,
+				Headers: []string{res.Header.Get("Content-Type"), res.Header.Get("Content-Security-Policy"), res.Header.Get("Content-Disposition")}}
+			if utf8.ValidString(body) {
+				step.Input = body
+			} else {
+				step.InputB64 = base64.StdEncoding.EncodeToString([]byte(body))
+			}
+			if utf8.ValidString(response) {
+				step.Body = []string{response}
+			} else {
+				step.BodyB64 = base64.StdEncoding.EncodeToString([]byte(response))
+			}
+			observations[group] = append(observations[group], step)
+		}
 		if strings.Contains(path, "view=html") && res.StatusCode == 200 {
 			if res.Header.Get("Content-Type") != "text/html; charset=utf-8" || !strings.Contains(res.Header.Get("Content-Security-Policy"), "sandbox allow-scripts;") || res.Header.Get("Content-Disposition") != "inline" {
 				t.Fatal("wrong HTML policy")
@@ -670,12 +719,14 @@ func TestRustGatewayConversationGoParity(t *testing.T) {
 			if !scanner.Scan() {
 				t.Fatal("missing cursor")
 			}
+			capture(scanner.Text())
 			return res.StatusCode, scanner.Text()
 		}
 		data, err := io.ReadAll(res.Body)
 		if err != nil {
 			t.Fatal(err)
 		}
+		capture(string(data))
 		return res.StatusCode, string(data)
 	}
 	compare := func(who, method, path, body string, status int) string {
@@ -696,6 +747,7 @@ func TestRustGatewayConversationGoParity(t *testing.T) {
 	}
 	compare("member", "GET", "/conversation/file?path="+url.QueryEscape(file), "", 403)
 	compare("owner", "GET", "/conversation/file?path="+url.QueryEscape(filepath.Join(root, ".hidden.md")), "", 404)
+	group = "live-blobs"
 	image := "\x89PNG\r\n\x1a\nfixture"
 	sha := fmt.Sprintf("%x", sha256.Sum256([]byte(image)))
 	compare("owner", "GET", "/blobs/"+sha+"/held", "", 200)
@@ -711,6 +763,7 @@ func TestRustGatewayConversationGoParity(t *testing.T) {
 		t.Fatal("missing HTML bridge")
 	}
 	compare("owner", "GET", "/blobs/"+sha+"?view=html", "", 415)
+	group = "live-controls"
 	compare("owner", "PATCH", "/conversation/queue/unknown", `{"text":"edit"}`, 404)
 	compare("owner", "POST", "/conversation/queue/unknown/steer", "", 404)
 	compare("owner", "POST", "/conversation/config", "{}", 400)
@@ -721,6 +774,7 @@ func TestRustGatewayConversationGoParity(t *testing.T) {
 	compare("owner", "POST", "/conversation/goal", "{}", 400)
 	compare("owner", "PATCH", "/conversation/goal", `{"action":"pause"}`, 404)
 	compare("owner", "DELETE", "/conversation/goal", "", 404)
+	group = "starting"
 	const starting = "session-cancel-missing"
 	gw.ID, rw.ID = starting, starting
 	dbs := map[string]*sql.DB{"Go": openCrewThreadStore(t, goHome).DB, "Rust": openCrewThreadStore(t, rustHome).DB}
@@ -731,6 +785,9 @@ func TestRustGatewayConversationGoParity(t *testing.T) {
 	}
 	if compare("owner", "GET", "/blobs/"+sha, "", 200) != image {
 		t.Fatal("missing local blob reuse")
+	}
+	if recording {
+		proofs["shared_blob"] = map[string]any{"digest": sha, "data": []byte(image)}
 	}
 	compare("owner", "POST", "/conversation/config", `{"key":"model","value":"one"}`, 200)
 	for range 2 {
@@ -764,6 +821,9 @@ func TestRustGatewayConversationGoParity(t *testing.T) {
 		if err != nil || received != 1 {
 			t.Fatalf("reply metadata on %s: %d, %v", host, received, err)
 		}
+		if recording && host == "Go" {
+			proofs["replies"] = received
+		}
 		var title, model string
 		var seq, spoof, removed int
 		err = db.QueryRow(`SELECT title,last_seq,json_extract(wanted_config,'$.model'),
@@ -773,7 +833,11 @@ func TestRustGatewayConversationGoParity(t *testing.T) {
 		if err != nil || title != "first prompt" || model != "one" || seq != 5 || spoof != 0 || removed != 1 {
 			t.Fatalf("%s: starting prompt metadata %d events, %d forged, title=%t, config=%t, err=%v", host, seq, spoof, title == "first prompt", model == "one", err)
 		}
+		if recording && host == "Go" {
+			proofs["starting"] = []any{title, seq, model, spoof, removed}
+		}
 	}
+	group = "closed"
 	// Retried operations on a stopped chat must not start another worker.
 	for _, db := range dbs {
 		if _, err := db.Exec("UPDATE sessions SET ended_at=10,closed_at=10,conversation_state='idle' WHERE id=?", starting); err != nil {
@@ -794,6 +858,9 @@ func TestRustGatewayConversationGoParity(t *testing.T) {
             AND s.ended_at<>0 AND s.closed_at<>0 AND s.last_seq=5`).Scan(&received)
 		if err != nil || received != 1 {
 			t.Fatalf("closed reply on %s: %v", host, err)
+		}
+		if recording && host == "Go" {
+			proofs["closed"] = received
 		}
 	}
 }
