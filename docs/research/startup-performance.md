@@ -1,5 +1,32 @@
 # Home-workspace startup performance
 
+## Phase 7 Linux ARM64 reference (2026-12-18)
+
+The Linux ARM64 Colima VM (glibc 2.39) ran five alternating pairs of the Go
+host benchmarks with 40 iterations per sample and a 32 MiB history fixture.
+The baseline was `147a3f49` and the Phase 7 build was `032465d7`. Both used the
+checksum-verified Linux ARM64 PM `v0.1.3` and Codex `v0.1.2` release libraries.
+All three required Phase 7 medians met the AGENTS.md startup budgets.
+
+| Benchmark | Before median (ms) | Phase 7 median (ms) | Budget (ms) |
+| --- | ---: | ---: | ---: |
+| `BenchmarkMaterializationHome` | 0.551 | 0.665 | <1 |
+| `BenchmarkCodexSetup/cold` | 6.929 | 8.419 | <20 |
+| `BenchmarkCodexSetup/warm` | 0.321 | 0.298 | <1 |
+| `BenchmarkCodexSetup/warm-packages` | 9.940 | 10.150 | — |
+
+| Benchmark | Baseline samples (ns/op) | Phase 7 samples (ns/op) |
+| --- | --- | --- |
+| MaterializationHome | 821381, 531046, 622790, 522998, 551085 | 556365, 501517, 711734, 664729, 744101 |
+| CodexSetup/cold | 10202959, 6929238, 8353248, 6702265, 6781332 | 8419075, 9626789, 8025943, 6664215, 8448276 |
+| CodexSetup/warm | 352883, 343148, 306244, 321131, 289416 | 287350, 405055, 297535, 328899, 289463 |
+| CodexSetup/warm-packages | 10235020, 9496255, 10249402, 9940226, 9766138 | 10150355, 10293795, 10181449, 9845188, 10096898 |
+
+Use the benchmark command in the Darwin section below. Cross-build each test
+binary with Go 1.27.3 and `GOOS=linux GOARCH=arm64 CGO_ENABLED=0`, then run in
+Colima with the libraries, test binaries and isolated test directories under
+`/dev/shm`. Both lanes used `GOMAXPROCS=2` and `-test.cpu=2`.
+
 ## Phase 7 strict-launch preflight (2026-12-18)
 
 Five alternating pairs compared `147a3f49` and `d028ae93` on the shared Apple
