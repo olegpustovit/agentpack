@@ -2,8 +2,10 @@ package staging
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -177,45 +179,47 @@ func TestNativeStagedManifestHardLinksAndSymlinks(t *testing.T) {
 	ctx := pipeline.context()
 	ctx.StagedRoots = map[base.Target]string{base.Codex: root}
 	for _, hash := range []bool{true, false} {
-		got, handled := pipeline.nativeStagedManifest(ctx, hash)
-		if !handled && os.Getenv("AGENTPACK_TEST_PM_STAGED_MANIFEST") != "native" {
-			t.Skip("requires current PM staged manifest support")
-		}
-		if !handled {
-			t.Fatalf("native PM deferred staged manifest, hash=%t", hash)
-		}
-		wantManifest, err := pipeline.snapshotStaged(ctx, hash)
+		got, err := pipeline.nativeStagedManifest(ctx, hash)
 		if err != nil {
 			t.Fatal(err)
 		}
-		want, err := json.Marshal(wantManifest)
+		var manifest stagedManifest
+		if err := json.Unmarshal(got, &manifest); err != nil {
+			t.Fatal(err)
+		}
+		entries := manifest[target]
+		if entry := entries["skills/"+deep]; entry.Kind != "f" || entry.Size != int64(len(fixture["codex/skills/"+deep])) {
+			t.Fatalf("deep staged path: %+v", entry)
+		}
+		if runtime.GOOS == "linux" && entries["skills/raw\ufffd.md"].Kind != "f" {
+			t.Fatal("missing staged file with non-UTF-8 name")
+		}
+		if entry := entries["rules/scope--check.mdc"]; entry.Kind != "f" || !entry.Project {
+			t.Fatalf("project hard link: %+v", entry)
+		}
+		file := entries["skills/"+name]
+		wantDigest := ""
+		if hash {
+			wantDigest = fmt.Sprintf("%x", sha256.Sum256([]byte("executable")))
+		}
+		info, err := os.Stat(filepath.Join(root, "skills", filepath.FromSlash(name)))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !bytes.Equal(got, want) {
-			t.Fatalf("staged manifests differ, hash=%t\nGo: %s\nnative: %s", hash, want, got)
+		if file.Kind != "x" || file.Digest != wantDigest || file.Size != info.Size() || file.ModTime != info.ModTime().UnixNano() {
+			t.Fatalf("executable, hash=%t: %+v", hash, file)
 		}
-		if !wantManifest[target]["rules/scope--check.mdc"].Project || wantManifest[target]["skills/"+name].Kind != "x" {
-			t.Fatal("fixture did not exercise an authored hard link and an executable")
+		if linked, err := os.Readlink(filepath.Join(root, "skills", "alias")); err == nil {
+			if entry := entries["skills/alias"]; entry.Kind != "l" || entry.Digest != linked {
+				t.Fatalf("symlink: %+v", entry)
+			}
 		}
 	}
 }
 
 func checkStagedManifestParity(t *testing.T, pipeline Pipeline) {
 	t.Helper()
-	ctx := pipeline.context()
-	got, handled := pipeline.nativeStagedManifest(ctx, true)
-	if !handled && os.Getenv("AGENTPACK_TEST_PM_STAGED_MANIFEST") == "native" {
-		t.Fatal("native PM deferred the staged manifest")
-	}
-	if !handled {
-		return
-	}
-	manifest, err := pipeline.snapshotStaged(ctx, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want, err := json.Marshal(manifest)
+	got, err := pipeline.nativeStagedManifest(pipeline.context(), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,8 +231,8 @@ func checkStagedManifestParity(t *testing.T, pipeline Pipeline) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(got, want) || !bytes.Equal(got, published) {
-		t.Fatalf("staged manifests differ\nGo: %s\nnative: %s\npublished: %s", want, got, published)
+	if !bytes.Equal(got, published) {
+		t.Fatalf("staged manifests differ\nnative: %s\npublished: %s", got, published)
 	}
 }
 

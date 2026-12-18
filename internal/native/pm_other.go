@@ -24,15 +24,15 @@ func NormalizeCacheTree(string, func() (string, string, string, error)) (bool, e
 	return false, nil
 }
 
-func PeerArchiveEntry(byte, string, string) (PeerArchiveAction, bool) { return 0, false }
+func PeerArchiveEntry(byte, string, string) (PeerArchiveAction, error) {
+	return 0, errors.New("libap_pm unavailable")
+}
 
 func MaterializeMarketplace(string, string, []string) (bool, error) { return false, nil }
 
 func DecodeProjectLock([]byte, any) bool { return false }
 
 func DecodeProjectManifest([]byte, string, any) bool { return false }
-
-func CheckLock(func() ([]byte, error)) bool { return false }
 
 func CheckLockPins(int, iter.Seq[LockPin]) (LockPinDecision, bool) { return LockPinDecision{}, false }
 
@@ -45,6 +45,10 @@ func VerifyPackage(string, string) (bool, bool) { return false, false }
 func StageFiles(string) ([]string, bool) { return nil, false }
 
 func ArchiveLink(string, string) (bool, bool) { return false, false }
+
+func ArchiveHeader(byte, string, string, string) (string, ArchiveAction, error) {
+	return "", 0, errors.New("libap_pm unavailable")
+}
 
 func ArchivePackageRoot([]string, []string) (int, bool) { return 0, false }
 
@@ -72,6 +76,8 @@ func GitHubPackageCacheKey(string, string, string, string) (string, bool) { retu
 
 func GitRemoteTags(string) ([]string, bool) { return nil, false }
 
-func StagedManifest(string, []byte, bool) ([]byte, bool) { return nil, false }
+func StagedManifest(string, []byte, bool) ([]byte, error) {
+	return nil, errors.New("libap_pm unavailable")
+}
 
-func CopyStageSeed(string, string, []string) (bool, error) { return false, nil }
+func CopyStageSeed(string, string, []string) error { return errors.New("libap_pm unavailable") }

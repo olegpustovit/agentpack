@@ -89,9 +89,9 @@ func TestNormalizeProjectManifestParity(t *testing.T) {
 	}{
 		{"directory defaults", "demo", "[dependencies]\n", true, true, true},
 		{"metadata and dependency", "demo", "name = \"A & B\"\nversion = '2.0.0'\ndescription = \"line\\n\\u2028\\u0000\\U0001f680\"\n[dependencies]\nlocal = {path = 'pkg'}\n", true, true, true},
-		{"app manifest fallback", "demo", "[apps.dev]\nrun = 'echo hello'\n", true, true, false},
-		{"invalid app manifest", "demo", "[apps.dev]\nrun = ''\n", false, false, false},
-		{"multiline modes fallback", "demo", "[modes.default]\nenable = [\n 'skill:demo',\n]\n", true, true, false},
+		{"app manifest", "demo", "[apps.dev]\nrun = 'echo hello'\n", true, true, true},
+		{"invalid app manifest", "demo", "[apps.dev]\nrun = ''\n", false, false, true},
+		{"multiline modes", "demo", "[modes.default]\nenable = [\n 'skill:demo',\n]\n", true, true, true},
 		{"invalid syntax", "demo", "[dependencies", false, false, false},
 		{"invalid dependency", "demo", "[dependencies]\nlocal = {path = 7}\n", false, false, false},
 		{"non-UTF-8 basename", "demo\xff", "[dependencies]\n", true, false, false},

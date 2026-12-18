@@ -8,6 +8,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/cache"
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/mode"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
@@ -83,7 +84,7 @@ func (plan *MCPPluginPlan) copyPluginRoot(source, destination, module string, ef
 	if err != nil {
 		return err
 	}
-	digest, _, err := paths.TreeMetadata(resolved)
+	digest, _, err := native.StageSnapshot(resolved)
 	if err != nil {
 		return err
 	}
@@ -136,7 +137,7 @@ func (plan *MCPPluginPlan) copyPluginRoot(source, destination, module string, ef
 
 func (plan MCPPluginPlan) Validate() error {
 	for _, source := range plan.Sources {
-		actual, _, err := paths.TreeMetadata(source.Root)
+		actual, _, err := native.StageSnapshot(source.Root)
 		if err != nil {
 			return fmt.Errorf("MCP plugin input changed after planning: %s: %w", source.Root, err)
 		}

@@ -50,6 +50,29 @@ All three cutover medians passed their budgets.
 | CodexSetup/warm | 331680, 280006, 280148, 296118, 263583 | 281396, 256524, 264183, 276796, 259947 |
 | CodexSetup/warm-packages | 8395623, 8234370, 7974261, 8157431, 8167859 | 8218985, 8201538, 8837742, 8433267, 8295784 |
 
+### With PM 0.1.8 staging
+
+Five alternating pairs on the same Colima Linux ARM64 reference compared
+`147a3f49` with `e4cacde4`, the PM 0.1.8 release revision. Both lanes
+used the same Codex 0.1.2 library, the 32 MiB history fixture, tmpfs and
+40 iterations per sample. The candidate Linux ARM64 library matched the
+published SHA-256
+`4e7ff9b7a6dc3967cec0c1948d5cc5117f7eb6914b120124e4bc15d6cb5832a8`.
+
+| Benchmark | Before median (ms) | PM 0.1.8 median (ms) | Budget (ms) |
+| --- | ---: | ---: | ---: |
+| `BenchmarkMaterializationHome` | 0.507 | 0.491 | <1 |
+| `BenchmarkCodexSetup/cold` | 5.230 | 5.624 | <20 |
+| `BenchmarkCodexSetup/warm` | 0.287 | 0.275 | <1 |
+| `BenchmarkCodexSetup/warm-packages` | 8.480 | 9.353 | — |
+
+| Benchmark | Before samples (ns/op) | PM 0.1.8 samples (ns/op) |
+| --- | --- | --- |
+| MaterializationHome | 648672, 458554, 506958, 529739, 449963 | 491709, 517649, 402818, 491405, 445948 |
+| CodexSetup/cold | 7144587, 5033295, 5229682, 5353381, 4907542 | 5623709, 5368266, 5823374, 5475456, 5759007 |
+| CodexSetup/warm | 395008, 287080, 311978, 265405, 282501 | 250594, 271156, 276919, 274619, 288055 |
+| CodexSetup/warm-packages | 8479727, 8034102, 7990325, 9151265, 9170994 | 9352595, 7934581, 9196174, 9799980, 9738008 |
+
 ## Phase 7 strict-launch preflight (2026-12-18)
 
 Five alternating pairs compared `147a3f49` and `d028ae93` on the shared Apple

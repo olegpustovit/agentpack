@@ -68,8 +68,8 @@ case "$library" in
                 AGENTPACK_TEST_PM_NORMALIZE_TREE=native require_tests pm-normalize ./internal/cache TestTreeDigestOfNormalizedPluginIsPinned
             fi
             AGENTPACK_TEST_PM_STAGE_SNAPSHOT=native require_tests pm-stage-snapshot ./internal/native TestNativeStageSnapshotParity
-            AGENTPACK_TEST_PM_STAGED_MANIFEST=native require_tests pm-staged-manifest ./internal/staging TestNativeStagedManifestHardLinksAndSymlinks
-            AGENTPACK_TEST_PM_SEED=native require_tests pm-seed ./internal/harness TestNativeCopySelectedEntriesParity
+            require_tests pm-staged-manifest ./internal/staging TestNativeStagedManifestHardLinksAndSymlinks
+            require_tests pm-seed ./internal/harness TestNativeCopyStageSeed
         fi
         if [[ $host_os == windows ]]; then
             AGENTPACK_TEST_PM_LINKED_MARKETPLACE=native require_tests pm-windows-abi ./internal/native TestPMWindowsLinkedMarketplaceABI

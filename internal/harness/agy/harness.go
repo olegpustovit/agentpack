@@ -13,6 +13,7 @@ import (
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/mcp"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
@@ -215,7 +216,7 @@ func finalizeWorkspace(ctx base.StageContext) error {
 		return err
 	}
 	defer os.RemoveAll(temporary)
-	if err := base.CopySelectedEntries(bundle, temporary, entriesIn(bundle)); err != nil {
+	if err := native.CopyStageSeed(bundle, temporary, entriesIn(bundle)); err != nil {
 		return err
 	}
 	for name, content := range map[string]string{".gitignore": "*\n", OverlayMarker: bundle} {

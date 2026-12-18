@@ -859,7 +859,7 @@ jobs:
       - name: Compare packaged PM archive operations with Go
         env:
           AGENTPACK_TEST_PACKAGED_PM: ${{ github.workspace }}/smoke
-        run: go test -count=1 -v ./internal/cache -run '^TestInstalledPM012ArchiveParity$'
+        run: go test -count=1 -v ./internal/cache -run '^TestPackagedPMArchive$'
       - name: Require parity on the packaged PM pin
         env:
           AGENTPACK_TEST_PACKAGED_PM: smoke

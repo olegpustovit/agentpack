@@ -188,13 +188,12 @@ commit = " ABCDEF "
 cache_key = "eebc115e14241e315fb57e853be1c77e0488b1af9ef00889a3c71a9852761865"
 content_hash = "` + emptyTree + `"
 `)
-	encode := func() ([]byte, error) { return lock, nil }
 
 	if digest, err := TreeDigest(root); err != nil || digest != emptyTree {
 		t.Fatalf("empty tree digest = %q, %v; want %q", digest, err, emptyTree)
 	}
-	if !CheckLock(encode) {
-		t.Fatal("libap_pm did not accept the valid lock")
+	if status, err := pm.invoke(pmOpLockCheck, nil, lock); err != nil || status != pmOK {
+		t.Fatalf("valid lock returned status %d, %v", status, err)
 	}
 	if checked, matched := VerifyPackage(root, emptyTree); !checked || !matched {
 		t.Fatalf("VerifyPackage on empty tree = %v, %v; want match", checked, matched)
@@ -238,8 +237,8 @@ content_hash = "` + emptyTree + `"
 	})
 
 	checkArchiveEntry(t)
-	if action, ok := PeerArchiveEntry('2', "tools/run", "../README.md"); !ok || action != PeerArchiveSymlink {
-		t.Fatalf("peer archive entry = %d, %t", action, ok)
+	if action, err := PeerArchiveEntry('2', "tools/run", "../README.md"); err != nil || action != PeerArchiveSymlink {
+		t.Fatalf("peer archive entry = %d, %v", action, err)
 	}
 	for _, tc := range []struct {
 		name, prefix, target, relative string
@@ -258,13 +257,13 @@ content_hash = "` + emptyTree + `"
 		{"./repo/pkg/tools/run", "pkg", "", "tools/run", 0, ArchiveFile, true},
 		{`repo\pkg\run`, "pkg", "", "run", 0, ArchiveFile, true},
 	} {
-		if relative, action, ok := ArchiveHeader(tc.flags, tc.name, tc.prefix, tc.target); relative != tc.relative || action != tc.action || ok != tc.ok {
-			t.Errorf("ArchiveHeader(%q, %q) = %q, %d, %t; want %q, %d, %t", tc.name, tc.prefix, relative, action, ok, tc.relative, tc.action, tc.ok)
+		if relative, action, err := ArchiveHeader(tc.flags, tc.name, tc.prefix, tc.target); relative != tc.relative || action != tc.action || (err == nil) != tc.ok {
+			t.Errorf("ArchiveHeader(%q, %q) = %q, %d, %v; want %q, %d, handled %t", tc.name, tc.prefix, relative, action, err, tc.relative, tc.action, tc.ok)
 		}
 	}
 	if runtime.GOOS == "windows" {
-		if relative, action, ok := ArchiveHeader(ArchiveIsSymlink, "repo/pkg/link", "pkg", "C:README.md"); !ok || relative != "link" || action != ArchiveFile {
-			t.Fatalf("Windows volume link: %q, %d, %t", relative, action, ok)
+		if relative, action, err := ArchiveHeader(ArchiveIsSymlink, "repo/pkg/link", "pkg", "C:README.md"); err != nil || relative != "link" || action != ArchiveFile {
+			t.Fatalf("Windows volume link: %q, %d, %v", relative, action, err)
 		}
 	}
 
@@ -296,10 +295,9 @@ content_hash = "` + emptyTree + `"
 
 	t.Run("staging snapshot", checkStageSnapshot)
 
-	if CheckLock(func() ([]byte, error) {
-		return []byte(strings.Replace(string(lock), " ABCDEF ", "123456", 1)), nil
-	}) {
-		t.Fatal("libap_pm accepted a changed commit with the old cache key")
+	edited := strings.Replace(string(lock), " ABCDEF ", "123456", 1)
+	if status, err := pm.invoke(pmOpLockCheck, nil, []byte(edited)); err != nil || status == pmOK {
+		t.Fatalf("edited lock returned status %d, %v", status, err)
 	}
 
 	t.Run("candidate selection", func(t *testing.T) {
@@ -334,7 +332,7 @@ content_hash = "` + emptyTree + `"
 	t.Run("unsupported", func(t *testing.T) {
 		pm.call = func(uintptr, uint32, *apBuf, uintptr, *apBuf, uintptr) int32 { return pmUnsupported }
 		defer func() { pm.call = call }()
-		checkPMFallback(t, encode, root, emptyTree)
+		checkPMFallback(t, root, emptyTree)
 	})
 	t.Run("legacy capability mask", func(t *testing.T) {
 		info := pm.info
@@ -353,9 +351,6 @@ content_hash = "` + emptyTree + `"
 		}
 		if digest, err := TreeDigest(emptyRoot); digest != wantDigest || (err != nil) != (wantDigest == "") {
 			t.Fatalf("legacy TreeDigest = %q, %v", digest, err)
-		}
-		if !CheckLock(encode) {
-			t.Fatal("legacy lock check was skipped")
 		}
 		if checked, matched := VerifyPackage(emptyRoot, emptyTree); checked != (wantDigest != "") || matched != checked {
 			t.Fatalf("legacy cache verification = %t, %t", checked, matched)
@@ -378,7 +373,7 @@ content_hash = "` + emptyTree + `"
 		t.Setenv("AGENTPACK_LIB_PM", filepath.Join(target, "missing"))
 		processPM = findPM
 		defer func() { processPM = func() *pmLibrary { return pm } }()
-		checkPMFallback(t, encode, root, emptyTree)
+		checkPMFallback(t, root, emptyTree)
 	})
 }
 
@@ -463,7 +458,7 @@ func TestPMRelease011(t *testing.T) {
 	processPM = func() *pmLibrary { return pm }
 	t.Setenv("AGENTPACK_IMPL_PM", "")
 	checkArchiveEntry(t)
-	if _, ok := PeerArchiveEntry('0', "README.md", ""); ok {
+	if _, err := PeerArchiveEntry('0', "README.md", ""); err == nil {
 		t.Fatal("older PM library unexpectedly handled peer archive headers")
 	}
 	if index, checked := ResolveCandidate(1, slices.Values([]ResolveVersion{{Index: 0, Major: 2}})); !checked || index != 0 {
@@ -477,7 +472,7 @@ func TestPMRelease011(t *testing.T) {
 	if _, checked := ArchivePackageRoot([]string{""}, []string{"SKILL.md"}); checked {
 		t.Fatal("PM 0.1.1 unexpectedly handled archive package root selection")
 	}
-	if _, _, ok := ArchiveHeader(0, "repo/README.md", "", ""); ok {
+	if _, _, err := ArchiveHeader(0, "repo/README.md", "", ""); err == nil {
 		t.Fatal("PM 0.1.1 unexpectedly handled archive header planning")
 	}
 	if _, _, ok := ManifestStubs([]byte("{}")); ok {
@@ -514,13 +509,10 @@ func checkArchiveEntry(t *testing.T) {
 	}
 }
 
-func checkPMFallback(t *testing.T, encode func() ([]byte, error), root, expected string) {
+func checkPMFallback(t *testing.T, root, expected string) {
 	t.Helper()
 	if got, err := TreeDigest(root); err == nil || got != "" {
 		t.Fatalf("TreeDigest = %q, %v; want a native digest error", got, err)
-	}
-	if CheckLock(encode) {
-		t.Fatal("CheckLock accepted the lock without falling back")
 	}
 	checkOptionalPMFallback(t, root)
 	if checked, matched := VerifyPackage(root, expected); checked || matched {
@@ -544,9 +536,6 @@ func checkOptionalPMFallback(t *testing.T, root string) {
 	}
 	if _, ok := ArchiveEntry(ArchiveIsSymlink, "scripts", "../README.md"); ok {
 		t.Fatal("ArchiveEntry succeeded without falling back")
-	}
-	if _, _, ok := ArchiveHeader(0, "repo/README.md", "", ""); ok {
-		t.Fatal("ArchiveHeader succeeded without falling back")
 	}
 	if _, checked := ArchiveLink("scripts", "../README.md"); checked {
 		t.Fatal("ArchiveLink succeeded without falling back")

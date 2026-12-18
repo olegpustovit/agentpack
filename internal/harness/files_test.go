@@ -51,7 +51,7 @@ func TestFingerprintFilesRechecksGroupedAbsence(t *testing.T) {
 	}
 }
 
-func TestCopySelectedEntriesMakesReadOnlyConfigWritable(t *testing.T) {
+func TestCopyStageSeedMakesReadOnlyConfigWritable(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix permission bits")
 	}
@@ -60,7 +60,7 @@ func TestCopySelectedEntriesMakesReadOnlyConfigWritable(t *testing.T) {
 	if err := os.WriteFile(config, []byte("original"), 0o400); err != nil {
 		t.Fatal(err)
 	}
-	if err := CopySelectedEntries(source, destination, []string{"config.toml"}); err != nil {
+	if err := native.CopyStageSeed(source, destination, []string{"config.toml"}); err != nil {
 		t.Fatal(err)
 	}
 	copy := filepath.Join(destination, "config.toml")
@@ -77,8 +77,9 @@ func TestCopySelectedEntriesMakesReadOnlyConfigWritable(t *testing.T) {
 	}
 }
 
-func TestNativeCopySelectedEntriesParity(t *testing.T) {
-	source, generated, fallback := t.TempDir(), filepath.Join(t.TempDir(), "seed"), t.TempDir()
+func TestNativeCopyStageSeed(t *testing.T) {
+	source := t.TempDir()
+	destination := filepath.Join(t.TempDir(), "new", "seed")
 	if err := os.Mkdir(filepath.Join(source, "skills"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -86,54 +87,34 @@ func TestNativeCopySelectedEntriesParity(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(filepath.Join(source, deep)), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	files := map[string]os.FileMode{"config.toml": 0o400, "skills/run.sh": 0o511, deep: 0o644}
-	for name, mode := range files {
-		if err := os.WriteFile(filepath.Join(source, name), []byte(name), mode); err != nil {
-			t.Fatal(err)
-		}
-	}
+	files := map[string]string{"config.toml": "config.toml", "skills/run.sh": "skills/run.sh", deep: "deep file"}
 	entries := []string{"config.toml", "skills", "absent"}
 	if err := os.Symlink(filepath.Join(source, "config.toml"), filepath.Join(source, "linked.toml")); err == nil {
 		entries = append(entries, "linked.toml")
-		files["linked.toml"] = files["config.toml"]
+		files["linked.toml"] = "config.toml"
 	} else if runtime.GOOS != "windows" {
 		t.Fatal(err)
 	} else {
 		t.Logf("Windows symlink fixture unavailable: %v", err)
 	}
-	handled, err := native.CopyStageSeed(source, generated, entries)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !handled && os.Getenv("AGENTPACK_TEST_PM_SEED") != "native" {
-		t.Skip("requires PM ABI 1.28")
-	}
-	if !handled {
-		t.Fatal("native PM deferred a regular configuration seed")
-	}
-	t.Setenv("AGENTPACK_IMPL_PM", "go")
-	if err := CopySelectedEntries(source, fallback, entries); err != nil {
-		t.Fatal(err)
-	}
-	for name := range files {
-		want, err := os.Stat(filepath.Join(fallback, name))
-		if err != nil {
-			t.Fatal(err)
+	for name, data := range files {
+		if name != "linked.toml" {
+			if err := os.WriteFile(filepath.Join(source, name), []byte(data), 0o400); err != nil {
+				t.Fatal(err)
+			}
 		}
-		for _, destination := range []string{generated, fallback} {
-			path := filepath.Join(destination, name)
-			data, err := os.ReadFile(path)
-			expected := name
-			if name == "linked.toml" {
-				expected = "config.toml"
-			}
-			if err != nil || string(data) != expected {
-				t.Fatalf("seed %s: %q, %v", path, data, err)
-			}
-			info, err := os.Stat(path)
-			if err != nil || info.Mode().Perm() != want.Mode().Perm() {
-				t.Fatalf("seed mode %s: %v, %v", path, info, err)
-			}
+	}
+	if err := native.CopyStageSeed(source, destination, entries); err != nil {
+		t.Fatal(err)
+	}
+	for name, expected := range files {
+		path := filepath.Join(destination, name)
+		data, err := os.ReadFile(path)
+		if err != nil || string(data) != expected {
+			t.Fatalf("seed %s: %q, %v", path, data, err)
+		}
+		if err := os.WriteFile(path, []byte("edit"), 0o600); err != nil {
+			t.Fatalf("seed is not writable: %v", err)
 		}
 	}
 }

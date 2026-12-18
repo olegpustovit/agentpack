@@ -17,6 +17,7 @@ import (
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/mcp"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/pelletier/go-toml/v2"
 )
@@ -360,11 +361,11 @@ func prepare(ctx base.StageContext) error {
 		}
 	}
 	if home, err := os.UserHomeDir(); err == nil {
-		native := filepath.Join(home, ".codex")
-		if err := base.CopySelectedEntries(native, targetDir, []string{"config.toml", "hooks.json", "skills", "themes"}); err != nil {
+		configHome := filepath.Join(home, ".codex")
+		if err := native.CopyStageSeed(configHome, targetDir, []string{"config.toml", "hooks.json", "skills", "themes"}); err != nil {
 			return err
 		}
-		if err := prepareAuth(native, targetDir); err != nil {
+		if err := prepareAuth(configHome, targetDir); err != nil {
 			return err
 		}
 	}
