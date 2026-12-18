@@ -1,0 +1,12 @@
+[
+  {
+    "method": "POST",
+    "path": "/api/mesh/moves",
+    "request": {
+      "X-Agentpack-User": "owner@example.com"
+    },
+    "input": "{\"id\":\"session-move1\",\"origin\":\"$UPSTREAM/owner/repo.git\",\"origin_key\":\"$UPSTREAM/owner/repo\",\"name\":\"001\",\"branch\":\"main\",\"head\":\"3ab82da160ff85ecdf726e4c6a288bd76316e34a\",\"folder\":\".\"}",
+    "status": 202,
+    "body": ""
+  }
+]
