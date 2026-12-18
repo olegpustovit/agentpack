@@ -13,7 +13,7 @@ pub(crate) use unix::provenance;
 #[cfg(unix)]
 pub(crate) use unix::preflight::planned_artifacts;
 #[cfg(unix)]
-pub(crate) use unix::sync::restore_locked_cache;
+pub(crate) use unix::sync::{restore_locked_cache, verify_selected_skills};
 #[cfg(unix)]
 pub(crate) use unix::transaction::{DefinitionBytes, PreparedPublication, PublicationFile, prepare_publication, recover_publication};
 
@@ -66,6 +66,7 @@ pub(crate) struct SyncOptions {
     pub(crate) refresh: bool,
     pub(crate) repair: bool,
     pub(crate) reuse: bool,
+    pub(crate) allow_unverified: bool,
     pub(crate) ejected_files: BTreeSet<PathBuf>,
 }
 

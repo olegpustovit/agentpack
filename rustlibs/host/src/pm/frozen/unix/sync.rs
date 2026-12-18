@@ -33,7 +33,9 @@ pub(in crate::pm::frozen) fn synchronize(
     let mut lock = read_lock(pm, lock_bytes.as_deref())?;
     check_pins(pm, &lock.packages)?;
     check_dot_agents(workspace)?;
-    staging_profile(workspace, manifest.as_ref(), &lock, mode, true)?;
+    if !options.allow_unverified || lock.packages.iter().all(|package| !package.content_hash.is_empty()) {
+        staging_profile(workspace, manifest.as_ref(), &lock, mode, true)?;
+    }
     if !options.frozen
         && manifest
             .as_ref()
@@ -52,7 +54,6 @@ pub(in crate::pm::frozen) fn synchronize(
         lock = read_lock(pm, Some(&written))?;
         lock_bytes = Some(written);
         check_pins(pm, &lock.packages)?;
-        staging_profile(workspace, manifest.as_ref(), &lock, mode, true)?;
     }
     if lock_bytes.is_none() {
         return Err(rejected(format!("missing {}", lock_path.display())));
@@ -64,12 +65,32 @@ pub(in crate::pm::frozen) fn synchronize(
         .count();
     let plugins = lock.packages.len() - skills;
     let cache = builder.home.join("cache");
+    let mut unverified = if options.allow_unverified && lock.packages.iter().any(|package| package.content_hash.is_empty()) {
+        let bytes = lock_bytes.as_deref().unwrap();
+        let text = std::str::from_utf8(bytes).map_err(|_| rejected("pack.lock must be UTF-8"))?;
+        let lock = crate::cli::definition::lock::load_text(pm, &lock_path, text).map_err(|error| rejected(error.message))?;
+        crate::cli::definition::package::check_unverified(&lock, definition)?;
+        Some(lock)
+    } else {
+        staging_profile(workspace, manifest.as_ref(), &lock, mode, true)?;
+        None
+    };
     if !lock.packages.is_empty() {
         fs::create_dir_all(&cache).map_err(|error| super::io_error(&cache, error))?;
         super::generation::private_dir(&cache, builder.owner)?;
         restore_packages(pm, &builder.home, &cache, &lock, options.repair && !options.frozen)?;
     }
-    if options.reuse && !options.strict_external && !options.frozen && options.ejected_files.is_empty()
+    // Pin the bytes for this publication without recording hashes in the user's lock.
+    let staged_lock = if let Some(lock) = unverified.as_mut() {
+        for package in lock.packages.iter_mut().filter(|package| package.content_hash.is_empty()) {
+            super::validate_cache_key(package)?;
+            package.content_hash = super::digest(pm, cache.join(&package.cache_key).as_os_str().as_encoded_bytes())?;
+        }
+        Some(lock.encode())
+    } else {
+        None
+    };
+    if options.reuse && staged_lock.is_none() && !options.strict_external && !options.frozen && options.ejected_files.is_empty()
         && warm_generation(pm, &builder, definition, workspace, mode, &lock)?
     {
         return Ok((skills, plugins));
@@ -98,7 +119,7 @@ pub(in crate::pm::frozen) fn synchronize(
             },
             workspace,
             manifest_bytes.as_deref(),
-            lock_bytes.as_deref().unwrap(),
+            staged_lock.as_deref().map(str::as_bytes).unwrap_or_else(|| lock_bytes.as_deref().unwrap()),
             &options.ejected_files,
         )?;
         if document(&manifest_path)? != manifest_bytes
@@ -160,6 +181,59 @@ fn warm_generation(
     }
     let cache = builder.home.join("cache");
     Ok(lock.packages.iter().all(|package| super::verify(pm, &cache.join(&package.cache_key), &package.content_hash).is_ok()))
+}
+
+pub(crate) fn verify_selected_skills(
+    pm: &mut Handle,
+    home: &Path,
+    state: &Path,
+    workspace: &Path,
+    mode: &str,
+    staging: &crate::cli::definition::package::Staging,
+    selected: Option<&serde_json::Value>,
+    lock: &[u8],
+) -> Result<(), String> {
+    let lock = read_lock(pm, Some(lock)).map_err(crate::pm::frozen::launch_error)?;
+    let selected: Option<super::ModeDefinition> = selected.cloned().map(serde_json::from_value)
+        .transpose().map_err(|error| error.to_string())?;
+    let selected = super::ModeSelection(selected.as_ref());
+    let flags = super::overlay(pm, &lock).map_err(crate::pm::frozen::launch_error)?;
+    let component = crate::cli::definition::mode_component(mode);
+    let marker = Path::new("SKILL.md");
+    let user_home = std::env::var_os("HOME").map(PathBuf::from);
+    for (package, flags) in lock.packages.iter().zip(flags) {
+        if package.kind != "skill" || flags != 0
+            || !selected.allows_package_path(&package.module, marker)
+            || super::validate_cache_key(package).is_err()
+            || !home.join("cache").join(&package.cache_key).join(marker).is_file()
+        {
+            continue;
+        }
+        let folder = super::skill_folder(package).map_err(crate::pm::frozen::launch_error)?;
+        for (target, _) in crate::launch::staging::TARGETS {
+            let path = staging.harness_root(state, &component, target)?.join("skills").join(&folder).join(marker);
+            if path.is_file() {
+                continue;
+            }
+            let native = |root: &Path, marker: bool| {
+                fs::read_dir(root).into_iter().flatten().filter_map(Result::ok).any(|entry| {
+                    entry.file_type().is_ok_and(|kind| kind.is_dir())
+                        && entry.file_name().to_string_lossy().eq_ignore_ascii_case(&folder)
+                        && (!marker || entry.path().join("SKILL.md").is_file())
+                })
+            };
+            if user_home.as_ref().is_some_and(|home| {
+                matches!(target, "claude" | "grok") && native(&home.join(".claude/skills"), false)
+                    || target == "grok" && native(&home.join(".grok/skills"), false)
+            })
+                || target == "claude" && native(&workspace.join(".claude/skills"), true)
+            {
+                continue;
+            }
+            return Err(format!("{target} staging missing skill SKILL.md {}", path.display()));
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn stage_mode(
@@ -291,7 +365,7 @@ fn restore_package(
                 .map_err(|error| super::io_error(&slot, error))?
                 .is_some()
             {
-                if !repair {
+                if !repair || package.content_hash.is_empty() {
                     return Ok(());
                 }
                 let (status, []) = pm.invoke::<0>(
@@ -351,7 +425,9 @@ fn restore_package(
             if error != rustix::io::Errno::EXIST {
                 return Err(super::io_error(&slot, error.into()));
             }
-            super::verify(pm, &slot, &package.content_hash)?;
+            if !package.content_hash.is_empty() {
+                super::verify(pm, &slot, &package.content_hash)?;
+            }
         }
         if let Some(previous) = previous {
             return github::record_repair(home, package, &previous).map_err(Into::into);

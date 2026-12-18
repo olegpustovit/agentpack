@@ -875,6 +875,25 @@ pub(super) fn cache_mismatch(
     Ok(Some(String::from_utf8_lossy(&actual).into_owned()))
 }
 
+pub(crate) fn check_unverified(lock: &Lock, root: &Path) -> Result<(), String> {
+    let mut unverified: Vec<_> = lock.packages.iter().filter(|package| !package.cache_key.is_empty() && package.content_hash.is_empty())
+        .map(|package| package.module.as_str()).collect();
+    if unverified.is_empty() {
+        return Ok(());
+    }
+    unverified.sort_unstable();
+    const REQUIRE: &str = "AGENTPACK_REQUIRE_VERIFIED";
+    if matches!(env::var(REQUIRE).unwrap_or_default().to_ascii_lowercase().as_str(), "1" | "true" | "yes") {
+        return Err(format!("{} has {} package(s) without a content hash ({}) and {REQUIRE} is set; run \x60agentpack lock\x60 to record them", root.join(LOCK).display(), unverified.len(), unverified.join(", ")));
+    }
+    if lock.legacy_content_hashes != 0 {
+        eprintln!("warning: pack.lock has v1 content hashes; run \x60agentpack lock\x60 to record v2 ({} package(s) are not verified)", unverified.len());
+    } else {
+        eprintln!("warning: {} package(s) in pack.lock have no content hash and are not verified; run \x60agentpack lock\x60 to record them", unverified.len());
+    }
+    Ok(())
+}
+
 pub(super) fn sync(
     inv: &Invocation,
     pm: &mut Handle,
@@ -919,10 +938,10 @@ pub(super) fn sync(
     }
     if inv.flag("verify-only") == "true" {
         #[cfg(unix)]
-        let _guard = project.as_ref().is_some_and(|p| document::table(&p["dependencies"]).next().is_some())
+        let guard = project.as_ref().is_some_and(|p| document::table(&p["dependencies"]).next().is_some())
             .then(|| super::mutation(home, root)).transpose()?;
         #[cfg(unix)]
-        let refreshed = if _guard.is_some() {
+        let refreshed = if guard.is_some() {
             let manifest = read(&root.join(MANIFEST))?.ok_or("agentpack.toml required")?;
             super::resolve_staging_dependencies(pm, home, root, &roots.workspace, manifest.as_bytes(), inv.flag("update-lock") == "true", inv.flag("repair") == "true")?;
             lock::load(pm, root).map_err(lock::Error::command_message)?
@@ -932,6 +951,7 @@ pub(super) fn sync(
         #[cfg(not(unix))]
         let refreshed: Option<Lock> = None;
         let lock = refreshed.as_ref().or(lock.as_ref()).ok_or_else(|| missing_lock(root))?;
+        check_unverified(lock, root)?;
         #[cfg(unix)]
         if !lock.packages.is_empty() {
             crate::pm::frozen::restore_locked_cache(pm, home, lock.encode().as_bytes(), inv.flag("repair") == "true")?;
@@ -939,7 +959,11 @@ pub(super) fn sync(
         for pkg in &lock.packages {
             verify(pm, home, pkg)?;
         }
-        verify_staging(pm, home, root, &roots.workspace, mode)?;
+        let state = super::state_dir(home, root);
+        let staging = Staging::read(&state, &super::mode_component(mode))?;
+        verify_staging(pm, &staging, &state, &roots.workspace, mode)?;
+        #[cfg(unix)]
+        crate::pm::frozen::verify_selected_skills(pm, home, &state, &roots.workspace, mode, &staging, selected, lock.encode().as_bytes())?;
         if !quiet {
             println!("Staging checks passed");
         }
@@ -966,6 +990,7 @@ pub(super) fn sync(
         refresh: inv.flag("update-lock") == "true",
         repair: inv.flag("repair") == "true",
         reuse: true,
+        allow_unverified: true,
         ..Default::default()
     };
     let (skills, plugins) = crate::pm::frozen::synchronize(pm, root, &roots.workspace, mode, options)?;
@@ -1025,14 +1050,12 @@ pub(super) fn shadowed(pm: &mut Handle, lock: &Lock) -> Result<usize, String> {
 
 fn verify_staging(
     pm: &mut Handle,
-    home: &Path,
-    root: &Path,
+    staging: &Staging,
+    state: &Path,
     workspace: &Path,
     mode: &str,
 ) -> Result<(), String> {
-    let state = super::state_dir(home, root);
-    let staging = Staging::read(&state, &super::mode_component(mode))?;
-    let changes = staged_drift(pm, &staging, &state, workspace, mode, "")?.ok_or_else(|| format!("cannot verify staging: no sync by this version of agentpack has recorded what it staged for mode {mode:?}; run \x60agentpack sync\x60 once"))?;
+    let changes = staged_drift(pm, staging, state, workspace, mode, "")?.ok_or_else(|| format!("cannot verify staging: no sync by this version of agentpack has recorded what it staged for mode {mode:?}; run \x60agentpack sync\x60 once"))?;
     if changes.is_empty() {
         return Ok(());
     }
@@ -1064,7 +1087,7 @@ pub(crate) struct Staging {
 }
 
 impl Staging {
-    pub(super) fn harness_root(
+    pub(crate) fn harness_root(
         &self,
         state: &Path,
         component: &str,

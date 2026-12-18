@@ -1155,7 +1155,7 @@ fn prepare_local(pm: &mut Handle, root: &Path, package: &Package) -> Result<(), 
             package.module, package.kind
         )));
     }
-    if data.get(1..) != Some(package.content_hash.as_bytes()) {
+    if !package.content_hash.is_empty() && data.get(1..) != Some(package.content_hash.as_bytes()) {
         return Err(rejected("invalid prepared digest"));
     }
     Ok(())

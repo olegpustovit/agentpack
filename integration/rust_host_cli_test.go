@@ -1759,6 +1759,33 @@ func TestRustCLIGoParity(t *testing.T) {
 				}
 			}
 			stageSnapshots[candidate.name] = inventory
+			t.Run(candidate.name+"_legacy_content", func(t *testing.T) {
+				legacy := bytes.Replace(lock, []byte("sha256-tree-v2:"), []byte("sha256-tree-v1:"), 1)
+				if err := os.WriteFile(paths.LockPath(fixture), legacy, 0644); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := os.WriteFile(paths.LockPath(fixture), lock, 0644); err != nil {
+						t.Error(err)
+					}
+				})
+				t.Setenv("AGENTPACK_REQUIRE_VERIFIED", "")
+				args := []string{"--workspace", fixture, "--mode", "legacy-content", "--no-progress", "sync"}
+				for _, flags := range [][]string{nil, {"--verify-only"}} {
+					got := run(t, candidate.executable, append(slices.Clone(args), flags...))
+					if got.code != 0 || !strings.Contains(got.stderr, "warning: pack.lock has v1 content hashes") {
+						t.Fatalf("legacy content %v: %+v", flags, got)
+					}
+				}
+				t.Setenv("AGENTPACK_REQUIRE_VERIFIED", "1")
+				got := run(t, candidate.executable, args)
+				if got.code != 1 || !strings.Contains(got.stderr, "AGENTPACK_REQUIRE_VERIFIED is set") {
+					t.Fatalf("required content hashes: %+v", got)
+				}
+				if contents, err := os.ReadFile(paths.LockPath(fixture)); err != nil || !bytes.Equal(contents, legacy) {
+					t.Fatalf("sync changed a legacy lock: %s (%v)", contents, err)
+				}
+			})
 			if candidate.name == "go" {
 				contract := filepath.Join(t.TempDir(), "contract.json")
 				data := []byte("{\"schema_version\":1,\"requirements\":[{\"id\":\"pack-skill\",\"selector\":{\"category\":\"skill\",\"name\":\"fixture\"},\"predicate\":\"present\"}]}")
@@ -2078,6 +2105,13 @@ func TestRustCLIGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		copyParityFile(t, filepath.Join(source, "SKILL.md"), filepath.Join(pathSource, "SKILL.md"), 0644)
+		extraSource := filepath.Join(fixture, "extra-skill")
+		if err := os.Mkdir(extraSource, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(extraSource, "SKILL.md"), []byte("---\nname: extra\ndescription: New manifest dependency\n---\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
 		var firstLock []byte
 		for _, candidate := range []struct{ name, executable string }{{"go", goHost}, {"rust", rust}} {
 			t.Run(candidate.name+"_manifest_repair", func(t *testing.T) {
@@ -2146,6 +2180,22 @@ func TestRustCLIGoParity(t *testing.T) {
 				if got, err := os.ReadFile(paths.LockPath(fixture)); err != nil || !bytes.Equal(got, data) {
 					t.Fatalf("repair changed pins: %s %v", got, err)
 				}
+				t.Run("verify_new_dependency", func(t *testing.T) {
+					before, err := paths.StagingRootForMode(fixture, "default")
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(paths.ManifestPath(fixture), []byte(manifest+"extra = { path = 'extra-skill' }\n"), 0600); err != nil {
+						t.Fatal(err)
+					}
+					got := run(t, candidate.executable, append(slices.Clone(args), "--verify-only"))
+					if got.code != 1 || got.stdout != "" || !strings.Contains(strings.ToLower(got.stderr), "claude staging missing skill skill.md") || !strings.Contains(got.stderr, "pack.lock: added extra at commit") {
+						t.Fatalf("verify-only accepted a missing skill from the refreshed lock: %+v", got)
+					}
+					if after, err := paths.StagingRootForMode(fixture, "default"); err != nil || before != after {
+						t.Fatalf("verify-only published new staging: %q -> %q (%v)", before, after, err)
+					}
+				})
 				stage, _, err := paths.StagingProjectDir(fixture)
 				if err == nil {
 					if err := paths.ReleaseStagingSelections(stage); err != nil {
