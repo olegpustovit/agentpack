@@ -1568,9 +1568,11 @@ func TestRustCLIGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		for name, data := range map[string]string{
-			"agentpack.toml": "name = \"staging\"\n[modes.review]\nbase = \"all\"\n" +
+			"agentpack.toml": "name = \"staging\"\n[modes.review]\nbase = \"all\"\n[modes.legacy-content]\nbase = 'all'\n" +
 				"[modes.include-skill]\nbase = 'none'\nenable = ['package:local/fixture']\n" +
 				"[modes.exclude-skill]\nbase = 'all'\ndisable = ['package:local/fixture']\n" +
+				"[modes.package-path-enable]\nbase = 'none'\nenable = ['package-path:local/fixture:SKILL.md']\ndisable = ['package:local/fixture']\n" +
+				"[modes.package-path-tied]\nbase = 'all'\nenable = ['package-path:local/fixture:SKILL.md']\ndisable = ['package-path:local/fixture:SKILL.md']\n" +
 				"[modes.include-authored]\nbase = 'none'\nenable = ['.agents: ./skills//authored/SKILL.md']\n" +
 				"[modes.exclude-authored]\nbase = 'all'\ndisable = ['.agents:skills/authored/SKILL.md']\n",
 			"opencode-stub": "#!/bin/sh\nexit 1\n",
@@ -1838,6 +1840,8 @@ func TestRustCLIGoParity(t *testing.T) {
 			}{
 				{"include-skill", "fixture", "fixture-plugin"},
 				{"exclude-skill", "fixture-plugin", "fixture"},
+				{"package-path-enable", "fixture", "fixture-plugin"},
+				{"package-path-tied", "fixture-plugin", "fixture"},
 			} {
 				if result := run(t, candidate.executable, []string{"--workspace", fixture, "--mode", selected.name, "--no-progress", "sync"}); result.code != 0 {
 					t.Fatalf("%s %s: %+v", candidate.name, selected.name, result)
@@ -1952,6 +1956,35 @@ func TestRustCLIGoParity(t *testing.T) {
 					t.Fatalf("%s %s pinned args %q, want %q", candidate.name, target, pin.Args, want)
 				}
 			}
+			t.Run(candidate.name+"_mcp_mode_gate", func(t *testing.T) {
+				const modes = "\n[modes.mcp-authored]\nbase = 'none'\nenable = ['mcp:fixture', '.agents:mcp.json']\n" +
+					"[modes.mcp-manifest-only]\nbase = 'none'\nenable = ['mcp:fixture']\n"
+				if err := os.WriteFile(paths.ManifestPath(fixture), append(bytes.Clone(priorManifest), (commandMCP+modes)...), 0600); err != nil {
+					t.Fatal(err)
+				}
+				file := filepath.Join(fixture, ".agents", "mcp.json")
+				if err := os.WriteFile(file, []byte("{ // authored server\n \"mcpServers\": { \"fixture\": { \"command\": \"authored-tool\", }, }, }"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Remove(file) })
+				for mode, command := range map[string]string{"mcp-authored": "authored-tool", "mcp-manifest-only": "tool"} {
+					if got := run(t, candidate.executable, []string{"--workspace", fixture, "--mode", mode, "--no-progress", "sync"}); got.code != 0 {
+						t.Fatalf("%s: %+v", mode, got)
+					}
+					stage, err := paths.StagingRootForMode(fixture, mode)
+					if err != nil {
+						t.Fatal(err)
+					}
+					data, err := os.ReadFile(filepath.Join(stage, "plugins", "agentpack-bundle", "mcp-code-servers.json"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					var servers map[string]map[string]struct{ Command string }
+					if err := json.Unmarshal(data, &servers); err != nil || len(servers["claude"]) != 1 || servers["claude"]["fixture"].Command != command {
+						t.Fatalf("%s selected the wrong server: %s (%v)", mode, data, err)
+					}
+				}
+			})
 			if err := os.WriteFile(paths.ManifestPath(fixture), append(bytes.Clone(priorManifest), commandMCP...), 0700); err != nil {
 				t.Fatal(err)
 			}

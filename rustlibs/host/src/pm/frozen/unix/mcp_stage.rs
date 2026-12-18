@@ -27,6 +27,7 @@ pub(super) fn finish(
         manifest
             .and_then(|m| m.mcp.as_ref())
             .unwrap_or(&Value::Null),
+        mode.allows_authored_path(Path::new("mcp.json")),
     );
     entries.retain(|name, _| mode.allows("mcp:", name));
     entries
