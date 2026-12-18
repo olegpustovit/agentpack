@@ -586,9 +586,11 @@ fn includes(st: &Pending) -> Result<Vec<String>, Failure> {
         .map(String::from)
         .collect())
 }
-fn lfs(top: &Path, head: &str, snap: &str) -> Result<HashMap<String, u64>, Failure> {
+fn lfs(top: &Path, head: &str, snap: &str) -> Result<(HashMap<String, u64>, bool), Failure> {
     #[derive(Deserialize)]
     struct Object {
+        #[serde(default)]
+        name: String,
         oid: String,
         size: u64,
     }
@@ -597,7 +599,8 @@ fn lfs(top: &Path, head: &str, snap: &str) -> Result<HashMap<String, u64>, Failu
         files: Option<Vec<Object>>,
     }
     let mut objects = HashMap::new();
-    for reference in [head, snap] {
+    let mut pending = HashMap::new();
+    for (committed, reference) in [(true, head), (false, snap)] {
         let output = git(
             top,
             None,
@@ -617,13 +620,23 @@ fn lfs(top: &Path, head: &str, snap: &str) -> Result<HashMap<String, u64>, Failu
             .files
             .unwrap_or_default()
         {
-            if !cache::digest(&o.oid) || objects.insert(o.oid, o.size).is_some_and(|s| s != o.size)
+            if !cache::digest(&o.oid)
+                || objects.insert(o.oid.clone(), o.size).is_some_and(|s| s != o.size)
             {
                 return Err(INVALID);
             }
+            if committed {
+                pending.insert(o.name, o.oid);
+            } else if !o.name.is_empty()
+                && !o.name.contains('\u{fffd}')
+                && pending.get(&o.name).is_some_and(|oid| *oid != o.oid)
+            {
+                pending.remove(&o.name);
+            }
         }
     }
-    Ok(objects)
+    // The dirty restore smudges changed pointers. Only the rest need an explicit checkout.
+    Ok((objects, !pending.is_empty()))
 }
 fn lfs_storage(top: &Path) -> Result<PathBuf, Failure> {
     git(top, None, &["lfs", "env"])?
@@ -644,7 +657,8 @@ fn extra(st: &Pending, objects: bool) -> Result<fs::File, Failure> {
     archive.follow_symlinks(false);
     if objects {
         let store = lfs_storage(&st.top)?;
-        for (oid, size) in lfs(&st.top, &st.head, &st.snap)? {
+        let (objects, _) = lfs(&st.top, &st.head, &st.snap)?;
+        for (oid, size) in objects {
             let path = object_path(&store, &oid);
             if !path.exists() {
                 continue;
@@ -925,8 +939,8 @@ fn checkout(
             let objects = lfs(top, &offer.head, &snap);
             (storage.join().unwrap_or(Err(GIT)), objects)
         });
-        let objects = match objects {
-            Err(_) if store.is_err() && run(&["lfs", "version"]).is_err() => HashMap::new(),
+        let (objects, checkout_linked) = match objects {
+            Err(_) if store.is_err() && run(&["lfs", "version"]).is_err() => (HashMap::new(), false),
             result => result?,
         };
         let has_lfs = !objects.is_empty();
@@ -956,7 +970,7 @@ fn checkout(
         let (root, branch, new_branch) = worktree?;
         let prepared = (|| {
             primary_lfs?;
-            if has_lfs {
+            if checkout_linked {
                 git(&root, None, &["lfs", "checkout"])?;
             }
             if run(&["rev-parse", &snap])? != offer.head {
