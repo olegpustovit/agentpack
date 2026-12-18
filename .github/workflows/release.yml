@@ -8,12 +8,15 @@ on:
         description: Release work to run
         required: true
         type: choice
-        options: [ui-only, host-snapshot, native-qualification, rust-host-qualification, codemode-windows, codemode-macos]
+        options: [ui-only, host-snapshot, native-qualification, rust-host-qualification, rust-release, codemode-windows, codemode-macos]
       codemode_sha:
         description: Full owner-approved source commit SHA for codemode-macos
         type: string
       native_tag:
         description: Candidate tag for native-qualification, published independent tag for host-snapshot, or published DB tag for rust-host-qualification
+        type: string
+      rust_library_tags:
+        description: Space-separated published tags for PM, DB, Secrets, Code Mode and all seven harness libraries (rust-release)
         type: string
       ui_run_id:
         description: Successful UI-only run ID for a host snapshot
@@ -25,7 +28,7 @@ on:
         description: Expected source-map tree SHA-256 for a host snapshot
         type: string
       sign_snapshot:
-        description: Sign and notarize the host snapshot DMG (repository owner only)
+        description: Sign the Rust candidate or sign and notarize the host snapshot DMG (repository owner only)
         type: boolean
         default: false
   pull_request:
@@ -61,9 +64,9 @@ env:
 jobs:
   rust-host-inputs:
     if: >-
-      github.event_name == 'workflow_dispatch' && inputs.mode == 'rust-host-qualification' &&
-      github.ref_type == 'branch' && github.actor == github.repository_owner &&
-      github.triggering_actor == github.repository_owner && !inputs.sign_snapshot
+      github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' &&
+      github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+      (inputs.mode == 'rust-release' || (inputs.mode == 'rust-host-qualification' && !inputs.sign_snapshot))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -76,17 +79,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - name: Select the pinned UI run and published DB tag
+      - name: Select the pinned UI run
         id: pins
         env:
           GH_TOKEN: ${{ github.token }}
-          DB_TAG: ${{ inputs.native_tag }}
         shell: bash
         run: |
-          test -n "$DB_TAG"
-          selection=$(python3 scripts/release-native.py select "$DB_TAG")
-          grep -Fxq 'library=db' <<< "$selection"
-          gh release view "$DB_TAG" --json isDraft,publishedAt --jq 'select(.isDraft == false and .publishedAt != null) | .isDraft' | grep -Fx false
           pin=$(python3 scripts/release-native.py ui-release-pin scripts/release-ui-pin.json)
           read -r run_id ui_sha maps_sha <<< "$pin"
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" | python3 scripts/release-native.py verify-ui-run "$GITHUB_REPOSITORY"
@@ -104,6 +102,7 @@ jobs:
           run-id: ${{ steps.pins.outputs.run_id }}
           path: .release-assets/ui-maps
       - name: Stage and verify the Rust host inputs
+        if: inputs.mode == 'rust-host-qualification'
         env:
           GH_TOKEN: ${{ github.token }}
           DB_TAG: ${{ inputs.native_tag }}
@@ -113,6 +112,10 @@ jobs:
         shell: bash
         run: |
           root=.release-assets/rust-host-inputs
+          test -n "$DB_TAG"
+          selection=$(python3 scripts/release-native.py select "$DB_TAG")
+          grep -Fxq 'library=db' <<< "$selection"
+          gh release view "$DB_TAG" --json isDraft,publishedAt --jq 'select(.isDraft == false and .publishedAt != null) | .isDraft' | grep -Fx false
           pm_tag="lib/pm/v$(cat scripts/release-pm-version)"
           gh release view "$pm_tag" --json isDraft,publishedAt --jq 'select(.isDraft == false and .publishedAt != null) | .isDraft' | grep -Fx false
           gh release download "$pm_tag" --pattern 'libap_pm-*' --pattern release-manifest.json --dir .release-assets/pm-input
@@ -124,6 +127,20 @@ jobs:
           python3 scripts/release-native.py ui-stage .release-assets/ui-input .release-assets/ui-maps "$UI_SHA" "$MAPS_SHA" --external-only
           python3 scripts/release-native.py ui-copy .release-assets/ui-input "$UI_SHA" "$root/payload"
           printf 'revision=%s\npm_tag=%s\ndb_tag=%s\nui_run_id=%s\nui_sha256=%s\nmaps_sha256=%s\n' "$GITHUB_SHA" "$pm_tag" "$DB_TAG" "$UI_RUN_ID" "$UI_SHA" "$MAPS_SHA" > "$root/inputs.txt"
+      - name: Stage independently pinned inputs for the Rust candidate
+        if: inputs.mode == 'rust-release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUST_LIBRARY_TAGS: ${{ inputs.rust_library_tags }}
+          UI_SHA: ${{ steps.pins.outputs.ui_sha }}
+          MAPS_SHA: ${{ steps.pins.outputs.maps_sha }}
+        shell: bash
+        run: |
+          root=.release-assets/rust-host-inputs
+          python3 scripts/rust-release.py fetch-libraries "$root/libraries"
+          python3 scripts/release-native.py ui-stage .release-assets/ui-input .release-assets/ui-maps "$UI_SHA" "$MAPS_SHA" --external-only
+          python3 scripts/release-native.py ui-copy .release-assets/ui-input "$UI_SHA" "$root/ui"
+          printf '%s\n' "$GITHUB_SHA" > "$root/revision.txt"
       - uses: actions/upload-artifact@v4
         with:
           name: rust-host-inputs
@@ -169,6 +186,7 @@ jobs:
           cd rustlibs
           cargo install --locked --version 0.24.1 cargo-zigbuild
       - name: Qualify the unsigned Rust archive
+        if: inputs.mode == 'rust-host-qualification'
         env:
           DB_TAG: ${{ inputs.native_tag }}
         run: |
@@ -184,10 +202,69 @@ jobs:
           fi
           python3 -u scripts/qualify-rust-host.py "${args[@]}" 2>&1 | tee "$output/qualification.log"
       - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && hashFiles('.release-assets/rust-host-output/qualification.log') != '' }}
+        if: ${{ !cancelled() && inputs.mode == 'rust-host-qualification' && hashFiles('.release-assets/rust-host-output/qualification.log') != '' }}
         with:
           name: rust-host-unsigned-${{ matrix.goos }}-${{ matrix.goarch }}
           path: .release-assets/rust-host-output/
+          if-no-files-found: error
+
+      - name: Build and verify the Go-free Rust candidate
+        if: inputs.mode == 'rust-release'
+        env:
+          SIGN_MACOS: ${{ matrix.goos == 'darwin' && inputs.sign_snapshot }}
+          MACOS_SIGNING_CERTIFICATE: ${{ matrix.goos == 'darwin' && inputs.sign_snapshot && secrets.MACOS_SIGNING_CERTIFICATE || '' }}
+          MACOS_SIGNING_PASSWORD: ${{ matrix.goos == 'darwin' && inputs.sign_snapshot && secrets.MACOS_SIGNING_PASSWORD || '' }}
+          MACOS_SIGNING_IDENTITY: ${{ matrix.goos == 'darwin' && inputs.sign_snapshot && secrets.MACOS_SIGNING_IDENTITY || '' }}
+          MACOS_NOTARY_TEAM_ID: ${{ matrix.goos == 'darwin' && inputs.sign_snapshot && secrets.MACOS_NOTARY_TEAM_ID || '' }}
+        run: |
+          inputs=.release-assets/rust-host-inputs
+          output=.release-assets/rust-candidate
+          grep -Fxq "$GITHUB_SHA" "$inputs/revision.txt"
+          version="0.0.0-dev.$GITHUB_SHA"
+          build=()
+          qualify=()
+          if [[ $SIGN_MACOS == true ]]; then
+            source scripts/setup-macos-signing.sh
+            build+=(--sign-macos)
+            qualify+=(--signed)
+          fi
+          python3 scripts/test_rust_release.py
+          python3 scripts/rust-release.py build --version "$version" --target '${{ matrix.goos }}/${{ matrix.goarch }}' \
+            --ui "$inputs/ui" --libraries "$inputs/libraries" --output "$output" "${build[@]}"
+          python3 -u scripts/qualify-rust-host.py --candidate "$output" --version "$version" "${qualify[@]}" 2>&1 | tee "$output/qualification.log"
+      - uses: actions/upload-artifact@v4
+        if: inputs.mode == 'rust-release'
+        with:
+          name: rust-candidate-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: .release-assets/rust-candidate/
+          if-no-files-found: error
+
+  rust-release-assemble:
+    if: inputs.mode == 'rust-release'
+    needs: [rust-host-qualification]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rust-candidate-*
+          path: .release-assets/rust-candidates
+      - name: Assemble the five qualified platform archives
+        run: |
+          output=.release-assets/rust-release
+          mkdir -p "$output"
+          cp .release-assets/rust-candidates/*/agentpack_*.{tar.gz,zip} "$output/"
+          python3 scripts/rust-release.py assemble --version "0.0.0-dev.$GITHUB_SHA" "$output"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-release-candidate
+          path: .release-assets/rust-release/
           if-no-files-found: error
 
   ui-only:
