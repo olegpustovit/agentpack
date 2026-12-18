@@ -5,7 +5,7 @@ use super::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::{BTreeMap, BTreeSet}, fs, path::Path};
+use std::{collections::{BTreeMap, BTreeSet}, path::Path};
 
 pub(crate) fn planned_artifacts(
     pm: &mut Handle,
@@ -36,32 +36,6 @@ fn plan(
     lock: &[u8],
     home: &Path,
 ) -> Result<Vec<Value>, Error> {
-    if target == "claude" {
-        let user_home =
-            std::env::var_os("HOME").ok_or_else(|| super::rejected("cannot find the user home"))?;
-        for root in [
-            &workspace.join(".claude/skills"),
-            &Path::new(&user_home).join(".claude/skills"),
-        ] {
-            match fs::read_dir(root) {
-                Ok(entries) => {
-                    if entries
-                        .into_iter()
-                        .next()
-                        .transpose()
-                        .map_err(|error| io_error(root, error))?
-                        .is_some()
-                    {
-                        return Err(super::unsupported("ambient Claude skills"));
-                    }
-                }
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(io_error(root, error));
-                }
-                _ => {}
-            }
-        }
-    }
     let manifest = super::decode_manifest(pm, manifest, definition)?;
     let lock = super::read_lock(pm, Some(lock))?;
     let selected = staging_profile(workspace, Some(&manifest), &lock, mode, true, false)?;

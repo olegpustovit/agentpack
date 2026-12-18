@@ -10,6 +10,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(unix)]
+mod ambient;
 mod contract;
 mod freshness;
 #[cfg(unix)]
@@ -567,6 +569,14 @@ strict={}
         report["workspace_digest"] = workspace.into();
         report["generation_id"] = generation.into();
     }
+    #[cfg(unix)]
+    if let Ok(native_home) = crate::launch::user_home() {
+        ambient::append(&mut report, workspace, &native_home, options);
+    }
+    append_artifact_findings(&mut report, options);
+    if report["findings"].as_array().unwrap().iter().any(|finding| finding["severity"] == "error") {
+        report["overall_status"] = "error".into();
+    }
     if inv.command.path == "preflight" && !inv.flag("receipt").is_empty() {
         freshness::apply_receipt(&mut report, workspace, inv.flag("receipt"));
         if report["findings"].as_array().unwrap().iter().any(|finding| finding["severity"] == "error") {
@@ -576,7 +586,67 @@ strict={}
     if let Some(contract) = contract {
         contract.apply(&mut report);
     }
+    normalize_artifact_findings(&mut report);
     Ok((report, complete))
+}
+
+fn append_artifact_findings(report: &mut Value, options: Options<'_>) {
+    let severity = if options.policy == "ci" { "violation" } else { "warning" };
+    let mut added = Vec::new();
+    for artifact in report["artifacts"].as_array().into_iter().flatten().filter(|item| item["omitted"] != true) {
+        let properties = &artifact["properties"];
+        let mut push = |code, message: &str, remedy: &str| {
+            let mut item = finding(code, severity, message, "generated");
+            item["source"] = artifact["id"].clone();
+            item["target"] = properties["target"].as_str().unwrap_or(options.target).into();
+            item["remedy"] = remedy.into();
+            added.push(item);
+        };
+        if properties["scope_preserved"] == false {
+            push("RULE_SCOPE_DEGRADED", "scoped rule rendered as an unscoped skill; native glob enforcement is not preserved",
+                "choose a native rule target, disable this rule in the selected mode, or explicitly accept conversion under policy local");
+        }
+        if let Some(fields) = properties["dropped_fields"].as_array().filter(|fields| !fields.is_empty()) {
+            let fields: Vec<_> = fields.iter().filter_map(Value::as_str).collect();
+            push("ARTIFACT_FIELDS_DROPPED", &format!("native rendering drops fields: {}", fields.join(", ")),
+                "remove unsupported fields or choose a target that preserves them");
+        }
+        for warning in properties["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            push("MCP_RENDER_WARNING", warning, "remove unsupported MCP fields or choose a target that preserves them");
+        }
+    }
+    report["findings"].as_array_mut().unwrap().extend(added);
+}
+
+fn normalize_artifact_findings(report: &mut Value) {
+    let report = report.as_object_mut().unwrap();
+    let Some(Value::Array(mut findings)) = report.remove("findings") else { return };
+    for item in &mut findings {
+        let code = item["code"].as_str().unwrap_or_default();
+        let shadowed = code == "CONFIG_SHADOWED";
+        if !matches!(code, "CONFIG_SHADOWED" | "AMBIENT_ARTIFACT" | "AMBIENT_SCAN_FAILED" | "RULE_SCOPE_DEGRADED" | "ARTIFACT_FIELDS_DROPPED" | "MCP_RENDER_WARNING") {
+            continue;
+        }
+        if let Some(message) = item["remedy"].as_str().map(str::to_owned) {
+            remedy(item, &message);
+        }
+        let source = &item["source"];
+        let mut matches = report.get("artifacts").and_then(Value::as_array).into_iter().flatten()
+            .filter(|artifact| !source.is_null() && (&artifact["id"] == source || &artifact["name"] == source));
+        let matched = matches.next().filter(|_| matches.next().is_none());
+        if shadowed {
+            item["property"] = "winner".into();
+            item["consequence"] = if matched.is_some_and(|artifact| artifact["omitted"] == true) {
+                "Agentpack omitted the packaged output because an ambient artifact wins for this target."
+            } else {
+                "An ambient artifact shares this name; native precedence is not established."
+            }.into();
+        }
+        if let Some(artifact) = matched {
+            item["artifact_id"] = artifact["id"].clone();
+        }
+    }
+    report.insert("findings".into(), findings.into());
 }
 
 fn remedy(item: &mut Value, message: &str) {

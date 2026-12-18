@@ -1314,6 +1314,67 @@ disable = ["package:local/fixture", ".agents:rules/team/workspace.mdc", ".agents
 				}
 			})
 		}
+		t.Run("ambient_skills", func(t *testing.T) {
+			fakeHome := filepath.Join(root, "ambient-home")
+			if err := os.Mkdir(fakeHome, 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("HOME", fakeHome)
+			write(project, "fixture-harness", "#!/bin/sh\nexit 0\n")
+			if err := os.Chmod(filepath.Join(project, "fixture-harness"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range []string{"CLAUDE_CODE_PATH", "GROK_PATH"} {
+				t.Setenv(key, filepath.Join(project, "fixture-harness"))
+			}
+			write(fakeHome, ".claude/skills/SCOPED/SKILL.md", "user skill\n")
+			write(fakeHome, ".claude/skills/user-ambient/SKILL.md", "ambient user skill\n")
+			write(project, ".claude/skills/SCOPED/SKILL.md", "project skill\n")
+			write(project, ".claude/skills/project-ambient/SKILL.md", "ambient project skill\n")
+			write(project, "contract.json", `{"schema_version":1,"requirements":[{"id":"controlled-ambient","selector":{"category":"skill","name":"user-ambient"},"predicate":"absent"}]}`)
+			for _, policy := range []string{"local", "ci"} {
+				for _, target := range []string{"claude", "grok"} {
+					t.Run(target+"_"+policy, func(t *testing.T) {
+						args := []string{"--workspace", project, "preflight", "--target", target, "--policy", policy, "--json"}
+						inspect := func(binary string) (map[string]environment.ArtifactRecord, map[string]environment.Finding) {
+							response := run(t, binary, args)
+							var report environment.Report
+							if err := json.Unmarshal([]byte(response.stdout), &report); err != nil {
+								t.Fatalf("%s: %v: %s", binary, err, response.stderr)
+							}
+							if len(report.ContractResults) != 1 || report.ContractResults[0].Result != "violated" {
+								t.Fatalf("%s did not resolve ambient skill presence in the contract: %+v", binary, report.ContractResults)
+							}
+							artifacts := map[string]environment.ArtifactRecord{}
+							for _, item := range report.Artifacts {
+								if item.Module == "user" || item.Module == "project" || item.ID == "local/fixture:rules/scoped.mdc" {
+									artifacts[item.ID] = item
+								}
+							}
+							findings := map[string]environment.Finding{}
+							for _, finding := range report.Findings {
+								if finding.Code == "AMBIENT_ARTIFACT" || finding.Code == "CONFIG_SHADOWED" {
+									findings[finding.Code+":"+finding.Winner+":"+finding.Source] = finding
+								}
+							}
+							return artifacts, findings
+						}
+						want, goFindings := inspect(goHost)
+						got, rustFindings := inspect(rust)
+						winner := "user"
+						if target == "claude" {
+							winner = "project"
+						}
+						if item := want["local/fixture:rules/scoped.mdc"]; !item.Omitted || item.Winner != winner || len(goFindings) < 2 {
+							t.Fatalf("Go fixture did not exercise ambient collisions: %+v, %+v", want, goFindings)
+						}
+						if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(rustFindings, goFindings) {
+							t.Fatalf("ambient parity\nRust: %+v, %+v\nGo: %+v, %+v", got, rustFindings, want, goFindings)
+						}
+					})
+				}
+			}
+		})
 	})
 	t.Run("full_frozen_staging", func(t *testing.T) {
 		if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
