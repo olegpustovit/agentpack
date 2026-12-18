@@ -462,7 +462,7 @@ impl Planner<'_> {
         self.plan.add(source, destination, None);
         if self.seed_destination.is_some() && depth >= 64 {
             // Close these directories before descending into deep user configuration trees.
-            let names = std::fs::read_dir(source)?
+            let names = std::fs::read_dir(source.as_path())?
                 .map(|entry| entry.map(|entry| entry.file_name()))
                 .collect::<io::Result<Vec<_>>>()?;
             for name in &names {
