@@ -15,6 +15,9 @@ mod turn;
 
 #[path = "crew_archive.rs"]
 mod archive;
+#[cfg(unix)]
+#[path = "crew_tools.rs"]
+mod tools;
 
 #[derive(Deserialize)]
 struct CrewSeed {

@@ -99,37 +99,46 @@ impl Drop for StopWorkers<'_> {
         let Ok(dirs) = std::fs::read_dir(self.0.join("network/sessions")) else {
             return;
         };
-        for entry in dirs.flatten() {
-            let record = entry.path().join("worker.json");
-            let Ok(bytes) = std::fs::read(&record) else {
-                continue;
-            };
-            let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-                continue;
-            };
-            let (Some(address), Some(secret)) =
-                (value["address"].as_str(), value["secret"].as_str())
-            else {
-                continue;
-            };
-            if !address
-                .parse::<std::net::SocketAddr>()
-                .is_ok_and(|addr| addr.ip().is_loopback())
-            {
-                continue;
+        let checking = !std::thread::panicking();
+        std::thread::scope(|scope| {
+            for entry in dirs.flatten() {
+                let record = entry.path().join("worker.json");
+                let Ok(bytes) = std::fs::read(&record) else {
+                    continue;
+                };
+                let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+                    continue;
+                };
+                let (Some(address), Some(secret)) =
+                    (value["address"].as_str(), value["secret"].as_str())
+                else {
+                    continue;
+                };
+                if !address
+                    .parse::<std::net::SocketAddr>()
+                    .is_ok_and(|addr| addr.ip().is_loopback())
+                {
+                    continue;
+                }
+                let agent = &agent;
+                let address = address.to_owned();
+                let secret = secret.to_owned();
+                scope.spawn(move || {
+                    let result = agent
+                        .post(format!("http://{address}/stop"))
+                        .header("Authorization", format!("Bearer {secret}"))
+                        .send_empty();
+                    let deadline =
+                        std::time::Instant::now() + std::time::Duration::from_millis(300);
+                    while record.exists() && std::time::Instant::now() < deadline {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    if checking {
+                        assert!(!record.exists(), "fixture worker did not stop: {result:?}");
+                    }
+                });
             }
-            let result = agent
-                .post(format!("http://{address}/stop"))
-                .header("Authorization", format!("Bearer {secret}"))
-                .send_empty();
-            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
-            while record.exists() && std::time::Instant::now() < deadline {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            if !std::thread::panicking() {
-                assert!(!record.exists(), "fixture worker did not stop: {result:?}");
-            }
-        }
+        });
     }
 }
 
