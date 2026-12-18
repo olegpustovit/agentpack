@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -19,6 +20,7 @@ type projectReplayStep struct {
 	Body        json.RawMessage   `json:"body"`
 	Conditional bool              `json:"conditional,omitempty"`
 	ETag        bool              `json:"etag,omitempty"`
+	ETagValue   string            `json:"etag_value,omitempty"`
 	Binds       map[string]string `json:"binds,omitempty"`
 }
 
@@ -107,10 +109,64 @@ func (r *projectReadRecorder) observe(t *testing.T, method, path, input, account
 			}
 		}
 	}
+	if parts[0] == "TestRustLibraryGoParity" {
+		if object, ok := result.body.(map[string]any); ok && result.code == 200 {
+			digest, _ := object["preview_digest"].(string)
+			bind("preview_digest", digest)
+			if method == "POST" && (strings.HasPrefix(phase, "draft_") || strings.HasPrefix(path, "/api/library/packages") || object["extracted"] == true) {
+				id, _ := object["id"].(string)
+				bind("id", id)
+				if strings.HasPrefix(phase, "draft_") {
+					at, _ := object["created_at"].(string)
+					bind("created_at", at)
+				}
+			}
+			if _, ok := object["content_hash"]; ok && (path == "/api/library/packages" || object["extracted"] == true) {
+				for _, key := range []string{"revision", "cache_key"} {
+					value, _ := object[key].(string)
+					bind(key, value)
+				}
+			}
+			for _, key := range []string{"revision", "pack", "package"} {
+				if inner, ok := object[key].(map[string]any); ok {
+					value, _ := inner["id"].(string)
+					if value != "d3333333333333333333333333333333" {
+						bind(key+".id", value)
+					}
+				}
+			}
+		}
+		if phase == "revision_deletion" && result.code == 200 {
+			id, _ := result.body.(map[string]any)["id"].(string)
+			bind("id", id)
+		}
+		if phase == "draft_review" && len(parts) > 2 {
+			phase += "_" + parts[2]
+		}
+	}
 	bytes, err := json.Marshal(result.body)
 	if err != nil {
 		t.Fatal(err)
 	}
 	step := projectReplayStep{Binds: bindings, Method: method, Path: normalize.Replace(path), Input: normalize.Replace(input), Account: account, Status: result.code, Body: json.RawMessage(strings.NewReplacer(append(names, r.names...)...).Replace(string(bytes))), Conditional: conditional, ETag: result.etag != ""}
+	if phase == "package_list" || phase == "agentpack_revisions" {
+		step.ETagValue = result.etag
+	}
 	r.phases[phase] = append(r.phases[phase], step)
+}
+
+func recordLibrarySeed(t *testing.T, db *sql.DB, file, filter string) {
+	t.Helper()
+	if goParityFixtureDir(t) == "" {
+		return
+	}
+	var seed []string
+	for _, values := range [][2]string{{"registry_objects", "digest,body"}, {"registry_names", "digest,body"}, {"registry_heads", "agentpack_id,body"}} {
+		for _, statement := range goParitySeedRows(t, db, values[0], values[1]) {
+			if filter == "" || strings.Contains(statement, filter) {
+				seed = append(seed, statement)
+			}
+		}
+	}
+	recordGoParity(t, file, seed)
 }

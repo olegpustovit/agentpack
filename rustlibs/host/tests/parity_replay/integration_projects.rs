@@ -36,14 +36,14 @@ struct Step {
     binds: BTreeMap<String, String>,
 }
 
-struct Projects {
-    replay: Replay,
-    root: PathBuf,
-    bin: PathBuf,
+pub(super) struct Projects {
+    pub(super) replay: Replay,
+    pub(super) root: PathBuf,
+    pub(super) bin: PathBuf,
     checkout: PathBuf,
     clone: PathBuf,
-    db: libraries::Handle,
-    last_used: i64,
+    pub(super) db: libraries::Handle,
+    pub(super) last_used: i64,
     names: BTreeMap<String, String>,
 }
 
@@ -52,7 +52,7 @@ impl Projects {
         Self::setup(true)
     }
 
-    fn setup(repository: bool) -> Option<Self> {
+    pub(super) fn setup(repository: bool) -> Option<Self> {
         let mut replay = Replay::new();
         let root = replay.root().canonicalize().unwrap();
         replay.home = root.join("projects");
@@ -128,7 +128,7 @@ impl Projects {
         Some(fixture)
     }
 
-    fn seed(&mut self, directory: &Path, id: &str, harness: &str, last_used: i64) {
+    pub(super) fn seed(&mut self, directory: &Path, id: &str, harness: &str, last_used: i64) {
         let inode = self.identity(directory);
         sql(
             &mut self.db,
@@ -139,7 +139,7 @@ impl Projects {
         );
     }
 
-    fn identity(&self, directory: &Path) -> String {
+    pub(super) fn identity(&self, directory: &Path) -> String {
         format!("{:x}", fs::metadata(directory).unwrap().ino())
     }
 

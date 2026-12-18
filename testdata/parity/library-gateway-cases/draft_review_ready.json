@@ -1,0 +1,75 @@
+[
+  {
+    "method": "POST",
+    "path": "/api/library/drafts",
+    "input": "{\"item\":\"github.com/fixture/install@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"node\":\"local\",\"directory\":\"$WORKSPACE\",\"reason\":\"fixture\",\"folder_identity\":\"$WORKSPACE_INODE\",\"expected_pins\":null}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "created_at": "$PACK_013",
+      "directory": "$WORKSPACE",
+      "expected_pins": {},
+      "folder_identity": "$WORKSPACE_INODE",
+      "id": "$PACK_012",
+      "item": "github.com/fixture/install@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "node": "local",
+      "reason": "fixture"
+    },
+    "binds": {
+      "created_at": "$PACK_013",
+      "id": "$PACK_012"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/library/draft-state",
+    "input": "{\"created_at\":\"$PACK_013\",\"directory\":\"$WORKSPACE\",\"expected_pins\":{},\"folder_identity\":\"$WORKSPACE_INODE\",\"id\":\"$PACK_012\",\"item\":\"github.com/fixture/install@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"node\":\"local\",\"reason\":\"fixture\"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "current_diff": {
+        "add": [
+          "github.com/fixture/install"
+        ],
+        "mode": "",
+        "preview_digest": "a28c60500c3a2a673452f9e98789f31a09a8d271954b19509fb9bbb746a0b540",
+        "remove": [],
+        "update": []
+      },
+      "folder_identity": "$WORKSPACE_INODE",
+      "pins": {},
+      "reachable": true
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/library/drafts/$PACK_012/review",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "diff": {
+        "add": [
+          "github.com/fixture/install"
+        ],
+        "mode": "",
+        "preview_digest": "a28c60500c3a2a673452f9e98789f31a09a8d271954b19509fb9bbb746a0b540",
+        "remove": [],
+        "update": []
+      },
+      "draft": {
+        "created_at": "$PACK_013",
+        "directory": "$WORKSPACE",
+        "expected_pins": {},
+        "folder_identity": "$WORKSPACE_INODE",
+        "id": "$PACK_012",
+        "item": "github.com/fixture/install@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "node": "local",
+        "reason": "fixture"
+      },
+      "folder_match": true,
+      "pins_match": true,
+      "ready": true,
+      "reason": "ready for review"
+    }
+  }
+]

@@ -22,6 +22,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1387,6 +1388,7 @@ func testSealedAppEnvironment(t *testing.T, client *http.Client, project string,
 
 func TestRustLibraryGoParity(t *testing.T) {
 	root, goHome, rustHome, host, db := projectParityHomes(t)
+	parity := newProjectReadRecorder(t, root)
 	startLibraryCatalogFixture(t)
 	t.Setenv("GH_CONFIG_DIR", filepath.Join(root, "HOME"))
 	t.Setenv("GITHUB_TOKEN", "")
@@ -1398,6 +1400,9 @@ func TestRustLibraryGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		const catalog = `{"plugins":[{"name":"fixture-local","description":"Fixture catalog entry","source":"./plugins/fixture"},{"name":"fixture-external","source":{"repo":"fixtures/example","path":"tools","ref":"v1"}},{"name":"fixture-pinned","source":{"url":"https://github.com/fixtures/pinned.git","path":"./plugins/sub/../pinned","ref":"main","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},{"name":"fixture-unsupported","source":{"url":"https://elsewhere.invalid/fixtures/pinned.git"}},{"name":"fixture-traversal","source":"../outside"}]}`
+		if home == goHome {
+			recordGoParity(t, "catalog-input.json", []string{catalog})
+		}
 		data, err := json.Marshal(map[string]any{"content": base64.StdEncoding.EncodeToString([]byte(catalog)), "checked_at_unix": time.Now().Unix()})
 		if err != nil {
 			t.Fatal(err)
@@ -1422,7 +1427,7 @@ func TestRustLibraryGoParity(t *testing.T) {
 	t.Cleanup(func() { _ = rustLibrary.Close() })
 	const packID = "d3333333333333333333333333333333"
 	capture := registry.CaptureInput{
-		ID: packID, Name: "Delete fixture", SourceNode: "projects-node", Project: root,
+		ID: packID, Name: "Delete fixture", SourceNode: "projects-node", Project: "/fixture/library",
 		Manifest: []byte("[package]\nname = \"fixture\"\nversion = \"0.0.1\"\n"),
 		Lock:     []byte("lockfile_version = 2\n"), CreatedAt: time.Unix(1, 0),
 	}
@@ -1440,6 +1445,7 @@ func TestRustLibraryGoParity(t *testing.T) {
 		}
 		revision = rev.ID
 	}
+	recordLibrarySeed(t, library.StateStore().Reader, "seed.json", "")
 	workspace := filepath.Join(root, "restore\u00a0preview")
 	if err := os.Mkdir(workspace, 0700); err != nil {
 		t.Fatal(err)
@@ -1474,12 +1480,21 @@ func TestRustLibraryGoParity(t *testing.T) {
 	}})
 	client := &http.Client{Timeout: 5 * time.Second}
 	t.Cleanup(client.CloseIdleConnections)
+	parity.path(t, workspace, "$WORKSPACE")
+	request := func(t *testing.T, base, method, path, body, cookie, etag string) projectParityResponse {
+		t.Helper()
+		result := projectParityRequest(t, client, base, method, path, body, cookie, etag)
+		if base == goURL {
+			parity.observe(t, method, path, body, cookie, result, etag != "")
+		}
+		return result
+	}
 	const path = "/api/library/drafts"
 	conformance := func(base string) map[string]any {
 		t.Helper()
 		call := func(method, path, body string, status int) any {
 			t.Helper()
-			result := projectParityRequest(t, client, base, method, path, body, "owner", "")
+			result := request(t, base, method, path, body, "owner", "")
 			if result.code != status {
 				t.Fatalf("%s %s: %+v", method, path, result)
 			}
@@ -1515,8 +1530,8 @@ func TestRustLibraryGoParity(t *testing.T) {
 	}
 	t.Run("package list", func(t *testing.T) {
 		const path = "/api/library/packages"
-		want := projectParityRequest(t, client, goURL, "GET", path, "", "member", "")
-		got := projectParityRequest(t, client, rustURL, "GET", path, "", "member", "")
+		want := request(t, goURL, "GET", path, "", "member", "")
+		got := request(t, rustURL, "GET", path, "", "member", "")
 		if want.code != 200 || got.code != 200 || !reflect.DeepEqual(got.body, want.body) || got.etag != want.etag {
 			t.Fatalf("Go Library packages %+v, Rust %+v", want, got)
 		}
@@ -1526,8 +1541,8 @@ func TestRustLibraryGoParity(t *testing.T) {
 	})
 	t.Run("agentpack revisions", func(t *testing.T) {
 		for _, path := range []string{"/api/library/agentpacks", "/api/library/agentpacks?include=revisions", "/api/library/agentpacks/" + packID} {
-			want := projectParityRequest(t, client, goURL, "GET", path, "", "member", "")
-			got := projectParityRequest(t, client, rustURL, "GET", path, "", "member", "")
+			want := request(t, goURL, "GET", path, "", "member", "")
+			got := request(t, rustURL, "GET", path, "", "member", "")
 			if want.code != 200 || got.code != 200 || !reflect.DeepEqual(got.body, want.body) || got.etag != want.etag {
 				t.Fatalf("%s: Go %+v, Rust %+v", path, want, got)
 			}
@@ -1543,8 +1558,8 @@ func TestRustLibraryGoParity(t *testing.T) {
 			{"{\"name\":\" Renamed & folded \"}", 200},
 			{"{\"name\":\"Renamed & folded\"}", 200},
 		} {
-			want := projectParityRequest(t, client, goURL, "PATCH", path, tc.body, "owner", "")
-			got := projectParityRequest(t, client, rustURL, "PATCH", path, tc.body, "owner", "")
+			want := request(t, goURL, "PATCH", path, tc.body, "owner", "")
+			got := request(t, rustURL, "PATCH", path, tc.body, "owner", "")
 			if want.code != tc.status || got.code != tc.status || !reflect.DeepEqual(got.body, want.body) {
 				t.Fatalf("Go rename %+v, Rust %+v", want, got)
 			}
@@ -1568,14 +1583,15 @@ func TestRustLibraryGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		const fixtureLock = "lockfile_version = 2\n[[packages]]\nmodule = 'github.com/fixture/old'\ncommit = 'abcd'\ncache_key = 'fixture-old'\nkind = 'skill'\n"
+		recordGoParity(t, "workspace.json", []string{string(capture.Manifest), fixtureLock})
 		if err := os.WriteFile(locked, []byte(fixtureLock), 0600); err != nil {
 			t.Fatal(err)
 		}
 		path := "/api/library/agentpacks/" + packID + "/revisions/" + revision + "/restore-preview?directory=" + url.QueryEscape(workspace)
 		compare := func() map[string]any {
 			t.Helper()
-			want := projectParityRequest(t, client, goURL, "GET", path, "", "owner", "")
-			got := projectParityRequest(t, client, rustURL, "GET", path, "", "owner", "")
+			want := request(t, goURL, "GET", path, "", "owner", "")
+			got := request(t, rustURL, "GET", path, "", "owner", "")
 			if want.code != 200 || got.code != 200 || !reflect.DeepEqual(got.body, want.body) {
 				t.Fatalf("Go restore preview %+v, Rust %+v", want, got)
 			}
@@ -1597,13 +1613,14 @@ func TestRustLibraryGoParity(t *testing.T) {
 			t.Skip("requires pinned PM")
 		}
 		const edited = "name = 'current'\n"
+		recordGoParity(t, "manifest.json", []string{edited})
 		path := "/api/library/agentpacks/" + packID + "/revisions/" + revision
 		for _, base := range []string{goURL, rustURL} {
 			name := filepath.Join(workspace, "agentpack.toml")
 			if err := os.WriteFile(name, []byte(edited), 0600); err != nil {
 				t.Fatal(err)
 			}
-			got := projectParityRequest(t, client, base, "GET", path+"/restore-preview?directory="+url.QueryEscape(workspace), "", "owner", "")
+			got := request(t, base, "GET", path+"/restore-preview?directory="+url.QueryEscape(workspace), "", "owner", "")
 			if got.code != 200 {
 				t.Fatalf("restore preview: %+v", got)
 			}
@@ -1613,7 +1630,7 @@ func TestRustLibraryGoParity(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				result := projectParityRequest(t, client, base, "POST", path+"/restore", string(body), "owner", "")
+				result := request(t, base, "POST", path+"/restore", string(body), "owner", "")
 				if result.code != status || status == 200 && !reflect.DeepEqual(result.body, map[string]any{"restored": true}) {
 					t.Fatalf("restore: %+v", result)
 				}
@@ -1635,6 +1652,7 @@ func TestRustLibraryGoParity(t *testing.T) {
 			t.Skip("requires pinned PM")
 		}
 		const authored = "name = 'fixture'\n[mcp.servers.fixture]\ncommand = 'tool-fixture'\nargs = ['--token', 'synthetic-argument']\n[mcp.servers.fixture.env]\nPRIVATE = 'synthetic-env'\n"
+		recordGoParity(t, "manifest.json", []string{authored})
 		if err := os.WriteFile(filepath.Join(workspace, "agentpack.toml"), []byte(authored), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -1648,7 +1666,7 @@ func TestRustLibraryGoParity(t *testing.T) {
 		}
 		var manifests []map[string]any
 		for i, base := range []string{goURL, rustURL} {
-			res := projectParityRequest(t, client, base, "POST", "/api/library/agentpacks", string(body), "owner", "")
+			res := request(t, base, "POST", "/api/library/agentpacks", string(body), "owner", "")
 			if res.code != 200 {
 				t.Fatalf("capture: %+v", res)
 			}
@@ -1670,7 +1688,7 @@ func TestRustLibraryGoParity(t *testing.T) {
 			if err := store.StateStore().Reader.QueryRowContext(t.Context(), "SELECT body FROM registry_bindings WHERE revision_id=?", revision.ID).Scan(&local); err != nil || !strings.Contains(local, "synthetic-env") || !strings.Contains(local, "synthetic-argument") {
 				t.Fatalf("capture omitted local restoration bindings: %v", err)
 			}
-			repeat := projectParityRequest(t, client, base, "POST", "/api/library/agentpacks", string(body), "owner", "")
+			repeat := request(t, base, "POST", "/api/library/agentpacks", string(body), "owner", "")
 			if repeat.code != 200 || repeat.body.(map[string]any)["revision"].(map[string]any)["id"] != revision.ID {
 				t.Fatalf("identical capture was not idempotent: %d", repeat.code)
 			}
@@ -1704,6 +1722,9 @@ func TestRustLibraryGoParity(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		if parity != nil {
+			recordGoParity(t, "artifact-files.json", captureStagingReplayTree(t, checkout, "artifact-checkout", strings.NewReplacer()))
+		}
 		cmd := exec.CommandContext(t.Context(), "git", "init", "-q")
 		cmd.Dir = checkout
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -1720,8 +1741,8 @@ func TestRustLibraryGoParity(t *testing.T) {
 		}
 		const catalog = "/api/library/packages"
 		path := "/api/projects/artifacts?directory=" + url.QueryEscape(checkout)
-		want := projectParityRequest(t, client, goURL, "GET", path, "", "owner", "")
-		got := projectParityRequest(t, client, rustURL, "GET", path, "", "owner", "")
+		want := request(t, goURL, "GET", path, "", "owner", "")
+		got := request(t, rustURL, "GET", path, "", "owner", "")
 		if want.code != 200 || got.code != 200 || !reflect.DeepEqual(want.body, got.body) {
 			t.Fatalf("artifact inventory: Go %+v, Rust %+v", want, got)
 		}
@@ -1752,7 +1773,7 @@ func TestRustLibraryGoParity(t *testing.T) {
 			}
 			var previews []any
 			for _, base := range []string{goURL, rustURL} {
-				result := projectParityRequest(t, client, base, "POST", "/api/projects/artifacts/extract", string(body), "owner", "")
+				result := request(t, base, "POST", "/api/projects/artifacts/extract", string(body), "owner", "")
 				if result.code != 200 {
 					t.Fatalf("artifact move preview: %+v", result)
 				}
@@ -1774,7 +1795,7 @@ func TestRustLibraryGoParity(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, base := range []string{goURL, rustURL} {
-				if result := projectParityRequest(t, client, base, "POST", "/api/projects/artifacts/put-back", string(missing), "owner", ""); result.code != 404 {
+				if result := request(t, base, "POST", "/api/projects/artifacts/put-back", string(missing), "owner", ""); result.code != 404 {
 					t.Fatalf("missing move receipt: %+v", result)
 				}
 			}
@@ -1786,11 +1807,11 @@ func TestRustLibraryGoParity(t *testing.T) {
 		commits := []string{}
 		var goOffer registry.SavedPackage
 		for i, base := range []string{goURL, rustURL} {
-			if denied := projectParityRequest(t, client, base, "POST", catalog, string(body), "member", ""); denied.code != 404 {
+			if denied := request(t, base, "POST", catalog, string(body), "member", ""); denied.code != 404 {
 				t.Fatalf("member can save Library package: %+v", denied)
 			}
-			first := projectParityRequest(t, client, base, "POST", catalog, string(body), "owner", "")
-			second := projectParityRequest(t, client, base, "POST", catalog, string(body), "owner", "")
+			first := request(t, base, "POST", catalog, string(body), "owner", "")
+			second := request(t, base, "POST", catalog, string(body), "owner", "")
 			if first.code != 200 || second.code != 200 || !reflect.DeepEqual(first.body, second.body) {
 				t.Fatalf("%s saved package authoring and replay: %+v, %+v", []string{"Go", "Rust"}[i], first, second)
 			}
@@ -1806,13 +1827,16 @@ func TestRustLibraryGoParity(t *testing.T) {
 			commits = append(commits, offers[0].Commit)
 			if base == goURL {
 				goOffer = offers[0]
+				if parity != nil {
+					recordLibrarySeed(t, library.StateStore().Reader, "saved-seed.json", "")
+				}
 			}
 			if base == rustURL {
 				install, err := json.Marshal(map[string]any{"spec": offers[0].Spec, "directory": workspace, "restart": false})
 				if err != nil {
 					t.Fatal(err)
 				}
-				if result := projectParityRequest(t, client, base, "POST", "/api/packages", string(install), "owner", ""); result.code != 200 {
+				if result := request(t, base, "POST", "/api/packages", string(install), "owner", ""); result.code != 200 {
 					t.Fatalf("install authored package: %+v", result)
 				}
 				locked, err := lockfile.LoadFromPath(filepath.Join(workspace, "pack.lock"))
@@ -1859,6 +1883,19 @@ func TestRustLibraryGoParity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if parity != nil {
+				normalize := strings.NewReplacer(checkout, "$CHECKOUT", fmt.Sprintf("%x", sha256.Sum256([]byte(checkout+"\x00"+identity))), "$IDENTITY")
+				files := []string{normalize.Replace(string(data))}
+				for _, name := range []string{"agentpack.toml", "pack.lock"} {
+					bytes, err := os.ReadFile(filepath.Join(checkout, name))
+					if err != nil {
+						t.Fatal(err)
+					}
+					files = append(files, string(bytes))
+				}
+				recordGoParity(t, "receipt.json", files)
+			}
+
 			for _, store := range []*registry.Store{library, rustLibrary} {
 				dir := store.ArtifactTransactions(checkout)
 				if err := os.MkdirAll(dir, 0700); err != nil {
@@ -1874,7 +1911,7 @@ func TestRustLibraryGoParity(t *testing.T) {
 			}
 			var reviews []any
 			for _, base := range []string{goURL, rustURL} {
-				review := projectParityRequest(t, client, base, "POST", "/api/projects/artifacts/put-back", string(body), "owner", "")
+				review := request(t, base, "POST", "/api/projects/artifacts/put-back", string(body), "owner", "")
 				if review.code != 200 {
 					t.Fatalf("put-back preview from %s: %+v", base, review)
 				}
@@ -1926,7 +1963,7 @@ func TestRustLibraryGoParity(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					created := projectParityRequest(t, client, base, "POST", path, string(body), "owner", "")
+					created := request(t, base, "POST", path, string(body), "owner", "")
 					if created.code != 200 {
 						t.Fatalf("create draft: %+v", created)
 					}
@@ -1935,12 +1972,12 @@ func TestRustLibraryGoParity(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					state := projectParityRequest(t, client, base, "POST", "/api/library/draft-state", string(body), "owner", "")
+					state := request(t, base, "POST", "/api/library/draft-state", string(body), "owner", "")
 					if state.code != 200 {
 						t.Fatalf("draft state: %+v", state)
 					}
 					states = append(states, state.body)
-					review := projectParityRequest(t, client, base, "POST", path+"/"+id+"/review", "", "owner", "")
+					review := request(t, base, "POST", path+"/"+id+"/review", "", "owner", "")
 					if review.code != 200 {
 						t.Fatalf("review: %+v", review)
 					}
@@ -1962,7 +1999,7 @@ func TestRustLibraryGoParity(t *testing.T) {
 		for _, account := range []string{"owner", "member"} {
 			var values []any
 			for _, base := range []string{goURL, rustURL} {
-				response := projectParityRequest(t, client, base, "GET", path, "", account, "")
+				response := request(t, base, "GET", path, "", account, "")
 				if response.code != 200 {
 					t.Fatalf("catalog: %+v", response)
 				}
@@ -2009,12 +2046,12 @@ func TestRustLibraryGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, base := range []string{goURL, rustURL} {
-			response := projectParityRequest(t, client, base, "POST", "/api/library/latest", string(latest), "member", "")
+			response := request(t, base, "POST", "/api/library/latest", string(latest), "member", "")
 			want := map[string]any{"commit": head, "current": []any{head, ahead}, "exact": true, "committed_at": "2025-01-02T03:04:05Z"}
 			if response.code != 200 || !reflect.DeepEqual(response.body, want) {
 				t.Fatalf("latest package lookup: %+v", response)
 			}
-			offline := projectParityRequest(t, client, base, "GET", "/api/library/catalog?q=offline", "", "member", "")
+			offline := request(t, base, "GET", "/api/library/catalog?q=offline", "", "member", "")
 			if offline.code != 200 {
 				t.Fatalf("offline catalog: %+v", offline)
 			}
@@ -2022,7 +2059,7 @@ func TestRustLibraryGoParity(t *testing.T) {
 			if registry["name"] != "MCP Registry" || registry["count"] != float64(0) || registry["error"] == nil {
 				t.Fatalf("catalog lost its offline source status: %+v", registry)
 			}
-			if response := projectParityRequest(t, client, base, "POST", "/api/library/latest", `{"owner":"../unsafe","repo":"fixture"}`, "member", ""); response.code != 500 {
+			if response := request(t, base, "POST", "/api/library/latest", `{"owner":"../unsafe","repo":"fixture"}`, "member", ""); response.code != 500 {
 				t.Fatalf("invalid latest lookup: %+v", response)
 			}
 		}
@@ -2034,7 +2071,7 @@ func TestRustLibraryGoParity(t *testing.T) {
 		const id = "ccc33333333333333333333333333333"
 		var heads []string
 		for _, store := range []*registry.Store{library, rustLibrary} {
-			inputs := registry.CaptureInput{ID: id, Name: "Conflict fixture", Project: workspace, SourceNode: "projects-node", Manifest: []byte("name = 'base'\n"), Lock: []byte("lockfile_version = 2\n"), CreatedAt: time.Unix(1, 0)}
+			inputs := registry.CaptureInput{ID: id, Name: "Conflict fixture", Project: "/fixture/conflict", SourceNode: "projects-node", Manifest: []byte("name = 'base'\n"), Lock: []byte("lockfile_version = 2\n"), CreatedAt: time.Unix(1, 0)}
 			_, base, err := store.Capture(inputs)
 			if err != nil {
 				t.Fatal(err)
@@ -2051,9 +2088,10 @@ func TestRustLibraryGoParity(t *testing.T) {
 				heads = append(heads, revision.ID)
 			}
 		}
+		recordLibrarySeed(t, library.StateStore().Reader, "seed.json", id)
 		path := "/api/library/agentpacks/" + id
-		want := projectParityRequest(t, client, goURL, "GET", path+"/conflict", "", "owner", "")
-		got := projectParityRequest(t, client, rustURL, "GET", path+"/conflict", "", "owner", "")
+		want := request(t, goURL, "GET", path+"/conflict", "", "owner", "")
+		got := request(t, rustURL, "GET", path+"/conflict", "", "owner", "")
 		if want.code != 200 || got.code != 200 || !reflect.DeepEqual(want.body, got.body) {
 			t.Fatalf("conflict review Go %+v, Rust %+v", want, got)
 		}
@@ -2062,7 +2100,7 @@ func TestRustLibraryGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		for i, base := range []string{goURL, rustURL} {
-			result := projectParityRequest(t, client, base, "POST", path+"/resolve", string(body), "owner", "")
+			result := request(t, base, "POST", path+"/resolve", string(body), "owner", "")
 			if result.code != 200 {
 				t.Fatalf("resolve: %+v", result)
 			}
@@ -2077,7 +2115,7 @@ func TestRustLibraryGoParity(t *testing.T) {
 		path := "/api/library/agentpacks/" + packID
 		var bodies []any
 		for i, base := range []string{goURL, rustURL} {
-			res := projectParityRequest(t, client, base, "DELETE", path, "", "owner", "")
+			res := request(t, base, "DELETE", path, "", "owner", "")
 			if res.code != 200 {
 				t.Fatalf("delete agentpack: %+v", res)
 			}
@@ -2089,7 +2127,7 @@ func TestRustLibraryGoParity(t *testing.T) {
 			if deleted, err := store.AgentpackDeleted(packID); err != nil || !deleted {
 				t.Fatalf("Go rejected tombstone: %v, %v", deleted, err)
 			}
-			if repeated := projectParityRequest(t, client, base, "DELETE", path, "", "owner", ""); repeated.code != 404 {
+			if repeated := request(t, base, "DELETE", path, "", "owner", ""); repeated.code != 404 {
 				t.Fatalf("delete agentpack twice: %+v", repeated)
 			}
 			delete(body, "created_at")
@@ -2118,6 +2156,14 @@ func TestRustLibraryGoParity(t *testing.T) {
 			companion = lockfile.Package{Module: "companion", Kind: lockfile.PackageSkill, Owner: "path", Repo: "companion",
 				URL: cache.FileURL(provider), Commit: commit, CacheKey: key, ContentHash: content}
 		}
+		if parity != nil {
+			installed := filepath.Join(goHome, "cache", companion.CacheKey)
+			if fi, err := os.Stat(installed); err != nil || !fi.IsDir() {
+				t.Fatalf("companion cache: %v", err)
+			}
+			recordGoParity(t, "cache.json", captureStagingReplayTree(t, installed, filepath.Join("cache", companion.CacheKey), strings.NewReplacer()))
+			parity.names = append(parity.names, cache.FileURL(provider), "file://$PROVIDER", provider, "$PROVIDER")
+		}
 		for i, tc := range []struct {
 			name, base string
 			store      *registry.Store
@@ -2139,6 +2185,9 @@ func TestRustLibraryGoParity(t *testing.T) {
 					if err := os.WriteFile(filepath.Join(checkout, path), []byte(data), mode); err != nil {
 						t.Fatal(err)
 					}
+				}
+				if tc.name == "go" && parity != nil {
+					recordGoParity(t, "files.json", captureStagingReplayTree(t, checkout, "move-go", strings.NewReplacer()))
 				}
 				before := lockfile.EmptyForProject(checkout)
 				before.Packages = []lockfile.Package{companion}
@@ -2174,7 +2223,7 @@ func TestRustLibraryGoParity(t *testing.T) {
 				if err := session.UpsertSession(t.Context(), tc.store.StateStore().DB, session.SessionInfo{ID: "move-" + tc.name, Directory: checkout, FolderID: identity, Harness: "codex", Mode: "default", Transport: "acp", NodeID: "projects-node", LastUsed: time.Now(), EndedAt: time.Unix(1, 0)}); err != nil {
 					t.Fatal(err)
 				}
-				inventory := projectParityRequest(t, client, tc.base, "GET", "/api/projects/artifacts?directory="+url.QueryEscape(checkout), "", "owner", "")
+				inventory := request(t, tc.base, "GET", "/api/projects/artifacts?directory="+url.QueryEscape(checkout), "", "owner", "")
 				if inventory.code != 200 {
 					t.Fatalf("inventory: %+v", inventory)
 				}
@@ -2188,7 +2237,7 @@ func TestRustLibraryGoParity(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					res := projectParityRequest(t, client, tc.base, "POST", "/api/projects/artifacts/"+path, string(encoded), "owner", "")
+					res := request(t, tc.base, "POST", "/api/projects/artifacts/"+path, string(encoded), "owner", "")
 					if res.code != 200 {
 						t.Fatalf("%s: %+v", path, res)
 					}
@@ -2201,6 +2250,9 @@ func TestRustLibraryGoParity(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				if tc.name == "go" && parity != nil {
+					recordGoParity(t, "locks.json", []string{strings.ReplaceAll(string(lock), cache.FileURL(provider), "file://$PROVIDER"), strings.ReplaceAll(string(competing), cache.FileURL(provider), "file://$PROVIDER")})
+				}
 				if err := os.WriteFile(paths.LockPath(checkout), competing, 0600); err != nil {
 					t.Fatal(err)
 				}
@@ -2208,7 +2260,7 @@ func TestRustLibraryGoParity(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if response := projectParityRequest(t, client, tc.base, "POST", "/api/projects/artifacts/extract", string(body), "owner", ""); response.code != 409 {
+				if response := request(t, tc.base, "POST", "/api/projects/artifacts/extract", string(body), "owner", ""); response.code != 409 {
 					t.Fatalf("extract accepted a competing skill provider: %d", response.code)
 				}
 				if err := os.WriteFile(paths.LockPath(checkout), lock, 0600); err != nil {
@@ -2252,6 +2304,29 @@ func TestRustLibraryGoParity(t *testing.T) {
 func startLibraryCatalogFixture(t *testing.T) {
 	t.Helper()
 	const api, registryHost = "api.github.com", "registry.modelcontextprotocol.io"
+	type catalogExchange struct {
+		Host   string
+		Path   string
+		Status int
+		Body   string
+	}
+	var observations []catalogExchange
+	var mu sync.Mutex
+	t.Cleanup(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		seen := make(map[catalogExchange]bool)
+		var unique []catalogExchange
+		for _, observation := range observations {
+			if !seen[observation] {
+				unique = append(unique, observation)
+				seen[observation] = true
+			}
+		}
+		if len(unique) > 0 {
+			recordGoParity(t, "catalog-upstream.json", unique)
+		}
+	})
 	cert, roots, caFile := rustProxyCertificate(t, api, registryHost)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, connect *http.Request) {
 		if connect.Method != http.MethodConnect || (connect.Host != api+":443" && connect.Host != registryHost+":443") {
@@ -2290,6 +2365,11 @@ func startLibraryCatalogFixture(t *testing.T) {
 			body = `{"status":"ahead"}`
 		default:
 			status = http.StatusServiceUnavailable
+		}
+		if goParityFixtureDir(t) != "" {
+			mu.Lock()
+			observations = append(observations, catalogExchange{request.Host, request.URL.RequestURI(), status, body})
+			mu.Unlock()
 		}
 		response := http.Response{StatusCode: status, ProtoMajor: 1, ProtoMinor: 1, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body)), Close: true}
 		if err := response.Write(secure); err != nil {

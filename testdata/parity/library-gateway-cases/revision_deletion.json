@@ -1,0 +1,27 @@
+[
+  {
+    "method": "DELETE",
+    "path": "/api/library/agentpacks/d3333333333333333333333333333333",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "agentpack_id": "d3333333333333333333333333333333",
+      "created_at": "2026-12-18T14:22:16.090005Z",
+      "id": "$PACK_022",
+      "revisions": [
+        "e6e7f9e540d6bc1d4661070449d1d7fa911cd854d24acddd664d1b64746cdd15"
+      ],
+      "schema": 1
+    },
+    "binds": {
+      "id": "$PACK_022"
+    }
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/library/agentpacks/d3333333333333333333333333333333",
+    "account": "owner",
+    "status": 404,
+    "body": "library item not found\n"
+  }
+]

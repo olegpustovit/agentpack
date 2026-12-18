@@ -1,0 +1,57 @@
+[
+  {
+    "method": "POST",
+    "path": "/api/library/drafts",
+    "input": "{\"item\":\"github.com/fixture/install@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"node\":\"local\",\"directory\":\"$WORKSPACE\",\"reason\":\"fixture\",\"folder_identity\":\"changed\",\"expected_pins\":null}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "created_at": "$PACK_015",
+      "directory": "$WORKSPACE",
+      "expected_pins": {},
+      "folder_identity": "changed",
+      "id": "$PACK_014",
+      "item": "github.com/fixture/install@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "node": "local",
+      "reason": "fixture"
+    },
+    "binds": {
+      "created_at": "$PACK_015",
+      "id": "$PACK_014"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/library/draft-state",
+    "input": "{\"created_at\":\"$PACK_015\",\"directory\":\"$WORKSPACE\",\"expected_pins\":{},\"folder_identity\":\"changed\",\"id\":\"$PACK_014\",\"item\":\"github.com/fixture/install@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"node\":\"local\",\"reason\":\"fixture\"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "folder_identity": "$WORKSPACE_INODE",
+      "pins": null,
+      "reachable": true
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/library/drafts/$PACK_014/review",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "draft": {
+        "created_at": "$PACK_015",
+        "directory": "$WORKSPACE",
+        "expected_pins": {},
+        "folder_identity": "changed",
+        "id": "$PACK_014",
+        "item": "github.com/fixture/install@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "node": "local",
+        "reason": "fixture"
+      },
+      "folder_match": false,
+      "pins_match": false,
+      "ready": false,
+      "reason": "destination folder changed"
+    }
+  }
+]
