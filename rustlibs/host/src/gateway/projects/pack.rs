@@ -4,7 +4,7 @@ use super::{apps_config, checkout, snapshot::Snapshot, *};
 mod eject;
 pub(super) mod journal;
 pub(super) mod moves;
-mod promote;
+pub(super) mod promote;
 pub(in crate::gateway) use moves::serve as move_pack;
 use std::{collections::BTreeSet, path::PathBuf};
 
@@ -351,7 +351,7 @@ pub(super) fn bind_project(
     Ok(())
 }
 
-fn bind(home: &Path, root: &Path, workspace: &Path) -> Result<(), String> {
+pub(super) fn bind(home: &Path, root: &Path, workspace: &Path) -> Result<(), String> {
     let directory = checkout::state_dir(home, workspace);
     let path = directory.join("environment.toml");
     let folder_id = folder_identity(workspace).ok_or("cannot verify checkout binding")?;

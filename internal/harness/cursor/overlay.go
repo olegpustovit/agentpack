@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
@@ -138,7 +139,7 @@ func overlayFolder(source, destination string) (string, error) {
 		return "", err
 	}
 	if err := os.Symlink(absolute, destination); err != nil {
-		if err := base.CopySelectedEntries(source, destination, entriesIn(source)); err != nil {
+		if err := native.CopyStageSeed(source, destination, entriesIn(source)); err != nil {
 			return "", err
 		}
 	}

@@ -34,6 +34,7 @@ fn interrupted_artifact_move_recovers_index_and_publication() {
         checkpoint("published");
         panic!("expected a crash checkpoint");
     }
+    pack::private_dir(&home).unwrap();
     let test = tempfile::tempdir_in(&home).unwrap();
     for (point, committed) in [("index", false), ("published", true)] {
         let root = test.path().join(point);

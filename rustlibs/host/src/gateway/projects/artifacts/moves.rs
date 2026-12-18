@@ -14,6 +14,7 @@ const UNAVAILABLE_MOVE: Failure = (
     409,
     "Move out and Put back require a standalone checkout and an unshared pack.",
 );
+pub(super) const CONFLICT: Failure = (409, "A selected item has a packaging conflict.");
 pub(super) const BLOCKED: Failure = (
     503,
     "The Rust host cannot yet verify every staging mode for this move.",
@@ -156,13 +157,11 @@ fn preview(g: &mut Gateway, input: Extract) -> Result<Value, Failure> {
             paths: item.paths.clone(),
             content_hash: item.content_hash.clone(),
         });
-        let portable = format!("skills/{}", item.name);
         for path in &item.paths {
+            let portable = path.split_once('/').ok_or(STALE)?.1;
             for file in &item.files {
-                let target = format!(
-                    "{path}{}",
-                    file.path.strip_prefix(&portable).unwrap_or_default()
-                );
+                let suffix = file.path.strip_prefix(portable).ok_or(STALE)?;
+                let target = format!("{path}{suffix}");
                 let (data, executable) =
                     tree::read(&directory, Path::new(&target), tree::MAX_BYTES)
                         .map_err(|_| STALE)?;
@@ -190,20 +189,10 @@ fn preview(g: &mut Gateway, input: Extract) -> Result<Value, Failure> {
     let index = git::clean_index(&directory, &paths)?;
     let head = checkout::git(&directory, &["rev-parse", "--verify", "HEAD"]).ok_or(GIT)?;
     let before = definition(&root, Snapshot::read(&root)?)?;
-    const CONFLICT: Failure = (409, "A selected item has a packaging conflict.");
-    #[cfg(unix)]
     if let Some(lock) = before[1].bytes.as_deref() {
-        crate::pm::frozen::check_artifact_providers(
-            &mut pm()?,
-            home,
-            lock,
-            chosen.iter().map(|item| item.id.as_str()),
-        )
-        .map_err(|_| CONFLICT)?;
-    }
-    #[cfg(not(unix))]
-    if !packages::read_packages(home, &directory, &node)?.is_empty() {
-        return Err(CONFLICT);
+        if !inventory::providers(&mut pm()?, home, lock, chosen.iter().map(|item| item.id.as_str()), None).map_err(|_| CONFLICT)? {
+            return Err(CONFLICT);
+        }
     }
     let declared = declared_modes(before[0].bytes.as_deref())?;
     let modes = with_default(declared);
@@ -341,6 +330,9 @@ fn preview_put_back(
         return Err(STALE);
     }
     let files = record["Files"].as_array().ok_or(STALE)?;
+    let items: Vec<saved::Item> = serde_json::from_value(record["Items"].clone()).map_err(|_| STALE)?;
+    if items.is_empty() || items.len() > tree::MAX_FILES { return Err(STALE); }
+    git::idle(directory)?;
     let mut paths = Vec::new();
     for file in files {
         let name = file["path"]
@@ -354,7 +346,15 @@ fn preview_put_back(
         {
             return Err(STALE);
         }
+        #[cfg(unix)]
+        if tree::parent(directory, Path::new(name), false).is_err_and(|e| e.kind() != io::ErrorKind::NotFound) {
+            return Err(STALE);
+        }
         paths.push(name.to_owned());
+    }
+    if items.iter().filter(|item| item.id.starts_with("skill:")).flat_map(|item| &item.paths)
+        .any(|path| !tree::portable(path) || !directory.join(path).symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound)) {
+        return Err(STALE);
     }
     if paths.is_empty()
         || paths.len() > tree::MAX_FILES
@@ -394,6 +394,11 @@ fn preview_put_back(
     {
         return Err(STALE);
     }
+    if !inventory::providers(&mut pm, home, lock, items.iter().map(|item| item.id.as_str()), Some(&module)).map_err(|_| CONFLICT)? {
+        return Err(CONFLICT);
+    }
+    let index_after = git::head_index(directory, &paths)?;
+    if !index_after.is_empty() && record["IndexBefore"].as_str() != Some(index_after.as_str()) { return Err(STALE); }
     let modes = with_default(declared_modes(snapshot.manifest.as_deref())?);
     let head = checkout::git(directory, &["rev-parse", "--verify", "HEAD"]).ok_or(GIT)?;
     let selection = serde_json::json!({"receipt":record,"operation":operation,"head":head,"snapshot":snapshot.digest(&root,receipt)});
@@ -411,25 +416,6 @@ fn preview_put_back(
                 .into_iter()
                 .find(|record| record.receipt == receipt)
                 .ok_or(STALE)?;
-            git::idle(directory)?;
-            let index_after = git::head_index(directory, &paths)?;
-            if !index_after.is_empty() && index_after != extract.index_before {
-                return Err(STALE);
-            }
-            if extract
-                .items
-                .iter()
-                .flat_map(|item| &item.paths)
-                .any(|path| {
-                    !tree::portable(path)
-                        || !directory
-                            .join(path)
-                            .symlink_metadata()
-                            .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
-                })
-            {
-                return Err(STALE);
-            }
             let before = definition(&root, snapshot)?;
             let proposed = proposal(
                 &mut pm,

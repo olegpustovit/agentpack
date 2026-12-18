@@ -1,4 +1,4 @@
-use super::authored::FutureSkills;
+use super::authored::FutureAuthored;
 use super::generation::{Builder, Reservation};
 use super::{
     document, io_error, launch, provenance, publication, rejected, staging_pm, sync, Error,
@@ -182,7 +182,7 @@ impl Drop for PreparedMode {
 pub(crate) struct PreparedPublication {
     definition_root: PathBuf,
     workspace: PathBuf,
-    future: Option<FutureSkills>,
+    future: Option<FutureAuthored>,
     definition: Vec<PublicationFile>,
     modes: Vec<PreparedMode>,
 }
@@ -227,6 +227,13 @@ fn prepare(
     let definition = fs::canonicalize(definition).map_err(|error| io_error(definition, error))?;
     let workspace = fs::canonicalize(workspace).map_err(|error| io_error(workspace, error))?;
     let first_builder = Builder::open_launch(&definition, first)?;
+    let lock = super::read_lock(pm, Some(proposed.lock))?;
+    super::check_pins(pm, &lock.packages)?;
+    let manifest = super::decode_manifest(pm, proposed.manifest, &definition)?;
+    for mode in ordered.values() {
+        super::staging_profile(&workspace, Some(&manifest), &lock, mode, true, true)?;
+    }
+    sync::restore_packages(pm, &first_builder.home, &lock.packages, false)?;
     let others = ordered
         .keys()
         .skip(1)
@@ -259,7 +266,7 @@ fn prepare(
             harnesses: None,
         };
         if publication.modes.is_empty() {
-            publication.future = FutureSkills::prepare(pm, &workspace, &candidate.root, authored)?;
+            publication.future = FutureAuthored::prepare(pm, &workspace, &candidate.root, authored)?;
         }
         let stage = ModeStage {
             definition: &definition,
@@ -275,7 +282,7 @@ fn prepare(
             publication
                 .future
                 .as_ref()
-                .map_or(workspace.as_path(), FutureSkills::workspace),
+                .map_or(workspace.as_path(), FutureAuthored::workspace),
             Some(proposed.manifest),
             proposed.lock,
             &BTreeSet::new(),
@@ -293,7 +300,49 @@ fn prepare(
     Ok(publication)
 }
 
+const DEFINITION_JOURNAL: &str = "staging-definition.publish";
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct DefinitionJournal {
+    modes: Vec<String>,
+    files: Vec<PublicationFile>,
+}
+
+// The builder holds the definition lock before it opens any mode locks.
+pub(super) fn recover_definition(definition: &Path, state: &Path) -> Result<(), Error> {
+    let path = state.join(DEFINITION_JOURNAL);
+    let Some(bytes) = document(&path)? else { return Ok(()); };
+    let journal: DefinitionJournal = serde_json::from_slice(&bytes)
+        .map_err(|_| rejected("invalid definition publication journal"))?;
+    let definition = fs::canonicalize(definition).map_err(|error| io_error(definition, error))?;
+    recover(&definition, &journal.modes, &journal.files, |_| Ok(()))?;
+    publication::write_document(&path, None, 0o600)
+}
+
 impl PreparedPublication {
+    pub(crate) fn commit_definition(mut self, check: impl FnOnce(&[PublicationFile]) -> Result<(), String>) -> Result<(), String> {
+        let modes = self.modes.iter().map(|candidate| candidate.mode.clone()).collect();
+        let path = self.modes[0].builder.state.join(DEFINITION_JOURNAL);
+        let persisted = std::cell::Cell::new(false);
+        self.commit_locked(
+            |files| {
+                check(files)?;
+                let journal = DefinitionJournal { modes, files: files.to_vec() };
+                let bytes = serde_json::to_vec(&journal).map_err(|error| error.to_string())?;
+                if bytes.len() > super::MAX_WIRE { return Err("definition publication journal exceeds the input limit".into()); }
+                persisted.set(true);
+                publication::write_document(&path, Some(&bytes), 0o600).map_err(launch_error)
+            },
+            |complete| {
+                if persisted.get() && complete {
+                    publication::write_document(&path, None, 0o600).map_err(launch_error)?;
+                }
+                Ok(())
+            },
+        ).map_err(launch_error)?;
+        publication::write_document(&path, None, 0o600).map_err(launch_error)
+    }
+
     pub(crate) fn modes(&self) -> &[PreparedMode] {
         &self.modes
     }

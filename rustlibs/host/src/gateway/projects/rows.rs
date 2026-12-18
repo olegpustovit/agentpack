@@ -477,15 +477,15 @@ pub(in crate::gateway) fn rows_for(
             }
         }
         let mut pack = pack::Pack::from_repository(None);
-        let mut installed = Vec::new();
+        let mut contents = packages::Contents::default();
         let mut load_error = "";
         if available && !deferred {
             match pack::status(db, home, &group.key, &directory) {
                 Ok(state) => pack = state,
                 Err((_, message)) => event.fail(message),
             }
-            match packages::read_packages(home, &directory, &node) {
-                Ok(items) => installed = items,
+            match packages::contents(home, &directory, &node) {
+                Ok(value) => contents = value,
                 Err((_, message)) => {
                     load_error = message;
                     event.fail(message);
@@ -502,7 +502,7 @@ pub(in crate::gateway) fn rows_for(
         };
         let mut row = json!({"key":group.key,"pack":pack,"checkouts":checkouts,"directory":directory,"name":name,"folder_id":folder_id,
             "available":available,"unavailable_reason":reason,"last_used":timestamp(group.last_used),"launches":group.launches,
-            "packages":installed,"mcp":[],"modes":[],"error":load_error});
+            "packages":contents.packages,"mcp":contents.mcp,"modes":contents.modes,"error":load_error});
         if origin {
             row["project_origin"] = json!(group.key);
         }

@@ -12,17 +12,18 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{
-        ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, GENERIC_READ, GENERIC_WRITE, HANDLE,
+        ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, FILETIME, GENERIC_READ, GENERIC_WRITE, HANDLE,
         INVALID_HANDLE_VALUE,
     },
     Storage::FileSystem::{
         CreateDirectoryW, CreateFileW, DeleteFileW, FileAttributeTagInfo, FindClose,
         FindFirstFileW, FindNextFileW, GetFileAttributesExW, GetFileExInfoStandard,
-        GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetFullPathNameW, CREATE_ALWAYS,
-        CREATE_NEW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
-        FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, VOLUME_NAME_DOS,
-        WIN32_FILE_ATTRIBUTE_DATA, WIN32_FIND_DATAW,
+        GetFileInformationByHandle, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
+        GetFullPathNameW, BY_HANDLE_FILE_INFORMATION, CREATE_ALWAYS, CREATE_NEW,
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        OPEN_EXISTING, VOLUME_NAME_DOS, WIN32_FILE_ATTRIBUTE_DATA, WIN32_FIND_DATAW,
     },
     System::{
         Ioctl::FSCTL_GET_REPARSE_POINT, SystemServices::IO_REPARSE_TAG_SYMLINK, IO::DeviceIoControl,
@@ -166,6 +167,24 @@ pub(crate) fn open_read(path: &Path) -> io::Result<File> {
     open(path, "", GENERIC_READ, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL).map(File::from)
 }
 
+pub(crate) fn open_regular(path: &Path) -> io::Result<File> {
+    let file = File::from(open(path, "", GENERIC_READ, OPEN_EXISTING, NO_FOLLOW)?);
+    if !file.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(file)
+}
+
+pub(crate) fn hard_link_identity(path: &Path) -> io::Result<Option<(u64, u64)>> {
+    let handle = open(path, "", 0, OPEN_EXISTING, NO_FOLLOW)?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    bool_result(unsafe { GetFileInformationByHandle(handle.as_raw_handle(), &mut info) })?;
+    Ok((info.nNumberOfLinks > 1).then_some((
+        u64::from(info.dwVolumeSerialNumber),
+        u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow),
+    )))
+}
+
 pub(crate) fn create_file(path: &Path, overwrite: bool) -> io::Result<File> {
     let disposition = if overwrite { CREATE_ALWAYS } else { CREATE_NEW };
     open(path, "", GENERIC_WRITE, disposition, FILE_ATTRIBUTE_NORMAL).map(File::from)
@@ -235,6 +254,7 @@ pub(crate) struct Metadata {
     attributes: u32,
     tag: u32,
     len: u64,
+    mtime: FILETIME,
 }
 
 impl Metadata {
@@ -253,6 +273,29 @@ impl Metadata {
     }
     pub(crate) fn len(self) -> u64 {
         self.len
+    }
+    pub(crate) fn mtime(self) -> i64 {
+        let ticks =
+            i64::from(self.mtime.dwHighDateTime) << 32 | i64::from(self.mtime.dwLowDateTime);
+        ticks
+            .wrapping_sub(116_444_736_000_000_000)
+            .wrapping_mul(100)
+    }
+    pub(crate) fn permissions(self) -> u32 {
+        if self.attributes & FILE_ATTRIBUTE_READONLY != 0 {
+            0o444
+        } else {
+            0o666
+        }
+    }
+    pub(crate) fn mode_type(self) -> &'static str {
+        match self.tag {
+            _ if !self.is_reparse() => "",
+            IO_REPARSE_TAG_SYMLINK => "L",
+            0x80000023 => "S", // IO_REPARSE_TAG_AF_UNIX
+            0x80000013 => "",  // IO_REPARSE_TAG_DEDUP
+            _ => "?",
+        }
     }
 }
 
@@ -285,6 +328,7 @@ pub(crate) fn symlink_metadata(path: &Path) -> io::Result<Metadata> {
         attributes: data.dwFileAttributes,
         tag,
         len: u64::from(data.nFileSizeHigh) << 32 | u64::from(data.nFileSizeLow),
+        mtime: data.ftLastWriteTime,
     })
 }
 
@@ -386,6 +430,7 @@ impl Directory {
                     tag: self.data.dwReserved0,
                     len: u64::from(self.data.nFileSizeHigh) << 32
                         | u64::from(self.data.nFileSizeLow),
+                    mtime: self.data.ftLastWriteTime,
                 },
             )));
         }
@@ -397,6 +442,37 @@ impl Drop for Directory {
         if self.handle != INVALID_HANDLE_VALUE {
             unsafe { FindClose(self.handle) };
         }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct WalkScratch(PathBuf);
+
+impl WalkScratch {
+    pub(crate) fn walk(
+        &mut self,
+        root: &Path,
+        mut visit: impl FnMut(&Path, Metadata) -> io::Result<()>,
+    ) -> io::Result<()> {
+        fn directory(
+            path: &mut PathBuf,
+            visit: &mut impl FnMut(&Path, Metadata) -> io::Result<()>,
+        ) -> io::Result<()> {
+            let mut entries = Directory::open(path)?;
+            while let Some((name, meta)) = entries.next_entry()? {
+                push_component(path, name);
+                if meta.is_dir() {
+                    directory(path, visit)?;
+                } else {
+                    visit(path, meta)?;
+                }
+                path.pop();
+            }
+            Ok(())
+        }
+        self.0.clear();
+        self.0.push(root);
+        directory(&mut self.0, &mut visit)
     }
 }
 

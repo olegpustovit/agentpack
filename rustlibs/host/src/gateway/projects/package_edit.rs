@@ -7,6 +7,7 @@ use std::{
 };
 
 const FAILED: Failure = (500, "gateway operation failed");
+const SOURCE_CONFLICT: Failure = (409, "A selected item has a packaging conflict.");
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,22 +26,20 @@ pub(in crate::gateway) fn install(
     call: &Call,
 ) -> Result<Reply, Failure> {
     let input: Install = read(request)?;
-    if input.spec.is_empty() || !recent_directory(g.db, Path::new(&input.directory))? {
+    if input.spec.is_empty() || !known_project_directory(g, call, Path::new(&input.directory))? {
         return Err((400, "choose a recent folder and package"));
     }
-    if input.spec.trim().starts_with("library/") && !account(g.db, call)?.owner {
+    let library = input.spec.trim().starts_with("library/");
+    if library && !account(g.db, call)?.owner {
         return Err((404, "404 page not found"));
     }
-    let change = edit(
-        g.db,
-        g.archive.home,
-        &g.events,
-        &input.directory,
-        "add",
-        &[input.spec],
-        &input.preview_digest,
-        None,
-    )?;
+    let change = match edit(g.db, g.archive.home, &g.events, &input.directory, "add", &[input.spec], &input.preview_digest, None) {
+        Err(SOURCE_CONFLICT) if library => return artifacts::artifact_result(g, 409, "source_conflict", SOURCE_CONFLICT.1),
+        Err(pack::journal::CHANGED) if library => return artifacts::artifact_result(g, 409, "source_changed", "List the folder again and review the current selection."),
+        Err((503, message)) if library => return artifacts::artifact_result(g, 503, "revision_unavailable", message),
+        Err((409, "The Library package was removed.")) if library => return artifacts::artifact_result(g, 409, "library_removed", "The Library package was removed."),
+        change => change?,
+    };
     if input.restart.unwrap_or(true) {
         reload(g, change, true)?;
     }
@@ -50,7 +49,7 @@ pub(in crate::gateway) fn install(
 pub(in crate::gateway) fn remove(
     g: &mut Gateway,
     request: &mut Request,
-    _: &Call,
+    call: &Call,
 ) -> Result<Reply, Failure> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -59,7 +58,7 @@ pub(in crate::gateway) fn remove(
         module: String,
     }
     let input: Remove = read(request)?;
-    if !recent_directory(g.db, Path::new(&input.directory))? {
+    if !known_project_directory(g, call, Path::new(&input.directory))? {
         return Err((404, "project folder not found"));
     }
     if input.module.trim().is_empty() {
@@ -115,7 +114,7 @@ pub(in crate::gateway) fn settings(
     );
     if !directory.is_absolute()
         || !directory.is_dir()
-        || !browser && !recent_directory(g.db, directory)?
+        || !browser && !known_project_directory(g, call, directory)?
     {
         return Err((400, "choose an available project folder"));
     }
@@ -215,9 +214,13 @@ pub(in crate::gateway) fn edit(
         .map(|_| mcp_settings::project_entries(home, &workspace, &definition))
         .transpose()?;
     for spec in specs {
-        if let Err(failure) =
+        let mut edit_one = || -> Result<(), Failure> {
+            if action == "add" && spec.trim().starts_with("library/") {
+                check_saved_install(db, home, &workspace, &definition, spec.trim())?;
+            }
             crate::cli::definition::edit_dependency(home, &workspace, &definition, action, spec)
-        {
+        };
+        if let Err(failure) = edit_one() {
             original.restore()?;
             return Err(failure);
         }
@@ -308,12 +311,29 @@ pub(in crate::gateway) fn edit(
         )?;
         pack::bind_project(db, home, &root, checkout, &node, &key)?;
     }
+    if pack::path_base(home, &definition, &workspace) == definition {
+        capture::capture_enabled(db, home, &definition, &workspace)?;
+    }
     let changed = definition_changed || !bindings.is_empty();
     if changed {
         events.emit(events::Message::topic("projects"));
     }
     // A previous request may have saved the definition and failed before reloading.
     Ok(Some(definition))
+}
+
+fn check_saved_install(db: &mut Handle, home: &Path, workspace: &Path, definition: &Path, spec: &str) -> Result<(), Failure> {
+    let (offer, revision) = library::saved::cache::resolve(db, spec, true)?;
+    let selection: BTreeSet<_> = revision.saved_package.items.iter().map(|item| item.id.to_uppercase()).collect();
+    if artifacts::inventory::discover(workspace)?.iter().any(|item| selection.contains(&item.id.to_uppercase())) {
+        return Err(SOURCE_CONFLICT);
+    }
+    let Some(lock) = packages::read_optional(&definition.join("pack.lock"))? else { return Ok(()); };
+    let mut pm = libraries::load_pinned("pm").and_then(|lib| lib.allocate()).map_err(|_| UNAVAILABLE)?;
+    if !artifacts::inventory::providers(&mut pm, home, &lock, selection.iter().map(String::as_str), Some(&offer.module)).map_err(|_| SOURCE_CONFLICT)? {
+        return Err(SOURCE_CONFLICT);
+    }
+    Ok(())
 }
 
 pub(in crate::gateway) fn reload(
@@ -388,7 +408,7 @@ pub(in crate::gateway) fn reload(
     let restart = move || {
         let mut pending = Vec::new();
         let mut staged = BTreeSet::new();
-        let report = |id: &str, message: &'static str| {
+        let report = |id: &str, message: &str| {
             let mut event = obs::Event::new(
                 &logs.node,
                 "gateway",
@@ -435,8 +455,8 @@ pub(in crate::gateway) fn reload(
             match preparation {
                 Ok(true) => pending.push((id, worker)),
                 Ok(false) => (),
-                Err(_) => {
-                    report(&id, "Could not stage a worker's project before reloading");
+                Err(error) => {
+                    report(&id, &format!("Could not stage a worker's project before reloading: {error}"));
                     return Err(FAILED);
                 }
             }

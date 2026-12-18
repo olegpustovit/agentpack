@@ -1,7 +1,7 @@
 use super::plugin::{named, rules::project_rule};
 use super::{
-    Error, Handle, MarkdownKind, authored, io_error, list_files, overlay, render_markdown,
-    skill_folder, staging_profile, validate_cache_key, verify,
+    authored, io_error, list_files, overlay, skill_folder, staging_profile,
+    validate_cache_key, verify, Error, Handle,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -64,16 +64,17 @@ fn plan(
     }
     let manifest = super::decode_manifest(pm, manifest, definition)?;
     let lock = super::read_lock(pm, Some(lock))?;
-    let selected = staging_profile(workspace, Some(&manifest), &lock, mode, true)?;
+    let selected = staging_profile(workspace, Some(&manifest), &lock, mode, true, false)?;
     let flags = overlay(pm, &lock)?;
     let mut packages: Vec<_> = lock.packages.iter().zip(flags).collect();
     packages.sort_by_key(|(package, _)| (package.kind.as_str(), package.cache_key.as_str()));
     let cache = home.join("cache");
+    super::validate_selectors(&selected, workspace, &cache, Some(&manifest), &lock)?;
     let mut plan = Vec::new();
     for (package, flags) in packages {
         validate_cache_key(package)?;
         let source = cache.join(&package.cache_key);
-        let selected_package = selected.allows("package:", &package.module);
+        let selected_package = selected.any_package(&package.module);
         let flags = if package.kind == "skill" {
             flags & 3
         } else {
@@ -106,8 +107,9 @@ fn plan(
                 &folder,
                 "SKILL.md",
                 &contents,
-                omission,
+                if !selected.package(&package.module, "SKILL.md") { Some("disabled by mode") } else { omission },
                 false,
+                target,
             )?;
         } else {
             let folder = if package.name.is_empty() {
@@ -152,39 +154,33 @@ fn plan(
                 })
                 .collect();
             let mut flattened = BTreeSet::new();
-            for path in files
-                .iter()
-                .filter(|path| path.starts_with("commands") || path.starts_with("agents"))
-            {
+            for path in files.iter().filter(|path| path.starts_with("commands") || path.starts_with("agents")) {
                 let filename = path.file_name().unwrap().to_str().unwrap();
-                if crate::launch::staging::rule::markdown_stem(filename).is_none() {
+                if !super::plugin::named_artifact(filename) {
                     continue;
                 }
                 let mut input = super::open_package_file(&root, path)
                     .map_err(|error| io_error(&source.join(path), error))?;
                 let contents = super::read_artifact_file(&mut input, &source.join(path))?;
-                let Some(projection) = named::plan(path, &contents, &package.module, target, &mut skill_names, &mut flattened)? else {
-                    continue;
-                };
+                let projection = named::render(target, path, &contents, false, false, None)
+                    .map_err(super::unsupported)?;
+                let mut output = projection.files.into_iter().next().unwrap();
+                if output.path.starts_with("agents") && output.path != *path && !flattened.insert(output.path.clone()) {
+                    output.path = path.clone();
+                }
                 let category = if path.starts_with("commands") { "command" } else { "agent" };
-                let kind = if omission.is_none() && projection.path.starts_with("skills") { "skill" } else { category };
+                let kind = if omission.is_none() && output.path.starts_with("skills") { "skill" } else { category };
+                let name = path.file_stem().unwrap().to_str().unwrap();
                 let mut record = json!({
                     "id":format!("{}:{}", package.module, path.display()), "kind":kind,
-                    "name":projection.source_name, "module":package.module, "winner":"package", "evidence":"generated",
+                    "name": name, "module":package.module, "winner":"package", "evidence":"generated",
                     "properties":{"source_digest":digest(&contents),"source_kind":category},
                 });
-                if let Some(native) = &projection.codex_agent {
-                    if selected_package {
-                        record["properties"]["additional_outputs"] = json!([native]);
-                    }
+                if target == "codex" && category == "agent" && selected_package {
+                    record["properties"]["additional_outputs"] = json!([format!("agents/{name}.toml")]);
                 }
-                add_artifact(
-                    &mut plan,
-                    record,
-                    projection.path.to_str().unwrap(),
-                    projection.rendered.as_bytes(),
-                    omission,
-                );
+                let disabled = (!selected.package(&package.module, path.to_str().unwrap())).then_some("disabled by mode or lock");
+                add_artifact(&mut plan, record, output.path.to_str().unwrap(), &output.bytes, omission.or(disabled));
             }
             for path in files.iter().filter(|path| rule_source(path)) {
                 let filename = path.file_name().unwrap().to_str().unwrap();
@@ -246,99 +242,92 @@ fn plan(
                     folder,
                     path.to_str().unwrap(),
                     &contents,
-                    omission,
+                    if !selected.package(&package.module, path.to_str().unwrap()) { Some("disabled by mode") } else { omission },
                     false,
+                    target,
                 )?;
             }
         }
         verify(pm, &source, &package.content_hash)?;
     }
-    let authored = match target {
-        "claude" | "codex" => authored::Tree::read(pm, workspace.join(authored::SKILLS))?,
-        _ => None,
-    };
-    if let Some(authored) = authored {
-        for path in &authored.files {
-            if !path.ends_with("SKILL.md") || path.components().count() != 2 {
-                continue;
-            }
-            let relative = format!("skills/{}", path.to_str().unwrap());
-            let folder = path
-                .components()
-                .next()
-                .unwrap()
-                .as_os_str()
-                .to_str()
-                .unwrap();
-            let enabled = selected.allows_authored_skill(path)
-                && std::env::var_os("AGENTPACK_DOT_AGENTS").as_deref() != Some("0".as_ref());
-            let contents = super::read_artifact_file(
-                &mut authored.open(path)?,
-                &workspace.join(".agents").join(&relative),
-            )?;
-            if target == "codex" {
-                plan.push(json!({
-                    "id": format!(".agents:{relative}:codex"),
-                    "kind": "skill", "name": folder, "module": ".agents", "winner": "project",
-                    "evidence": "declared", "properties": {
-                        "source_digest": digest(&contents), "source_kind": "skill", "target": "codex",
-                        "native_source_path": format!(".agents/{relative}"),
-                    },
-                }));
-                continue;
-            }
-            add_skill(
-                &mut plan,
-                ".agents",
-                folder,
-                &relative,
-                &contents,
-                (!enabled).then_some("disabled by mode or lock"),
-                true,
-            )?;
-        }
-        authored.validate(pm)?;
-    }
+    let authored = authored::Authored::read(pm, workspace)?;
     if matches!(target, "claude" | "codex") {
-        for root in authored::NAMED {
-            let source_root = workspace.join(root);
-            let Some(tree) = authored::Tree::read(pm, source_root.clone())? else { continue };
-            let category = source_root.file_name().unwrap().to_str().unwrap();
-            let kind = if category == "commands" { "command" } else { "agent" };
-            for source in &tree.files {
-                let path = Path::new(category).join(source);
-                let filename = source.file_name().unwrap().to_str().unwrap();
-                if crate::launch::staging::rule::markdown_stem(filename).is_none() {
-                    continue;
+        let overlay_enabled =
+            std::env::var_os("AGENTPACK_DOT_AGENTS").as_deref() != Some("0".as_ref());
+        for (path, file) in authored.files() {
+            let relative = path.to_str().unwrap();
+            let enabled = selected.authored(relative) && overlay_enabled;
+            if path.starts_with("skills")
+                && path.ends_with("SKILL.md")
+                && path.components().count() == 3
+            {
+                let folder = path
+                    .parent()
+                    .unwrap()
+                    .file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap();
+                let contents =
+                    super::read_artifact_file(&mut file?, &workspace.join(".agents").join(&path))?;
+                if target == "codex" {
+                    plan.push(json!({
+                        "id": format!(".agents:{relative}:codex"),
+                        "kind": "skill", "name": folder, "module": ".agents", "winner": "project",
+                        "evidence": "declared", "properties": {
+                            "source_digest": digest(&contents), "source_kind": "skill", "target": "codex",
+                            "native_source_path": format!(".agents/{relative}"),
+                        },
+                    }));
+                } else {
+                    add_skill(
+                        &mut plan,
+                        ".agents",
+                        folder,
+                        relative,
+                        &contents,
+                        (!enabled).then_some("disabled by mode or lock"),
+                        true,
+                        target,
+                    )?;
                 }
-                let contents = super::read_artifact_file(&mut tree.open(source)?, &source_root.join(source))?;
-                let Some(projection) = named::plan(&path, &contents, ".agents", target, &mut BTreeSet::new(), &mut BTreeSet::new())? else { continue };
-                let disabled = std::env::var_os("AGENTPACK_DOT_AGENTS").as_deref() == Some("0".as_ref());
-                let reason = if disabled && target == "codex" {
-                    Some("disabled by AGENTPACK_DOT_AGENTS")
-                } else if disabled || !selected.allows_authored_path(&path) {
-                    Some("disabled by mode or lock")
-                } else {
-                    None
-                };
-                let record = json!({
-                    "id": format!(".agents:{}:{target}", path.display()),
-                    "kind": if target == "codex" && reason.is_none() { "skill" } else { kind },
-                    "name": projection.source_name, "module": ".agents", "winner": "project",
-                    "evidence": "generated", "properties": {
-                        "source_digest": digest(&contents), "source_kind": kind, "target": target,
-                    },
-                });
-                let (output, rendered) = if target == "claude" {
-                    (&path, contents.as_slice())
-                } else {
-                    (&projection.path, projection.rendered.as_bytes())
-                };
-                add_artifact(&mut plan, record, output.to_str().unwrap(), rendered, reason);
+                continue;
             }
-            tree.validate(pm)?;
+            let category = match path.iter().next().and_then(|part| part.to_str()) {
+                Some("commands") => "command",
+                Some("agents") => "agent",
+                _ => continue,
+            };
+            if !super::plugin::named_artifact(path.file_name().unwrap().to_str().unwrap()) {
+                continue;
+            }
+            let contents =
+                super::read_artifact_file(&mut file?, &workspace.join(".agents").join(&path))?;
+            let projection = named::render(target, &path, &contents, false, false, None)
+                .map_err(super::unsupported)?;
+            let output = projection.files.into_iter().next().unwrap();
+            let reason = if !overlay_enabled && target == "codex" {
+                Some("disabled by AGENTPACK_DOT_AGENTS")
+            } else {
+                (!enabled).then_some("disabled by mode or lock")
+            };
+            let record = json!({
+                "id": format!(".agents:{relative}:{target}"),
+                "kind": if target == "codex" && enabled { "skill" } else { category },
+                "name": path.file_stem().unwrap().to_str().unwrap(), "module": ".agents", "winner": "project",
+                "evidence": "generated", "properties": {
+                    "source_digest": digest(&contents), "source_kind": category, "target": target,
+                },
+            });
+            let (path, bytes) = if target == "claude" {
+                (relative, contents.as_slice())
+            } else {
+                (output.path.to_str().unwrap(), output.bytes.as_slice())
+            };
+            add_artifact(&mut plan, record, path, bytes, reason);
         }
     }
+    authored.validate(pm, workspace)?;
     Ok(plan)
 }
 
@@ -361,6 +350,7 @@ fn add_skill(
     contents: &[u8],
     omission: Option<&str>,
     authored: bool,
+    target: &str,
 ) -> Result<(), Error> {
     let id = if authored {
         format!("{module}:{relative}:claude")
@@ -388,13 +378,9 @@ fn add_skill(
     if authored {
         record["properties"]["target"] = "claude".into();
     }
-    let rendered = render_markdown(contents, MarkdownKind::Skill, "SKILL.md")
-        .ok_or_else(|| super::unsupported(format!("skill frontmatter in {module}")))?;
-    let projected = if authored {
-        contents
-    } else {
-        rendered.as_bytes()
-    };
+    let rendered = super::plugin::named::render_skill(target, contents, name)
+        .map_err(super::unsupported)?;
+    let projected = if authored { contents } else { rendered.as_bytes() };
     add_artifact(plan, record, &output, projected, omission);
     Ok(())
 }

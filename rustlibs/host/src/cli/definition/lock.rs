@@ -5,7 +5,7 @@ use std::{fmt::Write, path::Path};
 
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub(super) struct Lock {
+pub(crate) struct Lock {
     pub meta: Meta,
     pub config: Value,
     pub packages: Vec<Package>,
@@ -15,7 +15,7 @@ pub(super) struct Lock {
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub(super) struct Meta {
+pub(crate) struct Meta {
     pub name: String,
     pub version: String,
 }
@@ -38,7 +38,7 @@ pub(crate) struct Package {
     pub name: String,
 }
 
-pub(super) struct Error {
+pub(crate) struct Error {
     pub message: String,
     pub hash: bool,
 }
@@ -74,7 +74,7 @@ pub(super) fn load(pm: &mut Handle, root: &Path) -> Result<Option<Lock>, Error> 
     load_text(pm, &path, &text).map(Some)
 }
 
-pub(super) fn load_text(pm: &mut Handle, path: &Path, text: &str) -> Result<Lock, Error> {
+pub(crate) fn load_text(pm: &mut Handle, path: &Path, text: &str) -> Result<Lock, Error> {
     let (status, [data]) = pm.invoke(OP_PM_DECODE_PROJECT_LOCK, &[text.as_bytes()], 32 << 20)?;
     let mut value: Value = if status == ERR_UNSUPPORTED {
         document::decode_lock(text)?

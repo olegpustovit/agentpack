@@ -385,6 +385,106 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 		runMerge(t, "mergefixture00000000000000000001", "name = 'base'\n[modes]\n[modes.focused]\nbase = 'none'\n", true)
 	})
 
+	t.Run("Go peer inspects a Rust draft destination", func(t *testing.T) {
+		checkout, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, data := range map[string]string{"agentpack.toml": "name = 'draft'\n[dependencies]\n", "pack.lock": "lockfile_version = 2\n"} {
+			if err := os.WriteFile(filepath.Join(checkout, name), []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		identity, err := network.FolderIdentity(checkout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now()
+		if err := session.UpsertSession(t.Context(), rustNode.store.DB, session.SessionInfo{
+			ID: "session-library-draft", Directory: checkout, DefinitionRoot: checkout, FolderID: identity,
+			NodeID: "rust-node", Transport: "acp", Harness: "codex", Mode: "default", StartedAt: now, LastUsed: now, EndedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		draft, err := store.SaveDraft(registry.DraftInput{
+			Node: "rust-node", Directory: checkout, FolderIdentity: identity,
+			Item: "github.com/fixture/skill@" + strings.Repeat("a", 40), Reason: "fixture",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(draft)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, peer.String()+"/api/library/draft-state", strings.NewReader(string(data)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Content-Type", "application/json")
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		var state registry.DraftState
+		if err := json.NewDecoder(response.Body).Decode(&state); err != nil || response.StatusCode != 200 {
+			t.Fatalf("Rust draft state on the mesh: %d, %v", response.StatusCode, err)
+		}
+		want, err := store.DraftStateOf(draft, checkout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want.Reachable, want.FolderIdentity = true, identity
+		wantJSON, _ := json.Marshal(want)
+		gotJSON, _ := json.Marshal(state)
+		if string(wantJSON) != string(gotJSON) || state.CurrentDiff == nil {
+			t.Fatalf("Go draft state %s differs from Rust %s", wantJSON, gotJSON)
+		}
+	})
+
+	t.Run("Rust collects a replicated project tombstone", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		const packID = "mergefixture00000000000000000002"
+		_, revision, err := store.Capture(registry.CaptureInput{
+			ID: packID, Name: "Collect fixture", SourceNode: "go-node", Project: "fixture-project",
+			Manifest: []byte("name = 'obsolete'\n"), Lock: []byte("lockfile_version = 2\n"),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tombstone, err := store.DeleteAgentpack(packID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/library/replication/sync", strings.NewReader("{\"peer\":\"go-node\"}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "viewer"})
+		request.Header.Set("Origin", base)
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != 200 {
+			t.Fatalf("request Library pull: %d", response.StatusCode)
+		}
+		for {
+			var received, retained bool
+			err := rustNode.store.Reader.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM registry_tombstones WHERE digest=?), EXISTS(SELECT 1 FROM registry_objects WHERE digest=?)", tombstone.ID, revision.ID).Scan(&received, &retained)
+			if err != nil {
+				t.Fatalf("Rust did not collect the tombstoned project: %v", err)
+			}
+			if received && !retained {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+
 	t.Run("Rust authors and Go reads", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()

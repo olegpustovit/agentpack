@@ -1,5 +1,5 @@
 use super::{
-    document, io_error, libraries, rejected, write_rendered, Error, Handle, ModeSelection,
+    document, io_error, libraries, rejected, write_rendered, Error, Handle, Selection,
 };
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -75,10 +75,12 @@ pub(super) fn authored_snapshot(
     pm: &mut Handle,
     workspace: &Path,
     scratch: &Path,
-    selected: ModeSelection<'_>,
+    selected: &Selection,
 ) -> Result<Option<(tempfile::TempDir, Value)>, Error> {
     let relative = Path::new(AUTHORED_HOOKS);
-    if !selected.allows_authored_path(relative) {
+    if std::env::var_os("AGENTPACK_DOT_AGENTS").as_deref() == Some("0".as_ref())
+        || !selected.authored(AUTHORED_HOOKS)
+    {
         return Ok(None);
     }
     let source = workspace.join(".agents");
@@ -90,7 +92,7 @@ pub(super) fn authored_snapshot(
     let entries = ["hooks", "skills", "mcp.json"].map(std::ffi::OsString::from);
     crate::launch::copy_seed_using(pm, &source, snapshot.path(), &entries)?;
     for path in super::list_files(pm, snapshot.path())? {
-        if !selected.allows_authored_path(&path) {
+        if !selected.authored(path.to_str().ok_or_else(|| rejected("invalid authored hook input"))?) {
             let path = snapshot.path().join(path);
             fs::remove_file(&path).map_err(|error| io_error(&path, error))?;
         }

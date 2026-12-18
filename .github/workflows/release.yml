@@ -543,6 +543,7 @@ jobs:
         timeout-minutes: 30
         env:
           LIBRARY: ${{ needs.native-selection.outputs.library }}
+          AGENTPACK_TEST_PM_REQUIRE_CURRENT: '1'
           AGENTPACK_TEST_SECRETS_REQUIRE_CURRENT: '1'
         run: |
           reports=.release-assets/qualification
@@ -590,6 +591,7 @@ jobs:
         shell: bash
         env:
           LIBRARY: ${{ needs.native-selection.outputs.library }}
+          AGENTPACK_TEST_PM_REQUIRE_CURRENT: '1'
           AGENTPACK_TEST_SECRETS_REQUIRE_CURRENT: '1'
         run: |
           mkdir -p .release-assets/qualification
@@ -857,7 +859,7 @@ jobs:
       - name: Compare packaged PM archive operations with Go
         env:
           AGENTPACK_TEST_PACKAGED_PM: ${{ github.workspace }}/smoke
-        run: go test -count=1 -v ./internal/cache -run '^TestInstalledPM012ArchiveParity$'
+        run: go test -count=1 -v ./internal/cache -run '^TestPackagedPMArchive$'
       - name: Require parity on the packaged PM pin
         env:
           AGENTPACK_TEST_PACKAGED_PM: smoke

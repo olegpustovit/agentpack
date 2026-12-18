@@ -1,7 +1,12 @@
 use super::*;
-use crate::gateway::projects::{checkout, pack, snapshot::Snapshot};
-use pack::journal::{self, CHANGED, Journal, NAMES};
+#[cfg(unix)]
+use crate::gateway::projects::{
+    checkout,
+    pack::journal::{self, CHANGED, Journal},
+    snapshot::Snapshot,
+};
 
+#[cfg(unix)]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Input {
@@ -12,6 +17,7 @@ struct Input {
     preview_digest: String,
 }
 
+#[cfg(unix)]
 pub(in crate::gateway) fn restore(
     g: &mut Gateway,
     request: &mut Request,
@@ -37,10 +43,9 @@ pub(in crate::gateway) fn restore(
         let (manifest, lock) = restored_bytes(db, &revision)?;
         Ok((revision, manifest, lock))
     })?;
-    crate::cli::definition::verify_restore(home, &definition, &manifest, &lock)?;
-    {
+    let path = checkout::journal_path(home, &definition);
+    if path.symlink_metadata().is_ok() {
         let _guard = checkout::lock_definition(home, &definition, true).map_err(|_| CHANGED)?;
-        let path = checkout::journal_path(home, &definition);
         if let Some(interrupted) = Journal::read(&path, &definition)? {
             if interrupted.is_pack_move() {
                 return Err(CHANGED);
@@ -48,49 +53,71 @@ pub(in crate::gateway) fn restore(
             interrupted.restore()?;
             journal::remove(&path)?;
         }
-        let old = Snapshot::read(&definition)?;
-        let operation = format!("restore:{id}:{selected}");
-        if !input.preview_digest.is_empty()
-            && old.digest(&definition, &operation) != input.preview_digest
+    }
+    let operation = format!("restore:{id}:{selected}");
+    let fresh = || -> Result<(), Failure> {
+        if input.preview_digest.is_empty()
+            || Snapshot::read(&definition)?.digest(&definition, &operation) == input.preview_digest
+        {
+            Ok(())
+        } else {
+            Err(CHANGED)
+        }
+    };
+    fresh()?;
+    let mode = if target.mode.is_empty() {
+        "default"
+    } else {
+        target.mode.as_str()
+    };
+    let mut pm = libraries::load_pinned("pm")
+        .and_then(|lib| lib.allocate())
+        .map_err(|_| UNAVAILABLE)?;
+    let proposed = crate::pm::frozen::DefinitionBytes {
+        manifest: manifest.as_bytes(),
+        lock: lock.as_bytes(),
+    };
+    let publication = crate::pm::frozen::prepare_publication(
+        &mut pm,
+        &definition,
+        &workspace,
+        proposed,
+        &[mode.to_owned()],
+        &BTreeMap::new(),
+    )
+    .map_err(|error| {
+        g.logs.hook.fail_msg(&error);
+        (400, "could not stage the selected Library revision")
+    })?;
+    let stale = std::cell::Cell::new(false);
+    publication
+        .commit_definition(|_| {
+            fresh().map_err(|(_, message)| {
+                stale.set(true);
+                message.to_owned()
+            })
+        })
+        .map_err(|error| {
+            g.logs.hook.fail_msg(&error);
+            if stale.get() {
+                CHANGED
+            } else {
+                (400, "could not publish the selected Library revision")
+            }
+        })?;
+    {
+        let _guard = checkout::mutation_lock(home, &definition).map_err(|_| CHANGED)?;
+        let installed = Snapshot::read(&definition)?;
+        if installed.manifest.as_deref() != Some(manifest.as_bytes())
+            || installed.lock.as_deref() != Some(lock.as_bytes())
         {
             return Err(CHANGED);
         }
-        let journal = Journal::from_snapshot(&definition, old)?;
-        pack::private_dir(path.parent().ok_or(UNAVAILABLE)?).map_err(|_| UNAVAILABLE)?;
-        journal.write(&path)?;
-        let apply = || -> Result<(), Failure> {
-            for (file, data, mode, exists) in [
-                (
-                    NAMES[0],
-                    manifest.as_bytes(),
-                    journal.manifest_mode,
-                    journal.manifest.is_some(),
-                ),
-                (
-                    NAMES[1],
-                    lock.as_bytes(),
-                    journal.lock_mode,
-                    journal.lock.is_some(),
-                ),
-            ] {
-                journal::publish(
-                    &definition.join(file),
-                    data,
-                    if exists { mode } else { 0o644 },
-                )?;
-            }
-            Ok(())
-        };
-        if let Err(failure) = apply() {
-            journal.restore()?;
-            journal::remove(&path)?;
-            return Err(failure);
-        }
-        journal::remove(&path)?;
+        let hostname = hostname::get().map_err(|_| UNAVAILABLE)?;
         capture::capture(
             g.db,
             &definition,
-            &node,
+            &hostname.to_string_lossy(),
             &capture::Input {
                 agentpack_id: id,
                 parent_revision: Some(selected),
@@ -107,6 +134,15 @@ pub(in crate::gateway) fn restore(
     }
     g.events.emit(events::Message::topic("projects"));
     super::super::json(json!({"restored": true}))
+}
+
+#[cfg(not(unix))]
+pub(in crate::gateway) fn restore(
+    _: &mut Gateway,
+    _: &mut Request,
+    _: &Call,
+) -> Result<Reply, Failure> {
+    Err((503, "Library staging is unavailable on this platform"))
 }
 
 pub(super) fn restored_bytes(

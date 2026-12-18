@@ -12,6 +12,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/artifacts"
 	base "github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/mcp"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/pelletier/go-toml/v2"
 )
@@ -144,12 +145,12 @@ func seedHome(staged, bundle string) error {
 		}
 	}
 	if home, err := os.UserHomeDir(); err == nil {
-		native := filepath.Join(home, ".grok")
-		if err := base.CopySelectedEntries(native, staged, []string{"config.toml", "skills", "agents", "commands", "plugins"}); err != nil {
+		configHome := filepath.Join(home, ".grok")
+		if err := native.CopyStageSeed(configHome, staged, []string{"config.toml", "skills", "agents", "commands", "plugins"}); err != nil {
 			return err
 		}
 		for _, name := range []string{"auth.json", "mcp_credentials.json"} {
-			source, dest := filepath.Join(native, name), filepath.Join(staged, name)
+			source, dest := filepath.Join(configHome, name), filepath.Join(staged, name)
 			if _, err := os.Lstat(dest); os.IsNotExist(err) {
 				if info, err := os.Stat(source); err == nil && info.Mode().IsRegular() {
 					data, err := os.ReadFile(source)

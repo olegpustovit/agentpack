@@ -96,33 +96,27 @@ pub(in crate::gateway) fn resolve(
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Input {
-        heads: Vec<String>,
-        choices: BTreeMap<String, String>,
+        heads: Option<Vec<String>>,
+        choices: Option<BTreeMap<String, String>>,
     }
-    let mut input: Input = read(request)?;
-    input.heads.sort_unstable();
-    let [a, b] = input.heads.as_slice() else {
-        return Err(STALE);
-    };
-    if a == b {
-        return Err(STALE);
-    }
+    let input: Input = read(request)?;
+    let mut heads = input.heads.unwrap_or_default();
+    heads.sort_unstable();
+    let choices = input.choices.unwrap_or_default();
     let id = call.param("id")?;
-    let revision = transaction(g.db, true, |db| {
+    let mut missing_choice = None;
+    let result = transaction(g.db, true, |db| {
         let pack = rename::agentpack(db, &id)?;
-        if !pack.heads.contains(a) || !pack.heads.contains(b) {
+        let [a, b] = heads.as_slice() else { return Err(STALE); };
+        if a == b || !pack.heads.contains(a) || !pack.heads.contains(b) {
             return Err(STALE);
         }
         let left = capture::revision(db, a)?;
         let right = capture::revision(db, b)?;
-        let (mut revision, fields) = merge(db, &left, &right, &input.choices)?;
+        let (mut revision, fields) = merge(db, &left, &right, &choices)?;
         if let Some(field) = fields.first() {
-            let known = match field.name.as_str() {
-                "Mode" => "choose a version for Mode",
-                "Whole project" => "choose a version for Whole project",
-                _ => "choose a version for every conflicting field",
-            };
-            return Err((400, known));
+            missing_choice = Some(format!("choose a version for {}", field.name));
+            return Err((400, "missing Library conflict choice"));
         }
         let node = hostname::get()
             .ok()
@@ -132,10 +126,15 @@ pub(in crate::gateway) fn resolve(
         revision.created_at = std::time::SystemTime::now().into();
         revision.label = "Resolved conflict".into();
         commit(db, &mut revision)?;
+        merge_all_heads(db, &id)?;
         revision.id.clear();
         Ok(revision)
-    })?;
-    super::super::json(revision)
+    });
+    if let Some(message) = missing_choice {
+        g.logs.hook.fail_msg("missing Library conflict choice");
+        return Ok(error(400, &message));
+    }
+    super::super::json(result?)
 }
 
 fn commit(db: &mut Handle, revision: &mut Revision) -> Result<(), Failure> {
@@ -150,23 +149,28 @@ pub(in crate::gateway) fn reconcile(
     home: &Path,
     changed: &mut Vec<std::path::PathBuf>,
 ) -> Result<(), Failure> {
-    let mut failure = None;
+    let mut failure = super::super::pack::moves::recover_pending(db, home).err();
     let node = mesh::node_id(db)?;
     for id in details::ids(db)? {
         if let Err(reason) = linked::reconcile(db, home, &node, &id, changed) {
             failure.get_or_insert(reason);
         }
     }
+    if let Err(reason) = delete::collect_garbage(db) {
+        failure.get_or_insert(reason);
+    }
     failure.map_or(Ok(()), Err)
 }
 
 fn merge_heads(db: &mut Handle, id: &str) -> Result<(), Failure> {
-    transaction(db, true, |db| {
-        while let Some(mut revision) = mergeable_heads(db, id)? {
-            commit(db, &mut revision)?;
-        }
-        Ok(())
-    })
+    transaction(db, true, |db| merge_all_heads(db, id))
+}
+
+pub(super) fn merge_all_heads(db: &mut Handle, id: &str) -> Result<(), Failure> {
+    while let Some(mut revision) = mergeable_heads(db, id)? {
+        commit(db, &mut revision)?;
+    }
+    Ok(())
 }
 
 fn mergeable_heads(db: &mut Handle, id: &str) -> Result<Option<Revision>, Failure> {

@@ -93,6 +93,8 @@ func parse(data []byte, projectRoot string) (*Manifest, error) {
 
 func decodeNative(data []byte, projectRoot string) (*Manifest, bool) {
 	var decoded struct {
+		Apps                       map[string]AppSpec
+		Env                        map[string]any
 		Name, Version, Description string
 		Dependencies               map[string]Dependency
 		Modes                      map[string]mode.Definition
@@ -107,6 +109,10 @@ func decodeNative(data []byte, projectRoot string) (*Manifest, bool) {
 	if !native.DecodeProjectManifest(data, filepath.Base(projectRoot), &decoded) {
 		return nil, false
 	}
+	config, err := decodeAppConfig(decoded.Apps, decoded.Env)
+	if err != nil {
+		return nil, false
+	}
 	settings := MCPSection{Enabled: decoded.MCP.Enabled}
 	if decoded.MCP.Servers != nil {
 		settings.Servers = make(map[string]mcp.Server, len(decoded.MCP.Servers))
@@ -117,7 +123,7 @@ func decodeNative(data []byte, projectRoot string) (*Manifest, bool) {
 		}
 	}
 	return &Manifest{
-		AppConfig: AppConfig{Env: make(map[string]AppEnv)},
+		AppConfig: config,
 		Name:      decoded.Name, Version: decoded.Version, Description: decoded.Description,
 		Dependencies: decoded.Dependencies, MCP: settings, Modes: decoded.Modes,
 	}, true

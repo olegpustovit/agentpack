@@ -44,26 +44,22 @@ With verified product downloads in `$dist`, use a scratch directory. The extract
     AGENTPACK_RELEASE_AP="$work/linux/amd64/ap" AGENTPACK_TRACE_PM_LOADER=1 \
       go test -count=1 -v ./integration -run '^TestInstalledReleasePMParity$'
 
-## PM 0.1.2 installed archive and metadata verification
+## Packaged PM archive and metadata verification
 
-Use the published `release-manifest.json` and target library in a local asset
-directory. The probe copies itself next to the library in the standard
-`agentpack-libs/pm/0.1.2` layout and discovers it through the manifest and hash
-checks. It requires successful native op 12 and 13 results, then requires those
-same calls to decline dispatch with `AGENTPACK_IMPL_PM=go`. The materialization
-fixture runs both ways through the normal cache entry point. Its HTTP transport
-returns the generated tarball in process and accepts exactly one request.
+Use the extracted product with its `release-manifest.json` and versioned PM
+library. The probe discovers the packaged library through the manifest and
+checksum checks, exercises ops 12 and 13, and materializes through the normal
+cache entry point. Its in-process HTTP transport accepts exactly one request.
 
-    AGENTPACK_TEST_PM_012_ASSETS="$pm012" \
-      go test -count=1 -v ./internal/cache -run '^TestInstalledPM012ArchiveParity$'
+    AGENTPACK_TEST_PACKAGED_PM="$work/linux/amd64" \
+      go test -count=1 -v ./internal/cache -run '^TestPackagedPMArchive$'
 
 The archive has an ancestor marker and a deeper marker in a later header
 batch, adjacent prefixes, a repeated path requiring canonicalization, an
-executable file, and a rejected link with executable fallback. Both lanes
-must resolve the deeper package, preserve the expected contents and execute
-flags, and produce the same pinned digest and package record. Windows also
-requires native file listing, execute-stream verification and mismatch, exact
-staging-plan parity, and junction fallback.
+executable file, and a rejected link with executable fallback. The probe must
+resolve the deeper package, preserve the expected contents and execute flags,
+and produce the pinned digest. Windows also checks native file listing, the
+execute stream and its mismatch, the staging plan, and junction exclusion.
 
 The CLI smoke still runs the supplied product binary through `sync` and
 `sync --verify-only`. It now isolates an execute metadata edit before the
@@ -79,8 +75,8 @@ three matched the archive fixture digest
 `sha256-tree-v2:569086e02924ec7b295bded6da89ddd0c58527fd53db5fb1078879f8510f8122`.
 The host binaries were local builds placed in the installed layout. The
 extended CLI smoke also passed with the published v0.14.33 Linux amd64
-binary and its original PM 0.1.1 pin. Running these probes on a published
-product carrying PM 0.1.2 remains part of the Phase 7 gate.
+binary and its original PM 0.1.1 pin. That historical archive probe also ran a
+forced Go lane.
 
 ## December 14, 2026 measurements
 
@@ -298,6 +294,77 @@ passed. PM's clean and warm medians were 1.586 s and 0.142 s. The Linux ARM64
 host startup budgets also passed in the
 [Colima measurements](startup-performance.md#phase-7-linux-arm64-reference-2026-12-18).
 
+### PM 0.1.7 staging qualification on December 18, 2026
+
+`lib/pm/v0.1.7` published from `54fa51d8` in
+[run 50298801026](https://github.com/olegpustovit/agentpack/actions/runs/50298801026),
+following [preflight 50297981449](https://github.com/olegpustovit/agentpack/actions/runs/50297981449).
+The five release targets passed the Rust suite and zero-allocation warm gates.
+Linux amd64 and Windows amd64 passed release source parity, including the
+staged manifest, stage seed and staging snapshot fixtures. Both Darwin
+libraries passed strict signature verification. The Windows DLL reported
+ABI 1.29 and capabilities `0x77fefffff` with SHA-256
+`2f7bde2673a9b53efd6883e928c7745667bc37f7482b960df9d1e1cf3f4b2b0d`.
+
+The local macOS arm64 product from `54eac8cc` had SHA-256
+`16341e2847ac3f59d1118a19531f3d2ac4db1b504aff88421586504b2e19a09d`. It installed and
+discovered the exact published pin in a scratch home. The installed library
+reported ABI 1.29 and capabilities `0x47fdfffff` with SHA-256
+`8a04c1dcc137ec3a1a976019037458f26a566c307a7b6904d9a194c2611e5ea4`. The installed-pin discovery,
+product sync and integrity checks, stage snapshot, full and metadata-only
+manifests, configuration seed, and remaining source parity all passed in
+`scripts/qualify-product-native.sh`. The binary, pin, and dylib hashes matched
+at the start and end. The packaged smoke verified the release checksums for
+all five target assets during staging and loaded the Darwin arm64 asset.
+
+The macOS build budget run passed for all eleven crates. PM measured 2.855 s
+clean and 0.151 s warm. Its local release tests and the Windows GNU cross-check
+also passed. The product pin now selects PM 0.1.7. Package planning and its
+freshness check use the native snapshot and classifier. The Go adapter
+requires ABI 1.29 and resolves the published `ap_pm_` symbol prefix.
+The Go build, `go vet ./...`, affected package and harness suites, fresh
+PM ABI test, and installed-product regression passed after that cutover.
+
+### PM 0.1.8 staging and input coverage on December 18, 2026
+
+`lib/pm/v0.1.8` published from `e4cacde4` in
+[run 50304935279](https://github.com/olegpustovit/agentpack/actions/runs/50304935279).
+[Preflight 50303712151](https://github.com/olegpustovit/agentpack/actions/runs/50303712151)
+passed on all five targets. The tag ran the five Rust release suites and
+zero-allocation warm gates plus Linux amd64 and Windows amd64 source parity.
+Windows reported ABI 1.30 and capabilities `0x77fefffff` with SHA-256
+`a0d6c5569fdec9a7da2bb14576a985c903229540a096be1fa7b849075a1a51b2`.
+
+The staged manifest fixtures cover hard links, explicit executable records,
+symlinks, a tree deeper than 32 levels and a non-UTF-8 filename on Linux.
+The seed fixture copies into a missing destination and exercises a source
+deeper than 64 levels. Source parity also covers multiline, dotted and inline
+TOML, app and environment tables, Unicode lock identities and Windows
+archive decisions.
+
+The clean macOS arm64 Go product from `e4cacde4` had SHA-256
+`c9b771b0c6f89de75011acbef8068d021c930581c00f6ce3525eb226cb1b2d21`.
+`qualify-product-native.sh` passed against the installed release. The product,
+pin and library hashes matched at both ends of the run. The signed library
+reported ABI 1.30 and capabilities `0x47fdfffff` with SHA-256
+`ad20b1c6bfcb3432eb6c7140746303780c2449a70e4398d8fa5104598c3d4e1b`.
+All target checksums and both Darwin signatures also verified independently.
+
+PM 0.1.8 is the product pin. The Go host requires ABI 1.30 and uses native
+staged manifests for both recording and drift checks, native configuration
+seeds, and native archive and peer entry decisions. The duplicate Go walks,
+copies, archive classifiers and legacy encoded-lock validation were removed.
+All eleven Rust build budgets passed. PM's clean and warm medians were 5.906 s
+and 0.173 s. The Linux ARM64 startup recheck passed using the exact published
+asset. See [the recorded samples](startup-performance.md#with-pm-018-staging).
+
+After the Go cutover and the merge from `origin/dev2`, the clean build at
+`2b3b13fd` passed the Go build, `go vet ./...`, affected package suites,
+fresh PM ABI test, installed-product sync regression, and packaged archive
+probe on macOS arm64. Windows amd64 cross-vet passed for the affected Go
+packages. The packaged archive probe discovered the verified bundled pin and
+materialized the original pinned fixture digest.
+
 ### macOS arm64 installed-product evidence
 
 The product executable from `77d440c60dbd5d13c9fe6da9d8d150ac0089c4f1`
@@ -411,4 +478,4 @@ bootstrap and transaction checks passed. The ACP deferred-row regression passed
 ## Remaining cutover gates
 
 - Phase 5 supports host-only product tags through a committed UI and source-map pin. Tagged staging and publication use the same verified UI, and both Darwin archives supply the resources before the universal app is signed. Complete the hosted snapshot matrix and qualify the signed external-only snapshot and native installers before adding the first production pin.
-- Phase 7's local Go product evidence covers the installed-pin path and the fallback removals above. PM still uses Go for inputs and platforms the released ABI declines, including Windows staged manifests and stage seeds and staging snapshots outside Linux. Keep those paths until a released library covers the same inputs.
+- PM 0.1.8 covers the named staging and archive cuts above. Go remains in the package-link inventory and marketplace paths, additional TOML and normalization cases, Git and resolver decisions that PM defers, and the independent warm-launch pin check. Examples include Library lock snapshots that retain v1 hashes, manifest directory names with non-UTF-8 bytes, and tied semver candidates. The forced Go qualification lanes for the remaining fallbacks remain.

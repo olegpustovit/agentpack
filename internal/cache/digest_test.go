@@ -271,7 +271,7 @@ func TestNativeLockPinsParity(t *testing.T) {
 		{"missing coordinates", []lockfile.Package{git, partial, wrongGit}, false},
 		{"library pin", []lockfile.Package{git, wrongLibrary}, false},
 		{"library module", []lockfile.Package{git, unknownLibrary}, false},
-		{"unicode identity", []lockfile.Package{valid("İ", "demo")}, true},
+		{"unicode identity", []lockfile.Package{valid("İΣ", "demo")}, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			lock := lockfile.PackLock{LockfileVersion: lockfile.Version, Packages: test.packages}

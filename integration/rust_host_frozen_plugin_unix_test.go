@@ -240,66 +240,45 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 		t.Cleanup(func() { write(paths.LockPath(project), string(rawLock), 0644) })
 		assertFailure(t, 2, "plugin manifest field skills")
 	})
-	t.Run("rich command fallback", func(t *testing.T) {
-		source := t.TempDir()
-		write(filepath.Join(source, ".claude-plugin", "plugin.json"), `{"name":"rich"}`, 0600)
-		frontmatter := "---\nname: Review\ndescription: Tests the command path\nallowed-tools: Read\n---\nBody"
-		write(filepath.Join(source, "commands", "review.md"), frontmatter, 0600)
-		entry := seed(t, source, "rich", lockfile.PackagePlugin, false)
-		t.Setenv("AGENTPACK_HOME", rustHome)
-		rich := lock
-		rich.Packages = []lockfile.Package{entry}
-		if err := rich.Save(project); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { write(paths.LockPath(project), string(rawLock), 0644) })
-		assertFailure(t, 2, "frontmatter in review.md")
-	})
-	t.Run("rich agent fallback", func(t *testing.T) {
-		source := t.TempDir()
-		write(filepath.Join(source, ".claude-plugin", "plugin.json"), `{"name":"rich-agent"}`, 0600)
-		write(filepath.Join(source, "agents", "team", "review.md"), "---\nname: Review\ndescription: Tests the agent path\ntools: Read\n---\nBody", 0600)
-		entry := seed(t, source, "rich-agent", lockfile.PackagePlugin, false)
-		t.Setenv("AGENTPACK_HOME", rustHome)
-		rich := lock
-		rich.Packages = []lockfile.Package{entry}
-		if err := rich.Save(project); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { write(paths.LockPath(project), string(rawLock), 0644) })
-		assertFailure(t, 2, "frontmatter in review.md")
-	})
-	t.Run("rule glob array", func(t *testing.T) {
-		source := t.TempDir()
-		write(filepath.Join(source, ".claude-plugin", "plugin.json"), `{"name":"rich-rule"}`, 0600)
-		write(filepath.Join(source, "rules", "review.mdc"), "---\ndescription: Check the package\nglobs: [a, b]\n---\nBody", 0600)
-		entry := seed(t, source, "rich-rule", lockfile.PackagePlugin, false)
-		t.Setenv("AGENTPACK_HOME", rustHome)
-		rich := lock
-		rich.Packages = []lockfile.Package{entry}
-		if err := rich.Save(project); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { write(paths.LockPath(project), string(rawLock), 0644) })
-		t.Setenv("AGENTPACK_HOME", goHome)
-		if err := packsync.NewService().RestoreFrozenOptions(t.Context(), project, packsync.SyncOptions{Target: &claude, StrictExternal: true}); err != nil {
-			t.Fatal(err)
-		}
-		bundle, err := paths.StagingBundleDir(project, mode.DefaultName, "plugins")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv("AGENTPACK_HOME", rustHome)
-		published := filepath.Join(t.TempDir(), "published")
-		if out, err := command(published).CombinedOutput(); err != nil {
-			t.Fatalf("stage rule with glob array: %v: %s", err, out)
-		}
-		for _, dir := range []string{"skills", "rules"} {
-			if got, want := treeDigest(filepath.Join(published, dir)), treeDigest(filepath.Join(bundle, dir)); got != want {
-				t.Fatalf("%s digest = %s, Go = %s", dir, got, want)
+	for _, rich := range []struct {
+		name, input, markdown string
+		outputs               []string
+	}{
+		{"rich command", "commands/review.md", "---\nname: Review\ndescription: Tests the command path\nallowed-tools: Read\n---\nBody", []string{"commands"}},
+		{"rich agent", "agents/team/review.md", "---\nname: Review\ndescription: Tests the agent path\ntools: Read\n---\nBody", []string{"agents"}},
+		{"rule glob array", "rules/review.mdc", "---\ndescription: Check the package\nglobs: [a, b]\n---\nBody", []string{"skills", "rules"}},
+	} {
+		t.Run(rich.name, func(t *testing.T) {
+			source := t.TempDir()
+			write(filepath.Join(source, ".claude-plugin", "plugin.json"), `{"name":"rich"}`, 0600)
+			write(filepath.Join(source, filepath.FromSlash(rich.input)), rich.markdown, 0600)
+			entry := seed(t, source, "rich", lockfile.PackagePlugin, false)
+			definition := lock
+			definition.Packages = []lockfile.Package{entry}
+			if err := definition.Save(project); err != nil {
+				t.Fatal(err)
 			}
-		}
-	})
+			t.Cleanup(func() { write(paths.LockPath(project), string(rawLock), 0644) })
+			t.Setenv("AGENTPACK_HOME", goHome)
+			if err := packsync.NewService().RestoreFrozenOptions(t.Context(), project, packsync.SyncOptions{Target: &claude, StrictExternal: true}); err != nil {
+				t.Fatal(err)
+			}
+			bundle, err := paths.StagingBundleDir(project, mode.DefaultName, "plugins")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("AGENTPACK_HOME", rustHome)
+			published := filepath.Join(t.TempDir(), "published")
+			if out, err := command(published).CombinedOutput(); err != nil {
+				t.Fatalf("stage %s: %v: %s", rich.name, err, out)
+			}
+			for _, dir := range rich.outputs {
+				if got, want := treeDigest(filepath.Join(published, dir)), treeDigest(filepath.Join(bundle, dir)); got != want {
+					t.Fatalf("%s digest = %s, Go = %s", dir, got, want)
+				}
+			}
+		})
+	}
 	t.Run("ownership conflict", func(t *testing.T) {
 		conflict := lock
 		conflict.Packages = append([]lockfile.Package(nil), lock.Packages...)
