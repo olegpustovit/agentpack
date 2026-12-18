@@ -69,6 +69,16 @@ benchmarks. The prepared worker fixture also passed on this release build.
 | `BenchmarkCodexSetup/cold` | 7501401, 6658284, 6963502, 7163998, 5809261 | 6.964 | <20 |
 | `BenchmarkCodexSetup/warm` | 226695, 108256, 181588, 113845, 109926 | 0.114 | <1 |
 
+The merged host, top-level npm pinning, and locked npx tree changes ran on the
+same Linux ARM64 Colima setup with five batches of 40 iterations and 32 MiB
+of history. Medians are in milliseconds.
+
+| Host commit | Materialization home | Codex cold | Codex warm |
+| --- | ---: | ---: | ---: |
+| `dd020b94` | 0.163 | 4.247 | 0.099 |
+| `83258b1e` | 0.186 | 4.866 | 0.107 |
+| `2d534038` | 0.161 | 4.546 | 0.103 |
+
 From `rustlibs/`, cross-build the pinned libraries and the host test binary.
 Use the executable for the `ap-host` test target from Cargo's JSON output.
 
