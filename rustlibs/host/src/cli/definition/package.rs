@@ -994,7 +994,7 @@ pub(super) fn staged_drift(
     selected_target: &str,
 ) -> Result<Option<Vec<String>>, String> {
     let component = super::mode_component(mode);
-    let Some(staged) = read(&staging.record)? else {
+    let Some(staged) = staging.manifest()? else {
         return Ok(None);
     };
     let expected: Value = serde_json::from_str(&staged)

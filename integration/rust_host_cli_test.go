@@ -1209,13 +1209,21 @@ func TestRustCLIGoParity(t *testing.T) {
 			}
 			stageSnapshots[candidate.name] = inventory
 			if candidate.name == "go" {
-				inspect := append(slices.Clone(args), "preflight", "--target", "claude", "--json")
+				contract := filepath.Join(t.TempDir(), "contract.json")
+				data := []byte("{\"schema_version\":1,\"requirements\":[{\"id\":\"pack-skill\",\"selector\":{\"category\":\"skill\",\"name\":\"fixture\"},\"predicate\":\"present\"}]}")
+				if err := os.WriteFile(contract, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+				inspect := append(slices.Clone(args), "preflight", "--target", "claude", "--contract", contract, "--json")
 				inspectSkills := func(host string) map[string]environment.ArtifactRecord {
 					t.Helper()
 					result := run(t, host, inspect)
 					var report environment.Report
 					if err := json.Unmarshal([]byte(result.stdout), &report); err != nil {
 						t.Fatalf("%s preflight: %+v (%v)", filepath.Base(host), result, err)
+					}
+					if len(report.ContractResults) != 1 || report.ContractResults[0].Result != "satisfied" {
+						t.Fatalf("%s generated skill contract: %+v", filepath.Base(host), report.ContractResults)
 					}
 					out := map[string]environment.ArtifactRecord{}
 					for _, item := range report.Artifacts {
