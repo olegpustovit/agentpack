@@ -87,10 +87,10 @@ pub fn materialize_linked_marketplace(
     materialize(root, destination, sources.iter().copied(), true)
 }
 
-pub(crate) fn materialize<'a>(
+pub(crate) fn materialize(
     root: &Path,
     destination: &Path,
-    sources: impl Iterator<Item = &'a Path>,
+    sources: impl Iterator<Item = impl AsRef<Path>>,
     follow_links: bool,
 ) -> Result<(), MarketplaceError> {
     use MarketplaceError::Unsupported;
@@ -155,7 +155,7 @@ pub(crate) fn materialize<'a>(
         for provider in sources {
             source.clear();
             source.push(root);
-            for component in provider.components() {
+            for component in provider.as_ref().components() {
                 let Component::Normal(name) = component else {
                     return Err(Unsupported);
                 };
@@ -196,10 +196,10 @@ pub(crate) fn materialize<'a>(
         any(target_arch = "x86_64", target_arch = "aarch64")
     )
 ))]
-pub(crate) fn seed<'a>(
+pub(crate) fn seed(
     root: &Path,
     destination: &Path,
-    entries: impl Iterator<Item = &'a Path>,
+    entries: impl Iterator<Item = impl AsRef<Path>>,
 ) -> Result<(), MarketplaceError> {
     use MarketplaceError::Unsupported;
     if !root.is_absolute() || !destination.is_absolute() {
@@ -263,7 +263,7 @@ pub(crate) fn seed<'a>(
         }
         plan.used = 0;
         for entry in entries {
-            let mut components = entry.components();
+            let mut components = entry.as_ref().components();
             let (Some(Component::Normal(name)), None) = (components.next(), components.next())
             else {
                 return Err(Unsupported);

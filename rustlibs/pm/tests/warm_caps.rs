@@ -19,16 +19,41 @@ fn descriptor(bytes: &[u8]) -> ApBuf {
 
 #[test]
 fn warm_advertised_operations_do_not_allocate() {
+    check_warm_operations(false);
+    #[cfg(windows)]
+    check_warm_operations(true);
+}
+
+fn check_warm_operations(raw_windows_names: bool) {
     let mut abi = ap_abi::info();
     let mut handle = ptr::null_mut();
     unsafe {
         assert_eq!(ap_pm_abi(&mut abi), ERR_OK);
         assert_eq!(ap_pm_open(&mut handle), ERR_OK);
     }
-    let fixture =
-        Fixture(std::env::temp_dir().join(format!("ap-pm-warm-caps-{}", std::process::id())));
+    let fixture_name = std::ffi::OsString::from(format!(
+        "ap-pm-warm-caps-{}-{raw_windows_names}",
+        std::process::id()
+    ));
+    let provider = std::ffi::OsString::from("demo");
+    #[cfg(windows)]
+    let (fixture_name, provider) = if raw_windows_names {
+        use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+        let mut fixture_name = fixture_name;
+        let mut provider = provider;
+        fixture_name.push(OsString::from_wide(&[0xdcc0]));
+        provider.push(OsString::from_wide(&[0xd800]));
+        (fixture_name, provider)
+    } else {
+        (fixture_name, provider)
+    };
+    let fixture = Fixture(std::env::temp_dir().join(fixture_name));
     let root = fixture.0.join("source");
-    let skill = root.join("demo");
+    let skill = root.join(&provider);
+    let provider_path = provider.as_os_str();
+    let provider = provider_path.as_encoded_bytes();
+    let mut seeds = provider.to_vec();
+    seeds.extend_from_slice(b"\0missing");
     let dest = fixture.0.join("destination");
     let project = fixture.0.join("project");
     fs::create_dir_all(&skill).unwrap();
@@ -42,6 +67,15 @@ fn warm_advertised_operations_do_not_allocate() {
         path: b"SKILL.md",
         data: content,
     }]);
+    #[cfg(windows)]
+    if raw_windows_names {
+        assert!(root
+            .as_os_str()
+            .as_encoded_bytes()
+            .windows(3)
+            .any(|bytes| bytes == [0xed, 0xb3, 0x80]));
+        assert!(provider.ends_with(b"\xed\xa0\x80"));
+    }
     let root = root.as_os_str().as_encoded_bytes();
     let skill = skill.as_os_str().as_encoded_bytes();
     let destination = dest.as_os_str().as_encoded_bytes();
@@ -57,6 +91,14 @@ fn warm_advertised_operations_do_not_allocate() {
         fixture.0.join("source/skills/staged.md"),
     )
     .unwrap();
+    #[cfg(windows)]
+    if raw_windows_names {
+        fs::write(
+            fixture.0.join("source/skills").join(provider_path),
+            b"raw name",
+        )
+        .unwrap();
+    }
     #[cfg(unix)]
     {
         fs::create_dir(fixture.0.join("source/linked")).unwrap();
@@ -168,7 +210,7 @@ fn warm_advertised_operations_do_not_allocate() {
         ),
         (
             OP_PM_MATERIALIZE_MARKETPLACE,
-            &[root, destination, b"demo"],
+            &[root, destination, provider],
             1,
         ),
         (
@@ -178,7 +220,7 @@ fn warm_advertised_operations_do_not_allocate() {
         ),
         (
             OP_PM_MATERIALIZE_WINDOWS_LINKS,
-            &[root, destination, b"demo"],
+            &[root, destination, provider],
             1,
         ),
         (OP_PM_DECODE_PROJECT_LOCK, &[lock], 1),
@@ -249,7 +291,7 @@ fn warm_advertised_operations_do_not_allocate() {
             &[project_path, &staged_roots, b"metadata"],
             1,
         ),
-        (OP_PM_STAGE_SEED, &[root, destination, b"demo\0missing"], 1),
+        (OP_PM_STAGE_SEED, &[root, destination, &seeds], 1),
         #[cfg(unix)]
         (OP_PM_STAGE_SEED, &[root, destination, b"linked"], 1),
     ];

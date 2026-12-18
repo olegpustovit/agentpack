@@ -1,5 +1,6 @@
 use std::{
     cell::RefCell,
+    collections::HashMap,
     ffi::{OsStr, OsString},
     fs::{self, File},
     io::{self, Read, Write},
@@ -355,12 +356,93 @@ pub(crate) fn is_file(path: &Path) -> bool {
     })
 }
 
+thread_local! {
+    static NAME_BUFFERS: RefCell<Vec<OsString>> = RefCell::default();
+    static SURROGATES: RefCell<HashMap<u16, OsString>> = RefCell::default();
+}
+
+#[derive(Default)]
+pub(crate) struct WindowsName(OsString);
+
+impl WindowsName {
+    pub(crate) fn from_wtf8(mut bytes: &[u8]) -> Option<Self> {
+        let mut name = Self::default();
+        let output = name.buffer();
+        loop {
+            match std::str::from_utf8(bytes) {
+                Ok(text) => {
+                    output.push(text);
+                    return Some(name);
+                }
+                Err(error) => {
+                    let (valid, rest) = bytes.split_at(error.valid_up_to());
+                    output.push(std::str::from_utf8(valid).unwrap());
+                    // Go encodes each unpaired UTF-16 surrogate as three WTF-8 bytes.
+                    let [0xed, second @ 0xa0..=0xbf, third @ 0x80..=0xbf, remainder @ ..] = rest
+                    else {
+                        return None;
+                    };
+                    let surrogate =
+                        0xd000 | u16::from(second & 0x3f) << 6 | u16::from(third & 0x3f);
+                    push_surrogate(output, surrogate);
+                    bytes = remainder;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn as_os_str(&self) -> &OsStr {
+        &self.0
+    }
+
+    fn buffer(&mut self) -> &mut OsString {
+        if self.0.capacity() == 0 {
+            self.0 = NAME_BUFFERS.with_borrow_mut(Vec::pop).unwrap_or_default();
+        }
+        self.0.clear();
+        &mut self.0
+    }
+}
+
+impl Drop for WindowsName {
+    fn drop(&mut self) {
+        if self.0.capacity() != 0 {
+            let _ = NAME_BUFFERS.try_with(|buffers| {
+                let mut buffers = buffers.borrow_mut();
+                if buffers.len() < 128 && self.0.capacity() <= 128 * 1024 {
+                    buffers.push(std::mem::take(&mut self.0));
+                }
+            });
+        }
+    }
+}
+
+fn push_surrogate(output: &mut OsString, surrogate: u16) {
+    // Reuse the standard library's native encoding of each surrogate.
+    SURROGATES.with_borrow_mut(|names| {
+        let name = names
+            .entry(surrogate)
+            .or_insert_with(|| OsString::from_wide(&[surrogate]));
+        output.push(name);
+    });
+}
+
+fn extend_wide_name(wide: &[u16], output: &mut OsString) {
+    let mut buffer = [0; 4];
+    for unit in char::decode_utf16(wide.iter().copied()) {
+        match unit {
+            Ok(character) => output.push(character.encode_utf8(&mut buffer)),
+            Err(error) => push_surrogate(output, error.unpaired_surrogate()),
+        }
+    }
+}
+
 pub(crate) struct Directory {
     handle: HANDLE,
     first: bool,
     data: WIN32_FIND_DATAW,
     name: [u8; 780],
-    unusual_name: OsString,
+    unusual_name: WindowsName,
 }
 
 impl Directory {
@@ -395,7 +477,7 @@ impl Directory {
             first: true,
             data,
             name: [0; 780],
-            unusual_name: OsString::new(),
+            unusual_name: WindowsName::default(),
         })
     }
 
@@ -430,9 +512,8 @@ impl Directory {
             let name = match utf8_name(wide, &mut self.name) {
                 Some(name) => OsStr::new(name),
                 None => {
-                    // shortcut: std owns the encoding of unpaired surrogates, use a reusable constructor when one is available.
-                    self.unusual_name = OsString::from_wide(wide);
-                    &self.unusual_name
+                    extend_wide_name(wide, self.unusual_name.buffer());
+                    self.unusual_name.as_os_str()
                 }
             };
             return Ok(Some((
@@ -511,7 +592,7 @@ pub(crate) fn canonical(path: &Path, output: &mut PathBuf) -> io::Result<()> {
         if let Some(name) = utf8_name(name, utf8) {
             output.push(name);
         } else {
-            output.push(OsString::from_wide(name));
+            extend_wide_name(name, output.as_mut_os_string());
         }
         Ok(())
     })
@@ -550,6 +631,9 @@ pub(crate) fn with_link_target<T>(path: &Path, read: impl FnOnce(&Path) -> T) ->
             if let Some(name) = utf8_name(target, &mut buffer) {
                 return Ok(read(Path::new(name)));
             }
+            let mut name = WindowsName::default();
+            extend_wide_name(target, name.buffer());
+            return Ok(read(Path::new(name.as_os_str())));
         }
     }
     // std normalizes absolute NT and UNC link targets before exposing their bytes.

@@ -65,6 +65,7 @@ const (
 	pmProjectDocumentsABI            = 30
 	pmByteFieldsABI                  = 31
 	pmPackagePreparationABI          = 32
+	pmWindowsPathBytesABI            = 33
 )
 
 // These layouts match rustlibs/ap_abi.h.

@@ -64,8 +64,8 @@ use std::{
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
 
-// 1.32 adds marketplace preparation requests and byte fields for staged overlays and pins.
-const PM_ABI_MINOR: u16 = 32;
+// 1.33 preserves unpaired UTF-16 surrogates in Windows filesystem inputs.
+const PM_ABI_MINOR: u16 = 33;
 const PM_WINDOWS_EXECUTABLE_STREAM: u64 = 1 << 32;
 const PM_WINDOWS_STAGE_FILES: u64 = 1 << 33;
 const PM_CONCURRENT_HANDLE: u64 = 1 << 34;
@@ -184,15 +184,15 @@ pub unsafe extern "C" fn ap_pm_call(
     nout: usize,
 ) -> i32 {
     let (need_in, need_out) = match op {
-        OP_PM_DIGEST
-        | OP_PM_MANIFEST_STUBS
-        | OP_PM_LOCK_PINS => (1, 1),
+        OP_PM_DIGEST | OP_PM_MANIFEST_STUBS | OP_PM_LOCK_PINS => (1, 1),
         OP_PM_STAGE_FILES => match nin {
             1 | 2 | 4 => (nin, 1),
             _ => return ERR_FAILED,
         },
-        OP_PM_RESOLVE_WAVE | OP_PM_GIT_TAGS | OP_PM_RESOLVE_CANDIDATE | OP_PM_DECODE_PROJECT_LOCK =>
-            (if nin == 2 { 2 } else { 1 }, 1),
+        OP_PM_RESOLVE_WAVE
+        | OP_PM_GIT_TAGS
+        | OP_PM_RESOLVE_CANDIDATE
+        | OP_PM_DECODE_PROJECT_LOCK => (if nin == 2 { 2 } else { 1 }, 1),
         OP_PM_STAGED_MANIFEST
             if cfg!(any(
                 windows,
@@ -321,12 +321,13 @@ pub unsafe extern "C" fn ap_pm_call(
             let Some(directory_name) = (unsafe { bytes(&input[1]) }) else {
                 return ERR_FAILED;
             };
-            let (project_config, diagnostics) = match input.get(2).and_then(|arg| unsafe { bytes(arg) }) {
-                None if nin == 2 => (false, false),
-                Some(b"project-config") => (true, false),
-                Some(b"project-config-diagnostics") => (true, true),
-                _ => return ERR_FAILED,
-            };
+            let (project_config, diagnostics) =
+                match input.get(2).and_then(|arg| unsafe { bytes(arg) }) {
+                    None if nin == 2 => (false, false),
+                    Some(b"project-config") => (true, false),
+                    Some(b"project-config-diagnostics") => (true, true),
+                    _ => return ERR_FAILED,
+                };
             let directory_name = std::str::from_utf8(directory_name).ok();
             let status = match manifest.decode(first, directory_name, project_config, output) {
                 Ok(()) => ERR_OK,
@@ -335,9 +336,11 @@ pub unsafe extern "C" fn ap_pm_call(
                     ERR_FAILED
                 }
                 Err(ProjectManifestDecodeError::Unsupported) => ERR_UNSUPPORTED,
-                Err(ProjectManifestDecodeError::InvalidDependency(_)
+                Err(
+                    ProjectManifestDecodeError::InvalidDependency(_)
                     | ProjectManifestDecodeError::InvalidDependencyField { .. }
-                    | ProjectManifestDecodeError::UnknownLibraryField(_)) if !diagnostics => ERR_UNSUPPORTED,
+                    | ProjectManifestDecodeError::UnknownLibraryField(_),
+                ) if !diagnostics => ERR_UNSUPPORTED,
                 Err(error) => {
                     error.json(output);
                     ERR_FAILED
@@ -346,13 +349,14 @@ pub unsafe extern "C" fn ap_pm_call(
             manifest.clear();
             status
         } else {
-            let (drop_legacy, diagnostics) = match input.get(1).and_then(|arg| unsafe { bytes(arg) }) {
-                None if nin == 1 => (true, false),
-                Some(b"library-snapshot") => (false, false),
-                Some(b"project-diagnostics") => (true, true),
-                Some(b"library-snapshot-diagnostics") => (false, true),
-                _ => return ERR_FAILED,
-            };
+            let (drop_legacy, diagnostics) =
+                match input.get(1).and_then(|arg| unsafe { bytes(arg) }) {
+                    None if nin == 1 => (true, false),
+                    Some(b"library-snapshot") => (false, false),
+                    Some(b"project-diagnostics") => (true, true),
+                    Some(b"library-snapshot-diagnostics") => (false, true),
+                    _ => return ERR_FAILED,
+                };
             let status = match lock.decode(first, drop_legacy, output) {
                 Ok(()) => ERR_OK,
                 Err(ProjectLockDecodeError::UnsupportedSyntax) if diagnostics => {
@@ -520,6 +524,7 @@ pub unsafe extern "C" fn ap_pm_call(
     let Some(path) = path_bytes(first) else {
         return ERR_FAILED;
     };
+    let path: &Path = path.as_ref();
     #[cfg(any(
         windows,
         target_os = "macos",
@@ -580,7 +585,7 @@ pub unsafe extern "C" fn ap_pm_call(
                 )
             ))]
             {
-                marketplace::seed(path, destination, sources.flatten())
+                marketplace::seed(path, destination.as_ref(), sources.flatten())
             }
             #[cfg(not(any(
                 windows,
@@ -593,7 +598,7 @@ pub unsafe extern "C" fn ap_pm_call(
             return ERR_UNSUPPORTED;
         } else {
             let follow = op != OP_PM_MATERIALIZE_MARKETPLACE;
-            marketplace::materialize(path, destination, sources.flatten(), follow)
+            marketplace::materialize(path, destination.as_ref(), sources.flatten(), follow)
         };
         return match result {
             Ok(()) => ERR_OK,
@@ -617,7 +622,11 @@ pub unsafe extern "C" fn ap_pm_call(
             }
             offset += 1;
         }
-        let needs_marketplace = if marketplace { ERR_NEEDS_MARKETPLACE } else { ERR_UNSUPPORTED };
+        let needs_marketplace = if marketplace {
+            ERR_NEEDS_MARKETPLACE
+        } else {
+            ERR_UNSUPPORTED
+        };
         let project = if nin == offset + 3 {
             let mut fields = [&b""[..]; 3];
             for (field, buffer) in fields.iter_mut().zip(&input[offset..]) {
@@ -701,15 +710,17 @@ pub unsafe extern "C" fn ap_pm_call(
                     scratch.package_inventory(path, mode == Some(b"plugin"))
                 }),
                 (Some(b"follow"), 4) => {
-                    let (Some(source), Some(virtual_path)) = (unsafe {
-                        (bytes(&input[2]).and_then(path_bytes), bytes(&input[3]))
-                    }) else {
+                    let (Some(source), Some(virtual_path)) =
+                        (unsafe { (bytes(&input[2]).and_then(path_bytes), bytes(&input[3])) })
+                    else {
                         return ERR_FAILED;
                     };
                     if virtual_path.contains(&0) {
                         return ERR_FAILED;
                     }
-                    tree::with_scratch(|scratch| scratch.package_follow(path, source, virtual_path))
+                    tree::with_scratch(|scratch| {
+                        scratch.package_follow(path, source.as_ref(), virtual_path)
+                    })
                 }
                 _ => return ERR_FAILED,
             };
@@ -777,7 +788,26 @@ unsafe fn write_output(out: *mut ApBuf, bytes: Vec<u8>) {
     unsafe { out.write(buffer) };
 }
 
-fn path_bytes(bytes: &[u8]) -> Option<&Path> {
+#[cfg(windows)]
+enum InputPath<'a> {
+    Utf8(&'a Path),
+    Wide(windows_fs::WindowsName),
+}
+
+#[cfg(windows)]
+impl AsRef<Path> for InputPath<'_> {
+    fn as_ref(&self) -> &Path {
+        match self {
+            Self::Utf8(path) => path,
+            Self::Wide(name) => Path::new(name.as_os_str()),
+        }
+    }
+}
+
+#[cfg(not(windows))]
+type InputPath<'a> = &'a Path;
+
+fn path_bytes(bytes: &[u8]) -> Option<InputPath<'_>> {
     if bytes.is_empty() || bytes.contains(&0) {
         return None;
     }
@@ -786,7 +816,14 @@ fn path_bytes(bytes: &[u8]) -> Option<&Path> {
         use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
         Some(Path::new(OsStr::from_bytes(bytes)))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        if let Ok(path) = std::str::from_utf8(bytes) {
+            return Some(InputPath::Utf8(Path::new(path)));
+        }
+        windows_fs::WindowsName::from_wtf8(bytes).map(InputPath::Wide)
+    }
+    #[cfg(not(any(unix, windows)))]
     std::str::from_utf8(bytes).ok().map(Path::new)
 }
 
