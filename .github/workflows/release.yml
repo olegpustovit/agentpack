@@ -334,7 +334,7 @@ jobs:
             $replay = ($build | ConvertFrom-Json | Where-Object { $_.target.name -eq 'parity_replay' -and $_.executable }).executable
             if (!$replay) { throw 'missing parity replay executable' }
           } finally { Pop-Location }
-          $env:AGENTPACK_RECORD_PARITY = Join-Path $env:GITHUB_WORKSPACE '.release-assets/windows-launch-parity'
+          $env:AGENTPACK_RECORD_PARITY = Join-Path $env:RUNNER_TEMP 'agentpack-windows-launch-parity'
           go test -count=1 -timeout=8m -v -run '^TestRust(Launch|FrozenSync)GoParity$' ./integration
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($harness in $harnesses) {
@@ -360,7 +360,7 @@ jobs:
         if: always()
         with:
           name: windows-launch-parity-recordings
-          path: .release-assets/windows-launch-parity/
+          path: ${{ runner.temp }}/agentpack-windows-launch-parity/
           if-no-files-found: warn
 
   windows-gateway-parity:
