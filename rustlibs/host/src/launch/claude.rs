@@ -193,5 +193,5 @@ pub(super) fn stage_direct_mcp(
     std::fs::write(bundle.join("agentpack-settings.json"), settings)
         .and_then(|()| std::fs::write(bundle.join(".mcp.json"), config))
         .map_err(|error| format!("stage Claude MCP configuration: {error}"))?;
-    super::mcp::write_code_servers(bundle, "claude", code)
+    super::mcp::write_code_servers(bundle, "claude", code, mcp)
 }

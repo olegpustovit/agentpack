@@ -358,7 +358,7 @@ fn stage_mcp(
             .parent()
             .and_then(Path::parent)
             .ok_or("missing Cursor staging generation")?;
-        super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "cursor", code)?;
+        super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "cursor", code, mcp)?;
     }
     if !servers.is_empty() || user.is_some_and(|data| !data.is_empty()) {
         servers.extend(user_servers);

@@ -193,7 +193,9 @@ Package path selectors apply to the staged files, hook and server sources, and p
 contracts. A selected file can override a broader package exclusion. The MCP catalogue
 fixture checks OMP declarations, JSONC files, and inline precedence. Package MCP commands
 resolve relative working directories and plugin root and data variables from verified
-inputs. The launch and full-mode fixtures check the resulting catalogue and its executable
+inputs. Targeted launches and full-mode sync share native MCP projection and scoped login
+bindings. The launch fixture checks native configuration and code-mode metadata for a
+synthetic scoped bridge. The full-mode fixture checks the catalogue and its executable
 assets.
 The Claude proxy handles HTTP, WebSocket, and pre-event transport fallback against a loopback fixture.
 Its per-project JSONL trace reproduces transport selection, fallback and response byte counts.

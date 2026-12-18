@@ -181,25 +181,6 @@ fn package_path_selector(selector: &str) -> Option<(&str, &str)> {
     Some((module.trim(), path.trim()))
 }
 
-fn direct_mcp(
-    manifest: Option<&Manifest>,
-    workspace: &Path,
-    mode: &str,
-    records: &[serde_json::Value],
-    mut trees: Option<&mut mcp::Trees>,
-) -> Result<Option<serde_json::Value>, Error> {
-    let selected = ModeSelection(manifest.and_then(|manifest| manifest.modes.get(mode)));
-    let entries = mcp_stage::finish(std::collections::BTreeMap::new(), workspace, manifest, &selected);
-    let mut servers = serde_json::Map::new();
-    for (name, entry) in entries {
-        if mcp_stage::native_server(&entry) {
-            let server = mcp::pin(&name, &entry.server, records, trees.as_deref_mut())?.unwrap_or(entry.server);
-            servers.insert(name, server);
-        }
-    }
-    Ok((!servers.is_empty()).then(|| serde_json::json!({"servers":servers})))
-}
-
 fn plugin_data_dir(project: &Path, module: &str) -> Result<PathBuf, Error> {
     let (_, state, _) = generation::locations(project)?;
     let directory: String = module.chars().map(|ch| {
@@ -467,9 +448,8 @@ fn render_packages(
                 language_servers.write(&lsp_roots, project, root, &[(target, stage.clone())])?;
             },
         }
-        if let (Some(target), Some(root)) = (target, launch_root) {
+        if let Some(root) = launch_root {
             let mut servers = mcp_stage::finish(servers, workspace, manifest.as_ref(), &effective);
-            servers.retain(|_, entry| !mcp_stage::native_server(entry));
             let mut trees = mcp::Trees::new(root);
             for (name, entry) in &mut servers {
                 if let Some(server) = mcp::pin(name, &entry.server, &lock.mcp_servers, Some(&mut trees))? {
@@ -478,7 +458,8 @@ fn render_packages(
             }
             mcp_stage::resolve_plugin_paths(pm, &mut servers, &lock, effective, project, root)?;
             trees.write()?;
-            mcp_stage::stage(&stage, target, servers)?;
+            let (home, state, _) = generation::locations(project)?;
+            mcp_stage::write_native_config(&stage, &home, &state, servers, manifest.as_ref().and_then(|manifest| manifest.mcp.as_ref()))?;
         }
         validate()?;
         for (hooks, path, _) in hooks {
@@ -751,10 +732,6 @@ fn check_pins(pm: &mut Handle, packages: &[Package]) -> Result<(), Error> {
         }
         _ => Err(rejected("invalid native pin decision")),
     }
-}
-
-fn supports_direct_mcp(target: &str) -> bool {
-    matches!(target, "claude" | "agy" | "omp" | "opencode" | "grok" | "codex" | "cursor")
 }
 
 fn staging_profile<'a>(

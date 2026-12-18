@@ -160,7 +160,7 @@ pub(super) fn stage_mcp(
         .ok_or("invalid Antigravity MCP staging response")?;
     super::files::write_private(&bundle.join("mcp_config.json"), data)?;
     let stage = bundle.parent().and_then(Path::parent).ok_or("missing Antigravity staging generation")?;
-    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "agy", code)
+    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "agy", code, mcp)
 }
 
 pub(super) fn write_companions(library: &mut Handle, root: &Path) -> Result<(), String> {

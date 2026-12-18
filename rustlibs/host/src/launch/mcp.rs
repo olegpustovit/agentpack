@@ -14,6 +14,18 @@ use std::{
 use std::collections::BTreeMap;
 
 #[cfg(unix)]
+pub(crate) const NATIVE_INPUT: &str = ".agentpack-native-mcp.json";
+
+#[cfg(unix)]
+pub(crate) fn take_native_config(root: &Path) -> Result<Option<serde_json::Value>, String> {
+    let path = root.join(NATIVE_INPUT);
+    let Some(bytes) = super::files::read_regular(&path)? else { return Ok(None) };
+    let config = serde_json::from_slice(&bytes).map_err(|_| "invalid prepared native MCP configuration")?;
+    fs::remove_file(&path).map_err(|error| format!("remove prepared native MCP configuration: {error}"))?;
+    Ok(Some(config))
+}
+
+#[cfg(unix)]
 pub(crate) mod bindings;
 
 const COMPLETE: &str = ".agentpack-tree-complete";
@@ -181,6 +193,7 @@ pub(super) fn write_code_servers(
     bundle: &Path,
     target: &str,
     servers: BTreeMap<&String, impl Into<CodeServer>>,
+    mcp: &serde_json::Value,
 ) -> Result<(), String> {
     if servers.is_empty() {
         return Ok(());
@@ -193,10 +206,16 @@ pub(super) fn write_code_servers(
         }
         None => BTreeMap::new(),
     };
-    existing.insert(
-        target.to_owned(),
-        servers.into_iter().map(|(name, server)| (name.clone(), server.into())).collect(),
-    );
+    let mut catalogue = BTreeMap::new();
+    for (name, server) in servers {
+        let mut server = match mcp["bridges"].get(name) {
+            Some(bridge) => serde_json::from_value(bridge.clone()).map_err(|_| "invalid code-mode MCP bridge")?,
+            None => server.into(),
+        };
+        server.module = mcp["modules"][name].as_str().map(str::to_owned);
+        catalogue.insert(name.clone(), server);
+    }
+    existing.insert(target.to_owned(), catalogue);
     let contents = serde_json::to_string(&existing)
         .map_err(|_| "encode code-mode MCP config")?;
     fs::create_dir_all(bundle).map_err(|error| format!("create MCP bundle: {error}"))?;

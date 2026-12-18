@@ -294,7 +294,7 @@ fn write_mcp(
     }
     super::files::write_private(path, pretty(&Value::Object(config), false)?.as_bytes())?;
     let stage = root.parent().ok_or("missing OpenCode staging generation")?;
-    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "opencode", code)
+    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "opencode", code, mcp)
 }
 
 fn config_paths() -> Result<(PathBuf, PathBuf, Option<PathBuf>), String> {

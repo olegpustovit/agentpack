@@ -140,7 +140,7 @@ pub(super) fn write_mcp(library: &mut Handle, root: &Path, mcp: &Value) -> Resul
         .ok_or("invalid OMP MCP staging response")?;
     super::files::write_private(&root.join(".mcp.json"), data)?;
     let stage = root.parent().ok_or("missing OMP staging generation")?;
-    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "omp", code)
+    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "omp", code, mcp)
 }
 
 pub(super) fn write_companions(library: &mut Handle, root: &Path) -> Result<(), String> {

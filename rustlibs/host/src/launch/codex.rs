@@ -150,12 +150,13 @@ pub(super) fn setup(
             *selected.borrow_mut() = Some(LaunchHome { home, credentials });
             Ok(true)
         },
-        |bundle, state, pm, mcp| {
+        |bundle, state, pm| {
             use crate::pm::frozen;
             let staged = LaunchHome::reserve(project, mode, state, native, ap_home)?;
             frozen::sync_with_pm(project, workspace, mode, frozen::Output::CodexLaunch(bundle, staged.root()), pm)
                 .map_err(frozen::launch_error)?;
-            staged.stage(native, bundle, library, pm, mcp)?;
+            let mcp = super::mcp::take_native_config(bundle)?;
+            staged.stage(native, bundle, library, pm, mcp.as_ref())?;
             Ok((
                 staged.root().to_owned(),
                 (bundle.parent().unwrap().to_owned(), staged),
@@ -488,7 +489,7 @@ fn merge_mcp(
     }
     order_mcp_tables(&mut servers, true);
     config.insert("mcp_servers", Item::Table(servers));
-    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "codex", code)
+    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "codex", code, mcp)
 }
 
 fn order_mcp_tables(table: &mut Table, leading_blank: bool) {

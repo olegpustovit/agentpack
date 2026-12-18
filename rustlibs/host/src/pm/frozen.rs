@@ -172,7 +172,6 @@ pub(crate) fn prepare_codex<T>(
         &Path,
         &Path,
         &mut crate::libraries::Handle,
-        Option<&serde_json::Value>,
     ) -> Result<(std::path::PathBuf, T), String>,
     finish: impl FnOnce(T) -> Result<(), String>,
 ) -> Result<unix::launch::Prepared, String> {

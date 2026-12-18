@@ -366,7 +366,7 @@ fn write_mcp(
         .parent()
         .and_then(Path::parent)
         .ok_or("missing Grok staging generation")?;
-    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "grok", code)
+    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "grok", code, mcp)
 }
 
 pub(super) fn sync_credentials(
