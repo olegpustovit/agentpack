@@ -3,6 +3,7 @@ use serde::Deserialize;
 use std::fs::{File, Metadata};
 use std::net::Ipv4Addr;
 use std::path::Path;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -18,6 +19,7 @@ const MAX_WORKER_REPLY: u64 = 4 << 20;
 const MAX_ACTIVE_PROMPTS: usize = 8;
 const MAX_ACTIVE_ANSWERS: usize = 8;
 const MAX_ACTIVE_RESTARTS: usize = 4;
+static IDENTITY_RESTARTS: [Mutex<()>; 64] = [const { Mutex::new(()) }; 64];
 
 #[derive(Default)]
 pub(super) struct DispatchSlots {
@@ -40,8 +42,137 @@ impl Action {
     }
 }
 
-pub(super) fn restart(g: &mut Gateway, request: Request, call: &Call) {
-    dispatch(g, request, call, Action::Restart);
+pub(super) fn restart(g: &mut Gateway, mut request: Request, call: &Call) {
+    #[derive(Default, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        #[serde(default)]
+        operation_id: Option<String>,
+        git_identity: Option<String>,
+    }
+    let prepared = (|| {
+        let input = read_input::<Option<Input>>(&mut request)?.unwrap_or_default();
+        let mut operation = input.operation_id.unwrap_or_default();
+        if operation.is_empty() && input.git_identity.is_some() {
+            operation = sessions::start::random_hex(16)?;
+        }
+        if !sessions::valid_operation_id(&operation) {
+            return Err((400, "restart requires a valid operation_id"));
+        }
+        let id = call.param("id")?;
+        let local = call.caller == Caller::Cli;
+        let actor = transaction(g.db, false, |db| {
+            authorize(db, &id, call.arg("node"), call, true)?;
+            account(db, call)
+        })?;
+        Ok((id, operation, input.git_identity, actor, local))
+    })();
+    let (id, operation, identity, actor, local) = match prepared {
+        Ok(prepared) => prepared,
+        Err(failure) => return call.finish(request, Err(failure)),
+    };
+    let Some(slot) = DispatchSlot::take(&g.worker_slots.restarts, MAX_ACTIVE_RESTARTS) else {
+        return call.finish(request, Err((503, "too many restart requests")));
+    };
+    let home = g.archive.home.to_owned();
+    let event = Arc::clone(&g.logs.hook.current.borrow());
+    if std::thread::Builder::new()
+        .name("worker-restart".into())
+        .spawn(move || {
+            let _slot = slot;
+            let result = (|| {
+                // Hold the selector lock until the worker has loaded the selected identity.
+                let _guard = if let Some(identity) = identity {
+                    let index =
+                        usize::from(Sha256::digest(id.as_bytes())[0]) % IDENTITY_RESTARTS.len();
+                    let guard = IDENTITY_RESTARTS[index].lock().unwrap();
+                    save_restart_identity(&id, &operation, &identity, &actor, local)?;
+                    Some(guard)
+                } else {
+                    None
+                };
+                let worker = WorkerRecord::load(&home, &id).map_err(|_| RESTART_UNAVAILABLE)?;
+                worker.send(Action::Restart, Some(&operation), &[])
+            })();
+            if let Err((status, message)) = result {
+                if status >= 500 {
+                    event.lock().unwrap().fail(message);
+                }
+            }
+            http::respond(
+                request,
+                result.unwrap_or_else(|(status, message)| error(status, message)),
+            );
+        })
+        .is_err()
+    {
+        g.logs.hook.fail_msg("could not start worker restart");
+    }
+}
+
+fn save_restart_identity(
+    id: &str,
+    operation: &str,
+    identity: &str,
+    actor: &lifecycle::LocalAccount,
+    local: bool,
+) -> Result<(), Failure> {
+    const FAILED: Failure = (500, "gateway operation failed");
+    let mut db = sessions::connection().map_err(|_| FAILED)?;
+    transaction(&mut db, true, |db| {
+        let row = saved_sessions::lookup(db, id, false, "")?
+            .filter(|row| row.archived_at.is_none())
+            .ok_or((404, "git identity unavailable"))?;
+        if row.node_id != mesh::node_id(db)? {
+            return Err((404, "git identity unavailable"));
+        }
+        if !row.writable_by_account(&actor.email, &actor.incarnation, local) {
+            return Err((403, "read-only actor cannot modify this session"));
+        }
+        let id = text_param(id);
+        let operation = text_param(operation);
+        let mut existing = None;
+        bound_rows(db, DB_PREPARE, b"SELECT identity_id FROM session_git_identity_restarts WHERE session_id=? AND operation_id=?", &[&id, &operation], 1, |cells| {
+            existing = Some(db_string(cells)?);
+            Ok(())
+        }).map_err(|_| FAILED)?;
+        if let Some(existing) = existing {
+            return if existing == identity {
+                Ok(())
+            } else {
+                Err((
+                    400,
+                    "this restart operation already selected another git identity",
+                ))
+            };
+        }
+        if row.transport == "shell" {
+            return Err((400, "shell sessions use the machine's git settings"));
+        }
+        if !identity.is_empty() {
+            let owner = row
+                .started_by()
+                .filter(|owner| owner.has_account())
+                .ok_or((
+                    400,
+                    "an enabled account is required to select a git identity",
+                ))?;
+            if integer_query(db, b"SELECT EXISTS(SELECT 1 FROM git_identities i JOIN users u ON u.email=i.account WHERE i.id=? AND i.account=? AND u.disabled=0)", &[&text_param(identity), &text_param(&owner.user)]).map_err(|_| FAILED)? != Some(1) {
+                return Err((400, "git identity unavailable for this account"));
+            }
+        }
+        let identity = text_param(identity);
+        exec(
+            db,
+            &[
+                b"UPDATE sessions SET git_identity=? WHERE id=?",
+                &identity,
+                &id,
+            ],
+        )
+        .map_err(|_| FAILED)?;
+        exec(db, &[b"INSERT INTO session_git_identity_restarts(session_id,operation_id,identity_id) VALUES(?,?,?)", &id, &operation, &identity]).map_err(|_| FAILED)
+    })
 }
 
 pub(super) fn prompt(g: &mut Gateway, request: Request, call: &Call) {
@@ -100,11 +231,6 @@ fn dispatch(g: &mut Gateway, mut request: Request, call: &Call, action: Action) 
     }
     let slots = &g.worker_slots;
     let lane = match action {
-        Action::Restart => Some((
-            &slots.restarts,
-            MAX_ACTIVE_RESTARTS,
-            "too many restart requests",
-        )),
         Action::Prompt | Action::PromptImages => Some((
             &slots.prompts,
             MAX_ACTIVE_PROMPTS,
@@ -160,19 +286,10 @@ fn prepare(
             .read_to_end(&mut body)
             .map_err(|_| (400, "invalid request"))?;
     }
-    let restart = matches!(action, Action::Restart);
-    let restart_id = if restart {
-        if body.len() as u64 > limit {
-            return Err((400, "invalid request"));
-        }
-        Some(restart_operation(&body)?)
-    } else {
-        None
-    };
     // Recheck account authority after reading the body. Release the database
     // snapshot before opening the private endpoint or waiting for the worker.
     transaction(db, false, |db| {
-        authorize(db, &id, call.arg("node"), call, restart)
+        authorize(db, &id, call.arg("node"), call, false)
     })?;
     if body.len() as u64 > limit {
         // Go's worker proxy reports oversized answers as failed forwards.
@@ -182,54 +299,13 @@ fn prepare(
         });
     }
     // shortcut: controls require a live worker until native stopped-session launch lands.
-    let endpoint = WorkerRecord::load(home, &id).map_err(|failure| {
-        if restart {
-            RESTART_UNAVAILABLE
-        } else {
-            failure
-        }
-    })?;
-    let operation = if restart {
-        restart_id
-    } else if action.is_prompt() {
+    let endpoint = WorkerRecord::load(home, &id)?;
+    let operation = if action.is_prompt() {
         operation.map_err(|_| (400, "invalid Idempotency-Key"))?
     } else {
         operation.ok().flatten()
     };
     Ok((endpoint, operation, body))
-}
-
-fn restart_operation(body: &[u8]) -> Result<String, Failure> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Input {
-        operation_id: Option<String>,
-        git_identity: Option<String>,
-    }
-
-    let mut decoder = serde_json::Deserializer::from_slice(body);
-    let input = Option::<Input>::deserialize(&mut decoder).map_err(|_| (400, "invalid request"))?;
-    decoder
-        .end()
-        .map_err(|_| (400, "expected one JSON object"))?;
-    if input
-        .as_ref()
-        .is_some_and(|input| input.git_identity.is_some())
-    {
-        return Err((
-            409,
-            "changing the Git identity during restart is unavailable",
-        ));
-    }
-    input
-        .and_then(|input| input.operation_id)
-        .filter(|id| {
-            (16..=128).contains(&id.len())
-                && id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-        })
-        .ok_or((400, "restart requires a valid operation_id"))
 }
 
 pub(super) struct DispatchSlot(Arc<AtomicUsize>);
@@ -289,20 +365,13 @@ pub(super) fn authorize(
         == Some(1);
     if !local
         || session.node_id.is_empty()
-        || session.transport != "acp"
+        || (!restart && session.transport != "acp")
         || (!restart && session.ended_at.is_some())
     {
         return Err(MISSING);
     }
     if !session.writable_by_account(&email, &incarnation, call.caller == Caller::Cli) {
         return Err(READ_ONLY);
-    }
-    if restart
-        && (session.harness == "claude"
-            || session.ended_at.is_some()
-            || session.closed_at.is_some())
-    {
-        return Err(RESTART_UNAVAILABLE);
     }
     Ok(())
 }
@@ -575,7 +644,7 @@ pub(super) fn read_private_session_file_bounded(
 
 #[cfg(target_os = "linux")]
 fn open_private_session_file(home: &Path, id: &str, name: &str) -> Result<File, Failure> {
-    use rustix::fs::{open, openat, Mode, OFlags};
+    use rustix::fs::{Mode, OFlags, open, openat};
     use std::os::unix::fs::MetadataExt;
 
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
