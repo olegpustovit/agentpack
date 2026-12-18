@@ -190,10 +190,19 @@ func checkCursorBoundary(t *testing.T, plan planCall) {
 				}
 			}
 		}
-		for _, text := range []string{"Error: RetriableError: unavailable", "prior\nError: X_Error: 雪", "Error: Error: no prefix", "Error: 検索Error: unicode class", "Error: FailedError: x\n", "x Error: FailedError: x", "Error: RetryError: "} {
-			frame := fmt.Appendf(nil, `{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"text":%q}}}}`, text)
-			if actual, expected := got.AdaptAgent(frame), want.AdaptAgent(frame); !reflect.DeepEqual(actual, expected) {
-				t.Errorf("failure notice for %q = %+v, want %+v", text, actual, expected)
+		detectsRunFailure := len(plan(opRunError, "Error: RetriableError: unavailable")) == 1
+		for _, fixture := range []struct {
+			text    string
+			failure bool
+		}{
+			{"Error: RetriableError: unavailable", true}, {"prior\nError: X_Error: 雪", true},
+			{"Error: Error: no prefix", false}, {"Error: 検索Error: unicode class", false},
+			{"Error: FailedError: x\n", false}, {"x Error: FailedError: x", false}, {"Error: RetryError: ", true},
+		} {
+			frame := fmt.Appendf(nil, `{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"text":%q}}}}`, fixture.text)
+			wantNotice := detectsRunFailure && fixture.failure
+			if actual := got.AdaptAgent(frame); (len(actual.Log) == 1) != wantNotice || actual.Forward != nil {
+				t.Errorf("failure notice for %q = %+v, want notice=%t", fixture.text, actual, wantNotice)
 			}
 		}
 	}

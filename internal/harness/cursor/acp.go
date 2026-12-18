@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -85,17 +84,12 @@ func CodeModeDecision() map[string]any {
 
 // Cursor appends a failed model request to the message it was writing ("Error: RetriableError:
 // [unavailable] Error") and ends the turn normally.
-var runError = regexp.MustCompile(`(?:^|\n)Error: \w+Error: [^\n]*$`)
-
 func runFailure(text string, plan planCall) string {
 	line := text[strings.LastIndexByte(text, '\n')+1:]
-	if result := plan(opRunError, line); len(result) == 1 {
-		if result[0] == "1" {
-			return line
-		}
-		return ""
+	if result := plan(opRunError, line); len(result) == 1 && result[0] == "1" {
+		return line
 	}
-	return runError.FindString(text)
+	return ""
 }
 
 func adaptAgentLineWithPlan(line []byte, plan func(uint32, ...string) []string) base.AgentAdaptResult {
