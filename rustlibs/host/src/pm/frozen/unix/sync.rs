@@ -149,6 +149,10 @@ pub(super) fn stage_mode(
     ejected_files: &BTreeSet<PathBuf>,
 ) -> Result<StagedHarnesses, Error> {
     let authored = super::authored::Skills::read(pm, authored_workspace)?;
+    let codex = crate::launch::codex::LaunchHome::reserve(
+        stage.definition, stage.mode, stage.state,
+        &crate::launch::user_home()?.join(".codex"), stage.agentpack,
+    )?;
     let scratch =
         tempfile::tempdir_in(stage.root).map_err(|error| super::io_error(stage.root, error))?;
     let overlay = scratch.path().join("skills-overlay");
@@ -157,7 +161,7 @@ pub(super) fn stage_mode(
         stage.definition,
         authored_workspace,
         stage.mode,
-        Output::ModeOverlay(&overlay),
+        Output::ModeOverlay(&overlay, stage.root, codex.root()),
         pm,
         None,
         manifest,
@@ -186,7 +190,7 @@ pub(super) fn stage_mode(
         }
     }
     let mcp = crate::launch::mcp::bindings::apply(stage.agentpack, stage.state, servers, project_mcp)?;
-    let harnesses = stage.write(pm, &overlay, mcp.as_ref(), |root, companions| {
+    let harnesses = stage.write(pm, &overlay, mcp.as_ref(), codex, |root, companions| {
         super::claude::write_companions(root, Some(companions)).map_err(super::super::launch_error)
     })?;
     trees.write()?;

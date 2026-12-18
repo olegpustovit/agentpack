@@ -26,6 +26,7 @@ func TestRustLaunchGoParity(t *testing.T) {
 	t.Run("named_mode", func(t *testing.T) { testRustLaunchModeGoParity(t, "keep-fixture") })
 	t.Run("claude_direct_mcp", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "default", true, false, false, false) })
 	t.Run("claude_hooks", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "default", false, false, false, true) })
+	t.Run("full_mode_hooks", testRustFullModeHooksGoParity)
 	t.Run("claude_authored_skills", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "review", false, false, true, false) })
 	t.Run("external_definition", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "review", false, true, false, false) })
 	t.Run("external_authored_skills", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "review", false, true, true, false) })

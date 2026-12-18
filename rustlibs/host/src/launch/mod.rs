@@ -245,7 +245,7 @@ fn worker_target(target: &str) -> Result<&str, String> {
 }
 
 #[cfg(unix)]
-fn user_home() -> Result<PathBuf, String> {
+pub(crate) fn user_home() -> Result<PathBuf, String> {
     env::var_os("HOME")
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)

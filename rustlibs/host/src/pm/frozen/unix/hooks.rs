@@ -45,7 +45,7 @@ const EVENTS: &[&str] = &[
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Dialect {
+pub(super) enum Dialect {
     Claude,
     Cursor,
     Codex,
@@ -120,15 +120,15 @@ impl Hooks {
         stage: &Path,
         published: &Path,
         package: &Package,
+        sources: &[(String, Value, Dialect)],
     ) -> Result<bool, Error> {
         let key = &package.cache_key;
         let module = &package.module;
         let bare_skill = package.kind == "skill";
-        let sources = package_sources(snapshot, module)?;
-        let own = if self.target == "cursor" {
-            Dialect::Cursor
-        } else {
-            Dialect::Claude
+        let own = match self.target {
+            "cursor" => Dialect::Cursor,
+            "codex" => Dialect::Codex,
+            _ => Dialect::Claude,
         };
         let selected = [own, Dialect::Claude, Dialect::Cursor, Dialect::Codex]
             .into_iter()
@@ -158,6 +158,7 @@ impl Hooks {
         let mut planned = Vec::new();
         let mut offset = 0;
         for (relative, root, dialect) in sources {
+            let dialect = *dialect;
             let mut next_offset = offset;
             let events = root["hooks"]
                 .as_object()
@@ -281,6 +282,49 @@ impl Hooks {
                                 planned.push((filename, spec));
                                 self.events.insert(event_key, (event.into(), entry));
                             }
+                            continue;
+                        }
+                        if self.target == "codex" {
+                            let Some(payload) = execution_handler(&handler) else {
+                                continue;
+                            };
+                            next_offset = event_index + 1;
+                            let kind = handler["type"].as_str().unwrap();
+                            let filename =
+                                format!("{event_index:03}-{group_index:03}-{hook_index:03}.json");
+                            let path = published_assets.join("specs").join(&filename);
+                            let command = self.hook_plan(
+                                &path,
+                                &[
+                                    event.as_bytes(),
+                                    kind.as_bytes(),
+                                    path.as_os_str().as_encoded_bytes(),
+                                ],
+                            )?;
+                            if command.is_empty() {
+                                continue;
+                            }
+                            let handler = if kind == "prompt" {
+                                let mut value = payload["Prompt"].clone();
+                                value["type"] = "prompt".into();
+                                value
+                            } else {
+                                planned.push((
+                                    filename,
+                                    self.spec(
+                                        event,
+                                        payload,
+                                        matcher.as_deref(),
+                                        &published_assets,
+                                    ),
+                                ));
+                                json!({"type":"command","command":command})
+                            };
+                            let mut group = json!({"hooks":[handler]});
+                            if let Some(matcher) = matcher.as_deref() {
+                                group["matcher"] = matcher.into();
+                            }
+                            self.events.insert(event_key, (event.into(), group));
                             continue;
                         }
                         let kind = handler
@@ -496,7 +540,12 @@ impl Hooks {
         let args = std::iter::once(executable.as_os_str().as_encoded_bytes())
             .chain(fields.iter().copied())
             .collect::<Vec<_>>();
-        let (status, [data]) = self.library()?.invoke(STAGE_COMMAND, &args, 1 << 16)?;
+        let op = if self.target == "codex" {
+            17
+        } else {
+            STAGE_COMMAND
+        };
+        let (status, [data]) = self.library()?.invoke(op, &args, 1 << 16)?;
         data.strip_prefix(b"plan\0")
             .filter(|_| status == ap_abi::ERR_OK)
             .and_then(|bytes| std::str::from_utf8(bytes).ok())
@@ -649,14 +698,18 @@ impl Hooks {
             }
             return Ok(());
         }
-        if !self.has_selected_hooks {
+        if !self.has_selected_hooks || self.target == "codex" && self.events.is_empty() {
             return Ok(());
         }
         let mut events = BTreeMap::<_, Vec<Value>>::new();
         for (event, group) in self.events.into_values() {
             events.entry(event).or_default().push(group);
         }
-        let path = stage.join("hooks/hooks.json");
+        let path = stage.join(if self.target == "codex" {
+            "hooks.json"
+        } else {
+            "hooks/hooks.json"
+        });
         let contents = serde_json::to_string_pretty(&json!({"hooks": events})).unwrap();
         write_rendered(&path, crate::pm::go_json_escapes(&contents) + "\n")
     }
@@ -757,7 +810,10 @@ fn has_handler(groups: &Value, dialect: Dialect) -> bool {
     })
 }
 
-fn package_sources(snapshot: &Path, module: &str) -> Result<Vec<(String, Value, Dialect)>, Error> {
+pub(super) fn package_sources(
+    snapshot: &Path,
+    module: &str,
+) -> Result<Vec<(String, Value, Dialect)>, Error> {
     let root = snapshot
         .canonicalize()
         .map_err(|error| io_error(snapshot, error))?;

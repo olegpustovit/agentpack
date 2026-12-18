@@ -44,7 +44,7 @@ const PREPARE_MISMATCH: i32 = 3;
 const PREPARE_NEEDS_MANIFEST: i32 = 5;
 
 #[derive(Debug)]
-pub(super) enum Error {
+pub(crate) enum Error {
     Unsupported(String),
     Refused(String),
 }
@@ -184,7 +184,7 @@ pub(super) fn sync(project: &Path, output: super::Output<'_>) -> Result<serde_js
     sync_with_pm(project, project, "default", output, &mut staging_pm()?)
 }
 
-fn sync_with_pm(
+pub(crate) fn sync_with_pm(
     project: &Path,
     workspace: &Path,
     mode: &str,
@@ -196,7 +196,7 @@ fn sync_with_pm(
     let manifest_path = project.join("agentpack.toml");
     let launching = matches!(
         output,
-        super::Output::ClaudeLaunch(_, _) | super::Output::LaunchOverlay(_, _)
+        super::Output::ClaudeLaunch(_, _) | super::Output::LaunchOverlay(_, _) | super::Output::CodexLaunch(_, _)
     );
     let builder = if matches!(output, super::Output::CheckGeneration) {
         Some(generation::Builder::open(&project)?)
@@ -234,7 +234,8 @@ fn render_packages(
         Output::Overlay(path)
         | Output::ClaudeBundle(path)
         | Output::ClaudeLaunch(path, _)
-        | Output::ModeOverlay(path)
+        | Output::ModeOverlay(path, _, _)
+        | Output::CodexLaunch(path, _)
         | Output::LaunchOverlay(path, _) => Some(path),
         Output::CheckGeneration => None,
     };
@@ -245,10 +246,11 @@ fn render_packages(
         .transpose()?;
     let target = match output {
         Output::ClaudeLaunch(_, _) => Some("claude"),
+        Output::CodexLaunch(_, _) => Some("codex"),
         Output::LaunchOverlay(_, target) => Some(target),
         _ => None,
     };
-    let supports_mcp = target.is_some() || matches!(output, Output::ModeOverlay(_));
+    let supports_mcp = target.is_some() || matches!(output, Output::ModeOverlay(..));
     let effective = staging_profile(
         workspace,
         manifest.as_ref(),
@@ -308,7 +310,20 @@ fn render_packages(
         let mut staged = 0;
         let mut staged_plugins = 0;
         let mut restored = 0;
-        let mut hooks = target.filter(|target| matches!(*target, "claude" | "agy" | "cursor" | "omp" | "opencode")).map(hooks::Hooks::new);
+        use crate::launch::staging::{MODE_HOOKS, TARGETS};
+        let mut hooks = Vec::new();
+        match output {
+            Output::ModeOverlay(_, root, codex) => {
+                for (target, relative) in TARGETS.into_iter().filter(|(target, _)| *target != "grok") {
+                    let published = if target == "codex" { codex.to_owned() } else { root.join(relative) };
+                    hooks.push((hooks::Hooks::new(target), stage.join(MODE_HOOKS).join(target), published));
+                }
+            }
+            Output::CodexLaunch(_, root) => hooks.push((hooks::Hooks::new("codex"), stage.clone(), root.to_owned())),
+            _ => if let Some(target) = target.filter(|target| *target != "grok") {
+                hooks.push((hooks::Hooks::new(target), stage.clone(), destination.clone()));
+            },
+        }
         let mut servers = std::collections::BTreeMap::new();
         let mut inputs = inputs;
         inputs.sort_by_key(|entry| &entry.package.cache_key);
@@ -327,20 +342,23 @@ fn render_packages(
                 verify(pm, snapshot.path(), &entry.package.content_hash)?;
             }
             if entry.stage {
-                let default_hooks = if let Some(hooks) = &mut hooks {
-                    hooks.collect(pm, snapshot.path(), &stage, &destination, entry.package)?
-                } else {
-                    target == Some("grok")
-                };
+                let mut default_hooks = target == Some("grok") || matches!(output, Output::ModeOverlay(..));
+                if !hooks.is_empty() {
+                    let sources = hooks::package_sources(snapshot.path(), &entry.package.module)?;
+                    for (hooks, path, published) in &mut hooks {
+                        default_hooks |= hooks.collect(pm, snapshot.path(), path, published, entry.package, &sources)?;
+                    }
+                }
                 if entry.package.kind == "plugin" {
                     let layout = match output {
-                        Output::ModeOverlay(_) => {
+                        Output::ModeOverlay(..) => {
                             if let Some(servers) = plugin_mcp.as_deref_mut() {
                                 crate::cli::definition::mcp::plugin_entries(servers, snapshot.path(), &entry.package.module);
                             }
                             plugin::Layout::Mode
                         }
                         Output::LaunchOverlay(_, target) => plugin::Layout::Target(target),
+                        Output::CodexLaunch(_, _) => plugin::Layout::Target("codex"),
                         _ => plugin::Layout::Claude,
                     };
                     if target.is_some() {
@@ -360,11 +378,11 @@ fn render_packages(
             mcp_stage::stage(&stage, target, servers)?;
         }
         validate()?;
-        if let Some(hooks) = hooks {
-            hooks.write(&stage)?;
+        for (hooks, path, _) in hooks {
+            hooks.write(&path)?;
         }
         let stage_digest = digest(pm, stage.as_os_str().as_encoded_bytes())?;
-        let bundle_digest = if matches!(output, Output::Overlay(_) | Output::LaunchOverlay(_, _) | Output::ModeOverlay(_)) {
+        let bundle_digest = if matches!(output, Output::Overlay(_) | Output::LaunchOverlay(_, _) | Output::CodexLaunch(_, _) | Output::ModeOverlay(..)) {
             None
         } else {
             let companions = match output {

@@ -147,13 +147,6 @@ pub(in crate::pm::frozen) fn prepare_codex<T>(
         &[],
         verify,
         |root, state, pm, mcp| {
-            super::sync_with_pm(
-                project,
-                workspace,
-                mode,
-                super::super::Output::LaunchOverlay(root, "codex"),
-                pm,
-            )?;
             Ok(render(root, state, pm, mcp)?)
         },
         finish,

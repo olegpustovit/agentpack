@@ -5,7 +5,7 @@ pub(crate) use unix::launch::Prepared;
 #[cfg(unix)]
 pub(crate) use unix::worker::{launch_stamp, selected_environment};
 #[cfg(unix)]
-pub(crate) use unix::{check_artifact_providers, lease_published};
+pub(crate) use unix::{check_artifact_providers, lease_published, sync_with_pm};
 #[cfg(target_os = "linux")]
 pub(crate) use unix::lock_publication_reader;
 #[cfg(unix)]
@@ -25,7 +25,9 @@ pub(crate) enum Output<'a> {
     #[cfg(unix)]
     LaunchOverlay(&'a Path, &'static str),
     #[cfg(unix)]
-    ModeOverlay(&'a Path),
+    CodexLaunch(&'a Path, &'a Path),
+    #[cfg(unix)]
+    ModeOverlay(&'a Path, &'a Path, &'a Path),
     CheckGeneration,
 }
 
@@ -220,7 +222,7 @@ pub(crate) fn prepare_opencode(
 }
 
 #[cfg(unix)]
-fn launch_error(error: unix::Error) -> String {
+pub(crate) fn launch_error(error: unix::Error) -> String {
     match error {
         unix::Error::Unsupported(reason) => format!("frozen staging unsupported: {reason}"),
         unix::Error::Refused(reason) => reason,

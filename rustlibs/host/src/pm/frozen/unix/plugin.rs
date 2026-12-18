@@ -52,7 +52,7 @@ pub(super) fn stage(
         let second = parts.next();
         match (first, second) {
             ("rules", Some(_)) => rule_files.push(path.as_path()),
-            ("hooks", Some(_)) if default_hooks && matches!(layout, Layout::Target("agy" | "opencode")) => (),
+            ("hooks", Some(_)) if default_hooks && matches!(layout, Layout::Target("agy" | "opencode" | "codex")) => (),
             ("hooks", Some(member)) if default_hooks && member != "_packages" => {
                 if member != "hooks.json" || !output.join("hooks/hooks.json").exists() {
                     members.insert(PathBuf::from(first).join(member));
