@@ -234,7 +234,7 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 	if want, got := inventory(goBundle), inventory(rustBundle); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Rust inventory %v, Go inventory %v", got, want)
 	}
-	if mode != "default" && target != "opencode" {
+	if mode != "default" {
 		assertRustPreflightMaterialization(t, binary, project, mode, target)
 	}
 	if withMCP {

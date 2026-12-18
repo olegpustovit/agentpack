@@ -462,6 +462,70 @@ func TestRustCLIGoParity(t *testing.T) {
 		}
 	})
 
+	t.Run("opencode_native_inputs", func(t *testing.T) {
+		if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+			t.Skip("requires Unix staging")
+		}
+		folder, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		write := func(name, contents string, permissions os.FileMode) {
+			t.Helper()
+			if err := os.WriteFile(filepath.Join(folder, name), []byte(contents), permissions); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write("agentpack.toml", "name = 'opencode-inputs'\n[dependencies]\n", 0644)
+		pack := lockfile.EmptyForProject(folder)
+		data, err := pack.SaveBytes(folder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write("pack.lock", string(data), 0644)
+		write("opencode", "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.2.3; exit 0; fi\nexit 1\n", 0700)
+		write("opencode.jsonc", "{\n // native input substitutions\n \"mcp\": {}, \"instructions\": [\"{env:AGENTPACK_FIXTURE_INSTRUCTIONS}\", \"{file:./reference.md}\"],\n}\n", 0644)
+		write("reference.md", "first reference\n", 0644)
+		t.Setenv("OPENCODE_PATH", filepath.Join(folder, "opencode"))
+		t.Setenv("OPENCODE_CONFIG", filepath.Join(folder, "opencode.jsonc"))
+		t.Setenv("AGENTPACK_FIXTURE_INSTRUCTIONS", "fixture.md")
+		t.Setenv("AGENTPACK_SESSION_WORKER", "1")
+		staging := filepath.Join(root, "opencode-inputs-staging")
+		if err := os.Mkdir(staging, 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("AGENTPACK_STAGING_ROOT", staging)
+		setParityAgentpackHome(t, root, "opencode-inputs-home")
+		args := []string{"--workspace", folder, "--no-progress"}
+		if result := run(t, goHost, append(slices.Clone(args), "opencode")); result.code != 1 {
+			t.Fatalf("Go launch did not return the fake CLI exit: %+v", result)
+		}
+		check := func(stale bool) {
+			t.Helper()
+			for _, inspector := range []string{goHost, rust} {
+				result := run(t, inspector, append(slices.Clone(args), "preflight", "--target", "opencode", "--json"))
+				var report struct{ Findings []struct{ Code string } }
+				if err := json.Unmarshal([]byte(result.stdout), &report); err != nil {
+					t.Fatalf("decode OpenCode preflight: %+v, %v", result, err)
+				}
+				var codes []string
+				for _, finding := range report.Findings {
+					if strings.HasPrefix(finding.Code, "STAGING_") {
+						codes = append(codes, finding.Code)
+					}
+				}
+				if stale && !slices.Equal(codes, []string{"STAGING_INPUTS_STALE"}) || !stale && len(codes) != 0 {
+					t.Fatalf("%s stale=%t: %v", filepath.Base(inspector), stale, codes)
+				}
+			}
+		}
+		check(false)
+		write("reference.md", "second reference\n", 0644)
+		check(true)
+		write("reference.md", "first reference\n", 0644)
+		t.Setenv("AGENTPACK_FIXTURE_INSTRUCTIONS", "changed.md")
+		check(true)
+	})
 	t.Run("eject_remove", func(t *testing.T) {
 		setParityAgentpackHome(t, root, "eject-home")
 		const definitionText = "name = \"fixture\"\n"
@@ -838,6 +902,40 @@ func TestRustCLIGoParity(t *testing.T) {
 				}
 			}
 			stageSnapshots[candidate.name] = inventory
+			config := filepath.Join(fixture, "opencode.json")
+			inspect := append(slices.Clone(args), "preflight", "--json")
+			for _, stale := range []bool{false, true} {
+				if stale {
+					if err := os.WriteFile(config, []byte("{\"instructions\": []}\n"), 0644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for _, inspector := range []string{goHost, rust} {
+					result := run(t, inspector, inspect)
+					var report struct {
+						Findings []struct{ Code string }
+					}
+					if err := json.Unmarshal([]byte(result.stdout), &report); err != nil {
+						t.Fatalf("%s preflight: %+v (%v)", candidate.name, result, err)
+					}
+					want := []string{}
+					if stale {
+						want = []string{"STAGING_INPUTS_STALE"}
+					}
+					got := []string{}
+					for _, finding := range report.Findings {
+						if strings.HasPrefix(finding.Code, "STAGING_") {
+							got = append(got, finding.Code)
+						}
+					}
+					if !slices.Equal(got, want) {
+						t.Fatalf("%s generation inspected with %s, stale=%t: got %v, want %v", candidate.name, filepath.Base(inspector), stale, got, want)
+					}
+				}
+			}
+			if err := os.Remove(config); err != nil {
+				t.Fatal(err)
+			}
 			original, err := os.ReadFile(workspaceSkill)
 			if err != nil {
 				t.Fatal(err)

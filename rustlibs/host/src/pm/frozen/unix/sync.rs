@@ -110,13 +110,23 @@ pub(in crate::pm::frozen) fn synchronize(
                 "project definition or cache changed during staging",
             ));
         }
-        if !options.strict_external {
-            crate::launch::cursor::clear_overlay(&builder.state, workspace)?;
-        }
-        let published =
-            publication::publish_generation(&builder, root, &[], || harnesses.publish_codex(root));
+        let cursor = (!options.strict_external)
+            .then(|| crate::launch::cursor::Overlay::install(None, &builder.state, workspace))
+            .transpose()?;
+        let digest = super::provenance::full_materialization(
+            &builder.home, &builder.state, definition, workspace, root, mode,
+        ).map_err(rejected)?;
+        let materialized = serde_json::to_string(&super::provenance::Materialized { digest })
+            .map_err(|error| rejected(error.to_string()))?;
+        let name = format!("materialized-{}.json", builder.component);
+        let published = publication::publish_generation(&builder, root, &[(&name, &materialized)], || {
+            harnesses.publish_codex(root)
+        });
         if published.is_ok() || referenced() {
             harnesses.retain_grok();
+            if let Some(cursor) = cursor {
+                cursor.commit()?;
+            }
         }
         published
     })();

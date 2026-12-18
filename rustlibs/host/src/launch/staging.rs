@@ -111,7 +111,7 @@ impl ModeStage<'_> {
                         }
                         Err(_) => 0,
                     };
-                    super::opencode::Profile::read(self.workspace, version)?
+                    super::opencode::Profile::read(version)?
                         .setup(&mut library, &root, mcp)?;
                     root
                 }

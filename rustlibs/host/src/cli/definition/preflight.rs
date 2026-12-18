@@ -1,5 +1,5 @@
 use super::{
-    base, decode_manifest, env, fs, home, io_detail, libraries, lock, no_args, package, read,
+    base, decode_manifest, fs, home, io_detail, libraries, lock, no_args, package, read,
     state_dir, Failure, Invocation, Roots, LOCK, MANIFEST,
 };
 use serde::Serialize;
@@ -418,14 +418,20 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<Valu
                     "unknown",
                 )),
                 #[cfg(unix)]
-                Some(recorded) if !matches!(record_target, "" | "opencode") => {
+                Some(recorded) => {
                     if let Ok(stage) = &stage {
-                        let identity = crate::launch::config_inputs(workspace, record_target)
-                            .and_then(|inputs| crate::pm::frozen::provenance::fingerprints_for(
-                                &home, &state, root, workspace, &stage.generation, mode, record_target, &inputs,
-                            ).map_err(str::to_owned));
+                        let identity = if record_target.is_empty() {
+                            crate::pm::frozen::provenance::full_materialization(
+                                &home, &state, root, workspace, &stage.generation, mode,
+                            ).map_err(str::to_owned)
+                        } else {
+                            crate::launch::config_inputs(workspace, record_target)
+                                .and_then(|inputs| crate::pm::frozen::provenance::fingerprints_for(
+                                    &home, &state, root, workspace, &stage.generation, mode, record_target, &inputs,
+                                ).map(|(_, current)| current).map_err(str::to_owned))
+                        };
                         match identity {
-                            Ok((_, current)) if current != recorded => findings.push(staging(
+                            Ok(current) if current != recorded => findings.push(staging(
                                 "STAGING_INPUTS_STALE",
                                 "violation",
                                 "staged configuration was built from different definition, mode, workspace, or inherited inputs",
@@ -436,6 +442,7 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<Valu
                         }
                     }
                 }
+                #[cfg(not(unix))]
                 _ => {
                     let _ = record_target;
                 }
@@ -674,39 +681,7 @@ const TARGETS: &[Harness] = &[
 ];
 
 fn locate(target: &Harness) -> Result<PathBuf, String> {
-    let specified = env::var(target.override_var).unwrap_or_default();
-    let program = match specified.trim() {
-        "" => target.program,
-        value => value,
-    };
-    if Path::new(program).is_absolute() || program.contains(['/', '\\']) {
-        return Path::new(program)
-            .is_file()
-            .then(|| PathBuf::from(program))
-            .ok_or_else(|| format!("could not find {program:?}"));
-    }
-    let search = env::var_os("PATH").unwrap_or_default();
-    for directory in env::split_paths(&search).filter(|path| path.is_absolute()) {
-        let path = directory.join(program);
-        #[cfg(unix)]
-        if fs::metadata(&path).is_ok_and(|info| {
-            use std::os::unix::fs::PermissionsExt;
-            info.is_file() && info.permissions().mode() & 0o111 != 0
-        }) {
-            return Ok(path);
-        }
-        #[cfg(windows)]
-        if path.is_file() || path.with_extension("exe").is_file() {
-            return Ok(if path.is_file() {
-                path
-            } else {
-                path.with_extension("exe")
-            });
-        }
-    }
-    Err(format!(
-        "could not find {program:?}: exec: {program:?}: executable file not found in $PATH"
-    ))
+    crate::launch::resolve_binary(target.override_var, target.program)
 }
 
 fn executable_identity(path: &Path) -> io::Result<String> {

@@ -533,10 +533,6 @@ fn verify(bundle: &Path, state: &Path, workspace: &Path) -> Result<bool, String>
     Ok(true)
 }
 
-pub(crate) fn clear_overlay(state: &Path, workspace: &Path) -> Result<(), String> {
-    Overlay::install(None, state, workspace)?.commit()
-}
-
 struct LinkChange {
     destination: PathBuf,
     previous: Option<PathBuf>,
