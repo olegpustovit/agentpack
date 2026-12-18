@@ -33,6 +33,16 @@ pub(in crate::pm::frozen) fn synchronize(
     let mut lock = read_lock(pm, lock_bytes.as_deref())?;
     check_pins(pm, &lock.packages)?;
     check_dot_agents(workspace)?;
+    if options.allow_unverified
+        && crate::cli::definition::package::require_verified()
+        && lock.packages.iter().any(|package| package.content_hash.is_empty())
+        && let Some(bytes) = lock_bytes.as_deref()
+    {
+        let text = std::str::from_utf8(bytes).map_err(|_| rejected("pack.lock must be UTF-8"))?;
+        let lock = crate::cli::definition::lock::load_text(pm, &lock_path, text)
+            .map_err(|error| rejected(error.message))?;
+        crate::cli::definition::package::check_unverified(&lock, definition)?;
+    }
     staging_profile(workspace, manifest.as_ref(), &lock, mode, true, options.allow_unverified)?;
     if !options.frozen
         && manifest

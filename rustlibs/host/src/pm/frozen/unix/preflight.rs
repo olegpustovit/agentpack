@@ -261,7 +261,7 @@ fn plan(
     let authored_targets = ["claude", "codex"].into_iter().filter(|output| target.is_empty() || target == *output);
     let overlay_enabled = std::env::var_os("AGENTPACK_DOT_AGENTS").as_deref() != Some("0".as_ref());
     for target in authored_targets.clone() {
-        for (path, file) in authored.files(workspace) {
+        for (path, file) in authored.files(workspace, None) {
             let Ok(output) = path.strip_prefix(target) else {
                 continue;
             };
@@ -293,9 +293,13 @@ fn plan(
             add_artifact(&mut plan, record, output.to_str().unwrap(), &contents, omission);
         }
     }
-    for output in authored_targets {
-        let target = output;
-        for (path, file) in authored.files(workspace) {
+    for target in authored_targets {
+        let components = if target == "claude" {
+            &["rules", "skills", "agents", "commands"][..]
+        } else {
+            &["skills", "agents", "commands"][..]
+        };
+        for (path, file) in authored.files(workspace, Some(components)) {
             let relative = path.to_str().unwrap();
             let enabled = selected.authored(relative) && overlay_enabled;
             if path.starts_with("skills")

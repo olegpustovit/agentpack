@@ -127,6 +127,10 @@ func TestRustCLIGoParity(t *testing.T) {
 	if db := os.Getenv("AGENTPACK_RUST_DB"); db != "" {
 		installProjectParityLibrary(t, root, "db", db)
 	}
+	claudeLibrary := os.Getenv("AGENTPACK_RUST_CLAUDE")
+	if claudeLibrary != "" {
+		installProjectParityLibrary(t, root, "harness_claude", claudeLibrary)
+	}
 	assertHomes(t)
 	version, err := exec.CommandContext(t.Context(), rust, "--version").Output()
 	if err != nil {
@@ -760,20 +764,9 @@ func TestRustCLIGoParity(t *testing.T) {
 		}
 	})
 	t.Run("preflight_claude_mcp", func(t *testing.T) {
-		if runtime.GOOS == "windows" || os.Getenv("AGENTPACK_RUST_CLAUDE") == "" {
+		if runtime.GOOS == "windows" || claudeLibrary == "" {
 			t.Skip("requires pinned Claude staging library on Unix")
 		}
-		pinPath := filepath.Join(root, "release-manifest.json")
-		pins, err := os.ReadFile(pinPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			if err := os.WriteFile(pinPath, pins, 0600); err != nil {
-				t.Error(err)
-			}
-		})
-		installProjectParityLibrary(t, root, "harness_claude", os.Getenv("AGENTPACK_RUST_CLAUDE"))
 		setParityAgentpackHome(t, root, "preflight-claude-mcp")
 		project := t.TempDir()
 		binary := filepath.Join(project, "fixture-claude")
@@ -1086,6 +1079,9 @@ func TestRustCLIGoParity(t *testing.T) {
 			return
 		}
 		t.Run("inheritance_and_secret_names", func(t *testing.T) {
+			if claudeLibrary == "" {
+				t.Skip("requires pinned Claude staging library")
+			}
 			project := t.TempDir()
 			write := func(path, contents string) {
 				t.Helper()
@@ -2355,7 +2351,9 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 			}
 		})
 		for target, suffix := range targets {
-			appendLaunchLibrary(t, rust, "harness_"+target, os.Getenv("AGENTPACK_RUST_"+suffix))
+			if target != "claude" {
+				appendLaunchLibrary(t, rust, "harness_"+target, os.Getenv("AGENTPACK_RUST_"+suffix))
+			}
 		}
 		fixture := filepath.Join(root, "full-staging")
 		if err := os.Mkdir(fixture, 0700); err != nil {

@@ -670,8 +670,7 @@ fn staging_profile(
         return Err(unsupported("MCP staging"));
     }
     let unverified = lock.packages.iter().filter(|entry| entry.content_hash.is_empty()).count();
-    let require_verified = std::env::var("AGENTPACK_REQUIRE_VERIFIED").is_ok_and(|value| matches!(value.to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
-    if (!allow_legacy || require_verified) && (unverified != 0 || lock.legacy_content_hashes != 0) {
+    if (!allow_legacy || crate::cli::definition::package::require_verified()) && (unverified != 0 || lock.legacy_content_hashes != 0) {
         return Err(unsupported("frozen staging requires content-hashed skill or plugin packages"));
     }
     if lock.packages.iter().any(|entry| {

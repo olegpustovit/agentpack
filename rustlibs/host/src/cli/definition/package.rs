@@ -919,6 +919,12 @@ pub(super) fn check_cache_integrity(pm: &mut Handle, home: &Path, lock: &Lock) -
     Ok(())
 }
 
+const REQUIRE_VERIFIED: &str = "AGENTPACK_REQUIRE_VERIFIED";
+
+pub(crate) fn require_verified() -> bool {
+    env::var(REQUIRE_VERIFIED).is_ok_and(|value| matches!(value.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+}
+
 pub(crate) fn check_unverified(lock: &Lock, root: &Path) -> Result<(), String> {
     let mut unverified: Vec<_> = lock.packages.iter().filter(|package| !package.cache_key.is_empty() && package.content_hash.is_empty())
         .map(|package| package.module.as_str()).collect();
@@ -926,9 +932,8 @@ pub(crate) fn check_unverified(lock: &Lock, root: &Path) -> Result<(), String> {
         return Ok(());
     }
     unverified.sort_unstable();
-    const REQUIRE: &str = "AGENTPACK_REQUIRE_VERIFIED";
-    if matches!(env::var(REQUIRE).unwrap_or_default().to_ascii_lowercase().as_str(), "1" | "true" | "yes") {
-        return Err(format!("{} has {} package(s) without a content hash ({}) and {REQUIRE} is set; run \x60agentpack lock\x60 to record them", root.join(LOCK).display(), unverified.len(), unverified.join(", ")));
+    if require_verified() {
+        return Err(format!("{} has {} package(s) without a content hash ({}) and {REQUIRE_VERIFIED} is set; run \x60agentpack lock\x60 to record them", root.join(LOCK).display(), unverified.len(), unverified.join(", ")));
     }
     if lock.legacy_content_hashes != 0 {
         eprintln!("warning: pack.lock has v1 content hashes; run \x60agentpack lock\x60 to record v2 ({} package(s) are not verified)", unverified.len());
