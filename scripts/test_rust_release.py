@@ -83,6 +83,7 @@ class RustReleaseTest(unittest.TestCase):
         install = self.root / 'install'
         qualifier['extract_candidate'](archive, target, install)
         manifest_path = install / 'release-manifest.json'
+        self.assertNotIn(b'\r', manifest_path.read_bytes())
         manifest = json.loads(manifest_path.read_bytes())
         manifest['abi_major'] += 1
         manifest_path.write_text(json.dumps(manifest), encoding='utf-8')

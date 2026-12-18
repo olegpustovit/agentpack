@@ -128,7 +128,7 @@ def package_candidate(host, ui, libraries, pins, target, version, dist, signed=F
         destination.parent.mkdir(parents=True)
         shutil.copyfile(source, destination)
     manifest = {'abi_major': release['ABI_MAJOR'], 'libraries': list(pins.values())}
-    (stage / 'release-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
+    (stage / 'release-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8', newline='\n')
     release['copy_pinned_ui'](ui, release['ui_pointer'](ui), stage)
     archive = archive_path(dist, target, version)
     windows = target.startswith('windows/')
