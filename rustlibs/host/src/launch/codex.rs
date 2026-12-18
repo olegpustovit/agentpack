@@ -1,5 +1,6 @@
 mod credentials;
 pub(crate) mod generation;
+pub(in crate::launch) mod legacy_auth;
 #[cfg(all(test, target_os = "linux"))]
 mod startup;
 
@@ -21,6 +22,7 @@ use credentials::Credentials;
 use generation::Home;
 
 const OP_TERMINAL_PLAN: u32 = 4;
+const OP_AUTH_EXIT: u32 = 9;
 const OP_STAGE_CONFIG: u32 = 14;
 const OP_STAGE_MCP: u32 = 15;
 const OP_STAGE_REMOTE_MCP: u32 = 16;
@@ -62,6 +64,21 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     if let Some(code) = launch.strict_refusal(mode) {
         return Ok(code);
     }
+    let session = if std::env::var_os("AGENTPACK_SESSION_WORKER").as_deref() == Some("1".as_ref()) {
+        std::env::var("AGENTPACK_SESSION_ID").ok().filter(|id| !id.is_empty())
+    } else {
+        None
+    };
+    if let Some(session) = &session {
+        use crate::gateway::worker;
+        if !worker::valid_id(session) {
+            return Err("invalid session ID".into());
+        }
+        let dir = ap_home.join("network/sessions").join(session);
+        let selected = super::selected_environment(&definition, &workspace, mode, "codex")?;
+        worker::conversation::record_launch_environment(&dir, &prepared.stamp, &selected)
+            .map_err(|error| error.to_string())?;
+    }
     let mut fields = vec![if launch.yolo {
         b"true".as_slice()
     } else {
@@ -98,6 +115,11 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
             directory.path()
         });
     let mut command = super::process::command("Codex", "CODEX_PATH", "codex", &workspace)?;
+    if let (None, Some(session)) = (&login, session) {
+        if let Ok(executable) = std::env::current_exe() {
+            command.args(["-c", &session_notify(native_home, &executable, &session)?]);
+        }
+    }
     let _signals = super::process::Signals::install()?;
     let child = command
         .args(arguments)
@@ -109,6 +131,14 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     if let Err(error) = launch_home.credentials.finish_auth(
         &launch_home.home.root,
         login.as_ref().map(|directory| directory.path()),
+        || {
+            let (status, [action]) = library.invoke(OP_AUTH_EXIT, &fields[1..], 32)?;
+            match (status, action) {
+                (ap_abi::ERR_OK, b"logout") => Ok(true),
+                (ap_abi::ERR_OK, b"restore") => Ok(false),
+                _ => Err("invalid Codex credential exit plan".into()),
+            }
+        },
     ) {
         if let Some(directory) = login {
             return Err(format!("{error} ({})", directory.keep().display()));
@@ -119,6 +149,32 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     drop(launch_home);
     drop(prepared);
     Ok(ExitCode::from(status.code().unwrap_or(-1) as u8))
+}
+
+fn session_notify(home: &Path, executable: &Path, session: &str) -> Result<String, String> {
+    let executable = executable.to_string_lossy();
+    let mut command = vec![
+        executable.as_ref(),
+        "hook-exec",
+        "session-state",
+        "--target",
+        "codex",
+        "--session",
+        session,
+        "--state",
+        "idle",
+    ];
+    let bytes = read_regular(&home.join(CONFIG))?.unwrap_or_default();
+    let config = parse_config(&bytes)?;
+    if let Some(notify) = config.get("notify").and_then(Item::as_array) {
+        if !notify.is_empty() && notify.iter().all(|arg| arg.is_str()) {
+            command.push("--");
+            command.extend(notify.iter().filter_map(|arg| arg.as_str()));
+        }
+    }
+    serde_json::to_string(&command)
+        .map(|encoded| format!("notify={encoded}"))
+        .map_err(|error| error.to_string())
 }
 
 pub(super) fn config_inputs(native: &Path) -> [PathBuf; 5] {

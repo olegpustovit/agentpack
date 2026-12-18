@@ -2,40 +2,41 @@ use crate::launch::files::{lock_file, private_dir, read_regular, write_private};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
-    env, fs,
+    fs,
     io::{self, Read},
     path::{Path, PathBuf},
 };
 use zeroize::Zeroizing;
 
-const MISSING: &str = "OPENAI_API_KEY is unset and no Codex auth.json is available for proxy auth";
 const MAX_AUTH: u64 = 8 << 20;
+pub(super) const LOGGED_OUT: &str = "logged-out";
 
-pub(super) fn resolve(import_legacy: bool) -> Result<PathBuf, String> {
-    if let Some(path) = env::var_os("AGENTPACK_PROXY_AUTH_JSON")
-        .map(PathBuf::from)
-        .filter(|path| path.is_file())
-    {
-        return Ok(path);
-    }
-    let native = crate::launch::user_home()?.join(".codex");
-    let shared = crate::libraries::agentpack_home()
-        .ok_or(MISSING)?
-        .join("shared/codex/auth.json");
-    if let Some(path) = existing(&native, &shared) {
-        return Ok(path);
-    }
-    // Only the explicit foreground launch may ask the platform credential store for approval.
-    if import_legacy {
-        return materialize(&native, &shared, read_keyring)?.ok_or_else(|| MISSING.into());
-    }
-    Err(MISSING.into())
+pub(in crate::launch) fn import(native: &Path, shared: &Path) -> Result<Option<PathBuf>, String> {
+    materialize(native, shared, read_keyring)
 }
 
-fn existing(native: &Path, shared: &Path) -> Option<PathBuf> {
+pub(in crate::launch) fn existing(native: &Path, shared: &Path) -> Option<PathBuf> {
     [native.join("auth.json"), shared.to_owned()]
         .into_iter()
         .find(|path| path.is_file())
+}
+
+fn account_hash(native: &Path) -> String {
+    let canonical = native.canonicalize().unwrap_or_else(|_| native.to_owned());
+    crate::pm::frozen::provenance::hex(
+        &Sha256::digest(canonical.as_os_str().as_encoded_bytes())[..8],
+    )
+}
+
+pub(super) fn read_login(home: &Path) -> Option<Zeroizing<Vec<u8>>> {
+    read_keyring("Codex Auth", &format!("cli|{}", account_hash(home)))
+        .ok()
+        .flatten()
+        .map(Zeroizing::new)
+}
+
+pub(super) fn forget_login(home: &Path) {
+    delete_keyring("Codex Auth", &format!("cli|{}", account_hash(home)));
 }
 
 fn materialize(
@@ -44,14 +45,11 @@ fn materialize(
     lookup: impl Fn(&str, &str) -> Result<Option<Vec<u8>>, String>,
 ) -> Result<Option<PathBuf>, String> {
     let directory = shared.parent().unwrap();
-    let marker = directory.join("logged-out");
+    let marker = directory.join(LOGGED_OUT);
     if logged_out(&marker)? {
         return Ok(None);
     }
-    let canonical = native.canonicalize().unwrap_or_else(|_| native.to_owned());
-    let hash = crate::pm::frozen::provenance::hex(
-        &Sha256::digest(canonical.as_os_str().as_encoded_bytes())[..8],
-    );
+    let hash = account_hash(native);
     let mut credential = None;
     if let Some(ciphertext) = read_regular(&native.join("secrets/codex_auth.age"))? {
         if let Some(passphrase) = lookup("codex", &format!("secrets|{hash}"))?.map(Zeroizing::new) {
@@ -148,6 +146,11 @@ fn read_keyring(service: &str, account: &str) -> Result<Option<Vec<u8>>, String>
     decode_keychain(&data).map(Some)
 }
 
+#[cfg(target_os = "macos")]
+fn delete_keyring(service: &str, account: &str) {
+    let _ = security_framework::passwords::delete_generic_password(service, account);
+}
+
 #[cfg(any(target_os = "macos", test))]
 fn decode_keychain(data: &[u8]) -> Result<Vec<u8>, String> {
     use base64::Engine;
@@ -192,10 +195,27 @@ fn read_keyring(service: &str, account: &str) -> Result<Option<Vec<u8>>, String>
     Ok(None)
 }
 
+#[cfg(target_os = "linux")]
+fn delete_keyring(service: &str, account: &str) {
+    use secret_service::{blocking::SecretService, EncryptionType};
+    if let Ok(keyring) = SecretService::connect(EncryptionType::Dh) {
+        if let Ok(results) =
+            keyring.search_items([("service", service), ("username", account)].into())
+        {
+            for item in results.unlocked.into_iter().chain(results.locked) {
+                let _ = item.delete();
+            }
+        }
+    }
+}
+
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn read_keyring(_: &str, _: &str) -> Result<Option<Vec<u8>>, String> {
     Ok(None)
 }
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn delete_keyring(_: &str, _: &str) {}
 
 #[cfg(test)]
 mod tests {

@@ -8,7 +8,8 @@ use serde_json::{Map, Value};
 
 use crate::launch::files::{lock_file, private_dir, read_regular, write_private};
 
-use super::same_file;
+use super::{legacy_auth, same_file};
+use legacy_auth::LOGGED_OUT;
 
 const CREDENTIALS: &str = ".credentials.json";
 const BASELINE: &str = ".agentpack-mcp-credentials-baseline.json";
@@ -32,7 +33,7 @@ impl Credentials {
 
     pub fn stage(&self, root: &Path) -> Result<(), String> {
         private_dir(self.shared.parent().unwrap())?;
-        let source = self.source()?;
+        let source = self.source(true)?;
         symlink(source, root.join("auth.json")).map_err(|error| error.to_string())?;
         let locks = self.mcp.join(OAUTH_LOCKS);
         private_dir(&locks)?;
@@ -132,20 +133,43 @@ impl Credentials {
         })
     }
 
-    pub fn finish_auth(&self, root: &Path, login: Option<&Path>) -> Result<(), String> {
+    pub fn finish_auth(
+        &self,
+        root: &Path,
+        login: Option<&Path>,
+        missing_means_logout: impl FnOnce() -> Result<bool, String>,
+    ) -> Result<(), String> {
         let staged = root.join("auth.json");
+        let mut imported_login = false;
         let acquired = if let Some(login) = login {
-            let Some(data) = read_regular(&login.join("auth.json"))? else {
-                return Ok(());
-            };
-            data
+            let path = login.join("auth.json");
+            match read_regular(&path)? {
+                Some(data) => data,
+                None => {
+                    let Some(data) = legacy_auth::read_login(login) else {
+                        return Ok(());
+                    };
+                    write_private(&path, &data)?;
+                    imported_login = true;
+                    data.to_vec()
+                }
+            }
         } else {
             match staged.symlink_metadata() {
                 Ok(info) if info.is_symlink() => return Ok(()),
                 Ok(_) => (),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    // A missing staged link alone cannot authorize deleting a durable sign-in.
-                    return symlink(self.source()?, &staged).map_err(|error| error.to_string());
+                    if missing_means_logout()? {
+                        let lock = lock_file(&self.shared.with_file_name("auth.lock"))?;
+                        lock.lock().map_err(|error| error.to_string())?;
+                        if !self.native.exists() {
+                            legacy_auth::forget_login(self.native.parent().unwrap());
+                        }
+                        remove_if_present(&self.native)?;
+                        remove_if_present(&self.shared)?;
+                        return write_private(&self.shared.with_file_name(LOGGED_OUT), b"logout\n");
+                    }
+                    return symlink(self.source(true)?, &staged).map_err(|error| error.to_string());
                 }
                 Err(error) => return Err(format!("inspect staged Codex auth: {error}")),
             }
@@ -164,7 +188,7 @@ impl Credentials {
         let source = if login.is_some() {
             canonical_target(&self.native)
         } else {
-            self.source()?
+            self.source(false)?
         };
         if login.is_none() {
             let updated = staged
@@ -185,6 +209,12 @@ impl Credentials {
             }
         }
         write_private(&source, &acquired)?;
+        if login.is_some() {
+            remove_if_present(&self.shared.with_file_name(LOGGED_OUT))?;
+        }
+        if imported_login {
+            legacy_auth::forget_login(login.unwrap());
+        }
         let directory = tempfile::tempdir_in(root).map_err(|error| error.to_string())?;
         let candidate = directory.path().join("auth");
         symlink(source, &candidate)
@@ -192,15 +222,25 @@ impl Credentials {
             .map_err(|error| format!("restore Codex auth link: {error}"))
     }
 
-    fn source(&self) -> Result<PathBuf, String> {
-        match self.native.metadata() {
-            Ok(info) if info.is_file() => Ok(canonical_target(&self.native)),
-            Ok(_) => Err("native Codex auth is not a regular file".into()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                Ok(canonical_target(&self.shared))
+    fn source(&self, import_legacy: bool) -> Result<PathBuf, String> {
+        for path in [&self.native, &self.shared] {
+            match path.metadata() {
+                Ok(info) if info.is_file() => {
+                    remove_if_present(&self.shared.with_file_name(LOGGED_OUT))?;
+                    return Ok(canonical_target(path));
+                }
+                Ok(_) => return Err("Codex auth is not a regular file".into()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                Err(error) => return Err(format!("inspect Codex auth: {error}")),
             }
-            Err(error) => Err(format!("inspect native Codex auth: {error}")),
         }
+        if import_legacy {
+            let native = self.native.parent().unwrap();
+            if let Some(path) = legacy_auth::import(native, &self.shared)? {
+                return Ok(canonical_target(&path));
+            }
+        }
+        Ok(canonical_target(&self.shared))
     }
 
     fn with_mcp_lock<T>(&self, action: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
@@ -208,6 +248,14 @@ impl Credentials {
         lock.lock()
             .map_err(|error| format!("lock Codex MCP credentials: {error}"))?;
         action()
+    }
+}
+
+fn remove_if_present(path: &Path) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("remove {}: {error}", path.display())),
     }
 }
 

@@ -320,5 +320,120 @@ printf '%s\0' "$PWD" "$CODEX_HOME" "$@"
 		if warm := run(true); warm != updated {
 			t.Fatalf("reclamation changed the selected Codex home from %q to %q", updated, warm)
 		}
+		t.Run("terminal_lifecycle", func(t *testing.T) {
+			testCodexTerminalLifecycle(t, binary, project, native, fake)
+		})
+	}
+}
+
+func testCodexTerminalLifecycle(t *testing.T, rust, project, native, fake string) {
+	t.Helper()
+	t.Setenv("AGENTPACK_LIB_HARNESS_CODEX", os.Getenv("AGENTPACK_RUST_CODEX"))
+	write := func(path, contents string, permissions os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(contents), permissions); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const fresh = `{"OPENAI_API_KEY":"synthetic-login"}`
+	write(filepath.Join(native, "config.toml"), "notify = ['fixture-notify', 'done']\n", 0600)
+	write(fake, `#!/bin/sh
+printf '%s\0' "$CODEX_HOME" "$@"
+[ -z "$AGENTPACK_SESSION_ID$AGENTPACK_SESSION_WORKER" ] || exit 99
+case "$*" in
+  *'login --device-auth')
+    [ ! -e "$CODEX_HOME/auth.json" ] && [ -f "$CODEX_HOME/config.toml" ] || exit 99
+    printf '%s' '{"OPENAI_API_KEY":"synthetic-login"}' > "$CODEX_HOME/auth.json" ;;
+  *'exec') rm "$CODEX_HOME/auth.json"; exit 23 ;;
+  *'logout') rm "$CODEX_HOME/auth.json" ;;
+esac
+`, 0700)
+	goHost := CompiledGoCLI(t)
+	for _, host := range []struct{ name, path string }{{"go", goHost}, {"rust", rust}} {
+		t.Run(host.name, func(t *testing.T) {
+			t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+			t.Setenv("AGENTPACK_SESSION_WORKER", "1")
+			t.Setenv("AGENTPACK_SESSION_ID", "session-codex-fixture")
+			apHome := os.Getenv("AGENTPACK_HOME")
+			session := filepath.Join(apHome, "network", "sessions", "session-codex-fixture")
+			if err := os.MkdirAll(session, 0700); err != nil {
+				t.Fatal(err)
+			}
+			receipt := filepath.Join(session, "environment")
+			if err := os.Remove(receipt); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			shared := filepath.Join(apHome, "shared", "codex", "auth.json")
+			marker := filepath.Join(filepath.Dir(shared), "logged-out")
+			auth := filepath.Join(native, "auth.json")
+			const old = `{"OPENAI_API_KEY":"synthetic-original"}`
+			write(auth, old, 0600)
+			write(shared, old, 0600)
+			launch := func(status int, args ...string) []string {
+				t.Helper()
+				cmd := exec.CommandContext(t.Context(), host.path, append([]string{"--workspace", project, "--no-progress", "codex"}, args...)...)
+				var diagnostics bytes.Buffer
+				cmd.Stderr = &diagnostics
+				out, err := cmd.Output()
+				if got := cmd.ProcessState; got == nil || got.ExitCode() != status {
+					t.Fatalf("Codex %q: %v, %s", args, err, diagnostics.Bytes())
+				}
+				return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+			}
+			read := func(path string) string {
+				t.Helper()
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(data)
+			}
+			absent := func(path string) {
+				t.Helper()
+				if _, err := os.Lstat(path); !os.IsNotExist(err) {
+					t.Fatalf("expected %s to be absent: %v", path, err)
+				}
+			}
+			expectNotify := func(fields []string, args ...string) {
+				t.Helper()
+				if len(fields) < 3 || fields[1] != "-c" || !reflect.DeepEqual(fields[3:], args) {
+					t.Fatalf("Codex argv = %q, want notify followed by %q", fields, args)
+				}
+				var notify []string
+				want := []string{host.path, "hook-exec", "session-state", "--target", "codex", "--session", "session-codex-fixture", "--state", "idle", "--", "fixture-notify", "done"}
+				if err := json.Unmarshal([]byte(strings.TrimPrefix(fields[2], "notify=")), &notify); err != nil || !reflect.DeepEqual(notify, want) {
+					t.Fatalf("notify = %q, want %q (%v)", notify, want, err)
+				}
+			}
+			status := launch(0, "login", "status")
+			expectNotify(status, "login", "status")
+			var environment struct{ Stamp, Digest string }
+			if err := json.Unmarshal([]byte(read(receipt)), &environment); err != nil || environment.Stamp == "" || len(environment.Digest) != 64 {
+				t.Fatalf("terminal launch did not record its selected environment: %v", err)
+			}
+			if got := read(filepath.Join(status[0], "auth.json")); got != old {
+				t.Fatal("login status did not use the staged credential")
+			}
+			failed := launch(23, "exec")
+			expectNotify(failed, "exec")
+			if got := read(filepath.Join(failed[0], "auth.json")); got != old {
+				t.Fatal("failed exec did not restore the staged credential link")
+			}
+			launch(0, "logout")
+			absent(auth)
+			absent(shared)
+			if read(marker) != "logout\n" {
+				t.Fatal("logout did not persist its marker")
+			}
+			login := launch(0, "login", "--device-auth")
+			if len(login) != 3 || login[0] == status[0] || !reflect.DeepEqual(login[1:], []string{"login", "--device-auth"}) {
+				t.Fatalf("Codex login did not use the isolated plan: %q", login)
+			}
+			absent(login[0])
+			absent(marker)
+			if read(auth) != fresh {
+				t.Fatal("isolated login did not publish its synthetic credentials")
+			}
+		})
 	}
 }

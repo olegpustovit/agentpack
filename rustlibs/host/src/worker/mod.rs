@@ -132,7 +132,7 @@ fn token() -> Result<String> {
     getrandom::fill(&mut secret).map_err(|_| "randomness unavailable")?;
     Ok(secret.iter().map(|b| format!("{b:02x}")).collect())
 }
-pub(super) fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     id.starts_with("session-")
         && id
             .bytes()
