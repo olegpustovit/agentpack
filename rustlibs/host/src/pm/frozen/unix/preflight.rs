@@ -139,7 +139,7 @@ fn plan(
             if matches!(target, "claude" | "omp") && flags == 0 {
                 language_servers.collect_sources(&source, package, &selected)?;
             }
-            if matches!(target, "claude" | "agy" | "omp" | "cursor" | "grok" | "codex") && flags == 0
+            if !target.is_empty() && flags == 0
                 && selected.package(&package.module, "mcp.json")
             {
                 crate::cli::definition::mcp::plugin_entries(&mut mcp, &source, &package.module);
@@ -420,10 +420,10 @@ fn plan(
         mcp.retain(|name, _| selected.mcp(name));
         plan.extend(warnings);
     }
-    let rendered_mcp = matches!(target, "claude" | "agy" | "omp" | "cursor" | "grok" | "codex");
+    let rendered_mcp = matches!(target, "claude" | "agy" | "omp" | "cursor" | "grok" | "codex" | "opencode");
     let has_mcp = !mcp.is_empty();
     if cache_ready && rendered_mcp && (has_mcp || target == "grok") {
-        mcp_plan::artifacts(pm, &mut plan, mcp, &lock, &selected, definition, &cache, stage, target)?;
+        mcp_plan::artifacts(pm, &mut plan, mcp, &lock, &selected, definition, workspace, &cache, stage, target)?;
     }
     if cache_ready && matches!(target, "claude" | "omp") {
         for (index, (source, warning)) in language_servers.warnings.iter().enumerate() {

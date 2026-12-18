@@ -93,6 +93,7 @@ pub(crate) struct CodeServer {
 pub(crate) struct JsonProjection<'a> {
     pub(crate) config: Vec<u8>,
     pub(super) code: BTreeMap<&'a String, CodeServer>,
+    pub(crate) shadowed: std::collections::BTreeSet<&'a str>,
 }
 
 #[cfg(unix)]

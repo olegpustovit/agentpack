@@ -2045,7 +2045,7 @@ FIXTURE_TRACE = ''
 			}
 		})
 		pins := map[string]string{}
-		for _, target := range []string{"agy", "omp", "cursor", "grok", "codex"} {
+		for _, target := range []string{"agy", "omp", "cursor", "grok", "codex", "opencode"} {
 			library := os.Getenv("AGENTPACK_RUST_" + strings.ToUpper(target))
 			pins[target] = library
 			if library != "" {
@@ -2173,6 +2173,21 @@ FIXTURE_VALUE = '`+syntheticSecret+`'
 								t.Error(err)
 							}
 						})
+					} else if target == "opencode" {
+						fake := filepath.Join(project, "fixture-opencode")
+						write(project, "fixture-opencode", "#!/bin/sh\nprintf '2.1.0\\n'\n")
+						if err := os.Chmod(fake, 0700); err != nil {
+							t.Fatal(err)
+						}
+						t.Setenv("OPENCODE_PATH", fake)
+						t.Setenv("AGENTPACK_FIXTURE_SERVER", "authored")
+						native := os.Getenv("OPENCODE_CONFIG_DIR")
+						write(native, "opencode.json", `{"mcp":{"{env:AGENTPACK_FIXTURE_SERVER}":{"type":"local","command":["native-fixture"],"environment":{"FIXTURE_VALUE":"`+syntheticSecret+`"}}}}`)
+						t.Cleanup(func() {
+							if err := os.Remove(filepath.Join(native, "opencode.json")); err != nil {
+								t.Error(err)
+							}
+						})
 					}
 					write(project, "agentpack.toml", `name = 'artifact-fixture'
 [mcp.servers.remote]
@@ -2210,10 +2225,10 @@ oauth = { client_id = "fixture-client", client_secret = "`+syntheticSecret+`", c
 					switch target {
 					case "cursor", "grok":
 						files, warnings = 6, 2
-					case "codex":
+					case "codex", "opencode":
 						files = 5
 					}
-					if target == "cursor" || target == "grok" || target == "codex" {
+					if target == "cursor" || target == "grok" || target == "codex" || target == "opencode" {
 						if want["mcp:authored:"+target].Winner != "user" {
 							t.Fatalf("Go did not select the native %s MCP server: %+v", target, want)
 						}

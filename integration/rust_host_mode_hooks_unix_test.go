@@ -112,7 +112,7 @@ func testRustFullModeHooksProfile(t *testing.T, nativeOpenCode bool) {
 	fake := filepath.Join(project, "opencode-stub")
 	if nativeOpenCode {
 		write(project, "opencode-stub", "#!/bin/sh\nprintf '2.1.0\\n'\n", 0700)
-		write(project, "opencode.json", `{"lsp":{"extra":{"command":["native-extra"],"extensions":[".rs"]}}}`, 0600)
+		write(project, "opencode.json", `{"lsp":{"extra":{"command":["native-extra"],"extensions":[".rs"]}},"mcp":{"local":{"command":["native-tool"],"type":"local"}}}`, 0600)
 	} else {
 		write(project, "opencode-stub", "#!/bin/sh\nexit 1\n", 0700)
 	}
@@ -404,6 +404,12 @@ func testRustFullModeHooksProfile(t *testing.T, nativeOpenCode bool) {
 		}
 		wantRoot := filepath.Join("$GENERATION", "plugin-roots", key[:16])
 		for target := range roots {
+			if target == "opencode" && nativeOpenCode {
+				if _, present := catalogue[target]["local"]; present {
+					t.Fatalf("%s code mode overwrote the native OpenCode server", engine)
+				}
+				continue
+			}
 			server := catalogue[target]["local"]
 			if server.Cwd != wantRoot || !reflect.DeepEqual(server.Args, []string{filepath.Join(wantRoot, "scripts", "lsp.sh")}) {
 				t.Fatalf("%s %s MCP package roots: %+v", engine, target, server)
