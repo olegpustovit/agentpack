@@ -1,12 +1,12 @@
 use super::super::{Duration, Replay, fs, libraries, recording};
 use super::replication::browser;
 use super::{
-    await_state, db_value, mesh, open_db, peer_http, pin_home, seed_mesh_owner, serve, sql,
+    await_state, db_value, mesh, peer_http, pin_home, seed_mesh_owner, serve, sql,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::io::Read;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc;
@@ -64,24 +64,7 @@ fn verify_files(root: &Path, files: &Value) {
 }
 
 fn move_db(replay: &Replay, library: &Path) -> libraries::Handle {
-    // Regenerate with a pinned host's `state init` in an empty home, then gzip -n state.db.
-    let schema = include_bytes!(
-        "../../../../testdata/parity/TestRustMoveSourceGoParity/fresh-state-v75.db.gz"
-    );
-    let path = replay.home.join("state.db");
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)
-        .unwrap();
-    std::io::copy(
-        &mut flate2::read::GzDecoder::new(schema.as_slice()),
-        &mut file,
-    )
-    .unwrap();
-    let mut db = open_db(library, &path);
-    sql(&mut db, "PRAGMA synchronous=OFF");
+    let mut db = super::snapshot_gateway_db(replay, library);
     seed_mesh_owner(&mut db);
     sql(
         &mut db,

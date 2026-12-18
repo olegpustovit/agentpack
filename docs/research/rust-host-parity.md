@@ -56,7 +56,7 @@ row; WP15 decides which of them ship.
 <!-- inventory:summary -->
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| commands | 209 | 203 | 3 | 0 | 3 |
+| commands | 209 | 204 | 2 | 0 | 3 |
 | routes | 238 | 237 | 0 | 0 | 1 |
 | side-routes | 47 | 47 | 0 | 0 | 0 |
 | tasks | 63 | 63 | 0 | 0 | 0 |
@@ -164,6 +164,10 @@ legacy details, and session listings for skills, commands, and agents. Go record
 with the verified staged package and the simulated native CLI. Windows native probe dispatch
 remains part of the shared `ap probe` work.
 Broader effective artifact planning and contract evaluation remain open.
+evidence. Strict launches accept fresh receipts and refuse changed evidence before spawning the
+harness. The shared staging planner reports generated hooks, native and packaged MCP, and declared
+language-server projections. A targetless fixture checks native precedence, package provenance,
+unsupported fields, and credential redaction across the seven Unix harnesses.
 
 
 ### WP04 Launchers, staging publication and launch-side helpers
@@ -658,7 +662,7 @@ recorded and has a replay.
 | `ap --project-root` | done | `rustlibs/host/src/cli/definition.rs#fn resolve` | `integration/rust_host_cli_test.go#split_roots`; `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `ap --proxy` | done | `rustlibs/host/src/launch/claude/proxy.rs#struct Proxy` | `integration/rust_host_claude_proxy_test.go#TestRustClaudeProxyGoParity` | WP04 |
 | `ap --quiet` | done | `rustlibs/host/src/cli/definition.rs#fn resolve` | `integration/rust_host_cli_test.go#definition_bytes`; `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
-| `ap --strict-external` | done | `rustlibs/host/src/cli/parse.rs#fn launcher_options_keep_harness_arguments` | `integration/rust_host_cli_test.go#split_roots`; `rustlibs/host/src/cli/parse.rs#fn launcher_options_keep_harness_arguments` | WP03 |
+| `ap --strict-external` | done | `rustlibs/host/src/cli/parse.rs#fn launcher_options_keep_harness_arguments`; `rustlibs/host/src/launch/mod.rs#fn strict_refusal` | `integration/rust_host_cli_test.go#split_roots`; `rustlibs/host/src/cli/parse.rs#fn launcher_options_keep_harness_arguments`; `integration/rust_host_launch_unix_test.go#strict_contract` | WP03 |
 | `ap --version` | done | `rustlibs/host/src/main.rs#"--version"` | `integration/rust_host_entrypoint_unix_test.go#TestRustGatewayEntrypointGoParity`; `rustlibs/host/tests/parity_replay/integration_entrypoint.rs#fn recorded_integration_gateway_entrypoint_concurrent_start` | — |
 | `ap --workspace` | done | `rustlibs/host/src/cli/definition.rs#fn resolve` | `integration/rust_host_cli_test.go#split_roots`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
 | `ap --yolo` | done | `rustlibs/host/src/cli/parse.rs#fn launcher_options_keep_harness_arguments` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/src/cli/parse.rs#fn launcher_options_keep_harness_arguments` | WP03 |
@@ -829,7 +833,7 @@ recorded and has a replay.
 | `ap pack` | done | `rustlibs/host/src/gateway/projects/pack.rs#fn print_status` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP12 |
 | `ap pack eject` | done | `rustlibs/host/src/gateway/projects/pack/eject.rs#fn eject` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
 | `ap pack fold` | done | `rustlibs/host/src/gateway/projects/pack/moves.rs#fn fold` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
-| `ap preflight` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `integration/rust_host_cli_test.go#targetless_packages`; `integration/rust_host_cli_test.go#ambient_preflight`; `integration/rust_host_cli_test.go#authored_preflight`; `integration/rust_host_cli_test.go#preflight_settings`; `integration/rust_host_cli_test.go#preflight_claude_mcp` | WP03 |
+| `ap preflight` | done | `rustlibs/host/src/cli/definition/preflight.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `integration/rust_host_cli_test.go#targetless_packages`; `integration/rust_host_cli_test.go#ambient_preflight`; `integration/rust_host_cli_test.go#authored_preflight`; `integration/rust_host_cli_test.go#preflight_settings`; `integration/rust_host_cli_test.go#preflight_claude_mcp`; `integration/rust_host_cli_test.go#projected_hooks`; `integration/rust_host_cli_test.go#native_mcp_and_lsp` | WP03 |
 | `ap preflight --agent` | done | `rustlibs/host/src/cli/definition/preflight.rs#fn inputs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `integration/rust_host_cli_test.go#projected_hooks`; `integration/rust_host_cli_test.go#target_and_policy` | WP03 |
 | `ap preflight --contract` | done | `rustlibs/host/src/cli/definition/preflight.rs#fn inspect` | `integration/rust_host_cli_test.go#projected_artifact_contract`; `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `ap preflight --json` | done | `rustlibs/host/src/cli/definition/preflight.rs#fn run` | `integration/rust_host_cli_test.go#preflight_inputs`; `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |

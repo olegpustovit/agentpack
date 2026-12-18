@@ -136,8 +136,8 @@ pub(crate) fn print_status(
     let mut db = crate::state::bootstrap::open(home, &lib)?;
     let node = mesh::node_id(&mut db).map_err(|err| err.1)?;
     let key = checkout::key(&workspace, &node).unwrap_or_default();
-    promote::origin(&mut db, home, &workspace, &node, &key).map_err(|err| err.1)?;
     let pack = if action.is_empty() {
+        promote::origin(&mut db, home, &workspace, &node, &key).map_err(|err| err.1)?;
         status(&mut db, home, &key, &workspace)
     } else {
         moves::apply(&mut db, home, &workspace, &node, &key, action, "")

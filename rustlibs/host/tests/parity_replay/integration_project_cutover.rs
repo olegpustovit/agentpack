@@ -1,7 +1,7 @@
 use super::super::{Deserialize, Duration, fs, recording};
 use super::integration_projects::{AppStop, Projects, all_harnesses};
 use super::moves::{git, git_env};
-use super::{db_value, open_db, peer_http, pin_home, serve, sql};
+use super::{db_value, gateway_db, open_db, peer_http, pin_home, serve, snapshot_gateway_db, sql};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -11,6 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+const BINDING: &str = "TestRustEnvironmentBindingGoParity";
 const BOOTSTRAP: &str = "TestRustLibraryBootstrapGoParity";
 const RESTORE: &str = "TestRustLibraryRestoreGoParity";
 const APPS: &str = "TestRustProjectAppWorkersGoParity";
@@ -40,7 +41,10 @@ struct Cutover {
 
 impl Cutover {
     fn new(name: &'static str, directory: &str) -> Option<Self> {
-        let project = Projects::setup(false)?;
+        let project = Projects::setup(
+            false,
+            if name == BINDING { snapshot_gateway_db } else { gateway_db },
+        )?;
         let checkout = project.root.join(directory);
         fs::create_dir(&checkout).unwrap();
         let symbols = BTreeMap::from([("$ROOT".into(), project.root.to_str().unwrap().into())]);
@@ -174,6 +178,45 @@ fn write_files(directory: &Path, entries: BTreeMap<String, String>) {
     for (name, data) in entries {
         fs::write(directory.join(name), data).unwrap();
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn recorded_integration_environment_binding() {
+    let Some(mut fixture) = Cutover::new(BINDING, "bound-checkout") else {
+        return;
+    };
+    let definition = fixture
+        .project
+        .replay
+        .root()
+        .join("HOME/Library/Mobile Documents/definition");
+    fs::create_dir_all(&definition).unwrap();
+    let state = fixture
+        .project
+        .replay
+        .home
+        .join("projects")
+        .join(super::integration_projects::project_hash(&fixture.checkout));
+    fs::create_dir_all(&state).unwrap();
+    fs::write(
+        state.join("environment.toml"),
+        format!(
+            "environment = 'protected'\ndefinition_root = '{}'\nworkspace_root = '{}'\n",
+            definition.display(),
+            fixture.checkout.display(),
+        ),
+    )
+    .unwrap();
+    fixture.seed_session();
+    let mut command = fixture.project.replay.command();
+    git_env(&mut command, &fixture.project.bin);
+    command.arg("serve-browser");
+    let (server, address) = serve(command);
+    let body = fixture.call(address, 0);
+    assert_eq!(body.as_array().unwrap().len(), 1);
+    drop(server);
+    fixture.check_budget();
 }
 
 #[test]

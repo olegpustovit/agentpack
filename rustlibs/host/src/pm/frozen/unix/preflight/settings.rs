@@ -39,21 +39,30 @@ pub(super) fn append_grok_lsp(plan: &mut Vec<Value>, contents: &str, mcp: Option
 fn grok_toml(seed: &Value) -> Result<String, Error> {
     use toml_edit::visit_mut::{self, VisitMut};
     #[derive(Default)]
-    struct GoStyle {
-        entered_root: bool,
-        separate_header: bool,
+    struct GrokToml {
+        after_values: bool,
     }
-    impl VisitMut for GoStyle {
+    impl VisitMut for GrokToml {
+        fn visit_document_mut(&mut self, document: &mut toml_edit::DocumentMut) {
+            let root = document.as_table_mut();
+            self.after_values = root.iter().any(|(_, item)| item.is_value());
+            visit_mut::visit_table_mut(self, root);
+        }
+
         fn visit_table_mut(&mut self, table: &mut toml_edit::Table) {
-            if self.entered_root {
-                table.set_implicit(false);
-                table.decor_mut().set_prefix(if self.separate_header { "\n" } else { "" });
-            }
-            self.entered_root = true;
-            self.separate_header = !table.get_values().is_empty();
+            // Go emits intermediate table headers and only separates tables after a value.
+            table.set_implicit(false);
+            table
+                .decor_mut()
+                .set_prefix(if self.after_values { "\n" } else { "" });
+            self.after_values = table.iter().any(|(_, item)| item.is_value());
             visit_mut::visit_table_mut(self, table);
         }
 
+        fn visit_array_mut(&mut self, array: &mut toml_edit::Array) {
+            visit_mut::visit_array_mut(self, array);
+            array.fmt();
+        }
 
         fn visit_value_mut(&mut self, value: &mut toml_edit::Value) {
             if let Some(text) = value
@@ -76,7 +85,7 @@ fn grok_toml(seed: &Value) -> Result<String, Error> {
     let mut document = data
         .parse::<toml_edit::DocumentMut>()
         .map_err(|_| error())?;
-    GoStyle::default().visit_document_mut(&mut document);
+    GrokToml::default().visit_document_mut(&mut document);
     Ok(document.to_string())
 }
 
