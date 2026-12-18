@@ -185,21 +185,22 @@ The confined staging and Cursor overlay unit tests and the PM warm allocation ga
 | OMP launch | Done | Hosted Go parity and Rust replay use an isolated home-relative OMP config root. |
 | OpenCode launch | Done | Hosted Go parity and Rust replay cover native executable discovery and launcher dispatch. |
 
-The Windows AMD64 build at `a8f43638` passed the process-control comparisons natively on
-`kyiv-win-1` on December 18, 2026. Go and Rust ran the synthetic OpenCode shim in isolated temporary
-homes. All eleven Go observations matched their recordings. Rust replayed the process cases with Go
-removed from PATH and met the two-second budget.
+Windows release workflow run `50394341962` and the native Windows AMD64 run on `kyiv-win-1`
+passed the process-control comparisons at `a8f43638` on December 18, 2026. Go and Rust ran the
+synthetic OpenCode shim in isolated temporary homes. All eleven Go observations matched their
+recordings in both runs. Rust replayed all three process cases with Go removed from PATH and met the
+two-second budget on both machines.
 
-| Windows process behavior | Status | Native evidence |
+| Windows process behavior | Status | Evidence |
 | --- | --- | --- |
-| Direct Ctrl+C | Done | Both wrappers return the agent's exit code 40 after Ctrl+C in a private console. Rust replay 0.21 s. |
-| Targeted Ctrl+Break | Done | Both wrappers return exit code 41 after `CTRL_BREAK_EVENT` targets the launcher process group. Rust replay 0.20 s. |
-| ACP worker job teardown | Done | Releasing a terminal kills both processes in its tree and preserves the other terminal. Stopping the worker kills both remaining processes. Rust replay 0.80 s. |
+| Direct Ctrl+C | Done | Both wrappers return the agent's exit code 40 after Ctrl+C in a private console. Rust replay 0.40 s hosted, 0.21 s native. |
+| Targeted Ctrl+Break | Done | Both wrappers return exit code 41 after `CTRL_BREAK_EVENT` targets the launcher process group. Rust replay 0.38 s hosted, 0.20 s native. |
+| ACP worker job teardown | Done | Releasing a terminal kills both processes in its tree and preserves the other terminal. Stopping the worker kills both remaining processes. Rust replay 0.91 s hosted, 0.80 s native. |
 
-The same native run passed the live seven-launch and frozen-sync comparisons. On the preceding
-native GNU build at `d8f02521`, the frozen-sync replay also passed and the older aggregate launcher
-replay missed Codex warm generation reuse. The hosted Windows result for the earlier launcher port
-is recorded above.
+Both runs passed the live seven-launch and frozen-sync comparisons and the frozen-sync replay.
+The seven-launch replay also passed on the hosted MSVC build in 1.59 s. The native GNU build missed
+Codex warm generation reuse in that replay. The hosted PM warm-allocation, confined staging, and
+Cursor overlay gates passed.
 
 All seven Unix launchers use harness-library writers for direct local command MCP. They apply
 matching npm pins and stage locked npx tree specs without contacting the registry. Full-mode sync and
