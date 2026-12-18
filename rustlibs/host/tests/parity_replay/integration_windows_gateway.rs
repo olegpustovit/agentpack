@@ -33,6 +33,9 @@ fn windows_recording<T: DeserializeOwned>(name: &str, file: &str) -> Vec<T> {
     recording(name, file)
 }
 
+#[path = "integration_windows_scheduler.rs"]
+mod scheduler;
+
 const ENTRYPOINT: &str = "TestRustGatewayEntrypointWindowsGoParity";
 
 #[derive(Deserialize)]
@@ -93,11 +96,16 @@ impl WindowsGateway {
     }
 
     fn offline_scheduler(&self) {
+        Self::unavailable_scheduler(&self.bin);
+    }
+
+    fn unavailable_scheduler(bin: &std::path::Path) {
+        fs::create_dir_all(bin).unwrap();
         let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
         // This executable rejects the scheduler probe's arguments without reaching PowerShell.
         fs::copy(
             system.join("System32/where.exe"),
-            self.bin.join("powershell.exe"),
+            bin.join("powershell.exe"),
         )
         .unwrap();
     }
