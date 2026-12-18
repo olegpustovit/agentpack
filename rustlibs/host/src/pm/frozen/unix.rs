@@ -583,12 +583,14 @@ fn check_dot_agents(project: &Path) -> Result<(), Error> {
         }
         for entry in fs::read_dir(directory).map_err(|error| io_error(directory, error))? {
             let entry = entry.map_err(|error| io_error(directory, error))?;
-            if directory == &agents && entry.file_name() == "skills"
+            let name = entry.file_name();
+            if directory == &agents
+                && (name == "skills" || name.as_encoded_bytes().starts_with(b".agentpack-bundle-"))
                 && entry.file_type().map_err(|error| io_error(&entry.path(), error))?.is_dir()
             {
                 continue;
             }
-            if entry.file_name() != allowed {
+            if name != allowed {
                 return Err(unsupported("workspace .agents inputs"));
             }
         }

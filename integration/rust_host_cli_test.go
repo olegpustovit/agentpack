@@ -836,6 +836,19 @@ func TestRustCLIGoParity(t *testing.T) {
 				}
 			}
 			stageSnapshots[candidate.name] = inventory
+			original, err := os.ReadFile(workspaceSkill)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(workspaceSkill, append(bytes.Clone(original), []byte("Edited through the source hard link.\n")...), 0644); err != nil {
+				t.Fatal(err)
+			}
+			if result := run(t, candidate.executable, append(slices.Clone(args), "sync", "--verify-only")); result.code != 0 {
+				t.Fatalf("%s reported staged drift for an edited project hard link: %+v", candidate.name, result)
+			}
+			if err := os.WriteFile(workspaceSkill, original, 0644); err != nil {
+				t.Fatal(err)
+			}
 			for _, selected := range []struct {
 				name, present, absent string
 			}{
