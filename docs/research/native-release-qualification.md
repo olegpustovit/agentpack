@@ -254,6 +254,23 @@ warm-call counts in [run 50260212324](https://github.com/olegpustovit/agentpack/
 
 Both existing zero-allocation checks remain in force.
 
+### macOS arm64 installed-product evidence
+
+The product executable from `77d440c60dbd5d13c9fe6da9d8d150ac0089c4f1`
+had SHA-256 `2d755f4d8f0b4aeea47b7e22d4f7efd3b91842035e95d8b9b901d390bca6fd64`.
+For both lanes the executable, pin and library hashes matched at the start and
+end. The product installed each release in a fresh home and the integration
+test discovered and verified its pin.
+
+| Tag | Successful release run | Installed dylib SHA-256 | Product qualification |
+| --- | --- | --- | --- |
+| `lib/harness/agy/v0.1.2` | [50263406100](https://github.com/olegpustovit/agentpack/actions/runs/50263406100) | `c063d9ad42f8bfaefc2b0e99fa928c0df2f380c2b8403491d61f748ad286b915` | ABI 1.4, `0x101f`. Native facade, published ABI 1.0 facade and forced Go all passed. |
+| `lib/secrets/v0.1.2` | [50259617405](https://github.com/olegpustovit/agentpack/actions/runs/50259617405) | `ab3c90999d62de8d7092c52531ed7ef183490212a9735906d3ba5d5f9a3c3c66` | ABI 1.3, `0xfff`. Required ops 6–15, Keychain metadata, envelope interoperability and installed pin parity passed. |
+
+Secrets now uses the native Keychain modification-time parser and normal
+pin discovery. The Go envelope and delivery code still supports the optional
+library when there is no installed pin.
+
 ## Remaining cutover gates
 
 - Phase 5 supports host-only product tags through a committed UI and source-map pin. Tagged staging and publication use the same verified UI, and both Darwin archives supply the resources before the universal app is signed. Complete the hosted snapshot matrix and qualify the signed external-only snapshot and native installers before adding the first production pin.

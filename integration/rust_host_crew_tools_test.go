@@ -39,7 +39,6 @@ func TestRustCrewToolsGoParity(t *testing.T) {
 	t.Setenv("AGENTPACK_TEST_ACP", "")
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
 	t.Setenv("AGENTPACK_IMPL_PM", "go")
-	t.Setenv("AGENTPACK_IMPL_SECRETS", "go")
 	t.Setenv("AGENTPACK_IMPL_HARNESS_CLAUDE", "go")
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
 	t.Setenv("TS_SOCKET", filepath.Join(root, "offline.sock"))
