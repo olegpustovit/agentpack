@@ -946,6 +946,7 @@ func startBrowserParity(t *testing.T, root, goHome, rustHome, host, library stri
 			t.Error("Go gateway did not stop")
 		}
 	})
+	rustURL := startRustBrowser(t, binary, rustHome)
 	if err := gateway.WaitForGateway(ctx, goHome); err != nil {
 		t.Fatal(err)
 	}
@@ -953,7 +954,7 @@ func startBrowserParity(t *testing.T, root, goHome, rustHome, host, library stri
 	if err != nil {
 		t.Fatal(err)
 	}
-	return "http://" + node.Address, startRustBrowser(t, binary, rustHome)
+	return "http://" + node.Address, rustURL
 }
 
 func startRustBrowser(t *testing.T, binary, home string) string {

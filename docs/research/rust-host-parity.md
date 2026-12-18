@@ -60,9 +60,9 @@ row; WP15 decides which of them ship.
 | routes | 238 | 190 | 43 | 4 | 1 |
 | side-routes | 47 | 43 | 3 | 1 | 0 |
 | tasks | 63 | 50 | 10 | 3 | 0 |
-| tools | 53 | 51 | 2 | 0 | 0 |
+| tools | 53 | 53 | 0 | 0 | 0 |
 | harness | 83 | 37 | 28 | 18 | 0 |
-| packages | 45 | 7 | 30 | 4 | 4 |
+| packages | 45 | 9 | 28 | 4 | 4 |
 <!-- /inventory:summary -->
 
 ## Work packages
@@ -200,9 +200,11 @@ Accept: `TestRustMCPGoParity` (new; tool list, schemas and results for a scripte
 `TestToolInventory` names served by Rust, OAuth conformance fixture.
 
 `TestRustMCPCodeGoParity` checks the dynamic catalogue and calls through Streamable HTTP, SSE
-and stdio from a private chat snapshot. Full harness staging of remote and plugin bindings
-remains in WP04 and WP12. On-demand OAuth renewal stays on the credential authority until WP11
-exposes delegated refresh to connected calls.
+and stdio from a private chat snapshot. `TestRustMCPStagingGoParity` compares project and plugin
+servers in the launch snapshot. `TestRustMCPPeerOAuthGoParity` checks renewal by Go Main and
+reuse of its new access token before replication, then exercises Rust takeover of an overdue
+credential under WP11’s node-order renewal policy. Native harness projections and pinned npm trees
+remain in WP04.
 
 ### WP09 Mesh, tailnet, public access
 
@@ -283,6 +285,9 @@ when a wake is claimed and verifies one delivered post across both hosts. `TestR
 claims a checkout through an SSH alias and a cached GitHub rename. `TestRustCrewBuildMeshGoParity`
 verifies Build claims in both directions using authenticated Go and Rust peer handlers and a fake
 Tailscale LocalAPI.
+
+`TestRustCrewTellGoParity` admits an owner's browser prompt, resolves a Unicode Crew mention,
+and checks that only the owner's mention authorizes one idempotent post through MCP.
 
 ### WP14 Usage, limits, push and updates
 
@@ -378,8 +383,8 @@ recorded and has a replay.
    or intentional retirement. Replace the three `ap deploy` forms with the local release and
    gateway deployment scripts and exercise them against a scratch target.
 2. Require `scripts/host-parity.py --replays` to report full coverage of the live
-   `TestRust…GoParity` inventory. The WP15 branch at the `66e3f7a4` integration checkpoint
-   covers 38 of 105 scenarios. Port the remaining installer and release checks to run without Go.
+   `TestRust…GoParity` inventory. The WP15 branch at the `ab4a24e4` integration checkpoint
+   covers 38 of 107 scenarios. Port the remaining installer and release checks to run without Go.
    While the inventory can still run against Go, regenerate both route goldens and save the reviewed
    final inventory with its proof links. Switch the
    checker to the frozen inventory and recorded coverage before deleting their Go sources.
@@ -994,7 +999,7 @@ recorded and has a replay.
 | `ask_owner` | done | `rustlibs/host/src/gateway/crew_threads/tools.rs#"ask_owner"` | `integration/rust_host_crew_tools_test.go#TestRustCrewToolsGoParity` | — |
 | `cancel` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"cancel" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `define_app` | done | `rustlibs/host/src/gateway/mcp/apps.rs#"define_app"` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
-| `execute` | partial | `rustlibs/host/src/gateway/mcp/code.rs#fn call` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity` | WP08 |
+| `execute` | done | `rustlibs/host/src/gateway/mcp/code.rs#fn call` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity`; `integration/rust_host_launch_unix_test.go#TestRustMCPStagingGoParity`; `internal/gateway/rust_mcp_exec_test.go#TestRustMCPPeerOAuthGoParity` | — |
 | `forget` | done | `rustlibs/host/src/gateway/crew_threads/tools.rs#"forget"` | `integration/rust_host_crew_tools_test.go#TestRustCrewToolsGoParity` | — |
 | `fork_session` | done | `rustlibs/host/src/gateway/mcp/chats.rs#fn fork` | `integration/rust_host_mcp_test.go#TestRustMCPSessionStartGoParity` | WP08 |
 | `get_attention` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"get_attention" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
@@ -1032,7 +1037,7 @@ recorded and has a replay.
 | `show` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"show" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `start_app` | done | `rustlibs/host/src/gateway/mcp/apps.rs#"start_app"` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `start_build` | done | `rustlibs/host/src/gateway/crew_threads/tools.rs#fn mcp_build` | `integration/rust_host_crew_tools_test.go#TestRustCrewToolsGoParity`; `integration/rust_host_crew_build_test.go#TestRustCrewBuildGoParity`; `internal/gateway/rust_crew_build_test.go#TestRustCrewBuildMeshGoParity` | — |
-| `start_session` | partial | `rustlibs/host/src/gateway/mcp/chats.rs#fn start_session` | `integration/rust_host_mcp_test.go#TestRustMCPSessionStartGoParity` | WP08 |
+| `start_session` | done | `rustlibs/host/src/gateway/mcp/chats.rs#fn start_session` | `integration/rust_host_mcp_test.go#TestRustMCPSessionStartGoParity`; `integration/rust_host_terminal_start_unix_test.go#TestRustTerminalStartGoParity` | — |
 | `stop_app` | done | `rustlibs/host/src/gateway/mcp/apps.rs#"stop_app"` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `stop_session` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"stop_session" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `tasks` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"tasks" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
@@ -1146,12 +1151,12 @@ recorded and has a replay.
 | `internal/cache` | partial | `rustlibs/host/src/cli/definition/package.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `internal/cache/indexdb` | partial | `rustlibs/host/src/cli/definition/github.rs#fn index` | — | WP03 |
 | `internal/cli` | partial | `rustlibs/host/src/cli/mod.rs#fn dispatch` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
-| `internal/crew` | partial | `rustlibs/host/src/gateway/crew_threads/prompt.rs#fn build` | `integration/rust_host_crew_turn_test.go#TestRustCrewTurnGoParity` | WP13 |
+| `internal/crew` | done | `rustlibs/host/src/gateway/crew_threads/tell.rs#fn prompt_mentions`; `rustlibs/host/src/gateway/crew_threads/prompt.rs#fn build` | `integration/rust_host_crew_relay_test.go#TestRustCrewTellGoParity`; `integration/rust_host_crew_turn_test.go#TestRustCrewTurnGoParity` | — |
 | `internal/eject` | partial | `rustlibs/host/src/cli/definition/eject.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `internal/environment` | partial | `rustlibs/host/src/cli/definition/environment.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `internal/environment/definitions` | partial | `rustlibs/host/src/cli/definition/environment/bundle.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `internal/gateway` | done | `rustlibs/host/src/gateway/mod.rs` | `integration/rust_host_gateway_test.go#TestRustGatewayHeadersGoParity`; `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity`; `integration/rust_host_lifecycle_test.go#TestRustGatewayLifecycleGoParity` | — |
-| `internal/gateway/crew` | partial | `rustlibs/host/src/gateway/crew_threads.rs` | `integration/rust_host_crew_threads_test.go#TestRustCrewThreadsGoParity`; `integration/rust_host_crew_writes_test.go#TestRustCrewThreadWritesGoParity` | WP13 |
+| `internal/gateway/crew` | done | `rustlibs/host/src/gateway/crew_threads.rs` | `integration/rust_host_crew_threads_test.go#TestRustCrewThreadsGoParity`; `integration/rust_host_crew_writes_test.go#TestRustCrewThreadWritesGoParity`; `integration/rust_host_crew_tools_test.go#TestRustCrewToolsGoParity`; `integration/rust_host_crew_wakes_test.go#TestRustCrewWakeScheduleGoParity`; `internal/gateway/rust_crew_build_test.go#TestRustCrewBuildMeshGoParity` | — |
 | `internal/gateway/mcp` | partial | `rustlibs/host/src/gateway/mcp/mod.rs` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | WP08 |
 | `internal/gateway/mesh` | done | `rustlibs/host/src/gateway/mesh/` | `internal/gateway/rust_mesh_test.go#TestRustMeshGoParity` | — |
 | `internal/gateway/projectartifacts` | partial | `rustlibs/host/src/gateway/projects/apps.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | WP12 |

@@ -274,7 +274,7 @@ fn replay_crew(name: &str, steps: Option<std::ops::Range<usize>>) {
                         body = value.to_string();
                     }
                 }
-                "tell-result" => {
+                "tell-result" if observation.path == "/mcp" => {
                     let value: serde_json::Value = serde_json::from_str(&body).unwrap();
                     let result = &value["result"];
                     assert_eq!(result["content"].as_array().unwrap().len(), 1, "{label}");
@@ -283,6 +283,7 @@ fn replay_crew(name: &str, steps: Option<std::ops::Range<usize>>) {
                         .unwrap_or_else(|_| text.into());
                     body = serde_json::json!({"error": result["isError"].as_bool().unwrap_or(false), "text": text}).to_string();
                 }
+                "tell-result" => {}
                 "wake-due" => {
                     if body.contains(r#""kind":"ci""#) || body.contains(r#""kind":"daily""#) {
                         body = wake_due

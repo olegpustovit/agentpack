@@ -127,13 +127,14 @@ fn start_session(ctx: &Ctx, input: &Value) -> Result<Value, String> {
         chat
     };
     let _reservation = reserve(ctx, parent, node, top)?;
-    let mut body = json!({"directory":text(input,"directory"),"harness":text(input,"agent"),"mode":text(input,"mode"),"name":name,"parent_id":parent,"model":model,"effort":effort});
+    let mut body = json!({"directory":text(input,"directory"),"harness":text(input,"agent"),"mode":text(input,"mode"),"name":name,"parent_id":parent,"transport":if terminal {"terminal"} else {"acp"}});
     if let Some(identity) = input.get("git_identity") {
         body["git_identity"] = identity.clone();
     }
     let first = !terminal && (chat.is_empty() || top && node.is_empty());
     if !terminal {
-        body["transport"] = "acp".into();
+        body["model"] = model.into();
+        body["effort"] = effort.into();
     }
     if first {
         body["id"] = format!("session-{}", start::random_hex(16).map_err(|e| e.1)?).into();

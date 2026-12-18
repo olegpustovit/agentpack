@@ -101,10 +101,10 @@ func TestRustCrewTellGoParity(t *testing.T) {
 	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
 	seedLifecycleState(t, goHome, "fixture-tell-node")
 	seed := []string{
-		`INSERT INTO crew_agents(id,account,spec) VALUES ('lead','owner-fixture','{"name":"Lead","rev":1}')`,
+		`INSERT INTO crew_agents(id,account,spec) VALUES ('lead','owner-fixture','{"name":"Σketch","rev":1}'), ('shadow','owner-fixture','{"name":"Shadow","rev":1}')`,
 		`INSERT INTO crew_threads(id,account,node_id,spec) VALUES ('tell','owner-fixture','fixture-tell-node','{"lead":"lead","rev":1}')`,
 		`INSERT INTO crew_members(thread_id,agent_id,account,spec) VALUES ('tell','lead','owner-fixture','{"active":true,"joined_seq":1}')`,
-		`INSERT INTO sessions(id,node_id,name,transport,tools,started_by) VALUES ('session-tell','fixture-tell-node','Owner chat','acp',1,'{"kind":"browser","incarnation":"owner-fixture","user":"owner@example.com","account":true}')`,
+		`INSERT INTO sessions(id,node_id,name,title,transport,tools,started_by,last_seq) VALUES ('session-tell','fixture-tell-node','Owner chat','Owner chat','acp',1,'{"kind":"browser","incarnation":"owner-fixture","user":"owner@example.com","account":true}',1)`,
 	}
 	execCrew(t, goHome, seed...)
 	goRecord, rustRecord := startCrewThreadParity(t, root, goHome, rustHome, host, library)
@@ -122,7 +122,7 @@ func TestRustCrewTellGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	const request = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"tell_agent","arguments":{"agent":"@Lead","text":"Check this"}}}`
+	const request = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"tell_agent","arguments":{"agent":"@ςketch","text":"Check this"}}}`
 	call := func(record network.NodeRecord, before string) struct {
 		Content []struct{ Text string }
 		IsError bool
@@ -176,20 +176,52 @@ func TestRustCrewTellGoParity(t *testing.T) {
 		// A message from another agent can't supply the person's @mention.
 		const thirdParty = `INSERT INTO conversation_events(session_id,seq,body) VALUES ('session-tell',1,'{"seq":1,"kind":"prompt","payload":{"from":{"name":"someone else"},"mentions":[{"id":"lead"}]}}')`
 		execCrew(t, lane.home, thirdParty)
-		if denied := call(lane.node, thirdParty); !denied.IsError || !strings.Contains(denied.Content[0].Text, "name @Lead in their own message") {
+		if denied := call(lane.node, thirdParty); !denied.IsError || !strings.Contains(denied.Content[0].Text, "name @Σketch in their own message") {
 			t.Fatalf("tell_agent accepted a third party mention or returned an unexpected error: %+v", denied)
 		}
-		ownerMessage := `INSERT INTO conversation_events(session_id,seq,body) VALUES ('session-tell',2,'{"seq":2,"kind":"queued_prompt","payload":{"queueId":"owner-fixture-queue","mentions":[{"id":"lead"}]}}')`
-		execCrew(t, lane.home, ownerMessage)
+		store := openCrewThreadStore(t, lane.home)
+		const starting = `UPDATE sessions SET conversation_state='starting' WHERE id='session-tell'`
+		if _, err := store.DB.Exec(starting); err != nil {
+			t.Fatal(err)
+		}
+		const prompt = `{"text":"(@Shadow) and @Shadow_2 are ignored. Please tell @ςketch to check this."}`
+		const promptPath = "/api/sessions/" + chat + "/conversation/prompt"
+		origin := "http://" + lane.node.Address
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, origin+promptPath, strings.NewReader(prompt))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", "owner-fixture-queue")
+		req.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "owner"})
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil || res.StatusCode != 200 {
+			t.Fatalf("queue owner mention: %d %s (%v)", res.StatusCode, data, err)
+		}
+		const mentionsQuery = `SELECT json_extract(body,'$.payload.mentions') FROM conversation_events WHERE session_id='session-tell' AND kind='queued_prompt'`
+		var mentions string
+		if err := store.Reader.QueryRow(mentionsQuery).Scan(&mentions); err != nil || mentions != `[{"id":"lead","name":"Σketch"}]` {
+			t.Fatalf("owner mention in the transcript: %q (%v)", mentions, err)
+		}
+		if i == 0 && p.input != nil {
+			p.observations = append(p.observations, goParityHTTP{Method: "POST", Path: promptPath, Input: prompt,
+				Request: map[string]string{"Origin": "$ORIGIN", "Content-Type": "application/json", "Idempotency-Key": "owner-fixture-queue", "Cookie": "agentpack_session=owner"},
+				Status:  res.StatusCode, Headers: []string{}, Body: []string{string(data)}, BeforeSQL: starting})
+			p.recordStateAfter(store, mentionsQuery, len(p.observations))
+		}
 		var got map[string]any
 		for range 2 {
-			result := call(lane.node, ownerMessage)
-			ownerMessage = ""
+			result := call(lane.node, "")
 			if result.IsError || json.Unmarshal([]byte(result.Content[0].Text), &got) != nil || got["status"] != "posted" || got["seq"] != float64(1) || got["link"] != "/agents/t/tell" {
 				t.Fatalf("tell_agent result: %+v", result)
 			}
 		}
-		store := openCrewThreadStore(t, lane.home)
 		var op, body, remainingText string
 		if err := store.Reader.QueryRow("SELECT i.op_id,i.body,p.text FROM crew_items i JOIN crew_tell_posts p ON p.op_id=i.op_id WHERE i.thread_id='tell' AND i.seq=1").Scan(&op, &body, &remainingText); err != nil || remainingText != "" {
 			t.Fatalf("tell_agent delivery %d: %v", i, err)

@@ -7,6 +7,7 @@ pub(crate) use generation::lease_published;
 pub(crate) use generation::lock_publication_reader;
 pub(super) mod launch;
 mod launch_state;
+mod mcp_stage;
 mod plugin;
 pub(crate) mod provenance;
 mod publication;
@@ -97,6 +98,7 @@ struct ModeDefinition {
     disable: Vec<String>,
 }
 
+#[derive(Clone, Copy)]
 struct ModeSelection<'a>(Option<&'a ModeDefinition>);
 
 impl ModeSelection<'_> {
@@ -208,11 +210,12 @@ fn render_packages(
     let manifest = raw_manifest
         .map(|bytes| decode_manifest(pm, bytes, project))
         .transpose()?;
-    let supports_mcp = match output {
-        Output::ClaudeLaunch(_, _) | Output::ModeOverlay(_) => true,
-        Output::LaunchOverlay(_, target) => supports_direct_mcp(target),
-        _ => false,
+    let target = match output {
+        Output::ClaudeLaunch(_, _) => Some("claude"),
+        Output::LaunchOverlay(_, target) => Some(target),
+        _ => None,
     };
+    let supports_mcp = target.is_some() || matches!(output, Output::ModeOverlay(_));
     let effective = staging_profile(
         workspace,
         manifest.as_ref(),
@@ -272,8 +275,7 @@ fn render_packages(
         let mut staged = 0;
         let mut staged_plugins = 0;
         let mut restored = 0;
-        let mut inputs = inputs;
-        inputs.sort_by_key(|entry| &entry.package.cache_key);
+        let mut servers = std::collections::BTreeMap::new();
         for entry in inputs {
             if !entry.stage && !entry.restore {
                 continue;
@@ -301,13 +303,22 @@ fn render_packages(
                         Output::LaunchOverlay(_, _) => plugin::Layout::Skills,
                         _ => plugin::Layout::Claude,
                     };
-                    staged += plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, layout)?;
+                    if supports_mcp {
+                        let entries = servers.entry(&entry.package.cache_key).or_default();
+                        crate::cli::definition::mcp::plugin_entries(entries, snapshot.path(), &entry.package.module);
+                    }
+                    staged += plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, layout, supports_mcp)?;
                     staged_plugins += 1;
                 } else {
                     stage_skill(snapshot.path(), &stage, entry.package)?;
                     staged += 1;
                 }
             }
+        }
+        if let Some(target) = target {
+            let entries = servers.into_values().flatten().collect();
+            let servers = mcp_stage::finish(entries, workspace, manifest.as_ref(), &effective);
+            mcp_stage::stage(&stage, target, servers)?;
         }
         validate()?;
         let stage_digest = digest(pm, stage.as_os_str().as_encoded_bytes())?;
@@ -562,7 +573,9 @@ fn staging_profile<'a>(
     check_dot_agents(project)?;
     if lock.mcp_servers.iter().any(|server| {
         !direct_mcp || !matches!(server["status"].as_str(), Some("unpinnable" | "unpinned"))
-    }) || !direct_mcp && manifest.is_some_and(|manifest| manifest.mcp.is_some())
+    }) || !direct_mcp
+        && (manifest.is_some_and(|manifest| manifest.mcp.is_some())
+            || project.join(".agents/mcp.json").exists())
     {
         return Err(unsupported("MCP staging"));
     }
@@ -587,6 +600,9 @@ fn staging_profile<'a>(
         return Err(rejected("invalid mode base"));
     }
     for selector in definition.enable.iter().chain(&definition.disable) {
+        if direct_mcp && selector.trim().strip_prefix("mcp:").is_some_and(|name| !name.trim().is_empty()) {
+            continue;
+        }
         let module = package_selector(selector).ok_or_else(|| unsupported("mode selector outside package selection"))?;
         if !lock.packages.iter().any(|entry| entry.module == module)
             && !manifest.is_some_and(|manifest| manifest.dependencies.contains_key(module))
@@ -609,6 +625,11 @@ fn check_dot_agents(project: &Path) -> Result<(), Error> {
         }
         for entry in fs::read_dir(directory).map_err(|error| io_error(directory, error))? {
             let entry = entry.map_err(|error| io_error(directory, error))?;
+            if directory == &agents && entry.file_name() == "mcp.json"
+                && entry.file_type().map_err(|error| io_error(&entry.path(), error))?.is_file()
+            {
+                continue;
+            }
             if directory == &agents && entry.file_name() == "skills"
                 && entry.file_type().map_err(|error| io_error(&entry.path(), error))?.is_dir()
             {

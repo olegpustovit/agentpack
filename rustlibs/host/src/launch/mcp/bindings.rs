@@ -1,6 +1,6 @@
 use crate::{
     cli::definition::mcp::{Entry, settings::PluginLogin},
-    gateway::credentials::mcp::canonical_mcp_url,
+    gateway::credentials::mcp::login_url,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -29,19 +29,6 @@ fn read<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T, Stri
     serde_json::from_slice::<Option<T>>(&bytes)
         .map(Option::unwrap_or_default)
         .map_err(|_| format!("invalid MCP settings at {}", path.display()))
-}
-
-fn login_url(raw: &str) -> Result<String, String> {
-    let url = url::Url::parse(raw.trim()).map_err(|_| "invalid MCP URL")?;
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err("MCP URL must not embed credentials".into());
-    }
-    let mut canonical = canonical_mcp_url(raw)?;
-    if let Some(query) = url.query().filter(|query| !query.is_empty()) {
-        canonical.push('?');
-        canonical.push_str(query);
-    }
-    Ok(canonical)
 }
 
 pub(crate) fn apply(
