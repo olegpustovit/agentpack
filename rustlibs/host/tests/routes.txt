@@ -36,10 +36,12 @@ GET /api/agents/{harness}/login/{id}
 GET /api/cache/{cache_key}
 GET /api/config
 GET /api/crew/agents
+GET /api/crew/memories
 GET /api/crew/threads
 GET /api/crew/threads/{id}
 GET /api/crew/threads/{id}/blobs/{sha}
 GET /api/crew/threads/{id}/items
+GET /api/crew/threads/{id}/progress
 GET /api/crew/threads/{id}/turns/{turn}/receipt
 GET /api/crew/wakes
 GET /api/crew/wakes/{id}/runs
@@ -103,6 +105,7 @@ GET /healthz
 GET /mcp-oauth/callback
 GET /oauth/authorize
 PATCH /api/crew/agents/{id}
+PATCH /api/crew/memories/{id}
 PATCH /api/crew/threads/{id}
 PATCH /api/crew/wakes/{id}
 PATCH /api/git-identities/{id}
@@ -115,6 +118,7 @@ POST /api/agents/{harness}/login/{id}
 POST /api/agents/{harness}/logout
 POST /api/claim
 POST /api/crew/agents
+POST /api/crew/memories
 POST /api/crew/threads
 POST /api/crew/threads/{id}/blobs
 POST /api/crew/threads/{id}/continue
@@ -152,6 +156,7 @@ POST /api/mcp/credentials/{id}/seal
 POST /api/mcp/logins
 POST /api/mcp/logins/{login}/finish
 POST /api/mcp/servers
+POST /api/mesh/crew-builds
 POST /api/mesh/moves
 POST /api/mesh/moves/{id}/failed
 POST /api/mesh/moves/{id}/ready
