@@ -46,7 +46,6 @@ func testRustClaudePublicationRecovery(t *testing.T, backend string) {
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
-	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	t.Setenv("AGENTPACK_STAGING_ROOT", staging)
 	t.Cleanup(func() { _ = paths.ReleaseStagingSelections(staging) })
 	write := func(t *testing.T, path, text string) {

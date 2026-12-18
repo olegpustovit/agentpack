@@ -24,10 +24,11 @@
       ""
     ],
     "binary_key": "CURSOR_AGENT_PATH",
-    "digest": "sha256-tree-v2:e6cdd6bc104db03a5ca9dd95709fc57c1862e88d161fc37454dc58f6cf34ec51",
+    "digest": "sha256-tree-v2:fe5373dcf94e9a2c7c649c1d4a78edb8e10733b48dc0141482d962306697c464",
     "fake": "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$HOME\" \"$@\"\n",
     "flags": {
-      "direct_mcp": true
+      "direct_mcp": true,
+      "hooks": false
     },
     "inventory": {
       "cursor": {
@@ -37,9 +38,9 @@
           "size": 65
         },
         "mcp.json": {
-          "digest": "e858de49ba34f08e7e250b629ee9bdcdb9c55ae94987cb14943acb41ed62fbd5",
+          "digest": "bf8c36ac624ac986d4314a167f2ee7cfc8accb77ebed6c75cb5f44dff3b37139",
           "kind": "f",
-          "size": 825
+          "size": 1079
         },
         "skills/fixture/SKILL.md": {
           "digest": "242275f04b88b0ebdca8d0f213ca9cbd270d2f189f5d6a5c4eb26d9efb05e43a",

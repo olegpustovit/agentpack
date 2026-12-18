@@ -16,23 +16,27 @@ func TreeDigest(string) (string, error) {
 	return "", errors.New("libap_pm is unavailable for this platform")
 }
 
-func PrepareCacheTree(string, string, func() (string, string, string, error)) (PreparedCacheTree, bool, error) {
-	return PreparedCacheTree{}, false, nil
+func PrepareCacheTree(string, string, func() (string, string, string, error), func() error) (PreparedCacheTree, error) {
+	return PreparedCacheTree{}, errors.New("package preparation requires libap_pm")
 }
 
-func NormalizeCacheTree(string, func() (string, string, string, error)) (bool, error) {
-	return false, nil
+func NormalizeCacheTree(string, func() (string, string, string, error), func() error) error {
+	return errors.New("package normalization requires libap_pm")
 }
 
 func PeerArchiveEntry(byte, string, string) (PeerArchiveAction, error) {
 	return 0, errors.New("libap_pm unavailable")
 }
 
-func MaterializeMarketplace(string, string, []string) (bool, error) { return false, nil }
+func MaterializeMarketplace(string, string, []string) error {
+	return errors.New("marketplace materialization requires libap_pm")
+}
 
-func DecodeProjectLock([]byte, any) bool { return false }
+func ReadProjectLock([]byte, bool, any) (PMDocumentIssue, bool) { return PMDocumentIssue{}, false }
 
-func DecodeProjectManifest([]byte, string, any) bool { return false }
+func ReadProjectManifest([]byte, string, any) (PMDocumentIssue, bool) {
+	return PMDocumentIssue{}, false
+}
 
 func CheckLockPins(int, iter.Seq[LockPin]) (LockPinDecision, bool) { return LockPinDecision{}, false }
 
@@ -54,9 +58,13 @@ func ArchivePackageRoot([]string, []string) (int, bool) { return 0, false }
 
 func ResolveCandidate(int, iter.Seq[ResolveVersion]) (int, bool) { return -1, false }
 
-func ResolveWave(string) ([]string, bool) { return nil, false }
+func ResolveWave(iter.Seq[string]) ([]string, bool) { return nil, false }
 
 func ResolveEdge(byte, string, string) (ResolveEdgeAction, bool) { return 0, false }
+
+func PackageInventory(string, string, ...string) ([]string, error) {
+	return nil, errors.New("package inventory requires libap_pm")
+}
 
 func ArchiveEntry(byte, string, string) (ArchiveAction, bool) { return 0, false }
 

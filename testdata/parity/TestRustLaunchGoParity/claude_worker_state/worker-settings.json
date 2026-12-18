@@ -1,0 +1,58 @@
+[
+  {
+    "attribution": {
+      "commit": "",
+      "pr": ""
+    },
+    "enabledMcpjsonServers": [],
+    "hooks": {
+      "Notification": [
+        {
+          "hooks": [
+            {
+              "command": "agentpack hook-exec session-state --target claude --session 'session-fixture'\\''quoted' --state needs_you",
+              "timeout": 5,
+              "type": "command"
+            }
+          ],
+          "matcher": "permission_prompt"
+        }
+      ],
+      "PostToolUse": [
+        {
+          "hooks": [
+            {
+              "command": "agentpack hook-exec session-state --target claude --session 'session-fixture'\\''quoted' --state working",
+              "timeout": 5,
+              "type": "command"
+            }
+          ],
+          "matcher": "*"
+        }
+      ],
+      "Stop": [
+        {
+          "hooks": [
+            {
+              "command": "agentpack hook-exec session-state --target claude --session 'session-fixture'\\''quoted' --state idle",
+              "timeout": 5,
+              "type": "command"
+            }
+          ]
+        }
+      ],
+      "UserPromptSubmit": [
+        {
+          "hooks": [
+            {
+              "command": "agentpack hook-exec session-state --target claude --session 'session-fixture'\\''quoted' --state working",
+              "timeout": 5,
+              "type": "command"
+            }
+          ]
+        }
+      ]
+    },
+    "includeCoAuthoredBy": false
+  }
+]

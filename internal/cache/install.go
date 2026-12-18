@@ -94,31 +94,17 @@ func stage(pkg lockfile.Package, fill func(string) error) (temporary, digest str
 	if err = os.Chmod(directory, 0o755); err != nil {
 		return "", "", err
 	}
-	if prepared, checked, prepErr := prepareFetchedTree(directory, pkg.ContentHash); checked || prepErr != nil {
-		if prepErr != nil {
-			return "", "", prepErr
-		}
-		if prepared.InvalidLayout {
-			return "", "", invalidCacheLayout(pkg)
-		}
-		if prepared.Mismatch {
-			return "", "", &IntegrityError{Package: pkg, Expected: pkg.ContentHash, Actual: prepared.Digest, Fetched: true}
-		}
-		return directory, prepared.Digest, nil
-	}
-	if err = normalizePluginLayoutGo(directory); err != nil {
+	prepared, err := prepareFetchedTree(directory, pkg.ContentHash)
+	if err != nil {
 		return "", "", err
 	}
-	if !HasPluginManifest(directory) && !paths.IsRegularFile(filepath.Join(directory, "SKILL.md")) {
+	if prepared.InvalidLayout {
 		return "", "", invalidCacheLayout(pkg)
 	}
-	if digest, err = TreeDigest(directory); err != nil {
-		return "", "", err
+	if prepared.Mismatch {
+		return "", "", &IntegrityError{Package: pkg, Expected: pkg.ContentHash, Actual: prepared.Digest, Fetched: true}
 	}
-	if pkg.ContentHash != "" && digest != pkg.ContentHash {
-		return "", "", &IntegrityError{Package: pkg, Expected: pkg.ContentHash, Actual: digest, Fetched: true}
-	}
-	return directory, digest, nil
+	return directory, prepared.Digest, nil
 }
 
 func invalidCacheLayout(pkg lockfile.Package) error {

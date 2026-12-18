@@ -47,6 +47,9 @@ var parityHomeDirs = []string{
 
 func isolateParityHomes(t *testing.T, root string) func(*testing.T) {
 	t.Helper()
+	if library := os.Getenv("AGENTPACK_RUST_PM"); library != "" && os.Getenv("AGENTPACK_LIB_PM") == "" {
+		t.Setenv("AGENTPACK_LIB_PM", library)
+	}
 	canonical := func(t *testing.T, path string) string {
 		t.Helper()
 		resolved, err := filepath.EvalSymlinks(path)
@@ -130,7 +133,6 @@ func TestRustCLIGoParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	goHost := CompiledGoCLI(t)
-	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	t.Setenv("NO_COLOR", "1")
 	t.Setenv("__FANG_TEST_WIDTH", "120")
 	workspace := filepath.Join(root, "project")
@@ -733,6 +735,71 @@ func TestRustCLIGoParity(t *testing.T) {
 		if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 			return
 		}
+		t.Run("inheritance_and_secret_names", func(t *testing.T) {
+			project := t.TempDir()
+			write := func(path, contents string) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const syntheticValue = "test-only-environment-value"
+			const syntheticConfig = "test-only-inherited-setting"
+			home := filepath.Join(root, "preflight-inheritance-home")
+			t.Setenv("HOME", home)
+			t.Setenv("FIXTURE_GATEWAY_TOKEN", "")
+			t.Setenv("FIXTURE_GATEWAY_PASSWORD", syntheticValue)
+			write(filepath.Join(home, ".claude.json"), "")
+			write(filepath.Join(home, ".claude", "settings.json"), fmt.Sprintf(`{"fixture":%q}`, syntheticConfig))
+			write(filepath.Join(project, "agentpack.toml"), `
+name = 'fixture'
+[mcp.servers.fixture]
+command = 'tool-fixture'
+[mcp.servers.fixture.env]
+FIXTURE_GATEWAY_TOKEN = 'fixture-missing-value'
+FIXTURE_GATEWAY_PASSWORD = 'fixture-configured-value'
+FIXTURE_TRACE = ''
+`)
+			write(filepath.Join(project, "pack.lock"), `lockfile_version = 2
+`)
+			inspect := func(host, policy string) ([]string, []environment.Finding) {
+				result := run(t, host, []string{"--definition-root", project, "--workspace", project,
+					"preflight", "--target", "claude", "--policy", policy, "--json"})
+				var report environment.Report
+				if err := json.Unmarshal([]byte(result.stdout), &report); err != nil {
+					t.Fatalf("decode preflight: %+v (%v)", result, err)
+				}
+				wantStatus, wantCode := "ready_with_warnings", 0
+				if policy == "ci" {
+					wantStatus, wantCode = "violated", 3
+				}
+				if report.OverallStatus != wantStatus || result.code != wantCode || report.OK != (wantCode == 0) {
+					t.Errorf("%s %s preflight status %s, ok=%t, exit %d; want %s, exit %d", filepath.Base(host), policy, report.OverallStatus, report.OK, result.code, wantStatus, wantCode)
+				}
+				for _, forbidden := range []string{syntheticValue, syntheticConfig, "fixture-missing-value", "fixture-configured-value"} {
+					if strings.Contains(result.stdout+result.stderr, forbidden) {
+						t.Fatal("preflight exposed a fixture setting or secret value")
+					}
+				}
+				var findings []environment.Finding
+				for _, finding := range report.Findings {
+					if finding.Code == "INHERITED_CONFIG" || finding.Code == "SECRET_NAME_MISSING" {
+						findings = append(findings, finding)
+					}
+				}
+				return report.Inheritance, findings
+			}
+			for _, policy := range []string{"local", "ci"} {
+				gotNotes, got := inspect(rust, policy)
+				wantNotes, want := inspect(goHost, policy)
+				if len(want) != 2 || !reflect.DeepEqual(gotNotes, wantNotes) || !reflect.DeepEqual(got, want) {
+					t.Errorf("%s inheritance: Rust %v %+v; Go %v %+v", policy, gotNotes, got, wantNotes, want)
+				}
+			}
+		})
 		t.Setenv("AGENTPACK_SESSION_WORKER", "")
 		t.Setenv("AGENTPACK_TEST_ALLOW_DETACHED_GATEWAY", "")
 		socketDir, err := os.MkdirTemp("", "ap-cli-ts-")
@@ -832,11 +899,18 @@ func TestRustCLIGoParity(t *testing.T) {
 			check := func(want string, extra ...string) {
 				t.Helper()
 				command := append(append(slices.Clone(args), "--receipt", "latest"), extra...)
+				var goReport environment.Report
+				var goCode int
 				for _, host := range []string{goHost, rust} {
 					var report environment.Report
 					result := run(t, host, command)
 					if err := json.Unmarshal([]byte(result.stdout), &report); err != nil {
 						t.Fatal(err)
+					}
+					if host == goHost {
+						goReport, goCode = report, result.code
+					} else if report.OverallStatus != goReport.OverallStatus || result.code != goCode || report.OK != goReport.OK {
+						t.Fatalf("%s receipt preflight status %s, ok=%t, exit %d; Go %s, ok=%t, exit %d", want, report.OverallStatus, report.OK, result.code, goReport.OverallStatus, goReport.OK, goCode)
 					}
 					if !slices.ContainsFunc(report.Findings, func(f environment.Finding) bool {
 						return f.Code == want && (want != "OBSERVATION_UNAVAILABLE" || f.Severity == environment.SeverityError)
@@ -926,6 +1000,16 @@ func TestRustCLIGoParity(t *testing.T) {
 			left, right := stageFindings(got.stdout), stageFindings(want.stdout)
 			if !reflect.DeepEqual(left, right) || len(right) != 0 && !stale || stale && (len(right) != 1 || !bytes.Contains(right[0], []byte("STAGING_INPUTS_STALE"))) {
 				t.Fatalf("preflight stale=%t: Rust findings %s; Go findings %s", stale, left, right)
+			}
+			var rustReport, goReport environment.Report
+			if err := json.Unmarshal([]byte(got.stdout), &rustReport); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal([]byte(want.stdout), &goReport); err != nil {
+				t.Fatal(err)
+			}
+			if got.code != want.code || rustReport.OverallStatus != goReport.OverallStatus || rustReport.OK != goReport.OK {
+				t.Fatalf("preflight stale=%t: Rust status %s, ok=%t, exit %d; Go %s, ok=%t, exit %d", stale, rustReport.OverallStatus, rustReport.OK, got.code, goReport.OverallStatus, goReport.OK, want.code)
 			}
 		}
 		args = append(slices.Clone(roots), "probe", "--agent", "claude", "--json")
@@ -1017,7 +1101,7 @@ func TestRustCLIGoParity(t *testing.T) {
 		check(false)
 		t.Run("native_probe", func(t *testing.T) {
 			for _, host := range []string{goHost, rust} {
-				command := append(slices.Clone(args), "probe", "--agent", "opencode", "--json")
+				command := append(slices.Clone(args), "probe", "--target", "opencode", "--json")
 				result := run(t, host, command)
 				var receipt environment.Receipt
 				if err := json.Unmarshal([]byte(result.stdout), &receipt); err != nil || result.code != 0 {
@@ -1075,15 +1159,25 @@ func TestRustCLIGoParity(t *testing.T) {
 		if err := pack.Save(folder); err != nil {
 			t.Fatal(err)
 		}
-		const message = "[{\"type\":\"message\",\"role\":\"developer\",\"content\":[{\"type\":\"input_text\",\"text\":\"<skills_instructions>\\\\n- \x60r0\x60 = \x60%s/skills\x60\\\\n### Available skills\\\\n- fixture: Fixture (file: r0/fixture/SKILL.md)\\\\n</skills_instructions>\"}]}]"
+		const message = "[{\"type\":\"message\",\"role\":\"developer\",\"content\":[{\"type\":\"input_text\",\"text\":\"<skills_instructions>\\\\n- \x60r0\x60 = \x60%s/skills\x60\\\\n### Available skills\\\\n- fixture: Fixture (file: r0/fixture/SKILL.md)\\\\n- inspect: Inspect (file: r0/inspect/SKILL.md)\\\\n- review: Review (file: r0/review/SKILL.md)\\\\n</skills_instructions>\"}]}]"
 		const script = "#!/bin/sh\n" +
 			"if [ \"$1\" = --version ]; then echo 'codex-cli 0.159.2'; exit; fi\n" +
 			"case \"$HOME\" in */probe-diagnostics/*) ;; *) exit 1 ;; esac\n" +
 			"case \"$*\" in *'debug prompt-input') ;; *) exit 127 ;; esac\n" +
 			"[ -f \"$CODEX_HOME/skills/fixture/SKILL.md\" ] || exit 127\n" +
+			"[ -f \"$CODEX_HOME/skills/inspect/SKILL.md\" ] && [ -f \"$CODEX_HOME/skills/review/SKILL.md\" ] || exit 127\n" +
 			"[ ! -e \"$CODEX_HOME/auth.json\" ] || exit 127\n" +
 			"printf '" + message + "\\n' \"$CODEX_HOME\"\n"
-		for name, data := range map[string]string{"agentpack.toml": "name = 'codex-probe'\n[dependencies]\n", "codex": script} {
+		for name, data := range map[string]string{
+			"agentpack.toml":              "name = 'codex-probe'\n[dependencies]\n",
+			"contract.json":               `{"schema_version":1,"requirements":[{"id":"unexpected","selector":{"category":"skill","name":"fixture"},"predicate":"absent"}]}`,
+			".agents/commands/inspect.md": "Inspect the fixture.\n",
+			".agents/agents/review.md":    "Review the fixture.\n",
+			"codex":                       script,
+		} {
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(folder, name)), 0700); err != nil {
+				t.Fatal(err)
+			}
 			if err := os.WriteFile(filepath.Join(folder, name), []byte(data), 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -1097,6 +1191,7 @@ func TestRustCLIGoParity(t *testing.T) {
 		if result := run(t, goHost, append(slices.Clone(args), "codex")); result.code != 1 {
 			t.Fatalf("Go launch did not return the fake CLI exit: %+v", result)
 		}
+		var expected environment.Receipt
 		for _, host := range []string{goHost, rust} {
 			command := append(slices.Clone(args), "probe", "--agent", "codex", "--json")
 			result := run(t, host, command)
@@ -1104,7 +1199,7 @@ func TestRustCLIGoParity(t *testing.T) {
 			if err := json.Unmarshal([]byte(result.stdout), &receipt); err != nil || result.code != 0 {
 				t.Fatalf("%s Codex probe: %+v (%v)", filepath.Base(host), result, err)
 			}
-			if len(receipt.Properties) != 4 || !slices.ContainsFunc(receipt.Properties, func(property environment.ObservedProperty) bool {
+			if len(receipt.Properties) != 14 || !slices.ContainsFunc(receipt.Properties, func(property environment.ObservedProperty) bool {
 				return property.ArtifactID == "skills/fixture" && property.Property == "winner" && property.Value == "package"
 			}) {
 				t.Fatalf("%s selected the wrong Codex skill: %+v", filepath.Base(host), receipt.Properties)
@@ -1114,6 +1209,15 @@ func TestRustCLIGoParity(t *testing.T) {
 			}
 			if _, err := environment.LoadReceipt(folder, receipt.ReceiptID); err != nil {
 				t.Fatalf("%s wrote an unreadable receipt: %v", filepath.Base(host), err)
+			}
+			receipt.ReceiptID, receipt.CreatedAt, receipt.DiagnosticRefs = "", time.Time{}, nil
+			for i := range receipt.Properties {
+				receipt.Properties[i].EvidenceRef, receipt.Properties[i].EvidenceDigest = "", ""
+			}
+			if host == goHost {
+				expected = receipt
+			} else if !reflect.DeepEqual(receipt, expected) {
+				t.Fatalf("Codex receipt Rust %+v, Go %+v", receipt, expected)
 			}
 		}
 	})
@@ -1359,10 +1463,14 @@ func TestRustCLIGoParity(t *testing.T) {
 		write(project, ".agents/skills/authored/SKILL.md", "---\nname: authored\ndescription: Authored skill\n---\nAuthored body\n")
 		write(project, ".agents/commands/project-check.md", "---\nname: Project check\ndescription: Check project files\n---\nCheck project files.\n")
 		write(project, ".agents/agents/team/project-review.md", "---\nname: Project review\ndescription: Review project files\n---\nReview project files.\n")
-		write(source, ".claude-plugin/plugin.json", `{"name":"fixture"}`)
-		write(source, "commands/inspect.md", "---\nname: Inspect\ndescription: Inspect changes\n---\nInspect the changes.\n")
-		write(source, "agents/team/review.md", "---\nname: Review\ndescription: Review changes\n---\nReview the changes.\n")
+		write(project, ".agents/rules/team/workspace.mdc", "---\ndescription: Review workspace inputs\n---\nReview workspace inputs.\n")
+		write(project, ".agents/mcp.json", "{\n// Workspace MCP source\n\"authored\":{\"url\":\"http://127.0.0.1:1/sse\",\"type\":\"sse\",\"credential\":\"fixture-login-reference\"},\n}\n")
+		write(source, ".claude-plugin/plugin.json", `{"name":"fixture","commands":"command-variants/*.md"}`)
+		write(source, "command-variants/inspect.md", "---\nname: Inspect\ndescription: Inspect changes\nallowed-tools: [Read, Grep]\nargument-hint: '[revision]'\narguments:\n  revision: HEAD\n---\nInspect the changes.\n")
+		write(source, ".opencode/agents/team/review.md", "---\nname: Review\ndescription: Review changes\n---\nReview the changes.\n")
+		write(source, ".claude/skills/native-skill/SKILL.md", "---\nname: Native skill\ndescription: Native-prefixed package skill\n---\nUse native guidance.\n")
 		write(source, "rules/scoped.mdc", "---\ndescription: Review Go code\nglobs: ['**/*.go']\n---\nCheck the changed code.\n")
+		write(source, ".mcp.json", "{\"service\":{\"command\":\"fixture-tool\",\"cwd\":\"/fixture\"}}")
 		key, commit, _, content, err := cache.CopyPackageDirToCache(source, "fixture:preflight-projections")
 		if err != nil {
 			t.Fatal(err)
@@ -1380,6 +1488,23 @@ func TestRustCLIGoParity(t *testing.T) {
 		}
 		for _, target := range []string{"claude", "codex", "cursor", "agy", "opencode", "omp", "grok"} {
 			t.Run(target, func(t *testing.T) {
+				if target == "agy" {
+					library := os.Getenv("AGENTPACK_RUST_AGY")
+					if library == "" {
+						t.Skip("set candidate Antigravity library")
+					}
+					pinFile := filepath.Join(root, "release-manifest.json")
+					original, err := os.ReadFile(pinFile)
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() {
+						if err := os.WriteFile(pinFile, original, 0600); err != nil {
+							t.Error(err)
+						}
+					})
+					appendLaunchLibrary(t, rust, "harness_agy", library)
+				}
 				command, agent, rule := "command", "agent", "rule"
 				if target == "codex" || target == "agy" {
 					command = "skill"
@@ -1393,8 +1518,9 @@ func TestRustCLIGoParity(t *testing.T) {
 				write(project, "contract.json", fmt.Sprintf(`{"schema_version":1,"requirements":[
 					{"id":"command","selector":{"category":%q,"name":"inspect"},"predicate":"present"},
 					{"id":"agent","selector":{"category":%q,"name":"review"},"predicate":"present"},
-					{"id":"rule","selector":{"category":%q,"name":"scoped"},"predicate":"present"}
-				]}`, command, agent, rule))
+					{"id":"rule","selector":{"category":%q,"name":"scoped"},"predicate":"present"},
+					{"id":"native-skill","selector":{"category":"skill","name":"native-skill"},"predicate":"present"}
+					]}`, command, agent, rule))
 				args := []string{"--workspace", project, "preflight", "--target", target, "--contract", filepath.Join(project, "contract.json"), "--json"}
 				inspect := func(binary string) (map[string]environment.ArtifactRecord, environment.Report) {
 					response := run(t, binary, args)
@@ -1404,7 +1530,11 @@ func TestRustCLIGoParity(t *testing.T) {
 					}
 					artifacts := map[string]environment.ArtifactRecord{}
 					for _, item := range report.Artifacts {
-						if item.Module == "local/fixture" || item.Module == ".agents" {
+						if item.Kind == "mcp_server" {
+							if target == "claude" {
+								artifacts[item.ID] = item
+							}
+						} else if item.Module == "local/fixture" || item.Module == ".agents" {
 							artifacts[item.ID] = item
 						}
 					}
@@ -1424,20 +1554,226 @@ func TestRustCLIGoParity(t *testing.T) {
 					recordGoParity(t, "report.json", []json.RawMessage{json.RawMessage(strings.NewReplacer(project, "$ROOT/project", source, "$ROOT/source").Replace(string(value)))})
 				}
 				got, rustReport := inspect(rust)
-				count := 4
+				count := 5
 				if target == "claude" || target == "codex" {
 					count += 3
 				}
-				if len(want) != count || !reflect.DeepEqual(got, want) {
-					t.Fatalf("Rust artifact plan %+v differs from Go %+v", got, want)
+				if target == "claude" {
+					count += 3
 				}
-				if len(goReport.ContractResults) != 3 || !reflect.DeepEqual(rustReport.ContractResults, goReport.ContractResults) {
+				if len(want) != count || !reflect.DeepEqual(got, want) {
+					t.Fatalf("Rust artifact plan %+v differs from Go %+v. Rust findings: %+v. Go findings: %+v", got, want, rustReport.Findings, goReport.Findings)
+				}
+				if len(goReport.ContractResults) != 4 || !reflect.DeepEqual(rustReport.ContractResults, goReport.ContractResults) {
 					t.Fatalf("Rust contract %+v differs from Go %+v", rustReport.ContractResults, goReport.ContractResults)
 				}
 				for _, outcome := range rustReport.ContractResults {
 					if outcome.Result != "satisfied" {
 						t.Fatalf("contract outcome %+v", outcome)
 					}
+				}
+				if target == "claude" {
+					const base = "name = 'artifact-fixture'\n"
+					write(project, "agentpack.toml", base+`
+[modes.audit]
+base = "all"
+enable = ["package-path:local/fixture:command-variants/inspect.md"]
+disable = ["package:local/fixture", ".agents:rules/team/workspace.mdc", ".agents:mcp.json"]
+`)
+					t.Cleanup(func() { write(project, "agentpack.toml", base) })
+					args = append(args, "--mode", "audit")
+					want, goReport = inspect(goHost)
+					got, rustReport = inspect(rust)
+					if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(rustReport.ContractResults, goReport.ContractResults) {
+						t.Fatalf("selected path plan Rust %+v, Go %+v", got, want)
+					}
+					if got["local/fixture:command-variants/inspect.md"].Omitted || !got["local/fixture:.opencode/agents/team/review.md"].Omitted || !got[".agents:rules/team/workspace.mdc:claude"].Omitted {
+						t.Fatalf("artifact selectors did not apply: %+v", got)
+					}
+					if _, present := got["mcp:authored:claude"]; present {
+						t.Fatal("excluded authored MCP file contributed to preflight")
+					}
+				}
+			})
+		}
+		t.Run("any_target", func(t *testing.T) {
+			const local = ".agents/skills/native-skill/SKILL.md"
+			write(project, local, "---\nname: native-skill\ndescription: Overrides package skill\n---\nAuthored body.\n")
+			t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(filepath.Join(project, local))) })
+			contract := filepath.Join(project, "contract.json")
+			write(project, "contract.json", `{"schema_version":1,"requirements":[
+				{"id":"package-source","selector":{"category":"agent","name":"review"},"predicate":"present"},
+				{"id":"authored-wins","selector":{"category":"skill","name":"native-skill"},"predicate":"present"}
+			]}`)
+			args := []string{"--workspace", project, "preflight", "--contract", contract, "--json"}
+			read := func(host string) (map[string]environment.ArtifactRecord, environment.Report) {
+				response := run(t, host, args)
+				var report environment.Report
+				if err := json.Unmarshal([]byte(response.stdout), &report); err != nil {
+					t.Fatalf("%s: %+v: %v", host, response, err)
+				}
+				artifacts := map[string]environment.ArtifactRecord{}
+				for _, artifact := range report.Artifacts {
+					switch artifact.Kind {
+					case "plugin", "skill", "command", "agent", "rule":
+						artifacts[artifact.ID] = artifact
+					}
+				}
+				return artifacts, report
+			}
+			want, goReport := read(goHost)
+			got, rustReport := read(rust)
+			if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(rustReport.ContractResults, goReport.ContractResults) {
+				t.Fatalf("targetless artifact plan Rust %+v, Go %+v, Rust contract %+v, Go contract %+v", got, want, rustReport.ContractResults, goReport.ContractResults)
+			}
+			source := got["local/fixture:.claude/skills/native-skill/SKILL.md"]
+			if !source.Omitted || source.OutputPath != "" || source.Winner != "project" {
+				t.Fatalf("package source was not shadowed by the authored skill: %+v", source)
+			}
+			write(project, ".agents/claude/commands/project-check.md", "Native Claude command overridden by the common file.\n")
+			write(project, ".agents/codex/rules/team/native.mdc", "---\ndescription: Native Codex rule\n---\nNative rule body.\n")
+			write(project, ".agents/codex/skills/opt-in/SKILL.md", "---\nname: opt-in\ndescription: Native Codex skill\n---\nNative skill body.\n")
+			const base = "name = 'artifact-fixture'\n"
+			write(project, "agentpack.toml", base+`
+[modes.native]
+base = "all"
+disable = [".agents:codex/skills/opt-in/SKILL.md"]
+`)
+			t.Cleanup(func() {
+				write(project, "agentpack.toml", base)
+				for _, native := range []string{"claude", "codex"} {
+					_ = os.RemoveAll(filepath.Join(project, ".agents", native))
+				}
+			})
+			args = append(args, "--mode", "native")
+			want, goReport = read(goHost)
+			got, rustReport = read(rust)
+			if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(rustReport.ContractResults, goReport.ContractResults) {
+				t.Fatalf("native authored artifact plan Rust %+v, Go %+v", got, want)
+			}
+			nativeCommand := got[".agents:claude/commands/project-check.md:claude"]
+			nativeRule := got[".agents:codex/rules/team/native.mdc:codex"]
+			nativeSkill := got[".agents:codex/skills/opt-in/SKILL.md:codex"]
+			if !nativeCommand.Omitted || nativeCommand.Reason != "overridden by .agents:commands/project-check.md:claude" ||
+				nativeRule.OutputPath != "rules/team/native.mdc" || !nativeSkill.Omitted || nativeSkill.OutputPath != "" {
+				t.Fatalf("native authored precedence or filtering failed: %+v, %+v, %+v", nativeCommand, nativeRule, nativeSkill)
+			}
+		})
+		t.Run("ambient_skills", func(t *testing.T) {
+			fakeHome := filepath.Join(root, "ambient-home")
+			if err := os.Mkdir(fakeHome, 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("HOME", fakeHome)
+			write(project, "fixture-harness", "#!/bin/sh\nexit 0\n")
+			if err := os.Chmod(filepath.Join(project, "fixture-harness"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range []string{"CLAUDE_CODE_PATH", "GROK_PATH"} {
+				t.Setenv(key, filepath.Join(project, "fixture-harness"))
+			}
+			write(fakeHome, ".claude/skills/SCOPED/SKILL.md", "user skill\n")
+			write(fakeHome, ".claude/skills/user-ambient/SKILL.md", "ambient user skill\n")
+			write(project, ".claude/skills/SCOPED/SKILL.md", "project skill\n")
+			write(project, ".claude/skills/project-ambient/SKILL.md", "ambient project skill\n")
+			write(project, "contract.json", `{"schema_version":1,"requirements":[{"id":"controlled-ambient","selector":{"category":"skill","name":"user-ambient"},"predicate":"absent"}]}`)
+			for _, policy := range []string{"local", "ci"} {
+				for _, target := range []string{"claude", "grok"} {
+					t.Run(target+"_"+policy, func(t *testing.T) {
+						args := []string{"--workspace", project, "preflight", "--target", target, "--policy", policy, "--json"}
+						inspect := func(binary string) (map[string]environment.ArtifactRecord, map[string]environment.Finding) {
+							response := run(t, binary, args)
+							var report environment.Report
+							if err := json.Unmarshal([]byte(response.stdout), &report); err != nil {
+								t.Fatalf("%s: %v: %s", binary, err, response.stderr)
+							}
+							if len(report.ContractResults) != 1 || report.ContractResults[0].Result != "violated" {
+								t.Fatalf("%s did not resolve ambient skill presence in the contract: %+v", binary, report.ContractResults)
+							}
+							artifacts := map[string]environment.ArtifactRecord{}
+							for _, item := range report.Artifacts {
+								if item.Module == "user" || item.Module == "project" || item.ID == "local/fixture:rules/scoped.mdc" {
+									artifacts[item.ID] = item
+								}
+							}
+							findings := map[string]environment.Finding{}
+							for _, finding := range report.Findings {
+								if finding.Code == "AMBIENT_ARTIFACT" || finding.Code == "CONFIG_SHADOWED" {
+									findings[finding.Code+":"+finding.Winner+":"+finding.Source] = finding
+								}
+							}
+							return artifacts, findings
+						}
+						want, goFindings := inspect(goHost)
+						got, rustFindings := inspect(rust)
+						winner := "user"
+						if target == "claude" {
+							winner = "project"
+						}
+						if item := want["local/fixture:rules/scoped.mdc"]; !item.Omitted || item.Winner != winner || len(goFindings) < 2 {
+							t.Fatalf("Go fixture did not exercise ambient collisions: %+v, %+v", want, goFindings)
+						}
+						if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(rustFindings, goFindings) {
+							t.Fatalf("ambient parity\nRust: %+v, %+v\nGo: %+v, %+v", got, rustFindings, want, goFindings)
+						}
+					})
+				}
+			}
+		})
+	})
+	t.Run("projected_hooks", func(t *testing.T) {
+		project, source := t.TempDir(), t.TempDir()
+		write := func(root, path, data string) {
+			t.Helper()
+			file := filepath.Join(root, path)
+			if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write(project, "agentpack.toml", "name = 'fixture'\n[modes.review]\nbase = 'all'\ndisable = ['.agents:hooks/hooks.json']\n")
+		write(project, ".agents/hooks/hooks.json", `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"fixture-must-not-run"},{"type":"http","url":"http://127.0.0.1:1/hooks"}]}]}}`)
+		write(source, ".claude-plugin/plugin.json", `{"name":"fixture","hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"fixture-must-not-run"}]}]}}`)
+		key, commit, _, content, err := cache.CopyPackageDirToCache(source, "fixture:preflight-hooks")
+		if err != nil {
+			t.Fatal(err)
+		}
+		definition := lockfile.EmptyForProject(project)
+		definition.Packages = []lockfile.Package{{Module: "local/fixture", Kind: lockfile.PackagePlugin, Owner: "path", Repo: "fixture", URL: cache.FileURL(source), Commit: commit, CacheKey: key, ContentHash: content}}
+		if err := definition.Save(project); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			name  string
+			args  []string
+			count int
+		}{
+			{"claude", []string{"--agent", "claude"}, 3},
+			{"all", nil, 18},
+			{"without_authored", []string{"--target", "claude", "--mode", "review"}, 1},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				inspect := func(binary string) map[string]environment.ArtifactRecord {
+					t.Helper()
+					command := append([]string{"--workspace", project, "preflight", "--json"}, tc.args...)
+					response := run(t, binary, command)
+					var report environment.Report
+					if err := json.Unmarshal([]byte(response.stdout), &report); err != nil {
+						t.Fatalf("%s: %+v: %v", binary, response, err)
+					}
+					records := map[string]environment.ArtifactRecord{}
+					for _, record := range report.Artifacts {
+						if record.Kind == "hook" {
+							records[record.ID] = record
+						}
+					}
+					return records
+				}
+				want, got := inspect(goHost), inspect(rust)
+				if len(want) != tc.count || !reflect.DeepEqual(got, want) {
+					t.Fatalf("projected hooks Rust %+v, Go %+v, want %d hooks", got, want, tc.count)
 				}
 			})
 		}

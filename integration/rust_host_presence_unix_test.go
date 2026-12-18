@@ -77,6 +77,24 @@ func TestRustLaunchPresenceGoParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = child.Process.Kill(); _ = child.Wait() })
+	t.Run("go_launch_rust_gateway", func(t *testing.T) {
+		end, err := gateway.RegisterPresence(rustHome, "fixture", session.SessionInfo{
+			Directory: workspace, DefinitionRoot: workspace, Harness: "claude", Mode: "default",
+		}, child.Process)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(end)
+		worker := activePresence(t, rustHome)
+		row := storedPresence(t, rustHome, worker.ID)
+		if row.Directory != workspace || row.Harness != "claude" || row.Mode != "default" || !row.State.Running {
+			t.Fatalf("Rust gateway stored a different Go launch: %+v", row)
+		}
+		end()
+		if row := storedPresence(t, rustHome, worker.ID); row.State.Running || row.EndedAt.IsZero() {
+			t.Fatalf("Rust gateway kept the finished Go launch active: %+v", row)
+		}
+	})
 	end, err := gateway.RegisterPresence(goHome, "fixture", session.SessionInfo{Directory: workspace, DefinitionRoot: workspace, Harness: "claude"}, child.Process)
 	if err != nil {
 		t.Fatal(err)

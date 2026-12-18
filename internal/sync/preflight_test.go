@@ -961,7 +961,11 @@ func TestEffectivePlanFiltersModesAndUsesNativeRenderedProperties(t *testing.T) 
 		t.Fatal(err)
 	}
 	target := base.Codex
-	records, _, err := plannedArtifacts(lock, staging.PlanPackOverlay(lock), selected, t.TempDir(), t.TempDir(), &target, true)
+	overlay, err := staging.PlanPackOverlay(lock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, _, err := plannedArtifacts(lock, overlay, selected, t.TempDir(), t.TempDir(), &target, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1538,7 +1542,11 @@ func TestEffectivePlanFollowsDeclaredPathsAndConvertedNames(t *testing.T) {
 	}
 	lock := lockfile.PackLock{Packages: []lockfile.Package{{Module: "github.com/team/pack", Kind: lockfile.PackagePlugin, CacheKey: key, Name: "pack"}}}
 	outputs := func(target base.Target) map[string]string {
-		records, _, err := plannedArtifacts(lock, staging.PlanPackOverlay(lock), mode.ImplicitEffective(), t.TempDir(), t.TempDir(), &target, true)
+		overlay, err := staging.PlanPackOverlay(lock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		records, _, err := plannedArtifacts(lock, overlay, mode.ImplicitEffective(), t.TempDir(), t.TempDir(), &target, true)
 		if err != nil {
 			t.Fatal(err)
 		}

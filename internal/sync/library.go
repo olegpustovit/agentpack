@@ -86,7 +86,7 @@ func (service Service) SyncReviewed(ctx context.Context, root string, modes []st
 	if err != nil {
 		return err
 	}
-	file, err := parseLockFile(root, lockBytes, cache.CheckLockEntries)
+	file, err := parseLockFile(root, lockBytes)
 	if err != nil {
 		return err
 	}

@@ -1,0 +1,59 @@
+[
+  {
+    "path": "project/pack.lock",
+    "mode": 420,
+    "body": "lockfile_version = 3\n\n[meta]\nname = '004'\nversion = '0.0.1'\n\n[config]\ndisabled_plugins = ['75db8942fec3deec']\n\n[[packages]]\nmodule = 'local/linked'\nkind = 'plugin'\nurl = 'file://$ROOT/sources/85c155d7559700f11330efc6d0e8b70c7edeff623ba629ade84ec391f3decc65'\nowner = 'path'\nrepo = 'linked'\ncommit = '9451d13e65e4b14e10117bb72a7a121367b0a05c'\ncache_key = '85c155d7559700f11330efc6d0e8b70c7edeff623ba629ade84ec391f3decc65'\ncontent_hash = 'sha256-tree-v2:634ba7f91eeb0fb5b5bbf7ffe3b9fcb7cba2fff86632aa0f45c0deafaafd3caf'\n"
+  },
+  {
+    "path": "sources/85c155d7559700f11330efc6d0e8b70c7edeff623ba629ade84ec391f3decc65/.claude-plugin/plugin.json",
+    "mode": 384,
+    "body": "{\"name\":\"linked\"}"
+  },
+  {
+    "path": "sources/85c155d7559700f11330efc6d0e8b70c7edeff623ba629ade84ec391f3decc65/assets/tool.sh",
+    "mode": 493,
+    "body": "#!/bin/sh\nexit 0\n"
+  },
+  {
+    "path": "sources/85c155d7559700f11330efc6d0e8b70c7edeff623ba629ade84ec391f3decc65/definitions/guide.md",
+    "mode": 384,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody"
+  },
+  {
+    "path": "home/cache/85c155d7559700f11330efc6d0e8b70c7edeff623ba629ade84ec391f3decc65/.claude-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\"name\":\"linked\"}"
+  },
+  {
+    "path": "home/cache/85c155d7559700f11330efc6d0e8b70c7edeff623ba629ade84ec391f3decc65/.codex-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"name\": \"linked\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "home/cache/85c155d7559700f11330efc6d0e8b70c7edeff623ba629ade84ec391f3decc65/.cursor-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"displayName\": \"linked\",\n  \"name\": \"linked\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "home/cache/85c155d7559700f11330efc6d0e8b70c7edeff623ba629ade84ec391f3decc65/assets/tool.sh",
+    "mode": 493,
+    "body": "#!/bin/sh\nexit 0\n"
+  },
+  {
+    "path": "home/cache/85c155d7559700f11330efc6d0e8b70c7edeff623ba629ade84ec391f3decc65/definitions/guide.md",
+    "mode": 420,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody"
+  },
+  {
+    "path": "home/cache/85c155d7559700f11330efc6d0e8b70c7edeff623ba629ade84ec391f3decc65/skills/linked/SKILL.md",
+    "mode": 0,
+    "body": "",
+    "link": "../../definitions/guide.md"
+  },
+  {
+    "path": "home/cache/85c155d7559700f11330efc6d0e8b70c7edeff623ba629ade84ec391f3decc65/skills/linked/tools",
+    "mode": 0,
+    "body": "",
+    "link": "../../assets"
+  }
+]

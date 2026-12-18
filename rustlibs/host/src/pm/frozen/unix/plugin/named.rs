@@ -1,6 +1,7 @@
 use super::{super::Handle, extras};
 use serde_json::{Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use crate::launch::staging::rule::{scalar, split_frontmatter};
 use std::os::unix::fs::OpenOptionsExt;
 use std::{
     fs,
@@ -17,6 +18,7 @@ pub(crate) struct Output {
 pub(crate) struct Projection {
     pub(crate) files: Vec<Output>,
     pub(crate) warning: bool,
+    pub(in crate::pm::frozen::unix) dropped_fields: Vec<String>,
 }
 
 pub(super) fn raw_tree(target: &str, component: &str) -> bool {
@@ -31,6 +33,7 @@ pub(crate) fn render(
     executable: bool,
     packaged: bool,
     library: Option<&mut Handle>,
+    reserved_skills: Option<&mut BTreeSet<String>>,
 ) -> Result<Projection, String> {
     let (component, tail) = source
         .to_str()
@@ -45,13 +48,29 @@ pub(crate) fn render(
     let mut markdown = Markdown::read(bytes, stem, kind)?;
     let converted = target == "codex" || target == "agy" && command;
     let path = if converted {
-        Path::new("skills").join(stem).join("SKILL.md")
+        let mut folder = stem.to_owned();
+        if let Some(reserved) = reserved_skills {
+            if !reserved.insert(folder.clone()) {
+                folder = format!("{stem}-{kind}");
+                let mut suffix = 2;
+                while !reserved.insert(folder.clone()) {
+                    folder = format!("{stem}-{kind}-{suffix}");
+                    suffix += 1;
+                }
+                markdown.name.clone_from(&folder);
+            }
+        }
+        Path::new("skills").join(folder).join("SKILL.md")
     } else if command || target == "opencode" {
         source.into()
     } else {
         Path::new(component).join(Path::new(tail).file_name().unwrap())
     };
+    let source_keys = markdown.extras.keys().cloned().collect::<Vec<_>>();
     let (keys, warning) = extras::project(target, command, &mut markdown.extras);
+    let dropped_fields = source_keys.into_iter()
+        .filter(|key| !keys.contains(&key.as_str()) || !markdown.extras.contains_key(key))
+        .collect();
     let bytes_to_stage = markdown.render(target, command, converted, keys)?;
     let mut files = Vec::new();
     if packaged && raw_tree(target, component) && source != path {
@@ -87,7 +106,7 @@ pub(crate) fn render(
             executable: false,
         });
     }
-    Ok(Projection { files, warning })
+    Ok(Projection { files, warning, dropped_fields })
 }
 
 pub(crate) fn render_skill(target: &str, bytes: &[u8], folder: &str) -> Result<String, String> {
@@ -111,23 +130,7 @@ struct Markdown<'a> {
 impl<'a> Markdown<'a> {
     fn read(bytes: &'a [u8], stem: &str, kind: &str) -> Result<Self, String> {
         let text = std::str::from_utf8(bytes).map_err(|_| "artifact is not UTF-8")?;
-        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-        let mut body = text;
-        let mut extras = Map::new();
-        if let Some(after) = text
-            .strip_prefix("---\n")
-            .or_else(|| text.strip_prefix("---\r\n"))
-        {
-            let mut offset = 0;
-            for line in after.split_inclusive('\n') {
-                if line.trim_end_matches(['\r', '\n']) == "---" {
-                    extras = frontmatter(&after[..offset]);
-                    body = after[offset + line.len()..].trim_start_matches('\n');
-                    break;
-                }
-                offset += line.len();
-            }
-        }
+        let (mut extras, body) = split_frontmatter(text);
         let text_field = |extras: &mut Map<String, Value>, key: &str| match extras.remove(key) {
             Some(Value::String(value)) => value,
             Some(value @ (Value::Bool(_) | Value::Number(_))) => value.to_string(),
@@ -198,6 +201,11 @@ impl<'a> Markdown<'a> {
         let mut options = serde_saphyr::SerializerOptions::default();
         options.folded_wrap_chars = usize::MAX;
         for (key, value) in fields {
+            if let Some(value) = value.as_str().filter(|value| !value.contains(char::from(10))) {
+                use std::fmt::Write as _;
+                writeln!(output, "{key}: {}", scalar(value)).unwrap();
+                continue;
+            }
             let yaml = serde_saphyr::to_string_with_options(
                 &BTreeMap::from([(key, value)]),
                 options.clone(),
@@ -212,51 +220,6 @@ impl<'a> Markdown<'a> {
         }
         Ok(output)
     }
-}
-
-fn frontmatter(header: &str) -> Map<String, Value> {
-    if let Ok(fields) = serde_saphyr::from_str(header) {
-        return fields;
-    }
-    // Match Go's per-field recovery for unquoted values such as argument-hint.
-    let mut fields = Map::new();
-    let mut blocks: Vec<(String, Vec<&str>)> = Vec::new();
-    for line in header.lines() {
-        if line.trim().is_empty() || line.trim().starts_with('#') && !line.starts_with(' ') {
-            continue;
-        }
-        if !line.starts_with([' ', '\t']) && !line.starts_with("- ") {
-            if let Some((key, _)) = line.split_once(':') {
-                if !key.is_empty() && !key.contains([' ', '\t', '\'', '"', '[', ']', '{', '}']) {
-                    blocks.push((key.into(), vec![line]));
-                    continue;
-                }
-            }
-        }
-        if let Some((_, block)) = blocks.last_mut() {
-            block.push(line);
-        }
-    }
-    for (key, block) in blocks {
-        if let Ok(mut parsed) = serde_saphyr::from_str::<Map<String, Value>>(&block.join("\n")) {
-            if parsed.len() == 1 {
-                fields.append(&mut parsed);
-                continue;
-            }
-        }
-        let text = std::iter::once(block[0].split_once(':').unwrap().1)
-            .chain(block.iter().skip(1).copied())
-            .map(str::trim)
-            .collect::<Vec<_>>()
-            .join(" ");
-        let text = text.trim();
-        let text = ['"', '\'']
-            .into_iter()
-            .find_map(|quote| text.strip_prefix(quote)?.strip_suffix(quote))
-            .unwrap_or(text);
-        fields.insert(key, Value::from(text));
-    }
-    fields
 }
 
 pub(crate) fn write(root: &Path, output: Output) -> Result<(), String> {
@@ -281,12 +244,12 @@ mod tests {
     fn named_projection_warns_before_losing_model_or_scoped_tools() {
         let source = Path::new("agents/review.md");
         let input = b"---\nmodel: sonnet\ntools: Bash(git:*)\n---\nReview a diff.\n";
-        let code = render("opencode", source, input, false, true, None).unwrap();
+        let code = render("opencode", source, input, false, true, None, None).unwrap();
         assert!(code.warning);
         let code = std::str::from_utf8(&code.files[0].bytes).unwrap();
         assert!(code.contains("  bash: true\n"));
         assert!(!code.contains("model:"));
-        let omp = render("omp", source, input, false, true, None).unwrap();
+        let omp = render("omp", source, input, false, true, None, None).unwrap();
         assert!(omp.warning);
         let omp = std::str::from_utf8(&omp.files[0].bytes).unwrap();
         assert!(omp.contains("tools: []\n"));

@@ -79,6 +79,8 @@ pub(crate) struct TreeScratch {
     active: usize,
     paths: Vec<u8>,
     read: Vec<u8>,
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    inventory: crate::package_inventory::Scratch,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     snapshot_fields: String,
     #[cfg(windows)]
@@ -125,6 +127,7 @@ struct SnapshotMetadata {
 enum Listing {
     Digest,
     StageFiles,
+    Inventory,
     Snapshot,
 }
 
@@ -437,10 +440,13 @@ fn walk_windows(
         } else {
             let kind = if purpose == Listing::Snapshot && !meta.mode_type().is_empty() {
                 b'l'
-            } else if meta.is_symlink() {
+            } else if (purpose != Listing::Inventory && meta.is_symlink())
+                || purpose == Listing::Inventory && meta.mode_type() == "L"
+            {
                 b'l'
             } else {
-                file_kind(purpose != Listing::StageFiles && windows_fs::executable(path)?)
+                file_kind(!matches!(purpose, Listing::StageFiles | Listing::Inventory)
+                    && windows_fs::executable(path)?)
             };
             visit(path, meta, kind);
         }
@@ -458,7 +464,7 @@ fn metadata_kind(meta: &fs::Metadata, purpose: Listing) -> io::Result<u8> {
         return Ok(b'l');
     }
     if !meta.is_file() {
-        return if purpose == Listing::Snapshot {
+        return if matches!(purpose, Listing::Snapshot | Listing::Inventory) {
             Ok(b'?')
         } else {
             Err(io::ErrorKind::InvalidData.into())
@@ -472,6 +478,40 @@ fn metadata_kind(meta: &fs::Metadata, purpose: Listing) -> io::Result<u8> {
     #[cfg(not(unix))]
     let executable = false;
     Ok(file_kind(executable))
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+impl TreeScratch {
+    pub(crate) fn package_inventory(&mut self, root: &Path, plugin: bool) -> io::Result<Vec<u8>> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        self.list_fast(root, Listing::Inventory)?;
+        #[cfg(windows)]
+        self.list(root, Listing::Inventory)?;
+
+        self.records[..self.active].sort_unstable_by(|a, b| {
+            self.paths[a.relative.clone()].split(|&byte| byte == b'/')
+                .cmp(self.paths[b.relative.clone()].split(|&byte| byte == b'/'))
+        });
+        let mut output = crate::output::VARIABLE.with(ap_abi::output::Output::take);
+        for record in &self.records[..self.active] {
+            let relative = &self.paths[record.relative.clone()];
+            if record.kind != b'l' {
+                crate::package_inventory::file(&mut output, relative, relative);
+            } else if !plugin || crate::package_inventory::under_component(relative) {
+                #[cfg(windows)]
+                self.inventory.follow(root, &record.path, relative, &mut output)?;
+                #[cfg(not(windows))]
+                self.inventory.follow_relative(root, relative, &mut output)?;
+            }
+        }
+        Ok(output)
+    }
+
+    pub(crate) fn package_follow(&mut self, root: &Path, source: &Path, virtual_path: &[u8]) -> io::Result<Vec<u8>> {
+        let mut output = crate::output::VARIABLE.with(ap_abi::output::Output::take);
+        self.inventory.follow(root, source, virtual_path, &mut output)?;
+        Ok(output)
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

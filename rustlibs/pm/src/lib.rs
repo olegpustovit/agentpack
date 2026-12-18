@@ -3,6 +3,8 @@ mod lock;
 mod marketplace;
 mod normalize;
 mod output;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+mod package_inventory;
 mod prepare;
 mod project_lock;
 mod project_manifest;
@@ -62,10 +64,8 @@ use std::{
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
 
-// The original three operations predate capability discovery. Each later
-// operations 10 and 30 gained metadata forms in 1.29. The manifest operation
-// can include the project app and environment tables in 1.30.
-const PM_ABI_MINOR: u16 = 30;
+// 1.33 preserves unpaired UTF-16 surrogates in Windows filesystem inputs.
+const PM_ABI_MINOR: u16 = 33;
 const PM_WINDOWS_EXECUTABLE_STREAM: u64 = 1 << 32;
 const PM_WINDOWS_STAGE_FILES: u64 = 1 << 33;
 const PM_CONCURRENT_HANDLE: u64 = 1 << 34;
@@ -104,6 +104,7 @@ const PM_CAPS: u64 = (((1 << OP_PM_STAGE_SEED) - 1)
 pub const ERR_CACHE_MISMATCH: i32 = 3;
 pub const ERR_PACKAGE_LAYOUT: i32 = 4;
 pub const ERR_NEEDS_PROJECT_MANIFEST: i32 = 5;
+pub const ERR_NEEDS_MARKETPLACE: i32 = 6;
 
 /// # Safety
 /// out must be null or writable for one AbiInfo.
@@ -183,14 +184,15 @@ pub unsafe extern "C" fn ap_pm_call(
     nout: usize,
 ) -> i32 {
     let (need_in, need_out) = match op {
-        OP_PM_DIGEST
-        | OP_PM_STAGE_FILES
-        | OP_PM_RESOLVE_WAVE
-        | OP_PM_MANIFEST_STUBS
-        | OP_PM_LOCK_PINS
-        | OP_PM_DECODE_PROJECT_LOCK
+        OP_PM_DIGEST | OP_PM_MANIFEST_STUBS | OP_PM_LOCK_PINS => (1, 1),
+        OP_PM_STAGE_FILES => match nin {
+            1 | 2 | 4 => (nin, 1),
+            _ => return ERR_FAILED,
+        },
+        OP_PM_RESOLVE_WAVE
+        | OP_PM_GIT_TAGS
         | OP_PM_RESOLVE_CANDIDATE
-        | OP_PM_GIT_TAGS => (1, 1),
+        | OP_PM_DECODE_PROJECT_LOCK => (if nin == 2 { 2 } else { 1 }, 1),
         OP_PM_STAGED_MANIFEST
             if cfg!(any(
                 windows,
@@ -224,9 +226,9 @@ pub unsafe extern "C" fn ap_pm_call(
         }
         OP_PM_MATERIALIZE_LINKED_MARKETPLACE if cfg!(unix) => (3, 1),
         OP_PM_MATERIALIZE_WINDOWS_LINKS if cfg!(windows) => (3, 1),
-        OP_PM_PREPARE_PROJECT_TREE if nin == 5 => (5, 1),
-        OP_PM_NORMALIZE_TREE if nin == 1 => (1, 1),
-        OP_PM_NORMALIZE_TREE if nin == 4 => (4, 1),
+        OP_PM_PREPARE_PROJECT_TREE if matches!(nin, 3 | 5 | 6) => (nin, 1),
+        OP_PM_NORMALIZE_TREE if matches!(nin, 1 | 2 | 4 | 5) => (nin, 1),
+        OP_PM_STAGE_OVERLAY if nin == 3 => (3, 1),
         OP_PM_GITHUB_CACHE_KEY => (4, 1),
         OP_PM_RESOLVE_EDGE
         | OP_PM_GIT_REF
@@ -265,24 +267,16 @@ pub unsafe extern "C" fn ap_pm_call(
         else {
             return ERR_FAILED;
         };
-        let Ok(key) = lock::github_cache_key(first, repo, path, commit) else {
-            return ERR_UNSUPPORTED;
-        };
+        let key = lock::github_cache_key(first, repo, path, commit);
         unsafe { write_fixed_output(out, key) };
         return ERR_OK;
     }
     if matches!(op, OP_PM_GIT_REF | OP_PM_GIT_TAGS) {
-        let Ok(listing) = std::str::from_utf8(first) else {
-            return ERR_UNSUPPORTED;
-        };
         if op == OP_PM_GIT_REF {
             let Some(name) = (unsafe { bytes(&input[1]) }) else {
                 return ERR_FAILED;
             };
-            let Ok(name) = std::str::from_utf8(name) else {
-                return ERR_UNSUPPORTED;
-            };
-            if let Some(sha) = resolve::git_ref(listing, name) {
+            if let Some(sha) = resolve::git_ref(first, name) {
                 unsafe { write_fixed_output(out, sha) };
             }
         } else {
@@ -290,14 +284,15 @@ pub unsafe extern "C" fn ap_pm_call(
             let Ok(mut scratch) = scratch.lock() else {
                 return ERR_FAILED;
             };
-            let Scratch { tags, output, .. } = &mut *scratch;
-            if !tags.write(listing, output) {
+            let sized = match input.get(1).and_then(|arg| unsafe { bytes(arg) }) {
+                None if nin == 1 => false,
+                Some(b"sized") => true,
+                _ => return ERR_FAILED,
+            };
+            let Some(tags) = scratch.tags.write(first, sized) else {
                 return ERR_UNSUPPORTED;
-            }
-            if !output.is_empty() {
-                unsafe { write_variable_output(out, output.as_bytes()) };
-            }
-            output.clear();
+            };
+            unsafe { write_output(out, tags) };
         }
         return ERR_OK;
     }
@@ -326,17 +321,26 @@ pub unsafe extern "C" fn ap_pm_call(
             let Some(directory_name) = (unsafe { bytes(&input[1]) }) else {
                 return ERR_FAILED;
             };
-            let Ok(directory_name) = std::str::from_utf8(directory_name) else {
-                return ERR_UNSUPPORTED;
-            };
-            let project_config = match input.get(2).and_then(|arg| unsafe { bytes(arg) }) {
-                None if nin == 2 => false,
-                Some(b"project-config") => true,
-                _ => return ERR_FAILED,
-            };
+            let (project_config, diagnostics) =
+                match input.get(2).and_then(|arg| unsafe { bytes(arg) }) {
+                    None if nin == 2 => (false, false),
+                    Some(b"project-config") => (true, false),
+                    Some(b"project-config-diagnostics") => (true, true),
+                    _ => return ERR_FAILED,
+                };
+            let directory_name = std::str::from_utf8(directory_name).ok();
             let status = match manifest.decode(first, directory_name, project_config, output) {
                 Ok(()) => ERR_OK,
+                Err(ProjectManifestDecodeError::Unsupported) if diagnostics => {
+                    project_text::syntax_error(first, output);
+                    ERR_FAILED
+                }
                 Err(ProjectManifestDecodeError::Unsupported) => ERR_UNSUPPORTED,
+                Err(
+                    ProjectManifestDecodeError::InvalidDependency(_)
+                    | ProjectManifestDecodeError::InvalidDependencyField { .. }
+                    | ProjectManifestDecodeError::UnknownLibraryField(_),
+                ) if !diagnostics => ERR_UNSUPPORTED,
                 Err(error) => {
                     error.json(output);
                     ERR_FAILED
@@ -345,8 +349,20 @@ pub unsafe extern "C" fn ap_pm_call(
             manifest.clear();
             status
         } else {
-            let status = match lock.decode(first, output) {
+            let (drop_legacy, diagnostics) =
+                match input.get(1).and_then(|arg| unsafe { bytes(arg) }) {
+                    None if nin == 1 => (true, false),
+                    Some(b"library-snapshot") => (false, false),
+                    Some(b"project-diagnostics") => (true, true),
+                    Some(b"library-snapshot-diagnostics") => (false, true),
+                    _ => return ERR_FAILED,
+                };
+            let status = match lock.decode(first, drop_legacy, output) {
                 Ok(()) => ERR_OK,
+                Err(ProjectLockDecodeError::UnsupportedSyntax) if diagnostics => {
+                    project_lock::structural_error(first, output);
+                    ERR_FAILED
+                }
                 Err(ProjectLockDecodeError::UnsupportedSyntax) => ERR_UNSUPPORTED,
                 Err(error) => {
                     error.json(output);
@@ -364,12 +380,11 @@ pub unsafe extern "C" fn ap_pm_call(
     }
     if op == OP_PM_LOCK_PINS {
         return match lock::pins_wire(first) {
-            Ok(Some(result)) => {
+            Some(result) => {
                 unsafe { write_output(out, result) };
                 ERR_OK
             }
-            Ok(None) => ERR_UNSUPPORTED,
-            Err(()) => ERR_FAILED,
+            None => ERR_FAILED,
         };
     }
     if matches!(op, OP_PM_MANIFEST_STUBS | OP_PM_PROJECT_MANIFEST_STUBS) {
@@ -400,7 +415,12 @@ pub unsafe extern "C" fn ap_pm_call(
         };
     }
     if op == OP_PM_RESOLVE_CANDIDATE {
-        return match resolve::candidate(first) {
+        let first_on_tie = match input.get(1).and_then(|arg| unsafe { bytes(arg) }) {
+            None if nin == 1 => false,
+            Some(b"first-on-tie") => true,
+            _ => return ERR_FAILED,
+        };
+        return match resolve::candidate(first, first_on_tie) {
             Ok(Some(index)) => {
                 unsafe { write_fixed_output(out, index.to_le_bytes()) };
                 ERR_OK
@@ -461,7 +481,12 @@ pub unsafe extern "C" fn ap_pm_call(
         return ERR_OK;
     }
     if op == OP_PM_RESOLVE_WAVE {
-        let Some(wave) = resolve::wave(first) else {
+        let sized = match input.get(1).and_then(|arg| unsafe { bytes(arg) }) {
+            None if nin == 1 => false,
+            Some(b"sized") => true,
+            _ => return ERR_FAILED,
+        };
+        let Some(wave) = resolve::wave(first, sized) else {
             return ERR_FAILED;
         };
         unsafe { write_output(out, wave) };
@@ -485,7 +510,12 @@ pub unsafe extern "C" fn ap_pm_call(
         let Ok(mut scratch) = scratch.lock() else {
             return ERR_FAILED;
         };
-        let Some(decisions) = scratch.overlay.wire(first, disabled) else {
+        let sized = match input.get(2).and_then(|arg| unsafe { bytes(arg) }) {
+            None if nin == 2 => false,
+            Some(b"sized") => true,
+            _ => return ERR_FAILED,
+        };
+        let Some(decisions) = scratch.overlay.wire(first, disabled, sized) else {
             return ERR_FAILED;
         };
         unsafe { write_output(out, decisions) };
@@ -494,6 +524,7 @@ pub unsafe extern "C" fn ap_pm_call(
     let Some(path) = path_bytes(first) else {
         return ERR_FAILED;
     };
+    let path: &Path = path.as_ref();
     #[cfg(any(
         windows,
         target_os = "macos",
@@ -554,7 +585,7 @@ pub unsafe extern "C" fn ap_pm_call(
                 )
             ))]
             {
-                marketplace::seed(path, destination, sources.flatten())
+                marketplace::seed(path, destination.as_ref(), sources.flatten())
             }
             #[cfg(not(any(
                 windows,
@@ -567,7 +598,7 @@ pub unsafe extern "C" fn ap_pm_call(
             return ERR_UNSUPPORTED;
         } else {
             let follow = op != OP_PM_MATERIALIZE_MARKETPLACE;
-            marketplace::materialize(path, destination, sources.flatten(), follow)
+            marketplace::materialize(path, destination.as_ref(), sources.flatten(), follow)
         };
         return match result {
             Ok(()) => ERR_OK,
@@ -583,24 +614,28 @@ pub unsafe extern "C" fn ap_pm_call(
         OP_PM_NORMALIZE_TREE | OP_PM_PREPARE_TREE | OP_PM_PREPARE_PROJECT_TREE
     ) {
         let normalize_only = op == OP_PM_NORMALIZE_TREE;
-        let offset = if normalize_only { 1 } else { 2 };
+        let mut offset = if normalize_only { 1 } else { 2 };
+        let marketplace = matches!(nin - offset, 1 | 4);
+        if marketplace {
+            if unsafe { bytes(&input[offset]) } != Some(b"materialize-marketplace") {
+                return ERR_FAILED;
+            }
+            offset += 1;
+        }
+        let needs_marketplace = if marketplace {
+            ERR_NEEDS_MARKETPLACE
+        } else {
+            ERR_UNSUPPORTED
+        };
         let project = if nin == offset + 3 {
-            let mut fields = [""; 3];
+            let mut fields = [&b""[..]; 3];
             for (field, buffer) in fields.iter_mut().zip(&input[offset..]) {
                 let Some(raw) = (unsafe { bytes(buffer) }) else {
                     return ERR_FAILED;
                 };
-                let Ok(value) = std::str::from_utf8(raw) else {
-                    return ERR_UNSUPPORTED;
-                };
-                *field = value;
+                *field = raw;
             }
-            let [name, version, description] = fields;
-            Some(ProjectMetadata {
-                name,
-                version,
-                description,
-            })
+            Some(fields)
         } else {
             None
         };
@@ -608,6 +643,7 @@ pub unsafe extern "C" fn ap_pm_call(
             return match prepare::normalize_tree(path, project) {
                 Ok(_) | Err(PrepareTreeError::InvalidLayout) => ERR_OK,
                 Err(PrepareTreeError::NeedsProjectManifest) => ERR_NEEDS_PROJECT_MANIFEST,
+                Err(PrepareTreeError::NeedsMarketplace) => needs_marketplace,
                 Err(PrepareTreeError::Unsupported) => ERR_UNSUPPORTED,
                 Err(PrepareTreeError::Io(error)) => {
                     unsafe { write_output(out, error.to_string().into_bytes()) };
@@ -622,7 +658,7 @@ pub unsafe extern "C" fn ap_pm_call(
         let prepared = if op == OP_PM_PREPARE_TREE {
             prepare_tree(path, expected)
         } else {
-            prepare_tree_with_project(path, expected, project)
+            prepare::prepare_raw_tree(path, expected, project)
         };
         let (tree, status) = match prepared {
             Ok(tree) => (tree, ERR_OK),
@@ -630,6 +666,7 @@ pub unsafe extern "C" fn ap_pm_call(
             Err(PrepareTreeError::InvalidLayout) => return ERR_PACKAGE_LAYOUT,
             Err(PrepareTreeError::Unsupported) => return ERR_UNSUPPORTED,
             Err(PrepareTreeError::NeedsProjectManifest) => return ERR_NEEDS_PROJECT_MANIFEST,
+            Err(PrepareTreeError::NeedsMarketplace) => return needs_marketplace,
             Err(PrepareTreeError::Io(error)) => {
                 unsafe { write_output(out, error.to_string().into_bytes()) };
                 return ERR_FAILED;
@@ -665,6 +702,39 @@ pub unsafe extern "C" fn ap_pm_call(
         None
     };
     if op == OP_PM_STAGE_FILES {
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+        if nin != 1 {
+            let mode = unsafe { bytes(&input[1]) };
+            let result = match (mode, nin) {
+                (Some(b"bare" | b"plugin"), 2) => tree::with_scratch(|scratch| {
+                    scratch.package_inventory(path, mode == Some(b"plugin"))
+                }),
+                (Some(b"follow"), 4) => {
+                    let (Some(source), Some(virtual_path)) =
+                        (unsafe { (bytes(&input[2]).and_then(path_bytes), bytes(&input[3])) })
+                    else {
+                        return ERR_FAILED;
+                    };
+                    if virtual_path.contains(&0) {
+                        return ERR_FAILED;
+                    }
+                    tree::with_scratch(|scratch| {
+                        scratch.package_follow(path, source.as_ref(), virtual_path)
+                    })
+                }
+                _ => return ERR_FAILED,
+            };
+            return match result {
+                Ok(inventory) => {
+                    unsafe { write_output(out, inventory) };
+                    ERR_OK
+                }
+                Err(error) => {
+                    unsafe { write_output(out, error.to_string().into_bytes()) };
+                    ERR_FAILED
+                }
+            };
+        }
         return match tree::with_scratch(|scratch| scratch.stage_files(path)) {
             Ok(files) => {
                 unsafe { write_output(out, files) };
@@ -718,7 +788,26 @@ unsafe fn write_output(out: *mut ApBuf, bytes: Vec<u8>) {
     unsafe { out.write(buffer) };
 }
 
-fn path_bytes(bytes: &[u8]) -> Option<&Path> {
+#[cfg(windows)]
+enum InputPath<'a> {
+    Utf8(&'a Path),
+    Wide(windows_fs::WindowsName),
+}
+
+#[cfg(windows)]
+impl AsRef<Path> for InputPath<'_> {
+    fn as_ref(&self) -> &Path {
+        match self {
+            Self::Utf8(path) => path,
+            Self::Wide(name) => Path::new(name.as_os_str()),
+        }
+    }
+}
+
+#[cfg(not(windows))]
+type InputPath<'a> = &'a Path;
+
+fn path_bytes(bytes: &[u8]) -> Option<InputPath<'_>> {
     if bytes.is_empty() || bytes.contains(&0) {
         return None;
     }
@@ -727,7 +816,14 @@ fn path_bytes(bytes: &[u8]) -> Option<&Path> {
         use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
         Some(Path::new(OsStr::from_bytes(bytes)))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        if let Ok(path) = std::str::from_utf8(bytes) {
+            return Some(InputPath::Utf8(Path::new(path)));
+        }
+        windows_fs::WindowsName::from_wtf8(bytes).map(InputPath::Wide)
+    }
+    #[cfg(not(any(unix, windows)))]
     std::str::from_utf8(bytes).ok().map(Path::new)
 }
 

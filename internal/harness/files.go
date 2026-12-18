@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
 const NoAttributionBody = `# Attribution policy
@@ -166,7 +168,7 @@ func WriteGuidance(path, blob string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	if err := os.WriteFile(path, []byte(output), 0o644); err != nil {
+	if err := paths.WriteAtomic(path, []byte(output), 0o644); err != nil {
 		return fmt.Errorf("write guidance %s: %w", path, err)
 	}
 	return nil

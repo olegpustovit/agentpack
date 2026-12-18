@@ -1208,7 +1208,6 @@ func TestRustWorkerSelectedEnvironmentGoParity(t *testing.T) {
 	}
 	home := os.Getenv("AGENTPACK_HOME")
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
-	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	t.Setenv("AGENTPACK_TEST_ACP", "")
 	seedWorkerCancellation(t, home)
 	seedTestAdapters(t, home)
@@ -1219,13 +1218,30 @@ func TestRustWorkerSelectedEnvironmentGoParity(t *testing.T) {
 	if err := manifest.WriteStub(project, "fixture", "1.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	writeACPFile(t, filepath.Join(source, "SKILL.md"), "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n")
+	writeACPFile(t, filepath.Join(project, ".agents", "AGENTS.md"), "Authored worker guidance.\n")
+	writeACPFile(t, filepath.Join(project, ".agents", "hooks", "hooks.json"), `{"hooks":{"SessionEnd":[{"hooks":[{"type":"command","command":"printf authored"}]}]}}`)
+	writeACPFile(t, filepath.Join(source, "skills", "fixture", "SKILL.md"), "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n")
+	writeACPFile(t, filepath.Join(source, ".claude-plugin", "plugin.json"), `{"name":"fixture"}`)
+	writeACPFile(t, filepath.Join(source, ".cursor-plugin", "plugin.json"), `{"name":"fixture","hooks":"cursor-hooks.json","mcpServers":"definitions/mcp.json"}`)
+	writeACPFile(t, filepath.Join(source, "hooks", "hooks.json"), `{"hooks":{"PreToolUse":[{"matcher":"Read","parallel":false,"hooks":[{"type":"command","command":"printf fixture","timeout":8,"async":true}]}]}}`)
+	writeACPFile(t, filepath.Join(source, "cursor-hooks.json"), `{"version":1,"hooks":{"beforeReadFile":[{"command":"printf cursor","timeout":3,"matcher":"*.md"}]}}`)
+	const service = "http://127.0.0.1:17901/mcp"
+	writeACPFile(t, filepath.Join(source, "definitions", "mcp.json"), `{"mcpServers":{"available":{"url":"`+service+`","type":"sse"},"unavailable":{"url":"`+service+`"}}}`)
+	const index = `{"credentials":[{"id":"fixture-login","match":"` + service + `","label":"Fixture MCP login","kind":"header"}]}`
+	const logins = `{"available":{"module":"local/fixture","url":"` + service + `","credential":"fixture-login"},"unavailable":{"module":"local/fixture","url":"` + service + `","credential":"missing-fixture-login"}}`
+	loginPath, err := paths.ProjectMCPPluginLoginsPath(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeACPFile(t, loginPath, logins)
+	indexPath := filepath.Join(home, "mcp-credentials.json")
+	writeACPFile(t, indexPath, index)
 	key, rev, _, content, err := cache.CopyPackageDirToCache(source, "fixture:wp06")
 	if err != nil {
 		t.Fatal(err)
 	}
 	lock := lockfile.EmptyForProject(project)
-	lock.Packages = []lockfile.Package{{Module: "local/fixture", Kind: lockfile.PackageSkill, Owner: "path", Repo: "fixture", URL: cache.FileURL(source), Commit: rev, CacheKey: key, ContentHash: content}}
+	lock.Packages = []lockfile.Package{{Module: "local/fixture", Kind: lockfile.PackagePlugin, Owner: "path", Repo: "fixture", URL: cache.FileURL(source), Commit: rev, CacheKey: key, ContentHash: content}}
 	b, err := lock.SaveBytes(project)
 	if err != nil {
 		t.Fatal(err)
@@ -1234,8 +1250,9 @@ func TestRustWorkerSelectedEnvironmentGoParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	want, items, err := packSync.SelectedEnvironment(project, project, "default", harness.Claude)
-	if err != nil || len(items) == 0 {
-		t.Fatalf("select Go environment: %v", err)
+	wantItems := []string{"MCP available", "MCP available connected", "MCP unavailable", "skill fixture"}
+	if err != nil || !reflect.DeepEqual(items, wantItems) {
+		t.Fatalf("select Go environment: items %v, want %v, error %v", items, wantItems, err)
 	}
 	fake := filepath.Join(root, "node")
 	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -1263,6 +1280,13 @@ done
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(paths.LockPath(project), empty, 0600); err != nil {
+		t.Fatal(err)
+	}
+	wantAfter, afterItems, err := packSync.SelectedEnvironment(project, project, "default", harness.Claude)
+	if err != nil || len(afterItems) != 0 {
+		t.Fatalf("select authored environment after removing pack: %v, %v", afterItems, err)
+	}
 	if goParityFixtureDir(t) != "" {
 		if err := os.WriteFile(paths.LockPath(project), b, 0600); err != nil {
 			t.Fatal(err)
@@ -1270,9 +1294,10 @@ done
 		recordFrozenInputs(t, project, home, map[string]string{key: source}, nil)
 		adapters := captureStagingReplayTree(t, filepath.Join(home, "adapters"), "home/adapters", strings.NewReplacer())
 		recordGoParity(t, "adapters.json", adapters)
-		recordGoParity(t, "launch.json", []any{map[string]any{"adapter": adapter, "empty_lock": string(empty), "digest": want, "items": items}})
+		recordGoParity(t, "launch.json", []any{map[string]any{"adapter": adapter, "empty_lock": string(empty), "digest": want, "items": items, "mcp_index": json.RawMessage(index), "mcp_logins": json.RawMessage(logins)}})
 	}
 	startManagedRust(t, binary, home)
+	writeACPFile(t, indexPath, index)
 	for _, tc := range []struct{ name, host string }{{"Go", ""}, {"Rust", binary}} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := os.WriteFile(paths.LockPath(project), b, 0600); err != nil {
@@ -1323,7 +1348,7 @@ done
 				time.Sleep(time.Millisecond * 10)
 			}
 			if env.Stamp == "" || env.Digest != want || !reflect.DeepEqual(env.Items, items) {
-				t.Fatal("selected environment differs from Go")
+				t.Fatalf("selected environment digest and items = %s %v, want %s %v", env.Digest, env.Items, want, items)
 			}
 			if err := os.WriteFile(paths.LockPath(project), empty, 0600); err != nil {
 				t.Fatal(err)
@@ -1337,7 +1362,7 @@ done
 			}
 			var after network.Environment
 			data, err := os.ReadFile(path)
-			if err != nil || json.Unmarshal(data, &after) != nil || after.Stamp == "" || after.Stamp == env.Stamp || after.Digest != fmt.Sprintf("%x", sha256.Sum256(nil)) || len(after.Items) != 0 {
+			if err != nil || json.Unmarshal(data, &after) != nil || after.Stamp == "" || after.Stamp == env.Stamp || after.Digest != wantAfter || len(after.Items) != 0 {
 				t.Fatal("removed skill still in selected environment")
 			}
 			_, history := conversationCall(t, rec, "GET", "/conversation", nil)

@@ -1,4 +1,40 @@
-use super::{ApBuf, PLAN_LIMIT, input_bytes};
+use super::{ApBuf, PLAN_LIMIT, PLAN_TAG, input_bytes};
+
+pub(super) fn rule(input: &[ApBuf], output: &mut Vec<u8>) -> Option<()> {
+    let [always, description, globs, body] = input else { return None };
+    let always = match unsafe { input_bytes(always) } {
+        b"1" => true,
+        b"0" => false,
+        _ => return None,
+    };
+    let [description, globs, body] = [description, globs, body].map(|arg| unsafe { input_bytes(arg) });
+    if [description, globs, body].iter().map(|field| field.len()).sum::<usize>() > 16 * 1024 * 1024
+        || [description, globs].iter().any(|field| field.contains(&b'\n') || field.contains(&0))
+    {
+        return None;
+    }
+    output.extend_from_slice(PLAN_TAG);
+    output.extend_from_slice(b"---\ndescription: ");
+    output.extend_from_slice(if description.is_empty() { b"\"\"" } else { description });
+    let trigger: &[u8] = match (always, globs.is_empty(), description.is_empty()) {
+        (true, _, _) => b"always_on",
+        (_, false, _) => b"glob",
+        (_, _, false) => b"model_decision",
+        _ => b"manual",
+    };
+    output.extend_from_slice(b"\ntrigger: ");
+    output.extend_from_slice(trigger);
+    if trigger == b"glob" {
+        output.extend_from_slice(b"\nglobs: ");
+        output.extend_from_slice(globs);
+    }
+    output.extend_from_slice(b"\n---\n\n");
+    output.extend_from_slice(std::str::from_utf8(body).ok()?.trim_start_matches('\n').as_bytes());
+    if !output.ends_with(b"\n") {
+        output.push(b'\n');
+    }
+    Some(())
+}
 
 pub(super) fn hook(input: &[ApBuf], output: &mut Vec<u8>) -> Option<()> {
     let [executable, event, assets] = input else { return None };

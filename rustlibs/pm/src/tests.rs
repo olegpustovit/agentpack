@@ -77,6 +77,32 @@ fn buf(bytes: &[u8]) -> ApBuf {
     }
 }
 
+#[test]
+fn marketplace_preparation_requires_opt_in() {
+    let root = Temp::new();
+    fs::create_dir(root.0.join(".claude-plugin")).unwrap();
+    fs::write(root.0.join(".claude-plugin/marketplace.json"), b"{}").unwrap();
+    let handle = Handle::new();
+    let path = root.0.as_os_str().as_encoded_bytes();
+    let mode = b"materialize-marketplace";
+    let prepare = [buf(path), buf(b""), buf(mode)];
+    let normalize = [buf(path), buf(mode)];
+    for (op, inputs) in [
+        (OP_PM_PREPARE_PROJECT_TREE, prepare.as_slice()),
+        (OP_PM_NORMALIZE_TREE, normalize.as_slice()),
+    ] {
+        for (count, expected) in [
+            (inputs.len() - 1, ERR_UNSUPPORTED),
+            (inputs.len(), ERR_NEEDS_MARKETPLACE),
+        ] {
+            let mut out = buf(b"");
+            let status = unsafe { ap_pm_call(handle.0, op, inputs.as_ptr(), count, &mut out, 1) };
+            assert_eq!(status, expected, "op {op}, {count} inputs");
+            assert!(out.ptr.is_null());
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn digest_of_normalized_plugin_is_pinned() {
@@ -102,7 +128,7 @@ fn digest_of_normalized_plugin_is_pinned() {
 
 #[cfg(unix)]
 #[test]
-fn prepare_defers_linked_vendor_directories_before_writing() {
+fn prepare_normalizes_contained_vendor_directories() {
     let root = Temp::new();
     let manifest = root.0.join(".claude-plugin/plugin.json");
     fs::create_dir(manifest.parent().unwrap()).unwrap();
@@ -110,12 +136,35 @@ fn prepare_defers_linked_vendor_directories_before_writing() {
     fs::create_dir(root.0.join("vendor")).unwrap();
     std::os::unix::fs::symlink("vendor", root.0.join(".cursor-plugin")).unwrap();
     fs::write(root.0.join(".mcp.json"), b"{}").unwrap();
+    std::os::unix::fs::symlink("vendor/mcp-copy.json", root.0.join("mcp.json")).unwrap();
+    let prepared = prepare_tree(&root.0, b"").unwrap();
+    assert_eq!(prepared.digest.as_slice(), Handle::new().digest(&root.0));
+    assert!(root.0.join("vendor/plugin.json").is_file());
+    assert_eq!(
+        fs::read(root.0.join("vendor/mcp-copy.json")).unwrap(),
+        b"{}"
+    );
+    assert!(root.0.join(".cursor-plugin").is_symlink());
+
+    fs::remove_file(root.0.join(".claude-plugin/plugin.json")).unwrap();
+    std::os::unix::fs::symlink(
+        "../vendor/claude.json",
+        root.0.join(".claude-plugin/plugin.json"),
+    )
+    .unwrap();
+    prepare_tree(&root.0, b"").unwrap();
+    assert!(root.0.join("vendor/claude.json").is_file());
+
+    let outside = Temp::new();
+    fs::remove_file(root.0.join(".cursor-plugin")).unwrap();
+    std::os::unix::fs::symlink(&outside.0, root.0.join(".cursor-plugin")).unwrap();
     let before = Handle::new().digest(&root.0);
     assert!(matches!(
         prepare_tree(&root.0, b""),
         Err(PrepareTreeError::Unsupported)
     ));
     assert_eq!(Handle::new().digest(&root.0), before);
+    assert!(!outside.0.join("plugin.json").exists());
 }
 
 #[cfg(unix)]

@@ -109,20 +109,34 @@ impl PackRecord {
 }
 
 impl OverlayScratch {
-    pub(crate) fn wire(&mut self, packages: &[u8], disabled: &[u8]) -> Option<Vec<u8>> {
+    pub(crate) fn wire(
+        &mut self,
+        packages: &[u8],
+        disabled: &[u8],
+        sized: bool,
+    ) -> Option<Vec<u8>> {
+        use crate::resolve::take_field;
         self.records.clear();
         self.roots.clear();
         self.disabled.clear();
-        if !packages.is_empty() {
+        if sized {
+            let mut input = packages;
+            while let Some((&kind, remaining)) = input.split_first() {
+                input = remaining;
+                let mut fields = [&b""[..]; 5];
+                for field in &mut fields {
+                    *field = take_field(&mut input)?;
+                }
+                self.record(packages, kind, fields)?;
+            }
+            let mut input = disabled;
+            while !input.is_empty() {
+                self.disabled.push(range(disabled, take_field(&mut input)?));
+            }
+        } else if !packages.is_empty() {
             let mut fields = packages.strip_suffix(b"\0")?.split(|&byte| byte == 0);
             while let Some(first) = fields.next() {
                 let (&kind, key) = first.split_first()?;
-                let kind = match kind {
-                    b'p' => OverlayPackageKind::Plugin,
-                    b's' => OverlayPackageKind::Skill,
-                    b'o' => OverlayPackageKind::Other,
-                    _ => return None,
-                };
                 let fields = [
                     key,
                     fields.next()?,
@@ -130,21 +144,10 @@ impl OverlayScratch {
                     fields.next()?,
                     fields.next()?,
                 ];
-                let [key, owner, repo, commit, _] = fields;
-                if kind == OverlayPackageKind::Plugin
-                    && [key, owner, repo, commit]
-                        .iter()
-                        .all(|field| !field.is_empty())
-                {
-                    self.roots.push(self.records.len());
-                }
-                self.records.push(PackRecord {
-                    kind,
-                    fields: fields.map(|slice| range(packages, slice)),
-                });
+                self.record(packages, kind, fields)?;
             }
         }
-        if !disabled.is_empty() {
+        if !sized && !disabled.is_empty() {
             self.disabled.extend(
                 disabled
                     .strip_suffix(b"\0")?
@@ -179,6 +182,28 @@ impl OverlayScratch {
             )
         }));
         Some(output)
+    }
+
+    fn record(&mut self, packages: &[u8], kind: u8, fields: [&[u8]; 5]) -> Option<()> {
+        let kind = match kind {
+            b'p' => OverlayPackageKind::Plugin,
+            b's' => OverlayPackageKind::Skill,
+            b'o' => OverlayPackageKind::Other,
+            _ => return None,
+        };
+        let [key, owner, repo, commit, _] = fields;
+        if kind == OverlayPackageKind::Plugin
+            && [key, owner, repo, commit]
+                .iter()
+                .all(|field| !field.is_empty())
+        {
+            self.roots.push(self.records.len());
+        }
+        self.records.push(PackRecord {
+            kind,
+            fields: fields.map(|slice| range(packages, slice)),
+        });
+        Some(())
     }
 }
 
@@ -243,19 +268,29 @@ mod tests {
             "sdifferent\0owner\0repo\0other-pin\0tree/skill\0",
         );
         assert_eq!(
-            OverlayScratch::default().wire(records.as_bytes(), b"plugin\x001234567890123456\0"),
+            OverlayScratch::default().wire(
+                records.as_bytes(),
+                b"plugin\x001234567890123456\0",
+                false
+            ),
             Some(vec![1, 6, 0, 0])
         );
         assert_eq!(
-            OverlayScratch::default().wire(b"sk\0\xff\0r\0c\0\0", b""),
+            OverlayScratch::default().wire(b"sk\0\xff\0r\0c\0\0", b"", false),
             Some(vec![0])
         );
-        assert_eq!(OverlayScratch::default().wire(b"skey\0owner\0", b""), None);
         assert_eq!(
-            OverlayScratch::default().wire(b"?key\0owner\0r\0c\0\0", b""),
+            OverlayScratch::default().wire(b"skey\0owner\0", b"", false),
             None
         );
-        assert_eq!(OverlayScratch::default().wire(b"", b"unterminated"), None);
+        assert_eq!(
+            OverlayScratch::default().wire(b"?key\0owner\0r\0c\0\0", b"", false),
+            None
+        );
+        assert_eq!(
+            OverlayScratch::default().wire(b"", b"unterminated", false),
+            None
+        );
     }
 
     #[test]
