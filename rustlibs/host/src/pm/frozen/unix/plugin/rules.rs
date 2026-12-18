@@ -1,4 +1,4 @@
-use super::super::{io_error, required_document, stage_member, unsupported, write_rendered, Error};
+use super::super::{io_error, required_document, stage_member, unsupported, write_rendered, Error, Handle};
 use crate::launch::staging::rule::{markdown_stem, Rule};
 use serde_json::{json, Value};
 use std::{
@@ -14,7 +14,7 @@ pub(in crate::pm::frozen::unix) struct Guidance {
 }
 
 impl Guidance {
-    fn add(&mut self, rule: &Rule<'_>) {
+    pub(in crate::pm::frozen::unix) fn add(&mut self, rule: &Rule<'_>) {
         use std::fmt::Write;
         if !rule.always || !self.seen.insert(rule.name.clone()) {
             return;
@@ -27,8 +27,38 @@ impl Guidance {
         write!(&mut self.sections, "{}\n\n", rule.body.trim()).unwrap();
     }
 
-    pub(in crate::pm::frozen::unix) fn write(
-        self,
+    fn text(&self) -> String {
+        let header = "# Agentpack-injected guidance\n\n_The following rules were declared with \x60alwaysApply: true\x60 in one or more pinned plugins. They are injected into every supported harness for consistency._\n\n";
+        header.to_owned() + &self.sections
+    }
+
+    pub(in crate::pm::frozen::unix) fn write_markdown(
+        &self,
+        root: &Path,
+        source: Option<&[u8]>,
+    ) -> Result<(), Error> {
+        if self.sections.is_empty() {
+            return Ok(());
+        }
+        let existing = std::str::from_utf8(source.unwrap_or_default())
+            .map_err(|_| unsupported("authored guidance encoding"))?;
+        fs::create_dir_all(root).map_err(|error| io_error(root, error))?;
+        write_rendered(
+            &root.join("AGENTS.md"),
+            crate::launch::staging::render_guidance(existing, &self.text()),
+        )
+    }
+
+    pub(in crate::pm::frozen::unix) fn write_input(&self, root: &Path) -> Result<(), Error> {
+        if self.sections.is_empty() {
+            return Ok(());
+        }
+        fs::create_dir_all(root).map_err(|error| io_error(root, error))?;
+        write_rendered(&root.join(crate::launch::staging::GUIDANCE_INPUT), self.text())
+    }
+
+    pub(in crate::pm::frozen::unix) fn write_claude(
+        &self,
         stage: &Path,
         published: &Path,
     ) -> Result<(), Error> {
@@ -69,9 +99,8 @@ impl Guidance {
             .ok_or_else(|| rejected("invalid Claude SessionStart hook groups"))?;
         sessions.retain(|group| !group.to_string().contains(" hook-exec inject-guidance "));
         sessions.push(json!({"hooks":[{"type":"command","command":command}]}));
-        let header = "# Agentpack-injected guidance\n\n_The following rules were declared with \x60alwaysApply: true\x60 in one or more pinned plugins. They are injected into every supported harness for consistency._\n\n";
         for (path, text) in [
-            (stage.join(file), header.to_owned() + &self.sections),
+            (stage.join(file), self.text()),
             (
                 hooks,
                 crate::pm::go_json_escapes(&serde_json::to_string_pretty(&root).unwrap()),
@@ -93,12 +122,13 @@ pub(in crate::pm::frozen::unix) struct Projection {
 
 pub(in crate::pm::frozen::unix) fn project_rule(
     source: &Path,
+    stem: &str,
     text: &str,
     target: &str,
     names: &mut BTreeSet<String>,
     guidance: Option<&mut Guidance>,
-) -> Option<Projection> {
-    let stem = markdown_stem(source.file_name()?.to_str()?)?;
+    agy: &mut Option<Handle>,
+) -> Result<Projection, Error> {
     let rule = Rule::parse(text, stem);
     if let Some(guidance) = guidance {
         guidance.add(&rule);
@@ -109,14 +139,23 @@ pub(in crate::pm::frozen::unix) fn project_rule(
         } else {
             source.iter().skip(1).collect()
         };
-        let path = if target == "agy" {
-            path.with_extension("md")
+        let (path, rendered) = if target == "agy" {
+            if agy.is_none() {
+                *agy = Some(crate::libraries::load_pinned("harness_agy")?.allocate()?);
+            }
+            let rendered = crate::launch::agy::render_rule(agy.as_mut().unwrap(), &rule)?;
+            let path = if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("mdc")) {
+                path.with_extension("md")
+            } else {
+                path
+            };
+            (path, rendered)
         } else {
-            path
+            (path, rule.native())
         };
-        return Some(Projection {
+        return Ok(Projection {
             path,
-            rendered: rule.native(target),
+            rendered,
             loses_scope: false,
         });
     }
@@ -129,7 +168,7 @@ pub(in crate::pm::frozen::unix) fn project_rule(
             suffix += 1;
         }
     }
-    Some(Projection {
+    Ok(Projection {
         path: Path::new("skills").join(&folder).join("SKILL.md"),
         rendered: rule.skill((folder != stem).then_some(&folder)),
         loses_scope: !rule.globs.is_empty(),
@@ -142,6 +181,7 @@ pub(super) fn project(
     module: &str,
     target: &str,
     files: &[&Path],
+    raw_files: &BTreeSet<PathBuf>,
     skills: &BTreeSet<String>,
     mut guidance: Option<&mut Guidance>,
 ) -> Result<usize, Error> {
@@ -154,15 +194,16 @@ pub(super) fn project(
     let mut names = skills.clone();
     let native = matches!(target, "agy" | "cursor" | "omp");
     let raw = !matches!(target, "codex" | "opencode");
+    let mut agy = None;
     for &source in files {
-        let direct = source.starts_with("rules");
+        let direct = raw_files.contains(source);
         let filename = source.file_name().unwrap().to_str().unwrap();
-        let parsed = if markdown_stem(filename).is_some() {
+        let parsed = if let Some(stem) = markdown_stem(filename) {
             let data = required_document(&snapshot.join(source))?;
             let text = std::str::from_utf8(&data)
                 .map_err(|_| unsupported(format!("rule encoding in {filename} for {module}")))?;
             let result =
-                project_rule(source, text, target, &mut names, guidance.as_deref_mut()).unwrap();
+                project_rule(source, stem, text, target, &mut names, guidance.as_deref_mut(), &mut agy)?;
             members.insert(if native {
                 result.path.clone()
             } else {

@@ -1,3 +1,4 @@
+pub(super) mod files;
 mod extras;
 pub(crate) mod named;
 pub(super) mod rules;
@@ -10,7 +11,8 @@ use serde_json::{Map, Value};
 use std::{
     collections::BTreeSet,
     fs,
-    os::unix::fs::PermissionsExt,
+    io,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -37,12 +39,13 @@ pub(super) fn stage(
     default_hooks: bool,
     guidance: &mut rules::Guidance,
 ) -> Result<usize, Error> {
-    let files = list_files(pm, snapshot)?;
+    let (files, raw_rules) = files::stage_overlay(pm, snapshot, module, true)?;
     let mut members = BTreeSet::new();
     let mut artifacts = Vec::new();
     let mut named_files = Vec::new();
     let mut skills = BTreeSet::new();
     let mut rule_files = Vec::new();
+    let mut support = Vec::new();
     for path in &files {
         let relative = path.to_str().unwrap();
         if MANIFESTS.contains(&relative) {
@@ -63,16 +66,13 @@ pub(super) fn stage(
             (".claude" | ".cursor" | ".opencode" | ".agents" | ".grok" | ".omp", Some("rules"))
                 if parts.next().is_some() => rule_files.push(path.as_path()),
             (
-                "core" | "examples" | "utils" | "matchers"
-                | "assets" | "scripts" | "tools" | "prompts" | "extensions",
+                category @ ("core" | "examples" | "utils" | "matchers"
+                | "assets" | "scripts" | "tools"),
                 Some(_),
-            ) if matches!(layout, Layout::Mode | Layout::Target("codex" | "opencode" | "agy" | "grok" | "omp")) => {
-                return Err(unsupported(format!("target-specific plugin component {relative} in {module}")));
-            }
+            ) => support.push((category, path.as_path())),
             ("commands" | "agents", Some(_)) => named_files.push(path),
             (
-                "skills" | "core" | "examples" | "utils"
-                | "matchers",
+                "skills",
                 Some(member),
             ) => {
                 members.insert(PathBuf::from(first).join(member));
@@ -82,6 +82,7 @@ pub(super) fn stage(
                 }
             }
             (".mcp.json" | "mcp.json", None) if code_mcp => (),
+            (".lsp.json", None) if code_mcp => (),
             ("hooks.json", None) if default_hooks && snapshot.join(".codex-plugin/plugin.json").is_file() => (),
             ("hooks", Some(_))
             | ("hooks.json" | ".mcp.json" | "mcp.json" | ".lsp.json", None)
@@ -103,13 +104,39 @@ pub(super) fn stage(
             render_markdown_file(target, &path, &path, folder)?;
         }
     }
+    let render_support = |target: &str, output: &Path| -> Result<(), Error> {
+        for &(category, relative) in &support {
+            if raw_support(target, category) {
+                let source = snapshot.join(relative);
+                let info = source.symlink_metadata().map_err(|error| io_error(&source, error))?;
+                if !info.is_file() {
+                    continue;
+                }
+                let path = output.join(relative);
+                let parent = path.parent().unwrap();
+                fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+                let mut input = fs::File::open(&source).map_err(|error| io_error(&source, error))?;
+                let mut file = fs::OpenOptions::new().write(true).create_new(true)
+                    .mode(0o644 | info.permissions().mode() & 0o111)
+                    .open(&path).map_err(|error| io_error(&path, error))?;
+                io::copy(&mut input, &mut file).map_err(|error| io_error(&path, error))?;
+            }
+        }
+        Ok(())
+    };
     let rule_skills = match layout {
-        Layout::Target(target) => rules::project(snapshot, output, module, target, &rule_files, &skills, (target == "claude").then_some(&mut *guidance))?,
+        Layout::Target(target) => {
+            render_support(target, output)?;
+            rules::project(snapshot, output, module, target, &rule_files, &raw_rules, &skills, Some(guidance))?
+        }
         Layout::Mode => {
-            use crate::launch::staging::{MODE_ARTIFACTS, TARGETS};
+            use crate::launch::{registry::HARNESSES, staging::MODE_ARTIFACTS};
             let mut count = 0;
-            for (target, _) in TARGETS {
-                let rules = rules::project(snapshot, &output.join(MODE_ARTIFACTS).join(target), module, target, &rule_files, &skills, (target == "claude").then_some(&mut *guidance))?;
+            for harness in &HARNESSES {
+                let target = harness.target();
+                let output = output.join(MODE_ARTIFACTS).join(target);
+                render_support(target, &output)?;
+                let rules = rules::project(snapshot, &output, module, target, &rule_files, &raw_rules, &skills, (target == "claude").then_some(&mut *guidance))?;
                 count = count.max(rules);
             }
             count
@@ -131,7 +158,7 @@ pub(super) fn stage(
             if !named_files.is_empty() {
                 let projected = tempfile::tempdir_in(snapshot.parent().unwrap())
                     .map_err(|error| io_error(snapshot, error))?;
-                project_named(snapshot, projected.path(), named_files, target, codex.as_mut())?;
+                project_named(snapshot, projected.path(), named_files, target, codex.as_mut(), skills.clone())?;
                 let members: BTreeSet<PathBuf> = list_files(pm, projected.path())?
                     .into_iter()
                     .map(|path| path.components().take(2).collect())
@@ -143,6 +170,17 @@ pub(super) fn stage(
         }
     }
     Ok(skills.len() + rule_skills)
+}
+
+fn raw_support(target: &str, category: &str) -> bool {
+    let claude = matches!(category, "core" | "examples" | "utils" | "matchers");
+    let cursor = matches!(category, "assets" | "scripts");
+    match target {
+        "claude" | "grok" => claude,
+        "cursor" => cursor,
+        "omp" => claude || cursor || category == "tools",
+        _ => false,
+    }
 }
 
 pub(crate) fn stage_named(
@@ -158,7 +196,13 @@ pub(crate) fn stage_named(
         render_markdown_file(target, &overlay.join(path), &output.join(path), folder)
             .map_err(super::super::launch_error)?;
     }
-    project_named(overlay, output, named, target, codex).map_err(super::super::launch_error)
+    let reserved = match fs::read_dir(output.join("skills")) {
+        Ok(entries) => entries.map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
+            .collect::<Result<_, _>>().map_err(|error| error.to_string())?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => BTreeSet::new(),
+        Err(error) => return Err(error.to_string()),
+    };
+    project_named(overlay, output, named, target, codex, reserved).map_err(super::super::launch_error)
 }
 
 fn project_named<'a>(
@@ -167,6 +211,7 @@ fn project_named<'a>(
     paths: impl IntoIterator<Item = &'a PathBuf>,
     target: &str,
     mut codex: Option<&mut Handle>,
+    mut reserved_skills: BTreeSet<String>,
 ) -> Result<(), Error> {
     let mut flattened = BTreeSet::new();
     let mut written_agents = BTreeSet::new();
@@ -178,7 +223,7 @@ fn project_named<'a>(
             let metadata = input.symlink_metadata().map_err(|error| io_error(&input, error))?;
             let executable = metadata.permissions().mode() & 0o111 != 0;
             let bytes = required_document(&input)?;
-            let artifacts = named::render(target, path, &bytes, executable, true, codex.as_deref_mut())
+            let artifacts = named::render(target, path, &bytes, executable, true, codex.as_deref_mut(), Some(&mut reserved_skills))
                 .map_err(unsupported)?;
             for mut file in artifacts.files {
                 if component == "agents" && file.path.starts_with("agents") && file.path.file_name() == path.file_name() {
@@ -227,7 +272,9 @@ pub(super) fn check_manifest_fields(path: &Path, relative: &str, module: &str, m
     let fields = serde_json::from_slice::<Map<String, Value>>(&required_document(path)?)
         .map_err(|_| unsupported(format!("plugin manifest {relative} in {module}")))?;
     for field in fields.keys() {
-        if mode_mcp && field == "mcpServers" || native_hooks && field == "hooks"
+        if files::COMPONENTS.contains(&field.as_str())
+            || mode_mcp && matches!(field.as_str(), "mcpServers" | "lspServers")
+            || native_hooks && field == "hooks"
         {
             continue;
         }

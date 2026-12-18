@@ -11,23 +11,7 @@ pub(crate) struct Rule<'a> {
 
 impl<'a> Rule<'a> {
     pub(crate) fn parse(text: &'a str, stem: &str) -> Self {
-        let text = text.trim_start_matches('\u{feff}');
-        let mut fields = Map::new();
-        let mut body = text;
-        if let Some(after) = text
-            .strip_prefix("---\n")
-            .or_else(|| text.strip_prefix("---\r\n"))
-        {
-            let mut offset = 0;
-            for line in after.split_inclusive('\n') {
-                if line.trim_end_matches(['\r', '\n']) == "---" {
-                    fields = frontmatter(&after[..offset]);
-                    body = after[offset + line.len()..].trim_start_matches('\n');
-                    break;
-                }
-                offset += line.len();
-            }
-        }
+        let (mut fields, body) = split_frontmatter(text);
         let scalar = |key| match fields.get(key) {
             Some(Value::String(value)) => value.clone(),
             Some(value @ (Value::Bool(_) | Value::Number(_))) => value.to_string(),
@@ -101,33 +85,20 @@ impl<'a> Rule<'a> {
         self.finish(output)
     }
 
-    pub(crate) fn native(&self, target: &str) -> String {
+    pub(crate) fn native(&self) -> String {
         let mut output = format!("---\ndescription: {}\n", scalar(&self.description));
-        if target == "agy" {
-            if self.always {
-                output.push_str("trigger: always_on\n");
-            } else if self.globs.is_empty() {
-                output.push_str("trigger: model_decision\n");
-            } else {
-                output.push_str(&format!(
-                    "trigger: glob\nglobs: {}\n",
-                    scalar(&self.globs.join(","))
-                ));
-            }
-        } else {
-            match self.globs.as_slice() {
-                [] => (),
-                [glob] => output.push_str(&format!("globs: {}\n", scalar(glob))),
-                globs => {
-                    output.push_str("globs:\n");
-                    for glob in globs {
-                        output.push_str(&format!("- {}\n", scalar(glob)));
-                    }
+        match self.globs.as_slice() {
+            [] => (),
+            [glob] => output.push_str(&format!("globs: {}\n", scalar(glob))),
+            globs => {
+                output.push_str("globs:\n");
+                for glob in globs {
+                    output.push_str(&format!("- {}\n", scalar(glob)));
                 }
             }
-            if self.always {
-                output.push_str("alwaysApply: true\n");
-            }
+        }
+        if self.always {
+            output.push_str("alwaysApply: true\n");
         }
         output.push_str("---\n\n");
         self.finish(output)
@@ -140,6 +111,26 @@ impl<'a> Rule<'a> {
         }
         output
     }
+}
+
+pub(crate) fn split_frontmatter(text: &str) -> (Map<String, Value>, &str) {
+    let text = text.trim_start_matches('\u{feff}');
+    if let Some(after) = text
+        .strip_prefix("---\n")
+        .or_else(|| text.strip_prefix("---\r\n"))
+    {
+        let mut offset = 0;
+        for line in after.split_inclusive('\n') {
+            if line.trim_end_matches(['\r', '\n']) == "---" {
+                return (
+                    frontmatter(&after[..offset]),
+                    after[offset + line.len()..].trim_start_matches('\n'),
+                );
+            }
+            offset += line.len();
+        }
+    }
+    (Map::new(), text)
 }
 
 fn frontmatter(header: &str) -> Map<String, Value> {
@@ -199,7 +190,7 @@ fn frontmatter(header: &str) -> Map<String, Value> {
     fields
 }
 
-fn scalar(value: &str) -> String {
+pub(crate) fn scalar(value: &str) -> String {
     // The Go renderer uses double quotes when a string has YAML syntax or a scalar type.
     let plain = !value.is_empty()
         && value.trim() == value

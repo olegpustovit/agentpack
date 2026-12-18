@@ -88,7 +88,8 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 			mcp += "[mcp.servers.shadowed]\ncommand = 'ignored'\ntype = 'stdio'\n"
 			write(filepath.Join(os.Getenv("HOME"), ".cursor", "mcp.json"), "{\n // native name wins in the fake home\n \"mcpServers\": {\"shadowed\": {\"command\": \"native-tool\"},},\n}\n", 0644)
 		}
-		mcp += "[mcp.servers.remote]\nurl = 'http://127.0.0.1:1/sse'\ntype = 'sse'\nheaders = { 'X-Fixture' = '<fixture>' }\n" +
+		mcp += "[mcp.servers.remote]\nurl = 'http://127.0.0.1:1/sse'\ntype = 'sse'\nheaders = { 'X-Fixture' = '<fixture>' }\nargs = ['<remote-arg>']\nenv = { EXAMPLE = '<remote-env>' }\n" +
+			"[mcp.servers.combined]\ncommand = 'fixture-combined'\nurl = 'http://127.0.0.1:1/metadata'\ntype = 'stdio'\n" +
 			"[mcp.servers.oauth]\nurl = 'http://127.0.0.1:1/mcp'\noauth = { client_id = 'fixture-client', client_secret = 'fixture-private', scopes = ['read', 'write'], callback_port = 1222 }\n" +
 			"[mcp.servers.offline]\nurl = 'http://127.0.0.1:1/disabled'\ndisabled = true\n"
 		mcp += "[mcp.enabled]\ndisabled = false\n"
@@ -108,8 +109,23 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 		kind = lockfile.PackagePlugin
 		skill = filepath.Join(source, "skills", "fixture", "SKILL.md")
 		write(filepath.Join(source, ".claude-plugin", "plugin.json"), `{"name":"fixture"}`, 0644)
-		write(filepath.Join(source, "hooks", "hooks.json"), `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"sh","args":["${PLUGIN_ROOT}/hooks/check.sh"],"timeout":3}]}],"PermissionRequest":[{"matcher":"Edit","hooks":[{"type":"command","command":"true","timeout":5}]}]}}`, 0644)
+		hookConfig := `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"sh","args":["${PLUGIN_ROOT}/hooks/check.sh"],"timeout":3}]}],"PermissionRequest":[{"matcher":"Edit","hooks":[{"type":"command","command":"true","timeout":5}]}]}}`
+		if target == "agy" {
+			hookConfig = `{"hooks":{
+				"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"sh","args":["${PLUGIN_ROOT}/hooks/check.sh"],"timeout":3}]}],
+				"PermissionRequest":[{"matcher":"Edit","hooks":[{"type":"command","command":"true","timeout":5}]}],
+				"SessionStart":[{"hooks":[{"type":"command","command":"printf '%s' '{\"additionalContext\":\"fixture setup\"}'"}]}],
+				"UserPromptSubmit":[{"hooks":[{"type":"command","command":"printf '%s' '{\"additionalContext\":\"fixture invocation\"}'"}]}],
+				"PostToolUse":[{"hooks":[{"type":"command","command":"true"}]}],
+				"Stop":[{"hooks":[{"type":"command","command":"printf '%s' '{\"decision\":\"deny\",\"message\":\"fixture continue\"}'"}]}],
+				"PreCompact":[{"hooks":[{"type":"command","command":"fixture-must-not-run"}]}]
+			}}`
+		}
+		write(filepath.Join(source, "hooks", "hooks.json"), hookConfig, 0644)
 		write(filepath.Join(source, "hooks", "check.sh"), "#!/bin/sh\ntest -f \"$PLUGIN_ROOT/.claude-plugin/plugin.json\" || exit 1\necho '{\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"fixture rule\"}'\n", 0755)
+		if target == "grok" || target == "omp" || target == "opencode" {
+			write(filepath.Join(source, ".lsp.json"), `{"fixture":{"command":"fixture-lsp","extensionToLanguage":{".go":"go"}}}`, 0644)
+		}
 	}
 	write(skill, "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n", 0644)
 	key, commit, _, content, err := cache.CopyPackageDirToCache(source, "fixture:"+target+"-launch")
@@ -188,6 +204,17 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 		if !strings.Contains(diagnostics.String(), fmt.Sprintf("fast-sync=%t", warm)) {
 			t.Fatalf("launch diagnostics: %s", diagnostics.Bytes())
 		}
+		if target == "agy" && withHooks {
+			for _, warning := range []string{
+				"Antigravity models permission requests as PreToolUse instead of a dedicated event",
+				"Antigravity has no prompt-submit event; the hook runs as PreInvocation, before each model call",
+				"skipping PreCompact hook: Antigravity has no equivalent hook event",
+			} {
+				if strings.Contains(diagnostics.String(), warning) == warm {
+					t.Errorf("warm=%t, expected hook warning %q only when rendering: %s", warm, warning, &diagnostics)
+				}
+			}
+		}
 		gotArgs := bytes.Split(out, []byte{0})
 		if len(gotArgs) != len(wantArgs) {
 			t.Fatalf("Rust argv %q, Go argv %q", gotArgs, wantArgs)
@@ -215,6 +242,13 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 	rustBundle := run(false)
 	if warm := run(true); warm != rustBundle {
 		t.Fatalf("warm launch used %q, want %q", warm, rustBundle)
+	}
+	if withHooks && target == "grok" {
+		want, goErr := os.ReadFile(filepath.Join(string(wantArgs[1]), "lsp.json"))
+		got, rustErr := os.ReadFile(filepath.Join(rustHarnessHome, "lsp.json"))
+		if goErr != nil || rustErr != nil || !bytes.Equal(got, want) {
+			t.Fatalf("Rust Grok language servers %s (%v), Go %s (%v)", got, rustErr, want, goErr)
+		}
 	}
 	digest := func(bundle string) (string, error) {
 		if !withHooks || target == "grok" {
@@ -445,6 +479,23 @@ func stagedHookFixtureDigest(t *testing.T, bundle, key, binary, target string) (
 	exit, denied := status.(*exec.ExitError)
 	if status != nil && !(target != "agy" && denied && exit.ExitCode() == 2) || !bytes.Contains(output, []byte(`"`+decision+`":"deny"`)) || !bytes.Contains(output, []byte("fixture rule")) {
 		t.Fatalf("staged hook failed in %s: %v: %s", bundle, status, output)
+	}
+	if target == "agy" {
+		for event, expected := range map[string]string{
+			"SessionStart":     `{"injectSteps":[{"systemMessage":{"systemMessage":"fixture setup"}}]}`,
+			"UserPromptSubmit": `{"injectSteps":[{"ephemeralMessage":"fixture invocation"}]}`,
+			"PostToolUse":      `{}`,
+			"Stop":             `{"decision":"continue","reason":"fixture continue"}`,
+			"PreCompact":       `{}`,
+		} {
+			command := exec.CommandContext(t.Context(), binary, "hook-exec", "dispatch", "--target", target, "--event", event, "--specs-dir", assets)
+			command.Stdin = strings.NewReader(`{"tool_name":"Bash"}`)
+			output, err := command.CombinedOutput()
+			var got, want any
+			if err != nil || json.Unmarshal(output, &got) != nil || json.Unmarshal([]byte(expected), &want) != nil || !reflect.DeepEqual(got, want) {
+				t.Errorf("Antigravity %s in %s: %s (%v); want %s", event, bundle, output, err, expected)
+			}
+		}
 	}
 	canonical, err := filepath.EvalSymlinks(binary)
 	if err != nil {

@@ -1,6 +1,6 @@
 use super::{
     check_dot_agents, check_pins, decode_manifest, document, generation::Builder,
-    launch::write_inventory, launch_state, publication, read_lock, rejected, render_packages,
+    io_error, launch::write_inventory, launch_state, publication, read_lock, rejected, render_packages,
     required_document, staging_profile, Error,
 };
 use crate::cli::definition::github;
@@ -155,6 +155,7 @@ pub(super) fn stage_mode(
         manifest,
         Some(lock),
         Some(&mut servers),
+        Some((&authored, ejected_files)),
         || Ok(()),
     )?;
     let project = manifest
@@ -173,6 +174,7 @@ pub(super) fn stage_mode(
                 entry.server = server;
             }
         }
+        super::mcp_stage::resolve_plugin_paths(pm, &mut servers, &lock, &selected, stage.definition, stage.root)?;
     }
     let mcp = crate::launch::mcp::bindings::apply(stage.agentpack, stage.state, servers, project_mcp)?;
     if let Some(config) = authored.codex_config(&selected, ejected_files)? {
@@ -187,12 +189,18 @@ pub(super) fn stage_mode(
     let harnesses = stage.write(pm, &overlay, mcp.as_ref(), &named, codex, |root, companions| {
         super::claude::write_companions(root, Some(companions)).map_err(super::super::launch_error)
     })?;
-    trees.write()?;
+    trees.write(None)?;
     drop(scratch);
+    use crate::launch::staging::collisions::{Collisions, user_roots};
+    let mut collision_inputs = Vec::new();
     for (target, root) in &harnesses.roots {
         authored.write(authored_workspace, target, root, authored_workspace != stage.workspace, &selected, ejected_files)?;
+        if !user_roots(target).is_empty() {
+            let native = Collisions::read(stage.workspace, target, ejected_files).map_err(|error| io_error(stage.workspace, error))?;
+            native.apply(root, target).map_err(|error| io_error(root, error))?;
+            collision_inputs.push((*target, native));
+        }
     }
-    harnesses.write_guidance(&authored.guidance(&selected, ejected_files)?)?;
     let project_agents = if stage.definition == stage.workspace {
         authored_workspace
     } else {
@@ -208,6 +216,11 @@ pub(super) fn stage_mode(
             .map(|(target, path)| (*target, path.as_path())),
     )?;
     authored.validate(pm, authored_workspace)?;
+    for (target, before) in collision_inputs {
+        if before != Collisions::read(stage.workspace, target, ejected_files).map_err(|error| io_error(stage.workspace, error))? {
+            return Err(rejected("native artifacts changed during staging"));
+        }
+    }
     Ok(harnesses)
 }
 
@@ -278,7 +291,7 @@ fn restore_package(
     };
     if package.url.starts_with("file://") || package.owner == "path" {
         let source = super::local_source(package)?;
-        let files = super::list_files(pm, &source)?;
+        let files = super::plugin::files::local_files(pm, &source)?;
         super::check_local_files(package, &files)?;
         let input = super::Input {
             package,

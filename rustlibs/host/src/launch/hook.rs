@@ -1,7 +1,7 @@
 mod dispatch;
 mod spec;
 
-use serde_json::{Value, json};
+use serde_json::{json, Map, Value};
 use spec::Spec;
 use std::{
     collections::BTreeMap,
@@ -166,7 +166,71 @@ fn has_renderer(target: &str) -> Result<(), (u8, String)> {
     }
 }
 
-fn parse_event(event: &str) -> Result<&str, (u8, String)> {
+pub(crate) fn payload_timeout(handler: &Map<String, Value>) -> Option<u64> {
+    handler
+        .get("type")
+        .and_then(Value::as_str)
+        .filter(|kind| *kind == "command")?;
+    let timeout = handler.get("timeout")?;
+    timeout.as_u64().or_else(|| {
+        let seconds = timeout.as_f64()?;
+        (seconds >= 0.0 && seconds < u64::MAX as f64 && seconds.fract() == 0.0)
+            .then_some(seconds as u64)
+    })
+}
+
+pub(crate) fn execution_handler(handler: &Map<String, Value>) -> Option<Value> {
+    let text = |name| handler.get(name).and_then(Value::as_str);
+    let (tag, mut fields, keys): (_, _, &[_]) = match text("type")? {
+        "command" => ("Command", json!({"command":text("command")?}), &[]),
+        "http" => ("Http", json!({"url":text("url")?}), &["method"]),
+        "prompt" => ("Prompt", json!({"prompt":text("prompt")?}), &["model"]),
+        "agent" => (
+            "Agent",
+            json!({"prompt":text("prompt").or_else(|| text("instruction"))?}),
+            &["agent", "model"],
+        ),
+        _ => return None,
+    };
+    for &key in keys {
+        if let Some(value) = text(key).filter(|value| !value.is_empty()) {
+            fields[key] = value.into();
+        }
+    }
+    if tag == "Command" {
+        if let Some(args) = handler
+            .get("args")
+            .and_then(Value::as_array)
+            .filter(|args| !args.is_empty())
+        {
+            if !args.iter().all(Value::is_string) {
+                return None;
+            }
+            fields["args"] = args.clone().into();
+        }
+        if let Some(timeout) = payload_timeout(handler) {
+            fields["timeout_secs"] = timeout.into();
+        }
+    } else if tag == "Http" {
+        if let Some(body) = handler.get("body").filter(|value| !value.is_null()) {
+            fields["body"] = body.clone();
+        }
+        if let Some(headers) = handler.get("headers").and_then(Value::as_object) {
+            let headers = Map::from_iter(
+                headers
+                    .iter()
+                    .filter(|(_, value)| value.is_string())
+                    .map(|(key, value)| (key.clone(), value.clone())),
+            );
+            if !headers.is_empty() {
+                fields["headers"] = headers.into();
+            }
+        }
+    }
+    Some(Value::Object(Map::from_iter([(tag.to_owned(), fields)])))
+}
+
+pub(super) fn parse_event(event: &str) -> Result<&str, (u8, String)> {
     dispatch::event_name(event).ok_or_else(|| usage(format!("unknown hook event {event:?}")))
 }
 

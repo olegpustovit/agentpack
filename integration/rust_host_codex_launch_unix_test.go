@@ -68,6 +68,7 @@ func testRustCodexLaunchGoParity(t *testing.T, mode string, withMCP bool) {
 	}
 	write(filepath.Join(native, "config.toml"), config, 0644)
 	write(filepath.Join(native, "auth.json"), `{"OPENAI_API_KEY":"fixture"}`, 0600)
+	write(filepath.Join(native, "hooks.json"), `{"SessionStart":[{"matcher":"startup","type":"command","command":"true","timeout":2,"async":true}],"PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"true"},{"type":"prompt","prompt":"Synthetic fixture"}]}]}`, 0600)
 	history := filepath.Join(native, "history.jsonl")
 	write(history, "fixture", 0600)
 	if err := os.Truncate(history, 32<<20); err != nil {
@@ -77,6 +78,8 @@ func testRustCodexLaunchGoParity(t *testing.T, mode string, withMCP bool) {
 		t.Fatal(err)
 	}
 	writeLaunchMode(t, project, mode)
+	authoredGuide := filepath.Join(project, ".agents", "AGENTS.md")
+	write(authoredGuide, "# Fixture instructions\n", 0644)
 	write(filepath.Join(project, ".agents", "commands", "project-check.md"), "---\nname: Project check\ndescription: Check project files\n---\nCheck project files.\n", 0644)
 	write(filepath.Join(project, ".agents", "agents", "project-review.md"), "---\nname: Project review\ndescription: Review project files\n---\nReview project files.\n", 0644)
 	if withMCP {
@@ -161,6 +164,16 @@ func testRustCodexLaunchGoParity(t *testing.T, mode string, withMCP bool) {
 		return home
 	}
 	rustHome := run(false)
+	authored, err := os.Stat(authoredGuide)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, home := range []string{goHome, rustHome} {
+		guide, err := os.Stat(filepath.Join(home, "AGENTS.md"))
+		if err != nil || !os.SameFile(authored, guide) {
+			t.Fatalf("%s did not retain the authored guide inode: %v", home, err)
+		}
+	}
 	for _, skill := range []string{"project-check", "project-review"} {
 		for _, home := range []string{goHome, rustHome} {
 			if _, err := os.Stat(filepath.Join(home, "skills", skill, "SKILL.md")); err != nil {
@@ -267,5 +280,45 @@ func testRustCodexLaunchGoParity(t *testing.T, mode string, withMCP bool) {
 	}
 	if mode != "default" {
 		assertRustPreflightMaterialization(t, binary, project, mode, "codex")
+	}
+	if mode == "default" && !withMCP {
+		leased, release, err := codex.LeaseHome(project, mode)
+		if err != nil || leased != rustHome {
+			t.Fatalf("Go could not lease the Rust Codex home %q: %v", leased, err)
+		}
+		t.Cleanup(func() {
+			if release != nil {
+				_ = release()
+			}
+		})
+		old := filepath.Join(filepath.Dir(rustHome), "g-4294967295")
+		if err := os.Mkdir(old, 0700); err != nil {
+			t.Fatal(err)
+		}
+		write(fake, `#!/bin/sh
+for i in 1 2 3 4 5 6 7 8 9 10; do
+    [ ! -e "$FIXTURE_RECLAIM_HOME" ] && break
+    sleep 0.1
+done
+[ ! -e "$FIXTURE_RECLAIM_HOME" ] || exit 127
+printf '%s\0' "$PWD" "$CODEX_HOME" "$@"
+`, 0700)
+		t.Setenv("FIXTURE_RECLAIM_HOME", old)
+		write(filepath.Join(native, "config.toml"), config+"\nmodel_reasoning_effort = 'high'\n", 0644)
+		updated := run(false)
+		if updated == rustHome {
+			t.Fatal("rebuild kept the previous Codex home")
+		}
+		if _, err := os.Stat(rustHome); err != nil {
+			t.Fatalf("Rust reclaimed a Codex home leased by Go: %v", err)
+		}
+		if err := release(); err != nil {
+			t.Fatal(err)
+		}
+		release = nil
+		t.Setenv("FIXTURE_RECLAIM_HOME", rustHome)
+		if warm := run(true); warm != updated {
+			t.Fatalf("reclamation changed the selected Codex home from %q to %q", updated, warm)
+		}
 	}
 }

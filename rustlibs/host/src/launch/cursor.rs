@@ -303,6 +303,8 @@ fn stage_mcp(
                 None, server.get("type").cloned(), None];
             let [args, auth, command, _, env, headers, _, url] = &mut fields;
             let code_server = if let Some(remote) = super::mcp::RemoteServer::parse(name, server)? {
+                *args = (!remote.args.is_empty()).then(|| json!(remote.args));
+                *env = (!remote.env.is_empty()).then(|| json!(remote.env));
                 *headers = (!remote.headers.is_empty()).then(|| json!(remote.headers));
                 if let Some(oauth) = &remote.oauth {
                     let scopes = oauth.scopes.as_ref().filter(|scopes| !scopes.is_empty());
@@ -330,6 +332,7 @@ fn stage_mcp(
                 *args = (!local.args.is_empty()).then(|| json!(local.args));
                 *command = Some(json!(local.command));
                 *env = (!local.env.is_empty()).then(|| json!(local.env));
+                *url = server["url"].as_str().map(|url| json!(url));
                 Some(local.into())
             };
             tokens.push(encode(&json!(name)));
@@ -358,7 +361,7 @@ fn stage_mcp(
             .parent()
             .and_then(Path::parent)
             .ok_or("missing Cursor staging generation")?;
-        super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "cursor", code)?;
+        super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "cursor", code, mcp)?;
     }
     if !servers.is_empty() || user.is_some_and(|data| !data.is_empty()) {
         servers.extend(user_servers);

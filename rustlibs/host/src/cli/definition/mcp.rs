@@ -7,7 +7,7 @@ use super::{
 };
 use serde_json::json;
 use sha2::Digest;
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::{BTreeMap, BTreeSet}, path::PathBuf, time::Duration};
 
 pub(super) fn run(
     inv: &Invocation,
@@ -205,6 +205,7 @@ fn cli_server(inv: &Invocation, args: &[&str]) -> Result<String, String> {
     Ok(format!("{{ {} }}", fields.join(", ")))
 }
 
+#[derive(Clone)]
 pub(crate) struct Entry {
     pub(crate) source: &'static str,
     pub(crate) module: Option<String>,
@@ -233,17 +234,14 @@ pub(crate) fn entries(
         let root = home.join("cache").join(&plugin.cache_key);
         plugin_entries(&mut output, &root, &plugin.module);
     }
-    merge_project(&mut output, root, &project["mcp"]);
+    merge_project(&mut output, root, &project["mcp"], true);
     output
 }
 
-pub(crate) fn merge_project(output: &mut BTreeMap<String, Entry>, root: &Path, project_mcp: &Value) {
+pub(crate) fn merge_project(output: &mut BTreeMap<String, Entry>, root: &Path, project_mcp: &Value, include_authored: bool) {
     manifest_entries(output, project_mcp);
-    let dot = root.join(".agents/mcp.json");
-    if dot.is_file() {
-        if let Ok(value) = fs::read(&dot).ok().map_or(Err(()), |bytes| {
-            serde_json::from_slice::<Value>(&bytes).map_err(|_| ())
-        }) {
+    if include_authored {
+        if let Some(value) = read_mcp_json(&root.join(".agents/mcp.json")) {
             authored_entries(output, &value);
         }
     }
@@ -258,45 +256,66 @@ pub(crate) fn apply_enabled(output: &mut BTreeMap<String, Entry>, project_mcp: &
     }
 }
 
-pub(crate) fn plugin_entries(output: &mut BTreeMap<String, Entry>, root: &Path, module: &str) {
-    let read_json = |relative: &Path| -> Option<Value> {
-        let relative = root.join(relative).canonicalize().ok()?;
-        let canonical_root = root.canonicalize().ok()?;
-        if !relative.starts_with(canonical_root) || !relative.is_file() {
+fn read_mcp_json(path: &Path) -> Option<Value> {
+    let data = crate::gateway::worker::conversation::cache::small_file(path, 1 << 20).ok()?;
+    parse_mcp_json(&data)
+}
+
+pub(crate) fn parse_mcp_json(data: &[u8]) -> Option<Value> {
+    let text = std::str::from_utf8(data).ok()?;
+    jsonc_parser::cst::CstRootNode::parse(text, &Default::default()).ok()?.to_serde_value()
+}
+
+pub(crate) fn plugin_entries(output: &mut BTreeMap<String, Entry>, root: &Path, module: &str) -> BTreeSet<PathBuf> {
+    let Ok(root) = root.canonicalize() else { return BTreeSet::new() };
+    let resolve = |relative: &str| {
+        let relative = relative.replace('\\', "/");
+        if relative.starts_with('/') || relative.contains(':') {
             return None;
         }
-        serde_json::from_slice(&crate::gateway::worker::conversation::cache::small_file(&relative, 1 << 20).ok()?).ok()
+        let path = root.join(relative).canonicalize().ok()?;
+        (path.starts_with(&root) && path.is_file()).then_some(path)
+    };
+    let mut seen = BTreeSet::new();
+    let mut definitions = BTreeSet::new();
+    let mut merge_file_source = |output: &mut BTreeMap<String, Entry>, path: PathBuf| {
+        if let Some(value) = read_mcp_json(&path) {
+            if seen.insert(path) {
+                merge_file(output, &value, "plugin", Some(module));
+            }
+        }
     };
     for leaf in ["mcp.json", ".mcp.json"] {
-        if let Some(value) = read_json(Path::new(leaf)) {
-            merge_file(output, &value, "plugin", Some(module));
+        if let Some(path) = resolve(leaf) {
+            merge_file_source(output, path);
         }
     }
     for leaf in [
+        ".omp-plugin/plugin.json",
         ".codex-plugin/plugin.json",
         ".cursor-plugin/plugin.json",
         ".claude-plugin/plugin.json",
     ] {
-        let Some(manifest) = read_json(Path::new(leaf)) else {
+        let Some(manifest) = resolve(leaf).and_then(|path| read_mcp_json(&path)) else {
             continue;
         };
         let declared = &manifest["mcpServers"];
-        for item in declared
+        let items = declared
             .as_array()
-            .map_or_else(|| std::slice::from_ref(declared), |items| items.as_slice())
-        {
-            if let Some(p) = item
-                .as_str()
-                .filter(|p| !p.contains("://") && p.to_ascii_lowercase().ends_with(".json"))
-            {
-                if let Some(value) = read_json(Path::new(p)) {
-                    merge_file(output, &value, "plugin", Some(module));
+            .map_or_else(|| std::slice::from_ref(declared), Vec::as_slice);
+        for declaration in items.iter().filter_map(Value::as_str) {
+            if let Some(path) = resolve(declaration) {
+                definitions.insert(path.strip_prefix(&root).unwrap().to_owned());
+                if declaration.to_ascii_lowercase().ends_with(".json") {
+                    merge_file_source(output, path);
                 }
-            } else {
-                merge_file(output, item, "plugin", Some(module));
             }
         }
+        for item in items.iter().filter(|item| item.is_object()) {
+            merge_file(output, item, "plugin", Some(module));
+        }
     }
+    definitions
 }
 
 pub(crate) fn authored_entries(output: &mut BTreeMap<String, Entry>, mcp: &Value) {

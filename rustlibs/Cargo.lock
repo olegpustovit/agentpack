@@ -162,6 +162,7 @@ dependencies = [
  "flate2",
  "getrandom 0.4.4",
  "gix-packetline",
+ "globset",
  "hostname",
  "httparse",
  "httpdate",

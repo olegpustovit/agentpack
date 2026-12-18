@@ -50,6 +50,9 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
             prepared.warm,
         );
     }
+    if let Some(code) = launch.strict_refusal(mode) {
+        return Ok(code);
+    }
     let mut inputs = vec![
         root.as_os_str().as_encoded_bytes(),
         workspace.as_os_str().as_encoded_bytes(),
@@ -162,6 +165,12 @@ pub(super) fn stage(
     )?;
     let staged = Home::reserve(home_path(bundle, state, component))?;
     setup(library, native, &staged.root, bundle)?;
+    if let Some(guidance) = super::staging::take_guidance(bundle)? {
+        let output = staged.root.join("AGENTS.md");
+        let existing = read_regular(&output)?.unwrap_or_default();
+        let base = std::str::from_utf8(&existing).map_err(|_| "invalid Grok guidance")?;
+        super::staging::write_guidance(&output, base, &guidance)?;
+    }
     if let Some(mcp) = mcp {
         write_mcp(library, &staged.root, bundle, mcp)?;
     }
@@ -260,6 +269,22 @@ fn setup(library: &mut Handle, native: &Path, root: &Path, bundle: &Path) -> Res
             enabled.push_formatted(enabled_plugin.clone());
         }
     }
+    let lsp_input = bundle.join(super::LSP_INPUT);
+    if let Some(servers) = read_regular(&lsp_input)? {
+        let features = config.entry("features")
+            .or_insert(Item::Table(Table::new()))
+            .as_table_like_mut()
+            .ok_or("features must be a TOML table")?;
+        match features.get("lsp_tools") {
+            Some(value) if value.as_bool() == Some(false) => {
+                eprintln!("warning: Grok user config already disables LSP tools");
+            }
+            Some(_) => (),
+            None => { features.insert("lsp_tools", toml_edit::value(true)); }
+        }
+        write_private(&root.join("lsp.json"), &servers)?;
+        fs::remove_file(&lsp_input).map_err(|error| format!("remove staged Grok LSP input: {error}"))?;
+    }
     fs::write(&config_file, config.to_string())
         .map_err(|error| format!("stage Grok configuration: {error}"))?;
     let plugins = root.join("plugins");
@@ -350,7 +375,7 @@ fn write_mcp(
         .parent()
         .and_then(Path::parent)
         .ok_or("missing Grok staging generation")?;
-    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "grok", code)
+    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "grok", code, mcp)
 }
 
 pub(super) fn sync_credentials(

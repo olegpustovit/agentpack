@@ -174,7 +174,7 @@ impl Record {
                 for (target, root) in mode.roots() {
                     if is_named(source) {
                         let outputs = frozen::named::render(
-                            target, path, bytes, executable, true, codex.as_mut(),
+                            target, path, bytes, executable, true, codex.as_mut(), None,
                         ).map_err(|_| BLOCKED)?;
                         if outputs.warning {
                             return Err(CONFLICT);
