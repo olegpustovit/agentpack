@@ -109,9 +109,10 @@ func TestRustCrewBuildMeshGoParity(t *testing.T) {
 		t.Fatalf("repeated approval returned a different Build: %q", replay.SessionID)
 	}
 
-	// Send the same request over Go's mesh transport to the Rust checkout.
+	// The Go session can replicate to Rust before the reverse claim. Use a separate Build ID.
 	target := &url.URL{Scheme: "http", Host: addr}
 	rustBuild := goBuild
+	rustBuild.SessionID = "session-11111111111111111111111111111111"
 	rustBuild.ThreadID, rustBuild.Machine, rustBuild.ProjectKey = "go-thread", "rust-node", rustProject
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -166,7 +167,7 @@ func TestRustCrewBuildMeshGoParity(t *testing.T) {
 		t.Fatalf("Build prompts differ\nGo: %s\nRust: %s", goPrompt, rustPrompt)
 	}
 	if os.Getenv("AGENTPACK_RECORD_PARITY") != "" {
-		replace := strings.NewReplacer(goProject, "$GO_PROJECT", rustProject, "$RUST_PROJECT", goBuild.SessionID, "$BUILD")
+		replace := strings.NewReplacer(goProject, "$GO_PROJECT", rustProject, "$RUST_PROJECT", goBuild.SessionID, "$BUILD", rustBuild.SessionID, "$RUST_BUILD")
 		mu.Lock()
 		defer mu.Unlock()
 		for i := range remote {

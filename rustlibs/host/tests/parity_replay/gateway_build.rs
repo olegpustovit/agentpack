@@ -118,7 +118,7 @@ fn replay_build(claim: bool) {
     for incoming in recording::<mesh::Exchange>(name, "incoming.json") {
         let mut input: Value = serde_json::from_str(&incoming.input).unwrap();
         assert_eq!(input["project_key"], "$RUST_PROJECT");
-        assert_eq!(input["session_id"], "$BUILD");
+        assert_eq!(input["session_id"], "$RUST_BUILD");
         input["project_key"] = json!(rust_project);
         input["session_id"] = json!(session);
         let reply = peer_http(
