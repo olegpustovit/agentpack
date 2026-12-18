@@ -6,6 +6,9 @@ use std::fs;
 use std::io::Write;
 
 #[cfg(unix)]
+#[path = "parity_replay/agent_defaults.rs"]
+mod agent_defaults;
+#[cfg(unix)]
 #[path = "parity_replay/bootstrap.rs"]
 mod bootstrap;
 #[cfg(unix)]
