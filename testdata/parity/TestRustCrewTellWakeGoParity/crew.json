@@ -1,0 +1,50 @@
+{
+  "node": "fixture-tell-source",
+  "sql": [
+    "INSERT INTO crew_agents(id,account,spec) VALUES ('lead','owner-fixture','{}'),('peer','owner-fixture','{}'),('retired','owner-fixture','{\"retired_at\":1}'),('member-agent','member-fixture','{}')",
+    "INSERT INTO crew_threads(id,account,created_at,node_id,spec) VALUES ('legacy','owner-fixture',1700000000123,'','{\"lead\":\"lead\",\"title\":\"legacy\",\"summary\":\"preserve this\",\"summary_through\":3,\"rev\":1}'),('offline','owner-fixture',1700000000123,'unavailable-node','{\"lead\":\"lead\",\"rev\":1}'),('foreign','member-fixture',1700000000123,'','{\"lead\":\"member-agent\",\"rev\":1}')",
+    "INSERT INTO crew_members(thread_id,agent_id,account,spec) VALUES ('legacy','lead','owner-fixture','{\"active\":true,\"joined_seq\":2,\"rev\":1}')",
+    "INSERT INTO crew_items(thread_id,seq,id,account,at,author_kind,kind,body) VALUES ('legacy',5,'fixture-post','owner-fixture',1700000000456,'owner','message','{\"text\":\"keep\"}')",
+    "CREATE TRIGGER fixture_reject_edit BEFORE UPDATE OF spec ON crew_threads WHEN json_extract(NEW.spec,'$.title')='failed commit' BEGIN SELECT RAISE(ABORT,'fixture write failure'); END",
+    "INSERT INTO crew_agents(id,account,spec) VALUES('remote-agent','owner-fixture','{\"name\":\"Remote\"}')",
+    "INSERT INTO crew_threads(id,account,node_id,spec) VALUES('remote-thread','owner-fixture','fixture-tell-peer','{\"lead\":\"remote-agent\",\"rev\":1}')",
+    "INSERT INTO crew_members(thread_id,agent_id,account,spec) VALUES('remote-thread','remote-agent','owner-fixture','{\"active\":true,\"joined_seq\":1}')",
+    "INSERT INTO node_settings(node_id,key,value) VALUES('fixture-tell-source','sharing','{\"enabled\":true,\"allow\":[\"fixture-tell-peer\"]}')",
+    "UPDATE crew_threads SET node_id='fixture-tell-source',spec=json_set(spec,'$.archived_at',0) WHERE id='legacy'",
+    "INSERT INTO crew_wakes(id,account,thread_id,agent_id,spec) VALUES('retry','owner-fixture','legacy','lead','{\"schedule_key\":\"retry-key\",\"id\":\"retry\",\"thread_id\":\"legacy\",\"agent_id\":\"lead\",\"name\":\"Retry pending Crew posts\",\"kind\":\"build_finished\",\"enabled\":true,\"rev\":1}')",
+    "INSERT INTO sessions(id,node_id,name,transport,tools,started_by) VALUES ('session-tell-wake','fixture-tell-source','Owner chat','acp',1,'{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\",\"account\":true}')",
+    "INSERT INTO conversation_events(session_id,seq,body) VALUES ('session-tell-wake',1,'{\"seq\":1,\"kind\":\"queued_prompt\",\"payload\":{\"queueId\":\"owner-fixture-queue\",\"mentions\":[{\"id\":\"remote-agent\"}]}}')"
+  ],
+  "normalize": [
+    "tell-result"
+  ],
+  "state": [
+    {
+      "query": "SELECT json_array(op_id,seq,json(CASE WHEN actor='' THEN '\"\"' ELSE actor END),text,failure) FROM crew_tell_posts",
+      "want": [
+        "tell-9f94e3644196d9b63a7658873765b014",
+        0,
+        {
+          "kind": "browser",
+          "account": true,
+          "incarnation": "owner-fixture",
+          "user": "owner@example.com"
+        },
+        "Check this\n\nFrom [Owner chat](/sessions/fixture-tell-source/session-tell-wake)",
+        0
+      ],
+      "after_http": 1
+    },
+    {
+      "query": "SELECT json_array(op_id,seq,json(CASE WHEN actor='' THEN '\"\"' ELSE actor END),text,failure) FROM crew_tell_posts",
+      "want": [
+        "tell-9f94e3644196d9b63a7658873765b014",
+        1,
+        "",
+        "",
+        0
+      ]
+    }
+  ],
+  "tools": "session-tell-wake"
+}

@@ -1,0 +1,36 @@
+{
+  "delivery": {
+    "method": "POST",
+    "path": "/api/crew/threads/remote-thread/items",
+    "request": {
+      "X-Agentpack-Incarnation": "owner-fixture",
+      "X-Agentpack-User": "owner@example.com"
+    },
+    "input": "{\"op_id\":\"tell-9f94e3644196d9b63a7658873765b014\",\"text\":\"Check this\\n\\nFrom [Owner chat](/sessions/fixture-tell-source/session-tell-wake)\",\"to\":[\"remote-agent\"]}",
+    "status": 200,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"item\":{\"thread_id\":\"remote-thread\",\"seq\":1,\"id\":\"55JBJSPNGZQQ3DZAULJCLWJWFW\",\"author_kind\":\"owner\",\"author_id\":\"\",\"kind\":\"message\",\"body\":{\"text\":\"Check this\\n\\nFrom [Owner chat](/sessions/fixture-tell-source/session-tell-wake)\"},\"to\":[\"remote-agent\"],\"reply_to\":0,\"op_id\":\"tell-9f94e3644196d9b63a7658873765b014\",\"at\":\"2026-12-18T11:55:42.542Z\"},\"turn\":{\"id\":\"route:55JBJSPNGZQQ3DZAULJCLWJWFW\",\"agent_id\":\"remote-agent\",\"trigger_seq\":1,\"status\":\"queued\"}}\n"
+    ]
+  },
+  "local_api": {
+    "BackendState": "Running",
+    "Self": {
+      "ID": "fixture-tell-source",
+      "UserID": 7
+    },
+    "Peer": {
+      "nodekey:1111111111111111111111111111111111111111111111111111111111111111": {
+        "ID": "fixture-tell-peer",
+        "UserID": 7,
+        "Online": true,
+        "TailscaleIPs": [
+          "100.64.0.1"
+        ]
+      }
+    }
+  },
+  "offline_status": 503
+}
