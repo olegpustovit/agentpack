@@ -15,7 +15,7 @@ pub(in crate::gateway) fn private_dir(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub(in crate::gateway) fn copy_includes(source: &Path, destination: &Path) -> Result<(), String> {
+pub(in crate::gateway) fn copy_includes(source: &Path, destination: &Path) -> Result<bool, String> {
     let mut matcher = ignore::gitignore::GitignoreBuilder::new(source);
     for pattern in [
         ".env",
@@ -49,6 +49,7 @@ pub(in crate::gateway) fn copy_includes(source: &Path, destination: &Path) -> Re
             "--directory",
         ],
     )?;
+    let mut copied = false;
     for entry in listing
         .split_terminator('\0')
         .filter(|entry| !entry.is_empty())
@@ -62,15 +63,16 @@ pub(in crate::gateway) fn copy_includes(source: &Path, destination: &Path) -> Re
             {
                 return Err("invalid worktree include path".into());
             }
-            copy_include(&source.join(relative), destination, relative).map_err(|error| {
+            copied |= copy_include(&source.join(relative), destination, relative).map_err(|error| {
                 format!("copy worktree include {}: {error}", relative.display())
             })?;
         }
     }
-    Ok(())
+    Ok(copied)
 }
 
-fn copy_include(source: &Path, destination: &Path, relative: &Path) -> Result<(), String> {
+fn copy_include(source: &Path, destination: &Path, relative: &Path) -> Result<bool, String> {
+    let mut copied = false;
     let walker = ignore::WalkBuilder::new(source)
         .standard_filters(false)
         .build();
@@ -116,9 +118,12 @@ fn copy_include(source: &Path, destination: &Path, relative: &Path) -> Result<()
             #[cfg(windows)]
             file.set_permissions(meta.permissions())
                 .map_err(|e| e.to_string())?;
+        } else {
+            continue;
         }
+        copied = true;
     }
-    Ok(())
+    Ok(copied)
 }
 
 fn safe_link(path: &Path, link: &Path) -> bool {

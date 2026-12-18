@@ -102,6 +102,8 @@ fn recorded_gateway_move_destination() {
                     format!("{:x}", fs::metadata(directory).unwrap().ino())
                 );
                 verify_files(directory, &want["files"]);
+                assert_eq!(body["definition_root"], body["worktree_of"]);
+                body["definition_root"] = json!("$WORKTREE");
                 body["directory"] = json!("$DESTINATION");
                 body["worktree_of"] = json!("$WORKTREE");
                 body["folder_id"] = json!("$FOLDER");

@@ -267,6 +267,14 @@ Owns `rustlibs/host/src/gateway/replication/`.
 Accept: `TestRustReplicationGoParity` (new; mixed Go/Rust mesh converges), `TestRustCrewArchiveGoParity`,
 `TestRustStateInspectionGoParity`, move handover fixture.
 
+The live move fixtures exercise an accepted thin bundle after a local clone, a full-history retry
+when prerequisites are absent, source acknowledgments before background bundling, and source
+ownership after a failed transfer. The Git LFS case compares committed bytes in the destination
+checkout with edited bytes in its linked worktree. The destination installs each validated object
+through the repository’s configured LFS store and removes the private incoming ref after each attempt.
+GitHub move clones use the forwarded account’s session override, project binding, owner login, or
+default identity. Organization discovery and SSH origin preparation still need parity coverage.
+
 ### WP11 Credentials
 
 Agent sign-ins (hidden login terminals, `/api/agents`, shared rows, renewal turns, lending,

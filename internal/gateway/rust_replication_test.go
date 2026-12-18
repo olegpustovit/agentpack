@@ -12,10 +12,13 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -307,9 +310,66 @@ func rustMoveRepo(t *testing.T) string {
 }
 
 func TestRustMoveGoParity(t *testing.T) {
+	rustMoveDestination(t, false, false)
+	if os.Getenv("AGENTPACK_RECORD_PARITY") == "" {
+		t.Run("clones_before_requesting_full_history", func(t *testing.T) { rustMoveDestination(t, true, false) })
+		t.Run("carries_lfs_objects", func(t *testing.T) {
+			if _, err := exec.LookPath("git-lfs"); err != nil {
+				t.Skip("git lfs is not installed")
+			}
+			rustMoveDestination(t, false, true)
+		})
+	}
+}
+
+func rustMoveDestination(t *testing.T, clone, lfs bool) {
+	t.Helper()
 	repo := rustMoveRepo(t)
+	recording := os.Getenv("AGENTPACK_RECORD_PARITY") != ""
+	if !recording {
+		upstream := t.TempDir()
+		if clone {
+			owner := filepath.Join(upstream, "owner")
+			if err := os.Mkdir(owner, 0700); err != nil {
+				t.Fatal(err)
+			}
+			git(t, repo, "clone", "--bare", "-q", repo, filepath.Join(owner, "repo.git"))
+		}
+		config := filepath.Join(t.TempDir(), "gitconfig")
+		git(t, repo, "config", "--file", config, "url.file://"+filepath.ToSlash(upstream)+"/.insteadOf", "https://move-fixture.invalid/")
+		t.Setenv("GIT_CONFIG_GLOBAL", config)
+		if lfs {
+			git(t, repo, "lfs", "install", "--skip-repo")
+			git(t, repo, "config", "lfs.storage", filepath.Join(t.TempDir(), "lfs-cache"))
+			git(t, repo, "lfs", "track", "*.bin")
+			write(t, filepath.Join(repo, "data.bin"), "committed large-object content\n")
+			git(t, repo, "add", "--", ".gitattributes", "data.bin")
+			git(t, repo, "commit", "-qm", "LFS fixture")
+			if pointer := git(t, repo, "show", "HEAD:data.bin"); !strings.Contains(pointer, "oid sha256:") {
+				t.Fatalf("expected a Git LFS pointer")
+			}
+			write(t, filepath.Join(repo, "data.bin"), "edited large-object content\n")
+		}
+		git(t, repo, "remote", "add", "origin", "https://move-fixture.invalid/owner/repo.git")
+		git(t, repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+	}
 	var tape moveTape
-	goNode, rustNode, _, _, addr := rustMeshPairObserved(t, false, tape.peer(t))
+	var thin, full atomic.Bool
+	peer := tape.peer(t)
+	goNode, rustNode, _, _, addr := rustMeshPairObserved(t, false, func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+		if strings.HasSuffix(r.URL.Path, "/bundle") {
+			if r.URL.RawQuery == "" {
+				thin.Store(true)
+			} else if r.URL.Query().Get("full") == "1" && thin.Load() {
+				full.Store(true)
+			}
+		}
+		peer(w, r, next)
+	}, func(target *Gateway) {
+		if err := target.setNodeSetting(t.Context(), settingWorkspaceFolder, t.TempDir()); err != nil {
+			t.Fatal(err)
+		}
+	})
 	target, err := url.Parse("http://" + addr)
 	if err != nil {
 		t.Fatal(err)
@@ -325,7 +385,7 @@ func TestRustMoveGoParity(t *testing.T) {
 	if err := goNode.startMove(t.Context(), id, pair.bID, testBrowserEmail); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
 	select {
 	case <-tape.finished:
@@ -340,6 +400,14 @@ func TestRustMoveGoParity(t *testing.T) {
 	}
 	fileIs(t, filepath.Join(row.Directory, "pending"), "uncommitted")
 	fileIs(t, filepath.Join(row.Directory, ".env"), "included")
+	if lfs {
+		fileIs(t, filepath.Join(row.WorktreeOf, "data.bin"), "committed large-object content\n")
+		fileIs(t, filepath.Join(row.Directory, "data.bin"), "edited large-object content\n")
+		fileIs(t, filepath.Join(repo, "data.bin"), "edited large-object content\n")
+	}
+	if !recording && (!thin.Load() || full.Load() == clone) {
+		t.Fatalf("bundle negotiation: asked for thin=%t full=%t with clone=%t", thin.Load(), full.Load(), clone)
+	}
 	tape.record(t, row, nil, repo)
 }
 
@@ -381,6 +449,18 @@ func rustMoveSource(t *testing.T, fail bool) {
 	if resp.StatusCode != 200 {
 		data, _ := io.ReadAll(resp.Body)
 		t.Fatalf("start %d %s", resp.StatusCode, data)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		row := pair.row(t, id)
+		codes, notice := pair.notices(t, id)
+		if row.NodeID == pair.bID || slices.Contains(codes, "move_failed") {
+			break
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("source did not settle the move: %v %v", codes, notice)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	goNode.starting.Wait()
 	row := pair.row(t, id)

@@ -119,22 +119,13 @@ impl NewWorktree {
 }
 
 fn slug(name: &str) -> Result<String, String> {
-    let words = name
-        .to_lowercase()
-        .split_whitespace()
-        .take(6)
-        .collect::<Vec<_>>()
-        .join("-");
-    let invalid = regex_lite::Regex::new("[^a-z0-9]+").expect("valid worktree slug pattern");
-    let sanitized = invalid.replace_all(&words, "-");
-    let name = sanitized.trim_matches('-');
-    let short = name[..name.len().min(40)].trim_end_matches('-');
-    if short.is_empty() {
+    let slug = git::worktree_slug(name);
+    if slug.is_empty() {
         return random_hex(3)
             .map(|value| format!("session-{value}"))
             .map_err(|(_, message)| message.into());
     }
-    Ok(short.into())
+    Ok(slug)
 }
 
 fn free_branch(project: &Path, root: &Path, name: &str) -> Result<(String, String), String> {
