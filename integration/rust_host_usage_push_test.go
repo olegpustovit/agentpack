@@ -31,13 +31,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/gateway"
+	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/sync/errgroup"
 )
 
-func wp14GatewayPair(t *testing.T, seed func(*state.Store), setup ...func(string)) [2]string {
+func wp14GatewayPair(t *testing.T, managedUpdate bool, seed func(*state.Store), setup ...func(string)) [2]string {
 	t.Helper()
 	host := rustHost(t)
 	library := os.Getenv("AGENTPACK_RUST_DB")
@@ -47,6 +49,8 @@ func wp14GatewayPair(t *testing.T, seed func(*state.Store), setup ...func(string
 	root := t.TempDir()
 	isolateParityHomes(t, root)(t)
 	t.Setenv("OPENCODE_DATA_DIR", t.TempDir())
+	t.Setenv("TS_SOCKET", filepath.Join(root, "offline.sock"))
+	t.Setenv("AGENTPACK_TEST_HOME", os.Getenv("AGENTPACK_HOME"))
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
 	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
 	if err := os.Mkdir(rustHome, 0700); err != nil {
@@ -81,7 +85,54 @@ func wp14GatewayPair(t *testing.T, seed func(*state.Store), setup ...func(string
 	for _, prepare := range setup {
 		prepare(rustHome)
 	}
-	goURL, rustURL := startBrowserParity(t, root, goHome, rustHome, host, library)
+	return wp14StartPair(t, root, goHome, rustHome, host, library, managedUpdate)
+}
+
+func wp14StartPair(t *testing.T, root, goHome, rustHome, host, library string, managedUpdate bool) [2]string {
+	t.Helper()
+	binary := installBrowserParity(t, root, host, library)
+	socket, only := mesh.Tailscale.Socket, mesh.Tailscale.UseSocketOnly
+	mesh.Tailscale.Socket, mesh.Tailscale.UseSocketOnly = filepath.Join(goHome, "offline.sock"), true
+	t.Cleanup(func() { mesh.Tailscale.Socket, mesh.Tailscale.UseSocketOnly = socket, only })
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	options := gateway.GatewayOptions{Home: goHome, Address: "127.0.0.1:0", Version: "0.1.0", Assets: gateway.WebAssets()}
+	if managedUpdate {
+		options.Update = func(ctx context.Context, version string, progress func(gateway.UpdatePhase)) error {
+			progress(gateway.UpdateDownloading)
+			request, err := http.NewRequestWithContext(ctx, "GET", "https://github.com/olegpustovit/agentpack/releases/download/v"+version+"/agentpack-installer.sh", nil)
+			if err != nil {
+				return err
+			}
+			response, err := http.DefaultClient.Do(request)
+			if err != nil {
+				return err
+			}
+			response.Body.Close()
+			return fmt.Errorf("could not download the release installer")
+		}
+	}
+	go func() { done <- gateway.ServeGateway(ctx, options) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	var rustURL string
+	if managedUpdate {
+		record, _, _ := startManagedRust(t, binary, rustHome)
+		rustURL = "http://" + record.Address
+	} else {
+		rustURL = startRustBrowser(t, binary, rustHome)
+	}
+	if err := gateway.WaitForGateway(ctx, goHome); err != nil {
+		t.Fatal(err)
+	}
+	goURL, err := gateway.GatewayURL(goHome)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return [2]string{goURL, rustURL}
 }
 
@@ -139,7 +190,7 @@ func wp14Request(ctx context.Context, host, method, path, user, body string, sta
 
 func TestRustUsageGoParity(t *testing.T) {
 	at := time.Now().Truncate(time.Hour)
-	hosts := wp14GatewayPair(t, func(db *state.Store) {
+	hosts := wp14GatewayPair(t, false, func(db *state.Store) {
 		actor := &session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "owner"}
 		for _, seed := range []struct {
 			id, dir, folder, main string
@@ -217,7 +268,7 @@ func TestRustPushGoParity(t *testing.T) {
 		received <- packet{data, r.Header.Clone()}
 		w.WriteHeader(201)
 	}))
-	hosts := wp14GatewayPair(t, nil)
+	hosts := wp14GatewayPair(t, false, nil)
 	endpoint := "https://fcm.googleapis.com/device"
 	enc := base64.RawURLEncoding.EncodeToString
 	subscription := fmt.Sprintf("{\"endpoint\":%q,\"keys\":{\"p256dh\":%q,\"auth\":%q}}", endpoint, enc(receiver.PublicKey().Bytes()), enc(auth))
@@ -299,7 +350,7 @@ esac
 		}
 		io.WriteString(w, "{\"enabled\":true,\"billingCycleEnd\":1800000000000,\"planUsage\":{\"limit\":100,\"remaining\":75,\"apiPercentUsed\":12.5}}")
 	}))
-	hosts := wp14GatewayPair(t, nil, func(home string) {
+	hosts := wp14GatewayPair(t, false, nil, func(home string) {
 		pins := map[string]any{}
 		for _, harness := range []string{"claude", "cursor", "codex", "opencode", "grok", "agy", "omp"} {
 			name := "harness_" + harness
@@ -313,8 +364,10 @@ esac
 			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(path, bytes, 0700); err != nil {
-				t.Fatal(err)
+			if err := os.Link(filepath.Join(libraryDir, file), path); err != nil {
+				if err := os.WriteFile(path, bytes, 0700); err != nil {
+					t.Fatal(err)
+				}
 			}
 			pins[name] = map[string]any{"abi_major": 1, "libraries": []map[string]any{{"name": name, "version": "1.2.3", "sha256": map[string]string{runtime.GOOS + "/" + runtime.GOARCH: sha}}}}
 		}
@@ -328,11 +381,17 @@ esac
 	})
 	at := time.Now().Truncate(time.Hour)
 	var responses [2]map[string]any
+	var usage [2]map[string]any
 	var requests errgroup.Group
+	query := fmt.Sprintf("/api/usage?from=%d&to=%d", at.Unix(), at.Add(2*time.Hour).Unix())
 	for index, host := range hosts {
 		requests.Go(func() error {
 			var err error
 			responses[index], err = wp14Request(t.Context(), host, "POST", "/api/limits/refresh?explicit=1", "owner", "", 200)
+			if err != nil {
+				return err
+			}
+			usage[index], err = wp14Request(t.Context(), host, "GET", query, "owner", "", 200)
 			return err
 		})
 	}
@@ -341,7 +400,7 @@ esac
 	}
 	var want []any
 	var sampleWant []any
-	for index, host := range hosts {
+	for index := range hosts {
 		limits := responses[index]["limits"].([]any)
 		if len(limits) != 7 {
 			t.Fatalf("collect limits from every harness: %#v", limits)
@@ -359,8 +418,7 @@ esac
 			t.Fatalf("Go limits %s differ from Rust limits %s", a, b)
 		}
 		want = limits
-		query := fmt.Sprintf("/api/usage?from=%d&to=%d", at.Unix(), at.Add(2*time.Hour).Unix())
-		samples := wp14Call(t, host, "GET", query, "owner", "", 200)["samples"].([]any)
+		samples := usage[index]["samples"].([]any)
 		if len(samples) != 11 {
 			t.Fatalf("expected 11 saved samples, got %d", len(samples))
 		}
@@ -379,7 +437,19 @@ func TestRustUpdateGoParity(t *testing.T) {
 	const tag = "v98.1.2"
 	const page = "https://github.com/olegpustovit/agentpack/releases/tag/" + tag
 	var requests atomic.Int64
+	downloads := make(chan chan struct{}, 2)
 	wp14TLS(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/olegpustovit/agentpack/releases/download/"+tag+"/agentpack-installer.") {
+			release := make(chan struct{})
+			downloads <- release
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			case <-time.After(time.Second):
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		if r.Method != "GET" || r.URL.Path != "/repos/olegpustovit/agentpack/releases/latest" || r.Header.Get("Accept") != "application/vnd.github+json" {
 			http.NotFound(w, r)
 			return
@@ -387,7 +457,7 @@ func TestRustUpdateGoParity(t *testing.T) {
 		requests.Add(1)
 		fmt.Fprintf(w, "{\"tag_name\":%q,\"html_url\":%q}", tag, page)
 	}))
-	hosts := wp14GatewayPair(t, nil)
+	hosts := wp14GatewayPair(t, true, nil)
 	for _, host := range hosts {
 		for range 2 {
 			release := wp14Call(t, host, "GET", "/api/version/latest", "owner", "", 200)
@@ -400,7 +470,33 @@ func TestRustUpdateGoParity(t *testing.T) {
 			t.Fatalf("unexpected update status: %#v", status)
 		}
 		wp14Call(t, host, "POST", "/api/node/update", "member", "", 403)
-		wp14Call(t, host, "POST", "/api/node/update", "owner", "", 501)
+		started := wp14Call(t, host, "POST", "/api/node/update", "owner", "", 200)
+		if started["started"] != true || started["version"] != "98.1.2" {
+			t.Fatalf("update start: %#v", started)
+		}
+		var release chan struct{}
+		select {
+		case release = <-downloads:
+		case <-time.After(time.Second):
+			t.Fatal("update did not request the version-pinned installer")
+		}
+		status = wp14Call(t, host, "GET", "/api/node/update", "owner", "", 200)
+		close(release)
+		if status["state"] != "running" || status["phase"] != "downloading" {
+			t.Fatalf("update download: %#v", status)
+		}
+		for deadline := time.Now().Add(time.Second); ; {
+			status = wp14Call(t, host, "GET", "/api/node/update", "owner", "", 200)
+			if status["state"] == "failed" {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("update failure did not settle: %#v", status)
+			}
+		}
+		if status["error"] != "could not download the release installer" || status["version"] != "98.1.2" {
+			t.Fatalf("update failure: %#v", status)
+		}
 	}
 	if requests.Load() != 2 {
 		t.Fatalf("want one latest lookup per gateway, got %d", requests.Load())
@@ -409,7 +505,7 @@ func TestRustUpdateGoParity(t *testing.T) {
 
 func wp14TLS(t *testing.T, handler http.Handler) {
 	t.Helper()
-	names := []string{"fcm.googleapis.com", "api.github.com", "api2.cursor.sh"}
+	names := []string{"fcm.googleapis.com", "api.github.com", "api2.cursor.sh", "github.com"}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -449,7 +545,7 @@ func wp14TLS(t *testing.T, handler http.Handler) {
 	roots.AddCert(certificate)
 	previous := http.DefaultTransport
 	goTransport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}, DialContext: func(ctx context.Context, network, requested string) (net.Conn, error) {
-		if requested != "fcm.googleapis.com:443" && requested != "api.github.com:443" && requested != "api2.cursor.sh:443" {
+		if requested != "fcm.googleapis.com:443" && requested != "api.github.com:443" && requested != "api2.cursor.sh:443" && requested != "github.com:443" {
 			return nil, fmt.Errorf("unexpected upstream %s", requested)
 		}
 		return (&net.Dialer{}).DialContext(ctx, network, address)
@@ -457,7 +553,7 @@ func wp14TLS(t *testing.T, handler http.Handler) {
 	http.DefaultTransport = goTransport
 	t.Cleanup(func() { http.DefaultTransport = previous; goTransport.CloseIdleConnections() })
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "CONNECT" || r.Host != "fcm.googleapis.com:443" && r.Host != "api.github.com:443" && r.Host != "api2.cursor.sh:443" {
+		if r.Method != "CONNECT" || r.Host != "fcm.googleapis.com:443" && r.Host != "api.github.com:443" && r.Host != "api2.cursor.sh:443" && r.Host != "github.com:443" {
 			w.WriteHeader(403)
 			return
 		}

@@ -398,7 +398,7 @@ pub(super) fn spawn(home: PathBuf, logs: Arc<Runtime>, stop: Arc<AtomicBool>) {
         };
         let mut watcher = Watch::default();
         while !stop.load(Ordering::Acquire) {
-            if let Err(err) = watcher.pass(&mut db, &logs, &stop, Subscription::send) {
+            if let Err(err) = watcher.pass(&mut db, &stop, Subscription::send) {
                 replication::failure(&logs, "gateway.push", &err);
             }
             std::thread::park_timeout(Duration::from_secs(3));
@@ -466,7 +466,6 @@ impl Watch {
     fn pass(
         &mut self,
         db: &mut Handle,
-        logs: &Runtime,
         stop: &AtomicBool,
         mut send: impl FnMut(&Subscription, &Value) -> Result<bool, String>,
     ) -> Result<(), String> {
@@ -488,7 +487,8 @@ impl Watch {
         let baseline = self.scope.as_deref() != Some(scope.as_str());
         self.scope = Some(scope.clone());
         let previous = std::mem::take(&mut self.seen);
-        for mut session in rows {
+        let mut failures = Vec::new();
+        'sessions: for mut session in rows {
             if session.state == "idle" && waiting(&session.waiting, now) {
                 session.state = "waiting".into();
             }
@@ -507,23 +507,22 @@ impl Watch {
             let subscriptions = subscribers(db, "", "", &scope, Some(&session.owner))?;
             for sub in subscriptions {
                 if stop.load(Ordering::Acquire) || self.scope != delivery_scope(db)? {
-                    return Ok(());
+                    break 'sessions;
                 }
                 let result = message(db, &session, kind, &sub.node, now)
-                    .and_then(|message| send(&sub, &message));
-                match result {
-                    Ok(true) => {
-                        if let Err(err) = sub.forget(db) {
-                            replication::failure(logs, "gateway.push", &err);
-                        }
-                    }
-                    Ok(false) => (),
-                    Err(err) => replication::failure(logs, "gateway.push", &err),
+                    .and_then(|message| send(&sub, &message))
+                    .and_then(|gone| if gone { sub.forget(db) } else { Ok(()) });
+                if let Err(err) = result {
+                    failures.push(err);
                 }
             }
         }
         self.sent.retain(|id, _| self.seen.contains_key(id));
-        Ok(())
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(failures.join("\n"))
+        }
     }
 }
 
@@ -659,7 +658,6 @@ fn push_watch_matches_go_transition_and_main_fixtures() {
     let lib = libraries::open_test_lib(std::path::Path::new(&db), "libap_db").unwrap();
     let mut db = state::bootstrap::open(fixture.path(), &lib).unwrap();
     let local = usage::local(&mut db).unwrap();
-    let logs = Runtime::start(fixture.path()).unwrap();
     let write = |db: &mut Handle, sql: &[u8], args: &[&[u8]]| {
         let mut query = vec![sql];
         query.extend_from_slice(args);
@@ -668,9 +666,10 @@ fn push_watch_matches_go_transition_and_main_fixtures() {
     write(&mut db,b"INSERT INTO users(email,password_hash,role,incarnation) VALUES ('owner@example.com','fixture','owner','fixture')",&[]);
     write(
         &mut db,
-        b"INSERT INTO push_keys VALUES ('key','secret',1)",
+        b"INSERT INTO push_keys(public_key,private_key,created_at) VALUES ('key','secret',1),('newer','new-secret',2)",
         &[],
     );
+    assert_eq!(public_key(&mut db).unwrap(), "key");
     write(&mut db,b"INSERT INTO push_subscriptions(endpoint,email,p256dh,auth,public_key,created_node,created_at)
         VALUES ('local','owner@example.com','ecdh','auth','key',?1,10),('other','owner@example.com','ecdh','auth','key','peer',11)",&[&text_param(&local)]);
     write(&mut db,b"INSERT INTO sessions(id,directory,harness,transport,conversation_state,node_id,parent_id)
@@ -680,7 +679,7 @@ fn push_watch_matches_go_transition_and_main_fixtures() {
     let pass = |watch: &mut Watch, db: &mut Handle| {
         let mut delivered = Vec::new();
         watch
-            .pass(db, &logs, &stop, |sub, message| {
+            .pass(db, &stop, |sub, message| {
                 delivered.push((sub.endpoint.clone(), message.clone()));
                 Ok(false)
             })
