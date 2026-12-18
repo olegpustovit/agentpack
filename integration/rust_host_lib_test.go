@@ -115,11 +115,17 @@ func TestRustLibraryUpgradeGoParity(t *testing.T) {
 		command.Env = append(os.Environ(), "AGENTPACK_HOME="+rustHome)
 		return command
 	}
+	var observations []goParityCommand
 	compare := func(name, version, failure string) {
 		t.Helper()
 		var goOut bytes.Buffer
 		runner := cli.Runner{Stdin: strings.NewReader(""), Stdout: &goOut, Stderr: io.Discard}
 		code, goErr := runner.Execute(t.Context(), []string{"lib", "upgrade", name, version})
+		observation := goParityCommand{Args: []string{"lib", "upgrade", name, version}, ExitCode: code, Stdout: goOut.String()}
+		if failure != "" {
+			observation.StderrContains = []string{failure}
+		}
+		observations = append(observations, observation)
 		command := runRust("lib", "upgrade", name, version)
 		var rustErr bytes.Buffer
 		command.Stderr = &rustErr
@@ -187,6 +193,7 @@ func TestRustLibraryUpgradeGoParity(t *testing.T) {
 	if out, err := runRust("verify-upgrade", rustHome).CombinedOutput(); err != nil || !bytes.Contains(out, []byte("libap_pm")) || !bytes.Contains(out, []byte("libap_db")) {
 		t.Fatalf("Rust could not verify its activated pins: %q, %v", out, err)
 	}
+	recordGoParity(t, "commands.json", observations)
 }
 
 func readLibraryParityLock(t *testing.T, home string) map[string]any {

@@ -5,6 +5,17 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(super) fn target() -> &'static str {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => "darwin/arm64",
+        ("macos", "x86_64") => "darwin/amd64",
+        ("linux", "x86_64") => "linux/amd64",
+        ("linux", "aarch64") => "linux/arm64",
+        ("windows", "x86_64") => "windows/amd64",
+        target => panic!("unsupported target {target:?}"),
+    }
+}
+
 // Pin only the libraries the case needs, leaving the Cargo-built executable in place.
 pub(super) fn pin_home(home: &Path, library: &str) -> Option<PathBuf> {
     let environment_name = library.strip_prefix("harness_").unwrap_or(library);
@@ -16,14 +27,7 @@ pub(super) fn pin_home(home: &Path, library: &str) -> Option<PathBuf> {
         );
         return None;
     };
-    let target = match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", "aarch64") => "darwin/arm64",
-        ("macos", "x86_64") => "darwin/amd64",
-        ("linux", "x86_64") => "linux/amd64",
-        ("linux", "aarch64") => "linux/arm64",
-        ("windows", "x86_64") => "windows/amd64",
-        target => panic!("unsupported target {target:?}"),
-    };
+    let target = target();
     let source = fs::canonicalize(source).unwrap();
     let contents = fs::read(&source).unwrap();
     let digest: String = Sha256::digest(&contents)

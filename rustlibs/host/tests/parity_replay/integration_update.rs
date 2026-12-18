@@ -28,7 +28,7 @@ struct Step {
     response: Value,
 }
 
-fn certificates(replay: &Replay, directory: &Path) -> rustls::ServerConfig {
+pub(super) fn certificates(replay: &Replay, directory: &Path) -> rustls::ServerConfig {
     use rustls::pki_types::pem::PemObject;
     let openssl = |args: &[&str]| {
         let output = Command::new("/usr/bin/openssl")
@@ -55,7 +55,7 @@ fn certificates(replay: &Replay, directory: &Path) -> rustls::ServerConfig {
         "[req]\ndistinguished_name=subject\nprompt=no\n[subject]\nCN=Agentpack loopback fixture\n",
         "[ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\nsubjectKeyIdentifier=hash\n",
         "[server]\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n",
-        "extendedKeyUsage=serverAuth\nauthorityKeyIdentifier=keyid\nsubjectAltName=DNS:api.github.com,DNS:github.com,DNS:api2.cursor.sh,DNS:fcm.googleapis.com\n"
+        "extendedKeyUsage=serverAuth\nauthorityKeyIdentifier=keyid\nsubjectAltName=DNS:api.github.com,DNS:github.com,DNS:api2.cursor.sh,DNS:fcm.googleapis.com,IP:127.0.0.1\n"
     ),
     )
     .unwrap();
@@ -149,6 +149,7 @@ pub(super) fn tunnel(
     authorities: &[&str],
 ) -> (
     String,
+    String,
     rustls::StreamOwned<rustls::ServerConnection, TcpStream>,
 ) {
     socket.set_nonblocking(false).unwrap();
@@ -158,7 +159,7 @@ pub(super) fn tunnel(
     socket
         .set_write_timeout(Some(Duration::from_secs(1)))
         .unwrap();
-    let (connect, _) = header(&mut BufReader::new(&mut socket));
+    let (connect, headers) = header(&mut BufReader::new(&mut socket));
     let authority = connect.split_ascii_whitespace().nth(1).unwrap();
     assert!(connect.starts_with("CONNECT "));
     assert!(authorities.contains(&authority));
@@ -171,7 +172,7 @@ pub(super) fn tunnel(
         .conn
         .complete_io(&mut stream.sock)
         .expect("loopback TLS handshake");
-    (authority.to_owned(), stream)
+    (authority.to_owned(), headers, stream)
 }
 
 fn answer(
@@ -181,7 +182,7 @@ fn answer(
     events: &SyncSender<String>,
     release: &Receiver<()>,
 ) {
-    let (authority, mut stream) = tunnel(socket, tls, &["api.github.com:443", "github.com:443"]);
+    let (authority, _, mut stream) = tunnel(socket, tls, &["api.github.com:443", "github.com:443"]);
     let (request, fields) = header(&mut BufReader::new(&mut stream));
     assert!(request.starts_with("GET "));
     let path = request.split_ascii_whitespace().nth(1).unwrap();
@@ -366,7 +367,7 @@ fn recorded_integration_limits() {
         let upstream =
             scope.spawn(move || {
                 let socket = accept(&proxy, Instant::now() + Duration::from_secs(1));
-                let (_, mut stream) = tunnel(socket, &tls, &["api2.cursor.sh:443"]);
+                let (_, _, mut stream) = tunnel(socket, &tls, &["api2.cursor.sh:443"]);
                 let (request, fields) = header(&mut BufReader::new(&mut stream));
                 assert!(request.starts_with(&format!("POST {path} ")));
                 assert!(fields.lines().any(|field| field

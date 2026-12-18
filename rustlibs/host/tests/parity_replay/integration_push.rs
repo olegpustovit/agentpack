@@ -105,7 +105,7 @@ fn recorded_integration_push() {
     std::thread::scope(|scope| {
         let upstream = scope.spawn(move || {
             let socket = accept(&proxy, Instant::now() + Duration::from_secs(1));
-            let (_, stream) = tunnel(socket, &tls, &["fcm.googleapis.com:443"]);
+            let (_, _, stream) = tunnel(socket, &tls, &["fcm.googleapis.com:443"]);
             let mut reader = BufReader::new(stream);
             let (request, fields) = header(&mut reader);
             assert!(request.starts_with("POST /device "));
