@@ -239,7 +239,7 @@ pub(super) fn entries(
         if let Ok(value) = fs::read(&dot).ok().map_or(Err(()), |bytes| {
             serde_json::from_slice::<Value>(&bytes).map_err(|_| ())
         }) {
-            merge_file(&mut output, &value, ".agents", None);
+            authored_entries(&mut output, &value);
         }
     }
     for (name, enabled) in document::table(&project["mcp"]["enabled"]) {
@@ -289,6 +289,10 @@ pub(crate) fn plugin_entries(output: &mut BTreeMap<String, Entry>, root: &Path, 
             }
         }
     }
+}
+
+pub(crate) fn authored_entries(output: &mut BTreeMap<String, Entry>, mcp: &Value) {
+    merge_file(output, mcp, ".agents", None);
 }
 
 pub(crate) fn manifest_entries(output: &mut BTreeMap<String, Entry>, mcp: &Value) {

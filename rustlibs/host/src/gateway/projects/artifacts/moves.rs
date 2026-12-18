@@ -14,6 +14,7 @@ const UNAVAILABLE_MOVE: Failure = (
     409,
     "Move out and Put back require a standalone checkout and an unshared pack.",
 );
+pub(super) const CONFLICT: Failure = (409, "A selected item has a packaging conflict.");
 pub(super) const BLOCKED: Failure = (
     503,
     "The Rust host cannot yet verify every staging mode for this move.",
@@ -188,7 +189,6 @@ fn preview(g: &mut Gateway, input: Extract) -> Result<Value, Failure> {
     let index = git::clean_index(&directory, &paths)?;
     let head = checkout::git(&directory, &["rev-parse", "--verify", "HEAD"]).ok_or(GIT)?;
     let before = definition(&root, Snapshot::read(&root)?)?;
-    const CONFLICT: Failure = (409, "A selected item has a packaging conflict.");
     #[cfg(unix)]
     if let Some(lock) = before[1].bytes.as_deref() {
         crate::pm::frozen::check_artifact_providers(

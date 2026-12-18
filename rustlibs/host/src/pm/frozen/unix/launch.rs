@@ -45,7 +45,7 @@ pub(in crate::pm::frozen) fn prepare(
                 super::super::Output::ClaudeLaunch(bundle, companions),
                 pm,
             )?;
-            if let Some(mcp) = direct_mcp(manifest, mode) {
+            if let Some(mcp) = direct_mcp(manifest, workspace, mode)?.as_ref() {
                 render_mcp(bundle, mcp)?;
             }
             Ok((bundle.to_owned(), ()))
@@ -80,7 +80,7 @@ pub(in crate::pm::frozen) fn prepare_omp(
                 super::super::Output::LaunchOverlay(root, "omp"),
                 pm,
             )?;
-            render(root, direct_mcp(manifest, mode))?;
+            render(root, direct_mcp(manifest, workspace, mode)?.as_ref())?;
             Ok((root.to_owned(), ()))
         },
         |()| Ok(()),
@@ -115,18 +115,29 @@ pub(in crate::pm::frozen) fn prepare_agy<T>(
                 super::super::Output::LaunchOverlay(root, "agy"),
                 pm,
             )?;
-            Ok((root.to_owned(), render(root, state, direct_mcp(manifest, mode))?))
+            Ok((root.to_owned(), render(root, state, direct_mcp(manifest, workspace, mode)?.as_ref())?))
         },
         finish,
     )
 }
 
-fn direct_mcp<'a>(manifest: Option<&'a super::Manifest>, mode: &str) -> Option<&'a serde_json::Value> {
-    let manifest = manifest?;
-    if !super::ModeSelection(manifest.modes.get(mode)).all() {
-        return None;
+fn direct_mcp(manifest: Option<&super::Manifest>, workspace: &Path, mode: &str) -> Result<Option<serde_json::Value>, Error> {
+    let selected = super::Selection::new(manifest.and_then(|manifest| manifest.modes.get(mode))).map_err(rejected)?;
+    let project = manifest.and_then(|manifest| manifest.mcp.as_ref());
+    let mut mcp = project.cloned().unwrap_or_else(|| serde_json::json!({}));
+    if selected.authored("mcp.json") {
+        if let Some(authored) = super::authored::mcp(workspace)? {
+            let mut entries = std::collections::BTreeMap::new();
+            crate::cli::definition::mcp::authored_entries(&mut entries, &authored);
+            if !entries.is_empty() && !mcp["servers"].is_object() {
+                mcp["servers"] = serde_json::json!({});
+            }
+            for (name, entry) in entries {
+                mcp["servers"][name] = entry.server;
+            }
+        }
     }
-    manifest.mcp.as_ref()
+    Ok(selected.filter_mcp(mcp))
 }
 
 pub(in crate::pm::frozen) fn prepare_codex<T>(
@@ -162,7 +173,7 @@ pub(in crate::pm::frozen) fn prepare_codex<T>(
                 super::super::Output::LaunchOverlay(root, "codex"),
                 pm,
             )?;
-            Ok(render(root, state, pm, direct_mcp(manifest, mode))?)
+            Ok(render(root, state, pm, direct_mcp(manifest, workspace, mode)?.as_ref())?)
         },
         finish,
     )
@@ -196,7 +207,7 @@ pub(in crate::pm::frozen) fn prepare_grok<T>(
                 super::super::Output::LaunchOverlay(root, "grok"),
                 pm,
             )?;
-            Ok((root.to_owned(), render(root, state, direct_mcp(manifest, mode))?))
+            Ok((root.to_owned(), render(root, state, direct_mcp(manifest, workspace, mode)?.as_ref())?))
         },
         finish,
     )
@@ -228,7 +239,7 @@ pub(in crate::pm::frozen) fn prepare_cursor(
                 super::super::Output::LaunchOverlay(root, "cursor"),
                 pm,
             )?;
-            render(root, pm, direct_mcp(manifest, mode))?;
+            render(root, pm, direct_mcp(manifest, workspace, mode)?.as_ref())?;
             Ok((root.to_owned(), ()))
         },
         |()| Ok(()),
@@ -262,7 +273,7 @@ pub(in crate::pm::frozen) fn prepare_opencode(
                 super::super::Output::LaunchOverlay(root, "opencode"),
                 pm,
             )?;
-            render(root, direct_mcp(manifest, mode))?;
+            render(root, direct_mcp(manifest, workspace, mode)?.as_ref())?;
             Ok((root.to_owned(), ()))
         },
         |()| Ok(()),
@@ -421,10 +432,8 @@ fn prepare_target<T>(
         let parent = bundle.parent().unwrap();
         fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
         let (bundle, staged) = stage(&bundle, &builder.state, &mut pm, manifest.as_ref())?;
-        let selected = super::ModeSelection(manifest.as_ref().and_then(|manifest| manifest.modes.get(mode)));
-        if selected.all() {
-            authored.write(target, &bundle, false)?;
-        }
+        let selected = super::Selection::new(manifest.as_ref().and_then(|manifest| manifest.modes.get(mode))).map_err(rejected)?;
+        authored.write(target, &bundle, false, &selected)?;
         write_inventory(&mut pm, &project.join(".agents"), root, [(target, bundle.as_path())])?;
         authored.validate(&mut pm, workspace)?;
         if document(&project.join("pack.lock"))? != raw_lock

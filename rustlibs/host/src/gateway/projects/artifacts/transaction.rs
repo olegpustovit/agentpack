@@ -1,10 +1,10 @@
 use super::{
     git,
-    moves::{BLOCKED, DefinitionFile, File, STALE},
+    moves::{BLOCKED, CONFLICT, DefinitionFile, File, STALE},
     snapshot::Snapshot,
     worktree, *,
 };
-use crate::pm::frozen::{self, DefinitionBytes, PublicationFile};
+use crate::{cli::definition::mode::{ModeDefinition, Selection}, pm::frozen::{self, DefinitionBytes, PublicationFile}};
 use std::{cell::RefCell, fs, io};
 
 #[derive(Deserialize, Serialize)]
@@ -127,10 +127,18 @@ impl Record {
         candidate: &frozen::PreparedPublication,
         manifest: &[u8],
     ) -> Result<(), Failure> {
-        let manifest: Value = toml_edit::de::from_slice(manifest).map_err(|_| BLOCKED)?;
         if self.returning {
             return Ok(());
         }
+        #[derive(Default, Deserialize)]
+        struct Modes {
+            #[serde(default)]
+            modes: BTreeMap<String, ModeDefinition>,
+        }
+        let proposed: Modes = toml_edit::de::from_slice(manifest).map_err(|_| BLOCKED)?;
+        let before: Modes = self.before[0].bytes.as_deref().map(toml_edit::de::from_slice)
+            .transpose().map_err(|_| BLOCKED)?.unwrap_or_default();
+        let module = self.package["module"].as_str().ok_or(BLOCKED)?;
         let named = self.files.iter().any(|file| is_named(&file.source));
         let mut codex = named.then(|| crate::libraries::load_pinned("harness_codex")?.allocate())
             .transpose().map_err(|_| BLOCKED)?;
@@ -145,12 +153,20 @@ impl Record {
             return Err(STALE);
         }
         for mode in candidate.modes() {
-            let all = manifest["modes"][&mode.mode]["base"].as_str().unwrap_or("all") == "all";
-            for (checkout, (source, bytes, permissions)) in &files {
-                if checkout.starts_with(".claude/") && !all {
-                    return Err(BLOCKED);
+            let original = Selection::new(before.modes.get(&mode.mode)).map_err(|_| BLOCKED)?;
+            let proposed = Selection::new(proposed.modes.get(&mode.mode)).map_err(|_| BLOCKED)?;
+            let mut visible = BTreeMap::new();
+            for (checkout, (source, _, _)) in &files {
+                let selected = checkout.starts_with(".claude/") || checkout.strip_prefix(".agents/")
+                    .is_some_and(|path| original.authored(path));
+                *visible.entry(source).or_insert(false) |= selected;
+            }
+            for (source, bytes, permissions) in files.values() {
+                let expected = visible[source];
+                if expected != proposed.package(module, source) {
+                    return Err(CONFLICT);
                 }
-                if !all {
+                if !expected {
                     continue;
                 }
                 let path = Path::new(source);
@@ -160,11 +176,15 @@ impl Record {
                         let outputs = frozen::named::render(
                             target, path, bytes, executable, true, codex.as_mut(),
                         ).map_err(|_| BLOCKED)?;
-                        for output in outputs {
+                        if outputs.warning {
+                            return Err(CONFLICT);
+                        }
+                        for output in outputs.files {
                             verify_staged(root, &output.path, &output.bytes, output.executable)?;
                         }
                     } else if path.file_name().is_some_and(|name| name == "SKILL.md") && path.components().count() == 3 {
-                        let rendered = frozen::render_skill(bytes).ok_or(BLOCKED)?;
+                        let folder = path.parent().and_then(Path::file_name).and_then(|name| name.to_str()).ok_or(BLOCKED)?;
+                        let rendered = frozen::named::render_skill(target, bytes, folder).map_err(|_| BLOCKED)?;
                         verify_staged(root, path, rendered.as_bytes(), false)?;
                     } else {
                         verify_staged(root, path, bytes, executable)?;

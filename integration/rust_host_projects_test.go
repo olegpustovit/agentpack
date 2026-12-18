@@ -2004,13 +2004,24 @@ func TestRustLibraryGoParity(t *testing.T) {
 				const script = ".agents/skills/build/bin/run.sh"
 				const command = ".agents/commands/team/review-fixture.md"
 				const agent = ".agents/agents/team/check-fixture.md"
-				const commandText = "---\nname: review-fixture\ndescription: Review the fixture\n---\n\nReview it carefully\n"
-				const agentText = "---\nname: check-fixture\ndescription: Check the fixture\n---\n\nCheck it carefully\n"
-				const skillText = "---\nname: build\ndescription: Build the fixture\n---\n\n[helper](bin/run.sh)\n"
+				const commandText = "---\nname: review-fixture\ndescription: Review the fixture\nallowed-tools: [Read, Grep]\nargument-hint: [path] [--strict]\nmodel: fixture/review\n---\n\nReview it carefully\n"
+				const agentText = "---\nname: check-fixture\ndescription: Check the fixture\ntools: [Read, Grep]\ndisallowedTools: [Grep]\nmodel: fixture/review\ncolor: blue\n---\n\nCheck it carefully\n"
+				const keep = ".agents/skills/keep/SKILL.md"
+				const definition = `name = "move-fixture"
+[modes.review]
+base = "all"
+disable = [".agents:skills/keep/SKILL.md", "package-path:companion:SKILL.md", "mcp:checks", ".agents:mcp.json"]
+[modes.minimal]
+base = "none"
+enable = [".agents:skills/keep/SKILL.md", "mcp:checks", "mcp:local-checks", ".agents:mcp.json"]
+[mcp.servers.checks]
+command = "/fixture/bin/checks"
+`
+				const skillText = "---\nname: build\ndescription: Build the fixture\nmodel: fixture/review\nallowed-tools: [Read]\n---\n\n[helper](bin/run.sh)\n"
 				if err := os.MkdirAll(filepath.Dir(filepath.Join(checkout, script)), 0700); err != nil {
 					t.Fatal(err)
 				}
-				for path, data := range map[string]string{skill: skillText, command: commandText, agent: agentText, script: "#!/bin/sh\n", "unrelated": "original", "agentpack.toml": "name = 'move-fixture'\n[modes.review]\nbase = 'all'\n"} {
+				for path, data := range map[string]string{skill: skillText, command: commandText, agent: agentText, script: "#!/bin/sh\n", keep: "# Keep this skill\n", ".agents/mcp.json": `{"mcpServers":{"local-checks":{"command":"/fixture/bin/local-checks"}}}`, "unrelated": "original", "agentpack.toml": definition} {
 					mode := os.FileMode(0600)
 					if path == script {
 						mode = 0755
@@ -2061,7 +2072,7 @@ func TestRustLibraryGoParity(t *testing.T) {
 					t.Fatalf("inventory: %+v", inventory)
 				}
 				items := inventory.body.(map[string]any)["items"].([]any)
-				if len(items) != 3 {
+				if len(items) != 4 {
 					t.Fatalf("inventory: %+v", inventory)
 				}
 				post := func(path string, body map[string]any) map[string]any {
@@ -2080,6 +2091,9 @@ func TestRustLibraryGoParity(t *testing.T) {
 				selection := make([]map[string]any, 0, len(items))
 				for _, value := range items {
 					item := value.(map[string]any)
+					if item["id"] == "skill:keep" {
+						continue
+					}
 					selection = append(selection, map[string]any{"id": item["id"], "content_hash": item["content_hash"]})
 				}
 				extract := map[string]any{"directory": checkout, "operation_id": op, "name": "extract-" + tc.name, "items": selection}
@@ -2117,16 +2131,26 @@ func TestRustLibraryGoParity(t *testing.T) {
 				inventories := func(want int) map[string]string {
 					t.Helper()
 					files := make(map[string]string)
-					for _, mode := range []string{"default", "review"} {
+					for _, mode := range []string{"default", "review", "minimal"} {
 						key := sha256.Sum256([]byte(checkout))
 						modes := filepath.Join(os.Getenv("AGENTPACK_STAGING_ROOT"), "projects", fmt.Sprintf("%x", key[:8]), "modes")
 						pointer, err := os.ReadFile(filepath.Join(modes, paths.ModePathComponent(mode)+".current"))
 						if err != nil {
 							t.Fatal(err)
 						}
-						data, err := os.ReadFile(filepath.Join(modes, strings.TrimSpace(string(pointer)), ".staged.json"))
+						generation := filepath.Join(modes, strings.TrimSpace(string(pointer)))
+						data, err := os.ReadFile(filepath.Join(generation, ".staged.json"))
 						if err != nil {
 							t.Fatal(err)
+						}
+						config, err := os.ReadFile(filepath.Join(generation, "plugins", "agentpack-bundle", ".mcp.json"))
+						if err != nil && !errors.Is(err, os.ErrNotExist) {
+							t.Fatal(err)
+						}
+						for _, command := range []string{"/fixture/bin/checks", "/fixture/bin/local-checks"} {
+							if bytes.Contains(config, []byte(command)) != (mode != "review") {
+								t.Fatalf("%s selected the wrong MCP servers: %s", mode, config)
+							}
 						}
 						var inventory map[string]map[string]struct {
 							Digest  string
@@ -2135,17 +2159,28 @@ func TestRustLibraryGoParity(t *testing.T) {
 						if err := json.Unmarshal(data, &inventory); err != nil {
 							t.Fatal(err)
 						}
+						_, hasAuthored := inventory["claude"]["skills/keep/SKILL.md"]
+						_, hasCompanion := inventory["claude"]["skills/companion/SKILL.md"]
+						if hasAuthored != (mode != "review") || hasCompanion != (mode == "default") {
+							t.Fatalf("%s selected authored=%t companion=%t", mode, hasAuthored, hasCompanion)
+						}
+						modeWant := want
+						if mode == "minimal" {
+							modeWant = 0
+						}
 						count := 0
 						for target, entries := range inventory {
 							for path, entry := range entries {
 								if strings.Contains(path, "review-fixture") || strings.Contains(path, "check-fixture") {
-									files[mode+"/"+target+"/"+path] = fmt.Sprintf("%s/%t", entry.Digest, entry.Project)
 									count++
+								} else if path != "skills/build/SKILL.md" {
+									continue
 								}
+								files[mode+"/"+target+"/"+path] = fmt.Sprintf("%s/%t", entry.Digest, entry.Project)
 							}
 						}
-						if count != want {
-							t.Fatalf("%s staged %d command/agent files, want %d: %v", mode, count, want, files)
+						if count != modeWant {
+							t.Fatalf("%s staged %d command/agent files, want %d: %v", mode, count, modeWant, files)
 						}
 					}
 					return files

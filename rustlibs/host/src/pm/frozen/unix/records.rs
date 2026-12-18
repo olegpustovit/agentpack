@@ -77,7 +77,7 @@ pub(in crate::pm::frozen) fn stage(
         ))
     };
     let before = executable.map(launch_inputs).transpose()?;
-    let inputs = plan_inputs(&mut pm, &cache, &lock.packages, &flags, effective)?;
+    let inputs = plan_inputs(&mut pm, &cache, &lock.packages, &flags, &effective)?;
     if inputs.iter().any(|entry| entry.restore) {
         return Err(unsupported(
             "record preparation requires verified warm cache entries",

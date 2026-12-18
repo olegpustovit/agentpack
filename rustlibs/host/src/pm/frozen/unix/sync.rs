@@ -143,7 +143,7 @@ pub(super) fn stage_mode(
     let mut servers = std::collections::BTreeMap::new();
     render_packages(
         stage.definition,
-        stage.workspace,
+        authored_workspace,
         stage.mode,
         Output::ModeOverlay(&overlay),
         pm,
@@ -156,25 +156,30 @@ pub(super) fn stage_mode(
     let project = manifest
         .map(|bytes| decode_manifest(pm, bytes, stage.definition))
         .transpose()?;
-    let selected = super::ModeSelection(
+    let selected = super::Selection::new(
         project.as_ref().and_then(|manifest| manifest.modes.get(stage.mode)),
-    );
+    ).map_err(rejected)?;
     let project_mcp = project.as_ref().and_then(|manifest| manifest.mcp.as_ref());
-    if let Some(mcp) = project_mcp.filter(|_| selected.all()) {
+    if let Some(mcp) = project_mcp {
         crate::cli::definition::mcp::manifest_entries(&mut servers, mcp);
     }
+    if selected.authored("mcp.json") {
+        if let Some(mcp) = authored.mcp() {
+            crate::cli::definition::mcp::authored_entries(&mut servers, &mcp);
+        }
+    }
+    servers.retain(|name, _| selected.mcp(name));
     let mcp = crate::launch::mcp::bindings::apply(stage.agentpack, stage.state, servers, project_mcp)?;
     let named = super::list_files(pm, &overlay)?.into_iter()
-        .filter(|path| path.starts_with("commands") || path.starts_with("agents"))
+        .filter(|path| path.starts_with("commands") || path.starts_with("agents")
+            || path.starts_with("skills") && path.components().count() == 3 && path.file_name().is_some_and(|name| name == "SKILL.md"))
         .collect::<Vec<_>>();
     let harnesses = stage.write(pm, &overlay, mcp.as_ref(), &named, |root, companions| {
         super::claude::write_companions(root, Some(companions)).map_err(super::super::launch_error)
     })?;
     drop(scratch);
-    if selected.all() {
-        for (target, root) in &harnesses.roots {
-            authored.write(target, root, authored_workspace != stage.workspace)?;
-        }
+    for (target, root) in &harnesses.roots {
+        authored.write(target, root, authored_workspace != stage.workspace, &selected)?;
     }
     let project_agents = if stage.definition == stage.workspace {
         authored_workspace

@@ -1,4 +1,4 @@
-use crate::cli::definition::lock::Package;
+use crate::cli::definition::{lock::Package, mode::{ModeDefinition, Selection, Selector}};
 mod authored;
 mod claude;
 mod generation;
@@ -86,36 +86,6 @@ struct Manifest {
     mcp: Option<serde_json::Value>,
     #[serde(default)]
     modes: std::collections::BTreeMap<String, ModeDefinition>,
-}
-
-#[derive(Deserialize)]
-struct ModeDefinition {
-    base: String,
-    #[serde(default)]
-    enable: Vec<String>,
-    #[serde(default)]
-    disable: Vec<String>,
-}
-
-struct ModeSelection<'a>(Option<&'a ModeDefinition>);
-
-impl ModeSelection<'_> {
-    fn all(&self) -> bool {
-        self.0.is_none_or(|definition| definition.base == "all")
-    }
-
-    fn allows_package(&self, module: &str) -> bool {
-        let Some(definition) = self.0 else {
-            return true;
-        };
-        let matches = |selector: &String| package_selector(selector) == Some(module);
-        !definition.disable.iter().any(matches)
-            && (self.all() || definition.enable.iter().any(matches))
-    }
-}
-
-fn package_selector(selector: &str) -> Option<&str> {
-    selector.trim().strip_prefix("package:").map(str::trim).filter(|module| !module.is_empty())
 }
 
 struct Input<'a> {
@@ -224,7 +194,8 @@ fn render_packages(
     let cache = libraries::agentpack_home()
         .ok_or_else(|| rejected("cannot find the Agentpack home"))?
         .join("cache");
-    let inputs = plan_inputs(pm, &cache, &lock.packages, &selections, effective)?;
+    validate_selectors(&effective, workspace, &cache, manifest.as_ref(), &lock)?;
+    let inputs = plan_inputs(pm, &cache, &lock.packages, &selections, &effective)?;
     let parent = match (destination, builder) {
         (Some(path), _) => path
             .parent()
@@ -292,7 +263,7 @@ fn render_packages(
                 if entry.package.kind == "plugin" {
                     let layout = match output {
                         Output::ModeOverlay(_) => {
-                            if let Some(servers) = plugin_mcp.as_deref_mut() {
+                            if let Some(servers) = plugin_mcp.as_deref_mut().filter(|_| effective.package(&entry.package.module, "mcp.json")) {
                                 crate::cli::definition::mcp::plugin_entries(servers, snapshot.path(), &entry.package.module);
                             }
                             plugin::Layout::Mode
@@ -300,11 +271,26 @@ fn render_packages(
                         Output::LaunchOverlay(_, target) => plugin::Layout::Target(target),
                         _ => plugin::Layout::Target("claude"),
                     };
-                    staged += plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, layout)?;
+                    staged += plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, layout, &effective)?;
                     staged_plugins += 1;
                 } else {
-                    stage_skill(snapshot.path(), &stage, entry.package)?;
-                    staged += 1;
+                    for path in list_files(pm, snapshot.path())? {
+                        if !effective.package(&entry.package.module, path.to_str().unwrap()) {
+                            let path = snapshot.path().join(path);
+                            fs::remove_file(&path).map_err(|error| io_error(&path, error))?;
+                        }
+                    }
+                    if exists(&snapshot.path().join("SKILL.md"))? {
+                        let target = match output {
+                            Output::ModeOverlay(_) => None,
+                            Output::LaunchOverlay(_, target) => Some(target),
+                            _ => Some("claude"),
+                        };
+                        stage_skill(snapshot.path(), &stage, entry.package, target)?;
+                        staged += 1;
+                    } else {
+                        stage_member(snapshot.path(), &stage.join("skills").join(skill_folder(entry.package)?))?;
+                    }
                 }
             }
         }
@@ -557,13 +543,13 @@ fn supports_direct_mcp(target: &str) -> bool {
     matches!(target, "claude" | "agy" | "omp" | "opencode" | "grok" | "codex" | "cursor")
 }
 
-fn staging_profile<'a>(
+fn staging_profile(
     project: &Path,
-    manifest: Option<&'a Manifest>,
+    manifest: Option<&Manifest>,
     lock: &Lock,
     mode: &str,
     direct_mcp: bool,
-) -> Result<ModeSelection<'a>, Error> {
+) -> Result<Selection, Error> {
     check_dot_agents(project)?;
     if lock.mcp_servers.iter().any(|server| {
         !direct_mcp || !matches!(server["status"].as_str(), Some("unpinnable" | "unpinned"))
@@ -581,25 +567,60 @@ fn staging_profile<'a>(
             "frozen staging requires content-hashed skill or plugin packages",
         ));
     }
-    let Some(definition) = manifest.and_then(|manifest| manifest.modes.get(mode)) else {
-        return if mode == "default" {
-            Ok(ModeSelection(None))
-        } else {
-            Err(rejected(format!("unknown mode: {mode}")))
-        };
-    };
-    if !matches!(definition.base.as_str(), "all" | "none") {
-        return Err(rejected("invalid mode base"));
+    let definition = manifest.and_then(|manifest| manifest.modes.get(mode));
+    if definition.is_none() && mode != "default" {
+        return Err(rejected(format!("unknown mode: {mode}")));
     }
-    for selector in definition.enable.iter().chain(&definition.disable) {
-        let module = package_selector(selector).ok_or_else(|| unsupported("mode selector outside package selection"))?;
-        if !lock.packages.iter().any(|entry| entry.module == module)
-            && !manifest.is_some_and(|manifest| manifest.dependencies.contains_key(module))
-        {
-            return Err(rejected(format!("mode: unknown package selector target: {module}")));
+    Selection::new(definition).map_err(rejected)
+}
+
+fn validate_selectors(
+    selection: &Selection,
+    workspace: &Path,
+    cache: &Path,
+    manifest: Option<&Manifest>,
+    lock: &Lock,
+) -> Result<(), Error> {
+    let exists = |path: &Path| path.symlink_metadata().is_ok_and(|info| !info.is_dir());
+    for selector in selection.selectors() {
+        match selector {
+            Selector::Package(module, path) => {
+                let package = lock.packages.iter().find(|entry| entry.module == *module);
+                if package.is_none() && !manifest.is_some_and(|manifest| manifest.dependencies.contains_key(module)) {
+                    return Err(rejected(format!("mode: unknown package selector target: {module}")));
+                }
+                if let Some(path) = path {
+                    if !package.is_some_and(|package| validate_cache_key(package).is_ok()
+                        && exists(&cache.join(&package.cache_key).join(path))) {
+                        return Err(rejected(format!("mode: unknown package path selector target: {module}:{path}")));
+                    }
+                }
+            }
+            Selector::Authored(path) if !exists(&workspace.join(".agents").join(path)) => {
+                return Err(rejected(format!("mode: unknown .agents selector target: {path}")));
+            }
+            Selector::Mcp(name) => {
+                let mut entries = std::collections::BTreeMap::new();
+                for package in lock.packages.iter().filter(|package| package.kind == "plugin") {
+                    validate_cache_key(package)?;
+                    if !lock.config.disabled_plugins.iter().any(|key| key == &package.cache_key || key == &package.cache_key[..16]) {
+                        crate::cli::definition::mcp::plugin_entries(&mut entries, &cache.join(&package.cache_key), &package.module);
+                    }
+                }
+                if let Some(mcp) = manifest.and_then(|manifest| manifest.mcp.as_ref()) {
+                    crate::cli::definition::mcp::manifest_entries(&mut entries, mcp);
+                }
+                if let Some(mcp) = authored::mcp(workspace)? {
+                    crate::cli::definition::mcp::authored_entries(&mut entries, &mcp);
+                }
+                if !entries.contains_key(name) {
+                    return Err(rejected(format!("mode: unknown MCP selector target: {name}")));
+                }
+            }
+            Selector::Authored(_) => {}
         }
     }
-    Ok(ModeSelection(Some(definition)))
+    Ok(())
 }
 
 fn check_dot_agents(project: &Path) -> Result<(), Error> {
@@ -616,6 +637,11 @@ fn check_dot_agents(project: &Path) -> Result<(), Error> {
             let entry = entry.map_err(|error| io_error(directory, error))?;
             if directory == &agents && authored::component(&entry.file_name())
                 && entry.file_type().map_err(|error| io_error(&entry.path(), error))?.is_dir()
+            {
+                continue;
+            }
+            if directory == &agents && entry.file_name() == "mcp.json"
+                && entry.file_type().map_err(|error| io_error(&entry.path(), error))?.is_file()
             {
                 continue;
             }
@@ -667,12 +693,12 @@ fn plan_inputs<'a>(
     cache: &Path,
     packages: &'a [Package],
     selections: &[u8],
-    mode: ModeSelection<'_>,
+    mode: &Selection,
 ) -> Result<Vec<Input<'a>>, Error> {
     let mut entries = Vec::new();
     for (entry, flags) in packages.iter().zip(selections) {
         validate_cache_key(entry)?;
-        let stage = mode.allows_package(&entry.module) && *flags == 0;
+        let stage = mode.any_package(&entry.module) && *flags == 0;
         let cached = cache.join(&entry.cache_key);
         let (source, restore) = match fs::symlink_metadata(&cached) {
             Ok(info) if info.is_dir() => {
@@ -949,25 +975,21 @@ fn prepare_local(pm: &mut Handle, root: &Path, package: &Package) -> Result<(), 
     Ok(())
 }
 
-fn stage_skill(snapshot: &Path, stage: &Path, entry: &Package) -> Result<(), Error> {
-    let skill = snapshot.join("SKILL.md");
-    render_markdown_file(&skill, &skill, &entry.module)?;
+fn stage_skill(snapshot: &Path, stage: &Path, entry: &Package, target: Option<&str>) -> Result<(), Error> {
+    let folder = skill_folder(entry)?;
+    if let Some(target) = target {
+        let skill = snapshot.join("SKILL.md");
+        render_markdown_file(target, &skill, &skill, &folder)?;
+    }
     fs::set_permissions(snapshot, fs::Permissions::from_mode(0o755))
         .map_err(|error| io_error(snapshot, error))?;
-    let target = stage.join("skills").join(skill_folder(entry)?);
-    stage_member(snapshot, &target)
+    stage_member(snapshot, &stage.join("skills").join(folder))
 }
 
-fn render_markdown_file(
-    source: &Path,
-    target: &Path,
-    module: &str,
-) -> Result<(), Error> {
-    let data = required_document(source)?;
-    let filename = source.file_name().unwrap().to_str().unwrap();
-    let rendered = render_skill(&data)
-        .ok_or_else(|| unsupported(format!("frontmatter in {filename} for {module}")))?;
-    write_rendered(target, rendered)
+fn render_markdown_file(target: &str, source: &Path, destination: &Path, folder: &str) -> Result<(), Error> {
+    let rendered = plugin::named::render_skill(target, &required_document(source)?, folder)
+        .map_err(unsupported)?;
+    write_rendered(destination, rendered)
 }
 
 fn write_rendered(target: &Path, rendered: String) -> Result<(), Error> {
@@ -987,33 +1009,6 @@ fn stage_member(source: &Path, target: &Path) -> Result<(), Error> {
         ))),
         Err(error) => Err(io_error(target, error.into())),
     }
-}
-
-// shortcut: render two plain scalar fields, defer richer frontmatter until the YAML renderer moves.
-pub(crate) fn render_skill(bytes: &[u8]) -> Option<String> {
-    let text = std::str::from_utf8(bytes).ok()?.strip_prefix("---\n")?;
-    let (header, body) = text.split_once("\n---\n")?;
-    let (name, description) = match header.split_once('\n') {
-        Some((first, second)) if first.starts_with("name: ") => (
-            first.strip_prefix("name: ")?,
-            second.strip_prefix("description: ")?,
-        ),
-        Some((first, second)) => (
-            second.strip_prefix("name: ")?,
-            first.strip_prefix("description: ")?,
-        ),
-        None => return None,
-    };
-    if !plain_scalar(name) || !plain_scalar(description) {
-        return None;
-    }
-    let body = body.trim_start_matches('\n');
-    let newline = if body.is_empty() || body.ends_with('\n') {
-        ""
-    } else {
-        "\n"
-    };
-    Some(format!("---\nname: {name}\ndescription: {description}\n---\n\n{body}{newline}"))
 }
 
 fn plain_scalar(value: &str) -> bool {

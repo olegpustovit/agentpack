@@ -262,11 +262,13 @@ multiple modes. `TestRustLibrarySavedPackageGoParity` compares the revision dige
 independently edited heads and checks that Rust publishes a linked pack's stage before asking an
 active worker to restart when idle. Artifact extract and put-back apply to tracked skill trees and
 commands and agents with supported frontmatter, including projects with unrelated verified packages.
-The round-trip fixture compares command and agent output digests and authored file provenance across
-all seven harnesses in two modes. It checks the original Git index and a competing skill provider.
+The round-trip fixture compares skill, command and agent output digests and authored provenance
+across all seven harnesses. It exercises package-path, authored-file and MCP selectors in three
+modes, including a mode with base none, and checks the Git index and a competing skill provider.
 A process-kill test covers recovery of the selected index entries, definition files and mode pointers.
-Richer frontmatter requiring tool or model translation, unsupported mode selectors, and moves with
-unverified projections remain partial. The Go
+Moves remain partial for inputs the frozen publisher cannot yet stage, including unverified packages
+and unsupported authored resource types. Extract also refuses a source projection when a harness
+reports that it would lose tool or model settings. The Go
 `/api/library/` fallback exists for gateways without a Library store. The Rust gateway opens the
 registry tables through the required state database.
 

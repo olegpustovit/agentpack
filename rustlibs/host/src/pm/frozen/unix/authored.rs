@@ -1,5 +1,5 @@
 use super::{
-    digest, directory_flags, input_flags, io_error, list_files, open_package_file, rejected, Error,
+    digest, directory_flags, input_flags, io_error, list_files, open_package_file, rejected, Error, Selection,
 };
 use crate::libraries::Handle;
 use rustix::fs::{openat, Mode, CWD};
@@ -20,7 +20,16 @@ pub(super) fn component(name: &std::ffi::OsStr) -> bool {
     COMPONENTS.iter().any(|component| name == *component)
 }
 
-pub(super) struct Authored(Vec<(&'static str, Tree)>);
+const MCP: &str = "mcp.json";
+
+pub(super) fn mcp(workspace: &Path) -> Result<Option<serde_json::Value>, Error> {
+    Ok(super::document(&workspace.join(".agents").join(MCP))?.and_then(|bytes| serde_json::from_slice(&bytes).ok()))
+}
+
+pub(super) struct Authored {
+    trees: Vec<(&'static str, Tree)>,
+    mcp: Option<Vec<u8>>,
+}
 
 impl Authored {
     pub(super) fn read(pm: &mut Handle, workspace: &Path) -> Result<Self, Error> {
@@ -31,19 +40,27 @@ impl Authored {
                 trees.push((component, tree));
             }
         }
-        Ok(Self(trees))
+        let mcp = super::document(&workspace.join(".agents").join(MCP))?;
+        Ok(Self { trees, mcp })
     }
 
     pub(super) fn files(&self) -> impl Iterator<Item = (PathBuf, Result<File, Error>)> + '_ {
-        self.0.iter().flat_map(|(component, tree)| {
+        self.trees.iter().flat_map(|(component, tree)| {
             tree.files.iter().map(|relative| (Path::new(component).join(relative), tree.open(relative)))
         })
     }
 
+    pub(super) fn mcp(&self) -> Option<serde_json::Value> {
+        serde_json::from_slice(self.mcp.as_deref()?).ok()
+    }
+
     pub(super) fn validate(&self, pm: &mut Handle, workspace: &Path) -> Result<(), Error> {
         super::check_dot_agents(workspace)?;
+        if super::document(&workspace.join(".agents").join(MCP))? != self.mcp {
+            return Err(rejected("authored MCP configuration changed during staging"));
+        }
         for component in COMPONENTS {
-            match self.0.iter().find(|(name, _)| *name == component) {
+            match self.trees.iter().find(|(name, _)| *name == component) {
                 Some((_, tree)) => tree.validate(pm)?,
                 None if super::exists(&workspace.join(".agents").join(component))? => {
                     return Err(rejected("authored artifacts appeared during staging"));
@@ -54,19 +71,24 @@ impl Authored {
         Ok(())
     }
 
-    pub(super) fn write(&self, target: &str, bundle: &Path, require_links: bool) -> Result<(), Error> {
+    pub(super) fn write(&self, target: &str, bundle: &Path, require_links: bool, selection: &Selection) -> Result<(), Error> {
         if std::env::var_os("AGENTPACK_DOT_AGENTS").as_deref() == Some("0".as_ref()) {
             return Ok(());
         }
-        for (component, tree) in &self.0 {
+        for (component, tree) in &self.trees {
             if target == "claude" {
-                tree.link(&bundle.join(component), require_links)?;
+                tree.link(&bundle.join(component), require_links, |relative| {
+                    selection.authored(Path::new(component).join(relative).to_str().unwrap())
+                })?;
             } else if target == "codex" && *component != "skills" {
                 for relative in &tree.files {
                     if !super::plugin::named_artifact(relative.file_name().unwrap().to_str().unwrap()) {
                         continue;
                     }
                     let path = Path::new(component).join(relative);
+                    if !selection.authored(path.to_str().unwrap()) {
+                        continue;
+                    }
                     let source = tree.root.join(relative);
                     let mut bytes = Vec::new();
                     tree.open(relative)?.take(super::MAX_WIRE as u64 + 1).read_to_end(&mut bytes)
@@ -74,7 +96,7 @@ impl Authored {
                     if bytes.len() > super::MAX_WIRE {
                         return Err(rejected("authored artifact exceeds staging limit"));
                     }
-                    for output in super::plugin::named::render(target, &path, &bytes, false, false, None)? {
+                    for output in super::plugin::named::render(target, &path, &bytes, false, false, None)?.files {
                         let destination = bundle.join(&output.path);
                         if super::exists(&destination)? {
                             fs::remove_file(&destination).map_err(|error| io_error(&destination, error))?;
@@ -126,8 +148,8 @@ impl Tree {
         Ok(())
     }
 
-    fn link(&self, staged: &Path, require_links: bool) -> Result<(), Error> {
-        for relative in &self.files {
+    fn link(&self, staged: &Path, require_links: bool, selected: impl Fn(&Path) -> bool) -> Result<(), Error> {
+        for relative in self.files.iter().filter(|path| selected(path)) {
             let mut input = self.open(relative)?;
             let source = self.root.join(relative);
             let info = input.metadata().map_err(|error| io_error(&source, error))?;
@@ -186,8 +208,16 @@ impl Identity {
             let source = workspace.join(".agents").join(&path);
             identity.files.insert(path, regular_inode(&file?, &source)?);
         }
+        if let Some(bytes) = &authored.mcp {
+            use sha2::{Digest, Sha256};
+            let path = workspace.join(".agents").join(MCP);
+            let file = openat(CWD, &path, input_flags(), Mode::empty()).map(File::from)
+                .map_err(|error| io_error(&path, error.into()))?;
+            identity.files.insert(MCP.into(), regular_inode(&file, &path)?);
+            identity.digests.insert(MCP, super::provenance::hex(&Sha256::digest(bytes)));
+        }
         authored.validate(pm, workspace)?;
-        for (component, tree) in authored.0 {
+        for (component, tree) in authored.trees {
             if !tree.files.is_empty() {
                 identity.digests.insert(component, tree.stamp);
             }

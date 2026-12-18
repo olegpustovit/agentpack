@@ -1,9 +1,10 @@
+mod extras;
 pub(crate) mod named;
 mod rules;
 
 use super::{
     io_error, list_files, render_markdown_file, required_document, stage_member, unsupported,
-    Error, Handle,
+    Error, Handle, Selection,
 };
 use serde_json::{Map, Value};
 use std::{
@@ -32,6 +33,7 @@ pub(super) fn stage(
     output: &Path,
     module: &str,
     layout: Layout<'_>,
+    selection: &Selection,
 ) -> Result<usize, Error> {
     let files = list_files(pm, snapshot)?;
     let mut members = BTreeSet::new();
@@ -46,6 +48,11 @@ pub(super) fn stage(
             continue;
         }
         if matches!(layout, Layout::Mode) && matches!(relative, ".mcp.json" | "mcp.json") {
+            continue;
+        }
+        if !selection.package(module, relative) {
+            let path = snapshot.join(path);
+            fs::remove_file(&path).map_err(|error| io_error(&path, error))?;
             continue;
         }
         let mut parts = relative.split('/');
@@ -90,9 +97,12 @@ pub(super) fn stage(
             _ => {}
         }
     }
-    for path in artifacts {
-        let path = snapshot.join(path);
-        render_markdown_file(&path, &path, module)?;
+    if let Layout::Target(target) = layout {
+        for path in artifacts {
+            let folder = path.parent().unwrap().file_name().unwrap().to_str().unwrap();
+            let path = snapshot.join(path);
+            render_markdown_file(target, &path, &path, folder)?;
+        }
     }
     rules::project(snapshot, module, rule_files, &mut skills, &mut members)?;
     for member in members {
@@ -125,8 +135,14 @@ pub(crate) fn stage_named(
 ) -> Result<(), String> {
     let mut codex = codex;
     for path in files {
-        project_named(overlay, output, path, target, codex.as_deref_mut())
-            .map_err(super::super::launch_error)?;
+        if path.starts_with("skills") {
+            let folder = path.parent().unwrap().file_name().unwrap().to_str().unwrap();
+            render_markdown_file(target, &overlay.join(path), &output.join(path), folder)
+                .map_err(super::super::launch_error)?;
+        } else {
+            project_named(overlay, output, path, target, codex.as_deref_mut())
+                .map_err(super::super::launch_error)?;
+        }
     }
     Ok(())
 }
@@ -145,7 +161,7 @@ fn project_named(
         let metadata = source.symlink_metadata().map_err(|error| io_error(&source, error))?;
         let executable = metadata.permissions().mode() & 0o111 != 0;
         let bytes = required_document(&source)?;
-        for file in named::render(target, path, &bytes, executable, true, codex).map_err(unsupported)? {
+        for file in named::render(target, path, &bytes, executable, true, codex).map_err(unsupported)?.files {
             named::write(output, file)?;
         }
     } else if named::raw_tree(target, component) {

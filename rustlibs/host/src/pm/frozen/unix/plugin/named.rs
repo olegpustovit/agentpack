@@ -1,4 +1,6 @@
-use super::super::{plain_scalar, Handle};
+use super::{super::Handle, extras};
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 use std::os::unix::fs::OpenOptionsExt;
 use std::{
     fs,
@@ -10,6 +12,11 @@ pub(crate) struct Output {
     pub(crate) path: PathBuf,
     pub(crate) bytes: Vec<u8>,
     pub(crate) executable: bool,
+}
+
+pub(crate) struct Projection {
+    pub(crate) files: Vec<Output>,
+    pub(crate) warning: bool,
 }
 
 pub(super) fn raw_tree(target: &str, component: &str) -> bool {
@@ -24,7 +31,7 @@ pub(crate) fn render(
     executable: bool,
     packaged: bool,
     library: Option<&mut Handle>,
-) -> Result<Vec<Output>, String> {
+) -> Result<Projection, String> {
     let (component, tail) = source
         .to_str()
         .and_then(|path| path.split_once('/'))
@@ -34,60 +41,38 @@ pub(crate) fn render(
         .file_stem()
         .and_then(|name| name.to_str())
         .ok_or("invalid artifact name")?;
-    let (name, description, body, manual) = markdown(bytes, stem, command)
-        .ok_or_else(|| format!("unsupported frontmatter in {}", source.display()))?;
-    let (path, fields) = match (target, command) {
-        ("codex", _) | ("agy", true) => (
-            Path::new("skills").join(stem).join("SKILL.md"),
-            format!(
-                "name: {name}\ndescription: {description}{}",
-                if manual {
-                    "\ndisable-model-invocation: true"
-                } else {
-                    ""
-                }
-            ),
-        ),
-        ("claude" | "grok", true) => (
-            source.into(),
-            format!("description: {description}\nname: {name}"),
-        ),
-        ("omp" | "opencode", true) => (source.into(), format!("description: {description}")),
-        _ => (
-            if command || target == "opencode" {
-                source.into()
-            } else {
-                Path::new(component).join(Path::new(tail).file_name().unwrap())
-            },
-            format!("name: {name}\ndescription: {description}"),
-        ),
+    let kind = if command { "command" } else { "agent" };
+    let mut markdown = Markdown::read(bytes, stem, kind)?;
+    let converted = target == "codex" || target == "agy" && command;
+    let path = if converted {
+        Path::new("skills").join(stem).join("SKILL.md")
+    } else if command || target == "opencode" {
+        source.into()
+    } else {
+        Path::new(component).join(Path::new(tail).file_name().unwrap())
     };
-    let mut outputs = Vec::new();
+    let (keys, warning) = extras::project(target, command, &mut markdown.extras);
+    let bytes_to_stage = markdown.render(target, command, converted, keys)?;
+    let mut files = Vec::new();
     if packaged && raw_tree(target, component) && source != path {
-        outputs.push(Output {
+        files.push(Output {
             path: source.into(),
             bytes: bytes.to_vec(),
             executable,
         });
     }
-    let body = body.trim_start_matches('\n');
-    let newline = if body.is_empty() || body.ends_with('\n') {
-        ""
-    } else {
-        "\n"
-    };
-    outputs.push(Output {
+    files.push(Output {
         path,
-        bytes: format!("---\n{fields}\n---\n\n{body}{newline}").into_bytes(),
+        bytes: bytes_to_stage.into_bytes(),
         executable: false,
     });
     if packaged && target == "codex" && !command {
-        let instructions = format!("{}\n", body.trim());
+        let instructions = format!("{}\n", markdown.body.trim());
         let (status, [data]) = library.ok_or("Codex agent renderer unavailable")?.invoke(
             13,
             &[
                 stem.as_bytes(),
-                description.as_bytes(),
+                markdown.description.as_bytes(),
                 instructions.as_bytes(),
             ],
             1 << 20,
@@ -96,97 +81,182 @@ pub(crate) fn render(
             .strip_prefix(b"agent\0")
             .filter(|_| status == ap_abi::ERR_OK)
             .ok_or("Codex rejected the agent projection")?;
-        outputs.push(Output {
+        files.push(Output {
             path: Path::new("agents").join(format!("{stem}.toml")),
             bytes: data.to_vec(),
             executable: false,
         });
     }
-    Ok(outputs)
+    Ok(Projection { files, warning })
 }
 
-// shortcut: refuse richer frontmatter until cross-harness permission and model translation is available.
-fn markdown<'a>(
-    bytes: &'a [u8],
-    stem: &str,
-    command: bool,
-) -> Option<(String, String, &'a str, bool)> {
-    let text = std::str::from_utf8(bytes)
-        .ok()?
-        .trim_start_matches('\u{feff}');
-    let (mut name, mut description) = (None, None);
-    let mut body = text;
-    let mut manual = command;
-    if let Some(after) = text
-        .strip_prefix("---\n")
-        .or_else(|| text.strip_prefix("---\r\n"))
-    {
-        body = after;
-        let mut closed = false;
-        for line in after.split_inclusive('\n') {
-            body = &body[line.len()..];
-            let line = line.trim_end_matches(['\r', '\n']);
-            if line == "---" {
-                closed = true;
-                break;
+pub(crate) fn render_skill(target: &str, bytes: &[u8], folder: &str) -> Result<String, String> {
+    let markdown = Markdown::read(bytes, folder, "skill")?;
+    let keys = if target == "agy" {
+        &[][..]
+    } else {
+        extras::SKILL
+    };
+    markdown.render(target, false, true, keys)
+}
+
+struct Markdown<'a> {
+    name: String,
+    description: String,
+    body: &'a str,
+    manual: bool,
+    extras: Map<String, Value>,
+}
+
+impl<'a> Markdown<'a> {
+    fn read(bytes: &'a [u8], stem: &str, kind: &str) -> Result<Self, String> {
+        let text = std::str::from_utf8(bytes).map_err(|_| "artifact is not UTF-8")?;
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let mut body = text;
+        let mut extras = Map::new();
+        if let Some(after) = text
+            .strip_prefix("---\n")
+            .or_else(|| text.strip_prefix("---\r\n"))
+        {
+            let mut offset = 0;
+            for line in after.split_inclusive('\n') {
+                if line.trim_end_matches(['\r', '\n']) == "---" {
+                    extras = frontmatter(&after[..offset]);
+                    body = after[offset + line.len()..].trim_start_matches('\n');
+                    break;
+                }
+                offset += line.len();
             }
-            if line.is_empty() || line.starts_with('#') {
-                continue;
+        }
+        let text_field = |extras: &mut Map<String, Value>, key: &str| match extras.remove(key) {
+            Some(Value::String(value)) => value,
+            Some(value @ (Value::Bool(_) | Value::Number(_))) => value.to_string(),
+            _ => String::new(),
+        };
+        let mut name = text_field(&mut extras, "name");
+        if name.is_empty() {
+            name = stem.into();
+        }
+        let mut description = text_field(&mut extras, "description");
+        if description.is_empty() {
+            description = body
+                .lines()
+                .find_map(|line| {
+                    let line = line.trim().trim_start_matches('#').trim();
+                    let line = line.strip_prefix("- ").unwrap_or(line).trim();
+                    (!line.is_empty()).then(|| line.chars().take(160).collect())
+                })
+                .unwrap_or_else(|| {
+                    if kind == "command" {
+                        format!("Run {stem}")
+                    } else {
+                        format!("Use the {stem} {kind}")
+                    }
+                });
+        }
+        let manual = extras.remove("disable-model-invocation") == Some(Value::Bool(true))
+            || kind == "command";
+        extras.remove("alwaysApply");
+        extras.remove("globs");
+        Ok(Self {
+            name,
+            description,
+            body,
+            manual,
+            extras,
+        })
+    }
+
+    fn render(
+        &self,
+        target: &str,
+        command: bool,
+        skill: bool,
+        keys: &[&str],
+    ) -> Result<String, String> {
+        let mut fields = Vec::new();
+        let name = ("name", Value::from(self.name.as_str()));
+        let description = ("description", Value::from(self.description.as_str()));
+        if command && !skill {
+            match target {
+                "claude" | "grok" => fields.extend([description, name]),
+                "opencode" | "omp" => fields.push(description),
+                _ => fields.extend([name, description]),
             }
-            let (key, value) = line.split_once(": ")?;
-            let to = match key {
-                "name" => &mut name,
-                "description" => &mut description,
-                "disable-model-invocation" if matches!(value, "true" | "false") => {
-                    manual = command || value == "true";
+        } else {
+            fields.extend([name, description]);
+            if skill && self.manual {
+                fields.push(("disable-model-invocation", Value::Bool(true)));
+            }
+        }
+        for key in keys {
+            if let Some(value) = self.extras.get(*key) {
+                fields.push((key, value.clone()));
+            }
+        }
+        let mut output = String::from("---\n");
+        let mut options = serde_saphyr::SerializerOptions::default();
+        options.folded_wrap_chars = usize::MAX;
+        for (key, value) in fields {
+            let yaml = serde_saphyr::to_string_with_options(
+                &BTreeMap::from([(key, value)]),
+                options.clone(),
+            )
+            .map_err(|_| "could not encode artifact frontmatter")?;
+            output.push_str(&yaml);
+        }
+        output.push_str("---\n\n");
+        output.push_str(self.body.trim_start_matches('\n'));
+        if !output.ends_with('\n') {
+            output.push('\n');
+        }
+        Ok(output)
+    }
+}
+
+fn frontmatter(header: &str) -> Map<String, Value> {
+    if let Ok(fields) = serde_saphyr::from_str(header) {
+        return fields;
+    }
+    // Match Go's per-field recovery for unquoted values such as argument-hint.
+    let mut fields = Map::new();
+    let mut blocks: Vec<(String, Vec<&str>)> = Vec::new();
+    for line in header.lines() {
+        if line.trim().is_empty() || line.trim().starts_with('#') && !line.starts_with(' ') {
+            continue;
+        }
+        if !line.starts_with([' ', '\t']) && !line.starts_with("- ") {
+            if let Some((key, _)) = line.split_once(':') {
+                if !key.is_empty() && !key.contains([' ', '\t', '\'', '"', '[', ']', '{', '}']) {
+                    blocks.push((key.into(), vec![line]));
                     continue;
                 }
-                _ => return None,
-            };
-            let value = value
-                .strip_prefix('"')
-                .and_then(|value| value.strip_suffix('"'))
-                .or_else(|| {
-                    value
-                        .strip_prefix('\'')
-                        .and_then(|value| value.strip_suffix('\''))
-                })
-                .unwrap_or(value);
-            if to.is_some() || !scalar(value) {
-                return None;
             }
-            *to = Some(value);
         }
-        if !closed {
-            return None;
+        if let Some((_, block)) = blocks.last_mut() {
+            block.push(line);
         }
     }
-    let name = name.unwrap_or(stem);
-    let inferred = || {
-        body.lines().find_map(|line| {
-            let line = line.trim().trim_start_matches('#').trim();
-            let line = line.strip_prefix("- ").unwrap_or(line).trim();
-            (!line.is_empty()).then_some(line)
-        })
-    };
-    let description = if let Some(value) = description {
-        value.to_owned()
-    } else if let Some(value) = inferred() {
-        value.chars().take(160).collect()
-    } else if command {
-        format!("Run {stem}")
-    } else {
-        format!("Use the {stem} agent")
-    };
-    (scalar(name) && scalar(&description)).then(|| (name.into(), description, body, manual))
-}
-
-fn scalar(value: &str) -> bool {
-    if value.contains(['.', '_']) {
-        return plain_scalar(&value.replace(['.', '_'], "a"))
-            && value.as_bytes()[0].is_ascii_alphabetic();
+    for (key, block) in blocks {
+        if let Ok(mut parsed) = serde_saphyr::from_str::<Map<String, Value>>(&block.join("\n")) {
+            if parsed.len() == 1 {
+                fields.append(&mut parsed);
+                continue;
+            }
+        }
+        let text = std::iter::once(block[0].split_once(':').unwrap().1)
+            .chain(block.iter().skip(1).copied())
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let text = text.trim();
+        let text = ['"', '\'']
+            .into_iter()
+            .find_map(|quote| text.strip_prefix(quote)?.strip_suffix(quote))
+            .unwrap_or(text);
+        fields.insert(key, Value::from(text));
     }
-    plain_scalar(value)
+    fields
 }
 
 pub(crate) fn write(root: &Path, output: Output) -> Result<(), String> {
@@ -201,4 +271,24 @@ pub(crate) fn write(root: &Path, output: Output) -> Result<(), String> {
         file.write_all(&output.bytes)
     };
     write().map_err(|error| format!("stage {}: {error}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn named_projection_warns_before_losing_model_or_scoped_tools() {
+        let source = Path::new("agents/review.md");
+        let input = b"---\nmodel: sonnet\ntools: Bash(git:*)\n---\nReview a diff.\n";
+        let code = render("opencode", source, input, false, true, None).unwrap();
+        assert!(code.warning);
+        let code = std::str::from_utf8(&code.files[0].bytes).unwrap();
+        assert!(code.contains("  bash: true\n"));
+        assert!(!code.contains("model:"));
+        let omp = render("omp", source, input, false, true, None).unwrap();
+        assert!(omp.warning);
+        let omp = std::str::from_utf8(&omp.files[0].bytes).unwrap();
+        assert!(omp.contains("tools: []\n"));
+    }
 }

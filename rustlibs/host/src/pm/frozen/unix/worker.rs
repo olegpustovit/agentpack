@@ -109,6 +109,7 @@ fn selected(
         mode,
         super::supports_direct_mcp(target),
     )?;
+    super::validate_selectors(&effective, workspace, &home.join("cache"), manifest.as_ref(), &lock)?;
     let mut hash = Sha256::new();
     let mut items = BTreeSet::new();
     lock.packages
@@ -121,7 +122,7 @@ fn selected(
             .map_err(|error| io_error(&root, error.into()))?;
         verify(&mut pm, &root, &package.content_hash)?;
         let is_plugin = package.kind == "plugin";
-        if !effective.allows_package(&package.module)
+        if !effective.any_package(&package.module)
             || is_plugin
                 && disabled
                     .iter()
@@ -139,6 +140,9 @@ fn selected(
             let virtual_path = path.to_str().unwrap();
             if plugin::MANIFESTS.contains(&virtual_path) {
                 plugin::check_manifest(&root.join(&path), virtual_path, &package.module)?;
+                continue;
+            }
+            if !effective.package(&package.module, virtual_path) {
                 continue;
             }
             if matches!(virtual_path, "mcp.json" | ".mcp.json") {
@@ -165,10 +169,13 @@ fn selected(
             hash_record(&mut hash, &file)?;
         }
     }
-    if effective.all() {
+    {
         let authored = super::authored::Authored::read(&mut pm, workspace)?;
         for (path, input) in authored.files() {
             let relative = path.to_str().unwrap();
+            if !effective.authored(relative) {
+                continue;
+            }
             let file = SelectedFile::read(input?, ".agents", "", relative)
                 .map_err(|error| io_error(&workspace.join(".agents").join(relative), error))?;
             if let Some(item) = file.item() {
@@ -180,6 +187,9 @@ fn selected(
         if let Some(mcp) = manifest.as_ref().and_then(|manifest| manifest.mcp.as_ref()) {
             if let Some(servers) = mcp["servers"].as_object() {
                 for (name, server) in servers {
+                    if !effective.mcp(name) {
+                        continue;
+                    }
                     let mut server: LocalServer = serde_json::from_value(server.clone())
                         .map_err(|_| rejected(format!("invalid MCP server {name:?}")))?;
                     if let Some(enabled) = mcp["enabled"][name].as_bool() {
