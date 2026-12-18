@@ -5,6 +5,9 @@ use ap_abi::output::{publish, reclaim, Output};
 use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
 
 mod staging;
+mod limits;
+
+const OP_LIMITS: u32 = 20;
 
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
@@ -46,8 +49,8 @@ pub unsafe extern "C" fn libap_harness_agy_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 2;
-    info.caps = CAP_LAUNCH | CAP_PROMPT_STEERING | CAP_LOGIN | (1 << (OP_STAGE_COMPANION - OP_LAUNCH));
+    info.abi_minor = 3;
+    info.caps = CAP_LAUNCH | CAP_PROMPT_STEERING | CAP_LOGIN | (1 << (OP_STAGE_COMPANION - OP_LAUNCH)) | (1 << (OP_LIMITS - OP_LAUNCH));
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -152,6 +155,11 @@ pub unsafe extern "C" fn libap_harness_agy_call(
     } else {
         unsafe { std::slice::from_raw_parts(inn, nin) }
     };
+    if op == OP_LIMITS {
+        let Some(window) = limits::project(input) else { return ERR_UNSUPPORTED; };
+        unsafe { out.write(window) };
+        return ERR_OK;
+    }
     if op == OP_LAUNCH {
         let Some(plan) = launch_plan(input) else {
             return ERR_UNSUPPORTED;
@@ -294,7 +302,9 @@ mod tests {
                 len: bytes.len(),
             }
         }
+        let limits = limits::FIXTURE.map(input);
         for (op, input, expected) in [
+            (OP_LIMITS, &limits[..], "plan\0Gemini/pro\0Gemini · Pro\075\025\0\02026-01-02T03:04:05Z\0".as_bytes()),
             (OP_ACP_ARGS, &[][..], b"acp".as_slice()),
             (OP_STAGE_COMPANION, &[input(b"manifest")], staging::companion(b"manifest").unwrap()),
             (OP_STAGE_COMPANION, &[input(b"agent")], staging::companion(b"agent").unwrap()),

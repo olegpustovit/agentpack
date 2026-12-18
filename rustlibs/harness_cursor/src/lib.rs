@@ -1,4 +1,7 @@
 mod staging;
+mod limits;
+
+const OP_LIMITS: u32 = 20;
 
 use std::ffi::c_void;
 
@@ -73,8 +76,8 @@ pub unsafe extern "C" fn libap_harness_cursor_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 4;
-    info.caps = 0b11_1111;
+    info.abi_minor = 5;
+    info.caps = 0b11_1111 | (1 << (OP_LIMITS - OP_LAUNCH));
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -194,6 +197,11 @@ pub unsafe extern "C" fn libap_harness_cursor_call(
     } else {
         unsafe { std::slice::from_raw_parts(inn, nin) }
     };
+    if op == OP_LIMITS {
+        let Some(window) = limits::project(input) else { return ERR_UNSUPPORTED; };
+        unsafe { out.write(window) };
+        return ERR_OK;
+    }
     if op == OP_LAUNCH {
         let Some(plan) = launch_plan(input) else {
             return ERR_UNSUPPORTED;
@@ -306,7 +314,9 @@ fn warm_calls_do_not_allocate() {
     let mut handle = std::ptr::null_mut();
     assert_eq!(unsafe { libap_harness_cursor_open(&mut handle) }, ERR_OK);
     let mut covered = 0;
+    let limits = limits::FIXTURE.map(input);
     for (op, args) in [
+        (OP_LIMITS, &limits[..]),
         (1, &[][..]),
         (2, &[]),
         (3, &[]),

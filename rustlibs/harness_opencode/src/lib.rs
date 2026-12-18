@@ -3,6 +3,9 @@ use std::ffi::c_void;
 use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
 
 mod staging;
+mod limits;
+
+const OP_LIMITS: u32 = 20;
 
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
@@ -65,8 +68,8 @@ pub unsafe extern "C" fn libap_harness_opencode_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 2;
-    info.caps = 0b111111;
+    info.abi_minor = 3;
+    info.caps = 0b111111 | (1 << (OP_LIMITS - OP_LAUNCH));
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -109,6 +112,11 @@ pub unsafe extern "C" fn libap_harness_opencode_call(
     } else {
         unsafe { std::slice::from_raw_parts(inn, nin) }
     };
+    if op == OP_LIMITS {
+        let Some(window) = limits::project(input) else { return ERR_UNSUPPORTED; };
+        unsafe { out.write(window) };
+        return ERR_OK;
+    }
     let output: &[u8] = match (op, input) {
         (1, []) => b"OPENCODE_CONFIG_DIR=\0OPENCODE_CONFIG_CONTENT=",
         (2, [major]) if (unsafe { input_bytes(major) }) == b"2" => b"auth\0login",
@@ -165,9 +173,9 @@ pub unsafe extern "C" fn libap_harness_opencode_call(
     ERR_OK
 }
 
-// Returned bytes are static; the caller must not modify them.
+// Returned bytes may point to a retained limits response.
 #[no_mangle]
-pub extern "C" fn libap_harness_opencode_free(_buf: ApBuf) {}
+pub extern "C" fn libap_harness_opencode_free(buf: ApBuf) { limits::free(buf) }
 
 #[no_mangle]
 pub extern "C" fn libap_harness_opencode_close(_h: *mut c_void) {}
@@ -191,7 +199,9 @@ fn warm_calls_do_not_allocate() {
     let mut handle = std::ptr::null_mut();
     assert_eq!(unsafe { libap_harness_opencode_open(&mut handle) }, ERR_OK);
     let mut covered = 0;
+    let limits = limits::FIXTURE.map(input);
     for (op, args) in [
+        (OP_LIMITS, &limits[..]),
         (1, &[][..]),
         (2, &[input(b"2")]),
         (3, &[]),
