@@ -312,7 +312,30 @@ When a verified Code Mode guest is present, cells now use it and surface guest
 startup failures. The Go host retains its embedded guest for homes without a
 native pin.
 
+Claude logout now requires the native auth plan. Codex requires a native
+logout decision before clearing synchronized credentials after a terminal exit.
+
+OpenCode `lib/harness/opencode/v0.1.2` published on attempt 2 of
+[run 50262416894](https://github.com/olegpustovit/agentpack/actions/runs/50262416894).
+The first attempt's macOS arm64 job expired before a runner started it. The
+published macOS arm64 dylib passed signature verification, the manifest hash
+check and the ABI smoke with SHA-256
+`3cd226991d4f4784729b9e4718599a43a656dae700928a4918d6449f0b87f99b`, ABI 1.4 and
+caps `0x807f`.
+
+DB `v0.1.1` timed out in strict-launch preflight while taking a second lock on
+the project mutation file. `v0.1.2` hit a transient Apple certificate DNS failure.
+`v0.1.3` passed all build lanes and the strict-launch regression. Its Linux
+parity run then found that the network steering fixture needed to supply the
+now-native Antigravity steering capability. DB `v0.1.4` includes that fixture
+fix in [run 50268818506](https://github.com/olegpustovit/agentpack/actions/runs/50268818506).
+
+On the shared Mac mini, the Rust release tests passed for PM, Secrets and all
+seven harnesses. The build budget script passed for all eleven crates. The
+slowest clean median was Secrets at 4.790 s, and the slowest warm median was
+0.147 s for PM. The post-cutover native Go tests and Code Mode broker passed.
+
 ## Remaining cutover gates
 
 - Phase 5 supports host-only product tags through a committed UI and source-map pin. Tagged staging and publication use the same verified UI, and both Darwin archives supply the resources before the universal app is signed. Complete the hosted snapshot matrix and qualify the signed external-only snapshot and native installers before adding the first production pin.
-- Phase 7 still requires one clean product release for each library over the operations whose Go implementations would be deleted. Archive PM coverage is limited to the published capabilities and the exercised operations. DB, Secrets, harnesses and the prospective code-mode library still need product-release evidence.
+- Phase 7 requires published-product evidence for retirement. The local Go product builds above cover the installed-pin path and selected Go fallback removals. PM release qualification still requires the Windows filesystem operations to meet the existing zero-allocation checks.
