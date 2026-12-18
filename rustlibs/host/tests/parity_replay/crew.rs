@@ -10,6 +10,8 @@ use base64::prelude::*;
 mod build;
 #[path = "crew_tell_wake.rs"]
 mod tell_wake;
+#[path = "crew_turn.rs"]
+mod turn;
 
 fn replay_crew(name: &str, steps: Option<std::ops::Range<usize>>) {
     #[derive(Deserialize)]
