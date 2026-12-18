@@ -65,13 +65,33 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     Ok(ExitCode::from(status.code().unwrap_or(-1) as u8))
 }
 
-pub(super) struct Profile {
+pub(crate) struct Profile {
     native: PathBuf,
-    config_file: &'static str,
+    pub(crate) config_file: &'static str,
     version: u32,
 }
 
 impl Profile {
+    pub(crate) fn detect(workspace: &Path) -> Result<Self, String> {
+        let version = match super::resolve_binary("OPENCODE_PATH", "opencode") {
+            Ok(binary) => major(binary.as_os_str(), workspace)?,
+            Err(_) => 0,
+        };
+        Self::read(version)
+    }
+
+    pub(crate) fn seed_path(&self) -> PathBuf {
+        self.native.join(CLASSIC_CONFIG)
+    }
+
+    pub(crate) fn mcp_seed_order(&self) -> &'static str {
+        if self.version == 0 {
+            "user config (existing names win)"
+        } else {
+            "native user config (existing names win)"
+        }
+    }
+
     pub(super) fn read(version: u32) -> Result<Self, String> {
         let (_, global, custom) = config_paths()?;
         let config_file = if version == 2
@@ -98,6 +118,22 @@ impl Profile {
             config_file,
             version,
         })
+    }
+
+    pub(crate) fn project_mcp<'a>(
+        &self,
+        library: &mut Handle,
+        workspace: &Path,
+        mcp: &'a Value,
+        omit: impl FnMut(&'a str, &[&'static str]),
+    ) -> Result<super::mcp::JsonProjection<'a>, String> {
+        let (config, overridden) = if self.version == 0 {
+            (read_optional_config(&self.seed_path())?.unwrap_or_default(), Default::default())
+        } else {
+            (Map::new(), inputs::native_servers(workspace, self.version)?.mcp)
+        };
+        let entries = mcp["servers"].as_object().ok_or("missing OpenCode MCP servers")?;
+        render_mcp(library, config, &overridden, mcp, entries, omit)
     }
 
     pub(super) fn prepare(
@@ -143,6 +179,11 @@ impl Profile {
         mcp: Option<&Value>,
     ) -> Result<(), String> {
         setup(library, root, &self.native, self.config_file, self.version)?;
+        let native = if self.version != 0 && (mcp.is_some() || root.join(super::LSP_INPUT).is_file()) {
+            inputs::native_servers(workspace, self.version)?
+        } else {
+            inputs::NativeServers::default()
+        };
         if let Some(mcp) = mcp {
             let config = root.join(self.config_file);
             let seed = if self.version == 0 {
@@ -150,7 +191,7 @@ impl Profile {
             } else {
                 config.clone()
             };
-            write_mcp(library, root, &config, &seed, mcp)?;
+            write_mcp(library, root, &config, &seed, &native.mcp, mcp)?;
         }
         if read_optional_config(&root.join("agentpack-hooks/config.json"))?
             .and_then(|config| config.get("hooks").and_then(Value::as_array).map(|hooks| !hooks.is_empty()))
@@ -161,7 +202,7 @@ impl Profile {
             self.add_hook_plugin(&mut value);
             super::files::write_private(&config, pretty(&Value::Object(value), true)?.as_bytes())?;
         }
-        self.write_lsp(library, root, workspace)
+        self.write_lsp(library, root, &native)
     }
 
     fn add_hook_plugin(&self, config: &mut Map<String, Value>) {
@@ -173,22 +214,17 @@ impl Profile {
         add(config, "plugin", plugin.into());
     }
 
-    fn write_lsp(&self, library: &mut Handle, root: &Path, workspace: &Path) -> Result<(), String> {
+    fn write_lsp(&self, library: &mut Handle, root: &Path, native: &inputs::NativeServers) -> Result<(), String> {
         let input = root.join(super::LSP_INPUT);
         let Some(mut servers) = read_optional_config(&input)? else { return Ok(()) };
         let file = root.join(self.config_file);
         let mut config = read_config(&file)?;
-        let native = if self.version == 0 {
-            inputs::LspOverrides::default()
-        } else {
-            inputs::native_lsp(workspace, self.version)?
-        };
-        if native.disabled || config.get("lsp") == Some(&Value::Bool(false)) {
+        if native.lsp_disabled || config.get("lsp") == Some(&Value::Bool(false)) {
             eprintln!("warning: OpenCode config disables LSP; skipped {} language servers", servers.len());
             servers.clear();
         }
         let mut existing = config.get("lsp").and_then(Value::as_object).cloned().unwrap_or_default();
-        servers.retain(|name, _| !native.names.contains(name) && !existing.contains_key(name));
+        servers.retain(|name, _| !native.lsp.contains(name) && !existing.contains_key(name));
         if !servers.is_empty() {
             for (name, server) in servers {
                 let mut command = vec![server["command"].clone()];
@@ -234,6 +270,7 @@ fn write_mcp(
     root: &Path,
     path: &Path,
     seed: &Path,
+    overridden: &std::collections::HashSet<String>,
     mcp: &Value,
 ) -> Result<(), String> {
     let Some(entries) = mcp.get("servers").and_then(Value::as_object) else {
@@ -242,7 +279,24 @@ fn write_mcp(
     if entries.is_empty() {
         return Ok(());
     }
-    let mut config = read_optional_config(seed)?.unwrap_or_default();
+    let config = read_optional_config(seed)?.unwrap_or_default();
+    let projection = render_mcp(library, config, overridden, mcp, entries, |name, fields| {
+        eprintln!("warning: {}", super::mcp::omission_warning("OpenCode", name, fields));
+    })?;
+    super::files::write_private(path, &projection.config)?;
+    let stage = root.parent().ok_or("missing OpenCode staging generation")?;
+    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "opencode", projection.code, mcp)
+}
+
+
+fn render_mcp<'a>(
+    library: &mut Handle,
+    mut config: Map<String, Value>,
+    overridden: &std::collections::HashSet<String>,
+    mcp: &'a Value,
+    entries: &'a Map<String, Value>,
+    mut omit: impl FnMut(&'a str, &[&'static str]),
+) -> Result<super::mcp::JsonProjection<'a>, String> {
     config.entry("$schema").or_insert_with(|| "https://opencode.ai/config.json".into());
     let servers = config
         .entry("mcp")
@@ -250,8 +304,10 @@ fn write_mcp(
         .as_object_mut()
         .ok_or("MCP seed: mcp must be a JSON object")?;
     let mut code = BTreeMap::new();
+    let mut shadowed = std::collections::BTreeSet::new();
     for (name, server) in entries {
-        if servers.contains_key(name) {
+        if overridden.contains(name) || servers.contains_key(name) {
+            shadowed.insert(name.as_str());
             continue;
         }
         let enabled = super::mcp::disabled(mcp, name, server) != Some(true);
@@ -260,13 +316,12 @@ fn write_mcp(
                 let mut client = Map::new();
                 if let Some(oauth) = &remote.oauth {
                     client = oauth.json_client();
-                    for (set, setting) in [
+                    let fields: Vec<_> = [
                         (oauth.callback_port != 0, "an OAuth callback port"),
                         (!oauth.metadata_url.is_empty(), "an OAuth metadata URL"),
-                    ] {
-                        if set {
-                            eprintln!("warning: MCP server {name}: OpenCode has no setting for {setting}; the server is staged for it without it");
-                        }
+                    ].into_iter().filter_map(|(set, field)| set.then_some(field)).collect();
+                    if !fields.is_empty() {
+                        omit(name, &fields);
                     }
                 }
                 (
@@ -303,9 +358,8 @@ fn write_mcp(
             code.extend(code_server.map(|server| (name, server)));
         }
     }
-    super::files::write_private(path, pretty(&Value::Object(config), false)?.as_bytes())?;
-    let stage = root.parent().ok_or("missing OpenCode staging generation")?;
-    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "opencode", code, mcp)
+    let config = pretty(&Value::Object(config), false)?.into_bytes();
+    Ok(super::mcp::JsonProjection { config, code, shadowed })
 }
 
 fn config_paths() -> Result<(PathBuf, PathBuf, Option<PathBuf>), String> {
@@ -326,11 +380,7 @@ fn config_paths() -> Result<(PathBuf, PathBuf, Option<PathBuf>), String> {
 }
 
 pub(crate) fn project_hook_settings(root: &Path, workspace: &Path) -> Result<(PathBuf, String), String> {
-    let version = match super::resolve_binary("OPENCODE_PATH", "opencode") {
-        Ok(binary) => major(binary.as_os_str(), workspace)?,
-        Err(_) => 0,
-    };
-    let profile = Profile::read(version)?;
+    let profile = Profile::detect(workspace)?;
     let path = root.join(profile.config_file);
     let mut config = read_optional_config(&path)?.unwrap_or_default();
     config.entry("$schema").or_insert_with(|| "https://opencode.ai/config.json".into());

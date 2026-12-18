@@ -300,7 +300,6 @@ fn stage_mcp(
 pub(crate) struct McpProjection<'a> {
     pub(crate) pack: Option<super::mcp::JsonProjection<'a>>,
     pub(crate) merged: Option<String>,
-    pub(crate) shadowed: BTreeSet<&'a str>,
 }
 
 pub(crate) fn project_mcp<'a>(
@@ -402,7 +401,7 @@ pub(crate) fn project_mcp<'a>(
             .and_then(Value::as_object)
             .ok_or("missing Cursor MCP servers")?
             .clone();
-        Some(super::mcp::JsonProjection { config: data.to_vec(), code })
+        Some(super::mcp::JsonProjection { config: data.to_vec(), code, shadowed })
     } else {
         None
     };
@@ -413,7 +412,7 @@ pub(crate) fn project_mcp<'a>(
     } else {
         None
     };
-    Ok(McpProjection { pack, merged, shadowed })
+    Ok(McpProjection { pack, merged })
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {

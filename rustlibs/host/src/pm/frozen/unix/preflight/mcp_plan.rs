@@ -1,5 +1,5 @@
 use super::{Error, Handle, digest, io_error};
-use crate::{cli::definition::{document::decode_toml, mcp::Entry}, launch::{agy, claude, codex, cursor, grok, mcp::omission_warning, omp}, libraries};
+use crate::{cli::definition::{document::decode_toml, mcp::Entry}, launch::{agy, claude, codex, cursor, grok, mcp::omission_warning, omp, opencode}, libraries};
 use serde_json::{Value, json, value::RawValue};
 use sha2::{Digest, Sha256};
 use std::{collections::{BTreeMap, BTreeSet}, fs, os::unix::fs::PermissionsExt, path::Path};
@@ -13,15 +13,26 @@ pub(super) fn artifacts(
     lock: &Lock,
     selected: &Selection,
     definition: &Path,
+    workspace: &Path,
     cache: &Path,
     stage: &Path,
     target: &str,
 ) -> Result<(), Error> {
-    let seed = match target {
-        "cursor" => record_seed(plan, target, ".cursor/cli-config.json")?,
-        "codex" => record_seed(plan, target, ".codex/config.toml")?,
-        "grok" => record_seed(plan, target, ".grok/config.toml")?,
+    let opencode = (target == "opencode").then(|| opencode::Profile::detect(workspace)).transpose()?;
+    let relative = match target {
+        "cursor" => Some(".cursor/cli-config.json"),
+        "codex" => Some(".codex/config.toml"),
+        "grok" => Some(".grok/config.toml"),
         _ => None,
+    };
+    let seed = if let Some(relative) = relative {
+        let path = crate::launch::user_home()?.join(relative);
+        record_seed(plan, target, &path, &format!("~/{relative}"))?
+    } else if let Some(profile) = &opencode {
+        let path = profile.seed_path();
+        record_seed(plan, target, &path, &path.to_string_lossy())?
+    } else {
+        None
     };
     let mut library = (!entries.is_empty() || matches!(target, "claude" | "grok"))
         .then(|| libraries::load_pinned(&format!("harness_{target}"))?.allocate())
@@ -106,7 +117,7 @@ pub(super) fn artifacts(
             ])?;
         }
         let pack = projection.pack.ok_or_else(|| super::super::rejected("missing Cursor MCP projection"))?;
-        shadowed = projection.shadowed;
+        shadowed = pack.shadowed;
         merge_order.push("Cursor target projection");
         ("mcp.json", "mcpServers", pack.config)
     } else if let Some(mut native) = grok_config {
@@ -123,6 +134,13 @@ pub(super) fn artifacts(
         })?;
         shadowed = projection.shadowed;
         ("config.toml", "mcp_servers", native.to_string().into_bytes())
+    } else if let Some(profile) = opencode {
+        let projection = profile.project_mcp(&mut library, workspace, &config, |name, fields| {
+            omissions.insert(name, (fields.to_vec(), omission_warning("OpenCode", name, fields)));
+        })?;
+        shadowed = projection.shadowed;
+        merge_order.insert(0, profile.mcp_seed_order());
+        (profile.config_file, "mcp", projection.config)
     } else {
         let (agent, file) = if target == "agy" {
             merge_order.push("Antigravity target projection");
@@ -186,24 +204,22 @@ fn toml_scope(data: &str, scope: &str) -> Result<String, Error> {
     Ok(super::super::provenance::hex(&Sha256::digest(section)))
 }
 
-fn record_seed(plan: &mut Vec<Value>, target: &str, relative: &str) -> Result<Option<Vec<u8>>, Error> {
-    let path = crate::launch::user_home()?.join(relative);
-    let source = format!("~/{relative}");
-    let bytes = crate::launch::files::read_regular(&path)?;
+fn record_seed(plan: &mut Vec<Value>, target: &str, path: &Path, source: &str) -> Result<Option<Vec<u8>>, Error> {
+    let bytes = crate::launch::files::read_regular(path)?;
     let mut properties = json!({
         "source": source, "exists": bytes.is_some(),
         "merge_order": ["native user seed retained", "agentpack-owned sections overlaid"],
     });
     if let Some(bytes) = &bytes {
-        let mut shape = if relative.ends_with(".toml") {
+        let mut shape = if path.extension().is_some_and(|extension| extension == "toml") {
             decode_toml(std::str::from_utf8(bytes).map_err(|_| super::super::rejected("TOML settings seed is not UTF-8"))?)?
         } else if bytes.is_empty() {
             Value::Null
         } else {
-            let text = std::str::from_utf8(&bytes).map_err(|_| super::super::rejected("Cursor settings seed is not UTF-8"))?;
+            let text = std::str::from_utf8(bytes).map_err(|_| super::super::rejected("JSON settings seed is not UTF-8"))?;
             jsonc_parser::cst::CstRootNode::parse(text, &Default::default())
                 .ok().and_then(|root| root.to_serde_value())
-                .ok_or_else(|| super::super::rejected("invalid Cursor settings seed"))?
+                .ok_or_else(|| super::super::rejected("invalid JSON settings seed"))?
         };
         redact_seed(&mut shape);
         properties["ordered_values"] = shape;
