@@ -36,8 +36,8 @@ pub(in crate::pm::frozen) fn synchronize(
     if options.allow_unverified
         && crate::cli::definition::package::require_verified()
         && lock.packages.iter().any(|package| package.content_hash.is_empty())
-        && let Some(bytes) = lock_bytes.as_deref()
     {
+        let bytes = lock_bytes.as_deref().ok_or_else(|| rejected(format!("missing {}", lock_path.display())))?;
         let text = std::str::from_utf8(bytes).map_err(|_| rejected("pack.lock must be UTF-8"))?;
         let lock = crate::cli::definition::lock::load_text(pm, &lock_path, text)
             .map_err(|error| rejected(error.message))?;
