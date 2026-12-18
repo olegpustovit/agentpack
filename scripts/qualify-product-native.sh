@@ -83,6 +83,7 @@ fi
 case "$library" in
     harness_claude) minors=(1 2); stdio=stdio ;;
     harness_codex) minors=(1 2 3 4); stdio=acp_stdio ;;
+    harness_grok) minors=(1); stdio= ;;
     *) stdio= ;;
 esac
 
@@ -98,8 +99,10 @@ snapshot_hashes | tee "$reports/product-and-pin.sha256"
 if [[ $library == harness_* ]]; then
     "${hash[@]}" "$fallback" "$5/release-manifest.json" | tee "$reports/legacy-pin.sha256"
 fi
-if [[ -n $stdio ]]; then
-    node --version | tee "$reports/node-version.txt"
+if [[ -n $stdio || $library == harness_grok ]]; then
+    if [[ -n $stdio ]]; then
+        node --version | tee "$reports/node-version.txt"
+    fi
     bash scripts/prepare-harness-rollbacks.sh "$agent" "$reports"
     lanes=(release_facade legacy_facade go_rollback)
     for minor in "${minors[@]}"; do
@@ -145,13 +148,21 @@ if [[ $library == db ]]; then
 fi
 
 AGENTPACK_TEST_SECRETS_REQUIRE_CURRENT=1 ./scripts/qualify-release-lib.sh "$1" "$reports" "$installed"
+required=()
 if [[ -n $stdio ]]; then
     for lane in "${lanes[@]}"; do
-        test="TestNativePlansMatchGo/$lane/$stdio"
-        if ! jq -es --arg name "$test" 'any(.[]; .Test == $name and .Action == "pass")' "$reports/$library.jsonl" >/dev/null; then
-            echo "Required parity case did not pass: $test" >&2
-            exit 1
-        fi
+        required+=("$lane/$stdio")
+    done
+elif [[ $library == harness_grok ]]; then
+    for lane in release published_abi_1_0 abi_1_1 forced_go; do
+        required+=("$lane/plain" "$lane/code_mode")
     done
 fi
+for lane in ${required[@]+"${required[@]}"}; do
+    test="TestNativePlansMatchGo/$lane"
+    if ! jq -es --arg name "$test" 'any(.[]; .Test == $name and .Action == "pass")' "$reports/$library.jsonl" >/dev/null; then
+        echo "Required parity case did not pass: $test" >&2
+        exit 1
+    fi
+done
 snapshot_hashes | diff -u "$reports/product-and-pin.sha256" -
