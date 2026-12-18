@@ -292,6 +292,9 @@ their shape and digest without exposing the synthetic values.
 Grok preflight reports the merged MCP and plugin TOML section digests, the redacted user
 seed, and the fields dropped by its native MCP writer. Its fixture checks that a user
 server and previously enabled plugin survive the projection.
+Codex preflight uses the terminal MCP merge to preserve user server names and report
+the effective TOML section digest and dropped OAuth fields. Its fixture covers the
+redacted settings seed and a workspace server shadowed by a user definition.
 The Claude proxy handles HTTP, WebSocket, and pre-event transport fallback against a loopback fixture.
 Its per-project JSONL trace reproduces transport selection, fallback and response byte counts.
 The fixture checks the trace index and verifies that payloads and credentials stay out of it.

@@ -96,6 +96,13 @@ pub(crate) struct JsonProjection<'a> {
 }
 
 #[cfg(unix)]
+#[derive(Default)]
+pub(crate) struct TomlProjection<'a> {
+    pub(super) code: BTreeMap<&'a String, CodeServer>,
+    pub(crate) shadowed: std::collections::BTreeSet<&'a str>,
+}
+
+#[cfg(unix)]
 impl From<LocalServer> for CodeServer {
     fn from(server: LocalServer) -> Self {
         Self { command: server.command, args: server.args, env: server.env,
@@ -149,14 +156,6 @@ impl OAuth {
             }
         }
         client
-    }
-}
-
-#[cfg(unix)]
-pub(super) fn warn_unsupported(agent: &str, name: &str, settings: &[(bool, &str)]) {
-    let missing = settings.iter().filter_map(|(set, field)| set.then_some(*field)).collect::<Vec<_>>();
-    if !missing.is_empty() {
-        eprintln!("warning: {}", omission_warning(agent, name, &missing));
     }
 }
 

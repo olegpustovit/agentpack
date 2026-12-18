@@ -2045,7 +2045,7 @@ FIXTURE_TRACE = ''
 			}
 		})
 		pins := map[string]string{}
-		for _, target := range []string{"agy", "omp", "cursor", "grok"} {
+		for _, target := range []string{"agy", "omp", "cursor", "grok", "codex"} {
 			library := os.Getenv("AGENTPACK_RUST_" + strings.ToUpper(target))
 			pins[target] = library
 			if library != "" {
@@ -2158,9 +2158,10 @@ FIXTURE_TRACE = ''
 								}
 							}
 						})
-					} else if target == "grok" {
+					} else if target == "grok" || target == "codex" {
 						home := os.Getenv("HOME")
-						write(home, ".grok/config.toml", `[plugins]
+						seed := "." + target + "/config.toml"
+						write(home, seed, `[plugins]
 enabled = ['fixture-native']
 [mcp_servers.authored]
 command = 'native-fixture'
@@ -2168,7 +2169,7 @@ command = 'native-fixture'
 FIXTURE_VALUE = '`+syntheticSecret+`'
 `)
 						t.Cleanup(func() {
-							if err := os.Remove(filepath.Join(home, ".grok", "config.toml")); err != nil {
+							if err := os.Remove(filepath.Join(home, seed)); err != nil {
 								t.Error(err)
 							}
 						})
@@ -2206,8 +2207,13 @@ oauth = { client_id = "fixture-client", client_secret = "`+syntheticSecret+`", c
 					want, wantWarnings := readMCP(goHost)
 					got, gotWarnings := readMCP(rust)
 					files, warnings := 4, 1
-					if target == "cursor" || target == "grok" {
+					switch target {
+					case "cursor", "grok":
 						files, warnings = 6, 2
+					case "codex":
+						files = 5
+					}
+					if target == "cursor" || target == "grok" || target == "codex" {
 						if want["mcp:authored:"+target].Winner != "user" {
 							t.Fatalf("Go did not select the native %s MCP server: %+v", target, want)
 						}
