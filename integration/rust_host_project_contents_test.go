@@ -22,7 +22,6 @@ func TestRustProjectContentsGoParity(t *testing.T) {
 	if pm == "" {
 		t.Skip("requires pinned PM")
 	}
-	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	rust := installBrowserParity(t, root, host, db)
 	installProjectParityLibrary(t, root, "pm", pm)
 	recorder := newProjectCutoverRecorder(t, root)

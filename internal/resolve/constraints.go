@@ -4,7 +4,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"regexp"
-	"sort"
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
@@ -82,41 +81,21 @@ func (constraints ModuleConstraints) PickGitRef(lister TagLister, owner, repo st
 			}
 			return true
 		}
-		// A strictly descending feed already has the desired order. A tie
-		// still goes through the original sort when it can affect the winner.
-		ordered := true
-		for i := 1; i < len(candidates); i++ {
-			if !candidates[i-1].version.GreaterThan(candidates[i].version) {
-				ordered = false
-				break
-			}
-		}
-		index, selected := -1, false
-		if !ordered {
-			index, selected = native.ResolveCandidate(len(candidates), func(yield func(native.ResolveVersion) bool) {
-				for i, candidate := range candidates {
-					v := candidate.version
-					if matches(v) && !yield(native.ResolveVersion{
-						Index: i, Major: v.Major(), Minor: v.Minor(), Patch: v.Patch(), Prerelease: v.Prerelease(),
-					}) {
-						return
-					}
-				}
-			})
-		}
-		if selected && index >= -1 && index < len(candidates) {
-			if index >= 0 {
-				return candidates[index].name, nil
-			}
-		} else {
-			if !ordered {
-				sort.Slice(candidates, func(i, j int) bool { return candidates[i].version.GreaterThan(candidates[j].version) })
-			}
-			for _, candidate := range candidates {
-				if matches(candidate.version) {
-					return candidate.name, nil
+		index, selected := native.ResolveCandidate(len(candidates), func(yield func(native.ResolveVersion) bool) {
+			for i, candidate := range candidates {
+				v := candidate.version
+				if matches(v) && !yield(native.ResolveVersion{
+					Index: i, Major: v.Major(), Minor: v.Minor(), Patch: v.Patch(), Prerelease: v.Prerelease(),
+				}) {
+					return
 				}
 			}
+		})
+		if !selected || index < -1 || index >= len(candidates) {
+			return "", fmt.Errorf("select semver for %s/%s: libap_pm is required", owner, repo)
+		}
+		if index >= 0 {
+			return candidates[index].name, nil
 		}
 		raw := make([]string, len(constraints.Semver))
 		for index, requirement := range constraints.Semver {

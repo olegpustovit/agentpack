@@ -5,7 +5,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 
@@ -31,30 +30,24 @@ type OverlayPackage struct {
 type PackOverlay []OverlayPackage
 
 // PlanPackOverlay computes package eligibility in lock order, before checking the cache.
-func PlanPackOverlay(lock lockfile.PackLock) PackOverlay {
+func PlanPackOverlay(lock lockfile.PackLock) (PackOverlay, error) {
 	if len(lock.Packages) == 0 {
-		return nil
+		return nil, nil
 	}
-	flags, nativeOK := packOverlayFlags(lock)
-	var plugins []lockfile.Package
-	if !nativeOK {
-		plugins = lock.Plugins()
+	flags, checked := packOverlayFlags(lock)
+	if !checked {
+		return nil, fmt.Errorf("plan package overlay: libap_pm ABI 1.33 or newer is required")
 	}
 	plan := make(PackOverlay, len(lock.Packages))
 	for i, pkg := range lock.Packages {
-		item := OverlayPackage{Package: pkg}
-		if nativeOK {
-			item.Disabled = flags[i]&native.StagePackageDisabled != 0
-			item.DisabledShort = flags[i]&native.StagePackageDisabledShort != 0
-			item.Shadowed = flags[i]&native.StagePackageShadowed != 0
-		} else {
-			item.Disabled = slices.Contains(lock.Config.DisabledPlugins, pkg.CacheKey)
-			item.DisabledShort = !item.Disabled && disabledPlugin(lock, pkg.CacheKey)
-			item.Shadowed = pkg.Kind == lockfile.PackageSkill && skillIsShadowed(pkg, plugins)
+		plan[i] = OverlayPackage{
+			Package:       pkg,
+			Disabled:      flags[i]&native.StagePackageDisabled != 0,
+			DisabledShort: flags[i]&native.StagePackageDisabledShort != 0,
+			Shadowed:      flags[i]&native.StagePackageShadowed != 0,
 		}
-		plan[i] = item
 	}
-	return plan
+	return plan, nil
 }
 
 func packOverlayFlags(lock lockfile.PackLock) ([]byte, bool) {
@@ -98,7 +91,10 @@ func (plan PackOverlay) ShadowedCount() int {
 
 func StagePackOverlay(lock lockfile.PackLock, roots []HarnessRoot, effective mode.Effective) ([]PackageTreePlan, error) {
 	var plans []PackageTreePlan
-	overlay := PlanPackOverlay(lock)
+	overlay, err := PlanPackOverlay(lock)
+	if err != nil {
+		return nil, err
+	}
 	for _, plugin := range overlay.Ordered(lockfile.PackagePlugin) {
 		if plugin.CacheKey == "" || plugin.Disabled || plugin.DisabledShort {
 			continue
@@ -193,22 +189,6 @@ func SkillFolderName(pkg lockfile.Package) string {
 		return pkg.Repo
 	}
 	return name
-}
-
-func skillIsShadowed(skill lockfile.Package, plugins []lockfile.Package) bool {
-	for _, plugin := range plugins {
-		if plugin.Kind != lockfile.PackagePlugin || plugin.CacheKey == "" || plugin.Commit == "" || plugin.Owner == "" || plugin.Repo == "" {
-			continue
-		}
-		if skill.Owner != plugin.Owner || skill.Repo != plugin.Repo || skill.Commit != plugin.Commit {
-			continue
-		}
-		pluginPath, skillPath := strings.TrimRight(plugin.Path, "/"), strings.TrimRight(skill.Path, "/")
-		if pluginPath == "" || skillPath == pluginPath || strings.HasPrefix(skillPath, pluginPath+"/") {
-			return true
-		}
-	}
-	return false
 }
 
 // copyStagedFile replaces the destination so it never overwrites a shared hard link.

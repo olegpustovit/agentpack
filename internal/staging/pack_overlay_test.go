@@ -6,7 +6,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -46,18 +45,6 @@ func TestCopySupportPreservesExecutableScripts(t *testing.T) {
 	}
 }
 
-func TestSkillIsShadowedByContainingPlugin(t *testing.T) {
-	skill := lockfile.Package{Owner: "o", Repo: "r", Commit: "c", Path: "plugin/skills/x"}
-	plugin := lockfile.Package{Kind: lockfile.PackagePlugin, Owner: "o", Repo: "r", Commit: "c", Path: "plugin", CacheKey: "key"}
-	if !skillIsShadowed(skill, []lockfile.Package{plugin}) {
-		t.Fatal("skill should be shadowed")
-	}
-	plugin.Commit = "other"
-	if skillIsShadowed(skill, []lockfile.Package{plugin}) {
-		t.Fatal("different commit shadowed")
-	}
-}
-
 func TestPackOverlayParity(t *testing.T) {
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
 	plugin := func(key, repo, path string) lockfile.Package {
@@ -87,15 +74,8 @@ func TestPackOverlayParity(t *testing.T) {
 	}
 	const disabled, shadowed, short = native.StagePackageDisabled, native.StagePackageShadowed, native.StagePackageDisabledShort
 	want := []byte{0, 0, shadowed, disabled, disabled, short, 0, shadowed, shadowed, 0, 0}
-	flags, dispatched := packOverlayFlags(lock)
-	switch expectation := os.Getenv("AGENTPACK_TEST_PM_STAGE_OVERLAY"); expectation {
-	case "native", "fallback":
-		if dispatched != (expectation == "native") {
-			t.Fatalf("op 16 dispatch = %t, expected %s", dispatched, expectation)
-		}
-	}
-	if dispatched && !bytes.Equal(flags, want) {
-		t.Fatalf("op 16 returned %v, want %v", flags, want)
+	if flags, ok := packOverlayFlags(lock); !ok || !bytes.Equal(flags, want) {
+		t.Fatalf("op 16 returned %v, dispatched %t, want %v", flags, ok, want)
 	}
 	for _, key := range []string{"standalone", "nested", "equal", "root-shadow", "survivor", legacyKey, "a-plugin", "z-plugin", "disabled"} {
 		root, err := cache.EntryDir(key)
@@ -116,7 +96,10 @@ func TestPackOverlayParity(t *testing.T) {
 	}
 	stage := func() (PackOverlay, map[string]string) {
 		t.Helper()
-		plan := PlanPackOverlay(lock)
+		plan, err := PlanPackOverlay(lock)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if plan.ShadowedCount() != 3 {
 			t.Fatalf("overlay shadow count = %d, want 3", plan.ShadowedCount())
 		}
@@ -154,14 +137,16 @@ func TestPackOverlayParity(t *testing.T) {
 		}
 		return plan, staged
 	}
-	plan, staged := stage()
-	t.Setenv("AGENTPACK_IMPL_PM", "go")
-	if _, ok := packOverlayFlags(lock); ok {
-		t.Fatal("op 16 dispatched with Go forced")
+	stage()
+	opaque := lockfile.PackLock{
+		Config: lockfile.Config{DisabledPlugins: []string{"opaque\x00key"}},
+		Packages: []lockfile.Package{
+			{Kind: lockfile.PackagePlugin, CacheKey: "opaque\x00key", Owner: "ow\x00ner", Repo: "repo", Commit: "pin", Path: "tools"},
+			{Kind: lockfile.PackageSkill, CacheKey: "skill", Owner: "ow\x00ner", Repo: "repo", Commit: "pin", Path: "tools/example"},
+		},
 	}
-	goPlan, goStaged := stage()
-	if !reflect.DeepEqual(staged, goStaged) || !reflect.DeepEqual(plan, goPlan) {
-		t.Fatal("overlay decisions or staged bytes differ from forced Go")
+	if flags, ok := packOverlayFlags(opaque); !ok || !bytes.Equal(flags, []byte{disabled, shadowed}) {
+		t.Fatalf("opaque overlay: flags %v, dispatched %v", flags, ok)
 	}
 }
 
@@ -179,7 +164,11 @@ func BenchmarkPlanPackOverlay(b *testing.B) {
 			}
 			b.ReportAllocs()
 			for b.Loop() {
-				if got := PlanPackOverlay(lock).ShadowedCount(); got != count*3/4 {
+				plan, err := PlanPackOverlay(lock)
+				if err != nil {
+					b.Fatal(err)
+				}
+				if got := plan.ShadowedCount(); got != count*3/4 {
 					b.Fatalf("shadowed count = %d", got)
 				}
 			}

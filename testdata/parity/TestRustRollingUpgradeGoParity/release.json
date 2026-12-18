@@ -1,0 +1,13 @@
+[
+  {
+    "method": "POST",
+    "path": "/api/sync/main/release",
+    "request": {
+      "X-Agentpack-Incarnation": "mesh-owner",
+      "X-Agentpack-User": "owner@example.com"
+    },
+    "input": "{\"epoch\":1}",
+    "status": 200,
+    "body": "{\"released\":true}\n"
+  }
+]

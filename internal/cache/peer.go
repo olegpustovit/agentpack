@@ -13,7 +13,6 @@ import (
 	"runtime"
 	"strings"
 
-	githubsource "github.com/olegpustovit/agentpack/internal/github"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/paths"
@@ -75,7 +74,11 @@ func (files peerTarFS) ReadLink(name string) (string, error) {
 		return "", err
 	}
 	target = filepath.ToSlash(target)
-	if !githubsource.LinkStaysInside(name, target) {
+	action, err := native.PeerArchiveEntry(tar.TypeSymlink, name, target)
+	if err != nil {
+		return "", err
+	}
+	if action != native.PeerArchiveSymlink {
 		return "", fmt.Errorf("cache link %s leaves its package", name)
 	}
 	return target, nil
