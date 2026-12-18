@@ -5,19 +5,19 @@ use super::{
 use sha2::Digest;
 
 #[derive(Deserialize)]
-struct HttpObservation {
-    method: String,
-    path: String,
+pub(super) struct HttpObservation {
+    pub(super) method: String,
+    pub(super) path: String,
     #[serde(default)]
-    request: std::collections::BTreeMap<String, String>,
+    pub(super) request: std::collections::BTreeMap<String, String>,
     #[serde(default)]
-    input: String,
-    status: u16,
-    headers: Vec<String>,
-    body: Option<Vec<String>>,
+    pub(super) input: String,
+    pub(super) status: u16,
+    pub(super) headers: Vec<String>,
+    pub(super) body: Option<Vec<String>>,
 }
 
-struct Server {
+pub(super) struct Server {
     child: std::process::Child,
     drain: Option<std::thread::JoinHandle<()>>,
 }
@@ -32,7 +32,7 @@ impl Drop for Server {
     }
 }
 
-fn serve(mut command: Command) -> (Server, std::net::SocketAddr) {
+pub(super) fn serve(mut command: Command) -> (Server, std::net::SocketAddr) {
     use std::io::{BufRead, BufReader};
     let mut server = Server {
         child: command.stdout(Stdio::piped()).spawn().unwrap(),
@@ -58,14 +58,14 @@ fn serve(mut command: Command) -> (Server, std::net::SocketAddr) {
     (server, address)
 }
 
-struct HttpReply {
-    status: u16,
-    headers: std::collections::BTreeMap<String, String>,
-    body: Vec<u8>,
+pub(super) struct HttpReply {
+    pub(super) status: u16,
+    pub(super) headers: std::collections::BTreeMap<String, String>,
+    pub(super) body: Vec<u8>,
 }
 
 impl HttpReply {
-    fn header(&self, name: &str) -> &str {
+    pub(super) fn header(&self, name: &str) -> &str {
         self.headers
             .get(&name.to_ascii_lowercase())
             .map_or("", String::as_str)
@@ -73,7 +73,7 @@ impl HttpReply {
 }
 
 impl HttpObservation {
-    fn request(&self, address: std::net::SocketAddr) -> HttpReply {
+    pub(super) fn request(&self, address: std::net::SocketAddr) -> HttpReply {
         use std::io::Read;
         let timeout = Duration::from_secs(1);
         let mut stream = std::net::TcpStream::connect_timeout(&address, timeout).unwrap();
