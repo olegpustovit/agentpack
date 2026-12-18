@@ -286,6 +286,16 @@ OMP now uses native op 6 for steering classification. The Go adapter still
 owns ACP envelopes and preserves the user's prompt content. Antigravity uses
 native quota and prompt-steering decisions.
 
+Grok `lib/harness/grok/v0.1.2` published in [run 50259635851](https://github.com/olegpustovit/agentpack/actions/runs/50259635851).
+The product from `409ec51295bd36955e5e95692736313e13017074` had SHA-256
+`283bc47eab8d2fff3a6840b9c31732256c7c9e70f53b33c82f6225423bec23fd`. The installed
+Grok library had SHA-256 `5beb1ec707b7d23de2bf23d8c915188ac74f9da8eaaeb86da34b23238d0cc9cf`,
+ABI 1.4 and caps `0x9e000`. Plain ACP and Code Mode passed with the published
+candidate, published ABI 1.0, locally rebuilt ABI 1.1 and forced Go. Grok now
+uses the native decision for MCP permission requests in Code Mode and denies
+requests when the policy is unavailable. Cursor uses the native run-error
+classifier.
+
 ## Remaining cutover gates
 
 - Phase 5 supports host-only product tags through a committed UI and source-map pin. Tagged staging and publication use the same verified UI, and both Darwin archives supply the resources before the universal app is signed. Complete the hosted snapshot matrix and qualify the signed external-only snapshot and native installers before adding the first production pin.

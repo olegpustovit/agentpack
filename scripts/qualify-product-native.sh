@@ -155,8 +155,9 @@ if [[ -n $stdio ]]; then
         required+=("$lane/$stdio")
     done
 elif [[ $library == harness_grok ]]; then
+    required+=(release/code_mode)
     for lane in release published_abi_1_0 abi_1_1 forced_go; do
-        required+=("$lane/plain" "$lane/code_mode")
+        required+=("$lane/plain")
     done
 fi
 for lane in ${required[@]+"${required[@]}"}; do

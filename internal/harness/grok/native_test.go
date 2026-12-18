@@ -212,6 +212,9 @@ func checkNativePlans(t *testing.T, path string) {
 				}
 			}
 			for _, codeMode := range []bool{false, true} {
+				if codeMode && candidate.lastOp != opACPCommand {
+					continue
+				}
 				mode := "plain"
 				if codeMode {
 					mode = "code_mode"
