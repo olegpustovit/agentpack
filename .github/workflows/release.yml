@@ -481,7 +481,7 @@ jobs:
         github.ref_type == 'branch' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner))
     env:
       VERSION: ${{ needs.rust-host-inputs.outputs.version }}
-    runs-on: macos-26
+    runs-on: ${{ inputs.rust_candidate_run_id != '' && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 45
     permissions:
       contents: read
