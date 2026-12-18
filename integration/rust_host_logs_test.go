@@ -134,7 +134,7 @@ func seedLogs(t *testing.T, root string) (string, string, string, string, time.T
 			t.Fatal(err)
 		}
 	}
-	if goParityFixtureDir(t) != "" {
+	if t.Name() == "TestRustLogsGoParity" && goParityFixtureDir(t) != "" {
 		for i := range events {
 			events[i].TS = time.UnixMicro(int64(i)).UTC()
 			delete(events[i].Attrs, "payload") // replay reads the shared redaction input
@@ -214,22 +214,29 @@ func recordLogTimes(t *testing.T, at time.Time, value any) json.RawMessage {
 }
 
 func TestRustLogsChangeGoParity(t *testing.T) {
+	t.Setenv("USER", "parity-operator")
+	t.Setenv("USERNAME", "parity-operator")
 	host, library, root := logsSetup(t)
 	binary := installBrowserParity(t, root, host, library)
-	home, _, fp, _, _ := seedLogs(t, root)
+	home, _, fp, _, at := seedLogs(t, root)
 	run := logsRunner(t, binary)
-	for _, step := range []struct {
-		args   []string
-		status string
-	}{{[]string{"resolve", fp, "--version", "v2.0.0", "--note", "fixed"}, "resolved"}, {[]string{"ignore", fp}, "ignored"}, {[]string{"reopen", fp}, "open"}} {
-		run(home, true, step.args...)
-		if got := run(home, false, "show", fp).(map[string]any)["status"]; got != step.status {
+	type mutation struct {
+		Args   []string `json:"args"`
+		Status string   `json:"status"`
+	}
+	var mutations []mutation
+	for _, step := range []mutation{{[]string{"resolve", fp, "--version", "v2.0.0", "--note", "fixed"}, "resolved"}, {[]string{"ignore", fp}, "ignored"}, {[]string{"reopen", fp}, "open"}} {
+		run(home, true, step.Args...)
+		got, _ := run(home, false, "show", fp).(map[string]any)["status"].(string)
+		if got != step.Status {
 			t.Fatalf("status %v", got)
 		}
+		mutations = append(mutations, mutation{append([]string{"logs", "--json"}, step.Args...), got})
 	}
 	dest, reference := filepath.Join(root, "bundle"), filepath.Join(root, "go-bundle")
 	run(home, false, "bundle", fp, "--output", reference)
 	run(home, true, "bundle", fp, "-o", dest)
+	files := make(map[string][]json.RawMessage)
 	for _, name := range []string{"issue.json", "versions.json", "rows.json", "traces.ndjson"} {
 		data, err := os.ReadFile(filepath.Join(dest, name))
 		if err != nil || len(data) == 0 || bytes.Contains(data, []byte("opaque")) || bytes.Contains(data, []byte("/path/name")) {
@@ -249,8 +256,15 @@ func TestRustLogsChangeGoParity(t *testing.T) {
 			if goErr != nil || rustErr != nil || !reflect.DeepEqual(got, want) {
 				t.Fatalf("%s mismatch got %v (%v), want %v (%v)", name, got, rustErr, want, goErr)
 			}
+			if goParityFixtureDir(t) != "" {
+				if obj, ok := want.(map[string]any); ok && obj["resolved_at"] != nil {
+					obj["resolved_at"] = "$RESOLVED_AT"
+				}
+				files[name] = append(files[name], recordLogTimes(t, at, want))
+			}
 		}
 	}
+	recordGoParity(t, "changes.json", map[string]any{"fingerprint": fp, "mutations": mutations, "bundle": files})
 }
 
 func TestRustLogsUsageGoParity(t *testing.T) {
@@ -365,7 +379,7 @@ func TestRustLogsProfileGoParity(t *testing.T) {
 func TestRustLogsRoutesGoParity(t *testing.T) {
 	host, library, root := logsSetup(t)
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
-	goHome, rustHome, fp, trace, _ := seedLogs(t, root)
+	goHome, rustHome, fp, trace, at := seedLogs(t, root)
 	for _, home := range []string{goHome, rustHome} {
 		seedLifecycleState(t, home, "source")
 	}
@@ -413,6 +427,16 @@ func TestRustLogsRoutesGoParity(t *testing.T) {
 		}
 		return value
 	}
+	type observation struct {
+		Method string          `json:"method"`
+		Path   string          `json:"path"`
+		Input  string          `json:"input,omitempty"`
+		Status int             `json:"status"`
+		Value  json.RawMessage `json:"value"`
+	}
+	var observations []observation
+	var cursor string
+	record := goParityFixtureDir(t) != ""
 	compare := func(method, path, body string, status int) any {
 		t.Helper()
 		want, got := call(goURL, method, path, body, status), call(rustURL, method, path, body, status)
@@ -424,6 +448,19 @@ func TestRustLogsRoutesGoParity(t *testing.T) {
 				n++
 			}
 			t.Errorf("%s %s byte %d got %.180s want %.180s", method, path, n, a[max(0, n-40):], b[max(0, n-40):])
+		}
+		if record {
+			value := recordLogTimes(t, at, want)
+			if page, ok := want.(map[string]any); ok {
+				if next, ok := page["next_cursor"].(string); ok && next != "" {
+					cursor = next
+					value = bytes.ReplaceAll(value, fmt.Appendf(nil, "%q", cursor), []byte(`"$CURSOR"`))
+				}
+			}
+			if cursor != "" {
+				path = strings.ReplaceAll(path, cursor, "$CURSOR")
+			}
+			observations = append(observations, observation{method, path, body, status, value})
 		}
 		return want
 	}
@@ -446,4 +483,5 @@ func TestRustLogsRoutesGoParity(t *testing.T) {
 	compare("POST", "/api/debug/timings", `{"name":"chat-first-frame","duration_ms":12.5}`, 204)
 	compare("GET", "/api/debug/timings", "", 403)
 	compare("GET", "/api/debug/pprof/profile", "", 403)
+	recordGoParity(t, "routes.json", map[string]any{"fingerprint": fp, "steps": observations})
 }
