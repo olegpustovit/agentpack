@@ -42,7 +42,7 @@ fn local_hostname() -> String {
         .unwrap_or_default()
 }
 pub(super) use machine::machine;
-pub(super) use nodes::{nodes, topology};
+pub(super) use nodes::{event_peers, nodes, topology};
 pub(super) use proxy::{forward, route, target};
 pub(super) use public::{set_public, Public};
 use serde::{Deserialize, Serialize};
@@ -268,6 +268,7 @@ pub(crate) fn resolve(db: &mut Handle) -> impl Fn(&str) -> Option<SocketAddr> {
 #[derive(Clone)]
 pub(super) struct Identity {
     pub node: String,
+    pub name: String,
     pub email: String,
     pub incarnation: String,
     pub browser: bool,
@@ -343,6 +344,7 @@ pub(super) fn admit(
     }
     let mut actor = Identity {
         node: peer.id,
+        name: peer.host_name,
         email: String::new(),
         incarnation: String::new(),
         browser: false,

@@ -14,7 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/gateway"
+	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
 	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/tmaxmax/go-sse"
 )
 
@@ -62,7 +65,12 @@ func eventStream(t *testing.T, record network.NodeRecord, cookie string) (*http.
 // awaitFrame returns the first frame that matches, failing after the deadline.
 func awaitFrame(t *testing.T, frames <-chan eventFrame, label string, match func(eventFrame) bool) eventFrame {
 	t.Helper()
-	deadline := time.After(6 * time.Second)
+	return awaitFrameBefore(t, frames, label, 6*time.Second, match)
+}
+
+func awaitFrameBefore(t *testing.T, frames <-chan eventFrame, label string, timeout time.Duration, match func(eventFrame) bool) eventFrame {
+	t.Helper()
+	deadline := time.After(timeout)
 	for {
 		select {
 		case frame, ok := <-frames:
@@ -289,6 +297,42 @@ func TestRustEventsGoParity(t *testing.T) {
 		if want, got := results[0][i], results[1][i]; !slices.Equal(want, got) {
 			t.Fatalf("follow %s: Go %q, Rust %q", c.path, want, got)
 		}
+	}
+}
+
+func TestRustLibraryEventsGoParity(t *testing.T) {
+	root, goHome, rustHome, host, db := projectParityHomes(t)
+	library, err := registry.New(goHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = library.Close() })
+	goURL, rustURL := startProjectParity(t, root, goHome, rustHome, host, db, gateway.GatewayOptions{
+		Library: projectartifacts.LibraryOptions{Store: library},
+	})
+	rustLibrary, err := registry.New(rustHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rustLibrary.Close() })
+	libraryFrame := func(f eventFrame) bool { return f.Topic == "library" && f.Node == "" && f.Tables == nil }
+	for _, lane := range []struct {
+		name, origin string
+		store        *registry.Store
+	}{{"Go", goURL, library}, {"Rust", rustURL, rustLibrary}} {
+		t.Run(lane.name, func(t *testing.T) {
+			t.Parallel()
+			record := network.NodeRecord{Address: strings.TrimPrefix(lane.origin, "http://")}
+			response, frames := eventStream(t, record, "owner")
+			if response.StatusCode != 200 {
+				t.Fatalf("events status %d", response.StatusCode)
+			}
+			awaitFrame(t, frames, "initial library topic", libraryFrame)
+			if err := lane.store.ImportPackages([]registry.Package{{Module: "github.com/fixture/events", Commit: "123", Kind: "skill", CacheKey: "fixture-events"}}); err != nil {
+				t.Fatal(err)
+			}
+			awaitFrameBefore(t, frames, "library change", 15*time.Second, libraryFrame)
+		})
 	}
 }
 
