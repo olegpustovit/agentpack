@@ -6,6 +6,10 @@ license.workspace = true
 publish.workspace = true
 rust-version.workspace = true
 
+[features]
+# Dedicated Windows parity builds substitute the scheduler process boundary.
+windows-scheduler-replay = []
+
 [dependencies]
 httparse = "1"
 chunked_transfer = "1"
