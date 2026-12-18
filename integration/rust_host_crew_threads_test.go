@@ -3,6 +3,7 @@ package integration
 import (
 	"context"
 	"crypto/sha256"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -28,11 +29,12 @@ func TestRustCrewThreadsGoParity(t *testing.T) {
 		t.Skip("shared managed gateway fixture checks Unix file modes")
 	}
 	root := t.TempDir()
-	t.Setenv("AGENTPACK_IMPL_DB", "go")
-	t.Setenv("AGENTPACK_PUBLIC_URL", "")
+	isolateCrewHome(t, root)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
 	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
-	seedCrewThreadReads(t, goHome)
+	seed := seedCrewThreadReads(t, goHome)
+	p := &crewParity{t: t, goHome: goHome}
+	p.recordSetup(crewReplayInput{Node: "crew-fixture-laptop", SQL: seed})
 	goRecord, rustRecord := startCrewThreadParity(t, root, goHome, rustHome, host, library)
 	client := &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{DisableCompression: true}}
 	t.Cleanup(client.CloseIdleConnections)
@@ -74,6 +76,23 @@ func TestRustCrewThreadsGoParity(t *testing.T) {
 		}
 		return reply{response.StatusCode, string(body), response.Header.Get("Content-Type"), response.Header.Get("ETag"), response.Header.Get("Cache-Control")}
 	}
+	recordHeaders := func(token string, bearer bool, headers map[string]string) map[string]string {
+		request := make(map[string]string)
+		for k, v := range headers {
+			if v == "$origin" {
+				v = "$ORIGIN"
+			}
+			request[k] = v
+		}
+		if token != "" {
+			request["Cookie"] = "agentpack_session=" + token
+		}
+		if bearer {
+			request["Authorization"] = "Bearer $NODE_TOKEN"
+		}
+		return request
+	}
+	var before string
 	compare := func(t *testing.T, method, path, token string, bearer bool, headers map[string]string, status int, contains string) reply {
 		t.Helper()
 		want := call(goRecord, method, path, token, bearer, headers)
@@ -81,6 +100,11 @@ func TestRustCrewThreadsGoParity(t *testing.T) {
 		if want.status != status || got != want || !strings.Contains(got.body, contains) {
 			t.Fatalf("%s %s expected status %d and %q\nGo   %+v\nRust %+v", method, path, status, contains, want, got)
 		}
+		if p.input != nil {
+			p.observations = append(p.observations, goParityHTTP{Method: method, Path: path, Request: recordHeaders(token, bearer, headers),
+				Status: want.status, Body: []string{want.body}, Headers: []string{want.media, want.tag, want.caching}, BeforeSQL: before})
+		}
+		before = ""
 		return got
 	}
 	const collection = "/api/crew/threads"
@@ -134,14 +158,18 @@ func TestRustCrewThreadsGoParity(t *testing.T) {
 		if got := call(rustRecord, "GET", collection, "", true, header); got.status < 400 || got.tag != "" || strings.Contains(got.body, `"threads"`) {
 			t.Fatalf("nonlocal provenance exposed Crew data: %+v", got)
 		}
+		if p.input != nil {
+			p.observations = append(p.observations, goParityHTTP{Method: "GET", Path: collection, Request: recordHeaders("", true, header), Headers: []string{}, Denied: true})
+		}
 	}
 	compare(t, "POST", timeline, "owner", false, map[string]string{"Origin": "$origin"}, 503, "thread_offline")
+	before = "UPDATE local_node SET account_email='member@example.com' WHERE id=1"
 	for _, home := range []string{goHome, rustHome} {
 		store, err := state.Open(home)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := store.DB.Exec("UPDATE local_node SET account_email='member@example.com' WHERE id=1"); err != nil {
+		if _, err := store.DB.Exec(before); err != nil {
 			_ = store.Close()
 			t.Fatal(err)
 		}
@@ -218,7 +246,7 @@ func parityReplies[T any](fromGo, fromRust func() T) (T, T) {
 	return <-ready, rust
 }
 
-func seedCrewThreadReads(t *testing.T, home string) {
+func seedCrewThreadReads(t *testing.T, home string) []string {
 	t.Helper()
 	if err := os.MkdirAll(home, 0700); err != nil {
 		t.Fatal(err)
@@ -233,22 +261,22 @@ func seedCrewThreadReads(t *testing.T, home string) {
 			t.Fatal(err)
 		}
 	}
-	now := time.Now()
+	const issued, expired, future int64 = 1700000000000, 1700086400000, 9000000000000
 	for _, token := range []string{"owner", "member", "disabled", "expired", "revoked"} {
 		email, role, epoch := token+"@example.com", "member", int64(0)
 		if token == "owner" || token == "disabled" {
 			role = "owner"
 		}
 		if token == "revoked" {
-			epoch = now.UnixMilli()
+			epoch = issued + 1
 		}
-		expiry := now.Add(30 * 24 * time.Hour)
+		expiry := future
 		if token == "expired" {
-			expiry = now.Add(-time.Hour)
+			expiry = expired
 		}
-		exec("INSERT INTO users(email,role,incarnation,disabled,sessions_valid_after,created_at) VALUES(?,?,?,?,?,?)", email, role, token+"-fixture", token == "disabled", epoch, now.UnixMilli())
+		exec("INSERT INTO users(email,role,incarnation,disabled,sessions_valid_after,created_at) VALUES(?,?,?,?,?,?)", email, role, token+"-fixture", token == "disabled", epoch, issued)
 		hash := sha256.Sum256([]byte(token))
-		exec("INSERT INTO auth_sessions(token_hash,email,created_at,expires_at) VALUES(?,?,?,?)", hash[:], email, now.Add(-time.Hour).UnixMilli(), expiry.UnixMilli())
+		exec("INSERT INTO auth_sessions(token_hash,email,created_at,expires_at) VALUES(?,?,?,?)", hash[:], email, issued, expiry)
 	}
 	const owner = "owner-fixture"
 	const other = "member-fixture"
@@ -281,7 +309,41 @@ func seedCrewThreadReads(t *testing.T, home string) {
 	exec(addTurn, "running", owner, "offline", "lead", 4, `{"status":"running"}`)
 	exec(addTurn, "archive-failed", owner, "archived", "lead", 1, `{"status":"failed"}`)
 	exec(addTurn, "private-turn", other, "offline", "other-account-secret", 200, `{"status":"running","receipt":{"secret":"other-account-secret"}}`)
+	var seed []string
+	if goParityFixtureDir(t) != "" {
+		seed = []string{"DELETE FROM auth_sessions; DELETE FROM users; DELETE FROM mesh_settings WHERE key='main_node'"}
+		// These are the synthetic rows inserted above, with SQLite quoting the raw JSON and hashes.
+		for _, table := range []struct{ name, fields string }{
+			{"users", "email,role,incarnation,disabled,sessions_valid_after,created_at"},
+			{"auth_sessions", "token_hash,email,created_at,expires_at"},
+			{"crew_threads", "id,account,created_at,node_id,spec"},
+			{"crew_members", "thread_id,agent_id,account,spec"},
+			{"crew_items", "thread_id,seq,id,account,at,author_kind,author_id,kind,body,targets,reply_to,op_id"},
+			{"crew_turns", "id,account,thread_id,agent_id,trigger_seq,execution"},
+		} {
+			columns := strings.Split(table.fields, ",")
+			for i, column := range columns {
+				columns[i] = "quote(" + column + ")"
+			}
+			query := fmt.Sprintf("SELECT %s FROM %s ORDER BY %s", strings.Join(columns, " || ',' || "), table.name, table.fields)
+			rows, err := store.Reader.Query(query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for rows.Next() {
+				var values string
+				if err := rows.Scan(&values); err != nil {
+					t.Fatal(err)
+				}
+				seed = append(seed, fmt.Sprintf("INSERT INTO %s(%s) VALUES (%s)", table.name, table.fields, values))
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
+	return seed
 }

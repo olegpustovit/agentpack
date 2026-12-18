@@ -1,6 +1,8 @@
 package integration
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"io"
 	"net/http"
 	"os"
@@ -11,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/state"
@@ -27,6 +30,7 @@ type crewParity struct {
 	normalize        []func(string) string
 	observations     []goParityHTTP
 	input            *crewReplayInput
+	fixtureText      *strings.Replacer
 }
 
 var (
@@ -56,23 +60,55 @@ func startCrewParity(t *testing.T, node string, seed func(home string)) *crewPar
 }
 
 type crewReplayInput struct {
-	Node      string   `json:"node"`
-	SQL       []string `json:"sql"`
-	Normalize []string `json:"normalize,omitempty"`
+	Node      string            `json:"node"`
+	SQL       []string          `json:"sql"`
+	Normalize []string          `json:"normalize,omitempty"`
+	Libraries []string          `json:"libraries,omitempty"`
+	State     []crewReplayState `json:"state,omitempty"`
+	Startup   bool              `json:"startup,omitempty"`
+	Tools     string            `json:"tools,omitempty"`
 }
 
 func (p *crewParity) record(node string, seed []string, normalize ...string) {
 	p.t.Helper()
+	p.recordSetup(crewReplayInput{Node: node, SQL: append(append([]string(nil), crewThreadFixtureSQL...), seed...), Normalize: normalize})
+}
+
+func (p *crewParity) recordSetup(input crewReplayInput) {
+	p.t.Helper()
 	if goParityFixtureDir(p.t) == "" {
 		return
 	}
-	p.input = &crewReplayInput{Node: node, SQL: append(append([]string(nil), crewThreadFixtureSQL...), seed...), Normalize: normalize}
+	p.input = &input
 	p.t.Cleanup(func() {
 		if !p.t.Failed() {
 			recordGoParity(p.t, "crew.json", p.input)
-			recordGoParity(p.t, "http.json", p.observations)
+			if !p.input.Startup {
+				recordGoParity(p.t, "http.json", p.observations)
+			}
 		}
 	})
+}
+
+type crewReplayState struct {
+	Query string          `json:"query"`
+	Want  json.RawMessage `json:"want"`
+}
+
+func (p *crewParity) recordState(store *state.Store, query string) {
+	p.t.Helper()
+	if p.input == nil {
+		return
+	}
+	actual := query
+	for id, alias := range p.ids[p.goHome] {
+		actual = strings.ReplaceAll(actual, "'"+alias+"'", "'"+id+"'")
+	}
+	var data string
+	if err := store.Reader.QueryRow(actual).Scan(&data); err != nil {
+		p.t.Fatal(err)
+	}
+	p.input.State = append(p.input.State, crewReplayState{query, json.RawMessage(data)})
 }
 
 type crewReply struct {
@@ -81,8 +117,18 @@ type crewReply struct {
 }
 
 func (p *crewParity) call(record network.NodeRecord, home, method, path, body, who string, header ...string) (crewReply, error) {
+	base, query, hasQuery := strings.Cut(path, "?")
+	segments := strings.Split(base, "/")
 	for id, alias := range p.ids[home] {
-		path = strings.ReplaceAll(path, alias, id)
+		for i, segment := range segments {
+			if segment == alias {
+				segments[i] = id
+			}
+		}
+	}
+	path = strings.Join(segments, "/")
+	if hasQuery {
+		path += "?" + query
 	}
 	origin := "http://" + record.Address
 	request, err := http.NewRequestWithContext(p.t.Context(), method, origin+path, strings.NewReader(body))
@@ -154,7 +200,20 @@ func (p *crewParity) check(method, path, body, who string, status int, includes 
 		for i := 0; i+1 < len(header); i += 2 {
 			request[header[i]] = header[i+1]
 		}
-		p.observations = append(p.observations, goParityHTTP{Method: method, Path: path, Request: request, Input: body, Status: want.status, Headers: []string{want.ctype}, Body: []string{want.body}})
+		recorded := goParityHTTP{Method: method, Path: path, Request: request, Input: body, Status: want.status, Headers: []string{want.ctype}, Body: []string{want.body}}
+		if p.fixtureText != nil {
+			recorded.Input = p.fixtureText.Replace(recorded.Input)
+			recorded.Body[0] = p.fixtureText.Replace(recorded.Body[0])
+		}
+		if !utf8.ValidString(recorded.Input) {
+			recorded.InputB64 = base64.StdEncoding.EncodeToString([]byte(recorded.Input))
+			recorded.Input = ""
+		}
+		if !utf8.ValidString(recorded.Body[0]) {
+			recorded.BodyB64 = base64.StdEncoding.EncodeToString([]byte(recorded.Body[0]))
+			recorded.Body = nil
+		}
+		p.observations = append(p.observations, recorded)
 	}
 	if want.status != status || got != want || !strings.Contains(got.body, includes) {
 		p.t.Fatalf("%s %s expected %d and %q\nGo   %+v\nRust %+v", method, path, status, includes, want, got)

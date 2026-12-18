@@ -48,11 +48,37 @@ pub(super) fn db_value(db: &mut libraries::Handle, query: &str) -> serde_json::V
 }
 
 pub(super) fn init_db(replay: &Replay, library: &Path) -> libraries::Handle {
-    let init = replay.command().args(["state", "init"]).output().unwrap();
-    assert!(
-        init.status.success(),
+    let path = replay.home.join("state.db");
+    #[cfg(unix)]
+    {
+        use std::{
+            fs,
+            os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+        };
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&replay.home)
+            .unwrap();
+        fs::OpenOptions::new()
+            .mode(0o600)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+    }
+    #[cfg(windows)]
+    std::fs::create_dir(&replay.home).unwrap();
+    let mut db = open_db(library, &path);
+    // Seeding this scratch database does not need fsync. The host opens its own connection.
+    sql(&mut db, "PRAGMA synchronous=OFF");
+    // DB_BOOTSTRAP supplies the canonical fresh schema for test setup.
+    let (status, [error]) = db.invoke::<1>(39, &[b""], 64 * 1024).unwrap();
+    assert_eq!(
+        status,
+        ap_abi::ERR_OK,
         "{}",
-        String::from_utf8_lossy(&init.stderr)
+        String::from_utf8_lossy(&error)
     );
-    open_db(library, &replay.home.join("state.db"))
+    sql(&mut db, "PRAGMA journal_mode=WAL");
+    db
 }

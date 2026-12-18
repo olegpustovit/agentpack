@@ -196,3 +196,190 @@ fn recorded_hook_exec() {
     });
     replay.check_budget(name);
 }
+
+fn start_conversation_worker(
+    replay: &Replay,
+    events: &std::path::Path,
+) -> (super::http::Server, String, std::net::SocketAddr, String) {
+    use super::{fs, http::announce, json};
+    let launch = json!({
+        "program": replay.root().join("fixture"),
+        "directory": replay.root(),
+        "transport": "acp",
+        "session": {
+            "harness": "opencode", "transport": "acp", "directory": replay.root(),
+            "started_by": {"kind": "browser", "node": "fixture-cancel-node", "user": "owner@example.com", "incarnation": "owner-fixture"}
+        }
+    });
+    let mut command = replay.command();
+    command
+        .arg("session-worker")
+        .env("AGENTPACK_TEST_ACP", "1")
+        .env("AGENTPACK_TEST_ACP_FIXTURE", events);
+    let (server, id) = announce(command, Some(launch.to_string().as_bytes()));
+    let id = id.trim();
+    assert!(
+        id.starts_with("session-") && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
+        "{id}"
+    );
+    let record: serde_json::Value = serde_json::from_slice(
+        &fs::read(
+            replay
+                .home
+                .join("network/sessions")
+                .join(id)
+                .join("worker.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(record["id"], id);
+    let address: std::net::SocketAddr = record["address"].as_str().unwrap().parse().unwrap();
+    assert!(address.ip().is_loopback());
+    (
+        server,
+        id.to_owned(),
+        address,
+        record["secret"].as_str().unwrap().to_owned(),
+    )
+}
+
+#[test]
+fn recorded_worker_conversation_store() {
+    use super::{db::*, fixture, fs, http::HttpObservation, Deserialize};
+    #[derive(Deserialize)]
+    struct Conversation {
+        events: String,
+        page: Vec<serde_json::Value>,
+        query: String,
+        state: serde_json::Value,
+    }
+    let name = "TestRustWorkerConversationStoreGoParity";
+    let mut replay = Replay::new();
+    let Some((library, _)) = replay.pin("db") else {
+        return;
+    };
+    let test: Conversation =
+        serde_json::from_slice(&fs::read(fixture(name).join("worker.json")).unwrap()).unwrap();
+    let mut db = init_db(&replay, &library);
+    sql(&mut db, "UPDATE local_node SET node_id='fixture-cancel-node' WHERE id=1; INSERT INTO users(email,role,incarnation) VALUES('owner@example.com','owner','owner-fixture')");
+    let events = replay.root().join("acp.jsonl");
+    fs::write(&events, test.events).unwrap();
+    let (worker, id, address, token) = start_conversation_worker(&replay, &events);
+    let reply = HttpObservation {
+        method: "GET".into(),
+        path: "/conversation".into(),
+        request: [("Authorization".into(), format!("Bearer {token}"))].into(),
+        ..Default::default()
+    }
+    .request(address);
+    assert_eq!(reply.status, 200);
+    let page = conversation_page(reply.body);
+    assert_eq!(page, test.page);
+    assert_eq!(
+        db_value(&mut db, &test.query.replace("id=?", &format!("id='{id}'"))),
+        test.state
+    );
+    drop(worker);
+    replay.check_budget(name);
+}
+
+fn conversation_page(body: Vec<u8>) -> Vec<serde_json::Value> {
+    use sha2::{Digest, Sha256};
+    String::from_utf8(body)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let mut event = serde_json::from_str::<serde_json::Value>(line).unwrap();
+            if event["kind"] == "agent_configuration" {
+                event.as_object_mut().unwrap().remove("ts");
+            }
+            if let Some(text) = event["payload"]["description"]
+                .as_str()
+                .filter(|text| text.len() > 64 << 10)
+            {
+                let digest: String = Sha256::digest(text)
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect();
+                event["payload"]["description"] = format!("sha256:{digest}").into();
+            }
+            event
+        })
+        .collect()
+}
+
+fn replay_worker_conversation(file: &str, events: &[u8]) {
+    use super::{db::*, fs, http::HttpObservation, Deserialize};
+    use base64::prelude::*;
+
+    #[derive(Deserialize)]
+    struct Step {
+        #[serde(flatten)]
+        http: HttpObservation,
+        page: Option<Vec<serde_json::Value>>,
+    }
+    let name = "TestRustWorkerConversationGoParity";
+    let mut replay = Replay::new();
+    let Some((library, _)) = replay.pin("db") else {
+        return;
+    };
+    let mut db = init_db(&replay, &library);
+    sql(&mut db, "UPDATE local_node SET node_id='fixture-cancel-node' WHERE id=1; INSERT INTO users(email,role,incarnation) VALUES('owner@example.com','owner','owner-fixture')");
+    drop(db);
+    let path = replay.root().join("acp.jsonl");
+    fs::write(&path, events).unwrap();
+    let (worker, _, address, token) = start_conversation_worker(&replay, &path);
+    for mut step in recording::<Step>(name, file) {
+        step.http
+            .request
+            .insert("Authorization".into(), format!("Bearer {token}"));
+        let reply = step.http.request(address);
+        let label = format!("{} {}", step.http.method, step.http.path);
+        assert_eq!(reply.status, step.http.status, "{label}");
+        if let Some(page) = step.page {
+            assert_eq!(conversation_page(reply.body), page, "{label}");
+        } else if !step.http.body_b64.is_empty() {
+            assert_eq!(
+                BASE64_STANDARD.encode(reply.body),
+                step.http.body_b64,
+                "{label}"
+            );
+        } else {
+            let got = String::from_utf8(reply.body).unwrap();
+            let want = step.http.body.unwrap().remove(0);
+            let json = |text: &str| serde_json::from_str::<serde_json::Value>(text);
+            match (json(&got), json(&want)) {
+                (Ok(got), Ok(want)) => assert_eq!(got, want, "{label}"),
+                _ => assert_eq!(got, want, "{label}"),
+            }
+        }
+    }
+    drop(worker);
+    replay.check_budget(name);
+}
+
+#[test]
+fn recorded_worker_conversation() {
+    replay_worker_conversation(
+        "conversation.json",
+        include_bytes!("../../../../testdata/acp/full.jsonl"),
+    );
+}
+
+#[test]
+fn recorded_worker_conversation_eviction() {
+    use super::json;
+    let payload = "x".repeat(900 << 10);
+    let mut events = String::new();
+    for seq in 1..=6 {
+        use std::fmt::Write;
+        writeln!(
+            events,
+            "{}",
+            json!({"seq": seq,"ts":10,"kind":"notice","payload":{"description":payload}})
+        )
+        .unwrap();
+    }
+    replay_worker_conversation("eviction.json", events.as_bytes());
+}
