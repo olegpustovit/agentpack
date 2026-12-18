@@ -8,6 +8,7 @@ import (
 	"syscall"
 	"unicode/utf16"
 
+	"github.com/olegpustovit/agentpack/internal/acp"
 	"golang.org/x/sys/windows"
 )
 
@@ -22,7 +23,7 @@ func shellCommand(script string) *exec.Cmd {
 }
 
 func startShell(cmd *exec.Cmd) (_ func(), retErr error) {
-	job, err := createKillOnCloseJob()
+	job, err := acp.NewWindowsJob()
 	if err != nil {
 		return nil, err
 	}
@@ -52,7 +53,7 @@ func startShell(cmd *exec.Cmd) (_ func(), retErr error) {
 	if err := windows.AssignProcessToJobObject(job, process); err != nil {
 		return nil, fmt.Errorf("assign shell job: %w", err)
 	}
-	if err := resumeSuspendedProcess(pid); err != nil {
+	if err := acp.ResumeWindowsProcess(pid); err != nil {
 		return nil, err
 	}
 	return kill, nil

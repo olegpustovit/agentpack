@@ -111,6 +111,14 @@ func TestRustLaunchGoParity(t *testing.T) {
 			}
 		})
 	}
+	for _, event := range []struct {
+		name, control string
+		exit          int
+	}{{"ctrl-c", "0", 40}, {"ctrl-break", "1", 41}} {
+		t.Run("windows/"+event.name, func(t *testing.T) {
+			observeWindowsProcess(t, shim, [2]string{reference, rust}, pm, "--fixture-console", []string{event.control}, windowsInterruptReceipt{Control: int(event.control[0] - '0'), Exit: event.exit})
+		})
+	}
 }
 
 func isolateWindowsLaunchFixture(t *testing.T) {
@@ -279,4 +287,58 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 			t.Fatalf("Go frozen sync %#v differs from Rust frozen sync %#v", results[0], results[1])
 		}
 	})
+}
+
+type windowsInterruptReceipt struct {
+	Control int `json:"control"`
+	Exit    int `json:"exit"`
+}
+
+type windowsWorkerJobReceipt struct {
+	Released int `json:"released"`
+	Shutdown int `json:"shutdown"`
+}
+
+func TestRustWindowsACPJobGoParity(t *testing.T) {
+	host := rustHost(t)
+	pm, db := os.Getenv("AGENTPACK_RUST_PM"), os.Getenv("AGENTPACK_RUST_DB")
+	opencode, shim := os.Getenv("AGENTPACK_RUST_OPENCODE"), os.Getenv("AGENTPACK_RUST_WINDOWS_LAUNCH_SHIM")
+	if pm == "" || db == "" || opencode == "" || shim == "" {
+		t.Skip("set the Windows PM, DB, OpenCode libraries and synthetic launcher executable")
+	}
+	rust := installFrozenHost(t, host, pm)
+	appendLaunchLibrary(t, rust, "db", db)
+	appendLaunchLibrary(t, rust, "harness_opencode", opencode)
+	t.Run("windows", func(t *testing.T) {
+		t.Setenv("AGENTPACK_LIB_DB", db)
+		observeWindowsProcess(t, shim, [2]string{CompiledGoCLI(t), rust}, pm, "--fixture-worker", nil, windowsWorkerJobReceipt{Released: 2, Shutdown: 2})
+	})
+}
+
+func observeWindowsProcess[T comparable](t *testing.T, shim string, hosts [2]string, pm, command string, extra []string, want T) {
+	t.Helper()
+	for i, host := range hosts {
+		isolateWindowsLaunchFixture(t)
+		t.Setenv("AGENTPACK_LIB_PM", pm)
+		t.Setenv("OPENCODE_PATH", shim)
+		project := t.TempDir()
+		if err := manifest.WriteStub(project, "fixture", "1.0.0"); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(t.Context(), shim, append([]string{command, host}, extra...)...)
+		cmd.Dir = project
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		output, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%s %s: %v\nstdout: %s\nstderr: %s", host, command, err, output, &stderr)
+		}
+		var got T
+		if err := json.Unmarshal(output, &got); err != nil || got != want {
+			t.Fatalf("%s %s gave %s (%v), want %+v", host, command, output, err, want)
+		}
+		if i == 0 {
+			recordGoParity(t, "process.json", []T{got})
+		}
+	}
 }

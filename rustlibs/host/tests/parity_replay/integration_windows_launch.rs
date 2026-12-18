@@ -252,3 +252,75 @@ fn recorded_integration_windows_frozen_sync() {
     );
     replay.check_budget("TestRustFrozenSyncGoParity");
 }
+
+fn replay_windows_process(name: &str, path: &str, mode: &str, extra: &[&str], libraries: &[&str]) {
+    let Some(shim) = std::env::var_os("AGENTPACK_RUST_WINDOWS_LAUNCH_SHIM") else {
+        assert!(
+            std::env::var_os("AGENTPACK_REQUIRE_PARITY_REPLAY").is_none(),
+            "missing Windows process fixture"
+        );
+        return;
+    };
+    let replay = Replay::new();
+    for library in libraries {
+        if pin_home(&replay.home, library).is_none() {
+            return;
+        }
+    }
+    let project = replay.root().join("process fixture");
+    fs::create_dir(&project).unwrap();
+    fs::write(
+        project.join("agentpack.toml"),
+        "name = 'fixture'\nversion = '1.0.0'\n",
+    )
+    .unwrap();
+    let host = replay.command();
+    let mut command = std::process::Command::new(&shim);
+    command.env_clear().envs(
+        host.get_envs()
+            .filter_map(|(name, value)| value.map(|value| (name, value))),
+    );
+    let output = command
+        .current_dir(&project)
+        .env("OPENCODE_PATH", &shim)
+        .arg(mode)
+        .arg(host.get_program())
+        .args(extra)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{path}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let expected = recording::<Value>(name, path).pop().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        expected
+    );
+    replay.check_budget(path);
+}
+
+#[test]
+fn recorded_integration_windows_console_interrupts() {
+    for (event, code) in [("ctrl-c", "0"), ("ctrl-break", "1")] {
+        replay_windows_process(
+            NAME,
+            &format!("windows/{event}/process.json"),
+            "--fixture-console",
+            &[code],
+            &["pm", "harness_opencode"],
+        );
+    }
+}
+
+#[test]
+fn recorded_integration_windows_acp_job_teardown() {
+    replay_windows_process(
+        "TestRustWindowsACPJobGoParity",
+        "windows/process.json",
+        "--fixture-worker",
+        &[],
+        &["db", "pm", "harness_opencode"],
+    );
+}

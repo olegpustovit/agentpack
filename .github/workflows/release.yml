@@ -285,7 +285,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Compare and replay Windows frozen sync and all seven launches
+      - name: Compare and replay Windows launches, frozen sync and process cleanup
         shell: pwsh
         run: |
           $env:CARGO_HOME = Join-Path $env:USERPROFILE '.cargo'
@@ -309,7 +309,7 @@ jobs:
           $env:AGENTPACK_RUST_WINDOWS_LAUNCH_SHIM = Join-Path $env:AGENTPACK_TEST_HOME 'launcher.exe'
           $compiler = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
           $source = Join-Path $env:GITHUB_WORKSPACE 'rustlibs\host\tests\parity_replay\windows_launch_shim.cs'
-          & $compiler /nologo /optimize+ ('/out:' + $env:AGENTPACK_RUST_WINDOWS_LAUNCH_SHIM) $source
+          & $compiler /nologo /optimize+ /r:System.Web.Extensions.dll ('/out:' + $env:AGENTPACK_RUST_WINDOWS_LAUNCH_SHIM) $source
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $target = Join-Path $env:GITHUB_WORKSPACE 'rustlibs/target/debug'
           $env:AGENTPACK_RUST_HOST = Join-Path $target 'ap-host.exe'
@@ -337,10 +337,13 @@ jobs:
             if (!$replay) { throw 'missing parity replay executable' }
           } finally { Pop-Location }
           $env:AGENTPACK_RECORD_PARITY = Join-Path $env:RUNNER_TEMP 'agentpack-windows-launch-parity'
-          go test -count=1 -timeout=8m -v -run '^TestRust(Launch|FrozenSync)GoParity$' ./integration
+          go test -count=1 -timeout=8m -v -run '^TestRust(Launch|FrozenSync|WindowsACPJob)GoParity$' ./integration
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $files = @($harnesses | ForEach-Object { "TestRustLaunchGoParity/windows/$_/launch.json" })
-          $files += 'TestRustFrozenSyncGoParity/windows/sync.json'
+          $files += 'TestRustFrozenSyncGoParity/windows/sync.json',
+            'TestRustLaunchGoParity/windows/ctrl-c/process.json',
+            'TestRustLaunchGoParity/windows/ctrl-break/process.json',
+            'TestRustWindowsACPJobGoParity/windows/process.json'
           foreach ($file in $files) {
             $recorded = Join-Path $env:AGENTPACK_RECORD_PARITY $file
             $committed = Join-Path 'testdata/parity' $file
@@ -356,7 +359,7 @@ jobs:
           $cases = & $replay 'gateway::integration_windows_launch::' --list | ForEach-Object {
             if ($_ -match '^(.+): test$') { $Matches[1] }
           }
-          if ($cases.Count -ne 2) { throw 'expected Windows launcher and frozen sync replay cases' }
+          if ($cases.Count -ne 4) { throw 'expected four Windows launcher, sync and process replay cases' }
           foreach ($case in $cases) {
             & $replay $case --exact --nocapture
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
