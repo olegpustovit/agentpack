@@ -23,6 +23,18 @@ func TestInstalledReleasePMParity(t *testing.T) {
 	trace := os.Getenv("AGENTPACK_TRACE_PM_LOADER") == "1" // glibc hosts
 	t.Setenv("AGENTPACK_IMPL_PM", "go")                    // Reference digests run in this process.
 	home, project := t.TempDir(), t.TempDir()
+	if installed := os.Getenv("AGENTPACK_TEST_INSTALLED_PM_HOME"); installed != "" {
+		if err := os.CopyFS(filepath.Join(home, "agentpack-libs"), os.DirFS(filepath.Join(installed, "agentpack-libs"))); err != nil {
+			t.Fatal(err)
+		}
+		pin, err := os.ReadFile(filepath.Join(installed, "libs.lock"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, "libs.lock"), pin, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	const commit = "1111111111111111111111111111111111111111"
 	source := githubsource.Source{Owner: "acme", Repo: "parity", Path: "demo"}
 	key := cache.ComputeKey(githubsource.NormalizedIdentity(source, commit))

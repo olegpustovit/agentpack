@@ -20,8 +20,8 @@ if [[ ${1:-} == --upgrade ]]; then
     fi
     selection=$(python3 scripts/release-native.py select "$2")
     read -r library version <<< "$(awk -F= '{print $2}' <<< "$selection" | paste -sd ' ' -)"
-    if [[ -z $2 || $library == pm ]]; then
-        echo 'Installed-pin qualification requires a published DB, Secrets, Code Mode or harness tag.' >&2
+    if [[ -z $2 ]]; then
+        echo 'Installed-pin qualification requires a published library tag.' >&2
         exit 2
     fi
     require_harness_node "$library"
@@ -115,6 +115,12 @@ AGENTPACK_TEST_INSTALLED_LIBRARY="$library" AGENTPACK_TEST_INSTALLED_LIBRARY_PAT
     go test -count=1 -json -run '^TestInstalledReleaseNativePin$' ./integration | tee "$reports/installed-discovery.jsonl"
 jq -es 'any(.[]; .Test == "TestInstalledReleaseNativePin" and .Action == "pass")' "$reports/installed-discovery.jsonl" >/dev/null
 
+if [[ $library == pm ]]; then
+    AGENTPACK_RELEASE_AP="$product" AGENTPACK_TEST_INSTALLED_PM_HOME="$home" CGO_ENABLED=0 \
+        go test -count=1 -json -run '^TestInstalledReleasePMParity$' ./integration | tee "$reports/product-pm.jsonl"
+    jq -es 'any(.[]; .Test == "TestInstalledReleasePMParity" and .Action == "pass")' "$reports/product-pm.jsonl" >/dev/null
+fi
+
 if [[ $library == db ]]; then
     unset AGENTPACK_LIB_DB
     for impl in native go; do
@@ -137,7 +143,7 @@ if [[ $library == db ]]; then
     fi
 fi
 
-./scripts/qualify-release-lib.sh "$1" "$reports" "$installed"
+AGENTPACK_TEST_SECRETS_REQUIRE_CURRENT=1 ./scripts/qualify-release-lib.sh "$1" "$reports" "$installed"
 if [[ -n $stdio ]]; then
     for lane in "${lanes[@]}"; do
         test="TestNativePlansMatchGo/$lane/$stdio"
