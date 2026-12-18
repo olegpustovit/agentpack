@@ -58,6 +58,15 @@ pub(in crate::pm::frozen) fn synchronize(
     if lock_bytes.is_none() {
         return Err(rejected(format!("missing {}", lock_path.display())));
     }
+    if manifest.as_ref().and_then(|manifest| manifest.modes.get(mode)).is_some_and(|mode| {
+        mode.enable.iter().chain(&mode.disable).any(|selector| selector.trim().starts_with("mcp:"))
+    }) {
+        let text = std::str::from_utf8(manifest_bytes.as_deref().unwrap()).map_err(|_| rejected("agentpack.toml must be UTF-8"))?;
+        let project = crate::cli::definition::decode_manifest(pm, text, crate::cli::definition::base(definition))?;
+        let lock_text = std::str::from_utf8(lock_bytes.as_deref().unwrap()).map_err(|_| rejected("pack.lock must be UTF-8"))?;
+        let selected_lock = crate::cli::definition::lock::load_text(pm, &lock_path, lock_text).map_err(|error| rejected(error.message))?;
+        crate::cli::definition::mode::validate_selectors(&project, Some(&selected_lock), workspace, &builder.home, mode)?;
+    }
     let skills = lock
         .packages
         .iter()

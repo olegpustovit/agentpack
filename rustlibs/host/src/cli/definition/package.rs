@@ -919,12 +919,8 @@ pub(super) fn sync(
     let quiet = inv.global("quiet") == "true";
     if dry_run {
         let lock = lock.as_ref().ok_or_else(|| missing_lock(root))?;
-        if let Some((project, selected)) = project.as_ref().zip(selected) {
-            for field in ["enable", "disable"] {
-                for selector in document::strings(&selected[field]) {
-                    super::mode::selector(selector, project, Some(lock), &roots.workspace, home)?;
-                }
-            }
+        if let Some(project) = &project {
+            super::mode::validate_selectors(project, Some(lock), &roots.workspace, home, mode)?;
         }
         if !quiet {
             let skills = lock.packages.iter().filter(|p| p.kind == "skill").count();
@@ -951,6 +947,9 @@ pub(super) fn sync(
         #[cfg(not(unix))]
         let refreshed: Option<Lock> = None;
         let lock = refreshed.as_ref().or(lock.as_ref()).ok_or_else(|| missing_lock(root))?;
+        if let Some(project) = &project {
+            super::mode::validate_selectors(project, Some(lock), &roots.workspace, home, mode)?;
+        }
         check_unverified(lock, root)?;
         #[cfg(unix)]
         if !lock.packages.is_empty() {

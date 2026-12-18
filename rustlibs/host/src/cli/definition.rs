@@ -509,7 +509,7 @@ fn read(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
-fn base(path: &Path) -> &str {
+pub(crate) fn base(path: &Path) -> &str {
     path.file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("project")

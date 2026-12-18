@@ -218,6 +218,22 @@ pub(super) fn remove_dependency(
     document::move_sections(&manifest, "modes", &render(&modes))
 }
 
+pub(crate) fn validate_selectors(
+    project: &Value,
+    lock: Option<&Lock>,
+    workspace: &Path,
+    home: &Path,
+    mode: &str,
+) -> Result<(), String> {
+    let selected = &project["modes"][mode];
+    for field in ["enable", "disable"] {
+        for value in document::strings(&selected[field]) {
+            selector(value, project, lock, workspace, home)?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn selector(
     raw: &str,
     project: &Value,

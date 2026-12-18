@@ -220,6 +220,9 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<(Val
     {
         return Err(invalid(format!("unknown mode: {mode}")));
     }
+    if let Some(project) = &project {
+        super::mode::validate_selectors(project, Some(&lock), &roots.workspace, &home, mode).map_err(invalid)?;
+    }
     if manifest.is_none() {
         return Err(operational(format!(
             "identify source: open {}: no such file or directory",

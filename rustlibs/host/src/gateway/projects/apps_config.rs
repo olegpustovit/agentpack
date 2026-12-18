@@ -198,8 +198,19 @@ impl Config {
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 struct Manifest {
+    #[serde(deserialize_with = "manifest_apps")]
     apps: BTreeMap<String, Spec>,
     env: BTreeMap<String, ManifestEntry>,
+}
+
+fn manifest_apps<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Spec>, D::Error> {
+    let apps = BTreeMap::<String, serde_json::Map<String, serde_json::Value>>::deserialize(d)?;
+    apps.into_iter().map(|(name, mut fields)| {
+        fields.retain(|key, _| matches!(key.as_str(), "run" | "prepare" | "cwd" | "url_path" | "ready_path" | "port" | "env" | "git_identity"));
+        serde_json::from_value(serde_json::Value::Object(fields))
+            .map(|spec| (name, spec))
+            .map_err(serde::de::Error::custom)
+    }).collect()
 }
 
 #[derive(Deserialize, Serialize)]

@@ -1296,7 +1296,7 @@ func TestRustCLIGoParity(t *testing.T) {
 			{"invalid_library_field", "[dependencies]\n'library/test' = { typo = 'value' }\n", 1},
 			{"invalid_dependency_field", "[dependencies]\n'github.com/test/repo' = { typo = false }\n", 1},
 			{"invalid_dependency_type", "[dependencies]\n'github.com/test/repo' = false\n", 1},
-			{"valid_app_and_environment", "[modes.test]\n[apps.site]\nrun = 'serve'\n[env]\nLOGIN = { secret = true, optional = true }\n", 0},
+			{"valid_app_and_environment", "[modes.test]\n[apps.site]\nrun = 'serve'\nfuture = true\n[env]\nLOGIN = { secret = true, optional = true }\n", 0},
 			{"invalid_app", "[modes.test]\n[apps.site]\nrun = ''\n", 1},
 			{"invalid_reserved_app_environment", "[modes.test]\n[env]\nPATH = 'no'\n", 1},
 			{"invalid_vault_declaration", "[modes.test]\n[env]\nLOGIN = { secret = false }\n", 1},
@@ -2026,7 +2026,8 @@ func TestRustCLIGoParity(t *testing.T) {
 			}
 			t.Run(candidate.name+"_mcp_mode_gate", func(t *testing.T) {
 				const modes = "\n[modes.mcp-authored]\nbase = 'none'\nenable = ['mcp:fixture', '.agents:mcp.json']\n" +
-					"[modes.mcp-manifest-only]\nbase = 'none'\nenable = ['mcp:fixture']\n"
+					"[modes.mcp-manifest-only]\nbase = 'none'\nenable = ['mcp:fixture']\n" +
+					"[modes.mcp-missing]\nenable = ['mcp:absent']\n"
 				if err := os.WriteFile(paths.ManifestPath(fixture), append(bytes.Clone(priorManifest), (commandMCP+modes)...), 0600); err != nil {
 					t.Fatal(err)
 				}
@@ -2050,6 +2051,13 @@ func TestRustCLIGoParity(t *testing.T) {
 					var servers map[string]map[string]struct{ Command string }
 					if err := json.Unmarshal(data, &servers); err != nil || len(servers["claude"]) != 1 || servers["claude"]["fixture"].Command != command {
 						t.Fatalf("%s selected the wrong server: %s (%v)", mode, data, err)
+					}
+				}
+				for _, flags := range [][]string{nil, {"--dry-run"}, {"--verify-only"}} {
+					args := append([]string{"--workspace", fixture, "--mode", "mcp-missing", "--no-progress", "sync"}, flags...)
+					got := run(t, candidate.executable, args)
+					if got.code != 1 || got.stdout != "" || !strings.Contains(got.stderr, "unknown MCP selector target: absent") {
+						t.Fatalf("unknown MCP selector %v: %+v", flags, got)
 					}
 				}
 			})

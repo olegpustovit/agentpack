@@ -56,13 +56,13 @@ row; WP15 decides which of them ship.
 <!-- inventory:summary -->
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| commands | 209 | 191 | 15 | 0 | 3 |
+| commands | 209 | 193 | 13 | 0 | 3 |
 | routes | 238 | 195 | 42 | 0 | 1 |
 | side-routes | 47 | 47 | 0 | 0 | 0 |
 | tasks | 63 | 55 | 8 | 0 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
 | harness | 83 | 42 | 36 | 5 | 0 |
-| packages | 45 | 17 | 22 | 2 | 4 |
+| packages | 45 | 19 | 20 | 2 | 4 |
 <!-- /inventory:summary -->
 
 ## Work packages
@@ -654,11 +654,11 @@ recorded and has a replay.
 | `ap support export` | done | `rustlibs/host/src/cli/definition/receipts.rs#fn capsule` | `integration/rust_host_cli_test.go#receipts` | WP03 |
 | `ap support export --json` | done | `rustlibs/host/src/cli/definition/receipts.rs#fn capsule` | `integration/rust_host_cli_test.go#receipts` | WP03 |
 | `ap support export --output` | done | `rustlibs/host/src/cli/definition/receipts.rs#fn capsule` | `integration/rust_host_cli_test.go#receipts` | WP03 |
-| `ap sync` | partial | `rustlibs/host/src/cli/definition/package.rs#fn sync` | `integration/rust_host_cli_test.go#full_frozen_staging` | WP03 |
+| `ap sync` | done | `rustlibs/host/src/cli/definition/package.rs#fn sync` | `integration/rust_host_cli_test.go#full_frozen_staging` | WP03 |
 | `ap sync --dry-run` | done | `rustlibs/host/src/cli/definition/package.rs#fn sync` | `integration/rust_host_cli_test.go#split_roots` | WP03 |
 | `ap sync --repair` | done | `rustlibs/host/src/cli/definition/package.rs#fn sync` | `integration/rust_host_cli_test.go#full_frozen_staging` | WP03 |
 | `ap sync --update-lock` | done | `rustlibs/host/src/cli/definition/package.rs#fn sync` | `integration/rust_host_cli_test.go#full_frozen_staging` | WP03 |
-| `ap sync --verify-only` | partial | `rustlibs/host/src/cli/definition/package.rs#fn sync` | `integration/rust_host_cli_test.go#verify_new_dependency` | WP03 |
+| `ap sync --verify-only` | done | `rustlibs/host/src/cli/definition/package.rs#fn sync` | `integration/rust_host_cli_test.go#verify_new_dependency`; `integration/rust_host_cli_test.go#staged_drift` | WP03 |
 | `ap update` | done | `rustlibs/host/src/cli/definition/package.rs#fn run` | `integration/rust_host_cli_test.go#definition_bytes` | WP03 |
 <!-- /inventory:commands -->
 
@@ -1214,9 +1214,9 @@ recorded and has a replay.
 | `internal/harness/registry` | missing | — | — | WP04 |
 | `internal/hooks` | partial | `rustlibs/host/src/launch/hook.rs` | `integration/rust_host_hook_test.go#TestRustHookExecGoParity` | WP04 |
 | `internal/lockfile` | done | `rustlibs/host/src/cli/definition/lock.rs` | `integration/rust_host_cli_test.go#lockfile_compatibility` | WP03 |
-| `internal/manifest` | partial | `rustlibs/host/src/cli/definition/document.rs` | `integration/rust_host_cli_test.go#manifest_compatibility` | WP03 |
+| `internal/manifest` | done | `rustlibs/host/src/cli/definition/document.rs` | `integration/rust_host_cli_test.go#manifest_compatibility` | WP03 |
 | `internal/mcp` | partial | `rustlibs/host/src/cli/definition/mcp.rs` | `integration/rust_host_cli_test.go#_mcp_mode_gate` | WP03 |
-| `internal/mode` | partial | `rustlibs/host/src/cli/definition/mode.rs` | `integration/rust_host_cli_test.go#package-path-enable` | WP03 |
+| `internal/mode` | done | `rustlibs/host/src/cli/definition/mode.rs` | `integration/rust_host_cli_test.go#package-path-enable`; `integration/rust_host_cli_test.go#_mcp_mode_gate` | WP03 |
 | `internal/native` | done | `rustlibs/host/src/libraries.rs`; `rustlibs/host/src/libraries/upgrade.rs`; `rustlibs/host/src/gateway/credentials/secrets.rs#SecretsCodec` | `rustlibs/host/tests/host.rs#verified_product_and_local_layouts`; `integration/rust_host_lib_test.go#TestRustLibraryUpgradeGoParity`; `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity` | WP11 |
 | `internal/network` | done | `rustlibs/host/src/worker/` | `integration/rust_host_worker_terminal_test.go#TestRustWorkerTerminalGoParity` | — |
 | `internal/obs` | done | `rustlibs/host/src/obs/mod.rs#struct Event` | `integration/rust_host_logs_test.go#TestRustLogsGoParity` | — |
