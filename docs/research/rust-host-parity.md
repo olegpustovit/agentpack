@@ -56,13 +56,13 @@ row; WP15 decides which of them ship.
 <!-- inventory:summary -->
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| commands | 209 | 157 | 49 | 0 | 3 |
+| commands | 209 | 158 | 48 | 0 | 3 |
 | routes | 238 | 224 | 13 | 0 | 1 |
 | side-routes | 47 | 47 | 0 | 0 | 0 |
 | tasks | 63 | 59 | 4 | 0 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
-| harness | 83 | 61 | 21 | 1 | 0 |
-| packages | 45 | 16 | 23 | 2 | 4 |
+| harness | 83 | 68 | 14 | 1 | 0 |
+| packages | 45 | 17 | 22 | 2 | 4 |
 <!-- /inventory:summary -->
 
 ## Work packages
@@ -169,6 +169,14 @@ candidates against proposed authored skill files and verify their identity after
 All seven Unix launchers also stage direct HTTP and SSE servers, with the OAuth client settings each harness supports.
 The Cursor and OMP fixtures cover remote arguments and environment settings and verify
 that an explicit URL remains in the native configuration when a command is also present.
+Cursor’s fake-home fixture checks the order of native JSONC hooks, packaged hooks and the
+code-mode guard. Grok’s fixture checks synthetic sign-in propagation and verifies that a
+warm launch rebuilds when the staged config stops enabling its bundle. Generation retirement
+removes mirrored Grok homes under the exclusive lease and keeps unmirrored credentials
+available for recovery. The OMP replay verifies that editing a native input invalidates the
+warm launch. The live OpenCode check runs the 60-sample catalog probe with a synthetic
+native executable and compares the receipt properties. The Rust replay checks those properties through
+the same observer with the synthetic command output supplied in-process.
 Claude terminal staging renders default plugin and bare skill hooks and manifest declarations.
 It prefers a package’s Claude hooks, with Cursor and Codex fallbacks that preserve spec indices.
 The pinned Claude library wraps command hooks, preserving their timeouts and options.
@@ -459,6 +467,21 @@ scripts/record-host-parity.sh '^TestRustCrew(Agents|Answer|CIWake|Memories|Relay
 scripts/host-parity.py --replays
 ```
 
+For the Cursor, Grok, OMP and OpenCode launch fixtures, pin the candidate in
+`AGENTPACK_RUST_HOST`, set `AGENTPACK_RUST_PM` and `AGENTPACK_LIB_PM` to the same
+PM library, and set `AGENTPACK_RUST_CURSOR`, `AGENTPACK_RUST_GROK`,
+`AGENTPACK_RUST_OMP` and `AGENTPACK_RUST_OPENCODE` to the matching libraries.
+`AGENTPACK_RUST_CLAUDE` also enables the Cursor overlay switch-away check.
+
+```sh
+harnesses='cursor|grok|omp|opencode'
+pattern="^TestRustLaunchGoParity$/^((${harnesses})(_(direct_mcp|hooks))?|named_mode)$/^(${harnesses})$"
+scripts/record-host-parity.sh "$pattern" ./integration
+```
+
+Use the `recorded_launch_` filter in `parity_replay` for the 16 launch scenarios and
+`recorded_launch_opencode_probe` in the `ap-host` unit test executable for the probe.
+
 To add a case, pass its Go test regex to `scripts/record-host-parity.sh` and add a Rust `recorded_` test under
 `rustlibs/host/tests/parity_replay/`. Reuse the isolated host and fixture readers in
 `parity_replay.rs`. Drive prerequisites in the Rust test and compare the host's live
@@ -709,7 +732,7 @@ recorded and has a replay.
 | `ap mode list` | done | `rustlibs/host/src/cli/definition/mode.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
 | `ap mode show` | done | `rustlibs/host/src/cli/definition/mode.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
 | `ap omp` | done | `rustlibs/host/src/launch/omp.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_staged_launch.rs#fn recorded_launch_omp` | — |
-| `ap opencode` | partial | `rustlibs/host/src/launch/opencode.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
+| `ap opencode` | done | `rustlibs/host/src/launch/opencode.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_staged_launch.rs#fn recorded_launch_opencode` | — |
 | `ap pack` | done | `rustlibs/host/src/gateway/projects/pack.rs#fn print_status` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP12 |
 | `ap pack eject` | done | `rustlibs/host/src/gateway/projects/pack/eject.rs#fn eject` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
 | `ap pack fold` | done | `rustlibs/host/src/gateway/projects/pack/moves.rs#fn fold` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
@@ -1250,16 +1273,16 @@ recorded and has a replay.
 | `omp/network_settings.go` | done | `rustlibs/host/src/gateway/projects/omp.rs#pub(in crate::gateway) fn settings` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | — |
 | `omp/settings.go` | done | `rustlibs/host/src/gateway/projects/omp.rs#fn native_settings` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | — |
 | `opencode/acp.go` | done | `rustlibs/host/src/worker/conversation/agent.rs#fn spawn` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity` | — |
-| `opencode/artifacts.go` | partial | `rustlibs/host/src/pm/frozen/unix/plugin/named.rs#fn render` | `integration/rust_host_cli_test.go#projected_artifact_contract` | WP04 |
-| `opencode/harness.go` | partial | `rustlibs/host/src/launch/opencode.rs#fn run` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
-| `opencode/hooks.go` | partial | `rustlibs/harness_opencode/src/staging.rs#fn hook` | `integration/rust_host_launch_unix_test.go#opencode_hooks` | WP04 |
+| `opencode/artifacts.go` | done | `rustlibs/host/src/pm/frozen/unix/plugin/named.rs#fn render` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_staged_launch.rs#fn recorded_launch_opencode_hooks`; `integration/rust_host_cli_test.go#projected_artifact_contract` | — |
+| `opencode/harness.go` | done | `rustlibs/host/src/launch/opencode.rs#fn run` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_staged_launch.rs#fn recorded_launch_opencode` | — |
+| `opencode/hooks.go` | done | `rustlibs/harness_opencode/src/staging.rs#fn hook` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_staged_launch.rs#fn recorded_launch_opencode_hooks`; `integration/rust_host_launch_unix_test.go#opencode_hooks` | — |
 | `opencode/limits.go` | done | `rustlibs/harness_opencode/src/limits.rs#fn project` | `integration/rust_host_usage_push_test.go#TestRustLimitsGoParity`; `rustlibs/harness_opencode/src/limits.rs#limit_window_matches_fixture` | — |
 | `opencode/login.go` | done | `rustlibs/harness_opencode/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#borrow_opencode` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `opencode/lsp.go` | done | `rustlibs/host/src/launch/opencode.rs#fn write_lsp` | `integration/rust_host_mode_hooks_unix_test.go#testRustFullModeHooksGoParity` | WP04 |
-| `opencode/mcp.go` | partial | `rustlibs/harness_opencode/src/staging.rs#fn mcp` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
-| `opencode/native_config.go` | partial | `rustlibs/host/src/launch/opencode.rs#fn configure` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
-| `opencode/pack_content.go` | partial | `rustlibs/host/src/launch/opencode.rs#fn setup` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
-| `opencode/probe.go` | partial | `rustlibs/host/src/cli/definition/preflight/probe/opencode.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `opencode/mcp.go` | done | `rustlibs/harness_opencode/src/staging.rs#fn mcp` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_staged_launch.rs#fn recorded_launch_opencode_mcp` | — |
+| `opencode/native_config.go` | done | `rustlibs/host/src/launch/opencode.rs#fn configure` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_staged_launch.rs#fn recorded_launch_opencode`; `integration/rust_host_mode_hooks_unix_test.go#native_opencode` | — |
+| `opencode/pack_content.go` | done | `rustlibs/host/src/launch/opencode.rs#fn setup` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_staged_launch.rs#fn recorded_launch_opencode` | — |
+| `opencode/probe.go` | done | `rustlibs/host/src/cli/definition/preflight/probe/opencode.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_staged_launch.rs#fn recorded_launch_opencode`; `rustlibs/host/src/cli/definition/preflight/probe/opencode.rs#fn recorded_launch_opencode_probe`; `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
 | `registry/registry.go` | missing | — | — | WP04 |
 <!-- /inventory:harness -->
 
@@ -1292,7 +1315,7 @@ recorded and has a replay.
 | `internal/harness/cursor` | done | `rustlibs/harness_cursor/src/lib.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_staged_launch.rs#fn recorded_launch_cursor`; `rustlibs/harness_cursor/src/lib.rs#[test]` | — |
 | `internal/harness/grok` | done | `rustlibs/harness_grok/src/lib.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_staged_launch.rs#fn recorded_launch_grok`; `rustlibs/harness_grok/src/lib.rs#[test]` | — |
 | `internal/harness/omp` | done | `rustlibs/harness_omp/src/lib.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_staged_launch.rs#fn recorded_launch_omp`; `rustlibs/harness_omp/src/lib.rs#[test]` | — |
-| `internal/harness/opencode` | partial | `rustlibs/harness_opencode/src/lib.rs` | `rustlibs/harness_opencode/src/lib.rs#[test]` | WP04 |
+| `internal/harness/opencode` | done | `rustlibs/harness_opencode/src/lib.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_staged_launch.rs#fn recorded_launch_opencode`; `rustlibs/harness_opencode/src/lib.rs#[test]` | — |
 | `internal/harness/registry` | missing | — | — | WP04 |
 | `internal/hooks` | partial | `rustlibs/host/src/launch/hook.rs` | `integration/rust_host_hook_test.go#TestRustHookExecGoParity` | WP04 |
 | `internal/lockfile` | partial | `rustlibs/host/src/cli/definition/lock.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
