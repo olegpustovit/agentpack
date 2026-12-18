@@ -47,6 +47,9 @@ mod integration_entrypoint;
 #[path = "integration_update.rs"]
 mod integration_update;
 #[cfg(unix)]
+#[path = "integration_worktrees.rs"]
+mod integration_worktrees;
+#[cfg(unix)]
 #[path = "integration_mesh_settings.rs"]
 mod integration_mesh_settings;
 #[cfg(unix)]
