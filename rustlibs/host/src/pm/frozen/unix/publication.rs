@@ -411,14 +411,18 @@ impl PublicationFs for Disk {
     type Temp = tempfile::NamedTempFile;
 
     fn write_temp(&mut self, path: &Path, bytes: &[u8]) -> Result<Self::Temp, Error> {
-        let mut temporary = tempfile::NamedTempFile::new_in(path.parent().unwrap())
-            .map_err(|error| io_error(path, error))?;
+        let parent = path.parent().unwrap();
+        #[cfg(unix)]
+        let temporary = tempfile::NamedTempFile::new_in(parent);
+        #[cfg(windows)]
+        let temporary = if self.0 == 0o600 {
+            crate::platform::staging::private_temp(parent)
+        } else {
+            tempfile::NamedTempFile::new_in(parent)
+        };
+        let mut temporary = temporary.map_err(|error| io_error(path, error))?;
         #[cfg(unix)]
         fsops::set_mode(temporary.path(), self.0).map_err(|error| io_error(path, error))?;
-        #[cfg(windows)]
-        if self.0 == 0o600 {
-            crate::platform::private_file(temporary.path(), false).map_err(rejected)?;
-        }
         temporary.write_all(bytes).map_err(|error| io_error(path, error))?;
         Ok(temporary)
     }

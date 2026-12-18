@@ -209,8 +209,7 @@ pub(super) fn write(root: &Path, bytes: &[u8]) -> Result<(), Error> {
 pub(super) fn write(root: &Path, bytes: &[u8]) -> Result<(), Error> {
     let path = root.join(RECORD);
     let parent = root.parent().ok_or_else(|| rejected("staging generation has no parent"))?;
-    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|error| io_error(parent, error))?;
-    crate::platform::private_file(file.path(), false).map_err(rejected)?;
+    let mut file = crate::platform::staging::private_temp(parent).map_err(|error| io_error(parent, error))?;
     file.write_all(bytes).and_then(|()| file.as_file().sync_all()).map_err(|error| io_error(&path, error))?;
     fsops::rename_noreplace(file.path(), &path).map_err(|error| io_error(&path, error))
 }

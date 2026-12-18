@@ -60,6 +60,7 @@ pub(super) struct Source {
     value: Value,
     dialect: Dialect,
     digest: String,
+    invalid: Option<String>,
 }
 
 pub(super) struct Origin<'a> {
@@ -124,7 +125,7 @@ pub(super) fn authored_source(root: &Path) -> Result<Option<Source>, Error> {
     };
     let value =
         serde_json::from_slice(&bytes).map_err(|_| rejected("invalid authored hook JSON"))?;
-    if !valid_source(&value, Dialect::Claude) {
+    if validate_source(&value, Dialect::Claude).is_err() {
         return Err(rejected("invalid authored hook events"));
     }
     Ok(Some(Source {
@@ -132,6 +133,7 @@ pub(super) fn authored_source(root: &Path) -> Result<Option<Source>, Error> {
         value,
         dialect: Dialect::Claude,
         digest: super::provenance::hex(&Sha256::digest(bytes)),
+        invalid: None,
     }))
 }
 
@@ -192,13 +194,23 @@ struct Input<'a> {
     payload: Value,
 }
 
+enum HookSkip<'a> {
+    File(&'a str),
+    Event(&'a str),
+    Handler(&'a str, &'a str),
+}
+
 fn inputs<'a>(
     sources: &'a [Source],
-    mut skipped: impl FnMut(&Source, &str, Option<&str>),
+    mut skipped: impl FnMut(&Source, HookSkip<'_>),
 ) -> Vec<Input<'a>> {
     let mut inputs = Vec::new();
     let mut offset = 0;
     for source in sources {
+        if let Some(error) = &source.invalid {
+            skipped(source, HookSkip::File(error));
+            continue;
+        }
         let Some(events) = source.value["hooks"].as_object() else {
             continue;
         };
@@ -207,7 +219,7 @@ fn inputs<'a>(
             let Some(event) = event_name(name, source.dialect)
                 .filter(|event| source.dialect == Dialect::Cursor || EVENTS.contains(event))
             else {
-                skipped(source, name, None);
+                skipped(source, HookSkip::Event(name));
                 continue;
             };
             for (group_index, group) in groups.as_array().unwrap().iter().enumerate() {
@@ -233,7 +245,7 @@ fn inputs<'a>(
                 for (hook_index, handler) in handlers.into_iter().enumerate() {
                     let handler = handler.as_object().unwrap().clone();
                     let Some(payload) = execution_handler(&handler) else {
-                        skipped(source, name, handler["type"].as_str());
+                        skipped(source, HookSkip::Handler(name, handler["type"].as_str().unwrap()));
                         continue;
                     };
                     let event_index = offset + index;
@@ -325,7 +337,7 @@ impl HookArtifacts {
             .ok_or_else(|| rejected("invalid native Codex hook events"))?;
         let mut normalized = Map::new();
         for (event, groups) in events {
-            if !EVENTS.contains(&event.as_str()) {
+            if !event_name(event, Dialect::Codex).is_some_and(|event| EVENTS.contains(&event)) {
                 normalized.insert(event.clone(), Value::Array(Vec::new()));
                 continue;
             }
@@ -356,8 +368,9 @@ impl HookArtifacts {
             value: json!({"hooks": normalized}),
             dialect: Dialect::Codex,
             digest: super::provenance::hex(&Sha256::digest(&bytes)),
+            invalid: None,
         };
-        if !valid_source(&source.value, Dialect::Codex) {
+        if validate_source(&source.value, Dialect::Codex).is_err() {
             return Err(rejected("invalid native Codex hooks"));
         }
         let origin = Origin {
@@ -381,16 +394,16 @@ impl HookArtifacts {
         let Origin {
             module, key, root, ..
         } = *origin;
-        let diagnostics = self.renderers.values_mut().find_map(|(_, renderer)| {
+        let mut diagnostics = self.renderers.values_mut().find_map(|(_, renderer)| {
             renderer.diagnostics.as_mut().map(|diagnostics| (renderer.target, diagnostics))
         });
-        let mut diagnostics = diagnostics;
-        let inputs = inputs(sources, |source, event, kind| {
+        let inputs = inputs(sources, |source, skip| {
             if let Some((target, diagnostics)) = &mut diagnostics {
-                let message = match kind {
-                    Some(kind) => format!("skipping a {event} hook: hooks of type {kind:?} are not run by agentpack"),
-                    None if source.dialect == Dialect::Cursor => format!("skipping its {event} hooks: {event:?} is not a Cursor hook event"),
-                    None => format!("skipping its {event} hooks: {event:?} is not a hook event of Claude Code or Codex"),
+                let message = match skip {
+                    HookSkip::File(error) => format!("skipping this hook file: {error}"),
+                    HookSkip::Handler(event, kind) => format!("skipping a {event} hook: hooks of type {kind:?} are not run by agentpack"),
+                    HookSkip::Event(event) if source.dialect == Dialect::Cursor => format!("skipping its {event} hooks: {event:?} is not a Cursor hook event"),
+                    HookSkip::Event(event) => format!("skipping its {event} hooks: {event:?} is not a hook event of Claude Code or Codex"),
                 };
                 diagnostics.skip(target, module, root, &source.relative, &message);
             }
@@ -673,7 +686,7 @@ pub(super) struct PortableHooks(BTreeMap<Order, PortableHook>);
 
 impl PortableHooks {
     pub(super) fn collect(&mut self, target: &str, module: &str, layer: u8, sources: &[Source]) {
-        let inputs = inputs(sources, |_, _, _| {});
+        let inputs = inputs(sources, |_, _| {});
         let selected = dialect_for(target, &inputs);
         for Input {
             source,
@@ -871,7 +884,7 @@ impl Hooks {
             root,
             ..
         } = *origin;
-        let inputs = inputs(sources, |_, _, _| {});
+        let inputs = inputs(sources, |_, _| {});
         let Some(selected) = dialect_for(self.target, &inputs) else {
             return Ok(None);
         };
@@ -1378,51 +1391,56 @@ fn pretty(value: &impl Serialize) -> String {
     crate::pm::go_json_escapes(&serde_json::to_string_pretty(value).unwrap()) + "\n"
 }
 
-fn valid_source(root: &Value, dialect: Dialect) -> bool {
-    let valid_handler = |value: &Value| {
-        let Some(handler) = value.as_object() else {
-            return false;
-        };
-        let kind = match handler.get("type") {
-            None if dialect == Dialect::Cursor => return valid_command(handler),
-            Some(Value::String(kind)) => kind.as_str(),
-            _ => return false,
-        };
-        match kind {
-            "command" => valid_command(handler),
-            "http" | "prompt" | "agent" => execution_handler(handler).is_some(),
-            _ => true,
+fn validate_source(root: &Value, dialect: Dialect) -> Result<(), &'static str> {
+    let root = root.as_object().ok_or("hook file must be a JSON object")?;
+    let events = root.get("hooks").and_then(Value::as_object)
+        .ok_or("hook file must contain a top-level hooks object")?;
+    for (name, groups) in events {
+        if !event_name(name, dialect)
+            .is_some_and(|event| dialect == Dialect::Cursor || EVENTS.contains(&event))
+        {
+            continue;
         }
-    };
-    root["hooks"].as_object().is_some_and(|events| {
-        events.iter().all(|(name, groups)| {
-            let Some(event) = event_name(name, dialect) else {
-                return true;
-            };
-            if dialect != Dialect::Cursor && !EVENTS.contains(&event) {
-                return true;
+        for group in groups.as_array().ok_or("event groups must be arrays")? {
+            if dialect == Dialect::Cursor {
+                validate_handler(group, true)?;
+                continue;
             }
-            groups.as_array().is_some_and(|groups| {
-                groups.iter().all(|group| {
-                    if dialect == Dialect::Cursor {
-                        valid_handler(group)
-                    } else {
-                        group["hooks"]
-                            .as_array()
-                            .is_some_and(|handlers| handlers.iter().all(valid_handler))
-                    }
-                })
-            })
-        })
-    })
+            if !group.is_object() {
+                return Err("matcher groups must be objects");
+            }
+            for handler in group["hooks"].as_array().ok_or("matcher groups must contain hooks arrays")? {
+                validate_handler(handler, false)?;
+            }
+        }
+    }
+    Ok(())
 }
 
-fn valid_command(handler: &Map<String, Value>) -> bool {
-    handler.get("command").is_some_and(Value::is_string)
-        && handler
-            .get("args")
-            .and_then(Value::as_array)
-            .is_none_or(|args| args.iter().all(Value::is_string))
+fn validate_handler(value: &Value, cursor: bool) -> Result<(), &'static str> {
+    let handler = value.as_object().ok_or("hook entries must be JSON objects")?;
+    let kind = match handler.get("type") {
+        None if cursor => "command",
+        Some(Value::String(kind)) => kind.as_str(),
+        _ => return Err("hook entries must include type"),
+    };
+    match kind {
+        "command" => {
+            if !value["command"].is_string() {
+                return Err("command hook missing command");
+            }
+            if value["args"].as_array().is_some_and(|args| args.iter().any(|arg| !arg.is_string())) {
+                return Err("command hook args must be strings");
+            }
+        }
+        "http" if !value["url"].is_string() => return Err("http hook missing url"),
+        "prompt" if !value["prompt"].is_string() => return Err("prompt hook missing prompt"),
+        "agent" if !value["prompt"].is_string() && !value["instruction"].is_string() => {
+            return Err("agent hook missing prompt");
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 pub(super) fn package_sources(snapshot: &Path, module: &str) -> Result<Vec<Source>, Error> {
@@ -1431,7 +1449,7 @@ pub(super) fn package_sources(snapshot: &Path, module: &str) -> Result<Vec<Sourc
         .map_err(|error| io_error(snapshot, error))?;
     let mut files = BTreeSet::new();
     let read =
-        |relative: &str, files: &mut BTreeSet<_>| -> Result<Option<(Value, String)>, Error> {
+        |relative: &str, files: &mut BTreeSet<_>| -> Result<Option<(Value, String, Option<String>)>, Error> {
             let path = root.join(relative);
             let canonical = match path.canonicalize() {
                 Ok(canonical) => canonical,
@@ -1443,15 +1461,17 @@ pub(super) fn package_sources(snapshot: &Path, module: &str) -> Result<Vec<Sourc
             }
             Ok(document(&canonical)?.map(|bytes| {
                 let digest = super::provenance::hex(&Sha256::digest(&bytes));
-                (
-                    serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-                    digest,
-                )
+                let (value, invalid) = match serde_json::from_slice(&bytes) {
+                    Ok(value) => (value, None),
+                    Err(error) if error.is_eof() => (Value::Null, Some("unexpected end of JSON input".into())),
+                    Err(error) => (Value::Null, Some(error.to_string())),
+                };
+                (value, digest, invalid)
             }))
         };
     let mut sources = Vec::new();
     let default = "hooks/hooks.json";
-    if let Some((value, digest)) = read(default, &mut files)? {
+    if let Some((value, digest, invalid)) = read(default, &mut files)? {
         let dialect = if value["hooks"].as_object().is_some_and(|events| {
             !events.keys().any(|name| EVENTS.contains(&name.as_str()))
                 && events.keys().any(|name| cursor_event(name).is_some())
@@ -1465,6 +1485,7 @@ pub(super) fn package_sources(snapshot: &Path, module: &str) -> Result<Vec<Sourc
             value,
             dialect,
             digest,
+            invalid,
         });
     }
     for (vendor, dialect) in [
@@ -1474,19 +1495,20 @@ pub(super) fn package_sources(snapshot: &Path, module: &str) -> Result<Vec<Sourc
         ("claude", Dialect::Claude),
     ] {
         let manifest = format!(".{vendor}-plugin/plugin.json");
-        let Some((doc, manifest_digest)) = read(&manifest, &mut files)? else {
+        let Some((doc, manifest_digest, None)) = read(&manifest, &mut files)? else {
             continue;
         };
         let declared = &doc["hooks"];
         if dialect == Dialect::Codex
             && (declared.is_null() || declared.as_array().is_some_and(Vec::is_empty))
         {
-            if let Some((value, digest)) = read("hooks.json", &mut files)? {
+            if let Some((value, digest, invalid)) = read("hooks.json", &mut files)? {
                 sources.push(Source {
                     relative: "hooks.json".into(),
                     value,
                     dialect,
                     digest,
+                    invalid,
                 });
             }
         }
@@ -1500,12 +1522,13 @@ pub(super) fn package_sources(snapshot: &Path, module: &str) -> Result<Vec<Sourc
             if let Ok(relative) =
                 crate::cli::definition::mode::normalize_relative_selector(reference)
             {
-                if let Some((value, digest)) = read(&relative, &mut files)? {
+                if let Some((value, digest, invalid)) = read(&relative, &mut files)? {
                     sources.push(Source {
                         relative,
                         value,
                         dialect,
                         digest,
+                        invalid,
                     });
                 }
             }
@@ -1521,6 +1544,7 @@ pub(super) fn package_sources(snapshot: &Path, module: &str) -> Result<Vec<Sourc
                 value,
                 dialect,
                 digest: manifest_digest.clone(),
+                invalid: None,
             });
         }
     }
@@ -1528,10 +1552,19 @@ pub(super) fn package_sources(snapshot: &Path, module: &str) -> Result<Vec<Sourc
         relative,
         value,
         dialect,
+        invalid,
         ..
     } in &mut sources
     {
-        if !valid_source(value, *dialect) {
+        if invalid.is_none() {
+            if let Err(error) = validate_source(value, *dialect) {
+                let file = relative.split_once("#hooks[").map_or(relative.as_str(), |(path, _)| path);
+                let file = root.join(file);
+                let file = file.canonicalize().unwrap_or(file);
+                *invalid = Some(format!("invalid hook file {}: {error}", file.display()));
+            }
+        }
+        if invalid.is_some() {
             eprintln!("warning: {module} {relative}: skipping invalid hook file");
             *value = Value::Null;
         }

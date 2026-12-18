@@ -220,10 +220,11 @@ fn write_record(
     path: &Path,
     record: provenance::Materialized,
 ) -> Result<(), Error> {
-    let mut file =
-        tempfile::NamedTempFile::new_in(directory).map_err(|error| io_error(directory, error))?;
+    #[cfg(unix)]
+    let file = tempfile::NamedTempFile::new_in(directory);
     #[cfg(windows)]
-    crate::platform::private_file(file.path(), false).map_err(rejected)?;
+    let file = crate::platform::staging::private_temp(directory);
+    let mut file = file.map_err(|error| io_error(directory, error))?;
     let bytes = serde_json::to_vec(&record).map_err(|error| rejected(error.to_string()))?;
     file.write_all(&bytes)
         .and_then(|()| file.as_file().sync_all())

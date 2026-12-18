@@ -17,6 +17,7 @@ struct Launch {
     warm: bool,
     root: bool,
     skills: Vec<String>,
+    exit: i32,
 }
 
 fn current(stage: &Path, project: &Path) -> PathBuf {
@@ -80,9 +81,9 @@ fn recorded_integration_windows_launches() {
         let project = crate::platform::staging::without_verbatim(project.canonicalize().unwrap());
         let stage = replay.root().join("AGENTPACK_STAGING_ROOT");
         let command = if target == "cursor" { "agent" } else { target };
-        let launch = || {
-            let out = replay
-                .command()
+        let child = || {
+            let mut child = replay.command();
+            child
                 .current_dir(&project)
                 .env("USERPROFILE", &home)
                 .env("CODEX_HOME", &native)
@@ -91,10 +92,11 @@ fn recorded_integration_windows_launches() {
                 .arg("--workspace")
                 .arg(&project)
                 .arg("--no-progress")
-                .arg(command)
-                .args(&want.args)
-                .output()
-                .unwrap();
+                .arg(command);
+            child
+        };
+        let launch = || {
+            let out = child().args(&want.args).output().unwrap();
             assert!(
                 out.status.success(),
                 "{target}: {}",
@@ -128,6 +130,13 @@ fn recorded_integration_windows_launches() {
             .cloned()
             .collect();
         assert_eq!(skills, want.skills, "{target} staged fixture skill");
+        let exit = child().arg("--fixture-exit-37").output().unwrap();
+        assert_eq!(
+            exit.status.code(),
+            Some(want.exit),
+            "{target}: {}",
+            String::from_utf8_lossy(&exit.stderr)
+        );
         replay.check_budget(NAME);
     }
 }

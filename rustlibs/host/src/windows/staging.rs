@@ -50,6 +50,11 @@ pub(crate) fn create_private(path: &Path, exclusive: bool) -> io::Result<File> {
     Ok(file)
 }
 
+pub(crate) fn private_temp(directory: &Path) -> io::Result<tempfile::NamedTempFile> {
+    // An elevated Windows token can otherwise assign Administrators ownership.
+    tempfile::Builder::new().make_in(directory, |path| create_private(path, true))
+}
+
 pub(crate) fn check_regular(file: &File, directory: bool) -> io::Result<()> {
     let metadata = file.metadata()?;
     if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
@@ -388,6 +393,8 @@ mod tests {
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path();
         let directory = open(root, true).unwrap();
+        let private = private_temp(root).unwrap();
+        assert!(super::super::private::validate_private(private.as_file(), false).is_ok());
         let original = root.join("program.cmd");
         let renamed = root.join("renamed.cmd");
         fs::write(&original, b"@echo fixture\n").unwrap();
