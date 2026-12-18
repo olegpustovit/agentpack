@@ -69,7 +69,6 @@ func TestRustClaudeProxyGoParity(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "upstream-fixture-only")
 	t.Setenv("ANTHROPIC_API_KEY", "downstream-fixture-only")
 	t.Setenv("ANTHROPIC_DEFAULT_OPUS_MODEL", "existing-model")
-	t.Setenv("AGENTPACK_PROXY_LOG_DIR", t.TempDir())
 	t.Setenv("AGENTPACK_PROXY_PORT", "0")
 	var mu sync.Mutex
 	var mode string
@@ -179,8 +178,12 @@ func TestRustClaudeProxyGoParity(t *testing.T) {
 			var expectedOutput []any
 			var expectedRequests []map[string]any
 			var expectedTransport []string
+			var expectedTrace []map[string]any
 			for _, engine := range []string{"go", "rust"} {
 				t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+				logs := t.TempDir()
+				t.Setenv("AGENTPACK_PROXY_LOG_DIR", "  "+logs+"  ")
+				t.Setenv("AGENTPACK_PROXY_LOG_PAYLOADS", "1")
 				mu.Lock()
 				mode, sent, transport = selected, nil, nil
 				mu.Unlock()
@@ -203,6 +206,7 @@ func TestRustClaudeProxyGoParity(t *testing.T) {
 					}
 				}
 				out := normalize(t, output.String())
+				trace := readProxyTrace(t, logs)
 				mu.Lock()
 				requests, used := sent, transport
 				mu.Unlock()
@@ -211,10 +215,56 @@ func TestRustClaudeProxyGoParity(t *testing.T) {
 				}
 				if engine == "go" {
 					expectedOutput, expectedRequests, expectedTransport = out, requests, used
+					expectedTrace = trace
 				} else if !reflect.DeepEqual(out, expectedOutput) || !reflect.DeepEqual(requests, expectedRequests) || !reflect.DeepEqual(used, expectedTransport) {
 					t.Fatalf("proxy differs: Rust %v / %v / %v; Go %v / %v / %v", out, requests, used, expectedOutput, expectedRequests, expectedTransport)
+				} else if !reflect.DeepEqual(trace, expectedTrace) {
+					t.Fatalf("proxy diagnostics differ: Rust %v; Go %v", trace, expectedTrace)
 				}
 			}
 		})
 	}
+}
+
+func readProxyTrace(t *testing.T, directory string) []map[string]any {
+	t.Helper()
+	var latest struct {
+		Path      string
+		StartedAt time.Time `json:"started_at"`
+		PID       int
+	}
+	index, err := os.ReadFile(filepath.Join(directory, "latest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(index, &latest); err != nil || latest.PID <= 0 || latest.StartedAt.IsZero() || filepath.Dir(latest.Path) != directory {
+		t.Fatalf("bad proxy diagnostics index: %s (%v)", index, err)
+	}
+	trace, err := os.ReadFile(latest.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"upstream-fixture-only", "downstream-fixture-only", "agentpack-proxy-", "fixture-session", "Review fixture", "hello fixture", "fixture.md", "12345678"} {
+		if bytes.Contains(trace, []byte(secret)) {
+			t.Errorf("proxy trace retained private fixture data %q", secret)
+		}
+	}
+	var events []map[string]any
+	for _, line := range bytes.Split(bytes.TrimSpace(trace), []byte("\n")) {
+		var event map[string]any
+		if err := json.Unmarshal(line, &event); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := time.Parse(time.RFC3339Nano, fmt.Sprint(event["ts"])); err != nil {
+			t.Fatal(err)
+		}
+		if elapsed, ok := event["elapsed_ms"].(float64); !ok || elapsed < 0 {
+			t.Fatalf("bad proxy diagnostics elapsed time: %v", event)
+		}
+		for _, key := range []string{"ts", "elapsed_ms", "bind_addr", "error"} {
+			delete(event, key)
+		}
+		events = append(events, event)
+	}
+	return events
 }

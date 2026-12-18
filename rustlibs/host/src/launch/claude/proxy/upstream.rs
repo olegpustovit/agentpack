@@ -1,9 +1,9 @@
-use super::reply::{EVENT_LIMIT, Events, http_events};
-use serde_json::Value;
+use super::{Diagnostics, reply::{EVENT_LIMIT, Event, Events, http_events}};
+use serde_json::{Value, json};
 use std::{
     env,
     io::{self, BufReader, Read, Write},
-    net::{TcpStream, ToSocketAddrs},
+    net::{SocketAddr, TcpStream, ToSocketAddrs},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
     time::Duration,
@@ -88,7 +88,30 @@ impl Upstream {
         self.endpoint.as_str()
     }
 
-    pub(super) fn events(&self, payload: &Value, session: &str) -> Result<Box<dyn Events>, String> {
+    pub(super) fn transport(&self) -> &'static str {
+        match self.transport {
+            Transport::Http => "http",
+            Transport::WebSocket => "websocket",
+            Transport::Auto => "auto",
+        }
+    }
+
+    pub(super) fn start_fields(&self, address: SocketAddr) -> Value {
+        json!({
+            "bind_addr":address.to_string(), "transport":self.transport(),
+            "request_timeout_ms":self.request.as_millis() as u64,
+            "connect_timeout_ms":self.connect.as_millis() as u64,
+            "websocket_idle_timeout_ms":self.idle.as_millis() as u64,
+        })
+    }
+
+    pub(super) fn events(
+        &self,
+        payload: &Value,
+        session: &str,
+        diagnostics: &Diagnostics,
+        request_id: u64,
+    ) -> Result<(Box<dyn Events>, &'static str), String> {
         let auth = self
             .auth
             .lock()
@@ -96,9 +119,12 @@ impl Upstream {
             .clone();
         if !matches!(self.transport, Transport::Http) {
             match self.web_socket(&auth, payload, session) {
-                Ok(events) => return Ok(events),
+                Ok(events) => return Ok((events, "websocket_complete")),
                 Err(error) if matches!(self.transport, Transport::WebSocket) => return Err(error),
-                Err(_) => super::record_failure(),
+                Err(error) => {
+                    diagnostics.event("transport_fallback", json!({"request_id":request_id,"from":"websocket","to":"http","error":error}));
+                    super::record_failure();
+                }
             }
         }
         let mut response = self.send_http(&auth, payload, session)?;
@@ -114,9 +140,7 @@ impl Upstream {
                 response.status().as_u16()
             ));
         }
-        Ok(http_events(BufReader::new(
-            response.into_body().into_reader(),
-        )))
+        Ok((http_events(BufReader::new(response.into_body().into_reader())), "http_complete"))
     }
 
     fn send_http(
@@ -284,6 +308,7 @@ impl Upstream {
             .first
             .as_ref()
             .ok_or_else(|| fail("Codex WebSocket closed before terminal event"))?;
+        let (_, first, _) = first;
         let status = first["status"]
             .as_u64()
             .or_else(|| first["status_code"].as_u64())
@@ -444,12 +469,12 @@ impl Write for Connection {
 
 struct WsEvents {
     socket: WebSocket<Connection>,
-    first: Option<Value>,
+    first: Option<Event>,
     terminal: bool,
 }
 
 impl WsEvents {
-    fn read(&mut self) -> Result<Option<Value>, String> {
+    fn read(&mut self) -> Result<Option<Event>, String> {
         if self.terminal {
             return Ok(None);
         }
@@ -467,7 +492,7 @@ impl WsEvents {
                                     | "error"
                             )
                         );
-                        return Ok(Some(value));
+                        return Ok(Some((String::new(), value, text.len())));
                     }
                 }
                 Ok(Message::Binary(_)) => {
@@ -488,11 +513,10 @@ impl WsEvents {
 }
 
 impl Events for WsEvents {
-    fn next_event(&mut self) -> Result<Option<(String, Value)>, String> {
-        let event = match self.first.take() {
-            Some(first) => Some(first),
-            None => self.read()?,
-        };
-        Ok(event.map(|value| (String::new(), value)))
+    fn next_event(&mut self) -> Result<Option<Event>, String> {
+        match self.first.take() {
+            Some(first) => Ok(Some(first)),
+            None => self.read(),
+        }
     }
 }

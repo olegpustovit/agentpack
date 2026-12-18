@@ -169,6 +169,8 @@ It prefers a package’s Claude hooks, with Cursor and Codex fallbacks that pres
 The pinned Claude library wraps command hooks. The parity fixture executes
 both hosts’ staged specs and checks the support assets. The
 Claude proxy handles HTTP, WebSocket, and pre-event transport fallback against a loopback fixture.
+Its per-project JSONL trace reproduces transport selection, fallback and response byte counts.
+The fixture checks the trace index and verifies that payloads and credentials stay out of it.
 Additional hook, credential and artifact projections keep their partial status.
 
 ### WP05 Session worker and PTY runtime
