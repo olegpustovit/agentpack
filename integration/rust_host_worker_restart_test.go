@@ -189,11 +189,12 @@ func TestRustWorkerRestartGoParity(t *testing.T) {
 	prompt("after recovery", 2)
 }
 
-func startReplayWorker(t *testing.T, home, id string) {
+func startReplayWorker(t *testing.T, home, id string) (wait func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	ready := make(chan struct{})
-	finished := make(chan error, 1)
+	finished := make(chan struct{})
+	var workerErr error
 	directory := t.TempDir()
 	owner := session.BrowserActor("owner@example.com")
 	owner.Incarnation = "owner-fixture"
@@ -204,30 +205,33 @@ func startReplayWorker(t *testing.T, home, id string) {
 		Transport: "acp",
 	}
 	go func() {
-		_, err := network.RunWorker(ctx, home, "test", launch, func(string) error {
+		_, workerErr = network.RunWorker(ctx, home, "test", launch, func(string) error {
 			close(ready)
 			return nil
 		})
-		finished <- err
+		close(finished)
 	}()
+	wait = func() {
+		t.Helper()
+		select {
+		case <-finished:
+			if workerErr != nil && !errors.Is(workerErr, context.Canceled) {
+				t.Errorf("worker shutdown: %v", workerErr)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("worker did not shut down")
+		}
+	}
+	t.Cleanup(func() {
+		cancel()
+		wait()
+	})
 	select {
 	case <-ready:
-		t.Cleanup(func() {
-			cancel()
-			select {
-			case err := <-finished:
-				if err != nil && !errors.Is(err, context.Canceled) {
-					t.Errorf("worker shutdown: %v", err)
-				}
-			case <-time.After(5 * time.Second):
-				t.Error("worker did not shut down")
-			}
-		})
-	case err := <-finished:
-		cancel()
-		t.Fatalf("worker exited before announcing: %v", err)
+	case <-finished:
+		t.Fatalf("worker exited before announcing: %v", workerErr)
 	case <-time.After(5 * time.Second):
-		cancel()
 		t.Fatal("worker did not announce")
 	}
+	return wait
 }
