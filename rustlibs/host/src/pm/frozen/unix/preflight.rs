@@ -136,10 +136,10 @@ fn plan(
                 target,
             )?;
         } else {
-            if matches!(target, "claude" | "omp") && flags == 0 {
+            if flags == 0 {
                 language_servers.collect_sources(&source, package, &selected)?;
             }
-            if !target.is_empty() && flags == 0
+            if flags == 0
                 && selected.package(&package.module, "mcp.json")
             {
                 crate::cli::definition::mcp::plugin_entries(&mut mcp, &source, &package.module);
@@ -420,33 +420,14 @@ fn plan(
         mcp.retain(|name, _| selected.mcp(name));
         plan.extend(warnings);
     }
-    let rendered_mcp = matches!(target, "claude" | "agy" | "omp" | "cursor" | "grok" | "codex" | "opencode");
-    let has_mcp = !mcp.is_empty();
-    if cache_ready && rendered_mcp && (has_mcp || target == "grok") {
-        mcp_plan::artifacts(pm, &mut plan, mcp, &lock, &selected, definition, workspace, &cache, stage, target)?;
-    }
-    if cache_ready && matches!(target, "claude" | "omp") {
-        for (index, (source, warning)) in language_servers.warnings.iter().enumerate() {
-            plan.push(json!({
-                "id": format!("lsp-source-omission:{index}"), "kind": "lsp_omission",
-                "name": source, "winner": "omitted", "omitted": true,
-                "reason": warning, "evidence": "generated",
-            }));
-        }
-        let contents = language_servers.render(definition, stage, None)?;
-        plan.push(json!({
-            "id": format!("lsp-file:{target}:.lsp.json"), "kind": "lsp_file",
-            "name": ".lsp.json", "winner": "merged", "output_path": ".lsp.json",
-            "evidence": "generated", "properties": {
-                "target": target, "scope": "lsp", "rendered_digest": digest(contents.as_bytes()),
-            },
-        }));
-    }
     authored.validate(pm, workspace)?;
     if cache_ready {
-        settings::append(&mut plan, target, workspace)?;
+        let mcp = mcp_plan::prepare(pm, &mut plan, mcp, &lock, &selected, definition, &cache, stage)?;
+        let warnings = std::mem::take(&mut language_servers.warnings);
+        let language_config = language_servers.render(definition, stage, None)?;
+        settings::append(&mut plan, target, workspace, mcp.as_ref(), &language_config, &warnings)?;
     }
-    Ok((ArtifactPlan { artifacts: plan, findings }, cache_ready && (!has_mcp || rendered_mcp)))
+    Ok((ArtifactPlan { artifacts: plan, findings }, cache_ready))
 }
 
 fn rule_source(path: &Path) -> bool {

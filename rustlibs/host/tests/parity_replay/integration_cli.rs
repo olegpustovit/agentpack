@@ -634,7 +634,12 @@ fn recorded_cli_resume_go_fold() {
 
 #[test]
 fn recorded_cli_preflight_source_identity() {
-    let Some(cli) = Cli::new() else { return };
+    let Some(mut cli) = Cli::new() else { return };
+    for target in ["claude", "cursor", "codex", "opencode", "grok", "agy", "omp"] {
+        if cli.replay.pin(&format!("harness_{target}")).is_none() {
+            return;
+        }
+    }
     unpack(
         &cli.root,
         &recording(CLI, "preflight_source_identity/workspace.json"),

@@ -177,7 +177,7 @@ fn native_candidates(
 }
 
 #[derive(Default)]
-pub(super) struct NativeServers {
+pub(crate) struct NativeServers {
     pub lsp_disabled: bool,
     pub lsp: HashSet<String>,
     pub mcp: HashSet<String>,

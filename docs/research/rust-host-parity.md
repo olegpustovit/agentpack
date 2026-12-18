@@ -56,13 +56,13 @@ row; WP15 decides which of them ship.
 <!-- inventory:summary -->
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| commands | 209 | 202 | 4 | 0 | 3 |
-| routes | 238 | 233 | 4 | 0 | 1 |
+| commands | 209 | 204 | 2 | 0 | 3 |
+| routes | 238 | 237 | 0 | 0 | 1 |
 | side-routes | 47 | 47 | 0 | 0 | 0 |
-| tasks | 63 | 62 | 1 | 0 | 0 |
+| tasks | 63 | 63 | 0 | 0 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
-| harness | 83 | 78 | 5 | 0 | 0 |
-| packages | 45 | 33 | 8 | 0 | 4 |
+| harness | 83 | 79 | 4 | 0 | 0 |
+| packages | 45 | 34 | 7 | 0 | 4 |
 <!-- /inventory:summary -->
 
 ## Work packages
@@ -149,9 +149,11 @@ Codex authored projections. The contract fixture checks that a workspace skill c
 a package source in that view. Preflight reports inherited configuration paths and unset secret
 names without exposing values. For supported projections, the fixture compares readiness and exit
 codes for local and CI policy, stale staging, and receipt-backed requirements. Strict launches
-accept fresh receipts and refuse changed evidence before spawning the harness. Claude preflight
-uses the pinned MCP renderer to report configuration and package asset digests before staging.
-Broader effective artifact planning and contract evaluation remain open.
+accept fresh receipts and refuse changed evidence before spawning the harness. Preflight
+uses the staging renderers to report generated hook digests, MCP configuration and package asset
+digests for all seven Unix targets, and declared language-server projections for Claude, OMP,
+Grok, and OpenCode. The targetless comparison checks native overrides, missing fields, and
+credential redaction across those projections.
 
 
 ### WP04 Launchers, staging publication and launch-side helpers
@@ -802,7 +804,7 @@ recorded and has a replay.
 | `ap pack` | done | `rustlibs/host/src/gateway/projects/pack.rs#fn print_status` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP12 |
 | `ap pack eject` | done | `rustlibs/host/src/gateway/projects/pack/eject.rs#fn eject` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
 | `ap pack fold` | done | `rustlibs/host/src/gateway/projects/pack/moves.rs#fn fold` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
-| `ap preflight` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `integration/rust_host_cli_test.go#targetless_packages`; `integration/rust_host_cli_test.go#ambient_preflight`; `integration/rust_host_cli_test.go#authored_preflight`; `integration/rust_host_cli_test.go#preflight_settings`; `integration/rust_host_cli_test.go#preflight_claude_mcp` | WP03 |
+| `ap preflight` | done | `rustlibs/host/src/cli/definition/preflight.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `integration/rust_host_cli_test.go#targetless_packages`; `integration/rust_host_cli_test.go#ambient_preflight`; `integration/rust_host_cli_test.go#authored_preflight`; `integration/rust_host_cli_test.go#preflight_settings`; `integration/rust_host_cli_test.go#preflight_claude_mcp`; `integration/rust_host_cli_test.go#projected_hooks`; `integration/rust_host_cli_test.go#native_mcp_and_lsp` | WP03 |
 | `ap preflight --agent` | done | `rustlibs/host/src/cli/definition/preflight.rs#fn inputs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `integration/rust_host_cli_test.go#projected_hooks`; `integration/rust_host_cli_test.go#target_and_policy` | WP03 |
 | `ap preflight --contract` | done | `rustlibs/host/src/cli/definition/preflight.rs#fn inspect` | `integration/rust_host_cli_test.go#projected_artifact_contract`; `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `ap preflight --json` | done | `rustlibs/host/src/cli/definition/preflight.rs#fn run` | `integration/rust_host_cli_test.go#preflight_inputs`; `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
@@ -1383,7 +1385,7 @@ recorded and has a replay.
 | `internal/harness/omp` | done | `rustlibs/harness_omp/src/lib.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_omp`; `rustlibs/harness_omp/src/lib.rs#[test]` | — |
 | `internal/harness/opencode` | done | `rustlibs/harness_opencode/src/lib.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_opencode`; `rustlibs/harness_opencode/src/lib.rs#[test]` | — |
 | `internal/harness/registry` | done | `rustlibs/host/src/launch/registry.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#impl HarnessKind` | `integration/rust_host_mode_hooks_unix_test.go#testRustFullModeHooksGoParity`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity` | WP04 |
-| `internal/hooks` | partial | `rustlibs/host/src/launch/hook.rs`; `rustlibs/host/src/pm/frozen/unix/hooks.rs#fn planned_records`; `rustlibs/host/src/pm/frozen/unix/hooks.rs#fn add_origin` | `integration/rust_host_hook_test.go#TestRustHookExecGoParity`; `integration/rust_host_cli_test.go#projected_hooks` | WP04 |
+| `internal/hooks` | partial | `rustlibs/host/src/launch/hook.rs`; `rustlibs/host/src/pm/frozen/unix/hooks.rs#fn finish`; `rustlibs/host/src/pm/frozen/unix/hooks.rs#fn add_origin` | `integration/rust_host_hook_test.go#TestRustHookExecGoParity`; `integration/rust_host_cli_test.go#projected_hooks` | WP04 |
 | `internal/lockfile` | done | `rustlibs/host/src/cli/definition/lock.rs` | `integration/rust_host_cli_test.go#lockfile_compatibility`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
 | `internal/manifest` | done | `rustlibs/host/src/cli/definition/document.rs` | `integration/rust_host_cli_test.go#manifest_compatibility`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
 | `internal/mcp` | done | `rustlibs/host/src/cli/definition/mcp.rs` | `integration/rust_host_cli_test.go#mcp_file_warnings`; `integration/rust_host_cli_test.go#_mcp_mode_gate`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |

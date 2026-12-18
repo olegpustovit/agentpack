@@ -628,7 +628,7 @@ strict={}
             p["mcp"].as_object().is_none_or(|settings| settings.is_empty())
                 && super::document::table(&p["dependencies"]).next().is_none()
         });
-    let verified_inputs = (pure || empty_definition) && !workspace.join(".agents/hooks").exists();
+    let verified_inputs = pure || (empty_definition && !workspace.join(".agents/hooks").exists());
     let findings = report["findings"].as_array_mut().unwrap();
     let status = match overall_status(findings) {
         "ready" | "ready_with_warnings" if !verified_inputs => {

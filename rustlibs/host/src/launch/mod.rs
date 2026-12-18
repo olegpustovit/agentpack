@@ -410,7 +410,7 @@ fn write_companions(
 }
 
 #[cfg(unix)]
-fn keep_attribution() -> bool {
+pub(crate) fn keep_attribution() -> bool {
     matches!(
         env::var("AGENTPACK_KEEP_ATTRIBUTION").as_deref(),
         Ok("1" | "true" | "yes")
