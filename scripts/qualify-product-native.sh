@@ -55,7 +55,7 @@ library=$(awk -F= '$1 == "library" { print $2 }' <<< "$selection")
 require_harness_node "$library"
 target=$(go env GOHOSTOS)/$(go env GOHOSTARCH)
 product=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
-home=$(cd "$3" && pwd)
+home=$(cd "$3" && pwd -P)
 installed=$(python3 scripts/release-native.py installed-pin "$home" "$target" "$1")
 revision=$(git rev-parse HEAD)
 if ! git diff --quiet HEAD; then
