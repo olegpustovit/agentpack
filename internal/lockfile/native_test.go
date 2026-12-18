@@ -40,6 +40,12 @@ func TestNativeProjectLockParity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if os.Getenv("AGENTPACK_TEST_PM_REQUIRE_CURRENT") == "1" && os.Getenv("AGENTPACK_IMPL_PM") != "go" {
+		var snapshot PackLock
+		if !native.DecodeLibraryLock(canonical, &snapshot) || snapshot.Packages[1].ContentHash != v1 || snapshot.LegacyContentHashes != 0 {
+			t.Fatalf("native Library lock did not retain the legacy hash: %#v", snapshot)
+		}
+	}
 	for _, tc := range []struct {
 		name        string
 		data        []byte

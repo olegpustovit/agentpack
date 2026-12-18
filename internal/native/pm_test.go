@@ -115,7 +115,7 @@ func TestPMCargoLibrary(t *testing.T) {
 	} else {
 		caps &^= 1 << (pmOpMaterializeWindowsLinks - 1)
 	}
-	if pm.info.minor != pmProjectDocumentsABI || pm.info.caps != caps {
+	if pm.info.minor != pmByteFieldsABI || pm.info.caps != caps {
 		t.Fatalf("PM ABI minor = %d, caps = %#x", pm.info.minor, pm.info.caps)
 	}
 
@@ -285,8 +285,8 @@ content_hash = "` + emptyTree + `"
 		}
 	}
 
-	if wave, ok := ResolveWave("b\x00a\x00b\x00c\x00"); !ok || strings.Join(wave, ",") != "b,a,c" {
-		t.Fatalf("ResolveWave = %q, %t; want [b a c], true", wave, ok)
+	if wave, ok := ResolveWave(slices.Values([]string{"b\x00", "", "b\x00", "c"})); !ok || !slices.Equal(wave, []string{"b\x00", "", "c"}) {
+		t.Fatalf("ResolveWave = %q, %t; want [b-with-NUL empty c], true", wave, ok)
 	}
 
 	if action, ok := ResolveEdge(ResolveWasQueued|ResolveWasResolved, "new", "old"); !ok || action != ResolveRepin {
@@ -313,8 +313,8 @@ content_hash = "` + emptyTree + `"
 			t.Fatalf("empty candidate set = %d, %t", index, ok)
 		}
 		versions[0].Prerelease = versions[1].Prerelease
-		if _, ok := ResolveCandidate(len(versions), slices.Values(versions)); ok {
-			t.Fatal("tied maximum should use Go selection")
+		if index, ok := ResolveCandidate(len(versions), slices.Values(versions)); !ok || index != 5 {
+			t.Fatalf("tied maximum = %d, %t; want first eligible", index, ok)
 		}
 	})
 
@@ -528,7 +528,7 @@ func checkOptionalPMFallback(t *testing.T, root string) {
 	if _, _, ok := ManifestStubs([]byte("{}")); ok {
 		t.Fatal("ManifestStubs succeeded without falling back")
 	}
-	if _, ok := ResolveWave("a\x00"); ok {
+	if _, ok := ResolveWave(slices.Values([]string{"a"})); ok {
 		t.Fatal("ResolveWave succeeded without falling back")
 	}
 	if _, ok := ResolveEdge(ResolveWasResolved, "new", "old"); ok {

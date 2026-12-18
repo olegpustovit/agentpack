@@ -21,7 +21,7 @@ pub fn decode_project_manifest(
     let mut scratch = ManifestScratch::default();
     let mut out = String::new();
     let result = scratch
-        .decode(data, directory_name, false, &mut out)
+        .decode(data, Some(directory_name), false, &mut out)
         .map_err(|error| error.map(str::to_owned));
     scratch.clear();
     result?;
@@ -107,22 +107,29 @@ impl ManifestScratch {
     pub(crate) fn decode<'a>(
         &'a mut self,
         data: &'a [u8],
-        directory: &'a str,
+        directory: Option<&'a str>,
         project_config: bool,
         out: &mut String,
     ) -> Result<(), ProjectManifestDecodeError<&'a str>> {
         use ProjectManifestDecodeError::Unsupported;
         let doc = Document {
             input: std::str::from_utf8(data).map_err(|_| Unsupported)?,
-            directory,
+            directory: directory.unwrap_or_default(),
         };
         if self.read(&doc).is_none() {
             self.clear();
             let parsed = toml_edit::Document::parse(doc.input).map_err(|_| Unsupported)?;
             self.read_table(&doc, parsed.as_table(), TableKind::Implicit);
         }
-        self.validate(&doc, project_config)
-            .map_err(|error| error.map(|text| doc.get(&self.text, text)))?;
+        let name_from_directory = directory.is_none() && self.search(&doc, 0, "name")
+            .map_or(true, |index| matches!(self.tables[0].fields[index].1,
+                Value::String(value) if doc.get(&self.text, value).is_empty()));
+        if let Err(error) = self.validate(&doc, project_config) {
+            return Err(error.map(|text| doc.get(&self.text, text)));
+        }
+        if name_from_directory {
+            self.field(&doc, 0, Text::Literal("nameFromDirectory"), Value::Bool(true));
+        }
         self.write_table(&doc, 0, out);
         Ok(())
     }

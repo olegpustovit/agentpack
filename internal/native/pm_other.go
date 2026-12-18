@@ -32,6 +32,8 @@ func MaterializeMarketplace(string, string, []string) (bool, error) { return fal
 
 func DecodeProjectLock([]byte, any) bool { return false }
 
+func DecodeLibraryLock([]byte, any) bool { return false }
+
 func DecodeProjectManifest([]byte, string, any) bool { return false }
 
 func CheckLockPins(int, iter.Seq[LockPin]) (LockPinDecision, bool) { return LockPinDecision{}, false }
@@ -54,9 +56,13 @@ func ArchivePackageRoot([]string, []string) (int, bool) { return 0, false }
 
 func ResolveCandidate(int, iter.Seq[ResolveVersion]) (int, bool) { return -1, false }
 
-func ResolveWave(string) ([]string, bool) { return nil, false }
+func ResolveWave(iter.Seq[string]) ([]string, bool) { return nil, false }
 
 func ResolveEdge(byte, string, string) (ResolveEdgeAction, bool) { return 0, false }
+
+func PackageInventory(string, string, ...string) ([]string, bool, error) {
+	return nil, false, nil
+}
 
 func ArchiveEntry(byte, string, string) (ArchiveAction, bool) { return 0, false }
 

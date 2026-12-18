@@ -202,11 +202,9 @@ func Parse(data []byte) (PackLock, error) {
 }
 
 func parse(data []byte, path string, dropLegacy bool) (PackLock, error) {
-	if dropLegacy {
-		var lock PackLock
-		if native.DecodeProjectLock(data, &lock) {
-			return lock, nil
-		}
+	var lock PackLock
+	if dropLegacy && native.DecodeProjectLock(data, &lock) || !dropLegacy && native.DecodeLibraryLock(data, &lock) {
+		return lock, nil
 	}
 	return parseGo(data, path, dropLegacy)
 }

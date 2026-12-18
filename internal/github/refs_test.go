@@ -107,6 +107,7 @@ func TestNativeGitRefsAndCacheKeyParity(t *testing.T) {
 	peeled := strings.Repeat("B", 40)
 	listing := fmt.Sprintf("%s HEAD\n%s refs/heads/v1\n%s refs/tags/v2\n%s refs/tags/v1\n%s refs/tags/v1^{}\n%s refs/tags/v2\n%s refs/tags/v2:{}\ninvalid refs/heads/v1\n",
 		sha, sha, sha, sha, peeled, strings.Repeat("c", 40), sha)
+	listing += sha + "\vrefs/heads/odd\xff\n\xffA\u0085refs/tags/invalid\xff\x00\n"
 	_, handled := native.GitRemoteRef(listing, "HEAD")
 	if !handled && os.Getenv("AGENTPACK_TEST_PM_GIT") != "native" {
 		t.Skip("requires PM ABI 1.26")
@@ -114,7 +115,7 @@ func TestNativeGitRefsAndCacheKeyParity(t *testing.T) {
 	if !handled {
 		t.Fatal("native PM did not resolve a supported Git ref")
 	}
-	wantModes := []string{"HEAD", "v1", "v2", "refs/tags/v1", "absent"}
+	wantModes := []string{"HEAD", "v1", "v2", "refs/tags/v1", "absent", "odd\xff"}
 	refs := make(map[string]string)
 	for _, ref := range wantModes {
 		value, handled := native.GitRemoteRef(listing, ref)

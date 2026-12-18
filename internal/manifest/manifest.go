@@ -96,6 +96,7 @@ func decodeNative(data []byte, projectRoot string) (*Manifest, bool) {
 		Apps                       map[string]AppSpec
 		Env                        map[string]any
 		Name, Version, Description string
+		NameFromDirectory          bool
 		Dependencies               map[string]Dependency
 		Modes                      map[string]mode.Definition
 		MCP                        struct {
@@ -106,8 +107,12 @@ func decodeNative(data []byte, projectRoot string) (*Manifest, bool) {
 			}
 		}
 	}
-	if !native.DecodeProjectManifest(data, filepath.Base(projectRoot), &decoded) {
+	directory := filepath.Base(projectRoot)
+	if !native.DecodeProjectManifest(data, directory, &decoded) {
 		return nil, false
+	}
+	if decoded.NameFromDirectory {
+		decoded.Name = directory
 	}
 	config, err := decodeAppConfig(decoded.Apps, decoded.Env)
 	if err != nil {

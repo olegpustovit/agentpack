@@ -23,7 +23,7 @@ pub fn decode_project_lock(data: &[u8]) -> Result<Vec<u8>, ProjectLockDecodeErro
     let mut scratch = LockScratch::default();
     let mut out = String::new();
     let result = scratch
-        .decode(data, &mut out)
+        .decode(data, true, &mut out)
         .map_err(|error| error.map(str::to_owned));
     scratch.clear();
     result?;
@@ -166,6 +166,7 @@ impl LockScratch {
     pub(crate) fn decode<'a>(
         &'a mut self,
         data: &'a [u8],
+        drop_legacy: bool,
         out: &mut String,
     ) -> Result<(), ProjectLockDecodeError<&'a str>> {
         use ProjectLockDecodeError::*;
@@ -199,7 +200,7 @@ impl LockScratch {
             }
             if let Some(value) = fields.string(&doc, &self.text, "content_hash") {
                 match project_hash(Some(value.as_bytes())) {
-                    ProjectHash::Legacy => legacy_hashes += 1,
+                    ProjectHash::Legacy if drop_legacy => legacy_hashes += 1,
                     ProjectHash::Malformed => {
                         return Err(MalformedHash {
                             package,
@@ -213,7 +214,7 @@ impl LockScratch {
                 }
             }
         }
-        self.json(&doc, out, version, legacy_hashes);
+        self.json(&doc, out, version, legacy_hashes, drop_legacy);
         Ok(())
     }
 
@@ -384,7 +385,7 @@ impl LockScratch {
         Some(index)
     }
 
-    fn json(&self, doc: &Document<'_>, out: &mut String, version: u32, legacy_hashes: usize) {
+    fn json(&self, doc: &Document<'_>, out: &mut String, version: u32, legacy_hashes: usize, drop_legacy: bool) {
         write!(
             out,
             r#"{{"lockfileVersion":{version},"legacyContentHashes":{legacy_hashes}"#
@@ -393,24 +394,24 @@ impl LockScratch {
         for (key, record) in [("meta", self.meta), ("config", self.config)] {
             if let Some(record) = record {
                 write!(out, r#", "{key}":"#).unwrap();
-                self.records[record].start_json(doc, &self.text, out);
+                self.records[record].start_json(doc, &self.text, out, false);
                 out.push('}');
             }
         }
         if self.packages_present || !self.packages.is_empty() {
             out.push_str(",\"packages\":");
-            self.write_records(doc, out, &self.packages);
+            self.write_records(doc, out, &self.packages, drop_legacy);
         }
         if self.servers_present || !self.servers.is_empty() {
             out.push_str(",\"mcpServers\":[");
             for (index, &server) in self.servers.iter().enumerate() {
                 comma(out, index);
                 let server = &self.records[server];
-                server.start_json(doc, &self.text, out);
+                server.start_json(doc, &self.text, out, false);
                 if server.tree_present || !server.tree.is_empty() {
                     comma(out, server.fields.len());
                     out.push_str("\"tree\":");
-                    self.write_records(doc, out, &server.tree);
+                    self.write_records(doc, out, &server.tree, false);
                 }
                 out.push('}');
             }
@@ -419,11 +420,11 @@ impl LockScratch {
         out.push('}');
     }
 
-    fn write_records(&self, doc: &Document<'_>, out: &mut String, records: &[usize]) {
+    fn write_records(&self, doc: &Document<'_>, out: &mut String, records: &[usize], drop_legacy: bool) {
         out.push('[');
         for (index, &record) in records.iter().enumerate() {
             comma(out, index);
-            self.records[record].start_json(doc, &self.text, out);
+            self.records[record].start_json(doc, &self.text, out, drop_legacy);
             out.push('}');
         }
         out.push(']');
@@ -454,12 +455,12 @@ impl Record {
             })
     }
 
-    fn start_json(&self, doc: &Document<'_>, text: &TextScratch, out: &mut String) {
+    fn start_json(&self, doc: &Document<'_>, text: &TextScratch, out: &mut String, drop_legacy: bool) {
         out.push('{');
         for &(key, ref value) in &self.fields {
             let key = doc.get(text, key);
             if let Value::String(value) = value {
-                if key == "content_hash"
+                if drop_legacy && key == "content_hash"
                     && project_hash(Some(doc.get(text, *value).as_bytes())) == ProjectHash::Legacy
                 {
                     continue;

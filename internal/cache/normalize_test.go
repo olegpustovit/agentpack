@@ -94,7 +94,7 @@ func TestNormalizeProjectManifestParity(t *testing.T) {
 		{"multiline modes", "demo", "[modes.default]\nenable = [\n 'skill:demo',\n]\n", true, true, true},
 		{"invalid syntax", "demo", "[dependencies", false, false, false},
 		{"invalid dependency", "demo", "[dependencies]\nlocal = {path = 7}\n", false, false, false},
-		{"non-UTF-8 basename", "demo\xff", "[dependencies]\n", true, false, false},
+		{"non-UTF-8 basename", "demo\xff", "[dependencies]\n", true, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.name == "non-UTF-8 basename" && runtime.GOOS != "linux" {

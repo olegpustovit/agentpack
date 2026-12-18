@@ -3,6 +3,8 @@ mod lock;
 mod marketplace;
 mod normalize;
 mod output;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+mod package_inventory;
 mod prepare;
 mod project_lock;
 mod project_manifest;
@@ -62,10 +64,8 @@ use std::{
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
 
-// The original three operations predate capability discovery. Each later
-// operations 10 and 30 gained metadata forms in 1.29. The manifest operation
-// can include the project app and environment tables in 1.30.
-const PM_ABI_MINOR: u16 = 30;
+// 1.31 adds staged link inventory, byte fields and resolver tie selection.
+const PM_ABI_MINOR: u16 = 31;
 const PM_WINDOWS_EXECUTABLE_STREAM: u64 = 1 << 32;
 const PM_WINDOWS_STAGE_FILES: u64 = 1 << 33;
 const PM_CONCURRENT_HANDLE: u64 = 1 << 34;
@@ -184,13 +184,14 @@ pub unsafe extern "C" fn ap_pm_call(
 ) -> i32 {
     let (need_in, need_out) = match op {
         OP_PM_DIGEST
-        | OP_PM_STAGE_FILES
-        | OP_PM_RESOLVE_WAVE
         | OP_PM_MANIFEST_STUBS
-        | OP_PM_LOCK_PINS
-        | OP_PM_DECODE_PROJECT_LOCK
-        | OP_PM_RESOLVE_CANDIDATE
-        | OP_PM_GIT_TAGS => (1, 1),
+        | OP_PM_LOCK_PINS => (1, 1),
+        OP_PM_STAGE_FILES => match nin {
+            1 | 2 | 4 => (nin, 1),
+            _ => return ERR_FAILED,
+        },
+        OP_PM_RESOLVE_WAVE | OP_PM_GIT_TAGS | OP_PM_RESOLVE_CANDIDATE | OP_PM_DECODE_PROJECT_LOCK =>
+            (if nin == 2 { 2 } else { 1 }, 1),
         OP_PM_STAGED_MANIFEST
             if cfg!(any(
                 windows,
@@ -272,17 +273,11 @@ pub unsafe extern "C" fn ap_pm_call(
         return ERR_OK;
     }
     if matches!(op, OP_PM_GIT_REF | OP_PM_GIT_TAGS) {
-        let Ok(listing) = std::str::from_utf8(first) else {
-            return ERR_UNSUPPORTED;
-        };
         if op == OP_PM_GIT_REF {
             let Some(name) = (unsafe { bytes(&input[1]) }) else {
                 return ERR_FAILED;
             };
-            let Ok(name) = std::str::from_utf8(name) else {
-                return ERR_UNSUPPORTED;
-            };
-            if let Some(sha) = resolve::git_ref(listing, name) {
+            if let Some(sha) = resolve::git_ref(first, name) {
                 unsafe { write_fixed_output(out, sha) };
             }
         } else {
@@ -290,14 +285,15 @@ pub unsafe extern "C" fn ap_pm_call(
             let Ok(mut scratch) = scratch.lock() else {
                 return ERR_FAILED;
             };
-            let Scratch { tags, output, .. } = &mut *scratch;
-            if !tags.write(listing, output) {
+            let sized = match input.get(1).and_then(|arg| unsafe { bytes(arg) }) {
+                None if nin == 1 => false,
+                Some(b"sized") => true,
+                _ => return ERR_FAILED,
+            };
+            let Some(tags) = scratch.tags.write(first, sized) else {
                 return ERR_UNSUPPORTED;
-            }
-            if !output.is_empty() {
-                unsafe { write_variable_output(out, output.as_bytes()) };
-            }
-            output.clear();
+            };
+            unsafe { write_output(out, tags) };
         }
         return ERR_OK;
     }
@@ -326,14 +322,12 @@ pub unsafe extern "C" fn ap_pm_call(
             let Some(directory_name) = (unsafe { bytes(&input[1]) }) else {
                 return ERR_FAILED;
             };
-            let Ok(directory_name) = std::str::from_utf8(directory_name) else {
-                return ERR_UNSUPPORTED;
-            };
             let project_config = match input.get(2).and_then(|arg| unsafe { bytes(arg) }) {
                 None if nin == 2 => false,
                 Some(b"project-config") => true,
                 _ => return ERR_FAILED,
             };
+            let directory_name = std::str::from_utf8(directory_name).ok();
             let status = match manifest.decode(first, directory_name, project_config, output) {
                 Ok(()) => ERR_OK,
                 Err(ProjectManifestDecodeError::Unsupported) => ERR_UNSUPPORTED,
@@ -345,7 +339,12 @@ pub unsafe extern "C" fn ap_pm_call(
             manifest.clear();
             status
         } else {
-            let status = match lock.decode(first, output) {
+            let drop_legacy = match input.get(1).and_then(|arg| unsafe { bytes(arg) }) {
+                None if nin == 1 => true,
+                Some(b"library-snapshot") => false,
+                _ => return ERR_FAILED,
+            };
+            let status = match lock.decode(first, drop_legacy, output) {
                 Ok(()) => ERR_OK,
                 Err(ProjectLockDecodeError::UnsupportedSyntax) => ERR_UNSUPPORTED,
                 Err(error) => {
@@ -400,7 +399,12 @@ pub unsafe extern "C" fn ap_pm_call(
         };
     }
     if op == OP_PM_RESOLVE_CANDIDATE {
-        return match resolve::candidate(first) {
+        let first_on_tie = match input.get(1).and_then(|arg| unsafe { bytes(arg) }) {
+            None if nin == 1 => false,
+            Some(b"first-on-tie") => true,
+            _ => return ERR_FAILED,
+        };
+        return match resolve::candidate(first, first_on_tie) {
             Ok(Some(index)) => {
                 unsafe { write_fixed_output(out, index.to_le_bytes()) };
                 ERR_OK
@@ -461,7 +465,12 @@ pub unsafe extern "C" fn ap_pm_call(
         return ERR_OK;
     }
     if op == OP_PM_RESOLVE_WAVE {
-        let Some(wave) = resolve::wave(first) else {
+        let sized = match input.get(1).and_then(|arg| unsafe { bytes(arg) }) {
+            None if nin == 1 => false,
+            Some(b"sized") => true,
+            _ => return ERR_FAILED,
+        };
+        let Some(wave) = resolve::wave(first, sized) else {
             return ERR_FAILED;
         };
         unsafe { write_output(out, wave) };
@@ -665,6 +674,37 @@ pub unsafe extern "C" fn ap_pm_call(
         None
     };
     if op == OP_PM_STAGE_FILES {
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+        if nin != 1 {
+            let mode = unsafe { bytes(&input[1]) };
+            let result = match (mode, nin) {
+                (Some(b"bare" | b"plugin"), 2) => tree::with_scratch(|scratch| {
+                    scratch.package_inventory(path, mode == Some(b"plugin"))
+                }),
+                (Some(b"follow"), 4) => {
+                    let (Some(source), Some(virtual_path)) = (unsafe {
+                        (bytes(&input[2]).and_then(path_bytes), bytes(&input[3]))
+                    }) else {
+                        return ERR_FAILED;
+                    };
+                    if virtual_path.contains(&0) {
+                        return ERR_FAILED;
+                    }
+                    tree::with_scratch(|scratch| scratch.package_follow(path, source, virtual_path))
+                }
+                _ => return ERR_FAILED,
+            };
+            return match result {
+                Ok(inventory) => {
+                    unsafe { write_output(out, inventory) };
+                    ERR_OK
+                }
+                Err(error) => {
+                    unsafe { write_output(out, error.to_string().into_bytes()) };
+                    ERR_FAILED
+                }
+            };
+        }
         return match tree::with_scratch(|scratch| scratch.stage_files(path)) {
             Ok(files) => {
                 unsafe { write_output(out, files) };

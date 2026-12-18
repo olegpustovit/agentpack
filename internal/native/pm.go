@@ -61,6 +61,7 @@ const (
 	pmWindowsStageFiles              = 1 << 33
 	pmConcurrentHandle               = 1 << 34
 	pmProjectDocumentsABI            = 30
+	pmByteFieldsABI                  = 31
 )
 
 // These layouts match rustlibs/ap_abi.h.
@@ -235,6 +236,11 @@ func DecodeProjectLock(data []byte, lock any) bool {
 	return decodePMJSON(pmOpDecodeProjectLock, lock, data)
 }
 
+// DecodeLibraryLock keeps legacy tree hashes recorded in Library snapshots.
+func DecodeLibraryLock(data []byte, lock any) bool {
+	return decodePMJSON(pmOpDecodeProjectLock, lock, data, []byte("library-snapshot"))
+}
+
 // DecodeProjectManifest decodes project settings and package definitions.
 func DecodeProjectManifest(data []byte, directoryName string, manifest any) bool {
 	return decodePMJSON(pmOpDecodeProjectManifest, manifest, data, []byte(directoryName))
@@ -243,6 +249,9 @@ func DecodeProjectManifest(data []byte, directoryName string, manifest any) bool
 func decodePMJSON(op uint32, value any, inputs ...[]byte) bool {
 	pm := enabledPM()
 	if pm == nil || pm.info.caps&(1<<(op-1)) == 0 {
+		return false
+	}
+	if op == pmOpDecodeProjectLock && len(inputs) == 2 && pm.info.minor < pmByteFieldsABI {
 		return false
 	}
 	if op == pmOpDecodeProjectManifest && pm.info.minor >= pmProjectDocumentsABI {
@@ -462,6 +471,42 @@ func StageFiles(root string) ([]string, bool) {
 	return files, true
 }
 
+// PackageInventory describes native file and warning records. An optional
+// source and virtual prefix enumerate one declared component instead.
+func PackageInventory(root, mode string, component ...string) ([]string, bool, error) {
+	pm := enabledPM()
+	if pm == nil || pm.info.minor < pmByteFieldsABI {
+		return nil, false, nil
+	}
+	inputs := [][]byte{[]byte(root), []byte(mode)}
+	for _, field := range component {
+		inputs = append(inputs, []byte(field))
+	}
+	var output apBuf
+	status, err := pm.invoke(pmOpStageFiles, &output, inputs...)
+	if output.ptr != nil {
+		defer pm.free(output)
+	}
+	if err != nil {
+		return nil, true, err
+	}
+	if status != pmOK || output.ptr == nil {
+		if output.ptr != nil && output.len != 0 {
+			return nil, true, fmt.Errorf("list package %s: %s", root, unsafe.Slice(output.ptr, output.len))
+		}
+		return nil, true, fmt.Errorf("list package %s: libap_pm status %d", root, status)
+	}
+	if output.len == 0 {
+		return nil, true, nil
+	}
+	wire := string(unsafe.Slice(output.ptr, output.len))
+	fields, ok := strings.CutSuffix(wire, "\x00")
+	if !ok {
+		return nil, true, fmt.Errorf("list package %s: invalid libap_pm result", root)
+	}
+	return strings.Split(fields, "\x00"), true, nil
+}
+
 // StageSnapshot returns the Go metadata fingerprint and regular-file listing
 // from one walk. A nil listing leaves link discovery to the staging planner.
 func StageSnapshot(root string) (string, []string, error) {
@@ -571,8 +616,8 @@ func StageOverlay(count int, packages iter.Seq[StagePackage], disabled []string)
 	return bytes.Clone(flags), true
 }
 
-// ResolveCandidate returns the unique highest eligible version's index, or
-// -1 for no eligible versions. Ties use the host's existing selection path.
+// ResolveCandidate returns the highest eligible version's index, or -1 for no
+// eligible versions. Equal versions retain feed order on ABI 1.31 and newer.
 func ResolveCandidate(count int, eligible iter.Seq[ResolveVersion]) (int, bool) {
 	pm := enabledPM()
 	if pm == nil || pm.info.caps&(1<<(pmOpResolveCandidate-1)) == 0 {
@@ -591,7 +636,11 @@ func ResolveCandidate(count int, eligible iter.Seq[ResolveVersion]) (int, bool) 
 		input = append(input, 0)
 	}
 	var output apBuf
-	status, err := pm.invoke(pmOpResolveCandidate, &output, input)
+	inputs := [][]byte{input}
+	if pm.info.minor >= pmByteFieldsABI {
+		inputs = append(inputs, []byte("first-on-tie"))
+	}
+	status, err := pm.invoke(pmOpResolveCandidate, &output, inputs...)
 	if output.ptr != nil {
 		defer pm.free(output)
 	}
@@ -609,12 +658,30 @@ func ResolveCandidate(count int, eligible iter.Seq[ResolveVersion]) (int, bool) 
 }
 
 // ResolveWave removes duplicate pending modules in first-seen order.
-func ResolveWave(pending string) ([]string, bool) {
+func ResolveWave(pending iter.Seq[string]) ([]string, bool) {
 	pm := enabledPM()
 	if pm == nil {
 		return nil, false
 	}
-	return pm.list(pmOpResolveWave, []byte(pending))
+	var wire []byte
+	if pm.info.minor >= pmByteFieldsABI {
+		for module := range pending {
+			if uint64(len(module)) > uint64(^uint32(0)) {
+				return nil, false
+			}
+			wire = binary.LittleEndian.AppendUint32(wire, uint32(len(module)))
+			wire = append(wire, module...)
+		}
+		return pm.sizedList(pmOpResolveWave, wire)
+	}
+	for module := range pending {
+		if module == "" || strings.IndexByte(module, 0) >= 0 {
+			return nil, false
+		}
+		wire = append(wire, module...)
+		wire = append(wire, 0)
+	}
+	return pm.list(pmOpResolveWave, wire)
 }
 
 func ResolveEdge(flags byte, exact, current string) (ResolveEdgeAction, bool) {
@@ -840,6 +907,10 @@ func GitRemoteTags(listing string) ([]string, bool) {
 	if pm == nil {
 		return nil, false
 	}
+	if pm.info.minor >= pmByteFieldsABI {
+		fields, ok := pm.sizedList(pmOpGitTags, []byte(listing))
+		return fields, ok && len(fields)%2 == 0
+	}
 	var output apBuf
 	status, err := pm.invoke(pmOpGitTags, &output, []byte(listing))
 	if output.ptr != nil {
@@ -861,6 +932,32 @@ func GitRemoteTags(listing string) ([]string, bool) {
 	}
 	fields := strings.Split(pairs, "\x00")
 	return fields, len(fields)%2 == 0
+}
+
+func (pm *pmLibrary) sizedList(op uint32, input []byte) ([]string, bool) {
+	var output apBuf
+	status, err := pm.invoke(op, &output, input, []byte("sized"))
+	if output.ptr != nil {
+		defer pm.free(output)
+	}
+	if err != nil || status != pmOK || output.ptr == nil {
+		return nil, false
+	}
+	wire := string(unsafe.Slice(output.ptr, output.len))
+	var fields []string
+	for wire != "" {
+		if len(wire) < 4 {
+			return nil, false
+		}
+		size := int(binary.LittleEndian.Uint32([]byte(wire[:4])))
+		wire = wire[4:]
+		if size > len(wire) {
+			return nil, false
+		}
+		fields = append(fields, wire[:size])
+		wire = wire[size:]
+	}
+	return fields, true
 }
 
 // StagedManifest renders a snapshot from sorted, NUL-separated target/root pairs.

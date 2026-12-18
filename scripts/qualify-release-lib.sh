@@ -70,6 +70,7 @@ case "$library" in
             AGENTPACK_TEST_PM_STAGE_SNAPSHOT=native require_tests pm-stage-snapshot ./internal/native TestNativeStageSnapshotParity
             require_tests pm-staged-manifest ./internal/staging TestNativeStagedManifestHardLinksAndSymlinks
             require_tests pm-seed ./internal/harness TestNativeCopyStageSeed
+            require_tests pm-package-inventory ./internal/staging TestNativePackageInventory
         fi
         if [[ $host_os == windows ]]; then
             AGENTPACK_TEST_PM_LINKED_MARKETPLACE=native require_tests pm-windows-abi ./internal/native TestPMWindowsLinkedMarketplaceABI

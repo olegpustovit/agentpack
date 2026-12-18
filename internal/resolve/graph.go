@@ -258,7 +258,6 @@ func resolveEdge(queued, resolved, wasExact bool, exact, commit string) native.R
 }
 
 func resolveWave(queue []ModuleID, resolved map[ModuleID]lockfile.Package) []ModuleID {
-	var pending strings.Builder
 	wave := make([]ModuleID, 0, len(queue))
 	for _, module := range queue {
 		if _, done := resolved[module]; !done {
@@ -268,22 +267,18 @@ func resolveWave(queue []ModuleID, resolved map[ModuleID]lockfile.Package) []Mod
 	if len(wave) < 2 {
 		return wave
 	}
-	for _, module := range wave {
-		if strings.ContainsRune(string(module), 0) {
-			pending.Reset()
-			break
-		}
-		pending.WriteString(string(module))
-		pending.WriteByte(0)
-	}
-	if pending.Len() != 0 {
-		if modules, ok := native.ResolveWave(pending.String()); ok {
-			wave = wave[:0]
-			for _, module := range modules {
-				wave = append(wave, ModuleID(module))
+	if modules, ok := native.ResolveWave(func(yield func(string) bool) {
+		for _, module := range wave {
+			if !yield(string(module)) {
+				return
 			}
-			return wave
 		}
+	}); ok {
+		wave = wave[:0]
+		for _, module := range modules {
+			wave = append(wave, ModuleID(module))
+		}
+		return wave
 	}
 	unique := wave[:0]
 	for _, module := range wave {

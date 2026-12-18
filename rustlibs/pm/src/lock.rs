@@ -325,36 +325,54 @@ pub(crate) fn github_cache_key(
 ) -> Result<[u8; 64], LockPinError> {
     let mut hash = Sha256::new();
     hash.update(b"github:");
-    update_coordinate(&mut hash, owner, false)?;
+    lowercase(owner, |bytes| hash.update(bytes));
     hash.update(b"/");
-    update_coordinate(&mut hash, repo, false)?;
+    lowercase(repo, |bytes| hash.update(bytes));
     hash.update(b"\0");
     hash.update(path);
     hash.update(b"\0");
-    update_coordinate(&mut hash, commit, true)?;
+    lowercase(trim_coordinate(commit), |bytes| hash.update(bytes));
     Ok(hash.hex())
 }
 
-fn update_coordinate(hash: &mut Sha256, field: &[u8], trim: bool) -> Result<(), LockPinError> {
-    let field = std::str::from_utf8(field).map_err(|_| LockPinError::UnsupportedIdentity)?;
-    let field = if trim { field.trim() } else { field };
+fn trim_coordinate(field: &[u8]) -> &[u8] {
+    let mut chunks = field.utf8_chunks();
+    let Some(first) = chunks.next() else { return field };
+    if first.invalid().is_empty() {
+        return first.valid().trim().as_bytes();
+    }
+    let start = first.valid().len() - first.valid().trim_start().len();
+    let last = chunks.last().unwrap_or(first);
+    let end = if last.invalid().is_empty() {
+        field.len() - (last.valid().len() - last.valid().trim_end().len())
+    } else {
+        field.len()
+    };
+    &field[start..end]
+}
+
+pub(crate) fn lowercase(field: &[u8], mut emit: impl FnMut(&[u8])) {
     if field.is_ascii() {
         let mut buf = [0; 128];
-        for chunk in field.as_bytes().chunks(buf.len()) {
+        for chunk in field.chunks(buf.len()) {
             let buf = &mut buf[..chunk.len()];
             buf.copy_from_slice(chunk);
             buf.make_ascii_lowercase();
-            hash.update(buf);
+            emit(buf);
         }
     } else {
         // Go uses simple Unicode case mapping, without contextual sigma or dotted-I expansion.
         let mut bytes = [0; 4];
-        for character in field.chars() {
-            let lowercase = character.to_lowercase().next().unwrap();
-            hash.update(lowercase.encode_utf8(&mut bytes).as_bytes());
+        for chunk in field.utf8_chunks() {
+            for character in chunk.valid().chars() {
+                let lowercase = character.to_lowercase().next().unwrap();
+                emit(lowercase.encode_utf8(&mut bytes).as_bytes());
+            }
+            for _ in chunk.invalid() {
+                emit("\u{fffd}".as_bytes());
+            }
         }
     }
-    Ok(())
 }
 
 fn supported_kind(kind: &[u8]) -> bool {

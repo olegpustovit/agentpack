@@ -64,15 +64,25 @@ fn warm_advertised_operations_do_not_allocate() {
             .unwrap();
         std::os::unix::fs::symlink("../demo", fixture.0.join("source/linked/dir")).unwrap();
         std::os::unix::fs::symlink("staged.md", fixture.0.join("source/skills/alias")).unwrap();
+        for index in 0..50 {
+            let target = if index == 49 { "staged.md".to_owned() } else { format!("chain-{}", index + 1) };
+            std::os::unix::fs::symlink(target, fixture.0.join(format!("source/skills/chain-{index}"))).unwrap();
+        }
     }
     let candidate = [0; 33];
+    let tied_candidates = [0; 66];
     let fixtures: &[(u32, &[&[u8]], usize)] = &[
         (OP_PM_DIGEST, &[skill], 1),
         (OP_PM_LOCK_CHECK, &[lock], 0),
         (OP_PM_CACHE_VERIFY, &[skill, &digest], 0),
         (OP_PM_STAGE_FILES, &[skill], 1),
+        (OP_PM_STAGE_FILES, &[root, b"plugin"], 1),
+        (OP_PM_STAGE_FILES, &[root, b"follow", skill, b"skills/demo"], 1),
+        #[cfg(unix)]
+        (OP_PM_STAGE_FILES, &[root, b"bare"], 1),
         (OP_PM_ARCHIVE_LINK, &[b"demo/link", b"SKILL.md"], 0),
         (OP_PM_RESOLVE_WAVE, &[b"demo\0next\0demo\0"], 1),
+        (OP_PM_RESOLVE_WAVE, &[b"\x02\0\0\0a\0\0\0\0\0\x02\0\0\0a\0", b"sized"], 1),
         (OP_PM_RESOLVE_EDGE, &[b"\x02new", b"old"], 1),
         (OP_PM_ARCHIVE_ENTRY, &[b"\x08demo", b""], 1),
         (
@@ -83,6 +93,7 @@ fn warm_advertised_operations_do_not_allocate() {
         (OP_PM_STAGE_SNAPSHOT, &[skill], 1),
         (OP_PM_STAGE_SNAPSHOT, &[root, b"metadata"], 1),
         (OP_PM_RESOLVE_CANDIDATE, &[&candidate], 1),
+        (OP_PM_RESOLVE_CANDIDATE, &[&tied_candidates, b"first-on-tie"], 1),
         (
             OP_PM_ARCHIVE_PACKAGE_ROOT,
             &[b"demo\0", b"demo/SKILL.md\0"],
@@ -136,6 +147,16 @@ fn warm_advertised_operations_do_not_allocate() {
         ),
         (OP_PM_DECODE_PROJECT_LOCK, &[lock], 1),
         (
+            OP_PM_DECODE_PROJECT_LOCK,
+            &[b"lockfile_version = 3\n[[packages]]\ncontent_hash = 'sha256-tree-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'\n", b"library-snapshot"],
+            1,
+        ),
+        (
+            OP_PM_DECODE_PROJECT_MANIFEST,
+            &[b"name = ''\n", b"demo\xff", b"project-config"],
+            1,
+        ),
+        (
             OP_PM_DECODE_PROJECT_MANIFEST,
             &[
                 b"[dependencies]\n'demo.tool' = {path = 'pkg'}\n[modes.default]\n",
@@ -169,6 +190,17 @@ fn warm_advertised_operations_do_not_allocate() {
             &[b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\trefs/tags/v1\n"],
             1,
         ),
+        (
+            OP_PM_GIT_TAGS,
+            &[b"\xffA\xc2\x85refs/tags/v\xff\0\n", b"sized"],
+            1,
+        ),
+        (
+            OP_PM_GIT_REF,
+            &[b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\x0brefs/heads/\xff\n", b"\xff"],
+            1,
+        ),
+        (OP_PM_GITHUB_CACHE_KEY, &[b"\xe1\x80", b"repo", b"p\xff", b" \xffA "], 1),
         (OP_PM_STAGED_MANIFEST, &[project_path, &staged_roots], 1),
         (
             OP_PM_STAGED_MANIFEST,

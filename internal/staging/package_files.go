@@ -40,6 +40,7 @@ type packageWalk struct {
 	// open holds the directories being followed, so a link back to one of
 	// them is not followed again.
 	open map[string]bool
+	err  error
 }
 
 // PackageFiles lists the files of a cache entry. A plugin gets its tree as it
@@ -66,28 +67,34 @@ func packageFiles(sourceRoot, module string, plugin bool, listing []string, tryN
 			walk.add(filepath.Join(root, filepath.FromSlash(file)), file)
 		}
 	} else {
-		err = filepath.WalkDir(root, func(current string, entry os.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return walkErr
-			}
-			if entry.IsDir() {
-				return nil
-			}
-			relative, err := filepath.Rel(root, current)
-			if err != nil {
-				return err
-			}
-			relative = filepath.ToSlash(relative)
-			if entry.Type()&os.ModeSymlink != 0 {
-				if plugin && !underComponentDir(relative) {
+		mode := "bare"
+		if plugin {
+			mode = "plugin"
+		}
+		if !walk.nativeInventory(mode) {
+			err = filepath.WalkDir(root, func(current string, entry os.DirEntry, walkErr error) error {
+				if walkErr != nil {
+					return walkErr
+				}
+				if entry.IsDir() {
 					return nil
 				}
-				walk.follow(current, relative, 0)
+				relative, err := filepath.Rel(root, current)
+				if err != nil {
+					return err
+				}
+				relative = filepath.ToSlash(relative)
+				if entry.Type()&os.ModeSymlink != 0 {
+					if plugin && !underComponentDir(relative) {
+						return nil
+					}
+					walk.follow(current, relative, 0)
+					return nil
+				}
+				walk.add(current, relative)
 				return nil
-			}
-			walk.add(current, relative)
-			return nil
-		})
+			})
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -95,8 +102,65 @@ func packageFiles(sourceRoot, module string, plugin bool, listing []string, tryN
 	if plugin {
 		walk.declared()
 	}
+	if walk.err != nil {
+		return nil, walk.err
+	}
 	sort.SliceStable(walk.files, func(i, j int) bool { return walk.files[i].Virtual < walk.files[j].Virtual })
 	return walk.files, nil
+}
+
+func (walk *packageWalk) nativeInventory(mode string, component ...string) bool {
+	fields, handled, err := native.PackageInventory(walk.root, mode, component...)
+	if err != nil {
+		walk.err = err
+		return true
+	}
+	var warnings []string
+	for i := 0; i < len(fields); i++ {
+		field := fields[i]
+		if field == "" {
+			walk.err = fmt.Errorf("list package %s: empty libap_pm inventory record", walk.root)
+			return true
+		}
+		if field[0] != 'f' {
+			warnings = append(warnings, field)
+			continue
+		}
+		i++
+		if i == len(fields) || !filepath.IsLocal(filepath.FromSlash(fields[i])) {
+			walk.err = fmt.Errorf("list package %s: invalid libap_pm inventory path", walk.root)
+			return true
+		}
+		walk.add(filepath.Join(walk.root, filepath.FromSlash(fields[i])), field[1:])
+	}
+	sort.SliceStable(warnings, func(i, j int) bool {
+		left, right := warnings[i][1:], warnings[j][1:]
+		for {
+			a, tailA, _ := strings.Cut(left, "/")
+			b, tailB, _ := strings.Cut(right, "/")
+			if a != b || tailA == "" || tailB == "" {
+				return a < b || a == b && tailA == "" && tailB != ""
+			}
+			left, right = tailA, tailB
+		}
+	})
+	for _, warning := range warnings {
+		virtual := warning[1:]
+		switch warning[0] {
+		case 'm':
+			walk.warn("skipping %s: its link target does not exist in the package", virtual)
+		case 'o':
+			walk.warn("skipping %s: it links outside the package", virtual)
+		case 'c':
+			walk.warn("skipping %s: it links back to a directory that contains it", virtual)
+		case 'd':
+			walk.warn("skipping %s: it is nested more than %d directories deep", virtual, maxFollowDepth)
+		default:
+			walk.err = fmt.Errorf("list package %s: invalid libap_pm inventory record", walk.root)
+			return true
+		}
+	}
+	return handled
 }
 
 func underComponentDir(relative string) bool {
@@ -130,6 +194,9 @@ func (walk *packageWalk) add(absolute, virtual string) {
 // follow adds what a symbolic link or directory at path holds under the
 // virtual prefix, following further links while they stay inside the package.
 func (walk *packageWalk) follow(current, virtual string, depth int) {
+	if depth == 0 && walk.nativeInventory("follow", current, virtual) {
+		return
+	}
 	resolved, err := filepath.EvalSymlinks(current)
 	if err != nil {
 		walk.warn("skipping %s: its link target does not exist in the package", virtual)
