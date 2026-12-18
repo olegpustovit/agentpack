@@ -1153,7 +1153,7 @@ fn recorded_cli_opencode_stale_native_inputs() {
 
 fn projected_contract(target: &str) {
     let Some(mut test) = Cli::new() else { return };
-    if matches!(target, "agy" | "claude" | "omp" | "cursor") && test.replay.pin(&format!("harness_{target}")).is_none() {
+    if matches!(target, "agy" | "claude" | "omp" | "cursor" | "grok") && test.replay.pin(&format!("harness_{target}")).is_none() {
         return;
     }
     for (directory, file) in [(&test.root, "project.json"), (&test.root, "source.json"), (&test.replay.home, "cache.json")] {

@@ -7,7 +7,7 @@ fn parse(text: &str) -> Result<Document<&str>, String> {
     Document::parse(text).map_err(|error| format!("parse editable TOML: {}", error.message()))
 }
 
-pub(super) fn decode_toml(text: &str) -> Result<Value, String> {
+pub(crate) fn decode_toml(text: &str) -> Result<Value, String> {
     Ok(json_table(parse(text)?.as_table()))
 }
 

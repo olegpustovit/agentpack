@@ -1,5 +1,5 @@
 use super::{Error, Handle, digest, io_error};
-use crate::{cli::definition::mcp::Entry, launch::{agy, claude, cursor, mcp::omission_warning, omp}, libraries};
+use crate::{cli::definition::{document::decode_toml, mcp::Entry}, launch::{agy, claude, cursor, grok, mcp::omission_warning, omp}, libraries};
 use serde_json::{Value, json, value::RawValue};
 use sha2::{Digest, Sha256};
 use std::{collections::{BTreeMap, BTreeSet}, fs, os::unix::fs::PermissionsExt, path::Path};
@@ -17,13 +17,33 @@ pub(super) fn artifacts(
     stage: &Path,
     target: &str,
 ) -> Result<(), Error> {
-    if target == "cursor" {
-        record_cursor_seed(plan)?;
-    }
+    let seed = match target {
+        "cursor" => record_seed(plan, target, ".cursor/cli-config.json")?,
+        "grok" => record_seed(plan, target, ".grok/config.toml")?,
+        _ => None,
+    };
+    let mut library = (!entries.is_empty() || matches!(target, "claude" | "grok"))
+        .then(|| libraries::load_pinned(&format!("harness_{target}"))?.allocate())
+        .transpose()?;
+    let grok_config = if target == "grok" {
+        let mut config = grok::parse(seed.as_deref().unwrap_or_default())?;
+        grok::enable_bundle(library.as_mut().unwrap(), &mut config)?;
+        let scope = "plugins";
+        plan.push(json!({
+            "id": "settings:grok:plugins", "kind": "settings_section", "name": scope,
+            "winner": "agentpack_overlay", "output_path": "config.toml", "evidence": "generated",
+            "properties": {
+                "target": target, "scope": scope, "scope_digest": toml_scope(&config.to_string(), scope)?,
+                "merge_order": ["user ~/.grok/config.toml", "enable agentpack-bundle while retaining enabled plugins"],
+            },
+        }));
+        Some(config)
+    } else {
+        None
+    };
     if entries.is_empty() {
         if target == "claude" {
-            let mut library = libraries::load_pinned("harness_claude")?.allocate()?;
-            let (_, companions) = claude::companions(&mut library)?;
+            let (_, companions) = claude::companions(library.as_mut().unwrap())?;
             let (_, settings) = super::super::claude::split_companions(&companions)?;
             record_claude_settings(plan, settings);
         }
@@ -57,11 +77,11 @@ pub(super) fn artifacts(
         })
         .collect();
     let config = json!({"servers": definitions});
-    let mut library = libraries::load_pinned(&format!("harness_{target}"))?.allocate()?;
+    let mut library = library.unwrap();
     let mut omissions = BTreeMap::new();
     let mut shadowed = BTreeSet::new();
     let mut merge_order = vec!["plugin definitions", "agentpack.toml", ".agents/mcp.json"];
-    let (name, rendered) = if target == "claude" {
+    let (name, scope, rendered) = if target == "claude" {
         let projection = claude::project_mcp(&config)?
             .ok_or_else(|| super::super::rejected("missing Claude MCP projection"))?;
         let [settings, rendered] = projection.render(&mut library, claude::keep_attribution())?;
@@ -69,7 +89,7 @@ pub(super) fn artifacts(
         for (name, field) in projection.omissions {
             omissions.insert(name, (vec![field], omission_warning("Claude Code", name, &[field])));
         }
-        (".mcp.json", rendered)
+        (".mcp.json", "mcpServers", rendered)
     } else if target == "cursor" {
         let native = crate::launch::user_home()?.join(".cursor/mcp.json");
         let user = crate::launch::files::read_regular(&native)?;
@@ -77,14 +97,22 @@ pub(super) fn artifacts(
             omissions.insert(name, (fields.to_vec(), omission_warning("Cursor", name, fields)));
         })?;
         if let Some(merged) = projection.merged {
-            record_json_file(plan, target, "fake-home/.cursor/mcp.json", merged.as_bytes(), &[
+            record_file(plan, target, "fake-home/.cursor/mcp.json", "mcpServers", merged.as_bytes(), &[
                 "pack MCP projection", "user ~/.cursor/mcp.json (existing names win)",
             ])?;
         }
         let pack = projection.pack.ok_or_else(|| super::super::rejected("missing Cursor MCP projection"))?;
         shadowed = projection.shadowed;
         merge_order.push("Cursor target projection");
-        ("mcp.json", pack.config)
+        ("mcp.json", "mcpServers", pack.config)
+    } else if let Some(mut native) = grok_config {
+        let entries = config["servers"].as_object().unwrap();
+        let (_, winners) = grok::project_mcp(&mut library, &mut native, entries, &config, |name, fields| {
+            omissions.insert(name, (fields.to_vec(), omission_warning("Grok", name, fields)));
+        })?;
+        shadowed = winners;
+        merge_order.insert(0, "user config (existing names win)");
+        ("config.toml", "mcp_servers", native.to_string().into_bytes())
     } else {
         let (agent, file) = if target == "agy" {
             merge_order.push("Antigravity target projection");
@@ -101,7 +129,7 @@ pub(super) fn artifacts(
             omp::project_mcp(&mut library, &config, omit)?
         };
         let projection = projection.ok_or_else(|| super::super::rejected("missing JSON MCP projection"))?;
-        (file, projection.config)
+        (file, "mcpServers", projection.config)
     };
     for (name, entry) in entries {
         let mut properties = json!({"target": target, "source": entry.source});
@@ -119,37 +147,47 @@ pub(super) fn artifacts(
         }
         plan.push(record);
     }
-    record_json_file(plan, target, name, &rendered, &merge_order)
+    record_file(plan, target, name, scope, &rendered, &merge_order)
 }
 
-fn record_json_file(plan: &mut Vec<Value>, target: &str, name: &str, data: &[u8], merge_order: &[&str]) -> Result<(), Error> {
-    let root: BTreeMap<String, &RawValue> = serde_json::from_slice(data)
-        .map_err(|_| super::super::rejected("invalid JSON MCP projection"))?;
-    let servers = root
-        .get("mcpServers")
-        .ok_or_else(|| super::super::rejected("missing mcpServers projection"))?;
+fn record_file(plan: &mut Vec<Value>, target: &str, name: &str, scope: &str, data: &[u8], merge_order: &[&str]) -> Result<(), Error> {
+    let scope_digest = if name.ends_with(".toml") {
+        toml_scope(std::str::from_utf8(data).map_err(|_| super::super::rejected("invalid TOML MCP projection"))?, scope)?
+    } else {
+        let root: BTreeMap<String, &RawValue> = serde_json::from_slice(data)
+            .map_err(|_| super::super::rejected("invalid JSON MCP projection"))?;
+        let section = root.get(scope).map_or("null", |value| value.get());
+        super::super::provenance::hex(&Sha256::digest(section))
+    };
     plan.push(json!({
         "id": format!("mcp-file:{target}:{name}"), "kind": "mcp_file", "name": name,
         "winner": "merged", "output_path": name, "evidence": "generated",
         "properties": {
-            "target": target, "scope": "mcpServers",
-            "scope_digest": super::super::provenance::hex(&Sha256::digest(servers.get())),
+            "target": target, "scope": scope, "scope_digest": scope_digest,
             "merge_order": merge_order,
         },
     }));
     Ok(())
 }
 
-fn record_cursor_seed(plan: &mut Vec<Value>) -> Result<(), Error> {
-    let path = crate::launch::user_home()?.join(".cursor/cli-config.json");
-    let source = "~/.cursor/cli-config.json";
+fn toml_scope(data: &str, scope: &str) -> Result<String, Error> {
+    let config = decode_toml(data)?;
+    let section = crate::pm::go_json_escapes(&config[scope].to_string());
+    Ok(super::super::provenance::hex(&Sha256::digest(section)))
+}
+
+fn record_seed(plan: &mut Vec<Value>, target: &str, relative: &str) -> Result<Option<Vec<u8>>, Error> {
+    let path = crate::launch::user_home()?.join(relative);
+    let source = format!("~/{relative}");
     let bytes = crate::launch::files::read_regular(&path)?;
     let mut properties = json!({
         "source": source, "exists": bytes.is_some(),
         "merge_order": ["native user seed retained", "agentpack-owned sections overlaid"],
     });
-    if let Some(bytes) = bytes {
-        let mut shape = if bytes.is_empty() {
+    if let Some(bytes) = &bytes {
+        let mut shape = if relative.ends_with(".toml") {
+            decode_toml(std::str::from_utf8(bytes).map_err(|_| super::super::rejected("TOML settings seed is not UTF-8"))?)?
+        } else if bytes.is_empty() {
             Value::Null
         } else {
             let text = std::str::from_utf8(&bytes).map_err(|_| super::super::rejected("Cursor settings seed is not UTF-8"))?;
@@ -159,13 +197,13 @@ fn record_cursor_seed(plan: &mut Vec<Value>) -> Result<(), Error> {
         };
         redact_seed(&mut shape);
         properties["ordered_values"] = shape;
-        properties["source_digest"] = digest(&bytes).into();
+        properties["source_digest"] = digest(bytes).into();
     }
     plan.push(json!({
-        "id": "settings-seed:cursor", "kind": "settings_seed", "name": source,
+        "id": format!("settings-seed:{target}"), "kind": "settings_seed", "name": source,
         "winner": "user_seed", "evidence": "generated", "properties": properties,
     }));
-    Ok(())
+    Ok(bytes)
 }
 
 fn redact_seed(value: &mut Value) {
