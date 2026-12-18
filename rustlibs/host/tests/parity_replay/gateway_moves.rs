@@ -87,6 +87,11 @@ fn move_db(replay: &Replay, library: &Path) -> libraries::Handle {
         &mut db,
         "INSERT INTO registry_peers(node_id,mesh) VALUES('go-node',1)",
     );
+    // Recorded commits are old enough for the startup cleanup to prune live move refs.
+    sql(
+        &mut db,
+        "INSERT INTO node_settings(node_id,key,value) VALUES ('rust-node','worktree_clean_after','never')",
+    );
     db
 }
 
@@ -111,6 +116,11 @@ fn recorded_gateway_move_destination() {
             return mesh::discovery(request);
         }
         let exchange = pending.pop_front().unwrap();
+        assert_eq!(
+            request.url(),
+            exchange.path,
+            "unexpected incoming move request"
+        );
         if exchange.path.ends_with("/ready") {
             exchange.respond_with(request, |body| {
                 let directory = Path::new(body["directory"].as_str().unwrap());
@@ -150,7 +160,9 @@ fn recorded_gateway_move_destination() {
         &offer.input,
     );
     assert_eq!(request.request(mesh.inbound).status, offer.status);
-    receive.recv_timeout(Duration::from_secs(1)).unwrap();
+    receive
+        .recv_timeout(Duration::from_secs(2).saturating_sub(replay.started.elapsed()))
+        .expect("incoming move missed its reply deadline");
     drop((server, mesh, peer));
     replay.check_budget(name);
 }
