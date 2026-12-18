@@ -339,10 +339,11 @@ point of observation. Keep filesystem and SQLite setup synthetic. Never record a
 credentials, or traffic from a running account.
 
 ```sh
-# From the repo root, set AGENTPACK_RUST_HOST, AGENTPACK_RUST_PM and AGENTPACK_RUST_DB
-# to absolute paths to the candidate host and native libraries.
-scripts/record-host-parity.sh '^TestRust(Static|GatewayAccounts|GatewayHeaders|HookExec|HookSessionState|Main|MeshCommands|PM|StageInventory|StateCutoverStatus|StateInspection|StateSelfcheck|StateUpgrade|WorkerSignal|CrewAgents|CrewAnswer|LogsUsage)GoParity$'
-(cd rustlibs && AGENTPACK_REQUIRE_PARITY_REPLAY=1 cargo t -p ap-host recorded_)
+# Export absolute paths to the candidate host and each native library the selected tests use.
+# The Crew cases use AGENTPACK_RUST_HOST, AGENTPACK_RUST_DB and, for memories, AGENTPACK_RUST_SECRETS.
+scripts/record-host-parity.sh '^TestRustCrew(Agents|Answer|CIWake|Memories|Relay|Tell|Threads|WakeSchedule|Wakes)GoParity$' ./integration
+(cd rustlibs && AGENTPACK_REQUIRE_PARITY_REPLAY=1 cargo t -p ap-host recorded_crew)
+scripts/host-parity.py --replays
 ```
 
 To add a case, pass its Go test regex to `scripts/record-host-parity.sh` and add a Rust `recorded_` test under
@@ -357,11 +358,14 @@ homes and a `PATH` without Go. Only the transitional differential tests execute 
 
 The recorded suites cover static HTTP, gateway headers and account reset, worker signaling and
 state hooks, hook dispatch, Main and archive readiness, mesh commands, PM digests and pin
-precedence, staged inventory, state inspection and cutover status across SQLite transactions, WAL self-check, the version-58 state
-upgrade, Crew agent edits and answers, and usage reporting across nodes. The Crew recorder captures the synthetic SQL setup
-and HTTP sequence with explicit normalization of generated IDs and timestamps.
-Keep the checked-in version-58 migration input when moving the remaining parity assets out
-of the Go tree. `scripts/host-parity.py --replays` checks the Go test names against fixture
+precedence, staged inventory, state inspection and cutover status across SQLite transactions, WAL
+self-check, the version-58 state upgrade, Crew agent edits, answers, thread reads, memories, wake schedules and replies,
+worker conversation controls and history, fresh state bootstrap, usage scope, and diagnostics
+queries, routes and redacted bundles. The Crew recorder captures the synthetic SQL setup, HTTP
+sequence and durable state. The worker recorder hashes large payloads after observing Go's tail
+eviction and SQLite replay.
+Keep the version-58 migration input and diagnostic redaction cases when moving the remaining parity
+assets out of the Go tree. `scripts/host-parity.py --replays` checks the Go test names against fixture
 directories and Rust test references. It reports incomplete coverage until every scenario is
 recorded and has a replay.
 
@@ -371,9 +375,11 @@ recorded and has a replay.
    package row. Keep proof for all `done` rows. Review every `drop` row and confirm its replacement
    or intentional retirement. Replace the three `ap deploy` forms with the local release and
    gateway deployment scripts and exercise them against a scratch target.
-2. Record and replay every live `TestRust…GoParity` scenario. Port the remaining installer and
-   release checks to run without Go. While the inventory can still run against Go, regenerate
-   both route goldens and save the reviewed final inventory with its proof links. Switch the
+2. Require `scripts/host-parity.py --replays` to report full coverage of the live
+   `TestRust…GoParity` inventory. The WP15 branch at the `66e3f7a4` integration checkpoint
+   covers 31 of 105 scenarios. Port the remaining installer and release checks to run without Go.
+   While the inventory can still run against Go, regenerate both route goldens and save the reviewed
+   final inventory with its proof links. Switch the
    checker to the frozen inventory and recorded coverage before deleting their Go sources.
 3. Qualify the Go-free candidate on all five target runners. Verify the signed macOS app and DMG,
    Sparkle feed and local deployment path with the same library and UI pins. Switch shipping to
