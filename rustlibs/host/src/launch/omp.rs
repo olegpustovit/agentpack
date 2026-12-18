@@ -182,10 +182,7 @@ pub(super) fn write_companions(library: &mut Handle, root: &Path) -> Result<(), 
 }
 
 pub(super) fn config_inputs(workspace: &Path) -> Result<Vec<PathBuf>, String> {
-    let home = env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .ok_or("cannot find the user home")?;
+    let home = super::user_home()?;
     let config = env::var_os("PI_CONFIG_DIR")
         .filter(|dir| !dir.is_empty())
         .unwrap_or_else(|| ".omp".into());

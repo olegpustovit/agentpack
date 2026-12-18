@@ -1,10 +1,11 @@
 use std::{
-    env, fs,
+    fs,
     io::{self, Write},
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
+#[cfg(unix)]
 use rustix::fs::{renameat_with, RenameFlags, CWD};
 
 use crate::libraries::{self, Handle};
@@ -71,10 +72,7 @@ pub(super) fn prepare(
     if strict_external {
         return Err("agy workspace overlay refused under --strict-external".into());
     }
-    let home = env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .ok_or("cannot find the user home")?;
+    let home = super::user_home()?;
     let inherited = config_inputs(&home);
     let overlay = workspace.join(WORKSPACE_BUNDLE);
     crate::pm::frozen::prepare_agy(
@@ -246,6 +244,7 @@ impl Drop for Replacement {
         if self.committed {
             return;
         }
+        #[cfg(unix)]
         let result = if self.previous {
             renameat_with(CWD, &self.backup, CWD, &self.overlay, RenameFlags::EXCHANGE)
         } else {
@@ -256,6 +255,16 @@ impl Drop for Replacement {
                 &self.backup,
                 RenameFlags::NOREPLACE,
             )
+        };
+        #[cfg(windows)]
+        let result = {
+            use crate::platform::staging::rename;
+            rename(&self.overlay, &self.backup, false).and_then(|()| {
+                if self.previous {
+                    rename(&self._scratch.path().join("previous"), &self.overlay, false)?;
+                }
+                Ok(())
+            })
         };
         if result.is_err() {
             self._scratch.disable_cleanup(true);
@@ -300,8 +309,11 @@ impl Overlay {
             .prefix(".agentpack-bundle-")
             .tempdir_in(workspace)
             .map_err(|error| format!("create Antigravity overlay scratch: {error}"))?;
+        #[cfg(windows)]
+        let mut scratch = scratch;
         let backup = scratch.path().join("bundle");
-        fs::create_dir(&backup).map_err(|error| format!("prepare Antigravity overlay: {error}"))?;
+        super::files::create_private_directory(&backup)
+            .map_err(|error| format!("prepare Antigravity overlay: {error}"))?;
         super::copy_seed(
             bundle,
             &backup,
@@ -315,18 +327,30 @@ impl Overlay {
         )?;
         fs::write(backup.join(MARKER), bundle.as_os_str().as_encoded_bytes())
             .and_then(|()| fs::write(backup.join(".gitignore"), b"*\n"))
-            .and_then(|()| {
-                fs::set_permissions(&backup, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-            })
             .and_then(|()| fs::create_dir_all(overlay.parent().unwrap()))
             .map_err(|error| format!("prepare Antigravity overlay: {error}"))?;
-        let flags = if previous {
-            RenameFlags::EXCHANGE
-        } else {
-            RenameFlags::NOREPLACE
-        };
-        renameat_with(CWD, &backup, CWD, overlay, flags)
-            .map_err(|error| format!("install Antigravity workspace overlay: {error}"))?;
+        #[cfg(unix)]
+        {
+            let flags = if previous { RenameFlags::EXCHANGE } else { RenameFlags::NOREPLACE };
+            renameat_with(CWD, &backup, CWD, overlay, flags)
+                .map_err(|error| format!("install Antigravity workspace overlay: {error}"))?;
+        }
+        #[cfg(windows)]
+        {
+            use crate::platform::staging::rename;
+            let old = scratch.path().join("previous");
+            if previous {
+                rename(overlay, &old, false)
+                    .map_err(|error| format!("move previous Antigravity overlay: {error}"))?;
+            }
+            if let Err(error) = rename(&backup, overlay, false) {
+                if previous && rename(&old, overlay, false).is_err() {
+                    scratch.disable_cleanup(true);
+                    return Err(format!("install Antigravity workspace overlay: {error}; previous overlay retained at {}", old.display()));
+                }
+                return Err(format!("install Antigravity workspace overlay: {error}"));
+            }
+        }
         Ok(Self {
             replacement: Some(Replacement {
                 _scratch: scratch,

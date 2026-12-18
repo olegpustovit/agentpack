@@ -1,7 +1,5 @@
 use std::{
-    fs::{DirBuilder, OpenOptions, Permissions},
-    io::{IsTerminal, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+    io::IsTerminal,
     path::Path,
     process::{Child, ExitStatus},
     time::Duration,
@@ -64,16 +62,18 @@ impl Presence {
         target: &'static str,
     ) -> Result<Self, String> {
         let sessions = home.join("network/sessions");
-        DirBuilder::new()
-            .mode(0o700)
-            .recursive(true)
-            .create(&sessions)
+        super::files::private_dir(&sessions)?;
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("session-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let dir = builder.tempdir_in(&sessions)
             .map_err(|error| error.to_string())?;
-        let dir = tempfile::Builder::new()
-            .prefix("session-")
-            .permissions(Permissions::from_mode(0o700))
-            .tempdir_in(&sessions)
-            .map_err(|error| error.to_string())?;
+        #[cfg(windows)]
+        crate::platform::private_directory(dir.path())?;
         let id = dir
             .path()
             .file_name()
@@ -84,13 +84,7 @@ impl Presence {
         let secret: String = token.iter().map(|byte| format!("{byte:02x}")).collect();
         let server = Server::http("127.0.0.1:0").map_err(|error| error.to_string())?;
         let record = json!({"id":id,"pid":std::process::id(),"address":server.server_addr().to_string(),"secret":secret});
-        OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(dir.path().join("worker.json"))
-            .and_then(|mut file| file.write_all(record.to_string().as_bytes()))
-            .map_err(|error| error.to_string())?;
+        super::files::write_private(&dir.path().join("worker.json"), record.to_string().as_bytes())?;
         let path = format!("/api/local/sessions/{id}/presence");
         let info =
             json!({"directory":workspace,"definition_root":workspace,"harness":target,"mode":""});

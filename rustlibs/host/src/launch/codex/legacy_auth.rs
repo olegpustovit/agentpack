@@ -23,6 +23,8 @@ pub(in crate::launch) fn existing(native: &Path, shared: &Path) -> Option<PathBu
 
 fn account_hash(native: &Path) -> String {
     let canonical = native.canonicalize().unwrap_or_else(|_| native.to_owned());
+    #[cfg(windows)]
+    let canonical = crate::platform::staging::without_verbatim(canonical);
     crate::pm::frozen::provenance::hex(
         &Sha256::digest(canonical.as_os_str().as_encoded_bytes())[..8],
     )
@@ -151,7 +153,7 @@ fn delete_keyring(service: &str, account: &str) {
     let _ = security_framework::passwords::delete_generic_password(service, account);
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(unix, test)))]
 fn decode_keychain(data: &[u8]) -> Result<Vec<u8>, String> {
     use base64::Engine;
     let error = || "invalid legacy Codex Keychain credential".to_owned();
@@ -209,15 +211,64 @@ fn delete_keyring(service: &str, account: &str) {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(windows)]
+fn read_keyring(service: &str, account: &str) -> Result<Option<Vec<u8>>, String> {
+    use windows_sys::Win32::{
+        Foundation::ERROR_NOT_FOUND,
+        Security::Credentials::{CredFree, CredReadW, CRED_TYPE_GENERIC},
+    };
+    for (name, utf16) in [(format!("{account}.{service}"), true), (format!("{service}:{account}"), false)] {
+        let name: Vec<_> = name.encode_utf16().chain([0]).collect();
+        let mut credential = std::ptr::null_mut();
+        if unsafe { CredReadW(name.as_ptr(), CRED_TYPE_GENERIC, 0, &mut credential) } == 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(ERROR_NOT_FOUND as i32) {
+                continue;
+            }
+            return Err(format!("read Codex Windows credential: {error}"));
+        }
+        let record = unsafe { &*credential };
+        let mut data = Zeroizing::new(Vec::new());
+        if record.CredentialBlobSize != 0 {
+            let blob = unsafe { std::slice::from_raw_parts_mut(record.CredentialBlob, record.CredentialBlobSize as usize) };
+            data.extend_from_slice(blob);
+            zeroize::Zeroize::zeroize(blob);
+        }
+        unsafe { CredFree(credential.cast()) };
+        if !utf16 {
+            return Ok(Some(std::mem::take(&mut *data)));
+        }
+        if data.len() % 2 != 0 {
+            return Err("invalid Codex Windows keyring password length".into());
+        }
+        let units = Zeroizing::new(data.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect::<Vec<_>>());
+        return Ok(Some(String::from_utf16_lossy(&units).into_bytes()));
+    }
+    Ok(None)
+}
+
+#[cfg(windows)]
+fn delete_keyring(service: &str, account: &str) {
+    use windows_sys::Win32::{Foundation::ERROR_NOT_FOUND, Security::Credentials::{CredDeleteW, CRED_TYPE_GENERIC}};
+    for name in [format!("{account}.{service}"), format!("{service}:{account}")] {
+        let name: Vec<_> = name.encode_utf16().chain([0]).collect();
+        if unsafe { CredDeleteW(name.as_ptr(), CRED_TYPE_GENERIC, 0) } == 0
+            && io::Error::last_os_error().raw_os_error() != Some(ERROR_NOT_FOUND as i32)
+        {
+            crate::state::obs::command_failure(&["codex".into()]);
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn read_keyring(_: &str, _: &str) -> Result<Option<Vec<u8>>, String> {
     Ok(None)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn delete_keyring(_: &str, _: &str) {}
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod tests {
     use super::*;
     use std::{io::Write, os::unix::fs::PermissionsExt};

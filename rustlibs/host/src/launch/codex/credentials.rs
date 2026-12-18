@@ -1,14 +1,18 @@
 use std::{
     fs, io,
-    os::unix::fs::{symlink, MetadataExt},
     path::{Path, PathBuf},
 };
 
+#[cfg(unix)]
+use std::os::unix::fs::symlink as auth_symlink;
+#[cfg(windows)]
+use std::os::windows::fs::symlink_file as auth_symlink;
+
 use serde_json::{Map, Value};
 
-use crate::launch::files::{lock_file, private_dir, read_regular, write_private};
+use crate::launch::files::{different_volume, directory_link, lock_file, private_dir, read_regular, same_file, write_private};
 
-use super::{legacy_auth, same_file};
+use super::legacy_auth;
 use legacy_auth::LOGGED_OUT;
 
 const CREDENTIALS: &str = ".credentials.json";
@@ -34,10 +38,10 @@ impl Credentials {
     pub fn stage(&self, root: &Path) -> Result<(), String> {
         private_dir(self.shared.parent().unwrap())?;
         let source = self.source(true)?;
-        symlink(source, root.join("auth.json")).map_err(|error| error.to_string())?;
+        link_auth(&source, &root.join("auth.json"))?;
         let locks = self.mcp.join(OAUTH_LOCKS);
         private_dir(&locks)?;
-        symlink(&locks, root.join(OAUTH_LOCKS)).map_err(|error| error.to_string())?;
+        directory_link(&locks, &root.join(OAUTH_LOCKS)).map_err(|error| error.to_string())?;
         self.with_mcp_lock(|| {
             let durable = self.mcp.join(CREDENTIALS);
             let staged = root.join(CREDENTIALS);
@@ -51,7 +55,7 @@ impl Credentials {
             store(&data)?;
             match fs::hard_link(&durable, &staged) {
                 Ok(()) => (),
-                Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
+                Err(error) if different_volume(&error) => {
                     write_private(&staged, &data)?
                 }
                 Err(error) => return Err(format!("stage Codex MCP credentials: {error}")),
@@ -62,22 +66,29 @@ impl Credentials {
 
     pub fn verify(&self, root: &Path) -> Result<bool, String> {
         let target = root.join("auth.json");
-        let link = match fs::read_link(&target) {
-            Ok(path) => path,
+        let candidates = [self.native.as_path(), self.shared.as_path()];
+        #[cfg(windows)]
+        let auth_matches = match target.symlink_metadata() {
+            Ok(info) if info.is_symlink() => fs::read_link(&target).is_ok_and(|link| candidates.into_iter()
+                .any(|path| link == path || link == canonical_target(path))),
+            Ok(info) if info.is_file() => candidates.into_iter().any(|source| same_file(&target, source)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => candidates.into_iter().all(|source| !source.exists()),
+            _ => false,
+        };
+        #[cfg(unix)]
+        let auth_matches = match fs::read_link(&target) {
+            Ok(link) => candidates.into_iter().any(|path| link == path || link == canonical_target(path)),
             Err(error)
                 if matches!(
                     error.kind(),
                     io::ErrorKind::NotFound | io::ErrorKind::InvalidInput
                 ) =>
             {
-                return Ok(false)
+                false
             }
             Err(error) => return Err(format!("verify Codex auth link: {error}")),
         };
-        if [self.native.as_path(), self.shared.as_path()]
-            .into_iter()
-            .all(|path| link != path && link != canonical_target(path))
-        {
+        if !auth_matches {
             return Ok(false);
         }
         if !same_file(&root.join(OAUTH_LOCKS), &self.mcp.join(OAUTH_LOCKS)) {
@@ -157,6 +168,9 @@ impl Credentials {
         } else {
             match staged.symlink_metadata() {
                 Ok(info) if info.is_symlink() => return Ok(()),
+                #[cfg(windows)]
+                Ok(_) if [self.native.as_path(), self.shared.as_path()]
+                    .into_iter().any(|source| same_file(&staged, source)) => return Ok(()),
                 Ok(_) => (),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     if missing_means_logout()? {
@@ -169,7 +183,7 @@ impl Credentials {
                         remove_if_present(&self.shared)?;
                         return write_private(&self.shared.with_file_name(LOGGED_OUT), b"logout\n");
                     }
-                    return symlink(self.source(true)?, &staged).map_err(|error| error.to_string());
+                    return link_auth(&self.source(true)?, &staged);
                 }
                 Err(error) => return Err(format!("inspect staged Codex auth: {error}")),
             }
@@ -194,9 +208,8 @@ impl Credentials {
             let updated = staged
                 .symlink_metadata()
                 .map_err(|error| error.to_string())?;
-            if source.metadata().is_ok_and(|current| {
-                (current.mtime(), current.mtime_nsec()) >= (updated.mtime(), updated.mtime_nsec())
-            }) {
+            let updated = updated.modified().map_err(|error| error.to_string())?;
+            if source.metadata().and_then(|current| current.modified()).is_ok_and(|current| current >= updated) {
                 return Err(
                     "Codex sign-in changed concurrently; left the staged credential for recovery"
                         .into(),
@@ -217,9 +230,8 @@ impl Credentials {
         }
         let directory = tempfile::tempdir_in(root).map_err(|error| error.to_string())?;
         let candidate = directory.path().join("auth");
-        symlink(source, &candidate)
-            .and_then(|()| fs::rename(candidate, staged))
-            .map_err(|error| format!("restore Codex auth link: {error}"))
+        link_auth(&source, &candidate)?;
+        fs::rename(candidate, staged).map_err(|error| format!("restore Codex auth link: {error}"))
     }
 
     fn source(&self, import_legacy: bool) -> Result<PathBuf, String> {
@@ -257,6 +269,18 @@ fn remove_if_present(path: &Path) -> Result<(), String> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(format!("remove {}: {error}", path.display())),
     }
+}
+
+fn link_auth(source: &Path, destination: &Path) -> Result<(), String> {
+    let result = auth_symlink(source, destination);
+    #[cfg(windows)]
+    let result = result.or_else(|error| match fs::metadata(source) {
+        Ok(info) if info.is_file() => fs::hard_link(source, destination),
+        Err(missing) if missing.kind() == io::ErrorKind::NotFound
+            && error.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD as i32) => Ok(()),
+        _ => Err(error),
+    });
+    result.map_err(|error| format!("link Codex auth: {error}"))
 }
 
 fn canonical_target(path: &Path) -> PathBuf {

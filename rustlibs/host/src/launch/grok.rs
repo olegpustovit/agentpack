@@ -1,19 +1,15 @@
 use std::{
     cell::RefCell,
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     fs::{self, FileTimes},
     io::{self, Write},
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{symlink, DirBuilderExt, MetadataExt},
-    },
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
 use toml_edit::{Array, DocumentMut, Item, Key, Table, Value};
 
-use super::files::{lock_file, private_dir, read_regular, write_private};
+use super::files::{directory_link, lock_file, private_dir, read_regular, same_file, write_private};
 use crate::libraries::{self, Handle};
 
 const OP_LAUNCH: u32 = 12;
@@ -77,7 +73,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     let _signals = super::process::Signals::install()?;
     let child = command
         .args(super::process::arguments(argv))
-        .env("GROK_HOME", OsStr::from_bytes(home))
+        .env("GROK_HOME", super::process::argument(home))
         .spawn()
         .map_err(|error| format!("start Grok: {error}"))?;
     let status = super::presence::wait(child, &workspace, "grok")?;
@@ -112,16 +108,8 @@ pub(super) fn prepare(
         &inherited,
         |bundle, state| {
             let root = home_path(bundle, state, &component);
-            let linked =
-                fs::read_link(root.join("plugins").join(PLUGIN)).is_ok_and(|link| link == bundle);
-            let sessions = root
-                .join("sessions")
-                .metadata()
-                .ok()
-                .zip(native.join("sessions").metadata().ok())
-                .is_some_and(|(left, right)| {
-                    (left.dev(), left.ino()) == (right.dev(), right.ino())
-                });
+            let linked = same_file(&root.join("plugins").join(PLUGIN), bundle);
+            let sessions = same_file(&root.join("sessions"), &native.join("sessions"));
             let enabled = read_regular(&root.join(CONFIG)).ok().flatten()
                 .and_then(|bytes| parse(&bytes).ok())
                 .and_then(|config| {
@@ -221,9 +209,7 @@ pub(super) struct Home {
 impl Home {
     fn reserve(root: PathBuf) -> Result<Self, String> {
         private_dir(root.parent().unwrap())?;
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&root)
+        super::files::create_private_directory(&root)
             .map_err(|error| format!("create Grok home: {error}"))?;
         Ok(Self {
             root,
@@ -243,7 +229,7 @@ impl Drop for Home {
 fn setup(library: &mut Handle, native: &Path, root: &Path, bundle: &Path) -> Result<(), String> {
     let sessions = native.join("sessions");
     fs::create_dir_all(&sessions)
-        .and_then(|()| symlink(&sessions, root.join("sessions")))
+        .and_then(|()| directory_link(&sessions, &root.join("sessions")))
         .map_err(|error| format!("link Grok sessions: {error}"))?;
     super::copy_seed(
         native,
@@ -315,7 +301,7 @@ fn setup(library: &mut Handle, native: &Path, root: &Path, bundle: &Path) -> Res
     let plugins = root.join("plugins");
     let target = plugins.join(PLUGIN);
     fs::create_dir_all(&plugins)
-        .and_then(|()| symlink(bundle, target))
+        .and_then(|()| directory_link(bundle, &target))
         .map_err(|error| format!("link trusted Grok plugin: {error}"))?;
     Ok(())
 }
