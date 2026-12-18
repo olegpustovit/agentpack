@@ -57,7 +57,7 @@ row; WP15 decides which of them ship.
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | commands | 209 | 154 | 52 | 0 | 3 |
-| routes | 238 | 225 | 12 | 0 | 1 |
+| routes | 238 | 226 | 11 | 0 | 1 |
 | side-routes | 47 | 47 | 0 | 0 | 0 |
 | tasks | 63 | 59 | 4 | 0 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
@@ -913,7 +913,7 @@ recorded and has a replay.
 | `POST /api/sessions/{id}/git/pr` | done | `rustlibs/host/src/gateway/worktrees/session.rs#fn pull_request` | `integration/rust_host_worktrees_test.go#TestRustWorktreesGoParity` | — |
 | `POST /api/sessions/{id}/harness` | partial | `rustlibs/host/src/gateway/sessions/resume.rs#fn harness` | `integration/rust_host_start_test.go#TestRustSessionStartGoParity` | WP07 |
 | `POST /api/sessions/{id}/input` | done | `rustlibs/host/src/worker/routes.rs` | `integration/rust_host_worker_terminal_test.go#TestRustWorkerTerminalGoParity` | — |
-| `POST /api/sessions/{id}/move` | partial | `rustlibs/host/src/gateway/replication/moves.rs#fn start` | `internal/gateway/rust_replication_test.go#TestRustMoveSourceGoParity`; `rustlibs/host/tests/parity_replay/gateway_moves.rs#fn recorded_gateway_move_source`; `internal/gateway/rust_replication_test.go#TestRustMoveFailureGoParity`; `rustlibs/host/tests/parity_replay/gateway_moves.rs#fn recorded_gateway_move_failure` | WP10 |
+| `POST /api/sessions/{id}/move` | done | `rustlibs/host/src/gateway/replication/moves.rs#fn start` | `internal/gateway/rust_replication_test.go#TestRustMoveSourceGoParity`; `rustlibs/host/tests/parity_replay/gateway_moves.rs#fn recorded_gateway_move_source`; `internal/gateway/rust_replication_test.go#TestRustMoveFailureGoParity`; `rustlibs/host/tests/parity_replay/gateway_moves.rs#fn recorded_gateway_move_failure` | WP10 |
 | `POST /api/sessions/{id}/restart` | partial | `rustlibs/host/src/gateway/worker_conversation.rs#Action::Restart` | `integration/rust_host_worker_restart_test.go#TestRustWorkerRestartGoParity` | WP07 |
 | `POST /api/sessions/{id}/resume` | partial | `rustlibs/host/src/gateway/sessions/resume.rs#fn resume` | `integration/rust_host_start_test.go#TestRustSessionStartGoParity`; `integration/rust_host_worktree_start_test.go#TestRustWorktreeStartGoParity` | WP07 |
 | `POST /api/sessions/{id}/stop` | done | `rustlibs/host/src/gateway/sessions/mod.rs#fn stop` | `integration/rust_host_sessions_test.go#TestRustSessionLifecycleGoParity` | — |
