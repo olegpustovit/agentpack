@@ -148,6 +148,8 @@ impl TreeScratch {
             record.path.push(name);
             append_relative(&mut self.paths, root, &record.path);
         } else {
+            #[cfg(windows)]
+            record.path.push(path);
             append_relative(&mut self.paths, root, path);
         }
         record.relative = start..self.paths.len();
