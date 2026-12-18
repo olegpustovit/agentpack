@@ -73,7 +73,8 @@ fn observe_with(
         );
         return Ok(());
     }
-    #[derive(Deserialize)]
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
     struct Skill {
         name: String,
         location: PathBuf,

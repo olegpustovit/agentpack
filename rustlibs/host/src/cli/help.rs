@@ -81,14 +81,25 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     }
     let mut lines = Vec::new();
     let mut line = String::new();
-    for word in text.split(' ') {
-        if line.chars().count() + word.chars().count() + 1 > width && !line.trim().is_empty() {
+    for mut word in text.split(' ') {
+        loop {
+            let separator = if line.is_empty() { "" } else { " " };
+            let remaining = width.saturating_sub(line.chars().count() + separator.len());
+            if word.chars().count() <= remaining {
+                line.push_str(separator);
+                line.push_str(word);
+                break;
+            }
+            let breakpoint = word.char_indices().take(remaining)
+                .filter_map(|(index, ch)| (ch == '-').then_some(index + 1)).last();
+            let end = breakpoint.or_else(|| line.is_empty().then(|| word.char_indices().nth(width).unwrap().0));
+            if let Some(end) = end {
+                line.push_str(separator);
+                line.push_str(&word[..end]);
+                word = &word[end..];
+            }
             lines.push(std::mem::take(&mut line));
         }
-        if !line.is_empty() {
-            line.push(' ');
-        }
-        line.push_str(word);
     }
     lines.push(line);
     lines

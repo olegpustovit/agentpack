@@ -1,12 +1,12 @@
 pub(crate) mod document;
 mod eject;
-mod environment;
+pub(crate) mod environment;
 mod extra;
 pub(crate) mod github;
 pub(crate) mod lock;
 pub(crate) mod mcp;
 pub(crate) mod mode;
-mod package;
+pub(crate) mod package;
 pub(crate) mod preflight;
 mod receipts;
 
@@ -141,7 +141,7 @@ pub(super) fn run(inv: &Invocation) -> Result<(), Failure> {
             );
             None
         }
-        Err(error) => return Err(error.message.into()),
+        Err(error) => return Err(error.command_message().into()),
     };
     let quiet = inv.global("quiet") == "true";
     let progress = !quiet && inv.global("no-progress") != "true";
@@ -287,6 +287,7 @@ pub(crate) fn resolve_staging_dependencies(
     pm: &mut Handle,
     home: &Path,
     project: &Path,
+    workspace: &Path,
     manifest: &[u8],
     refresh: bool,
     repair: bool,
@@ -306,12 +307,13 @@ pub(crate) fn resolve_staging_dependencies(
     let next = package::resolve(
         pm,
         home,
-        project,
+        crate::gateway::projects::pack::path_base(home, project, workspace),
         &definition,
         &previous,
         false,
         refresh,
         repair,
+        false,
         &[],
         &mut github::Client::new(home),
     )?;
@@ -323,7 +325,7 @@ pub(crate) fn resolve_staging_dependencies(
         previous.packages = next;
         previous.save(project)?;
         for change in changes.into_iter().flatten() {
-            eprintln!("pack.lock: {change}");
+            eprintln!("warning: pack.lock: {change}");
         }
     }
     Ok(())
@@ -348,7 +350,6 @@ pub(super) struct Roots {
 impl Roots {
     pub(super) fn resolve(inv: &Invocation) -> Result<Self, Failure> {
         let explicit = inv.global("definition-root");
-        let workspace = selected_workspace(inv)?;
         let env = if inv.command.path == "mcp add" {
             inv.values("env")
                 .filter(|v| !v.contains('='))
@@ -357,11 +358,22 @@ impl Roots {
         } else {
             inv.global("env")
         };
-        let definition = if !env.is_empty() {
+        let environment = if env.is_empty() {
+            None
+        } else {
             if !explicit.is_empty() {
                 return Err("use either --env or --definition-root, not both".into());
             }
-            canonical(&environment::resolve_ref(env)?)?
+            Some(environment::resolve_ref(env)?)
+        };
+        let workspace = selected_workspace(inv)?;
+        let allow_missing = matches!(
+            inv.command.path,
+            "add" | "config compare" | "support export"
+        ) || inv.command.raw || super::ancestor("env", inv.command.path);
+        let mut require_definition = !allow_missing || !explicit.is_empty() || !env.is_empty();
+        let definition = if let Some(environment) = environment {
+            canonical(&environment)?
         } else if !explicit.is_empty() {
             canonical(Path::new(explicit))?
         } else {
@@ -385,28 +397,22 @@ impl Roots {
                 }
             }
             if let Some(bound) = bound {
+                require_definition = true;
                 canonical(&bound)?
             } else if checkout.is_some() && found.is_some() {
                 found.unwrap()
             } else if !project.is_empty() {
-                let root = canonical(Path::new(project))?;
-                if has_definition(&root) {
-                    root
-                } else {
-                    workspace.clone()
+                let root = canonical(Path::new(project));
+                match root {
+                    Ok(root) if !allow_missing || has_definition(&root) => root,
+                    Err(error) if !allow_missing => return Err(error.into()),
+                    _ => workspace.clone(),
                 }
             } else {
                 found.unwrap_or_else(|| workspace.clone())
             }
         };
-        if !has_definition(&definition)
-            && (!(matches!(
-                inv.command.path,
-                "add" | "config compare" | "support export"
-            ) || inv.command.raw || super::ancestor("env", inv.command.path))
-                || !explicit.is_empty()
-                || !env.is_empty())
-        {
+        if require_definition && !has_definition(&definition) {
             return Err(format!(
                 "no agentpack.toml or pack.lock found from {}",
                 definition.display()
@@ -503,7 +509,7 @@ fn read(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
-fn base(path: &Path) -> &str {
+pub(crate) fn base(path: &Path) -> &str {
     path.file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("project")
@@ -575,7 +581,7 @@ pub(crate) fn decode_manifest(
     match status {
         ERR_OK => Ok(value),
         _ if value["error"] == "invalidModeBase" => Err(format!(
-            "mode: invalid mode base {}: expected all or none",
+            "parse agentpack.toml: mode: invalid mode base {}: expected all or none",
             value["value"]
         )),
         _ => Err("could not decode agentpack.toml".into()),

@@ -2051,6 +2051,8 @@ test("Review navigates files with j/k and brackets, collapses files, and Esc kee
 test("a model retry counts down to the agent's wait and Retry now stops the turn, then resends the prompt", async ({ page }) => {
   const now = new Date("2026-12-02T14:38:00Z").getTime()
   await page.clock.install({ time: now })
+  // Keep the countdown's wall time fixed while the browser runs its loading timers.
+  await page.clock.setFixedTime(now + 10_000)
   const retry = { sessionUpdate: "retry_status", title: "Model at capacity", details: "Selected model is at capacity. Please try a different model.", attempt: 1, maxAttempts: 5 }
   const entries = [
     { seq: 1, ts: now - 5_000, kind: "prompt", payload: { text: { text: "Fix the import" } } },
@@ -2071,10 +2073,9 @@ test("a model retry counts down to the agent's wait and Retry now stops the turn
   await page.goto("/sessions/local/chat-one")
   const status = page.locator('[data-slot="thread-retry"]')
   await expect(status).toContainText("Selected model is at capacity. Please try a different model.")
-  // Loading takes real time; from a fixed instant the countdown is exact.
-  await page.clock.pauseAt(now + 10_000)
   await expect(status).toContainText("Model at capacity: retrying 1/5 in 5m 29s")
-  await page.clock.runFor(60_000)
+  await page.clock.setFixedTime(now + 70_000)
+  await page.clock.fastForward(1_000)
   await expect(status).toContainText("retrying 1/5 in 4m 29s")
   await status.getByRole("button", { name: "Retry now" }).click()
   await expect.poll(() => calls.map((call) => call.split(" ")[0])).toEqual(["cancel", "prompt"])

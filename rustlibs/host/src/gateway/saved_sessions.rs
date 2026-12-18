@@ -19,36 +19,71 @@ const VISIBLE: &str = concat!(
     account_visible!()
 );
 
-pub(super) fn read(
-    db: &mut Handle,
-    call: &Call,
-    id: Option<&str>,
-    query: &[(String, String)],
-    pending: &dyn Fn(&str) -> bool,
-) -> Result<String, Failure> {
-    transaction(db, false, |db| {
+pub(super) fn list(g: &mut Gateway, request: Request, call: &Call) {
+    if call.arg("history") == Some("1") {
+        return call.finish(request, read(g, call).map(json_response));
+    }
+    let listing = (|| {
+        let viewer = account(g.db, call)?;
+        let local = mesh::node_id(g.db)?;
+        let mut rows = recent(
+            g.db,
+            &local,
+            &viewer.incarnation,
+            call.arg("node").unwrap_or_default(),
+            call.arg("directory").unwrap_or_default(),
+        )?;
+        for row in &mut rows {
+            decorate(&g.sessions, &g.replication, &local, row);
+        }
+        Ok((rows, local))
+    })();
+    let (mut rows, local) = match listing {
+        Ok(listing) => listing,
+        Err(failure) => return call.finish(request, Err(failure)),
+    };
+    let mut workers = Vec::new();
+    for (index, row) in rows.iter_mut().enumerate() {
+        if row.node_id == local && row.transport != "acp" {
+            row.state.running = false;
+            if row.ended_at.is_none() {
+                if let Ok(Some(worker)) = sessions::worker_record(g.archive.home, &row.id) {
+                    workers.push((index, worker));
+                }
+            }
+        }
+    }
+    if workers.is_empty() {
+        return call.finish(request, render(&rows).map(json_response));
+    }
+    let Some(slot) = worker_conversation::DispatchSlot::take(&g.sessions.session_lists, 4) else {
+        return call.finish(request, render(&rows).map(json_response));
+    };
+    if std::thread::Builder::new()
+        .name("session-list".into())
+        .spawn(move || {
+            let _slot = slot;
+            refresh_terminals(&mut rows, workers);
+            let reply = render(&rows)
+                .map(json_response)
+                .unwrap_or_else(|(status, message)| error(status, message));
+            let reply = http::conditional(&request, reply);
+            http::respond(request, reply);
+        })
+        .is_err()
+    {
+        g.logs.hook.fail_msg("could not start session listing");
+    }
+}
+
+pub(super) fn read(g: &mut Gateway, call: &Call) -> Result<String, Failure> {
+    let argument = |key| call.arg(key).unwrap_or_default();
+    let id = call.params.get("id");
+    let sessions = &g.sessions;
+    let replication = &g.replication;
+    transaction(g.db, false, |db| {
         let viewer = account(db, call)?;
-        let mut local = None;
-        bound_rows(
-            db,
-            DB_PREPARE,
-            b"SELECT node_id FROM local_node WHERE id=1",
-            &[],
-            1,
-            |row| {
-                local = Some(db_string(row)?);
-                Ok(())
-            },
-        )
-        .map_err(|_| UNAVAILABLE)?;
-        let local = local.ok_or(UNAVAILABLE)?;
-        let argument = |key| {
-            query
-                .iter()
-                .find(|(name, _)| name == key)
-                .map(|(_, value)| value.as_str())
-                .unwrap_or_default()
-        };
+        let local = mesh::node_id(db)?;
         if let Some(id) = id {
             let id = percent_encoding::percent_decode_str(id)
                 .decode_utf8()
@@ -57,18 +92,12 @@ pub(super) fn read(
             let mut row = result
                 .filter(|row| row.readable(&viewer))
                 .ok_or(NOT_FOUND)?;
-            row.resume_pending = pending(&row.id);
+            decorate(sessions, replication, &local, &mut row);
             let node = argument("node");
             if !node.is_empty() && node != row.node_id {
                 return Err((400, "session belongs to another node"));
             }
             return render(&row);
-        }
-        if argument("history") != "1" {
-            if !argument("directory").is_empty() {
-                return Err((404, "not found"));
-            }
-            return recent(db, &local, &viewer.incarnation, argument("node"), pending);
         }
         let limit = match argument("limit") {
             "" => 100,
@@ -102,7 +131,7 @@ pub(super) fn read(
         parameters.push(&count);
         let mut entries = Vec::new();
         query_rows(db, &sql, &parameters, &local, |mut row, stamp| {
-            row.resume_pending = pending(&row.id);
+            decorate(sessions, replication, &local, &mut row);
             entries.push((row, stamp))
         })?;
         let next = if entries.len() > limit as usize {
@@ -124,6 +153,20 @@ pub(super) fn read(
     })
 }
 
+fn decorate(
+    sessions: &sessions::Sessions,
+    replication: &replication::Replication,
+    local: &str,
+    row: &mut SessionRow,
+) {
+    row.resume_pending = sessions.resume_pending(&row.id);
+    let (reachable, sync) = replication.contact(&row.node_id, local);
+    row.reachable = reachable;
+    row.last_sync = sync
+        .and_then(|stamp| stamp.timestamp_nanos_opt())
+        .and_then(timestamp);
+}
+
 // The status list includes active sessions, the 100 most recent ended chats,
 // and their ended descendants. UNION bounds traversal even in creator cycles.
 fn recent(
@@ -131,13 +174,20 @@ fn recent(
     local: &str,
     incarnation: &str,
     node: &str,
-    pending: &dyn Fn(&str) -> bool,
-) -> Result<String, Failure> {
+    directory: &str,
+) -> Result<Vec<SessionRow>, Failure> {
     let viewer = text_param(incarnation);
-    let node = text_param(node);
+    let node = text_param(if node.is_empty() && !directory.is_empty() {
+        local
+    } else {
+        node
+    });
+    let folder = text_param(directory);
+    let mut params = vec![viewer.as_slice(), node.as_slice()];
     let scope = format!("hidden=0 AND {VISIBLE} AND (?2='' OR node_id=?2)");
     let ended = format!("{scope} AND ended_at>0 AND transport='acp'");
-    let sql = format!("WITH RECURSIVE recent(id) AS (
+    let sql = if directory.is_empty() {
+        format!("WITH RECURSIVE recent(id) AS (
         SELECT id FROM sessions WHERE {scope} AND (transport<>'shell' OR parent_id='') AND ended_at=0
         UNION ALL
         SELECT id FROM (SELECT id FROM sessions WHERE {ended} ORDER BY last_used DESC,id DESC LIMIT 100)
@@ -149,17 +199,60 @@ fn recent(
         UNION
         SELECT id FROM listed CROSS JOIN sessions INDEXED BY sessions_list_ended_origin ON origin_id=listed.session_id
         WHERE parent_id='' AND origin_id<>'' AND {ended}
-    ) SELECT {COLUMNS} FROM sessions WHERE id IN (SELECT session_id FROM listed) ORDER BY last_used DESC,id DESC");
-    let mut sessions = Vec::new();
-    query_rows(db, &sql, &[&viewer, &node], local, |mut row, _| {
-        // A saved terminal alone is no proof that its worker is still running.
-        if row.node_id == local && row.transport != "acp" {
-            row.state.running = false;
+    ) SELECT {COLUMNS} FROM sessions WHERE id IN (SELECT session_id FROM listed) ORDER BY last_used DESC,id DESC")
+    } else {
+        params.push(&folder);
+        format!(
+            "SELECT {COLUMNS} FROM sessions WHERE {scope} AND parent_id=''
+            AND (ended_at=0 OR transport='acp')
+            AND (directory=?3 OR worktree_of=?3 OR (worktree_of='' AND definition_root=?3))
+            ORDER BY last_used DESC,id DESC"
+        )
+    };
+    let mut rows = Vec::new();
+    query_rows(db, &sql, &params, local, |row, _| {
+        if directory.is_empty()
+            || row.directory == directory
+            || row.worktree_of == directory
+            || legacy_worktree(&row.directory)
+        {
+            rows.push(row);
         }
-        row.resume_pending = pending(&row.id);
-        sessions.push(row);
     })?;
-    render(&sessions)
+    Ok(rows)
+}
+
+fn legacy_worktree(path: &str) -> bool {
+    let parts: Vec<_> = path.split(['/', '\\']).collect();
+    parts.windows(3).any(|p| {
+        p[0] == "worktrees"
+            && p[1].len() == 16
+            && !p[2].is_empty()
+            && p[1]
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+    })
+}
+
+fn refresh_terminals(
+    rows: &mut [SessionRow],
+    workers: Vec<(usize, worker_conversation::WorkerRecord)>,
+) {
+    std::thread::scope(|scope| {
+        let requests: Vec<_> = workers
+            .into_iter()
+            .filter_map(|(index, worker)| {
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, move || (index, worker.state()))
+                    .ok()
+            })
+            .collect();
+        for request in requests {
+            if let Ok((index, Ok(state))) = request.join() {
+                rows[index].state = state;
+            }
+        }
+    });
 }
 
 pub(super) fn lookup(
@@ -465,9 +558,12 @@ pub(super) struct Owner {
 }
 
 impl Owner {
+    pub(super) fn has_account(&self) -> bool {
+        (self.account || matches!(self.kind.as_str(), "browser" | "mcp")) && !self.user.is_empty()
+    }
+
     fn same_account(&self, email: &str, incarnation: &str) -> bool {
-        (self.account || matches!(self.kind.as_str(), "browser" | "mcp"))
-            && !self.user.is_empty()
+        self.has_account()
             && self.user == email
             && (self.incarnation.is_empty() || self.incarnation == incarnation)
     }

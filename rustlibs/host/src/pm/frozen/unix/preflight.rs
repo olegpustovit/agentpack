@@ -1,11 +1,14 @@
 use super::plugin::{named, rules::project_rule};
 use super::{
-    authored, hooks, io_error, overlay, skill_folder, staging_profile,
+    authored, hooks, io_error, list_files, overlay, skill_folder, staging_profile,
     validate_cache_key, verify, Error, Handle,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::{BTreeMap, BTreeSet}, path::Path};
+
+mod mcp;
+mod settings;
 
 pub(crate) fn planned_artifacts(
     pm: &mut Handle,
@@ -16,9 +19,10 @@ pub(crate) fn planned_artifacts(
     manifest: &[u8],
     lock: &[u8],
     home: &Path,
-) -> Result<Option<Vec<Value>>, String> {
+    cache_ready: bool,
+) -> Result<Option<(Vec<Value>, bool)>, String> {
     match plan(
-        pm, definition, workspace, mode, target, manifest, lock, home,
+        pm, definition, workspace, mode, target, manifest, lock, home, cache_ready,
     ) {
         Ok(plan) => Ok(Some(plan)),
         Err(Error::Unsupported(_)) => Ok(None),
@@ -35,7 +39,8 @@ fn plan(
     manifest: &[u8],
     lock: &[u8],
     home: &Path,
-) -> Result<Vec<Value>, Error> {
+    cache_ready: bool,
+) -> Result<(Vec<Value>, bool), Error> {
     let manifest = super::decode_manifest(pm, manifest, definition)?;
     let lock = super::read_lock(pm, Some(lock))?;
     let selected = staging_profile(workspace, Some(&manifest), &lock, mode, true, false)?;
@@ -43,11 +48,21 @@ fn plan(
     let mut packages: Vec<_> = lock.packages.iter().zip(flags).collect();
     packages.sort_by_key(|(package, _)| (package.kind.as_str(), package.cache_key.as_str()));
     let cache = home.join("cache");
-    super::validate_selectors(&selected, workspace, &cache, Some(&manifest), &lock)?;
+    if cache_ready {
+        super::validate_selectors(&selected, workspace, &cache, Some(&manifest), &lock)?;
+    }
+    let mut pure = cache_ready;
     let mut plan = Vec::new();
     let mut mcp = BTreeMap::new();
     let mut agy = None;
     for (package, flags) in packages {
+        if !cache_ready {
+            let name = if package.kind == "skill" { skill_folder(package)? } else { package.name.clone() };
+            plan.push(json!({"id":package.module,"kind":package.kind,"name":name,"module":package.module,
+                "winner":"package","evidence":"declared","omitted":true,"reason":"locked cache unavailable",
+                "properties":{"source_digest":package.content_hash}}));
+            continue;
+        }
         validate_cache_key(package)?;
         let source = cache.join(&package.cache_key);
         let hooks_selected = flags & 2 == 0 && selected.any_package(&package.module);
@@ -73,6 +88,13 @@ fn plan(
         )
         .map_err(|error| io_error(&source, error.into()))?;
         verify(pm, &source, &package.content_hash)?;
+        let files = list_files(pm, &source)?;
+        pure &= files.iter().all(|path| {
+            let rel = path.to_str().unwrap();
+            !path.starts_with("hooks") && !matches!(rel, "mcp.json" | ".mcp.json" | ".lsp.json" | "hooks.json")
+                && (!super::plugin::MANIFESTS.contains(&rel)
+                    || super::plugin::check_manifest_fields(&source.join(path), rel, &package.module, false, false).is_ok())
+        });
         if hooks_selected {
             let mut sources = hooks::package_sources(&source, &package.module)?;
             sources.retain(|input| {
@@ -239,7 +261,7 @@ fn plan(
     let authored_targets = ["claude", "codex"].into_iter().filter(|output| target.is_empty() || target == *output);
     let overlay_enabled = std::env::var_os("AGENTPACK_DOT_AGENTS").as_deref() != Some("0".as_ref());
     for target in authored_targets.clone() {
-        for (path, file) in authored.files(workspace) {
+        for (path, file) in authored.files(workspace, None) {
             let Ok(output) = path.strip_prefix(target) else {
                 continue;
             };
@@ -271,9 +293,13 @@ fn plan(
             add_artifact(&mut plan, record, output.to_str().unwrap(), &contents, omission);
         }
     }
-    for output in authored_targets {
-        let target = output;
-        for (path, file) in authored.files(workspace) {
+    for target in authored_targets {
+        let components = if target == "claude" {
+            &["rules", "skills", "agents", "commands"][..]
+        } else {
+            &["skills", "agents", "commands"][..]
+        };
+        for (path, file) in authored.files(workspace, Some(components)) {
             let relative = path.to_str().unwrap();
             let enabled = selected.authored(relative) && overlay_enabled;
             if path.starts_with("skills")
@@ -366,7 +392,15 @@ fn plan(
             hooks::planned_records(&mut plan, target, "dot-agents", &dot_agents, &[source]);
         }
     }
-    if target == "claude" {
+    let authored_mcp = selected.authored("mcp.json") && workspace.join(".agents/mcp.json").exists();
+    let clean_mcp = !authored_mcp && mcp.is_empty() && lock.mcp_servers.is_empty()
+        && manifest.mcp.as_ref().and_then(Value::as_object).is_none_or(|config| config.is_empty());
+    let direct = if target == "claude" && !clean_mcp && mcp.is_empty() {
+        mcp::claude(workspace, &manifest, &lock, &selected)?
+    } else {
+        None
+    };
+    if target == "claude" && direct.is_none() {
         use crate::launch::claude::{mcp_warning, project_mcp};
         let mcp = super::mcp_stage::finish(mcp, authored.mcp().as_ref(), Some(&manifest), &selected);
         let definitions: BTreeMap<_, _> = mcp.iter().map(|(name, entry)| {
@@ -395,7 +429,10 @@ fn plan(
         }
     }
     authored.validate(pm, workspace)?;
-    Ok(plan)
+    if pure || direct.is_some() {
+        settings::append(&mut plan, target, workspace, direct.as_ref())?;
+    }
+    Ok((plan, pure && (clean_mcp || direct.is_some())))
 }
 
 fn rule_source(path: &Path) -> bool {

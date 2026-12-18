@@ -103,7 +103,8 @@ fn blocked(path: &Path) -> bool {
 
 #[cfg(target_os = "macos")]
 pub(in crate::gateway) fn background_read_blocked(directory: &Path) -> bool {
-    if blocked(directory) {
+    let home = crate::libraries::agentpack_home();
+    if crate::cli::definition::environment::project_requires_user_access(home.as_deref(), directory, blocked) {
         return true;
     }
     for root in directory.ancestors() {
@@ -156,4 +157,20 @@ fn defers_reads_through_protected_links() {
     std::os::unix::fs::symlink("/Users/project-parity/Documents/project", &link).unwrap();
     assert!(background_read_blocked(&link));
     assert!(!background_read_blocked(tmp.path()));
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn defers_reads_of_protected_bound_definitions() {
+    let workspace = tempfile::tempdir().unwrap();
+    let workspace = workspace.path().canonicalize().unwrap();
+    let home = crate::libraries::agentpack_home().unwrap();
+    let state = crate::cli::definition::state_dir(&home, &workspace);
+    std::fs::create_dir_all(&state).unwrap();
+    let binding = state.join("environment.toml");
+    std::fs::write(&binding, "definition_root = '/Users/agentpack-parity/Documents/definition'\n").unwrap();
+    let blocked = background_read_blocked(&workspace);
+    std::fs::remove_file(binding).unwrap();
+    assert!(blocked);
+    assert!(!background_read_blocked(&workspace));
 }

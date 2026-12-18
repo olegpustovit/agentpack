@@ -74,6 +74,7 @@ fn recorded_session_reaper() {
     std::thread::scope(|scope| {
         let worker = scope.spawn(move || {
             let mut writer = open_db(&library, &db_path);
+            sql(&mut writer, "PRAGMA synchronous=OFF");
             let mut stopped = BTreeSet::new();
             let live_bearer = format!("Bearer {closed}");
             let dead_bearer = format!("Bearer {dead}");
@@ -100,11 +101,12 @@ fn recorded_session_reaper() {
         command
             .args(["gateway", "serve", "--listen", "127.0.0.1:0"])
             .env("AGENTPACK_TEST_REAP_INTERVAL", "30ms");
-        let (gateway, _) = serve(command);
+        // Make the replicated close visible to the immediate startup pass.
         sql(
             &mut db,
             &format!("UPDATE sessions SET closed_at=unixepoch()*1000000000 WHERE id='{CLOSED}'"),
         );
+        let (gateway, _) = serve(command);
         let clock = regex::Regex::new(r#""ts":[0-9]+|"trace_id":"[0-9a-f]+""#).unwrap();
         let normalize = |line: &str| {
             serde_json::from_str::<Value>(&clock.replace_all(line, r#""ts":0"#)).unwrap()

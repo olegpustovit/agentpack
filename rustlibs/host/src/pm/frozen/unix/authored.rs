@@ -60,11 +60,12 @@ impl Authored {
     pub(super) fn files<'a>(
         &'a self,
         workspace: &'a Path,
+        components: Option<&'a [&'static str]>,
     ) -> impl Iterator<Item = (PathBuf, Result<File, Error>)> + 'a {
         let documents = self
             .documents
             .keys()
-            .filter(|name| **name != MCP)
+            .filter(move |name| components.is_none() && **name != MCP)
             .map(|name| {
                 let source = workspace.join(".agents").join(name);
                 let input = openat(CWD, &source, input_flags(), Mode::empty())
@@ -72,7 +73,10 @@ impl Authored {
                     .map_err(|error| io_error(&source, error.into()));
                 (PathBuf::from(name), input)
             });
-        documents.chain(self.trees.iter().flat_map(|(component, tree)| {
+        let trees = components.unwrap_or(&COMPONENTS).iter().filter_map(|component| {
+            self.trees.iter().find(|(name, _)| name == component)
+        });
+        documents.chain(trees.flat_map(|(component, tree)| {
             tree.files
                 .iter()
                 .map(|relative| (Path::new(component).join(relative), tree.open(relative)))
@@ -417,7 +421,7 @@ impl Identity {
     fn read(pm: &mut Handle, workspace: &Path) -> Result<Self, Error> {
         let authored = Authored::read(pm, workspace)?;
         let mut identity = Self::default();
-        for (path, file) in authored.files(workspace) {
+        for (path, file) in authored.files(workspace, None) {
             let source = workspace.join(".agents").join(&path);
             identity.files.insert(path, regular_inode(&file?, &source)?);
         }
