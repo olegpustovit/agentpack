@@ -1,10 +1,6 @@
 use super::super::{Error, io_error, required_document, stage_member, unsupported, write_rendered};
 use crate::launch::staging::rule::{Rule, markdown_stem};
-use std::{
-    collections::BTreeSet,
-    fs,
-    path::Path,
-};
+use std::{collections::BTreeSet, fs, path::Path};
 
 pub(super) fn project(
     snapshot: &Path,
@@ -24,6 +20,12 @@ pub(super) fn project(
     let native = matches!(target, "agy" | "cursor" | "omp");
     let raw = !matches!(target, "codex" | "opencode");
     for &source in files {
+        let direct = source.starts_with("rules");
+        let virtual_path = if direct {
+            source.to_owned()
+        } else {
+            source.iter().skip(1).collect()
+        };
         let filename = source.file_name().unwrap().to_str().unwrap();
         let parsed = if let Some(stem) = markdown_stem(filename) {
             let data = required_document(&snapshot.join(source))?;
@@ -32,9 +34,9 @@ pub(super) fn project(
             let rule = Rule::parse(text, stem);
             let relative = if native {
                 if target == "agy" {
-                    source.with_extension("md")
+                    virtual_path.with_extension("md")
                 } else {
-                    source.to_owned()
+                    virtual_path.to_owned()
                 }
             } else {
                 let mut folder = stem.to_owned();
@@ -67,7 +69,7 @@ pub(super) fn project(
         } else {
             None
         };
-        if raw && !parsed.as_ref().is_some_and(|(path, _)| path == source) {
+        if raw && direct && !parsed.as_ref().is_some_and(|(path, _)| path == source) {
             let original = snapshot.join(source);
             if original
                 .symlink_metadata()

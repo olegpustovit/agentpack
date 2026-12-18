@@ -32,6 +32,7 @@ pub(super) fn stage(
     output: &Path,
     module: &str,
     layout: Layout,
+    default_hooks: bool,
 ) -> Result<usize, Error> {
     let files = list_files(pm, snapshot)?;
     let mut members = BTreeSet::new();
@@ -53,6 +54,13 @@ pub(super) fn stage(
         let second = parts.next();
         match (first, second) {
             ("rules", Some(_)) => rule_files.push(path.as_path()),
+            ("hooks", Some(member)) if default_hooks && member != "_packages" => {
+                if member != "hooks.json" || !output.join("hooks/hooks.json").exists() {
+                    members.insert(PathBuf::from(first).join(member));
+                }
+            }
+            (".claude" | ".cursor" | ".opencode" | ".agents" | ".grok" | ".omp", Some("rules"))
+                if parts.next().is_some() => rule_files.push(path.as_path()),
             (
                 "commands" | "agents" | "core" | "examples" | "utils" | "matchers"
                 | "assets" | "scripts" | "tools" | "prompts" | "extensions",

@@ -1269,7 +1269,7 @@ func TestRustCLIGoParity(t *testing.T) {
 			".claude-plugin/plugin.json": "{\"name\":\"rule-fixture\"}",
 			"rules/always.mdc":           "---\ndescription: All files\nalwaysApply: true\n---\n Always here. \n",
 			"rules/scoped.mdc":           "---\nname: scoped-code\ndescription: Scope by path\nglobs:\n  - '**/*.go'\n  - 'scripts/*.sh'\n---\nRun the path checks.\n",
-			"rules/optional.mdc":         "---\ndescription: Optional guidance\n---\nCall when needed.\n",
+			".cursor/rules/optional.mdc": "---\ndescription: Optional guidance\n---\nCall when needed.\n",
 		} {
 			path := filepath.Join(ruleSource, filepath.FromSlash(name))
 			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {

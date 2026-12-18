@@ -318,6 +318,7 @@ fn render_packages(
         let mut staged = 0;
         let mut staged_plugins = 0;
         let mut restored = 0;
+        let mut hooks = claude::hooks::Hooks::default();
         let mut inputs = inputs;
         inputs.sort_by_key(|entry| &entry.package.cache_key);
         for entry in inputs {
@@ -336,6 +337,8 @@ fn render_packages(
             }
             if entry.stage {
                 if entry.package.kind == "plugin" {
+                    let default_hooks = matches!(output, Output::ClaudeLaunch(_, _))
+                        && hooks.collect(pm, snapshot.path(), &stage, &destination, &entry.package.cache_key, &entry.package.module)?;
                     let layout = match output {
                         Output::ModeOverlay(_) => {
                             if let Some(servers) = plugin_mcp.as_deref_mut() {
@@ -346,7 +349,7 @@ fn render_packages(
                         Output::LaunchOverlay(_, target) => plugin::Layout::Target(target),
                         _ => plugin::Layout::Claude,
                     };
-                    staged += plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, layout)?;
+                    staged += plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, layout, default_hooks)?;
                     staged_plugins += 1;
                 } else {
                     stage_skill(snapshot.path(), &stage, entry.package)?;
@@ -355,6 +358,7 @@ fn render_packages(
             }
         }
         validate()?;
+        hooks.write(&stage)?;
         let stage_digest = digest(pm, stage.as_os_str().as_encoded_bytes())?;
         let bundle_digest = if matches!(output, Output::Overlay(_) | Output::LaunchOverlay(_, _) | Output::ModeOverlay(_)) {
             None

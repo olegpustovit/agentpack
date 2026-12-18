@@ -61,7 +61,7 @@ row; WP15 decides which of them ship.
 | side-routes | 47 | 43 | 4 | 0 | 0 |
 | tasks | 63 | 50 | 10 | 3 | 0 |
 | tools | 53 | 51 | 2 | 0 | 0 |
-| harness | 83 | 37 | 32 | 14 | 0 |
+| harness | 83 | 37 | 33 | 13 | 0 |
 | packages | 45 | 7 | 31 | 3 | 4 |
 <!-- /inventory:summary -->
 
@@ -164,6 +164,9 @@ verification and restore. Authored workspace
 skills remain hard-linked to the checkout where Go expects links. Publication can prepare leased
 candidates against proposed authored skill files and verify their identity after checkout changes.
 Claude also stages direct HTTP and SSE servers and projects the OAuth client settings it supports.
+Claude terminal staging renders default packaged hooks and wraps command hooks through its pinned
+library. The parity fixture executes both hosts’ staged specs and checks the support assets. The
+Claude proxy handles HTTP, WebSocket, and pre-event transport fallback against a loopback fixture.
 Remote MCP for other harnesses and the remaining staging shapes keep their partial status.
 
 ### WP05 Session worker and PTY runtime
@@ -982,7 +985,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `claude/acp.go` | done | `rustlibs/host/src/worker/conversation/agent.rs#fn spawn`; `rustlibs/host/src/claude_acp.rs`; `rustlibs/host/src/gateway/claude_launch.rs` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity`; `integration/rust_host_claude_launch_linux_test.go#TestRustGatewayClaudeLaunch`; `rustlibs/host/tests/host.rs#claude_acp_dispatches_pinned_library_and_verified_adapter`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity` | — |
 | `claude/guidance.go` | missing | — | — | WP04 |
 | `claude/harness.go` | partial | `rustlibs/host/src/launch/claude.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
-| `claude/hooks.go` | missing | — | — | WP04 |
+| `claude/hooks.go` | partial | `rustlibs/host/src/pm/frozen/unix/claude/hooks.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `claude/limits.go` | done | `rustlibs/harness_claude/src/limits.rs#fn project` | `integration/rust_host_usage_push_test.go#TestRustLimitsGoParity`; `rustlibs/harness_claude/src/limits.rs#limit_window_matches_fixture` | — |
 | `claude/login.go` | done | `rustlibs/harness_claude/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#claude_shell_env` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `claude/lsp.go` | missing | — | — | WP04 |

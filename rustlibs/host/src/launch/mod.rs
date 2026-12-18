@@ -417,7 +417,7 @@ pub(crate) fn copy_seed(source: &Path, destination: &Path, entries: &[OsString])
 }
 
 #[cfg(unix)]
-fn copy_seed_using(
+pub(crate) fn copy_seed_using(
     pm: &mut crate::libraries::Handle,
     source: &Path,
     destination: &Path,
