@@ -2089,19 +2089,19 @@ func TestRustCLIGoParity(t *testing.T) {
 					if err := json.Unmarshal(data, &servers); err != nil || len(servers["claude"]) != 1 || servers["claude"]["fixture"].Command != command {
 						t.Fatalf("%s selected the wrong server: %s (%v)", mode, data, err)
 					}
-				}
-				for _, flags := range [][]string{nil, {"--dry-run"}, {"--verify-only"}} {
-					args := append([]string{"--workspace", fixture, "--mode", "mcp-missing", "--no-progress", "sync"}, flags...)
-					got := run(t, candidate.executable, args)
-					if got.code != 1 || got.stdout != "" || !strings.Contains(got.stderr, "unknown MCP selector target: absent") {
-						t.Fatalf("unknown MCP selector %v: %+v", flags, got)
-					}
 					if mode == "mcp-authored" {
 						data, err := os.ReadFile(filepath.Join(stage, "plugins", "agentpack-bundle", ".mcp.json"))
 						var native map[string]map[string]struct{ OAuth struct{ ClientID string } }
 						if err != nil || json.Unmarshal(data, &native) != nil || native["mcpServers"]["authored-oauth"].OAuth.ClientID != "fixture-client" {
 							t.Fatalf("authored OAuth client: %s (%v)", data, err)
 						}
+					}
+				}
+				for _, flags := range [][]string{nil, {"--dry-run"}, {"--verify-only"}} {
+					args := append([]string{"--workspace", fixture, "--mode", "mcp-missing", "--no-progress", "sync"}, flags...)
+					got := run(t, candidate.executable, args)
+					if got.code != 1 || got.stdout != "" || !strings.Contains(got.stderr, "unknown MCP selector target: absent") {
+						t.Fatalf("unknown MCP selector %v: %+v", flags, got)
 					}
 				}
 			})
