@@ -1,0 +1,17 @@
+[
+  {
+    "credential": "delegated",
+    "listed": true,
+    "status": 200
+  },
+  {
+    "credential": "delegated",
+    "listed": true,
+    "status": 200
+  },
+  {
+    "credential": "takeover",
+    "listed": true,
+    "status": 200
+  }
+]

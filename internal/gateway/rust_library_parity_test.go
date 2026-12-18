@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -18,6 +19,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -65,7 +67,25 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 	for _, target := range []string{"AGY", "CLAUDE", "CODEX", "CURSOR", "GROK", "OMP", "OPENCODE"} {
 		canReload = canReload && os.Getenv("AGENTPACK_RUST_"+target) != ""
 	}
-	goNode, rustNode, _, base, addr := rustMeshPair(t, false, func(*Gateway) {})
+	var identity []goPeerExchange
+	var mu sync.Mutex
+	goNode, rustNode, _, base, addr := rustMeshPairObserved(t, false, func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+		if r.URL.Path != "/api/identity" || os.Getenv("AGENTPACK_RECORD_PARITY") == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		x := observeGoPeer(w, r, next)
+		var data struct{ SavedPackages bool }
+		var fields map[string]any
+		if err := json.Unmarshal([]byte(x.Body), &fields); err != nil {
+			t.Error(err)
+		}
+		data.SavedPackages = fields["saved_packages"] == true
+		x.Body = fmt.Sprintf("{\"saved_packages\":%t}", data.SavedPackages)
+		mu.Lock()
+		identity = append(identity, x)
+		mu.Unlock()
+	}, func(*Gateway) {})
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	client := &http.Client{Timeout: time.Second}
@@ -84,7 +104,7 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	pkg, err := store.SavePackage(ctx, registry.SavePackageInput{
-		Name: "fixture", Node: id, Directory: t.TempDir(), Operation: strings.Repeat("b", 32), RequestDigest: hash,
+		Name: "fixture", Node: id, Directory: "/fixture/saved-package", Operation: strings.Repeat("b", 32), RequestDigest: hash,
 		Source: registry.SavedPackageSource{Checkout: hash, Items: []registry.SavedPackageItem{
 			{ID: "skill:fixture", Paths: []string{".claude/skills/fixture"}, ContentHash: cache.TreeFilesDigest(files)},
 		}},
@@ -93,6 +113,7 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	recordOrigin(t, goNode, "origin.json", libraryReplayChange)
 	peer, err := url.Parse("http://" + addr)
 	if err != nil {
 		t.Fatal(err)
@@ -144,6 +165,10 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 		t.Fatalf("Go received a different saved tree digest: %s (%v)", digest, err)
 	}
 	resp.Body.Close()
+	hasScript, err := os.Stat(filepath.Join(received, "skills/fixture/run.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for range 2 {
 		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, base+"/api/library/packages/"+pkg.ID, nil)
 		if err != nil {
@@ -177,15 +202,42 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 	if _, err := store.LookupSavedPackage(pkg.ID, pkg.Commit, false); err != nil {
 		t.Fatalf("removal lost the pinned revision: %v", err)
 	}
+	if os.Getenv("AGENTPACK_RECORD_PARITY") != "" {
+		var concrete []cache.TreeFile
+		err := filepath.WalkDir(received, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			name, err := filepath.Rel(received, path)
+			if err != nil {
+				return err
+			}
+			body, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			concrete = append(concrete, cache.TreeFile{Path: filepath.ToSlash(name), Data: body, Executable: info.Mode()&0111 != 0})
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		recordGoParity(t, "saved.json", []any{map[string]any{"id": pkg.ID, "cache_key": pkg.CacheKey, "revision": pkg.Revision, "content_hash": pkg.ContentHash,
+			"executable": hasScript.Mode()&0111 != 0, "files": concrete, "removed": true, "pin_retained": true}})
+	}
 	runMerge := func(t *testing.T, packID, siblingManifest string, linked bool) {
-		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-		defer cancel()
+		ctx := t.Context()
 		reference, err := registry.New(t.TempDir())
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = reference.Close() })
 		var folded string
+		var startingStamp string
 		var restarted <-chan error
 		for _, destination := range []*registry.Store{store, reference} {
 			inputs := registry.CaptureInput{
@@ -214,7 +266,8 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(filepath.Join(folded, ".project-pack"), []byte(parent.ID+" "+digest+"\n"), 0600); err != nil {
+				startingStamp = parent.ID + " " + digest + "\n"
+				if err := os.WriteFile(filepath.Join(folded, ".project-pack"), []byte(startingStamp), 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -252,6 +305,7 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 		if err != nil || len(want.Heads) != 1 || len(want.Revisions) != 4 {
 			t.Fatalf("Go merge: %+v, %v", want, err)
 		}
+		recordOrigin(t, goNode, "origin.json", libraryReplayChange)
 		request, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/library/replication/sync", strings.NewReader(`{"peer":"go-node"}`))
 		if err != nil {
 			t.Fatal(err)
@@ -266,9 +320,21 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 		if response.StatusCode != 200 {
 			t.Fatalf("request Library pull: %d", response.StatusCode)
 		}
+		if restarted != nil {
+			select {
+			case err := <-restarted:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-ctx.Done():
+				t.Fatal("linked Library revision did not request an idle reload")
+			}
+		}
+		publication, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
 		for {
 			var available bool
-			if err := rustNode.store.Reader.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM registry_objects WHERE digest=?)", want.Heads[0]).Scan(&available); err != nil {
+			if err := rustNode.store.Reader.QueryRowContext(publication, "SELECT EXISTS(SELECT 1 FROM registry_objects WHERE digest=?)", want.Heads[0]).Scan(&available); err != nil {
 				t.Fatalf("Rust did not publish the same revision as Go: %v", err)
 			}
 			if available && linked {
@@ -282,16 +348,6 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 				break
 			}
 			runtime.Gosched()
-		}
-		if restarted != nil {
-			select {
-			case err := <-restarted:
-				if err != nil {
-					t.Fatal(err)
-				}
-			case <-ctx.Done():
-				t.Fatal("linked Library revision did not request an idle reload")
-			}
 		}
 		if linked {
 			manifest, err := os.ReadFile(filepath.Join(folded, "agentpack.toml"))
@@ -311,12 +367,122 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 		if err != nil || len(got.Heads) != 1 || got.Heads[0] != want.Heads[0] {
 			t.Fatalf("Go rejected Rust merge: %+v, %v", got, err)
 		}
+		var manifest string
+		for _, revision := range revisions {
+			if revision.ID == want.Heads[0] {
+				manifest = revision.Manifest
+			}
+		}
+		recordGoParity(t, "merge.json", []any{map[string]any{"id": packID, "head": want.Heads[0], "revisions": len(want.Revisions), "manifest": manifest, "starting_stamp": startingStamp}})
+		if linked {
+			recordIdleReloadWire(t)
+		}
 	}
 	t.Run("Rust merges equivalent Library heads", func(t *testing.T) {
 		runMerge(t, "mergefixture00000000000000000000", "", false)
 	})
 	t.Run("Rust merges independent Library edits", func(t *testing.T) {
 		runMerge(t, "mergefixture00000000000000000001", "name = 'base'\n[modes]\n[modes.focused]\nbase = 'none'\n", true)
+	})
+
+	t.Run("Go peer inspects a Rust draft destination", func(t *testing.T) {
+		checkout, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, data := range map[string]string{"agentpack.toml": "name = 'draft'\n[dependencies]\n", "pack.lock": "lockfile_version = 2\n"} {
+			if err := os.WriteFile(filepath.Join(checkout, name), []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		identity, err := network.FolderIdentity(checkout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now()
+		if err := session.UpsertSession(t.Context(), rustNode.store.DB, session.SessionInfo{
+			ID: "session-library-draft", Directory: checkout, DefinitionRoot: checkout, FolderID: identity,
+			NodeID: "rust-node", Transport: "acp", Harness: "codex", Mode: "default", StartedAt: now, LastUsed: now, EndedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		draft, err := store.SaveDraft(registry.DraftInput{
+			Node: "rust-node", Directory: checkout, FolderIdentity: identity,
+			Item: "github.com/fixture/skill@" + strings.Repeat("a", 40), Reason: "fixture",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(draft)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, peer.String()+"/api/library/draft-state", strings.NewReader(string(data)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Content-Type", "application/json")
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		var state registry.DraftState
+		if err := json.NewDecoder(response.Body).Decode(&state); err != nil || response.StatusCode != 200 {
+			t.Fatalf("Rust draft state on the mesh: %d, %v", response.StatusCode, err)
+		}
+		want, err := store.DraftStateOf(draft, checkout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want.Reachable, want.FolderIdentity = true, identity
+		wantJSON, _ := json.Marshal(want)
+		gotJSON, _ := json.Marshal(state)
+		if string(wantJSON) != string(gotJSON) || state.CurrentDiff == nil {
+			t.Fatalf("Go draft state %s differs from Rust %s", wantJSON, gotJSON)
+		}
+	})
+
+	t.Run("Rust collects a replicated project tombstone", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		const packID = "mergefixture00000000000000000002"
+		_, revision, err := store.Capture(registry.CaptureInput{
+			ID: packID, Name: "Collect fixture", SourceNode: "go-node", Project: "fixture-project",
+			Manifest: []byte("name = 'obsolete'\n"), Lock: []byte("lockfile_version = 2\n"),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tombstone, err := store.DeleteAgentpack(packID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/library/replication/sync", strings.NewReader("{\"peer\":\"go-node\"}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "viewer"})
+		request.Header.Set("Origin", base)
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != 200 {
+			t.Fatalf("request Library pull: %d", response.StatusCode)
+		}
+		for {
+			var received, retained bool
+			err := rustNode.store.Reader.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM registry_tombstones WHERE digest=?), EXISTS(SELECT 1 FROM registry_objects WHERE digest=?)", tombstone.ID, revision.ID).Scan(&received, &retained)
+			if err != nil {
+				t.Fatalf("Rust did not collect the tombstoned project: %v", err)
+			}
+			if received && !retained {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 	})
 
 	t.Run("Rust authors and Go reads", func(t *testing.T) {
@@ -396,6 +562,10 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 		if b, err := os.ReadFile(filepath.Join(received, "skills", "authored", "SKILL.md")); err != nil || string(b) != content {
 			t.Fatalf("Go got a different authored skill: %v", err)
 		}
+		mu.Lock()
+		defer mu.Unlock()
+		recordGoParity(t, "peer.json", identity)
+		recordGoParity(t, "authored.json", []any{map[string]any{"location": location, "content": content, "input": json.RawMessage(strings.ReplaceAll(string(body), checkout, "$CHECKOUT")), "status": http.StatusOK, "content_hash": pin.ContentHash}})
 	})
 }
 
@@ -428,6 +598,7 @@ func recordLinkedPackReload(t *testing.T, gateway *Gateway, folded string) <-cha
 			}
 			select {
 			case restarted <- check():
+				recordGoParity(t, "reload.json", []string{r.Method, r.URL.RequestURI()})
 			default:
 			}
 			fmt.Fprint(w, `{"deferred":true}`)
@@ -436,13 +607,6 @@ func recordLinkedPackReload(t *testing.T, gateway *Gateway, folded string) <-cha
 		}
 	}))
 	t.Cleanup(worker.Close)
-	now := time.Now()
-	if err := session.UpsertSession(t.Context(), gateway.store.DB, session.SessionInfo{
-		ID: id, Directory: folded, DefinitionRoot: folded, NodeID: "rust-node", Transport: "acp",
-		Harness: "codex", Mode: "default", StartedAt: now, LastUsed: now,
-	}); err != nil {
-		t.Fatal(err)
-	}
 	dir := filepath.Join(gateway.options.Home, "network", "sessions", id)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -450,5 +614,56 @@ func recordLinkedPackReload(t *testing.T, gateway *Gateway, folded string) <-cha
 	if err := network.PublishWorkerEndpoint(dir, network.WorkerRecord{ID: id, Address: worker.Listener.Addr().String(), Secret: token}); err != nil {
 		t.Fatal(err)
 	}
+	folder, err := network.FolderIdentity(folded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if err := session.UpsertSession(t.Context(), gateway.store.DB, session.SessionInfo{
+		ID: id, Directory: folded, DefinitionRoot: folded, FolderID: folder,
+		ProjectKey: "github.com/fixture/linked-pack", Transport: "acp", Harness: "codex",
+		Mode: "default", StartedAt: now, LastUsed: now,
+		StartedBy: &session.Actor{Kind: "browser", User: testBrowserEmail, Incarnation: "mesh-owner"},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	return restarted
+}
+
+func libraryReplayChange(c state.Change) bool {
+	return c.Table == "registry_objects" || c.Table == "registry_heads" || c.Table == "registry_tombstones"
+}
+
+// The Go worker client supplies the wire reference; the replay checks that Rust sends it only after staging.
+func recordIdleReloadWire(t *testing.T) {
+	t.Helper()
+	if os.Getenv("AGENTPACK_RECORD_PARITY") == "" {
+		return
+	}
+	home := t.TempDir()
+	const id = "session-library-reload-fixture"
+	secret := strings.Repeat("a", 64)
+	captured := make(chan []string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+secret || r.Header.Get("Idempotency-Key") == "" {
+			http.Error(w, "wrong caller", 403)
+			return
+		}
+		captured <- []string{r.Method, r.URL.RequestURI()}
+		fmt.Fprint(w, `{"deferred":true}`)
+	}))
+	defer server.Close()
+	root := filepath.Join(home, "network", "sessions", id)
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := network.PublishWorkerEndpoint(root, network.WorkerRecord{ID: id, Address: server.Listener.Addr().String(), Secret: secret}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if deferred, err := network.RestartWorkerWhenIdle(ctx, home, id, "restart-fixture-operation"); err != nil || !deferred {
+		t.Fatal(deferred, err)
+	}
+	recordGoParity(t, "reload.json", <-captured)
 }

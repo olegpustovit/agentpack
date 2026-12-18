@@ -1,0 +1,18 @@
+[
+  {
+    "args": "{\"name\":\"MCP helper\",\"prompt\":\"Please check the fixture.\"}",
+    "result": {
+      "agent": "codex",
+      "chat": true,
+      "directory": "$WORKSPACE",
+      "mode": "default",
+      "name": "MCP helper",
+      "node_id": "fixture-mcp-start",
+      "parent_id": "session-mcp-root",
+      "reachable": true,
+      "state": "starting",
+      "tools": true
+    },
+    "tool": "run_helper"
+  }
+]

@@ -271,7 +271,7 @@ func TestNativeLockPinsParity(t *testing.T) {
 		{"missing coordinates", []lockfile.Package{git, partial, wrongGit}, false},
 		{"library pin", []lockfile.Package{git, wrongLibrary}, false},
 		{"library module", []lockfile.Package{git, unknownLibrary}, false},
-		{"unicode identity", []lockfile.Package{valid("İ", "demo")}, true},
+		{"unicode identity", []lockfile.Package{valid("İΣ", "demo")}, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			lock := lockfile.PackLock{LockfileVersion: lockfile.Version, Packages: test.packages}
@@ -623,33 +623,5 @@ func TestVerifyPackageIncrementalReusesProofOnlyWhileMetadataHolds(t *testing.T)
 	}
 	if _, err := os.Stat(stamp); !os.IsNotExist(err) {
 		t.Fatalf("a just-modified entry must not be stamped: %v", err)
-	}
-}
-
-func TestTreeDigestReadAheadKeepsOrderAcrossSizes(t *testing.T) {
-	root := t.TempDir()
-	writeTestFile(t, filepath.Join(root, "big"), strings.Repeat("x", readAheadFileLimit+1))
-	for index := range readAheadFiles * 3 {
-		writeTestFile(t, filepath.Join(root, fmt.Sprintf("f%03d", index)), fmt.Sprint(index))
-	}
-	hasher := sha256.New()
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		data, err := os.ReadFile(filepath.Join(root, entry.Name()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		fmt.Fprintf(hasher, "f\x00%s\x00%d\x00", entry.Name(), len(data))
-		hasher.Write(data)
-	}
-	got, err := TreeDigest(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := lockfile.ContentHashPrefix + hex.EncodeToString(hasher.Sum(nil)); got != want {
-		t.Fatalf("digest %s, want %s", got, want)
 	}
 }

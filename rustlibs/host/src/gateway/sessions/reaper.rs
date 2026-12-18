@@ -150,6 +150,7 @@ fn reap(
     verified: &mut HashMap<String, SystemTime>,
 ) {
     let caught_up = (auto_resume.caught_up)(db);
+    projects::reap_apps(db, home, logs);
     let mut failures = Vec::new();
     reap_endpoints(db, home, &mut failures, verified);
     let now = now_nanos();

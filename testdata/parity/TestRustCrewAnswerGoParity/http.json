@@ -1,0 +1,254 @@
+[
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/legacy/items/6/answer",
+    "request": {
+      "Cookie": "agentpack_session=member",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"op_id\":\"a1\",\"value\":\"yes\"}",
+    "status": 404,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/legacy/items/6/answer",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"op_id\":\"a:1\",\"value\":\"yes\"}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/legacy/items/6/answer",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"op_id\":\"a1\",\"value\":\" \"}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/legacy/items/6/answer",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"op_id\":\" a1\",\"value\":\"yes\"}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/legacy/items/6/answer",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"op_id\":\"a1\",\"value\":\"yes\"} {}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/legacy/items/0/answer",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"op_id\":\"a1\",\"value\":\"yes\"}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/legacy/items/5/answer",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"op_id\":\"a1\",\"value\":\"yes\"}",
+    "status": 404,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/legacy/items/99/answer",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"op_id\":\"a1\",\"value\":\"yes\"}",
+    "status": 404,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/legacy/items/6/answer",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"op_id\":\"a1\",\"value\":\"Yes \u003cnow\u003e\"}",
+    "status": 200,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"item\":{\"thread_id\":\"legacy\",\"seq\":8,\"id\":\"id-1\",\"author_kind\":\"owner\",\"author_id\":\"\",\"kind\":\"answer\",\"body\":{\"value\":\"Yes \\u003cnow\\u003e\"},\"to\":[],\"reply_to\":6,\"op_id\":\"a1\",\"at\":\"AT\"},\"turn\":{\"id\":\"route:id-1\",\"agent_id\":\"peer\",\"trigger_seq\":8,\"status\":\"RUN\"}}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/legacy/items/6/answer",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"op_id\":\"a1\",\"value\":\"Yes \u003cnow\u003e\"}",
+    "status": 200,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"item\":{\"thread_id\":\"legacy\",\"seq\":8,\"id\":\"id-1\",\"author_kind\":\"owner\",\"author_id\":\"\",\"kind\":\"answer\",\"body\":{\"value\":\"Yes \\u003cnow\\u003e\"},\"to\":[],\"reply_to\":6,\"op_id\":\"a1\",\"at\":\"AT\"},\"turn\":{\"id\":\"route:id-1\",\"agent_id\":\"peer\",\"trigger_seq\":8,\"status\":\"RUN\"}}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/legacy/items/6/answer",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"op_id\":\"a1\",\"value\":\"changed\"}",
+    "status": 409,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"conflict\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/legacy/items/6/answer",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"op_id\":\"a2\",\"value\":\"again\"}",
+    "status": 409,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"conflict\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/legacy/continue",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 200,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"item\":{\"thread_id\":\"legacy\",\"seq\":9,\"id\":\"id-2\",\"author_kind\":\"system\",\"author_id\":\"\",\"kind\":\"handoff\",\"body\":{\"to\":\"peer\",\"from\":\"lead\",\"objective\":\"Check \\u003cit\\u003e\",\"mode\":\"handoff\",\"turn_id\":\"capped\"},\"to\":[\"peer\"],\"reply_to\":7,\"op_id\":\"continue:fixture-cap\",\"at\":\"AT\"},\"turn\":{\"id\":\"route:id-2\",\"agent_id\":\"peer\",\"trigger_seq\":9,\"status\":\"RUN\"}}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/legacy/continue",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 200,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"item\":{\"thread_id\":\"legacy\",\"seq\":9,\"id\":\"id-2\",\"author_kind\":\"system\",\"author_id\":\"\",\"kind\":\"handoff\",\"body\":{\"to\":\"peer\",\"from\":\"lead\",\"objective\":\"Check \\u003cit\\u003e\",\"mode\":\"handoff\",\"turn_id\":\"capped\"},\"to\":[\"peer\"],\"reply_to\":7,\"op_id\":\"continue:fixture-cap\",\"at\":\"AT\"},\"turn\":{\"id\":\"route:id-2\",\"agent_id\":\"peer\",\"trigger_seq\":9,\"status\":\"RUN\"}}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/foreign/continue",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 404,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/legacy/items",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 200,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"high_water\":9,\"items\":[{\"thread_id\":\"legacy\",\"seq\":5,\"id\":\"fixture-post\",\"author_kind\":\"owner\",\"author_id\":\"\",\"kind\":\"message\",\"body\":{\"text\":\"keep\"},\"to\":[],\"reply_to\":0,\"op_id\":\"\",\"at\":\"AT\"},{\"thread_id\":\"legacy\",\"seq\":6,\"id\":\"fixture-question\",\"author_kind\":\"agent\",\"author_id\":\"peer\",\"kind\":\"question\",\"body\":{\"question\":\"Ship it?\"},\"to\":[],\"reply_to\":0,\"op_id\":\"question:waiting\",\"at\":\"AT\"},{\"thread_id\":\"legacy\",\"seq\":7,\"id\":\"fixture-cap\",\"author_kind\":\"system\",\"author_id\":\"\",\"kind\":\"notice\",\"body\":{\"to\":\"peer\",\"from\":\"lead\",\"objective\":\"Check \\u003cit\\u003e\",\"mode\":\"handoff\",\"turn_id\":\"capped\",\"extra\":true},\"to\":[\"peer\"],\"reply_to\":0,\"op_id\":\"cap:capped\",\"at\":\"AT\"},{\"thread_id\":\"legacy\",\"seq\":8,\"id\":\"id-1\",\"author_kind\":\"owner\",\"author_id\":\"\",\"kind\":\"answer\",\"body\":{\"value\":\"Yes \\u003cnow\\u003e\"},\"to\":[],\"reply_to\":6,\"op_id\":\"a1\",\"at\":\"AT\"},{\"thread_id\":\"legacy\",\"seq\":9,\"id\":\"id-2\",\"author_kind\":\"system\",\"author_id\":\"\",\"kind\":\"handoff\",\"body\":{\"to\":\"peer\",\"from\":\"lead\",\"objective\":\"Check \\u003cit\\u003e\",\"mode\":\"handoff\",\"turn_id\":\"capped\"},\"to\":[\"peer\"],\"reply_to\":7,\"op_id\":\"continue:fixture-cap\",\"at\":\"AT\"}],\"turns\":[{\"id\":\"capped\",\"agent_id\":\"lead\",\"trigger_seq\":5,\"status\":\"completed\"},{\"id\":\"waiting\",\"agent_id\":\"peer\",\"trigger_seq\":5,\"status\":\"completed\"},{\"id\":\"route:id-1\",\"agent_id\":\"peer\",\"trigger_seq\":8,\"status\":\"RUN\"},{\"id\":\"route:id-2\",\"agent_id\":\"peer\",\"trigger_seq\":9,\"status\":\"RUN\"}]}\n"
+    ]
+  }
+]

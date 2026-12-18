@@ -1,0 +1,34 @@
+[
+  {
+    "cache_key": "237e6b089244a82bf35b83d2776c46400149ac974053ba505aab1021b466f37e",
+    "content_hash": "sha256-tree-v2:5fb419a47c2d2d9b2fffc17a20f51d34bd362eef10b0ca9de37e26e88923b955",
+    "executable": true,
+    "files": [
+      {
+        "path": ".claude-plugin/plugin.json",
+        "data": "eyJuYW1lIjoiZml4dHVyZSJ9Cg=="
+      },
+      {
+        "path": ".codex-plugin/plugin.json",
+        "data": "ewogICJkZXNjcmlwdGlvbiI6ICIiLAogICJuYW1lIjogImZpeHR1cmUiLAogICJ2ZXJzaW9uIjogIjEuMC4wIgp9"
+      },
+      {
+        "path": ".cursor-plugin/plugin.json",
+        "data": "ewogICJkZXNjcmlwdGlvbiI6ICIiLAogICJkaXNwbGF5TmFtZSI6ICJmaXh0dXJlIiwKICAibmFtZSI6ICJmaXh0dXJlIiwKICAidmVyc2lvbiI6ICIxLjAuMCIKfQ=="
+      },
+      {
+        "path": "skills/fixture/SKILL.md",
+        "data": "IyBTYXZlZCBmaXh0dXJlCg=="
+      },
+      {
+        "path": "skills/fixture/run.sh",
+        "executable": true,
+        "data": "IyEvYmluL3NoCg=="
+      }
+    ],
+    "id": "5984e00b390a1383b9b89cbd3424c823",
+    "pin_retained": true,
+    "removed": true,
+    "revision": "cb6fc74f68b811a88cc674d13a62b6160055c92f4cb6ffc1187136d673e6a48a"
+  }
+]

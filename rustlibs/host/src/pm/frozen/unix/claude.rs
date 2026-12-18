@@ -1,5 +1,3 @@
-pub(super) mod hooks;
-
 use super::{io_error, rejected, Error};
 use serde_json::json;
 use std::{

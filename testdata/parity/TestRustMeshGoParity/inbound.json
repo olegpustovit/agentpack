@@ -1,0 +1,37 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/agents/defaults",
+    "status": 200,
+    "want": "agentpack_tools",
+    "incarnation": "mesh-owner"
+  },
+  {
+    "method": "POST",
+    "path": "/api/sessions/session-rust/conversation/cancel",
+    "status": 200,
+    "want": "\"worker\":\"rust\"",
+    "incarnation": "mesh-owner"
+  },
+  {
+    "method": "GET",
+    "path": "/api/old-peer-unknown",
+    "status": 404,
+    "want": "not found",
+    "incarnation": "mesh-owner"
+  },
+  {
+    "method": "POST",
+    "path": "/api/sessions/session-rust/conversation/cancel",
+    "status": 403,
+    "want": "forwarded account refused",
+    "incarnation": "obsolete"
+  },
+  {
+    "method": "GET",
+    "path": "/api/agents/defaults",
+    "status": 403,
+    "want": "peer is not enrolled",
+    "incarnation": "obsolete"
+  }
+]

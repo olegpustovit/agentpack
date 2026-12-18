@@ -1,0 +1,1108 @@
+{
+  "bundle": {
+    "issue.json": [
+      {
+        "count": 22,
+        "counts": [
+          {
+            "count": 22,
+            "first_seen": "AT+0",
+            "last_seen": "AT+0",
+            "last_trace": "0123456789abcdef0123456789abcdef",
+            "last_version": "v1.2.0",
+            "node_id": "source"
+          }
+        ],
+        "fingerprint": "7418668aeb1d9f30f85c27905141bd24216c69d9163214f570cc6430bd51b7bf",
+        "first_seen": "AT+0",
+        "kind": "ui.error",
+        "last_seen": "AT+0",
+        "note": "fixed",
+        "recent_traces": [
+          "0123456789abcdef0123456789abcdef"
+        ],
+        "regressed": false,
+        "resolved_at": "$RESOLVED_AT",
+        "resolved_by": "\u003cprivate\u003e",
+        "resolved_version": "v2.0.0",
+        "sample": {
+          "attrs": {
+            "arch": "",
+            "commit": "",
+            "error_name": "Fixture",
+            "message": "failed \u003cprivate\u003e request-1 123",
+            "os": "",
+            "payload": {
+              "author": "test",
+              "design": "test",
+              "headers": {},
+              "nested": {
+                "name": "ok"
+              },
+              "signal": "TERM",
+              "values": [
+                "[redacted]",
+                "[redacted]",
+                "[redacted]",
+                "[redacted]",
+                "[redacted]",
+                "[redacted]",
+                "[redacted]",
+                "v0.12.3"
+              ]
+            },
+            "pid": 0,
+            "route": "\u003cprivate\u003e",
+            "schema_version": 0,
+            "version": "v1.2.0"
+          },
+          "duration_us": 0,
+          "fingerprint": "7418668aeb1d9f30f85c27905141bd24216c69d9163214f570cc6430bd51b7bf",
+          "kind": "ui.error",
+          "level": "error",
+          "name": "Fixture",
+          "node_id": "source",
+          "proc": "gateway",
+          "session_id": "session-1",
+          "span_id": "0000000000000002",
+          "stack": "assets/a.js",
+          "status": 0,
+          "trace_id": "0123456789abcdef0123456789abcdef",
+          "ts": "AT+1"
+        },
+        "status": "open",
+        "title": "failed \u003cprivate\u003e request-1 123"
+      }
+    ],
+    "rows.json": [
+      {
+        "node_ids": [
+          "source"
+        ],
+        "rows": {
+          "mesh_nodes": [],
+          "sessions": []
+        },
+        "session_ids": [
+          "session-1"
+        ]
+      }
+    ],
+    "traces.ndjson": [
+      {
+        "attrs": {
+          "arch": "",
+          "commit": "",
+          "error_name": "Fixture",
+          "message": "failed \u003cprivate\u003e request-1 123",
+          "os": "",
+          "payload": {
+            "author": "test",
+            "design": "test",
+            "headers": {},
+            "nested": {
+              "name": "ok"
+            },
+            "signal": "TERM",
+            "values": [
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "v0.12.3"
+            ]
+          },
+          "pid": 0,
+          "route": "\u003cprivate\u003e",
+          "schema_version": 0,
+          "version": "v1.2.0"
+        },
+        "duration_us": 0,
+        "error_trace": true,
+        "kind": "http",
+        "level": "info",
+        "name": "Fixture",
+        "node_id": "source",
+        "proc": "gateway",
+        "session_id": "session-1",
+        "span_id": "0000000000000001",
+        "stack": "assets/a.js",
+        "status": 0,
+        "trace_id": "0123456789abcdef0123456789abcdef",
+        "ts": "AT+0"
+      },
+      {
+        "attrs": {
+          "arch": "",
+          "commit": "",
+          "error_name": "Fixture",
+          "message": "failed \u003cprivate\u003e request-1 123",
+          "os": "",
+          "payload": {
+            "author": "test",
+            "design": "test",
+            "headers": {},
+            "nested": {
+              "name": "ok"
+            },
+            "signal": "TERM",
+            "values": [
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "v0.12.3"
+            ]
+          },
+          "pid": 0,
+          "route": "\u003cprivate\u003e",
+          "schema_version": 0,
+          "version": "v1.2.0"
+        },
+        "duration_us": 0,
+        "error_trace": true,
+        "fingerprint": "7418668aeb1d9f30f85c27905141bd24216c69d9163214f570cc6430bd51b7bf",
+        "kind": "ui.error",
+        "level": "error",
+        "name": "Fixture",
+        "node_id": "source",
+        "proc": "gateway",
+        "session_id": "session-1",
+        "span_id": "0000000000000002",
+        "stack": "assets/a.js",
+        "status": 0,
+        "trace_id": "0123456789abcdef0123456789abcdef",
+        "ts": "AT+1"
+      },
+      {
+        "attrs": {
+          "arch": "",
+          "commit": "",
+          "error_name": "Fixture",
+          "message": "failed \u003cprivate\u003e request-1 123",
+          "os": "",
+          "payload": {
+            "author": "test",
+            "design": "test",
+            "headers": {},
+            "nested": {
+              "name": "ok"
+            },
+            "signal": "TERM",
+            "values": [
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "v0.12.3"
+            ]
+          },
+          "pid": 0,
+          "route": "\u003cprivate\u003e",
+          "schema_version": 0,
+          "version": "v1.2.0"
+        },
+        "duration_us": 0,
+        "error_trace": true,
+        "fingerprint": "7418668aeb1d9f30f85c27905141bd24216c69d9163214f570cc6430bd51b7bf",
+        "kind": "ui.error",
+        "level": "error",
+        "name": "Fixture",
+        "node_id": "source",
+        "proc": "gateway",
+        "session_id": "session-1",
+        "span_id": "0000000000000003",
+        "stack": "assets/a.js",
+        "status": 0,
+        "trace_id": "0123456789abcdef0123456789abcdef",
+        "ts": "AT+2"
+      },
+      {
+        "attrs": {
+          "arch": "",
+          "commit": "",
+          "error_name": "Fixture",
+          "message": "failed \u003cprivate\u003e request-1 123",
+          "os": "",
+          "payload": {
+            "author": "test",
+            "design": "test",
+            "headers": {},
+            "nested": {
+              "name": "ok"
+            },
+            "signal": "TERM",
+            "values": [
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "v0.12.3"
+            ]
+          },
+          "pid": 0,
+          "route": "\u003cprivate\u003e",
+          "schema_version": 0,
+          "version": "v1.2.0"
+        },
+        "duration_us": 0,
+        "error_trace": true,
+        "fingerprint": "7418668aeb1d9f30f85c27905141bd24216c69d9163214f570cc6430bd51b7bf",
+        "kind": "ui.error",
+        "level": "error",
+        "name": "Fixture",
+        "node_id": "source",
+        "proc": "gateway",
+        "session_id": "session-1",
+        "span_id": "0000000000000004",
+        "stack": "assets/a.js",
+        "status": 0,
+        "trace_id": "0123456789abcdef0123456789abcdef",
+        "ts": "AT+3"
+      },
+      {
+        "attrs": {
+          "arch": "",
+          "commit": "",
+          "error_name": "Fixture",
+          "message": "failed \u003cprivate\u003e request-1 123",
+          "os": "",
+          "payload": {
+            "author": "test",
+            "design": "test",
+            "headers": {},
+            "nested": {
+              "name": "ok"
+            },
+            "signal": "TERM",
+            "values": [
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "v0.12.3"
+            ]
+          },
+          "pid": 0,
+          "route": "\u003cprivate\u003e",
+          "schema_version": 0,
+          "version": "v1.2.0"
+        },
+        "duration_us": 0,
+        "error_trace": true,
+        "fingerprint": "7418668aeb1d9f30f85c27905141bd24216c69d9163214f570cc6430bd51b7bf",
+        "kind": "ui.error",
+        "level": "error",
+        "name": "Fixture",
+        "node_id": "source",
+        "proc": "gateway",
+        "session_id": "session-1",
+        "span_id": "0000000000000005",
+        "stack": "assets/a.js",
+        "status": 0,
+        "trace_id": "0123456789abcdef0123456789abcdef",
+        "ts": "AT+4"
+      },
+      {
+        "attrs": {
+          "arch": "",
+          "commit": "",
+          "error_name": "Fixture",
+          "message": "failed \u003cprivate\u003e request-1 123",
+          "os": "",
+          "payload": {
+            "author": "test",
+            "design": "test",
+            "headers": {},
+            "nested": {
+              "name": "ok"
+            },
+            "signal": "TERM",
+            "values": [
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "v0.12.3"
+            ]
+          },
+          "pid": 0,
+          "route": "\u003cprivate\u003e",
+          "schema_version": 0,
+          "version": "v1.2.0"
+        },
+        "duration_us": 0,
+        "error_trace": true,
+        "fingerprint": "7418668aeb1d9f30f85c27905141bd24216c69d9163214f570cc6430bd51b7bf",
+        "kind": "ui.error",
+        "level": "error",
+        "name": "Fixture",
+        "node_id": "source",
+        "proc": "gateway",
+        "session_id": "session-1",
+        "span_id": "0000000000000006",
+        "stack": "assets/a.js",
+        "status": 0,
+        "trace_id": "0123456789abcdef0123456789abcdef",
+        "ts": "AT+5"
+      },
+      {
+        "attrs": {
+          "arch": "",
+          "commit": "",
+          "error_name": "Fixture",
+          "message": "failed \u003cprivate\u003e request-1 123",
+          "os": "",
+          "payload": {
+            "author": "test",
+            "design": "test",
+            "headers": {},
+            "nested": {
+              "name": "ok"
+            },
+            "signal": "TERM",
+            "values": [
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "v0.12.3"
+            ]
+          },
+          "pid": 0,
+          "route": "\u003cprivate\u003e",
+          "schema_version": 0,
+          "version": "v1.2.0"
+        },
+        "duration_us": 0,
+        "error_trace": true,
+        "fingerprint": "7418668aeb1d9f30f85c27905141bd24216c69d9163214f570cc6430bd51b7bf",
+        "kind": "ui.error",
+        "level": "error",
+        "name": "Fixture",
+        "node_id": "source",
+        "proc": "gateway",
+        "session_id": "session-1",
+        "span_id": "0000000000000007",
+        "stack": "assets/a.js",
+        "status": 0,
+        "trace_id": "0123456789abcdef0123456789abcdef",
+        "ts": "AT+6"
+      },
+      {
+        "attrs": {
+          "arch": "",
+          "commit": "",
+          "error_name": "Fixture",
+          "message": "failed \u003cprivate\u003e request-1 123",
+          "os": "",
+          "payload": {
+            "author": "test",
+            "design": "test",
+            "headers": {},
+            "nested": {
+              "name": "ok"
+            },
+            "signal": "TERM",
+            "values": [
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "v0.12.3"
+            ]
+          },
+          "pid": 0,
+          "route": "\u003cprivate\u003e",
+          "schema_version": 0,
+          "version": "v1.2.0"
+        },
+        "duration_us": 0,
+        "error_trace": true,
+        "fingerprint": "7418668aeb1d9f30f85c27905141bd24216c69d9163214f570cc6430bd51b7bf",
+        "kind": "ui.error",
+        "level": "error",
+        "name": "Fixture",
+        "node_id": "source",
+        "proc": "gateway",
+        "session_id": "session-1",
+        "span_id": "0000000000000008",
+        "stack": "assets/a.js",
+        "status": 0,
+        "trace_id": "0123456789abcdef0123456789abcdef",
+        "ts": "AT+7"
+      },
+      {
+        "attrs": {
+          "arch": "",
+          "commit": "",
+          "error_name": "Fixture",
+          "message": "failed \u003cprivate\u003e request-1 123",
+          "os": "",
+          "payload": {
+            "author": "test",
+            "design": "test",
+            "headers": {},
+            "nested": {
+              "name": "ok"
+            },
+            "signal": "TERM",
+            "values": [
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "v0.12.3"
+            ]
+          },
+          "pid": 0,
+          "route": "\u003cprivate\u003e",
+          "schema_version": 0,
+          "version": "v1.2.0"
+        },
+        "duration_us": 0,
+        "error_trace": true,
+        "fingerprint": "7418668aeb1d9f30f85c27905141bd24216c69d9163214f570cc6430bd51b7bf",
+        "kind": "ui.error",
+        "level": "error",
+        "name": "Fixture",
+        "node_id": "source",
+        "proc": "gateway",
+        "session_id": "session-1",
+        "span_id": "0000000000000009",
+        "stack": "assets/a.js",
+        "status": 0,
+        "trace_id": "0123456789abcdef0123456789abcdef",
+        "ts": "AT+8"
+      },
+      {
+        "attrs": {
+          "arch": "",
+          "commit": "",
+          "error_name": "Fixture",
+          "message": "failed \u003cprivate\u003e request-1 123",
+          "os": "",
+          "payload": {
+            "author": "test",
+            "design": "test",
+            "headers": {},
+            "nested": {
+              "name": "ok"
+            },
+            "signal": "TERM",
+            "values": [
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "v0.12.3"
+            ]
+          },
+          "pid": 0,
+          "route": "\u003cprivate\u003e",
+          "schema_version": 0,
+          "version": "v1.2.0"
+        },
+        "duration_us": 0,
+        "error_trace": true,
+        "fingerprint": "7418668aeb1d9f30f85c27905141bd24216c69d9163214f570cc6430bd51b7bf",
+        "kind": "ui.error",
+        "level": "error",
+        "name": "Fixture",
+        "node_id": "source",
+        "proc": "gateway",
+        "session_id": "session-1",
+        "span_id": "000000000000000a",
+        "stack": "assets/a.js",
+        "status": 0,
+        "trace_id": "0123456789abcdef0123456789abcdef",
+        "ts": "AT+9"
+      },
+      {
+        "attrs": {
+          "arch": "",
+          "commit": "",
+          "error_name": "Fixture",
+          "message": "failed \u003cprivate\u003e request-1 123",
+          "os": "",
+          "payload": {
+            "author": "test",
+            "design": "test",
+            "headers": {},
+            "nested": {
+              "name": "ok"
+            },
+            "signal": "TERM",
+            "values": [
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "v0.12.3"
+            ]
+          },
+          "pid": 0,
+          "route": "\u003cprivate\u003e",
+          "schema_version": 0,
+          "version": "v1.2.0"
+        },
+        "duration_us": 0,
+        "error_trace": true,
+        "fingerprint": "7418668aeb1d9f30f85c27905141bd24216c69d9163214f570cc6430bd51b7bf",
+        "kind": "ui.error",
+        "level": "error",
+        "name": "Fixture",
+        "node_id": "source",
+        "proc": "gateway",
+        "session_id": "session-1",
+        "span_id": "000000000000000b",
+        "stack": "assets/a.js",
+        "status": 0,
+        "trace_id": "0123456789abcdef0123456789abcdef",
+        "ts": "AT+10"
+      },
+      {
+        "attrs": {
+          "arch": "",
+          "commit": "",
+          "error_name": "Fixture",
+          "message": "failed \u003cprivate\u003e request-1 123",
+          "os": "",
+          "payload": {
+            "author": "test",
+            "design": "test",
+            "headers": {},
+            "nested": {
+              "name": "ok"
+            },
+            "signal": "TERM",
+            "values": [
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "v0.12.3"
+            ]
+          },
+          "pid": 0,
+          "route": "\u003cprivate\u003e",
+          "schema_version": 0,
+          "version": "v1.2.0"
+        },
+        "duration_us": 0,
+        "error_trace": true,
+        "fingerprint": "7418668aeb1d9f30f85c27905141bd24216c69d9163214f570cc6430bd51b7bf",
+        "kind": "ui.error",
+        "level": "error",
+        "name": "Fixture",
+        "node_id": "source",
+        "proc": "gateway",
+        "session_id": "session-1",
+        "span_id": "000000000000000c",
+        "stack": "assets/a.js",
+        "status": 0,
+        "trace_id": "0123456789abcdef0123456789abcdef",
+        "ts": "AT+11"
+      },
+      {
+        "attrs": {
+          "arch": "",
+          "commit": "",
+          "error_name": "Fixture",
+          "message": "failed \u003cprivate\u003e request-1 123",
+          "os": "",
+          "payload": {
+            "author": "test",
+            "design": "test",
+            "headers": {},
+            "nested": {
+              "name": "ok"
+            },
+            "signal": "TERM",
+            "values": [
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "v0.12.3"
+            ]
+          },
+          "pid": 0,
+          "route": "\u003cprivate\u003e",
+          "schema_version": 0,
+          "version": "v1.2.0"
+        },
+        "duration_us": 0,
+        "error_trace": true,
+        "fingerprint": "7418668aeb1d9f30f85c27905141bd24216c69d9163214f570cc6430bd51b7bf",
+        "kind": "ui.error",
+        "level": "error",
+        "name": "Fixture",
+        "node_id": "source",
+        "proc": "gateway",
+        "session_id": "session-1",
+        "span_id": "000000000000000d",
+        "stack": "assets/a.js",
+        "status": 0,
+        "trace_id": "0123456789abcdef0123456789abcdef",
+        "ts": "AT+12"
+      },
+      {
+        "attrs": {
+          "arch": "",
+          "commit": "",
+          "error_name": "Fixture",
+          "message": "failed \u003cprivate\u003e request-1 123",
+          "os": "",
+          "payload": {
+            "author": "test",
+            "design": "test",
+            "headers": {},
+            "nested": {
+              "name": "ok"
+            },
+            "signal": "TERM",
+            "values": [
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "v0.12.3"
+            ]
+          },
+          "pid": 0,
+          "route": "\u003cprivate\u003e",
+          "schema_version": 0,
+          "version": "v1.2.0"
+        },
+        "duration_us": 0,
+        "error_trace": true,
+        "fingerprint": "7418668aeb1d9f30f85c27905141bd24216c69d9163214f570cc6430bd51b7bf",
+        "kind": "ui.error",
+        "level": "error",
+        "name": "Fixture",
+        "node_id": "source",
+        "proc": "gateway",
+        "session_id": "session-1",
+        "span_id": "000000000000000e",
+        "stack": "assets/a.js",
+        "status": 0,
+        "trace_id": "0123456789abcdef0123456789abcdef",
+        "ts": "AT+13"
+      },
+      {
+        "attrs": {
+          "arch": "",
+          "commit": "",
+          "error_name": "Fixture",
+          "message": "failed \u003cprivate\u003e request-1 123",
+          "os": "",
+          "payload": {
+            "author": "test",
+            "design": "test",
+            "headers": {},
+            "nested": {
+              "name": "ok"
+            },
+            "signal": "TERM",
+            "values": [
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "v0.12.3"
+            ]
+          },
+          "pid": 0,
+          "route": "\u003cprivate\u003e",
+          "schema_version": 0,
+          "version": "v1.2.0"
+        },
+        "duration_us": 0,
+        "error_trace": true,
+        "fingerprint": "7418668aeb1d9f30f85c27905141bd24216c69d9163214f570cc6430bd51b7bf",
+        "kind": "ui.error",
+        "level": "error",
+        "name": "Fixture",
+        "node_id": "source",
+        "proc": "gateway",
+        "session_id": "session-1",
+        "span_id": "000000000000000f",
+        "stack": "assets/a.js",
+        "status": 0,
+        "trace_id": "0123456789abcdef0123456789abcdef",
+        "ts": "AT+14"
+      },
+      {
+        "attrs": {
+          "arch": "",
+          "commit": "",
+          "error_name": "Fixture",
+          "message": "failed \u003cprivate\u003e request-1 123",
+          "os": "",
+          "payload": {
+            "author": "test",
+            "design": "test",
+            "headers": {},
+            "nested": {
+              "name": "ok"
+            },
+            "signal": "TERM",
+            "values": [
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "v0.12.3"
+            ]
+          },
+          "pid": 0,
+          "route": "\u003cprivate\u003e",
+          "schema_version": 0,
+          "version": "v1.2.0"
+        },
+        "duration_us": 0,
+        "error_trace": true,
+        "fingerprint": "7418668aeb1d9f30f85c27905141bd24216c69d9163214f570cc6430bd51b7bf",
+        "kind": "ui.error",
+        "level": "error",
+        "name": "Fixture",
+        "node_id": "source",
+        "proc": "gateway",
+        "session_id": "session-1",
+        "span_id": "0000000000000010",
+        "stack": "assets/a.js",
+        "status": 0,
+        "trace_id": "0123456789abcdef0123456789abcdef",
+        "ts": "AT+15"
+      },
+      {
+        "attrs": {
+          "arch": "",
+          "commit": "",
+          "error_name": "Fixture",
+          "message": "failed \u003cprivate\u003e request-1 123",
+          "os": "",
+          "payload": {
+            "author": "test",
+            "design": "test",
+            "headers": {},
+            "nested": {
+              "name": "ok"
+            },
+            "signal": "TERM",
+            "values": [
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "v0.12.3"
+            ]
+          },
+          "pid": 0,
+          "route": "\u003cprivate\u003e",
+          "schema_version": 0,
+          "version": "v1.2.0"
+        },
+        "duration_us": 0,
+        "error_trace": true,
+        "fingerprint": "7418668aeb1d9f30f85c27905141bd24216c69d9163214f570cc6430bd51b7bf",
+        "kind": "ui.error",
+        "level": "error",
+        "name": "Fixture",
+        "node_id": "source",
+        "proc": "gateway",
+        "session_id": "session-1",
+        "span_id": "0000000000000011",
+        "stack": "assets/a.js",
+        "status": 0,
+        "trace_id": "0123456789abcdef0123456789abcdef",
+        "ts": "AT+16"
+      },
+      {
+        "attrs": {
+          "arch": "",
+          "commit": "",
+          "error_name": "Fixture",
+          "message": "failed \u003cprivate\u003e request-1 123",
+          "os": "",
+          "payload": {
+            "author": "test",
+            "design": "test",
+            "headers": {},
+            "nested": {
+              "name": "ok"
+            },
+            "signal": "TERM",
+            "values": [
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "v0.12.3"
+            ]
+          },
+          "pid": 0,
+          "route": "\u003cprivate\u003e",
+          "schema_version": 0,
+          "version": "v1.2.0"
+        },
+        "duration_us": 0,
+        "error_trace": true,
+        "fingerprint": "7418668aeb1d9f30f85c27905141bd24216c69d9163214f570cc6430bd51b7bf",
+        "kind": "ui.error",
+        "level": "error",
+        "name": "Fixture",
+        "node_id": "source",
+        "proc": "gateway",
+        "session_id": "session-1",
+        "span_id": "0000000000000012",
+        "stack": "assets/a.js",
+        "status": 0,
+        "trace_id": "0123456789abcdef0123456789abcdef",
+        "ts": "AT+17"
+      },
+      {
+        "attrs": {
+          "arch": "",
+          "commit": "",
+          "error_name": "Fixture",
+          "message": "failed \u003cprivate\u003e request-1 123",
+          "os": "",
+          "payload": {
+            "author": "test",
+            "design": "test",
+            "headers": {},
+            "nested": {
+              "name": "ok"
+            },
+            "signal": "TERM",
+            "values": [
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "v0.12.3"
+            ]
+          },
+          "pid": 0,
+          "route": "\u003cprivate\u003e",
+          "schema_version": 0,
+          "version": "v1.2.0"
+        },
+        "duration_us": 0,
+        "error_trace": true,
+        "fingerprint": "7418668aeb1d9f30f85c27905141bd24216c69d9163214f570cc6430bd51b7bf",
+        "kind": "ui.error",
+        "level": "error",
+        "name": "Fixture",
+        "node_id": "source",
+        "proc": "gateway",
+        "session_id": "session-1",
+        "span_id": "0000000000000013",
+        "stack": "assets/a.js",
+        "status": 0,
+        "trace_id": "0123456789abcdef0123456789abcdef",
+        "ts": "AT+18"
+      },
+      {
+        "attrs": {
+          "arch": "",
+          "commit": "",
+          "error_name": "Fixture",
+          "message": "failed \u003cprivate\u003e request-1 123",
+          "os": "",
+          "payload": {
+            "author": "test",
+            "design": "test",
+            "headers": {},
+            "nested": {
+              "name": "ok"
+            },
+            "signal": "TERM",
+            "values": [
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "v0.12.3"
+            ]
+          },
+          "pid": 0,
+          "route": "\u003cprivate\u003e",
+          "schema_version": 0,
+          "version": "v1.2.0"
+        },
+        "duration_us": 0,
+        "error_trace": true,
+        "fingerprint": "7418668aeb1d9f30f85c27905141bd24216c69d9163214f570cc6430bd51b7bf",
+        "kind": "ui.error",
+        "level": "error",
+        "name": "Fixture",
+        "node_id": "source",
+        "proc": "gateway",
+        "session_id": "session-1",
+        "span_id": "0000000000000014",
+        "stack": "assets/a.js",
+        "status": 0,
+        "trace_id": "0123456789abcdef0123456789abcdef",
+        "ts": "AT+19"
+      },
+      {
+        "attrs": {
+          "arch": "",
+          "commit": "",
+          "error_name": "Fixture",
+          "message": "failed \u003cprivate\u003e request-1 123",
+          "os": "",
+          "payload": {
+            "author": "test",
+            "design": "test",
+            "headers": {},
+            "nested": {
+              "name": "ok"
+            },
+            "signal": "TERM",
+            "values": [
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "[redacted]",
+              "v0.12.3"
+            ]
+          },
+          "pid": 0,
+          "route": "\u003cprivate\u003e",
+          "schema_version": 0,
+          "version": "v1.2.0"
+        },
+        "duration_us": 0,
+        "error_trace": true,
+        "fingerprint": "7418668aeb1d9f30f85c27905141bd24216c69d9163214f570cc6430bd51b7bf",
+        "kind": "ui.error",
+        "level": "error",
+        "name": "Fixture",
+        "node_id": "source",
+        "proc": "gateway",
+        "session_id": "session-1",
+        "span_id": "0000000000000015",
+        "stack": "assets/a.js",
+        "status": 0,
+        "trace_id": "0123456789abcdef0123456789abcdef",
+        "ts": "AT+20"
+      }
+    ],
+    "versions.json": [
+      [
+        {
+          "arch": "",
+          "commit": "",
+          "node_id": "source",
+          "os": "",
+          "schema_version": 0,
+          "ui_assets": [
+            "assets/a.js"
+          ],
+          "version": "v1.2.0"
+        }
+      ]
+    ]
+  },
+  "fingerprint": "7418668aeb1d9f30f85c27905141bd24216c69d9163214f570cc6430bd51b7bf",
+  "mutations": [
+    {
+      "args": [
+        "logs",
+        "--json",
+        "resolve",
+        "7418668aeb1d9f30f85c27905141bd24216c69d9163214f570cc6430bd51b7bf",
+        "--version",
+        "v2.0.0",
+        "--note",
+        "fixed"
+      ],
+      "status": "resolved"
+    },
+    {
+      "args": [
+        "logs",
+        "--json",
+        "ignore",
+        "7418668aeb1d9f30f85c27905141bd24216c69d9163214f570cc6430bd51b7bf"
+      ],
+      "status": "ignored"
+    },
+    {
+      "args": [
+        "logs",
+        "--json",
+        "reopen",
+        "7418668aeb1d9f30f85c27905141bd24216c69d9163214f570cc6430bd51b7bf"
+      ],
+      "status": "open"
+    }
+  ]
+}

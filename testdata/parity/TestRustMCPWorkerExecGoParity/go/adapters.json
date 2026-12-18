@@ -1,0 +1,42 @@
+[
+  {
+    "path": "home/adapters/_agentclientprotocol_claude-agent-acp@0.100.0/78c9be7c3b6b86c3943be8fff1b2d4ca5df3566ce7cff4ce9f0e432ccbd486bf/.agentpack-tree-complete",
+    "mode": 448,
+    "body": "sha256-npm-tree-v1:78c9be7c3b6b86c3943be8fff1b2d4ca5df3566ce7cff4ce9f0e432ccbd486bf\nfiles-sha256:709465758620880ce11a0a673bb91bb27a587c6848c4e9baa5ab728d8c0cf310\n"
+  },
+  {
+    "path": "home/adapters/_agentclientprotocol_claude-agent-acp@0.100.0/78c9be7c3b6b86c3943be8fff1b2d4ca5df3566ce7cff4ce9f0e432ccbd486bf/node_modules/@agentclientprotocol/claude-agent-acp/adapter.js",
+    "mode": 448,
+    "body": "fixture"
+  },
+  {
+    "path": "home/adapters/_agentclientprotocol_claude-agent-acp@0.100.0/78c9be7c3b6b86c3943be8fff1b2d4ca5df3566ce7cff4ce9f0e432ccbd486bf.lock",
+    "mode": 448,
+    "body": ""
+  },
+  {
+    "path": "home/adapters/_agentclientprotocol_claude-agent-acp@0.100.0/adapter.json",
+    "mode": 448,
+    "body": "{\"server\":\"@agentclientprotocol/claude-agent-acp@0.100.0\",\"package\":\"@agentclientprotocol/claude-agent-acp\",\"version\":\"0.100.0\",\"registry\":\"https://registry.npmjs.org\",\"bin\":\"adapter.js\",\"tree_digest\":\"sha256-npm-tree-v1:78c9be7c3b6b86c3943be8fff1b2d4ca5df3566ce7cff4ce9f0e432ccbd486bf\",\"tree\":[{\"Path\":\"node_modules/@agentclientprotocol/claude-agent-acp\",\"Version\":\"0.100.0\",\"Integrity\":\"sha512-fixture\",\"Resolved\":\"\",\"Optional\":false,\"OS\":null,\"CPU\":null}]}"
+  },
+  {
+    "path": "home/adapters/_agentclientprotocol_codex-acp@2.8.0/adapter.json",
+    "mode": 448,
+    "body": "{\"server\":\"@agentclientprotocol/codex-acp@2.8.0\",\"package\":\"@agentclientprotocol/codex-acp\",\"version\":\"2.8.0\",\"registry\":\"https://registry.npmjs.org\",\"bin\":\"adapter.js\",\"tree_digest\":\"sha256-npm-tree-v1:ba6a7b2e3cdea2b4625ef62c37ed3b56bbfe0b42863e8981a41997338093e042\",\"tree\":[{\"Path\":\"node_modules/@agentclientprotocol/codex-acp\",\"Version\":\"2.8.0\",\"Integrity\":\"sha512-fixture\",\"Resolved\":\"\",\"Optional\":false,\"OS\":null,\"CPU\":null}]}"
+  },
+  {
+    "path": "home/adapters/_agentclientprotocol_codex-acp@2.8.0/ba6a7b2e3cdea2b4625ef62c37ed3b56bbfe0b42863e8981a41997338093e042/.agentpack-tree-complete",
+    "mode": 448,
+    "body": "sha256-npm-tree-v1:ba6a7b2e3cdea2b4625ef62c37ed3b56bbfe0b42863e8981a41997338093e042\nfiles-sha256:341b23647be176520928c3eba068844d83042be43a05754fb1a3cc4fddc280d3\n"
+  },
+  {
+    "path": "home/adapters/_agentclientprotocol_codex-acp@2.8.0/ba6a7b2e3cdea2b4625ef62c37ed3b56bbfe0b42863e8981a41997338093e042/node_modules/@agentclientprotocol/codex-acp/adapter.js",
+    "mode": 448,
+    "body": "fixture"
+  },
+  {
+    "path": "home/adapters/_agentclientprotocol_codex-acp@2.8.0/ba6a7b2e3cdea2b4625ef62c37ed3b56bbfe0b42863e8981a41997338093e042.lock",
+    "mode": 448,
+    "body": ""
+  }
+]

@@ -1,0 +1,11 @@
+[
+  {
+    "claim": "UNCLAIMED: open $ORIGIN now\n",
+    "claimed": "[]\n\n",
+    "missing": "{\"running\":false}\n",
+    "opener": "#!/bin/sh\nprintf '%s|%s\\n' \"$1\" \"${ENTRYPOINT_FIXTURE_SECRET:+inherited}\" \u003e \"$ENTRYPOINT_BROWSER\"\nprintf '%s\\n' done \u003e \"$ENTRYPOINT_BROWSER_READY\"\n",
+    "restart": "Gateway restart scheduled\n",
+    "terminal": "$ORIGIN\nUNCLAIMED: open $ORIGIN now\n",
+    "unclaimed": "[]\n\nUNCLAIMED: open $ORIGIN now\n"
+  }
+]

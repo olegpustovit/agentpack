@@ -1,0 +1,15 @@
+[
+  {
+    "agent_session_id": "native",
+    "files": {
+      ".env": "included",
+      "pending": "uncommitted"
+    },
+    "moved": false,
+    "node": "rust-node",
+    "notices": [
+      "moving",
+      "move_failed"
+    ]
+  }
+]

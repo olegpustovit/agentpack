@@ -120,7 +120,10 @@ func TestRustEventsGoParity(t *testing.T) {
 	const stored = "session-follow-stored"
 	const live = "session-follow-live"
 	const archived = "session-follow-archived"
+	recording := goParityFixtureDir(t) != ""
+	var seed []string
 	{
+
 		store := openCrewThreadStore(t, goHome)
 		for _, id := range []string{cancelFixtureID, stored, live, archived} {
 			seedLiveChat(t, store.DB, id)
@@ -142,11 +145,17 @@ func TestRustEventsGoParity(t *testing.T) {
 		if _, err := store.DB.Exec("UPDATE sessions SET last_seq=2 WHERE id=?", stored); err != nil {
 			t.Fatal(err)
 		}
+		if recording {
+			seed = append(seed, goParitySeedRows(t, store.DB, "sessions", "id,node_id,harness,transport,started_by,archived_at,last_seq")...)
+			seed = append(seed, goParitySeedRows(t, store.DB, "node_settings", "node_id,key,value")...)
+			seed = append(seed, goParitySeedRows(t, store.DB, "conversation_events", "session_id,seq,body")...)
+		}
 		if err := store.Close(); err != nil {
 			t.Fatal(err)
 		}
 	}
 	goRecord, rustRecord := startCrewThreadParity(t, root, goHome, rustHome, host, library)
+	var changes []goParityHTTP
 	client := &http.Client{Timeout: 5 * time.Second}
 	send := func(t *testing.T, record network.NodeRecord, method, path, body, cookie string) int {
 		t.Helper()
@@ -160,6 +169,15 @@ func TestRustEventsGoParity(t *testing.T) {
 		response, err := client.Do(request)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if recording && record.Address == goRecord.Address {
+			data, err := io.ReadAll(response.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			changes = append(changes, goParityHTTP{Method: method, Path: path, Input: body, Status: response.StatusCode,
+				Request: map[string]string{"Origin": "$ORIGIN", "Cookie": "agentpack_session=" + cookie},
+				Headers: []string{response.Header.Get("Content-Type")}, Body: []string{string(data)}})
 		}
 		response.Body.Close()
 		return response.StatusCode
@@ -222,6 +240,10 @@ func TestRustEventsGoParity(t *testing.T) {
 		{"/api/sessions/" + live + "/conversation?stream=1", 1, true},
 	}
 	var results [2][][]string
+	var streamHeaders []string
+	var baseline []eventFrame
+	var observed []eventFrame
+
 	t.Run("gateways", func(t *testing.T) {
 		for i, lane := range []struct {
 			name, home string
@@ -236,6 +258,9 @@ func TestRustEventsGoParity(t *testing.T) {
 				if response.StatusCode != 200 || response.Header.Get("Content-Type") != "text/event-stream" || response.Header.Get("Cache-Control") != "no-store" {
 					t.Fatalf("stream headers %d %v", response.StatusCode, response.Header)
 				}
+				if recording && i == 0 {
+					streamHeaders = []string{response.Header.Get("Content-Type"), response.Header.Get("Cache-Control")}
+				}
 				_, member := eventStream(t, lane.record, "member")
 				// Startup issues and the Go mesh can emit frames between the baseline topics.
 				topics := map[string]bool{"projects": true, "sessions": true, "state": true}
@@ -246,14 +271,21 @@ func TestRustEventsGoParity(t *testing.T) {
 					if frame.Node != "" {
 						t.Fatalf("baseline %+v", frame)
 					}
+					if recording && i == 0 {
+						baseline = append(baseline, frame)
+					}
 					delete(topics, frame.Topic)
 				}
 
 				if status := send(t, lane.record, "PATCH", "/api/sessions/"+cancelFixtureID, "{\"name\":\"events\"}", "owner"); status != 200 {
 					t.Fatalf("rename answered %d", status)
 				}
-				awaitFrame(t, frames, "sessions state", func(f eventFrame) bool { return f.Topic == "state" && slices.Contains(f.Tables, "sessions") })
-				awaitFrame(t, frames, "sessions topic", func(f eventFrame) bool { return f.Topic == "sessions" })
+				updated := awaitFrame(t, frames, "sessions state", func(f eventFrame) bool { return f.Topic == "state" && slices.Contains(f.Tables, "sessions") })
+				sessions := awaitFrame(t, frames, "sessions topic", func(f eventFrame) bool { return f.Topic == "sessions" })
+				if recording && i == 0 {
+					updated.Tables = []string{"sessions"}
+					observed = append(observed, updated, sessions)
+				}
 
 				// The same gateway follows the live worker and replies from stored history.
 				disconnected := streamFixtureWorker(t, lane.home, live)
@@ -286,7 +318,11 @@ func TestRustEventsGoParity(t *testing.T) {
 				if status := send(t, lane.record, "PUT", "/api/agents/defaults", "{\"code_mode\":false}", "owner"); status != 200 {
 					t.Fatalf("defaults answered %d", status)
 				}
-				awaitFrame(t, frames, "defaults state", func(f eventFrame) bool { return f.Topic == "state" && slices.Contains(f.Tables, "agent_defaults") })
+				defaults := awaitFrame(t, frames, "defaults state", func(f eventFrame) bool { return f.Topic == "state" && slices.Contains(f.Tables, "agent_defaults") })
+				if recording && i == 0 {
+					defaults.Tables = []string{"agent_defaults"}
+					observed = append(observed, defaults)
+				}
 			})
 		}
 	})
@@ -297,6 +333,19 @@ func TestRustEventsGoParity(t *testing.T) {
 		if want, got := results[0][i], results[1][i]; !slices.Equal(want, got) {
 			t.Fatalf("follow %s: Go %q, Rust %q", c.path, want, got)
 		}
+	}
+	if recording {
+		type followCase struct {
+			Path   string   `json:"path"`
+			Worker bool     `json:"worker"`
+			Frames []string `json:"frames"`
+		}
+		follows := make([]followCase, len(cases))
+		for i, c := range cases {
+			follows[i] = followCase{c.path, c.worker, results[0][i]}
+		}
+		slices.SortFunc(baseline, func(a, b eventFrame) int { return strings.Compare(a.Topic, b.Topic) })
+		recordGoParity(t, "events.json", map[string]any{"sql": seed, "node": node, "headers": streamHeaders, "baseline": baseline, "observed": observed, "changes": changes, "follows": follows})
 	}
 }
 

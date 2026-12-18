@@ -26,6 +26,11 @@ func TestRustHookExecGoParity(t *testing.T) {
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
 	t.Setenv("AGENTPACK_CODE_MODE", "1")
 	root := t.TempDir()
+	type file struct {
+		Text string      `json:"text"`
+		Mode os.FileMode `json:"mode"`
+	}
+	files := map[string]file{}
 	write := func(name string, data []byte, mode os.FileMode) string {
 		t.Helper()
 		path := filepath.Join(root, name)
@@ -35,6 +40,7 @@ func TestRustHookExecGoParity(t *testing.T) {
 		if err := os.WriteFile(path, data, mode); err != nil {
 			t.Fatal(err)
 		}
+		files[name] = file{string(data), mode}
 		return path
 	}
 	spec := func(name, event, matcher string, handler hooks.Handler) string {
@@ -66,6 +72,15 @@ func TestRustHookExecGoParity(t *testing.T) {
 	write("dispatch/bad.json", []byte("{"), 0600)
 	guidance := write("guidance.md", []byte("Guide & fixtures\n"), 0600)
 
+	type observation struct {
+		Args   []string `json:"args"`
+		Exit   int      `json:"exit"`
+		Stdout string   `json:"stdout"`
+		Stderr string   `json:"stderr"`
+		JSON   bool     `json:"json"`
+	}
+	var observations []observation
+	normalize := strings.NewReplacer(root, "$ROOT", server.URL, "$HOOK_URL")
 	for _, tc := range []struct {
 		name string
 		json bool
@@ -106,11 +121,25 @@ func TestRustHookExecGoParity(t *testing.T) {
 				var got, want any
 				same = json.Unmarshal(rustOut.Bytes(), &got) == nil && json.Unmarshal(goOut.Bytes(), &want) == nil && reflect.DeepEqual(got, want)
 			}
+			recordedArgs := make([]string, len(args))
+			for i, arg := range args {
+				recordedArgs[i] = normalize.Replace(arg)
+			}
+			observations = append(observations, observation{recordedArgs, wantCode, normalize.Replace(goOut.String()), normalize.Replace(goErr.String()), tc.json})
 			if !same || gotCode != wantCode || rustErr.String() != goErr.String() {
 				t.Errorf("Rust status %d, out %q, err %q\nGo   status %d, out %q, err %q", gotCode, rustOut.String(), rustErr.String(), wantCode, goOut.String(), goErr.String())
 			}
 		})
 	}
+	for name, data := range files {
+		data.Text = normalize.Replace(data.Text)
+		files[name] = data
+	}
+	recordGoParity(t, "hook.json", struct {
+		Input    string          `json:"input"`
+		Files    map[string]file `json:"files"`
+		Commands []observation   `json:"commands"`
+	}{input, files, observations})
 }
 
 func TestRustHookSessionStateGoParity(t *testing.T) {
@@ -142,6 +171,11 @@ func TestRustHookSessionStateGoParity(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "worker.json"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
+	type observation struct {
+		Command goParityCommand   `json:"command"`
+		Report  map[string]string `json:"report"`
+	}
+	var observations []observation
 	for _, tc := range []struct{ target, stdin, payload, want string }{
 		{"claude", "{\"session_id\":\"from-hook\"}", "", "from-hook"},
 		{"codex", "{}", "{\"type\":\"agent-turn-complete\",\"thread-id\":\"from-notify\"}", "from-notify"},
@@ -153,9 +187,22 @@ func TestRustHookSessionStateGoParity(t *testing.T) {
 		}
 		runner := cli.NewRunner()
 		runner.Stdin, runner.Stdout, runner.Stderr = strings.NewReader(tc.stdin), io.Discard, io.Discard
-		if code, err := runner.Execute(t.Context(), args); err != nil || code != 0 {
+		code, err := runner.Execute(t.Context(), args)
+		if err != nil || code != 0 {
 			t.Fatalf("Go state hook status %d, %v", code, err)
 		}
+		item := observation{Command: goParityCommand{Args: args, Stdin: tc.stdin, ExitCode: code}}
+		if tc.want == "" {
+			if len(observed) != 0 {
+				t.Fatal("Go reported state for an unrelated notification")
+			}
+		} else {
+			if len(observed) != 1 {
+				t.Fatalf("Go sent %d state reports, want 1", len(observed))
+			}
+			item.Report = <-observed
+		}
+		observations = append(observations, item)
 		command := exec.CommandContext(t.Context(), host, args...)
 		command.Stdin = strings.NewReader(tc.stdin)
 		if output, err := command.CombinedOutput(); err != nil || len(output) != 0 {
@@ -167,14 +214,13 @@ func TestRustHookSessionStateGoParity(t *testing.T) {
 			}
 			continue
 		}
-		if len(observed) != 2 {
-			t.Fatalf("got %d state reports, want 2", len(observed))
+		if len(observed) != 1 {
+			t.Fatalf("Rust sent %d state reports, want 1", len(observed))
 		}
 		want := map[string]string{"state": "idle", "agent_session_id": tc.want}
-		for range 2 {
-			if got := <-observed; !reflect.DeepEqual(got, want) {
-				t.Fatalf("state report %v, want %v", got, want)
-			}
+		if got := <-observed; !reflect.DeepEqual(got, want) || !reflect.DeepEqual(item.Report, want) {
+			t.Fatalf("Rust report %v, Go %v, want %v", got, item.Report, want)
 		}
 	}
+	recordGoParity(t, "worker.json", observations)
 }

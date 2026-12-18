@@ -1,0 +1,26 @@
+[
+  {
+    "method": "PATCH",
+    "path": "/api/crew/threads/mesh-thread",
+    "request": {
+      "X-Agentpack-Browser": "1",
+      "X-Agentpack-Incarnation": "mesh-owner",
+      "X-Agentpack-User": "owner@example.com"
+    },
+    "input": "{\"rev\":1,\"title\":\"forwarded \u003cwrite\u003e\"}",
+    "status": 200,
+    "body": "{\"id\":\"mesh-thread\",\"title\":\"forwarded \\u003cwrite\\u003e\",\"lead\":\"lead\",\"project_key\":\"\",\"summary\":\"\",\"summary_through\":0,\"rev\":2,\"harness\":\"\",\"model\":\"\",\"created_at\":\"2023-11-14T22:13:20Z\",\"members\":[{\"thread_id\":\"mesh-thread\",\"agent_id\":\"lead\",\"active\":true,\"joined_seq\":1,\"rev\":1}],\"asks\":0,\"working\":false,\"builds\":[],\"working_builds\":0}\n"
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/crew/threads/mesh-thread",
+    "request": {
+      "X-Agentpack-Browser": "1",
+      "X-Agentpack-Incarnation": "mesh-owner",
+      "X-Agentpack-User": "owner@example.com"
+    },
+    "input": "{\"rev\":1,\"title\":\"stale\"}",
+    "status": 409,
+    "body": "{\"error\":\"conflict\"}\n"
+  }
+]

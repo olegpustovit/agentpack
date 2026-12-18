@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,13 +24,23 @@ import (
 )
 
 func TestRustMCPPeerExecGoParity(t *testing.T) {
-	goNode, _, owner, local, peer := rustMeshPair(t, false)
+	const route = "/api/exec"
 	dir := t.TempDir()
+	captured := make(chan goPeerExchange, 1)
+	goNode, _, owner, local, peer := rustMeshPairObserved(t, false, func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+		if r.URL.Path != route || os.Getenv("AGENTPACK_RECORD_PARITY") == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		x := observeGoPeer(w, r, next)
+		x.Input = strings.ReplaceAll(x.Input, dir, "$CHECKOUT")
+		captured <- x
+	})
 	client := &http.Client{Timeout: time.Second}
 	t.Cleanup(client.CloseIdleConnections)
 	request := func(path string) *http.Request {
 		t.Helper()
-		data, err := json.Marshal(map[string]any{"cmd": "printf mesh-exec > proof; cat proof", "cwd": dir, "timeout_ms": 1000})
+		data, err := json.Marshal(map[string]any{"cmd": "printf mesh-exec > proof; /bin/cat proof", "cwd": dir, "timeout_ms": 1000})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -81,15 +92,28 @@ func TestRustMCPPeerExecGoParity(t *testing.T) {
 		}
 		if want == nil {
 			want = value
+			recordGoParity(t, "file.json", []string{string(data)})
 		} else if !reflect.DeepEqual(want, value) {
 			t.Fatalf("Go %+v, Rust %+v", want, value)
 		}
 	}
+	if os.Getenv("AGENTPACK_RECORD_PARITY") != "" {
+		select {
+		case exchange := <-captured:
+			recordGoParity(t, "peer.json", []goPeerExchange{exchange})
+		default:
+			t.Fatal("Go peer exchange was not observed")
+		}
+	}
+
 }
 
 func TestRustMCPPeerOAuthGoParity(t *testing.T) {
 	var renewed atomic.Int32
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var mu sync.Mutex
+	var provider, refresh []goPeerExchange
+	var lists []any
+	providerHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/token" {
 			if err := r.ParseForm(); err != nil || r.Form.Get("refresh_token") != "fixture-refresh" {
@@ -122,6 +146,29 @@ func TestRustMCPPeerOAuthGoParity(t *testing.T) {
 		default:
 			w.WriteHeader(202)
 		}
+	})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if os.Getenv("AGENTPACK_RECORD_PARITY") == "" {
+			providerHandler.ServeHTTP(w, r)
+			return
+		}
+		x := observeGoPeer(w, r, providerHandler)
+		if r.URL.Path == "/mcp" {
+			if r.Header.Get("Authorization") == "Bearer fixture-new-access" {
+				x.Request["Authorization"] = "new-access"
+			}
+			for _, data := range []*string{&x.Input, &x.Body} {
+				var rpc map[string]json.RawMessage
+				if json.Unmarshal([]byte(*data), &rpc) == nil && rpc["id"] != nil {
+					rpc["id"] = json.RawMessage(`"$RPC_ID"`)
+					normalized, _ := json.Marshal(rpc)
+					*data = string(normalized)
+				}
+			}
+		}
+		mu.Lock()
+		provider = append(provider, x)
+		mu.Unlock()
 	}))
 	t.Cleanup(upstream.Close)
 	const delegated = "delegated"
@@ -146,8 +193,28 @@ func TestRustMCPPeerOAuthGoParity(t *testing.T) {
 			must(err)
 		}
 	}
-	goNode, rustNode, _, base, _ := rustMeshPair(t, false, func(g *Gateway) {
+	goNode, rustNode, _, base, _ := rustMeshPairObserved(t, false, func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+		if !strings.HasSuffix(r.URL.Path, "/refresh") || os.Getenv("AGENTPACK_RECORD_PARITY") == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		x := observeGoPeer(w, r, next)
+		var response map[string]any
+		if json.Unmarshal([]byte(x.Body), &response) == nil {
+			response["connect_url"] = "$CONNECT"
+			if _, present := response["expires_at"]; present {
+				response["expires_at"] = "$EXPIRY"
+			}
+			body, _ := json.Marshal(response)
+			x.Body = string(body)
+		}
+		mu.Lock()
+		refresh = append(refresh, x)
+		mu.Unlock()
+	}, func(g *Gateway) {
 		seed(g)
+		_, err := g.store.DB.Exec("INSERT INTO registry_peers(node_id,mesh) VALUES ('go-node',1) ON CONFLICT(node_id) DO UPDATE SET mesh=1")
+		must(err)
 		owner := session.Actor{Kind: "browser", User: testBrowserEmail, Incarnation: "mesh-owner"}
 		directory := t.TempDir()
 		for _, id := range []string{delegated, takeover} {
@@ -190,6 +257,7 @@ func TestRustMCPPeerOAuthGoParity(t *testing.T) {
 		if res.StatusCode != 200 || !listed {
 			t.Fatalf("delegated server unavailable, status %d, renewals %d", res.StatusCode, renewed.Load())
 		}
+		lists = append(lists, map[string]any{"credential": id, "status": res.StatusCode, "listed": listed})
 	}
 	list(delegated)
 	list(delegated)
@@ -198,12 +266,14 @@ func TestRustMCPPeerOAuthGoParity(t *testing.T) {
 	if row.State.Generation != 2 || row.State.Renewer != "go-node" {
 		t.Fatalf("Go Main did not record the rotation")
 	}
+	delegatedResult := []any{row.State.Generation, row.State.Renewer}
 	list(takeover)
 	row, err = rustNode.loadMCPCredential(t.Context(), takeover)
 	must(err)
 	if row.State.Generation != 2 || row.State.Renewer != "rust-node" {
 		t.Fatal("Rust did not take over the overdue renewal")
 	}
+	takeoverResult := []any{row.State.Generation, row.State.Renewer}
 	row, err = goNode.loadMCPCredential(t.Context(), takeover)
 	must(err)
 	if row.State.Generation > 1 && row.State.Renewer != "rust-node" {
@@ -212,5 +282,12 @@ func TestRustMCPPeerOAuthGoParity(t *testing.T) {
 	if got := renewed.Load(); got != 2 {
 		t.Fatalf("expected one rotation per credential, got %d", got)
 	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	recordGoParity(t, "provider.json", provider)
+	recordGoParity(t, "peer.json", refresh)
+	recordGoParity(t, "lists.json", lists)
+	recordGoParity(t, "state.json", []any{delegatedResult, takeoverResult, row.State.Generation, renewed.Load()})
 
 }

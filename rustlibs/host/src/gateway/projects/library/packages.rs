@@ -87,6 +87,7 @@ pub(in crate::gateway) fn library_packages(
     _: &mut Request,
     _: &Call,
 ) -> Result<Reply, Failure> {
+    bootstrap::run(g.db, g.archive.home)?;
     super::super::json(list(g.db)?)
 }
 
@@ -96,7 +97,7 @@ pub(super) fn list(db: &mut Handle) -> Result<Vec<PackageRecord>, Failure> {
     let sql = b"SELECT digest,body FROM registry_objects WHERE json_type(body,'$.module') IS NOT NULL AND json_extract(body,'$.module') NOT GLOB 'library/*'
         UNION
         SELECT p.digest,p.body FROM registry_objects r,json_each(r.body,'$.package_ids') package
-        JOIN registry_objects p ON p.digest=package.value
+        LEFT JOIN registry_objects p ON p.digest=package.value
         WHERE json_type(r.body,'$.manifest') IS NOT NULL AND json_type(r.body,'$.saved_package') IS NULL
         AND NOT EXISTS(SELECT 1 FROM registry_tombstones t WHERE json_extract(t.body,'$.agentpack_id')=json_extract(r.body,'$.agentpack_id'))
         ORDER BY digest";
@@ -132,6 +133,14 @@ pub(in crate::gateway::projects) fn decode_lock(
     Ok(serde_json::from_slice::<Lock>(&data)
         .map_err(|_| INVALID)?
         .packages)
+}
+
+pub(super) fn store_cached(db: &mut Handle, pin: Value) -> Result<(), Failure> {
+    let mut pin: PackageRecord = serde_json::from_value(pin).map_err(|_| (400, "invalid package registry record"))?;
+    pin.schema = 1;
+    let body = json_string(&pin)?;
+    PackageRecord::decode(digest(&body), &body)?;
+    capture::store_object(db, body).map(|_| ())
 }
 
 pub(super) fn store_pin(

@@ -8,8 +8,10 @@ use std::{
 pub(super) const EVENT_LIMIT: usize = 16 << 20;
 const REPLY_LIMIT: usize = 32 << 20;
 
+pub(super) type Event = (String, Value, usize);
+
 pub(super) trait Events: Send {
-    fn next_event(&mut self) -> Result<Option<(String, Value)>, String>;
+    fn next_event(&mut self) -> Result<Option<Event>, String>;
 }
 
 pub(super) fn http_events(input: impl BufRead + Send + 'static) -> Box<dyn Events> {
@@ -19,7 +21,7 @@ pub(super) fn http_events(input: impl BufRead + Send + 'static) -> Box<dyn Event
 struct HttpEvents<R>(R);
 
 impl<R: BufRead + Send> Events for HttpEvents<R> {
-    fn next_event(&mut self) -> Result<Option<(String, Value)>, String> {
+    fn next_event(&mut self) -> Result<Option<Event>, String> {
         let mut line = Vec::new();
         let mut data = Vec::new();
         let mut kind = String::new();
@@ -45,7 +47,7 @@ impl<R: BufRead + Send> Events for HttpEvents<R> {
                         return Ok(None);
                     }
                     if let Ok(value) = serde_json::from_slice::<Value>(&data) {
-                        return Ok(Some((kind, value)));
+                        return Ok(Some((kind, value, data.len())));
                     }
                     data.clear();
                 }
@@ -317,7 +319,7 @@ impl Reply {
     }
 
     pub(super) fn collect(mut self, input: &mut dyn Events) -> Result<Value, String> {
-        while let Some((kind, data)) = input.next_event()? {
+        while let Some((kind, data, _)) = input.next_event()? {
             self.event(&kind, data, &mut Vec::new())?;
         }
         let reason = self.reason()?;
@@ -399,7 +401,7 @@ impl Stream {
 
     pub(super) fn prime(&mut self) -> Result<(), String> {
         while self.pending.is_empty() && !self.done {
-            if let Some((kind, data)) = self.events.next_event()? {
+            if let Some((kind, data, _)) = self.events.next_event()? {
                 self.reply.event(&kind, data, &mut self.pending)?;
             } else {
                 self.done = true;

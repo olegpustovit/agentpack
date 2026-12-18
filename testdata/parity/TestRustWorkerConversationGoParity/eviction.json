@@ -1,0 +1,102 @@
+[
+  {
+    "method": "GET",
+    "path": "/conversation",
+    "status": 200,
+    "headers": [],
+    "body": null,
+    "page": [
+      {
+        "kind": "notice",
+        "payload": {
+          "description": "sha256:c1fdc43ff3eb1e2de2f6012cab7c10fec30dea51062bd758ed831b779e907985"
+        },
+        "seq": 3,
+        "ts": 10
+      },
+      {
+        "kind": "notice",
+        "payload": {
+          "description": "sha256:c1fdc43ff3eb1e2de2f6012cab7c10fec30dea51062bd758ed831b779e907985"
+        },
+        "seq": 4,
+        "ts": 10
+      },
+      {
+        "kind": "notice",
+        "payload": {
+          "description": "sha256:c1fdc43ff3eb1e2de2f6012cab7c10fec30dea51062bd758ed831b779e907985"
+        },
+        "seq": 5,
+        "ts": 10
+      },
+      {
+        "kind": "notice",
+        "payload": {
+          "description": "sha256:c1fdc43ff3eb1e2de2f6012cab7c10fec30dea51062bd758ed831b779e907985"
+        },
+        "seq": 6,
+        "ts": 10
+      },
+      {
+        "kind": "agent_configuration",
+        "payload": {},
+        "seq": 7
+      }
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/conversation?since=1",
+    "status": 200,
+    "headers": [],
+    "body": null,
+    "page": [
+      {
+        "kind": "notice",
+        "payload": {
+          "description": "sha256:c1fdc43ff3eb1e2de2f6012cab7c10fec30dea51062bd758ed831b779e907985"
+        },
+        "seq": 2,
+        "ts": 10
+      },
+      {
+        "kind": "notice",
+        "payload": {
+          "description": "sha256:c1fdc43ff3eb1e2de2f6012cab7c10fec30dea51062bd758ed831b779e907985"
+        },
+        "seq": 3,
+        "ts": 10
+      },
+      {
+        "kind": "notice",
+        "payload": {
+          "description": "sha256:c1fdc43ff3eb1e2de2f6012cab7c10fec30dea51062bd758ed831b779e907985"
+        },
+        "seq": 4,
+        "ts": 10
+      },
+      {
+        "kind": "notice",
+        "payload": {
+          "description": "sha256:c1fdc43ff3eb1e2de2f6012cab7c10fec30dea51062bd758ed831b779e907985"
+        },
+        "seq": 5,
+        "ts": 10
+      },
+      {
+        "kind": "notice",
+        "payload": {
+          "description": "sha256:c1fdc43ff3eb1e2de2f6012cab7c10fec30dea51062bd758ed831b779e907985"
+        },
+        "seq": 6,
+        "ts": 10
+      },
+      {
+        "kind": "agent_configuration",
+        "payload": {},
+        "seq": 7
+      }
+    ]
+  }
+]

@@ -24,7 +24,7 @@ import (
 func TestRustNativeForkGoParity(t *testing.T) {
 	t.Setenv("AGENTPACK_TEST_ACP", "")
 	t.Setenv("AGENTPACK_IMPL_PM", "go")
-	project, lanes := startOpenCodeParity(t, `#!/bin/sh
+	const adapter = `#!/bin/sh
 if [ "$1" = --version ]; then echo 1.0.0; exit; fi
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
@@ -45,7 +45,8 @@ while IFS= read -r line; do
   esac
   printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
 done
-`)
+`
+	project, lanes := startOpenCodeParity(t, adapter)
 	// The Go fixture starts its worker directly. The Go launcher stages OpenCode beforehand.
 	target := harness.OpenCode
 	if _, _, err := packsync.NewService().SyncForLaunchOptions(t.Context(), project, packsync.SyncOptions{Mode: "default", Target: &target, WorkspaceRoot: project}); err != nil {
@@ -53,6 +54,9 @@ done
 	}
 	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{}}
 	t.Cleanup(client.CloseIdleConnections)
+	if goParityFixtureDir(t) != "" {
+		recordGoParity(t, "files.json", captureStagingReplayTree(t, project, "project", strings.NewReplacer(project, "$ROOT/project")))
+	}
 	const source = "session-11111111111111111111111111111111"
 	const fork = "session-22222222222222222222222222222222"
 	file := filepath.Join(project, "fork-calls")
@@ -91,7 +95,7 @@ done
 				t.Fatalf("source start returned %s", started.ID)
 			}
 			store := openCrewThreadStore(t, lane.home)
-			awaitNative := func(id, want string) {
+			awaitNative := func(id, want string) string {
 				t.Helper()
 				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 				defer cancel()
@@ -104,7 +108,7 @@ done
 					}
 					if got == want {
 						awaitFixtureFile(t, ctx, filepath.Join(lane.home, "network", "sessions", id, "worker.json"))
-						return
+						return got
 					}
 					select {
 					case <-ctx.Done():
@@ -158,9 +162,13 @@ done
 			if started := post("/api/sessions/"+source+"/fork", fmt.Sprintf(`{"id":%q}`, fork)); started.ID != fork {
 				t.Fatalf("fork start returned %s", started.ID)
 			}
-			awaitNative(fork, "fixture-native-child")
-			if calls, err := os.ReadFile(file); err != nil || string(calls) != "fork\nload\n" {
+			native := awaitNative(fork, "fixture-native-child")
+			calls, err := os.ReadFile(file)
+			if err != nil || string(calls) != "fork\nload\n" {
 				t.Fatalf("%s native calls %q: %v", filepath.Base(lane.home), calls, err)
+			}
+			if lane.home == lanes[0].home && goParityFixtureDir(t) != "" {
+				recordGoParity(t, "fork.json", []any{map[string]any{"adapter": adapter, "source": source, "fork": fork, "native": native, "calls": string(calls)}})
 			}
 			if err := os.Remove(file); err != nil {
 				t.Fatal(err)

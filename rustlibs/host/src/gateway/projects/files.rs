@@ -11,7 +11,6 @@ const PATH_ERROR: Failure = (400, "folder path must be absolute");
 const UNKNOWN_FOLDER: Failure = (400, "choose a recent folder from this node");
 const READ_ERROR: Failure = (500, "Couldn't read folders.");
 const TIMEOUT: Failure = (504, "Folder read timed out.");
-const READ_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_BYTES: usize = 512 << 10;
 const MAX_PATHS: usize = 2000;
 
@@ -21,43 +20,45 @@ struct TrackedFiles {
     truncated: bool,
 }
 
-pub(in crate::gateway) fn tracked_files(
-    g: &mut Gateway,
-    _: &mut Request,
-    call: &Call,
-) -> Result<Reply, Failure> {
-    let result = (|| {
-        let raw = call.arg("directory").unwrap_or_default();
-        let path = Path::new(raw);
-        if !path.is_absolute()
-            || raw.contains('\0')
-            || path.components().any(|part| part == Component::ParentDir)
+pub(in crate::gateway) fn tracked_files(g: &mut Gateway, request: Request, call: &Call) {
+    let raw = call.arg("directory").unwrap_or_default();
+    let path = Path::new(raw);
+    if !path.is_absolute()
+        || raw.contains('\0')
+        || path.components().any(|part| part == Component::ParentDir)
+    {
+        record_failure(g, PATH_ERROR.1);
+        return call.finish(request, Err(PATH_ERROR));
+    }
+    let directory: PathBuf = path.components().collect();
+    let can_browse = matches!(
+        call.caller,
+        Caller::Browser
+            | Caller::Peer {
+                forwarded: true,
+                account: true
+            }
+    );
+    let crew_account = account(g.db, call)
+        .ok()
+        .filter(|actor| actor.owner && !actor.incarnation.is_empty())
+        .map(|actor| actor.incarnation);
+    sessions::folders::project_files(g, request, call, move |db, home, deadline| {
+        if !(can_browse && directory.is_dir())
+            && !recent_directory(db, &directory)?
+            && !crew_workspace(db, home, &directory, crew_account.as_deref())?
         {
-            return Err(PATH_ERROR);
-        }
-        let directory: PathBuf = path.components().collect();
-        let can_browse = call.caller == Caller::Browser
-            || call
-                .peer
-                .as_ref()
-                .is_some_and(|peer| peer.browser && !peer.email.is_empty());
-        if if can_browse {
-            !directory.is_dir()
-        } else {
-            !recent_directory(g.db, &directory)?
-        } {
             return Err(UNKNOWN_FOLDER);
         }
-        json(list(&directory)?)
-    })();
-    if let Err((_, message)) = result {
-        record_failure(g, message);
-    }
-    result
+        serde_json::to_value(list(&directory, deadline)?).map_err(|_| UNAVAILABLE)
+    });
 }
 
-fn list(directory: &Path) -> Result<TrackedFiles, Failure> {
-    let mut child = match Command::new("git")
+fn list(directory: &Path, deadline: std::time::Instant) -> Result<TrackedFiles, Failure> {
+    let Some(git) = worktrees::git::which("git") else {
+        return Ok(TrackedFiles::default());
+    };
+    let mut child = match Command::new(git)
         .current_dir(directory)
         .args([
             "-c",
@@ -101,18 +102,19 @@ fn list(directory: &Path) -> Result<TrackedFiles, Failure> {
         let _ = child.wait();
         return Err(READ_ERROR);
     }
-    let bytes = match receive.recv_timeout(READ_TIMEOUT) {
-        Ok(Ok(bytes)) => bytes,
-        result => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(if matches!(result, Err(mpsc::RecvTimeoutError::Timeout)) {
-                TIMEOUT
-            } else {
-                READ_ERROR
-            });
-        }
-    };
+    let bytes =
+        match receive.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+            Ok(Ok(bytes)) => bytes,
+            result => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(if matches!(result, Err(mpsc::RecvTimeoutError::Timeout)) {
+                    TIMEOUT
+                } else {
+                    READ_ERROR
+                });
+            }
+        };
     let mut result = TrackedFiles {
         truncated: bytes.len() > MAX_BYTES,
         ..Default::default()
@@ -120,7 +122,6 @@ fn list(directory: &Path) -> Result<TrackedFiles, Failure> {
     if result.truncated {
         let _ = child.kill();
     }
-    let deadline = std::time::Instant::now() + READ_TIMEOUT;
     loop {
         if let Some(status) = child.try_wait().map_err(|_| READ_ERROR)? {
             if !result.truncated && !status.success() {

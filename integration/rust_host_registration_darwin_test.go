@@ -1,8 +1,10 @@
 package integration
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"os"
 	"os/exec"
@@ -40,7 +42,7 @@ func TestRustGatewayLaunchAgentGoParity(t *testing.T) {
 	}
 	const label = "space.microapps.agentpack.gateway"
 	const desktopLabel = "space.microapps.agentpack.desktop.gateway"
-	if err := os.WriteFile(filepath.Join(base, "launchctl"), []byte(`#!/bin/sh
+	const managerScript = `#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE_LAUNCHD/calls" || exit 1
 start() {
     "$FAKE_EXEC" service run </dev/null >> "$FAKE_LAUNCHD/gateway.log" 2>&1 &
@@ -64,13 +66,15 @@ case "$1:$2" in
         start ;;
     *) exit 2 ;;
 esac
-`), 0700); err != nil {
+`
+	if err := os.WriteFile(filepath.Join(base, "launchctl"), []byte(managerScript), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", base+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
 	t.Setenv("AGENTPACK_VAULT_PROVISION_FILE", "")
+	t.Setenv("AGENTPACK_TEST_ALLOW_DETACHED_GATEWAY", "1")
 	domain := fmt.Sprintf("gui/%d", os.Getuid())
 	target := domain + "/" + label
 	var goDefinition map[string]any
@@ -81,7 +85,7 @@ esac
 			home := filepath.Join(root, ".local", "share", "agentpack")
 			plist := filepath.Join(root, "Library", "LaunchAgents", label+".plist")
 			t.Setenv("HOME", root)
-			t.Setenv("XDG_DATA_HOME", "")
+			t.Setenv("XDG_DATA_HOME", filepath.Join(root, ".local", "share"))
 			t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
 			t.Setenv("AGENTPACK_HOME", home)
 			t.Setenv("FAKE_LAUNCHD", root)
@@ -255,6 +259,23 @@ esac
 			}
 			if impl.name == "go" {
 				goCalls = mutations
+				if goParityFixtureDir(t) != "" {
+					xmlText := func(text string) string {
+						var escaped bytes.Buffer
+						if err := xml.EscapeText(&escaped, []byte(text)); err != nil {
+							t.Fatal(err)
+						}
+						return escaped.String()
+					}
+					normalize := strings.NewReplacer(xmlText(program), "$PROGRAM", xmlText(home), "$HOME")
+					recordGoParity(t, "launchd.json", []any{map[string]any{"script": managerScript,
+						"plist": normalize.Replace(string(definition)), "definition": goDefinition}})
+					calls := make([]string, len(mutations))
+					for i, call := range mutations {
+						calls[i] = strings.ReplaceAll(call, domain, "$DOMAIN")
+					}
+					recordGoParity(t, "calls.json", calls)
+				}
 			} else if !reflect.DeepEqual(goCalls, mutations) {
 				t.Fatalf("launchctl mutations differ from Go: got %q, want %q", mutations, goCalls)
 			}

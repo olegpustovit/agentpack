@@ -655,3 +655,7 @@ fn go_main() {
         None
     );
 }
+
+#[cfg(all(test, unix))]
+#[path = "../../tests/parity_replay/gateway_logs.rs"]
+mod gateway_logs;

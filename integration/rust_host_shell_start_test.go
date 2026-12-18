@@ -32,7 +32,8 @@ func TestRustShellStartGoParity(t *testing.T) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	check(err)
 	shell := filepath.Join(root, "shell")
-	check(os.WriteFile(shell, []byte("#!/bin/sh\n[ \"$1\" = -l ] || exit 1\nexec /bin/sh -i\n"), 0700))
+	const script = "#!/bin/sh\n[ \"$1\" = -l ] || exit 1\nexec /bin/sh -i\n"
+	check(os.WriteFile(shell, []byte(script), 0700))
 	t.Setenv("SHELL", shell)
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
@@ -54,11 +55,28 @@ func TestRustShellStartGoParity(t *testing.T) {
 	}))
 	_, err = store.DB.Exec("INSERT INTO node_settings(node_id,key,value) VALUES(?,'sharing','{\"enabled\":false}')", node)
 	check(err)
+	recording := goParityFixtureDir(t) != ""
+	var seed []string
+	if recording {
+		seed = goParitySeedRows(t, store.DB, "sessions", "id,node_id,directory,folder_id,harness,mode,transport,started_by")
+		seed[0] = strings.NewReplacer("'"+root+"'", "'$WORKSPACE'", "'"+identity+"'", "'$FOLDER'").Replace(seed[0])
+		seed = append(seed, goParitySeedRows(t, store.DB, "node_settings", "node_id,key,value")...)
+	}
 	check(store.Close())
 	goRecord, rustRecord := startCrewThreadParity(t, root, goHome, rustHome, host, library)
 	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{}}
 	t.Cleanup(client.CloseIdleConnections)
+	type shellRun struct {
+		Start    goParityHTTP      `json:"start"`
+		Related  *goParityHTTP     `json:"related,omitempty"`
+		Input    goParityHTTP      `json:"input"`
+		Fields   map[string]string `json:"fields"`
+		Attached string            `json:"attached"`
+	}
+	var denials []goParityHTTP
+	var runs []shellRun
 	for i, record := range []network.NodeRecord{goRecord, rustRecord} {
+		var last goParityHTTP
 		gatewayHome := []string{goHome, rustHome}[i]
 		call := func(method, path, body, cookie string, want int) string {
 			t.Helper()
@@ -74,6 +92,15 @@ func TestRustShellStartGoParity(t *testing.T) {
 			check(err)
 			if res.StatusCode != want {
 				t.Fatalf("%s %s %s: %d %s, want %d", record.Address, method, path, res.StatusCode, data, want)
+			}
+			if recording && i == 0 {
+				last = goParityHTTP{Method: method, Path: path, Input: body, Status: res.StatusCode,
+					Request: map[string]string{"Origin": "$ORIGIN", "Cookie": "agentpack_session=" + cookie},
+					Headers: []string{res.Header.Get("Content-Type")}}
+				if res.StatusCode >= 400 {
+					last.Body = []string{string(data)}
+					denials = append(denials, last)
+				}
 			}
 			return string(data)
 		}
@@ -96,8 +123,18 @@ func TestRustShellStartGoParity(t *testing.T) {
 			if info.ID == "" || info.Directory != spec.dir || info.Transport != "shell" || info.Harness != "shell" || info.ParentID != spec.parent || info.StartedBy == nil || info.StartedBy.User != owner.User {
 				t.Fatalf("%s shell start returned %s", record.Address, body)
 			}
+			run := shellRun{Start: last}
+			if recording && i == 0 {
+				dir := "$WORKSPACE"
+				if info.Directory == home {
+					dir = "$HOME"
+				}
+				run.Fields = map[string]string{"directory": dir, "transport": info.Transport, "harness": info.Harness, "parent_id": info.ParentID, "user": info.StartedBy.User}
+			}
 			if spec.parent != "" {
 				related := call("GET", path+"/"+spec.parent+"/shells", "", "owner", 200)
+				step := last
+				run.Related = &step
 				if !strings.Contains(related, info.ID) {
 					t.Fatalf("shell missing from the chat: %s", related)
 				}
@@ -127,6 +164,13 @@ func TestRustShellStartGoParity(t *testing.T) {
 			call("POST", path+"/"+info.ID+"/input", "exit\n", "owner", 200)
 			check(conn.Close())
 			waitWorkerGone(t, gatewayHome, info.ID)
+			if recording && i == 0 {
+				last.Path = strings.ReplaceAll(last.Path, info.ID, "$SESSION")
+				run.Input = last
+				run.Attached = attached.Type
+				runs = append(runs, run)
+			}
 		}
 	}
+	recordGoParity(t, "shell.json", map[string]any{"sql": seed, "node": node, "script": script, "denials": denials, "runs": runs})
 }

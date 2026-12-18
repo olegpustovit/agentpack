@@ -1,0 +1,65 @@
+[
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer $TOOLS_TOKEN",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"tell_agent\",\"arguments\":{\"agent\":\"@ςketch\",\"text\":\"Check this\"}}}",
+    "status": 200,
+    "headers": [],
+    "body": [
+      "{\"error\":true,\"text\":\"ask the person to name @Σketch in their own message in this chat before using tell_agent\"}"
+    ],
+    "before_sql": "INSERT INTO conversation_events(session_id,seq,body) VALUES ('session-tell',1,'{\"seq\":1,\"kind\":\"prompt\",\"payload\":{\"from\":{\"name\":\"someone else\"},\"mentions\":[{\"id\":\"lead\"}]}}')"
+  },
+  {
+    "method": "POST",
+    "path": "/api/sessions/session-tell/conversation/prompt",
+    "request": {
+      "Content-Type": "application/json",
+      "Cookie": "agentpack_session=owner",
+      "Idempotency-Key": "owner-fixture-queue",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"text\":\"(@Shadow) and @Shadow_2 are ignored. Please tell @ςketch to check this.\"}",
+    "status": 200,
+    "headers": [],
+    "body": [
+      "{\"accepted\":true,\"queued\":\"owner-fixture-queue\"}\n"
+    ],
+    "before_sql": "UPDATE sessions SET conversation_state='starting' WHERE id='session-tell'"
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer $TOOLS_TOKEN",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"tell_agent\",\"arguments\":{\"agent\":\"@ςketch\",\"text\":\"Check this\"}}}",
+    "status": 200,
+    "headers": [],
+    "body": [
+      "{\"error\":false,\"text\":{\"agent\":\"Σketch\",\"link\":\"/agents/t/tell\",\"seq\":1,\"status\":\"posted\",\"thread_id\":\"tell\"}}"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer $TOOLS_TOKEN",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"tell_agent\",\"arguments\":{\"agent\":\"@ςketch\",\"text\":\"Check this\"}}}",
+    "status": 200,
+    "headers": [],
+    "body": [
+      "{\"error\":false,\"text\":{\"agent\":\"Σketch\",\"link\":\"/agents/t/tell\",\"seq\":1,\"status\":\"posted\",\"thread_id\":\"tell\"}}"
+    ]
+  }
+]

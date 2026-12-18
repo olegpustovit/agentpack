@@ -9,6 +9,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 mod vault;
 mod worker;
 pub(in crate::gateway) use vault::environment;
+pub(in crate::gateway) use worker::reap_apps;
 
 const UNAVAILABLE_APP: Failure = (404, "Project apps unavailable");
 const CREDENTIAL_NEEDED: Failure = (
@@ -124,10 +125,18 @@ fn app_host(g: &mut Gateway, request: &Request, call: &Call) -> String {
         .ok()
         .flatten()
         .unwrap_or_default();
-    if call.peer.is_none()
-        && (host.is_empty() || host == g.host || host == "localhost")
-        && !request.secure
-    {
+    let local = host.is_empty()
+        || url::Url::parse(&format!("http://{host}"))
+            .ok()
+            .and_then(|url| {
+                Some(match url.host()? {
+                    url::Host::Domain(domain) => domain == "localhost",
+                    url::Host::Ipv4(ip) => ip.is_loopback(),
+                    url::Host::Ipv6(ip) => ip.is_loopback(),
+                })
+            })
+            .unwrap_or(false);
+    if call.peer.is_none() && local {
         return "localhost".into();
     }
     let Some(ip) = g
@@ -162,8 +171,13 @@ fn list(
     project: &AppProject,
     node: &str,
     actor: &lifecycle::LocalAccount,
+    offline: bool,
 ) -> Result<Reply, Failure> {
-    let (source, config) = project.config(g.db)?;
+    let (source, config) = if offline {
+        ("snapshot", apps_config::stored_config(g.db, &project.key)?)
+    } else {
+        project.config(g.db)?
+    };
     let mut apps = BTreeMap::new();
     for (name, spec) in &config.apps {
         let mut row = serde_json::to_value(spec).map_err(|_| UNAVAILABLE)?;
@@ -171,10 +185,19 @@ fn list(
         row["instances"] = json!([]);
         apps.insert(name.clone(), row);
     }
-    let host = app_host(g, request, call);
-    for instance in instances(g.db, &project.key, node, &actor.incarnation)? {
+    let host = if offline {
+        String::new()
+    } else {
+        app_host(g, request, call)
+    };
+    for mut instance in instances(g.db, &project.key, node, &actor.incarnation)? {
+        if offline {
+            instance.run_id.clear();
+        }
         let mut copy = instance_view(&instance, &host)?;
-        let branch = checkout::git(&instance.directory, &["rev-parse", "--abbrev-ref", "HEAD"])
+        let branch = (!offline)
+            .then(|| checkout::git(&instance.directory, &["rev-parse", "--abbrev-ref", "HEAD"]))
+            .flatten()
             .filter(|s| !matches!(s.trim(), "" | "HEAD"));
         copy["branch"] = json!(branch
             .as_deref()
@@ -213,6 +236,45 @@ fn list(
     super::json(
         json!({"project_key":project.key,"source":source,"apps":apps.into_values().collect::<Vec<_>>(),"env":env}),
     )
+}
+
+pub(in crate::gateway) fn offline_apps(
+    g: &mut Gateway,
+    request: &Request,
+    call: &Call,
+    node: &str,
+) -> Option<Reply> {
+    if request.method() != &Method::Get
+        || call.route.pattern != "GET /api/projects/apps"
+        || matches!(call.caller, Caller::Mcp)
+        || mesh::enrolled(g.db, node) != Ok(true)
+    {
+        return None;
+    }
+    let result = (|| {
+        let actor = owner(g, call)?;
+        let directory = call
+            .arg("directory")
+            .filter(|dir| !dir.is_empty())
+            .ok_or(UNAVAILABLE_APP)?;
+        let key = scalar(g.db, b"SELECT project_key FROM app_instances WHERE node_id=?1 AND directory=?2 AND account_id=?3 UNION ALL SELECT project_key FROM (SELECT project_key FROM sessions WHERE node_id=?1 AND directory=?2 AND project_key<>'' ORDER BY last_used DESC LIMIT 1) LIMIT 1", &[&text_param(node), &text_param(directory), &text_param(&actor.incarnation)])?.filter(|key| !key.is_empty()).ok_or(UNAVAILABLE_APP)?;
+        let project = AppProject {
+            key,
+            checkout: directory.into(),
+            ..Default::default()
+        };
+        list(g, request, call, &project, node, &actor, true)
+            .map(|reply| add(reply, "Cache-Control", "no-store"))
+    })();
+    match result {
+        Ok(reply) => Some(reply),
+        Err((status, message)) => {
+            if status >= 500 {
+                record_failure(g, message);
+            }
+            None
+        }
+    }
 }
 
 fn failure(g: &Gateway, status: u16, message: &str) -> Result<Reply, Failure> {
@@ -338,7 +400,14 @@ fn handle(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, 
         if stop {
             return worker::stop_route(g, &instance);
         }
-        return super::json(instance_view(&instance, &app_host(g, request, call))?);
+        let mut result = instance_view(&instance, &app_host(g, request, call))?;
+        if instance.state == "failed" {
+            let ports = worker::listening_ports(g.archive.home, &instance.run_id);
+            if !ports.is_empty() {
+                result["listening_ports"] = json!(ports);
+            }
+        }
+        return super::json(result);
     }
     let project = AppProject::resolve(&input.directory, &node)?;
     let restricted = matches!(call.caller, Caller::Mcp)
@@ -346,15 +415,16 @@ fn handle(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, 
             .peer
             .as_ref()
             .is_some_and(|peer| !peer.browser || !peer.agent.is_empty());
-    if restricted
-        && !recent_directory(g.db, &project.checkout)?
-        && !recent_directory(g.db, Path::new(&input.directory))?
-    {
+    if restricted && !known_app_checkout(g, call, &project.checkout, &input.directory)? {
         return Err((404, "Checkout is not known on this machine"));
     }
+    pack::promote::origin(g.db, g.archive.home, &project.checkout, &node, &project.key)
+        .map_err(|_| (409, "Cannot update project identity"))?;
     if name.is_empty() {
-        return list(g, request, call, &project, &node, &actor);
+        return list(g, request, call, &project, &node, &actor, false);
     }
+    // Instance operations do not require a current manifest, while configuration and starts do.
+    project.config(g.db)?;
     if call.route.pattern.ends_with("/start") {
         return worker::start(g, request, call, &project, &node, &actor, &name, &input);
     }
@@ -382,6 +452,7 @@ fn handle(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, 
                 config.env.remove(&name);
             }
         })?;
+        config_changed(g, &project);
         let Some(entry) = entry else {
             return super::json(
                 json!({"name":name,"secret":false,"optional":false,"bound":false,"removed":true}),
@@ -415,7 +486,73 @@ fn handle(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, 
             config.apps.remove(&name);
         }
     })?;
+    config_changed(g, &project);
     super::json(json!({"name":name,"saved":spec.is_some()}))
+}
+
+fn known_app_checkout(
+    g: &mut Gateway,
+    call: &Call,
+    checkout: &Path,
+    directory: &str,
+) -> Result<bool, Failure> {
+    if let Some(chat) = call
+        .actor
+        .as_ref()
+        .map(|actor| actor.chat.as_str())
+        .filter(|chat| !chat.is_empty())
+    {
+        if let Some(row) = saved_sessions::lookup(g.db, chat, false, "")? {
+            if let Ok(from) = super::checkout::canonical(Path::new(&row.directory)) {
+                if from == checkout
+                    || super::checkout::definition(&from).0 == Some(checkout)
+                    || super::checkout::common_dir(&from)
+                        .is_some_and(|common| super::checkout::common_dir(checkout) == Some(common))
+                {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    if recent_directory(g.db, checkout)? || recent_directory(g.db, Path::new(directory))? {
+        return Ok(true);
+    }
+    let candidates = worktrees::trusted_workspaces(g.db, g.archive.home);
+    let path = checkout.to_string_lossy();
+    for root in candidates {
+        if worktrees::git::inside_worktrees(&root, &path) {
+            if let Ok(link) = worktrees::git::worktree_main(&root, &path) {
+                if sessions::known_directory(g.db, &link.main) {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    let mut recent = Vec::new();
+    bound_rows(g.db, DB_PREPARE, b"SELECT DISTINCT directory FROM (SELECT directory FROM sessions WHERE node_id=(SELECT node_id FROM local_node WHERE id=1) AND hidden=0 AND transport<>'shell' AND directory<>'' ORDER BY last_used DESC LIMIT 100)", &[], 1, |row| {
+        recent.push(db_string(row)?);
+        Ok(())
+    }).map_err(|_| UNAVAILABLE)?;
+    for directory in recent {
+        let path = Path::new(&directory);
+        if path.starts_with(checkout)
+            && super::checkout::definition(path).0 == Some(checkout)
+            && recent_directory(g.db, path)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn config_changed(g: &Gateway, project: &AppProject) {
+    if project.manifest.is_some() {
+        g.events.emit(events::Message {
+            topic: "state".into(),
+            node: String::new(),
+            tables: Some(vec!["project_app_configs".into()]),
+        });
+    }
 }
 
 pub(in crate::gateway) fn stop_in(g: &mut Gateway, directory: &Path) -> Result<(), Failure> {
@@ -428,10 +565,7 @@ pub(in crate::gateway) fn stop_in(g: &mut Gateway, directory: &Path) -> Result<(
         Ok(())
     })
     .map_err(|_| UNAVAILABLE)?;
-    for run in list
-        .iter()
-        .filter(|run| run.directory == directory)
-    {
+    for run in list.iter().filter(|run| run.directory == directory) {
         worker::stop(g, run)?;
     }
     Ok(())

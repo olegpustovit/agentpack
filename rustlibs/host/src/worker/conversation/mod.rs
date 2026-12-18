@@ -131,25 +131,18 @@ pub(super) fn run(
             crate::gateway::lifecycle::open_lock(&endpoint.dir.join("prompt.lock"), true)?;
         handoff.lock()?;
         let mut log = Log::open(db, &endpoint.id, field(&launch.session, "harness"))?;
-        let mut replay = Vec::new();
-        if matches!(fixture.as_str(), "1" | "2") {
-            for line in fs::read_to_string(
-                std::env::var_os("AGENTPACK_TEST_ACP_FIXTURE").ok_or("missing fixture")?,
-            )?
-            .lines()
-            {
-                if !line.trim().is_empty() {
-                    replay.push(serde_json::from_str::<Value>(line)?);
-                }
-            }
-            if fixture == "1" && log.seq == 0 {
-                for e in &replay {
-                    log.record(
-                        field(e, "kind"),
-                        e["payload"].clone(),
-                        e["ts"].as_i64().unwrap_or_default(),
-                    )?;
-                }
+        let replay = if matches!(fixture.as_str(), "1" | "2") {
+            replay_fixture()?
+        } else {
+            Vec::new()
+        };
+        if fixture == "1" && log.seq == 0 {
+            for e in &replay {
+                log.record(
+                    field(e, "kind"),
+                    e["payload"].clone(),
+                    e["ts"].as_i64().unwrap_or_default(),
+                )?;
             }
         }
         if fixture == "1" {
@@ -245,6 +238,15 @@ pub(super) fn run(
     result?;
     Ok(0)
 }
+fn replay_fixture() -> Result<Vec<Value>> {
+    let path = std::env::var_os("AGENTPACK_TEST_ACP_FIXTURE").ok_or("missing fixture")?;
+    fs::read_to_string(path)?
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).map_err(Into::into))
+        .collect()
+}
+
 fn same_actor(owner: &Value, actor: &Value) -> bool {
     if actor["kind"] == "local"
         && actor["account"] == true
@@ -506,6 +508,9 @@ impl Chat<'_> {
         self.reply_steer(false);
         for (_, (req, _, _)) in std::mem::take(&mut self.config) {
             fail(req, 409, "could not set config");
+        }
+        if self.fixture == "2" {
+            self.replay = replay_fixture()?;
         }
         let env = prepare_agent(self.launch, self.endpoint, self.home, &self.fixture)?;
         self.start(env, true)

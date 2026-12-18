@@ -1,0 +1,14 @@
+[
+  {
+    "go": [
+      2,
+      "test",
+      "go:test"
+    ],
+    "rust": [
+      2,
+      "test",
+      "rust:test"
+    ]
+  }
+]

@@ -1,12 +1,16 @@
+mod diagnostics;
+mod legacy_auth;
 mod reply;
 mod request;
 mod upstream;
 
-use reply::{Reply, Stream};
+use diagnostics::Diagnostics;
+use reply::{Event, Events, Reply, Stream};
 use serde_json::{Value, json};
 use std::{
     env,
     io::Read,
+    path::Path,
     process::Command,
     sync::{
         Arc,
@@ -24,7 +28,6 @@ const REQUEST_LIMIT: u64 = 32 << 20;
 pub(super) struct Proxy {
     url: String,
     token: String,
-    server: Arc<Server>,
     stopped: Arc<AtomicBool>,
     accept: Option<JoinHandle<()>>,
 }
@@ -36,20 +39,19 @@ struct State {
     stopped: Arc<AtomicBool>,
     counter: AtomicU64,
     active: AtomicUsize,
+    diagnostics: Arc<Diagnostics>,
 }
 
 impl Proxy {
-    pub(super) fn start() -> Result<Self, String> {
+    pub(super) fn start(project: &Path) -> Result<Self, String> {
         let upstream = upstream::Upstream::load()?;
         let port = env::var("AGENTPACK_PROXY_PORT")
             .ok()
             .and_then(|port| port.trim().parse::<i32>().ok())
             .unwrap_or_default();
         let port = u16::try_from(port).map_err(|_| "invalid Claude proxy port")?;
-        let server = Arc::new(
-            Server::http((std::net::Ipv4Addr::LOCALHOST, port))
-                .map_err(|error| format!("bind Claude proxy: {error}"))?,
-        );
+        let server = Server::http((std::net::Ipv4Addr::LOCALHOST, port))
+            .map_err(|error| format!("bind Claude proxy: {error}"))?;
         let addr = server
             .server_addr()
             .to_ip()
@@ -61,6 +63,8 @@ impl Proxy {
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
         let token = format!("agentpack-proxy-{token_hex}");
+        let diagnostics = Arc::new(Diagnostics::open(project)?);
+        diagnostics.event("proxy_start", upstream.start_fields(addr));
         let stopped = Arc::new(AtomicBool::new(false));
         let state = Arc::new(State {
             upstream,
@@ -69,13 +73,13 @@ impl Proxy {
             stopped: stopped.clone(),
             counter: AtomicU64::new(0),
             active: AtomicUsize::new(0),
+            diagnostics,
         });
-        let listener = server.clone();
         let accept = thread::Builder::new()
             .name("claude-proxy".into())
             .spawn(move || {
                 while !state.stopped.load(Ordering::Acquire) {
-                    match listener.recv_timeout(Duration::from_millis(100)) {
+                    match server.recv_timeout(Duration::from_millis(100)) {
                         Ok(Some(request)) => {
                             if state.active.fetch_add(1, Ordering::AcqRel) >= MAX_IN_FLIGHT {
                                 state.active.fetch_sub(1, Ordering::Release);
@@ -97,12 +101,12 @@ impl Proxy {
                         }
                     }
                 }
+                state.diagnostics.event("proxy_stop", json!({"reason":"accept_loop_exit"}));
             })
             .map_err(|error| format!("start Claude proxy: {error}"))?;
         Ok(Self {
             url: format!("http://{addr}"),
             token,
-            server,
             stopped,
             accept: Some(accept),
         })
@@ -133,7 +137,6 @@ impl Proxy {
 impl Drop for Proxy {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::Release);
-        self.server.unblock();
         if let Some(accept) = self.accept.take() {
             let _ = accept.join();
         }
@@ -157,6 +160,7 @@ impl State {
             }
             _ => (),
         }
+        let request_id = self.counter.fetch_add(1, Ordering::Relaxed) + 1;
         let auth = header(&request, "Authorization")
             .strip_prefix("Bearer ")
             .unwrap_or_default();
@@ -167,6 +171,13 @@ impl State {
                     .ct_eq(self.token.as_bytes()),
             )
         {
+            let path = match path {
+                "/v1/models" => "/v1/models",
+                "/v1/messages" => "/v1/messages",
+                "/v1/messages/count_tokens" => "/v1/messages/count_tokens",
+                _ => "<unknown>",
+            };
+            self.diagnostics.event("request_rejected", json!({"request_id":request_id,"path":path,"reason":"invalid_proxy_token"}));
             record_failure();
             return respond(
                 request,
@@ -201,7 +212,7 @@ impl State {
                 json!({"input_tokens":request::count_tokens(&body)}),
             );
         }
-        let message = self.message(&body, &session);
+        let message = self.message(&body, &session, request_id);
         match message {
             Ok(Message::Full(message)) => respond(request, 200, message),
             Ok(Message::Streaming(stream)) => {
@@ -222,10 +233,20 @@ impl State {
         }
     }
 
-    fn message(&self, body: &Value, session: &str) -> Result<Message, String> {
+    fn message(&self, body: &Value, session: &str, request_id: u64) -> Result<Message, String> {
         let payload = self.models.translate(body, session)?;
-        let mut events = self.upstream.events(&payload, session)?;
-        let id = self.counter.fetch_add(1, Ordering::Relaxed);
+        self.diagnostics.event("upstream_request", json!({
+            "request_id":request_id,
+            "requested_model":request::diagnostic_model(request::text(&body["model"])),
+            "upstream_model":request::diagnostic_model(request::text(&payload["model"])),
+            "service_tier":request::text(&payload["service_tier"]),
+            "transport":self.upstream.transport(),
+        }));
+        let (events, completion) = self.upstream.events(&payload, session, &self.diagnostics, request_id)?;
+        let mut events = TracedEvents {
+            events, completion, request_id, bytes: 0, diagnostics: self.diagnostics.clone(),
+        };
+        let id = self.counter.fetch_add(1, Ordering::Relaxed) + 1;
         let time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -237,12 +258,32 @@ impl State {
             streaming,
         );
         if streaming {
-            let mut stream = Stream::new(reply, events);
+            let mut stream = Stream::new(reply, Box::new(events));
             stream.prime()?;
             Ok(Message::Streaming(stream))
         } else {
-            reply.collect(events.as_mut()).map(Message::Full)
+            reply.collect(&mut events).map(Message::Full)
         }
+    }
+}
+
+struct TracedEvents {
+    events: Box<dyn Events>,
+    completion: &'static str,
+    request_id: u64,
+    bytes: usize,
+    diagnostics: Arc<Diagnostics>,
+}
+
+impl Events for TracedEvents {
+    fn next_event(&mut self) -> Result<Option<Event>, String> {
+        let event = self.events.next_event()?;
+        if let Some((_, _, size)) = &event {
+            self.bytes += size;
+        } else {
+            self.diagnostics.event(self.completion, json!({"request_id":self.request_id,"bytes":self.bytes}));
+        }
+        Ok(event)
     }
 }
 

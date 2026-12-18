@@ -64,12 +64,31 @@ func TestRustGatewayHeadersGoParity(t *testing.T) {
 		}
 		return out
 	}
+	var observations []goParityHTTP
 	compare := func(method, path, token, match string, code int) response {
 		t.Helper()
 		want, got := call(goURL, method, path, token, match), call(rustURL, method, path, token, match)
 		if want.code != code || got != want {
 			t.Errorf("%s %s expected %d\nGo   %+v\nRust %+v", method, path, code, want, got)
 		}
+		headers := map[string]string{"Origin": "$ORIGIN"}
+		if token == "chat" {
+			headers["Authorization"] = "Bearer session-invalid.test"
+		} else if token != "" {
+			headers["Cookie"] = "agentpack_session=" + token
+		}
+		if match != "" {
+			headers["If-None-Match"] = match
+		}
+		body := []string{want.body}
+		if path == "/api/config" || path == "/api/status" {
+			body = nil
+		}
+		observations = append(observations, goParityHTTP{
+			Method: method, Path: path, Request: headers, Status: want.code,
+			Headers: []string{want.csp, want.nosniff, want.referrer, want.cache, want.media, want.vary, want.etag, want.allow},
+			Body:    body,
+		})
 		return got
 	}
 	compare("POST", "/", "", "", 405)
@@ -93,6 +112,7 @@ func TestRustGatewayHeadersGoParity(t *testing.T) {
 		compare("GET", path, "owner", "\"stale\", W/"+result.etag, 304)
 		compare("HEAD", path, "owner", result.etag, 304)
 	}
+	recordGoParity(t, "http.json", observations)
 }
 
 func TestRustGatewayAccountsGoParity(t *testing.T) {
@@ -107,6 +127,8 @@ func TestRustGatewayAccountsGoParity(t *testing.T) {
 	const epoch = 9000000000000
 	goHome, rustHome := gatewayParityHomes(t, root, "accounts-node")
 	var reference string
+	var observations []goParityCommand
+	var recordedState []any
 	for _, home := range []string{goHome, rustHome} {
 		impl := filepath.Base(home)
 		t.Setenv("AGENTPACK_HOME", home)
@@ -133,6 +155,7 @@ func TestRustGatewayAccountsGoParity(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		nextState := ""
 		run := func(code int, input string, args ...string) string {
 			t.Helper()
 			var out, diagnostic bytes.Buffer
@@ -154,9 +177,23 @@ func TestRustGatewayAccountsGoParity(t *testing.T) {
 			if got != code {
 				t.Fatalf("%s %v exit %d, want %d: %s", impl, args, got, code, diagnostic.String())
 			}
-			if args[1] == "reset-owner" && len(args) == 2 && !strings.Contains(diagnostic.String(), "Type reset to remove every gateway account and revoke all logins:") {
+			const prompt = "Type reset to remove every gateway account and revoke all logins:"
+			reset := args[1] == "reset-owner" && len(args) == 2
+			if reset && !strings.Contains(diagnostic.String(), prompt) {
 				t.Fatalf("%s missing reset confirmation", impl)
 			}
+			if home == goHome {
+				observation := goParityCommand{Args: args, Stdin: input, ExitCode: got, Stdout: out.String(), State: nextState}
+				if reset {
+					observation.StderrContains = []string{prompt}
+				}
+				if len(args) == 2 && args[1] == "user" {
+					observation.FoldWhitespace = true
+					observation.Stdout = strings.Join(strings.Fields(observation.Stdout), " ")
+				}
+				observations = append(observations, observation)
+			}
+			nextState = ""
 			return out.String()
 		}
 		help := strings.Join(strings.Fields(run(0, "", "user")), " ")
@@ -181,6 +218,10 @@ func TestRustGatewayAccountsGoParity(t *testing.T) {
 		if err := store.Reader.QueryRow("SELECT account_email FROM local_node WHERE id=1").Scan(&bound); err != nil || bound != "member@example.com" {
 			t.Fatalf("%s binding %q: %v", impl, bound, err)
 		}
+		if home == goHome {
+			recordedState = append(recordedState, bound)
+		}
+		nextState = "check-binding"
 		if got := run(0, "reset\n", "reset-owner"); got != "Owner reset. Open the gateway to claim it again.\n" {
 			t.Fatal(got)
 		}
@@ -188,10 +229,15 @@ func TestRustGatewayAccountsGoParity(t *testing.T) {
 		if err := store.Reader.QueryRow("SELECT (SELECT count(*) FROM users)+(SELECT count(*) FROM auth_sessions)+(SELECT count(*) FROM oauth_tokens), (SELECT value FROM mesh_settings WHERE key='account_epoch'), account_email||join_peer FROM local_node WHERE id=1").Scan(&remaining, &clock, &bound); err != nil || remaining != 0 || clock != epoch+1 || bound != "" {
 			t.Fatalf("%s reset left %d records, epoch %d, binding %q: %v", impl, remaining, clock, bound, err)
 		}
+		if home == goHome {
+			recordedState = append(recordedState, remaining, clock, bound)
+		}
 		for _, name := range []string{"root-password", "setup-token"} {
 			if _, err := os.Stat(filepath.Join(home, "network", name)); !os.IsNotExist(err) {
 				t.Fatalf("%s reset retained %s", impl, name)
 			}
 		}
 	}
+	recordGoParity(t, "commands.json", observations)
+	recordGoParity(t, "state.json", recordedState)
 }

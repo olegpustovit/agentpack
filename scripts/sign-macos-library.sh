@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# != 1 || $1 != *.dylib || ! -f $1 ]]; then
-    echo "usage: $0 LIBRARY.dylib" >&2
+if [[ $# != 1 || ( $1 != *.dylib && "/$1" != */ap ) || ! -f $1 ]]; then
+    echo "usage: $0 LIBRARY.dylib|ap" >&2
     exit 2
 fi
 : "${MACOS_SIGNING_IDENTITY:?Developer ID Application identity required}"

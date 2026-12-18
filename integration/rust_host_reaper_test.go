@@ -2,6 +2,8 @@ package integration
 
 import (
 	"database/sql"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -28,7 +30,8 @@ func TestRustReaperGoParity(t *testing.T) {
 	}
 	root := t.TempDir()
 	fixture := filepath.Join(root, "replay.jsonl")
-	if err := os.WriteFile(fixture, []byte("{\"seq\":1,\"ts\":1000,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"reply\"}}}\n"), 0600); err != nil {
+	const events = "{\"seq\":1,\"ts\":1000,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"reply\"}}}\n"
+	if err := os.WriteFile(fixture, []byte(events), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("AGENTPACK_TEST_ACP", "2")
@@ -61,6 +64,14 @@ func TestRustReaperGoParity(t *testing.T) {
 	} {
 		if _, err := store.DB.Exec(statement, old.UnixNano()); err != nil {
 			t.Fatal(err)
+		}
+	}
+	recording := goParityFixtureDir(t) != ""
+	var seed []string
+	if recording {
+		seed = goParitySeedRows(t, store.DB, "sessions", "id,node_id,directory,harness,mode,transport,conversation_state,state,started_by,last_used,ended_at")
+		for i, query := range seed {
+			seed[i] = strings.NewReplacer("'"+root+"'", "'$DIR'", fmt.Sprint(old.UnixNano()), "$OLD").Replace(query)
 		}
 	}
 	if err := store.Close(); err != nil {
@@ -149,6 +160,13 @@ func TestRustReaperGoParity(t *testing.T) {
 		}
 		reaped := goRows[1].ended && goRows[2].ended && goRows[3].state == "idle" && goRows[5].ended && strings.Contains(goRows[5].events, "The agent stopped unexpectedly") && goRows[6].ended
 		if reaped && slices.Equal(goRows, rustRows) {
+			if recording {
+				outcomes := make(map[string]any, len(ids))
+				for i, id := range ids {
+					outcomes[id] = map[string]any{"ended": goRows[i].ended, "hidden": goRows[i].hidden, "state": goRows[i].state, "events": goRows[i].events}
+				}
+				recordGoParity(t, "reaper.json", map[string]any{"node": "fixture-reaper-node", "sql": seed, "outcomes": outcomes})
+			}
 			break
 		}
 		if time.Now().After(deadline) {
@@ -178,7 +196,8 @@ func TestRustAutoResumeGoParity(t *testing.T) {
 	}
 	root := t.TempDir()
 	fixture := filepath.Join(root, "replay.jsonl")
-	if err := os.WriteFile(fixture, []byte("{\"seq\":1,\"ts\":1000,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"reply\"}}}\n"), 0600); err != nil {
+	const events = "{\"seq\":1,\"ts\":1000,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"reply\"}}}\n"
+	if err := os.WriteFile(fixture, []byte(events), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("AGENTPACK_TEST_ACP", "2")
@@ -186,7 +205,8 @@ func TestRustAutoResumeGoParity(t *testing.T) {
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
 	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
-	seedLifecycleState(t, goHome, "fixture-auto-resume-node")
+	const node = "fixture-auto-resume-node"
+	seedLifecycleState(t, goHome, node)
 	store := openCrewThreadStore(t, goHome)
 	identity, err := network.FolderIdentity(root)
 	if err != nil {
@@ -201,12 +221,24 @@ func TestRustAutoResumeGoParity(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.DB.Exec("UPDATE sessions SET ended_at=?,last_seq=1 WHERE id=?", time.Now().UnixNano(), id); err != nil {
+	endedAt := time.Now().UnixNano()
+	if _, err := store.DB.Exec("UPDATE sessions SET ended_at=?,last_seq=1 WHERE id=?", endedAt, id); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.DB.Exec("INSERT INTO conversation_events(session_id,seq,body) VALUES(?,1,?)", id,
 		`{"seq":1,"ts":1000,"kind":"prompt","payload":{"text":{"text":"Interrupted"}}}`); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := store.DB.Exec(`INSERT INTO node_settings(node_id,key,value) VALUES (?,'sharing','{"enabled":false}')`, node); err != nil {
+		t.Fatal(err)
+	}
+	recording := goParityFixtureDir(t) != ""
+	var seed []string
+	if recording {
+		seed = goParitySeedRows(t, store.DB, "sessions", "id,node_id,directory,folder_id,harness,mode,transport,agent_session_id,conversation_state,started_by,ended_at,last_seq,state")
+		seed[0] = strings.NewReplacer("'"+root+"'", "'$DIR'", "'"+identity+"'", "'$FOLDER'", fmt.Sprint(endedAt), "$ENDED").Replace(seed[0])
+		seed = append(seed, goParitySeedRows(t, store.DB, "node_settings", "node_id,key,value")...)
+		seed = append(seed, goParitySeedRows(t, store.DB, "conversation_events", "session_id,seq,body")...)
 	}
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
@@ -226,6 +258,14 @@ func TestRustAutoResumeGoParity(t *testing.T) {
 				t.Fatal(err)
 			}
 			if ended == 0 && state == "idle" && prompts == 1 {
+				if recording && home == goHome {
+					const query = `SELECT json_array(conversation_state,ended_at,(SELECT count(*) FROM conversation_events WHERE session_id=sessions.id AND kind='prompt' AND json_extract(body,'$.payload.text.text') LIKE 'Your last turn was cut off%'), (SELECT json_group_array(json_extract(body,'$.payload.text.text')) FROM conversation_events WHERE session_id=sessions.id AND kind='agent_message_chunk')) FROM sessions WHERE id='session-22222222222222222222222222222222'`
+					var result string
+					if err := db.QueryRow(query).Scan(&result); err != nil {
+						t.Fatal(err)
+					}
+					recordGoParity(t, "auto-resume.json", map[string]any{"node": node, "sql": seed, "events": events, "query": query, "want": json.RawMessage(result)})
+				}
 				break
 			}
 			if time.Now().After(deadline) {

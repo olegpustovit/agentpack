@@ -16,11 +16,7 @@ import (
 
 func NativePlanFor(target Target) func(uint32, ...string) []string {
 	find := sync.OnceValue(func() func(uint32, ...string) []string { return FindNativePlan(target) })
-	impl := "AGENTPACK_IMPL_HARNESS_" + strings.ToUpper(string(target))
 	return func(op uint32, input ...string) []string {
-		if os.Getenv(impl) == "go" {
-			return nil
-		}
 		if plan := find(); plan != nil {
 			return plan(op, input...)
 		}

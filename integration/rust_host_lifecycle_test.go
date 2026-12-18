@@ -158,6 +158,8 @@ func TestRustGatewayLifecycleGoParity(t *testing.T) {
 	}
 	client := &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{}}
 	t.Cleanup(client.CloseIdleConnections)
+	var observations []map[string]any
+	var memberBound bool
 	call := func(record network.NodeRecord, method, path, cookie string, bearer, origin bool, headers map[string]string) (int, string, string) {
 		t.Helper()
 		base := "http://" + record.Address
@@ -189,6 +191,23 @@ func TestRustGatewayLifecycleGoParity(t *testing.T) {
 		body, err := io.ReadAll(response.Body)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if record == goRecord && goParityFixtureDir(t) != "" {
+			observed := any(string(body))
+			if path == "/api/identity" && response.StatusCode == http.StatusOK {
+				var identity map[string]any
+				if err := json.Unmarshal(body, &identity); err != nil {
+					t.Fatal(err)
+				}
+				node := identity["node"].(map[string]any)
+				node["name"], node["os"], node["version"] = "$HOSTNAME", "$OS", "$VERSION"
+				observed = identity
+			}
+			observations = append(observations, map[string]any{
+				"method": method, "path": path, "cookie": cookie, "bearer": bearer, "origin": origin,
+				"conditional": headers["If-None-Match"] != "", "member_bound": memberBound,
+				"status": response.StatusCode, "body": observed, "has_etag": response.Header.Get("ETag") != "",
+			})
 		}
 		return response.StatusCode, string(body), response.Header.Get("ETag")
 	}
@@ -242,9 +261,11 @@ func TestRustGatewayLifecycleGoParity(t *testing.T) {
 		if _, err := store.DB.Exec("UPDATE local_node SET account_email='member@example.com' WHERE id=1"); err != nil {
 			t.Fatal(err)
 		}
+		memberBound = true
 		if status, body, _ := call(record, "POST", stop, "", true, false, nil); status != 403 || body != "only the owner can change this\n" {
 			t.Fatalf("bearer bound to a member could stop the gateway: %d %q", status, body)
 		}
+		memberBound = false
 		if _, err := store.DB.Exec("UPDATE local_node SET account_email='' WHERE id=1"); err != nil {
 			t.Fatal(err)
 		}
@@ -257,6 +278,14 @@ func TestRustGatewayLifecycleGoParity(t *testing.T) {
 	}
 	if err := <-goDone; err != nil {
 		t.Fatal(err)
+	}
+	if goParityFixtureDir(t) != "" {
+		marker, err := os.ReadFile(filepath.Join(goHome, "network", "disabled"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		recordGoParity(t, "identity.json", observations)
+		recordGoParity(t, "disabled.json", []string{string(marker)})
 	}
 	wait := func(done <-chan error) {
 		t.Helper()

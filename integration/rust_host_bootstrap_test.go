@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -183,4 +184,6 @@ func TestRustFreshBootstrapGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	hash := sha256.Sum256([]byte(canonicalSchema))
+	recordGoParity(t, "bootstrap.json", map[string]any{"schema_sha256": hex.EncodeToString(hash[:]), "identity_prefix": "site:"})
 }

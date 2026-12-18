@@ -1,0 +1,361 @@
+{
+  "cancels": 1,
+  "denials": 10,
+  "private": [
+    {
+      "method": "POST",
+      "path": "/conversation/cancel",
+      "request": {
+        "Idempotency-Key": "cancel-fixture-request"
+      },
+      "input": "{",
+      "status": 400,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "invalid request\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/conversation/cancel",
+      "request": {
+        "Idempotency-Key": "cancel-fixture-request"
+      },
+      "input": "$OVERSIZED_WHITESPACE",
+      "status": 400,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "invalid request\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/conversation/cancel",
+      "request": {
+        "Idempotency-Key": "cancel-fixture-request"
+      },
+      "input": "{\"subagent\":\"missing-child\"}",
+      "status": 400,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "subagent cannot be cancelled\n"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/conversation/queue/fixture-cancel-queued",
+      "request": {
+        "Idempotency-Key": ""
+      },
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"accepted\":true}\n"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/conversation/queue/fixture-cancel-queued",
+      "request": {
+        "Idempotency-Key": ""
+      },
+      "status": 404,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "prompt is not queued\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/conversation/cancel",
+      "request": {
+        "Idempotency-Key": "cancel-fixture-request"
+      },
+      "input": "{}",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"cancelled\":true}\n"
+      ]
+    }
+  ],
+  "public": [
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/cancel",
+      "request": {
+        "Idempotency-Key": "cancel-fixture-request",
+        "Origin": "$ORIGIN"
+      },
+      "status": 401,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "login required\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/cancel",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Idempotency-Key": "cancel-fixture-request"
+      },
+      "status": 403,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "origin required\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/cancel",
+      "request": {
+        "Cookie": "agentpack_session=member",
+        "Idempotency-Key": "cancel-fixture-request",
+        "Origin": "$ORIGIN"
+      },
+      "status": 403,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "read-only actor cannot modify this session\n"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/sessions/session-cancel-fixture/conversation/queue/fixture-cancel-queued",
+      "request": {
+        "Cookie": "agentpack_session=member",
+        "Origin": "$ORIGIN"
+      },
+      "status": 403,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "read-only actor cannot modify this session\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/cancel?node=foreign-fixture",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Idempotency-Key": "cancel-fixture-request",
+        "Origin": "$ORIGIN"
+      },
+      "status": 400,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "session belongs to another node\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-private/conversation/cancel",
+      "request": {
+        "Cookie": "agentpack_session=member",
+        "Idempotency-Key": "cancel-fixture-request",
+        "Origin": "$ORIGIN"
+      },
+      "status": 404,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "session not found\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-archived/conversation/cancel",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Idempotency-Key": "cancel-fixture-request",
+        "Origin": "$ORIGIN"
+      },
+      "status": 409,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "archived\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-missing/conversation/cancel",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Idempotency-Key": "cancel-fixture-request",
+        "Origin": "$ORIGIN"
+      },
+      "status": 404,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "session unavailable\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-wrong-record/conversation/cancel",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Idempotency-Key": "cancel-fixture-request",
+        "Origin": "$ORIGIN"
+      },
+      "status": 404,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "session unavailable\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-remote/conversation/cancel",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Idempotency-Key": "cancel-fixture-request",
+        "Origin": "$ORIGIN"
+      },
+      "status": 502,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "The machine is unavailable. Try again when it reconnects.\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/cancel",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Idempotency-Key": "cancel-fixture-request",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{",
+      "status": 400,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "invalid request\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/cancel",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Idempotency-Key": "cancel-fixture-request",
+        "Origin": "$ORIGIN"
+      },
+      "input": "$OVERSIZED_WHITESPACE",
+      "status": 400,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "invalid request\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/cancel",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Idempotency-Key": "cancel-fixture-request",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"subagent\":\"missing-child\"}",
+      "status": 400,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "subagent cannot be cancelled\n"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/sessions/session-cancel-fixture/conversation/queue/fixture-cancel-queued?node=fixture-cancel-node",
+      "request": {
+        "Authorization": "Bearer $NODE_TOKEN"
+      },
+      "input": "ignored body",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"accepted\":true}\n"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/sessions/session-cancel-fixture/conversation/queue/fixture-cancel-queued",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN"
+      },
+      "status": 404,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "prompt is not queued\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/cancel",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Idempotency-Key": "cancel-fixture-request",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{}",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"cancelled\":true}\n"
+      ]
+    }
+  ],
+  "sql": [
+    "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-alias','fixture-cancel-node','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)",
+    "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-archived','fixture-cancel-node','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,1)",
+    "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-fixture','fixture-cancel-node','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)",
+    "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-missing','fixture-cancel-node','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)",
+    "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-private','fixture-cancel-node','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',1,0)",
+    "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-redirect','fixture-cancel-node','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)",
+    "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-remote','foreign-fixture','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)",
+    "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-wrong-record','fixture-cancel-node','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)"
+  ]
+}

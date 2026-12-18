@@ -1,0 +1,32 @@
+{
+  "node": "fixture-relay-node",
+  "sql": [
+    "INSERT INTO crew_agents(id,account,spec) VALUES ('lead','owner-fixture','{\"name\":\"Lead\",\"harness\":\"codex\"}')",
+    "INSERT INTO crew_threads(id,account,node_id,spec) VALUES ('relay','owner-fixture','fixture-relay-node','{\"lead\":\"lead\",\"rev\":1}')",
+    "INSERT INTO crew_members(thread_id,agent_id,account,spec) VALUES ('relay','lead','owner-fixture','{\"active\":true,\"joined_seq\":1}')",
+    "INSERT INTO sessions(id,node_id,transport,ended_at,last_seq,crew_link,started_by) VALUES ('session-relay','fixture-relay-node','acp',1,8,\n\t  '{\"turn_chat\":true,\"thread_id\":\"relay\",\"agent_id\":\"lead\"}','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\",\"account\":true}')",
+    "INSERT INTO conversation_events(session_id,seq,body) VALUES ('session-relay',1,'{\"kind\":\"prompt\",\"payload\":{\"queueId\":\"crew-original\"},\"seq\":1,\"ts\":1}')",
+    "INSERT INTO conversation_events(session_id,seq,body) VALUES ('session-relay',2,'{\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"Owned by the dispatcher''s turn.\"}},\"seq\":2,\"ts\":2}')",
+    "INSERT INTO conversation_events(session_id,seq,body) VALUES ('session-relay',3,'{\"kind\":\"turn_end\",\"payload\":{\"stopReason\":\"end_turn\"},\"seq\":3,\"ts\":3}')",
+    "INSERT INTO conversation_events(session_id,seq,body) VALUES ('session-relay',4,'{\"kind\":\"prompt\",\"payload\":{\"queueId\":\"background-wake\"},\"seq\":4,\"ts\":4}')",
+    "INSERT INTO conversation_events(session_id,seq,body) VALUES ('session-relay',5,'{\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"Checking.\"}},\"seq\":5,\"ts\":5}')",
+    "INSERT INTO conversation_events(session_id,seq,body) VALUES ('session-relay',6,'{\"kind\":\"agent_thought_chunk\",\"payload\":{\"text\":{\"text\":\"Private reasoning.\"}},\"seq\":6,\"ts\":6}')",
+    "INSERT INTO conversation_events(session_id,seq,body) VALUES ('session-relay',7,'{\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"Finished the follow-up.\"}},\"seq\":7,\"ts\":7}')",
+    "INSERT INTO conversation_events(session_id,seq,body) VALUES ('session-relay',8,'{\"kind\":\"turn_end\",\"payload\":{\"stopReason\":\"end_turn\"},\"seq\":8,\"ts\":8}')"
+  ],
+  "state": [
+    {
+      "query": "SELECT json_group_array(json_array(op_id,author_id,json(body))) FROM (SELECT * FROM crew_items WHERE thread_id='relay' ORDER BY seq)",
+      "want": [
+        [
+          "wake:session-relay:4",
+          "lead",
+          {
+            "text": "Finished the follow-up."
+          }
+        ]
+      ]
+    }
+  ],
+  "startup": true
+}

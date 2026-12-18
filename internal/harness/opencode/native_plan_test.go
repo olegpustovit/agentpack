@@ -68,6 +68,7 @@ func TestNativePlansMatchGo(t *testing.T) {
 		t.Fatalf("unknown provider accepted: %q", result)
 	}
 	t.Run("release_facade", func(t *testing.T) {
+		checkChildSessionToolGroups(t, call)
 		checkOpenCodeBoundary(t, func(op uint32, args ...string) []string {
 			result := call(op, args...)
 			if result == nil {
@@ -93,9 +94,8 @@ func TestNativePlansMatchGo(t *testing.T) {
 		}
 		checkOpenCodeBoundary(t, legacy)
 	})
-	t.Run("go_rollback", func(t *testing.T) {
-		t.Setenv("AGENTPACK_IMPL_HARNESS_OPENCODE", "go")
-		t.Setenv("AGENTPACK_LIB_HARNESS_OPENCODE", path)
+	t.Run("no_library", func(t *testing.T) {
+		t.Setenv("AGENTPACK_LIB_HARNESS_OPENCODE", filepath.Join(t.TempDir(), "unavailable-library"))
 		plan := base.NativePlanFor(base.OpenCode)
 		if got := plan(1); got != nil {
 			t.Fatalf("Go rollback returned %q", got)
@@ -130,7 +130,10 @@ func checkOpenCodeBoundary(t *testing.T, plan planCall) {
 		`{"method":"broken","params":{"_meta":{"opencode/child-session-updates":[]}}}`,
 		`{"method":`,
 	}
-	for _, frame := range frames {
+	if result := adaptAgentLineWithMeta([]byte(frames[0]), childSessionUpdatesMeta, goOnly); len(result.Log) != 0 || string(result.Forward) != frames[0] {
+		t.Fatalf("child updates without a library = %+v", result)
+	}
+	for _, frame := range frames[1:] {
 		if got, want := adaptAgentLineWithMeta([]byte(frame), childSessionUpdatesMeta, plan), adaptAgentLineWithMeta([]byte(frame), childSessionUpdatesMeta, goOnly); !reflect.DeepEqual(got, want) {
 			t.Errorf("ACP adaptation = %+v, want %+v for %s", got, want, frame)
 		}
@@ -176,7 +179,7 @@ func checkOpenCodeBoundary(t *testing.T, plan planCall) {
 			t.Fatalf("ACP command for v%d = %v (%v), Go = %v (%v)", version.major, gotACP.Cmd, err, wantACP.Cmd, wantErr)
 		}
 		for _, frame := range frames {
-			if !reflect.DeepEqual(gotACP.AdaptAgent([]byte(frame)), wantACP.AdaptAgent([]byte(frame))) {
+			if expected := adaptAgentLineWithMeta([]byte(frame), childSessionUpdatesMeta, plan); !reflect.DeepEqual(gotACP.AdaptAgent([]byte(frame)), expected) {
 				t.Errorf("ACP launch selected different adaptation for %s", frame)
 			}
 		}

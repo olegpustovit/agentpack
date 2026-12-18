@@ -68,6 +68,7 @@ pub(super) fn eject(
     pending.eject_lock = revision.lock.into_bytes();
     private_dir(path.parent().ok_or(UNAVAILABLE)?).map_err(|_| UNAVAILABLE)?;
     pending.write(path)?;
+    let mut attempted = false;
     let commit = transaction(db, true, |db| {
         if heads(db, &pack.agentpack_id)?.as_slice() != [head.as_str()]
             || json_string(apps_config::stored_config(db, key)?)? != expected_config
@@ -81,6 +82,9 @@ pub(super) fn eject(
         }
         journal::publish(&directory.join(NAMES[0]), &pending.eject_manifest, 0o644)?;
         journal::publish(&directory.join(NAMES[1]), &pending.eject_lock, 0o644)?;
+        let original_entries = pending.pack_eject.as_ref().and_then(|eject| eject.index.splitn(3, '\0').nth(2)).ok_or(CHANGED)?;
+        if git(directory, &["ls-files", "--stage", "-z"])? != original_entries { return Err(CHANGED); }
+        attempted = true;
         checkout::git(directory, &["add", "--", NAMES[0], NAMES[1]]).ok_or(INDEX)?;
         exec(db, &[b"UPDATE project_packs SET location='repo' WHERE key=? AND agentpack_id=? AND location='agentpack'", &text_param(key), &text_param(&pack.agentpack_id)])?;
         if integer_query(db, b"SELECT changes()", &[]).map_err(|_| UNAVAILABLE)? != Some(1) {
@@ -89,7 +93,7 @@ pub(super) fn eject(
         exec(db, &[b"INSERT INTO node_settings(node_id,key,value) VALUES ((SELECT node_id FROM local_node WHERE id=1),?,'committed')", &text_param(&receipt)])
     });
     if let Err(failure) = commit {
-        recover(db, path, &pending)?;
+        rollback(db, path, &pending, attempted)?;
         return Err(failure);
     }
     journal::remove(path)?;
@@ -97,6 +101,10 @@ pub(super) fn eject(
 }
 
 pub(super) fn recover(db: &mut Handle, path: &Path, pending: &Journal) -> Result<bool, Failure> {
+    rollback(db, path, pending, true)
+}
+
+fn rollback(db: &mut Handle, path: &Path, pending: &Journal, index_changed: bool) -> Result<bool, Failure> {
     let eject = pending.pack_eject.as_ref().ok_or(CHANGED)?;
     if eject.directory != pending.project
         || folder_identity(&eject.directory).as_deref() != Some(&eject.folder_id)
@@ -115,7 +123,7 @@ pub(super) fn recover(db: &mut Handle, path: &Path, pending: &Journal) -> Result
         {
             return Err(CHANGED);
         }
-        restore_index(eject)?;
+        if index_changed { restore_index(eject)?; }
         pending.restore()?;
     }
     journal::remove(path)?;

@@ -126,11 +126,33 @@ fn thread_offline() -> Reply {
     )
 }
 
+fn proxy_failure(e: &ureq::Error, read: bool) -> Failure {
+    if matches!(e, ureq::Error::Io(e) if matches!(e.kind(), std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NetworkUnreachable | std::io::ErrorKind::HostUnreachable))
+    {
+        return (
+            503,
+            "The machine is offline or restarting. Try again when it reconnects.",
+        );
+    }
+    (
+        502,
+        if read {
+            "The machine stopped responding. Try again in a moment."
+        } else {
+            "The machine stopped responding. The request may have gone through."
+        },
+    )
+}
+
 pub(in crate::gateway) fn forward(g: &mut Gateway, mut request: Request, call: &Call, id: &str) {
     let crew = call.route.pattern.contains(" /api/crew/");
     let saved = call.route.pattern == "GET /api/sessions/{id}/conversation"
         && enrolled(g.db, id) == Ok(true);
     let terminal = call.route.pattern == "GET /api/sessions/{id}/terminal";
+    let app_list = call.route.pattern == "GET /api/projects/apps"
+        && request.method() == &Method::Get
+        && enrolled(g.db, id) == Ok(true)
+        && call.caller != Caller::Mcp;
     if terminal
         && call.caller == Caller::Browser
         && unique_header(&request, "Origin")
@@ -226,6 +248,11 @@ pub(in crate::gateway) fn forward(g: &mut Gateway, mut request: Request, call: &
             if saved {
                 return conversation_page(g, request, call);
             }
+            if app_list {
+                if let Some(reply) = projects::offline_apps(g, &request, call, id) {
+                    return call.finish(request, Ok(reply));
+                }
+            }
             if crew && matches!(e.0, 502..=504) {
                 return call.finish(request, Ok(thread_offline()));
             }
@@ -261,6 +288,7 @@ pub(in crate::gateway) fn forward(g: &mut Gateway, mut request: Request, call: &
     let logs = g.logs.hook.logs();
     let stream = call.route.stream_socket;
     let read = request.method() == &Method::Get;
+    let node = app_list.then(|| id.to_owned());
     let seconds = match call.route.timeout {
         Timeout::Probe => 60,
         Timeout::Slow => 300,
@@ -314,40 +342,31 @@ pub(in crate::gateway) fn forward(g: &mut Gateway, mut request: Request, call: &
             }));
             return;
         }
+        if let (Some(node), Err(failure)) = (node, &result) {
+            let failure = proxy_failure(failure, read);
+            // Revalidate the account before reading its replicated app copies.
+            sender.post(Box::new(move |g, router| {
+                let path = http::route_path(request.url()).unwrap().into_owned();
+                let (route, params) = router.lookup("GET", &path).unwrap();
+                match g.authorize(route, params, &request, &path, caller, None) {
+                    Ok(call) => match projects::offline_apps(g, &request, &call, &node) {
+                        Some(reply) => call.finish(request, Ok(reply)),
+                        None => call.finish(request, Err(failure)),
+                    },
+                    Err((status, msg)) => http::respond(request, error(status, msg)),
+                }
+            }));
+            return;
+        }
         let response = match result {
             Ok(v) if crew && matches!(v.status().as_u16(), 502..=504) => {
                 return http::respond(request, thread_offline())
             }
             Ok(v) => v,
             Err(_) if crew => return http::respond(request, thread_offline()),
-            Err(ureq::Error::Io(e))
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::ConnectionRefused
-                        | std::io::ErrorKind::NetworkUnreachable
-                        | std::io::ErrorKind::HostUnreachable
-                ) =>
-            {
-                return http::respond(
-                    request,
-                    error(
-                        503,
-                        "The machine is offline or restarting. Try again when it reconnects.",
-                    ),
-                )
-            }
-            Err(_) => {
-                return http::respond(
-                    request,
-                    error(
-                        502,
-                        if read {
-                            "The machine stopped responding. Try again in a moment."
-                        } else {
-                            "The machine stopped responding. The request may have gone through."
-                        },
-                    ),
-                )
+            Err(e) => {
+                let (status, message) = proxy_failure(&e, read);
+                return http::respond(request, error(status, message));
             }
         };
         let (parts, body) = response.into_parts();

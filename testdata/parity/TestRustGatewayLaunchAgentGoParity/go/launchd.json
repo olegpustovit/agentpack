@@ -1,0 +1,25 @@
+[
+  {
+    "definition": {
+      "AbandonProcessGroup": true,
+      "EnvironmentVariables": {
+        "AGENTPACK_HOME": "home"
+      },
+      "KeepAlive": {
+        "SuccessfulExit": false
+      },
+      "Label": "space.microapps.agentpack.gateway",
+      "ProgramArguments": [
+        "ap",
+        "service",
+        "run"
+      ],
+      "RunAtLoad": true,
+      "StandardErrorPath": "home/network/gateway-service.log",
+      "StandardOutPath": "home/network/gateway-service.log",
+      "ThrottleInterval": 3
+    },
+    "plist": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003c!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"\u003e\n\u003cplist version=\"1.0\"\u003e\u003cdict\u003e\u003ckey\u003eLabel\u003c/key\u003e\u003cstring\u003espace.microapps.agentpack.gateway\u003c/string\u003e\u003ckey\u003eProgramArguments\u003c/key\u003e\u003carray\u003e\u003cstring\u003e$PROGRAM\u003c/string\u003e\u003cstring\u003eservice\u003c/string\u003e\u003cstring\u003erun\u003c/string\u003e\u003c/array\u003e\u003ckey\u003eEnvironmentVariables\u003c/key\u003e\u003cdict\u003e\u003ckey\u003eAGENTPACK_HOME\u003c/key\u003e\u003cstring\u003e$HOME\u003c/string\u003e\u003c/dict\u003e\u003ckey\u003eRunAtLoad\u003c/key\u003e\u003ctrue/\u003e\u003ckey\u003eKeepAlive\u003c/key\u003e\u003cdict\u003e\u003ckey\u003eSuccessfulExit\u003c/key\u003e\u003cfalse/\u003e\u003c/dict\u003e\u003ckey\u003eAbandonProcessGroup\u003c/key\u003e\u003ctrue/\u003e\u003ckey\u003eThrottleInterval\u003c/key\u003e\u003cinteger\u003e3\u003c/integer\u003e\u003ckey\u003eStandardOutPath\u003c/key\u003e\u003cstring\u003e$HOME/network/gateway-service.log\u003c/string\u003e\u003ckey\u003eStandardErrorPath\u003c/key\u003e\u003cstring\u003e$HOME/network/gateway-service.log\u003c/string\u003e\u003c/dict\u003e\u003c/plist\u003e\n",
+    "script": "#!/bin/sh\nprintf '%s\\n' \"$*\" \u003e\u003e \"$FAKE_LAUNCHD/calls\" || exit 1\nstart() {\n    \"$FAKE_EXEC\" service run \u003c/dev/null \u003e\u003e \"$FAKE_LAUNCHD/gateway.log\" 2\u003e\u00261 \u0026\n}\ncase \"$1:$2\" in\n    print:*/space.microapps.agentpack.desktop.gateway) [ -f \"$FAKE_LAUNCHD/desktop\" ] ;;\n    print:*/space.microapps.agentpack.gateway) [ -f \"$FAKE_LAUNCHD/legacy\" ] ;;\n    print:gui/*) [ ! -f \"$FAKE_LAUNCHD/no-gui\" ] ;;\n    enable:*/space.microapps.agentpack.gateway|disable:*/space.microapps.agentpack.gateway) ;;\n    bootstrap:gui/*)\n        [ -f \"$3\" ] \u0026\u0026 [ ! -f \"$AGENTPACK_HOME/network/disabled\" ] || exit 1\n        if [ -f \"$FAKE_LAUNCHD/retry\" ]; then\n            /bin/rm \"$FAKE_LAUNCHD/retry\"\n            exit 5\n        fi\n        : \u003e \"$FAKE_LAUNCHD/legacy\"\n        start ;;\n    bootout:*/space.microapps.agentpack.gateway) /bin/rm \"$FAKE_LAUNCHD/legacy\" ;;\n    kickstart:*/space.microapps.agentpack.desktop.gateway)\n        [ ! -f \"$AGENTPACK_HOME/network/disabled\" ] || exit 1\n        start ;;\n    *) exit 2 ;;\nesac\n"
+  }
+]

@@ -5,7 +5,7 @@ use super::{
 use crate::gateway::projects::library::capture;
 use std::collections::BTreeMap;
 
-pub(super) fn origin(
+pub(in crate::gateway::projects) fn origin(
     db: &mut Handle,
     home: &Path,
     workspace: &Path,
@@ -18,29 +18,32 @@ pub(super) fn origin(
     let Some(common) = checkout::common_dir(workspace) else {
         return Ok(());
     };
-    let old = format!("local:{node}:{}", common.display());
+    let local = format!("local:{node}:{}", common.display());
+    promote(db, home, workspace, node, &local, key)?;
+    if let Some(raw) = checkout::raw_origin(workspace).filter(|origin| origin != key) {
+        promote(db, home, workspace, node, &raw, key)?;
+    }
+    Ok(())
+}
+
+pub(in crate::gateway::projects) fn promote(
+    db: &mut Handle,
+    home: &Path,
+    workspace: &Path,
+    node: &str,
+    old: &str,
+    key: &str,
+) -> Result<(), Failure> {
     let row = scalar(
         db,
         b"SELECT json_array(location,name) FROM project_packs WHERE key=?",
-        &[&text_param(&old)],
+        &[&text_param(old)],
     )?;
     let Some(row) = row else {
-        if scalar(
-            db,
-            b"SELECT spec FROM project_app_configs WHERE project_key=?",
-            &[&text_param(&old)],
-        )?
-        .is_some()
-        {
-            transaction(db, true, |db| {
-                exec(db, &[b"UPDATE sessions SET project_key=?2,project_origin=CASE WHEN project_origin=?1 THEN ?2 ELSE project_origin END WHERE project_key=?1 AND node_id=(SELECT node_id FROM local_node WHERE id=1)", &text_param(&old), &text_param(key)])?;
-                rekey_apps(db, &old, key)
-            })?;
-        }
-        return Ok(());
+        return rekey_origin(db, old, key);
     };
     let [location, name]: [String; 2] = serde_json::from_str(&row).map_err(|_| UNAVAILABLE)?;
-    let old_root = checkout::folded_root(home, &old);
+    let old_root = checkout::folded_root(home, old);
     let new_root = checkout::folded_root(home, key);
     let _old_lock = checkout::mutation_lock(home, &old_root).map_err(|_| CHANGED)?;
     let _new_lock = checkout::mutation_lock(home, &new_root).map_err(|_| CHANGED)?;
@@ -97,12 +100,22 @@ pub(super) fn origin(
     // Bind before retiring the original row so an interrupted promotion can be retried.
     bind_project(db, home, &new_root, workspace, node, key)?;
     transaction(db, true, |db| {
-        rekey_apps(db, &old, key)?;
+        rekey_rows(db, old, key)?;
         exec(
             db,
-            &[b"DELETE FROM project_packs WHERE key=?", &text_param(&old)],
+            &[b"DELETE FROM project_packs WHERE key=?", &text_param(old)],
         )
     })
+}
+
+pub(in crate::gateway::projects) fn rekey_origin(db: &mut Handle, old: &str, current: &str) -> Result<(), Failure> {
+    if old == current { return Ok(()); }
+    transaction(db, true, |db| rekey_rows(db, old, current))
+}
+
+fn rekey_rows(db: &mut Handle, old: &str, current: &str) -> Result<(), Failure> {
+    exec(db, &[b"UPDATE sessions SET project_key=?2,project_origin=CASE WHEN project_origin=?1 THEN ?2 ELSE project_origin END WHERE project_key=?1 AND node_id=(SELECT node_id FROM local_node WHERE id=1)", &text_param(old), &text_param(current)])?;
+    rekey_apps(db, old, current)
 }
 
 fn rekey_apps(db: &mut Handle, old: &str, current: &str) -> Result<(), Failure> {

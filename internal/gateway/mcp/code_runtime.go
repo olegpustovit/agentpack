@@ -5,7 +5,6 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -52,9 +51,7 @@ func (e *codeEngine) runtimeOptions(ctx context.Context) qjs.Option {
 		CacheDir: filepath.Join(e.m.home, "cache", "qjs"), MemoryLimit: codeMemoryLimit,
 		QuickJSNG: e.quickJSNG, CacheExportedFunctions: true,
 	}
-	if os.Getenv("AGENTPACK_CODEMODE") != "off" && os.Getenv("AGENTPACK_CODEMODE_ENGINE") != "shipping" {
-		option.InstantiateGuest = nativeCodeGuest(ctx)
-	}
+	option.InstantiateGuest = nativeCodeGuest(ctx)
 	return option
 }
 
@@ -82,8 +79,6 @@ func (c *codeCell) run(cat *catalog, code string) (out codeExecuteOut) {
 	rt, err := qjs.New(option)
 	if err != nil && option.InstantiateGuest != nil && ctx.Err() == nil {
 		codeLoadFailure(ctx, err)
-		option.InstantiateGuest = nil
-		rt, err = qjs.New(option)
 	}
 	if err != nil {
 		return cellError("Could not start script runtime", "")

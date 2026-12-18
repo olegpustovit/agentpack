@@ -42,6 +42,7 @@ func TestRustMeshCommandsGoParity(t *testing.T) {
 	rustHome := os.Getenv("AGENTPACK_HOME")
 	setParityAgentpackHome(t, root, "go")
 	assertHomes(t)
+	var observations []goParityCommand
 	compare := func(code int, input string, args ...string) {
 		t.Helper()
 		argv := append([]string{"gateway"}, args...)
@@ -58,10 +59,12 @@ func TestRustMeshCommandsGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		b, x, y := cmd.ProcessState.ExitCode(), goOut.String(), rustOut.String()
-		if len(args) == 1 && args[0] == "sharing" {
+		usage := len(args) == 1 && args[0] == "sharing"
+		if usage {
 			// Fang pads the help text to the terminal width.
 			x, y = strings.Join(strings.Fields(x), " "), strings.Join(strings.Fields(y), " ")
 		}
+		observations = append(observations, goParityCommand{Args: argv, ExitCode: a, Stdout: x, Stdin: input, FoldWhitespace: usage})
 		if a != code || a != b || x != y {
 			t.Fatalf("%v Go %d %q Rust %d %q", args, a, x, b, y)
 		}
@@ -81,6 +84,7 @@ func TestRustMeshCommandsGoParity(t *testing.T) {
 	compare(1, "no\n", "join", "peer-a")
 	compare(0, "trust\n", "join", "peer-a")
 	compare(1, "trust\n", "join", "peer-b")
+	recordGoParity(t, "commands.json", observations)
 }
 
 func TestRustMeshSettingsGoParity(t *testing.T) {
@@ -213,12 +217,32 @@ func TestRustMeshSettingsGoParity(t *testing.T) {
 		}
 		return lines
 	}
+	var observations []map[string]any
 	compare := func(path, body, cookie string, public bool, code int) []any {
 		t.Helper()
 		a := call(goURL, path, body, cookie, public, code)
 		b := call(rustURL, path, body, cookie, public, code)
 		if !reflect.DeepEqual(a, b) {
 			t.Fatalf("%s Go %v Rust %v", path, a, b)
+		}
+		if goParityFixtureDir(t) != "" {
+			hostname, _ := os.Hostname()
+			if path == "/api/machine" {
+				machine := a[0].(map[string]any)
+				for _, key := range []string{"cores", "memory", "disk_total"} {
+					delete(machine, key)
+				}
+			}
+			data, err := json.Marshal(a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if hostname != "" {
+				data = []byte(strings.ReplaceAll(string(data), hostname, "$HOSTNAME"))
+			}
+			observations = append(observations, map[string]any{
+				"path": path, "input": body, "cookie": cookie, "public": public, "echo": echo.Load(), "status": code, "response": json.RawMessage(data),
+			})
 		}
 		return a
 	}
@@ -249,4 +273,5 @@ func TestRustMeshSettingsGoParity(t *testing.T) {
 	compare("/api/settings", "", "__Host-agentpack_session=owner", true, 200)
 	compare("/api/status", "", "__Host-agentpack_session=owner", true, 200)
 	compare(endpoint, `{"enabled":false}`, owner, false, 200)
+	recordGoParity(t, "settings.json", observations)
 }
