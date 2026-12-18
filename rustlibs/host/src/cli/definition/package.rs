@@ -576,7 +576,12 @@ fn install_path(
             files.push(entry.into_path());
         }
     }
+    #[cfg(unix)]
     files.sort_unstable();
+    #[cfg(windows)]
+    files.sort_unstable_by(|left, right| {
+        left.as_os_str().as_encoded_bytes().cmp(right.as_os_str().as_encoded_bytes())
+    });
     let mut content = Sha256::new();
     let mut buffer = [0; 32 * 1024];
     for path in files {
@@ -622,6 +627,14 @@ fn install_path(
                 ))
                 .map_err(|error| format!("set mode {}: {error}", out.display()))?;
         }
+        #[cfg(windows)]
+        {
+            use crate::platform::staging::{executable, set_executable};
+            let execute = executable(&path)
+                .map_err(|error| format!("read mode {}: {error}", path.display()))?;
+            set_executable(&out, execute)
+                .map_err(|error| format!("set mode {}: {error}", out.display()))?;
+        }
     }
     let commit = hex(&content.finalize())[..40].to_owned();
     let canonical = source
@@ -662,7 +675,7 @@ fn install_path(
     };
     let destination = cache.join(&pkg.cache_key);
     if destination.exists() {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if repair && old.is_some() {
             if let Some(previous) = cache_mismatch(pm, home, &pkg)? {
                 github::replace_cache_tree(staged.path(), &destination)?;
@@ -670,7 +683,7 @@ fn install_path(
             }
             return Ok(pkg);
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         let _ = repair;
         verify(pm, home, &pkg)?;
     } else if let Err(error) = fs::rename(staged.path(), &destination) {

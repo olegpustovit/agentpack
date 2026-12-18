@@ -1229,6 +1229,9 @@ fn unpack(
             }))
             .map_err(|error| io_detail(&error))?;
         }
+        #[cfg(windows)]
+        crate::platform::staging::set_executable(&output, executable)
+            .map_err(|error| io_detail(&error))?;
     }
     Ok(())
 }

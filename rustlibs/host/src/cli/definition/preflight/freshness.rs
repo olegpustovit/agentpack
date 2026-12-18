@@ -1,7 +1,7 @@
 use super::{executable_identity, finding, remedy, Value};
 use std::{fs, path::Path};
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(super) fn generation_id(
     stage: &super::package::Staging,
     definition: &Path,
