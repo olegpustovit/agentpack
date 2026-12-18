@@ -238,7 +238,7 @@ content_hash = "` + emptyTree + `"
 	})
 
 	checkArchiveEntry(t)
-	if action, ok := PeerArchiveEntry('2', "tools/run", "../README.md"); ok != (runtime.GOOS != "windows") || ok && action != PeerArchiveSymlink {
+	if action, ok := PeerArchiveEntry('2', "tools/run", "../README.md"); !ok || action != PeerArchiveSymlink {
 		t.Fatalf("peer archive entry = %d, %t", action, ok)
 	}
 	for _, tc := range []struct {
@@ -505,11 +505,11 @@ func checkArchiveEntry(t *testing.T) {
 		t.Fatalf("ArchiveEntry below a link = %d, %t; want skip", action, ok)
 	}
 	if runtime.GOOS == "windows" {
-		if _, ok := ArchiveEntry(ArchiveIsExecutable, "scripts", ""); ok {
-			t.Fatal("ArchiveEntry handled an ordinary Windows header instead of using Go")
+		if action, ok := ArchiveEntry(ArchiveIsExecutable, "scripts", ""); !ok || action != ArchiveFile|ArchiveExecutable {
+			t.Fatalf("ordinary Windows archive header: %d, %t", action, ok)
 		}
-		if _, ok := ArchiveEntry(ArchiveIsSymlink, "scripts", "C:README.md"); ok {
-			t.Fatal("ArchiveEntry handled a Windows volume instead of using Go path policy")
+		if action, ok := ArchiveEntry(ArchiveIsSymlink, "scripts", "C:README.md"); !ok || action != ArchiveFile {
+			t.Fatalf("Windows archive volume link: %d, %t", action, ok)
 		}
 	}
 }
