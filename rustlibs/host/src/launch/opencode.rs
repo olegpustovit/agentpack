@@ -14,9 +14,12 @@ use serde_json::{json, Map, Value};
 use super::files::read_regular;
 use crate::libraries::{self, Handle};
 
+pub(crate) mod inputs;
+
 const OP_LAUNCH: u32 = 5;
 const OP_STAGE_COMPANION: u32 = 10;
 const OP_STAGE_MCP: u32 = 11;
+const OP_STAGE_REMOTE_MCP: u32 = 12;
 const INSTRUCTIONS: &str = "agentpack-no-attribution.md";
 const PLUGIN: &str = "agentpack-hooks/index.js";
 const CLASSIC_CONFIG: &str = "opencode.json";
@@ -29,7 +32,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     let (definition, workspace, mode) = launch.frozen_roots()?;
     let mut command = super::process::command("OpenCode", "OPENCODE_PATH", "opencode", &workspace)?;
     let version = major(command.get_program(), &workspace)?;
-    let profile = Profile::read(&workspace, version)?;
+    let profile = Profile::read(version)?;
     let mut library = libraries::load_pinned("harness_opencode")?.allocate()?;
     let prepared = profile.prepare(
         &mut library,
@@ -65,8 +68,8 @@ pub(super) struct Profile {
 }
 
 impl Profile {
-    pub(super) fn read(workspace: &Path, version: u32) -> Result<Self, String> {
-        let (_, global, custom) = config_paths(workspace)?;
+    pub(super) fn read(version: u32) -> Result<Self, String> {
+        let (_, global, custom) = config_paths()?;
         let config_file = if version == 2
             || version == 1
                 && custom.as_ref().is_some_and(|root| {
@@ -106,7 +109,7 @@ impl Profile {
             workspace,
             mode,
             strict_external,
-            &config_inputs(workspace)?,
+            &[],
             |root| {
                 let requires_plugin = self.version == 1 && root.join("skills").is_dir();
                 root.join(self.config_file)
@@ -173,28 +176,44 @@ fn write_mcp(
         if servers.contains_key(name) {
             continue;
         }
-        let config = super::mcp::local_server(name, server)?;
         let enabled = super::mcp::disabled(mcp, name, server) != Some(true);
-        let command = std::iter::once(&config.command)
-            .chain(&config.args)
-            .collect::<Vec<_>>();
-        let command = serde_json::to_vec(&command).map_err(|_| "encode OpenCode MCP command")?;
-        let cwd = config
-            .cwd
-            .as_ref()
-            .map(serde_json::to_vec)
-            .transpose()
-            .map_err(|_| "encode OpenCode MCP working directory")?
-            .unwrap_or_default();
-        let environment = if config.env.is_empty() {
-            Vec::new()
-        } else {
-            serde_json::to_vec(&config.env).map_err(|_| "encode OpenCode MCP environment")?
-        };
+        let (op, endpoint, options, variables, code_server) =
+            if let Some(remote) = super::mcp::RemoteServer::parse(name, server)? {
+                let mut client = Map::new();
+                if let Some(oauth) = &remote.oauth {
+                    client = oauth.json_client();
+                    for (set, setting) in [
+                        (oauth.callback_port != 0, "an OAuth callback port"),
+                        (!oauth.metadata_url.is_empty(), "an OAuth metadata URL"),
+                    ] {
+                        if set {
+                            eprintln!("warning: MCP server {name}: OpenCode has no setting for {setting}; the server is staged for it without it");
+                        }
+                    }
+                }
+                (
+                    OP_STAGE_REMOTE_MCP,
+                    serde_json::to_vec(&remote.url),
+                    (!client.is_empty()).then(|| serde_json::to_vec(&client)),
+                    (!remote.headers.is_empty()).then(|| serde_json::to_vec(&remote.headers)),
+                    remote.code(),
+                )
+            } else {
+                let local = super::mcp::local_server(name, server)?;
+                let command = std::iter::once(&local.command).chain(&local.args).collect::<Vec<_>>();
+                (
+                    OP_STAGE_MCP,
+                    serde_json::to_vec(&command),
+                    local.cwd.as_ref().map(serde_json::to_vec),
+                    (!local.env.is_empty()).then(|| serde_json::to_vec(&local.env)),
+                    Some(local.into()),
+                )
+            };
+        let endpoint = endpoint.map_err(|_| "encode OpenCode MCP endpoint")?;
+        let options = options.transpose().map_err(|_| "encode OpenCode MCP options")?.unwrap_or_default();
+        let variables = variables.transpose().map_err(|_| "encode OpenCode MCP variables")?.unwrap_or_default();
         let (status, [data]) = library.invoke(
-            OP_STAGE_MCP,
-            &[&command, &cwd, boolean(enabled), &environment],
-            1 << 20,
+            op, &[&endpoint, &options, boolean(enabled), &variables], 1 << 20,
         )?;
         let data = data
             .strip_prefix(b"mcp\0")
@@ -203,7 +222,7 @@ fn write_mcp(
         let value = serde_json::from_slice(data).map_err(|_| "invalid OpenCode MCP server JSON")?;
         servers.insert(name.clone(), value);
         if enabled {
-            code.insert(name, config);
+            code.extend(code_server.map(|server| (name, server)));
         }
     }
     super::files::write_private(path, pretty(&Value::Object(config), false)?.as_bytes())?;
@@ -211,7 +230,7 @@ fn write_mcp(
     super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "opencode", code)
 }
 
-fn config_paths(workspace: &Path) -> Result<(PathBuf, PathBuf, Option<PathBuf>), String> {
+fn config_paths() -> Result<(PathBuf, PathBuf, Option<PathBuf>), String> {
     let home = env::var_os("HOME")
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
@@ -220,39 +239,12 @@ fn config_paths(workspace: &Path) -> Result<(PathBuf, PathBuf, Option<PathBuf>),
         .filter(|root| !root.is_empty())
         .map_or_else(|| home.join(".config"), PathBuf::from)
         .join("opencode");
+    let global = std::path::absolute(global).map_err(|error| error.to_string())?;
     let custom = env::var_os("OPENCODE_CONFIG_DIR")
         .filter(|root| !root.is_empty())
-        .map(|root| workspace.join(root));
+        .map(std::path::absolute)
+        .transpose().map_err(|error| error.to_string())?;
     Ok((home, global, custom))
-}
-
-pub(super) fn config_inputs(workspace: &Path) -> Result<Vec<PathBuf>, String> {
-    let (home, global, custom) = config_paths(workspace)?;
-    let mut files = vec![
-        home.join(".opencode/opencode.json"),
-        home.join(".opencode/opencode.jsonc"),
-    ];
-    files.extend(
-        [
-            CLASSIC_CONFIG,
-            "opencode.jsonc",
-            "agents",
-            "commands",
-            "modes",
-            "plugins",
-            "skills",
-        ]
-        .map(|name| global.join(name)),
-    );
-    if let Some(custom) = custom {
-        if custom != global {
-            files.extend([CLASSIC_CONFIG, "opencode.jsonc"].map(|name| custom.join(name)));
-        }
-    }
-    if let Some(path) = env::var_os("OPENCODE_CONFIG").filter(|path| !path.is_empty()) {
-        files.push(workspace.join(path));
-    }
-    Ok(files)
 }
 
 pub(super) fn major(executable: &std::ffi::OsStr, workspace: &Path) -> Result<u32, String> {

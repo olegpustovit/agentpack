@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 const OP_LAUNCH: u32 = 7;
 const OP_STAGE_COMPANION: u32 = 10;
 const OP_STAGE_MCP: u32 = 11;
+const OP_STAGE_REMOTE_MCP: u32 = 12;
 
 pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     if launch.proxy {
@@ -91,30 +92,50 @@ pub(super) fn write_mcp(library: &mut Handle, root: &Path, mcp: &Value) -> Resul
     if entries.is_empty() {
         return Ok(());
     }
+    let any_remote = entries.values().any(|server| server["url"].is_string());
     let mut tokens = Vec::new();
     let mut code = std::collections::BTreeMap::new();
     for (name, server) in entries {
-        let config = super::mcp::local_server(name, server)?;
         let enabled = super::mcp::disabled(mcp, name, server).map(|disabled| !disabled);
-        for value in [
-            Some(json!(name)),
-            (!config.args.is_empty()).then(|| json!(config.args)),
-            Some(json!(config.command)),
-            config.cwd.as_ref().map(|cwd| json!(cwd)),
-            enabled.map(|enabled| json!(enabled)),
-            (!config.env.is_empty()).then(|| json!(config.env)),
-            server.get("type").cloned(),
-        ] {
-            let token = value.as_ref().map(serde_json::to_string_pretty).transpose()
+        let mut fields = [None, None, None, enabled.map(|enabled| json!(enabled)), None,
+            None, None, server.get("type").cloned(), None];
+        let code_server = if let Some(remote) = super::mcp::RemoteServer::parse(name, server)? {
+            fields[5] = (!remote.headers.is_empty()).then(|| json!(remote.headers));
+            if let Some(oauth) = &remote.oauth {
+                let mut client = oauth.json_client();
+                if oauth.callback_port != 0 {
+                    client.insert("callbackPort".into(), oauth.callback_port.into());
+                }
+                fields[6] = (!client.is_empty()).then(|| client.into());
+                if !oauth.metadata_url.is_empty() {
+                    eprintln!("warning: MCP server {name}: OMP has no setting for an OAuth metadata URL; the server is staged for it without it");
+                }
+            }
+            fields[7].get_or_insert_with(|| json!("http"));
+            fields[8] = Some(json!(remote.url));
+            remote.code()
+        } else {
+            let local = super::mcp::local_server(name, server)?;
+            fields[0] = (!local.args.is_empty()).then(|| json!(local.args));
+            fields[1] = Some(json!(local.command));
+            fields[2] = local.cwd.as_ref().map(|cwd| json!(cwd));
+            fields[4] = (!local.env.is_empty()).then(|| json!(local.env));
+            Some(local.into())
+        };
+        tokens.push(crate::pm::go_json_escapes(&json!(name).to_string()));
+        let indices: &[usize] = if any_remote { &[0, 1, 2, 3, 4, 5, 6, 7, 8] } else { &[0, 1, 2, 3, 4, 7] };
+        for &index in indices {
+            let token = fields[index].as_ref().map(serde_json::to_string_pretty).transpose()
                 .map_err(|_| "encode OMP MCP config")?.unwrap_or_default();
             tokens.push(crate::pm::go_json_escapes(&token));
         }
         if enabled != Some(false) {
-            code.insert(name, config);
+            code.extend(code_server.map(|server| (name, server)));
         }
     }
     let tokens = tokens.iter().map(|token| token.as_bytes()).collect::<Vec<_>>();
-    let (status, [data]) = library.invoke(OP_STAGE_MCP, &tokens, 1 << 20)?;
+    let op = if any_remote { OP_STAGE_REMOTE_MCP } else { OP_STAGE_MCP };
+    let (status, [data]) = library.invoke(op, &tokens, 1 << 20)?;
     let data = data.strip_prefix(b"plan\0").filter(|_| status == ap_abi::ERR_OK)
         .ok_or("invalid OMP MCP staging response")?;
     super::files::write_private(&root.join(".mcp.json"), data)?;

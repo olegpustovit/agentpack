@@ -1,95 +1,97 @@
-use super::super::{io_error, plain_scalar, required_document, unsupported, write_rendered, Error};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fs,
-    path::{Path, PathBuf},
-};
+use super::super::{Error, io_error, required_document, stage_member, unsupported, write_rendered};
+use crate::launch::staging::rule::{Rule, markdown_stem};
+use std::{collections::BTreeSet, fs, path::Path};
 
 pub(super) fn project(
     snapshot: &Path,
+    output: &Path,
     module: &str,
-    files: Vec<&Path>,
-    skills: &mut BTreeSet<String>,
-    members: &mut BTreeSet<PathBuf>,
-) -> Result<(), Error> {
-    for source in files {
-        let filename = source.file_name().unwrap().to_str().unwrap();
-        let (stem, _) = filename.rsplit_once('.').unwrap();
-        if !plain_scalar(stem) {
-            return Err(unsupported(format!(
-                "rule filename {filename} for {module}"
-            )));
-        }
-        let mut folder = stem.to_owned();
-        if !skills.insert(folder.clone()) {
-            folder = format!("{stem}-rule");
-            let mut suffix = 2;
-            while !skills.insert(folder.clone()) {
-                folder = format!("{stem}-rule-{suffix}");
-                suffix += 1;
-            }
-        }
-        let data = required_document(&snapshot.join(source))?;
-        let rendered = render(&data, stem, &folder)
-            .ok_or_else(|| unsupported(format!("rule frontmatter in {filename} for {module}")))?;
-        let member = Path::new("skills").join(folder);
-        let target = snapshot.join(&member);
-        fs::create_dir_all(&target).map_err(|error| io_error(&target, error))?;
-        write_rendered(&target.join("SKILL.md"), rendered)?;
-        members.insert(member);
+    target: &str,
+    files: &[&Path],
+    skills: &BTreeSet<String>,
+) -> Result<usize, Error> {
+    if files.is_empty() {
+        return Ok(0);
     }
-    Ok(())
-}
-
-// shortcut: accept plain rule fields and one unquoted glob until the full YAML renderer moves.
-fn render(bytes: &[u8], stem: &str, folder: &str) -> Option<String> {
-    let text = std::str::from_utf8(bytes).ok()?.strip_prefix("---\n")?;
-    let (header, body) = text.split_once("\n---\n")?;
-    let mut fields = BTreeMap::new();
-    for line in header.split('\n') {
-        let (key, value) = line.split_once(": ")?;
-        let valid = match key {
-            "name" | "description" => plain_scalar(value),
-            "alwaysApply" | "disable-model-invocation" => matches!(value, "true" | "false"),
-            "globs" => {
-                !value.is_empty()
-                    && value.bytes().all(|byte| {
-                        byte.is_ascii_alphanumeric()
-                            || matches!(byte, b'/' | b'*' | b'.' | b'_' | b'-' | b'?')
-                    })
-            }
-            _ => false,
+    let scratch = tempfile::tempdir_in(snapshot.parent().unwrap())
+        .map_err(|error| io_error(snapshot, error))?;
+    let mut members = BTreeSet::new();
+    let mut names = skills.clone();
+    let native = matches!(target, "agy" | "cursor" | "omp");
+    let raw = !matches!(target, "codex" | "opencode");
+    for &source in files {
+        let direct = source.starts_with("rules");
+        let virtual_path = if direct {
+            source.to_owned()
+        } else {
+            source.iter().skip(1).collect()
         };
-        if !valid || fields.insert(key, value).is_some() {
-            return None;
+        let filename = source.file_name().unwrap().to_str().unwrap();
+        let parsed = if let Some(stem) = markdown_stem(filename) {
+            let data = required_document(&snapshot.join(source))?;
+            let text = std::str::from_utf8(&data)
+                .map_err(|_| unsupported(format!("rule encoding in {filename} for {module}")))?;
+            let rule = Rule::parse(text, stem);
+            let relative = if native {
+                if target == "agy" {
+                    virtual_path.with_extension("md")
+                } else {
+                    virtual_path.to_owned()
+                }
+            } else {
+                let mut folder = stem.to_owned();
+                if !names.insert(folder.clone()) {
+                    folder = format!("{stem}-rule");
+                    let mut suffix = 2;
+                    while !names.insert(folder.clone()) {
+                        folder = format!("{stem}-rule-{suffix}");
+                        suffix += 1;
+                    }
+                }
+                let directory = Path::new("skills").join(&folder);
+                members.insert(directory.clone());
+                directory.join("SKILL.md")
+            };
+            let rendered = if native {
+                members.insert(relative.clone());
+                rule.native(target)
+            } else {
+                let name = relative
+                    .parent()
+                    .unwrap()
+                    .file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap();
+                rule.skill((name != stem).then_some(name))
+            };
+            Some((relative, rendered))
+        } else {
+            None
+        };
+        if raw && direct && !parsed.as_ref().is_some_and(|(path, _)| path == source) {
+            let original = snapshot.join(source);
+            if original
+                .symlink_metadata()
+                .map_err(|error| io_error(&original, error))?
+                .is_file()
+            {
+                let target = scratch.path().join(source);
+                let parent = target.parent().unwrap();
+                fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+                fs::copy(&original, &target).map_err(|error| io_error(&target, error))?;
+                members.insert(source.to_owned());
+            }
+        }
+        if let Some((relative, rendered)) = parsed {
+            let target = scratch.path().join(relative);
+            let parent = target.parent().unwrap();
+            fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+            write_rendered(&target, rendered)?;
         }
     }
-    let name = if stem == folder {
-        fields.get("name").copied().unwrap_or(stem)
-    } else {
-        folder
-    };
-    let description = fields.get("description")?;
-    let mut output = format!("---\nname: {name}\ndescription: {description}\n");
-    if fields.get("disable-model-invocation") == Some(&"true") {
-        output.push_str("disable-model-invocation: true\n");
+    for member in members {
+        stage_member(&scratch.path().join(&member), &output.join(&member))?;
     }
-    output.push_str("---\n\n");
-    let always = fields.get("alwaysApply") == Some(&"true");
-    let glob = fields.get("globs");
-    if always || glob.is_some() {
-        output.push_str("## Original rule scope\n");
-        if always {
-            output.push_str("- Applies in every session.\n");
-        }
-        if let Some(glob) = glob {
-            output.push_str(&format!("- Original Cursor globs: `{glob}`\n"));
-        }
-        output.push('\n');
-    }
-    output.push_str(body.trim_start_matches('\n'));
-    if !output.ends_with('\n') {
-        output.push('\n');
-    }
-    Some(output)
+    Ok(names.len() - skills.len())
 }

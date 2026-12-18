@@ -389,6 +389,20 @@ fn verify_mode_publication(project: &Path, app: &Path) {
         assert!(!root.with_extension("lease").exists());
     }
     verify_future_authored(&mut pm, &checkout, old, &lock_bytes, &modes);
+    fs::write(
+        project.join("agentpack.toml"),
+        "name = 'fixture'\n[modes.mcp-only]\nbase = 'none'\nenable = ['mcp:selected']\n[mcp.servers.selected]\ncommand = 'tool'\n[mcp.servers.excluded]\ncommand = 'another-tool'\n",
+    )
+    .unwrap();
+    let selected = selected_environment(project, project, "mcp-only", "claude").unwrap();
+    assert_eq!(selected.items, ["MCP selected"]);
+    let prepared = prepare_for_worker(project, project, "mcp-only", "claude").unwrap();
+    assert_eq!(selected.digest, prepared.selected.digest);
+    let staged: serde_json::Value =
+        serde_json::from_slice(&fs::read(prepared.plugin_dir.join(".mcp.json")).unwrap()).unwrap();
+    assert!(staged["mcpServers"]["selected"].is_object());
+    assert!(staged["mcpServers"]["excluded"].is_null());
+
     fs::remove_dir_all(codex_dir).unwrap();
 }
 
@@ -417,8 +431,12 @@ fn verify_future_authored(
     fs::write(&candidate, expected).unwrap();
     fs::write(&executable, b"#!/bin/sh\nexit 0\n").unwrap();
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+    let proposed = std::str::from_utf8(definition).unwrap().replace(
+        "[modes.review]\nbase = 'all'",
+        "[modes.review]\nbase = 'none'\nenable = ['.agents:skills/added/SKILL.md', '.agents:skills/added/bin/tool']",
+    );
     let proposal = || DefinitionBytes {
-        manifest: definition,
+        manifest: proposed.as_bytes(),
         lock,
     };
     let invalid = BTreeMap::from([(

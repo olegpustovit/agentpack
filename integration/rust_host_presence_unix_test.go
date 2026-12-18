@@ -54,6 +54,9 @@ func TestRustLaunchPresenceGoParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	startManagedRust(t, binary, rustHome)
+	if err := gateway.WaitForGateway(t.Context(), rustHome); err != nil {
+		t.Fatal(err)
+	}
 	workspace, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

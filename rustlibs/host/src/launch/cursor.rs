@@ -17,6 +17,7 @@ const OP_LAUNCH: u32 = 6;
 const OP_STAGE_BUNDLE: u32 = 10;
 const OP_STAGE_POLICY: u32 = 11;
 const OP_STAGE_MCP: u32 = 12;
+const OP_STAGE_REMOTE_MCP: u32 = 13;
 const BUNDLE: &str = "agentpack-bundle";
 const OVERLAY: &str = "cursor-overlay.manifest";
 const ARTIFACTS: [&str; 7] = [
@@ -290,40 +291,57 @@ fn stage_mcp(
         .and_then(|mcp| Some((mcp, mcp.get("servers")?.as_object()?)))
         .filter(|(_, entries)| !entries.is_empty())
     {
+        let any_remote = entries.values().any(|server| server["url"].is_string());
         let mut code = BTreeMap::new();
-        let mut fields = Vec::new();
+        let mut tokens = Vec::new();
         let encode = |value: &Value| {
             crate::pm::go_json_escapes(&serde_json::to_string_pretty(value).unwrap())
         };
         for (name, server) in entries {
-            let projection = super::mcp::local_server(name, server)?;
             let disabled = super::mcp::disabled(mcp, name, server);
-            if projection.cwd.is_some() {
-                eprintln!("agentpack: MCP server {name}: Cursor has no setting for a working directory (cwd); the server is staged for it without it");
-            }
-            fields.extend([
-                encode(&json!(name)),
-                (!projection.args.is_empty())
-                    .then(|| encode(&json!(&projection.args)))
-                    .unwrap_or_default(),
-                encode(&json!(&projection.command)),
-                disabled
-                    .map(|disabled| disabled.to_string())
-                    .unwrap_or_default(),
-                (!projection.env.is_empty())
-                    .then(|| encode(&json!(&projection.env)))
-                    .unwrap_or_default(),
-                server.get("type").map(encode).unwrap_or_default(),
-            ]);
+            let mut fields = [None, None, None, disabled.map(|disabled| json!(disabled)), None,
+                None, server.get("type").cloned(), None];
+            let [args, auth, command, _, env, headers, _, url] = &mut fields;
+            let code_server = if let Some(remote) = super::mcp::RemoteServer::parse(name, server)? {
+                *headers = (!remote.headers.is_empty()).then(|| json!(remote.headers));
+                if let Some(oauth) = &remote.oauth {
+                    let scopes = oauth.scopes.as_ref().filter(|scopes| !scopes.is_empty());
+                    if !oauth.client_id.is_empty() {
+                        let mut client = json!({"CLIENT_ID": oauth.client_id});
+                        if !oauth.client_secret.is_empty() {
+                            client["CLIENT_SECRET"] = oauth.client_secret.as_str().into();
+                        }
+                        if let Some(scopes) = scopes {
+                            client["scopes"] = json!(scopes);
+                        }
+                        *auth = Some(client);
+                    }
+                    super::mcp::warn_unsupported("Cursor", name, &[
+                        (oauth.client_id.is_empty() && scopes.is_some(), "OAuth scopes without a client id"),
+                        (oauth.callback_port != 0, "an OAuth callback port"),
+                        (!oauth.metadata_url.is_empty(), "an OAuth metadata URL"),
+                    ]);
+                }
+                *url = Some(json!(remote.url));
+                remote.code()
+            } else {
+                let local = super::mcp::local_server(name, server)?;
+                super::mcp::warn_unsupported("Cursor", name, &[(local.cwd.is_some(), "a working directory (cwd)")]);
+                *args = (!local.args.is_empty()).then(|| json!(local.args));
+                *command = Some(json!(local.command));
+                *env = (!local.env.is_empty()).then(|| json!(local.env));
+                Some(local.into())
+            };
+            tokens.push(encode(&json!(name)));
+            let fields = fields.iter().enumerate().filter(|(index, _)| any_remote || !matches!(index, 1 | 5 | 7));
+            tokens.extend(fields.map(|(_, value)| value.as_ref().map(encode).unwrap_or_default()));
             if disabled != Some(true) && !user_servers.contains_key(name) {
-                code.insert(name, projection);
+                code.extend(code_server.map(|server| (name, server)));
             }
         }
-        let inputs = fields
-            .iter()
-            .map(|field| field.as_bytes())
-            .collect::<Vec<_>>();
-        let (status, [data]) = library.invoke(OP_STAGE_MCP, &inputs, 1 << 20)?;
+        let inputs = tokens.iter().map(|field| field.as_bytes()).collect::<Vec<_>>();
+        let op = if any_remote { OP_STAGE_REMOTE_MCP } else { OP_STAGE_MCP };
+        let (status, [data]) = library.invoke(op, &inputs, 1 << 20)?;
         let data = data
             .strip_prefix(b"plan\0")
             .filter(|_| status == ap_abi::ERR_OK)
@@ -531,10 +549,6 @@ fn verify(bundle: &Path, state: &Path, workspace: &Path) -> Result<bool, String>
         }
     }
     Ok(true)
-}
-
-pub(crate) fn clear_overlay(state: &Path, workspace: &Path) -> Result<(), String> {
-    Overlay::install(None, state, workspace)?.commit()
 }
 
 struct LinkChange {

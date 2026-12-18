@@ -241,7 +241,7 @@ fn selector(
                         "mode: invalid selector {value:?}: expected package-path:<module>:<path>"
                     )
                 })?;
-                (module.trim(), Some(relative(path)?))
+                (module.trim(), Some(normalize_relative_selector(path)?))
             } else {
                 (target, None)
             };
@@ -280,7 +280,7 @@ fn selector(
             }
         }
         ".agents" => {
-            let rel = relative(target)?;
+            let rel = normalize_relative_selector(target)?;
             if !is_file(&workspace.join(".agents").join(&rel)) {
                 return Err(format!("mode: unknown .agents selector target: {rel}"));
             }
@@ -295,7 +295,7 @@ fn selector(
     Ok(format!("{kind}:{target}"))
 }
 
-fn relative(value: &str) -> Result<String, String> {
+pub(crate) fn normalize_relative_selector(value: &str) -> Result<String, String> {
     let slash = value.trim().replace('\\', "/");
     let mut parts = Vec::new();
     for part in slash.split('/').filter(|part| !matches!(*part, "" | ".")) {

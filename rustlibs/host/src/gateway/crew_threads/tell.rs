@@ -3,6 +3,53 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub(in crate::gateway) fn prompt_mentions(
+    db: &mut Handle,
+    account: &str,
+    text: &str,
+) -> Result<Vec<Value>, Failure> {
+    let mut agents = rows(
+        db,
+        "SELECT id,coalesce(json_extract(spec,'$.name'),'') FROM crew_agents WHERE account=?
+         AND coalesce(json_extract(spec,'$.retired_at'),0)=0 ORDER BY created_at,id",
+        &[&text_param(account)],
+        2,
+        |r| Ok((db_string(r)?, db_string(r)?)),
+    )?;
+    agents.retain(|(_, name)| !name.is_empty());
+    agents.sort_by_key(|(_, name)| std::cmp::Reverse(name.len()));
+    let mut seen = std::collections::BTreeSet::new();
+    let mut mentions = Vec::new();
+    for (at, _) in text.match_indices('@') {
+        if at != 0 && !text[..at].ends_with(char::is_whitespace) {
+            continue;
+        }
+        let tail = &text[at + 1..];
+        if let Some((id, name)) = agents.iter().find(|(_, name)| {
+            tail.get(..name.len())
+                .is_some_and(|s| equal_fold(s, name))
+                && !tail.as_bytes().get(name.len()).is_some_and(|c| {
+                    c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')
+                })
+        }) {
+            if seen.insert(id) {
+                mentions.push(json!({"id":id,"name":name}));
+            }
+        }
+    }
+    Ok(mentions)
+}
+
+fn equal_fold(left: &str, right: &str) -> bool {
+    if left.is_ascii() && right.is_ascii() {
+        return left.eq_ignore_ascii_case(right);
+    }
+    regex::RegexBuilder::new(&format!(r"\A{}\z", regex::escape(right)))
+        .case_insensitive(true)
+        .build()
+        .is_ok_and(|pattern| pattern.is_match(left))
+}
+
 pub(in crate::gateway) struct TellJob {
     home: PathBuf,
     turns: Dispatcher,
@@ -50,7 +97,7 @@ pub(in crate::gateway) fn mcp_tell(
         )?;
         let mut matches = owned
             .iter()
-            .filter(|(id, name)| id == wanted || name.to_lowercase() == wanted.to_lowercase());
+            .filter(|(id, name)| id == wanted || equal_fold(name, wanted));
         let Some((id, name)) = matches.next() else {
             let names = owned
                 .iter()

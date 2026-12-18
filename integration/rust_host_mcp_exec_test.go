@@ -15,15 +15,20 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/olegpustovit/agentpack/internal/cli"
+	"github.com/olegpustovit/agentpack/internal/lockfile"
+	"github.com/olegpustovit/agentpack/internal/manifest"
 	"github.com/olegpustovit/agentpack/internal/mcp"
+	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
 func TestRustMCPExecGoParity(t *testing.T) {
+	isolateRustLaunchFixture(t)
 	host := rustHost(t)
 	var archive bytes.Buffer
 	compressor := gzip.NewWriter(&archive)
@@ -113,9 +118,112 @@ func TestRustMCPExecGoParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	compare(rustHome, 3)
+	t.Run("launch_locked_tree", func(t *testing.T) { testStagedMCPTree(t, host, spec, &downloads, "claude") })
+	t.Run("sync_locked_tree", func(t *testing.T) { testStagedMCPTree(t, host, spec, &downloads, "sync") })
 	spec.Tree[0].Version = "2.0.0"
 	write()
 	if output, err := run(rustHome); err == nil || !bytes.Contains(output, []byte("locked tree has digest")) || downloads.Load() != 3 {
 		t.Fatalf("invalid tree was not refused: %q, %v, downloads %d", output, err, downloads.Load())
+	}
+}
+
+func testStagedMCPTree(t *testing.T, host string, spec mcp.TreeSpec, downloads *atomic.Int32, command string) {
+	t.Helper()
+	pm, claude := os.Getenv("AGENTPACK_RUST_PM"), os.Getenv("AGENTPACK_RUST_CLAUDE")
+	if pm == "" || claude == "" {
+		t.Skip("set candidate PM and Claude libraries")
+	}
+	binary := installFrozenHost(t, host, pm)
+	appendLaunchLibrary(t, binary, "harness_claude", claude)
+	if command == "sync" {
+		for _, name := range []string{"agy", "codex", "cursor", "grok", "omp", "opencode"} {
+			library := os.Getenv("AGENTPACK_RUST_" + strings.ToUpper(name))
+			if library == "" {
+				t.Skip("set candidate libraries for all seven harnesses")
+			}
+			appendLaunchLibrary(t, binary, "harness_"+name, library)
+		}
+	}
+	project, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := filepath.Join(project, "fixture-claude")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_CODE_PATH", fake)
+	t.Setenv("AGENTPACK_SESSION_WORKER", "1")
+	const manifestData = "name = 'locked-tree'\n[mcp.servers.fixture]\ncommand = 'npx'\nargs = ['--yes', '@scope/fixture@latest', '--stdio']\n"
+	if err := os.WriteFile(paths.ManifestPath(project), []byte(manifestData), 0600); err != nil {
+		t.Fatal(err)
+	}
+	definition, err := manifest.Load(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := mcp.Describe("fixture", mcp.Entry{Source: mcp.Manifest, Server: definition.MCP.Servers["fixture"]})
+	pin.Status, pin.Version = mcp.Pinned, spec.Version
+	pin.Registry, pin.Bin, pin.TreeDigest, pin.Tree = spec.Registry, spec.Bin, spec.TreeDigest, spec.Tree
+	lock := lockfile.EmptyForProject(project)
+	lock.MCPServers = []mcp.LockedServer{pin}
+	if err := lock.Save(project); err != nil {
+		t.Fatal(err)
+	}
+	expected, err := json.MarshalIndent(spec, "", " ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mode := []string{"--workspace", project, "--no-progress"}
+	fetches := downloads.Load()
+	for _, host := range []string{"go", "rust"} {
+		t.Run(host, func(t *testing.T) {
+			staging, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("AGENTPACK_STAGING_ROOT", staging)
+			t.Setenv("AGENTPACK_HOME", t.TempDir())
+			args := append(slices.Clone(mode), command)
+			if host == "go" {
+				var diagnostics bytes.Buffer
+				runner := cli.NewRunner()
+				runner.Stdin, runner.Stdout, runner.Stderr = strings.NewReader(""), io.Discard, &diagnostics
+				if code, err := runner.Execute(t.Context(), args); err != nil || code != 0 {
+					t.Fatalf("Go %s status %d, %v: %s", command, code, err, diagnostics.Bytes())
+				}
+			} else if output, err := exec.CommandContext(t.Context(), binary, args...).CombinedOutput(); err != nil {
+				t.Fatalf("Rust %s: %v: %s", command, err, output)
+			}
+			bundle, err := paths.StagingBundleDir(project, "default", "plugins")
+			if err != nil {
+				t.Fatal(err)
+			}
+			stage, _, err := paths.StagingProjectDir(project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = paths.ReleaseStagingSelections(stage) })
+			path := filepath.Join(bundle, "mcp-trees", "fixture.json")
+			if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, append(bytes.Clone(expected), '\n')) {
+				t.Fatalf("locked tree spec %s: %q, %v", path, got, err)
+			}
+			data, err := os.ReadFile(filepath.Join(bundle, ".mcp.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var config struct{ MCPServers map[string]mcp.CodeServer }
+			if err := json.Unmarshal(data, &config); err != nil {
+				t.Fatal(err)
+			}
+			server := config.MCPServers["fixture"]
+			want := []string{"mcp-exec", "--spec", path, "--", "--stdio"}
+			if server.Command == "" || !slices.Equal(server.Args, want) {
+				t.Fatalf("MCP command %q %q, want mcp-exec %q", server.Command, server.Args, want)
+			}
+		})
+	}
+	if got := downloads.Load(); got != fetches {
+		t.Fatalf("staging fetched a locked tree: %d downloads, want %d", got, fetches)
 	}
 }

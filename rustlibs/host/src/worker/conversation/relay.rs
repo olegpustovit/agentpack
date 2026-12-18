@@ -163,7 +163,10 @@ impl State {
             .headers()
             .iter()
             .filter(|h| h.field.equiv("Authorization"));
-        if req.url() != "/mcp"
+        if req.url().split('?').next() != Some("/mcp") {
+            return fail(req, 404, "404 page not found");
+        }
+        if self.crew && req.url() != "/mcp"
             || req.remote_addr().is_none_or(|a| !a.ip().is_loopback())
             || req.headers().iter().any(|h| {
                 forwarded.iter().any(|s| h.field.equiv(s))
@@ -178,23 +181,22 @@ impl State {
                 .is_none_or(|h| !bool::from(h.value.as_bytes().ct_eq(expected.as_bytes())))
             || auth.next().is_some()
         {
-            return fail(req, 403, "crew tool call denied");
+            return if self.crew {
+                fail(req, 403, "crew tool call denied")
+            } else {
+                respond(
+                    req,
+                    401,
+                    "application/json",
+                    "{\"error\":\"invalid_token\"}\n".into(),
+                )
+            };
         }
         let method = req.method().as_str();
-        if self.crew && method != "POST" || !matches!(method, "POST" | "GET" | "DELETE") {
+        if self.crew && method != "POST" {
             let response = Response::from_string("method not allowed\n")
                 .with_status_code(405)
-                .with_header(
-                    tiny_http::Header::from_bytes(
-                        "Allow",
-                        if self.crew {
-                            "POST"
-                        } else {
-                            "GET, POST, DELETE"
-                        },
-                    )
-                    .unwrap(),
-                );
+                .with_header(tiny_http::Header::from_bytes("Allow", "POST").unwrap());
             let _ = req.respond(response);
             return;
         }
@@ -247,87 +249,86 @@ impl State {
         };
         let endpoint = format!("http://{address}/mcp");
         let client = crate::gateway::lifecycle::local_client(Duration::from_secs(120));
-        let headers = req
-            .headers()
-            .iter()
-            .filter(|h| {
-                [
-                    "Accept",
-                    "Content-Type",
-                    "Mcp-Protocol-Version",
-                    "Mcp-Session-Id",
-                    "traceparent",
-                ]
-                .iter()
-                .any(|s| h.field.equiv(s))
-            })
-            .map(|h| {
-                (
-                    h.field.as_str().as_str().to_owned(),
-                    h.value.as_str().to_owned(),
-                )
-            })
-            .collect::<Vec<_>>();
-        let result = if method == "POST" {
-            let mut upstream = client
-                .post(&endpoint)
-                .header("Authorization", expected.as_str());
-            for (key, value) in &headers {
-                upstream = upstream.header(key, value);
-            }
-            if !proof.is_empty() {
-                upstream = upstream.header(DELIVERY, &proof);
-            }
-            upstream.send(data)
-        } else {
-            let mut upstream = if method == "GET" {
-                client.get(&endpoint)
-            } else {
-                client.delete(&endpoint)
-            }
+        let mut request = ureq::http::Request::builder()
+            .method(method.as_str())
+            .uri(&endpoint)
             .header("Authorization", expected.as_str());
-            for (key, value) in &headers {
-                upstream = upstream.header(key, value);
+        for header in req.headers() {
+            let name = header.field.as_str().as_str();
+            if [
+                "Accept",
+                "Content-Type",
+                "Mcp-Protocol-Version",
+                "Mcp-Session-Id",
+                "Mcp-Method",
+                "Mcp-Name",
+                "Last-Event-ID",
+                "traceparent",
+            ]
+            .iter()
+            .any(|candidate| name.eq_ignore_ascii_case(candidate))
+                || name.to_ascii_lowercase().starts_with("mcp-param-")
+            {
+                request = request.header(name, header.value.as_str());
             }
-            upstream.call()
+        }
+        if !proof.is_empty() {
+            request = request.header(DELIVERY, &proof);
+        }
+        let Ok(request) = request.body(data) else {
+            return fail(req, 400, "invalid request");
         };
-        let Ok(mut response) = result else {
+        let result = client.run(request);
+        let Ok(response) = result else {
             failure("worker.chat_tools_relay", 502, header(&req, "traceparent"));
             return fail(req, 502, "gateway unavailable");
         };
-        let status = response.status().as_u16();
-        let returned_headers = response
-            .headers()
+        let (parts, body) = response.into_parts();
+        let headers = parts
+            .headers
             .iter()
-            .filter(|(k, _)| {
+            .filter(|(name, _)| {
                 matches!(
-                    k.as_str(),
+                    name.as_str(),
                     "content-type"
                         | "mcp-session-id"
                         | "mcp-protocol-version"
                         | "allow"
                         | "cache-control"
+                        | "www-authenticate"
                         | "x-agentpack-trace"
                 )
             })
-            .filter_map(|(k, v)| tiny_http::Header::from_bytes(k.as_str(), v.as_bytes()).ok())
-            .collect::<Vec<_>>();
-        let Ok(body) = response
-            .body_mut()
-            .with_config()
-            .limit(2 << 20)
-            .read_to_vec()
-        else {
-            return fail(req, 502, "gateway response unavailable");
-        };
-        let size = body.len();
-        let _ = req.respond(Response::new(
-            tiny_http::StatusCode(status),
-            returned_headers,
-            io::Cursor::new(body),
-            Some(size),
-            None,
-        ));
+            .filter_map(|(name, value)| {
+                tiny_http::Header::from_bytes(name.as_str(), value.as_bytes()).ok()
+            })
+            .collect();
+        let sse = parts
+            .headers
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.starts_with("text/event-stream"));
+        if sse {
+            let trace = header(&req, "traceparent").to_owned();
+            if stream_response(req, parts.status.as_u16(), headers, body.into_reader()).is_err() {
+                failure("worker.chat_tools_relay", 502, &trace);
+            }
+            return;
+        }
+        let size = body.content_length().and_then(|n| usize::try_from(n).ok());
+        let trace = header(&req, "traceparent").to_owned();
+        if req
+            .respond(Response::new(
+                tiny_http::StatusCode(parts.status.as_u16()),
+                headers,
+                body.into_reader(),
+                size,
+                None,
+            ))
+            .is_err()
+        {
+            failure("worker.chat_tools_relay", 502, &trace);
+        }
     }
 
     fn gateway(&self) -> Option<SocketAddr> {
@@ -419,6 +420,39 @@ impl State {
         }
         Ok((raw.to_vec(), String::new()))
     }
+}
+
+fn stream_response(
+    req: Request,
+    status: u16,
+    headers: Vec<tiny_http::Header>,
+    mut body: impl Read,
+) -> io::Result<()> {
+    let version = req.http_version().clone();
+    let mut out = req.into_writer();
+    let head = Response::new(
+        tiny_http::StatusCode(status),
+        headers,
+        io::empty(),
+        Some(0),
+        None,
+    )
+    .with_chunked_threshold(0);
+    head.raw_print(&mut out, version, &[], true, None)?;
+    out.flush()?;
+    let mut buffer = [0; 16 << 10];
+    let mut chunks = chunked_transfer::Encoder::new(&mut out);
+    loop {
+        let count = body.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        chunks.write_all(&buffer[..count])?;
+        chunks.flush()?;
+        chunks.get_mut().flush()?;
+    }
+    drop(chunks);
+    out.flush()
 }
 
 #[cfg(test)]

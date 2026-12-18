@@ -751,34 +751,7 @@ pub(in crate::gateway) fn prompt_metadata(
     if !viewer.owner || !text.contains('@') {
         return Ok(());
     }
-    let mut agents = Vec::new();
-    bound_rows(g.db,DB_PREPARE,b"SELECT id,coalesce(json_extract(spec,'$.name'),'') FROM crew_agents WHERE account=? AND coalesce(json_extract(spec,'$.retired_at'),0)=0 ORDER BY id", &[&text_param(&viewer.incarnation)],2,|row| {
-        agents.push((db_string(row)?,db_string(row)?)); Ok(())
-    }).map_err(|_|HISTORY_ERROR)?;
-    agents.sort_by_key(|(_, name)| std::cmp::Reverse(name.len()));
-    let mut mentions = Vec::new();
-    let mut seen = std::collections::BTreeSet::new();
-    for (at, _) in text.match_indices('@') {
-        if at > 0 && !text[..at].ends_with(char::is_whitespace) {
-            continue;
-        }
-        let tail = &text[at + 1..];
-        let found = agents.iter().find(|(_, name)| {
-            !name.is_empty()
-                && tail
-                    .get(..name.len())
-                    .is_some_and(|s| s.to_lowercase() == name.to_lowercase())
-                && !tail
-                    .as_bytes()
-                    .get(name.len())
-                    .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
-        });
-        if let Some((id, name)) = found {
-            if seen.insert(id) {
-                mentions.push(serde_json::json!({"id":id,"name":name}));
-            }
-        }
-    }
+    let mentions = crew_threads::tell::prompt_mentions(g.db, &viewer.incarnation, text)?;
     if !mentions.is_empty() {
         item["mentions"] = Value::Array(mentions);
     }

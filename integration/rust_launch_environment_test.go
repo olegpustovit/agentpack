@@ -29,12 +29,13 @@ func isolateRustLaunchFixture(t *testing.T) {
 	}
 	for key, name := range map[string]string{
 		"HOME": "user", "USERPROFILE": "user", "AGENTPACK_HOME": "agentpack",
+		"APPDATA": "appdata", "LOCALAPPDATA": "localappdata", "GH_CONFIG_DIR": "gh-config",
 		"AGENTPACK_STAGING_ROOT": "staging", "AGENTPACK_CONTINUITY_HOME": "continuity", "AGENTPACK_TEST_HOME": "test-home",
 		"CODEX_HOME": "user/.codex", "CLAUDE_CONFIG_DIR": "user/.claude", "CLAUDE_SECURESTORAGE_CONFIG_DIR": "user/.claude",
-		"CURSOR_CONFIG_DIR": "user/.cursor", "CURSOR_DATA_DIR": "cursor-data", "GROK_HOME": "user/.grok",
-		"OPENCODE_CONFIG_DIR": "opencode", "OPENCODE_STATE_DIR": "opencode-state", "OPENCODE_DATA_DIR": "opencode-data",
-		"GEMINI_CLI_HOME": "user", "AGY_HOME": "user/.gemini", "ANTIGRAVITY_HOME": "user/.gemini",
-		"PI_CONFIG_DIR": "omp", "PI_CODING_AGENT_DIR": "omp-agent",
+		"CURSOR_HOME": "user/.cursor", "CURSOR_CONFIG_DIR": "user/.cursor", "CURSOR_DATA_DIR": "cursor-data", "GROK_HOME": "user/.grok",
+		"OPENCODE_CONFIG_DIR": "opencode", "OPENCODE_HOME": "opencode-home", "OPENCODE_STATE_DIR": "opencode-state", "OPENCODE_DATA_DIR": "opencode-data",
+		"GEMINI_CLI_HOME": "user", "GEMINI_HOME": "user/.gemini", "AGY_HOME": "user/.gemini", "ANTIGRAVITY_HOME": "user/.gemini",
+		"PI_CONFIG_DIR": "omp", "PI_CODING_AGENT_DIR": "omp-agent", "OMP_HOME": "omp-home", "OMP_CONFIG_DIR": "omp-config",
 		"XDG_CONFIG_HOME": "xdg/config", "XDG_DATA_HOME": "xdg/data",
 		"XDG_CACHE_HOME": "xdg/cache", "XDG_STATE_HOME": "xdg/state", "XDG_RUNTIME_DIR": "xdg/run",
 	} {
@@ -49,4 +50,6 @@ func isolateRustLaunchFixture(t *testing.T) {
 		t.Setenv(key, resolved)
 	}
 	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path="+filepath.Join(root, "dbus"))
+	t.Setenv("TS_SOCKET", filepath.Join(root, "no-tailscale.sock"))
+	t.Setenv("AGENTPACK_ACTIVE_PROBES", "0")
 }

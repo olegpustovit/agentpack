@@ -7,7 +7,10 @@ pub(crate) use generation::lease_published;
 pub(crate) use generation::lock_publication_reader;
 pub(super) mod launch;
 mod launch_state;
+mod mcp;
+mod mcp_stage;
 mod plugin;
+pub(super) mod preflight;
 pub(crate) mod provenance;
 mod publication;
 pub(crate) mod transaction;
@@ -97,6 +100,7 @@ struct ModeDefinition {
     disable: Vec<String>,
 }
 
+#[derive(Clone, Copy)]
 struct ModeSelection<'a>(Option<&'a ModeDefinition>);
 
 impl ModeSelection<'_> {
@@ -104,18 +108,48 @@ impl ModeSelection<'_> {
         self.0.is_none_or(|definition| definition.base == "all")
     }
 
-    fn allows_package(&self, module: &str) -> bool {
+    fn allows(&self, prefix: &str, name: &str) -> bool {
+        self.allows_matching(|selector| selection_name(selector, prefix) == Some(name))
+    }
+
+    fn allows_authored_skill(&self, relative: &Path) -> bool {
+        self.allows_matching(|selector| {
+            selection_name(selector, ".agents:")
+                .and_then(|path| crate::cli::definition::mode::normalize_relative_selector(path).ok())
+                .is_some_and(|path| Path::new(&path).strip_prefix("skills").ok() == Some(relative))
+        })
+    }
+
+    fn allows_matching(&self, matches: impl Fn(&str) -> bool) -> bool {
         let Some(definition) = self.0 else {
             return true;
         };
-        let matches = |selector: &String| package_selector(selector) == Some(module);
-        !definition.disable.iter().any(matches)
-            && (self.all() || definition.enable.iter().any(matches))
+        !definition.disable.iter().any(|selector| matches(selector))
+            && (self.all() || definition.enable.iter().any(|selector| matches(selector)))
     }
 }
 
-fn package_selector(selector: &str) -> Option<&str> {
-    selector.trim().strip_prefix("package:").map(str::trim).filter(|module| !module.is_empty())
+fn selection_name<'a>(selector: &'a str, prefix: &str) -> Option<&'a str> {
+    selector.trim().strip_prefix(prefix).map(str::trim).filter(|name| !name.is_empty())
+}
+
+fn direct_mcp(
+    manifest: Option<&Manifest>,
+    workspace: &Path,
+    mode: &str,
+    records: &[serde_json::Value],
+    mut trees: Option<&mut mcp::Trees>,
+) -> Result<Option<serde_json::Value>, Error> {
+    let selected = ModeSelection(manifest.and_then(|manifest| manifest.modes.get(mode)));
+    let entries = mcp_stage::finish(std::collections::BTreeMap::new(), workspace, manifest, &selected);
+    let mut servers = serde_json::Map::new();
+    for (name, entry) in entries {
+        if mcp_stage::native_server(&entry) {
+            let server = mcp::pin(&name, &entry.server, records, trees.as_deref_mut())?.unwrap_or(entry.server);
+            servers.insert(name, server);
+        }
+    }
+    Ok((!servers.is_empty()).then(|| serde_json::json!({"servers":servers})))
 }
 
 struct Input<'a> {
@@ -208,11 +242,12 @@ fn render_packages(
     let manifest = raw_manifest
         .map(|bytes| decode_manifest(pm, bytes, project))
         .transpose()?;
-    let supports_mcp = match output {
-        Output::ClaudeLaunch(_, _) | Output::ModeOverlay(_) => true,
-        Output::LaunchOverlay(_, target) => supports_direct_mcp(target),
-        _ => false,
+    let target = match output {
+        Output::ClaudeLaunch(_, _) => Some("claude"),
+        Output::LaunchOverlay(_, target) => Some(target),
+        _ => None,
     };
+    let supports_mcp = target.is_some() || matches!(output, Output::ModeOverlay(_));
     let effective = staging_profile(
         workspace,
         manifest.as_ref(),
@@ -272,6 +307,8 @@ fn render_packages(
         let mut staged = 0;
         let mut staged_plugins = 0;
         let mut restored = 0;
+        let mut hooks = claude::hooks::Hooks::default();
+        let mut servers = std::collections::BTreeMap::new();
         let mut inputs = inputs;
         inputs.sort_by_key(|entry| &entry.package.cache_key);
         for entry in inputs {
@@ -289,6 +326,8 @@ fn render_packages(
                 verify(pm, snapshot.path(), &entry.package.content_hash)?;
             }
             if entry.stage {
+                let default_hooks = matches!(output, Output::ClaudeLaunch(_, _))
+                    && hooks.collect(pm, snapshot.path(), &stage, &destination, entry.package)?;
                 if entry.package.kind == "plugin" {
                     let layout = match output {
                         Output::ModeOverlay(_) => {
@@ -297,11 +336,13 @@ fn render_packages(
                             }
                             plugin::Layout::Mode
                         }
-                        Output::LaunchOverlay(_, "cursor") => plugin::Layout::Cursor,
-                        Output::LaunchOverlay(_, _) => plugin::Layout::Skills,
+                        Output::LaunchOverlay(_, target) => plugin::Layout::Target(target),
                         _ => plugin::Layout::Claude,
                     };
-                    staged += plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, layout)?;
+                    if target.is_some() {
+                        crate::cli::definition::mcp::plugin_entries(&mut servers, snapshot.path(), &entry.package.module);
+                    }
+                    staged += plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, layout, supports_mcp, default_hooks)?;
                     staged_plugins += 1;
                 } else {
                     stage_skill(snapshot.path(), &stage, entry.package)?;
@@ -309,7 +350,13 @@ fn render_packages(
                 }
             }
         }
+        if let Some(target) = target {
+            let mut servers = mcp_stage::finish(servers, workspace, manifest.as_ref(), &effective);
+            servers.retain(|_, entry| !mcp_stage::native_server(entry));
+            mcp_stage::stage(&stage, target, servers)?;
+        }
         validate()?;
+        hooks.write(&stage)?;
         let stage_digest = digest(pm, stage.as_os_str().as_encoded_bytes())?;
         let bundle_digest = if matches!(output, Output::Overlay(_) | Output::LaunchOverlay(_, _) | Output::ModeOverlay(_)) {
             None
@@ -561,8 +608,11 @@ fn staging_profile<'a>(
 ) -> Result<ModeSelection<'a>, Error> {
     check_dot_agents(project)?;
     if lock.mcp_servers.iter().any(|server| {
-        !direct_mcp || !matches!(server["status"].as_str(), Some("unpinnable" | "unpinned"))
-    }) || !direct_mcp && manifest.is_some_and(|manifest| manifest.mcp.is_some())
+        !direct_mcp
+            || !(matches!(server["status"].as_str(), Some("unpinnable" | "unpinned"))
+                || server["status"] == "pinned"
+                    && server["launcher"] == "npm")
+    }) || !direct_mcp && (manifest.is_some_and(|manifest| manifest.mcp.is_some()) || project.join(".agents/mcp.json").exists())
     {
         return Err(unsupported("MCP staging"));
     }
@@ -587,11 +637,25 @@ fn staging_profile<'a>(
         return Err(rejected("invalid mode base"));
     }
     for selector in definition.enable.iter().chain(&definition.disable) {
-        let module = package_selector(selector).ok_or_else(|| unsupported("mode selector outside package selection"))?;
-        if !lock.packages.iter().any(|entry| entry.module == module)
-            && !manifest.is_some_and(|manifest| manifest.dependencies.contains_key(module))
-        {
-            return Err(rejected(format!("mode: unknown package selector target: {module}")));
+        if let Some(module) = selection_name(selector, "package:") {
+            if !lock.packages.iter().any(|entry| entry.module == module)
+                && !manifest.is_some_and(|manifest| manifest.dependencies.contains_key(module))
+            {
+                return Err(rejected(format!("mode: unknown package selector target: {module}")));
+            }
+        } else if direct_mcp && selection_name(selector, "mcp:").is_some() {
+            // Package and authored MCP definitions are collected from verified inputs.
+        } else if let Some(path) = selection_name(selector, ".agents:") {
+            let path = crate::cli::definition::mode::normalize_relative_selector(path)
+                .map_err(rejected)?;
+            if !Path::new(&path).starts_with("skills")
+                || !project.join(".agents").join(&path)
+                    .symlink_metadata().is_ok_and(|info| info.is_file())
+            {
+                return Err(rejected(format!("mode: unknown .agents selector target: {path}")));
+            }
+        } else {
+            return Err(unsupported("mode selector outside package, direct MCP and authored skill selection"));
         }
     }
     Ok(ModeSelection(Some(definition)))
@@ -609,12 +673,19 @@ fn check_dot_agents(project: &Path) -> Result<(), Error> {
         }
         for entry in fs::read_dir(directory).map_err(|error| io_error(directory, error))? {
             let entry = entry.map_err(|error| io_error(directory, error))?;
-            if directory == &agents && entry.file_name() == "skills"
+            let name = entry.file_name();
+            if directory == &agents && name == "mcp.json"
+                && entry.file_type().map_err(|error| io_error(&entry.path(), error))?.is_file()
+            {
+                continue;
+            }
+            if directory == &agents
+                && (name == "skills" || name.as_encoded_bytes().starts_with(b".agentpack-bundle-"))
                 && entry.file_type().map_err(|error| io_error(&entry.path(), error))?.is_dir()
             {
                 continue;
             }
-            if entry.file_name() != allowed {
+            if name != allowed {
                 return Err(unsupported("workspace .agents inputs"));
             }
         }
@@ -667,7 +738,7 @@ fn plan_inputs<'a>(
     let mut entries = Vec::new();
     for (entry, flags) in packages.iter().zip(selections) {
         validate_cache_key(entry)?;
-        let stage = mode.allows_package(&entry.module) && *flags == 0;
+        let stage = mode.allows("package:", &entry.module) && *flags == 0;
         let cached = cache.join(&entry.cache_key);
         let (source, restore) = match fs::symlink_metadata(&cached) {
             Ok(info) if info.is_dir() => {

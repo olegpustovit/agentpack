@@ -171,12 +171,12 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         sessions: sessions::Sessions::default(),
         events: hub,
         wakes: Default::default(),
-        crew_relay: Default::default(),
-        turns: Default::default(),
         updates: Default::default(),
         usage_limits: Default::default(),
         limits_clients: Default::default(),
         push_tests: Default::default(),
+        crew_relay: Default::default(),
+        turns: Default::default(),
         #[cfg(target_os = "linux")]
         launches: claude_launch::Launches::default(),
     };
@@ -280,13 +280,13 @@ struct Gateway<'a> {
     sessions: sessions::Sessions,
     events: events::Hub,
     wakes: crew_threads::WakeSignal,
-    crew_relay: crew_threads::WakeSignal,
-    // Wakes the Crew turn dispatcher after a write that may queue or cancel a turn.
-    turns: crew_threads::Dispatcher,
     updates: update::Updates,
     usage_limits: usage::Control,
     limits_clients: Arc<std::sync::atomic::AtomicUsize>,
     push_tests: Arc<std::sync::atomic::AtomicUsize>,
+    crew_relay: crew_threads::WakeSignal,
+    // Wakes the Crew turn dispatcher after a write that may queue or cancel a turn.
+    turns: crew_threads::Dispatcher,
     #[cfg(target_os = "linux")]
     launches: claude_launch::Launches,
 }

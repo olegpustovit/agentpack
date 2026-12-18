@@ -49,7 +49,11 @@ func (runner Runner) runEject(ctx context.Context, root, workspace string, invoc
 	if modeName == "" {
 		modeName = mode.DefaultName
 	}
-	result, err := runner.Service.Sync(ctx, root, packSync.SyncOptions{Mode: modeName, WorkspaceRoot: workspace})
+	previous, err := eject.PreviousFiles(workspace)
+	if err != nil {
+		return err
+	}
+	result, err := runner.Service.Sync(ctx, root, packSync.SyncOptions{Mode: modeName, WorkspaceRoot: workspace, EjectedFiles: previous})
 	if err != nil {
 		return err
 	}

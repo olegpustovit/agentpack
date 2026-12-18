@@ -4,6 +4,7 @@ use super::{
     io_error, list_files, render_markdown_file, required_document, stage_member, unsupported,
     Error, Handle, MarkdownKind,
 };
+use crate::launch::staging::rule::markdown_stem;
 use serde_json::{Map, Value};
 use std::{
     collections::BTreeSet,
@@ -20,8 +21,7 @@ pub(super) const MANIFESTS: [&str; 4] = [
 
 pub(super) enum Layout {
     Claude,
-    Cursor,
-    Skills,
+    Target(&'static str),
     Mode,
 }
 
@@ -32,6 +32,8 @@ pub(super) fn stage(
     output: &Path,
     module: &str,
     layout: Layout,
+    code_mcp: bool,
+    default_hooks: bool,
 ) -> Result<usize, Error> {
     let files = list_files(pm, snapshot)?;
     let mut members = BTreeSet::new();
@@ -42,28 +44,30 @@ pub(super) fn stage(
     for path in &files {
         let relative = path.to_str().unwrap();
         if MANIFESTS.contains(&relative) {
-            check_manifest_fields(&snapshot.join(path), relative, module, matches!(layout, Layout::Mode))?;
-            continue;
-        }
-        if matches!(layout, Layout::Mode) && matches!(relative, ".mcp.json" | "mcp.json") {
+            check_manifest_fields(&snapshot.join(path), relative, module, code_mcp, default_hooks)?;
             continue;
         }
         let mut parts = relative.split('/');
         let first = parts.next().unwrap();
         let second = parts.next();
         match (first, second) {
-            ("rules", Some(_)) if matches!(layout, Layout::Cursor) => {
-                return Err(unsupported(format!("Cursor rule projection in {module}")));
+            ("rules", Some(_)) => rule_files.push(path.as_path()),
+            ("hooks", Some(member)) if default_hooks && member != "_packages" => {
+                if member != "hooks.json" || !output.join("hooks/hooks.json").exists() {
+                    members.insert(PathBuf::from(first).join(member));
+                }
             }
+            (".claude" | ".cursor" | ".opencode" | ".agents" | ".grok" | ".omp", Some("rules"))
+                if parts.next().is_some() => rule_files.push(path.as_path()),
             (
-                "commands" | "agents" | "rules" | "core" | "examples" | "utils" | "matchers"
+                "commands" | "agents" | "core" | "examples" | "utils" | "matchers"
                 | "assets" | "scripts" | "tools" | "prompts" | "extensions",
                 Some(_),
-            ) if matches!(layout, Layout::Skills | Layout::Mode) => {
+            ) if matches!(layout, Layout::Mode) || matches!(layout, Layout::Target(target) if target != "cursor") => {
                 return Err(unsupported(format!("target-specific plugin component {relative} in {module}")));
             }
             (
-                "skills" | "commands" | "agents" | "rules" | "core" | "examples" | "utils"
+                "skills" | "commands" | "agents" | "core" | "examples" | "utils"
                 | "matchers",
                 Some(member),
             ) => {
@@ -73,18 +77,17 @@ pub(super) fn stage(
                     artifacts.push((path, MarkdownKind::Skill));
                 }
                 if first == "commands"
-                    && named_artifact(path.file_name().unwrap().to_str().unwrap())
+                    && markdown_stem(path.file_name().unwrap().to_str().unwrap()).is_some()
                 {
                     artifacts.push((path, MarkdownKind::Command));
                 }
-                if first == "agents" && named_artifact(path.file_name().unwrap().to_str().unwrap())
+                if first == "agents" && markdown_stem(path.file_name().unwrap().to_str().unwrap()).is_some()
                 {
                     agents.push(path.as_path());
                 }
-                if first == "rules" && named_artifact(path.file_name().unwrap().to_str().unwrap()) {
-                    rule_files.push(path.as_path());
-                }
             }
+            (".mcp.json" | "mcp.json", None) if code_mcp => (),
+            ("hooks.json", None) if default_hooks && snapshot.join(".codex-plugin/plugin.json").is_file() => (),
             ("hooks", Some(_))
             | ("hooks.json" | ".mcp.json" | "mcp.json" | ".lsp.json", None)
             | (
@@ -105,11 +108,24 @@ pub(super) fn stage(
     if !agents.is_empty() {
         render_agents(snapshot, module, agents, &mut members)?;
     }
-    rules::project(snapshot, module, rule_files, &mut skills, &mut members)?;
+    let rule_skills = match layout {
+        Layout::Claude => rules::project(snapshot, output, module, "claude", &rule_files, &skills)?,
+        Layout::Target(target) => rules::project(snapshot, output, module, target, &rule_files, &skills)?,
+        Layout::Mode => {
+            use crate::launch::staging::{MODE_RULES, TARGETS};
+            let mut count = 0;
+            for (target, _) in TARGETS {
+                let overlay = output.join(MODE_RULES).join(target);
+                let projected = rules::project(snapshot, &overlay, module, target, &rule_files, &skills)?;
+                count = count.max(projected);
+            }
+            count
+        }
+    };
     for member in members {
         stage_member(&snapshot.join(&member), &output.join(&member))?;
     }
-    Ok(skills.len())
+    Ok(skills.len() + rule_skills)
 }
 
 fn render_agents(
@@ -147,36 +163,20 @@ fn render_agents(
     Ok(())
 }
 
-fn named_artifact(name: &str) -> bool {
-    let Some((stem, extension)) = name.rsplit_once('.') else {
-        return false;
-    };
-    (extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("mdc"))
-        && !matches!(
-            stem,
-            "README"
-                | "CHANGELOG"
-                | "LICENSE"
-                | "LICENCE"
-                | "NOTICE"
-                | "CONTRIBUTING"
-                | "SECURITY"
-                | "CODE_OF_CONDUCT"
-                | "AGENTS"
-                | "CLAUDE"
-                | "GEMINI"
-        )
-}
-
-pub(super) fn check_manifest(path: &Path, relative: &str, module: &str) -> Result<(), Error> {
-    check_manifest_fields(path, relative, module, false)
-}
-
-fn check_manifest_fields(path: &Path, relative: &str, module: &str, mode_mcp: bool) -> Result<(), Error> {
+pub(super) fn check_manifest_fields(
+    path: &Path,
+    relative: &str,
+    module: &str,
+    mode_mcp: bool,
+    native_hooks: bool,
+) -> Result<(), Error> {
     let fields = serde_json::from_slice::<Map<String, Value>>(&required_document(path)?)
         .map_err(|_| unsupported(format!("plugin manifest {relative} in {module}")))?;
     for field in fields.keys() {
-        if mode_mcp && field == "mcpServers" { continue; }
+        if mode_mcp && field == "mcpServers" || native_hooks && field == "hooks"
+        {
+            continue;
+        }
         if !matches!(
             field.as_str(),
             "name"

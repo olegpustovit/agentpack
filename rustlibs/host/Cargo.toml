@@ -50,6 +50,7 @@ gix-packetline = { version = "0.24", features = ["blocking-io"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
+serde-saphyr = { version = "2.2", default-features = false, features = ["deserialize"] }
 rustix = { version = "1", features = ["fs", "process"] }
 
 libc = "0.2"
