@@ -424,10 +424,10 @@ fn prepare_target<T>(
         let selected = super::ModeSelection(manifest.as_ref().and_then(|manifest| manifest.modes.get(mode)));
         if target == "claude" && selected.all() {
             if let Some(authored) = &authored {
-                authored.write(&bundle)?;
+                authored.write(&bundle, false)?;
             }
         }
-        write_inventory(&mut pm, project, root, [(target, bundle.as_path())])?;
+        write_inventory(&mut pm, &project.join(".agents"), root, [(target, bundle.as_path())])?;
         super::authored::validate(authored.as_ref(), &mut pm, workspace)?;
         if document(&project.join("pack.lock"))? != raw_lock
             || document(&project.join("agentpack.toml"))? != raw_manifest
@@ -489,11 +489,11 @@ fn prepare_target<T>(
 
 pub(super) fn write_inventory<'a>(
     pm: &mut crate::libraries::Handle,
-    definition: &Path,
+    project_agents: &Path,
     generation: &Path,
     roots: impl IntoIterator<Item = (&'a str, &'a Path)>,
 ) -> Result<(), Error> {
-    let data = inventory(pm, definition, roots)?;
+    let data = inventory(pm, project_agents, roots)?;
     let path = generation.join(".staged.json");
     OpenOptions::new()
         .create_new(true)
@@ -506,7 +506,7 @@ pub(super) fn write_inventory<'a>(
 
 pub(super) fn inventory<'a>(
     pm: &mut crate::libraries::Handle,
-    definition: &Path,
+    project_agents: &Path,
     roots: impl IntoIterator<Item = (&'a str, &'a Path)>,
 ) -> Result<Vec<u8>, Error> {
     let mut fields = Vec::new();
@@ -515,10 +515,9 @@ pub(super) fn inventory<'a>(
         fields.extend_from_slice(root.as_os_str().as_encoded_bytes());
         fields.push(0);
     }
-    let agents = definition.join(".agents");
     let (status, [data]) = pm.invoke(
         OP_PM_STAGED_MANIFEST,
-        &[agents.as_os_str().as_encoded_bytes(), &fields],
+        &[project_agents.as_os_str().as_encoded_bytes(), &fields],
         super::MAX_WIRE,
     )?;
     if status != ERR_OK {

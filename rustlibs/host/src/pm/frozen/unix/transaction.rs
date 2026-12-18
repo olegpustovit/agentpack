@@ -1,3 +1,4 @@
+use super::authored::FutureSkills;
 use super::generation::{Builder, Reservation};
 use super::{
     document, io_error, launch, provenance, publication, rejected, staging_pm, sync, Error,
@@ -73,10 +74,10 @@ impl PreparedMode {
         &self.harnesses.as_ref().unwrap().roots
     }
 
-    fn verify(&self, pm: &mut Handle, definition: &Path) -> Result<(), Error> {
+    fn verify(&self, pm: &mut Handle, project_agents: &Path) -> Result<(), Error> {
         let inventory = launch::inventory(
             pm,
-            definition,
+            project_agents,
             self.roots()
                 .iter()
                 .map(|(target, path)| (*target, path.as_path())),
@@ -111,18 +112,23 @@ impl Drop for PreparedMode {
 
 pub(crate) struct PreparedPublication {
     definition_root: PathBuf,
+    workspace: PathBuf,
+    future: Option<FutureSkills>,
     definition: Vec<PublicationFile>,
     modes: Vec<PreparedMode>,
 }
 
+/// Authored edits use workspace-relative skill files. Additions must keep the
+/// candidate inode when apply_checkout installs the new file.
 pub(crate) fn prepare_publication(
     pm: &mut Handle,
     definition: &Path,
     workspace: &Path,
     proposed: DefinitionBytes<'_>,
     modes: &[String],
+    authored: &BTreeMap<PathBuf, Option<PathBuf>>,
 ) -> Result<PreparedPublication, String> {
-    prepare(pm, definition, workspace, proposed, modes).map_err(launch_error)
+    prepare(pm, definition, workspace, proposed, modes, authored).map_err(launch_error)
 }
 
 fn prepare(
@@ -131,6 +137,7 @@ fn prepare(
     workspace: &Path,
     proposed: DefinitionBytes<'_>,
     modes: &[String],
+    authored: &BTreeMap<PathBuf, Option<PathBuf>>,
 ) -> Result<PreparedPublication, Error> {
     let mut ordered = BTreeMap::new();
     for mode in modes {
@@ -167,6 +174,8 @@ fn prepare(
             PublicationFile::capture(definition.join("pack.lock"), proposed.lock.to_vec(), 0o644)?,
         ],
         definition_root: definition.clone(),
+        workspace: workspace.clone(),
+        future: None,
         modes: Vec::with_capacity(modes.len()),
     };
     for ((_, mode), builder) in ordered.into_iter().zip(builders) {
@@ -180,6 +189,9 @@ fn prepare(
             reservation: Some(reservation),
             harnesses: None,
         };
+        if publication.modes.is_empty() {
+            publication.future = FutureSkills::prepare(pm, &workspace, &candidate.root, authored)?;
+        }
         let stage = ModeStage {
             definition: &definition,
             workspace: &workspace,
@@ -191,6 +203,10 @@ fn prepare(
         candidate.harnesses = Some(sync::stage_mode(
             pm,
             &stage,
+            publication
+                .future
+                .as_ref()
+                .map_or(workspace.as_path(), FutureSkills::workspace),
             Some(proposed.manifest),
             proposed.lock,
         )?);
@@ -236,6 +252,13 @@ impl PreparedPublication {
         let mut guards = Vec::with_capacity(self.modes.len() * 2);
         let mut pointers = Vec::with_capacity(self.modes.len() * 3);
         let mut pm = staging_pm()?;
+        let actual_agents = self.definition_root.join(".agents");
+        let candidate_agents = match &self.future {
+            Some(future) if self.definition_root == self.workspace => {
+                future.workspace().join(".agents")
+            }
+            _ => actual_agents.clone(),
+        };
         for candidate in &self.modes {
             let home = &candidate.harnesses.as_ref().unwrap().codex;
             guards.push(candidate.builder.publication_guard()?);
@@ -249,11 +272,14 @@ impl PreparedPublication {
                 format!("{name}\n").into_bytes(),
                 0o600,
             )?);
-            candidate.verify(&mut pm, &self.definition_root)?;
+            candidate.verify(&mut pm, &candidate_agents)?;
             publication::sync_tree(&candidate.root)?;
             publication::sync_directory(&candidate.builder.modes)?;
             publication::sync_tree(home.root())?;
             publication::sync_directory(home.root().parent().unwrap())?;
+        }
+        if let Some(future) = &self.future {
+            future.verify_before(&mut pm, &self.workspace)?;
         }
         self.definition.extend(pointers);
         let files = &self.definition;
@@ -263,8 +289,11 @@ impl PreparedPublication {
         let mut attempted = Vec::new();
         let result = (|| {
             apply_checkout(files)?;
+            if let Some(future) = self.future.take() {
+                future.verify_after(&mut pm, &self.workspace)?;
+            }
             for candidate in &self.modes {
-                candidate.verify(&mut pm, &self.definition_root)?;
+                candidate.verify(&mut pm, &actual_agents)?;
             }
             for file in files {
                 file.ensure_unchanged()?;
