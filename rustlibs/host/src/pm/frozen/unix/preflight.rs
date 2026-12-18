@@ -251,17 +251,81 @@ fn plan(
         verify(pm, &source, &package.content_hash)?;
     }
     let authored = authored::Authored::read(pm, workspace)?;
-    for (path, file) in authored.files() {
-        if !path.starts_with("skills") || !path.ends_with("SKILL.md") || path.components().count() != 3 {
-            continue;
+    if matches!(target, "claude" | "codex") {
+        let overlay_enabled =
+            std::env::var_os("AGENTPACK_DOT_AGENTS").as_deref() != Some("0".as_ref());
+        for (path, file) in authored.files() {
+            let relative = path.to_str().unwrap();
+            let enabled = selected.authored(relative) && overlay_enabled;
+            if path.starts_with("skills")
+                && path.ends_with("SKILL.md")
+                && path.components().count() == 3
+            {
+                let folder = path
+                    .parent()
+                    .unwrap()
+                    .file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap();
+                let contents =
+                    super::read_artifact_file(&mut file?, &workspace.join(".agents").join(&path))?;
+                if target == "codex" {
+                    plan.push(json!({
+                        "id": format!(".agents:{relative}:codex"),
+                        "kind": "skill", "name": folder, "module": ".agents", "winner": "project",
+                        "evidence": "declared", "properties": {
+                            "source_digest": digest(&contents), "source_kind": "skill", "target": "codex",
+                            "native_source_path": format!(".agents/{relative}"),
+                        },
+                    }));
+                } else {
+                    add_skill(
+                        &mut plan,
+                        ".agents",
+                        folder,
+                        relative,
+                        &contents,
+                        (!enabled).then_some("disabled by mode or lock"),
+                        true,
+                        target,
+                    )?;
+                }
+                continue;
+            }
+            let category = match path.iter().next().and_then(|part| part.to_str()) {
+                Some("commands") => "command",
+                Some("agents") => "agent",
+                _ => continue,
+            };
+            if !super::plugin::named_artifact(path.file_name().unwrap().to_str().unwrap()) {
+                continue;
+            }
+            let contents =
+                super::read_artifact_file(&mut file?, &workspace.join(".agents").join(&path))?;
+            let projection = named::render(target, &path, &contents, false, false, None)
+                .map_err(super::unsupported)?;
+            let output = projection.files.into_iter().next().unwrap();
+            let reason = if !overlay_enabled && target == "codex" {
+                Some("disabled by AGENTPACK_DOT_AGENTS")
+            } else {
+                (!enabled).then_some("disabled by mode or lock")
+            };
+            let record = json!({
+                "id": format!(".agents:{relative}:{target}"),
+                "kind": if target == "codex" && enabled { "skill" } else { category },
+                "name": path.file_stem().unwrap().to_str().unwrap(), "module": ".agents", "winner": "project",
+                "evidence": "generated", "properties": {
+                    "source_digest": digest(&contents), "source_kind": category, "target": target,
+                },
+            });
+            let (path, bytes) = if target == "claude" {
+                (relative, contents.as_slice())
+            } else {
+                (output.path.to_str().unwrap(), output.bytes.as_slice())
+            };
+            add_artifact(&mut plan, record, path, bytes, reason);
         }
-        let relative = path.to_str().unwrap();
-        let folder = path.parent().unwrap().file_name().unwrap().to_str().unwrap();
-        let enabled = selected.authored(relative)
-            && std::env::var_os("AGENTPACK_DOT_AGENTS").as_deref() != Some("0".as_ref());
-        let contents = super::read_artifact_file(&mut file?, &workspace.join(".agents").join(&path))?;
-        add_skill(&mut plan, ".agents", folder, relative, &contents,
-            (!enabled).then_some("disabled by mode or lock"), true, target)?;
     }
     authored.validate(pm, workspace)?;
     Ok(plan)
