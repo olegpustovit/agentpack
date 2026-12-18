@@ -66,6 +66,36 @@ pub(crate) struct PluginLogin {
     pub credential: String,
 }
 
+fn verified_lock(
+    pm: &mut crate::libraries::Handle,
+    home: &Path,
+    root: &Path,
+) -> Result<Option<Lock>, Error> {
+    let lock = definition::lock::load(pm, root).map_err(|_| FAILED)?;
+    if let Some(lock) = &lock {
+        for pin in &lock.packages {
+            definition::package::verify(pm, home, pin).map_err(|_| FAILED)?;
+        }
+    }
+    Ok(lock)
+}
+
+pub(crate) fn project_entries(
+    home: &Path,
+    workspace: &Path,
+    root: &Path,
+) -> Result<BTreeMap<String, Entry>, Error> {
+    let mut pm = definition::libraries::load_pinned("pm")
+        .and_then(|lib| lib.allocate())
+        .map_err(|_| FAILED)?;
+    let lock = verified_lock(&mut pm, home, root)?
+        .unwrap_or_else(|| definition::lock::empty(base(workspace), "0.0.1"));
+    let text = definition::read(&root.join(MANIFEST)).map_err(|_| FAILED)?;
+    let project = definition::document::decode_toml(text.as_deref().unwrap_or_default())
+        .map_err(|_| FAILED)?;
+    Ok(entries(home, workspace, &lock, &project))
+}
+
 pub(crate) fn apply(
     home: &Path,
     workspace: &Path,
@@ -95,16 +125,11 @@ pub(crate) fn apply(
     }
     let text = original.unwrap_or_else(|| definition::stub(base(workspace), "0.0.1"));
     let mut document = text.parse::<DocumentMut>().map_err(|_| FAILED)?;
-    let mut lock = definition::lock::load(&mut pm, root).map_err(|_| FAILED)?;
+    let mut lock = verified_lock(&mut pm, home, root)?;
     if lock.is_none() && crate::gateway::projects::pack::path_base(home, root, workspace) != root {
         lock = Some(definition::lock::empty(base(workspace), "0.0.1"));
     }
     let project = definition::document::decode_toml(&text).map_err(|_| FAILED)?;
-    if let Some(lock) = &lock {
-        for pin in &lock.packages {
-            definition::package::verify(&mut pm, home, pin).map_err(|_| FAILED)?;
-        }
-    }
     let empty = definition::lock::empty(base(workspace), "0.0.1");
     let plan = entries(home, workspace, lock.as_ref().unwrap_or(&empty), &project);
     if !edited {
@@ -276,29 +301,32 @@ fn validate_plugin_logins(
             .get(name)
             .filter(|entry| entry.module.as_deref() == Some(login.module.as_str()))
             .ok_or(CHANGED)?;
-        let server = &entry.server;
-        if present(&server["credential"])
-            || server["headers"].as_object().is_some_and(|headers| {
-                headers
-                    .keys()
-                    .any(|key| key.eq_ignore_ascii_case("authorization"))
-            })
-        {
-            return Err(CHANGED);
-        }
-        let url = server["url"].as_str().ok_or(CHANGED)?;
-        let canonical =
-            crate::gateway::credentials::mcp::canonical_mcp_url(url).map_err(|_| CHANGED)?;
-        if url::Url::parse(url)
-            .map_err(|_| CHANGED)?
-            .query()
-            .is_some_and(|query| !query.is_empty())
-            || canonical != login.url
-        {
+        if plugin_login_url(entry).as_deref() != Some(login.url.as_str()) {
             return Err(CHANGED);
         }
     }
     Ok(())
+}
+
+pub(crate) fn plugin_login_url(entry: &Entry) -> Option<String> {
+    let server = &entry.server;
+    if entry.source != "plugin"
+        || present(&server["credential"])
+        || server["headers"].as_object().is_some_and(|headers| {
+            headers.keys().any(|key| key.eq_ignore_ascii_case("authorization"))
+        })
+    {
+        return None;
+    }
+    let raw = server["url"].as_str()?;
+    let url = url::Url::parse(raw.trim()).ok()?;
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some_and(|query| !query.is_empty())
+    {
+        return None;
+    }
+    crate::gateway::credentials::mcp::canonical_mcp_url(raw).ok()
 }
 
 fn table<'a>(parent: &'a mut dyn TableLike, name: &str) -> Result<&'a mut dyn TableLike, Error> {

@@ -83,7 +83,7 @@ func runLifecycleGoFixture(ctx context.Context, home string) error {
 			return "", ctx.Err()
 		}
 	}
-	return gateway.ServeGateway(ctx, gateway.GatewayOptions{Home: home, Address: "127.0.0.1:0", Version: "fixture", ReapInterval: interval, StatePollInterval: poll, CrewPollInterval: crewPoll, Start: start, Install: projectParityInstall(home), Packages: projectParityContents})
+	return gateway.ServeGateway(ctx, gateway.GatewayOptions{Home: home, Address: "127.0.0.1:0", Version: "fixture", ReapInterval: interval, StatePollInterval: poll, CrewPollInterval: crewPoll, Start: start, Install: projectParityInstall(home), Packages: githubStartProjectContents, SaveProject: saveGitHubStartPluginLogins})
 }
 
 func TestRustGatewayLifecycleGoParity(t *testing.T) {

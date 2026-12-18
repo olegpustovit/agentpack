@@ -82,11 +82,19 @@ pub(in crate::gateway) struct Settings {
     logins: Option<BTreeMap<String, String>>,
     plugin_logins: Option<BTreeMap<String, mcp_settings::PluginLogin>>,
     mcp_enabled: BTreeMap<String, bool>,
+    #[serde(skip)]
+    start_account: String,
 }
 
 impl Settings {
-    pub(in crate::gateway) fn for_start(servers: Vec<mcp_settings::Server>) -> Self {
-        Self { servers, logins: Some(BTreeMap::new()), plugin_logins: Some(BTreeMap::new()), ..Self::default() }
+    pub(in crate::gateway) fn for_start(servers: Vec<mcp_settings::Server>, account: String) -> Self {
+        Self {
+            servers,
+            logins: Some(BTreeMap::new()),
+            plugin_logins: Some(BTreeMap::new()),
+            start_account: account,
+            ..Self::default()
+        }
     }
 }
 
@@ -202,20 +210,10 @@ pub(in crate::gateway) fn edit(
         }
     }
     let original = pack::journal::Journal::from_snapshot(&definition, before)?;
-    let bindings = settings
-        .map(|settings| {
-            if !settings.logins.as_ref().unwrap().is_empty() || !settings.plugin_logins.as_ref().unwrap().is_empty() {
-                super::super::credentials::mcp::write_index(db, home)?;
-            }
-            mcp_bindings::prepare(
-                home,
-                &definition,
-                settings.logins.as_ref().unwrap(),
-                settings.plugin_logins.as_ref().unwrap(),
-            )
-        })
-        .transpose()?
-        .unwrap_or_default();
+    let before_mcp = settings
+        .filter(|settings| !specs.is_empty() && !settings.start_account.is_empty())
+        .map(|_| mcp_settings::project_entries(home, &workspace, &definition))
+        .transpose()?;
     for spec in specs {
         if let Err(failure) =
             crate::cli::definition::edit_dependency(home, &workspace, &definition, action, spec)
@@ -239,14 +237,38 @@ pub(in crate::gateway) fn edit(
             return Err(failure);
         }
     }
-    let after = Snapshot::read(&definition)?;
+    let saved = (|| {
+        let after = Snapshot::read(&definition)?;
+        let mut bindings = Vec::new();
+        if let Some(settings) = settings {
+            let urls = settings.logins.as_ref().unwrap();
+            let mut plugins = settings.plugin_logins.as_ref().unwrap().clone();
+            if let Some(before) = &before_mcp {
+                plugins.extend(mcp_bindings::for_started_plugins(
+                    db, home, &workspace, &definition, &settings.start_account, before,
+                )?);
+            }
+            if !urls.is_empty() || !plugins.is_empty() {
+                super::super::credentials::mcp::write_index(db, home)?;
+                bindings = mcp_bindings::prepare(home, &definition, urls, &plugins)?;
+                mcp_bindings::apply(&bindings)?;
+            }
+        }
+        Ok((after, bindings))
+    })();
+    let (after, bindings) = match saved {
+        Ok(saved) => saved,
+        Err(failure) => {
+            original.restore()?;
+            return Err(failure);
+        }
+    };
     let definition_changed = after.manifest != original.manifest || after.lock != original.lock;
-    if let Err(failure) = mcp_bindings::apply(&bindings) {
-        original.restore()?;
-        return Err(failure);
-    }
     if let Some(first) = initial {
-        first.publish().map_err(|_| FAILED)?;
+        if first.publish().is_err() {
+            mcp_bindings::restore(&bindings)?;
+            return Err(FAILED);
+        }
     } else if let Some((checkout, key, root, id, _guard)) =
         mirror.filter(|_| definition_changed && after.manifest.is_some() && after.lock.is_some())
     {

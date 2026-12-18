@@ -27,6 +27,7 @@ pub(super) struct ClonePlan {
     events: events::Hub,
     repo: Repository,
     token: Zeroizing<String>,
+    account: String,
     worktree: String,
     name: String,
     carry: bool,
@@ -98,6 +99,7 @@ pub(super) fn plan(
         events: g.events.clone(),
         repo: repo.clone(),
         token,
+        account: viewer.email,
         worktree: input.worktree.clone(),
         name: input.worktree_name.clone(),
         carry: input.carry,
@@ -134,9 +136,8 @@ impl ClonePlan {
         let main = directory
             .to_str()
             .ok_or_else(|| github_error("invalid checkout path".into()))?;
-        let settings =
-            (!self.servers.is_empty()).then(|| package_edit::Settings::for_start(self.servers));
-        let definition = if settings.is_some() || !self.specs.is_empty() {
+        let definition = if !self.servers.is_empty() || !self.specs.is_empty() {
+            let settings = package_edit::Settings::for_start(self.servers, self.account);
             package_edit::edit(
                 db,
                 &self.home,
@@ -145,7 +146,7 @@ impl ClonePlan {
                 "add",
                 &self.specs,
                 "",
-                settings.as_ref(),
+                Some(&settings),
             )
             .map_err(|(_, message)| message.to_owned())?
             .map(|p| p.to_string_lossy().into_owned())

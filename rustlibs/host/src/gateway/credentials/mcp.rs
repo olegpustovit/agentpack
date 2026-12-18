@@ -481,17 +481,20 @@ pub(in crate::gateway) fn write_index(db: &mut Handle, home: &Path) -> Result<()
     super::harnesses::atomic_write_private(&path, &bytes).map_err(|_| gateway::UNAVAILABLE)
 }
 
+pub(in crate::gateway) fn list_mcp_infos(db: &mut Handle, account: &str) -> Result<Vec<McpCredentialInfo>, Failure> {
+    account_rows(db, account)?
+        .iter()
+        .map(|row| info_from_row(db, row))
+        .collect()
+}
+
 pub(in crate::gateway) fn serve_list_mcp_credentials(
     g: &mut Gateway,
     _request: &mut Request,
     call: &Call,
 ) -> Result<Reply, Failure> {
     let account = super::require_enabled_account(g.db, call)?;
-    let rows = account_rows(g.db, &account.email)?;
-    let mut infos = Vec::with_capacity(rows.len());
-    for r in &rows {
-        infos.push(info_from_row(g.db, r)?);
-    }
+    let infos = list_mcp_infos(g.db, &account.email)?;
     let callback_url = format!("{}/mcp-oauth/callback", g.origin);
     Ok(gateway::json_response(format!(
         "{}\n",

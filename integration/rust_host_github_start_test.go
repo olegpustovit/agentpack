@@ -1,8 +1,10 @@
 package integration
 
 import (
+	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -12,12 +14,56 @@ import (
 	"testing"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/gateway"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
+	"github.com/olegpustovit/agentpack/internal/manifest"
+	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/session"
+	"github.com/olegpustovit/agentpack/internal/staging"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
+
+func githubStartProjectContents(ctx context.Context, directory string) (network.ProjectContents, error) {
+	contents, err := projectParityContents(ctx, directory)
+	if err != nil || len(contents.Packages) == 0 {
+		return contents, err
+	}
+	lock, err := lockfile.LoadFromPath(paths.LockPath(directory))
+	if err != nil {
+		return contents, err
+	}
+	project, err := manifest.Load(directory)
+	if err != nil {
+		return contents, err
+	}
+	entries, err := staging.CollectMCP(directory, lock, project, nil)
+	if err != nil {
+		return contents, err
+	}
+	logins, err := mcp.ReadProjectLogins(directory)
+	if err != nil {
+		return contents, err
+	}
+	for name, entry := range entries {
+		_, chosen := logins.ForServer(name, entry)
+		contents.MCP = append(contents.MCP, network.ProjectMCP{
+			Name: name, Source: string(entry.Source), Module: entry.Module,
+			URL: mcp.LoginURL(entry.Server), ProjectLogin: chosen,
+		})
+	}
+	return contents, nil
+}
+
+func saveGitHubStartPluginLogins(_ context.Context, input gateway.ProjectSettingsInput) error {
+	path, err := paths.ProjectMCPPluginLoginsPath(input.Directory)
+	if err != nil {
+		return err
+	}
+	return mcp.SaveProjectPluginLogins(path, input.PluginLogins)
+}
 
 func TestRustGitHubStartGoParity(t *testing.T) {
 	host := rustHost(t)
@@ -56,8 +102,16 @@ func TestRustGitHubStartGoParity(t *testing.T) {
 	check(os.Mkdir(filepath.Join(repo, "skill"), 0700))
 	check(os.WriteFile(filepath.Join(repo, "skill", "SKILL.md"), []byte("---\nname: fixture-skill\ndescription: GitHub start test fixture\n---\n"), 0600))
 	check(os.WriteFile(filepath.Join(repo, "agentpack.toml"), []byte("[package]\nname = \"fixture\"\nversion = \"0.0.1\"\n\n[dependencies]\n"), 0600))
+	plugin := filepath.Join(repo, "plugin")
+	check(os.MkdirAll(filepath.Join(plugin, ".claude-plugin"), 0700))
+	check(os.WriteFile(filepath.Join(plugin, ".claude-plugin", "plugin.json"), []byte(`{"name":"fixture-plugin"}`), 0600))
+	check(os.WriteFile(filepath.Join(plugin, ".mcp.json"), []byte(`{
+		"docs":{"type":"http","url":"https://fixture.invalid/mcp/"},
+		"private":{"type":"http","url":"https://fixture.invalid/mcp","headers":{"authorization":"fixture"}},
+		"approved":{"type":"http","url":"https://fixture.invalid/approved"}
+	}`), 0600))
 	check(lockfile.PackLock{}.Save(repo))
-	git(repo, "add", "README", "skill", "agentpack.toml", "pack.lock")
+	git(repo, "add", "README", "skill", "plugin", "agentpack.toml", "pack.lock")
 	git(repo, "commit", "-qm", "main")
 	git(repo, "switch", "-qc", "feature")
 	check(os.WriteFile(filepath.Join(repo, "README"), []byte("feature"), 0600))
@@ -79,6 +133,19 @@ func TestRustGitHubStartGoParity(t *testing.T) {
 		ID: "github-fixture", Account: "owner@example.com", Name: "Fixture", Email: "fixture@example.invalid",
 		Secret: native.GitIdentitySecret{GHToken: native.NewGitHubToken("fixture-clone-token")},
 	}))
+	for index, login := range []struct{ id, url, kind, account string }{
+		{"other-account", "https://fixture.invalid/mcp", mcp.CredentialHeader, "member@example.com"},
+		{"env", "https://fixture.invalid/mcp", mcp.CredentialEnv, "owner@example.com"},
+		{"first", "https://fixture.invalid/mcp", mcp.CredentialHeader, "owner@example.com"},
+		{"later", "https://fixture.invalid/mcp", mcp.CredentialHeader, "owner@example.com"},
+		{"approved", "https://fixture.invalid/approved", mcp.CredentialHeader, "owner@example.com"},
+	} {
+		_, err := seed.DB.Exec(`INSERT INTO mcp_credentials(id,match,kind,account,state,created_node,created_at)
+			VALUES(?,?,?,?,'{"status":"connected"}','github-start',?)`, login.id, login.url, login.kind, login.account, index+1)
+		check(err)
+	}
+	_, err = seed.DB.Exec("INSERT INTO mcp_credential_approvals(credential_id,module) VALUES('approved','plugin')")
+	check(err)
 	check(seed.Close())
 	goRecord, rustRecord := startCrewThreadParityBinary(t, goHome, rustHome, binary)
 	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{}}
@@ -127,7 +194,7 @@ func TestRustGitHubStartGoParity(t *testing.T) {
 			id := ids[index]
 			input := map[string]any{"id": id, "transport": "acp", "harness": "codex", "mode": "default", "github": map[string]string{"account": "github-fixture", "owner": "fixture", "name": "start", "branch": branch}}
 			if index == 0 && pm != "" {
-				input["packages"] = []string{"./skill"}
+				input["packages"] = []string{"./skill", "./plugin"}
 			}
 			stopAtCleanup(t, []string{home}, id)
 			result := call("POST", "/api/sessions", input, 200)
@@ -149,13 +216,30 @@ func TestRustGitHubStartGoParity(t *testing.T) {
 				if pm != "" {
 					lock, err := lockfile.LoadFromPath(filepath.Join(main, "pack.lock"))
 					check(err)
-					if len(lock.Packages) != 1 || lock.Packages[0].Module != "skill" || lock.Packages[0].Kind != "skill" || !lock.Packages[0].Direct || lock.Packages[0].ContentHash == "" {
-						t.Fatalf("clone did not install its requested skill before starting: %+v", lock.Packages)
+					if len(lock.Packages) != 2 {
+						t.Fatalf("clone did not install both requested packages: %+v", lock.Packages)
 					}
-					if i == 0 {
-						packageHash = lock.Packages[0].ContentHash
-					} else if lock.Packages[0].ContentHash != packageHash {
-						t.Fatalf("package hash differs from Go: got %s, want %s", lock.Packages[0].ContentHash, packageHash)
+					for _, pkg := range lock.Packages {
+						if pkg.ContentHash == "" || !pkg.Direct || (pkg.Module != "skill" && pkg.Module != "plugin") || string(pkg.Kind) != pkg.Module {
+							t.Fatalf("unexpected package in clone: %+v", pkg)
+						}
+						if pkg.Module == "skill" {
+							if i == 0 {
+								packageHash = pkg.ContentHash
+							} else if pkg.ContentHash != packageHash {
+								t.Fatalf("package hash differs from Go: got %s, want %s", pkg.ContentHash, packageHash)
+							}
+						}
+					}
+					key, err := paths.ProjectPathHash(main)
+					check(err)
+					raw, err := os.ReadFile(filepath.Join(home, "projects", key, "mcp-plugin-logins.json"))
+					check(err)
+					var logins map[string]mcp.PluginLogin
+					check(json.Unmarshal(raw, &logins))
+					want := map[string]mcp.PluginLogin{"docs": {Module: "plugin", URL: "https://fixture.invalid/mcp", Credential: "first"}}
+					if !maps.Equal(logins, want) {
+						t.Fatalf("%s selected plugin logins %+v, want %+v", home, logins, want)
 					}
 				}
 				if row.WorktreeOf != "" || !strings.HasPrefix(main, filepath.Join(workspace, "projects")+string(os.PathSeparator)) {
