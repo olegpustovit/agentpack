@@ -554,6 +554,8 @@ of Go, build `cargo test --locked -p ap-host --test parity_replay --no-run` and 
 executable directly with a `PATH` that contains no Go toolchain and with
 `AGENTPACK_REQUIRE_PARITY_REPLAY=1`. The host children also get a cleared environment, scratch
 homes and a `PATH` without Go. Only the transitional differential tests execute Go.
+For the Windows scheduler replay, add `--features windows-scheduler-replay` and run the Windows gateway
+filter with `--test-threads=1`. The recording job uses the default build to exercise PowerShell.
 
 To record the gateway group, set `AGENTPACK_RUST_HOST_TEST` to the `ap-host` unit-test executable
 from `cargo test -p ap-host --bin ap-host --no-run` for the diagnostic sender, then run

@@ -414,14 +414,10 @@ jobs:
             } else {
               cargo build --locked -p ap_db
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-              $build = cargo test --locked -p ap-host --test parity_replay --no-run --message-format=json
+              $build = cargo test --locked -p ap-host --features windows-scheduler-replay --test parity_replay --no-run --message-format=json
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               $replay = ($build | ConvertFrom-Json | Where-Object { $_.target.name -eq 'parity_replay' -and $_.executable }).executable
               if (!$replay) { throw 'missing parity replay executable' }
-              $env:AGENTPACK_RUST_WINDOWS_SCHEDULER_SHIM = Join-Path $env:AGENTPACK_TEST_HOME 'powershell.exe'
-              $compiler = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-              & $compiler /nologo /optimize+ ('/out:' + $env:AGENTPACK_RUST_WINDOWS_SCHEDULER_SHIM) host/tests/parity_replay/windows_scheduler_shim.cs
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
           } finally { Pop-Location }
           if ($env:RECORD_GO -eq 'true') {
@@ -444,12 +440,8 @@ jobs:
               if ($_ -match '^(.+): test$') { $Matches[1] }
             }
             if ($cases.Count -ne 11) { throw 'expected eleven Windows gateway replay cases' }
-            $failed = $false
-            foreach ($case in $cases) {
-              & $replay $case --exact --nocapture
-              if ($LASTEXITCODE -ne 0) { $failed = $true }
-            }
-            if ($failed) { exit 1 }
+            & $replay 'gateway::integration_windows_gateway::' --test-threads=1 --nocapture
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
       - uses: actions/upload-artifact@v4
         if: always() && inputs.record_windows_parity

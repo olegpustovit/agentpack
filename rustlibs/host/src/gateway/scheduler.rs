@@ -1,13 +1,22 @@
-use super::{entrypoint, lifecycle, service_process};
+#[cfg(not(feature = "windows-scheduler-replay"))]
+use super::service_process;
+use super::{entrypoint, lifecycle};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::env;
 use std::fs::File;
+#[cfg(not(feature = "windows-scheduler-replay"))]
 use std::io::{Seek, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(feature = "windows-scheduler-replay"))]
+use std::time::Instant;
 
+#[cfg(not(feature = "windows-scheduler-replay"))]
 const POWERSHELL: &str = "powershell.exe";
+#[cfg(all(feature = "windows-scheduler-replay", not(debug_assertions)))]
+compile_error!("windows-scheduler-replay requires a debug build");
+
 const PROBE: Duration = Duration::from_secs(3);
 const ACTION: Duration = Duration::from_secs(15);
 const HEALTH: Duration = Duration::from_secs(1);
@@ -114,15 +123,14 @@ fn stop_running(home: &Path) -> Result<(), String> {
 }
 
 fn available() -> bool {
-    service_process::probe(
-        POWERSHELL,
+    probe(
         &[
             "-NoProfile",
             "-NonInteractive",
             "-Command",
             "if ((Get-Service Schedule).Status -ne 'Running') { exit 1 }",
         ],
-        Instant::now() + PROBE,
+        PROBE,
         false,
     )
     .is_some()
@@ -137,13 +145,8 @@ enum Relationship {
 
 fn relationship(home: &Path) -> Result<Relationship, String> {
     let script = encoded(&format!("{}\nWrite-Output $relationship", scope(home)));
-    let result = service_process::probe(
-        POWERSHELL,
-        &arguments(&script),
-        Instant::now() + ACTION,
-        true,
-    )
-    .ok_or("could not inspect the Agentpack scheduled task")?;
+    let result = probe(&arguments(&script), ACTION, true)
+        .ok_or("could not inspect the Agentpack scheduled task")?;
     match result.trim() {
         "missing" => Ok(Relationship::Missing),
         "matching" => Ok(Relationship::Matching),
@@ -156,26 +159,80 @@ fn arguments(script: &str) -> [&str; 4] {
     ["-NoProfile", "-NonInteractive", "-EncodedCommand", script]
 }
 
+fn probe(args: &[&str], timeout: Duration, capture: bool) -> Option<String> {
+    #[cfg(not(feature = "windows-scheduler-replay"))]
+    return service_process::probe(POWERSHELL, args, Instant::now() + timeout, capture);
+    #[cfg(feature = "windows-scheduler-replay")]
+    {
+        replay_powershell(args, "", timeout)
+            .ok()
+            .map(|output| if capture { output } else { String::new() })
+    }
+}
+
 fn run(home: &Path, action: &str, description: &str) -> Result<(), String> {
-    // The registration contains two encoded launchers and can exceed the Windows command line limit.
-    let mut input =
-        tempfile::tempfile_in(home.join("network")).map_err(|error| error.to_string())?;
-    write!(input, "{}\n{GUARD}\n{action}", scope(home)).map_err(|error| error.to_string())?;
-    input.rewind().map_err(|error| error.to_string())?;
     let script = encoded(
         "$ErrorActionPreference = 'Stop'; & ([ScriptBlock]::Create([Console]::In.ReadToEnd()))",
     );
-    let status = service_process::run(
-        entrypoint::command(POWERSHELL)
-            .args(arguments(&script))
-            .stdin(input),
-        Instant::now() + ACTION,
-    )
-    .map_err(|error| format!("{description} Agentpack scheduled task: {error}"))?;
-    if !status.success() {
-        return Err(format!("{description} Agentpack scheduled task: {status}"));
+    #[cfg(feature = "windows-scheduler-replay")]
+    {
+        let body = format!("{}\n{GUARD}\n{action}", scope(home));
+        replay_powershell(&arguments(&script), &body, ACTION)
+            .map(|_| ())
+            .map_err(|error| format!("{description} Agentpack scheduled task: {error}"))
     }
-    Ok(())
+    #[cfg(not(feature = "windows-scheduler-replay"))]
+    {
+        // The encoded registration can exceed the Windows command line limit.
+        let mut input =
+            tempfile::tempfile_in(home.join("network")).map_err(|error| error.to_string())?;
+        write!(input, "{}\n{GUARD}\n{action}", scope(home)).map_err(|error| error.to_string())?;
+        input.rewind().map_err(|error| error.to_string())?;
+        let status = service_process::run(
+            entrypoint::command(POWERSHELL)
+                .args(arguments(&script))
+                .stdin(input),
+            Instant::now() + ACTION,
+        )
+        .map_err(|error| format!("{description} Agentpack scheduled task: {error}"))?;
+        if !status.success() {
+            return Err(format!("{description} Agentpack scheduled task: {status}"));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "windows-scheduler-replay")]
+fn replay_powershell(args: &[&str], input: &str, timeout: Duration) -> Result<String, String> {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+
+    let port = env::var("AGENTPACK_TEST_SCHEDULER_PORT")
+        .ok()
+        .and_then(|value| value.parse::<u16>().ok())
+        .ok_or("scheduler replay listener unavailable")?;
+    let home = env::var("AGENTPACK_HOME").map_err(|error| error.to_string())?;
+    let offline = env::var_os("AGENTPACK_TEST_SCHEDULER_OFFLINE").is_some_and(|value| value == "1");
+    let unavailable = |error: std::io::Error| error.to_string();
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let mut stream = TcpStream::connect_timeout(&address, timeout).map_err(unavailable)?;
+    stream
+        .set_read_timeout(Some(timeout))
+        .map_err(unavailable)?;
+    stream
+        .set_write_timeout(Some(timeout))
+        .map_err(unavailable)?;
+    stream.set_nodelay(true).map_err(unavailable)?;
+    let mut request =
+        serde_json::to_vec(&(args, home, input, offline)).map_err(|error| error.to_string())?;
+    request.push(b'\n');
+    stream.write_all(&request).map_err(unavailable)?;
+    let mut line = String::new();
+    BufReader::new(stream)
+        .take(32 * 1024)
+        .read_line(&mut line)
+        .map_err(unavailable)?;
+    serde_json::from_str(&line).map_err(|error| error.to_string())?
 }
 
 fn scope(home: &Path) -> String {
