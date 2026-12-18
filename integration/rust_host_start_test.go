@@ -226,10 +226,12 @@ func stopFixtureWorker(t *testing.T, home, id string) {
 	defer cancel()
 	// A worker refuses to stop while its agent starts, so ask until it has gone.
 	for ; ; time.Sleep(20 * time.Millisecond) {
-		stopErr := network.StopWorker(ctx, home, id)
-		if _, err := network.ReadWorkerRecord(home, id); err != nil {
+		record, err := network.ReadWorkerRecord(home, id)
+		// HTTP-only fixtures publish an endpoint with no worker process to stop.
+		if err != nil || record.PID <= 0 {
 			return
 		}
+		stopErr := network.StopWorker(ctx, home, id)
 		if ctx.Err() != nil {
 			t.Errorf("worker %s in %s did not stop: %v", id, home, stopErr)
 			return
