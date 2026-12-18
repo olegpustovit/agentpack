@@ -13,6 +13,8 @@ pub(crate) struct ArtifactPlan {
     pub(crate) findings: Vec<Value>,
 }
 
+mod settings;
+
 pub(crate) fn planned_artifacts(
     pm: &mut Handle,
     definition: &Path,
@@ -22,9 +24,10 @@ pub(crate) fn planned_artifacts(
     manifest: &[u8],
     lock: &[u8],
     home: &Path,
-) -> Result<Option<ArtifactPlan>, String> {
+    cache_ready: bool,
+) -> Result<Option<(ArtifactPlan, bool)>, String> {
     match plan(
-        pm, definition, workspace, mode, target, manifest, lock, home,
+        pm, definition, workspace, mode, target, manifest, lock, home, cache_ready,
     ) {
         Ok(plan) => Ok(Some(plan)),
         Err(Error::Unsupported(_)) => Ok(None),
@@ -41,7 +44,8 @@ fn plan(
     manifest: &[u8],
     lock: &[u8],
     home: &Path,
-) -> Result<ArtifactPlan, Error> {
+    cache_ready: bool,
+) -> Result<(ArtifactPlan, bool), Error> {
     let manifest = super::decode_manifest(pm, manifest, definition)?;
     let lock = super::read_lock(pm, Some(lock))?;
     let selected = staging_profile(workspace, Some(&manifest), &lock, mode, true, true)?;
@@ -49,7 +53,9 @@ fn plan(
     let mut packages: Vec<_> = lock.packages.iter().zip(flags).collect();
     packages.sort_by_key(|(package, _)| (package.kind.as_str(), package.cache_key.as_str()));
     let cache = home.join("cache");
-    super::validate_selectors(&selected, workspace, &cache, Some(&manifest), &lock)?;
+    if cache_ready {
+        super::validate_selectors(&selected, workspace, &cache, Some(&manifest), &lock)?;
+    }
     let mut plan = Vec::new();
     let (_, state, _) = super::generation::locations(definition)?;
     let component = crate::cli::definition::mode_component(mode);
@@ -66,11 +72,20 @@ fn plan(
         .transpose()?;
     let mut hooks = hooks::HookArtifacts::new(target, stage, codex.as_deref());
     let authored = authored::Authored::read(pm, workspace)?;
-    hooks.read_codex_seeds(pm, workspace, &authored, &selected)?;
+    if cache_ready {
+        hooks.read_codex_seeds(pm, workspace, &authored, &selected)?;
+    }
     let mut mcp = BTreeMap::new();
     let mut language_servers = super::lsp::LanguageServers::default();
     let mut agy = None;
     for (package, flags) in packages {
+        if !cache_ready {
+            let name = if package.kind == "skill" { skill_folder(package)? } else { package.name.clone() };
+            plan.push(json!({"id":package.module,"kind":package.kind,"name":name,"module":package.module,
+                "winner":"package","evidence":"declared","omitted":true,"reason":"locked cache unavailable",
+                "properties":{"source_digest":package.content_hash}}));
+            continue;
+        }
         validate_cache_key(package)?;
         let source = cache.join(&package.cache_key);
         let hooks_selected = flags & 2 == 0 && selected.any_package(&package.module);
@@ -261,7 +276,7 @@ fn plan(
     let authored_targets = ["claude", "codex"].into_iter().filter(|output| target.is_empty() || target == *output);
     let overlay_enabled = std::env::var_os("AGENTPACK_DOT_AGENTS").as_deref() != Some("0".as_ref());
     for target in authored_targets.clone() {
-        for (path, file) in authored.files(workspace) {
+        for (path, file) in authored.files(workspace, None) {
             let Ok(output) = path.strip_prefix(target) else {
                 continue;
             };
@@ -293,9 +308,13 @@ fn plan(
             add_artifact(&mut plan, record, output.to_str().unwrap(), &contents, omission);
         }
     }
-    for output in authored_targets {
-        let target = output;
-        for (path, file) in authored.files(workspace) {
+    for target in authored_targets {
+        let components = if target == "claude" {
+            &["rules", "skills", "agents", "commands"][..]
+        } else {
+            &["skills", "agents", "commands"][..]
+        };
+        for (path, file) in authored.files(workspace, Some(components)) {
             let relative = path.to_str().unwrap();
             let enabled = selected.authored(relative) && overlay_enabled;
             if path.starts_with("skills")
@@ -382,6 +401,10 @@ fn plan(
             add_artifact(&mut plan, record, path, bytes, reason);
         }
     }
+    if !cache_ready {
+        authored.validate(pm, workspace)?;
+        return Ok((ArtifactPlan { artifacts: plan, findings: Vec::new() }, false));
+    }
     let dot_agents = workspace.join(".agents");
     if selected.authored("hooks/hooks.json") {
         if let Some(source) = hooks::authored_source(&dot_agents)? {
@@ -391,11 +414,15 @@ fn plan(
     }
     let ArtifactPlan { artifacts, findings } = hooks.finish(workspace)?;
     plan.extend(artifacts);
-    let mcp = super::mcp_stage::finish(mcp, authored.mcp().as_ref(), Some(&manifest), &selected);
-    let opencode_seed = mcp_plan::artifacts(pm, &mut plan, mcp, &lock, &selected, definition, workspace, &cache, stage, target)?;
-    lsp_artifacts(&mut plan, language_servers, definition, workspace, stage, target, opencode_seed.as_deref())?;
+    let mcp = super::mcp_stage::finish_with_warnings(mcp, authored.mcp().as_ref(), Some(&manifest), &selected, |name, reason| {
+        let count = plan.iter().filter(|item| item["kind"] == "mcp_omission").count();
+        plan.push(json!({"id":format!("mcp-omission:{count}"), "kind":"mcp_omission",
+            "name":name, "winner":"omitted", "omitted":true, "reason":reason, "evidence":"generated"}));
+    });
+    let seeds = mcp_plan::artifacts(pm, &mut plan, mcp, &lock, &selected, definition, workspace, &cache, stage, target)?;
+    lsp_artifacts(&mut plan, language_servers, definition, workspace, stage, target, &seeds)?;
     authored.validate(pm, workspace)?;
-    Ok(ArtifactPlan { artifacts: plan, findings })
+    Ok((ArtifactPlan { artifacts: plan, findings }, true))
 }
 
 fn lsp_artifacts(
@@ -405,7 +432,7 @@ fn lsp_artifacts(
     workspace: &Path,
     stage: &Path,
     target: &str,
-    opencode_seed: Option<&[u8]>,
+    seeds: &mcp_plan::Seeds,
 ) -> Result<(), Error> {
     for (index, (source, warning)) in servers.warnings.iter().enumerate() {
         plan.push(json!({
@@ -414,27 +441,27 @@ fn lsp_artifacts(
             "reason": warning, "evidence": "generated",
         }));
     }
-    if !matches!(target, "" | "claude" | "omp" | "opencode") {
+    if !matches!(target, "" | "claude" | "grok" | "omp" | "opencode") {
         return Ok(());
     }
     let contents = servers.render(definition, stage, None)?;
-    let mut record = |target, file, contents: &str| {
+    let record = |plan: &mut Vec<Value>, target, file, contents: &str| {
         plan.push(json!({
             "id": format!("lsp-file:{target}:{file}"), "kind": "lsp_file",
             "name": file, "winner": "merged", "output_path": file, "evidence": "generated",
             "properties": {"target": target, "scope": "lsp", "rendered_digest": digest(contents.as_bytes())},
         }));
     };
-    for current in ["claude", "omp"].into_iter().filter(|current| target.is_empty() || *current == target) {
-        record(current, ".lsp.json", &contents);
+    if matches!(target, "" | "claude") {
+        record(plan, "claude", ".lsp.json", &contents);
     }
     if matches!(target, "" | "opencode") {
-        let profile = crate::launch::opencode::Profile::detect(workspace)?;
+        let profile = crate::launch::opencode::Profile::for_preflight(workspace)?;
         let mut library = crate::libraries::load_pinned("harness_opencode")?.allocate()?;
         let servers = serde_json::from_str(&contents).map_err(|_| super::rejected("invalid language server projection"))?;
-        let projection = profile.project_lsp(&mut library, workspace, servers, opencode_seed)?;
+        let projection = profile.project_lsp(&mut library, workspace, servers, seeds.opencode.as_deref())?;
         if let Some(contents) = projection.config {
-            record("opencode", profile.config_file, &contents);
+            record(plan, "opencode", profile.config_file, &contents);
         }
         for (index, warning) in projection.warnings.into_iter().enumerate() {
             plan.push(json!({
@@ -450,6 +477,12 @@ fn lsp_artifacts(
                 "evidence": "generated",
             }));
         }
+    }
+    if matches!(target, "" | "grok") {
+        settings::append_grok_lsp(plan, &contents, seeds.grok.as_deref())?;
+    }
+    if matches!(target, "" | "omp") {
+        record(plan, "omp", ".lsp.json", &contents);
     }
     Ok(())
 }

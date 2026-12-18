@@ -121,27 +121,12 @@ pub(super) fn observe(probe: &mut Probe<'_>, bundle: &Path, plan: &Value) -> Res
         "native_catalog",
         &evidence,
     );
-    let mut names = [Vec::new(), Vec::new(), Vec::new()];
+    let mut names = super::packaged_names(plan);
     const KINDS: [(&str, &str, &str); 3] = [
         ("skill", "skills", "skills"),
         ("command", "commands", "slash_commands"),
         ("agent", "agents", "agents"),
     ];
-    for artifact in plan["artifacts"].as_array().into_iter().flatten() {
-        if matches!(artifact["module"].as_str(), Some("user" | "project")) {
-            continue;
-        }
-        let Some(name) = artifact["name"].as_str() else {
-            continue;
-        };
-        for (index, (kind, _, _)) in KINDS.iter().enumerate() {
-            if artifact["kind"] == *kind
-                || artifact["kind"] == "skill" && artifact["properties"]["source_kind"] == *kind
-            {
-                names[index].push(name.to_owned());
-            }
-        }
-    }
     if let Some(id) = id {
         let details = probe.command(
             &["--bare", "--plugin-dir", bundle, "plugin", "details", id],

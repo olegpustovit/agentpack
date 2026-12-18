@@ -49,9 +49,16 @@ func TestRustWorkerRestartGoParity(t *testing.T) {
 	var observations []replayStep
 	var nextFixture string
 	var seed []string
+	store := openCrewThreadStore(t, goHome)
+	if _, err := store.DB.Exec("INSERT INTO git_identities(id,account,name) VALUES ('restart-git','owner@example.com','Fixture'),('other','member@example.com','Other Fixture')"); err != nil {
+		t.Fatal(err)
+	}
 	if recording {
-		store := openCrewThreadStore(t, goHome)
 		seed = goParitySeedRows(t, store.DB, "sessions", "id,node_id,transport,started_by,account_private,archived_at")
+		seed = append(seed, goParitySeedRows(t, store.DB, "git_identities", "id,account,name")...)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
 	}
 	goRecord, rustRecord := startCrewThreadParity(t, root, goHome, rustHome, host, library)
 	const id = "session-restart-fixture"
@@ -137,10 +144,8 @@ func TestRustWorkerRestartGoParity(t *testing.T) {
 	compare("/api/sessions/session-cancel-archived/restart", first, "owner", 409, "archived\n")
 	compare("/api/sessions/session-cancel-missing/restart", first, "owner", 502, "restart outcome unavailable; retry with the same operation_id\n")
 	compare("/api/sessions/session-cancel-remote/restart", first, "owner", 502, "The machine is unavailable. Try again when it reconnects.\n")
+	compare(base+"/restart", `{"operation_id":"fixture-restart-001","git_identity":"other"}`, "owner", 400, "git identity unavailable for this account\n")
 	denials := len(observations)
-	if got := call(rustRecord, base+"/restart", "{\"operation_id\":\"fixture-restart-001\",\"git_identity\":\"other\"}", "owner"); got.status != 409 {
-		t.Fatalf("unsupported identity change was accepted: %+v", got)
-	}
 
 	goStore, rustStore := openCrewThreadStore(t, goHome), openCrewThreadStore(t, rustHome)
 	prompt := func(text string, count int) {
@@ -232,6 +237,17 @@ func TestRustWorkerRestartGoParity(t *testing.T) {
 		}
 	}
 	prompt("after recovery", 2)
+	const selectIdentity = `{"operation_id":"fixture-restart-select","git_identity":"restart-git"}`
+	compare(base+"/restart", selectIdentity, "owner", 200, exists)
+	compare(base+"/restart", selectIdentity, "owner", 200, exists)
+	compare(base+"/restart", `{"operation_id":"fixture-restart-select","git_identity":""}`, "owner", 400, "this restart operation already selected another git identity\n")
+	for _, store := range []*sql.DB{goStore.Reader, rustStore.Reader} {
+		var picked string
+		if err := store.QueryRow("SELECT git_identity FROM sessions WHERE id=?", id).Scan(&picked); err != nil || picked != "restart-git" {
+			t.Fatalf("restart selected %q: %v", picked, err)
+		}
+	}
+	compare(base+"/restart", `{"git_identity":""}`, "owner", 200, exists)
 	recordGoParity(t, "restart.json", map[string]any{"sql": seed, "events": line, "denials": denials, "steps": observations, "attempt": attempt})
 }
 

@@ -49,6 +49,7 @@ func TestRustReaperGoParity(t *testing.T) {
 		{"session-reap-closed", "acp", "idle"},
 		{"session-reap-dead-agent", "acp", "idle"},
 		{"session-reap-terminal", "", ""},
+		{"session-reap-stale-endpoint", "", ""},
 		{"session-reap-working", "acp", "working"},
 		{"session-reap-settled", "acp", "idle"},
 	} {
@@ -85,7 +86,15 @@ func TestRustReaperGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		const dead = "session-reap-dead-agent"
+		const stale = "session-reap-stale-endpoint"
 		secret := strings.Repeat("a", 64)
+		staleDir := filepath.Join(home, "network", "sessions", stale)
+		if err := os.MkdirAll(staleDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := network.PublishWorkerEndpoint(staleDir, network.WorkerRecord{ID: stale, Address: "127.0.0.1:1", PID: 2147483647, Secret: secret}); err != nil {
+			t.Fatal(err)
+		}
 		worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("Authorization") != "Bearer "+secret {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -141,7 +150,7 @@ func TestRustReaperGoParity(t *testing.T) {
 		}
 		return out
 	}
-	ids := []string{"session-reap-starting", "session-reap-closed", "session-reap-terminal", "session-reap-working", "session-reap-settled", "session-reap-dead-agent"}
+	ids := []string{"session-reap-starting", "session-reap-closed", "session-reap-terminal", "session-reap-working", "session-reap-settled", "session-reap-dead-agent", "session-reap-stale-endpoint"}
 	goStore, rustStore := openCrewThreadStore(t, goHome), openCrewThreadStore(t, rustHome)
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -149,7 +158,7 @@ func TestRustReaperGoParity(t *testing.T) {
 		for _, id := range ids {
 			goRows, rustRows = append(goRows, read(goStore.Reader, id)), append(rustRows, read(rustStore.Reader, id))
 		}
-		reaped := goRows[1].ended && goRows[2].ended && goRows[3].state == "idle" && goRows[5].ended && strings.Contains(goRows[5].events, "The agent stopped unexpectedly")
+		reaped := goRows[1].ended && goRows[2].ended && goRows[3].state == "idle" && goRows[5].ended && strings.Contains(goRows[5].events, "The agent stopped unexpectedly") && goRows[6].ended
 		if reaped && slices.Equal(goRows, rustRows) {
 			if recording {
 				outcomes := make(map[string]any, len(ids))
@@ -172,6 +181,7 @@ func TestRustReaperGoParity(t *testing.T) {
 	}
 	for _, home := range []string{goHome, rustHome} {
 		waitWorkerGone(t, home, "session-reap-closed")
+		waitWorkerGone(t, home, "session-reap-stale-endpoint")
 	}
 }
 

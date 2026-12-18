@@ -3,7 +3,7 @@ use super::{
     io_error, launch::write_inventory, launch_state, publication, read_lock, rejected, render_packages,
     required_document, staging_profile, Error,
 };
-use crate::cli::definition::github;
+use crate::cli::definition::{github, package::{Staging, staged_drift}};
 use crate::{
     launch::staging::{ModeStage, StagedHarnesses},
     libraries::Handle,
@@ -11,6 +11,7 @@ use crate::{
 };
 use ap_abi::{ERR_OK, OP_PM_CACHE_VERIFY};
 use rustix::fs::{renameat_with, RenameFlags, CWD};
+use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, fs, io, path::{Path, PathBuf}};
 
 pub(in crate::pm::frozen) fn synchronize(
@@ -33,7 +34,17 @@ pub(in crate::pm::frozen) fn synchronize(
     let mut lock = read_lock(pm, lock_bytes.as_deref())?;
     check_pins(pm, &lock.packages)?;
     check_dot_agents(workspace)?;
-    staging_profile(workspace, manifest.as_ref(), &lock, mode, true, true)?;
+    if options.allow_unverified
+        && crate::cli::definition::package::require_verified()
+        && lock.packages.iter().any(|package| package.content_hash.is_empty())
+    {
+        let bytes = lock_bytes.as_deref().ok_or_else(|| rejected(format!("missing {}", lock_path.display())))?;
+        let text = std::str::from_utf8(bytes).map_err(|_| rejected("pack.lock must be UTF-8"))?;
+        let lock = crate::cli::definition::lock::load_text(pm, &lock_path, text)
+            .map_err(|error| rejected(error.message))?;
+        crate::cli::definition::package::check_unverified(&lock, definition)?;
+    }
+    staging_profile(workspace, manifest.as_ref(), &lock, mode, true, options.allow_unverified)?;
     if !options.frozen
         && manifest
             .as_ref()
@@ -43,6 +54,7 @@ pub(in crate::pm::frozen) fn synchronize(
             pm,
             &builder.home,
             definition,
+            workspace,
             manifest_bytes.as_deref().unwrap(),
             options.refresh,
             options.repair,
@@ -56,6 +68,15 @@ pub(in crate::pm::frozen) fn synchronize(
     if lock_bytes.is_none() {
         return Err(rejected(format!("missing {}", lock_path.display())));
     }
+    if manifest.as_ref().and_then(|manifest| manifest.modes.get(mode)).is_some_and(|mode| {
+        mode.enable.iter().chain(&mode.disable).any(|selector| selector.trim().starts_with("mcp:"))
+    }) {
+        let text = std::str::from_utf8(manifest_bytes.as_deref().unwrap()).map_err(|_| rejected("agentpack.toml must be UTF-8"))?;
+        let project = crate::cli::definition::decode_manifest(pm, text, crate::cli::definition::base(definition))?;
+        let lock_text = std::str::from_utf8(lock_bytes.as_deref().unwrap()).map_err(|_| rejected("pack.lock must be UTF-8"))?;
+        let selected_lock = crate::cli::definition::lock::load_text(pm, &lock_path, lock_text).map_err(|error| rejected(error.message))?;
+        crate::cli::definition::mode::validate_selectors(&project, Some(&selected_lock), workspace, &builder.home, mode)?;
+    }
     let skills = lock
         .packages
         .iter()
@@ -63,15 +84,73 @@ pub(in crate::pm::frozen) fn synchronize(
         .count();
     let plugins = lock.packages.len() - skills;
     let cache = builder.home.join("cache");
+    let mut unverified = if options.allow_unverified && lock.packages.iter().any(|package| package.content_hash.is_empty()) {
+        let bytes = lock_bytes.as_deref().unwrap();
+        let text = std::str::from_utf8(bytes).map_err(|_| rejected("pack.lock must be UTF-8"))?;
+        let lock = crate::cli::definition::lock::load_text(pm, &lock_path, text).map_err(|error| rejected(error.message))?;
+        crate::cli::definition::package::check_unverified(&lock, definition)?;
+        Some(lock)
+    } else {
+        staging_profile(workspace, manifest.as_ref(), &lock, mode, true, options.allow_unverified)?;
+        None
+    };
     restore_packages(pm, &builder.home, &lock.packages, options.repair && !options.frozen)?;
-    super::check_unverified(definition, &lock, true)?;
+    // Pin the bytes for this publication without recording hashes in the user's lock.
+    let staged_lock = if let Some(lock) = unverified.as_mut() {
+        for package in lock.packages.iter_mut().filter(|package| package.content_hash.is_empty()) {
+            super::validate_cache_key(package)?;
+            package.content_hash = super::digest(pm, cache.join(&package.cache_key).as_os_str().as_encoded_bytes())?;
+        }
+        Some(lock.encode())
+    } else {
+        None
+    };
+    let current = Staging::read(&builder.state, &component)?;
+    let changes = staged_drift(pm, &current, &builder.state, definition, mode, "", false)?;
     let stamp = launch_state::cache_stamp(&cache, &lock.packages)?;
+    let synced_name = format!("synced-{component}.json");
+    let context = ModeStage {
+        definition,
+        workspace,
+        mode,
+        state: &builder.state,
+        root: &current.generation,
+        agentpack: &builder.home,
+    };
+    let materialization = |root| super::provenance::full_materialization(
+        &builder.home, &builder.state, definition, workspace, root, mode,
+    ).map_err(rejected);
+    let inputs_unchanged = || -> Result<bool, Error> {
+        Ok(document(&manifest_path)? == manifest_bytes && document(&lock_path)? == lock_bytes
+            && launch_state::cache_stamp(&cache, &lock.packages)? == stamp)
+    };
+    if options.reuse && !options.frozen && options.ejected_files.is_empty()
+        && changes.as_ref().is_some_and(Vec::is_empty)
+        && lock.packages.iter().all(|package| !package.content_hash.is_empty())
+        && !super::exists(&current.generation.join(".rebuild.json"))?
+    {
+        if let Some(recorded) = publication::private_record(&builder.state.join(&synced_name), builder.owner)? {
+            let digest = materialization(&current.generation)?;
+            if recorded == synced_record(&context, &digest, options.strict_external)?
+                && staged_drift(pm, &current, &builder.state, definition, mode, "", true)?.is_some_and(|drift| drift.is_empty())
+            {
+                for package in &lock.packages {
+                    crate::cli::definition::package::verify(pm, &builder.home, package)?;
+                }
+                if inputs_unchanged()?
+                    && recorded == synced_record(&context, &materialization(&current.generation)?, options.strict_external)?
+                {
+                    return Ok((skills, plugins));
+                }
+                return Err(rejected("project definition or cache changed during staging verification"));
+            }
+        }
+    }
     let reservation = builder.reserve()?;
     let root = &reservation.root;
     let pointer = builder.pointer();
-    let synced_name = format!("synced-{component}.json");
     let referenced = || {
-        publication::referenced(&builder, root, &synced_name)
+        super::generation::named_by_record(&builder.state, root, &component).unwrap_or(true)
             || super::exists(&pointer).unwrap_or(true)
             && super::generation::read_pointer_file(&pointer, builder.owner, &component)
                 .map_or(true, |name| {
@@ -79,25 +158,16 @@ pub(in crate::pm::frozen) fn synchronize(
                 })
     };
     let result = (|| {
+        let context = ModeStage { root, ..context };
         let mut harnesses = stage_mode(
             pm,
-            &ModeStage {
-                definition,
-                workspace,
-                mode,
-                state: &builder.state,
-                root,
-                agentpack: &builder.home,
-            },
+            &context,
             workspace,
             manifest_bytes.as_deref(),
-            lock_bytes.as_deref().unwrap(),
+            staged_lock.as_deref().map(str::as_bytes).unwrap_or_else(|| lock_bytes.as_deref().unwrap()),
             &options.ejected_files,
         )?;
-        if document(&manifest_path)? != manifest_bytes
-            || document(&lock_path)? != lock_bytes
-            || launch_state::cache_stamp(&cache, &lock.packages)? != stamp
-        {
+        if !inputs_unchanged()? {
             return Err(rejected(
                 "project definition or cache changed during staging",
             ));
@@ -105,16 +175,9 @@ pub(in crate::pm::frozen) fn synchronize(
         let cursor = (!options.strict_external)
             .then(|| crate::launch::cursor::Overlay::install(None, &builder.state, workspace))
             .transpose()?;
-        let digest = super::provenance::full_materialization(
-            &builder.home, &builder.state, definition, workspace, root, mode,
-        ).map_err(rejected)?;
-        let synced = if options.ejected_files.is_empty() {
-            let executable = std::env::current_exe().map_err(|error| io_error(definition, error))?;
-            let executable = launch_state::executable_stamp(&executable)?;
-            Some(launch_state::encode_digest(&format!("{digest}\0{executable}"), root)?)
-        } else {
-            None
-        };
+        let digest = materialization(root)?;
+        let synced = options.ejected_files.is_empty()
+            .then(|| synced_record(&context, &digest, options.strict_external)).transpose()?;
         let materialized = serde_json::to_string(&super::provenance::Materialized { digest })
             .map_err(|error| rejected(error.to_string()))?;
         let name = format!("materialized-{}.json", builder.component);
@@ -133,14 +196,95 @@ pub(in crate::pm::frozen) fn synchronize(
         }
         published
     })();
+    drop(current);
     if let Err(error) = result {
         if !referenced() {
             reservation.discard()?;
         }
         return Err(error);
     }
+    if let Some(changes) = changes.filter(|changes| !changes.is_empty()) {
+        let mut shown: Vec<_> = changes.iter().take(5).map(|change| {
+            let (kind, path) = change.split_once(' ').unwrap();
+            format!("{kind} {}", path.trim_start())
+        }).collect();
+        if changes.len() > shown.len() {
+            shown.push(format!("and {} more", changes.len() - shown.len()));
+        }
+        eprintln!("warning: {} staged file(s) changed since the last sync and were replaced from the verified cache: {}", changes.len(), shown.join("; "));
+    }
     builder.reclaim_obsolete("sync", std::time::Duration::from_millis(200));
     Ok((skills, plugins))
+}
+
+fn synced_record(stage: &ModeStage<'_>, digest: &str, strict_external: bool) -> Result<String, Error> {
+    use crate::launch::staging::collisions::{Collisions, user_roots};
+    let executable = std::env::current_exe().map_err(|error| io_error(stage.definition, error))?;
+    let executable = launch_state::executable_stamp(&executable)?;
+    let mut pins = vec![stage.agentpack.join("libs.lock")];
+    pins.extend(crate::install_roots().map_err(|error| io_error(stage.definition, error))?
+        .iter().map(|root| root.join("release-manifest.json")));
+    let mut extra = Sha256::new();
+    extra.update(super::provenance::fingerprint_files(&pins).map_err(|error| io_error(stage.definition, error))?);
+    extra.update([u8::from(strict_external), u8::from(std::env::var_os("AGENTPACK_DOT_AGENTS").as_deref() == Some("0".as_ref()))]);
+    for harness in super::HARNESSES.iter().filter(|harness| !user_roots(harness.target()).is_empty()) {
+        Collisions::read(stage.workspace, harness.target(), &BTreeSet::new())
+            .map_err(|error| io_error(stage.workspace, error))?.update_stamp(&mut extra);
+    }
+    extra.update(required_document(&stage.root.join(".staged.json"))?);
+    let extra = super::provenance::hex(&extra.finalize());
+    launch_state::encode_digest(&format!("{digest}\0{executable}\0{extra}"), stage.root)
+}
+
+pub(crate) fn verify_selected_skills(
+    pm: &mut Handle,
+    home: &Path,
+    state: &Path,
+    workspace: &Path,
+    mode: &str,
+    staging: &crate::cli::definition::package::Staging,
+    selected: Option<&serde_json::Value>,
+    lock: &[u8],
+) -> Result<(), String> {
+    let lock = read_lock(pm, Some(lock)).map_err(crate::pm::frozen::launch_error)?;
+    let selected: Option<super::ModeDefinition> = selected.cloned().map(serde_json::from_value)
+        .transpose().map_err(|error| error.to_string())?;
+    let selected = super::Selection::new(selected.as_ref())?;
+    let flags = super::overlay(pm, &lock).map_err(crate::pm::frozen::launch_error)?;
+    let component = crate::cli::definition::mode_component(mode);
+    let marker = Path::new("SKILL.md");
+    let user_home = std::env::var_os("HOME").map(PathBuf::from);
+    for (package, flags) in lock.packages.iter().zip(flags) {
+        if package.kind != "skill" || flags != 0
+            || !selected.package(&package.module, "SKILL.md")
+            || super::validate_cache_key(package).is_err()
+            || !home.join("cache").join(&package.cache_key).join(marker).is_file()
+        {
+            continue;
+        }
+        let folder = super::skill_folder(package).map_err(crate::pm::frozen::launch_error)?;
+        for harness in &crate::launch::registry::HARNESSES {
+            let target = harness.target();
+            let path = staging.harness_root(state, &component, target)?.join("skills").join(&folder).join(marker);
+            if path.is_file() {
+                continue;
+            }
+            let native = |root: &Path, marker: bool| {
+                crate::cli::definition::package::skill_names(root, marker)
+                    .is_ok_and(|names| names.contains(&folder.to_lowercase()))
+            };
+            if user_home.as_ref().is_some_and(|home| {
+                matches!(target, "claude" | "grok") && native(&home.join(".claude/skills"), false)
+                    || target == "grok" && native(&home.join(".grok/skills"), false)
+            })
+                || target == "claude" && native(&workspace.join(".claude/skills"), true)
+            {
+                continue;
+            }
+            return Err(format!("{target} staging missing skill SKILL.md {}", path.display()));
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn stage_mode(
@@ -244,12 +388,26 @@ pub(super) fn stage_mode(
     Ok(harnesses)
 }
 
+pub(crate) fn restore_locked_cache(
+    pm: &mut Handle,
+    home: &Path,
+    lock_bytes: &[u8],
+    repair: bool,
+) -> Result<(), String> {
+    let mut restore = || -> Result<(), Error> {
+        let lock = read_lock(pm, Some(lock_bytes))?;
+        check_pins(pm, &lock.packages)?;
+        restore_packages(pm, home, &lock.packages, repair)
+    };
+    restore().map_err(super::super::launch_error)
+}
+
 pub(super) fn restore_packages(pm: &mut Handle, home: &Path, packages: &[super::Package], repair: bool) -> Result<(), Error> {
     if packages.is_empty() { return Ok(()); }
     let cache = home.join("cache");
     fs::create_dir_all(&cache).map_err(|error| super::io_error(&cache, error))?;
     super::generation::private_dir(&cache, rustix::process::geteuid().as_raw())?;
-    for package in packages {
+    for package in packages.iter().filter(|package| !package.cache_key.is_empty()) {
         restore_package(pm, home, &cache, package, repair)?;
     }
     Ok(())
@@ -311,8 +469,10 @@ fn restore_package(
     };
     if package.url.starts_with("file://") || package.owner == "path" {
         let source = super::local_source(package)?;
-        let files = super::plugin::files::local_files(pm, &source)?;
-        super::check_local_files(package, &files)?;
+        let files = crate::cli::definition::package::path_package_files(&source)?
+            .into_iter()
+            .map(|path| path.strip_prefix(&source).expect("walker remains inside source").to_owned())
+            .collect();
         let input = super::Input {
             package,
             source,
@@ -331,7 +491,9 @@ fn restore_package(
             if error != rustix::io::Errno::EXIST {
                 return Err(super::io_error(&slot, error.into()));
             }
-            if !package.content_hash.is_empty() { super::verify(pm, &slot, &package.content_hash)?; }
+            if !package.content_hash.is_empty() {
+                super::verify(pm, &slot, &package.content_hash)?;
+            }
         }
         if let Some(previous) = previous {
             return github::record_repair(home, package, &previous).map_err(Into::into);

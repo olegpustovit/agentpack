@@ -1,6 +1,6 @@
 use super::quoted;
 use serde_json::{json, Map, Value};
-use std::ops::Range;
+use std::{ops::Range, path::Path};
 use toml_edit::{Document, Item, Table, TableLike};
 
 fn parse(text: &str) -> Result<Document<&str>, String> {
@@ -36,14 +36,19 @@ pub(crate) fn decode_manifest(text: &str, directory: &str) -> Result<Value, Stri
                 json!({"short": dependency})
             } else if dependency.is_object() {
                 let table = dependency.as_object_mut().unwrap();
-                for field in ["path", "commit", "branch", "tag", "version"] {
-                    if table.get(field).is_some_and(|item| !item.is_string()) {
-                        return Err(format!("dependency {key:?} {field} must be a string"));
+                let known = |field: &str| matches!(field, "path" | "commit" | "branch" | "tag" | "version");
+                for (field, item) in table.iter() {
+                    if !item.is_string() {
+                        return Err(format!("parse agentpack.toml: dependency {key:?} field {field:?} must be a string"));
+                    }
+                    if key.starts_with("library/") && !known(field) {
+                        return Err(format!("unknown Library dependency field {field:?}"));
                     }
                 }
+                table.retain(|field, _| known(field));
                 json!({"table": table})
             } else {
-                return Err(format!("dependency {key:?} must be a string or table"));
+                return Err(format!("parse agentpack.toml: dependency {key:?} must be a string or table"));
             };
         }
     }
@@ -55,16 +60,20 @@ pub(crate) fn decode_manifest(text: &str, directory: &str) -> Result<Value, Stri
             if !mode.is_object() {
                 return Err(format!("mode {name:?} must be a table"));
             }
-            if mode.get("base").is_none() {
+            if mode.get("base").is_none() || mode["base"] == "" {
                 mode["base"] = json!("all");
             }
             if !matches!(mode["base"].as_str(), Some("all" | "none")) {
                 return Err(format!(
-                    "mode: invalid mode base {}: expected all or none",
+                    "parse agentpack.toml: mode: invalid mode base {}: expected all or none",
                     mode["base"]
                 ));
             }
         }
+    }
+    if value.get("apps").is_some() || value.get("env").is_some() {
+        crate::gateway::projects::apps_config::parse_manifest_config(text.as_bytes())
+            .map_err(|error| format!("parse agentpack.toml apps: {error}"))?;
     }
     Ok(value)
 }
@@ -312,9 +321,9 @@ pub(super) fn table(value: &Value) -> impl Iterator<Item = (&str, &Value)> {
         .map(|(key, val)| (key.as_str(), val))
 }
 
-pub(crate) fn decode_lock(text: &str) -> Result<Value, String> {
+pub(crate) fn decode_lock(text: &str, path: &Path) -> Result<Value, String> {
     let doc = parse(text)?;
-    fn convert(value: Value, section: &str) -> Result<Value, String> {
+    fn convert(value: Value, section: &str, unknown: &mut Vec<String>) -> Value {
         let allowed: &[&str] = match section {
             "" => &[
                 "lockfile_version",
@@ -358,7 +367,7 @@ pub(crate) fn decode_lock(text: &str) -> Result<Value, String> {
                 "tree_digest",
                 "tree",
             ],
-            "tree" => &[
+            "mcp_servers.tree" => &[
                 "path",
                 "version",
                 "integrity",
@@ -367,7 +376,7 @@ pub(crate) fn decode_lock(text: &str) -> Result<Value, String> {
                 "os",
                 "cpu",
             ],
-            _ => return Ok(value),
+            _ => return value,
         };
         match value {
             Value::Object(table) => {
@@ -379,7 +388,8 @@ pub(crate) fn decode_lock(text: &str) -> Result<Value, String> {
                         } else {
                             format!("{section}.{key}")
                         };
-                        return Err(format!("parse lockfile: unsupported field(s) {name} in pack.lock; run \x60agentpack lock\x60 to regenerate it"));
+                        unknown.push(name);
+                        continue;
                     }
                     let mut parts = key.split('_');
                     let mut name = parts.next().unwrap().to_owned();
@@ -391,21 +401,35 @@ pub(crate) fn decode_lock(text: &str) -> Result<Value, String> {
                     out.insert(
                         name,
                         if section.is_empty() || key == "tree" {
-                            convert(value, &key)?
+                            let child = if section.is_empty() { key } else { format!("{section}.{key}") };
+                            convert(value, &child, unknown)
                         } else {
                             value
                         },
                     );
                 }
-                Ok(Value::Object(out))
+                Value::Object(out)
             }
-            Value::Array(values) => values
-                .into_iter()
-                .map(|value| convert(value, section))
-                .collect::<Result<Vec<_>, _>>()
-                .map(Value::Array),
-            _ => Ok(value),
+            Value::Array(values) => Value::Array(values.into_iter().map(|value| convert(value, section, unknown)).collect()),
+            _ => value,
         }
     }
-    convert(json_table(doc.as_table()), "")
+    let mut unknown = Vec::new();
+    let result = convert(json_table(doc.as_table()), "", &mut unknown);
+    if !unknown.is_empty() {
+        fn field_offset(table: &dyn TableLike, field: &str) -> Option<usize> {
+            if let Some(item) = table.get(field) {
+                return item.span().map(|span| span.start);
+            }
+            let (section, rest) = field.split_once('.')?;
+            let item = table.get(section)?;
+            if let Some(entries) = item.as_array_of_tables() {
+                return entries.iter().find_map(|entry| field_offset(entry, rest));
+            }
+            field_offset(item.as_table_like()?, rest)
+        }
+        unknown.sort_by_key(|field| field_offset(doc.as_table(), field).unwrap_or(usize::MAX));
+        return Err(format!("parse lockfile: unsupported field(s) {} in {}; run \x60agentpack lock\x60 to regenerate it", unknown.join(", "), path.display()));
+    }
+    Ok(result)
 }

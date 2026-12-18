@@ -382,6 +382,24 @@ pub(crate) fn lock_publication_reader(
         Error::Unsupported(message) | Error::Refused(message) => io::Error::other(message),
     })
 }
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn lock_preflight_publication(state: &Path) -> Result<Option<LockedFile>, String> {
+    let read = || -> Result<Option<LockedFile>, Error> {
+        let path = state.join("mutation.lock");
+        let guard = if super::exists(&path)? {
+            let guard = open_lock(&path, rustix::process::geteuid().as_raw(), false)?;
+            guard.lock_shared().map_err(|error| io_error(&path, error))?;
+            Some(guard)
+        } else {
+            None
+        };
+        if super::exists(&state.join(PUBLICATION_JOURNAL))? {
+            return Err(rejected("staging publication was interrupted; run agentpack sync to recover it"));
+        }
+        Ok(guard)
+    };
+    read().map_err(super::super::launch_error)
+}
 
 fn reclaim(modes: &Path, state: &Path, home: &Path, owner: u32, component: &str) -> Result<(), Error> {
     let pointer = modes.join(format!("{component}.current"));
@@ -461,7 +479,7 @@ fn can_reclaim(root: &Path) -> bool {
     true
 }
 
-fn named_by_record(state: &Path, root: &Path, component: &str) -> Result<bool, Error> {
+pub(super) fn named_by_record(state: &Path, root: &Path, component: &str) -> Result<bool, Error> {
     #[derive(serde::Deserialize)]
     struct Record {
         root: PathBuf,
@@ -593,6 +611,25 @@ fn open_lock_with(path: &Path, owner: u32, flags: OFlags) -> Result<LockedFile, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preflight_reader_keeps_a_pending_publication_unchanged() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path();
+        let hash = "0123456789abcdef";
+        let state = home.join("projects").join(hash);
+        fs::create_dir_all(&state).unwrap();
+        let owner = rustix::process::geteuid().as_raw();
+        let lock = open_lock(&state.join("mutation.lock"), owner, true).unwrap();
+        let read = lock_preflight_publication(&state).unwrap().unwrap();
+        assert!(lock.try_lock().is_err());
+        drop(read);
+        let journal = state.join(PUBLICATION_JOURNAL);
+        fs::write(&journal, b"unfinished fixture").unwrap();
+        assert_eq!(lock_preflight_publication(&state).err().unwrap(),
+            "staging publication was interrupted; run agentpack sync to recover it");
+        assert_eq!(fs::read(journal).unwrap(), b"unfinished fixture");
+    }
 
     #[test]
     fn published_reader_holds_named_mode_lease() {

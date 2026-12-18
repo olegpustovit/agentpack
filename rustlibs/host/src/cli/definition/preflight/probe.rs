@@ -218,6 +218,26 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+fn packaged_names(plan: &Value) -> [Vec<String>; 3] {
+    let mut names = std::array::from_fn(|_| Vec::new());
+    for artifact in plan["artifacts"].as_array().into_iter().flatten() {
+        if matches!(artifact["module"].as_str(), Some("user" | "project")) {
+            continue;
+        }
+        let Some(name) = artifact["name"].as_str() else {
+            continue;
+        };
+        for (index, kind) in ["skill", "command", "agent"].into_iter().enumerate() {
+            if artifact["kind"] == kind
+                || artifact["kind"] == "skill" && artifact["properties"]["source_kind"] == kind
+            {
+                names[index].push(name.to_owned());
+            }
+        }
+    }
+    names
+}
+
 fn push(receipt: &mut Value, key: &str, value: Value) {
     receipt[key].as_array_mut().unwrap().push(value);
 }

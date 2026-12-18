@@ -70,7 +70,7 @@ pub(in crate::gateway) fn response(data: Vec<u8>) -> Response<io::Cursor<Vec<u8>
     }
     reply
 }
-fn store(dir: &Path, data: &[u8]) -> Result<String> {
+pub(in crate::gateway) fn store(dir: &Path, data: &[u8]) -> Result<String> {
     if data.is_empty() || data.len() > LIMIT || !dir.symlink_metadata()?.is_dir() {
         return Err(INVALID.into());
     }

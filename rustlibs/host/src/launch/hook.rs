@@ -54,9 +54,16 @@ fn execute(args: &[OsString]) -> Result<u8, (u8, String)> {
             no_args(extra)?;
             let event = parse_event(event)?;
             has_renderer(target)?;
-            let (value, code) = dispatch::run(directory, target, event, &input);
-            status = code;
-            value
+            match dispatch::run(directory, event, &input, None) {
+                Some(result) => {
+                    if result.decision == "deny" && target != "agy" {
+                        status = 2;
+                    }
+                    dispatch::render(target, event, result)
+                }
+                None if target == "agy" => dispatch::render(target, event, Default::default()),
+                None => json!({}),
+            }
         }
         "code-mode" if target == "cursor" => {
             if env::var_os("AGENTPACK_CODE_MODE").is_some_and(|value| !value.is_empty()) {
@@ -93,7 +100,7 @@ fn execute(args: &[OsString]) -> Result<u8, (u8, String)> {
             no_args(extra)?;
             let spec = Spec::load(path).map_err(failure)?;
             if kind == "command" {
-                let output = spec.command(&input).map_err(failure)?;
+                let output = spec.command(&input, None).map_err(failure)?;
                 io::stdout().write_all(&output.stdout).map_err(failure)?;
                 io::stderr().write_all(&output.stderr).map_err(failure)?;
                 return Ok(spec::exit_code(&output));
@@ -104,7 +111,7 @@ fn execute(args: &[OsString]) -> Result<u8, (u8, String)> {
             if kind != spec.handler.kind() {
                 return Err(failure(format!("{kind} executor received non-{kind} hook")));
             }
-            let result = spec.result(&input).map_err(failure)?;
+            let result = spec.result(&input, None).map_err(failure)?;
             has_renderer(target)?;
             dispatch::render(target, &spec.event, result)
         }
@@ -349,21 +356,14 @@ pub(crate) fn code_command(
     if let Some(response) = response {
         input["tool_response"] = response.clone();
     }
-    let (result, status) = dispatch::run(specs, target, event, input.to_string().as_bytes());
-    if status == 2 || result["decision"] == "deny" {
-        let reason = [
-            &result["hookSpecificOutput"]["permissionDecisionReason"],
-            &result["permissionDecisionReason"],
-            &result["user_message"],
-            &result["reason"],
-            &result["systemMessage"],
-        ];
-        return Err(reason
-            .into_iter()
-            .filter_map(Value::as_str)
-            .find(|s| !s.is_empty())
-            .unwrap_or("blocked by a hook")
-            .into());
+    if let Some(result) = dispatch::run(specs, event, input.to_string().as_bytes(), Some(cwd))
+        .filter(|result| result.decision == "deny")
+    {
+        return Err(if result.message.is_empty() {
+            "blocked by a hook".into()
+        } else {
+            result.message
+        });
     }
     Ok(())
 }

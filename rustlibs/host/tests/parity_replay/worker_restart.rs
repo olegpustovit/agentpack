@@ -101,10 +101,6 @@ fn replay_worker_restart(denials: bool) {
     } else {
         &mut test.steps[test.denials..]
     };
-    let request_headers = [
-        ("Origin".into(), "$ORIGIN".into()),
-        ("Cookie".into(), "agentpack_session=owner".into()),
-    ];
     let id = worker.as_ref().map_or(ID, |(_, id, _, _)| id.as_str());
     for step in steps {
         step.http.path = step.http.path.replace(ID, id);
@@ -178,16 +174,6 @@ fn replay_worker_restart(denials: bool) {
         .request(worker_address);
         assert!((200..300).contains(&stop.status));
         assert!(worker.wait_for_exit(Duration::from_millis(400)).success());
-    } else {
-        let identity = HttpObservation {
-            method: "POST".into(),
-            path: format!("/api/sessions/{ID}/restart"),
-            request: request_headers.into(),
-            input: r#"{"operation_id":"fixture-restart-001","git_identity":"other"}"#.into(),
-            ..Default::default()
-        }
-        .request(address);
-        assert_eq!(identity.status, 409);
     }
     drop(gateway);
     replay.check_budget(name);

@@ -21,5 +21,15 @@
     "message": "required property evidence is unavailable or incomplete",
     "requirement_id": "skill-observed",
     "result": "unknown"
+  },
+  {
+    "requirement_id": "skill-absent",
+    "result": "satisfied"
+  },
+  {
+    "finding_code": "CONTRACT_MISMATCH",
+    "message": "requirement \"skill-present\": property does not match present",
+    "requirement_id": "skill-present",
+    "result": "violated"
   }
 ]
