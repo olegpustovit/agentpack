@@ -68,7 +68,7 @@ impl fmt::Display for JsonBytes<'_> {
         for chunk in self.0.utf8_chunks() {
             escape_json(chunk.valid(), out)?;
             for _ in chunk.invalid() {
-                out.write_str("\\ufffd")?;
+                out.write_char('\u{fffd}')?;
             }
         }
         out.write_char('"')
