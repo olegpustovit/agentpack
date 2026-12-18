@@ -1,6 +1,8 @@
 // Chat worktrees: the workspace folder, clean-up settings, listing and removal.
 use super::*;
+pub(super) mod files;
 pub(super) mod git;
+pub(super) mod restore;
 pub(super) mod session;
 use serde::Deserialize;
 use sessions::paths;

@@ -743,7 +743,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `POST /api/sessions/{id}/input` | done | `rustlibs/host/src/worker/routes.rs` | `integration/rust_host_worker_terminal_test.go#TestRustWorkerTerminalGoParity` | — |
 | `POST /api/sessions/{id}/move` | partial | `rustlibs/host/src/gateway/replication/moves.rs#fn start` | `internal/gateway/rust_replication_test.go#TestRustMoveSourceGoParity`; `internal/gateway/rust_replication_test.go#TestRustMoveFailureGoParity` | WP10 |
 | `POST /api/sessions/{id}/restart` | partial | `rustlibs/host/src/gateway/worker_conversation.rs#Action::Restart` | `integration/rust_host_worker_restart_test.go#TestRustWorkerRestartGoParity` | WP07 |
-| `POST /api/sessions/{id}/resume` | partial | `rustlibs/host/src/gateway/sessions/resume.rs#fn resume` | `integration/rust_host_start_test.go#TestRustSessionStartGoParity` | WP07 |
+| `POST /api/sessions/{id}/resume` | partial | `rustlibs/host/src/gateway/sessions/resume.rs#fn resume` | `integration/rust_host_start_test.go#TestRustSessionStartGoParity`; `integration/rust_host_worktree_start_test.go#TestRustWorktreeStartGoParity` | WP07 |
 | `POST /api/sessions/{id}/stop` | done | `rustlibs/host/src/gateway/sessions/mod.rs#fn stop` | `integration/rust_host_sessions_test.go#TestRustSessionLifecycleGoParity` | — |
 | `POST /api/sessions/{id}/tools` | done | `rustlibs/host/src/gateway/sessions/resume.rs#fn tools` | `integration/rust_host_start_test.go#TestRustSessionStartGoParity` | — |
 | `POST /api/settings/public` | done | `rustlibs/host/src/gateway/mesh/public.rs#fn set_public` | `integration/rust_host_mesh_test.go#TestRustMeshSettingsGoParity` | — |

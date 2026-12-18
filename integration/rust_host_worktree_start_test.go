@@ -39,13 +39,16 @@ func TestRustWorktreeStartGoParity(t *testing.T) {
 	sub := filepath.Join(main, "subfolder")
 	check(os.MkdirAll(sub, 0700))
 	check(os.WriteFile(filepath.Join(sub, "README"), []byte("fixture\n"), 0600))
-	git := func(args ...string) {
+	gitAt := func(dir string, args ...string) string {
 		t.Helper()
-		prefix := []string{"-C", main, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com"}
-		if out, err := exec.Command("git", append(prefix, args...)...).CombinedOutput(); err != nil {
+		prefix := []string{"-C", dir, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com"}
+		out, err := exec.Command("git", append(prefix, args...)...).CombinedOutput()
+		if err != nil {
 			t.Fatalf("git %v: %v %s", args, err, out)
 		}
+		return strings.TrimSpace(string(out))
 	}
+	git := func(args ...string) { t.Helper(); gitAt(main, args...) }
 	check(os.WriteFile(filepath.Join(main, ".gitignore"), []byte(".env\ncache/\n"), 0600))
 	check(os.WriteFile(filepath.Join(main, ".worktreeinclude"), []byte("cache/\n"), 0600))
 	git("init", "-q", "-b", "main")
@@ -74,6 +77,14 @@ func TestRustWorktreeStartGoParity(t *testing.T) {
 	const node = "worktree-start-fixture"
 	seedLifecycleState(t, goHome, node)
 	store := openCrewThreadStore(t, goHome)
+	mainID, err := network.FolderIdentity(sub)
+	check(err)
+	owner := session.BrowserActor("owner@example.com")
+	owner.Incarnation = "owner-fixture"
+	check(session.UpsertSession(t.Context(), store.DB, session.SessionInfo{
+		ID: "session-worktree-main", Directory: sub, FolderID: mainID, Harness: "codex", Mode: "default",
+		Transport: "acp", StartedBy: &owner, LastUsed: time.Now(), EndedAt: time.Now(),
+	}))
 	_, err = store.DB.Exec("INSERT INTO node_settings(node_id,key,value) VALUES(?,'sharing','{\"enabled\":false}'),(?,'workspace_folder',?)", node, node, workspaces)
 	check(err)
 	check(store.Close())
@@ -206,6 +217,46 @@ func TestRustWorktreeStartGoParity(t *testing.T) {
 		if afterReplay.PID != restarted.PID || afterReplay.Address != restarted.Address {
 			t.Fatal("retry replay started a second worker")
 		}
+
+		// Model Go's parked state using an ordinary snapshot commit and the same ref name and parent.
+		check(network.StopWorker(t.Context(), home, id))
+		waitWorkerGone(t, home, id)
+		base := gitAt(checkout, "rev-parse", "HEAD")
+		parked := filepath.Join(checkout, "subfolder", "parked.txt")
+		check(os.WriteFile(parked, []byte("restore this fixture\n"), 0600))
+		gitAt(checkout, "add", "subfolder/parked.txt")
+		gitAt(checkout, "commit", "-qm", "agentpack ap/selected")
+		snapshot := gitAt(checkout, "rev-parse", "HEAD")
+		git("update-ref", "refs/agentpack/park/selected", snapshot)
+		gitAt(checkout, "reset", "--hard", base)
+		git("worktree", "remove", "--force", checkout)
+		resumed := startChat("/"+id+"/resume", "{}", 200)
+		var resumedInfo session.SessionInfo
+		check(json.Unmarshal([]byte(resumed), &resumedInfo))
+		if resumedInfo.ID != id || resumedInfo.Directory != expected || resumedInfo.ConversationState != "starting" {
+			t.Fatalf("resume of a parked worktree returned %s", resumed)
+		}
+		if home == rustHome {
+			awaitStart(t, store.Reader, id, 0)
+			saved, err := session.StoredSession(t.Context(), store.Reader, id)
+			check(err)
+			identity, err := network.FolderIdentity(expected)
+			check(err)
+			if saved.FolderID != identity {
+				t.Fatalf("resumed worker has stale folder identity %s, expected %s", saved.FolderID, identity)
+			}
+		}
+		// Go restores the checkout before replying, but its worker guard still compares the old
+		// inode. Rust records the restored folder identity before launching the new worker.
+		data, err := os.ReadFile(parked)
+		check(err)
+		if string(data) != "restore this fixture\n" || gitAt(checkout, "rev-parse", "HEAD") != base {
+			t.Fatalf("restored checkout lost its changes or branch: %q", data)
+		}
+		if ref := gitAt(main, "for-each-ref", "--format=%(refname)", "refs/agentpack/park/selected"); ref != "" {
+			t.Fatalf("park ref remained after successful restore: %s", ref)
+		}
+		check(os.Remove(parked))
 		check(store.Close())
 	}
 }

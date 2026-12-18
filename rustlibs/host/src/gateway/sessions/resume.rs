@@ -112,7 +112,7 @@ pub(in crate::gateway) fn claim_in(
             return Err(CONFLICT);
         }
     }
-    // shortcut: a parked worktree is restored by the Rust clean-up work (WP07 worktrees.clean).
+    worktrees::restore::restore(db, home, &row).map_err(|_| UNAVAILABLE)?;
     let known = known_directory(db, &row.directory) || known_worktree(db, home, &row.directory);
     if !known {
         return Err((400, "choose a recent folder from this node"));
