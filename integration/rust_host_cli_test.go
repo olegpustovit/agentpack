@@ -3022,6 +3022,15 @@ printf 'launched without hooks\n'
 						t.Fatal(err)
 					}
 				}
+				// The repair and restore replays begin without a published generation.
+				cold := slices.Equal(command, []string{"sync", "--repair"}) || slices.Equal(command, []string{"env", "restore"})
+				if cold {
+					coldStage, err := os.MkdirTemp(root, "recovery-")
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Setenv("AGENTPACK_STAGING_ROOT", coldStage)
+				}
 				got := run(t, candidate.executable, invocation)
 				if got.code != 0 {
 					t.Fatalf("%s %v failed: %+v", candidate.name, command, got)
