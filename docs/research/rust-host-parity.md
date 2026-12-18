@@ -56,7 +56,7 @@ row; WP15 decides which of them ship.
 <!-- inventory:summary -->
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| commands | 209 | 154 | 52 | 0 | 3 |
+| commands | 209 | 156 | 50 | 0 | 3 |
 | routes | 238 | 224 | 13 | 0 | 1 |
 | side-routes | 47 | 47 | 0 | 0 | 0 |
 | tasks | 63 | 59 | 4 | 0 | 0 |
@@ -141,7 +141,10 @@ applies staged skills and direct command MCP for Claude, Cursor, Codex and Antig
 eject writes always-on and path-scoped rules and retains optional rules as skills. Each host can
 remove the other host’s eject. Rust probes the validated Claude, Codex, and OpenCode catalogs
 with isolated homes for verified skill plans, then saves evidence-bound receipts readable by both
-hosts. Without `--target`, preflight reports package source artifacts and the Claude and
+hosts. The Codex probe reports packaged commands and agents discovered as skills in their
+original categories. Both hosts can observe a staged environment after a generated contract
+mismatch, so native evidence remains available to the contract evaluator. Without `--target`,
+preflight reports package source artifacts and the Claude and
 Codex authored projections. The contract fixture checks that a workspace skill can shadow
 a package source in that view. Preflight reports inherited configuration paths and unset secret
 names without exposing values. For supported projections, the fixture compares readiness and exit
@@ -728,10 +731,10 @@ recorded and has a replay.
 | `ap preflight --receipt` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn inspect` | — | WP03 |
 | `ap preflight --target` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn inputs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `ap probe` | partial | `rustlibs/host/src/cli/definition/preflight/probe.rs#fn observe` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
-| `ap probe --agent` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn inputs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap probe --agent` | done | `rustlibs/host/src/cli/definition/preflight.rs#fn inputs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `ap probe --json` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `ap probe --policy` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn inputs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
-| `ap probe --target` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn inputs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap probe --target` | done | `rustlibs/host/src/cli/definition/preflight.rs#fn inputs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `ap remove` | partial | `rustlibs/host/src/cli/definition/package.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `ap service` | done | `rustlibs/host/src/cli/catalog.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
 | `ap service run` | done | `rustlibs/host/src/main.rs#action == "run"`; `rustlibs/host/src/gateway/mod.rs#fn serve_service` | `integration/rust_host_service_test.go#TestRustGatewayServiceGoParity`; `rustlibs/host/tests/parity_replay/integration_service.rs#fn recorded_integration_gateway_service_run` | — |

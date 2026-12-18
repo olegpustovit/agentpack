@@ -985,7 +985,7 @@ FIXTURE_TRACE = ''
 		check(false)
 		t.Run("native_probe", func(t *testing.T) {
 			for _, host := range []string{goHost, rust} {
-				command := append(slices.Clone(args), "probe", "--agent", "opencode", "--json")
+				command := append(slices.Clone(args), "probe", "--target", "opencode", "--json")
 				result := run(t, host, command)
 				var receipt environment.Receipt
 				if err := json.Unmarshal([]byte(result.stdout), &receipt); err != nil || result.code != 0 {
@@ -1040,15 +1040,25 @@ FIXTURE_TRACE = ''
 		if err := pack.Save(folder); err != nil {
 			t.Fatal(err)
 		}
-		const message = "[{\"type\":\"message\",\"role\":\"developer\",\"content\":[{\"type\":\"input_text\",\"text\":\"<skills_instructions>\\\\n- \x60r0\x60 = \x60%s/skills\x60\\\\n### Available skills\\\\n- fixture: Fixture (file: r0/fixture/SKILL.md)\\\\n</skills_instructions>\"}]}]"
+		const message = "[{\"type\":\"message\",\"role\":\"developer\",\"content\":[{\"type\":\"input_text\",\"text\":\"<skills_instructions>\\\\n- \x60r0\x60 = \x60%s/skills\x60\\\\n### Available skills\\\\n- fixture: Fixture (file: r0/fixture/SKILL.md)\\\\n- inspect: Inspect (file: r0/inspect/SKILL.md)\\\\n- review: Review (file: r0/review/SKILL.md)\\\\n</skills_instructions>\"}]}]"
 		const script = "#!/bin/sh\n" +
 			"if [ \"$1\" = --version ]; then echo 'codex-cli 0.159.2'; exit; fi\n" +
 			"case \"$HOME\" in */probe-diagnostics/*) ;; *) exit 1 ;; esac\n" +
 			"case \"$*\" in *'debug prompt-input') ;; *) exit 127 ;; esac\n" +
 			"[ -f \"$CODEX_HOME/skills/fixture/SKILL.md\" ] || exit 127\n" +
+			"[ -f \"$CODEX_HOME/skills/inspect/SKILL.md\" ] && [ -f \"$CODEX_HOME/skills/review/SKILL.md\" ] || exit 127\n" +
 			"[ ! -e \"$CODEX_HOME/auth.json\" ] || exit 127\n" +
 			"printf '" + message + "\\n' \"$CODEX_HOME\"\n"
-		for name, data := range map[string]string{"agentpack.toml": "name = 'codex-probe'\n[dependencies]\n", "codex": script} {
+		for name, data := range map[string]string{
+			"agentpack.toml":              "name = 'codex-probe'\n[dependencies]\n",
+			"contract.json":               `{"schema_version":1,"requirements":[{"id":"unexpected","selector":{"category":"skill","name":"fixture"},"predicate":"absent"}]}`,
+			".agents/commands/inspect.md": "Inspect the fixture.\n",
+			".agents/agents/review.md":    "Review the fixture.\n",
+			"codex":                       script,
+		} {
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(folder, name)), 0700); err != nil {
+				t.Fatal(err)
+			}
 			if err := os.WriteFile(filepath.Join(folder, name), []byte(data), 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -1058,6 +1068,7 @@ FIXTURE_TRACE = ''
 		if result := run(t, goHost, append(slices.Clone(args), "codex")); result.code != 1 {
 			t.Fatalf("Go launch did not return the fake CLI exit: %+v", result)
 		}
+		var expected environment.Receipt
 		for _, host := range []string{goHost, rust} {
 			command := append(slices.Clone(args), "probe", "--agent", "codex", "--json")
 			result := run(t, host, command)
@@ -1065,13 +1076,22 @@ FIXTURE_TRACE = ''
 			if err := json.Unmarshal([]byte(result.stdout), &receipt); err != nil || result.code != 0 {
 				t.Fatalf("%s Codex probe: %+v (%v)", filepath.Base(host), result, err)
 			}
-			if len(receipt.Properties) != 4 || !slices.ContainsFunc(receipt.Properties, func(property environment.ObservedProperty) bool {
+			if len(receipt.Properties) != 14 || !slices.ContainsFunc(receipt.Properties, func(property environment.ObservedProperty) bool {
 				return property.ArtifactID == "skills/fixture" && property.Property == "winner" && property.Value == "package"
 			}) {
 				t.Fatalf("%s selected the wrong Codex skill: %+v", filepath.Base(host), receipt.Properties)
 			}
 			if _, err := environment.LoadReceipt(folder, receipt.ReceiptID); err != nil {
 				t.Fatalf("%s wrote an unreadable receipt: %v", filepath.Base(host), err)
+			}
+			receipt.ReceiptID, receipt.CreatedAt, receipt.DiagnosticRefs = "", time.Time{}, nil
+			for i := range receipt.Properties {
+				receipt.Properties[i].EvidenceRef, receipt.Properties[i].EvidenceDigest = "", ""
+			}
+			if host == goHost {
+				expected = receipt
+			} else if !reflect.DeepEqual(receipt, expected) {
+				t.Fatalf("Codex receipt Rust %+v, Go %+v", receipt, expected)
 			}
 		}
 	})

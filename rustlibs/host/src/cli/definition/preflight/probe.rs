@@ -104,7 +104,7 @@ pub(super) fn observe(
     };
     match options.target {
         "claude" => claude::observe(&mut probe, &config, report),
-        "codex" => codex::observe(&mut probe, &config),
+        "codex" => codex::observe(&mut probe, &config, report),
         "opencode" => opencode::observe(&mut probe, &config, report),
         _ => unreachable!("unregistered native probe"),
     }
