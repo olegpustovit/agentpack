@@ -56,7 +56,7 @@ row; WP15 decides which of them ship.
 <!-- inventory:summary -->
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| commands | 209 | 156 | 50 | 0 | 3 |
+| commands | 209 | 159 | 47 | 0 | 3 |
 | routes | 238 | 224 | 13 | 0 | 1 |
 | side-routes | 47 | 47 | 0 | 0 | 0 |
 | tasks | 63 | 59 | 4 | 0 | 0 |
@@ -190,6 +190,9 @@ against the leased durable home. The Codex fixtures check flat and grouped nativ
 inputs, normalized timeouts, and ordering when package hooks are also present. Workspace `.agents` hooks
 use a verified snapshot for handlers and support files and keep their order after package hooks.
 The full-mode fixture executes both layers and compares each harness’s generated configuration.
+Preflight exposes hook origin, event and handler type from the same package and workspace
+parsers. The hook plan fixture compares a targeted plan, a full-mode plan and a mode that
+excludes authored hooks.
 Claude terminal workers append four state hooks from the pinned library plan to their own inline
 settings. The launch fixture checks shell quoting and confirms that a subsequent launch has no
 session hooks in its staged settings.
@@ -730,12 +733,12 @@ recorded and has a replay.
 | `ap pack eject` | done | `rustlibs/host/src/gateway/projects/pack/eject.rs#fn eject` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
 | `ap pack fold` | done | `rustlibs/host/src/gateway/projects/pack/moves.rs#fn fold` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
 | `ap preflight` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
-| `ap preflight --agent` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn inputs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap preflight --agent` | done | `rustlibs/host/src/cli/definition/preflight.rs#fn inputs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `integration/rust_host_cli_test.go#projected_hooks` | WP03 |
 | `ap preflight --contract` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn inspect` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `ap preflight --json` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `ap preflight --policy` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn inputs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
-| `ap preflight --receipt` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn inspect` | — | WP03 |
-| `ap preflight --target` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn inputs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
+| `ap preflight --receipt` | done | `rustlibs/host/src/cli/definition/preflight/freshness.rs#fn apply_receipt` | `integration/rust_host_cli_test.go#receipt_freshness`; `rustlibs/host/tests/parity_replay/integration_cli.rs#recorded_cli_preflight_receipt_freshness` | WP03 |
+| `ap preflight --target` | done | `rustlibs/host/src/cli/definition/preflight.rs#fn inputs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs`; `integration/rust_host_cli_test.go#projected_hooks` | WP03 |
 | `ap probe` | partial | `rustlibs/host/src/cli/definition/preflight/probe.rs#fn observe` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
 | `ap probe --agent` | done | `rustlibs/host/src/cli/definition/preflight.rs#fn inputs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
 | `ap probe --json` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
@@ -1310,7 +1313,7 @@ recorded and has a replay.
 | `internal/harness/omp` | partial | `rustlibs/harness_omp/src/lib.rs` | `rustlibs/harness_omp/src/lib.rs#[test]` | WP04 |
 | `internal/harness/opencode` | partial | `rustlibs/harness_opencode/src/lib.rs` | `rustlibs/harness_opencode/src/lib.rs#[test]` | WP04 |
 | `internal/harness/registry` | done | `rustlibs/host/src/launch/registry.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#impl HarnessKind` | `integration/rust_host_mode_hooks_unix_test.go#testRustFullModeHooksGoParity`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity` | WP04 |
-| `internal/hooks` | partial | `rustlibs/host/src/launch/hook.rs` | `integration/rust_host_hook_test.go#TestRustHookExecGoParity` | WP04 |
+| `internal/hooks` | partial | `rustlibs/host/src/launch/hook.rs`; `rustlibs/host/src/pm/frozen/unix/hooks.rs#fn planned_records` | `integration/rust_host_hook_test.go#TestRustHookExecGoParity`; `integration/rust_host_cli_test.go#projected_hooks` | WP04 |
 | `internal/lockfile` | partial | `rustlibs/host/src/cli/definition/lock.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
 | `internal/manifest` | partial | `rustlibs/host/src/cli/definition/document.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
 | `internal/mcp` | partial | `rustlibs/host/src/cli/definition/mcp.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |

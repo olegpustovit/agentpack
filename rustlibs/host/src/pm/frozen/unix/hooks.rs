@@ -265,6 +265,35 @@ fn dialect_for(target: &str, inputs: &[Input<'_>]) -> Option<Dialect> {
         })
 }
 
+pub(super) fn planned_records(
+    plan: &mut Vec<Value>,
+    target: &str,
+    module: &str,
+    root: &Path,
+    sources: &[Source],
+) {
+    use crate::launch::registry::HARNESSES;
+    let inputs = inputs(sources);
+    for harness in HARNESSES.iter().filter(|harness| {
+        harness.renders_hooks() && (target.is_empty() || harness.target() == target)
+    }) {
+        let target = harness.target();
+        let selected = dialect_for(target, &inputs);
+        for hook in inputs.iter().filter(|hook| Some(hook.source.dialect) == selected) {
+            let [event, group, index] = hook.indices;
+            let relative = &hook.source.relative;
+            let source = relative.split_once("#hooks[").map_or(relative.as_str(), |(path, _)| path);
+            plan.push(json!({
+                "id": format!("hook:{target}:{module}:{relative}:{event}:{group}:{index}"),
+                "kind": "hook", "name": hook.event, "module": module,
+                "winner": "hook", "evidence": "generated", "properties": {
+                    "target": target, "source_path": root.join(source), "handler": hook.handler["type"],
+                },
+            }));
+        }
+    }
+}
+
 fn handler_extra(mut handler: Map<String, Value>) -> Map<String, Value> {
     let ignored: &[&str] = match handler["type"].as_str().unwrap() {
         "command" => &["type", "command", "args", "timeout"],

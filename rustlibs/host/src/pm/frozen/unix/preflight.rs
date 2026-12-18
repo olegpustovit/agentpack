@@ -1,6 +1,6 @@
 use super::plugin::{named, rules::project_rule};
 use super::{
-    authored, io_error, overlay, skill_folder, staging_profile,
+    authored, hooks, io_error, overlay, skill_folder, staging_profile,
     validate_cache_key, verify, Error, Handle,
 };
 use serde_json::{Value, json};
@@ -50,6 +50,7 @@ fn plan(
     for (package, flags) in packages {
         validate_cache_key(package)?;
         let source = cache.join(&package.cache_key);
+        let hooks_selected = flags & 2 == 0 && selected.any_package(&package.module);
         let flags = if package.kind == "skill" {
             flags & 3
         } else {
@@ -72,6 +73,15 @@ fn plan(
         )
         .map_err(|error| io_error(&source, error.into()))?;
         verify(pm, &source, &package.content_hash)?;
+        if hooks_selected {
+            let mut sources = hooks::package_sources(&source, &package.module)?;
+            sources.retain(|input| {
+                let relative = input.relative.split_once("#hooks[")
+                    .map_or(input.relative.as_str(), |(path, _)| path);
+                selected.package(&package.module, relative)
+            });
+            hooks::planned_records(&mut plan, target, &package.module, &source, &sources);
+        }
         if package.kind == "skill" {
             let folder = skill_folder(package)?;
             let files = super::plugin::files::package_files(pm, &source, &package.module, false)?;
@@ -348,6 +358,12 @@ fn plan(
                 (output.path.to_str().unwrap(), output.bytes.as_slice())
             };
             add_artifact(&mut plan, record, path, bytes, reason);
+        }
+    }
+    let dot_agents = workspace.join(".agents");
+    if selected.authored("hooks/hooks.json") {
+        if let Some(source) = hooks::authored_source(&dot_agents)? {
+            hooks::planned_records(&mut plan, target, "dot-agents", &dot_agents, &[source]);
         }
     }
     if target == "claude" {

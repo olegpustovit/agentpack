@@ -1719,6 +1719,63 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 			}
 		})
 	})
+	t.Run("projected_hooks", func(t *testing.T) {
+		project, source := t.TempDir(), t.TempDir()
+		write := func(root, path, data string) {
+			t.Helper()
+			file := filepath.Join(root, path)
+			if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write(project, "agentpack.toml", "name = 'fixture'\n[modes.review]\nbase = 'all'\ndisable = ['.agents:hooks/hooks.json']\n")
+		write(project, ".agents/hooks/hooks.json", `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"fixture-must-not-run"},{"type":"http","url":"http://127.0.0.1:1/hooks"}]}]}}`)
+		write(source, ".claude-plugin/plugin.json", `{"name":"fixture","hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"fixture-must-not-run"}]}]}}`)
+		key, commit, _, content, err := cache.CopyPackageDirToCache(source, "fixture:preflight-hooks")
+		if err != nil {
+			t.Fatal(err)
+		}
+		definition := lockfile.EmptyForProject(project)
+		definition.Packages = []lockfile.Package{{Module: "local/fixture", Kind: lockfile.PackagePlugin, Owner: "path", Repo: "fixture", URL: cache.FileURL(source), Commit: commit, CacheKey: key, ContentHash: content}}
+		if err := definition.Save(project); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			name  string
+			args  []string
+			count int
+		}{
+			{"claude", []string{"--agent", "claude"}, 3},
+			{"all", nil, 18},
+			{"without_authored", []string{"--target", "claude", "--mode", "review"}, 1},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				inspect := func(binary string) map[string]environment.ArtifactRecord {
+					t.Helper()
+					command := append([]string{"--workspace", project, "preflight", "--json"}, tc.args...)
+					response := run(t, binary, command)
+					var report environment.Report
+					if err := json.Unmarshal([]byte(response.stdout), &report); err != nil {
+						t.Fatalf("%s: %+v: %v", binary, response, err)
+					}
+					records := map[string]environment.ArtifactRecord{}
+					for _, record := range report.Artifacts {
+						if record.Kind == "hook" {
+							records[record.ID] = record
+						}
+					}
+					return records
+				}
+				want, got := inspect(goHost), inspect(rust)
+				if len(want) != tc.count || !reflect.DeepEqual(got, want) {
+					t.Fatalf("projected hooks Rust %+v, Go %+v, want %d hooks", got, want, tc.count)
+				}
+			})
+		}
+	})
 	t.Run("full_frozen_staging", func(t *testing.T) {
 		if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 			t.Skip("requires Unix staging")
