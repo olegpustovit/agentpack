@@ -32,6 +32,7 @@ type windowsLaunchReceipt struct {
 	Warm   bool     `json:"warm"`
 	Root   bool     `json:"root"`
 	Skills []string `json:"skills"`
+	Exit   int      `json:"exit"`
 }
 
 func TestRustLaunchGoParity(t *testing.T) {
@@ -94,7 +95,12 @@ func TestRustLaunchGoParity(t *testing.T) {
 					t.Fatalf("%s staging inventory lacks %s: %v", binary, target[0], inventory)
 				}
 				skills := windowsFixtureSkills(staged)
-				results[i] = windowsLaunchReceipt{Args: argv[len(argv)-len(args):], Warm: cold == warm, Root: exists, Skills: skills}
+				child := windowsCommand(t, binary, project, command, "--fixture-exit-37")
+				diagnostics, err := child.CombinedOutput()
+				if child.ProcessState == nil || child.ProcessState.ExitCode() != 37 {
+					t.Fatalf("%s did not propagate the harness exit: %v\n%s", binary, err, diagnostics)
+				}
+				results[i] = windowsLaunchReceipt{Args: argv[len(argv)-len(args):], Warm: cold == warm, Root: exists, Skills: skills, Exit: child.ProcessState.ExitCode()}
 				if i == 0 {
 					recordGoParity(t, "launch.json", []windowsLaunchReceipt{results[0]})
 				}
@@ -123,10 +129,16 @@ func windowsPut(t *testing.T, path, text string) {
 	}
 }
 
-func windowsRun(t *testing.T, binary, project string, args ...string) string {
+func windowsCommand(t *testing.T, binary, project string, args ...string) *exec.Cmd {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), binary, append([]string{"--workspace", project, "--no-progress"}, args...)...)
 	cmd.Dir = project
+	return cmd
+}
+
+func windowsRun(t *testing.T, binary, project string, args ...string) string {
+	t.Helper()
+	cmd := windowsCommand(t, binary, project, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	output, err := cmd.Output()
@@ -250,8 +262,7 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 				t.Fatalf("%s changed a frozen pin: %v", binary, err)
 			}
 			windowsPut(t, filepath.Join(stage, "SKILL.md"), "modified fixture\n")
-			drift := exec.CommandContext(t.Context(), binary, "--workspace", project, "--no-progress", "sync", "--verify-only")
-			drift.Dir = project
+			drift := windowsCommand(t, binary, project, "sync", "--verify-only")
 			diagnostics, err := drift.CombinedOutput()
 			detected := err != nil && bytes.Contains(diagnostics, []byte("staged tree does not match the last sync"))
 			if !detected {

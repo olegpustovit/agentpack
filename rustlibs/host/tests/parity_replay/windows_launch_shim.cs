@@ -9,6 +9,8 @@ public static class LauncherFixture
             Console.WriteLine("1.2.3");
             return 0;
         }
+        if (Array.IndexOf(args, "--fixture-exit-37") >= 0)
+            return 37;
         Console.OutputEncoding = new System.Text.UTF8Encoding(false);
         Console.Write(Environment.CurrentDirectory + "\0");
         foreach (var arg in args)
