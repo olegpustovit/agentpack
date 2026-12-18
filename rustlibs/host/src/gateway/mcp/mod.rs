@@ -10,6 +10,9 @@ pub(super) mod oauth;
 pub(super) mod tasks;
 mod tools;
 mod transcript;
+mod transport;
+
+use transport::transport;
 
 use super::*;
 use routes::{Policy, Router};
@@ -124,8 +127,12 @@ fn start(
         .name("mcp".into())
         .spawn(move || {
             let _slot = slot;
-            let reply = transport(&link, &mut request, &actor, flavour);
-            respond(request, reply);
+            match transport(&link, &mut request, &actor, flavour) {
+                transport::Exchange::Buffered(reply) => respond(request, reply),
+                transport::Exchange::Listen { id, tools } => {
+                    transport::listen(&link, request, id, tools, !actor.chat.is_empty());
+                }
+            }
         });
     if spawned.is_err() {
         g.logs.hook.fail_msg("start MCP request thread failed");
@@ -241,171 +248,6 @@ fn text(status: u16, message: &str) -> Reply {
     error(status, message)
 }
 
-// The stateless streamable HTTP transport with JSON responses.
-fn transport(sender: &Link, request: &mut Request, actor: &Actor, flavour: &str) -> Reply {
-    let version = unique_header(request, "Mcp-Protocol-Version")
-        .ok()
-        .flatten()
-        .unwrap_or("")
-        .to_owned();
-    if !version.is_empty()
-        && !SUPPORTED.split(',').any(|v| v == version)
-        && version.as_str() < "2026-07-28"
-    {
-        return text(
-            400,
-            &format!("Bad Request: Unsupported protocol version (supported versions: {SUPPORTED})"),
-        );
-    }
-    if *request.method() != Method::Post {
-        return add(text(405, "Method Not Allowed"), "Allow", "POST");
-    }
-    if request
-        .body_length()
-        .is_some_and(|n| n as u64 > MESSAGE_LIMIT)
-    {
-        return text(
-            413,
-            "request exceeds 12 MiB; message images can total at most 8 MiB before base64 encoding",
-        );
-    }
-    let media = unique_header(request, "Content-Type")
-        .ok()
-        .flatten()
-        .unwrap_or("")
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    if media != "application/json" {
-        return text(415, "Content-Type must be 'application/json'");
-    }
-    let accept: Vec<String> = request
-        .headers()
-        .iter()
-        .filter(|h| h.field.equiv("Accept"))
-        .flat_map(|h| {
-            h.value
-                .as_str()
-                .split(',')
-                .map(|s| {
-                    s.split(';')
-                        .next()
-                        .unwrap_or("")
-                        .trim()
-                        .to_ascii_lowercase()
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    let any = accept.iter().any(|a| a == "*/*");
-    if !(any
-        || accept
-            .iter()
-            .any(|a| a == "application/json" || a == "application/*"))
-        || !(any
-            || accept
-                .iter()
-                .any(|a| a == "text/event-stream" || a == "text/*"))
-    {
-        return text(
-            400,
-            "Accept must contain both 'application/json' and 'text/event-stream'",
-        );
-    }
-    let mut body = Vec::new();
-    if request
-        .as_reader()
-        .take(MESSAGE_LIMIT + 1)
-        .read_to_end(&mut body)
-        .is_err()
-    {
-        return text(400, "failed to read body");
-    }
-    if body.len() as u64 > MESSAGE_LIMIT {
-        return text(413, &format!("request body exceeds {MESSAGE_LIMIT} bytes"));
-    }
-    let message: Value = match serde_json::from_slice(&body) {
-        Ok(message) => message,
-        Err(e) => return text(400, &format!("malformed payload: {e}")),
-    };
-    let version = if version.is_empty() {
-        "2025-03-26".to_owned()
-    } else {
-        version
-    };
-    let (messages, batch) = match message {
-        Value::Array(messages) => (messages, true),
-        message => (vec![message], false),
-    };
-    if batch && version.as_str() >= "2025-06-18" {
-        return text(
-            400,
-            &format!(
-                "JSON-RPC batching is not supported in 2025-06-18 and later (request version: {version})"
-            ),
-        );
-    }
-    if messages.is_empty() {
-        return text(400, "malformed payload: empty batch");
-    }
-    // Every request is checked before any runs; responses and notifications need no answer.
-    let mut calls = Vec::new();
-    for message in &messages {
-        let Some(method) = message.get("method").and_then(Value::as_str) else {
-            continue;
-        };
-        let call = CALLS.contains(&method);
-        match message.get("id") {
-            None | Some(Value::Null) if call => {
-                return text(400, &format!("invalid request: missing id for {method:?}"));
-            }
-            None | Some(Value::Null) => continue,
-            Some(_) if !call => {
-                return text(
-                    400,
-                    &format!("JSON RPC not handled: {method:?} unsupported"),
-                );
-            }
-            Some(id) => calls.push((id, method, message.get("params").unwrap_or(&Value::Null))),
-        }
-    }
-    if calls.is_empty() {
-        return Response::from_data(Vec::new()).with_status_code(202);
-    }
-    let mut responses: Vec<Value> = calls
-        .into_iter()
-        .map(|(id, method, params)| {
-            let mut response = serde_json::json!({"jsonrpc": "2.0", "id": id});
-            let body = answer(sender, actor, flavour, method, params);
-            response
-                .as_object_mut()
-                .unwrap()
-                .extend(body.as_object().unwrap().clone());
-            response
-        })
-        .collect();
-    let body = if batch {
-        Value::Array(responses)
-    } else {
-        responses.remove(0)
-    };
-    let reply = json_response(serde_json::to_string(&body).unwrap_or_default());
-    add(reply, "Cache-Control", "no-cache, no-transform")
-}
-
-// The methods this server answers.
-const CALLS: [&str; 7] = [
-    "initialize",
-    "ping",
-    "logging/setLevel",
-    "resources/list",
-    "prompts/list",
-    "tools/list",
-    "tools/call",
-];
-
 // answer is one call's result or error object.
 fn answer(sender: &Link, actor: &Actor, flavour: &str, method: &str, params: &Value) -> Value {
     let server = &SERVERS[flavour];
@@ -413,6 +255,12 @@ fn answer(sender: &Link, actor: &Actor, flavour: &str, method: &str, params: &Va
         |code: i64, message: &str| serde_json::json!({"error": {"code": code, "message": message}});
     let result = |value: Value| serde_json::json!({"result": value});
     match method {
+        "server/discover" => result(serde_json::json!({
+            "supportedVersions": SUPPORTED.split(',').collect::<Vec<_>>(),
+            "capabilities": {"logging": {}, "tools": {"listChanged": true}},
+            "instructions": server["instructions"],
+            "ttlMs": 0, "cacheScope": "public"
+        })),
         "initialize" => {
             let requested = params["protocolVersion"].as_str().unwrap_or("");
             let negotiated = if VERSIONS.contains(&requested) {
@@ -424,6 +272,14 @@ fn answer(sender: &Link, actor: &Actor, flavour: &str, method: &str, params: &Va
                 serde_json::json!({"capabilities": {"logging": {}, "tools": {"listChanged": true}}, "instructions": server["instructions"], "protocolVersion": negotiated, "serverInfo": {"name": "agentpack", "version": "1"}}),
             )
         }
+        "prompts/get" => error(-32602, &format!("unknown prompt {:?}", params["name"].as_str().unwrap_or_default())),
+        "resources/read" => serde_json::json!({"error":{"code":-32602,"message":"Resource not found","data":{"uri":params["uri"].as_str().unwrap_or_default()}}}),
+        "resources/subscribe" => error(-32601, "method not found: server does not support resource subscriptions"),
+        "resources/unsubscribe" => error(-32601, "method not found"),
+        "completion/complete" if params["ref"].is_null() => error(-32602, "invalid params: missing required 'ref' field"),
+        "completion/complete" if params["argument"]["name"].as_str().unwrap_or_default().is_empty() => error(-32602, "invalid params: missing required 'argument.name' field"),
+        "completion/complete" => error(-32601, "method not found"),
+        "resources/templates/list" => result(serde_json::json!({"ttlMs":0,"cacheScope":"public","resourceTemplates":[]})),
         "resources/list" => {
             result(serde_json::json!({"ttlMs": 0, "cacheScope": "public", "resources": []}))
         }

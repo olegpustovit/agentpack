@@ -15,13 +15,13 @@ const PREFIX: &str = "script-cell-";
 const LOG_LIMIT: usize = 64 << 10;
 
 impl Chat<'_> {
-    pub(super) fn exec_log(&mut self, path: &str, body: &Value) -> Api<Value> {
+    pub(super) fn exec_log(&mut self, path: &str, body: &Value, parent: &str) -> Api<Value> {
         if self.agent.is_none() {
             return Err(UNAVAILABLE);
         }
         let cell = field(body, "cell");
         match path {
-            "/exec/script" => self.script_row(body),
+            "/exec/script" => self.script_row(body, parent),
             "/exec/start" => {
                 controls::fields(body, &["cell", "title", "input"])?;
                 let id = format!("cell-{}", token().map_err(|_| FAILED)?);
@@ -55,39 +55,99 @@ impl Chat<'_> {
         }
     }
 
-    fn script_row(&mut self, body: &Value) -> Api<Value> {
-        controls::fields(body, &["cell_id", "code", "result", "images"])?;
-        let id = field(body, "cell_id");
+    fn script_row(&mut self, body: &Value, parent: &str) -> Api<Value> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Update {
+            #[serde(default)]
+            cell_id: String,
+            code: Option<String>,
+            #[serde(default)]
+            result: Value,
+            images: Option<Vec<Image>>,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Image {
+            data: Option<String>,
+            mime_type: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct ResultFields<'a> {
+            cell_id: &'a str,
+            running: Option<bool>,
+            error: Option<&'a str>,
+        }
+        let update = Update::deserialize(body).map_err(|_| BAD)?;
+        let id = update.cell_id;
         if id.len() != 16 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err((409, "invalid script cell ID"));
         }
         let call = format!("{PREFIX}{id}");
-        if let Some(code) = body["code"].as_str() {
+        let images = update
+            .images
+            .into_iter()
+            .flatten()
+            .map(|image| {
+                let data = image.data.unwrap_or_default();
+                base64::engine::general_purpose::STANDARD
+                    .decode(data.replace(['\r', '\n'], ""))
+                    .map(|bytes| (bytes, image.mime_type))
+                    .map_err(|_| BAD)
+            })
+            .collect::<Api<Vec<_>>>()?;
+        if let Some(code) = update.code {
             let mut row = json!({"sessionUpdate":"tool_call","toolCallId":call,"title":"execute","kind":"other","status":"in_progress"});
             if code.len() <= 512 << 10 {
                 row["rawInput"] = json!({"code":code});
             }
             self.exec_update("tool_call", row, "")?;
         } else {
-            let result = &body["result"];
-            if result["cell_id"] != id {
+            let result = &update.result;
+            let parsed = ResultFields::deserialize(result)
+                .map_err(|_| (409, "invalid script cell result"))?;
+            if parsed.cell_id != id {
                 return Err((409, "invalid script cell result"));
             }
-            let status = if result["running"] == true {
+            let status = if parsed.running == Some(true) {
                 "in_progress"
-            } else if field(result, "error").is_empty() {
+            } else if parsed.error.unwrap_or_default().is_empty() {
                 "completed"
             } else {
                 "failed"
             };
             let mut row = json!({"sessionUpdate":"tool_call_update","toolCallId":call,"title":"execute","status":status,"rawOutput":result});
             let mut content = Vec::new();
-            for image in body["images"].as_array().into_iter().flatten() {
-                let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(field(image, "data"))
-                    .map_err(|_| BAD)?;
-                let saved = blobs::save(self.log.db, &self.endpoint.dir, &bytes)?;
-                content.push(json!({"type":"content","content":{"type":"image","mimeType":saved["mime"],"blob":format!("sha256:{}",field(&saved,"sha"))}}));
+            for (bytes, mime) in images {
+                let saved = if blobs::mime(&bytes).starts_with("image/") {
+                    blobs::keep(&self.endpoint.dir, &bytes)
+                } else {
+                    Err((415, "unsupported image type"))
+                };
+                let block = match saved {
+                    Ok(saved) => {
+                        let sha = field(&saved, "sha");
+                        if let Err((status, _)) =
+                            blobs::advertise(self.log.db, &self.endpoint.id, sha, bytes.len())
+                        {
+                            failure("worker.exec.script_image", status.into(), parent);
+                        }
+                        let mut block = json!({"type":"image","blob":format!("sha256:{sha}")});
+                        if let Some(mime) = mime.filter(|mime| !mime.is_empty()) {
+                            block["mimeType"] = json!(mime);
+                        }
+                        block
+                    }
+                    Err((status, error)) => {
+                        failure("worker.exec.script_image", status.into(), parent);
+                        let reason = match status {
+                            415 | 507 => error,
+                            _ => "could not store it",
+                        };
+                        json!({"type":"text","text":format!("[image not shown: {reason}]")})
+                    }
+                };
+                content.push(json!({"type":"content","content":block}));
             }
             if !content.is_empty() {
                 row["content"] = Value::Array(content);
@@ -110,7 +170,7 @@ impl Chat<'_> {
 struct CommandRequest {
     cmd: String,
     cwd: Option<PathBuf>,
-    timeout_ms: Option<u64>,
+    timeout_ms: Option<i64>,
     #[serde(rename = "node")]
     _node: Option<String>,
     cell: Option<String>,
@@ -175,9 +235,6 @@ impl Chat<'_> {
         let Ok(input) = serde_json::from_value::<CommandRequest>(body) else {
             return fail(req, BAD.0, BAD.1);
         };
-        if !ask && input.file.is_none() && input.cmd.trim().is_empty() {
-            return fail(req, BAD.0, BAD.1);
-        }
         let Some(slot) =
             crate::gateway::worker_conversation::DispatchSlot::take(&self.exec_commands.active, 32)
         else {
@@ -405,9 +462,9 @@ impl Work {
         let timeout = Duration::from_millis(
             self.input
                 .timeout_ms
-                .filter(|ms| *ms != 0)
+                .filter(|ms| *ms > 0)
                 .unwrap_or(600_000)
-                .min(1_800_000),
+                .min(1_800_000) as u64,
         );
         let mut env = self.env.clone();
         env.remove("AGENTPACK_MASKED_ENV");
