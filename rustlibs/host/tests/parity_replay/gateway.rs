@@ -41,6 +41,9 @@ mod integration_entrypoint;
 #[path = "integration_update.rs"]
 mod integration_update;
 #[cfg(unix)]
+#[path = "integration_mesh_settings.rs"]
+mod integration_mesh_settings;
+#[cfg(unix)]
 #[path = "integration_library_upgrade.rs"]
 mod integration_library_upgrade;
 #[cfg(unix)]

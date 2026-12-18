@@ -227,14 +227,19 @@ fn call(address: SocketAddr, step: &Step) -> Value {
     }
 }
 
-pub(super) fn seed(replay: &Replay) -> Option<()> {
+pub(super) fn seed(replay: &Replay, sharing: bool) -> Option<()> {
     let library = pin_home(&replay.home, "db")?;
     let mut db = gateway_db(replay, &library);
     sql(
         &mut db,
-        r#"INSERT INTO local_node(id,node_id) VALUES (1,'wp14-node') ON CONFLICT(id) DO UPDATE SET node_id=excluded.node_id;
-        INSERT INTO node_settings(node_id,key,value) VALUES ('wp14-node','sharing','{"enabled":false}')"#,
+        "INSERT INTO local_node(id,node_id) VALUES (1,'wp14-node') ON CONFLICT(id) DO UPDATE SET node_id=excluded.node_id",
     );
+    if !sharing {
+        sql(
+            &mut db,
+            r#"INSERT INTO node_settings(node_id,key,value) VALUES ('wp14-node','sharing','{"enabled":false}')"#,
+        );
+    }
     for role in ["owner", "member"] {
         let token: String = Sha256::digest(role.as_bytes())
             .iter()
@@ -277,7 +282,9 @@ pub(super) fn provider(replay: &Replay) -> (Arc<rustls::ServerConfig>, TcpListen
 #[test]
 fn recorded_integration_update() {
     let replay = Replay::new();
-    let Some(()) = seed(&replay) else { return };
+    let Some(()) = seed(&replay, false) else {
+        return;
+    };
     let want = recording::<Update>(NAME, "update.json").pop().unwrap();
     let (tls, proxy, mut gateway) = provider(&replay);
     let (send_event, event) = mpsc::sync_channel(3);
@@ -339,7 +346,9 @@ fn recorded_integration_limits() {
     use std::time::{SystemTime, UNIX_EPOCH};
     let name = "TestRustLimitsGoParity";
     let replay = Replay::new();
-    let Some(()) = seed(&replay) else { return };
+    let Some(()) = seed(&replay, false) else {
+        return;
+    };
     let want = recording::<Limits>(name, "limits.json").pop().unwrap();
     let bin = replay.root().join("bin");
     fs::create_dir(&bin).unwrap();

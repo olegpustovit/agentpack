@@ -93,7 +93,9 @@ fn decode(private: agreement::EphemeralPrivateKey, public: &[u8], packet: &mut [
 #[test]
 fn recorded_integration_push() {
     let replay = Replay::new();
-    let Some(()) = seed(&replay) else { return };
+    let Some(()) = seed(&replay, false) else {
+        return;
+    };
     let want = recording::<Push>(NAME, "push.json").pop().unwrap();
     let key = agreement::EphemeralPrivateKey::generate(&agreement::ECDH_P256, &SystemRandom::new())
         .unwrap();

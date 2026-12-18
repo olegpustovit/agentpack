@@ -47,7 +47,7 @@ pub(super) fn pin_home(home: &Path, library: &str) -> Option<PathBuf> {
     }
     builder.recursive(true).create(&directory).unwrap();
     let path = directory.join(format!("libap_{library}{}", std::env::consts::DLL_SUFFIX));
-    if fs::hard_link(&source, &path).is_err() {
+    if fs::hard_link(&source, &path).is_err() && !path.exists() {
         fs::write(&path, contents).unwrap();
     }
     let lock = home.join("libs.lock");
