@@ -142,7 +142,7 @@ pub(super) fn stage_mode(
     let overlay = scratch.path().join("skills-overlay");
     render_packages(
         stage.definition,
-        stage.workspace,
+        authored_workspace,
         stage.mode,
         Output::ModeOverlay(&overlay),
         pm,
@@ -163,12 +163,10 @@ pub(super) fn stage_mode(
     })?;
     drop(scratch);
     if let Some(authored) = &authored {
-        if selected.all() {
-            let (_, claude) = harnesses.roots.iter()
-                .find(|(target, _)| *target == "claude")
-                .unwrap();
-            authored.write(claude, authored_workspace != stage.workspace)?;
-        }
+        let (_, claude) = harnesses.roots.iter()
+            .find(|(target, _)| *target == "claude")
+            .unwrap();
+        authored.write(claude, selected, authored_workspace != stage.workspace)?;
     }
     let project_agents = if stage.definition == stage.workspace {
         authored_workspace

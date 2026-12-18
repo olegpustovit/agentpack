@@ -70,12 +70,17 @@ impl Skills {
         Ok(())
     }
 
-    pub(super) fn write(&self, bundle: &Path, require_links: bool) -> Result<(), Error> {
+    pub(super) fn write(
+        &self,
+        bundle: &Path,
+        selected: super::ModeSelection<'_>,
+        require_links: bool,
+    ) -> Result<(), Error> {
         if std::env::var_os("AGENTPACK_DOT_AGENTS").as_deref() == Some("0".as_ref()) {
             return Ok(());
         }
         let staged = bundle.join("skills");
-        for relative in &self.files {
+        for relative in self.files.iter().filter(|path| selected.allows_authored_skill(path)) {
             let mut input = self.open(relative)?;
             let source = self.root.join(relative);
             let info = input.metadata().map_err(|error| io_error(&source, error))?;

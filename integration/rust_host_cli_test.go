@@ -712,7 +712,9 @@ func TestRustCLIGoParity(t *testing.T) {
 		for name, data := range map[string]string{
 			"agentpack.toml": "name = \"staging\"\n[modes.review]\nbase = \"all\"\n" +
 				"[modes.include-skill]\nbase = 'none'\nenable = ['package:local/fixture']\n" +
-				"[modes.exclude-skill]\nbase = 'all'\ndisable = ['package:local/fixture']\n",
+				"[modes.exclude-skill]\nbase = 'all'\ndisable = ['package:local/fixture']\n" +
+				"[modes.include-authored]\nbase = 'none'\nenable = ['.agents: ./skills//authored/SKILL.md']\n" +
+				"[modes.exclude-authored]\nbase = 'all'\ndisable = ['.agents:skills/authored/SKILL.md']\n",
 			"opencode-stub": "#!/bin/sh\nexit 1\n",
 		} {
 			if err := os.WriteFile(filepath.Join(fixture, name), []byte(data), 0700); err != nil {
@@ -875,6 +877,25 @@ func TestRustCLIGoParity(t *testing.T) {
 					if files["skills/"+selected.present+"/SKILL.md"] == nil || files["skills/"+selected.absent+"/SKILL.md"] != nil {
 						t.Fatalf("%s %s selected wrong skills for %s: %v", candidate.name, selected.name, target, files)
 					}
+				}
+			}
+			for _, mode := range []string{"include-authored", "exclude-authored"} {
+				if result := run(t, candidate.executable, []string{"--workspace", fixture, "--mode", mode, "--no-progress", "sync"}); result.code != 0 {
+					t.Fatalf("%s %s: %+v", candidate.name, mode, result)
+				}
+				stage, err := paths.StagingRootForMode(fixture, mode)
+				if err != nil {
+					t.Fatal(err)
+				}
+				path := filepath.Join(stage, "plugins", "agentpack-bundle", "skills", "authored", "SKILL.md")
+				if mode == "include-authored" {
+					linked, err := os.Stat(path)
+					source, sourceErr := os.Stat(workspaceSkill)
+					if err != nil || sourceErr != nil || !os.SameFile(source, linked) {
+						t.Fatalf("%s %s did not link the selected skill: %v, %v", candidate.name, mode, err, sourceErr)
+					}
+				} else if _, err := os.Stat(path); !os.IsNotExist(err) {
+					t.Fatalf("%s %s staged the excluded skill: %v", candidate.name, mode, err)
 				}
 			}
 			manifest, err := os.ReadFile(paths.ManifestPath(fixture))

@@ -106,12 +106,23 @@ impl ModeSelection<'_> {
     }
 
     fn allows(&self, prefix: &str, name: &str) -> bool {
+        self.allows_matching(|selector| selection_name(selector, prefix) == Some(name))
+    }
+
+    fn allows_authored_skill(&self, relative: &Path) -> bool {
+        self.allows_matching(|selector| {
+            selection_name(selector, ".agents:")
+                .and_then(|path| crate::cli::definition::mode::normalize_relative_selector(path).ok())
+                .is_some_and(|path| Path::new(&path).strip_prefix("skills").ok() == Some(relative))
+        })
+    }
+
+    fn allows_matching(&self, matches: impl Fn(&str) -> bool) -> bool {
         let Some(definition) = self.0 else {
             return true;
         };
-        let matches = |selector: &String| selection_name(selector, prefix) == Some(name);
-        !definition.disable.iter().any(matches)
-            && (self.all() || definition.enable.iter().any(matches))
+        !definition.disable.iter().any(|selector| matches(selector))
+            && (self.all() || definition.enable.iter().any(|selector| matches(selector)))
     }
 }
 
@@ -564,8 +575,17 @@ fn staging_profile<'a>(
             {
                 return Err(rejected(format!("mode: unknown MCP selector target: {name}")));
             }
+        } else if let Some(path) = selection_name(selector, ".agents:") {
+            let path = crate::cli::definition::mode::normalize_relative_selector(path)
+                .map_err(rejected)?;
+            if !Path::new(&path).starts_with("skills")
+                || !project.join(".agents").join(&path)
+                    .symlink_metadata().is_ok_and(|info| info.is_file())
+            {
+                return Err(rejected(format!("mode: unknown .agents selector target: {path}")));
+            }
         } else {
-            return Err(unsupported("mode selector outside package and direct MCP selection"));
+            return Err(unsupported("mode selector outside package, direct MCP and authored skill selection"));
         }
     }
     Ok(ModeSelection(Some(definition)))

@@ -5,7 +5,7 @@ mod extra;
 pub(crate) mod github;
 pub(crate) mod lock;
 mod mcp;
-mod mode;
+pub(crate) mod mode;
 mod package;
 mod preflight;
 mod receipts;

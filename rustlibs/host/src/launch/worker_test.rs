@@ -431,8 +431,12 @@ fn verify_future_authored(
     fs::write(&candidate, expected).unwrap();
     fs::write(&executable, b"#!/bin/sh\nexit 0\n").unwrap();
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+    let proposed = std::str::from_utf8(definition).unwrap().replace(
+        "[modes.review]\nbase = 'all'",
+        "[modes.review]\nbase = 'none'\nenable = ['.agents:skills/added/SKILL.md', '.agents:skills/added/bin/tool']",
+    );
     let proposal = || DefinitionBytes {
-        manifest: definition,
+        manifest: proposed.as_bytes(),
         lock,
     };
     let invalid = BTreeMap::from([(

@@ -414,9 +414,9 @@ fn prepare_target<T>(
         fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
         let (bundle, staged) = stage(&bundle, &builder.state, &mut pm, manifest.as_ref())?;
         let selected = super::ModeSelection(manifest.as_ref().and_then(|manifest| manifest.modes.get(mode)));
-        if target == "claude" && selected.all() {
+        if target == "claude" {
             if let Some(authored) = &authored {
-                authored.write(&bundle, false)?;
+                authored.write(&bundle, selected, false)?;
             }
         }
         write_inventory(&mut pm, &project.join(".agents"), root, [(target, bundle.as_path())])?;

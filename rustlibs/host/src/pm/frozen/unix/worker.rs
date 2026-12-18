@@ -165,19 +165,17 @@ fn selected(
             hash_record(&mut hash, &file)?;
         }
     }
-    if effective.all() {
-        if let Some(authored) = super::authored::Skills::read(&mut pm, workspace)? {
-            for path in &authored.files {
-                let relative = format!("skills/{}", path.to_str().unwrap());
-                let file = SelectedFile::read(authored.open(path)?, ".agents", "", &relative)
-                    .map_err(|error| io_error(&workspace.join(".agents").join(&relative), error))?;
-                if let Some(item) = file.item() {
-                    items.insert(item);
-                }
-                hash_record(&mut hash, &file)?;
+    if let Some(authored) = super::authored::Skills::read(&mut pm, workspace)? {
+        for path in authored.files.iter().filter(|path| effective.allows_authored_skill(path)) {
+            let relative = format!("skills/{}", path.to_str().unwrap());
+            let file = SelectedFile::read(authored.open(path)?, ".agents", "", &relative)
+                .map_err(|error| io_error(&workspace.join(".agents").join(&relative), error))?;
+            if let Some(item) = file.item() {
+                items.insert(item);
             }
-            authored.validate(&mut pm)?;
+            hash_record(&mut hash, &file)?;
         }
+        authored.validate(&mut pm)?;
     }
     if let Some(mcp) = super::direct_mcp(manifest.as_ref(), mode) {
         if let Some(servers) = mcp["servers"].as_object() {
