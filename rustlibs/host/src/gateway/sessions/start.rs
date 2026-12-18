@@ -583,13 +583,15 @@ pub(in crate::gateway) fn crew_chat(
 ) -> Result<(String, Option<Launch>), Failure> {
     let (incarnation, email) = owner;
     let actor = serde_json::to_string(&Actor {
-        kind: if build.is_some() { "mcp" } else { "browser" },
+        kind: if build.is_some() { "mcp" } else { "browser" }.into(),
         account: true,
         incarnation: incarnation.into(),
         user: email.into(),
         node: hostname::get()
             .map(|h| h.to_string_lossy().into_owned())
             .unwrap_or_default(),
+        stable_node_id: String::new(),
+        agent: String::new(),
     })
     .map_err(|_| UNAVAILABLE)?;
     let defaults: Value = serde_json::from_str(&transaction(db, false, |db| defaults(db))?)
@@ -603,9 +605,10 @@ pub(in crate::gateway) fn crew_chat(
     let state =
         serde_json::to_string(&saved_sessions::Terminal::default()).map_err(|_| UNAVAILABLE)?;
     let empty = text_param("");
-    let tools = build.is_none() || defaults["agentpack_tools"] == true;
-    let code =
-        build.is_none() || tools && defaults["code_mode"] == true && supports_code_mode(harness);
+    let supports_code = supports_code_mode(harness);
+    let tools = supports_code || defaults["agentpack_tools"] == true;
+    let replace_shell = build.is_none()
+        || supports_code && defaults["agentpack_tools"] == true && defaults["code_mode"] == true;
     let started = transaction(db, true, |db| {
         if let Some(build) = &build {
             if client_token(build.id).is_none() {
@@ -641,8 +644,8 @@ pub(in crate::gateway) fn crew_chat(
                 &empty,
                 &integer(i64::from(tools)),
                 &integer((defaults["replace_subagents"] != true).into()),
-                &integer(i64::from(code)),
-                &integer(i64::from(code)),
+                &integer(i64::from(supports_code)),
+                &integer(i64::from(replace_shell)),
                 &empty,
                 &text_param(link),
                 &integer(0),
