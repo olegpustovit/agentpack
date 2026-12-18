@@ -2,13 +2,20 @@
   {
     ".agentpack-mcp-credentials-baseline.json": "false:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     ".credentials.json": "false:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "AGENTS.md": "false:09b09a47a83627af0f494f131658779790740a172440871e3a55d727ede8ca16",
+    "agents/reviewer.toml": "false:77872ff3c782d8b8b0657b69385a8eb6cd93df61376d254b3ef2ad15a62baf9a",
     "archived_sessions": "link:$NATIVE/archived_sessions",
     "auth.json": "link:$NATIVE/auth.json",
     "config.toml": "false:a1e4475a27cbfd6c8ed0b32f42174cce8d2f058c8f4f4de3f32f90cb3a768bdf",
     "history.jsonl": "false:ae58b6e0401d7b1f1f4845ed120b542d02b4b184e66323479658fadee7ba751e",
+    "hooks.json": "false:6909bd16738fff519431773170efae1cf8c50bfadfcfcae18348f4fa8990f79e",
     "mcp-oauth-locks": "link:$PROJECT_STATE/codex-mcp-oauth/mcp-oauth-locks",
     "sessions": "link:$NATIVE/sessions",
     "skills/fixture/SKILL.md": "false:242275f04b88b0ebdca8d0f213ca9cbd270d2f189f5d6a5c4eb26d9efb05e43a",
+    "skills/project-check/SKILL.md": "false:6ab79d3f150249c3598389348a93877d81ca2fbe5c0f4a426eef38a4fed6d7e6",
+    "skills/project-review/SKILL.md": "false:d26bdae84e9cefe83cd6314326ac26e439a9ab47a9c478a8440d11a8f6173799",
+    "skills/reviewer-agent/SKILL.md": "false:a09104cde35b21642eee3ae514d408729ba9e2bc9ed82cdbfa24fd549406d0a2",
+    "skills/reviewer/SKILL.md": "false:117733e60ef619388e364d0df41e42582d2781199ddb7c9d2b536a1b8d78bf3d",
     "thread-writer-locks": "link:$NATIVE/thread-writer-locks"
   }
 ]

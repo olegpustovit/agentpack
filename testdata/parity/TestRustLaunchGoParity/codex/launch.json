@@ -22,17 +22,48 @@
       ""
     ],
     "binary_key": "CODEX_PATH",
-    "digest": "sha256-tree-v2:c6ad36391670a6b0c5cf217de90e00297b3aed032d4a4f03c59eee67a98e4cbe",
+    "digest": "sha256-tree-v2:f9b5c4fb8aafa57f91438a59206abe78f59f7f1aaf2205b189094d334a8e5d95",
     "fake": "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$CODEX_HOME\" \"$@\"\n",
     "flags": {
       "direct_mcp": false
     },
     "inventory": {
       "codex": {
+        "AGENTS.md": {
+          "digest": "09b09a47a83627af0f494f131658779790740a172440871e3a55d727ede8ca16",
+          "kind": "f",
+          "project": true,
+          "size": 23
+        },
+        "agents/reviewer.toml": {
+          "digest": "77872ff3c782d8b8b0657b69385a8eb6cd93df61376d254b3ef2ad15a62baf9a",
+          "kind": "f",
+          "size": 91
+        },
         "skills/fixture/SKILL.md": {
           "digest": "242275f04b88b0ebdca8d0f213ca9cbd270d2f189f5d6a5c4eb26d9efb05e43a",
           "kind": "f",
           "size": 58
+        },
+        "skills/project-check/SKILL.md": {
+          "digest": "6ab79d3f150249c3598389348a93877d81ca2fbe5c0f4a426eef38a4fed6d7e6",
+          "kind": "f",
+          "size": 114
+        },
+        "skills/project-review/SKILL.md": {
+          "digest": "d26bdae84e9cefe83cd6314326ac26e439a9ab47a9c478a8440d11a8f6173799",
+          "kind": "f",
+          "size": 86
+        },
+        "skills/reviewer-agent/SKILL.md": {
+          "digest": "a09104cde35b21642eee3ae514d408729ba9e2bc9ed82cdbfa24fd549406d0a2",
+          "kind": "f",
+          "size": 71
+        },
+        "skills/reviewer/SKILL.md": {
+          "digest": "117733e60ef619388e364d0df41e42582d2781199ddb7c9d2b536a1b8d78bf3d",
+          "kind": "f",
+          "size": 67
         }
       }
     },

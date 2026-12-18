@@ -213,7 +213,7 @@ fn project_named<'a>(
     mut reserved_skills: BTreeSet<String>,
 ) -> Result<(), Error> {
     let mut flattened = BTreeSet::new();
-    let mut written_agents = BTreeSet::new();
+    let mut written = BTreeSet::new();
     for path in paths {
         let filename = path.file_name().unwrap().to_str().unwrap();
         let component = path.iter().next().unwrap().to_str().unwrap();
@@ -229,10 +229,10 @@ fn project_named<'a>(
                     if file.path != *path && !flattened.insert(file.path.clone()) {
                         file.path = path.clone();
                     }
-                    if !written_agents.insert(file.path.clone()) {
-                        let destination = output.join(&file.path);
-                        fs::remove_file(&destination).map_err(|error| io_error(&destination, error))?;
-                    }
+                }
+                if !written.insert(file.path.clone()) {
+                    let destination = output.join(&file.path);
+                    fs::remove_file(&destination).map_err(|error| io_error(&destination, error))?;
                 }
                 named::write(output, file)?;
             }

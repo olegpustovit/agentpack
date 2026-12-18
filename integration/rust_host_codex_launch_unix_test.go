@@ -103,6 +103,18 @@ func testRustCodexLaunchGoParity(t *testing.T, mode string, withMCP bool) {
 		t.Fatal(err)
 	}
 	lock.Packages = []lockfile.Package{{Module: "local/fixture", Kind: lockfile.PackageSkill, Owner: "path", Repo: "fixture", URL: cache.FileURL(source), Commit: commit, CacheKey: key, ContentHash: content}}
+	plugin := t.TempDir()
+	write(filepath.Join(plugin, ".claude-plugin", "plugin.json"), `{"name":"artifact-collisions"}`, 0644)
+	write(filepath.Join(plugin, "agents", "ops", "reviewer.md"), "---\ndescription: Ops review\n---\nReview operations.\n", 0644)
+	write(filepath.Join(plugin, "agents", "team", "reviewer.md"), "---\ndescription: Team review\n---\nReview changes.\n", 0644)
+	pluginKey, pluginCommit, _, pluginContent, err := cache.CopyPackageDirToCache(plugin, "fixture:codex-launch-artifacts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock.Packages = append(lock.Packages, lockfile.Package{
+		Module: "local/artifact-collisions", Kind: lockfile.PackagePlugin, Owner: "path", Repo: "artifact-collisions",
+		URL: cache.FileURL(plugin), Commit: pluginCommit, CacheKey: pluginKey, ContentHash: pluginContent,
+	})
 	lockData, err := lock.SaveBytes(project)
 	if err != nil {
 		t.Fatal(err)
@@ -111,7 +123,7 @@ func testRustCodexLaunchGoParity(t *testing.T, mode string, withMCP bool) {
 	args := []string{"--debug", "codex", "--workspace", project, "--mode", mode, "--yolo", "exec", "--", "--mode=child"}
 	recording := goParityFixtureDir(t) != ""
 	if recording {
-		recordFrozenInputs(t, project, os.Getenv("AGENTPACK_HOME"), map[string]string{key: source}, nil)
+		recordFrozenInputs(t, project, os.Getenv("AGENTPACK_HOME"), map[string]string{key: source, pluginKey: plugin}, nil)
 		recordGoParity(t, "native.json", []stagingReplayFile{
 			{Path: "HOME/.codex/config.toml", Body: config, Mode: 0644},
 			{Path: "HOME/.codex/auth.json", Body: `{"OPENAI_API_KEY":"fixture"}`, Mode: 0600},
@@ -162,6 +174,15 @@ func testRustCodexLaunchGoParity(t *testing.T, mode string, withMCP bool) {
 			t.Fatalf("Rust argv %q, Go argv %q", gotArgs, wantArgs)
 		}
 		return home
+	}
+	wantAgent, err := os.ReadFile(filepath.Join(goHome, "agents", "reviewer.toml"))
+	if err != nil || !bytes.Contains(wantAgent, []byte("Review changes.")) {
+		t.Fatalf("Go Codex agent must use the final source: %q (%v)", wantAgent, err)
+	}
+	for _, skill := range []string{"reviewer", "reviewer-agent"} {
+		if _, err := os.Stat(filepath.Join(goHome, "skills", skill, "SKILL.md")); err != nil {
+			t.Fatal(err)
+		}
 	}
 	rustHome := run(false)
 	gotHooks, err := os.ReadFile(filepath.Join(rustHome, "hooks.json"))

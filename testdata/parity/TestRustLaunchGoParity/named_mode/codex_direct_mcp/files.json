@@ -1,5 +1,25 @@
 [
   {
+    "path": "project/.agents/AGENTS.md",
+    "mode": 420,
+    "body": "# Fixture instructions\n"
+  },
+  {
+    "path": "project/.agents/agents/project-review.md",
+    "mode": 420,
+    "body": "---\nname: Project review\ndescription: Review project files\n---\nReview project files.\n"
+  },
+  {
+    "path": "project/.agents/codex/hooks.json",
+    "mode": 420,
+    "body": "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Read\",\"hooks\":[{\"type\":\"command\",\"command\":\"echo workspace-hook\"}]}]}}"
+  },
+  {
+    "path": "project/.agents/commands/project-check.md",
+    "mode": 420,
+    "body": "---\nname: Project check\ndescription: Check project files\n---\nCheck project files.\n"
+  },
+  {
     "path": "project/agentpack.toml",
     "mode": 420,
     "body": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.0.0\"\n\n[modes.keep-fixture]\nbase = \"all\"\n\n[dependencies]\n# \"github.com/owner/repo/path\" = {}\n\n[mcp.servers.fixture]\ncommand = 'tool'\nargs = ['\u003cvalue\u003e']\nenv = { EXAMPLE = '\u003cfixture\u003e' }\ncwd = '/fixture'\n[mcp.servers.disabled]\ncommand = 'disabled-tool'\n[mcp.servers.shadowed]\ncommand = 'ignored'\n[mcp.servers.remote]\nurl = 'http://127.0.0.1:1/sse'\ntype = 'sse'\nheaders = { 'X-Fixture' = '\u003cfixture\u003e' }\n[mcp.servers.oauth]\nurl = 'http://127.0.0.1:1/mcp'\noauth = { client_id = 'fixture-client', client_secret = 'fixture-private', scopes = ['read', 'write'], callback_port = 1222 }\n[mcp.servers.offline]\nurl = 'http://127.0.0.1:1/disabled'\ndisabled = true\n[mcp.enabled]\ndisabled = false\n"
@@ -7,7 +27,47 @@
   {
     "path": "project/pack.lock",
     "mode": 420,
-    "body": "lockfile_version = 3\n\n[meta]\nname = '003'\nversion = '0.0.1'\n\n[[packages]]\nmodule = 'local/fixture'\nkind = 'skill'\nurl = 'file://$ROOT/sources/53c4bb40a11611d9528964a86ef975a8b90d9ee4abffccff5dce1492a4e66de8'\nowner = 'path'\nrepo = 'fixture'\ncommit = '3b70be767429b96db763d6e37c18213ca68bb78f'\ncache_key = '53c4bb40a11611d9528964a86ef975a8b90d9ee4abffccff5dce1492a4e66de8'\ncontent_hash = 'sha256-tree-v2:2677a4c3b5089ed47b7670f6a8e21762f62effec15778a6194a4b922a4d11b4d'\n"
+    "body": "lockfile_version = 3\n\n[meta]\nname = '003'\nversion = '0.0.1'\n\n[[packages]]\nmodule = 'local/artifact-collisions'\nkind = 'plugin'\nurl = 'file://$ROOT/sources/5aba3b4f444b2e3ec473699112c54e1740ccb35ce18dffb6229e5800dbbaa9ff'\nowner = 'path'\nrepo = 'artifact-collisions'\ncommit = '1d357ca62454c1770a18fce63fa6c9c72491e623'\ncache_key = '5aba3b4f444b2e3ec473699112c54e1740ccb35ce18dffb6229e5800dbbaa9ff'\ncontent_hash = 'sha256-tree-v2:5e3ba4877cbdb1b412ec1adbe98f789a1182914e5956159cc8433e413ca6c667'\n\n[[packages]]\nmodule = 'local/fixture'\nkind = 'skill'\nurl = 'file://$ROOT/sources/53c4bb40a11611d9528964a86ef975a8b90d9ee4abffccff5dce1492a4e66de8'\nowner = 'path'\nrepo = 'fixture'\ncommit = '3b70be767429b96db763d6e37c18213ca68bb78f'\ncache_key = '53c4bb40a11611d9528964a86ef975a8b90d9ee4abffccff5dce1492a4e66de8'\ncontent_hash = 'sha256-tree-v2:2677a4c3b5089ed47b7670f6a8e21762f62effec15778a6194a4b922a4d11b4d'\n"
+  },
+  {
+    "path": "sources/5aba3b4f444b2e3ec473699112c54e1740ccb35ce18dffb6229e5800dbbaa9ff/.claude-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\"name\":\"artifact-collisions\"}"
+  },
+  {
+    "path": "sources/5aba3b4f444b2e3ec473699112c54e1740ccb35ce18dffb6229e5800dbbaa9ff/agents/ops/reviewer.md",
+    "mode": 420,
+    "body": "---\ndescription: Ops review\n---\nReview operations.\n"
+  },
+  {
+    "path": "sources/5aba3b4f444b2e3ec473699112c54e1740ccb35ce18dffb6229e5800dbbaa9ff/agents/team/reviewer.md",
+    "mode": 420,
+    "body": "---\ndescription: Team review\n---\nReview changes.\n"
+  },
+  {
+    "path": "home/cache/5aba3b4f444b2e3ec473699112c54e1740ccb35ce18dffb6229e5800dbbaa9ff/.claude-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\"name\":\"artifact-collisions\"}"
+  },
+  {
+    "path": "home/cache/5aba3b4f444b2e3ec473699112c54e1740ccb35ce18dffb6229e5800dbbaa9ff/.codex-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"name\": \"artifact-collisions\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "home/cache/5aba3b4f444b2e3ec473699112c54e1740ccb35ce18dffb6229e5800dbbaa9ff/.cursor-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"displayName\": \"artifact-collisions\",\n  \"name\": \"artifact-collisions\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "home/cache/5aba3b4f444b2e3ec473699112c54e1740ccb35ce18dffb6229e5800dbbaa9ff/agents/ops/reviewer.md",
+    "mode": 420,
+    "body": "---\ndescription: Ops review\n---\nReview operations.\n"
+  },
+  {
+    "path": "home/cache/5aba3b4f444b2e3ec473699112c54e1740ccb35ce18dffb6229e5800dbbaa9ff/agents/team/reviewer.md",
+    "mode": 420,
+    "body": "---\ndescription: Team review\n---\nReview changes.\n"
   },
   {
     "path": "sources/53c4bb40a11611d9528964a86ef975a8b90d9ee4abffccff5dce1492a4e66de8/SKILL.md",
