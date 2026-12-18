@@ -1202,6 +1202,29 @@ func TestRustCLIGoParity(t *testing.T) {
 		if err := os.Mkdir(empty, 0700); err != nil {
 			t.Fatal(err)
 		}
+		t.Run("bound_missing_definition", func(t *testing.T) {
+			bound := filepath.Join(root, "empty-bound-definition")
+			checkout := filepath.Join(root, "bound-workspace")
+			for _, dir := range []string{bound, checkout} {
+				if err := os.Mkdir(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := environment.SaveBinding(environment.Binding{
+				Environment: "missing", DefinitionRoot: bound, WorkspaceRoot: checkout,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"--workspace", checkout, "add", "./not-installed"}
+			want := run(t, goHost, args)
+			if want.code != 1 || !strings.Contains(want.stderr, "No agentpack.toml or pack.lock found from") || !strings.Contains(want.stderr, bound) {
+				t.Fatalf("Go missing bound definition: %+v", want)
+			}
+			compare(t, args, run(t, rust, args), want)
+			if entries, err := os.ReadDir(bound); err != nil || len(entries) != 0 {
+				t.Fatalf("add mutated a missing bound definition: %v, %v", entries, err)
+			}
+		})
 		for _, args := range [][]string{
 			{"list", "--workspace", empty, "--definition-root", definition},
 			{"list", "--definition-root", empty, "--workspace", definition},

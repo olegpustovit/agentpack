@@ -370,6 +370,7 @@ impl Roots {
             inv.command.path,
             "add" | "config compare" | "support export"
         ) || inv.command.raw || super::ancestor("env", inv.command.path);
+        let mut require_definition = !allow_missing || !explicit.is_empty() || !env.is_empty();
         let definition = if let Some(environment) = environment {
             canonical(&environment)?
         } else if !explicit.is_empty() {
@@ -395,6 +396,7 @@ impl Roots {
                 }
             }
             if let Some(bound) = bound {
+                require_definition = true;
                 canonical(&bound)?
             } else if checkout.is_some() && found.is_some() {
                 found.unwrap()
@@ -409,9 +411,7 @@ impl Roots {
                 found.unwrap_or_else(|| workspace.clone())
             }
         };
-        if !has_definition(&definition)
-            && (!allow_missing || !explicit.is_empty() || !env.is_empty())
-        {
+        if require_definition && !has_definition(&definition) {
             return Err(format!(
                 "no agentpack.toml or pack.lock found from {}",
                 definition.display()
