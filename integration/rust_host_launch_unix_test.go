@@ -169,7 +169,8 @@ disabled = false
 				t.Fatal(err)
 			}
 		}
-		write(filepath.Join(source, ".claude-plugin", "plugin.json"), "{\"name\":\"fixture\"}", 0644)
+		write(filepath.Join(source, ".claude-plugin", "plugin.json"), `{"name":"fixture","hooks":["./hooks/hooks.json","./hooks/other.json","./hooks/other.json",{"SessionStart":[{"matcher":"inline","hooks":[{"type":"command","command":"sh","args":["${PLUGIN_ROOT}/hooks/check.sh"]}]}]}]}`, 0644)
+		write(filepath.Join(source, "hooks", "other.json"), `{"hooks":{"SessionStart":[{"matcher":"declared","hooks":[{"type":"command","command":"sh","args":["${PLUGIN_ROOT}/hooks/check.sh"]}]}]}}`, 0644)
 		write(filepath.Join(source, "hooks", "hooks.json"), "{\"hooks\":{\"SessionStart\":[{\"matcher\":\"startup\",\"hooks\":[{\"type\":\"command\",\"command\":\"sh\",\"args\":[\"${PLUGIN_ROOT}/hooks/check.sh\"],\"timeout\":5,\"statusMessage\":\"Checking fixture\"},{\"type\":\"prompt\",\"prompt\":\"Check the fixture\"}]}]}}", 0644)
 		write(filepath.Join(source, "hooks", "check.sh"), "#!/bin/sh\ntest -f \"$PLUGIN_ROOT/.claude-plugin/plugin.json\"\n", 0755)
 	}
@@ -287,20 +288,34 @@ disabled = false
 				t.Fatal(err)
 			}
 			groups := rendered.Hooks["SessionStart"]
-			if len(groups) != 2 || groups[0].Matcher != "startup" || len(groups[0].Hooks) != 1 || len(groups[1].Hooks) != 1 {
+			if len(groups) != 4 {
 				t.Fatalf("incorrect SessionStart groups in %s: %s", file, data)
 			}
-			command := groups[0].Hooks[0]["command"].(string)
-			spec := filepath.Join(bundle, "hooks", "_packages", key, "specs", "000-000-000.json")
-			if !strings.Contains(command, "hook-exec command --target claude --spec ") || !strings.Contains(command, spec) {
-				t.Fatalf("hook command does not use staged spec %s: %s", spec, command)
+			for i, want := range []struct{ matcher, spec string }{
+				{"inline", "002-000-000.json"},
+				{"startup", "000-000-000.json"},
+				{"startup", ""},
+				{"declared", "001-000-000.json"},
+			} {
+				group := groups[i]
+				if group.Matcher != want.matcher || len(group.Hooks) != 1 {
+					t.Fatalf("incorrect hook %d in %s: %s", i, file, data)
+				}
+				if want.spec == "" {
+					continue
+				}
+				command, _ := group.Hooks[0]["command"].(string)
+				spec := filepath.Join(bundle, "hooks", "_packages", key, "specs", want.spec)
+				if !strings.Contains(command, "hook-exec command --target claude --spec ") || !strings.Contains(command, spec) {
+					t.Fatalf("hook command does not use staged spec %s: %s", spec, command)
+				}
+				run := exec.CommandContext(t.Context(), binary, "hook-exec", "command", "--target", "claude", "--spec", spec)
+				run.Stdin = strings.NewReader("{}")
+				if output, err := run.CombinedOutput(); err != nil {
+					t.Fatalf("execute staged hook in %s: %v: %s", bundle, err, output)
+				}
+				group.Hooks[0]["command"] = "wrapped command"
 			}
-			run := exec.CommandContext(t.Context(), binary, "hook-exec", "command", "--target", "claude", "--spec", spec)
-			run.Stdin = strings.NewReader("{}")
-			if output, err := run.CombinedOutput(); err != nil {
-				t.Fatalf("execute staged hook in %s: %v: %s", bundle, err, output)
-			}
-			groups[0].Hooks[0]["command"] = "wrapped command"
 			if bundle == goBundle {
 				expected = rendered
 			} else if !reflect.DeepEqual(expected, rendered) {

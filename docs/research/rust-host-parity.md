@@ -164,8 +164,9 @@ verification and restore. Authored workspace
 skills remain hard-linked to the checkout where Go expects links. Publication can prepare leased
 candidates against proposed authored skill files and verify their identity after checkout changes.
 Claude and OpenCode stage direct HTTP and SSE servers and project the OAuth client settings they support.
-Claude terminal staging renders default packaged hooks and wraps command hooks through its pinned
-library. The parity fixture executes both hosts’ staged specs and checks the support assets. The
+Claude terminal staging renders default packaged hooks and hooks declared inline or by path in
+Claude and OMP plugin manifests. Its pinned library wraps command hooks. The parity fixture executes
+both hosts’ staged specs and checks the support assets. The
 Claude proxy handles HTTP, WebSocket, and pre-event transport fallback against a loopback fixture.
 Remote MCP for other harnesses and the remaining staging shapes keep their partial status.
 

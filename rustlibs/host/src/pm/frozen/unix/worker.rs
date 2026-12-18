@@ -137,7 +137,7 @@ fn selected(
         for path in files {
             let virtual_path = path.to_str().unwrap();
             if plugin::MANIFESTS.contains(&virtual_path) {
-                plugin::check_manifest_fields(&root.join(&path), virtual_path, &package.module, true)?;
+                plugin::check_manifest_fields(&root.join(&path), virtual_path, &package.module, true, false)?;
                 continue;
             }
             if matches!(virtual_path, "mcp.json" | ".mcp.json") {

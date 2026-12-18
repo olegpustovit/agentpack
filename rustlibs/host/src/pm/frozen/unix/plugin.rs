@@ -44,7 +44,7 @@ pub(super) fn stage(
     for path in &files {
         let relative = path.to_str().unwrap();
         if MANIFESTS.contains(&relative) {
-            check_manifest_fields(&snapshot.join(path), relative, module, code_mcp)?;
+            check_manifest_fields(&snapshot.join(path), relative, module, code_mcp, default_hooks)?;
             continue;
         }
         let mut parts = relative.split('/');
@@ -162,11 +162,22 @@ fn render_agents(
     Ok(())
 }
 
-pub(super) fn check_manifest_fields(path: &Path, relative: &str, module: &str, mode_mcp: bool) -> Result<(), Error> {
+pub(super) fn check_manifest_fields(
+    path: &Path,
+    relative: &str,
+    module: &str,
+    mode_mcp: bool,
+    native_hooks: bool,
+) -> Result<(), Error> {
     let fields = serde_json::from_slice::<Map<String, Value>>(&required_document(path)?)
         .map_err(|_| unsupported(format!("plugin manifest {relative} in {module}")))?;
     for field in fields.keys() {
-        if mode_mcp && field == "mcpServers" { continue; }
+        if mode_mcp && field == "mcpServers"
+            || native_hooks && field == "hooks"
+                && matches!(relative, ".claude-plugin/plugin.json" | ".omp-plugin/plugin.json")
+        {
+            continue;
+        }
         if !matches!(
             field.as_str(),
             "name"
