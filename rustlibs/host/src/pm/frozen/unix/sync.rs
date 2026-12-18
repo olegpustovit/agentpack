@@ -329,8 +329,10 @@ fn restore_package(
     };
     if package.url.starts_with("file://") || package.owner == "path" {
         let source = super::local_source(package)?;
-        let files = super::list_files(pm, &source)?;
-        super::check_local_files(package, &files)?;
+        let files = crate::cli::definition::package::path_package_files(&source)?
+            .into_iter()
+            .map(|path| path.strip_prefix(&source).expect("walker remains inside source").to_owned())
+            .collect();
         let input = super::Input {
             package,
             source,

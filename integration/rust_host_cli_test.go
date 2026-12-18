@@ -1557,6 +1557,12 @@ func TestRustCLIGoParity(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(source, "SKILL.md"), []byte("---\nname: Fixture\ndescription: Tests explicit staging\n---\nBody\n"), 0644); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.WriteFile(filepath.Join(source, ".gitignore"), []byte(".gitignore\nexcluded.txt\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(source, "excluded.txt"), []byte("not in the package\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
 		pluginSource := t.TempDir()
 		for path, contents := range map[string]string{
 			".claude-plugin/plugin.json":     "{\"name\":\"fixture-plugin\"}",
@@ -1695,6 +1701,9 @@ func TestRustCLIGoParity(t *testing.T) {
 			}
 			if restored, err := cache.TreeDigest(cacheEntry); err != nil || restored != content {
 				t.Fatalf("%s restored cache digest %s, want %s: %v", candidate.name, restored, content, err)
+			}
+			if _, err := os.Lstat(filepath.Join(cacheEntry, "excluded.txt")); !os.IsNotExist(err) {
+				t.Fatalf("%s restored a file ignored by Git: %v", candidate.name, err)
 			}
 			stage, err := paths.StagingRootForMode(fixture, "review")
 			if err != nil {

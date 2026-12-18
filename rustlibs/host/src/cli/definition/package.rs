@@ -549,19 +549,7 @@ pub(super) fn library_pin(pm: &mut Handle, home: &Path, spec: &str, live: bool) 
     serde_json::from_value(value).map_err(|_| "invalid Library package pin".into())
 }
 
-fn install_path(
-    pm: &mut Handle,
-    home: &Path,
-    source: &Path,
-    name: &str,
-    previous: &Lock,
-    repair: bool,
-) -> Result<Package, String> {
-    let cache = home.join("cache");
-    let staged = tempfile::Builder::new()
-        .prefix(".agentpack-pkg-")
-        .tempdir_in(&cache)
-        .map_err(|error| format!("create cache staging directory: {error}"))?;
+pub(crate) fn path_package_files(source: &Path) -> Result<Vec<PathBuf>, String> {
     let mut files = Vec::new();
     let mut walk = ignore::WalkBuilder::new(source);
     walk.hidden(false)
@@ -576,7 +564,25 @@ fn install_path(
             files.push(entry.into_path());
         }
     }
+
     files.sort_unstable();
+    Ok(files)
+}
+
+fn install_path(
+    pm: &mut Handle,
+    home: &Path,
+    source: &Path,
+    name: &str,
+    previous: &Lock,
+    repair: bool,
+) -> Result<Package, String> {
+    let cache = home.join("cache");
+    let staged = tempfile::Builder::new()
+        .prefix(".agentpack-pkg-")
+        .tempdir_in(&cache)
+        .map_err(|error| format!("create cache staging directory: {error}"))?;
+    let files = path_package_files(source)?;
     let mut content = Sha256::new();
     let mut buffer = [0; 32 * 1024];
     for path in files {
