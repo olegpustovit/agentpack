@@ -339,14 +339,15 @@ jobs:
           $env:AGENTPACK_RECORD_PARITY = Join-Path $env:RUNNER_TEMP 'agentpack-windows-launch-parity'
           go test -count=1 -timeout=8m -v -run '^TestRust(Launch|FrozenSync)GoParity$' ./integration
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($harness in $harnesses) {
-            $file = "TestRustLaunchGoParity/windows/$harness/launch.json"
-            if (!(Test-Path (Join-Path $env:AGENTPACK_RECORD_PARITY $file) -PathType Leaf)) { throw "missing recording $file" }
+          $files = @($harnesses | ForEach-Object { "TestRustLaunchGoParity/windows/$_/launch.json" })
+          $files += 'TestRustFrozenSyncGoParity/windows/sync.json'
+          foreach ($file in $files) {
+            $recorded = Join-Path $env:AGENTPACK_RECORD_PARITY $file
+            $committed = Join-Path 'testdata/parity' $file
+            if ((Get-FileHash $recorded).Hash -ne (Get-FileHash $committed).Hash) {
+              throw "Go observation differs from the committed replay recording $file"
+            }
           }
-          $sync = 'TestRustFrozenSyncGoParity/windows/sync.json'
-          if (!(Test-Path (Join-Path $env:AGENTPACK_RECORD_PARITY $sync) -PathType Leaf)) { throw "missing recording $sync" }
-          Copy-Item (Join-Path $env:AGENTPACK_RECORD_PARITY 'TestRustLaunchGoParity/windows') testdata/parity/TestRustLaunchGoParity/ -Force -Recurse
-          Copy-Item (Join-Path $env:AGENTPACK_RECORD_PARITY 'TestRustFrozenSyncGoParity/windows') testdata/parity/TestRustFrozenSyncGoParity/ -Force -Recurse
           $env:AGENTPACK_REQUIRE_PARITY_REPLAY = '1'
           $env:PATH = $env:AGENTPACK_TEST_HOME
           if (Get-Command go.exe -ErrorAction SilentlyContinue) { throw 'Go is on the replay PATH' }
