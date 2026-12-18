@@ -25,7 +25,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey string, withMCP bool) {
+func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey string, withMCP, withHooks bool) {
 	isolateRustLaunchFixture(t)
 	host := rustHost(t)
 	pm, harness := os.Getenv("AGENTPACK_RUST_PM"), os.Getenv(envKey)
@@ -101,6 +101,13 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 		skill = filepath.Join(source, "skills", "fixture", "SKILL.md")
 		write(filepath.Join(source, ".cursor-plugin", "plugin.json"), "{\"name\":\"fixture\"}\n", 0644)
 		write(filepath.Join(source, "agents", "fixture.md"), "---\nname: Fixture\ndescription: Tests the overlay\n---\nAgent body\n", 0644)
+	}
+	if withHooks {
+		kind = lockfile.PackagePlugin
+		skill = filepath.Join(source, "skills", "fixture", "SKILL.md")
+		write(filepath.Join(source, ".claude-plugin", "plugin.json"), `{"name":"fixture"}`, 0644)
+		write(filepath.Join(source, "hooks", "hooks.json"), `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"sh","args":["${PLUGIN_ROOT}/hooks/check.sh"],"timeout":3}]}],"PermissionRequest":[{"matcher":"Edit","hooks":[{"type":"command","command":"true","timeout":5}]}]}}`, 0644)
+		write(filepath.Join(source, "hooks", "check.sh"), "#!/bin/sh\ntest -f \"$PLUGIN_ROOT/.claude-plugin/plugin.json\" || exit 1\necho '{\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"fixture rule\"}'\n", 0755)
 	}
 	write(skill, "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n", 0644)
 	key, commit, _, content, err := cache.CopyPackageDirToCache(source, "fixture:"+target+"-launch")
@@ -200,11 +207,17 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 	if warm := run(true); warm != rustBundle {
 		t.Fatalf("warm launch used %q, want %q", warm, rustBundle)
 	}
-	wantDigest, err := cache.TreeDigest(goBundle)
+	digest := func(bundle string) (string, error) {
+		if !withHooks || target == "grok" {
+			return cache.TreeDigest(bundle)
+		}
+		return stagedHookFixtureDigest(t, bundle, key, binary, target)
+	}
+	wantDigest, err := digest(goBundle)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := cache.TreeDigest(rustBundle); err != nil || got != wantDigest {
+	if got, err := digest(rustBundle); err != nil || got != wantDigest {
 		t.Errorf("Rust bundle digest %s (%v), Go digest %s", got, err, wantDigest)
 		for _, bundle := range []string{goBundle, rustBundle} {
 			_ = filepath.Walk(bundle, func(path string, info os.FileInfo, err error) error {
@@ -231,9 +244,13 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 		if err := json.Unmarshal(data, &entries); err != nil {
 			t.Fatal(err)
 		}
-		for _, target := range entries {
-			for _, fields := range target {
+		for _, files := range entries {
+			for path, fields := range files {
 				delete(fields, "mtime")
+				if withHooks && (strings.Contains(path, "/specs/") || target == "cursor" && path == "hooks/hooks.json" || path == "hooks/pre/agentpack.json" || path == "agentpack-hooks/config.json") {
+					delete(fields, "size")
+					delete(fields, "digest")
+				}
 			}
 		}
 		return entries
@@ -376,6 +393,71 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
 		t.Fatalf("workspace overlay must be a private, discoverable directory: %v, %v", info, err)
 	}
+}
+
+func stagedHookFixtureDigest(t *testing.T, bundle, key, binary, target string) (string, error) {
+	t.Helper()
+	assetDir := filepath.Join("hooks", "_packages")
+	if target == "opencode" {
+		assetDir = filepath.Join("agentpack-hooks", "assets")
+	}
+	assets := filepath.Join(bundle, assetDir)
+	command := exec.CommandContext(t.Context(), binary, "hook-exec", "dispatch", "--target", target, "--event", "PreToolUse", "--specs-dir", assets)
+	command.Stdin = strings.NewReader(`{"tool_name":"Bash"}`)
+	decision := "decision"
+	if target == "cursor" {
+		decision = "permission"
+	}
+	output, status := command.CombinedOutput()
+	exit, denied := status.(*exec.ExitError)
+	if status != nil && !(target != "agy" && denied && exit.ExitCode() == 2) || !bytes.Contains(output, []byte(`"`+decision+`":"deny"`)) || !bytes.Contains(output, []byte("fixture rule")) {
+		t.Fatalf("staged hook failed in %s: %v: %s", bundle, status, output)
+	}
+	canonical, err := filepath.EvalSymlinks(binary)
+	if err != nil {
+		return "", err
+	}
+	canonicalBundle, err := filepath.EvalSymlinks(bundle)
+	if err != nil {
+		return "", err
+	}
+	copy := t.TempDir()
+	if err := filepath.Walk(bundle, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		relative, err := filepath.Rel(bundle, path)
+		if err != nil {
+			return err
+		}
+		output := filepath.Join(copy, relative)
+		if info.IsDir() {
+			return os.MkdirAll(output, 0700)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if relative == "hooks.json" || target == "cursor" && relative == "hooks/hooks.json" ||
+			relative == "hooks/pre/agentpack.json" || relative == "agentpack-hooks/config.json" ||
+			strings.HasPrefix(relative, filepath.Join(assetDir, key, "specs")+string(filepath.Separator)) {
+			data = bytes.ReplaceAll(data, []byte(canonicalBundle), []byte("$BUNDLE"))
+			data = bytes.ReplaceAll(data, []byte(bundle), []byte("$BUNDLE"))
+			data = bytes.ReplaceAll(data, []byte(canonical), []byte("agentpack"))
+			var value any
+			if err := json.Unmarshal(data, &value); err != nil {
+				return err
+			}
+			data, err = json.Marshal(value)
+			if err != nil {
+				return err
+			}
+		}
+		return os.WriteFile(output, data, info.Mode().Perm())
+	}); err != nil {
+		return "", err
+	}
+	return cache.TreeDigest(copy)
 }
 
 func assertRustPreflightMaterialization(t *testing.T, binary, project, mode, target string) {

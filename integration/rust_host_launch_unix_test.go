@@ -29,20 +29,35 @@ func TestRustLaunchGoParity(t *testing.T) {
 	t.Run("claude_authored_skills", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "review", false, false, true, false) })
 	t.Run("external_definition", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "review", false, true, false, false) })
 	t.Run("external_authored_skills", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "review", false, true, true, false) })
+	t.Run("agy_hooks", func(t *testing.T) {
+		testRustStagedLaunchGoParity(t, "default", "agy", "AGENTPACK_RUST_AGY", "AGY_PATH", false, true)
+	})
+	t.Run("grok_hooks", func(t *testing.T) {
+		testRustStagedLaunchGoParity(t, "default", "grok", "AGENTPACK_RUST_GROK", "GROK_PATH", false, true)
+	})
 	t.Run("agy_direct_mcp", func(t *testing.T) {
-		testRustStagedLaunchGoParity(t, "mcp-fixture", "agy", "AGENTPACK_RUST_AGY", "AGY_PATH", true)
+		testRustStagedLaunchGoParity(t, "mcp-fixture", "agy", "AGENTPACK_RUST_AGY", "AGY_PATH", true, false)
 	})
 	t.Run("omp_direct_mcp", func(t *testing.T) {
-		testRustStagedLaunchGoParity(t, "mcp-fixture", "omp", "AGENTPACK_RUST_OMP", "OMP_PATH", true)
+		testRustStagedLaunchGoParity(t, "mcp-fixture", "omp", "AGENTPACK_RUST_OMP", "OMP_PATH", true, false)
 	})
 	t.Run("opencode_direct_mcp", func(t *testing.T) {
-		testRustStagedLaunchGoParity(t, "mcp-fixture", "opencode", "AGENTPACK_RUST_OPENCODE", "OPENCODE_PATH", true)
+		testRustStagedLaunchGoParity(t, "mcp-fixture", "opencode", "AGENTPACK_RUST_OPENCODE", "OPENCODE_PATH", true, false)
 	})
 	t.Run("grok_direct_mcp", func(t *testing.T) {
-		testRustStagedLaunchGoParity(t, "mcp-fixture", "grok", "AGENTPACK_RUST_GROK", "GROK_PATH", true)
+		testRustStagedLaunchGoParity(t, "mcp-fixture", "grok", "AGENTPACK_RUST_GROK", "GROK_PATH", true, false)
+	})
+	t.Run("omp_hooks", func(t *testing.T) {
+		testRustStagedLaunchGoParity(t, "default", "omp", "AGENTPACK_RUST_OMP", "OMP_PATH", false, true)
+	})
+	t.Run("opencode_hooks", func(t *testing.T) {
+		testRustStagedLaunchGoParity(t, "default", "opencode", "AGENTPACK_RUST_OPENCODE", "OPENCODE_PATH", false, true)
+	})
+	t.Run("cursor_hooks", func(t *testing.T) {
+		testRustStagedLaunchGoParity(t, "default", "cursor", "AGENTPACK_RUST_CURSOR", "CURSOR_AGENT_PATH", false, true)
 	})
 	t.Run("cursor_direct_mcp", func(t *testing.T) {
-		testRustStagedLaunchGoParity(t, "mcp-fixture", "cursor", "AGENTPACK_RUST_CURSOR", "CURSOR_AGENT_PATH", true)
+		testRustStagedLaunchGoParity(t, "mcp-fixture", "cursor", "AGENTPACK_RUST_CURSOR", "CURSOR_AGENT_PATH", true, false)
 	})
 }
 
@@ -51,19 +66,19 @@ func testRustLaunchModeGoParity(t *testing.T, mode string) {
 	t.Run("codex", func(t *testing.T) { testRustCodexLaunchGoParity(t, mode, false) })
 	t.Run("codex_direct_mcp", func(t *testing.T) { testRustCodexLaunchGoParity(t, mode, true) })
 	t.Run("cursor", func(t *testing.T) {
-		testRustStagedLaunchGoParity(t, mode, "cursor", "AGENTPACK_RUST_CURSOR", "CURSOR_AGENT_PATH", false)
+		testRustStagedLaunchGoParity(t, mode, "cursor", "AGENTPACK_RUST_CURSOR", "CURSOR_AGENT_PATH", false, false)
 	})
 	t.Run("opencode", func(t *testing.T) {
-		testRustStagedLaunchGoParity(t, mode, "opencode", "AGENTPACK_RUST_OPENCODE", "OPENCODE_PATH", false)
+		testRustStagedLaunchGoParity(t, mode, "opencode", "AGENTPACK_RUST_OPENCODE", "OPENCODE_PATH", false, false)
 	})
 	t.Run("grok", func(t *testing.T) {
-		testRustStagedLaunchGoParity(t, mode, "grok", "AGENTPACK_RUST_GROK", "GROK_PATH", false)
+		testRustStagedLaunchGoParity(t, mode, "grok", "AGENTPACK_RUST_GROK", "GROK_PATH", false, false)
 	})
 	t.Run("omp", func(t *testing.T) {
-		testRustStagedLaunchGoParity(t, mode, "omp", "AGENTPACK_RUST_OMP", "OMP_PATH", false)
+		testRustStagedLaunchGoParity(t, mode, "omp", "AGENTPACK_RUST_OMP", "OMP_PATH", false, false)
 	})
 	t.Run("agy", func(t *testing.T) {
-		testRustStagedLaunchGoParity(t, mode, "agy", "AGENTPACK_RUST_AGY", "AGY_PATH", false)
+		testRustStagedLaunchGoParity(t, mode, "agy", "AGENTPACK_RUST_AGY", "AGY_PATH", false, false)
 	})
 }
 

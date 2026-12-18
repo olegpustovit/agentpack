@@ -61,6 +61,7 @@ pub(super) fn mcp_companions(
 }
 
 pub(super) fn hook_command(output: &mut Vec<u8>, executable: &[u8], spec: &[u8]) -> bool {
+    use ap_abi::output::shell_word;
     if [executable, spec].into_iter().any(|path| {
         path.is_empty()
             || path.len() > 4096
@@ -74,23 +75,4 @@ pub(super) fn hook_command(output: &mut Vec<u8>, executable: &[u8], spec: &[u8])
     output.extend_from_slice(b" hook-exec command --target claude --spec ");
     shell_word(output, spec);
     true
-}
-
-fn shell_word(output: &mut Vec<u8>, word: &[u8]) {
-    if !word
-        .iter()
-        .any(|byte| b" \t\n'\"\\$\x60!&|;()<>*?[]{}".contains(byte))
-    {
-        output.extend_from_slice(word);
-        return;
-    }
-    output.push(b'\'');
-    for &byte in word {
-        if byte == b'\'' {
-            output.extend_from_slice(b"'\\''");
-        } else {
-            output.push(byte);
-        }
-    }
-    output.push(b'\'');
 }

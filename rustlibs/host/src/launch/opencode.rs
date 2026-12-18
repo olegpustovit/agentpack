@@ -111,7 +111,8 @@ impl Profile {
             strict_external,
             &[],
             |root| {
-                let requires_plugin = self.version == 1 && root.join("skills").is_dir();
+                let requires_plugin = self.version == 1 && root.join("skills").is_dir()
+                    || root.join("agentpack-hooks/config.json").is_file();
                 root.join(self.config_file)
                     .symlink_metadata()
                     .is_ok_and(|info| info.is_file())
@@ -145,6 +146,16 @@ impl Profile {
                 config.clone()
             };
             write_mcp(library, root, &config, &seed, mcp)?;
+        }
+        if read_optional_config(&root.join("agentpack-hooks/config.json"))?
+            .and_then(|config| config.get("hooks").and_then(Value::as_array).map(|hooks| !hooks.is_empty()))
+            .unwrap_or(false)
+        {
+            let config = root.join(self.config_file);
+            let mut value = read_config(&config)?;
+            let plugin = if self.version == 2 { "./agentpack-hooks".into() } else { format!("./{PLUGIN}") };
+            add(&mut value, "plugin", plugin.into());
+            super::files::write_private(&config, pretty(&Value::Object(value), true)?.as_bytes())?;
         }
         Ok(())
     }
@@ -358,19 +369,17 @@ fn setup(
     if version == 2 && skills.is_dir() {
         value.insert("skills".into(), json!({"paths":[skills]}));
     } else if version == 1 && skills.is_dir() {
-        super::write_companions(
-            library,
-            OP_STAGE_COMPANION,
-            root,
-            &[(PLUGIN, b"plugin", 0o644)],
-        )?;
-        let executable = env::current_exe()
-            .map_err(|error| format!("resolve Agentpack host executable: {error}"))?;
-        let hooks = json!({"agentpack":executable,"hooks":[],"skillsPath":skills});
-        fs::write(
-            root.join("agentpack-hooks/config.json"),
-            pretty(&hooks, true)?,
-        )
+        let hook_config = root.join("agentpack-hooks/config.json");
+        let mut hooks = if hook_config.is_file() {
+            Value::Object(read_config(&hook_config)?)
+        } else {
+            super::write_companions(library, OP_STAGE_COMPANION, root, &[(PLUGIN, b"plugin", 0o644)])?;
+            let executable = env::current_exe()
+                .map_err(|error| format!("resolve Agentpack host executable: {error}"))?;
+            json!({"agentpack":executable,"hooks":[]})
+        };
+        hooks["skillsPath"] = json!(skills);
+        fs::write(&hook_config, pretty(&hooks, true)?)
         .map_err(|error| format!("stage OpenCode hook configuration: {error}"))?;
         add(&mut value, "plugin", format!("./{PLUGIN}").into());
     }

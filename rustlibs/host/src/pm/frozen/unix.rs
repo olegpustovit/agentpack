@@ -2,6 +2,7 @@ use crate::cli::definition::lock::Package;
 mod authored;
 mod claude;
 mod generation;
+mod hooks;
 pub(crate) use generation::lease_published;
 #[cfg(target_os = "linux")]
 pub(crate) use generation::lock_publication_reader;
@@ -307,7 +308,7 @@ fn render_packages(
         let mut staged = 0;
         let mut staged_plugins = 0;
         let mut restored = 0;
-        let mut hooks = claude::hooks::Hooks::default();
+        let mut hooks = target.filter(|target| matches!(*target, "claude" | "agy" | "cursor" | "omp" | "opencode")).map(hooks::Hooks::new);
         let mut servers = std::collections::BTreeMap::new();
         let mut inputs = inputs;
         inputs.sort_by_key(|entry| &entry.package.cache_key);
@@ -326,8 +327,11 @@ fn render_packages(
                 verify(pm, snapshot.path(), &entry.package.content_hash)?;
             }
             if entry.stage {
-                let default_hooks = matches!(output, Output::ClaudeLaunch(_, _))
-                    && hooks.collect(pm, snapshot.path(), &stage, &destination, entry.package)?;
+                let default_hooks = if let Some(hooks) = &mut hooks {
+                    hooks.collect(pm, snapshot.path(), &stage, &destination, entry.package)?
+                } else {
+                    target == Some("grok")
+                };
                 if entry.package.kind == "plugin" {
                     let layout = match output {
                         Output::ModeOverlay(_) => {
@@ -356,7 +360,9 @@ fn render_packages(
             mcp_stage::stage(&stage, target, servers)?;
         }
         validate()?;
-        hooks.write(&stage)?;
+        if let Some(hooks) = hooks {
+            hooks.write(&stage)?;
+        }
         let stage_digest = digest(pm, stage.as_os_str().as_encoded_bytes())?;
         let bundle_digest = if matches!(output, Output::Overlay(_) | Output::LaunchOverlay(_, _) | Output::ModeOverlay(_)) {
             None

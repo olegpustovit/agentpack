@@ -1,3 +1,13 @@
+pub(super) fn hook(event: &[u8]) -> &'static [u8] {
+    match event {
+        b"PreToolUse" => b"tool.execute.before",
+        b"PostToolUse" => b"tool.execute.after",
+        b"UserPromptSubmit" => b"chat.message",
+        b"PermissionRequest" => b"permission.ask",
+        b"PreCompact" => b"experimental.session.compacting",
+        _ => b"",
+    }
+}
 pub(super) fn mcp(
     [endpoint, options, enabled, variables]: [&[u8]; 4],
     remote: bool,

@@ -1,3 +1,45 @@
+pub(super) fn hook(input: &[ap_abi::ApBuf], output: &mut Vec<u8>) -> Option<()> {
+    let [executable, event, native, spec] = input else { return None };
+    let [executable, event, native, spec] = [executable, event, native, spec].map(|arg| unsafe { super::input_bytes(arg) });
+    let step: &[u8] = match event {
+        b"PreToolUse" | b"PermissionRequest" => b"preToolUse",
+        b"PostToolUse" => b"postToolUse",
+        b"UserPromptSubmit" => b"beforeSubmitPrompt",
+        b"Stop" => b"stop",
+        b"SubagentStop" => b"subagentStop",
+        b"SessionStart" => b"sessionStart",
+        b"SessionEnd" => b"sessionEnd",
+        b"PreCompact" => b"preCompact",
+        b"PostToolUseFailure" => b"postToolUseFailure",
+        b"SubagentStart" => b"subagentStart",
+        b"beforeShellExecution" | b"afterShellExecution" | b"beforeMCPExecution"
+        | b"afterMCPExecution" | b"beforeReadFile" | b"afterFileEdit"
+        | b"afterAgentResponse" | b"afterAgentThought" | b"beforeTabFileRead"
+        | b"afterTabFileEdit" | b"workspaceOpen" => event,
+        _ => b"",
+    };
+    if [executable, spec].into_iter().any(|path| {
+        path.is_empty() || path.len() > 4096 || path.contains(&0) || std::str::from_utf8(path).is_err()
+    }) || !matches!(native, b"native" | b"dispatch") {
+        return None;
+    }
+    output.extend_from_slice(b"plan\0");
+    if step.is_empty() {
+        return Some(());
+    }
+    output.extend_from_slice(step);
+    output.push(0);
+    ap_abi::output::shell_word(output, executable);
+    if native == b"native" {
+        output.extend_from_slice(b" hook-exec command --target cursor --spec ");
+    } else {
+        output.extend_from_slice(b" hook-exec dispatch --target cursor --event ");
+        output.extend_from_slice(event);
+        output.extend_from_slice(b" --specs-dir ");
+    }
+    ap_abi::output::shell_word(output, spec);
+    Some(())
+}
 use super::{input_bytes, ApBuf, PLAN_LIMIT, PLAN_TAG};
 
 pub(super) const POLICY: &[u8] = concat!(

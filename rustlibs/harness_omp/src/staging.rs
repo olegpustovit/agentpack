@@ -1,3 +1,16 @@
+pub(super) fn hook(event: &[u8]) -> &'static [u8] {
+    match event {
+        b"PreToolUse" | b"PermissionRequest" => b"tool_call",
+        b"PostToolUse" | b"PostToolUseFailure" => b"tool_result",
+        b"UserPromptSubmit" => b"input",
+        b"Stop" => b"session_stop",
+        b"SessionStart" => b"session_start",
+        b"SessionEnd" => b"session_shutdown",
+        b"PreCompact" => b"session.compacting",
+        b"script" => include_bytes!("../../../internal/harness/omp/hooks.js"),
+        _ => b"",
+    }
+}
 use super::{input_bytes, ApBuf, PLAN_LIMIT};
 
 pub(super) fn mcp(input: &[ApBuf], remote: bool, output: &mut Vec<u8>) -> Option<()> {
