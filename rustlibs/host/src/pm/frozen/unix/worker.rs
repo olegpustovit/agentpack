@@ -180,7 +180,7 @@ fn selected(
     if let Some(mcp) = super::direct_mcp(manifest.as_ref(), mode, &lock.mcp_servers, None)? {
         if let Some(servers) = mcp["servers"].as_object() {
             for (name, server) in servers {
-                let mut server: LocalServer = serde_json::from_value(server.clone())
+                let mut server: SelectedServer = serde_json::from_value(server.clone())
                     .map_err(|_| rejected(format!("invalid MCP server {name:?}")))?;
                 if let Some(enabled) = mcp["enabled"][name].as_bool() {
                     server.disabled = Some(!enabled);
@@ -189,16 +189,17 @@ fn selected(
                 #[serde(rename_all = "PascalCase")]
                 struct Record<'a> {
                     name: &'a str,
-                    server: LocalServer,
-                    #[serde(rename = "OAuth")]
-                    oauth: (),
-                }
+                        server: SelectedServer,
+                        #[serde(rename = "OAuth")]
+                        oauth: Option<crate::launch::mcp::OAuth>,
+                    }
+                    let oauth = server.oauth.take();
                 hash_record(
                     &mut hash,
                     &Record {
                         name,
                         server,
-                        oauth: (),
+                        oauth,
                     },
                 )?;
                 items.insert(format!("MCP {name}"));
@@ -218,11 +219,10 @@ fn selected(
     })
 }
 
-// shortcut: store the full portable server identity when staging supports remote MCP.
 #[derive(Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[derive(Default)]
-struct LocalServer {
+struct SelectedServer {
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -232,11 +232,17 @@ struct LocalServer {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     env: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     disabled: Option<bool>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     headers: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cwd: Option<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    credential: String,
+    #[serde(skip_serializing)]
+    oauth: Option<crate::launch::mcp::OAuth>,
 }
 
 #[derive(Serialize)]

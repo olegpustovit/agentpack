@@ -125,6 +125,15 @@ args = ["--silent", "dlx", "@fixture/server@latest", "@fixture/server@latest"]
 command = "npx"
 args = ["--yes", "@fixture/server@latest"]
 
+[mcp.servers.remote]
+url = "http://127.0.0.1:1/sse"
+type = "sse"
+headers = { X-Fixture = "<fixture>" }
+
+[mcp.servers.oauth]
+url = "http://127.0.0.1:1/mcp"
+oauth = { client_id = "fixture-client", client_secret = "fixture-private", callback_port = 1222, scopes = ["read", "write"], metadata_url = "http://127.0.0.1:1/metadata" }
+
 [mcp.enabled]
 disabled = false
 
@@ -249,6 +258,13 @@ disabled = false
 		t.Fatal(err)
 	}
 	if got, err := cache.TreeDigest(rustBundle); err != nil || got != wantDigest {
+		for _, name := range []string{".mcp.json", "mcp-code-servers.json", "agentpack-settings.json"} {
+			left, _ := os.ReadFile(filepath.Join(rustBundle, name))
+			right, _ := os.ReadFile(filepath.Join(goBundle, name))
+			if !bytes.Equal(left, right) {
+				t.Logf("%s: Rust %s; Go %s", name, left, right)
+			}
+		}
 		t.Fatalf("Rust bundle digest %s (%v), Go digest %s", got, err, wantDigest)
 	}
 	if directMCP {
@@ -269,6 +285,15 @@ disabled = false
 			if got := config.MCPServers[name].Args; !reflect.DeepEqual(got, want) {
 				t.Errorf("MCP %s args %q, want %q", name, got, want)
 			}
+		}
+		var projection struct {
+			Servers map[string]map[string]any `json:"mcpServers"`
+		}
+		if err := json.Unmarshal(data, &projection); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), "fixture-private") || projection.Servers["oauth"]["type"] != "http" || projection.Servers["remote"]["type"] != "sse" {
+			t.Fatalf("Claude remote projection differs: %s", data)
 		}
 	}
 	inventory := func(bundle string) map[string]map[string]map[string]any {

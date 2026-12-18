@@ -162,7 +162,8 @@ entry per harness. The CLI parity fixture checks staged inventory and code-mode 
 verification and restore. Authored workspace
 skills remain hard-linked to the checkout where Go expects links. Publication can prepare leased
 candidates against proposed authored skill files and verify their identity after checkout changes.
-Remote MCP and the remaining staging shapes keep their partial status.
+Claude also stages direct HTTP and SSE servers and projects the OAuth client settings it supports.
+Remote MCP for other harnesses and the remaining staging shapes keep their partial status.
 
 ### WP05 Session worker and PTY runtime
 

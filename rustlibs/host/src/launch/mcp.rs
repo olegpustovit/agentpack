@@ -56,10 +56,91 @@ pub(super) fn local_server(name: &str, server: &serde_json::Value) -> Result<Loc
 }
 
 #[cfg(unix)]
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+pub(super) struct CodeServer {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    credential: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    url: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    sse: bool,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    headers: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    command: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    args: Vec<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    env: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    cwd: String,
+}
+
+#[cfg(unix)]
+impl From<LocalServer> for CodeServer {
+    fn from(server: LocalServer) -> Self {
+        Self { command: server.command, args: server.args, env: server.env,
+            cwd: server.cwd.unwrap_or_default(), ..Default::default() }
+    }
+}
+
+#[cfg(unix)]
+#[derive(Deserialize)]
+pub(super) struct RemoteServer {
+    pub(super) url: String,
+    #[serde(rename = "type")]
+    pub(super) kind: Option<String>,
+    #[serde(default)]
+    pub(super) headers: BTreeMap<String, String>,
+    pub(super) oauth: Option<OAuth>,
+}
+
+#[cfg(unix)]
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, rename_all(serialize = "PascalCase"))]
+pub(crate) struct OAuth {
+    #[serde(rename(serialize = "ClientID"), alias = "clientId")]
+    pub(super) client_id: String,
+    #[serde(alias = "clientSecret")]
+    pub(super) client_secret: String,
+    #[serde(alias = "callbackPort")]
+    pub(super) callback_port: i64,
+    pub(super) scopes: Option<Vec<String>>,
+    #[serde(rename(serialize = "MetadataURL"), alias = "metadataUrl")]
+    pub(super) metadata_url: String,
+}
+
+#[cfg(unix)]
+impl RemoteServer {
+    pub(super) fn parse(name: &str, value: &serde_json::Value) -> Result<Option<Self>, String> {
+        if value.get("url").is_none() || value.get("command").is_some() {
+            return Ok(None);
+        }
+        if value["credential"].as_str().is_some_and(|id| !id.is_empty()) {
+            return Err(format!("MCP server {name:?} requires an unresolved credential"));
+        }
+        let remote: Self = serde_json::from_value(value.clone())
+            .map_err(|_| format!("invalid MCP remote configuration for {name:?}"))?;
+        if remote.url.is_empty() {
+            return Err(format!("MCP server {name:?} requires a URL"));
+        }
+        Ok(Some(remote))
+    }
+
+    pub(super) fn code(self) -> Option<CodeServer> {
+        self.oauth.is_none().then(|| CodeServer {
+            sse: self.kind.as_ref().is_some_and(|kind| kind.eq_ignore_ascii_case("sse")),
+            url: self.url, headers: self.headers, ..Default::default()
+        })
+    }
+}
+
+#[cfg(unix)]
 pub(super) fn write_code_servers(
     bundle: &Path,
     target: &str,
-    servers: BTreeMap<&String, LocalServer>,
+    servers: BTreeMap<&String, impl Into<CodeServer>>,
 ) -> Result<(), String> {
     if servers.is_empty() {
         return Ok(());
@@ -67,14 +148,14 @@ pub(super) fn write_code_servers(
     let path = bundle.join("mcp-code-servers.json");
     let mut existing = match super::files::read_regular(&path)? {
         Some(bytes) => {
-            serde_json::from_slice::<BTreeMap<String, BTreeMap<String, LocalServer>>>(&bytes)
+            serde_json::from_slice::<BTreeMap<String, BTreeMap<String, CodeServer>>>(&bytes)
                 .map_err(|_| "invalid staged code-mode MCP config")?
         }
         None => BTreeMap::new(),
     };
     existing.insert(
         target.to_owned(),
-        servers.into_iter().map(|(name, server)| (name.clone(), server)).collect(),
+        servers.into_iter().map(|(name, server)| (name.clone(), server.into())).collect(),
     );
     let contents = serde_json::to_string(&existing)
         .map_err(|_| "encode code-mode MCP config")?;
