@@ -80,7 +80,6 @@ struct ExecutionSpec<'a> {
 }
 
 pub(super) fn authored_snapshot(
-    pm: &mut Handle,
     workspace: &Path,
     scratch: &Path,
     selected: &Selection,
@@ -95,20 +94,22 @@ pub(super) fn authored_snapshot(
     if !super::exists(&source.join(relative))? {
         return Ok(None);
     }
-    let stamp = super::provenance::dot_agents(&source).map_err(|error| io_error(&source, error))?;
-    let snapshot = tempfile::tempdir_in(scratch).map_err(|error| io_error(scratch, error))?;
-    let entries =
-        ["hooks", "skills", "mcp.json", "commands", "agents"].map(std::ffi::OsString::from);
-    crate::launch::copy_seed_using(pm, &source, snapshot.path(), &entries)?;
-    for path in super::list_files(pm, snapshot.path())? {
-        if !selected.authored(
-            path.to_str()
-                .ok_or_else(|| rejected("invalid authored hook input"))?,
-        ) {
-            let path = snapshot.path().join(path);
-            fs::remove_file(&path).map_err(|error| io_error(&path, error))?;
+    let inputs = super::provenance::dot_agents_files(&source)
+        .map_err(|error| io_error(&source, error))?;
+    let stamp = super::provenance::dot_agents_digest(&source, &inputs)
+        .map_err(|error| io_error(&source, error))?;
+    let mut files = Vec::new();
+    for (path, _) in inputs {
+        let relative = path.strip_prefix(&source).unwrap();
+        let key = relative
+            .to_str()
+            .ok_or_else(|| rejected("invalid authored hook input"))?;
+        if selected.authored(key) {
+            files.push(relative.to_owned());
         }
     }
+    let snapshot = tempfile::tempdir_in(scratch).map_err(|error| io_error(scratch, error))?;
+    super::copy_package_files(&source, &files, snapshot.path())?;
     if super::provenance::dot_agents(&source).map_err(|error| io_error(&source, error))? != stamp {
         return Err(rejected("authored hook inputs changed during staging"));
     }

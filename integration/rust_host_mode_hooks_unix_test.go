@@ -98,8 +98,9 @@ func testRustFullModeHooksProfile(t *testing.T, nativeOpenCode bool) {
 	write(source, "rules/fixture.mdc", "---\ndescription: Project guidance\nalwaysApply: true\n---\nUse the fixture guidance.\n", 0644)
 	write(source, "rules/team/review.MD", "---\ndescription: Review changes\n---\nReview this file.\n", 0644)
 	write(source, "rules/team/scoped.MDC", "---\ndescription: Review Go files\nglobs: ['**/*.go', '**/*.mod']\n---\nReview the Go changes.\n", 0644)
-	write(project, ".agents/hooks/hooks.json", `{"hooks":{"PreToolUse":[{"matcher":"AuthoredFixture","hooks":[{"type":"command","command":"sh","args":["${PLUGIN_ROOT}/hooks/project.sh"]}]}]}}`, 0644)
-	write(project, ".agents/hooks/project.sh", "#!/bin/sh\ntest -x \"$PLUGIN_ROOT/hooks/project.sh\"\n", 0755)
+	write(project, ".agents/hooks/hooks.json", `{"hooks":{"PreToolUse":[{"matcher":"AuthoredFixture","hooks":[{"type":"command","command":"sh","args":["${PLUGIN_ROOT}/scripts/project.sh"]}]}]}}`, 0644)
+	write(project, ".agents/scripts/project.sh", "#!/bin/sh\ntest -x \"$PLUGIN_ROOT/scripts/project.sh\"\n", 0755)
+	write(project, ".agents/.agentpack-bundle-fixture/runtime.json", "{}", 0600)
 	write(project, ".agents/commands/project-check.md", "---\nname: Project check\ndescription: Check project files\n---\nCheck project files.\n", 0644)
 	write(project, ".agents/agents/team/project-review.md", "---\nname: Project review\ndescription: Review project files\n---\nReview project files.\n", 0644)
 	write(project, ".agents/rules/team/workspace.mdc", "---\ndescription: Workspace guidance\nalwaysApply: true\n---\nUse the workspace guidance.\n", 0644)
@@ -240,6 +241,13 @@ func testRustFullModeHooksProfile(t *testing.T, nativeOpenCode bool) {
 			if target != "grok" {
 				files = append(files, filepath.Join(assetDir, key, "specs/000-000-000.json"))
 				files = append(files, filepath.Join(assetDir, "dot-agents-dot-agents", "specs/000-000-000.json"))
+				authored := filepath.Join(root, assetDir, "dot-agents-dot-agents", "package")
+				if info, err := os.Stat(filepath.Join(authored, "scripts", "project.sh")); err != nil || info.Mode()&0111 == 0 {
+					t.Fatalf("%s %s lost the authored hook executable: %v", engine, target, err)
+				}
+				if _, err := os.Stat(filepath.Join(authored, ".agentpack-bundle-fixture")); !os.IsNotExist(err) {
+					t.Fatalf("%s %s copied generated overlay state into the hook assets: %v", engine, target, err)
+				}
 			}
 			for _, file := range files {
 				data, err := os.ReadFile(filepath.Join(root, file))

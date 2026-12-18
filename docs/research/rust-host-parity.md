@@ -194,7 +194,9 @@ raw plugin hook files. Full-mode sync stages those same hooks together and write
 against the leased durable home. The Codex fixtures check flat and grouped native hook
 inputs, normalized timeouts, and ordering when package hooks are also present. Workspace `.agents` hooks
 use a verified snapshot for handlers and support files and keep their order after package hooks.
-The full-mode fixture executes both layers and compares each harness’s generated configuration.
+The full-mode fixture executes both layers, checks that authored helpers outside the hook directory
+retain their execute bits, and excludes generated Antigravity overlay files from the support tree.
+It also compares each harness’s generated hook configuration.
 Preflight exposes hook origin, event and handler type from the same package and workspace
 parsers. The hook plan fixture compares a targeted plan, a full-mode plan and a mode that
 excludes authored hooks.
