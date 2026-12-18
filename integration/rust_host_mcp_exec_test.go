@@ -9,6 +9,7 @@ import (
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -67,7 +68,7 @@ func TestRustMCPExecGoParity(t *testing.T) {
 	}
 	spec.TreeDigest = mcp.TreeDigest(spec.Tree)
 	path := filepath.Join(t.TempDir(), "spec.json")
-	write := func() {
+	write := func(t *testing.T) {
 		t.Helper()
 		data, err := json.Marshal(spec)
 		if err != nil {
@@ -77,7 +78,7 @@ func TestRustMCPExecGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write()
+	write(t)
 	args := []string{"mcp-exec", "--spec", path, "--", "--arg", "space value"}
 	goHome, rustHome := t.TempDir(), t.TempDir()
 	t.Setenv("AGENTPACK_HOME", goHome)
@@ -136,7 +137,7 @@ func TestRustMCPExecGoParity(t *testing.T) {
 	t.Run("launch_locked_tree", func(t *testing.T) { testStagedMCPTree(t, host, spec, &downloads, "claude") })
 	t.Run("sync_locked_tree", func(t *testing.T) { testStagedMCPTree(t, host, spec, &downloads, "sync") })
 	spec.Tree[0].Version = "2.0.0"
-	write()
+	write(t)
 	if output, err := run(rustHome); err == nil || !bytes.Contains(output, []byte("locked tree has digest")) || downloads.Load() != 3 {
 		t.Fatalf("invalid tree was not refused: %q, %v, downloads %d", output, err, downloads.Load())
 	}
@@ -151,6 +152,35 @@ func TestRustMCPExecGoParity(t *testing.T) {
 			"args": args[3:], "exit_code": code, "stdout": invalidOut.String(), "stderr_contains": []string{"locked tree has digest"},
 		}})
 	}
+	t.Run("https_registry_redirect", func(t *testing.T) {
+		tlsServer := httptest.NewTLSServer(server.Config.Handler)
+		defer tlsServer.Close()
+		redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, tlsServer.URL+r.URL.Path, http.StatusFound)
+		}))
+		defer redirect.Close()
+		spec.Registry = redirect.URL
+		spec.Tree[0].Resolved = redirect.URL + "/fixture.tgz"
+		spec.Tree[0].Version = spec.Version
+		write(t)
+
+		caPath := filepath.Join(t.TempDir(), "ca.pem")
+		t.Setenv("SSL_CERT_FILE", caPath)
+		t.Setenv("SSL_CERT_DIR", "")
+		if err := os.WriteFile(caPath, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if output, err := run(t.TempDir()); err == nil || !bytes.Contains(output, []byte("UnknownIssuer")) || downloads.Load() != 3 {
+			t.Fatalf("untrusted HTTPS registry: %s (%v), downloads %d", output, err, downloads.Load())
+		}
+		ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: tlsServer.Certificate().Raw})
+		if err := os.WriteFile(caPath, ca, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if output, err := run(t.TempDir()); err != nil || !bytes.Equal(output, stdout.Bytes()) || downloads.Load() != 4 {
+			t.Fatalf("trusted HTTPS registry: %q, want %q (%v), downloads %d", output, stdout.Bytes(), err, downloads.Load())
+		}
+	})
 }
 
 func testStagedMCPTree(t *testing.T, host string, spec mcp.TreeSpec, downloads *atomic.Int32, command string) {

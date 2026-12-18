@@ -36,6 +36,11 @@ use std::{
     ffi::OsString,
     path::{Path, PathBuf},
     process::ExitCode,
+    sync::OnceLock,
+};
+use ureq::unversioned::{
+    resolver::DefaultResolver,
+    transport::{ConnectionDetails, Connector, DefaultConnector, Transport},
 };
 
 pub(crate) struct SelectedEnvironment {
@@ -451,8 +456,62 @@ pub(crate) fn copy_seed_using(
 }
 
 fn http_agent(timeout: Option<std::time::Duration>) -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(timeout)
+        .build();
+    ureq::Agent::with_parts(
+        config,
+        NativeRootsConnector::default(),
+        DefaultResolver::default(),
+    )
+}
+
+#[derive(Debug, Default)]
+struct NativeRootsConnector {
+    inner: DefaultConnector,
+    tls: OnceLock<ureq::tls::TlsConfig>,
+}
+
+impl Connector<()> for NativeRootsConnector {
+    type Out = Box<dyn Transport>;
+
+    fn connect(
+        &self,
+        details: &ConnectionDetails<'_>,
+        chained: Option<()>,
+    ) -> Result<Option<Self::Out>, ureq::Error> {
+        if !details.needs_tls() {
+            return self.inner.connect(details, chained);
+        }
+        // ureq calls the connector again for redirects and HTTPS proxy connections.
+        let tls = self.tls.get_or_init(native_tls_config);
+        let config = ureq::Agent::config_builder()
+            .tls_config(tls.clone())
+            .proxy(details.config.proxy().cloned())
+            .ip_family(details.config.ip_family())
+            .no_delay(details.config.no_delay())
+            .user_agent(details.config.user_agent().clone())
+            .input_buffer_size(details.config.input_buffer_size())
+            .output_buffer_size(details.config.output_buffer_size())
+            .build();
+        self.inner.connect(
+            &ConnectionDetails {
+                config: &config,
+                addrs: details.addrs.clone(),
+                current_time: details.current_time.clone(),
+                run_connector: details.run_connector.clone(),
+                register_shutdown: details.register_shutdown.clone(),
+                ..*details
+            },
+            chained,
+        )
+    }
+}
+
+fn native_tls_config() -> ureq::tls::TlsConfig {
     #[allow(deprecated)]
-    let tls = ureq::tls::TlsConfig::builder()
+    ureq::tls::TlsConfig::builder()
         .unversioned_rustls_crypto_provider(rustls::crypto::ring::default_provider().into())
         .root_certs(ureq::tls::RootCerts::from(
             rustls_native_certs::load_native_certs()
@@ -460,11 +519,5 @@ fn http_agent(timeout: Option<std::time::Duration>) -> ureq::Agent {
                 .into_iter()
                 .map(|cert| ureq::tls::Certificate::from_der(cert.as_ref()).to_owned()),
         ))
-        .build();
-    ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .tls_config(tls)
-        .timeout_global(timeout)
         .build()
-        .into()
 }

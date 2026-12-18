@@ -57,15 +57,11 @@ fn recorded_integration_mcp_exec() {
     let tools = replay.root().join("bin");
     fs::create_dir(&tools).unwrap();
     std::os::unix::fs::symlink("/bin/cat", tools.join("cat")).unwrap();
-    // The local HTTP registry needs no roots. Avoid querying the machine trust store.
-    let roots = replay.root().join("registry-roots.pem");
-    fs::write(&roots, b"").unwrap();
     let command = |home: &std::path::Path| {
         let mut command = replay.command();
         command
             .env("AGENTPACK_HOME", home)
             .env("PATH", &tools)
-            .env("SSL_CERT_FILE", &roots)
             .args(["mcp-exec", "--spec"])
             .arg(&spec_path)
             .args(&want.argv);
