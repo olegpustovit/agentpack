@@ -751,7 +751,7 @@ fn private_write(path: &Path, data: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
 }
 
-fn project_hash(path: &Path) -> String {
+pub(super) fn project_hash(path: &Path) -> String {
     Sha256::digest(path.as_os_str().as_encoded_bytes())[..8]
         .iter()
         .map(|b| format!("{b:02x}"))
