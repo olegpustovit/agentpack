@@ -69,7 +69,13 @@ struct Lock {
     #[serde(default)]
     legacy_content_hashes: usize,
     #[serde(default)]
-    mcp_servers: Vec<serde::de::IgnoredAny>,
+    mcp_servers: Vec<LockedServer>,
+}
+
+#[derive(Deserialize)]
+struct LockedServer {
+    launcher: Option<String>,
+    status: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -536,7 +542,12 @@ fn staging_profile<'a>(
     direct_mcp: bool,
 ) -> Result<ModeSelection<'a>, Error> {
     check_dot_agents(project)?;
-    if !lock.mcp_servers.is_empty()
+    // A local command record describes the input without changing what is executed.
+    let requires_pin_projection = lock.mcp_servers.iter().any(|server| {
+        server.launcher.as_deref() != Some("command")
+            || server.status.as_deref() != Some("unpinnable")
+    });
+    if requires_pin_projection
         || !direct_mcp && manifest.is_some_and(|manifest| manifest.mcp.is_some())
     {
         return Err(unsupported("MCP staging"));

@@ -17,6 +17,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/cli"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/manifest"
+	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
@@ -122,6 +123,15 @@ disabled = false
 [dependencies]`, 1), 0644)
 	}
 	lock := lockfile.EmptyForProject(project)
+	if directMCP {
+		definition, err := manifest.Load(project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lock.MCPServers = []mcp.LockedServer{mcp.Describe("fixture", mcp.Entry{
+			Source: mcp.Manifest, Server: definition.MCP.Servers["fixture"],
+		})}
+	}
 	source := t.TempDir()
 	write(filepath.Join(source, "SKILL.md"), "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n", 0644)
 	key, commit, _, content, err := cache.CopyPackageDirToCache(source, "fixture:launch")

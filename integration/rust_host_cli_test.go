@@ -21,6 +21,8 @@ import (
 	"github.com/olegpustovit/agentpack/internal/environment"
 	"github.com/olegpustovit/agentpack/internal/harness/codex"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
+	"github.com/olegpustovit/agentpack/internal/manifest"
+	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/state"
@@ -997,14 +999,25 @@ func TestRustCLIGoParity(t *testing.T) {
 					t.Fatalf("%s %s staged the excluded skill: %v", candidate.name, mode, err)
 				}
 			}
-			manifest, err := os.ReadFile(paths.ManifestPath(fixture))
+			priorManifest, err := os.ReadFile(paths.ManifestPath(fixture))
 			if err != nil {
 				t.Fatal(err)
 			}
 			const commandMCP = "\n[modes.mcp-review]\nbase = 'all'\nenable = ['mcp:ignored']\ndisable = ['mcp:ignored']\n" +
 				"[mcp.servers.fixture]\ncommand = 'tool'\nargs = ['<value>']\nenv = { EXAMPLE = '<fixture>' }\ncwd = '/fixture'\n" +
 				"[mcp.servers.ignored]\ncommand = 'unselected-tool'\n"
-			if err := os.WriteFile(paths.ManifestPath(fixture), append(bytes.Clone(manifest), commandMCP...), 0700); err != nil {
+			if err := os.WriteFile(paths.ManifestPath(fixture), append(bytes.Clone(priorManifest), commandMCP...), 0700); err != nil {
+				t.Fatal(err)
+			}
+			project, err := manifest.Load(fixture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			definition.MCPServers = []mcp.LockedServer{mcp.Describe("fixture", mcp.Entry{
+				Source: mcp.Manifest,
+				Server: project.MCP.Servers["fixture"],
+			})}
+			if err := definition.Save(fixture); err != nil {
 				t.Fatal(err)
 			}
 			mcpArgs := []string{"--workspace", fixture, "--mode", "mcp-review", "--no-progress"}
@@ -1091,7 +1104,7 @@ func TestRustCLIGoParity(t *testing.T) {
 					t.Fatalf("%s eject removal left %s: %v", candidate.name, name, err)
 				}
 			}
-			if err := os.WriteFile(paths.ManifestPath(fixture), manifest, 0700); err != nil {
+			if err := os.WriteFile(paths.ManifestPath(fixture), priorManifest, 0700); err != nil {
 				t.Fatal(err)
 			}
 		}
