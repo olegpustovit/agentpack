@@ -2,7 +2,14 @@ use super::{
     command::{Probe, run},
     *,
 };
-use std::{fs, io, path::PathBuf, process::Command};
+use crate::state;
+use std::{
+    collections::HashMap,
+    fs, io,
+    path::PathBuf,
+    process::Command,
+    sync::{LazyLock, Mutex},
+};
 
 pub(super) fn git(directory: &Path, args: &[&str]) -> Option<String> {
     git_index(directory, args, None)
@@ -110,12 +117,36 @@ pub(in crate::gateway) fn canonical(path: &Path) -> io::Result<PathBuf> {
     Ok(real)
 }
 
-pub(in crate::gateway) fn normalize_origin(raw: &str) -> Option<String> {
+fn ssh_hostname(host: &str) -> String {
+    static HOSTS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
+    fn valid(host: &str) -> bool {
+        host.as_bytes().first().is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
+            && host.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+    }
+    if !valid(host) {
+        return host.to_owned();
+    }
+    if let Some(resolved) = HOSTS.lock().unwrap().get(host) {
+        return resolved.clone();
+    }
+    let detected = (|| {
+        let ssh = worktrees::git::which("ssh")?;
+        let output = super::command::probe(Command::new(ssh).args(["-G", "--", host]), 2).ok()?;
+        let text = std::str::from_utf8(output.success().ok()?).ok()?;
+        text.lines().find_map(|line| line.strip_prefix("hostname "))
+            .map(str::trim).filter(|name| valid(name)).map(str::to_owned)
+    })();
+    let resolved = detected.unwrap_or_else(|| host.to_owned());
+    HOSTS.lock().unwrap().insert(host.to_owned(), resolved.clone());
+    resolved
+}
+
+fn normalize_origin(raw: &str) -> Option<String> {
     let raw = raw.trim();
     let url = url::Url::parse(raw).ok();
-    let (host, path) = match url
+    let (host, path, ssh) = match url
         .as_ref()
-        .and_then(|u| u.host_str().map(|host| (host, u.path())))
+        .and_then(|u| u.host_str().map(|host| (host, u.path(), u.scheme() == "ssh")))
     {
         Some(value) => value,
         None if !raw.contains("://") && !Path::new(raw).is_absolute() => {
@@ -124,7 +155,7 @@ pub(in crate::gateway) fn normalize_origin(raw: &str) -> Option<String> {
             if host.len() < 2 || host.contains('/') || path.starts_with(':') {
                 return None;
             }
-            (host, path)
+            (host, path, true)
         }
         _ => return None,
     };
@@ -135,7 +166,7 @@ pub(in crate::gateway) fn normalize_origin(raw: &str) -> Option<String> {
     if path.is_empty() || host == "" || url.as_ref().is_some_and(|u| u.scheme() == "file") {
         return None;
     }
-    let host = host.to_ascii_lowercase();
+    let host = if ssh { ssh_hostname(host) } else { host.to_owned() }.to_ascii_lowercase();
     let host = if host == "ssh.github.com" {
         "github.com"
     } else {
@@ -159,10 +190,55 @@ pub(super) fn common_dir(directory: &Path) -> Option<PathBuf> {
     path.is_absolute().then(|| canonical(path).ok()).flatten()
 }
 
+// GitHub renames are read from the package index. Checkout matching never contacts GitHub.
+pub(in crate::gateway) fn canonical_origin(home: &Path, origin: String) -> String {
+    fn valid_part(part: &str) -> bool {
+        !matches!(part, "" | "." | "..")
+            && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    }
+    let Some((owner, repo)) = origin.strip_prefix("github.com/").and_then(|path| path.split_once('/')) else {
+        return origin;
+    };
+    if !valid_part(owner) || !valid_part(repo) {
+        return origin;
+    }
+    let lookup = || -> Option<String> {
+        let path = home.join("cache/index.db");
+        if !path.symlink_metadata().ok()?.is_file() {
+            return None;
+        }
+        let library = libraries::load_pinned("db").ok()?;
+        let mut db = state::open_plain_read_only(&library, &path).ok()?;
+        let mut name = None;
+        bound_rows(
+            &mut db,
+            DB_PREPARE,
+            b"SELECT coalesce(json_extract(CAST(body AS TEXT),'$.name'),'') FROM github_metadata WHERE bucket=CAST('github_repo_name' AS BLOB) AND key=CAST(? AS BLOB)",
+            &[&text_param(&format!("{owner}\0{repo}"))],
+            1,
+            |row| {
+                name = Some(db_string(row)?);
+                Ok(())
+            },
+        ).ok()?;
+        let name = name?;
+        let (owner, repo) = name.split_once('/')?;
+        (valid_part(owner) && valid_part(repo)).then(|| format!("github.com/{}", name.to_ascii_lowercase()))
+    };
+    lookup().unwrap_or(origin)
+}
+
+pub(in crate::gateway) fn origin_key(home: &Path, raw: &str) -> Option<String> {
+    normalize_origin(raw).map(|origin| canonical_origin(home, origin))
+}
+
 pub(super) fn origin(directory: &Path) -> Option<String> {
-    git(directory, &["remote", "get-url", "origin"])
-        .as_deref()
-        .and_then(normalize_origin)
+    let raw = git(directory, &["remote", "get-url", "origin"])?;
+    let origin = normalize_origin(&raw)?;
+    Some(match libraries::agentpack_home() {
+        Some(home) => canonical_origin(&home, origin),
+        None => origin,
+    })
 }
 
 pub(in crate::gateway) fn key(directory: &Path, node: &str) -> Option<String> {

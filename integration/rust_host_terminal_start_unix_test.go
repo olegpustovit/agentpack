@@ -1,0 +1,151 @@
+//go:build linux || darwin
+
+package integration
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/olegpustovit/agentpack/internal/lockfile"
+	"github.com/olegpustovit/agentpack/internal/manifest"
+	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/paths"
+	"github.com/olegpustovit/agentpack/internal/session"
+)
+
+func TestRustTerminalStartGoParity(t *testing.T) {
+	host := rustHost(t)
+	db, pm, harness := os.Getenv("AGENTPACK_RUST_DB"), os.Getenv("AGENTPACK_RUST_PM"), os.Getenv("AGENTPACK_RUST_OPENCODE")
+	if db == "" || pm == "" || harness == "" {
+		t.Skip("set AGENTPACK_RUST_DB, AGENTPACK_RUST_PM and AGENTPACK_RUST_OPENCODE to the candidate libraries")
+	}
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	t.Setenv("AGENTPACK_PUBLIC_URL", "")
+	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	check(err)
+	project := filepath.Join(root, "project")
+	check(os.Mkdir(project, 0700))
+	check(manifest.WriteStub(project, "fixture", "1.0.0"))
+	lock, err := lockfile.EmptyForProject(project).SaveBytes(project)
+	check(err)
+	check(os.WriteFile(paths.LockPath(project), lock, 0600))
+	agent := filepath.Join(root, "opencode")
+	check(os.WriteFile(agent, []byte(`#!/bin/sh
+if [ "$1" = --version ]; then echo 1.0.0; exit; fi
+echo test-terminal-ready
+while IFS= read -r line; do [ "$line" = exit ] && exit 0; done
+`), 0700))
+	t.Setenv("OPENCODE_PATH", agent)
+	binary := installFrozenHost(t, host, pm)
+	appendLaunchLibrary(t, binary, "db", db)
+	appendLaunchLibrary(t, binary, "harness_opencode", harness)
+	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
+	const node = "fixture-terminal-start-node"
+	seedLifecycleState(t, goHome, node)
+	store := openCrewThreadStore(t, goHome)
+	_, err = store.DB.Exec("INSERT INTO node_settings(node_id,key,value) VALUES(?,'sharing','{\"enabled\":false}')", node)
+	check(err)
+	check(store.Close())
+	goRecord, rustRecord := startCrewThreadParityBinary(t, goHome, rustHome, binary)
+	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{}}
+	t.Cleanup(client.CloseIdleConnections)
+	const id = "session-0123456789abcdef0123456789abcdef"
+	body := fmt.Sprintf("{\"id\":%q,\"directory\":%q,\"harness\":\"opencode\",\"mode\":\"default\",\"transport\":\"terminal\",\"name\":\"Terminal <one>\"}", id, project)
+	var fingerprints [][]byte
+	for i, record := range []network.NodeRecord{goRecord, rustRecord} {
+		home := []string{goHome, rustHome}[i]
+		call := func(path, body, cookie string, want int) string {
+			t.Helper()
+			origin := "http://" + record.Address
+			req, err := http.NewRequestWithContext(t.Context(), "POST", origin+path, strings.NewReader(body))
+			check(err)
+			req.Header.Set("Origin", origin)
+			req.AddCookie(&http.Cookie{Name: "agentpack_session", Value: cookie})
+			res, err := client.Do(req)
+			check(err)
+			defer res.Body.Close()
+			data, err := io.ReadAll(res.Body)
+			check(err)
+			if res.StatusCode != want {
+				t.Fatalf("%s %s: %d %s, want %d", filepath.Base(home), path, res.StatusCode, data, want)
+			}
+			return string(data)
+		}
+		const path = "/api/sessions"
+		call(path, strings.Replace(body, id, "session-ineligible", 1), "owner", 400)
+		missing := strings.Replace(strings.Replace(body, id, "session-1123456789abcdef0123456789abcdef", 1), project, project+"/missing", 1)
+		call(path, missing, "owner", 400)
+		call(path, missing, "owner", 503)
+		call(path, strings.Replace(missing, project+"/missing", project, 1), "owner", 409)
+		stopAtCleanup(t, []string{home}, id)
+		started := call(path, body, "owner", 200)
+		var info session.SessionInfo
+		check(json.Unmarshal([]byte(started), &info))
+		if info.ID != id || info.Directory != project || info.Transport != "terminal" || info.Harness != "opencode" || info.Name != "Terminal <one>" || !info.Reachable || !info.State.Interactive || info.StartedBy == nil || info.StartedBy.Incarnation != "owner-fixture" {
+			t.Fatalf("terminal start returned %s", started)
+		}
+		endpoint, err := network.ReadWorkerRecord(home, info.ID)
+		check(err)
+		call(path, body, "owner", 200)
+		again, err := network.ReadWorkerRecord(home, info.ID)
+		check(err)
+		if again.PID != endpoint.PID || again.Address != endpoint.Address {
+			t.Fatalf("replay started a second worker: %d and %d", endpoint.PID, again.PID)
+		}
+		call(path, strings.Replace(body, "one", "two", 1), "owner", 409)
+		call(path, body, "member", 409)
+		store := openCrewThreadStore(t, home)
+		var fingerprint []byte
+		check(store.Reader.QueryRow("SELECT fingerprint FROM session_start_requests WHERE session_id=?", id).Scan(&fingerprint))
+		fingerprints = append(fingerprints, fingerprint)
+		check(store.Close())
+		finish := func(endpoint network.WorkerRecord) {
+			conn, err := network.AttachWorker(t.Context(), endpoint, true, 0)
+			check(err)
+			t.Cleanup(func() { conn.Close() })
+			check(conn.SetReadDeadline(time.Now().Add(4 * time.Second)))
+			var output []byte
+			for !bytes.Contains(output, []byte("test-terminal-ready")) {
+				kind, data, err := conn.ReadMessage()
+				check(err)
+				if kind == websocket.BinaryMessage {
+					output = append(output, data...)
+				}
+			}
+			call(path+"/"+endpoint.ID+"/input", "exit\n", "owner", 200)
+			check(conn.Close())
+			waitWorkerGone(t, home, endpoint.ID)
+		}
+		finish(endpoint)
+
+		// Legacy callers with no transport or client ID receive a generated ID.
+		legacy := strings.Replace(strings.Replace(body, `"id":"`+id+`",`, "", 1), `"transport":"terminal",`, "", 1)
+		check(json.Unmarshal([]byte(call(path, legacy, "owner", 200)), &info))
+		if info.ID == "" || info.ID == id {
+			t.Fatalf("expected a generated terminal ID, got %q", info.ID)
+		}
+		stopAtCleanup(t, []string{home}, info.ID)
+		endpoint, err = network.ReadWorkerRecord(home, info.ID)
+		check(err)
+		finish(endpoint)
+	}
+	if !bytes.Equal(fingerprints[0], fingerprints[1]) {
+		t.Fatal("start fingerprints differ between Go and Rust")
+	}
+}

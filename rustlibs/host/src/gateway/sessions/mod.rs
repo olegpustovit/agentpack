@@ -383,6 +383,7 @@ fn stop_and_wait(db: &mut Handle, record: &WorkerRecord, id: &str) -> Result<boo
 pub(super) struct Sessions {
     closing: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     retiring: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    interactive_starts: Arc<std::sync::atomic::AtomicUsize>,
     // Chats this gateway is launching; their rows may have no worker yet.
     starting: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     pub(super) auto_resume:

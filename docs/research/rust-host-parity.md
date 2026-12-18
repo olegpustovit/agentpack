@@ -583,7 +583,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `GET /api/git-identity` | done | `rustlibs/host/src/gateway/credentials/git_identities.rs#serve_git_identity_resolve` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
 | `GET /api/github/accounts` | missing | — | — | WP07 |
 | `GET /api/github/branches` | missing | — | — | WP07 |
-| `GET /api/github/checkout` | partial | `rustlibs/host/src/gateway/sessions/folders.rs#fn github_checkout` | `integration/rust_host_sessions_test.go#TestRustSessionLifecycleGoParity` | WP07 |
+| `GET /api/github/checkout` | done | `rustlibs/host/src/gateway/sessions/folders.rs#fn github_checkout` | `integration/rust_host_sessions_test.go#TestRustSessionLifecycleGoParity`; `integration/rust_host_github_checkout_test.go#TestRustGitHubCheckoutGoParity` | — |
 | `GET /api/github/repos` | missing | — | — | WP07 |
 | `GET /api/identity` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/identity` | `integration/rust_host_lifecycle_test.go#TestRustGatewayLifecycleGoParity` | — |
 | `GET /api/library/agentpacks` | partial | `rustlibs/host/src/gateway/projects/library/details.rs#fn agentpacks` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | WP12 |
@@ -718,7 +718,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `POST /api/projects/pack` | partial | `rustlibs/host/src/gateway/projects/pack/moves.rs#fn serve` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | WP12 |
 | `POST /api/push/subscription` | done | `rustlibs/host/src/gateway/push.rs#fn subscribe` | `integration/rust_host_usage_push_test.go#TestRustPushGoParity` | — |
 | `POST /api/push/test` | done | `rustlibs/host/src/gateway/push.rs#fn test` | `integration/rust_host_usage_push_test.go#TestRustPushGoParity` | — |
-| `POST /api/sessions` | partial | `rustlibs/host/src/gateway/sessions/start.rs#fn start` | `integration/rust_host_start_test.go#TestRustSessionStartGoParity` | WP07 |
+| `POST /api/sessions` | partial | `rustlibs/host/src/gateway/sessions/start.rs#fn start` | `integration/rust_host_start_test.go#TestRustSessionStartGoParity`; `integration/rust_host_shell_start_test.go#TestRustShellStartGoParity`; `integration/rust_host_terminal_start_unix_test.go#TestRustTerminalStartGoParity` | WP07 |
 | `POST /api/sessions/{id}/conversation/blobs` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/blobs` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | — |
 | `POST /api/sessions/{id}/conversation/cancel` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/cancel` | `integration/rust_host_worker_cancel_test.go#TestRustWorkerCancellationGoParity` | — |
 | `POST /api/sessions/{id}/conversation/config` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/config` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | — |
@@ -840,7 +840,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `gateway.agent_login` | done | `rustlibs/host/src/gateway/credentials/agent_login.rs#LoginAttempt` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `gateway.agent_tasks` | done | `rustlibs/host/src/gateway/mcp/tasks.rs#fn task_pass` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `gateway.archive` | done | `rustlibs/host/src/gateway/replication/archive.rs#fn run` | `internal/gateway/rust_replication_test.go#TestRustArchiveGoParity`; `integration/rust_host_crew_archive_test.go#TestRustCrewArchiveGoParity` | — |
-| `gateway.auto_resume` | partial | `rustlibs/host/src/gateway/sessions/reaper.rs#fn resume_when_caught_up` | `integration/rust_host_reaper_test.go#TestRustAutoResumeGoParity` | WP07 |
+| `gateway.auto_resume` | done | `rustlibs/host/src/gateway/sessions/reaper.rs#fn resume_when_caught_up` | `integration/rust_host_reaper_test.go#TestRustAutoResumeGoParity`; `internal/gateway/rust_replication_test.go#TestRustAutoResumeFromMainGoParity` | — |
 | `gateway.close_stop` | done | `rustlibs/host/src/gateway/sessions/mod.rs#fn finish_closed` | `integration/rust_host_sessions_test.go#TestRustSessionLifecycleGoParity` | — |
 | `gateway.content_locations` | done | `rustlibs/host/src/gateway/replication/cache.rs#fn advertise` | `internal/gateway/rust_replication_test.go#TestRustContentLocationsGoParity` | — |
 | `gateway.crew` | done | `rustlibs/host/src/gateway/crew_threads/turns.rs#fn spawn` | `integration/rust_host_crew_turn_test.go#TestRustCrewTurnGoParity`; `integration/rust_host_crew_build_test.go#TestRustCrewBuildGoParity`; `integration/rust_host_crew_tools_test.go#TestRustCrewToolsGoParity`; `internal/gateway/rust_crew_build_test.go#TestRustCrewBuildMeshGoParity` | — |

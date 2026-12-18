@@ -298,6 +298,13 @@ where
         self
     }
 
+    /// Announce that the connection will close once the response is sent.
+    pub fn with_connection_close(mut self) -> Self {
+        self.headers
+            .push(Header::from_bytes("Connection", "close").unwrap());
+        self
+    }
+
     /// Returns the same request, but with a different status code.
     #[inline]
     pub fn with_status_code<S>(mut self, code: S) -> Response<R>

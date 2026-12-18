@@ -170,6 +170,7 @@ pub(super) struct Replication {
     snapshots: log::Snapshots,
     moves: moves::Moves,
     contacts: Contacts,
+    started_at: Option<chrono::DateTime<chrono::Utc>>,
     wake: Option<mpsc::SyncSender<String>>,
     streams: Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -222,6 +223,7 @@ pub(super) fn start(
         ],
     )?;
     let (wake, rx) = mpsc::sync_channel(64);
+    replication.started_at = Some(chrono::DateTime::from(std::time::SystemTime::now()));
     replication.wake = Some(wake);
     let contacts = replication.contacts.clone();
     let moves = replication.moves.clone();
@@ -255,7 +257,7 @@ fn background(
     let mut archive_at = cache_at;
     let mut workers = HashMap::<String, (mpsc::SyncSender<()>, std::thread::JoinHandle<()>)>::new();
     let effects = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let mut requested = None;
+    let mut requested: Option<String> = None;
     loop {
         moves.expire(&mut db, &logs);
         let peers = strings(
@@ -271,7 +273,7 @@ fn background(
             for mut row in peers {
                 let id = row.remove(0);
                 if let Some((worker, _)) = workers.get(&id) {
-                    if requested.as_ref() == Some(&id) {
+                    if requested.as_deref().is_some_and(|peer| peer.is_empty() || peer == id) {
                         let _ = worker.try_send(());
                     }
                     continue;
@@ -428,30 +430,52 @@ fn state_peer(
     }
 }
 impl Replication {
-    /// Go's stateCaughtUp(false), for background owners acting on replicated rows: state was pulled
-    /// from an enrolled peer since the start or last wake, nothing is enrolled, or 3 minutes passed.
-    pub(in crate::gateway) fn caught_up(&self) -> impl FnMut(&mut Handle) -> bool + Send + 'static {
+    /// Go's stateCaughtUp: a fresh pull from Main when requested, no peers, or the catch-up limit.
+    pub(in crate::gateway) fn caught_up(
+        &self,
+        prefer_main: bool,
+    ) -> impl Fn(&mut Handle) -> bool + Send + Sync + 'static {
         const LIMIT: chrono::TimeDelta = chrono::TimeDelta::minutes(3);
         // More than this between two looks means the machine slept: wait for a fresh pull.
         const WAKE_GAP: chrono::TimeDelta = chrono::TimeDelta::seconds(90);
         let contacts = self.contacts.clone();
+        let wake = self.wake.clone();
         let clock = || chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now());
-        let (mut since, mut last) = (clock(), clock());
+        let started_at = self.started_at.unwrap_or_else(clock);
+        let times = Mutex::new((started_at, started_at));
         move |db| {
             let now = clock();
-            if now - last > WAKE_GAP {
-                since = now;
-            }
-            last = now;
+            let since = {
+                let mut times = times.lock().unwrap();
+                if now - times.1 > WAKE_GAP {
+                    times.0 = now;
+                    if let Some(wake) = &wake {
+                        let _ = wake.try_send(String::new());
+                    }
+                }
+                times.1 = now;
+                times.0
+            };
             if now - since >= LIMIT {
                 return true;
             }
             let Ok(peers) = strings(db, "SELECT node_id FROM registry_peers WHERE removed=0 AND mesh=1", &[], 1) else {
                 return false;
             };
+            if peers.is_empty() {
+                return true;
+            }
+            let main = if prefer_main {
+                strings(db, "SELECT coalesce((SELECT nullif(value,node_id) FROM mesh_settings WHERE key='main_node'),'') FROM local_node WHERE id=1", &[], 1)
+                    .ok().and_then(|mut rows| rows.pop()).and_then(|mut row| row.pop())
+            } else {
+                Some(String::new())
+            };
+            let Some(main) = main else { return false };
             let view = contacts.lock().unwrap();
-            peers.is_empty()
-                || peers.iter().any(|row| {
+            peers.iter()
+                .filter(|row| main.is_empty() || row[0] == main)
+                .any(|row| {
                     view.get(&row[0])
                         .and_then(|contact| contact.get("last_sync"))
                         .and_then(Value::as_str)
@@ -599,7 +623,7 @@ pub(super) fn peers(g: &mut Gateway, req: &mut Request, call: &Call) -> Result<R
         Ok(json_response(json!({"enrolled":true}).to_string()))
     }
 }
-pub(super) fn events(g: &mut Gateway, request: Request, call: &Call) {
+pub(super) fn events(g: &mut Gateway, mut request: Request, call: &Call) {
     let id = match peer(g.db, call) {
         Ok(id) => id.to_owned(),
         Err(e) => return call.finish(request, Err(e)),
@@ -615,6 +639,11 @@ pub(super) fn events(g: &mut Gateway, request: Request, call: &Call) {
             return;
         };
         use std::io::Write;
+        let (disconnected, connection) = std::sync::mpsc::channel();
+        let notify = disconnected.clone();
+        let _disconnect = http::watch_disconnect(&mut request, &logs, move || {
+            let _ = notify.send(());
+        });
         let reply = add(
             Response::from_data(Vec::new()).with_chunked_threshold(0),
             "Content-Type",
@@ -657,7 +686,9 @@ pub(super) fn events(g: &mut Gateway, request: Request, call: &Call) {
                 trace.response_bytes += frame.len() as u64;
                 sent = Instant::now();
             }
-            std::thread::sleep(Duration::from_secs(1));
+            if connection.recv_timeout(Duration::from_secs(1)).is_ok() {
+                return;
+            }
         }
         let _ = out.write_all(b"0\r\n\r\n");
     });

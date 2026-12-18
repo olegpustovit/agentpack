@@ -188,10 +188,10 @@ fn actor_json(db: &mut Handle, call: &Call) -> Result<(Value, lifecycle::LocalAc
     ))
 }
 
-fn actor_text(actor: &Value) -> String {
-    // Value objects sort their keys; write session.Actor's own order.
+// Value objects sort their keys; write session.Actor's own order.
+fn ordered_actor(actor: &Value) -> Actor {
     let field = |k: &str| actor[k].as_str().unwrap_or_default().to_owned();
-    serde_json::to_string(&Actor {
+    Actor {
         kind: field("kind"),
         account: actor["account"] == true,
         incarnation: field("incarnation"),
@@ -199,12 +199,11 @@ fn actor_text(actor: &Value) -> String {
         node: field("node"),
         stable_node_id: field("stable_node_id"),
         agent: field("agent"),
-    })
-    .unwrap_or_default()
+    }
 }
 
 pub(in crate::gateway) fn start(g: &mut Gateway, mut request: Request, call: &Call) {
-    let result = (|| -> Result<Option<(String, Launch)>, Failure> {
+    let input = (|| {
         let mut input = read_input_limit::<Option<Input>>(&mut request, BODY)?.unwrap_or_default();
         input.name = normalize_name(&input.name)?;
         if !input.model.is_empty() || !input.effort.is_empty() || input.config.is_some() {
@@ -213,13 +212,28 @@ pub(in crate::gateway) fn start(g: &mut Gateway, mut request: Request, call: &Ca
             }
         }
         check_images(&input)?;
-        if call.arg("retry_start").is_some() {
+        if call
+            .arg("retry_start")
+            .is_some_and(|trace| !trace.is_empty())
+        {
             // shortcut: retrying a failed workspace preparation needs Rust worktree and clone preparation.
             return Err(START_CLAIMED);
         }
+        Ok(input)
+    })();
+    let mut input = match input {
+        Ok(input) => input,
+        Err(failure) => return call.finish(request, Err(failure)),
+    };
+    if input.transport == "shell" {
+        return shell::start(g, request, call, input);
+    }
+    if input.transport == "terminal" || (input.transport.is_empty() && input.id.is_empty()) {
+        return terminal::start(g, request, call, input);
+    }
+    let result = (|| {
         if input.transport != "acp" {
-            // shortcut: shell and terminal starts arrive with the Rust terminal launcher.
-            return Err((400, "only chats can start on the Rust gateway yet"));
+            return Err((400, "invalid chat ID"));
         }
         if input.id.is_empty() {
             input.id = format!("session-{}", random_hex(16)?);
@@ -230,11 +244,16 @@ pub(in crate::gateway) fn start(g: &mut Gateway, mut request: Request, call: &Ca
         Ok(None) => {}
         Ok(Some((reply, launch))) => {
             launch.spawn(g);
-            return call.finish(request, Ok(json_response(reply)));
+            call.finish(request, Ok(json_response(reply)));
         }
-        Err(failure) => return call.finish(request, Err(failure)),
+        Err(failure) => call.finish(request, Err(failure)),
     }
 }
+
+#[path = "shell.rs"]
+mod shell;
+#[path = "terminal.rs"]
+mod terminal;
 
 pub(in crate::gateway) fn random_hex(bytes: usize) -> Result<String, Failure> {
     let mut buf = vec![0; bytes];
@@ -242,7 +261,7 @@ pub(in crate::gateway) fn random_hex(bytes: usize) -> Result<String, Failure> {
     Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-fn read_claim(db: &mut Handle, id: &str, fingerprint: &[u8]) -> Result<Option<String>, Failure> {
+fn claim_exists(db: &mut Handle, id: &str, fingerprint: &[u8]) -> Result<bool, Failure> {
     let mut existing = None;
     bound_rows(
         db,
@@ -257,10 +276,34 @@ fn read_claim(db: &mut Handle, id: &str, fingerprint: &[u8]) -> Result<Option<St
     )
     .map_err(|_| UNAVAILABLE)?;
     let Some(existing) = existing else {
-        return Ok(None);
+        return Ok(false);
     };
     if existing.len() < 32 || existing[..32] != *fingerprint {
         return Err(START_CLAIMED);
+    }
+    Ok(true)
+}
+
+fn insert_claim(
+    db: &mut Handle,
+    id: &str,
+    fingerprint: &[u8],
+    plan: &[u8],
+) -> Result<bool, Failure> {
+    let id = text_param(id);
+    let fingerprint = [&[4][..], fingerprint, plan].concat();
+    let mut inserted = false;
+    bound_rows(db, DB_PREPARE, b"INSERT INTO session_start_requests (session_id, fingerprint) SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM sessions WHERE id=?) ON CONFLICT(session_id) DO NOTHING RETURNING session_id", &[&id, &fingerprint, &id], 1, |row| {
+        db_string(row)?;
+        inserted = true;
+        Ok(())
+    }).map_err(|_| UNAVAILABLE)?;
+    Ok(inserted)
+}
+
+fn read_claim(db: &mut Handle, id: &str, fingerprint: &[u8]) -> Result<Option<String>, Failure> {
+    if !claim_exists(db, id, fingerprint)? {
+        return Ok(None);
     }
     let row = saved_sessions::lookup(db, id, false, "")?.ok_or((404, "session not found"))?;
     // A replay answers the stored row, as session.StoredSession reads it.
@@ -321,6 +364,68 @@ pub(super) fn claim_fork(
     Ok((reply, launch.worker.then_some(launch)))
 }
 
+fn validate_git_identity(
+    db: &mut Handle,
+    account: &lifecycle::LocalAccount,
+    identity: Option<&str>,
+) -> Result<(), Failure> {
+    if let Some(identity) = identity.filter(|s| !s.is_empty()) {
+        if account.email.is_empty() {
+            return Err((
+                400,
+                "an enabled account is required to select a git identity",
+            ));
+        }
+        let known = integer_query(
+            db,
+            b"SELECT 1 FROM git_identities WHERE id=? AND account=? AND deleted=0",
+            &[&text_param(identity), &text_param(&account.incarnation)],
+        );
+        if known != Ok(Some(1)) {
+            return Err((400, "git identity unavailable for this account"));
+        }
+    }
+    Ok(())
+}
+
+struct Workspace {
+    folder_id: String,
+    worktree_of: String,
+    definition_root: String,
+}
+
+fn workspace(
+    g: &mut Gateway,
+    call: &Call,
+    directory: &str,
+    mut definition_root: String,
+) -> Result<Workspace, Failure> {
+    let roots = worktrees::trusted_workspaces(g.db, g.archive.home);
+    let mut worktree_of = String::new();
+    let in_worktree = roots
+        .iter()
+        .find(|f| worktrees::git::inside_worktrees(f, directory))
+        .and_then(|folder| worktrees::git::worktree_main(folder, directory).ok());
+    match in_worktree {
+        Some(worktrees::git::LinkedWorktree { main, .. })
+            if startable_directory(g, call, &main) =>
+        {
+            if definition_root.is_empty() {
+                definition_root = worktrees::definition_root_for(g.db, &main);
+            }
+            worktree_of = main;
+        }
+        _ if startable_directory(g, call, directory) => {}
+        _ => return Err(UNKNOWN_FOLDER),
+    }
+    let folder_id = presence::folder_id(Path::new(directory)).map_err(|_| UNKNOWN_FOLDER)?;
+    Ok(Workspace {
+        folder_id,
+        worktree_of,
+        definition_root,
+    })
+}
+
 fn claim_chat(
     g: &mut Gateway,
     call: &Call,
@@ -347,22 +452,7 @@ fn claim_chat(
     if let Some(existing) = read_claim(g.db, &input.id, &fingerprint)? {
         return Ok(Some((existing, Launch::none())));
     }
-    if let Some(identity) = input.git_identity.as_deref().filter(|s| !s.is_empty()) {
-        if account.email.is_empty() {
-            return Err((
-                400,
-                "an enabled account is required to select a git identity",
-            ));
-        }
-        let known = integer_query(
-            g.db,
-            b"SELECT 1 FROM git_identities WHERE id=? AND account=? AND deleted=0",
-            &[&text_param(identity), &text_param(&account.incarnation)],
-        );
-        if known != Ok(Some(1)) {
-            return Err((400, "git identity unavailable for this account"));
-        }
-    }
+    validate_git_identity(g.db, &account, input.git_identity.as_deref())?;
     if input.github.is_some()
         || !input.packages.is_empty()
         || !input.mcp_servers.is_empty()
@@ -397,24 +487,16 @@ fn claim_chat(
     };
     authorize_resume(g.db, &actor, &input.harness, source, &directory)?;
     let home = g.archive.home.to_owned();
-    let roots = worktrees::trusted_workspaces(g.db, &home);
-    let mut worktree_of = String::new();
-    let mut definition_root = fork.map(|f| f.definition_root.clone()).unwrap_or_default();
-    let in_worktree = roots
-        .iter()
-        .find(|f| worktrees::git::inside_worktrees(f, &directory))
-        .and_then(|folder| worktrees::git::worktree_main(folder, &directory).ok());
-    match in_worktree {
-        Some((main, _)) if startable_directory(g, call, &main) => {
-            if definition_root.is_empty() {
-                definition_root = worktrees::definition_root_for(g.db, &main);
-            }
-            worktree_of = main;
-        }
-        _ if startable_directory(g, call, &directory) => {}
-        _ => return Err(UNKNOWN_FOLDER),
-    }
-    let folder_id = presence::folder_id(Path::new(&directory)).map_err(|_| UNAVAILABLE)?;
+    let Workspace {
+        folder_id,
+        worktree_of,
+        definition_root,
+    } = workspace(
+        g,
+        call,
+        &directory,
+        fork.map(|f| f.definition_root.clone()).unwrap_or_default(),
+    )?;
     let now = now_nanos();
     let email = account.email.to_lowercase();
     let first_text = input.first_message.trim().to_owned();
@@ -463,13 +545,7 @@ fn claim_chat(
         serde_json::to_vec(&serde_json::json!({"directory": input.directory, "harness": "", "mode": "", "fork": fork_session})).map_err(|_| UNAVAILABLE)?
     };
     let inserted = transaction(g.db, true, |db| {
-        let mut changed = None;
-        bound_rows(db, DB_PREPARE, b"INSERT INTO session_start_requests (session_id, fingerprint) SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM sessions WHERE id=?) ON CONFLICT(session_id) DO NOTHING RETURNING session_id", &[&text_param(&id), &[&[4][..], &fingerprint, &plan].concat(), &text_param(&id)], 1, |row| {
-            changed = Some(db_string(row)?);
-            Ok(())
-        })
-        .map_err(|_| UNAVAILABLE)?;
-        if changed.is_none() {
+        if !insert_claim(db, &id, &fingerprint, &plan)? {
             return Ok(false);
         }
         let state =
@@ -489,7 +565,7 @@ fn claim_chat(
                 &text_param(&agent_session),
                 &text_param(&state),
                 &integer(now),
-                &text_param(&actor_text(&actor)),
+                &text_param(&serde_json::to_string(&ordered_actor(&actor)).map_err(|_| UNAVAILABLE)?),
                 &text_param(&worktree_of),
                 &text_param(&email),
                 &text_param(&input.parent_id),
@@ -814,54 +890,102 @@ impl Launch {
 
 // network.StartWorker for a chat: session-worker reads its launch on stdin and announces itself on stdout.
 fn start_worker(home: &Path, row: &SessionRow, fork: Option<&str>) -> Result<(), String> {
+    let info = serde_json::to_value(row).map_err(|e| e.to_string())?;
+    if launch_harness(home, &info, fork)? != row.id {
+        return Err("worker did not use its claimed session ID".into());
+    }
+    Ok(())
+}
+
+fn launch_harness(home: &Path, info: &Value, fork: Option<&str>) -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let definition = if row.definition_root.is_empty() {
-        &row.directory
-    } else {
-        &row.definition_root
-    };
-    let mut arguments = vec!["--workspace".to_owned(), row.directory.clone()];
-    if !row.definition_root.is_empty() {
-        arguments.extend(["--definition-root".to_owned(), row.definition_root.clone()]);
+    let field = |key: &str| info[key].as_str().unwrap_or_default();
+    let mut arguments = vec!["--workspace".to_owned(), field("directory").to_owned()];
+    for (flag, value) in [
+        ("--definition-root", field("definition_root")),
+        ("--mode", field("mode")),
+    ] {
+        if !value.is_empty() {
+            arguments.extend([flag.to_owned(), value.to_owned()]);
+        }
     }
-    if !row.mode.is_empty() {
-        arguments.extend(["--mode".to_owned(), row.mode.clone()]);
-    }
-    arguments.push(row.harness.clone());
-    let _ = definition;
+    arguments.push(field("harness").to_owned());
     let mut environment: Vec<String> = std::env::vars().map(|(k, v)| format!("{k}={v}")).collect();
     environment.push("AGENTPACK_SESSION_WORKER=1".into());
     let launch = serde_json::json!({
-        "transport": "acp",
-        // Only Claude stages at session start (ACPStageAtSession); fixture agents never stage.
-        "stage_in_worker": row.harness == "claude" && std::env::var_os("AGENTPACK_TEST_ACP").is_none(),
+        "transport": field("transport"),
+        // Only Claude stages at ACP session start. Fixture agents never stage.
+        "stage_in_worker": field("transport") == "acp" && field("harness") == "claude"
+            && std::env::var_os("AGENTPACK_TEST_ACP").is_none(),
         "fork_session_id": fork.unwrap_or_default(),
         "program": exe,
         "arguments": arguments,
-        "directory": row.directory,
+        "directory": field("directory"),
         "environment": environment,
         "rows": 24,
         "columns": 80,
-        "session": row,
+        "session": info,
     });
+    spawn_worker(home, &exe, launch)
+}
+
+fn interactive_start_slot(g: &mut Gateway) -> Result<worker_conversation::DispatchSlot, Failure> {
+    worker_conversation::DispatchSlot::take(&g.sessions.interactive_starts, 8)
+        .ok_or((503, "too many sessions are starting"))
+}
+
+fn respond_after_launch(
+    g: &mut Gateway,
+    request: Request,
+    slot: worker_conversation::DispatchSlot,
+    launch: impl FnOnce(&Path) -> Result<(String, String), Failure> + Send + 'static,
+) {
+    let home = g.archive.home.to_owned();
+    let trace = Arc::clone(&g.logs.hook.current.borrow());
+    // A worker can request its account's environment from this gateway during startup.
+    let spawned = std::thread::Builder::new()
+        .name("start-interactive".into())
+        .spawn(move || {
+            let _slot = slot;
+            let reply = match launch(&home) {
+                Ok((id, body)) => {
+                    trace.lock().unwrap().session_id = id;
+                    json_response(body)
+                }
+                Err((status, message)) => {
+                    trace.lock().unwrap().fail(message);
+                    error(status, message)
+                }
+            };
+            http::respond(request, reply);
+        });
+    if spawned.is_err() {
+        g.logs.hook.fail_msg("could not start interactive worker");
+    }
+}
+
+fn spawn_worker(home: &Path, exe: &Path, launch: Value) -> Result<String, String> {
     let root = lifecycle::private_network(home).map_err(|e| e.to_string())?;
     let log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(root.join("workers.log"))
         .map_err(|e| e.to_string())?;
-    let mut cmd = Command::new(&exe);
+    let mut cmd = Command::new(exe);
     cmd.arg("session-worker")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(log);
     crate::platform::detach(&mut cmd);
+    let body = serde_json::to_vec(&launch).map_err(|e| e.to_string())?;
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     let mut input = child.stdin.take().ok_or("worker stdin")?;
     let output = child.stdout.take().ok_or("worker stdout")?;
-    input
-        .write_all(&serde_json::to_vec(&launch).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    if let Err(e) = input.write_all(&body) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(e.to_string());
+    }
     drop(input);
     let (send, receive) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
@@ -871,6 +995,7 @@ fn start_worker(home: &Path, row: &SessionRow, fork: Option<&str>) -> Result<(),
     });
     let announced = receive.recv_timeout(STARTUP).map_err(|_| {
         let _ = child.kill();
+        let _ = child.wait();
         "worker startup timed out".to_owned()
     })?;
     std::thread::spawn(move || {
@@ -880,6 +1005,6 @@ fn start_worker(home: &Path, row: &SessionRow, fork: Option<&str>) -> Result<(),
         return Err(serde_json::from_str::<String>(message).unwrap_or_else(|_| message.to_owned()));
     }
     WorkerRecord::load(home, &announced)
-        .map(drop)
+        .map(|_| announced)
         .map_err(|_| "worker did not start".to_owned())
 }

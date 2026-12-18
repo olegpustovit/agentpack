@@ -177,6 +177,9 @@ pub struct ServerConfig {
 
     /// If `Some`, then the server will use SSL to encode the communications.
     pub ssl: Option<SslConfig>,
+
+    /// Requests needing a raw TCP socket to watch for streaming disconnects.
+    pub stream_socket: Option<fn(&Method, &str) -> bool>,
 }
 
 /// Configuration of the server for SSL.
@@ -198,6 +201,19 @@ impl Server {
         Server::new(ServerConfig {
             addr: ConfigListenAddr::from_socket_addrs(addr)?,
             ssl: None,
+            stream_socket: None,
+        })
+    }
+
+    /// A plain HTTP server with socket capture for the selected streaming requests.
+    pub fn http_with_streams<A: ToSocketAddrs>(
+        addr: A,
+        stream_socket: fn(&Method, &str) -> bool,
+    ) -> Result<Server, Box<dyn Error + Send + Sync + 'static>> {
+        Server::new(ServerConfig {
+            addr: ConfigListenAddr::from_socket_addrs(addr)?,
+            ssl: None,
+            stream_socket: Some(stream_socket),
         })
     }
 
@@ -214,6 +230,7 @@ impl Server {
         Server::new(ServerConfig {
             addr: ConfigListenAddr::from_socket_addrs(addr)?,
             ssl: Some(config),
+            stream_socket: None,
         })
     }
 
@@ -226,13 +243,14 @@ impl Server {
         Server::new(ServerConfig {
             addr: ConfigListenAddr::unix_from_path(path),
             ssl: None,
+            stream_socket: None,
         })
     }
 
     /// Builds a new server that listens on the specified address.
     pub fn new(config: ServerConfig) -> Result<Server, Box<dyn Error + Send + Sync + 'static>> {
         let listener = config.addr.bind()?;
-        Self::from_listener(listener, config.ssl)
+        Self::listen(listener, config.ssl, config.stream_socket)
     }
 
     /// Builds a new server using the specified TCP listener.
@@ -243,7 +261,14 @@ impl Server {
         listener: L,
         ssl_config: Option<SslConfig>,
     ) -> Result<Server, Box<dyn Error + Send + Sync + 'static>> {
-        let listener = listener.into();
+        Self::listen(listener.into(), ssl_config, None)
+    }
+
+    fn listen(
+        listener: Listener,
+        ssl_config: Option<SslConfig>,
+        stream_socket: Option<fn(&Method, &str) -> bool>,
+    ) -> Result<Server, Box<dyn Error + Send + Sync + 'static>> {
         // building the "close" variable
         let close_trigger = Arc::new(AtomicBool::new(false));
 
@@ -311,7 +336,11 @@ impl Server {
                             Some(ref _ssl) => unreachable!(),
                         };
 
-                        Ok(ClientConnection::new(write_closable, read_closable))
+                        Ok(ClientConnection::new(
+                            write_closable,
+                            read_closable,
+                            stream_socket,
+                        ))
                     }
                     Err(e) => Err(e),
                 };
@@ -322,15 +351,14 @@ impl Server {
                         let mut client = Some(client);
                         tasks_pool.spawn(Box::new(move || {
                             if let Some(client) = client.take() {
-                                // Synchronization is needed for HTTPS requests to avoid a deadlock
-                                if client.secure() {
-                                    let (sender, receiver) = mpsc::channel();
-                                    for rq in client {
-                                        messages.push(rq.with_notify_sender(sender.clone()).into());
-                                        receiver.recv().unwrap();
-                                    }
-                                } else {
-                                    for rq in client {
+                                let secure = client.secure();
+                                for rq in client {
+                                    // Keep the read side open while a streaming response watches it.
+                                    if secure || rq.stream_socket {
+                                        let (sender, receiver) = mpsc::channel();
+                                        messages.push(rq.with_notify_sender(sender).into());
+                                        let _ = receiver.recv();
+                                    } else {
                                         messages.push(rq.into());
                                     }
                                 }

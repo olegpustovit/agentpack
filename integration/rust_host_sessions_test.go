@@ -58,13 +58,14 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 	type reply struct {
 		status     int
 		body, mime string
+		err        error
 	}
 	call := func(record network.NodeRecord, method, path, body, who, key string) reply {
 		t.Helper()
 		origin := "http://" + record.Address
 		r, err := http.NewRequestWithContext(t.Context(), method, origin+path, strings.NewReader(body))
 		if err != nil {
-			t.Fatal(err)
+			return reply{err: err}
 		}
 		r.Header.Set("Origin", origin)
 		if who != "" {
@@ -75,18 +76,29 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 		}
 		response, err := client.Do(r)
 		if err != nil {
-			t.Fatal(err)
+			return reply{err: err}
 		}
 		defer response.Body.Close()
 		data, err := io.ReadAll(response.Body)
 		if err != nil {
-			t.Fatal(err)
+			return reply{err: err}
 		}
-		return reply{response.StatusCode, string(data), response.Header.Get("Content-Type")}
+		return reply{status: response.StatusCode, body: string(data), mime: response.Header.Get("Content-Type")}
+	}
+	both := func(method, path, body, who, key string) (reply, reply) {
+		t.Helper()
+		want, got := parityReplies(
+			func() reply { return call(goRecord, method, path, body, who, key) },
+			func() reply { return call(rustRecord, method, path, body, who, key) },
+		)
+		if want.err != nil || got.err != nil {
+			t.Fatalf("%s %s: Go %v, Rust %v", method, path, want.err, got.err)
+		}
+		return want, got
 	}
 	compare := func(method, path, body, who, key string, status int) string {
 		t.Helper()
-		want, got := call(goRecord, method, path, body, who, key), call(rustRecord, method, path, body, who, key)
+		want, got := both(method, path, body, who, key)
 		if want.status != status || got != want {
 			t.Fatalf("%s %s %s: expected %d, Go %d %q, Rust %d %q", method, path, body, status, want.status, want.body, got.status, got.body)
 		}
@@ -166,7 +178,7 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 	}
 	same := func(path string, status int) string {
 		t.Helper()
-		want, got := call(goRecord, "GET", path, "", "owner", ""), call(rustRecord, "GET", path, "", "owner", "")
+		want, got := both("GET", path, "", "owner", "")
 		var wantJSON, gotJSON any
 		_ = json.Unmarshal([]byte(want.body), &wantJSON)
 		_ = json.Unmarshal([]byte(got.body), &gotJSON)
@@ -312,10 +324,16 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 		home string
 		db   *sql.DB
 	}{{goHome, goStore.DB}, {rustHome, rustStore.DB}}
-	for _, lane := range lanes {
-		seedLiveChat(t, lane.db, live)
-		startReplayWorker(t, lane.home, live)
+	startWorkers := func(id string) []func() {
+		t.Helper()
+		waits := make([]func(), 0, len(lanes))
+		for _, lane := range lanes {
+			seedLiveChat(t, lane.db, id)
+			waits = append(waits, startReplayWorker(t, lane.home, id))
+		}
+		return waits
 	}
+	stopped := startWorkers(live)
 	const stopKey = "fixture-stop-request-001"
 	endpoints := make(map[string][]byte, 2)
 	for _, home := range []string{goHome, rustHome} {
@@ -328,14 +346,12 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 	}
 	compare("POST", "/api/sessions/"+live+"/stop", "", "owner", stopKey, 200)
 	// Recreate the window after the listener closes and before worker.json is removed.
+	for _, wait := range stopped {
+		wait()
+	}
 	for path, data := range endpoints {
-		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-			if _, err := os.Stat(path); os.IsNotExist(err) {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("worker kept its endpoint at %s", path)
-			}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("worker kept its endpoint at %s: %v", path, err)
 		}
 		if err := os.WriteFile(path, data, 0600); err != nil {
 			t.Fatal(err)
@@ -350,29 +366,23 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 
 	// Closing a chat with a live worker stops it in the background.
 	const closing = "session-lifecycle-close"
-	for _, lane := range lanes {
-		seedLiveChat(t, lane.db, closing)
-		startReplayWorker(t, lane.home, closing)
-	}
+	stopped = startWorkers(closing)
 	compare("PATCH", "/api/sessions/"+closing, "{\"closed\":true}", "owner", "", 200)
-	for _, home := range []string{goHome, rustHome} {
-		waitWorkerGone(t, home, closing)
+	for _, wait := range stopped {
+		wait()
 	}
 
 	// Stop all agents skips the chats the caller cannot write.
 	const agent = "session-lifecycle-agents"
-	for _, lane := range lanes {
-		seedLiveChat(t, lane.db, agent)
-		startReplayWorker(t, lane.home, agent)
-	}
+	stopped = startWorkers(agent)
 	if body := compare("POST", "/api/node/stop-agents", "", "member", "", 200); body != "{\"skipped\":1,\"stopped\":true}\n" {
 		t.Fatalf("member stop-agents: %q", body)
 	}
 	if body := compare("POST", "/api/node/stop-agents", "", "owner", "", 200); body != "{\"skipped\":0,\"stopped\":true}\n" {
 		t.Fatalf("owner stop-agents: %q", body)
 	}
-	for _, home := range []string{goHome, rustHome} {
-		waitWorkerGone(t, home, agent)
+	for _, wait := range stopped {
+		wait()
 	}
 }
 
@@ -381,6 +391,10 @@ type recentFixture struct{ available string }
 func seedRecentFolders(t *testing.T, root, home string) recentFixture {
 	t.Helper()
 	store := openCrewThreadStore(t, home)
+	// The offline branch must not depend on retries in the Tailscale client.
+	if _, err := store.DB.Exec("INSERT INTO node_settings(node_id,key,value) VALUES('fixture-cancel-node','sharing','{\"enabled\":false}')"); err != nil {
+		t.Fatal(err)
+	}
 	available := filepath.Join(root, "projects", "app")
 	changed := filepath.Join(root, "projects", "changed")
 	for _, dir := range []string{available, changed} {

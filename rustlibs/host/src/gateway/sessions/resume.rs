@@ -182,7 +182,7 @@ fn known_worktree(db: &mut Handle, home: &Path, directory: &str) -> bool {
         .iter()
         .find(|folder| worktrees::git::inside_worktrees(folder, directory))
         .and_then(|folder| worktrees::git::worktree_main(folder, directory).ok())
-        .is_some_and(|(main, _)| known_directory(db, &main))
+        .is_some_and(|worktree| known_directory(db, &worktree.main))
 }
 
 // POST /api/sessions/{id}/harness hands the chat to another agent, which continues the transcript.

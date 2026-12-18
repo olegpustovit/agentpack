@@ -197,7 +197,8 @@ fn listen(sender: &Sender) -> Result<(), String> {
                 listener = None;
                 listener = Some((
                     address,
-                    Server::http(address).map_err(|_| (500, "cannot bind Tailscale listener"))?,
+                    Server::http_with_streams(address, routes::stream_socket)
+                        .map_err(|_| (500, "cannot bind Tailscale listener"))?,
                 ));
             }
             let me = status.me.clone();

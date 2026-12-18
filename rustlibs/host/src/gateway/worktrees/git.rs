@@ -119,6 +119,7 @@ pub(in crate::gateway) fn line(dir: &Path, args: &[&str]) -> Result<String, Stri
 pub(in crate::gateway) struct Worktree {
     pub path: String,
     pub branch: String,
+    pub head: String,
     pub bare: bool,
 }
 
@@ -131,6 +132,7 @@ pub(in crate::gateway) fn list(main: &Path) -> Result<Vec<Worktree>, String> {
             let mut entry = Worktree {
                 path: String::new(),
                 branch: String::new(),
+                head: String::new(),
                 bare: false,
             };
             for line in block.split('\0') {
@@ -138,6 +140,10 @@ pub(in crate::gateway) fn list(main: &Path) -> Result<Vec<Worktree>, String> {
                     entry.path = paths::clean(path);
                 } else if let Some(branch) = line.strip_prefix("branch ") {
                     entry.branch = branch.trim_start_matches("refs/heads/").to_owned();
+                } else if let Some(head) = line.strip_prefix("HEAD ") {
+                    if head.bytes().any(|b| b != b'0') {
+                        entry.head = head.to_owned();
+                    }
                 } else if line == "bare" {
                     entry.bare = true;
                 }
@@ -277,11 +283,17 @@ fn same_file(a: &str, b: &str) -> bool {
     }
 }
 
-// worktreeMain: the main folder a directory inside a trusted worktree belongs to, and the root.
+pub(in crate::gateway) struct LinkedWorktree {
+    pub main: String,
+    pub root: String,
+    pub main_head: String,
+}
+
+// worktreeMain: resolve the main folder and root of a trusted worktree.
 pub(in crate::gateway) fn worktree_main(
     folder: &str,
     dir: &str,
-) -> Result<(String, String), String> {
+) -> Result<LinkedWorktree, String> {
     const NOT: &str = "not a worktree of this project";
     if !inside_worktrees(folder, dir) || !available() {
         return Err(NOT.into());
@@ -308,7 +320,10 @@ pub(in crate::gateway) fn worktree_main(
         .map_err(|_| NOT)?
         .to_path_buf();
     let listed = list(Path::new(&top)).map_err(|_| NOT)?;
-    if listed.len() < 2 || !listed[1..].iter().any(|w| same_file(&w.path, &root)) {
+    let Some((main, linked)) = listed.split_first() else {
+        return Err(NOT.into());
+    };
+    if !linked.iter().any(|w| same_file(&w.path, &root)) {
         return Err(NOT.into());
     }
     // Hand the root back in dir's spelling, so it stays comparable with paths built from folder.
@@ -316,10 +331,11 @@ pub(in crate::gateway) fn worktree_main(
     for _ in rel.components() {
         spelled.pop();
     }
-    Ok((
-        paths::clean(&Path::new(&top).join(&rel).to_string_lossy()),
-        spelled.to_string_lossy().into_owned(),
-    ))
+    Ok(LinkedWorktree {
+        main: paths::clean(&Path::new(&top).join(&rel).to_string_lossy()),
+        root: spelled.to_string_lossy().into_owned(),
+        main_head: main.head.clone(),
+    })
 }
 
 // removeWorktree: without discard git refuses a tree with changes. An orphan whose repository
@@ -346,7 +362,7 @@ pub(in crate::gateway) fn remove(folder: &str, root: &str, discard: bool) -> Res
                 }
             })
         }
-        Ok((main, top)) => {
+        Ok(LinkedWorktree { main, root: top, .. }) => {
             let mut args = vec!["worktree", "remove"];
             if discard {
                 args.push("--force");

@@ -207,17 +207,30 @@ impl Launches {
             .is_ok_and(|value| value == Some(1))
     }
 
-    pub(super) fn follow(&self, db: &mut Handle, request: Request, home: &Path, id: String) {
+    pub(super) fn follow(
+        &self,
+        db: &mut Handle,
+        request: Request,
+        home: &Path,
+        id: String,
+        logs: Arc<crate::state::obs::runtime::Runtime>,
+    ) {
         let entry = &self.running[&id];
         let events = Arc::clone(&entry.events);
-        stream::respond(db, request, home, Some(id), events, &self.slots);
+        stream::respond(db, request, home, Some(id), events, &self.slots, logs);
     }
 
     pub(super) fn attach_events(&self, hub: events::Hub) {
         let _ = self.browser_events.hub.set(hub);
     }
 
-    pub(super) fn browser_events(&self, db: &mut Handle, request: Request, home: &Path) {
+    pub(super) fn browser_events(
+        &self,
+        db: &mut Handle,
+        request: Request,
+        home: &Path,
+        logs: Arc<crate::state::obs::runtime::Runtime>,
+    ) {
         stream::respond(
             db,
             request,
@@ -225,6 +238,7 @@ impl Launches {
             None,
             Arc::clone(&self.browser_events),
             &self.slots,
+            logs,
         );
     }
 

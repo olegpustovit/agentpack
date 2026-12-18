@@ -413,6 +413,7 @@ fn resolve_checkout(
     name: &str,
 ) -> Result<(PathBuf, bool), Failure> {
     use projects::checkout;
+    let origin = checkout::canonical_origin(home, origin.to_owned());
     let roots = worktrees::trusted_workspaces(db, home);
     let projects = Path::new(&roots[0]).join("projects");
     let node = mesh::node_id(db)?;
@@ -430,11 +431,9 @@ fn resolve_checkout(
         {
             return None;
         }
-        // shortcut: direct Git remotes are normalized here, repository rename and SSH host aliases
-        // need the shared origin resolver once WP10 provides it.
         let wait = deadline.checked_duration_since(Instant::now())?;
         let raw = worktrees::git::run(top, wait, &["config", "--get", "remote.origin.url"]).ok()?;
-        (checkout::normalize_origin(raw.trim()).as_deref() == Some(origin)).then(|| top.to_owned())
+        (checkout::origin_key(home, &raw).as_deref() == Some(origin.as_str())).then(|| top.to_owned())
     };
     for row in recent_launches(db, &node, None)? {
         if let Some(top) = matches(row.directory()) {
