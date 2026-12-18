@@ -413,7 +413,7 @@ fn prepare_target<T>(
         super::staging_profile(workspace, manifest.as_ref(), &lock, mode, supports_mcp)?;
     }
     let stamp = launch_state::cache_stamp(&cache, &lock.packages)?;
-    let authored = super::authored::Skills::read(&mut pm, workspace)?;
+    let authored = super::authored::Authored::read(&mut pm, workspace)?;
     let reservation = builder.reserve()?;
     let result = (|| {
         let root = &reservation.root;
@@ -422,13 +422,11 @@ fn prepare_target<T>(
         fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
         let (bundle, staged) = stage(&bundle, &builder.state, &mut pm, manifest.as_ref())?;
         let selected = super::ModeSelection(manifest.as_ref().and_then(|manifest| manifest.modes.get(mode)));
-        if target == "claude" && selected.all() {
-            if let Some(authored) = &authored {
-                authored.write(&bundle, false)?;
-            }
+        if selected.all() {
+            authored.write(target, &bundle, false)?;
         }
         write_inventory(&mut pm, &project.join(".agents"), root, [(target, bundle.as_path())])?;
-        super::authored::validate(authored.as_ref(), &mut pm, workspace)?;
+        authored.validate(&mut pm, workspace)?;
         if document(&project.join("pack.lock"))? != raw_lock
             || document(&project.join("agentpack.toml"))? != raw_manifest
             || launch_state::cache_stamp(&cache, &lock.packages)? != stamp

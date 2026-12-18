@@ -48,7 +48,16 @@ func (pipeline Pipeline) VerifyLibraryProjection(pkg lockfile.Package, visible m
 		}
 		seen[artifact.Target][artifact.SourceRelative] = !artifact.Omitted
 	}
-	for _, file := range plan.Files {
+	// A render can replace the same source's verbatim copy in a native layout.
+	type output struct {
+		target       harness.Target
+		source, path string
+	}
+	last := make(map[output]int)
+	for index, file := range plan.Files {
+		last[output{file.Target, file.SourceRelative, file.RelativePath}] = index
+	}
+	for index, file := range plan.Files {
 		expected, ok := visible[file.SourceRelative]
 		if !ok {
 			continue
@@ -57,7 +66,7 @@ func (pipeline Pipeline) VerifyLibraryProjection(pkg lockfile.Package, visible m
 			return fmt.Errorf("Library artifact would become visible in mode %s", pipeline.Mode.Name())
 		}
 		seen[file.Target][file.SourceRelative] = true
-		if !rebuilt {
+		if !rebuilt || last[output{file.Target, file.SourceRelative, file.RelativePath}] != index {
 			continue
 		}
 		destination := filepath.Join(rootByTarget[file.Target], filepath.FromSlash(file.RelativePath))

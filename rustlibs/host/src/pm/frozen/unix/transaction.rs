@@ -1,4 +1,4 @@
-use super::authored::FutureSkills;
+use super::authored::FutureAuthored;
 use super::generation::{Builder, Reservation};
 use super::{
     document, io_error, launch, provenance, publication, rejected, staging_pm, sync, Error,
@@ -182,7 +182,7 @@ impl Drop for PreparedMode {
 pub(crate) struct PreparedPublication {
     definition_root: PathBuf,
     workspace: PathBuf,
-    future: Option<FutureSkills>,
+    future: Option<FutureAuthored>,
     definition: Vec<PublicationFile>,
     modes: Vec<PreparedMode>,
 }
@@ -259,7 +259,7 @@ fn prepare(
             harnesses: None,
         };
         if publication.modes.is_empty() {
-            publication.future = FutureSkills::prepare(pm, &workspace, &candidate.root, authored)?;
+            publication.future = FutureAuthored::prepare(pm, &workspace, &candidate.root, authored)?;
         }
         let stage = ModeStage {
             definition: &definition,
@@ -275,7 +275,7 @@ fn prepare(
             publication
                 .future
                 .as_ref()
-                .map_or(workspace.as_path(), FutureSkills::workspace),
+                .map_or(workspace.as_path(), FutureAuthored::workspace),
             Some(proposed.manifest),
             proposed.lock,
         )?);

@@ -128,34 +128,64 @@ impl Record {
         manifest: &[u8],
     ) -> Result<(), Failure> {
         let manifest: Value = toml_edit::de::from_slice(manifest).map_err(|_| BLOCKED)?;
+        if self.returning {
+            return Ok(());
+        }
+        let named = self.files.iter().any(|file| is_named(&file.source));
+        let mut codex = named.then(|| crate::libraries::load_pinned("harness_codex")?.allocate())
+            .transpose().map_err(|_| BLOCKED)?;
+        let mut files = BTreeMap::new();
+        for (file, edit) in self.files.iter().zip(&self.worktree) {
+            if file.path != edit.path {
+                return Err(STALE);
+            }
+            files.insert(&file.path, (&file.source, &edit.bytes, file.mode));
+        }
+        if files.len() != self.files.len() {
+            return Err(STALE);
+        }
         for mode in candidate.modes() {
-            let all = manifest["modes"][&mode.mode]["base"]
-                .as_str()
-                .unwrap_or("all")
-                == "all";
-            for file in &self.files {
-                let expected = file.path.starts_with(".claude/") || all;
-                if !self.returning && expected != all {
+            let all = manifest["modes"][&mode.mode]["base"].as_str().unwrap_or("all") == "all";
+            for (checkout, (source, bytes, permissions)) in &files {
+                if checkout.starts_with(".claude/") && !all {
                     return Err(BLOCKED);
                 }
-                if !self.returning && all {
-                    for (_, root) in mode.roots() {
-                        let info = root
-                            .join(&file.source)
-                            .symlink_metadata()
-                            .map_err(|_| BLOCKED)?;
-                        if !info.is_file()
-                            || (pack::journal::mode(&root.join(&file.source), true)? & 0o111 != 0)
-                                != (file.mode & 0o111 != 0)
-                        {
-                            return Err(BLOCKED);
+                if !all {
+                    continue;
+                }
+                let path = Path::new(source);
+                let executable = permissions & 0o111 != 0;
+                for (target, root) in mode.roots() {
+                    if is_named(source) {
+                        let outputs = frozen::named::render(
+                            target, path, bytes, executable, true, codex.as_mut(),
+                        ).map_err(|_| BLOCKED)?;
+                        for output in outputs {
+                            verify_staged(root, &output.path, &output.bytes, output.executable)?;
                         }
+                    } else if path.file_name().is_some_and(|name| name == "SKILL.md") && path.components().count() == 3 {
+                        let rendered = frozen::render_skill(bytes).ok_or(BLOCKED)?;
+                        verify_staged(root, path, rendered.as_bytes(), false)?;
+                    } else {
+                        verify_staged(root, path, bytes, executable)?;
                     }
                 }
             }
         }
         Ok(())
     }
+}
+
+fn is_named(path: &str) -> bool {
+    path.starts_with("commands/") || path.starts_with("agents/")
+}
+
+fn verify_staged(root: &Path, path: &Path, bytes: &[u8], executable: bool) -> Result<(), Failure> {
+    let (actual, mode) = tree::read(root, path, bytes.len()).map_err(|_| BLOCKED)?;
+    if actual != bytes || mode != executable {
+        return Err(BLOCKED);
+    }
+    Ok(())
 }
 
 const LIMIT: u64 = 16 << 20;

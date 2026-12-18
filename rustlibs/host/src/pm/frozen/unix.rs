@@ -7,7 +7,7 @@ pub(crate) use generation::lease_published;
 pub(crate) use generation::lock_publication_reader;
 pub(super) mod launch;
 mod launch_state;
-mod plugin;
+pub(crate) mod plugin;
 pub(crate) mod provenance;
 mod publication;
 pub(crate) mod transaction;
@@ -297,9 +297,8 @@ fn render_packages(
                             }
                             plugin::Layout::Mode
                         }
-                        Output::LaunchOverlay(_, "cursor") => plugin::Layout::Cursor,
-                        Output::LaunchOverlay(_, _) => plugin::Layout::Skills,
-                        _ => plugin::Layout::Claude,
+                        Output::LaunchOverlay(_, target) => plugin::Layout::Target(target),
+                        _ => plugin::Layout::Target("claude"),
                     };
                     staged += plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, layout)?;
                     staged_plugins += 1;
@@ -370,10 +369,8 @@ pub(crate) fn check_artifact_providers<'a>(
     if lock.packages.is_empty() {
         return Ok(());
     }
-    let names = selection.into_iter()
-        .map(|id| id.strip_prefix("skill:").map(str::to_uppercase))
-        .collect::<Option<std::collections::BTreeSet<_>>>()
-        .ok_or("cannot check non-skill artifact providers")?;
+    let names = selection.into_iter().map(str::to_uppercase)
+        .collect::<std::collections::BTreeSet<_>>();
     check_pins(pm, &lock.packages).map_err(super::launch_error)?;
     let cache = home.join("cache");
     for entry in &lock.packages {
@@ -381,21 +378,29 @@ pub(crate) fn check_artifact_providers<'a>(
         let root = cache.join(&entry.cache_key);
         verify(pm, &root, &entry.content_hash)?;
         let found = if entry.kind == "skill" {
-            names.contains(&skill_folder(entry).map_err(super::launch_error)?.to_uppercase())
+            names.contains(&format!("skill:{}", skill_folder(entry).map_err(super::launch_error)?).to_uppercase())
         } else {
             list_files(pm, &root).map_err(super::launch_error)?.iter().any(|path| {
-                let mut parts = path.iter().map(|part| part.to_str().unwrap());
-                let root = parts.next();
-                let component = match root {
-                    Some(".agents" | ".claude" | ".cursor" | ".codex" | ".opencode" | ".grok" | ".agy" | ".omp") => parts.next(),
-                    other => other,
+                let relative = path.to_str().unwrap();
+                let (first, tail) = relative.split_once('/').unwrap_or((relative, ""));
+                let relative = match first {
+                    ".agents" | ".claude" | ".cursor" | ".opencode" | ".grok" | ".omp" => tail,
+                    _ => relative,
                 };
-                component == Some("skills") && parts.next().is_some_and(|name| names.contains(&name.to_uppercase()))
-                    && parts.next() == Some("SKILL.md") && parts.next().is_none()
+                let Some((component, tail)) = relative.split_once('/') else { return false; };
+                let id = match component {
+                    "skills" => tail.split_once('/').filter(|(_, file)| *file == "SKILL.md")
+                        .map(|(name, _)| format!("skill:{name}")),
+                    "commands" | "agents" if plugin::named_artifact(tail.rsplit('/').next().unwrap()) => {
+                        tail.rsplit_once('.').map(|(name, _)| format!("{}:{name}", component.trim_end_matches('s')))
+                    }
+                    _ => None,
+                };
+                id.is_some_and(|id| names.contains(&id.to_uppercase()))
             })
         };
         if found {
-            return Err("an installed package already provides the selected skill".into());
+            return Err("an installed package already provides the selected artifact".into());
         }
     }
     Ok(())
@@ -609,7 +614,7 @@ fn check_dot_agents(project: &Path) -> Result<(), Error> {
         }
         for entry in fs::read_dir(directory).map_err(|error| io_error(directory, error))? {
             let entry = entry.map_err(|error| io_error(directory, error))?;
-            if directory == &agents && entry.file_name() == "skills"
+            if directory == &agents && authored::component(&entry.file_name())
                 && entry.file_type().map_err(|error| io_error(&entry.path(), error))?.is_dir()
             {
                 continue;
@@ -946,28 +951,21 @@ fn prepare_local(pm: &mut Handle, root: &Path, package: &Package) -> Result<(), 
 
 fn stage_skill(snapshot: &Path, stage: &Path, entry: &Package) -> Result<(), Error> {
     let skill = snapshot.join("SKILL.md");
-    render_markdown_file(&skill, &skill, &entry.module, MarkdownKind::Skill)?;
+    render_markdown_file(&skill, &skill, &entry.module)?;
     fs::set_permissions(snapshot, fs::Permissions::from_mode(0o755))
         .map_err(|error| io_error(snapshot, error))?;
     let target = stage.join("skills").join(skill_folder(entry)?);
     stage_member(snapshot, &target)
 }
 
-enum MarkdownKind {
-    Skill,
-    Command,
-    Agent,
-}
-
 fn render_markdown_file(
     source: &Path,
     target: &Path,
     module: &str,
-    kind: MarkdownKind,
 ) -> Result<(), Error> {
     let data = required_document(source)?;
     let filename = source.file_name().unwrap().to_str().unwrap();
-    let rendered = render_markdown(&data, kind, filename)
+    let rendered = render_skill(&data)
         .ok_or_else(|| unsupported(format!("frontmatter in {filename} for {module}")))?;
     write_rendered(target, rendered)
 }
@@ -992,7 +990,7 @@ fn stage_member(source: &Path, target: &Path) -> Result<(), Error> {
 }
 
 // shortcut: render two plain scalar fields, defer richer frontmatter until the YAML renderer moves.
-fn render_markdown(bytes: &[u8], kind: MarkdownKind, filename: &str) -> Option<String> {
+pub(crate) fn render_skill(bytes: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(bytes).ok()?.strip_prefix("---\n")?;
     let (header, body) = text.split_once("\n---\n")?;
     let (name, description) = match header.split_once('\n') {
@@ -1003,10 +1001,6 @@ fn render_markdown(bytes: &[u8], kind: MarkdownKind, filename: &str) -> Option<S
         Some((first, second)) => (
             second.strip_prefix("name: ")?,
             first.strip_prefix("description: ")?,
-        ),
-        None if matches!(kind, MarkdownKind::Command | MarkdownKind::Agent) => (
-            filename.rsplit_once('.')?.0,
-            header.strip_prefix("description: ")?,
         ),
         None => return None,
     };
@@ -1019,13 +1013,7 @@ fn render_markdown(bytes: &[u8], kind: MarkdownKind, filename: &str) -> Option<S
     } else {
         "\n"
     };
-    let fields = match kind {
-        MarkdownKind::Skill | MarkdownKind::Agent => {
-            format!("name: {name}\ndescription: {description}")
-        }
-        MarkdownKind::Command => format!("description: {description}\nname: {name}"),
-    };
-    Some(format!("---\n{fields}\n---\n\n{body}{newline}"))
+    Some(format!("---\nname: {name}\ndescription: {description}\n---\n\n{body}{newline}"))
 }
 
 fn plain_scalar(value: &str) -> bool {

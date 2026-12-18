@@ -136,7 +136,7 @@ pub(super) fn stage_mode(
     manifest: Option<&[u8]>,
     lock: &[u8],
 ) -> Result<StagedHarnesses, Error> {
-    let authored = super::authored::Skills::read(pm, authored_workspace)?;
+    let authored = super::authored::Authored::read(pm, authored_workspace)?;
     let scratch =
         tempfile::tempdir_in(stage.root).map_err(|error| super::io_error(stage.root, error))?;
     let overlay = scratch.path().join("skills-overlay");
@@ -164,16 +164,16 @@ pub(super) fn stage_mode(
         crate::cli::definition::mcp::manifest_entries(&mut servers, mcp);
     }
     let mcp = crate::launch::mcp::bindings::apply(stage.agentpack, stage.state, servers, project_mcp)?;
-    let harnesses = stage.write(pm, &overlay, mcp.as_ref(), |root, companions| {
+    let named = super::list_files(pm, &overlay)?.into_iter()
+        .filter(|path| path.starts_with("commands") || path.starts_with("agents"))
+        .collect::<Vec<_>>();
+    let harnesses = stage.write(pm, &overlay, mcp.as_ref(), &named, |root, companions| {
         super::claude::write_companions(root, Some(companions)).map_err(super::super::launch_error)
     })?;
     drop(scratch);
-    if let Some(authored) = &authored {
-        if selected.all() {
-            let (_, claude) = harnesses.roots.iter()
-                .find(|(target, _)| *target == "claude")
-                .unwrap();
-            authored.write(claude, authored_workspace != stage.workspace)?;
+    if selected.all() {
+        for (target, root) in &harnesses.roots {
+            authored.write(target, root, authored_workspace != stage.workspace)?;
         }
     }
     let project_agents = if stage.definition == stage.workspace {
@@ -190,7 +190,7 @@ pub(super) fn stage_mode(
             .iter()
             .map(|(target, path)| (*target, path.as_path())),
     )?;
-    super::authored::validate(authored.as_ref(), pm, authored_workspace)?;
+    authored.validate(pm, authored_workspace)?;
     Ok(harnesses)
 }
 

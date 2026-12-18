@@ -1986,6 +1986,13 @@ func TestRustLibraryGoParity(t *testing.T) {
 			companion = lockfile.Package{Module: "companion", Kind: lockfile.PackageSkill, Owner: "path", Repo: "companion",
 				URL: cache.FileURL(provider), Commit: commit, CacheKey: key, ContentHash: content}
 		}
+		var projected [2]map[string]string
+		var returned [2]map[string]string
+		t.Cleanup(func() {
+			if projected[0] != nil && projected[1] != nil && (!reflect.DeepEqual(projected[0], projected[1]) || !reflect.DeepEqual(returned[0], returned[1])) {
+				t.Errorf("Go and Rust command/agent stages differ\nextract Go: %v\nextract Rust: %v\nput-back Go: %v\nput-back Rust: %v", projected[0], projected[1], returned[0], returned[1])
+			}
+		})
 		for i, tc := range []struct {
 			name, base string
 			store      *registry.Store
@@ -1995,14 +2002,21 @@ func TestRustLibraryGoParity(t *testing.T) {
 				checkout := filepath.Join(root, "move-"+tc.name)
 				const skill = ".agents/skills/build/SKILL.md"
 				const script = ".agents/skills/build/bin/run.sh"
+				const command = ".agents/commands/team/review-fixture.md"
+				const agent = ".agents/agents/team/check-fixture.md"
+				const commandText = "---\nname: review-fixture\ndescription: Review the fixture\n---\n\nReview it carefully\n"
+				const agentText = "---\nname: check-fixture\ndescription: Check the fixture\n---\n\nCheck it carefully\n"
 				const skillText = "---\nname: build\ndescription: Build the fixture\n---\n\n[helper](bin/run.sh)\n"
 				if err := os.MkdirAll(filepath.Dir(filepath.Join(checkout, script)), 0700); err != nil {
 					t.Fatal(err)
 				}
-				for path, data := range map[string]string{skill: skillText, script: "#!/bin/sh\n", "unrelated": "original", "agentpack.toml": "name = 'move-fixture'\n[modes.review]\nbase = 'all'\n"} {
+				for path, data := range map[string]string{skill: skillText, command: commandText, agent: agentText, script: "#!/bin/sh\n", "unrelated": "original", "agentpack.toml": "name = 'move-fixture'\n[modes.review]\nbase = 'all'\n"} {
 					mode := os.FileMode(0600)
 					if path == script {
 						mode = 0755
+					}
+					if err := os.MkdirAll(filepath.Dir(filepath.Join(checkout, path)), 0700); err != nil {
+						t.Fatal(err)
 					}
 					if err := os.WriteFile(filepath.Join(checkout, path), []byte(data), mode); err != nil {
 						t.Fatal(err)
@@ -2047,7 +2061,7 @@ func TestRustLibraryGoParity(t *testing.T) {
 					t.Fatalf("inventory: %+v", inventory)
 				}
 				items := inventory.body.(map[string]any)["items"].([]any)
-				if len(items) != 1 {
+				if len(items) != 3 {
 					t.Fatalf("inventory: %+v", inventory)
 				}
 				post := func(path string, body map[string]any) map[string]any {
@@ -2063,7 +2077,12 @@ func TestRustLibraryGoParity(t *testing.T) {
 					return res.body.(map[string]any)
 				}
 				op := fmt.Sprintf("%032x", i+20)
-				extract := map[string]any{"directory": checkout, "operation_id": op, "name": "extract-" + tc.name, "items": []map[string]any{{"id": "skill:build", "content_hash": items[0].(map[string]any)["content_hash"]}}}
+				selection := make([]map[string]any, 0, len(items))
+				for _, value := range items {
+					item := value.(map[string]any)
+					selection = append(selection, map[string]any{"id": item["id"], "content_hash": item["content_hash"]})
+				}
+				extract := map[string]any{"directory": checkout, "operation_id": op, "name": "extract-" + tc.name, "items": selection}
 				before.Packages[0].Repo = "build"
 				competing, err := before.SaveBytes(checkout)
 				if err != nil {
@@ -2087,12 +2106,51 @@ func TestRustLibraryGoParity(t *testing.T) {
 				if extracted["extracted"] != true || extracted["receipt"] != op || !reflect.DeepEqual(post("extract", extract), extracted) {
 					t.Fatalf("extract receipt or retry: %+v", extracted)
 				}
-				if _, err := os.Stat(filepath.Join(checkout, skill)); !errors.Is(err, os.ErrNotExist) {
-					t.Fatalf("source still present: %v", err)
+				for _, path := range []string{agent, command, skill, script} {
+					if _, err := os.Stat(filepath.Join(checkout, path)); !errors.Is(err, os.ErrNotExist) {
+						t.Fatalf("source %s still present: %v", path, err)
+					}
 				}
-				if git("diff", "--cached", "--name-status") != "D\t"+skill+"\nD\t"+script+"\nM\tunrelated\n" {
+				if git("diff", "--cached", "--name-status") != "D\t"+agent+"\nD\t"+command+"\nD\t"+skill+"\nD\t"+script+"\nM\tunrelated\n" {
 					t.Fatalf("unexpected index after extract: %q", git("diff", "--cached", "--name-status"))
 				}
+				inventories := func(want int) map[string]string {
+					t.Helper()
+					files := make(map[string]string)
+					for _, mode := range []string{"default", "review"} {
+						key := sha256.Sum256([]byte(checkout))
+						modes := filepath.Join(os.Getenv("AGENTPACK_STAGING_ROOT"), "projects", fmt.Sprintf("%x", key[:8]), "modes")
+						pointer, err := os.ReadFile(filepath.Join(modes, paths.ModePathComponent(mode)+".current"))
+						if err != nil {
+							t.Fatal(err)
+						}
+						data, err := os.ReadFile(filepath.Join(modes, strings.TrimSpace(string(pointer)), ".staged.json"))
+						if err != nil {
+							t.Fatal(err)
+						}
+						var inventory map[string]map[string]struct {
+							Digest  string
+							Project bool
+						}
+						if err := json.Unmarshal(data, &inventory); err != nil {
+							t.Fatal(err)
+						}
+						count := 0
+						for target, entries := range inventory {
+							for path, entry := range entries {
+								if strings.Contains(path, "review-fixture") || strings.Contains(path, "check-fixture") {
+									files[mode+"/"+target+"/"+path] = fmt.Sprintf("%s/%t", entry.Digest, entry.Project)
+									count++
+								}
+							}
+						}
+						if count != want {
+							t.Fatalf("%s staged %d command/agent files, want %d: %v", mode, count, want, files)
+						}
+					}
+					return files
+				}
+				projected[i] = inventories(20)
 				putBack := map[string]any{"directory": checkout, "operation_id": fmt.Sprintf("%032x", i+30), "receipt": op}
 				putBack["preview_digest"] = post("put-back", putBack)["preview_digest"]
 				restored := post("put-back", putBack)
@@ -2106,8 +2164,11 @@ func TestRustLibraryGoParity(t *testing.T) {
 				if err != nil || !reflect.DeepEqual(finalLock.Packages, []lockfile.Package{companion}) {
 					t.Fatalf("put-back changed the unrelated package pin: %v", err)
 				}
-				if data, err := os.ReadFile(filepath.Join(checkout, skill)); err != nil || string(data) != skillText {
-					t.Fatalf("restored skill: %q %v", data, err)
+				returned[i] = inventories(4)
+				for path, expected := range map[string]string{skill: skillText, command: commandText, agent: agentText} {
+					if data, err := os.ReadFile(filepath.Join(checkout, path)); err != nil || string(data) != expected {
+						t.Fatalf("restored %s: %q %v", path, data, err)
+					}
 				}
 				if info, err := os.Stat(filepath.Join(checkout, script)); err != nil || info.Mode().Perm() != 0755 {
 					t.Fatalf("restored executable: %v %v", info, err)

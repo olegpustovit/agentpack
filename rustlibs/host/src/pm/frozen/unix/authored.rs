@@ -6,7 +6,7 @@ use rustix::fs::{openat, Mode, CWD};
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
-    io,
+    io::{self, Read},
     os::unix::{
         fs::{MetadataExt, OpenOptionsExt},
         io::OwnedFd,
@@ -14,33 +14,89 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-const SKILLS: &str = ".agents/skills";
+const COMPONENTS: [&str; 3] = ["skills", "commands", "agents"];
 
-pub(super) struct Skills {
-    root: PathBuf,
-    directory: OwnedFd,
-    pub(super) files: Vec<PathBuf>,
-    stamp: String,
+pub(super) fn component(name: &std::ffi::OsStr) -> bool {
+    COMPONENTS.iter().any(|component| name == *component)
 }
 
-pub(super) fn validate(
-    skills: Option<&Skills>,
-    pm: &mut Handle,
-    workspace: &Path,
-) -> Result<(), Error> {
-    super::check_dot_agents(workspace)?;
-    match skills {
-        Some(skills) => skills.validate(pm),
-        None if super::exists(&workspace.join(SKILLS))? => {
-            Err(rejected("authored skills appeared during staging"))
+pub(super) struct Authored(Vec<(&'static str, Tree)>);
+
+impl Authored {
+    pub(super) fn read(pm: &mut Handle, workspace: &Path) -> Result<Self, Error> {
+        super::check_dot_agents(workspace)?;
+        let mut trees = Vec::new();
+        for component in COMPONENTS {
+            if let Some(tree) = Tree::read(pm, workspace.join(".agents").join(component))? {
+                trees.push((component, tree));
+            }
         }
-        None => Ok(()),
+        Ok(Self(trees))
+    }
+
+    pub(super) fn files(&self) -> impl Iterator<Item = (PathBuf, Result<File, Error>)> + '_ {
+        self.0.iter().flat_map(|(component, tree)| {
+            tree.files.iter().map(|relative| (Path::new(component).join(relative), tree.open(relative)))
+        })
+    }
+
+    pub(super) fn validate(&self, pm: &mut Handle, workspace: &Path) -> Result<(), Error> {
+        super::check_dot_agents(workspace)?;
+        for component in COMPONENTS {
+            match self.0.iter().find(|(name, _)| *name == component) {
+                Some((_, tree)) => tree.validate(pm)?,
+                None if super::exists(&workspace.join(".agents").join(component))? => {
+                    return Err(rejected("authored artifacts appeared during staging"));
+                }
+                None => {}
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn write(&self, target: &str, bundle: &Path, require_links: bool) -> Result<(), Error> {
+        if std::env::var_os("AGENTPACK_DOT_AGENTS").as_deref() == Some("0".as_ref()) {
+            return Ok(());
+        }
+        for (component, tree) in &self.0 {
+            if target == "claude" {
+                tree.link(&bundle.join(component), require_links)?;
+            } else if target == "codex" && *component != "skills" {
+                for relative in &tree.files {
+                    if !super::plugin::named_artifact(relative.file_name().unwrap().to_str().unwrap()) {
+                        continue;
+                    }
+                    let path = Path::new(component).join(relative);
+                    let source = tree.root.join(relative);
+                    let mut bytes = Vec::new();
+                    tree.open(relative)?.take(super::MAX_WIRE as u64 + 1).read_to_end(&mut bytes)
+                        .map_err(|error| io_error(&source, error))?;
+                    if bytes.len() > super::MAX_WIRE {
+                        return Err(rejected("authored artifact exceeds staging limit"));
+                    }
+                    for output in super::plugin::named::render(target, &path, &bytes, false, false, None)? {
+                        let destination = bundle.join(&output.path);
+                        if super::exists(&destination)? {
+                            fs::remove_file(&destination).map_err(|error| io_error(&destination, error))?;
+                        }
+                        super::plugin::named::write(bundle, output)?;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
 
-impl Skills {
-    pub(super) fn read(pm: &mut Handle, workspace: &Path) -> Result<Option<Self>, Error> {
-        let root = workspace.join(SKILLS);
+struct Tree {
+    root: PathBuf,
+    directory: OwnedFd,
+    files: Vec<PathBuf>,
+    stamp: String,
+}
+
+impl Tree {
+    fn read(pm: &mut Handle, root: PathBuf) -> Result<Option<Self>, Error> {
         let directory = match openat(CWD, &root, directory_flags(), Mode::empty()) {
             Ok(directory) => directory,
             Err(rustix::io::Errno::NOENT) => return Ok(None),
@@ -58,30 +114,26 @@ impl Skills {
         }))
     }
 
-    pub(super) fn open(&self, relative: &Path) -> Result<File, Error> {
+    fn open(&self, relative: &Path) -> Result<File, Error> {
         open_package_file(&self.directory, relative)
             .map_err(|error| io_error(&self.root.join(relative), error))
     }
 
-    pub(super) fn validate(&self, pm: &mut Handle) -> Result<(), Error> {
+    fn validate(&self, pm: &mut Handle) -> Result<(), Error> {
         if digest(pm, self.root.as_os_str().as_encoded_bytes())? != self.stamp {
-            return Err(rejected("authored skills changed during staging"));
+            return Err(rejected("authored artifacts changed during staging"));
         }
         Ok(())
     }
 
-    pub(super) fn write(&self, bundle: &Path, require_links: bool) -> Result<(), Error> {
-        if std::env::var_os("AGENTPACK_DOT_AGENTS").as_deref() == Some("0".as_ref()) {
-            return Ok(());
-        }
-        let staged = bundle.join("skills");
+    fn link(&self, staged: &Path, require_links: bool) -> Result<(), Error> {
         for relative in &self.files {
             let mut input = self.open(relative)?;
             let source = self.root.join(relative);
             let info = input.metadata().map_err(|error| io_error(&source, error))?;
             if !info.is_file() {
                 return Err(rejected(format!(
-                    "nonregular authored skill file {}",
+                    "nonregular authored artifact file {}",
                     source.display()
                 )));
             }
@@ -98,7 +150,7 @@ impl Skills {
                     if !linked.is_file() || (linked.dev(), linked.ino()) != (info.dev(), info.ino())
                     {
                         return Err(rejected(format!(
-                            "authored skill changed while linking {}",
+                            "authored artifact changed while linking {}",
                             source.display()
                         )));
                     }
@@ -122,39 +174,35 @@ impl Skills {
 
 #[derive(Default, PartialEq, Eq)]
 struct Identity {
-    digest: Option<String>,
+    digests: BTreeMap<&'static str, String>,
     files: BTreeMap<PathBuf, (u64, u64)>,
 }
 
 impl Identity {
     fn read(pm: &mut Handle, workspace: &Path) -> Result<Self, Error> {
-        super::check_dot_agents(workspace)?;
-        let Some(skills) = Skills::read(pm, workspace)? else {
-            return Ok(Self::default());
-        };
-        let mut files = BTreeMap::new();
-        for relative in &skills.files {
-            let source = skills.root.join(relative);
-            files.insert(
-                relative.clone(),
-                regular_inode(&skills.open(relative)?, &source)?,
-            );
+        let authored = Authored::read(pm, workspace)?;
+        let mut identity = Self::default();
+        for (path, file) in authored.files() {
+            let source = workspace.join(".agents").join(&path);
+            identity.files.insert(path, regular_inode(&file?, &source)?);
         }
-        skills.validate(pm)?;
-        Ok(Self {
-            digest: (!files.is_empty()).then_some(skills.stamp),
-            files,
-        })
+        authored.validate(pm, workspace)?;
+        for (component, tree) in authored.0 {
+            if !tree.files.is_empty() {
+                identity.digests.insert(component, tree.stamp);
+            }
+        }
+        Ok(identity)
     }
 }
 
-pub(super) struct FutureSkills {
+pub(super) struct FutureAuthored {
     snapshot: tempfile::TempDir,
     before: Identity,
     after: Identity,
 }
 
-impl FutureSkills {
+impl FutureAuthored {
     pub(super) fn prepare(
         pm: &mut Handle,
         workspace: &Path,
@@ -169,8 +217,8 @@ impl FutureSkills {
             .prefix(".authored-")
             .tempdir_in(staging)
             .map_err(|error| io_error(staging, error))?;
-        let from = workspace.join(SKILLS);
-        let to = snapshot.path().join(SKILLS);
+        let from = workspace.join(".agents");
+        let to = snapshot.path().join(".agents");
         let mut sources = before
             .files
             .iter()
@@ -180,7 +228,7 @@ impl FutureSkills {
             let relative = authored_edit(path)?;
             if let Some(source) = source {
                 if !source.is_absolute() {
-                    return Err(rejected("authored skill candidate path must be absolute"));
+                    return Err(rejected("authored artifact candidate path must be absolute"));
                 }
                 let file = openat(CWD, source, input_flags(), Mode::empty())
                     .map(File::from)
@@ -189,7 +237,7 @@ impl FutureSkills {
                 sources.insert(relative.to_owned(), (source.clone(), inode));
             } else if sources.remove(relative).is_none() {
                 return Err(rejected(format!(
-                    "authored skill to remove does not exist: {}",
+                    "authored artifact to remove does not exist: {}",
                     path.display()
                 )));
             }
@@ -204,7 +252,7 @@ impl FutureSkills {
                 .map_err(|error| io_error(&target, error))?;
             if !linked.is_file() || (linked.dev(), linked.ino()) != inode {
                 return Err(rejected(format!(
-                    "authored skill changed while linking {}",
+                    "authored artifact changed while linking {}",
                     source.display()
                 )));
             }
@@ -225,11 +273,11 @@ impl FutureSkills {
 
     pub(super) fn verify_before(&self, pm: &mut Handle, workspace: &Path) -> Result<(), Error> {
         if Identity::read(pm, workspace)? != self.before {
-            return Err(rejected("authored skills changed before checkout apply"));
+            return Err(rejected("authored artifacts changed before checkout apply"));
         }
         if Identity::read(pm, self.workspace())? != self.after {
             return Err(rejected(
-                "authored skill candidate changed before checkout apply",
+                "authored artifact candidate changed before checkout apply",
             ));
         }
         Ok(())
@@ -238,7 +286,7 @@ impl FutureSkills {
     pub(super) fn verify_after(self, pm: &mut Handle, workspace: &Path) -> Result<(), Error> {
         if Identity::read(pm, workspace)? != self.after {
             return Err(rejected(
-                "applied authored skills differ from the staged bytes or inodes",
+                "applied authored artifacts differ from the staged bytes or inodes",
             ));
         }
         let parent = self.workspace().parent().unwrap().to_owned();
@@ -250,17 +298,18 @@ impl FutureSkills {
 }
 
 fn authored_edit(path: &Path) -> Result<&Path, Error> {
-    let relative = path.strip_prefix(SKILLS).ok();
+    let relative = path.strip_prefix(".agents").ok();
     let normal = path
         .components()
         .all(|part| matches!(part, Component::Normal(_)))
         && path.components().collect::<PathBuf>().as_os_str() == path.as_os_str()
         && path.to_str().is_some();
     relative
-        .filter(|relative| normal && relative.components().count() >= 2)
+        .filter(|relative| normal && relative.iter().next().is_some_and(component)
+            && relative.components().count() >= if relative.starts_with("skills") { 3 } else { 2 })
         .ok_or_else(|| {
             rejected(format!(
-                "invalid authored skill edit path: {}",
+                "invalid authored artifact edit path: {}",
                 path.display()
             ))
         })
@@ -270,7 +319,7 @@ fn regular_inode(file: &File, path: &Path) -> Result<(u64, u64), Error> {
     let info = file.metadata().map_err(|error| io_error(path, error))?;
     if !info.is_file() {
         return Err(rejected(format!(
-            "nonregular authored skill file {}",
+            "nonregular authored artifact file {}",
             path.display()
         )));
     }

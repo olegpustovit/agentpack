@@ -156,13 +156,11 @@ fn preview(g: &mut Gateway, input: Extract) -> Result<Value, Failure> {
             paths: item.paths.clone(),
             content_hash: item.content_hash.clone(),
         });
-        let portable = format!("skills/{}", item.name);
         for path in &item.paths {
+            let portable = path.split_once('/').ok_or(STALE)?.1;
             for file in &item.files {
-                let target = format!(
-                    "{path}{}",
-                    file.path.strip_prefix(&portable).unwrap_or_default()
-                );
+                let suffix = file.path.strip_prefix(portable).ok_or(STALE)?;
+                let target = format!("{path}{suffix}");
                 let (data, executable) =
                     tree::read(&directory, Path::new(&target), tree::MAX_BYTES)
                         .map_err(|_| STALE)?;

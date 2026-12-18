@@ -1,13 +1,15 @@
+pub(crate) mod named;
 mod rules;
 
 use super::{
     io_error, list_files, render_markdown_file, required_document, stage_member, unsupported,
-    Error, Handle, MarkdownKind,
+    Error, Handle,
 };
 use serde_json::{Map, Value};
 use std::{
     collections::BTreeSet,
     fs,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
@@ -18,10 +20,8 @@ pub(super) const MANIFESTS: [&str; 4] = [
     ".omp-plugin/plugin.json",
 ];
 
-pub(super) enum Layout {
-    Claude,
-    Cursor,
-    Skills,
+pub(super) enum Layout<'a> {
+    Target(&'a str),
     Mode,
 }
 
@@ -31,12 +31,12 @@ pub(super) fn stage(
     snapshot: &Path,
     output: &Path,
     module: &str,
-    layout: Layout,
+    layout: Layout<'_>,
 ) -> Result<usize, Error> {
     let files = list_files(pm, snapshot)?;
     let mut members = BTreeSet::new();
     let mut artifacts = Vec::new();
-    let mut agents = Vec::new();
+    let mut named_files = Vec::new();
     let mut skills = BTreeSet::new();
     let mut rule_files = Vec::new();
     for path in &files {
@@ -52,34 +52,26 @@ pub(super) fn stage(
         let first = parts.next().unwrap();
         let second = parts.next();
         match (first, second) {
-            ("rules", Some(_)) if matches!(layout, Layout::Cursor) => {
+            ("rules", Some(_)) if matches!(layout, Layout::Target("cursor")) => {
                 return Err(unsupported(format!("Cursor rule projection in {module}")));
             }
             (
-                "commands" | "agents" | "rules" | "core" | "examples" | "utils" | "matchers"
+                "rules" | "core" | "examples" | "utils" | "matchers"
                 | "assets" | "scripts" | "tools" | "prompts" | "extensions",
                 Some(_),
-            ) if matches!(layout, Layout::Skills | Layout::Mode) => {
+            ) if matches!(layout, Layout::Mode | Layout::Target("codex" | "opencode" | "agy" | "grok" | "omp")) => {
                 return Err(unsupported(format!("target-specific plugin component {relative} in {module}")));
             }
+            ("commands" | "agents", Some(_)) => named_files.push(path),
             (
-                "skills" | "commands" | "agents" | "rules" | "core" | "examples" | "utils"
+                "skills" | "rules" | "core" | "examples" | "utils"
                 | "matchers",
                 Some(member),
             ) => {
                 members.insert(PathBuf::from(first).join(member));
                 if first == "skills" && parts.next() == Some("SKILL.md") && parts.next().is_none() {
                     skills.insert(member.to_owned());
-                    artifacts.push((path, MarkdownKind::Skill));
-                }
-                if first == "commands"
-                    && named_artifact(path.file_name().unwrap().to_str().unwrap())
-                {
-                    artifacts.push((path, MarkdownKind::Command));
-                }
-                if first == "agents" && named_artifact(path.file_name().unwrap().to_str().unwrap())
-                {
-                    agents.push(path.as_path());
+                    artifacts.push(path);
                 }
                 if first == "rules" && named_artifact(path.file_name().unwrap().to_str().unwrap()) {
                     rule_files.push(path.as_path());
@@ -98,56 +90,74 @@ pub(super) fn stage(
             _ => {}
         }
     }
-    for (path, kind) in artifacts {
+    for path in artifacts {
         let path = snapshot.join(path);
-        render_markdown_file(&path, &path, module, kind)?;
-    }
-    if !agents.is_empty() {
-        render_agents(snapshot, module, agents, &mut members)?;
+        render_markdown_file(&path, &path, module)?;
     }
     rules::project(snapshot, module, rule_files, &mut skills, &mut members)?;
     for member in members {
         stage_member(&snapshot.join(&member), &output.join(&member))?;
     }
+    match layout {
+        Layout::Mode => {
+            for path in named_files {
+                stage_member(&snapshot.join(path), &output.join(path))?;
+            }
+        }
+        Layout::Target(target) => {
+            let mut codex = (target == "codex" && !named_files.is_empty())
+                .then(|| crate::libraries::load_pinned("harness_codex")?.allocate())
+                .transpose()?;
+            for path in named_files {
+                project_named(snapshot, output, path, target, codex.as_mut())?;
+            }
+        }
+    }
     Ok(skills.len())
 }
 
-fn render_agents(
-    snapshot: &Path,
-    module: &str,
-    agents: Vec<&Path>,
-    members: &mut BTreeSet<PathBuf>,
-) -> Result<(), Error> {
-    let parent = snapshot.parent().unwrap();
-    let rendered = tempfile::tempdir_in(parent).map_err(|error| io_error(parent, error))?;
-    let mut flattened = BTreeSet::new();
-    let mut outputs = BTreeSet::new();
-    // Keep source bytes intact until every projection has read them. Go applies renders in bytewise source order.
-    for source in agents {
-        let filename = source.file_name().unwrap();
-        let flat = Path::new("agents").join(filename);
-        let relative = if source != flat && flattened.insert(filename) {
-            members.insert(flat.clone());
-            flat
-        } else {
-            source.to_path_buf()
-        };
-        let target = rendered.path().join(&relative);
-        let parent = target.parent().unwrap();
-        fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
-        render_markdown_file(&snapshot.join(source), &target, module, MarkdownKind::Agent)?;
-        outputs.insert(relative);
-    }
-    for relative in outputs {
-        // A rendered artifact may replace its own package's raw support file.
-        let target = snapshot.join(&relative);
-        fs::rename(rendered.path().join(relative), &target)
-            .map_err(|error| io_error(&target, error))?;
+pub(crate) fn stage_named(
+    overlay: &Path,
+    output: &Path,
+    files: &[PathBuf],
+    target: &str,
+    codex: Option<&mut Handle>,
+) -> Result<(), String> {
+    let mut codex = codex;
+    for path in files {
+        project_named(overlay, output, path, target, codex.as_deref_mut())
+            .map_err(super::super::launch_error)?;
     }
     Ok(())
 }
 
-fn named_artifact(name: &str) -> bool {
+fn project_named(
+    source: &Path,
+    output: &Path,
+    path: &Path,
+    target: &str,
+    codex: Option<&mut Handle>,
+) -> Result<(), Error> {
+    let filename = path.file_name().unwrap().to_str().unwrap();
+    let component = path.iter().next().unwrap().to_str().unwrap();
+    let source = source.join(path);
+    if named_artifact(filename) {
+        let metadata = source.symlink_metadata().map_err(|error| io_error(&source, error))?;
+        let executable = metadata.permissions().mode() & 0o111 != 0;
+        let bytes = required_document(&source)?;
+        for file in named::render(target, path, &bytes, executable, true, codex).map_err(unsupported)? {
+            named::write(output, file)?;
+        }
+    } else if named::raw_tree(target, component) {
+        let destination = output.join(path);
+        let parent = destination.parent().unwrap();
+        fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+        fs::hard_link(&source, &destination).map_err(|error| io_error(&destination, error))?;
+    }
+    Ok(())
+}
+
+pub(super) fn named_artifact(name: &str) -> bool {
     let Some((stem, extension)) = name.rsplit_once('.') else {
         return false;
     };

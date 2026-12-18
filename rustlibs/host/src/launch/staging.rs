@@ -36,6 +36,7 @@ impl ModeStage<'_> {
         pm: &mut Handle,
         overlay: &Path,
         mcp: Option<&serde_json::Value>,
+        named: &[PathBuf],
         mut claude: impl FnMut(&Path, &[u8]) -> Result<(), String>,
     ) -> Result<StagedHarnesses, String> {
         let home = env::var_os("HOME")
@@ -47,6 +48,7 @@ impl ModeStage<'_> {
             .and_then(|entries| {
                 entries
                     .map(|entry| entry.map(|entry| entry.file_name()))
+                    .filter(|entry| !entry.as_ref().is_ok_and(|name| name == "commands" || name == "agents"))
                     .collect::<io::Result<Vec<_>>>()
             })
             .map_err(|error| format!("read verified skills overlay: {error}"))?;
@@ -70,6 +72,8 @@ impl ModeStage<'_> {
                 super::copy_seed_using(pm, overlay, &root, &entries)?;
             }
             let mut library = libraries::load_pinned(&format!("harness_{target}"))?.allocate()?;
+            crate::pm::frozen::stage_named(overlay, &root, named, target,
+                (target == "codex").then_some(&mut library))?;
             let inventory = match target {
                 "claude" => {
                     let (attribution, companions) = super::claude::companions(&mut library)?;

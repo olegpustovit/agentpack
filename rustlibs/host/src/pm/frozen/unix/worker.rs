@@ -166,18 +166,17 @@ fn selected(
         }
     }
     if effective.all() {
-        if let Some(authored) = super::authored::Skills::read(&mut pm, workspace)? {
-            for path in &authored.files {
-                let relative = format!("skills/{}", path.to_str().unwrap());
-                let file = SelectedFile::read(authored.open(path)?, ".agents", "", &relative)
-                    .map_err(|error| io_error(&workspace.join(".agents").join(&relative), error))?;
-                if let Some(item) = file.item() {
-                    items.insert(item);
-                }
-                hash_record(&mut hash, &file)?;
+        let authored = super::authored::Authored::read(&mut pm, workspace)?;
+        for (path, input) in authored.files() {
+            let relative = path.to_str().unwrap();
+            let file = SelectedFile::read(input?, ".agents", "", relative)
+                .map_err(|error| io_error(&workspace.join(".agents").join(relative), error))?;
+            if let Some(item) = file.item() {
+                items.insert(item);
             }
-            authored.validate(&mut pm)?;
+            hash_record(&mut hash, &file)?;
         }
+        authored.validate(&mut pm, workspace)?;
         if let Some(mcp) = manifest.as_ref().and_then(|manifest| manifest.mcp.as_ref()) {
             if let Some(servers) = mcp["servers"].as_object() {
                 for (name, server) in servers {
@@ -288,7 +287,8 @@ impl<'a> SelectedFile<'a> {
                 Some(format!("skill {name}"))
             }
             ["skills", .., name, "SKILL.md"] => Some(format!("skill {name}")),
-            [kind @ ("commands" | "agents" | "rules"), file] => {
+            [kind @ ("commands" | "agents" | "rules"), .., file]
+                if super::plugin::named_artifact(file) => {
                 let name = file.rsplit_once('.').map_or(*file, |(stem, _)| stem);
                 Some(format!("{} {name}", kind.trim_end_matches('s')))
             }

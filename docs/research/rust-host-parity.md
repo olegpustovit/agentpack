@@ -260,11 +260,13 @@ server. The staged configuration contains the credential ID and no header value.
 upstream, draft review of changed pins and unavailable package bytes, and artifact previews for
 multiple modes. `TestRustLibrarySavedPackageGoParity` compares the revision digest for equivalent and
 independently edited heads and checks that Rust publishes a linked pack's stage before asking an
-active worker to restart when idle. Artifact extract and put-back apply to tracked skill trees whose
-projection can be verified in every mode, including projects with unrelated verified packages.
-The round-trip fixture checks that a competing skill provider blocks extraction. A process-kill
-test covers recovery of the selected Git index entries, definition files and mode pointers. Other
-artifact shapes and moves with unverified projections remain partial. The Go
+active worker to restart when idle. Artifact extract and put-back apply to tracked skill trees and
+commands and agents with supported frontmatter, including projects with unrelated verified packages.
+The round-trip fixture compares command and agent output digests and authored file provenance across
+all seven harnesses in two modes. It checks the original Git index and a competing skill provider.
+A process-kill test covers recovery of the selected index entries, definition files and mode pointers.
+Richer frontmatter requiring tool or model translation, unsupported mode selectors, and moves with
+unverified projections remain partial. The Go
 `/api/library/` fallback exists for gateways without a Library store. The Rust gateway opens the
 registry tables through the required state database.
 

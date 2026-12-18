@@ -98,7 +98,7 @@ impl<'a> Files<'a> {
         self.edits
             .iter()
             .enumerate()
-            .filter(|(_, file)| file.path.starts_with(".agents/skills/"))
+            .filter(|(_, file)| file.path.starts_with(".agents/"))
             .map(|(index, file)| {
                 (
                     PathBuf::from(&file.path),
