@@ -351,9 +351,10 @@ impl<'a> Client<'a> {
         &mut self,
         url: &str,
         json: bool,
+        authenticated: bool,
     ) -> Result<ureq::http::Response<ureq::Body>, String> {
         let network = self.network().clone();
-        let token = self.token.get_or_insert_with(token);
+        let token = if authenticated { self.token.get_or_insert_with(token).as_str() } else { "" };
         let mut request = network
             .get(url)
             .header("User-Agent", format!("agentpack/{}", crate::VERSION));
@@ -363,26 +364,31 @@ impl<'a> Client<'a> {
         if !token.is_empty() {
             request = request.header("Authorization", format!("Bearer {token}"));
         }
-        let response = request
-            .call()
-            .map_err(|_| format!("GitHub request failed for {url}"))?;
-        if !response.status().is_success() {
-            let status = response.status();
-            let mut error = format!("GitHub: GET {url} -> {status}");
-            if matches!(status.as_u16(), 401 | 403 | 404) {
-                error.push_str(if token.is_empty() {
-                    "\n  hint: the repository may be private; run gh auth login"
-                } else {
-                    "\n  hint: your GitHub account may not have access to this repository"
-                });
-            }
-            return Err(error);
-        }
-        Ok(response)
+        request.call().map_err(|_| format!("GitHub request failed for {url}"))
     }
 
     fn json(&mut self, endpoint: &str) -> Result<Value, String> {
-        let mut response = self.request(&format!("https://api.github.com{endpoint}"), true)?;
+        let url = format!("https://api.github.com{endpoint}");
+        let mut response = self.request(&url, true, true)?;
+        let status = response.status();
+        if !status.is_success() {
+            let mut bytes = Vec::new();
+            let _ = response.body_mut().as_reader().take(500).read_to_end(&mut bytes);
+            let token = self.token.as_deref().unwrap_or_default();
+            let body = String::from_utf8_lossy(&bytes);
+            let body = if token.is_empty() { body.into_owned() } else { body.replace(token, "<redacted>") };
+            let mut message = format!("GitHub API: GET {url} -> {status}: {body}");
+            if matches!(status.as_u16(), 401 | 403 | 404) {
+                if let Some((owner, repo)) = endpoint.strip_prefix("/repos/").and_then(|path| path.split_once('/')).and_then(|(owner, path)| path.split_once('/').map(|(repo, _)| (owner, repo))) {
+                    if token.is_empty() {
+                        message.push_str(&format!("\n  hint: {owner}/{repo} may be private or missing and no GitHub credentials were found: run \x60gh auth login\x60 or set GH_TOKEN"));
+                    } else {
+                        message.push_str(&format!("\n  hint: the authenticated GitHub account may lack access to {owner}/{repo} (or the repository does not exist)"));
+                    }
+                }
+            }
+            return Err(message);
+        }
         let bytes = response
             .body_mut()
             .with_config()
@@ -742,14 +748,24 @@ impl<'a> Client<'a> {
                 "https://codeload.github.com/{}/{}/tar.gz/{commit}",
                 source.owner, source.repo
             );
-            let mut response = self.request(&url, false)?;
+            let mut response = self.request(&url, false, false)?;
+            if matches!(response.status().as_u16(), 401 | 403 | 404)
+                && !self.token.get_or_insert_with(token).is_empty()
+            {
+                response = self.request(&url, false, true)?;
+            }
+            let status = response.status();
+            if !status.is_success() {
+                return Err(format!("GET {url} -> {status}"));
+            }
             let mut temp = tempfile::tempfile_in(self.home.join("cache"))
                 .map_err(|error| io_detail(&error))?;
-            io::copy(
-                &mut response.body_mut().with_config().limit(256 << 20).reader(),
-                &mut temp,
-            )
-            .map_err(|error| format!("download GitHub archive: {}", io_detail(&error)))?;
+            const MAX_TARBALL_BYTES: u64 = 1 << 30;
+            let count = io::copy(&mut response.body_mut().as_reader().take(MAX_TARBALL_BYTES + 1), &mut temp)
+                .map_err(|error| format!("download GitHub archive: {}", io_detail(&error)))?;
+            if count > MAX_TARBALL_BYTES {
+                return Err(format!("GET {url}: archive is larger than {} MiB", MAX_TARBALL_BYTES >> 20));
+            }
             self.archives.insert(key.clone(), temp);
         }
         let file = self.archives.get_mut(&key).unwrap();
