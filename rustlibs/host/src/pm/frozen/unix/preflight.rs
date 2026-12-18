@@ -119,7 +119,7 @@ fn plan(
                 target,
             )?;
         } else {
-            if matches!(target, "claude" | "agy") && flags == 0
+            if matches!(target, "claude" | "agy" | "omp") && flags == 0
                 && selected.package(&package.module, "mcp.json")
             {
                 crate::cli::definition::mcp::plugin_entries(&mut mcp, &source, &package.module);
@@ -387,7 +387,7 @@ fn plan(
     }
     let ArtifactPlan { artifacts, findings } = hooks.finish(workspace)?;
     plan.extend(artifacts);
-    if matches!(target, "claude" | "agy") {
+    if matches!(target, "claude" | "agy" | "omp") {
         let mcp = super::mcp_stage::finish(mcp, authored.mcp().as_ref(), Some(&manifest), &selected);
         mcp_plan::artifacts(pm, &mut plan, mcp, &lock, &selected, definition, &cache, stage, target)?;
     }

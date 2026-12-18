@@ -166,7 +166,7 @@ pub(super) fn stage_direct_mcp(
 ) -> Result<(), String> {
     let Some(projection) = project_mcp(mcp)? else { return Ok(()) };
     for (name, field) in &projection.omissions {
-        eprintln!("warning: {}", mcp_warning(name, field));
+        eprintln!("warning: {}", super::mcp::omission_warning("Claude Code", name, &[field]));
     }
     let [settings, config] = projection.render(library, attribution)?;
     std::fs::write(bundle.join("agentpack-settings.json"), settings)
@@ -211,10 +211,6 @@ impl McpProjection<'_> {
         let config = files.next().ok_or_else(invalid_response)?;
         Ok([settings.to_vec(), config.to_vec()])
     }
-}
-
-pub(crate) fn mcp_warning(name: &str, field: &str) -> String {
-    format!("MCP server {name}: Claude Code has no setting for {field}; the server is staged for it without it")
 }
 
 pub(crate) fn project_mcp(mcp: &Value) -> Result<Option<McpProjection<'_>>, String> {

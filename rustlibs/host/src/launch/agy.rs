@@ -138,16 +138,11 @@ pub(super) fn stage_mcp(
     super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "agy", projection.code, mcp)
 }
 
-pub(crate) struct McpProjection<'a> {
-    pub(crate) config: Vec<u8>,
-    code: std::collections::BTreeMap<&'a String, super::mcp::CodeServer>,
-}
-
 pub(crate) fn project_mcp<'a>(
     library: &mut Handle,
     mcp: &'a serde_json::Value,
     mut omit: impl FnMut(&'a str, &[&'static str]),
-) -> Result<Option<McpProjection<'a>>, String> {
+) -> Result<Option<super::mcp::JsonProjection<'a>>, String> {
     let Some(entries) = mcp.get("servers").and_then(serde_json::Value::as_object) else {
         return Ok(None);
     };
@@ -206,7 +201,7 @@ pub(crate) fn project_mcp<'a>(
     let (status, [data]) = library.invoke(op, &input, 1 << 20)?;
     let data = data.strip_prefix(b"plan\0").filter(|_| status == ap_abi::ERR_OK)
         .ok_or("invalid Antigravity MCP staging response")?;
-    Ok(Some(McpProjection { config: data.to_vec(), code }))
+    Ok(Some(super::mcp::JsonProjection { config: data.to_vec(), code }))
 }
 
 pub(super) fn write_companions(library: &mut Handle, root: &Path) -> Result<(), String> {

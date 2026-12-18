@@ -1,5 +1,5 @@
 use super::{Error, Handle, digest, io_error};
-use crate::{cli::definition::mcp::Entry, launch::{agy, claude}, libraries};
+use crate::{cli::definition::mcp::Entry, launch::{agy, claude, mcp::omission_warning, omp}, libraries};
 use serde_json::{Value, json, value::RawValue};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt, path::Path};
@@ -63,15 +63,26 @@ pub(super) fn artifacts(
         let [settings, rendered] = projection.render(&mut library, claude::keep_attribution())?;
         record_claude_settings(plan, &settings);
         for (name, field) in projection.omissions {
-            omissions.insert(name, (vec![field], claude::mcp_warning(name, field)));
+            omissions.insert(name, (vec![field], omission_warning("Claude Code", name, &[field])));
         }
         (".mcp.json", rendered)
     } else {
-        let projection = agy::project_mcp(&mut library, &config, |name, fields| {
-            omissions.insert(name, (fields.to_vec(), crate::launch::mcp::omission_warning("Antigravity", name, fields)));
-        })?.ok_or_else(|| super::super::rejected("missing Antigravity MCP projection"))?;
-        merge_order.push("Antigravity target projection");
-        ("mcp_config.json", projection.config)
+        let (agent, file) = if target == "agy" {
+            merge_order.push("Antigravity target projection");
+            ("Antigravity", "mcp_config.json")
+        } else {
+            ("OMP", ".mcp.json")
+        };
+        let omit = |name, fields: &[&'static str]| {
+            omissions.insert(name, (fields.to_vec(), omission_warning(agent, name, fields)));
+        };
+        let projection = if target == "agy" {
+            agy::project_mcp(&mut library, &config, omit)?
+        } else {
+            omp::project_mcp(&mut library, &config, omit)?
+        };
+        let projection = projection.ok_or_else(|| super::super::rejected("missing JSON MCP projection"))?;
+        (file, projection.config)
     };
     for (name, entry) in entries {
         let mut properties = json!({"target": target, "source": entry.source});

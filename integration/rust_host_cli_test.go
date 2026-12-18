@@ -1498,10 +1498,10 @@ FIXTURE_TRACE = ''
 				if target == "claude" && claudeLibrary == "" {
 					t.Skip("set candidate Claude library")
 				}
-				if target == "agy" {
-					library := os.Getenv("AGENTPACK_RUST_AGY")
+				if target == "agy" || target == "omp" {
+					library := os.Getenv("AGENTPACK_RUST_" + strings.ToUpper(target))
 					if library == "" {
-						t.Skip("set candidate Antigravity library")
+						t.Skipf("set candidate %s library", target)
 					}
 					pinFile := filepath.Join(root, "release-manifest.json")
 					original, err := os.ReadFile(pinFile)
@@ -1513,7 +1513,7 @@ FIXTURE_TRACE = ''
 							t.Error(err)
 						}
 					})
-					appendLaunchLibrary(t, rust, "harness_agy", library)
+					appendLaunchLibrary(t, rust, "harness_"+target, library)
 				}
 				command, agent, rule := "command", "agent", "rule"
 				if target == "codex" || target == "agy" {
@@ -1582,8 +1582,8 @@ FIXTURE_TRACE = ''
 						t.Fatalf("contract outcome %+v", outcome)
 					}
 				}
-				if target == "agy" {
-					const syntheticSecret = "fixture-antigravity-secret"
+				if target == "agy" || target == "omp" {
+					const syntheticSecret = "fixture-remote-mcp-secret"
 					write(project, "agentpack.toml", `name = 'artifact-fixture'
 [mcp.servers.remote]
 url = "http://127.0.0.1:1/remote"
@@ -1617,7 +1617,7 @@ oauth = { client_id = "fixture-client", client_secret = "`+syntheticSecret+`", c
 					want, wantWarnings := readMCP(goHost)
 					got, gotWarnings := readMCP(rust)
 					if len(want) != 4 || len(wantWarnings) != 1 || !reflect.DeepEqual(got, want) || !reflect.DeepEqual(gotWarnings, wantWarnings) {
-						t.Fatalf("Rust Antigravity MCP plan %+v and warnings %+v, Go %+v and warnings %+v", got, gotWarnings, want, wantWarnings)
+						t.Fatalf("Rust %s MCP plan %+v and warnings %+v, Go %+v and warnings %+v", target, got, gotWarnings, want, wantWarnings)
 					}
 				}
 				if target == "claude" {

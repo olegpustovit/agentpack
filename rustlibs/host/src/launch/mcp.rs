@@ -90,6 +90,12 @@ pub(crate) struct CodeServer {
 }
 
 #[cfg(unix)]
+pub(crate) struct JsonProjection<'a> {
+    pub(crate) config: Vec<u8>,
+    pub(super) code: BTreeMap<&'a String, CodeServer>,
+}
+
+#[cfg(unix)]
 impl From<LocalServer> for CodeServer {
     fn from(server: LocalServer) -> Self {
         Self { command: server.command, args: server.args, env: server.env,
