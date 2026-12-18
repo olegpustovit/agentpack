@@ -187,30 +187,6 @@ func (g *Gateway) loadMCPRow(ctx context.Context, id string) (state.MCPCredentia
 	return row, err
 }
 
-func (g *Gateway) loadMCPCredential(ctx context.Context, id string) (mcpCredential, error) {
-	row, err := g.loadMCPRow(ctx, id)
-	if err != nil {
-		return mcpCredential{}, err
-	}
-	return g.decodeMCPCredential(row)
-}
-
-func (g *Gateway) listMCPCredentials(ctx context.Context, account string) ([]mcpCredential, error) {
-	rows, err := g.store.Credentials().MCPForAccount(ctx, account)
-	if err != nil {
-		return nil, err
-	}
-	var credentials []mcpCredential
-	for _, row := range rows {
-		credential, err := g.decodeMCPCredential(row)
-		if err != nil {
-			return nil, err
-		}
-		credentials = append(credentials, credential)
-	}
-	return credentials, nil
-}
-
 // saveMCPCredential inserts a credential, or replaces the one of the same
 // account, kind, URL and label in place so its ID (and staging) stays put.
 func (g *Gateway) saveMCPCredential(ctx context.Context, credential mcpCredential) (string, error) {
