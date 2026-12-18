@@ -1,7 +1,7 @@
 use super::*;
 use crate::cli::definition::github::{Client, Source};
 use std::{
-    sync::{LazyLock, Mutex},
+    sync::{atomic::AtomicUsize, Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
 
@@ -10,8 +10,12 @@ const MCP: &str = "MCP Registry";
 const TTL: Duration = Duration::from_secs(86400);
 const MARKETPLACE_FILE: &str = ".claude-plugin/marketplace.json";
 const MCP_REGISTRY: &str = "https://registry.modelcontextprotocol.io/v0/servers";
+static LOOKUPS: LazyLock<Arc<AtomicUsize>> = LazyLock::new(Default::default);
 
 pub(in crate::gateway) fn catalog(g: &mut Gateway, request: Request, call: &Call) {
+    let Some(slot) = worker_conversation::DispatchSlot::take(&LOOKUPS, 8) else {
+        return call.finish(request, Err((503, "Too many active Library catalog lookups")));
+    };
     let query = call.arg("q").unwrap_or_default().trim().to_owned();
     let home = g.archive.home.to_owned();
     let mut items = Vec::new();
@@ -38,6 +42,7 @@ pub(in crate::gateway) fn catalog(g: &mut Gateway, request: Request, call: &Call
     let spawned = std::thread::Builder::new()
         .name("library-catalog".into())
         .spawn(move || {
+            let _slot = slot;
             let (plugins, servers) = std::thread::scope(|scope| {
                 let get_plugins = scope.spawn(|| {
                     let source = Source::from_spec("anthropics/claude-plugins-official")
@@ -53,7 +58,7 @@ pub(in crate::gateway) fn catalog(g: &mut Gateway, request: Request, call: &Call
                     .unwrap_or(Err("Could not read the official marketplace"));
                 (plugins, servers)
             });
-            for (name, source) in [(MARKETPLACE, plugins), (MCP, servers)] {
+            for (name, source) in [(MARKETPLACE, plugins.map_err(str::to_owned)), (MCP, servers)] {
                 match source {
                     Ok(entries) => {
                         sources.push(json!({"name":name,"count":entries.len()}));
@@ -67,7 +72,7 @@ pub(in crate::gateway) fn catalog(g: &mut Gateway, request: Request, call: &Call
                             "gateway.library_catalog",
                             &parent,
                         );
-                        event.fail(message);
+                        event.fail(&message);
                         logs.record(event);
                         sources.push(json!({"name":name,"count":0,"error":message}));
                     }
@@ -82,38 +87,40 @@ pub(in crate::gateway) fn catalog(g: &mut Gateway, request: Request, call: &Call
     }
 }
 
-pub(in crate::gateway) fn latest(
-    g: &mut Gateway,
-    request: &mut Request,
-    _: &Call,
-) -> Result<Reply, Failure> {
-    #[derive(Deserialize)]
+pub(in crate::gateway) fn latest(g: &mut Gateway, mut request: Request, call: &Call) {
+    #[derive(Deserialize, Default)]
     #[serde(default, deny_unknown_fields)]
-    #[derive(Default)]
     struct Input {
         owner: String,
         repo: String,
         path: String,
         pins: Vec<String>,
     }
-    let input: Input = read(request)?;
-    let coordinate = |value: &str| {
-        !value.is_empty()
-            && value
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    let Input {owner, repo, path, pins} = match read(&mut request) {
+        Ok(input) => input,
+        Err(failure) => return call.finish(request, Err(failure)),
     };
-    const FAILED: Failure = (500, "gateway operation failed");
-    if !coordinate(&input.owner) || !coordinate(&input.repo) {
-        return Err(FAILED);
+    use crate::cli::definition::github::valid_repo_part;
+    if !valid_repo_part(&owner) || !valid_repo_part(&repo) {
+        return call.finish(request, Err(UNAVAILABLE));
     }
-    let repo = format!("{}/{}", input.owner, input.repo);
-    let mut source = Source::from_spec(&repo).map_err(|_| FAILED)?;
-    source.path = input.path;
-    let response = Client::with_timeout(g.archive.home, Duration::from_secs(10))
-        .latest(&source, &input.pins)
-        .map_err(|_| FAILED)?;
-    super::super::json(response)
+    let Some(slot) = worker_conversation::DispatchSlot::take(&LOOKUPS, 8) else {
+        return call.finish(request, Err((503, "Too many active Library catalog lookups")));
+    };
+    let home = g.archive.home.to_owned();
+    let trace = Arc::clone(&g.logs.hook.current.borrow());
+    let finish = call.responder();
+    if std::thread::Builder::new().name("library-latest".into()).spawn(move || {
+        let _slot = slot;
+        let reply = Source::from_spec(&format!("{owner}/{repo}")).and_then(|mut source| {
+            source.path = path;
+            Client::with_timeout(&home, Duration::from_secs(10)).latest(&source, &pins)
+        }).map_err(|_| UNAVAILABLE).and_then(super::super::json);
+        if reply.is_err() { trace.lock().unwrap().fail("Could not look up the latest Library package version"); }
+        finish(request, reply);
+    }).is_err() {
+        g.logs.hook.fail_msg("Could not start Library version lookup");
+    }
 }
 
 fn plugins(data: &[u8]) -> Result<Vec<Value>, &'static str> {
@@ -194,7 +201,7 @@ fn clean_path(path: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
-fn registry(search: &str) -> Result<Vec<Value>, &'static str> {
+fn registry(search: &str) -> Result<Vec<Value>, String> {
     static CACHE: LazyLock<Mutex<BTreeMap<String, (Instant, Vec<Value>)>>> =
         LazyLock::new(|| Mutex::new(BTreeMap::new()));
     let cached = CACHE.lock().unwrap().get(search).cloned();
@@ -239,10 +246,10 @@ fn registry(search: &str) -> Result<Vec<Value>, &'static str> {
     Ok(items)
 }
 
-fn registry_page(url: &url::Url, timeout: Duration) -> Result<Value, &'static str> {
-    const FAILED: &str = "Could not read MCP Registry";
+fn registry_page(url: &url::Url, timeout: Duration) -> Result<Value, String> {
+    const FAILED: &str = "MCP Registry: Could not read MCP Registry";
     if timeout.is_zero() {
-        return Err(FAILED);
+        return Err(FAILED.into());
     }
     let client = crate::cli::definition::github::https_client(timeout);
     let mut response = client
@@ -251,7 +258,7 @@ fn registry_page(url: &url::Url, timeout: Duration) -> Result<Value, &'static st
         .call()
         .map_err(|_| FAILED)?;
     if response.status() != 200 {
-        return Err(FAILED);
+        return Err(format!("MCP Registry: {}", response.status()));
     }
     let data = response
         .body_mut()
@@ -259,7 +266,7 @@ fn registry_page(url: &url::Url, timeout: Duration) -> Result<Value, &'static st
         .limit(8 << 20)
         .read_to_vec()
         .map_err(|_| FAILED)?;
-    serde_json::from_slice(&data).map_err(|_| FAILED)
+    serde_json::from_slice(&data).map_err(|_| FAILED.into())
 }
 
 fn server(server: &Value) -> Option<Value> {

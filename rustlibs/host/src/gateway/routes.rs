@@ -156,7 +156,7 @@ static ROUTES: &[Route] = &[
     route!("POST /api/library/agentpacks/{id}/revisions/{revision}/restore", Serve(projects::restore), peer: Write, timeout: Timeout::Slow),
     route!("GET /api/library/packages", Serve(projects::library_packages), peer: Read, timeout: Timeout::Slow),
     route!("GET /api/library/catalog", Stream(projects::catalog), timeout: Timeout::Slow),
-    route!("POST /api/library/latest", Serve(projects::latest), peer: Read, timeout: Timeout::Slow),
+    route!("POST /api/library/latest", Stream(projects::latest), peer: Read, timeout: Timeout::Slow),
     route!("GET /api/library/drafts", Serve(projects::drafts), timeout: Timeout::Slow),
     route!("POST /api/library/drafts", Serve(projects::drafts), timeout: Timeout::Slow),
     route!("POST /api/library/draft-state", Serve(projects::draft_state), peer: Read, timeout: Timeout::Slow),

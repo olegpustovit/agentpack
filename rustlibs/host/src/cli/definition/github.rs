@@ -471,13 +471,14 @@ impl<'a> Client<'a> {
             query.append_pair("path", &source.path);
         }
         let endpoint = format!("{repo}/commits?{}", query.finish());
+        let compare_until = Instant::now() + Duration::from_secs(20);
         let result = self
             .json(&endpoint)
             .ok()
             .and_then(|result| result.as_array()?.first().cloned());
         let Some(result) = result else {
             let mut pm = libraries::load_pinned("pm")?.allocate()?;
-            let commit = self.commit(&mut pm, source, "HEAD", false)?;
+            let commit = self.git_ref(&mut pm, source, "HEAD")?;
             let pins = if pins.contains(&commit) {
                 vec![commit.clone()]
             } else {
@@ -487,12 +488,11 @@ impl<'a> Client<'a> {
         };
         let commit = sha(&result["sha"]).ok_or("invalid commit in GitHub response")?;
         let mut current = Vec::new();
-        let deadline = Instant::now() + Duration::from_secs(20);
         let sorted: BTreeSet<_> = pins.iter().filter(|pin| full_sha(pin)).collect();
         for pin in sorted {
             if pin == &commit
                 || !source.path.is_empty()
-                    && Instant::now() < deadline
+                    && Instant::now() < compare_until
                     && self
                         .json(&format!("{repo}/compare/{commit}...{pin}"))
                         .ok()
@@ -554,6 +554,15 @@ impl<'a> Client<'a> {
         advertise_listing(&bytes)
     }
 
+    fn git_ref(&mut self, pm: &mut Handle, source: &Source, reference: &str) -> Result<String, String> {
+        let refs = self.advertised_refs(source)?;
+        let (status, [data]) = pm.invoke(ap_abi::OP_PM_GIT_REF, &[&refs, reference.as_bytes()], 40)?;
+        if status != ERR_OK { return Err("PM could not select the Git ref".into()); }
+        let sha = String::from_utf8(data).map_err(|_| "invalid Git commit encoding")?;
+        if !full_sha(&sha) { return Err("Git ref was not advertised".into()); }
+        Ok(sha)
+    }
+
     fn commit(
         &mut self,
         pm: &mut Handle,
@@ -599,22 +608,7 @@ impl<'a> Client<'a> {
             .and_then(|body| {
                 sha(&body["sha"]).ok_or_else(|| "GitHub returned an invalid commit SHA".to_owned())
             });
-        let result = result.or_else(|error| {
-            let fallback = (|| {
-                let refs = self.advertised_refs(source)?;
-                let (status, [data]) =
-                    pm.invoke(ap_abi::OP_PM_GIT_REF, &[&refs, reference.as_bytes()], 40)?;
-                if status != ERR_OK {
-                    return Err("PM could not select the Git ref".to_owned());
-                }
-                let sha = String::from_utf8(data).map_err(|_| "invalid Git commit encoding")?;
-                if !full_sha(&sha) {
-                    return Err("Git ref was not advertised".into());
-                }
-                Ok(sha)
-            })();
-            fallback.map_err(|_: String| error)
-        });
+        let result = result.or_else(|error| self.git_ref(pm, source, reference).map_err(|_| error));
         match result {
             Ok(sha) => {
                 self.record(bucket, &key, &json!({"sha":sha,"checked_at_unix": now}))?;

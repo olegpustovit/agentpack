@@ -25,6 +25,8 @@ import (
 	"testing"
 	"time"
 
+	gitclient "github.com/go-git/go-git/v5/plumbing/transport/client"
+	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
 	"github.com/goccy/go-yaml"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/olegpustovit/agentpack/internal/cache"
@@ -423,7 +425,6 @@ direct = true
 			testSealedAppEnvironment(t, client, project, goURL, goHome, rustURL, rustHome)
 		})
 	}
-
 
 	t.Run("checkout groups", func(t *testing.T) {
 		clone := filepath.Join(root, "clone")
@@ -1876,8 +1877,12 @@ func TestRustLibraryGoParity(t *testing.T) {
 				t.Fatalf("offline catalog: %+v", offline)
 			}
 			registry := offline.body.(map[string]any)["sources"].([]any)[1].(map[string]any)
-			if registry["name"] != "MCP Registry" || registry["count"] != float64(0) || registry["error"] == nil {
+			if registry["name"] != "MCP Registry" || registry["count"] != float64(0) || registry["error"] != "MCP Registry: 503 Service Unavailable" {
 				t.Fatalf("catalog lost its offline source status: %+v", registry)
+			}
+			fallback := projectParityRequest(t, client, base, "POST", "/api/library/latest", `{"owner":"fixtures","repo":"fallback","path":"skill"}`, "member", "")
+			if fallback.code != 200 || !reflect.DeepEqual(fallback.body, map[string]any{"commit": strings.Repeat("d", 40), "current": []any{}, "exact": false}) {
+				t.Fatalf("latest Git fallback: %+v", fallback)
 			}
 			if response := projectParityRequest(t, client, base, "POST", "/api/library/latest", `{"owner":"../unsafe","repo":"fixture"}`, "member", ""); response.code != 500 {
 				t.Fatalf("invalid latest lookup: %+v", response)
@@ -2205,10 +2210,10 @@ command = "/fixture/bin/checks"
 
 func startLibraryCatalogFixture(t *testing.T) {
 	t.Helper()
-	const api, registryHost = "api.github.com", "registry.modelcontextprotocol.io"
-	cert, roots, caFile := rustProxyCertificate(t, api, registryHost)
+	const api, git, registryHost = "api.github.com", "github.com", "registry.modelcontextprotocol.io"
+	cert, roots, caFile := rustProxyCertificate(t, api, git, registryHost)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, connect *http.Request) {
-		if connect.Method != http.MethodConnect || (connect.Host != api+":443" && connect.Host != registryHost+":443") {
+		if connect.Method != http.MethodConnect || (connect.Host != api+":443" && connect.Host != git+":443" && connect.Host != registryHost+":443") {
 			http.Error(w, "unexpected catalog target", http.StatusBadRequest)
 			return
 		}
@@ -2235,7 +2240,13 @@ func startLibraryCatalogFixture(t *testing.T) {
 			t.Error("catalog sent an unexpected authorization header")
 		}
 		body, status := `[]`, http.StatusOK
+		contentType := "application/json"
 		switch {
+		case request.Host == git && request.URL.Path == "/fixtures/fallback.git/info/refs":
+			contentType = "application/x-git-upload-pack-advertisement"
+			ref := strings.Repeat("d", 40) + " HEAD\x00symref=HEAD:refs/heads/main\n"
+			branch := strings.Repeat("d", 40) + " refs/heads/main\n"
+			body = fmt.Sprintf("001e# service=git-upload-pack\n0000%04x%s%04x%s0000", len(ref)+4, ref, len(branch)+4, branch)
 		case request.Host == registryHost && request.URL.Path == "/v0/servers" && request.URL.Query().Get("search") == "fixture":
 			body = `{"servers":[{"server":{"name":"examples/docs","description":"Fixture docs","remotes":[{"type":"streamable-http","url":"https://fixture.invalid/mcp?team=docs&region=local"}]}},{"server":{"name":"examples/unsupported","packages":[{"registryType":"unsupported","identifier":"ignored","transport":{"type":"stdio"}}]}}]}`
 		case request.Host == api && request.URL.Path == "/repos/fixtures/pinned/commits" && request.URL.Query().Get("path") == "plugins/pinned":
@@ -2245,7 +2256,7 @@ func startLibraryCatalogFixture(t *testing.T) {
 		default:
 			status = http.StatusServiceUnavailable
 		}
-		response := http.Response{StatusCode: status, ProtoMajor: 1, ProtoMinor: 1, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body)), Close: true}
+		response := http.Response{StatusCode: status, ProtoMajor: 1, ProtoMinor: 1, Header: http.Header{"Content-Type": {contentType}}, Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body)), Close: true}
 		if err := response.Write(secure); err != nil {
 			t.Error(err)
 		}
@@ -2262,7 +2273,7 @@ func startLibraryCatalogFixture(t *testing.T) {
 	transport.TLSClientConfig = &tls.Config{RootCAs: roots}
 	transport.Proxy = func(request *http.Request) (*url.URL, error) {
 		switch request.URL.Hostname() {
-		case api, registryHost:
+		case api, git, registryHost:
 			return url.Parse(proxy.URL)
 		case "localhost", "127.0.0.1":
 			return nil, nil
@@ -2271,7 +2282,13 @@ func startLibraryCatalogFixture(t *testing.T) {
 		}
 	}
 	http.DefaultTransport = transport
-	t.Cleanup(func() { http.DefaultTransport = original; transport.CloseIdleConnections() })
+	gitTransport := gitclient.Protocols["https"]
+	gitclient.InstallProtocol("https", githttp.NewClient(&http.Client{Transport: transport}))
+	t.Cleanup(func() {
+		gitclient.InstallProtocol("https", gitTransport)
+		http.DefaultTransport = original
+		transport.CloseIdleConnections()
+	})
 }
 
 func projectParityHarnesses() map[string]string {
