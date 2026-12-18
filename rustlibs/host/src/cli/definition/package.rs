@@ -544,7 +544,7 @@ pub(super) fn resolve(
     Ok(packages.into_values().collect())
 }
 
-fn library_pin(pm: &mut Handle, home: &Path, spec: &str, live: bool) -> Result<Package, String> {
+pub(super) fn library_pin(pm: &mut Handle, home: &Path, spec: &str, live: bool) -> Result<Package, String> {
     let value = crate::gateway::projects::library::saved::cache::pin(pm, home, spec, live)?;
     serde_json::from_value(value).map_err(|_| "invalid Library package pin".into())
 }
