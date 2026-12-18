@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env,
     ffi::OsString,
     fs, io,
@@ -280,7 +280,36 @@ fn stage_mcp(
     mcp: Option<&Value>,
 ) -> Result<(), String> {
     let user = read_regular(&native.join("mcp.json"))?;
-    let user_servers = if let Some(data) = user.as_deref().filter(|data| !data.is_empty()) {
+    let projection = project_mcp(library, user.as_deref(), mcp, |name, fields| {
+        eprintln!("warning: {}", super::mcp::omission_warning("Cursor", name, fields));
+    })?;
+    if let Some((pack, mcp)) = projection.pack.zip(mcp) {
+        write(&bundle.join("mcp.json"), &pack.config)?;
+        let stage = bundle
+            .parent()
+            .and_then(Path::parent)
+            .ok_or("missing Cursor staging generation")?;
+        super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "cursor", pack.code, mcp)?;
+    }
+    if let Some(merged) = projection.merged {
+        write(&cursor.join("mcp.json"), merged.as_bytes())?;
+    }
+    Ok(())
+}
+
+pub(crate) struct McpProjection<'a> {
+    pub(crate) pack: Option<super::mcp::JsonProjection<'a>>,
+    pub(crate) merged: Option<String>,
+    pub(crate) shadowed: BTreeSet<&'a str>,
+}
+
+pub(crate) fn project_mcp<'a>(
+    library: &mut Handle,
+    user: Option<&[u8]>,
+    mcp: Option<&'a Value>,
+    mut omit: impl FnMut(&'a str, &[&'static str]),
+) -> Result<McpProjection<'a>, String> {
+    let user_servers = if let Some(data) = user.filter(|data| !data.is_empty()) {
         let text = std::str::from_utf8(data).map_err(|_| "invalid Cursor MCP configuration")?;
         let value = jsonc_parser::cst::CstRootNode::parse(text, &Default::default())
             .map_err(|_| "invalid Cursor MCP configuration")?
@@ -296,7 +325,8 @@ fn stage_mcp(
         Map::new()
     };
     let mut servers = Map::new();
-    if let Some((mcp, entries)) = mcp
+    let mut shadowed = BTreeSet::new();
+    let pack = if let Some((mcp, entries)) = mcp
         .and_then(|mcp| Some((mcp, mcp.get("servers")?.as_object()?)))
         .filter(|(_, entries)| !entries.is_empty())
     {
@@ -327,17 +357,22 @@ fn stage_mcp(
                         }
                         *auth = Some(client);
                     }
-                    super::mcp::warn_unsupported("Cursor", name, &[
+                    let fields: Vec<_> = [
                         (oauth.client_id.is_empty() && scopes.is_some(), "OAuth scopes without a client id"),
                         (oauth.callback_port != 0, "an OAuth callback port"),
                         (!oauth.metadata_url.is_empty(), "an OAuth metadata URL"),
-                    ]);
+                    ].into_iter().filter_map(|(set, field)| set.then_some(field)).collect();
+                    if !fields.is_empty() {
+                        omit(name, &fields);
+                    }
                 }
                 *url = Some(json!(remote.url));
                 remote.code()
             } else {
                 let local = super::mcp::local_server(name, server)?;
-                super::mcp::warn_unsupported("Cursor", name, &[(local.cwd.is_some(), "a working directory (cwd)")]);
+                if local.cwd.is_some() {
+                    omit(name, &["a working directory (cwd)"]);
+                }
                 *args = (!local.args.is_empty()).then(|| json!(local.args));
                 *command = Some(json!(local.command));
                 *env = (!local.env.is_empty()).then(|| json!(local.env));
@@ -347,7 +382,9 @@ fn stage_mcp(
             tokens.push(encode(&json!(name)));
             let fields = fields.iter().enumerate().filter(|(index, _)| any_remote || !matches!(index, 1 | 5 | 7));
             tokens.extend(fields.map(|(_, value)| value.as_ref().map(encode).unwrap_or_default()));
-            if disabled != Some(true) && !user_servers.contains_key(name) {
+            if user_servers.contains_key(name) {
+                shadowed.insert(name.as_str());
+            } else if disabled != Some(true) {
                 code.extend(code_server.map(|server| (name, server)));
             }
         }
@@ -365,22 +402,18 @@ fn stage_mcp(
             .and_then(Value::as_object)
             .ok_or("missing Cursor MCP servers")?
             .clone();
-        write(&bundle.join("mcp.json"), data)?;
-        let stage = bundle
-            .parent()
-            .and_then(Path::parent)
-            .ok_or("missing Cursor staging generation")?;
-        super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "cursor", code, mcp)?;
-    }
-    if !servers.is_empty() || user.is_some_and(|data| !data.is_empty()) {
+        Some(super::mcp::JsonProjection { config: data.to_vec(), code })
+    } else {
+        None
+    };
+    let merged = if !servers.is_empty() || user.is_some_and(|data| !data.is_empty()) {
         servers.extend(user_servers);
-        write_json(
-            &cursor.join("mcp.json"),
-            &json!({"mcpServers": servers}),
-            true,
-        )?;
-    }
-    Ok(())
+        let text = serde_json::to_string_pretty(&json!({"mcpServers": servers})).map_err(|error| error.to_string())?;
+        Some(crate::pm::go_json_escapes(&text) + "\n")
+    } else {
+        None
+    };
+    Ok(McpProjection { pack, merged, shadowed })
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {

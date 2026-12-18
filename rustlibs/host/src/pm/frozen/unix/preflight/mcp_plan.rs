@@ -1,8 +1,8 @@
 use super::{Error, Handle, digest, io_error};
-use crate::{cli::definition::mcp::Entry, launch::{agy, claude, mcp::omission_warning, omp}, libraries};
+use crate::{cli::definition::mcp::Entry, launch::{agy, claude, cursor, mcp::omission_warning, omp}, libraries};
 use serde_json::{Value, json, value::RawValue};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt, path::Path};
+use std::{collections::{BTreeMap, BTreeSet}, fs, os::unix::fs::PermissionsExt, path::Path};
 
 use super::super::{Lock, Selection, mcp, mcp_stage, open_package_file};
 
@@ -17,6 +17,9 @@ pub(super) fn artifacts(
     stage: &Path,
     target: &str,
 ) -> Result<(), Error> {
+    if target == "cursor" {
+        record_cursor_seed(plan)?;
+    }
     if entries.is_empty() {
         if target == "claude" {
             let mut library = libraries::load_pinned("harness_claude")?.allocate()?;
@@ -56,6 +59,7 @@ pub(super) fn artifacts(
     let config = json!({"servers": definitions});
     let mut library = libraries::load_pinned(&format!("harness_{target}"))?.allocate()?;
     let mut omissions = BTreeMap::new();
+    let mut shadowed = BTreeSet::new();
     let mut merge_order = vec!["plugin definitions", "agentpack.toml", ".agents/mcp.json"];
     let (name, rendered) = if target == "claude" {
         let projection = claude::project_mcp(&config)?
@@ -66,6 +70,21 @@ pub(super) fn artifacts(
             omissions.insert(name, (vec![field], omission_warning("Claude Code", name, &[field])));
         }
         (".mcp.json", rendered)
+    } else if target == "cursor" {
+        let native = crate::launch::user_home()?.join(".cursor/mcp.json");
+        let user = crate::launch::files::read_regular(&native)?;
+        let projection = cursor::project_mcp(&mut library, user.as_deref(), Some(&config), |name, fields| {
+            omissions.insert(name, (fields.to_vec(), omission_warning("Cursor", name, fields)));
+        })?;
+        if let Some(merged) = projection.merged {
+            record_json_file(plan, target, "fake-home/.cursor/mcp.json", merged.as_bytes(), &[
+                "pack MCP projection", "user ~/.cursor/mcp.json (existing names win)",
+            ])?;
+        }
+        let pack = projection.pack.ok_or_else(|| super::super::rejected("missing Cursor MCP projection"))?;
+        shadowed = projection.shadowed;
+        merge_order.push("Cursor target projection");
+        ("mcp.json", pack.config)
     } else {
         let (agent, file) = if target == "agy" {
             merge_order.push("Antigravity target projection");
@@ -90,16 +109,21 @@ pub(super) fn artifacts(
             properties["dropped_fields"] = json!(fields);
             properties["warnings"] = json!([warning]);
         }
+        let winner = if shadowed.contains(name.as_str()) { "user" } else { &entry.source };
         let mut record = json!({
             "id": format!("mcp:{name}:{target}"), "kind": "mcp_server", "name": name,
-            "winner": entry.source, "evidence": "generated", "properties": properties,
+            "winner": winner, "evidence": "generated", "properties": properties,
         });
         if let Some(module) = entry.module {
             record["module"] = module.into();
         }
         plan.push(record);
     }
-    let root: BTreeMap<String, &RawValue> = serde_json::from_slice(&rendered)
+    record_json_file(plan, target, name, &rendered, &merge_order)
+}
+
+fn record_json_file(plan: &mut Vec<Value>, target: &str, name: &str, data: &[u8], merge_order: &[&str]) -> Result<(), Error> {
+    let root: BTreeMap<String, &RawValue> = serde_json::from_slice(data)
         .map_err(|_| super::super::rejected("invalid JSON MCP projection"))?;
     let servers = root
         .get("mcpServers")
@@ -114,6 +138,45 @@ pub(super) fn artifacts(
         },
     }));
     Ok(())
+}
+
+fn record_cursor_seed(plan: &mut Vec<Value>) -> Result<(), Error> {
+    let path = crate::launch::user_home()?.join(".cursor/cli-config.json");
+    let source = "~/.cursor/cli-config.json";
+    let bytes = crate::launch::files::read_regular(&path)?;
+    let mut properties = json!({
+        "source": source, "exists": bytes.is_some(),
+        "merge_order": ["native user seed retained", "agentpack-owned sections overlaid"],
+    });
+    if let Some(bytes) = bytes {
+        let mut shape = if bytes.is_empty() {
+            Value::Null
+        } else {
+            let text = std::str::from_utf8(&bytes).map_err(|_| super::super::rejected("Cursor settings seed is not UTF-8"))?;
+            jsonc_parser::cst::CstRootNode::parse(text, &Default::default())
+                .ok().and_then(|root| root.to_serde_value())
+                .ok_or_else(|| super::super::rejected("invalid Cursor settings seed"))?
+        };
+        redact_seed(&mut shape);
+        properties["ordered_values"] = shape;
+        properties["source_digest"] = digest(&bytes).into();
+    }
+    plan.push(json!({
+        "id": "settings-seed:cursor", "kind": "settings_seed", "name": source,
+        "winner": "user_seed", "evidence": "generated", "properties": properties,
+    }));
+    Ok(())
+}
+
+fn redact_seed(value: &mut Value) {
+    *value = match value {
+        Value::Array(values) => return values.iter_mut().for_each(redact_seed),
+        Value::Object(values) => return values.values_mut().for_each(redact_seed),
+        Value::String(_) => "<redacted:string>".into(),
+        Value::Bool(_) => "<redacted:bool>".into(),
+        Value::Number(_) => "<redacted:number>".into(),
+        Value::Null => "<redacted:null>".into(),
+    };
 }
 
 fn record_claude_settings(plan: &mut Vec<Value>, settings: &[u8]) {

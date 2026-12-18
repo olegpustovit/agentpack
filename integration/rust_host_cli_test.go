@@ -1500,7 +1500,7 @@ FIXTURE_TRACE = ''
 				if target == "claude" && claudeLibrary == "" {
 					t.Skip("set candidate Claude library")
 				}
-				if target == "agy" || target == "omp" {
+				if target == "agy" || target == "omp" || target == "cursor" {
 					library := os.Getenv("AGENTPACK_RUST_" + strings.ToUpper(target))
 					if library == "" {
 						t.Skipf("set candidate %s library", target)
@@ -1599,8 +1599,23 @@ FIXTURE_TRACE = ''
 						t.Fatalf("Rust %s LSP plan %+v, Go %+v", target, gotLSP, wantLSP)
 					}
 				}
-				if target == "agy" || target == "omp" {
+				if target == "agy" || target == "omp" || target == "cursor" {
 					const syntheticSecret = "fixture-remote-mcp-secret"
+					if target == "cursor" {
+						home := os.Getenv("HOME")
+						write(home, ".cursor/cli-config.json", `{"settings":[true,null,17,"`+syntheticSecret+`"]}`)
+						write(home, ".cursor/mcp.json", `{
+	// This native definition wins over the authored MCP server.
+	"mcpServers": {"authored": {"command":"native-fixture","env":{"FIXTURE_VALUE":"`+syntheticSecret+`"}}},
+}`)
+						t.Cleanup(func() {
+							for _, name := range []string{"cli-config.json", "mcp.json"} {
+								if err := os.Remove(filepath.Join(home, ".cursor", name)); err != nil {
+									t.Error(err)
+								}
+							}
+						})
+					}
 					write(project, "agentpack.toml", `name = 'artifact-fixture'
 [mcp.servers.remote]
 url = "http://127.0.0.1:1/remote"
@@ -1619,7 +1634,7 @@ oauth = { client_id = "fixture-client", client_secret = "`+syntheticSecret+`", c
 						}
 						records := map[string]environment.ArtifactRecord{}
 						for _, item := range report.Artifacts {
-							if item.Kind == "mcp_file" || item.Kind == "mcp_server" {
+							if item.Kind == "mcp_file" || item.Kind == "mcp_server" || item.ID == "settings-seed:cursor" {
 								records[item.ID] = item
 							}
 						}
@@ -1633,7 +1648,14 @@ oauth = { client_id = "fixture-client", client_secret = "`+syntheticSecret+`", c
 					}
 					want, wantWarnings := readMCP(goHost)
 					got, gotWarnings := readMCP(rust)
-					if len(want) != 4 || len(wantWarnings) != 1 || !reflect.DeepEqual(got, want) || !reflect.DeepEqual(gotWarnings, wantWarnings) {
+					files, warnings := 4, 1
+					if target == "cursor" {
+						files, warnings = 6, 2
+						if want["mcp:authored:cursor"].Winner != "user" {
+							t.Fatalf("Go did not select the native Cursor MCP server: %+v", want)
+						}
+					}
+					if len(want) != files || len(wantWarnings) != warnings || !reflect.DeepEqual(got, want) || !reflect.DeepEqual(gotWarnings, wantWarnings) {
 						t.Fatalf("Rust %s MCP plan %+v and warnings %+v, Go %+v and warnings %+v", target, got, gotWarnings, want, wantWarnings)
 					}
 				}
