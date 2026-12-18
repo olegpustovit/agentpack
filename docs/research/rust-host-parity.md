@@ -203,6 +203,8 @@ for this candidate. See the [startup measurements](startup-performance.md#codex-
 The legacy lock fixture covers missing and v1 package hashes on cold, warm and fully verified
 launches. Both hosts warn while staging the unchanged lock and honor `AGENTPACK_REQUIRE_VERIFIED`
 even when the launch can reuse a generation.
+The frozen-sync fixture verifies that Go reuses the Claude launch record from Rust's
+Go-generation publisher. Ordinary Rust launches also fingerprint native artifact collisions.
 Authored workspace
 skills remain hard-linked to the checkout where Go expects links. Publication can prepare leased
 candidates against proposed authored skill files and verify their identity after checkout changes.
@@ -236,7 +238,8 @@ Preflight exposes hook origin, event, handler type, support file digests and ren
 config digests from the same package and workspace inputs. The fixture compares targeted and
 full-mode output plans, covers a mode that excludes authored hooks, and checks the Claude settings
 overlay when no MCP servers are present. The seeded Codex case compares hook records and every
-rendered digest against a Go-published home. Targeted reports compare native, emulated, degraded,
+rendered digest against a Go-published home, with native user hooks before authored
+`.agents/codex/hooks.json` and package hooks. Targeted reports compare native, emulated, degraded,
 and omitted diagnostics, summary counts, and skips for unsupported events and handler types.
 The fixture also checks that truncated and structurally invalid package hook files produce
 diagnostics while valid package and authored hooks still render in order.
@@ -285,6 +288,9 @@ and inline settings from verified package snapshots. The mode fixture compares t
 Claude, OMP and Grok files byte for byte after normalizing generation paths, and checks
 OpenCode’s projected settings and the executable package asset. The OpenCode 2 fixture
 also checks that a project-native server takes precedence over a package declaration.
+Targeted Claude and OMP preflight report the language server file digest after substituting
+plugin paths. Their fixture checks that a malformed server is reported and the valid server
+still appears in the projected file.
 Full-mode staging keeps executable package scripts in the layouts that support them.
 Manifest-declared skill, command, agent, and rule paths and globs resolve within the
 package. The frozen plugin fixture compares the rendered trees and executable skill
@@ -302,10 +308,16 @@ bindings. The launch fixture checks native configuration and code-mode metadata 
 synthetic scoped bridge and a JSONC workspace override. Full-mode sync and preflight
 apply the same authored MCP file selector. Claude preflight exposes the effective
 server sources and the fields its native configuration omits, using the launch
-projection. Targeted Antigravity preflight uses its pinned renderer to report the merged
-configuration scope digest, server sources, and dropped OAuth fields. Its fixture checks
-that the report and diagnostics omit the synthetic client secret. The full-mode fixture
+projection. Targeted Antigravity and OMP preflight use their pinned renderers to report the
+merged configuration scope digest, server sources, and dropped OAuth fields. The fixtures
+check that the reports and diagnostics omit the synthetic client secret. The full-mode fixture
 checks the catalogue and its executable assets.
+Cursor preflight reports both the packaged MCP configuration and the fake-home merge.
+Its fixture verifies that a JSONC user definition wins, and that inherited settings expose
+their shape and digest without exposing the synthetic values.
+Grok preflight reports the merged MCP and plugin TOML section digests, the redacted user
+seed, and the fields dropped by its native MCP writer. Its fixture checks that a user
+server and previously enabled plugin survive the projection.
 The Claude proxy handles HTTP, WebSocket, and pre-event transport fallback against a loopback fixture.
 Its per-project JSONL trace reproduces transport selection, fallback and response byte counts.
 The fixture checks the trace index and verifies that payloads and credentials stay out of it.

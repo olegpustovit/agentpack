@@ -1153,7 +1153,7 @@ fn recorded_cli_opencode_stale_native_inputs() {
 
 fn projected_contract(target: &str) {
     let Some(mut test) = Cli::new() else { return };
-    if matches!(target, "agy" | "claude") && test.replay.pin(&format!("harness_{target}")).is_none() {
+    if matches!(target, "agy" | "claude" | "omp" | "cursor" | "grok") && test.replay.pin(&format!("harness_{target}")).is_none() {
         return;
     }
     for (directory, file) in [(&test.root, "project.json"), (&test.root, "source.json"), (&test.replay.home, "cache.json")] {
@@ -1169,7 +1169,13 @@ fn projected_contract(target: &str) {
     let data = String::from_utf8(output.stdout).unwrap().replace(test.root.to_str().unwrap(), "$ROOT");
     let report: Value = serde_json::from_str(&data).unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stderr)));
     let artifacts: BTreeMap<_, _> = report["artifacts"].as_array().unwrap().iter()
-        .filter(|item| matches!(item["module"].as_str(), Some("local/fixture" | ".agents")))
+        .filter(|item| {
+            if item["kind"] == "mcp_server" {
+                target == "claude"
+            } else {
+                matches!(item["module"].as_str(), Some("local/fixture" | ".agents"))
+            }
+        })
         .map(|item| (item["id"].as_str().unwrap(), item)).collect();
     let expected = recording::<Value>(CLI, &file("report"));
     assert_eq!(serde_json::to_value(artifacts).unwrap(), expected[0]["artifacts"]);

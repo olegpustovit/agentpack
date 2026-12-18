@@ -282,19 +282,16 @@ fn recorded_integration_frozen_sync_refusals() {
     fs::write(&source, script).unwrap();
     fs::write(
         test.lock(),
-        test.original
-            .replacen("lockfile_version", "'lockfile_version'", 1),
-    )
-    .unwrap();
-    check(&test.frozen(), 2, "full TOML decoder");
-    test.no_output();
-    fs::write(
-        test.lock(),
         test.original.replacen(&test.want.disabled_hash, "", 1),
     )
     .unwrap();
     check(&test.frozen(), 1, "invalid content_hash");
     test.no_output();
+    let quoted = test.original.replacen("lockfile_version", "'lockfile_version'", 1);
+    fs::write(test.lock(), &quoted).unwrap();
+    check(&test.frozen(), 0, "");
+    assert_eq!(test.digest(&test.publish), test.want.stage_digest);
+    assert_eq!(fs::read_to_string(test.lock()).unwrap(), quoted);
     test.replay.check_budget(NAME);
 }
 

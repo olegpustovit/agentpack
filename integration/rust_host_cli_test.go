@@ -1478,6 +1478,8 @@ FIXTURE_TRACE = ''
 		write(source, ".claude/skills/native-skill/SKILL.md", "---\nname: Native skill\ndescription: Native-prefixed package skill\n---\nUse native guidance.\n")
 		write(source, "rules/scoped.mdc", "---\ndescription: Review Go code\nglobs: ['**/*.go']\n---\nCheck the changed code.\n")
 		write(source, ".mcp.json", "{\"service\":{\"command\":\"fixture-tool\",\"cwd\":\"/fixture\"}}")
+		write(source, ".lsp.json", `{"fixture":{"command":"node","args":["${CLAUDE_PLUGIN_ROOT}/lsp.js"],"extensionToLanguage":{".go":"go"}},"incomplete":{"command":"node"}}`)
+		write(source, "lsp.js", "fixture server input")
 		key, commit, _, content, err := cache.CopyPackageDirToCache(source, "fixture:preflight-projections")
 		if err != nil {
 			t.Fatal(err)
@@ -1493,27 +1495,31 @@ FIXTURE_TRACE = ''
 			recordGoParity(t, "source.json", captureStagingReplayTree(t, source, "source", strings.NewReplacer()))
 			recordGoParity(t, "cache.json", captureStagingReplayTree(t, filepath.Join(os.Getenv("AGENTPACK_HOME"), "cache", key), filepath.Join("cache", key), strings.NewReplacer()))
 		}
+		pinFile := filepath.Join(root, "release-manifest.json")
+		original, err := os.ReadFile(pinFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.WriteFile(pinFile, original, 0600); err != nil {
+				t.Error(err)
+			}
+		})
+		pins := map[string]string{}
+		for _, target := range []string{"agy", "omp", "cursor", "grok"} {
+			library := os.Getenv("AGENTPACK_RUST_" + strings.ToUpper(target))
+			pins[target] = library
+			if library != "" {
+				appendLaunchLibrary(t, rust, "harness_"+target, library)
+			}
+		}
 		for _, target := range []string{"claude", "codex", "cursor", "agy", "opencode", "omp", "grok"} {
 			t.Run(target, func(t *testing.T) {
 				if target == "claude" && claudeLibrary == "" {
 					t.Skip("set candidate Claude library")
 				}
-				if target == "agy" {
-					library := os.Getenv("AGENTPACK_RUST_AGY")
-					if library == "" {
-						t.Skip("set candidate Antigravity library")
-					}
-					pinFile := filepath.Join(root, "release-manifest.json")
-					original, err := os.ReadFile(pinFile)
-					if err != nil {
-						t.Fatal(err)
-					}
-					t.Cleanup(func() {
-						if err := os.WriteFile(pinFile, original, 0600); err != nil {
-							t.Error(err)
-						}
-					})
-					appendLaunchLibrary(t, rust, "harness_agy", library)
+				if library, required := pins[target]; required && library == "" {
+					t.Skipf("set candidate %s library", target)
 				}
 				command, agent, rule := "command", "agent", "rule"
 				if target == "codex" || target == "agy" {
@@ -1582,8 +1588,52 @@ FIXTURE_TRACE = ''
 						t.Fatalf("contract outcome %+v", outcome)
 					}
 				}
-				if target == "agy" {
-					const syntheticSecret = "fixture-antigravity-secret"
+				if target == "claude" || target == "omp" {
+					lsp := func(report environment.Report) map[string]environment.ArtifactRecord {
+						files := map[string]environment.ArtifactRecord{}
+						for _, item := range report.Artifacts {
+							if item.Kind == "lsp_file" || item.Kind == "lsp_omission" {
+								files[item.ID] = item
+							}
+						}
+						return files
+					}
+					wantLSP, gotLSP := lsp(goReport), lsp(rustReport)
+					if len(wantLSP) != 2 || !reflect.DeepEqual(gotLSP, wantLSP) {
+						t.Fatalf("Rust %s LSP plan %+v, Go %+v", target, gotLSP, wantLSP)
+					}
+				}
+				if _, supported := pins[target]; supported {
+					const syntheticSecret = "fixture-remote-mcp-secret"
+					if target == "cursor" {
+						home := os.Getenv("HOME")
+						write(home, ".cursor/cli-config.json", `{"settings":[true,null,17,"`+syntheticSecret+`"]}`)
+						write(home, ".cursor/mcp.json", `{
+	// This native definition wins over the authored MCP server.
+	"mcpServers": {"authored": {"command":"native-fixture","env":{"FIXTURE_VALUE":"`+syntheticSecret+`"}}},
+}`)
+						t.Cleanup(func() {
+							for _, name := range []string{"cli-config.json", "mcp.json"} {
+								if err := os.Remove(filepath.Join(home, ".cursor", name)); err != nil {
+									t.Error(err)
+								}
+							}
+						})
+					} else if target == "grok" {
+						home := os.Getenv("HOME")
+						write(home, ".grok/config.toml", `[plugins]
+enabled = ['fixture-native']
+[mcp_servers.authored]
+command = 'native-fixture'
+[mcp_servers.authored.env]
+FIXTURE_VALUE = '`+syntheticSecret+`'
+`)
+						t.Cleanup(func() {
+							if err := os.Remove(filepath.Join(home, ".grok", "config.toml")); err != nil {
+								t.Error(err)
+							}
+						})
+					}
 					write(project, "agentpack.toml", `name = 'artifact-fixture'
 [mcp.servers.remote]
 url = "http://127.0.0.1:1/remote"
@@ -1602,7 +1652,7 @@ oauth = { client_id = "fixture-client", client_secret = "`+syntheticSecret+`", c
 						}
 						records := map[string]environment.ArtifactRecord{}
 						for _, item := range report.Artifacts {
-							if item.Kind == "mcp_file" || item.Kind == "mcp_server" {
+							if item.Kind == "mcp_file" || item.Kind == "mcp_server" || item.Kind == "settings_seed" || item.Kind == "settings_section" {
 								records[item.ID] = item
 							}
 						}
@@ -1616,8 +1666,15 @@ oauth = { client_id = "fixture-client", client_secret = "`+syntheticSecret+`", c
 					}
 					want, wantWarnings := readMCP(goHost)
 					got, gotWarnings := readMCP(rust)
-					if len(want) != 4 || len(wantWarnings) != 1 || !reflect.DeepEqual(got, want) || !reflect.DeepEqual(gotWarnings, wantWarnings) {
-						t.Fatalf("Rust Antigravity MCP plan %+v and warnings %+v, Go %+v and warnings %+v", got, gotWarnings, want, wantWarnings)
+					files, warnings := 4, 1
+					if target == "cursor" || target == "grok" {
+						files, warnings = 6, 2
+						if want["mcp:authored:"+target].Winner != "user" {
+							t.Fatalf("Go did not select the native %s MCP server: %+v", target, want)
+						}
+					}
+					if len(want) != files || len(wantWarnings) != warnings || !reflect.DeepEqual(got, want) || !reflect.DeepEqual(gotWarnings, wantWarnings) {
+						t.Fatalf("Rust %s MCP plan %+v and warnings %+v, Go %+v and warnings %+v", target, got, gotWarnings, want, wantWarnings)
 					}
 				}
 				if target == "claude" {
@@ -1730,6 +1787,9 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 					t.Run(target+"_"+policy, func(t *testing.T) {
 						if target == "claude" && claudeLibrary == "" {
 							t.Skip("set candidate Claude library")
+						}
+						if target == "grok" && pins[target] == "" {
+							t.Skip("set candidate Grok library")
 						}
 						args := []string{"--workspace", project, "preflight", "--target", target, "--policy", policy, "--json"}
 						inspect := func(binary string) (map[string]environment.ArtifactRecord, map[string]environment.Finding) {
@@ -1894,11 +1954,12 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 			{"cursor", []string{"--target", "cursor"}, 3},
 			{"omp", []string{"--target", "omp"}, 3},
 			{"opencode", []string{"--target", "opencode"}, 3},
-			{"codex_seeded", []string{"--target", "codex"}, 4},
+			{"codex_seeded", []string{"--target", "codex"}, 5},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				if tc.name == "codex_seeded" {
 					write(os.Getenv("HOME"), ".codex/hooks.json", `{"post-tool-use":[{"matcher":"shell_command","type":"command","command":"fixture-native-command","timeout":2}]}`)
+					write(project, ".agents/codex/hooks.json", `{"hooks":{"PostToolUse":[{"matcher":"shell_command","hooks":[{"type":"command","command":"fixture-workspace-command","timeout":3}]}]}}`)
 					fake := filepath.Join(t.TempDir(), "codex")
 					if err := os.WriteFile(fake, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
 						t.Fatal(err)

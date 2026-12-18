@@ -15,6 +15,7 @@ use std::{
 #[derive(Default)]
 pub(super) struct LanguageServers {
     servers: BTreeMap<String, Entry>,
+    pub(super) warnings: Vec<(String, String)>,
 }
 
 struct Entry {
@@ -72,8 +73,30 @@ impl LanguageServers {
         package: &super::Package,
         mode: &Selection,
     ) -> Result<(), Error> {
+        let first = self.warnings.len();
+        let needs_tree = self.collect_sources(snapshot, package, mode)?;
+        for (source, warning) in &self.warnings[first..] {
+            eprintln!("warning: {source}: {warning}");
+        }
+        if needs_tree {
+            let root = snapshot.canonicalize().map_err(|error| io_error(snapshot, error))?;
+            let tree = scratch.join(&package.cache_key);
+            fs::create_dir_all(&tree).map_err(|error| io_error(&tree, error))?;
+            let entries = crate::launch::staging::overlay_entries(&root)?;
+            crate::launch::copy_seed_using(pm, &root, &tree, &entries)?;
+            super::select_package_files(pm, &tree, package, mode, false)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn collect_sources(
+        &mut self,
+        snapshot: &Path,
+        package: &super::Package,
+        mode: &Selection,
+    ) -> Result<bool, Error> {
         if !mode.package(&package.module, ".lsp.json") {
-            return Ok(());
+            return Ok(false);
         }
         let root = snapshot
             .canonicalize()
@@ -81,7 +104,7 @@ impl LanguageServers {
         let mut files = BTreeSet::new();
         let mut sources = Vec::new();
         if let Some(value) = read_json(&root, ".lsp.json", &mut files) {
-            sources.push(value);
+            sources.push((".lsp.json".to_owned(), value));
         }
         for path in super::plugin::MANIFESTS.into_iter().rev() {
             let Some(manifest) = read_json(&root, path, &mut files) else {
@@ -102,22 +125,21 @@ impl LanguageServers {
                     .and_then(|text| text.decoded_value().ok())
             }) {
                 if let Some(value) = read_json(&root, &path, &mut files) {
-                    sources.push(value);
+                    sources.push((path.trim_start_matches("./").to_owned(), value));
                 }
             }
             sources.extend(
                 items
                     .into_iter()
-                    .filter(|value| value.as_object().is_some()),
+                    .filter(|value| value.as_object().is_some())
+                    .map(|value| (format!("{path} lspServers"), value)),
             );
         }
         let mut needs_tree = false;
-        for source in sources {
+        for (label, source) in sources {
+            let label = format!("{} {label}", package.module);
             let Some(servers) = source.as_object() else {
-                eprintln!(
-                    "warning: {}: language server source is not an object",
-                    package.module
-                );
+                self.warnings.push((label, "language server source is not an object".into()));
                 continue;
             };
             for property in servers.properties() {
@@ -130,7 +152,7 @@ impl LanguageServers {
                     !fields.command.is_empty() && !fields.extensions.is_empty()
                 });
                 if !valid {
-                    eprintln!("warning: {}: skipping invalid language server {name}: command and extensionToLanguage are required", package.module);
+                    self.warnings.push((label.clone(), format!("skipping invalid language server {name}: command and extensionToLanguage are required")));
                     continue;
                 }
                 needs_tree |= super::PLUGIN_ROOT_VARS.iter().any(|variable| value.contains(variable));
@@ -144,14 +166,7 @@ impl LanguageServers {
                 );
             }
         }
-        if needs_tree {
-            let tree = scratch.join(&package.cache_key);
-            fs::create_dir_all(&tree).map_err(|error| io_error(&tree, error))?;
-            let entries = crate::launch::staging::overlay_entries(&root)?;
-            crate::launch::copy_seed_using(pm, &root, &tree, &entries)?;
-            super::select_package_files(pm, &tree, package, mode, false)?;
-        }
-        Ok(())
+        Ok(needs_tree)
     }
 
     pub(super) fn write(
@@ -185,6 +200,21 @@ impl LanguageServers {
         if destinations.is_empty() {
             return Ok(());
         }
+        let contents = self.render(project, generation, Some(scratch))?;
+        for output in destinations {
+            let parent = output.parent().unwrap();
+            fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+            write_rendered(&output, contents.clone())?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn render(
+        self,
+        project: &Path,
+        generation: &Path,
+        scratch: Option<&Path>,
+    ) -> Result<String, Error> {
         let roots = generation.join("plugin-roots");
         let mut moved = BTreeSet::new();
         let mut resolved = BTreeMap::new();
@@ -199,14 +229,20 @@ impl LanguageServers {
         {
             if super::PLUGIN_ROOT_VARS.iter().any(|variable| value.contains(variable)) {
                 let path = roots.join(&key[..key.len().min(16)]);
-                if moved.insert(key.clone()) {
-                    fs::create_dir_all(&roots).map_err(|error| io_error(&roots, error))?;
-                    super::stage_member(&scratch.join(&key), &path)?;
+                if let Some(scratch) = scratch {
+                    if moved.insert(key.clone()) {
+                        fs::create_dir_all(&roots).map_err(|error| io_error(&roots, error))?;
+                        super::stage_member(&scratch.join(&key), &path)?;
+                    }
                 }
                 replace_path(&mut value, &super::PLUGIN_ROOT_VARS, &path)?;
             }
             if super::PLUGIN_DATA_VARS.iter().any(|variable| value.contains(variable)) {
-                let path = super::plugin_data_dir(project, &module)?;
+                let path = if scratch.is_some() {
+                    super::plugin_data_dir(project, &module)?
+                } else {
+                    super::plugin_data_path(project, &module)?
+                };
                 replace_path(&mut value, &super::PLUGIN_DATA_VARS, &path)?;
             }
             let server = parse_json(&value).ok_or_else(|| {
@@ -216,13 +252,7 @@ impl LanguageServers {
         }
         let contents = serde_json::to_string_pretty(&resolved)
             .map_err(|_| super::rejected("cannot encode staged language servers"))?;
-        let contents = crate::pm::go_json_escapes(&contents) + "\n";
-        for output in destinations {
-            let parent = output.parent().unwrap();
-            fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
-            write_rendered(&output, contents.clone())?;
-        }
-        Ok(())
+        Ok(crate::pm::go_json_escapes(&contents) + "\n")
     }
 }
 

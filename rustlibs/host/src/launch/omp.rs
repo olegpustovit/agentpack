@@ -89,11 +89,26 @@ pub(super) fn prepare(
 }
 
 pub(super) fn write_mcp(library: &mut Handle, root: &Path, mcp: &Value) -> Result<(), String> {
-    let Some(entries) = mcp.get("servers").and_then(Value::as_object) else {
+    let Some(projection) = project_mcp(library, mcp, |name, fields| {
+        eprintln!("warning: {}", super::mcp::omission_warning("OMP", name, fields));
+    })? else {
         return Ok(());
     };
+    super::files::write_private(&root.join(".mcp.json"), &projection.config)?;
+    let stage = root.parent().ok_or("missing OMP staging generation")?;
+    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "omp", projection.code, mcp)
+}
+
+pub(crate) fn project_mcp<'a>(
+    library: &mut Handle,
+    mcp: &'a Value,
+    mut omit: impl FnMut(&'a str, &[&'static str]),
+) -> Result<Option<super::mcp::JsonProjection<'a>>, String> {
+    let Some(entries) = mcp.get("servers").and_then(Value::as_object) else {
+        return Ok(None);
+    };
     if entries.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let any_remote = entries.values().any(|server| server["url"].is_string());
     let mut tokens = Vec::new();
@@ -113,7 +128,7 @@ pub(super) fn write_mcp(library: &mut Handle, root: &Path, mcp: &Value) -> Resul
                 }
                 fields[6] = (!client.is_empty()).then(|| client.into());
                 if !oauth.metadata_url.is_empty() {
-                    eprintln!("warning: MCP server {name}: OMP has no setting for an OAuth metadata URL; the server is staged for it without it");
+                    omit(name, &["an OAuth metadata URL"]);
                 }
             }
             fields[7].get_or_insert_with(|| json!("http"));
@@ -144,9 +159,7 @@ pub(super) fn write_mcp(library: &mut Handle, root: &Path, mcp: &Value) -> Resul
     let (status, [data]) = library.invoke(op, &tokens, 1 << 20)?;
     let data = data.strip_prefix(b"plan\0").filter(|_| status == ap_abi::ERR_OK)
         .ok_or("invalid OMP MCP staging response")?;
-    super::files::write_private(&root.join(".mcp.json"), data)?;
-    let stage = root.parent().ok_or("missing OMP staging generation")?;
-    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "omp", code, mcp)
+    Ok(Some(super::mcp::JsonProjection { config: data.to_vec(), code }))
 }
 
 pub(super) fn write_companions(library: &mut Handle, root: &Path) -> Result<(), String> {

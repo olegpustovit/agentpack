@@ -11,7 +11,7 @@ pub(crate) mod codex;
 pub(crate) mod cursor;
 pub(crate) mod files;
 pub(crate) mod grok;
-mod omp;
+pub(crate) mod omp;
 pub(crate) mod opencode;
 mod presence;
 mod process;
