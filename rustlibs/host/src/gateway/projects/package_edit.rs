@@ -285,7 +285,7 @@ pub(in crate::gateway) fn edit(
     Ok(Some(definition))
 }
 
-pub(super) fn reload(
+pub(in crate::gateway) fn reload(
     g: &mut Gateway,
     definition: Option<PathBuf>,
     background: bool,

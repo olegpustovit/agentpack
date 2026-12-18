@@ -150,7 +150,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
     }
     let hub = events::Hub::new(&home, logs.hook.logs());
     let mut gateway = Gateway {
-        replication: replication::start(&mut db, &home, managed, &logs)?,
+        replication: replication::start(&mut db, &home, managed, &logs, mesh.sender.clone())?,
         db: &mut db,
         mesh,
         diagnostics: Some(Box::new(logs.hook.clone())),

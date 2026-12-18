@@ -200,6 +200,7 @@ pub(super) fn start(
     home: &Path,
     managed: bool,
     logs: &diagnostics::Logs,
+    sender: mesh::Sender,
 ) -> Result<Replication, String> {
     let mut replication = Replication::default();
     if !managed {
@@ -231,7 +232,7 @@ pub(super) fn start(
     let logs = logs.hook.logs.clone();
     std::thread::Builder::new()
         .name("gateway.state_sync".into())
-        .spawn(move || background(&home, rx, contacts, moves, logs))
+        .spawn(move || background(&home, rx, contacts, moves, logs, sender))
         .map_err(|e| e.to_string())?;
     Ok(replication)
 }
@@ -241,6 +242,7 @@ fn background(
     contacts: Contacts,
     moves: moves::Moves,
     logs: Arc<Runtime>,
+    sender: mesh::Sender,
 ) {
     let Ok(mut db) = connection() else {
         failure(&logs, "gateway.state_sync", "open replication database");
@@ -255,6 +257,7 @@ fn background(
     }
     let mut cache_at = Instant::now();
     let mut archive_at = cache_at;
+    let mut projects_at = cache_at;
     let mut workers = HashMap::<String, (mpsc::SyncSender<()>, std::thread::JoinHandle<()>)>::new();
     let effects = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut requested: Option<String> = None;
@@ -283,9 +286,10 @@ fn background(
                 let contacts = contacts.clone();
                 let effects = effects.clone();
                 let diagnostics = logs.clone();
+                let sender = sender.clone();
                 match std::thread::Builder::new()
                     .name("gateway.state_peer".into())
-                    .spawn(move || state_peer(&node, pulls, contacts, effects, diagnostics))
+                    .spawn(move || state_peer(&node, pulls, contacts, effects, diagnostics, sender))
                 {
                     Ok(thread) => {
                         workers.insert(id, (wake, thread));
@@ -302,6 +306,10 @@ fn background(
                 failure(&logs, "gateway.content_locations", "verify cache locations")
             }
         }
+        if projects_at <= Instant::now() {
+            projects_at = Instant::now() + Duration::from_secs(60);
+            reconcile_projects(&mut db, home, &sender, &logs);
+        }
         if effects.swap(false, Ordering::AcqRel) || archive_at <= Instant::now() {
             archive_at = Instant::now() + Duration::from_secs(3600);
             if archive::run(&mut db, home).is_err() {
@@ -315,6 +323,23 @@ fn background(
         }
     }
 }
+fn reconcile_projects(db: &mut Handle, home: &Path, sender: &mesh::Sender, logs: &Runtime) {
+    let mut changed = Vec::new();
+    if let Err((_, message)) = super::projects::library::merge::reconcile(db, home, &mut changed) {
+        failure(logs, "gateway.project_pack_reconcile", message);
+    }
+    if !changed.is_empty() {
+        sender.post(Box::new(move |g, _| {
+            g.events.emit(super::events::Message::topic("projects"));
+            for definition in changed {
+                if let Err((_, message)) = super::projects::package_edit::reload(g, Some(definition), true) {
+                    failure(&g.logs.hook.logs(), "gateway.package_reload", message);
+                }
+            }
+        }));
+    }
+}
+
 // Give each peer its own connection and deadline so one offline node cannot stall relays.
 fn state_peer(
     peer: &str,
@@ -322,6 +347,7 @@ fn state_peer(
     contacts: Contacts,
     effects: Arc<std::sync::atomic::AtomicBool>,
     logs: Arc<Runtime>,
+    sender: mesh::Sender,
 ) {
     let mut db = loop {
         match connection() {
@@ -372,9 +398,7 @@ fn state_peer(
                 .any(|table| tables.contains(*table))
         }) {
             if let Some(home) = crate::libraries::agentpack_home() {
-                if let Err((_, message)) = super::projects::library::merge::reconcile(&mut db, &home) {
-                    failure(&logs, "gateway.state_peer", message);
-                }
+                reconcile_projects(&mut db, &home, &sender, &logs);
             }
         }
         if result.as_ref().is_ok_and(|(_, tables, _)| {
