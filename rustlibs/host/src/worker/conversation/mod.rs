@@ -325,6 +325,7 @@ pub(in crate::gateway) fn native_owner(
 }
 struct PreparedAgent {
     env: BTreeMap<String, String>,
+    projected: std::collections::BTreeSet<String>,
     prepared: crate::launch::PreparedLaunch,
 }
 
@@ -364,7 +365,7 @@ fn prepare_agent(
     }
     let prepared = crate::launch::prepare_for_worker(definition, workspace, mode, target)?;
     let owner = super::terminal::Worker::new(launch, endpoint, home)?;
-    let mut env = owner.env()?;
+    let (mut env, projected) = owner.env()?;
     if !prepared.environment.is_empty() {
         let mut shared: std::collections::BTreeSet<String> = env
             .remove("AGENTPACK_SHARED_ENV")
@@ -387,7 +388,11 @@ fn prepare_agent(
             shared.into_iter().collect::<Vec<_>>().join(","),
         );
     }
-    Ok(Some(PreparedAgent { env, prepared }))
+    Ok(Some(PreparedAgent {
+        env,
+        projected,
+        prepared,
+    }))
 }
 
 struct Chat<'a> {

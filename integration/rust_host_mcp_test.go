@@ -1079,8 +1079,17 @@ done
 			if err := os.Mkdir(workspace, 0700); err != nil {
 				t.Fatal(err)
 			}
-			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
+				if strings.HasSuffix(r.URL.Path, "/agent-env") {
+					if r.URL.Query().Get("git") == "1" {
+						w.Header().Set("X-Agentpack-Agent-Env", "git")
+						_, _ = io.WriteString(w, `{"env":{"WP08_GRANTED":"synthetic-value"},"masked":["WP08_GRANTED"]}`)
+					} else {
+						_, _ = io.WriteString(w, `{"env":{"WP08_AGENT_ONLY":"synthetic-agent-value"},"masked":["WP08_AGENT_ONLY"]}`)
+					}
+					return
+				}
 				if r.URL.Path != "/mcp" {
 					_, _ = io.WriteString(w, `{}`)
 					return
@@ -1090,14 +1099,20 @@ done
 					w.WriteHeader(403)
 				}
 				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
-			}))
-			t.Cleanup(upstream.Close)
-			if err := os.MkdirAll(filepath.Join(home, "network"), 0700); err != nil {
+			})
+			networkDir := filepath.Join(home, "network")
+			if err := os.MkdirAll(networkDir, 0700); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(home, "network", "node.json"), []byte(fmt.Sprintf(`{"address":%q,"secret":%q}`, upstream.Listener.Addr().String(), strings.Repeat("a", 64))), 0600); err != nil {
-				t.Fatal(err)
+			startUpstream := func() *httptest.Server {
+				server := httptest.NewServer(handler)
+				t.Cleanup(server.Close)
+				if err := os.WriteFile(filepath.Join(networkDir, "node.json"), []byte(fmt.Sprintf(`{"address":%q,"secret":%q}`, server.Listener.Addr().String(), strings.Repeat("a", 64))), 0600); err != nil {
+					t.Fatal(err)
+				}
+				return server
 			}
+			upstream := startUpstream()
 			owner := session.Actor{Kind: "browser", Node: "fixture-cancel-node", User: "owner@example.com", Incarnation: "owner-fixture"}
 			launch := network.WorkerLaunch{Program: fake, Directory: workspace, StageInWorker: true, Transport: "acp", Session: session.SessionInfo{Harness: "claude", Transport: "acp", Directory: workspace, StartedBy: &owner, Tools: true}}
 			id := startParityWorker(t, home, lane.host, launch)
@@ -1129,23 +1144,29 @@ done
 					continue
 				}
 				found = true
-				req, err := http.NewRequestWithContext(t.Context(), "POST", server.URL, strings.NewReader(`{"jsonrpc":"2.0","method":"ping","id":1}`))
-				if err != nil {
-					t.Fatal(err)
+				ping := func() {
+					req, err := http.NewRequestWithContext(t.Context(), "POST", server.URL, strings.NewReader(`{"jsonrpc":"2.0","method":"ping","id":1}`))
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, header := range server.Headers {
+						req.Header.Set(header.Name, header.Value)
+					}
+					req.Header.Set("Agentpack-Crew-Delivery", "fabricated")
+					response, err := (&http.Client{Timeout: time.Second}).Do(req)
+					if err != nil {
+						t.Fatal(err)
+					}
+					raw, err := io.ReadAll(response.Body)
+					response.Body.Close()
+					if err != nil || response.StatusCode != 200 || !bytes.Contains(raw, []byte(`"result":{}`)) {
+						t.Fatalf("relay ping failed: %d %v", response.StatusCode, err)
+					}
 				}
-				for _, header := range server.Headers {
-					req.Header.Set(header.Name, header.Value)
-				}
-				req.Header.Set("Agentpack-Crew-Delivery", "fabricated")
-				response, err := (&http.Client{Timeout: time.Second}).Do(req)
-				if err != nil {
-					t.Fatal(err)
-				}
-				raw, err := io.ReadAll(response.Body)
-				response.Body.Close()
-				if err != nil || response.StatusCode != 200 || !bytes.Contains(raw, []byte(`"result":{}`)) {
-					t.Fatalf("relay ping failed: %d %v", response.StatusCode, err)
-				}
+				ping()
+				upstream.Close()
+				startUpstream()
+				ping()
 			}
 			if !found {
 				t.Fatal("adapter did not receive the Agentpack HTTP relay")
@@ -1233,9 +1254,9 @@ done
 					return nil
 				}
 			}
-			raw := send("/exec", `{"cmd":"printf out; printf err >&2; exit 7","cell":"`+tag+`"}`, "allow")
+			raw := send("/exec", `{"cmd":"printf %s ${WP08_AGENT_ONLY-isolated}:$WP08_GRANTED; printf err >&2; exit 7","cell":"`+tag+`"}`, "allow")
 			var out network.ExecResult
-			if err := json.Unmarshal(raw, &out); err != nil || out.ExitCode != 7 || out.Stdout != "out" || out.Stderr != "err" || out.Truncated {
+			if err := json.Unmarshal(raw, &out); err != nil || out.ExitCode != 7 || out.Stdout != "isolated:[redacted]" || out.Stderr != "err" || out.Truncated {
 				t.Fatalf("exec result: %s", raw)
 			}
 			asked := send("/exec/ask", `{"cmd":"printf harmless","machine":"fixture-peer","cell":"`+tag+`"}`, "allow")

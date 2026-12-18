@@ -130,6 +130,7 @@ struct Work {
     hooks: PathBuf,
     target: String,
     session: String,
+    home: PathBuf,
     bypass: bool,
     ask: bool,
     socket: Option<TcpStream>,
@@ -243,6 +244,7 @@ impl Chat<'_> {
             hooks,
             target,
             session: self.log.id.clone(),
+            home: self.home.to_path_buf(),
             bypass,
             ask,
             socket,
@@ -407,9 +409,13 @@ impl Work {
                 .unwrap_or(600_000)
                 .min(1_800_000),
         );
-        let output = shell::run(&self.dir, &self.env, &self.input.cmd, timeout, || {
-            self.active()
-        })?;
+        let mut env = self.env.clone();
+        env.remove("AGENTPACK_MASKED_ENV");
+        env.extend(
+            session_environment(&self.home, &self.session, true)
+                .map_err(|_| "could not read this chat's Git identity")?,
+        );
+        let output = shell::run(&self.dir, &env, &self.input.cmd, timeout, || self.active())?;
         let _ = crate::launch::hook::code_command(
             &self.hooks,
             &self.target,
