@@ -362,7 +362,11 @@ policy.
 On the shared Mac mini, the Rust release tests passed for PM, Secrets and all
 seven harnesses. The build budget script passed for all eleven crates. The
 slowest clean median was Secrets at 4.790 s, and the slowest warm median was
-0.147 s for PM. The post-cutover native Go tests and Code Mode broker passed.
+0.147 s for PM. After the Go changes, all seven harness packages passed with
+the signed release libraries. The Code Mode broker and scoped DB capture,
+bootstrap and transaction checks passed. The ACP deferred-row regression passed
+100 repetitions. A clean Go product build and `go vet ./...` passed at
+`3919e83f547b0ddd05a877ec910e265448f86ba0`.
 
 ## Remaining cutover gates
 
