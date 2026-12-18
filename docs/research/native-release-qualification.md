@@ -490,6 +490,31 @@ The release preserves virtual and real paths as bytes when following contained l
 
 The Go host now requires ABI 1.31. It uses PM for package-link and declared-component traversal, Git ref and tag selection and cache identities, archive package-root selection and outbound peer links, and resolver queue, edge and version decisions. The retired Go decision paths and their forced lanes were removed.
 
+
+## PM 0.1.10 marketplace and document qualification
+
+`lib/pm/v0.1.10` points to `6328f9a067c21bdafbd84d3dda81803d874addc3`.
+Preflight [50326434346](https://github.com/olegpustovit/agentpack/actions/runs/50326434346)
+and release [50328064450](https://github.com/olegpustovit/agentpack/actions/runs/50328064450)
+passed all five native build and warm-allocation lanes. The release also passed
+Linux and Windows source qualification and installed-pin validation. All five
+SHA-256 digests matched, and both macOS signatures verified.
+
+The clean macOS arm64 product had SHA-256
+`3189967a8f83486913a992efc60a54c8917f411199e6225c34296cb4c33ed12e`.
+`scripts/qualify-product-native.sh` passed discovery, product PM parity and
+source parity with the published dylib, SHA-256
+`4a9fd675a8fcf9b2984a57c03d47173bfb2b4dacbc9b29f9602afeca7c20213b`, ABI 1.32,
+and capabilities `0x47fdfffff`. All eleven crates passed the build-budget
+rerun. PM medians were 6.162 s clean and 0.188 s warm.
+
+The release covers native marketplace provider copying, generated manifests
+and MCP files through contained links, raw project directory names, byte-sized
+pin and overlay records, and structured manifest and lock diagnostics. Linux
+ARM64 medians were 0.509 ms materialization, 5.933 ms cold setup and 0.279 ms
+warm setup. The benchmark library matched the published Linux ARM64 asset
+with SHA-256 `ab93c9877fc6eda27a043411815ee314ffd4c227958ff487703a373e06ccf6ef`.
+
 ## Signed Rust host candidate, December 18, 2026
 
 Release workflow run **50321169548** qualified `dev2-wp15` at
