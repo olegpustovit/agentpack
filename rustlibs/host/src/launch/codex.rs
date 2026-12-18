@@ -349,7 +349,7 @@ fn prepare_home(
     credentials.stage(root)
 }
 
-fn merge_seeded_hooks(library: &mut Handle, path: &Path, seed: &[u8], has_package_hooks: bool) -> Result<(), String> {
+pub(crate) fn merge_seeded_hooks(library: &mut Handle, path: &Path, seed: &[u8], has_package_hooks: bool) -> Result<(), String> {
     let staged = if has_package_hooks {
         Some(super::files::read_regular(path)?.ok_or("missing staged Codex hooks")?)
     } else {

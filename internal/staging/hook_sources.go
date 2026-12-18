@@ -18,9 +18,12 @@ import (
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
+const codexAuthoredHooks = "codex/hooks.json"
+
 type HookSeed struct {
-	Target harness.Target
-	Path   string
+	Target   harness.Target
+	Path     string
+	Authored bool
 }
 
 func CollectHooks(projectRoot string, lock lockfile.PackLock, seeds []HookSeed, effective mode.Effective) (hooks.Bundle, error) {
@@ -29,7 +32,11 @@ func CollectHooks(projectRoot string, lock lockfile.PackLock, seeds []HookSeed, 
 		if !paths.IsRegularFile(seed.Path) {
 			continue
 		}
-		parsed, err := parseSource(hooks.SeededNative, "seeded-"+string(seed.Target)+"-user", "", filepath.Dir(seed.Path), seed.Path, filepath.Base(seed.Path))
+		source := "user"
+		if seed.Authored {
+			source = "workspace"
+		}
+		parsed, err := parseSource(hooks.SeededNative, "seeded-"+string(seed.Target)+"-"+source, "", filepath.Dir(seed.Path), seed.Path, filepath.Base(seed.Path))
 		if err != nil {
 			return hooks.Bundle{}, err
 		}

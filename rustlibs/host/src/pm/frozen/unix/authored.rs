@@ -137,30 +137,26 @@ impl Authored {
         Ok(())
     }
 
-    pub(super) fn codex_config(
+    pub(super) fn codex_input(
         &self,
+        filename: &str,
         selection: &Selection,
         ejected_files: &BTreeSet<PathBuf>,
     ) -> Result<Option<Vec<u8>>, Error> {
-        let filename = Path::new("config.toml");
+        let relative = format!("codex/{filename}");
+        let filename = Path::new(filename);
         let Some((_, tree)) = self.trees.iter().find(|(component, _)| *component == "codex") else {
             return Ok(None);
         };
         let source = tree.root.join(filename);
         if std::env::var_os("AGENTPACK_DOT_AGENTS").as_deref() == Some("0".as_ref())
-            || !selection.authored("codex/config.toml")
+            || !selection.authored(&relative)
             || ejected_files.contains(&source)
             || !tree.files.iter().any(|path| path == filename)
         {
             return Ok(None);
         }
-        let mut bytes = Vec::new();
-        tree.open(filename)?.take(super::MAX_WIRE as u64 + 1)
-            .read_to_end(&mut bytes).map_err(|error| io_error(&source, error))?;
-        if bytes.len() > super::MAX_WIRE {
-            return Err(rejected("authored Codex configuration exceeds staging limit"));
-        }
-        Ok(Some(bytes))
+        super::read_artifact_file(&mut tree.open(filename)?, &source).map(Some)
     }
 
     pub(super) fn write(
@@ -221,7 +217,9 @@ impl Authored {
                     .next()
                     .and_then(|part| part.to_str())
                     .unwrap_or_default();
-                if target == "codex" && relative == Path::new("config.toml") {
+                if target == "codex"
+                    && (relative == Path::new("config.toml") || relative == Path::new("hooks.json"))
+                {
                     continue;
                 }
                 if !matches!(resource, "skills" | "agents" | "commands" | "rules" | "themes")

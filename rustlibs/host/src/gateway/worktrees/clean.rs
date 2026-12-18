@@ -1,4 +1,5 @@
 use super::*;
+use super::super::replication::moves::Moves;
 use crate::state::obs;
 use std::fs;
 use std::path::PathBuf;
@@ -27,10 +28,11 @@ pub(in crate::gateway) fn serve(g: &mut Gateway, request: Request, call: &Call) 
     let home = g.archive.home.to_owned();
     let gateway = g.mesh.sender.clone();
     let logs = g.logs.hook.logs();
+    let moves = g.replication.moves.clone();
     if std::thread::Builder::new()
         .name(NAME.into())
         .spawn(move || {
-            let reply = pass(&home, &gateway, &logs, true)
+            let reply = pass(&home, &gateway, &logs, &moves, true)
                 .map(|counts| json_response(serde_json::to_string(&counts).unwrap() + "\n"))
                 .unwrap_or_else(|_| json_error(500, "gateway operation failed"));
             http::respond(request, reply);
@@ -46,6 +48,7 @@ pub(in crate::gateway) fn spawn(
     gateway: mesh::Sender,
     logs: Arc<obs::runtime::Runtime>,
     stop: Arc<AtomicBool>,
+    moves: Moves,
 ) {
     let runtime = logs.clone();
     if std::thread::Builder::new()
@@ -54,7 +57,7 @@ pub(in crate::gateway) fn spawn(
             let interval = Duration::from_secs(60 * 60);
             while !stop.load(Ordering::Acquire) && gateway.alive() {
                 let start = Instant::now();
-                let _ = pass(&home, &gateway, &logs, false);
+                let _ = pass(&home, &gateway, &logs, &moves, false);
                 while start.elapsed() < interval && !stop.load(Ordering::Acquire) && gateway.alive()
                 {
                     std::thread::sleep(Duration::from_secs(1));
@@ -110,11 +113,12 @@ fn pass(
     home: &Path,
     gateway: &mesh::Sender,
     logs: &obs::runtime::Runtime,
+    moves: &Moves,
     force: bool,
 ) -> Result<ResultCounts, String> {
     let _guard = CLEAN.lock().unwrap();
     let mut event = obs::Event::new(&logs.node, "gateway", "background", NAME, "");
-    let result = clean(home, gateway, force, &mut event);
+    let result = clean(home, gateway, moves, force, &mut event);
     match &result {
         Ok(result) => {
             event.attrs["parked"] = result.parked.into();
@@ -129,6 +133,7 @@ fn pass(
 fn clean(
     home: &Path,
     gateway: &mesh::Sender,
+    moves: &Moves,
     force: bool,
     event: &mut obs::Event,
 ) -> Result<ResultCounts, String> {
@@ -217,7 +222,7 @@ fn clean(
         }
     }
     for dir in repos {
-        clean_move_refs(&dir, now, event);
+        clean_move_refs(&dir, now, moves, event);
     }
     Ok(result)
 }
@@ -510,14 +515,17 @@ fn can_remove_clone(dir: &Path) -> bool {
         && git::line(dir, &["status", "--porcelain"]).as_deref() == Ok("")
 }
 
-fn clean_move_refs(dir: &Path, now: SystemTime, event: &mut obs::Event) {
-    let mut args = vec!["for-each-ref", "--format=%(refname) %(committerdate:unix)"];
+fn clean_move_refs(dir: &Path, now: SystemTime, moves: &Moves, event: &mut obs::Event) {
+    let mut args = vec!["for-each-ref", "--format=%(refname) %(objectname) %(committerdate:unix)"];
     args.extend(MOVE_REFS);
     let Ok(refs) = git::line(dir, &args) else {
         return;
     };
     for line in refs.lines() {
-        let Some((reference, stamp)) = line.split_once(' ') else {
+        let Some((reference, info)) = line.split_once(' ') else {
+            continue;
+        };
+        let Some((object, stamp)) = info.split_once(' ') else {
             continue;
         };
         let Ok(seconds) = stamp.parse::<u64>() else {
@@ -528,9 +536,61 @@ fn clean_move_refs(dir: &Path, now: SystemTime, event: &mut obs::Event) {
             .and_then(|at| now.duration_since(at).ok())
             .is_some_and(|age| age >= DAY)
         {
-            if let Err(error) = git::line(dir, &["update-ref", "-d", reference]) {
+            let Some(id) = MOVE_REFS.iter().find_map(|prefix| reference.strip_prefix(prefix)) else {
+                continue;
+            };
+            let Some(_reservation) = moves.reserve(id) else {
+                continue;
+            };
+            if let Err(error) = git::line(dir, &["update-ref", "-d", reference, object]) {
                 event.fail(&error);
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn cleanup_preserves_in_flight_move_refs() {
+    if !git::available() {
+        return;
+    }
+    let repo = tempfile::tempdir().unwrap();
+    let dir = repo.path();
+    let run = |args: &[&str]| git::line(dir, args).unwrap();
+    run(&["init", "-q", "--template="]);
+    run(&["config", "core.hooksPath", ""]);
+    let tree = run(&["mktree"]);
+    let date = "2000-01-01T00:00:00Z";
+    let oid = git::run_env(
+        dir,
+        git::TIMEOUT,
+        &[
+            ("GIT_AUTHOR_NAME", "Test"),
+            ("GIT_AUTHOR_EMAIL", "test@example.com"),
+            ("GIT_AUTHOR_DATE", date),
+            ("GIT_COMMITTER_NAME", "Test"),
+            ("GIT_COMMITTER_EMAIL", "test@example.com"),
+            ("GIT_COMMITTER_DATE", date),
+        ],
+        &["commit-tree", &tree, "-m", "old snapshot"],
+    )
+    .unwrap();
+    let live_out = "refs/agentpack/moves/session-out";
+    let live_in = "refs/agentpack/incoming/session-in";
+    let abandoned = "refs/agentpack/incoming/session-abandoned";
+    for reference in [live_out, live_in, abandoned] {
+        run(&["update-ref", reference, oid.trim()]);
+    }
+    let moves = Moves::default();
+    let outgoing = moves.reserve("session-out").unwrap();
+    let incoming = moves.reserve("session-in").unwrap();
+    let mut event = obs::Event::new("test-node", "gateway", "background", NAME, "");
+    let now = SystemTime::now();
+    clean_move_refs(dir, now, &moves, &mut event);
+    let refs = || run(&["for-each-ref", "--format=%(refname)", "refs/agentpack"]);
+    assert_eq!(refs(), format!("{live_in}\n{live_out}"));
+    drop((outgoing, incoming));
+    clean_move_refs(dir, now, &moves, &mut event);
+    assert!(refs().is_empty());
 }
