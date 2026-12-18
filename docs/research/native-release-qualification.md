@@ -542,8 +542,7 @@ the separate launch pin validator and the forced-Go switch and lanes. The Go
 host supplies marketplace provider order and promotes the completed scratch
 directory. Differential test fixtures retain their Go reference implementations.
 
-The cutover passed a local Go build, `go vet ./...`, Windows amd64 cross-vet
-of the affected packages, the cache, resolver, Git, staging, sync, lockfile,
+Hosted cutover qualification [50340506056](https://github.com/olegpustovit/agentpack/actions/runs/50340506056) passed all five targets. The cutover also passed a local Go build, `go vet ./...`, Windows amd64 cross-vet of the affected packages, the cache, resolver, Git, staging, sync, lockfile,
 manifest and harness suites, and the Cargo ABI, packaged archive and installed
 product tests. The Linux ARM64 cutover medians were 0.532 ms materialization,
 7.841 ms cold setup and 0.313 ms warm setup. All eleven crates passed the
