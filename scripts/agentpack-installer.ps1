@@ -62,19 +62,24 @@ try {
     if (-not (Test-Path -LiteralPath $Binary -PathType Leaf)) { throw "ap.exe is missing from $Archive" }
     $ManifestPath = Join-Path $Unpacked 'release-manifest.json'
     $Manifest = Get-Content -Raw -LiteralPath $ManifestPath | ConvertFrom-Json
-    $Libraries = @($Manifest.libraries)
-    if ($Manifest.abi_major -ne 1 -or $Libraries.Count -ne 1 -or $Libraries[0].name -ne 'pm') {
-        throw 'Invalid PM release manifest'
+    $Libraries = @{}
+    if ($Manifest.abi_major -ne 1) { throw 'Invalid release manifest ABI' }
+    foreach ($Pin in $Manifest.libraries) {
+        $Name = $Pin.name
+        if ($Name -cnotmatch '^(pm|db|secrets|codemode|harness_(agy|claude|codex|cursor|grok|omp|opencode))$' -or $Libraries.ContainsKey($Name)) {
+            throw 'Invalid library name in release manifest'
+        }
+        if ($Pin.version -cnotmatch '^[0-9][0-9A-Za-z.+-]*$') { throw 'Invalid library version in release manifest' }
+        $Relative = "agentpack-libs/$Name/$($Pin.version)/libap_$Name.dll"
+        $Library = Get-Item -LiteralPath (Join-Path $Unpacked $Relative)
+        $Expected = $Pin.sha256.'windows/amd64'
+        if ($Library.PSIsContainer -or $Library.LinkType -or $Expected -cnotmatch '^[0-9a-f]{64}$' -or
+            (Get-FileHash -Algorithm SHA256 -LiteralPath $Library.FullName).Hash -ne $Expected) {
+            throw "checksum mismatch for $Relative"
+        }
+        $Libraries[$Name] = @{ Relative = $Relative; Source = $Library.FullName; Hash = $Expected }
     }
-    $PM = $Libraries[0]
-    if ($PM.version -cnotmatch '^[0-9][0-9A-Za-z.+-]*$') { throw 'Invalid PM version in release manifest' }
-    $Relative = "agentpack-libs/pm/$($PM.version)/libap_pm.dll"
-    $Library = Join-Path $Unpacked $Relative
-    $Expected = $PM.sha256.'windows/amd64'
-    if ($Expected -cnotmatch '^[0-9a-f]{64}$' -or
-        (Get-FileHash -Algorithm SHA256 -LiteralPath $Library).Hash -ne $Expected) {
-        throw "checksum mismatch for $Relative"
-    }
+    if (-not $Libraries.ContainsKey('pm')) { throw 'Release manifest is missing PM' }
 
     $UIPointer = Join-Path $Unpacked 'ui.current'
     $UIHash = (Get-Content -Raw -LiteralPath $UIPointer).TrimEnd("`r", "`n")
@@ -106,12 +111,14 @@ try {
         Move-Item -LiteralPath "$InstalledPointer.new" -Destination $InstalledPointer
     }
 
-    $InstalledLibrary = Join-Path $InstallDir $Relative
-    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $InstalledLibrary) | Out-Null
-    if (-not (Test-Path -LiteralPath $InstalledLibrary) -or
-        (Get-FileHash -Algorithm SHA256 -LiteralPath $InstalledLibrary).Hash -ne $Expected) {
-        Move-Item -LiteralPath $Library -Destination "$InstalledLibrary.new" -Force
-        Move-Item -LiteralPath "$InstalledLibrary.new" -Destination $InstalledLibrary -Force
+    foreach ($Library in $Libraries.Values) {
+        $InstalledLibrary = Join-Path $InstallDir $Library.Relative
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $InstalledLibrary) | Out-Null
+        if (-not (Test-Path -LiteralPath $InstalledLibrary) -or
+            (Get-FileHash -Algorithm SHA256 -LiteralPath $InstalledLibrary).Hash -ne $Library.Hash) {
+            Move-Item -LiteralPath $Library.Source -Destination "$InstalledLibrary.new" -Force
+            Move-Item -LiteralPath "$InstalledLibrary.new" -Destination $InstalledLibrary -Force
+        }
     }
     $InstalledManifest = Join-Path $InstallDir 'release-manifest.json'
     Move-Item -LiteralPath $ManifestPath -Destination "$InstalledManifest.new" -Force

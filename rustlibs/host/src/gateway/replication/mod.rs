@@ -454,6 +454,12 @@ fn state_peer(
     }
 }
 impl Replication {
+    pub(super) fn wake_peer(&self, node: String) {
+        if let Some(wake) = &self.wake {
+            let _ = wake.try_send(node);
+        }
+    }
+
     /// Go's stateCaughtUp: a fresh pull from Main when requested, no peers, or the catch-up limit.
     pub(in crate::gateway) fn caught_up(
         &self,
@@ -647,73 +653,9 @@ pub(super) fn peers(g: &mut Gateway, req: &mut Request, call: &Call) -> Result<R
         Ok(json_response(json!({"enrolled":true}).to_string()))
     }
 }
-pub(super) fn events(g: &mut Gateway, mut request: Request, call: &Call) {
-    let id = match peer(g.db, call) {
-        Ok(id) => id.to_owned(),
-        Err(e) => return call.finish(request, Err(e)),
-    };
-    let Some(slot) = worker_conversation::DispatchSlot::take(&g.replication.streams, 32) else {
-        return call.finish(request, Err((503, "too many streams")));
-    };
-    let logs = g.logs.hook.logs.clone();
-    std::thread::spawn(move || {
-        let _slot = slot;
-        let Ok(mut db) = connection() else {
-            failure(&logs, "gateway.state_peer", "open event stream");
-            return;
-        };
-        use std::io::Write;
-        let (disconnected, connection) = std::sync::mpsc::channel();
-        let notify = disconnected.clone();
-        let _disconnect = http::watch_disconnect(&mut request, &logs, move || {
-            let _ = notify.send(());
-        });
-        let reply = add(
-            Response::from_data(Vec::new()).with_chunked_threshold(0),
-            "Content-Type",
-            "text/event-stream",
-        );
-        let version = request.http_version().clone();
-        let (mut trace, raw) = request.into_upgrade();
-        let mut out = raw.into_writer();
-        // Flush each SSE frame immediately, as in the worker conversation stream.
-        if trace
-            .prepare(secure_headers(reply, true))
-            .raw_print(&mut out, version, &[], true, None)
-            .and_then(|_| out.flush())
-            .is_err()
-        {
-            return;
-        }
-        let mut version = None;
-        let mut sent = Instant::now();
-        while mesh::enrolled(&mut db, &id) == Ok(true) {
-            let Ok(next) = scalar(&mut db, "PRAGMA data_version", &[]) else {
-                failure(&logs, "gateway.state_peer", "read state version");
-                return;
-            };
-            let frame = if version != Some(next) {
-                version = Some(next);
-                "event: state\ndata: {\"topic\":\"state\"}\n\n"
-            } else if sent.elapsed() >= Duration::from_secs(15) {
-                ": ping\n\n"
-            } else {
-                ""
-            };
-            if !frame.is_empty() {
-                if write!(out, "{:x}\r\n{frame}\r\n", frame.len())
-                    .and_then(|_| out.flush())
-                    .is_err()
-                {
-                    return;
-                }
-                trace.response_bytes += frame.len() as u64;
-                sent = Instant::now();
-            }
-            if connection.recv_timeout(Duration::from_secs(1)).is_ok() {
-                return;
-            }
-        }
-        let _ = out.write_all(b"0\r\n\r\n");
-    });
+pub(super) fn events(g: &mut Gateway, request: Request, call: &Call) {
+    if let Err(failure) = peer(g.db, call) {
+        return call.finish(request, Err(failure));
+    }
+    super::events::serve(g, request, call);
 }

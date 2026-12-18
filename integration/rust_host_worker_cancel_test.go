@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"io"
@@ -38,11 +39,27 @@ func TestRustWorkerCancellationGoParity(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
 	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
 	seedWorkerCancellation(t, goHome)
-	goWorker := startFixtureConversationWorker(t, strings.Repeat("a", 64), nil)
+	recording := goParityFixtureDir(t) != ""
+	var public, private []goParityHTTP
+	var privateMu sync.Mutex
+	var capture []func(goParityHTTP)
+	if recording {
+		capture = append(capture, func(step goParityHTTP) {
+			privateMu.Lock()
+			defer privateMu.Unlock()
+			private = append(private, step)
+		})
+	}
+	goWorker := startFixtureConversationWorker(t, strings.Repeat("a", 64), nil, capture...)
 	putFixtureWorker(t, goHome, cancelFixtureID, goWorker.record)
 	goRecord, rustRecord := startCrewThreadParity(t, root, goHome, rustHome, host, library)
 	rustWorker := startFixtureConversationWorker(t, strings.Repeat("b", 64), nil)
 	putFixtureWorker(t, rustHome, cancelFixtureID, rustWorker.record)
+	t.Cleanup(func() {
+		for _, id := range []string{cancelFixtureID, "session-cancel-wrong-record", "session-cancel-alias", "session-cancel-redirect"} {
+			_ = os.Remove(filepath.Join(rustHome, "network", "sessions", id, "worker.json"))
+		}
+	})
 
 	client := &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{DisableCompression: true}}
 	t.Cleanup(client.CloseIdleConnections)
@@ -86,6 +103,20 @@ func TestRustWorkerCancellationGoParity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if recording && record.Address == goRecord.Address {
+			headers := make(map[string]string)
+			for _, key := range []string{"Origin", "Cookie", "Authorization", "Idempotency-Key"} {
+				if value := r.Header.Get(key); value != "" {
+					value = strings.ReplaceAll(value, origin, "$ORIGIN")
+					headers[key] = strings.ReplaceAll(value, record.Secret, "$NODE_TOKEN")
+				}
+			}
+			if len(body) == 4097 && strings.TrimSpace(body) == "" {
+				body = "$OVERSIZED_WHITESPACE"
+			}
+			public = append(public, goParityHTTP{Method: method, Path: path, Input: body, Request: headers, Status: response.StatusCode,
+				Headers: []string{response.Header.Get("Content-Type")}, Body: []string{string(data)}})
+		}
 		return reply{response.StatusCode, string(data), response.Header.Get("Content-Type")}
 	}
 	compare := func(method, path, body, who string, status int, wantBody string) {
@@ -113,6 +144,7 @@ func TestRustWorkerCancellationGoParity(t *testing.T) {
 	putFixtureWorker(t, goHome, "session-cancel-wrong-record", wrong)
 	compare("POST", base+"session-cancel-wrong-record/conversation/cancel", "", "owner", 404, "session unavailable\n")
 	compare("POST", base+"session-cancel-remote/conversation/cancel", "", "owner", 502, "The machine is unavailable. Try again when it reconnects.\n")
+	denials := len(public)
 	for _, tc := range []struct {
 		path, who string
 		status    int
@@ -191,6 +223,13 @@ func TestRustWorkerCancellationGoParity(t *testing.T) {
 	if got := call(rustRecord, "POST", base+record.ID+"/conversation/cancel", "", "owner"); got.status != 502 || redirected.Load() != 0 {
 		t.Fatalf("worker redirect was accepted or followed: %+v, %d target requests", got, redirected.Load())
 	}
+	if recording {
+		store := openCrewThreadStore(t, goHome)
+		seed := goParitySeedRows(t, store.DB, "sessions", "id,node_id,transport,started_by,account_private,archived_at")
+		privateMu.Lock()
+		recordGoParity(t, "cancel.json", map[string]any{"sql": seed, "public": public, "private": private, "cancels": goWorker.cancels.Load(), "denials": denials})
+		privateMu.Unlock()
+	}
 }
 
 type fixtureConversationWorker struct {
@@ -202,7 +241,7 @@ type fixtureConversationWorker struct {
 	cancels   atomic.Int32
 }
 
-func startFixtureConversationWorker(t *testing.T, secret string, beforePrompt func(*http.Request)) *fixtureConversationWorker {
+func startFixtureConversationWorker(t *testing.T, secret string, beforePrompt func(*http.Request), observe ...func(goParityHTTP)) *fixtureConversationWorker {
 	t.Helper()
 	started, stop, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var stopOnce sync.Once
@@ -263,7 +302,30 @@ func startFixtureConversationWorker(t *testing.T, secret string, beforePrompt fu
 		if beforePrompt != nil && strings.HasPrefix(r.URL.Path, "/conversation/prompt") {
 			beforePrompt(r)
 		}
-		mux.ServeHTTP(w, r)
+		if len(observe) == 0 {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		out := httptest.NewRecorder()
+		mux.ServeHTTP(out, r)
+		input := string(body)
+		if len(input) == 4097 && strings.TrimSpace(input) == "" {
+			input = "$OVERSIZED_WHITESPACE"
+		}
+		observe[0](goParityHTTP{Method: r.Method, Path: strings.TrimSuffix(r.URL.RequestURI(), "?"), Input: input,
+			Request: map[string]string{"Idempotency-Key": r.Header.Get("Idempotency-Key")}, Status: out.Code,
+			Headers: []string{out.Header().Get("Content-Type")}, Body: []string{out.Body.String()}})
+		for key, values := range out.Header() {
+			w.Header()[key] = values
+		}
+		w.WriteHeader(out.Code)
+		_, _ = w.Write(out.Body.Bytes())
 	}))
 	t.Cleanup(server.Close)
 	fixture.record = network.WorkerRecord{ID: cancelFixtureID, Address: strings.TrimPrefix(server.URL, "http://"), Secret: secret, PID: os.Getpid()}

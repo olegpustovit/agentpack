@@ -4,14 +4,16 @@ import "testing"
 
 // TestRustCrewAnswerGoParity answers an open question and continues a capped chain on both gateways.
 func TestRustCrewAnswerGoParity(t *testing.T) {
-	p := startCrewParity(t, "fixture-answer", func(home string) {
-		execCrew(t, home,
-			`INSERT INTO crew_members(thread_id,agent_id,account,spec) VALUES('legacy','peer','owner-fixture','{"active":true,"joined_seq":2,"rev":1}')`,
-			`INSERT INTO crew_items(thread_id,seq,id,account,at,author_kind,author_id,kind,body,op_id) VALUES('legacy',6,'fixture-question','owner-fixture',1700000000457,'agent','peer','question','{"question":"Ship it?"}','question:waiting')`,
-			`INSERT INTO crew_turns(id,account,thread_id,agent_id,trigger_seq,chain_root,chain_depth,execution) VALUES('waiting','owner-fixture','legacy','peer',5,'waiting',1,'{"status":"needs_you","rev":1}')`,
-			`INSERT INTO crew_turns(id,account,thread_id,agent_id,trigger_seq,chain_root,chain_depth,execution) VALUES('capped','owner-fixture','legacy','lead',5,'capped',4,'{"status":"completed","rev":2}')`,
-			`INSERT INTO crew_items(thread_id,seq,id,account,at,author_kind,kind,body,targets,op_id) VALUES('legacy',7,'fixture-cap','owner-fixture',1700000000458,'system','notice','{"to":"peer","from":"lead","objective":"Check <it>","mode":"handoff","turn_id":"capped","extra":true}','["peer"]','cap:capped')`)
-	})
+	const node = "fixture-answer"
+	seed := []string{
+		`INSERT INTO crew_members(thread_id,agent_id,account,spec) VALUES('legacy','peer','owner-fixture','{"active":true,"joined_seq":2,"rev":1}')`,
+		`INSERT INTO crew_items(thread_id,seq,id,account,at,author_kind,author_id,kind,body,op_id) VALUES('legacy',6,'fixture-question','owner-fixture',1700000000457,'agent','peer','question','{"question":"Ship it?"}','question:waiting')`,
+		`INSERT INTO crew_turns(id,account,thread_id,agent_id,trigger_seq,chain_root,chain_depth,execution) VALUES('waiting','owner-fixture','legacy','peer',5,'waiting',1,'{"status":"needs_you","rev":1}')`,
+		`INSERT INTO crew_turns(id,account,thread_id,agent_id,trigger_seq,chain_root,chain_depth,execution) VALUES('capped','owner-fixture','legacy','lead',5,'capped',4,'{"status":"completed","rev":2}')`,
+		`INSERT INTO crew_items(thread_id,seq,id,account,at,author_kind,kind,body,targets,op_id) VALUES('legacy',7,'fixture-cap','owner-fixture',1700000000458,'system','notice','{"to":"peer","from":"lead","objective":"Check <it>","mode":"handoff","turn_id":"capped","extra":true}','["peer"]','cap:capped')`,
+	}
+	p := startCrewParity(t, node, func(home string) { execCrew(t, home, seed...) })
+	p.record(node, seed, "run-status")
 	p.normalize = append(p.normalize, hideCrewRunStatus)
 	check := p.check
 	const answer = "/api/crew/threads/legacy/items/6/answer"

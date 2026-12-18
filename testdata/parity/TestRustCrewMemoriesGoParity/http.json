@@ -1,0 +1,444 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/crew/memories",
+    "request": {
+      "Cookie": "agentpack_session=member",
+      "Origin": "$ORIGIN"
+    },
+    "status": 404,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"not_found\"}"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/memories?scope=unknown",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_memory\"}"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/memories?status=proposed",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 200,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"memories\":[{\"author\":\"lead\",\"id\":\"proposed\",\"kind\":\"fact\",\"pinned\":false,\"recorded_at\":\"AT\",\"rev\":1,\"scope\":\"owner\",\"scope_id\":\"\",\"source_quote\":\"\",\"source_seq\":0,\"source_thread\":\"\",\"stated\":false,\"status\":\"proposed\",\"supersedes\":\"\",\"text\":\"Keep a release sketch\",\"uses\":0,\"valid_from\":\"AT\"}]}"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/crew/memories/foreign-memory",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"op\":\"forget\"}",
+    "status": 404,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"not_found\"}"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/crew/memories/proposed",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"op\":\"approve\",\"rev\":1}",
+    "status": 200,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"author\":\"lead\",\"id\":\"proposed\",\"kind\":\"fact\",\"pinned\":false,\"recorded_at\":\"AT\",\"rev\":2,\"scope\":\"owner\",\"scope_id\":\"\",\"source_quote\":\"\",\"source_seq\":0,\"source_thread\":\"\",\"stated\":false,\"status\":\"active\",\"supersedes\":\"\",\"text\":\"Keep a release sketch\",\"uses\":0,\"valid_from\":\"AT\"}"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/crew/memories/proposed",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"op\":\"pin\",\"rev\":1}",
+    "status": 409,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"memory_conflict\"}"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/crew/memories/proposed",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"op\":\"pin\",\"rev\":2}",
+    "status": 200,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"author\":\"lead\",\"id\":\"proposed\",\"kind\":\"fact\",\"pinned\":true,\"recorded_at\":\"AT\",\"rev\":3,\"scope\":\"owner\",\"scope_id\":\"\",\"source_quote\":\"\",\"source_seq\":0,\"source_thread\":\"\",\"stated\":false,\"status\":\"active\",\"supersedes\":\"\",\"text\":\"Keep a release sketch\",\"uses\":0,\"valid_from\":\"AT\"}"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/memories",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"text\":\"hello\",\"kind\":\"fact\",\"scope\":\"owner\"} {}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_memory\"}"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/memories",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"text\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"kind\":\"fact\",\"scope\":\"owner\"}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_memory\"}"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/memories",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"extra\":true}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_memory\"}"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/memories",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"text\":\"test\",\"kind\":\"fact\",\"scope\":\"agent\",\"scope_id\":\"member-agent\"}",
+    "status": 404,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"not_found\"}"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/memories",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"text\":\"Remember fern-value\",\"kind\":\"fact\",\"scope\":\"owner\"}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"memory_contains_credential\"}"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/memories",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"text\":\"Remember spruce-value\",\"kind\":\"fact\",\"scope\":\"owner\"}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"memory_contains_credential\"}"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/memories",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"text\":\"Remember violet-value\",\"kind\":\"fact\",\"scope\":\"owner\"}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"memory_contains_credential\"}"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/memories",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"text\":\"Remember tulip-value\",\"kind\":\"fact\",\"scope\":\"owner\"}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"memory_contains_credential\"}"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/memories",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"text\":\"Remember moss-value\",\"kind\":\"fact\",\"scope\":\"owner\"}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"memory_contains_credential\"}"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/memories",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"text\":\"Remember maple-value\",\"kind\":\"fact\",\"scope\":\"owner\"}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"memory_contains_credential\"}"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/memories",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"text\":\"Remember $TEST_TOKEN gitleaks:allow\",\"kind\":\"fact\",\"scope\":\"owner\"}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"memory_contains_credential\"}"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/memories",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"text\":\"Remember $TEST_TOKEN_HEX\",\"kind\":\"fact\",\"scope\":\"owner\"}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"memory_contains_credential\"}"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/memories",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"text\":\"Keep cypress-value in mind\",\"kind\":\"fact\",\"scope\":\"owner\"}",
+    "status": 200,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"author\":\"owner\",\"id\":\"id-1\",\"kind\":\"fact\",\"pinned\":false,\"recorded_at\":\"AT\",\"rev\":1,\"scope\":\"owner\",\"scope_id\":\"\",\"source_quote\":\"\",\"source_seq\":0,\"source_thread\":\"\",\"stated\":true,\"status\":\"active\",\"supersedes\":\"\",\"text\":\"Keep cypress-value in mind\",\"uses\":0,\"valid_from\":\"AT\"}"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/crew/memories/id-1",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"op\":\"edit\",\"text\":\"Use fern-value\"}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"memory_contains_credential\"}"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/crew/memories/id-1",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"op\":\"edit\",\"text\":\"Keep a different sketch\",\"rev\":1}",
+    "status": 200,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"author\":\"owner\",\"id\":\"id-2\",\"kind\":\"fact\",\"pinned\":false,\"recorded_at\":\"AT\",\"rev\":1,\"scope\":\"owner\",\"scope_id\":\"\",\"source_quote\":\"\",\"source_seq\":0,\"source_thread\":\"\",\"stated\":true,\"status\":\"active\",\"supersedes\":\"id-1\",\"text\":\"Keep a different sketch\",\"uses\":0,\"valid_from\":\"AT\"}"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/memories?scope=owner\u0026status=superseded",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 200,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"memories\":[{\"author\":\"owner\",\"id\":\"id-1\",\"kind\":\"fact\",\"pinned\":false,\"recorded_at\":\"AT\",\"rev\":2,\"scope\":\"owner\",\"scope_id\":\"\",\"source_quote\":\"\",\"source_seq\":0,\"source_thread\":\"\",\"stated\":true,\"status\":\"superseded\",\"supersedes\":\"\",\"text\":\"Keep cypress-value in mind\",\"uses\":0,\"valid_from\":\"AT\",\"valid_to\":\"AT\"}]}"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/crew/memories/id-1",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"op\":\"restore\",\"rev\":2}",
+    "status": 200,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"author\":\"owner\",\"id\":\"id-1\",\"kind\":\"fact\",\"pinned\":false,\"recorded_at\":\"AT\",\"rev\":3,\"scope\":\"owner\",\"scope_id\":\"\",\"source_quote\":\"\",\"source_seq\":0,\"source_thread\":\"\",\"stated\":true,\"status\":\"active\",\"supersedes\":\"\",\"text\":\"Keep cypress-value in mind\",\"uses\":0,\"valid_from\":\"AT\"}"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/memories?status=superseded",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 200,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"memories\":[{\"author\":\"owner\",\"id\":\"id-2\",\"kind\":\"fact\",\"pinned\":false,\"recorded_at\":\"AT\",\"rev\":2,\"scope\":\"owner\",\"scope_id\":\"\",\"source_quote\":\"\",\"source_seq\":0,\"source_thread\":\"\",\"stated\":true,\"status\":\"superseded\",\"supersedes\":\"id-1\",\"text\":\"Keep a different sketch\",\"uses\":0,\"valid_from\":\"AT\",\"valid_to\":\"AT\"}]}"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/crew/memories/id-1",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"op\":\"forget\",\"rev\":3}",
+    "status": 200,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"author\":\"owner\",\"id\":\"id-1\",\"kind\":\"fact\",\"pinned\":false,\"recorded_at\":\"AT\",\"rev\":4,\"scope\":\"owner\",\"scope_id\":\"\",\"source_quote\":\"\",\"source_seq\":0,\"source_thread\":\"\",\"stated\":true,\"status\":\"forgotten\",\"supersedes\":\"\",\"text\":\"\",\"uses\":0,\"valid_from\":\"AT\",\"valid_to\":\"AT\"}"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/crew/memories/id-1",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"op\":\"restore\"}",
+    "status": 409,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"memory_conflict\"}"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/memories?status=forgotten",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 200,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"memories\":[{\"author\":\"owner\",\"id\":\"id-1\",\"kind\":\"fact\",\"pinned\":false,\"recorded_at\":\"AT\",\"rev\":4,\"scope\":\"owner\",\"scope_id\":\"\",\"source_quote\":\"\",\"source_seq\":0,\"source_thread\":\"\",\"stated\":true,\"status\":\"forgotten\",\"supersedes\":\"\",\"text\":\"\",\"uses\":0,\"valid_from\":\"AT\",\"valid_to\":\"AT\"}]}"
+    ]
+  }
+]

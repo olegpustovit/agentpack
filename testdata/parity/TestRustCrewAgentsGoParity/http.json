@@ -1,0 +1,517 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/crew/agents",
+    "status": 401,
+    "headers": [
+      "text/plain; charset=utf-8"
+    ],
+    "body": [
+      "login required\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/agents",
+    "request": {
+      "Cookie": "agentpack_session=member",
+      "Origin": "$ORIGIN"
+    },
+    "status": 404,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/agents",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 200,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"agents\":[{\"id\":\"lead\",\"name\":\"\",\"traits\":null,\"harness\":\"\",\"model\":\"\",\"instructions\":\"\",\"job\":\"\",\"handles\":null,\"hands_off\":\"\",\"done_when\":\"\",\"builds\":\"\",\"builds_max\":0,\"projects\":null,\"exclude_projects\":null,\"exclude_machines\":null,\"connectors\":null,\"rev\":0,\"seed\":0,\"workspace\":{\"node\":\"fixture-agents\",\"path\":\"HOME/crew/agents/lead\"}},{\"id\":\"peer\",\"name\":\"\",\"traits\":null,\"harness\":\"\",\"model\":\"\",\"instructions\":\"\",\"job\":\"\",\"handles\":null,\"hands_off\":\"\",\"done_when\":\"\",\"builds\":\"\",\"builds_max\":0,\"projects\":null,\"exclude_projects\":null,\"exclude_machines\":null,\"connectors\":null,\"rev\":0,\"seed\":0,\"workspace\":{\"node\":\"fixture-agents\",\"path\":\"HOME/crew/agents/peer\"}},{\"id\":\"retired\",\"name\":\"\",\"traits\":null,\"harness\":\"\",\"model\":\"\",\"instructions\":\"\",\"job\":\"\",\"handles\":null,\"hands_off\":\"\",\"done_when\":\"\",\"builds\":\"\",\"builds_max\":0,\"projects\":null,\"exclude_projects\":null,\"exclude_machines\":null,\"connectors\":null,\"rev\":0,\"seed\":0,\"retired_at\":\"AT\",\"workspace\":{\"node\":\"fixture-agents\",\"path\":\"HOME/crew/agents/retired\"}}]}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/agents",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/agents",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"job\":\" \"}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/agents",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"job\":\"j\",\"id\":\"chosen\"}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/agents",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"job\":\"j\",\"seed\":\"abc\"}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/agents",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"job\":\"j\",\"seed\":1.5}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/agents",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"job\":\"j\",\"harness\":\"nope\"}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/agents",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"job\":\"j\",\"builds\":\"maybe\"}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/agents",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"job\":\"j\",\"builds_max\":-1}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/agents",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"job\":\"j\",\"connectors\":[\"missing\"]}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/agents",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"job\":\"j\",\"model\":\" spaced\"}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/agents",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"job\":\"j\",\"rev\":1}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/agents",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"job\":\"j\",\"retired_at\":5}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/agents",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"job\":\"j\",\"handles\":[\"a\",\"b\",\"c\",\"d\",\"e\",\"f\"]}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/agents",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"job\":\"j\"} {}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/agents",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "[]",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/agents",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"job\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/agents",
+    "request": {
+      "Cookie": "agentpack_session=member",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"job\":\"j\"}",
+    "status": 404,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/agents",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"JOB\":\"Review \u003ccode\u003e\",\"seed\":3,\"harness\":\"agent\",\"traits\":{ \"tone\" : \"calm\" },\"handles\":null,\"projects\":[null]}",
+    "status": 200,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"id\":\"id-1\",\"name\":\"Fern\",\"traits\":{\"tone\":\"calm\"},\"harness\":\"agent\",\"model\":\"\",\"instructions\":\"\",\"job\":\"Review \\u003ccode\\u003e\",\"handles\":[],\"hands_off\":\"\",\"done_when\":\"\",\"builds\":\"ask\",\"builds_max\":1,\"projects\":[{\"project_key\":\"\",\"machines\":null}],\"exclude_projects\":[],\"exclude_machines\":[],\"connectors\":[],\"rev\":1,\"seed\":3,\"created_at\":\"AT\",\"workspace\":{\"node\":\"fixture-agents\",\"path\":\"HOME/crew/agents/id-1\"}}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/agents",
+    "request": {
+      "Authorization": "Bearer $NODE_TOKEN"
+    },
+    "input": "{\"job\":\"j\",\"seed\":\"3\",\"exclude_machines\":[\"m\"],\"connectors\":[]}",
+    "status": 200,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"id\":\"id-2\",\"name\":\"Otis\",\"traits\":null,\"harness\":\"\",\"model\":\"\",\"instructions\":\"\",\"job\":\"j\",\"handles\":[],\"hands_off\":\"\",\"done_when\":\"\",\"builds\":\"ask\",\"builds_max\":1,\"projects\":[],\"exclude_projects\":[],\"exclude_machines\":[\"m\"],\"connectors\":[],\"rev\":1,\"seed\":3,\"created_at\":\"AT\",\"workspace\":{\"node\":\"fixture-agents\",\"path\":\"HOME/crew/agents/id-2\"}}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/agents",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"job\":\"j\",\"seed\":null,\"name\":\"Named\",\"builds\":\"auto\",\"builds_max\":0}",
+    "status": 200,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"id\":\"id-3\",\"name\":\"Named\",\"traits\":null,\"harness\":\"\",\"model\":\"\",\"instructions\":\"\",\"job\":\"j\",\"handles\":[],\"hands_off\":\"\",\"done_when\":\"\",\"builds\":\"auto\",\"builds_max\":0,\"projects\":[],\"exclude_projects\":[],\"exclude_machines\":[],\"connectors\":[],\"rev\":1,\"seed\":0,\"created_at\":\"AT\",\"workspace\":{\"node\":\"fixture-agents\",\"path\":\"HOME/crew/agents/id-3\"}}\n"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/crew/agents/missing",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"rev\":1}",
+    "status": 404,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/crew/agents/id-1",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"name\":\"x\"}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/crew/agents/id-1",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"rev\":2}",
+    "status": 409,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"conflict\"}\n"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/crew/agents/id-1",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"rev\":1,\"name\":\" \"}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/crew/agents/id-1",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"Rev\":1,\"NAME\":\"Renamed\",\"instructions\":\"Be brief\",\"id\":\"ignored\",\"created_at\":1}",
+    "status": 200,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"id\":\"id-1\",\"name\":\"Renamed\",\"traits\":{\"tone\":\"calm\"},\"harness\":\"agent\",\"model\":\"\",\"instructions\":\"Be brief\",\"job\":\"Review \\u003ccode\\u003e\",\"handles\":[],\"hands_off\":\"\",\"done_when\":\"\",\"builds\":\"ask\",\"builds_max\":1,\"projects\":[{\"project_key\":\"\",\"machines\":null}],\"exclude_projects\":[],\"exclude_machines\":[],\"connectors\":[],\"rev\":2,\"seed\":3,\"created_at\":\"AT\",\"workspace\":{\"node\":\"fixture-agents\",\"path\":\"HOME/crew/agents/id-1\"}}\n"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/crew/agents/id-1",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 204,
+    "headers": [
+      ""
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/crew/agents/id-1",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 204,
+    "headers": [
+      ""
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/crew/agents/id-1",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"rev\":3}",
+    "status": 409,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"conflict\"}\n"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/crew/agents/missing",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 404,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/agents",
+    "request": {
+      "Authorization": "Bearer $NODE_TOKEN"
+    },
+    "status": 200,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"agents\":[{\"id\":\"lead\",\"name\":\"\",\"traits\":null,\"harness\":\"\",\"model\":\"\",\"instructions\":\"\",\"job\":\"\",\"handles\":null,\"hands_off\":\"\",\"done_when\":\"\",\"builds\":\"\",\"builds_max\":0,\"projects\":null,\"exclude_projects\":null,\"exclude_machines\":null,\"connectors\":null,\"rev\":0,\"seed\":0,\"workspace\":{\"node\":\"fixture-agents\",\"path\":\"HOME/crew/agents/lead\"}},{\"id\":\"peer\",\"name\":\"\",\"traits\":null,\"harness\":\"\",\"model\":\"\",\"instructions\":\"\",\"job\":\"\",\"handles\":null,\"hands_off\":\"\",\"done_when\":\"\",\"builds\":\"\",\"builds_max\":0,\"projects\":null,\"exclude_projects\":null,\"exclude_machines\":null,\"connectors\":null,\"rev\":0,\"seed\":0,\"workspace\":{\"node\":\"fixture-agents\",\"path\":\"HOME/crew/agents/peer\"}},{\"id\":\"retired\",\"name\":\"\",\"traits\":null,\"harness\":\"\",\"model\":\"\",\"instructions\":\"\",\"job\":\"\",\"handles\":null,\"hands_off\":\"\",\"done_when\":\"\",\"builds\":\"\",\"builds_max\":0,\"projects\":null,\"exclude_projects\":null,\"exclude_machines\":null,\"connectors\":null,\"rev\":0,\"seed\":0,\"retired_at\":\"AT\",\"workspace\":{\"node\":\"fixture-agents\",\"path\":\"HOME/crew/agents/retired\"}},{\"id\":\"id-1\",\"name\":\"Renamed\",\"traits\":{\"tone\":\"calm\"},\"harness\":\"agent\",\"model\":\"\",\"instructions\":\"Be brief\",\"job\":\"Review \\u003ccode\\u003e\",\"handles\":[],\"hands_off\":\"\",\"done_when\":\"\",\"builds\":\"ask\",\"builds_max\":1,\"projects\":[{\"project_key\":\"\",\"machines\":null}],\"exclude_projects\":[],\"exclude_machines\":[],\"connectors\":[],\"rev\":3,\"seed\":3,\"created_at\":\"AT\",\"retired_at\":\"AT\",\"workspace\":{\"node\":\"fixture-agents\",\"path\":\"HOME/crew/agents/id-1\"}},{\"id\":\"id-2\",\"name\":\"Otis\",\"traits\":null,\"harness\":\"\",\"model\":\"\",\"instructions\":\"\",\"job\":\"j\",\"handles\":[],\"hands_off\":\"\",\"done_when\":\"\",\"builds\":\"ask\",\"builds_max\":1,\"projects\":[],\"exclude_projects\":[],\"exclude_machines\":[\"m\"],\"connectors\":[],\"rev\":1,\"seed\":3,\"created_at\":\"AT\",\"workspace\":{\"node\":\"fixture-agents\",\"path\":\"HOME/crew/agents/id-2\"}},{\"id\":\"id-3\",\"name\":\"Named\",\"traits\":null,\"harness\":\"\",\"model\":\"\",\"instructions\":\"\",\"job\":\"j\",\"handles\":[],\"hands_off\":\"\",\"done_when\":\"\",\"builds\":\"auto\",\"builds_max\":0,\"projects\":[],\"exclude_projects\":[],\"exclude_machines\":[],\"connectors\":[],\"rev\":1,\"seed\":0,\"created_at\":\"AT\",\"workspace\":{\"node\":\"fixture-agents\",\"path\":\"HOME/crew/agents/id-3\"}}]}\n"
+    ]
+  }
+]

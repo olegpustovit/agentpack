@@ -31,9 +31,12 @@ func TestRustCrewThreadWritesGoParity(t *testing.T) {
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
 	goHome, rustHome, replicaHome := filepath.Join(root, "go"), filepath.Join(root, "rust"), filepath.Join(root, "replica")
-	seedCrewThreadWrites(t, goHome, "fixture-writer")
+	const node = "fixture-writer"
+	seedCrewThreadWrites(t, goHome, node)
 	seedCrewThreadWrites(t, replicaHome, "fixture-replica")
 	goRecord, rustRecord := startCrewThreadParity(t, root, goHome, rustHome, host, library)
+	p := &crewParity{t: t, goHome: goHome, ids: map[string]map[string]string{goHome: {}}}
+	p.record(node, nil)
 	goStore, rustStore, replica := openCrewThreadStore(t, goHome), openCrewThreadStore(t, rustHome), openCrewThreadStore(t, replicaHome)
 	ctx := t.Context()
 	site, err := rustStore.SiteID(ctx)
@@ -58,6 +61,7 @@ func TestRustCrewThreadWritesGoParity(t *testing.T) {
 		return count
 	}
 	goChanges, rustChanges := captureCount(goStore), captureCount(rustStore)
+	checkpoint := func(query string) { p.recordStateAfter(goStore, query, len(p.observations)) }
 	unchanged := func() {
 		t.Helper()
 		if goCount, rustCount := captureCount(goStore), captureCount(rustStore); goCount != goChanges || rustCount != rustChanges {
@@ -144,6 +148,37 @@ func TestRustCrewThreadWritesGoParity(t *testing.T) {
 		}
 		return response
 	}
+	var beforeSQL string
+	record := func(method, path, input, who string, want reply) {
+		if p.input == nil {
+			return
+		}
+		headers := map[string]string{"Content-Type": "application/json"}
+		switch who {
+		case "cli":
+			headers["Authorization"] = "Bearer $NODE_TOKEN"
+		case "forwarded":
+			headers["Authorization"] = "Bearer $NODE_TOKEN"
+			headers["X-Forwarded-Host"] = "outside.example"
+		case "no-origin":
+			headers["Cookie"] = "agentpack_session=owner"
+		default:
+			headers["Origin"] = "$ORIGIN"
+			if who != "" {
+				headers["Cookie"] = "agentpack_session=" + who
+			}
+		}
+		canonical := p.canonical(goHome, crewReply{body: want.body})
+		if len(input) > 128<<10 {
+			input = strings.ReplaceAll(input, strings.Repeat("x", 128<<10), "$OVERSIZE_TITLE")
+		}
+		p.observations = append(p.observations, goParityHTTP{
+			Method: method, Path: path, Request: headers, Input: input, Status: want.status,
+			Body: []string{canonical.body}, Headers: []string{want.mime, want.cache}, BeforeSQL: beforeSQL,
+			Denied: who == "forwarded",
+		})
+		beforeSQL = ""
+	}
 	check := func(method, path, input, who string, status int, includes string) reply {
 		t.Helper()
 		want := invoke(goRecord, method, path, input, who)
@@ -151,6 +186,7 @@ func TestRustCrewThreadWritesGoParity(t *testing.T) {
 		if want.status != status || got != want || !strings.Contains(got.body, includes) {
 			t.Fatalf("%s %s expected %d and %q\nGo   %+v\nRust %+v", method, path, status, includes, want, got)
 		}
+		record(method, path, input, who, want)
 		return got
 	}
 	const threads = "/api/crew/threads"
@@ -162,6 +198,7 @@ func TestRustCrewThreadWritesGoParity(t *testing.T) {
 	if got := invoke(rustRecord, "POST", threads, valid, "forwarded"); got.status < 400 {
 		t.Fatalf("forwarded local credential wrote a thread: %+v", got)
 	}
+	record("POST", threads, valid, "forwarded", reply{})
 	check("POST", threads, `{"agents":["lead","member-agent"]}`, "owner", 404, `{"error":"not_found"}`)
 	check("POST", threads, `{"agents":["retired"]}`, "owner", 409, `{"error":"conflict"}`)
 	for _, invalid := range []string{`{"agents":[]}`, `{"agents":["lead"],"lead":"peer"}`, `{"agents":["lead"],"harness":"agent"}`, `{"agents":["lead"]} {}`, `{"title":"` + strings.Repeat("x", 128<<10) + `"}`} {
@@ -173,6 +210,13 @@ func TestRustCrewThreadWritesGoParity(t *testing.T) {
 	check("PATCH", legacy, `{"rev":1,"agents":["lead","peer","missing"]}`, "owner", 404, `{"error":"not_found"}`)
 	check("PATCH", legacy, `{"rev":1,"title":"failed commit","agents":["peer"],"lead":"peer"}`, "owner", 500, `{"error":"crew_failed"}`)
 	unchanged()
+	checkpoint(`SELECT json_array((SELECT node_id FROM crew_threads WHERE id='legacy'),
+		(SELECT json_extract(spec,'$.rev') FROM crew_threads WHERE id='legacy'),
+		(SELECT json_group_array(json_array(agent_id,json_extract(spec,'$.active'),json_extract(spec,'$.rev'))) FROM crew_members WHERE thread_id='legacy'))`)
+	captured := func() {
+		checkpoint(`SELECT json_group_array("table") FROM (SELECT DISTINCT "table" FROM sync_log
+			WHERE batch=(SELECT max(batch) FROM sync_log WHERE "table"='crew_threads') ORDER BY "table")`)
+	}
 
 	normalize := func(response reply) (string, reply) {
 		t.Helper()
@@ -189,25 +233,32 @@ func TestRustCrewThreadWritesGoParity(t *testing.T) {
 		response.body = strings.NewReplacer(thread.ID, "CREATED-ID", thread.CreatedAt, "CREATED-AT").Replace(response.body)
 		return thread.ID, response
 	}
-	_, want := normalize(invoke(goRecord, "POST", threads, valid, "owner"))
+	goCreated := invoke(goRecord, "POST", threads, valid, "owner")
+	_, want := normalize(goCreated)
 	newID, got := normalize(invoke(rustRecord, "POST", threads, valid, "owner"))
 	if got != want || !strings.Contains(got.body, `"lead":"lead"`) {
 		t.Fatalf("create differed\nGo   %+v\nRust %+v", want, got)
 	}
+	record("POST", threads, valid, "owner", goCreated)
 	replay(newID, true)
+	captured()
 	check("PATCH", legacy+"?node=irrelevant", `{"REV":1,"TITLE":"before","title":"after","agents":["peer"],"lead":"peer"}`, "cli", 200, `"title":"after"`)
 	replay("legacy", true)
+	captured()
 	check("PATCH", legacy, `{"rev":2,"agents":null,"model":"changed"}`, "owner", 200, `"model":"changed"`)
 	replay("legacy", false)
+	captured()
 	check("PATCH", legacy, `{"rev":3,"agents":[]}`, "owner", 400, `{"error":"invalid_request"}`)
 	check("PATCH", legacy, `{"rev":3,"agents":["lead","peer"],"lead":"lead"}`, "owner", 200, `"agent_id":"lead","active":true,"joined_seq":6,"rev":3`)
 	replay("legacy", true)
+	captured()
 
+	const race = `{"rev":4,"title":"one update"}`
 	for _, record := range []network.NodeRecord{goRecord, rustRecord} {
 		outcomes := make(chan string, 2)
 		for range 2 {
 			go func() {
-				r, err := call(record, "PATCH", legacy, `{"rev":4,"title":"one update"}`, "owner")
+				r, err := call(record, "PATCH", legacy, race, "owner")
 				if err != nil {
 					outcomes <- err.Error()
 					return
@@ -221,13 +272,19 @@ func TestRustCrewThreadWritesGoParity(t *testing.T) {
 			t.Fatalf("concurrent edit did not honor revision: %v", status)
 		}
 	}
+	if p.input != nil {
+		record("PATCH", legacy, race, "owner", reply{})
+		p.observations[len(p.observations)-1].RaceStatuses = []int{200, 409}
+	}
 	check("GET", legacy, "", "owner", 200, `"rev":5`)
 	replay("legacy", false)
+	captured()
 	for _, store := range []*state.Store{goStore, rustStore} {
 		if _, err := store.DB.Exec("UPDATE local_node SET account_email='member@example.com' WHERE id=1"); err != nil {
 			t.Fatal(err)
 		}
 	}
+	beforeSQL = "UPDATE local_node SET account_email='member@example.com' WHERE id=1"
 	check("POST", threads, valid, "cli", 404, `{"error":"not_found"}`)
 	check("GET", legacy, "", "owner", 200, `"rev":5`)
 }
@@ -246,13 +303,7 @@ func seedCrewThreadWrites(t *testing.T, home, node string) {
 	t.Helper()
 	seedLifecycleState(t, home, node)
 	store := openCrewThreadStore(t, home)
-	for _, sql := range []string{
-		`INSERT INTO crew_agents(id,account,spec) VALUES ('lead','owner-fixture','{}'),('peer','owner-fixture','{}'),('retired','owner-fixture','{"retired_at":1}'),('member-agent','member-fixture','{}')`,
-		`INSERT INTO crew_threads(id,account,created_at,node_id,spec) VALUES ('legacy','owner-fixture',1700000000123,'','{"lead":"lead","title":"legacy","summary":"preserve this","summary_through":3,"rev":1}'),('offline','owner-fixture',1700000000123,'unavailable-node','{"lead":"lead","rev":1}'),('foreign','member-fixture',1700000000123,'','{"lead":"member-agent","rev":1}')`,
-		`INSERT INTO crew_members(thread_id,agent_id,account,spec) VALUES ('legacy','lead','owner-fixture','{"active":true,"joined_seq":2,"rev":1}')`,
-		`INSERT INTO crew_items(thread_id,seq,id,account,at,author_kind,kind,body) VALUES ('legacy',5,'fixture-post','owner-fixture',1700000000456,'owner','message','{"text":"keep"}')`,
-		`CREATE TRIGGER fixture_reject_edit BEFORE UPDATE OF spec ON crew_threads WHEN json_extract(NEW.spec,'$.title')='failed commit' BEGIN SELECT RAISE(ABORT,'fixture write failure'); END`,
-	} {
+	for _, sql := range crewThreadFixtureSQL {
 		if _, err := store.DB.Exec(sql); err != nil {
 			t.Fatal(err)
 		}
@@ -260,4 +311,12 @@ func seedCrewThreadWrites(t *testing.T, home, node string) {
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+var crewThreadFixtureSQL = []string{
+	`INSERT INTO crew_agents(id,account,spec) VALUES ('lead','owner-fixture','{}'),('peer','owner-fixture','{}'),('retired','owner-fixture','{"retired_at":1}'),('member-agent','member-fixture','{}')`,
+	`INSERT INTO crew_threads(id,account,created_at,node_id,spec) VALUES ('legacy','owner-fixture',1700000000123,'','{"lead":"lead","title":"legacy","summary":"preserve this","summary_through":3,"rev":1}'),('offline','owner-fixture',1700000000123,'unavailable-node','{"lead":"lead","rev":1}'),('foreign','member-fixture',1700000000123,'','{"lead":"member-agent","rev":1}')`,
+	`INSERT INTO crew_members(thread_id,agent_id,account,spec) VALUES ('legacy','lead','owner-fixture','{"active":true,"joined_seq":2,"rev":1}')`,
+	`INSERT INTO crew_items(thread_id,seq,id,account,at,author_kind,kind,body) VALUES ('legacy',5,'fixture-post','owner-fixture',1700000000456,'owner','message','{"text":"keep"}')`,
+	`CREATE TRIGGER fixture_reject_edit BEFORE UPDATE OF spec ON crew_threads WHEN json_extract(NEW.spec,'$.title')='failed commit' BEGIN SELECT RAISE(ABORT,'fixture write failure'); END`,
 }

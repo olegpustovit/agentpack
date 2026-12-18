@@ -1,0 +1,93 @@
+{
+  "node": "fixture-post-node",
+  "sql": [
+    "INSERT INTO crew_agents(id,account,spec) VALUES ('lead','owner-fixture','{}'),('peer','owner-fixture','{}'),('retired','owner-fixture','{\"retired_at\":1}'),('member-agent','member-fixture','{}')",
+    "INSERT INTO crew_threads(id,account,created_at,node_id,spec) VALUES ('legacy','owner-fixture',1700000000123,'','{\"lead\":\"lead\",\"title\":\"legacy\",\"summary\":\"preserve this\",\"summary_through\":3,\"rev\":1}'),('offline','owner-fixture',1700000000123,'unavailable-node','{\"lead\":\"lead\",\"rev\":1}'),('foreign','member-fixture',1700000000123,'','{\"lead\":\"member-agent\",\"rev\":1}')",
+    "INSERT INTO crew_members(thread_id,agent_id,account,spec) VALUES ('legacy','lead','owner-fixture','{\"active\":true,\"joined_seq\":2,\"rev\":1}')",
+    "INSERT INTO crew_items(thread_id,seq,id,account,at,author_kind,kind,body) VALUES ('legacy',5,'fixture-post','owner-fixture',1700000000456,'owner','message','{\"text\":\"keep\"}')",
+    "CREATE TRIGGER fixture_reject_edit BEFORE UPDATE OF spec ON crew_threads WHEN json_extract(NEW.spec,'$.title')='failed commit' BEGIN SELECT RAISE(ABORT,'fixture write failure'); END",
+    "INSERT INTO registry_peers(node_id,mesh) VALUES('offline-post-fixture',1)",
+    "INSERT INTO crew_members(thread_id,agent_id,account,spec) VALUES('legacy','peer','owner-fixture','{\"active\":true,\"joined_seq\":2}')",
+    "INSERT INTO crew_items(thread_id,seq,id,account,at,author_kind,author_id,kind,body,op_id) VALUES('legacy',6,'fixture-question','owner-fixture',1700000000457,'agent','peer','question','{\"text\":\"question\"}','question:waiting')",
+    "INSERT INTO crew_turns(id,account,thread_id,agent_id,trigger_seq,chain_root,chain_depth,execution) VALUES('waiting','owner-fixture','legacy','peer',5,'waiting',1,'{\"status\":\"needs_you\",\"rev\":1}')",
+    "CREATE TRIGGER reject_post_turn BEFORE INSERT ON crew_turns WHEN EXISTS (SELECT 1 FROM crew_items i WHERE i.thread_id=NEW.thread_id AND i.seq=NEW.trigger_seq AND i.op_id='rollback') BEGIN SELECT RAISE(ABORT,'fixture rollback'); END"
+  ],
+  "state": [
+    {
+      "query": "SELECT json_array((SELECT node_id FROM crew_threads WHERE id='legacy'), (SELECT max(seq) FROM crew_items WHERE thread_id='legacy'))",
+      "want": [
+        "",
+        6
+      ],
+      "after_http": 5
+    },
+    {
+      "query": "SELECT json_group_array(\"table\") FROM (SELECT DISTINCT \"table\" FROM sync_log\n\t\t\tWHERE batch=(SELECT max(batch) FROM sync_log WHERE \"table\"='crew_items') ORDER BY \"table\")",
+      "want": [
+        "crew_items",
+        "crew_threads",
+        "crew_turns"
+      ],
+      "after_http": 7
+    },
+    {
+      "query": "SELECT json_group_array(\"table\") FROM (SELECT DISTINCT \"table\" FROM sync_log\n\t\t\tWHERE batch=(SELECT max(batch) FROM sync_log WHERE \"table\"='crew_items') ORDER BY \"table\")",
+      "want": [
+        "crew_items",
+        "crew_turns"
+      ],
+      "after_http": 9
+    },
+    {
+      "query": "SELECT json_group_array(\"table\") FROM (SELECT DISTINCT \"table\" FROM sync_log\n\t\t\tWHERE batch=(SELECT max(batch) FROM sync_log WHERE \"table\"='crew_items') ORDER BY \"table\")",
+      "want": [
+        "crew_items",
+        "crew_turns"
+      ],
+      "after_http": 11
+    },
+    {
+      "query": "SELECT json_group_array(json(row)) FROM (\n\t\tSELECT json_array(i.op_id,i.seq,t.agent_id,t.trigger_seq,t.chain_root=t.id,t.chain_depth,\n\t\t\tjson_extract(t.execution,'$.status')) AS row\n\t\tFROM crew_items i JOIN crew_turns t ON t.id='route:'||i.id AND t.account=i.account\n\t\tWHERE i.thread_id='legacy' ORDER BY i.seq)",
+      "want": [
+        [
+          "original",
+          7,
+          "peer",
+          7,
+          1,
+          1,
+          "queued"
+        ],
+        [
+          "explicit",
+          8,
+          "lead",
+          8,
+          1,
+          1,
+          "queued"
+        ],
+        [
+          "reply",
+          9,
+          "peer",
+          9,
+          1,
+          1,
+          "queued"
+        ],
+        [
+          "busy",
+          10,
+          "peer",
+          10,
+          1,
+          1,
+          "queued"
+        ]
+      ],
+      "after_http": 13
+    }
+  ],
+  "preview": true
+}

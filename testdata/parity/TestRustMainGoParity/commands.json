@@ -1,0 +1,106 @@
+[
+  {
+    "args": [
+      "gateway",
+      "main"
+    ],
+    "exit_code": 0,
+    "stdout": "none · archive not ready\n"
+  },
+  {
+    "args": [
+      "gateway",
+      "main",
+      "set"
+    ],
+    "exit_code": 0,
+    "stdout": "This machine is the main gateway.\n"
+  },
+  {
+    "args": [
+      "gateway",
+      "main",
+      "set"
+    ],
+    "exit_code": 0,
+    "stdout": "This machine is the main gateway.\n"
+  },
+  {
+    "args": [
+      "gateway",
+      "main",
+      "set"
+    ],
+    "exit_code": 1,
+    "stdout": "",
+    "state": "old-main",
+    "stdin": "cancel\n"
+  },
+  {
+    "args": [
+      "gateway",
+      "main"
+    ],
+    "exit_code": 0,
+    "stdout": "old-main · archive ready\n"
+  },
+  {
+    "args": [
+      "gateway",
+      "main",
+      "set"
+    ],
+    "exit_code": 0,
+    "stdout": "This machine is the main gateway.\n",
+    "stdin": "switch\n"
+  },
+  {
+    "args": [
+      "gateway",
+      "main",
+      "archive-ready"
+    ],
+    "exit_code": 1,
+    "stdout": "",
+    "state": "check-roles"
+  },
+  {
+    "args": [
+      "gateway",
+      "main",
+      "archive-ready",
+      "--empty"
+    ],
+    "exit_code": 0,
+    "stdout": "Archive ready on the main gateway.\n"
+  },
+  {
+    "args": [
+      "gateway",
+      "main",
+      "archive-ready"
+    ],
+    "exit_code": 0,
+    "stdout": "Archive ready on the main gateway.\n"
+  },
+  {
+    "args": [
+      "gateway",
+      "main",
+      "archive-ready"
+    ],
+    "exit_code": 1,
+    "stdout": "",
+    "state": "missing-session"
+  },
+  {
+    "args": [
+      "gateway",
+      "main",
+      "archive-ready",
+      "--empty"
+    ],
+    "exit_code": 1,
+    "stdout": ""
+  }
+]

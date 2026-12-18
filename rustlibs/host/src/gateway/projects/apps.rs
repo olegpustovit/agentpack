@@ -418,7 +418,7 @@ fn handle(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, 
     super::json(json!({"name":name,"saved":spec.is_some()}))
 }
 
-pub(super) fn stop_in(g: &mut Gateway, directory: &Path) -> Result<(), Failure> {
+pub(in crate::gateway) fn stop_in(g: &mut Gateway, directory: &Path) -> Result<(), Failure> {
     let sql = format!(
         "{INSTANCE} WHERE node_id=(SELECT node_id FROM local_node WHERE id=1) AND state IN ('preparing','starting','running','stopping')"
     );

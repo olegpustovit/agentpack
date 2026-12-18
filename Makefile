@@ -11,7 +11,7 @@ VERSION := $(shell sh scripts/build-version.sh)
 
 .PHONY: help all build libs release install uninstall minor patch ship-minor ship-patch ship-dev _ship check-clean fmt fmt-check lint test race ci hooks release-check ui-install ui-lint ui-typecheck ui-test ui-build ui-bundle ui-stage ui-e2e artifact dev-deploy local-release public-smoke
 
-.PHONY: deadcode host-smoke ci-full db-qualification
+.PHONY: deadcode host-smoke ci-full db-qualification rust-release
 
 .DEFAULT_GOAL := help
 
@@ -19,6 +19,7 @@ help:
 	@echo "Local build / install:"
 	@echo "  all, release    build an optimized agentpack binary"
 	@echo "  build           build agentpack"
+	@echo "  rust-release    build a Go-free candidate with RUST_RELEASE_ARGS"
 	@echo "  install         release, then copy binary to INSTALL_DIR ($(INSTALL_DIR))"
 	@echo "  uninstall       remove binary from INSTALL_DIR"
 	@echo "  dev-deploy      install here, deploy to oracle-vm, then schedule the local gateway restart"
@@ -216,3 +217,7 @@ db-qualification:
 # Shared libraries. Off the ci path: host tests stay green when the dylibs are absent.
 libs:
 	PATH="$(HOME)/.rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin:$(PATH)" cargo build --manifest-path rustlibs/Cargo.toml --release
+
+# The candidate lane consumes independent library releases and a pinned standalone UI.
+rust-release:
+	python3 scripts/rust-release.py build --version "$(VERSION)" $(RUST_RELEASE_ARGS)
