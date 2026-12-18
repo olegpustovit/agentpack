@@ -1335,6 +1335,8 @@ func TestRustMCPSessionStartGoParity(t *testing.T) {
 	}
 	client := &http.Client{Timeout: 4 * time.Second}
 	t.Cleanup(client.CloseIdleConnections)
+	stopAtCleanup(t, []string{goHome, rustHome}, ended.ID)
+	parentTest := t
 	for _, test := range []struct{ name, args string }{
 		{"start_session", fmt.Sprintf(`{"directory":%q,"agent":"codex","mode":"default","name":"MCP start","prompt":"Please verify the fixture."}`, workspace)},
 		{"run_helper", `{"name":"MCP helper","prompt":"Please check the fixture."}`},
@@ -1372,6 +1374,8 @@ func TestRustMCPSessionStartGoParity(t *testing.T) {
 				if err != nil || res.StatusCode != 200 || json.Unmarshal(raw, &out) != nil || out.Result.IsError || out.Result.StructuredContent == nil {
 					t.Fatalf("%s %s: %d %s", []string{"Go", "Rust"}[lane], test.name, res.StatusCode, raw)
 				}
+				started := ended.ID
+				home := []string{goHome, rustHome}[lane]
 				result := out.Result.StructuredContent
 				if test.name == "run_helper" {
 					if id, _ := result["task_id"].(string); !strings.HasPrefix(id, "t_") {
@@ -1381,6 +1385,10 @@ func TestRustMCPSessionStartGoParity(t *testing.T) {
 				}
 				if test.name != "restart_session" {
 					id, _ := result["id"].(string)
+					if strings.HasPrefix(id, "session-") {
+						stopAtCleanup(parentTest, []string{home}, id)
+						started = id
+					}
 					var parent any = base.ID
 					if test.name == "top_level" {
 						parent = nil
@@ -1416,6 +1424,11 @@ func TestRustMCPSessionStartGoParity(t *testing.T) {
 					delete(result, "id")
 					delete(result, "last_used")
 					delete(result, "last_event_at")
+				}
+				if lane == 1 {
+					store := openCrewThreadStore(t, rustHome)
+					defer store.Close()
+					awaitStart(t, store.Reader, started, 0)
 				}
 				answers = append(answers, result)
 			}
