@@ -49,7 +49,8 @@ if [[ $library == codemode ]]; then
     args=(--locked --release --manifest-path codemode/runtime/Cargo.toml --lib --target-dir target)
 fi
 if [[ ${AGENTPACK_TEST_RELEASE_LIB:-0} == 1 ]]; then
-    cargo test "${args[@]}" --target "$target"
+    # Allocation tests measure the whole process, including other test threads.
+    cargo test "${args[@]}" --target "$target" -- --test-threads=1
     if [[ $library == codemode ]]; then
         cargo test "${args[@]}" --target "$target" -- --ignored --exact tests::allocations::warm_allocations --test-threads=1
     fi
