@@ -74,7 +74,7 @@ pub(super) fn thread_detail(
         Method::Patch => respond(write::save(g.db, request, call, Some(&id)).map(Some)),
         Method::Delete => {
             let reply =
-                respond(write::stop(g.db, request, call, g.archive.home, &id, true).map(|()| None));
+                respond(write::stop(g.db, request, call, g.archive.home, &g.turns, &id, true).map(|()| None));
             g.turns.notify();
             reply
         }
@@ -154,6 +154,7 @@ pub(super) fn stop(g: &mut Gateway, request: &mut Request, call: &Call) -> Resul
             request,
             call,
             g.archive.home,
+            &g.turns,
             &call.param("id")?,
             false,
         )

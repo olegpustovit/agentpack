@@ -6,12 +6,14 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -20,36 +22,66 @@ import (
 	"github.com/olegpustovit/agentpack/internal/gateway"
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
+	"github.com/olegpustovit/agentpack/internal/state/statetest"
 )
 
 const lifecycleGoFixture = "AGENTPACK_TEST_RUST_LIFECYCLE_GO_HOME"
 
+func runLifecycleGoFixture(ctx context.Context, home string) error {
+	restoreDiagnostics := obs.SetDefault(nil, obs.Metadata{})
+	defer restoreDiagnostics()
+	savedSocket, savedSocketOnly, savedTransport := mesh.Tailscale.Socket, mesh.Tailscale.UseSocketOnly, mesh.MutationTransport
+	defer func() {
+		mesh.Tailscale.Socket, mesh.Tailscale.UseSocketOnly, mesh.MutationTransport = savedSocket, savedSocketOnly, savedTransport
+	}()
+	mesh.Tailscale.Socket, mesh.Tailscale.UseSocketOnly = filepath.Join(home, "offline.sock"), true
+	if port, _, ok := strings.Cut(os.Getenv("AGENTPACK_TEST_MESH_PORTS"), ","); ok {
+		mesh.Tailscale.Socket = os.Getenv("TS_SOCKET")
+		transport := mesh.MutationTransport.Clone()
+		transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+			if address != "100.64.0.1:"+mesh.Port {
+				return nil, &net.OpError{Op: "dial", Err: os.ErrNotExist}
+			}
+			return (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort("127.0.0.1", port))
+		}
+		mesh.MutationTransport = transport
+		defer transport.CloseIdleConnections()
+	}
+	// The Rust gateway reads the same variable, so a parity test can drive a reaper pass at once.
+	interval, _ := time.ParseDuration(os.Getenv("AGENTPACK_TEST_REAP_INTERVAL"))
+	poll, _ := time.ParseDuration(os.Getenv("AGENTPACK_TEST_STATE_POLL"))
+	crewPoll, _ := time.ParseDuration(os.Getenv("AGENTPACK_TEST_CREW_POLL"))
+	// Chats start in-process here; the Rust gateway launches its own session-worker.
+	workers, stopWorkers := context.WithCancel(ctx)
+	var running sync.WaitGroup
+	defer func() { stopWorkers(); running.Wait() }()
+	start := func(ctx context.Context, info session.SessionInfo, fork string) (string, error) {
+		ready, exited := make(chan string, 1), make(chan error, 1)
+		launch := network.WorkerLaunch{Session: info, Program: os.Args[0], Directory: info.Directory, Transport: info.Transport, ForkSessionID: fork}
+		running.Add(1)
+		go func() {
+			defer running.Done()
+			_, err := network.RunWorker(workers, home, "fixture", launch, func(id string) error { ready <- id; return nil })
+			exited <- err
+		}()
+		select {
+		case id := <-ready:
+			return id, nil
+		case err := <-exited:
+			return "", err
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	return gateway.ServeGateway(ctx, gateway.GatewayOptions{Home: home, Address: "127.0.0.1:0", Version: "fixture", ReapInterval: interval, StatePollInterval: poll, CrewPollInterval: crewPoll, Start: start})
+}
+
 func TestRustGatewayLifecycleGoParity(t *testing.T) {
 	if home := os.Getenv(lifecycleGoFixture); home != "" {
-		mesh.Tailscale.Socket, mesh.Tailscale.UseSocketOnly = filepath.Join(home, "offline.sock"), true
-		// The Rust gateway reads the same variable, so a parity test can drive a reaper pass at once.
-		interval, _ := time.ParseDuration(os.Getenv("AGENTPACK_TEST_REAP_INTERVAL"))
-		poll, _ := time.ParseDuration(os.Getenv("AGENTPACK_TEST_STATE_POLL"))
-		// Chats start in-process here; the Rust gateway launches its own session-worker.
-		start := func(ctx context.Context, info session.SessionInfo, fork string) (string, error) {
-			ready, exited := make(chan string, 1), make(chan error, 1)
-			launch := network.WorkerLaunch{Session: info, Program: os.Args[0], Directory: info.Directory, Transport: info.Transport, ForkSessionID: fork}
-			go func() {
-				_, err := network.RunWorker(context.Background(), home, "fixture", launch, func(id string) error { ready <- id; return nil })
-				exited <- err
-			}()
-			select {
-			case id := <-ready:
-				return id, nil
-			case err := <-exited:
-				return "", err
-			case <-ctx.Done():
-				return "", ctx.Err()
-			}
-		}
-		if err := gateway.ServeGateway(t.Context(), gateway.GatewayOptions{Home: home, Address: "127.0.0.1:0", Version: "fixture", ReapInterval: interval, StatePollInterval: poll, Start: start}); err != nil {
+		if err := runLifecycleGoFixture(t.Context(), home); err != nil {
 			t.Fatal(err)
 		}
 		return
@@ -287,11 +319,10 @@ func gatewayParityHomes(t *testing.T, root, nodeID string) (string, string) {
 
 func seedLifecycleState(t *testing.T, home, nodeID string) {
 	t.Helper()
-	store, err := state.Open(home)
-	if err != nil {
+	if err := os.MkdirAll(home, 0700); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = store.Close() })
+	store := statetest.Open(t, home)
 	if err := store.BindNode(t.Context(), nodeID); err != nil {
 		t.Fatal(err)
 	}

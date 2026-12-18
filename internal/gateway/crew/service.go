@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -27,6 +28,7 @@ type Host interface {
 
 type Service struct {
 	Home           string
+	PollInterval   time.Duration
 	store          *state.Store
 	host           Host
 	memory         Memory

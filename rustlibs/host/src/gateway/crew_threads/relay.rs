@@ -3,10 +3,11 @@ use crate::state::{obs::runtime::Runtime, scan_bound_rows};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const TASK: &str = "gateway.crew_relay";
 const LOOKBACK: i64 = 2000;
+const TELL_RETRY: Duration = Duration::from_secs(30);
 
 pub(in crate::gateway) fn spawn(
     home: std::path::PathBuf,
@@ -21,6 +22,7 @@ pub(in crate::gateway) fn spawn(
         .spawn(move || {
             let mut seen = HashMap::new();
             let mut db = None;
+            let mut next_retry = Instant::now();
             while !stop.load(Ordering::Acquire) {
                 if db.is_none() {
                     db = sessions::connection().ok();
@@ -29,8 +31,11 @@ pub(in crate::gateway) fn spawn(
                     if relay(db, &mut seen).is_err() {
                         replication::failure(&run_logs, TASK, "relay Crew replies");
                     }
-                    if tell::retry(db, &home, &turns, &run_logs).is_err() {
-                        replication::failure(&run_logs, TASK, "retry Crew posts");
+                    if Instant::now() >= next_retry {
+                        next_retry = Instant::now() + TELL_RETRY;
+                        if tell::retry(db, &home, &turns, &run_logs).is_err() {
+                            replication::failure(&run_logs, TASK, "retry Crew posts");
+                        }
                     }
                 } else {
                     replication::failure(&run_logs, TASK, "open Crew relay state");
@@ -40,6 +45,7 @@ pub(in crate::gateway) fn spawn(
                         break;
                     }
                     if signals.recv_timeout(Duration::from_millis(250)).is_ok() {
+                        next_retry = Instant::now();
                         break;
                     }
                 }

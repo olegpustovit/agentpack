@@ -71,6 +71,8 @@ func TestRustCrewTurnGoParity(t *testing.T) {
 	}
 	goRecord, rustRecord := startCrewThreadParity(t, root, goHome, rustHome, host, library)
 	client := &http.Client{Timeout: 10 * time.Second}
+	t.Cleanup(client.CloseIdleConnections)
+	goStore, rustStore := openCrewThreadStore(t, goHome), openCrewThreadStore(t, rustHome)
 	requestCrew := func(record network.NodeRecord, method, path, body string) []byte {
 		t.Helper()
 		origin := "http://" + record.Address
@@ -95,9 +97,8 @@ func TestRustCrewTurnGoParity(t *testing.T) {
 		return data
 	}
 	// Each side's turns, items, turn chats and prompts, with IDs, times and homes replaced.
-	snapshot := func(record network.NodeRecord, home string, turns int) string {
+	snapshot := func(record network.NodeRecord, home string, db *state.Store, turns int) string {
 		t.Helper()
-		db := openCrewThreadStore(t, home)
 		deadline := time.Now().Add(5 * time.Second)
 		var rows []state.CrewTurn
 		for {
@@ -116,7 +117,7 @@ func TestRustCrewTurnGoParity(t *testing.T) {
 			if time.Now().After(deadline) {
 				t.Fatalf("%s: turns did not finish: %+v", home, rows)
 			}
-			time.Sleep(50 * time.Millisecond)
+			time.Sleep(10 * time.Millisecond)
 		}
 		items, _, err := db.CrewItems(t.Context(), "owner-fixture", "turns", 0, 100)
 		if err != nil {
@@ -194,7 +195,7 @@ func TestRustCrewTurnGoParity(t *testing.T) {
 	for _, record := range []network.NodeRecord{goRecord, rustRecord} {
 		requestCrew(record, http.MethodPost, "/items", `{"op_id":"first","text":"Say <hi> & stop"}`)
 	}
-	goFirst, rustFirst := snapshot(goRecord, goHome, 1), snapshot(rustRecord, rustHome, 1)
+	goFirst, rustFirst := snapshot(goRecord, goHome, goStore, 1), snapshot(rustRecord, rustHome, rustStore, 1)
 	if goFirst != rustFirst {
 		t.Fatalf("first turn differs\nGo   %s\nRust %s", goFirst, rustFirst)
 	}
@@ -215,7 +216,7 @@ func TestRustCrewTurnGoParity(t *testing.T) {
 		}
 		requestCrew(record, http.MethodPost, "/items", `{"op_id":"second","images":[{"sha":"`+blob.SHA+`","name":"tmp/image.png","mime":"image/png","width":1,"height":1}]}`)
 	}
-	goSecond, rustSecond := snapshot(goRecord, goHome, 2), snapshot(rustRecord, rustHome, 2)
+	goSecond, rustSecond := snapshot(goRecord, goHome, goStore, 2), snapshot(rustRecord, rustHome, rustStore, 2)
 	if goSecond != rustSecond {
 		t.Fatalf("second turn differs\nGo   %s\nRust %s", goSecond, rustSecond)
 	}

@@ -42,7 +42,7 @@ pub(in crate::gateway) fn mcp_tell(
             .trim_start_matches('@');
         let owned = rows(
             db,
-            "SELECT id,json_extract(spec,'$.name') FROM crew_agents WHERE account=?
+            "SELECT id,coalesce(json_extract(spec,'$.name'),'') FROM crew_agents WHERE account=?
             AND coalesce(json_extract(spec,'$.retired_at'),0)=0 ORDER BY created_at,id",
             &[&account],
             2,
