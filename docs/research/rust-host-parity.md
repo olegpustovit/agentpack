@@ -57,7 +57,7 @@ row; WP15 decides which of them ship.
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | commands | 209 | 149 | 54 | 6 | 0 |
-| routes | 238 | 167 | 33 | 38 | 0 |
+| routes | 238 | 170 | 33 | 35 | 0 |
 | side-routes | 47 | 40 | 1 | 6 | 0 |
 | tasks | 63 | 40 | 8 | 15 | 0 |
 | tools | 53 | 17 | 2 | 34 | 0 |
