@@ -70,6 +70,7 @@ pub(super) fn call(ctx: &Ctx, name: &str, input: Value) -> Result<Value, String>
                 .collect();
             Ok(with_cursor(json!({"sessions": views}), next))
         }
+        "start_session" | "run_helper" | "fork_session" => chats::call(ctx, name, input),
         "list_secrets" => list_secrets(ctx),
         "show" => show(ctx, &input),
         "list_apps" | "define_app" | "set_project_env" | "start_app" | "stop_app"
@@ -652,7 +653,7 @@ fn waiting(ctx: &Ctx, id: &str) -> Vec<Value> {
         .collect()
 }
 
-const AGENT_SCOPE: &str = "a chat's agent can change only itself and the helper chats it started, and cannot use terminals";
+pub(super) const AGENT_SCOPE: &str = "a chat's agent can change only itself and the helper chats it started, and cannot use terminals";
 
 // The stored session as /api/sessions/{id} shows it, or None.
 pub(super) fn stored(ctx: &Ctx, id: &str) -> Result<Option<Value>, String> {
@@ -703,7 +704,7 @@ pub(super) fn on_node(path: &str, node: &str) -> String {
     format!("{path}{separator}node={}", query(node))
 }
 
-fn decode(data: Vec<u8>) -> Result<Value, String> {
+pub(super) fn decode(data: Vec<u8>) -> Result<Value, String> {
     serde_json::from_slice(&data).map_err(|e| format!("unexpected gateway answer: {e}"))
 }
 

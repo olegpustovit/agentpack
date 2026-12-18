@@ -478,6 +478,10 @@ func TestRustMCPGoParity(t *testing.T) {
 		{"list_secrets", `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_secrets","arguments":{}}}`},
 		{"write_terminal", `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"write_terminal","arguments":{"session_id":"session-helper","input":"x"}}}`},
 		{"stop_session outside its tree", `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"stop_session","arguments":{"session_id":"public"}}}`},
+		{"start_session terminal forbidden for a chat", `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"start_session","arguments":{"directory":"/fixture","agent":"claude","terminal":true}}}`},
+		{"start_session helper name required", `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"start_session","arguments":{"directory":"/fixture","agent":"claude"}}}`},
+		{"fork_session helper name required", `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"fork_session","arguments":{"session_id":"session-chat"}}}`},
+		{"run_helper prompt required", `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"run_helper","arguments":{"name":"Review"}}}`},
 		{"restart_session outside its tree", `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"restart_session","arguments":{"session_id":"public","operation_id":"op-0123456789abcdef"}}}`},
 		{"respond_permission", `{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"respond_permission","arguments":{"session_id":"session-chat","request_id":"p1","option_id":"ok"}}}`},
 		{"cancel outside its tree", `{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"cancel","arguments":{"session_id":"public"}}}`},
@@ -1253,6 +1257,132 @@ done
 				if !bytes.Contains(history, []byte(value)) {
 					t.Errorf("missing transcript match %s", value)
 				}
+			}
+		})
+	}
+}
+
+// TestRustMCPSessionStartGoParity exercises launch tools through gateways with real worker launchers.
+func TestRustMCPSessionStartGoParity(t *testing.T) {
+	host := rustHost(t)
+	db := os.Getenv("AGENTPACK_RUST_DB")
+	if db == "" || runtime.GOOS == "windows" {
+		t.Skip("requires the DB library and managed POSIX gateways")
+	}
+	root := isolatedConversationHome(t)
+	workspace := t.TempDir()
+	folderID, err := network.FolderIdentity(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstReply := filepath.Join(root, "first-reply.jsonl")
+	if err := os.WriteFile(firstReply, []byte(`{"seq":1,"ts":1,"kind":"agent_message_chunk","payload":{"text":{"text":"ready"}}}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTPACK_TEST_ACP", "2")
+	t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", firstReply)
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	t.Setenv("AGENTPACK_PUBLIC_URL", "")
+	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
+	seedLifecycleState(t, goHome, "fixture-mcp-start")
+	store := openCrewThreadStore(t, goHome)
+	owner := &session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "owner-fixture", Node: "fixture-mcp-start"}
+	base := session.SessionInfo{ID: "session-mcp-root", Directory: workspace, FolderID: folderID, Harness: "codex", Mode: "default", Transport: "acp", StartedBy: owner, Tools: true, LastUsed: time.Now(), State: session.TerminalState{Running: true}}
+	ended := base
+	ended.ID, ended.AgentSessionID, ended.EndedAt, ended.State.Running = "session-mcp-stopped", "fixture-native", time.Now(), false
+	for _, row := range []session.SessionInfo{base, ended} {
+		if err := session.UpsertSession(t.Context(), store.DB, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := session.EndSession(t.Context(), store.DB, ended.ID, session.TerminalState{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	goNode, rustNode := startCrewThreadParity(t, root, goHome, rustHome, host, db)
+	const token = "session-mcp-root.fixture"
+	for _, home := range []string{goHome, rustHome} {
+		path := filepath.Join(home, "network", "sessions", "session-mcp-root", "tools.token")
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(token), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	client := &http.Client{Timeout: 4 * time.Second}
+	t.Cleanup(client.CloseIdleConnections)
+	for _, test := range []struct{ name, args string }{
+		{"start_session", fmt.Sprintf(`{"directory":%q,"agent":"codex","mode":"default","name":"MCP start","prompt":"Please verify the fixture."}`, workspace)},
+		{"run_helper", `{"name":"MCP helper","prompt":"Please check the fixture."}`},
+		{"fork_session", `{"session_id":"session-mcp-stopped","name":"MCP fork"}`},
+		{"restart_session", `{"session_id":"session-mcp-stopped","operation_id":"op-0123456789abcdef"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var answers []any
+			for lane, node := range []network.NodeRecord{goNode, rustNode} {
+				body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, test.name, test.args)
+				req, err := http.NewRequestWithContext(t.Context(), "POST", "http://"+node.Address+"/mcp", strings.NewReader(body))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Accept", "application/json, text/event-stream")
+				req.Header.Set("Authorization", "Bearer "+token)
+				res, err := client.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				raw, err := io.ReadAll(res.Body)
+				res.Body.Close()
+				var out struct {
+					Result struct {
+						IsError           bool
+						StructuredContent map[string]any
+					}
+				}
+				if err != nil || res.StatusCode != 200 || json.Unmarshal(raw, &out) != nil || out.Result.IsError || out.Result.StructuredContent == nil {
+					t.Fatalf("%s %s: %d %s", []string{"Go", "Rust"}[lane], test.name, res.StatusCode, raw)
+				}
+				result := out.Result.StructuredContent
+				if test.name == "run_helper" {
+					if id, _ := result["task_id"].(string); !strings.HasPrefix(id, "t_") {
+						t.Fatalf("expected a helper task: %#v", result)
+					}
+					result, _ = result["session"].(map[string]any)
+				}
+				if test.name != "restart_session" {
+					id, _ := result["id"].(string)
+					if !strings.HasPrefix(id, "session-") || result["parent_id"] != base.ID {
+						t.Fatalf("expected a new helper: %#v", result)
+					}
+					if test.name == "start_session" || test.name == "run_helper" {
+						store := openCrewThreadStore(t, []string{goHome, rustHome}[lane])
+						defer store.Close()
+						for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+							var count int
+							err := store.Reader.QueryRow("SELECT count(*) FROM agent_tasks WHERE role='in' AND from_session=? AND to_session=?", base.ID, id).Scan(&count)
+							if err != nil {
+								t.Fatal(err)
+							}
+							if count == 1 {
+								break
+							}
+							if time.Now().After(deadline) {
+								t.Fatalf("%s did not deliver the first prompt", []string{"Go", "Rust"}[lane])
+							}
+						}
+					}
+					delete(result, "id")
+					delete(result, "last_used")
+					delete(result, "last_event_at")
+				}
+				answers = append(answers, result)
+			}
+			if diff := jsonDiff("result", answers[0], answers[1]); len(diff) > 0 {
+				t.Error(strings.Join(diff, "\n"))
 			}
 		})
 	}

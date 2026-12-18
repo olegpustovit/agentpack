@@ -398,7 +398,7 @@ pub(super) fn send_prompt(
 }
 
 // ask sends a message to a chat of the same account on any machine and records the task.
-fn ask(
+pub(super) fn ask(
     ctx: &Ctx,
     node: &str,
     to: &str,

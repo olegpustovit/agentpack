@@ -75,7 +75,7 @@ struct FirstImage {
 }
 
 mod base64_bytes {
-    use base64::{engine::general_purpose::STANDARD, Engine};
+    use base64::{Engine, engine::general_purpose::STANDARD};
     use serde::{Deserialize, Deserializer, Serializer};
     pub(super) fn serialize<S: Serializer>(data: &[u8], s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(&STANDARD.encode(data))
@@ -88,14 +88,17 @@ mod base64_bytes {
 
 // network.ChatStartOptions.Valid and ValidConfigSelections
 fn valid_options(input: &Input) -> bool {
-    let choice = |v: &str| v.len() <= 512 && v.trim() == v && !v.chars().any(char::is_control);
     let config = input.config.as_ref().is_none_or(|c| {
         c.len() <= 32
             && c.iter().all(|(k, v)| {
                 !k.is_empty() && k.len() <= 128 && k != "$start" && v.to_string().len() <= 4096
             })
     });
-    choice(&input.model) && choice(&input.effort) && config
+    valid_choice(&input.model) && valid_choice(&input.effort) && config
+}
+
+pub(in crate::gateway) fn valid_choice(value: &str) -> bool {
+    value.len() <= 512 && value.trim() == value && !value.chars().any(char::is_control)
 }
 
 // checkFirstImages
@@ -134,7 +137,7 @@ fn client_token(id: &str) -> Option<&str> {
 // session.Actor, in its JSON field order.
 #[derive(serde::Serialize)]
 struct Actor {
-    kind: &'static str,
+    kind: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     account: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -143,20 +146,41 @@ struct Actor {
     user: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     node: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    stable_node_id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    agent: String,
 }
 
 // A browser starter is session.BrowserActor with its account's incarnation.
-// shortcut: CLI, peer and MCP starters keep their own actor kinds once WP08/WP09 hand them over.
+// shortcut: CLI and peer starters keep their own actor kinds once WP09 hands them over.
 fn actor_json(db: &mut Handle, call: &Call) -> Result<(Value, lifecycle::LocalAccount), Failure> {
     let account = account(db, call)?;
+    let host = || {
+        hostname::get()
+            .map(|h| h.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    if let Some(mcp) = &call.actor {
+        if mcp.chat.is_empty() {
+            let actor = serde_json::json!({"kind":mcp.kind,"incarnation":account.incarnation,"user":account.email,"node":host()});
+            return Ok((actor, account));
+        }
+        let source =
+            saved_sessions::lookup(db, &mcp.chat, false, "")?.ok_or((404, "session not found"))?;
+        let mut actor =
+            serde_json::to_value(source.started_by().ok_or(LOGIN)?).map_err(|_| UNAVAILABLE)?;
+        actor["agent"] = source.harness.into();
+        return Ok((actor, account));
+    }
     let actor = Actor {
-        kind: "browser",
+        kind: "browser".into(),
         account: !matches!(call.caller, Caller::Browser),
         incarnation: account.incarnation.clone(),
         user: account.email.clone(),
-        node: hostname::get()
-            .map(|h| h.to_string_lossy().into_owned())
-            .unwrap_or_default(),
+        node: host(),
+        stable_node_id: String::new(),
+        agent: String::new(),
     };
     Ok((
         serde_json::to_value(&actor).map_err(|_| UNAVAILABLE)?,
@@ -168,11 +192,13 @@ fn actor_text(actor: &Value) -> String {
     // Value objects sort their keys; write session.Actor's own order.
     let field = |k: &str| actor[k].as_str().unwrap_or_default().to_owned();
     serde_json::to_string(&Actor {
-        kind: "browser",
+        kind: field("kind"),
         account: actor["account"] == true,
         incarnation: field("incarnation"),
         user: field("user"),
         node: field("node"),
+        stable_node_id: field("stable_node_id"),
+        agent: field("agent"),
     })
     .unwrap_or_default()
 }
@@ -210,7 +236,7 @@ pub(in crate::gateway) fn start(g: &mut Gateway, mut request: Request, call: &Ca
     }
 }
 
-pub(super) fn random_hex(bytes: usize) -> Result<String, Failure> {
+pub(in crate::gateway) fn random_hex(bytes: usize) -> Result<String, Failure> {
     let mut buf = vec![0; bytes];
     getrandom::fill(&mut buf).map_err(|_| UNAVAILABLE)?;
     Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
@@ -548,33 +574,18 @@ fn authorize_resume(
     if agent_session.is_empty() {
         return Ok(());
     }
-    let archived = integer_query(
-        db,
-        b"SELECT 1 FROM sessions WHERE agent_session_id=? AND archived_at>0 AND harness=? LIMIT 1",
-        &[&text_param(agent_session), &text_param(harness)],
-    )
-    .map_err(|_| UNAVAILABLE)?;
-    if archived.is_some() {
-        return Err((409, "archived"));
-    }
-    let Ok(folder) = presence::folder_id(Path::new(directory)) else {
-        return Err(UNAVAILABLE);
-    };
-    let mut owner = None;
-    bound_rows(db, DB_PREPARE, b"SELECT started_by FROM acp_session_owners WHERE node_id=(SELECT node_id FROM local_node WHERE id=1) AND folder_id=? AND harness=? AND key LIKE '%' || ?", &[&text_param(&folder), &text_param(harness), &text_param(agent_session)], 1, |row| {
-        owner = Some(db_string(row)?);
-        Ok(())
+    let folder = presence::folder_id(Path::new(directory)).map_err(|_| UNAVAILABLE)?;
+    let info = serde_json::json!({"folder_id":folder,"started_by":actor,"harness":harness});
+    worker::conversation::native_owner(db, &info, agent_session, false).map_err(|error| match error
+        .to_string()
+        .as_str()
+    {
+        "archived" => (409, "archived"),
+        "session owner mismatch" | "unknown peer session" => {
+            (403, "read-only actor cannot use this ACP conversation")
+        }
+        _ => (500, "could not verify ACP session owner"),
     })
-    .map_err(|_| (500, "could not verify ACP session owner"))?;
-    let Some(owner) = owner.and_then(|o| serde_json::from_str::<Value>(&o).ok()) else {
-        return Ok(());
-    };
-    let same = owner["user"] == actor["user"]
-        && (owner["incarnation"].is_null() || owner["incarnation"] == actor["incarnation"]);
-    if !same {
-        return Err((403, "this ACP session belongs to another user"));
-    }
-    Ok(())
 }
 
 pub(in crate::gateway) struct Launch {
