@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,7 +27,20 @@ import (
 )
 
 func TestRustReplicationGoParity(t *testing.T) {
-	goNode, rustNode, _, base, addr := rustMeshPair(t, false)
+	release := make(chan struct{})
+	var once sync.Once
+	ready := func() { once.Do(func() { close(release) }) }
+	goNode, rustNode, _, base, addr := rustMeshPairObserved(t, false, func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+		if r.URL.Path == "/api/sync/log" {
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+	t.Cleanup(ready)
 	ctx := t.Context()
 	client := &http.Client{Timeout: time.Second}
 	defer client.CloseIdleConnections()
@@ -55,6 +69,17 @@ func TestRustReplicationGoParity(t *testing.T) {
 	target, err := url.Parse("http://" + addr)
 	check(err)
 	request("GET", "/api/sync/log?schema=0", "", 403)
+	eventCtx, cancelEvents := context.WithTimeout(ctx, 4*time.Second)
+	defer cancelEvents()
+	eventRequest, err := http.NewRequestWithContext(eventCtx, http.MethodGet, base+"/api/events", nil)
+	check(err)
+	eventRequest.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "viewer"})
+	stream, err := http.DefaultClient.Do(eventRequest)
+	check(err)
+	defer stream.Body.Close()
+	if stream.StatusCode != 200 {
+		t.Fatalf("subscribe to replication effects: %s", stream.Status)
+	}
 	goWrite := func(sql string) { t.Helper(); _, err := goNode.store.DB.Exec(sql); check(err) }
 	rustWrite := func(sql string) { t.Helper(); _, err := rustNode.store.DB.Exec(sql); check(err) }
 	goWrite("INSERT INTO sessions(id,node_id,name) VALUES ('replicated','go-node','go')")
@@ -68,7 +93,20 @@ func TestRustReplicationGoParity(t *testing.T) {
 	// The first pull also enrolls the caller at the verified peer boundary.
 	pull := func(g *Gateway) { t.Helper(); _, _, err := pullState(ctx, g.store, client, target, nil); check(err) }
 	pull(goNode)
+	ready()
 	request("POST", "/api/library/replication/sync", `{"peer":"go-node"}`, 200)
+	scanner := bufio.NewScanner(stream.Body)
+	notified := false
+	for scanner.Scan() {
+		if strings.Contains(scanner.Text(), `"topic":"replication"`) {
+			notified = true
+			break
+		}
+	}
+	if !notified {
+		t.Fatalf("replication contact did not notify browser: %v", scanner.Err())
+	}
+	cancelEvents()
 	deadline := time.Now().Add(time.Second)
 	for {
 		var count int

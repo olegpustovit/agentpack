@@ -918,10 +918,10 @@ pub(crate) fn spawn_agent_credentials_loop(
     stopped: Arc<std::sync::atomic::AtomicBool>,
     refresh_failed: Arc<Mutex<BTreeMap<SignInRevision, DateTime<Utc>>>>,
     logs: Arc<Runtime>,
-) {
-    use std::sync::atomic::Ordering;
+) -> Option<std::sync::mpsc::SyncSender<()>> {
+    use std::sync::{atomic::Ordering, mpsc};
     if !super::may_touch_agent_credentials(&home, &logs, "agent_credentials") {
-        return;
+        return None;
     }
     let started = std::time::Instant::now();
     let catchup_window = std::env::var("AGENTPACK_CATCHUP_SECONDS")
@@ -935,6 +935,7 @@ pub(crate) fn spawn_agent_credentials_loop(
         .filter(|&ms| ms > 0)
         .map(Duration::from_millis)
         .unwrap_or(Duration::from_secs(60));
+    let (wake, signals) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
         while !stopped.load(Ordering::Relaxed) {
             if let Ok(db_lib) = crate::libraries::load_pinned("db") {
@@ -954,8 +955,14 @@ pub(crate) fn spawn_agent_credentials_loop(
             }
             let end = std::time::Instant::now() + interval;
             while !stopped.load(Ordering::Relaxed) && std::time::Instant::now() < end {
-                std::thread::sleep(Duration::from_millis(100));
+                let wait = end.saturating_duration_since(std::time::Instant::now());
+                match signals.recv_timeout(wait.min(Duration::from_millis(100))) {
+                    Ok(()) => break,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    Err(mpsc::RecvTimeoutError::Timeout) => (),
+                }
             }
         }
     });
+    Some(wake)
 }
