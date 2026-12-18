@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/olegpustovit/agentpack/internal/native"
@@ -77,11 +78,15 @@ func TestCopySelectedEntriesMakesReadOnlyConfigWritable(t *testing.T) {
 }
 
 func TestNativeCopySelectedEntriesParity(t *testing.T) {
-	source, generated, fallback := t.TempDir(), t.TempDir(), t.TempDir()
+	source, generated, fallback := t.TempDir(), filepath.Join(t.TempDir(), "seed"), t.TempDir()
 	if err := os.Mkdir(filepath.Join(source, "skills"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	files := map[string]os.FileMode{"config.toml": 0o400, "skills/run.sh": 0o511}
+	deep := "skills/" + strings.Repeat("d/", 70) + "readme.md"
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(source, deep)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]os.FileMode{"config.toml": 0o400, "skills/run.sh": 0o511, deep: 0o644}
 	for name, mode := range files {
 		if err := os.WriteFile(filepath.Join(source, name), []byte(name), mode); err != nil {
 			t.Fatal(err)

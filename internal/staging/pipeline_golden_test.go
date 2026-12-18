@@ -148,11 +148,18 @@ func TestNativeStagedManifestHardLinksAndSymlinks(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		name = "é/test&.sh"
 	}
-	writeTree(t, project, map[string]string{
+	deep := strings.Repeat("d/", 40) + "deep.md"
+	fixture := map[string]string{
 		".agents/check.mdc":       "project rule",
 		"codex/skills/" + name:    "executable",
 		"codex/rules/placeholder": "complete the directory",
-	})
+		".agents/" + deep:         "authored deep path",
+		"codex/skills/" + deep:    "staged deep path",
+	}
+	if runtime.GOOS == "linux" {
+		fixture["codex/skills/raw\xff.md"] = "non-UTF-8 file name"
+	}
+	writeTree(t, project, fixture)
 	if err := os.Link(keep, filepath.Join(root, "rules", "scope--check.mdc")); err != nil {
 		t.Fatal(err)
 	}

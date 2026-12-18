@@ -181,7 +181,7 @@ pub(crate) fn materialize<'a>(
                 root,
                 plan,
                 follow_links,
-                seed_permissions: false,
+                seed_destination: None,
             }
             .entry(source, target, 0, LinkWalk::default())?;
         }
@@ -223,7 +223,11 @@ pub(crate) fn seed<'a>(
     #[cfg(unix)]
     let (mut root_buffer, mut destination_buffer) = ([0; 4096], [0; 4096]);
     #[cfg(unix)]
-    let root = crate::tree::unix::canonical(root, &mut root_buffer)?;
+    let root = match crate::tree::unix::canonical(root, &mut root_buffer) {
+        Ok(root) => root,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
     #[cfg(unix)]
     let destination = if destination_exists {
         crate::tree::unix::canonical(destination, &mut destination_buffer)?
@@ -242,7 +246,11 @@ pub(crate) fn seed<'a>(
         } = scratch;
         #[cfg(windows)]
         let (root, destination) = {
-            windows_fs::canonical(root, canonical_root)?;
+            match windows_fs::canonical(root, canonical_root) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+                Err(error) => return Err(error.into()),
+            }
             let destination = if destination_exists {
                 windows_fs::canonical(destination, canonical_destination)?;
                 canonical_destination.as_path()
@@ -279,7 +287,7 @@ pub(crate) fn seed<'a>(
                 root,
                 plan,
                 follow_links: false,
-                seed_permissions: true,
+                seed_destination: Some(destination),
             }
             .entry(source, target, 0, LinkWalk::default())?;
         }
@@ -309,7 +317,7 @@ struct Planner<'a> {
     root: &'a Path,
     plan: &'a mut Plan,
     follow_links: bool,
-    seed_permissions: bool,
+    seed_destination: Option<&'a Path>,
 }
 
 impl Planner<'_> {
@@ -322,13 +330,13 @@ impl Planner<'_> {
     ) -> Result<(), MarketplaceError> {
         use MarketplaceError::Unsupported;
         // Bound stack use and open directory descriptors when following nested providers.
-        if depth == 64 {
+        if depth == 64 && self.seed_destination.is_none() {
             return Err(Unsupported);
         }
         let meta = symlink_metadata(&source)?;
         if is_link(&meta) {
-            if self.seed_permissions {
-                return self.seed_link(source, destination, depth);
+            if let Some(seed_root) = self.seed_destination {
+                return self.seed_link(seed_root, source, destination, depth);
             }
             if !self.follow_links {
                 return Err(Unsupported);
@@ -354,6 +362,7 @@ impl Planner<'_> {
 
     fn seed_link(
         &mut self,
+        seed_root: &Path,
         source: &Path,
         destination: &mut PathBuf,
         depth: usize,
@@ -375,6 +384,9 @@ impl Planner<'_> {
         #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         let canonical = source.canonicalize().map(|path| resolved = path);
         let result = match canonical {
+            Ok(()) if resolved.starts_with(seed_root) || seed_root.starts_with(&resolved) => {
+                Err(MarketplaceError::Unsupported)
+            }
             Ok(()) => symlink_metadata(&resolved)
                 .map_err(MarketplaceError::Io)
                 .and_then(|meta| {
@@ -397,7 +409,7 @@ impl Planner<'_> {
     ) -> Result<(), MarketplaceError> {
         use MarketplaceError::Unsupported;
         if meta.is_file() {
-            let mode = if self.seed_permissions {
+            let mode = if self.seed_destination.is_some() {
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::MetadataExt;
@@ -419,14 +431,14 @@ impl Planner<'_> {
             return Err(Unsupported);
         }
         #[cfg(any(unix, windows))]
-        if self.follow_links {
+        if self.follow_links || self.seed_destination.is_some() {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::MetadataExt;
                 let identity = (meta.dev(), meta.ino());
                 self.plan.ancestors.truncate(depth);
                 if self.plan.ancestors.contains(&identity) {
-                    return Ok(());
+                    return self.cycle();
                 }
                 self.plan.ancestors.push(identity);
             }
@@ -439,27 +451,57 @@ impl Planner<'_> {
                 let (parents, remaining) = self.plan.ancestors.split_at_mut(depth);
                 let canonical = &mut remaining[0];
                 windows_fs::canonical(source, canonical).map_err(|_| Unsupported)?;
-                if !canonical.starts_with(self.root) {
+                if self.follow_links && !canonical.starts_with(self.root) {
                     return Err(Unsupported);
                 }
                 if parents.contains(canonical) {
-                    return Ok(());
+                    return self.cycle();
                 }
             }
         }
         self.plan.add(source, destination, None);
-        let mut directory = Directory::open(source)?;
-        while let Some(name) = directory.next_name()? {
-            if cfg!(windows) && self.follow_links && !windows_name(name) {
-                return Err(Unsupported);
+        if self.seed_destination.is_some() && depth >= 64 {
+            // Close these directories before descending into deep user configuration trees.
+            let names = std::fs::read_dir(source)?
+                .map(|entry| entry.map(|entry| entry.file_name()))
+                .collect::<io::Result<Vec<_>>>()?;
+            for name in &names {
+                self.child(source, destination, name, depth, walk)?;
             }
-            push_component(source, name);
-            push_component(destination, name);
-            self.entry(source, destination, depth + 1, walk)?;
-            source.pop();
-            destination.pop();
+        } else {
+            let mut directory = Directory::open(source)?;
+            while let Some(name) = directory.next_name()? {
+                self.child(source, destination, name, depth, walk)?;
+            }
         }
         Ok(())
+    }
+
+    fn child(
+        &mut self,
+        source: &mut PathBuf,
+        destination: &mut PathBuf,
+        name: &OsStr,
+        depth: usize,
+        walk: LinkWalk,
+    ) -> Result<(), MarketplaceError> {
+        if cfg!(windows) && self.follow_links && !windows_name(name) {
+            return Err(MarketplaceError::Unsupported);
+        }
+        push_component(source, name);
+        push_component(destination, name);
+        let result = self.entry(source, destination, depth + 1, walk);
+        source.pop();
+        destination.pop();
+        result
+    }
+
+    fn cycle(&self) -> Result<(), MarketplaceError> {
+        if self.seed_destination.is_some() {
+            Err(io::Error::new(io::ErrorKind::InvalidData, "cyclic configuration seed").into())
+        } else {
+            Ok(())
+        }
     }
 }
 

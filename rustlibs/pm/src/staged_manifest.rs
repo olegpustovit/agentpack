@@ -2,8 +2,13 @@
 use crate::tree::unix::{link_target, open_regular, WalkScratch};
 #[cfg(windows)]
 use crate::windows_fs::{self, open_regular, symlink_metadata, Metadata, WalkScratch};
-use crate::{normalize::JsonString, sha256::Sha256, tree::append_relative};
+use crate::{
+    normalize::{JsonBytes, JsonString},
+    sha256::Sha256,
+    tree::append_relative,
+};
 use std::{
+    ffi::OsStr,
     fmt::Write,
     io,
     io::Read,
@@ -157,23 +162,25 @@ impl Manifest {
                 _ => "?---------",
             };
             let project = if mode.is_empty() && !self.links.is_empty() {
-                let name = utf8(
-                    path.file_name()
-                        .ok_or(io::ErrorKind::InvalidData)?
-                        .as_encoded_bytes(),
-                )?;
-                let name = name.rsplit_once("--").map_or(name, |(_, name)| name);
+                let name = path
+                    .file_name()
+                    .ok_or(io::ErrorKind::InvalidData)?
+                    .as_encoded_bytes();
+                let name = name
+                    .windows(2)
+                    .rposition(|pair| pair == b"--")
+                    .map_or(name, |offset| &name[offset + 2..]);
                 let first = self
                     .links
-                    .partition_point(|link| &self.names[link.name.clone()] < name.as_bytes());
+                    .partition_point(|link| &self.names[link.name.clone()] < name);
                 if self
                     .links
                     .get(first)
-                    .is_some_and(|link| &self.names[link.name.clone()] == name.as_bytes())
+                    .is_some_and(|link| &self.names[link.name.clone()] == name)
                 {
                     identity(path, &meta)?.is_some_and(|(dev, ino)| {
                         self.links[first..]
-                            .binary_search_by_key(&(name.as_bytes(), dev, ino), |link| {
+                            .binary_search_by_key(&(name, dev, ino), |link| {
                                 (&self.names[link.name.clone()], link.dev, link.ino)
                             })
                             .is_ok()
@@ -196,7 +203,7 @@ impl Manifest {
             Ok(())
         };
         for name in FILES {
-            set_path(&mut self.probe, root, name);
+            set_path(&mut self.probe, root, name.as_bytes());
             if let Ok(meta) = symlink_metadata(&self.probe) {
                 if !meta.is_dir() {
                     record(&self.probe, meta)?;
@@ -204,7 +211,7 @@ impl Manifest {
             }
         }
         for name in DIRECTORIES {
-            set_path(&mut self.probe, root, name);
+            set_path(&mut self.probe, root, name.as_bytes());
             if symlink_metadata(&self.probe).is_ok_and(|meta| meta.is_dir()) {
                 self.walk.walk(&self.probe, &mut record)?;
             }
@@ -213,7 +220,7 @@ impl Manifest {
             .sort_unstable_by_key(|file| &self.paths[file.path.clone()]);
         out.push('{');
         for (index, record) in self.files.iter().enumerate() {
-            let path = utf8(&self.paths[record.path.clone()])?;
+            let path = &self.paths[record.path.clone()];
             set_path(&mut self.probe, root, path);
             if index != 0 {
                 out.push(',');
@@ -221,7 +228,7 @@ impl Manifest {
             write!(
                 out,
                 r#"{}:{{"kind":"{}","digest":"#,
-                JsonString(path),
+                JsonBytes(path),
                 record.kind
             )
             .unwrap();
@@ -230,15 +237,13 @@ impl Manifest {
                 write!(
                     out,
                     "{}",
-                    JsonString(utf8(link_target(&self.probe, &mut self.read)?)?)
+                    JsonBytes(link_target(&self.probe, &mut self.read)?)
                 )
                 .unwrap();
                 #[cfg(windows)]
                 windows_fs::with_link_target(&self.probe, |target| {
-                    let target = utf8(target.as_os_str().as_encoded_bytes())?;
-                    write!(out, "{}", JsonString(target)).unwrap();
-                    Ok::<_, io::Error>(())
-                })??;
+                    write!(out, "{}", JsonBytes(target.as_os_str().as_encoded_bytes())).unwrap();
+                })?;
             } else if hash && matches!(record.kind, "f" | "x") {
                 let hex = file_hash(&self.probe, &mut self.read)?;
                 write!(out, "{}", JsonString(utf8(&hex)?)).unwrap();
@@ -282,14 +287,16 @@ fn append(buffer: &mut Vec<u8>, bytes: &[u8]) -> Range<usize> {
     start..buffer.len()
 }
 
-fn set_path(path: &mut PathBuf, root: &Path, name: &str) {
+fn set_path(path: &mut PathBuf, root: &Path, name: &[u8]) {
     path.clear();
     path.push(root);
-    #[cfg(unix)]
-    path.push(name);
-    #[cfg(windows)]
-    for component in name.split('/') {
-        windows_fs::push_component(path, component.as_ref());
+    for component in name.split(|&byte| byte == b'/') {
+        // The name is ASCII or came from complete OS path components.
+        let name = unsafe { OsStr::from_encoded_bytes_unchecked(component) };
+        #[cfg(unix)]
+        path.push(name);
+        #[cfg(windows)]
+        windows_fs::push_component(path, name);
     }
 }
 

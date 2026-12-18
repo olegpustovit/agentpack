@@ -63,9 +63,9 @@ use std::{
 static ALLOC: ap_mem::Count = ap_mem::Count;
 
 // The original three operations predate capability discovery. Each later
-// operation in the contiguous table adds one revision. Revision 29 adds the
-// opt-in metadata forms of the snapshot and staged manifest calls.
-const PM_ABI_MINOR: u16 = (OP_PM_STAGE_SEED - OP_PM_CACHE_VERIFY) as u16 + 1;
+// operations 10 and 30 gained metadata forms in 1.29. The manifest operation
+// can include the project app and environment tables in 1.30.
+const PM_ABI_MINOR: u16 = 30;
 const PM_WINDOWS_EXECUTABLE_STREAM: u64 = 1 << 32;
 const PM_WINDOWS_STAGE_FILES: u64 = 1 << 33;
 const PM_CONCURRENT_HANDLE: u64 = 1 << 34;
@@ -217,6 +217,7 @@ pub unsafe extern "C" fn ap_pm_call(
         }
         OP_PM_LOCK_CHECK => (1, 0),
         OP_PM_STAGE_SNAPSHOT => (if nin == 2 { 2 } else { 1 }, 1),
+        OP_PM_DECODE_PROJECT_MANIFEST => (if nin == 3 { 3 } else { 2 }, 1),
         OP_PM_CACHE_VERIFY | OP_PM_ARCHIVE_LINK => (2, 0),
         OP_PM_ARCHIVE_HEADER | OP_PM_PROJECT_MANIFEST_STUBS | OP_PM_MATERIALIZE_MARKETPLACE => {
             (3, 1)
@@ -227,8 +228,7 @@ pub unsafe extern "C" fn ap_pm_call(
         OP_PM_NORMALIZE_TREE if nin == 1 => (1, 1),
         OP_PM_NORMALIZE_TREE if nin == 4 => (4, 1),
         OP_PM_GITHUB_CACHE_KEY => (4, 1),
-        OP_PM_DECODE_PROJECT_MANIFEST
-        | OP_PM_RESOLVE_EDGE
+        OP_PM_RESOLVE_EDGE
         | OP_PM_GIT_REF
         | OP_PM_ARCHIVE_ENTRY
         | OP_PM_PEER_ARCHIVE_ENTRY
@@ -265,7 +265,7 @@ pub unsafe extern "C" fn ap_pm_call(
         else {
             return ERR_FAILED;
         };
-        let Ok(key) = lock::github_cache_key(first, repo, path, commit, false) else {
+        let Ok(key) = lock::github_cache_key(first, repo, path, commit) else {
             return ERR_UNSUPPORTED;
         };
         unsafe { write_fixed_output(out, key) };
@@ -329,7 +329,12 @@ pub unsafe extern "C" fn ap_pm_call(
             let Ok(directory_name) = std::str::from_utf8(directory_name) else {
                 return ERR_UNSUPPORTED;
             };
-            let status = match manifest.decode(first, directory_name, output) {
+            let project_config = match input.get(2).and_then(|arg| unsafe { bytes(arg) }) {
+                None if nin == 2 => false,
+                Some(b"project-config") => true,
+                _ => return ERR_FAILED,
+            };
+            let status = match manifest.decode(first, directory_name, project_config, output) {
                 Ok(()) => ERR_OK,
                 Err(ProjectManifestDecodeError::Unsupported) => ERR_UNSUPPORTED,
                 Err(error) => {

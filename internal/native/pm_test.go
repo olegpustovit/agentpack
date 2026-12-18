@@ -115,7 +115,7 @@ func TestPMCargoLibrary(t *testing.T) {
 	} else {
 		caps &^= 1 << (pmOpMaterializeWindowsLinks - 1)
 	}
-	if pm.info.minor != pmStageMetadataABI || pm.info.caps != caps {
+	if pm.info.minor != pmProjectDocumentsABI || pm.info.caps != caps {
 		t.Fatalf("PM ABI minor = %d, caps = %#x", pm.info.minor, pm.info.caps)
 	}
 
@@ -252,19 +252,19 @@ content_hash = "` + emptyTree + `"
 		{"repo/pkg-other/run", "pkg", "", "", 0, ArchiveSkip, true},
 		{"repo/pkg/", "pkg", "", "", ArchiveIsDirectory, ArchiveSkip, true},
 		{"repo/README.md", "", "", "README.md", 0, ArchiveFile, true},
-		{"repo/pkg/tools/../run", "pkg", "", "", 0, ArchiveSkip, false},
+		{"repo/pkg/tools/../run", "pkg", "", "tools/../run", 0, ArchiveFile, true},
 		{"repo/pkg/../../outside", "pkg", "", "", 0, ArchiveSkip, false},
 		{"repo/pkg//absolute", "pkg", "", "", 0, ArchiveSkip, false},
-		{"./repo/pkg/tools/run", "pkg", "", "", 0, ArchiveSkip, false},
-		{`repo\pkg\run`, "pkg", "", "", 0, ArchiveSkip, false},
+		{"./repo/pkg/tools/run", "pkg", "", "tools/run", 0, ArchiveFile, true},
+		{`repo\pkg\run`, "pkg", "", "run", 0, ArchiveFile, true},
 	} {
 		if relative, action, ok := ArchiveHeader(tc.flags, tc.name, tc.prefix, tc.target); relative != tc.relative || action != tc.action || ok != tc.ok {
 			t.Errorf("ArchiveHeader(%q, %q) = %q, %d, %t; want %q, %d, %t", tc.name, tc.prefix, relative, action, ok, tc.relative, tc.action, tc.ok)
 		}
 	}
 	if runtime.GOOS == "windows" {
-		if _, _, ok := ArchiveHeader(ArchiveIsSymlink, "repo/pkg/link", "pkg", "C:README.md"); ok {
-			t.Fatal("ArchiveHeader handled a Windows volume instead of using Go path policy")
+		if relative, action, ok := ArchiveHeader(ArchiveIsSymlink, "repo/pkg/link", "pkg", "C:README.md"); !ok || relative != "link" || action != ArchiveFile {
+			t.Fatalf("Windows volume link: %q, %d, %t", relative, action, ok)
 		}
 	}
 

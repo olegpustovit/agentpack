@@ -82,9 +82,10 @@ func ExtractTarballWithPrefix(archive io.Reader, prefix, destination string) (in
 		if err != nil {
 			return 0, err
 		}
-		below := belowLink(links, extractRelative)
+		cleanRelative := path.Clean(extractRelative)
+		below := belowLink(links, cleanRelative)
 		if !planned {
-			action = archiveEntryAction(flags, extractRelative, header.Linkname, below)
+			action = archiveEntryAction(flags, cleanRelative, header.Linkname, below)
 		} else if below {
 			continue
 		}
@@ -96,7 +97,7 @@ func ExtractTarballWithPrefix(archive io.Reader, prefix, destination string) (in
 				return 0, fmt.Errorf("create archive parent %s: %w", filepath.Dir(output), err)
 			}
 			if os.Symlink(header.Linkname, output) == nil {
-				links[extractRelative] = true
+				links[cleanRelative] = true
 				files++
 				continue
 			}

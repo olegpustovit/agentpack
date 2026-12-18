@@ -61,6 +61,7 @@ const (
 	pmWindowsStageFiles              = 1 << 33
 	pmConcurrentHandle               = 1 << 34
 	pmStageMetadataABI               = 29
+	pmProjectDocumentsABI            = 30
 )
 
 // These layouts match rustlibs/ap_abi.h.
@@ -235,8 +236,7 @@ func DecodeProjectLock(data []byte, lock any) bool {
 	return decodePMJSON(pmOpDecodeProjectLock, lock, data)
 }
 
-// DecodeProjectManifest decodes writer-shaped project settings. A false result
-// defers to the authoritative manifest parser.
+// DecodeProjectManifest decodes project settings and package definitions.
 func DecodeProjectManifest(data []byte, directoryName string, manifest any) bool {
 	return decodePMJSON(pmOpDecodeProjectManifest, manifest, data, []byte(directoryName))
 }
@@ -245,6 +245,9 @@ func decodePMJSON(op uint32, value any, inputs ...[]byte) bool {
 	pm := enabledPM()
 	if pm == nil || pm.info.caps&(1<<(op-1)) == 0 {
 		return false
+	}
+	if op == pmOpDecodeProjectManifest && pm.info.minor >= pmProjectDocumentsABI {
+		inputs = append(inputs, []byte("project-config"))
 	}
 	var output apBuf
 	status, err := pm.invoke(op, &output, inputs...)
@@ -361,12 +364,12 @@ func VerifyPackage(root, expected string) (checked, matched bool) {
 
 // ArchiveLink reports whether the target may be kept under a clean package parent.
 func ArchiveLink(parent, target string) (allowed, checked bool) {
-	if runtime.GOOS == "windows" {
-		return false, false
-	}
 	pm := enabledPM()
 	if pm == nil {
 		return false, false
+	}
+	if filepath.VolumeName(target) != "" {
+		return false, true
 	}
 	status, err := pm.invoke(pmOpArchiveLink, nil, []byte(parent), []byte(target))
 	return status == pmOK && err == nil, err == nil && (status == pmOK || status == pmMismatch)
@@ -374,13 +377,12 @@ func ArchiveLink(parent, target string) (allowed, checked bool) {
 
 // ArchiveEntry plans the action for a decoded entry with a validated output path.
 func ArchiveEntry(flags byte, parent, target string) (ArchiveAction, bool) {
-	// On Windows, cross the ABI only for symlink policy after Go checks volume syntax.
-	if runtime.GOOS == "windows" && (flags&ArchiveIsSymlink == 0 || filepath.VolumeName(target) != "") {
-		return 0, false
-	}
 	pm := enabledPM()
 	if pm == nil {
 		return 0, false
+	}
+	if filepath.VolumeName(target) != "" {
+		flags &^= ArchiveIsSymlink
 	}
 	action, ok := pm.decision(pmOpArchiveEntry, append([]byte{flags}, parent...), []byte(target))
 	switch ArchiveAction(action) {
@@ -392,17 +394,19 @@ func ArchiveEntry(flags byte, parent, target string) (ArchiveAction, bool) {
 	}
 }
 
-// PeerArchiveEntry validates a decoded peer tar header. Windows keeps its
-// platform-specific path and volume checks in the Go extractor.
+// PeerArchiveEntry validates a decoded peer tar header.
 func PeerArchiveEntry(kind byte, name, target string) (PeerArchiveAction, bool) {
-	if runtime.GOOS == "windows" {
-		return 0, false
-	}
 	pm := enabledPM()
 	if pm == nil || pm.info.caps&(1<<(pmOpPeerArchiveEntry-1)) == 0 {
 		return 0, false
 	}
+	if !filepath.IsLocal(filepath.FromSlash(name)) {
+		return PeerArchiveInvalidPath, true
+	}
 	action, ok := pm.decision(pmOpPeerArchiveEntry, append([]byte{kind}, name...), []byte(target))
+	if ok && PeerArchiveAction(action) == PeerArchiveSymlink && filepath.VolumeName(target) != "" {
+		return PeerArchiveInvalidLink, true
+	}
 	return PeerArchiveAction(action), ok && action <= byte(PeerArchiveUnsupported)
 }
 
@@ -413,9 +417,10 @@ func ArchiveHeader(flags byte, name, prefix, target string) (string, ArchiveActi
 	if pm == nil || pm.info.caps&(1<<(pmOpArchiveHeader-1)) == 0 {
 		return "", 0, false
 	}
-	if runtime.GOOS == "windows" && flags&ArchiveIsSymlink != 0 && filepath.VolumeName(target) != "" {
-		return "", 0, false
+	if filepath.VolumeName(target) != "" {
+		flags &^= ArchiveIsSymlink
 	}
+	name = strings.TrimPrefix(strings.ReplaceAll(name, "\\", "/"), "./")
 	var output apBuf
 	status, err := pm.invoke(pmOpArchiveHeader, &output, append([]byte{flags}, name...), []byte(prefix), []byte(target))
 	if output.ptr != nil {

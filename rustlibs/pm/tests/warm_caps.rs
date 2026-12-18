@@ -143,6 +143,15 @@ fn warm_advertised_operations_do_not_allocate() {
             ],
             1,
         ),
+        (
+            OP_PM_DECODE_PROJECT_MANIFEST,
+            &[
+                b"[apps.dev]\nrun = 'echo hello'\n[env]\nAPP_SECRET = {secret = true}\n",
+                b"definition",
+                b"project-config",
+            ],
+            1,
+        ),
         (OP_PM_NORMALIZE_TREE, &[skill], 1),
         (OP_PM_PEER_ARCHIVE_ENTRY, &[b"\x08demo", b""], 1),
         (
