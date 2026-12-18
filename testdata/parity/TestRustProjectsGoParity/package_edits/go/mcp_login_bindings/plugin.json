@@ -1,0 +1,12 @@
+[
+  {
+    "path": "binding-plugin/.claude-plugin/plugin.json",
+    "mode": 384,
+    "body": "{\"name\":\"binding-plugin\"}"
+  },
+  {
+    "path": "binding-plugin/.mcp.json",
+    "mode": 384,
+    "body": "{\"docs\":{\"type\":\"http\",\"url\":\"$MCP_UPSTREAM/docs/\"}}"
+  }
+]

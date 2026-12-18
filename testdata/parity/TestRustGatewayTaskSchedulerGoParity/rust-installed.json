@@ -1,0 +1,9 @@
+[
+  {
+    "argument_prefix": "-NoProfile -NonInteractive -WindowStyle Hidden",
+    "bootstrap": "$ErrorActionPreference = 'Stop'\n$command = '\"' + (Get-Command powershell.exe).Source + '\" -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand $LAUNCH_UTF16'\n$shared = $env:AGENTPACK_SHARED_ENV -split ','\n$environment = [string[]](Get-ChildItem Env: | Where-Object { $_.Name -ne 'AGENTPACK_SHARED_ENV' -and $_.Name -notin $shared } | ForEach-Object { $_.Name + '=' + $_.Value })\n$startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ EnvironmentVariables = $environment; CreateFlags = [uint32]1024; ShowWindow = [uint16]0 }\n$result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $command; ProcessStartupInformation = $startup }\nif ($result.ReturnValue -ne 0) { throw 'Could not start gateway process' }\n",
+    "enabled": true,
+    "launcher": "$apHome = '$HOME_UTF16'\n$env:AGENTPACK_HOME = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($apHome))\n$binary = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('$BINARY_UTF16'))\n$log = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('$LOG_UTF16'))\n& $binary gateway desktop-url *> $null\nif ($LASTEXITCODE -ne 0) { & $binary service run *>> $log }\nexit $LASTEXITCODE\n",
+    "path": "\\"
+  }
+]

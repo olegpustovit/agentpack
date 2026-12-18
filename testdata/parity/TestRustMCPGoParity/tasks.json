@@ -1,0 +1,481 @@
+[
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer session-chat.secret",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tools/call\",\"params\":{\"name\":\"send_message\",\"arguments\":{\"session_id\":\"$WORKER\",\"text\":\"Summarize the cards.\"}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":20,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"accepted\\\":true,\\\"context_id\\\":\\\"$ID_015\\\",\\\"state\\\":\\\"submitted\\\",\\\"task_id\\\":\\\"$ID_015\\\"}\",\"type\":\"text\"}],\"structuredContent\":{\"accepted\":true,\"context_id\":\"$ID_015\",\"state\":\"submitted\",\"task_id\":\"$ID_015\"}}}"
+    },
+    "binds": {
+      "task": "$ID_015"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer session-chat.secret",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tools/call\",\"params\":{\"name\":\"tasks\",\"arguments\":{}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":20,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"tasks\\\":[{\\\"chat\\\":{\\\"last_event_at\\\":\\\"2026-12-18T13:38:59.944679Z\\\",\\\"state\\\":\\\"idle\\\"},\\\"context_id\\\":\\\"$ID_015\\\",\\\"direction\\\":\\\"sent\\\",\\\"request\\\":\\\"Summarize the cards.\\\",\\\"session_id\\\":\\\"$WORKER\\\",\\\"state\\\":\\\"submitted\\\",\\\"task_id\\\":\\\"$ID_015\\\",\\\"updated_at\\\":\\\"2026-12-18T14:38:59.938772+01:00\\\"}]}\",\"type\":\"text\"}],\"structuredContent\":{\"tasks\":[{\"chat\":{\"last_event_at\":\"2026-12-18T13:38:59.944679Z\",\"state\":\"idle\"},\"context_id\":\"$ID_015\",\"direction\":\"sent\",\"request\":\"Summarize the cards.\",\"session_id\":\"$WORKER\",\"state\":\"submitted\",\"task_id\":\"$ID_015\",\"updated_at\":\"2026-12-18T14:38:59.938772+01:00\"}]}}}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer $WORKER.secret",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tools/call\",\"params\":{\"name\":\"tasks\",\"arguments\":{}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":20,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"tasks\\\":[{\\\"chat\\\":{\\\"state\\\":\\\"needs_you\\\"},\\\"context_id\\\":\\\"$ID_015\\\",\\\"direction\\\":\\\"received\\\",\\\"request\\\":\\\"Summarize the cards.\\\",\\\"session_id\\\":\\\"session-chat\\\",\\\"state\\\":\\\"submitted\\\",\\\"task_id\\\":\\\"$ID_015\\\",\\\"updated_at\\\":\\\"2026-12-18T14:38:59.9393+01:00\\\"}]}\",\"type\":\"text\"}],\"structuredContent\":{\"tasks\":[{\"chat\":{\"state\":\"needs_you\"},\"context_id\":\"$ID_015\",\"direction\":\"received\",\"request\":\"Summarize the cards.\",\"session_id\":\"session-chat\",\"state\":\"submitted\",\"task_id\":\"$ID_015\",\"updated_at\":\"2026-12-18T14:38:59.9393+01:00\"}]}}}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer $WORKER.secret",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tools/call\",\"params\":{\"name\":\"reply\",\"arguments\":{\"task_id\":\"$ID_015\",\"text\":\"Three cards.\"}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":20,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"delivered\\\":true,\\\"state\\\":\\\"completed\\\"}\",\"type\":\"text\"}],\"structuredContent\":{\"delivered\":true,\"state\":\"completed\"}}}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer session-chat.secret",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tools/call\",\"params\":{\"name\":\"wait\",\"arguments\":{\"task_ids\":[\"$ID_015\"],\"timeout_seconds\":10}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":20,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"reached\\\":true,\\\"sessions\\\":[],\\\"tasks\\\":[{\\\"chat\\\":{\\\"last_event_at\\\":\\\"2026-12-18T13:38:59.944679Z\\\",\\\"state\\\":\\\"idle\\\"},\\\"context_id\\\":\\\"$ID_015\\\",\\\"direction\\\":\\\"sent\\\",\\\"request\\\":\\\"Summarize the cards.\\\",\\\"result\\\":\\\"Three cards.\\\",\\\"session_id\\\":\\\"$WORKER\\\",\\\"state\\\":\\\"completed\\\",\\\"task_id\\\":\\\"$ID_015\\\",\\\"updated_at\\\":\\\"2026-12-18T14:38:59.975823+01:00\\\"}]}\",\"type\":\"text\"}],\"structuredContent\":{\"reached\":true,\"sessions\":[],\"tasks\":[{\"chat\":{\"last_event_at\":\"2026-12-18T13:38:59.944679Z\",\"state\":\"idle\"},\"context_id\":\"$ID_015\",\"direction\":\"sent\",\"request\":\"Summarize the cards.\",\"result\":\"Three cards.\",\"session_id\":\"$WORKER\",\"state\":\"completed\",\"task_id\":\"$ID_015\",\"updated_at\":\"2026-12-18T14:38:59.975823+01:00\"}]}}}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer $WORKER.secret",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tools/call\",\"params\":{\"name\":\"reply\",\"arguments\":{\"task_id\":\"$ID_015\",\"text\":\"Again.\"}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":20,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"task $ID_015 is not waiting on this chat: it is completed\",\"type\":\"text\"}],\"isError\":true}}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer $WORKER.secret",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tools/call\",\"params\":{\"name\":\"tasks\",\"arguments\":{\"task_ids\":[\"$ID_015\"]}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":20,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"tasks\\\":[{\\\"chat\\\":{\\\"state\\\":\\\"needs_you\\\"},\\\"context_id\\\":\\\"$ID_015\\\",\\\"direction\\\":\\\"received\\\",\\\"request\\\":\\\"Summarize the cards.\\\",\\\"result\\\":\\\"Three cards.\\\",\\\"session_id\\\":\\\"session-chat\\\",\\\"state\\\":\\\"completed\\\",\\\"task_id\\\":\\\"$ID_015\\\",\\\"updated_at\\\":\\\"2026-12-18T14:38:59.975098+01:00\\\"}]}\",\"type\":\"text\"}],\"structuredContent\":{\"tasks\":[{\"chat\":{\"state\":\"needs_you\"},\"context_id\":\"$ID_015\",\"direction\":\"received\",\"request\":\"Summarize the cards.\",\"result\":\"Three cards.\",\"session_id\":\"session-chat\",\"state\":\"completed\",\"task_id\":\"$ID_015\",\"updated_at\":\"2026-12-18T14:38:59.975098+01:00\"}]}}}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer session-chat.secret",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tools/call\",\"params\":{\"name\":\"wait\",\"arguments\":{\"task_ids\":[\"$ID_015\"],\"timeout_seconds\":1}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":20,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"reached\\\":true,\\\"sessions\\\":[],\\\"tasks\\\":[{\\\"chat\\\":{\\\"last_event_at\\\":\\\"2026-12-18T13:38:59.944679Z\\\",\\\"state\\\":\\\"idle\\\"},\\\"context_id\\\":\\\"$ID_015\\\",\\\"direction\\\":\\\"sent\\\",\\\"request\\\":\\\"Summarize the cards.\\\",\\\"result\\\":\\\"Three cards.\\\",\\\"session_id\\\":\\\"$WORKER\\\",\\\"state\\\":\\\"completed\\\",\\\"task_id\\\":\\\"$ID_015\\\",\\\"updated_at\\\":\\\"2026-12-18T14:38:59.975823+01:00\\\"}]}\",\"type\":\"text\"}],\"structuredContent\":{\"reached\":true,\"sessions\":[],\"tasks\":[{\"chat\":{\"last_event_at\":\"2026-12-18T13:38:59.944679Z\",\"state\":\"idle\"},\"context_id\":\"$ID_015\",\"direction\":\"sent\",\"request\":\"Summarize the cards.\",\"result\":\"Three cards.\",\"session_id\":\"$WORKER\",\"state\":\"completed\",\"task_id\":\"$ID_015\",\"updated_at\":\"2026-12-18T14:38:59.975823+01:00\"}]}}}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer session-chat.secret",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tools/call\",\"params\":{\"name\":\"wait\",\"arguments\":{\"session_ids\":[\"session-helper\",\"session-gone\"],\"until\":\"idle\",\"timeout_seconds\":1}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":20,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"reached\\\":true,\\\"sessions\\\":[{\\\"agent\\\":\\\"claude\\\",\\\"chat\\\":true,\\\"directory\\\":\\\"/fixture\\\",\\\"id\\\":\\\"session-helper\\\",\\\"last_used\\\":\\\"2026-12-18T13:38:56.534159Z\\\",\\\"mode\\\":\\\"dev\\\",\\\"node_id\\\":\\\"mcp-node\\\",\\\"parent_id\\\":\\\"session-chat\\\",\\\"reachable\\\":true,\\\"state\\\":\\\"idle\\\",\\\"tools\\\":true},{\\\"agent\\\":\\\"\\\",\\\"chat\\\":false,\\\"directory\\\":\\\"\\\",\\\"id\\\":\\\"session-gone\\\",\\\"reachable\\\":false,\\\"state\\\":\\\"stopped\\\"}]}\",\"type\":\"text\"}],\"structuredContent\":{\"reached\":true,\"sessions\":[{\"agent\":\"claude\",\"chat\":true,\"directory\":\"/fixture\",\"id\":\"session-helper\",\"last_used\":\"2026-12-18T13:38:56.534159Z\",\"mode\":\"dev\",\"node_id\":\"mcp-node\",\"parent_id\":\"session-chat\",\"reachable\":true,\"state\":\"idle\",\"tools\":true},{\"agent\":\"\",\"chat\":false,\"directory\":\"\",\"id\":\"session-gone\",\"reachable\":false,\"state\":\"stopped\"}]}}}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer session-chat.secret",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tools/call\",\"params\":{\"name\":\"cancel\",\"arguments\":{\"task_id\":\"$ID_015\"}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":20,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"task $ID_015 already ended completed\",\"type\":\"text\"}],\"isError\":true}}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer $WORKER.secret",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tools/call\",\"params\":{\"name\":\"cancel\",\"arguments\":{\"task_id\":\"$ID_015\"}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":20,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"task $ID_015 is not one this chat sent or was sent\",\"type\":\"text\"}],\"isError\":true}}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer $ID_008",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tools/call\",\"params\":{\"name\":\"send_message\",\"arguments\":{\"session_id\":\"$WORKER\",\"text\":\"Thanks.\"}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":20,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"accepted\\\":true}\",\"type\":\"text\"}],\"structuredContent\":{\"accepted\":true}}}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer $ID_008",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tools/call\",\"params\":{\"name\":\"reply\",\"arguments\":{\"task_id\":\"t_0123456789abcdef\",\"text\":\"x\"}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":20,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"reply, tasks and cancel with task_id work on the tasks of a chat's agent\",\"type\":\"text\"}],\"isError\":true}}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer $ID_008",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tools/call\",\"params\":{\"name\":\"tasks\",\"arguments\":{}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":20,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"reply, tasks and cancel with task_id work on the tasks of a chat's agent\",\"type\":\"text\"}],\"isError\":true}}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer session-chat.secret",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tools/call\",\"params\":{\"name\":\"send_message\",\"arguments\":{\"session_id\":\"session-chat\",\"text\":\"x\"}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":20,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"a chat cannot ask itself\",\"type\":\"text\"}],\"isError\":true}}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer session-chat.secret",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tools/call\",\"params\":{\"name\":\"send_message\",\"arguments\":{\"session_id\":\"public\",\"text\":\"x\"}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":20,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"session_id is a chat from list_sessions\",\"type\":\"text\"}],\"isError\":true}}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer session-chat.secret",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tools/call\",\"params\":{\"name\":\"send_message\",\"arguments\":{\"session_id\":\"session-helper\",\"text\":\"  \"}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":20,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"text or image is required\",\"type\":\"text\"}],\"isError\":true}}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer session-chat.secret",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tools/call\",\"params\":{\"name\":\"reply\",\"arguments\":{\"task_id\":\"t_0123456789abcdef\",\"text\":\"x\",\"state\":\"working\"}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":20,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"state is completed, input_required, failed or rejected\",\"type\":\"text\"}],\"isError\":true}}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer session-chat.secret",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tools/call\",\"params\":{\"name\":\"reply\",\"arguments\":{\"task_id\":\"t_0123456789abcdef\",\"text\":\"x\"}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":20,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"task t_0123456789abcdef is not one this chat sent or was sent\",\"type\":\"text\"}],\"isError\":true}}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer session-chat.secret",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tools/call\",\"params\":{\"name\":\"wait\",\"arguments\":{}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":20,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"list 1 to 50 session IDs or task IDs\",\"type\":\"text\"}],\"isError\":true}}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer $ID_008",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tools/call\",\"params\":{\"name\":\"send_message\",\"arguments\":{\"session_id\":\"session-helper\",\"text\":\"x\",\"images\":[{\"path\":\"/tmp/x.png\"}]}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":20,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"image 1: image path must name a readable regular file\",\"type\":\"text\"}],\"isError\":true}}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer session-chat.secret",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tools/call\",\"params\":{\"name\":\"send_message\",\"arguments\":{\"session_id\":\"session-helper\",\"text\":\"x\",\"images\":[{\"path\":\"a.png\",\"data\":\"aGk=\"}]}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":20,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"image 1: give exactly one of path, data or blob\",\"type\":\"text\"}],\"isError\":true}}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer session-off.secret",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"list_issues\",\"arguments\":{}}}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":4,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"agentpack tools are off for this chat\",\"type\":\"text\"}],\"isError\":true}}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer session-chat.wrong.secret",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"ping\"}",
+    "reply": {
+      "status": 401,
+      "headers": {
+        "Cache-Control": "no-store",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"error\":\"invalid_token\"}"
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/api/sessions",
+    "request": {
+      "Authorization": "Bearer session-chat.secret"
+    },
+    "reply": {
+      "status": 401,
+      "headers": {
+        "Cache-Control": "no-store",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"error\":\"invalid_token\"}"
+    }
+  }
+]

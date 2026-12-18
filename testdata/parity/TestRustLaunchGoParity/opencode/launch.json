@@ -1,0 +1,52 @@
+[
+  {
+    "args": [
+      "--debug",
+      "opencode",
+      "--workspace",
+      "$ROOT/project",
+      "--mode",
+      "default",
+      "--yolo",
+      "fixture",
+      "--",
+      "--mode=child"
+    ],
+    "argv": [
+      "$ROOT/project",
+      "$BUNDLE",
+      "{\"permission\":\"allow\"}",
+      "fixture",
+      "--",
+      "--mode=child",
+      ""
+    ],
+    "binary_key": "OPENCODE_PATH",
+    "digest": "sha256-tree-v2:1c639f3d768791bd8c6644702094024159c3e17a85bdddd761000274b6a3d7b5",
+    "fake": "#!/bin/sh\nif [ \"$1\" = --version ]; then exit 1; fi\nprintf '%s\\0' \"$PWD\" \"$OPENCODE_CONFIG_DIR\" \"$OPENCODE_CONFIG_CONTENT\" \"$@\"\n",
+    "flags": {
+      "direct_mcp": false
+    },
+    "inventory": {
+      "opencode": {
+        "agentpack-no-attribution.md": {
+          "digest": "96b029dd56fd5032347123ca3aaf5b95905a3ebd1c55b9de3aff658d99cc403a",
+          "kind": "f",
+          "size": 422
+        },
+        "opencode.json": {
+          "digest": "3ac5ce5beeecc4d1a0c300be6e0d389ada9ea0877a5b82546d9e537a7c95b158",
+          "kind": "f",
+          "size": 110
+        },
+        "skills/fixture/SKILL.md": {
+          "digest": "242275f04b88b0ebdca8d0f213ca9cbd270d2f189f5d6a5c4eb26d9efb05e43a",
+          "kind": "f",
+          "size": 58
+        }
+      }
+    },
+    "mode": "default",
+    "target": "opencode"
+  }
+]

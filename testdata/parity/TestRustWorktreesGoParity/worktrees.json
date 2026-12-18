@@ -1,0 +1,295 @@
+[
+  {
+    "method": "PUT",
+    "path": "/api/worktrees/settings",
+    "input": "{\"folder\":\"$ROOT/ws\"}",
+    "status": 200,
+    "headers": null,
+    "body": [
+      "{\"clean_after\":\"never\",\"folder\":\"$ROOT/ws\"}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/worktrees",
+    "status": 200,
+    "headers": null,
+    "body": [
+      "{\"git\":true,\"worktrees\":[{\"ahead\":0,\"base\":\"main\",\"behind\":0,\"branch\":\"ap/busy\",\"dirty\":0,\"head\":\"e6b72ebdbf3bf8e8bd6fd4084c45426a89c76d48\",\"idle\":false,\"last_used\":\"2023-11-14T22:13:21Z\",\"main\":\"$ROOT/repo\",\"merged\":true,\"orphaned\":false,\"parked\":false,\"path\":\"$WORKTREES/busy\",\"running\":1,\"sessions\":[\"session-worktree-busy\"],\"size\":42,\"unpushed\":0,\"untracked\":0},{\"ahead\":0,\"base\":\"main\",\"behind\":0,\"branch\":\"\",\"dirty\":0,\"head\":\"e6b72ebdbf3bf8e8bd6fd4084c45426a89c76d48\",\"idle\":false,\"main\":\"$ROOT/repo\",\"merged\":true,\"orphaned\":false,\"parked\":false,\"path\":\"$WORKTREES/detached\",\"running\":0,\"sessions\":[],\"size\":46,\"unpushed\":0,\"untracked\":0},{\"ahead\":0,\"base\":\"main\",\"behind\":0,\"branch\":\"ap/dirty\",\"dirty\":1,\"head\":\"e6b72ebdbf3bf8e8bd6fd4084c45426a89c76d48\",\"idle\":false,\"last_used\":\"2023-11-14T22:13:22Z\",\"main\":\"$ROOT/repo\",\"merged\":true,\"orphaned\":false,\"parked\":false,\"path\":\"$WORKTREES/dirty\",\"running\":0,\"sessions\":[\"session-worktree-dirty\"],\"size\":47,\"unpushed\":0,\"untracked\":1},{\"ahead\":0,\"base\":\"main\",\"behind\":0,\"branch\":\"ap/go\",\"dirty\":0,\"head\":\"e6b72ebdbf3bf8e8bd6fd4084c45426a89c76d48\",\"idle\":false,\"last_used\":\"2023-11-14T22:13:23Z\",\"main\":\"$ROOT/repo\",\"merged\":true,\"orphaned\":false,\"parked\":false,\"path\":\"$WORKTREES/go\",\"running\":1,\"sessions\":[\"session-worktree-go\"],\"size\":40,\"unpushed\":0,\"untracked\":0},{\"ahead\":0,\"base\":\"main\",\"behind\":0,\"branch\":\"ap/go-clean\",\"dirty\":0,\"head\":\"e6b72ebdbf3bf8e8bd6fd4084c45426a89c76d48\",\"idle\":false,\"main\":\"$ROOT/repo\",\"merged\":true,\"orphaned\":false,\"parked\":false,\"path\":\"$WORKTREES/go-clean\",\"running\":0,\"sessions\":[],\"size\":46,\"unpushed\":0,\"untracked\":0},{\"ahead\":0,\"behind\":0,\"branch\":\"\",\"dirty\":0,\"head\":\"\",\"idle\":false,\"merged\":false,\"orphaned\":true,\"parked\":false,\"path\":\"$WORKTREES/orphan\",\"running\":0,\"sessions\":[],\"size\":0,\"unpushed\":0,\"untracked\":0},{\"ahead\":0,\"base\":\"main\",\"behind\":0,\"branch\":\"ap/rust\",\"dirty\":0,\"head\":\"e6b72ebdbf3bf8e8bd6fd4084c45426a89c76d48\",\"idle\":false,\"last_used\":\"2023-11-14T22:13:24Z\",\"main\":\"$ROOT/repo\",\"merged\":true,\"orphaned\":false,\"parked\":false,\"path\":\"$WORKTREES/rust\",\"running\":1,\"sessions\":[\"session-worktree-rust\"],\"size\":42,\"unpushed\":0,\"untracked\":0},{\"ahead\":0,\"base\":\"main\",\"behind\":0,\"branch\":\"ap/rust-clean\",\"dirty\":0,\"head\":\"e6b72ebdbf3bf8e8bd6fd4084c45426a89c76d48\",\"idle\":false,\"main\":\"$ROOT/repo\",\"merged\":true,\"orphaned\":false,\"parked\":false,\"path\":\"$WORKTREES/rust-clean\",\"running\":0,\"sessions\":[],\"size\":48,\"unpushed\":0,\"untracked\":0}]}"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/worktrees?directory=$ROOT",
+    "status": 200,
+    "headers": null,
+    "body": [
+      "{\"git\":true,\"worktrees\":[]}"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/worktrees?directory=$ROOT/repo",
+    "status": 200,
+    "headers": null,
+    "body": [
+      "{\"git\":true,\"worktrees\":[{\"ahead\":0,\"base\":\"main\",\"behind\":0,\"branch\":\"ap/busy\",\"dirty\":0,\"head\":\"e6b72ebdbf3bf8e8bd6fd4084c45426a89c76d48\",\"idle\":false,\"last_used\":\"2023-11-14T22:13:21Z\",\"main\":\"$ROOT/repo\",\"merged\":true,\"orphaned\":false,\"parked\":false,\"path\":\"$WORKTREES/busy\",\"running\":1,\"sessions\":[\"session-worktree-busy\"],\"size\":42,\"unpushed\":0,\"untracked\":0},{\"ahead\":0,\"base\":\"main\",\"behind\":0,\"branch\":\"\",\"dirty\":0,\"head\":\"e6b72ebdbf3bf8e8bd6fd4084c45426a89c76d48\",\"idle\":false,\"main\":\"$ROOT/repo\",\"merged\":true,\"orphaned\":false,\"parked\":false,\"path\":\"$WORKTREES/detached\",\"running\":0,\"sessions\":[],\"size\":46,\"unpushed\":0,\"untracked\":0},{\"ahead\":0,\"base\":\"main\",\"behind\":0,\"branch\":\"ap/dirty\",\"dirty\":1,\"head\":\"e6b72ebdbf3bf8e8bd6fd4084c45426a89c76d48\",\"idle\":false,\"last_used\":\"2023-11-14T22:13:22Z\",\"main\":\"$ROOT/repo\",\"merged\":true,\"orphaned\":false,\"parked\":false,\"path\":\"$WORKTREES/dirty\",\"running\":0,\"sessions\":[\"session-worktree-dirty\"],\"size\":47,\"unpushed\":0,\"untracked\":1},{\"ahead\":0,\"base\":\"main\",\"behind\":0,\"branch\":\"ap/go\",\"dirty\":0,\"head\":\"e6b72ebdbf3bf8e8bd6fd4084c45426a89c76d48\",\"idle\":false,\"last_used\":\"2023-11-14T22:13:23Z\",\"main\":\"$ROOT/repo\",\"merged\":true,\"orphaned\":false,\"parked\":false,\"path\":\"$WORKTREES/go\",\"running\":1,\"sessions\":[\"session-worktree-go\"],\"size\":40,\"unpushed\":0,\"untracked\":0},{\"ahead\":0,\"base\":\"main\",\"behind\":0,\"branch\":\"ap/go-clean\",\"dirty\":0,\"head\":\"e6b72ebdbf3bf8e8bd6fd4084c45426a89c76d48\",\"idle\":false,\"main\":\"$ROOT/repo\",\"merged\":true,\"orphaned\":false,\"parked\":false,\"path\":\"$WORKTREES/go-clean\",\"running\":0,\"sessions\":[],\"size\":46,\"unpushed\":0,\"untracked\":0},{\"ahead\":0,\"base\":\"main\",\"behind\":0,\"branch\":\"ap/rust\",\"dirty\":0,\"head\":\"e6b72ebdbf3bf8e8bd6fd4084c45426a89c76d48\",\"idle\":false,\"last_used\":\"2023-11-14T22:13:24Z\",\"main\":\"$ROOT/repo\",\"merged\":true,\"orphaned\":false,\"parked\":false,\"path\":\"$WORKTREES/rust\",\"running\":1,\"sessions\":[\"session-worktree-rust\"],\"size\":42,\"unpushed\":0,\"untracked\":0},{\"ahead\":0,\"base\":\"main\",\"behind\":0,\"branch\":\"ap/rust-clean\",\"dirty\":0,\"head\":\"e6b72ebdbf3bf8e8bd6fd4084c45426a89c76d48\",\"idle\":false,\"main\":\"$ROOT/repo\",\"merged\":true,\"orphaned\":false,\"parked\":false,\"path\":\"$WORKTREES/rust-clean\",\"running\":0,\"sessions\":[],\"size\":48,\"unpushed\":0,\"untracked\":0}]}"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/worktrees?directory=relative",
+    "status": 400,
+    "headers": null,
+    "body": [
+      "folder path must be absolute\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/worktrees/remove",
+    "input": "{\"path\":\"$ROOT\"}",
+    "status": 400,
+    "headers": null,
+    "body": [
+      "choose a worktree from this machine\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/worktrees/remove",
+    "input": "{\"path\":\"$WORKTREES/busy\"}",
+    "status": 409,
+    "headers": null,
+    "body": [
+      "{\"error\":\"Stop the sessions running in this worktree first.\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/worktrees/remove",
+    "input": "{\"path\":\"$WORKTREES/dirty\"}",
+    "status": 409,
+    "headers": null,
+    "body": [
+      "{\"error\":\"fatal: '$WORKTREES/dirty' contains modified or untracked files, use --force to delete it\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/worktrees/remove",
+    "input": "{\"path\":\"$WORKTREES/go-clean\"}",
+    "status": 200,
+    "headers": null,
+    "body": [
+      "{\"removed\":true}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/worktrees/push",
+    "input": "{\"path\":\"$ROOT\"}",
+    "status": 400,
+    "headers": null,
+    "body": [
+      "choose a worktree from this machine\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/worktrees/push",
+    "input": "{\"path\":\"$WORKTREES/detached\"}",
+    "status": 409,
+    "headers": null,
+    "body": [
+      "{\"error\":\"The worktree is not on a branch.\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/worktrees/push",
+    "input": "{\"path\":\"$WORKTREES/orphan\"}",
+    "status": 400,
+    "headers": null,
+    "body": [
+      "{\"error\":\"not a worktree of this project\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/worktrees/push",
+    "input": "{\"path\":\"$WORKTREES/go\"}",
+    "status": 200,
+    "headers": null,
+    "body": [
+      "{\"pushed\":true}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/sessions/session-unknown/git",
+    "status": 404,
+    "headers": null,
+    "body": [
+      "session not found\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/sessions/session-worktree-busy/git",
+    "status": 200,
+    "headers": null,
+    "body": [
+      "{\"available\":true,\"branch\":\"ap/busy\",\"head\":\"e6b72ebdbf3bf8e8bd6fd4084c45426a89c76d48\",\"ahead\":0,\"behind\":0,\"dirty\":0,\"untracked\":0,\"base\":\"main\",\"worktree\":true,\"path\":\"$WORKTREES/busy\",\"main\":\"$ROOT/repo\",\"merged\":true,\"added\":0,\"deleted\":0,\"gh\":true}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/sessions/session-worktree-busy/git?inspect=1",
+    "status": 200,
+    "headers": null,
+    "body": [
+      "{\"available\":true,\"branch\":\"ap/busy\",\"head\":\"e6b72ebdbf3bf8e8bd6fd4084c45426a89c76d48\",\"ahead\":0,\"behind\":0,\"dirty\":0,\"untracked\":0,\"base\":\"main\",\"worktree\":true,\"path\":\"$WORKTREES/busy\",\"main\":\"$ROOT/repo\",\"merged\":true,\"added\":0,\"deleted\":0,\"gh\":true}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/sessions/session-worktree-dirty/git",
+    "status": 200,
+    "headers": null,
+    "body": [
+      "{\"available\":true,\"branch\":\"ap/dirty\",\"head\":\"e6b72ebdbf3bf8e8bd6fd4084c45426a89c76d48\",\"ahead\":0,\"behind\":0,\"dirty\":1,\"untracked\":1,\"base\":\"main\",\"worktree\":true,\"path\":\"$WORKTREES/dirty\",\"main\":\"$ROOT/repo\",\"merged\":true,\"added\":1,\"deleted\":1,\"gh\":true}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/sessions/session-worktree-dirty/git?inspect=1",
+    "status": 200,
+    "headers": null,
+    "body": [
+      "{\"available\":true,\"branch\":\"ap/dirty\",\"head\":\"e6b72ebdbf3bf8e8bd6fd4084c45426a89c76d48\",\"ahead\":0,\"behind\":0,\"dirty\":1,\"untracked\":1,\"base\":\"main\",\"worktree\":true,\"path\":\"$WORKTREES/dirty\",\"main\":\"$ROOT/repo\",\"merged\":true,\"added\":1,\"deleted\":1,\"gh\":true}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/sessions/session-worktree-gone/git",
+    "status": 200,
+    "headers": null,
+    "body": [
+      "{\"available\":false,\"removed\":true,\"branch\":\"\",\"head\":\"\",\"ahead\":0,\"behind\":0,\"dirty\":0,\"untracked\":0,\"worktree\":true,\"merged\":false,\"added\":0,\"deleted\":0,\"gh\":false}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/sessions/session-worktree-gone/git?inspect=1",
+    "status": 200,
+    "headers": null,
+    "body": [
+      "{\"available\":false,\"removed\":true,\"branch\":\"\",\"head\":\"\",\"ahead\":0,\"behind\":0,\"dirty\":0,\"untracked\":0,\"worktree\":true,\"merged\":false,\"added\":0,\"deleted\":0,\"gh\":false}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/sessions/session-worktree-main/git",
+    "status": 200,
+    "headers": null,
+    "body": [
+      "{\"available\":true,\"branch\":\"main\",\"head\":\"e6b72ebdbf3bf8e8bd6fd4084c45426a89c76d48\",\"ahead\":0,\"behind\":0,\"dirty\":0,\"untracked\":0,\"worktree\":false,\"merged\":false,\"added\":0,\"deleted\":0,\"gh\":true}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/sessions/session-worktree-main/git?inspect=1",
+    "status": 200,
+    "headers": null,
+    "body": [
+      "{\"available\":true,\"branch\":\"main\",\"head\":\"e6b72ebdbf3bf8e8bd6fd4084c45426a89c76d48\",\"ahead\":0,\"behind\":0,\"dirty\":0,\"untracked\":0,\"worktree\":false,\"merged\":false,\"added\":0,\"deleted\":0,\"gh\":true}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/sessions/session-worktree-main/git/commit",
+    "input": "{\"message\":\"x\"}",
+    "status": 409,
+    "headers": null,
+    "body": [
+      "{\"error\":\"Only sessions in their own worktree can commit, open pull requests or merge.\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/sessions/session-worktree-busy/git/commit",
+    "input": "{\"message\":\"  \"}",
+    "status": 400,
+    "headers": null,
+    "body": [
+      "a commit message is required\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/sessions/session-worktree-busy/git/commit",
+    "input": "{\"message\":\"nothing\"}",
+    "status": 409,
+    "headers": null,
+    "body": [
+      "{\"error\":\"Nothing to commit.\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/sessions/session-worktree-main/git/merge",
+    "status": 409,
+    "headers": null,
+    "body": [
+      "{\"error\":\"Only sessions in their own worktree can commit, open pull requests or merge.\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/sessions/session-worktree-busy/git/pr",
+    "status": 200,
+    "headers": null,
+    "body": [
+      "{\"created\":true,\"pushed\":true,\"url\":\"https://github.com/fixture/repo/pull/7\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/sessions/session-worktree-go/git/commit",
+    "input": "{\"message\":\"Add work\"}",
+    "status": 200,
+    "headers": null,
+    "body": [
+      "{\"commit\":\"eb1ca0765b26b14de43001180c92121021e23857\"}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/sessions/session-worktree-go/git",
+    "status": 200,
+    "headers": null,
+    "body": [
+      "{\"available\":true,\"branch\":\"ap/go\",\"head\":\"eb1ca0765b26b14de43001180c92121021e23857\",\"upstream\":\"origin/ap/go\",\"ahead\":1,\"behind\":0,\"dirty\":0,\"untracked\":0,\"base\":\"main\",\"worktree\":true,\"path\":\"$WORKTREES/go\",\"main\":\"$ROOT/repo\",\"merged\":false,\"added\":1,\"deleted\":0,\"gh\":true}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/sessions/session-worktree-go/git/merge",
+    "status": 200,
+    "headers": null,
+    "body": [
+      "{\"merged\":true}\n"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/sessions/session-worktree-go",
+    "input": "{\"closed\":true}",
+    "status": 200,
+    "headers": null,
+    "body": [
+      "{\"closed\":true}\n"
+    ]
+  }
+]

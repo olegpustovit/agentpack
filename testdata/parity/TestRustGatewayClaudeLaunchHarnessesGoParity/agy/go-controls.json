@@ -1,0 +1,177 @@
+[
+  {
+    "event": "turn_end",
+    "fields": {
+      "stopReason": "end_turn"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/conversation/prompt",
+    "input": "{\"text\":\"edit fixture file\"}",
+    "status": 200
+  },
+  {
+    "event": "turn_end",
+    "fields": {
+      "stopReason": "end_turn"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/conversation/revert",
+    "input": "{\"turn\":2}",
+    "status": 200,
+    "fields": {
+      "reverted": 1
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/conversation/prompt",
+    "input": "{\"text\":\"network failure fixture\"}",
+    "status": 200
+  },
+  {
+    "event": "notice",
+    "fields": {
+      "description": "Retrying in 30s (1 of 3).",
+      "title": "Lost the connection to the agent's service"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/conversation/goal",
+    "input": "{\"objective\":\"native goal\"}",
+    "status": 200
+  },
+  {
+    "event": "goal_update",
+    "fields": {
+      "engine": "native",
+      "state": "active"
+    }
+  },
+  {
+    "event": "turn_end",
+    "fields": {
+      "stopReason": "end_turn"
+    }
+  },
+  {
+    "method": "PATCH",
+    "path": "/conversation/goal",
+    "input": "{\"action\":\"pause\"}",
+    "status": 200
+  },
+  {
+    "event": "goal_update",
+    "fields": {
+      "engine": "native",
+      "state": "paused"
+    }
+  },
+  {
+    "method": "DELETE",
+    "path": "/conversation/goal",
+    "status": 200
+  },
+  {
+    "method": "POST",
+    "path": "/conversation/prompt",
+    "input": "{\"text\":\"renewal fixture\"}",
+    "status": 200
+  },
+  {
+    "event": "notice",
+    "fields": {
+      "code": "auth_required",
+      "description": "Antigravity needs you to sign in again.",
+      "harness": "agy",
+      "title": "The agent could not run this prompt"
+    }
+  },
+  {
+    "event": "turn_end",
+    "fields": {
+      "stopReason": "error"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/restart",
+    "status": 200
+  },
+  {
+    "event": "prompt",
+    "fields": {
+      "text": {
+        "text": "Your sign-in stopped working during your last turn and has been renewed. Continue where you left off."
+      }
+    }
+  },
+  {
+    "event": "turn_end",
+    "fields": {
+      "stopReason": "end_turn"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/conversation/prompt",
+    "input": "{\"text\":\"lost session fixture\"}",
+    "status": 200
+  },
+  {
+    "event": "turn_end",
+    "fields": {
+      "stopReason": "error"
+    }
+  },
+  {
+    "event": "notice",
+    "fields": {
+      "description": "Restarting it on the same conversation.",
+      "title": "The agent stopped unexpectedly"
+    }
+  },
+  {
+    "event": "agent_configuration"
+  },
+  {
+    "method": "POST",
+    "path": "/conversation/prompt",
+    "input": "{\"text\":\"hold this prompt\"}",
+    "status": 200
+  },
+  {
+    "event": "prompt",
+    "fields": {
+      "text": {
+        "text": "hold this prompt"
+      }
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/restart?when=idle",
+    "status": 200,
+    "fields": {
+      "deferred": true
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/conversation/cancel",
+    "status": 200
+  },
+  {
+    "event": "turn_end",
+    "fields": {
+      "stopReason": "cancelled"
+    }
+  },
+  {
+    "event": "agent_configuration"
+  }
+]

@@ -1,0 +1,9 @@
+[
+  {
+    "docs": {
+      "credential": "fixture-owner-mcp",
+      "module": "binding-plugin",
+      "url": "$MCP_UPSTREAM/docs"
+    }
+  }
+]

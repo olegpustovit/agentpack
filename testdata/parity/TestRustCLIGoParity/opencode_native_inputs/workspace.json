@@ -1,0 +1,27 @@
+[
+  {
+    "path": "native-probe/agentpack.toml",
+    "mode": 420,
+    "body": "name = 'opencode-inputs'\n[dependencies]\n"
+  },
+  {
+    "path": "native-probe/opencode",
+    "mode": 448,
+    "body": "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.17.11; exit 0; fi\ncase \"$HOME\" in */probe-diagnostics/*) ;; *) exit 1 ;; esac\n[ \"$*\" = 'debug skill --pure' ] || exit 127\n[ -f \"$OPENCODE_CONFIG_DIR/skills/fixture/SKILL.md\" ] || exit 127\nprintf '[{\"name\":\"fixture\",\"location\":\"%s/skills/fixture/SKILL.md\"}]\\n' \"$OPENCODE_CONFIG_DIR\"\n"
+  },
+  {
+    "path": "native-probe/opencode.jsonc",
+    "mode": 420,
+    "body": "{\n // native input substitutions\n \"mcp\": {}, \"instructions\": [\"{env:AGENTPACK_FIXTURE_INSTRUCTIONS}\", \"{file:./reference.md}\"],\n}\n"
+  },
+  {
+    "path": "native-probe/pack.lock",
+    "mode": 420,
+    "body": "lockfile_version = 3\n\n[meta]\nname = '001'\nversion = '0.0.1'\n\n[[packages]]\nmodule = 'local/fixture'\nkind = 'skill'\nurl = 'file://$ROOT/source'\nowner = 'path'\nrepo = 'fixture'\ncommit = 'c8c7cb4d62e32425a88549ed2fb134fd3a232a9f'\ncache_key = 'cdbc8967cef474cd673ef6bee23fbd6481ede1431757942205241b722b0a3cc5'\ncontent_hash = 'sha256-tree-v2:3eb515998afca48a1e4d0da62dd069c9dcf6b2b4a8ba610a80fdc4b9b2d556d1'\n"
+  },
+  {
+    "path": "native-probe/reference.md",
+    "mode": 420,
+    "body": "first reference\n"
+  }
+]

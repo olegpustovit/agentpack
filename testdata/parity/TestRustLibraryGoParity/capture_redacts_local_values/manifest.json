@@ -1,0 +1,3 @@
+[
+  "name = 'fixture'\n[mcp.servers.fixture]\ncommand = 'tool-fixture'\nargs = ['--token', 'synthetic-argument']\n[mcp.servers.fixture.env]\nPRIVATE = 'synthetic-env'\n"
+]

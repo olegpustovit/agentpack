@@ -1,0 +1,27 @@
+[
+  {
+    "path": "artifact-checkout/.agents/agents/reviewer.md",
+    "mode": 384,
+    "body": "[missing][ref]\n\n[ref]: ../missing.md\n"
+  },
+  {
+    "path": "artifact-checkout/.agents/commands/ops/check.md",
+    "mode": 384,
+    "body": "Agents"
+  },
+  {
+    "path": "artifact-checkout/.claude/commands/ops/check.md",
+    "mode": 384,
+    "body": "Claude"
+  },
+  {
+    "path": "artifact-checkout/.claude/skills/build/SKILL.md",
+    "mode": 384,
+    "body": "# Build\n\n[script](bin/run.sh) and [docs](https://example.test/)\n"
+  },
+  {
+    "path": "artifact-checkout/.claude/skills/build/bin/run.sh",
+    "mode": 448,
+    "body": "#!/bin/sh\n"
+  }
+]

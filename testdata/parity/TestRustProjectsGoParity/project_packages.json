@@ -1,0 +1,36 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/packages?directory=$ROOT",
+    "account": "owner",
+    "status": 400,
+    "body": "choose a recent folder from this node\n"
+  },
+  {
+    "method": "GET",
+    "path": "/api/packages?directory=$PROJECT",
+    "account": "owner",
+    "status": 200,
+    "body": [],
+    "etag": true
+  },
+  {
+    "method": "GET",
+    "path": "/api/packages?directory=$PROJECT",
+    "account": "owner",
+    "status": 200,
+    "body": [
+      {
+        "cache_key": "fixture-project",
+        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "content_hash": "",
+        "direct": true,
+        "kind": "plugin",
+        "module": "github.com/fixture/project",
+        "name": "",
+        "url": ""
+      }
+    ],
+    "etag": true
+  }
+]

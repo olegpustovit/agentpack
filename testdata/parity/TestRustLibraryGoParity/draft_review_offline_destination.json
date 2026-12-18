@@ -1,0 +1,68 @@
+[
+  {
+    "method": "POST",
+    "path": "/api/library/drafts",
+    "input": "{\"item\":\"github.com/fixture/install@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"node\":\"offline-node\",\"directory\":\"$WORKSPACE\",\"reason\":\"fixture\",\"folder_identity\":\"$WORKSPACE_INODE\",\"expected_pins\":null,\"needed_holder\":\"other-node\"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "created_at": "$PACK_021",
+      "directory": "$WORKSPACE",
+      "expected_pins": {},
+      "folder_identity": "$WORKSPACE_INODE",
+      "id": "$PACK_020",
+      "item": "github.com/fixture/install@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "needed_holder": "other-node",
+      "node": "offline-node",
+      "reason": "fixture"
+    },
+    "binds": {
+      "created_at": "$PACK_021",
+      "id": "$PACK_020"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/library/draft-state",
+    "input": "{\"created_at\":\"$PACK_021\",\"directory\":\"$WORKSPACE\",\"expected_pins\":{},\"folder_identity\":\"$WORKSPACE_INODE\",\"id\":\"$PACK_020\",\"item\":\"github.com/fixture/install@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"needed_holder\":\"other-node\",\"node\":\"offline-node\",\"reason\":\"fixture\"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "current_diff": {
+        "add": [
+          "github.com/fixture/install"
+        ],
+        "mode": "",
+        "preview_digest": "8f463c38630b982bc90182e62bfc210294c83885826def9606a506c527edf2a1",
+        "remove": [],
+        "update": []
+      },
+      "folder_identity": "$WORKSPACE_INODE",
+      "pins": {},
+      "reachable": true
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/library/drafts/$PACK_020/review",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "draft": {
+        "created_at": "$PACK_021",
+        "directory": "$WORKSPACE",
+        "expected_pins": {},
+        "folder_identity": "$WORKSPACE_INODE",
+        "id": "$PACK_020",
+        "item": "github.com/fixture/install@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "needed_holder": "other-node",
+        "node": "offline-node",
+        "reason": "fixture"
+      },
+      "folder_match": false,
+      "pins_match": false,
+      "ready": false,
+      "reason": "machine is offline; exact package bytes are available on other-node"
+    }
+  }
+]

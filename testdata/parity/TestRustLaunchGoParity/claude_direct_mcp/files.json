@@ -1,0 +1,22 @@
+[
+  {
+    "path": "project/agentpack.toml",
+    "mode": 420,
+    "body": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.0.0\"\n\n\n[mcp.servers.fixture]\ncommand = \"fixture-server\"\nargs = [\"fixture\", \"\u003cargument\u003e\"]\nenv = { EXAMPLE = \"\u003cfixture\u003e\" }\ncwd = \"/fixture\"\n\n[mcp.servers.disabled]\ncommand = \"disabled-server\"\n\n[mcp.servers.pinned]\ncommand = \"pnpm\"\nargs = [\"--silent\", \"dlx\", \"@fixture/server@latest\", \"@fixture/server@latest\"]\n\n[mcp.servers.stale]\ncommand = \"npx\"\nargs = [\"--yes\", \"@fixture/server@latest\"]\n\n[mcp.servers.remote]\nurl = \"http://127.0.0.1:1/sse\"\ntype = \"sse\"\nheaders = { X-Fixture = \"\u003cfixture\u003e\" }\n\n[mcp.servers.oauth]\nurl = \"http://127.0.0.1:1/mcp\"\noauth = { client_id = \"fixture-client\", client_secret = \"fixture-private\", callback_port = 1222, scopes = [\"read\", \"write\"], metadata_url = \"http://127.0.0.1:1/metadata\" }\n\n[mcp.enabled]\ndisabled = false\n\n[dependencies]\n# \"github.com/owner/repo/path\" = {}\n"
+  },
+  {
+    "path": "project/pack.lock",
+    "mode": 420,
+    "body": "lockfile_version = 3\n\n[meta]\nname = '003'\nversion = '0.0.1'\n\n[[packages]]\nmodule = 'local/fixture'\nkind = 'skill'\nurl = 'file://$ROOT/sources/86a3d259c687bcaad9fbaf7de867b70191bd8f4a7fce4c47253ab25481f653db'\nowner = 'path'\nrepo = 'fixture'\ncommit = '3b70be767429b96db763d6e37c18213ca68bb78f'\ncache_key = '86a3d259c687bcaad9fbaf7de867b70191bd8f4a7fce4c47253ab25481f653db'\ncontent_hash = 'sha256-tree-v2:2677a4c3b5089ed47b7670f6a8e21762f62effec15778a6194a4b922a4d11b4d'\n\n[[mcp_servers]]\nname = 'fixture'\nsource = 'manifest'\nlauncher = 'command'\nstatus = 'unpinnable'\ndefinition = 'sha256:5b916f699f28cfe7271913b8209a6a96c28026017a2a0a580da1ed0a52744979'\ncommand = 'fixture-server'\nreason = 'local command: agentpack does not manage what it runs'\n\n[[mcp_servers]]\nname = 'pinned'\nsource = 'manifest'\nlauncher = 'npm'\nstatus = 'pinned'\ndefinition = 'sha256:62d299548a9a5650e30280d9b68c8d880dd03d22a2ca6f209565c3af0102d8d6'\nrequested = '@fixture/server@latest'\npackage = '@fixture/server'\nversion = '1.2.3'\n\n[[mcp_servers]]\nname = 'stale'\nsource = 'manifest'\nlauncher = 'npm'\nstatus = 'pinned'\ndefinition = 'sha256:0000000000000000000000000000000000000000000000000000000000000000'\nrequested = '@fixture/server@latest'\npackage = '@fixture/server'\nversion = '1.2.3'\n"
+  },
+  {
+    "path": "sources/86a3d259c687bcaad9fbaf7de867b70191bd8f4a7fce4c47253ab25481f653db/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n"
+  },
+  {
+    "path": "home/cache/86a3d259c687bcaad9fbaf7de867b70191bd8f4a7fce4c47253ab25481f653db/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n"
+  }
+]

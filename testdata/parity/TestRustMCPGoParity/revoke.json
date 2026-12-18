@@ -1,0 +1,279 @@
+[
+  {
+    "method": "POST",
+    "path": "/oauth/token",
+    "request": {
+      "Content-Type": "application/x-www-form-urlencoded"
+    },
+    "input": "client_id=$ID_002\u0026grant_type=refresh_token\u0026refresh_token=$ID_007",
+    "reply": {
+      "status": 400,
+      "headers": {
+        "Access-Control-Allow-Headers": "Content-Type, Authorization",
+        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        "Access-Control-Allow-Origin": "*",
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"error\":\"invalid_grant\"}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer $ID_008",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}",
+    "reply": {
+      "status": 401,
+      "headers": {
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer",
+        "Www-Authenticate": "Bearer resource_metadata=\"BASE/.well-known/oauth-protected-resource/mcp\", scope=\"agentpack\""
+      },
+      "body": "{\"error\":\"invalid_token\"}"
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/oauth/authorize?client_id=$ID_002\u0026code_challenge=7w_YNF9DSfIdPf_pRjSq646_kPr-2-o9NAl16JGghdM\u0026code_challenge_method=S256\u0026redirect_uri=http%3A%2F%2F127.0.0.1%3A4242%2Fcb%3Fx%3D1\u0026resource=$ENCODED_ORIGIN%2Fmcp\u0026response_type=code\u0026scope=agentpack+offline_access\u0026state=s+t",
+    "request": {
+      "Cookie": "agentpack_session=owner"
+    },
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; style-src 'sha256-9yzsEsCJw91Reh1d7gvtKmAzWghhkOfQPVXNwMqdnyo='",
+        "Content-Type": "text/html; charset=utf-8",
+        "Referrer-Policy": "same-origin"
+      },
+      "body": "\u003c!doctype html\u003e\n\u003chtml lang=\"en\"\u003e\n\u003chead\u003e\n  \u003cmeta charset=\"utf-8\"\u003e\n  \u003cmeta name=\"viewport\" content=\"width=device-width,initial-scale=1\"\u003e\n  \u003cmeta name=\"color-scheme\" content=\"light dark\"\u003e\n  \u003ctitle\u003eConnect to Agentpack\u003c/title\u003e\n  \u003cstyle\u003e\n  body { margin: 0; font: 1rem/1.5 system-ui, sans-serif; }\n  main { box-sizing: border-box; max-width: 38rem; margin: 2rem auto; padding: 0 1.25rem; overflow-wrap: anywhere; }\n  h1 { font-size: 1.5rem; line-height: 1.25; }\n  h2 { font-size: 1rem; }\n  dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .25rem 1rem; }\n  dt { font-weight: 600; }\n  dd { margin: 0; }\n  ul { padding-inline-start: 1.25rem; }\n  li + li { margin-block-start: .25rem; }\n  form { display: flex; flex-wrap: wrap; gap: .5rem; }\n  button { min-height: 2.75rem; padding-inline: 1rem; font: inherit; }\n\u003c/style\u003e\n\u003c/head\u003e\n\u003cbody\u003e\n\u003cmain\u003e\n\n  \u003ch1\u003eConnect \u003cbdi\u003eFixture\u003c/bdi\u003e to Agentpack\u003c/h1\u003e\n  \u003cdl\u003e\n    \u003cdt\u003eCallback host\u003c/dt\u003e\u003cdd\u003e\u003cbdi\u003e127.0.0.1:4242\u003c/bdi\u003e\u003c/dd\u003e\n    \u003cdt\u003eGateway\u003c/dt\u003e\u003cdd\u003e\u003cbdi\u003eMacmini.fritz.box\u003c/bdi\u003e\u003c/dd\u003e\n    \u003cdt\u003eSigned-in account\u003c/dt\u003e\u003cdd\u003e\u003cbdi\u003eowner@example.com\u003c/bdi\u003e\u003c/dd\u003e\n  \u003c/dl\u003e\n  \u003ch2\u003eWhat this connection allows\u003c/h2\u003e\n  \u003cul\u003e\n    \u003cli\u003eRead sessions, including chat history and terminal output.\u003c/li\u003e\n    \u003cli\u003eSend messages and type into terminals when control is released.\u003c/li\u003e\n    \u003cli\u003eStart and stop sessions on connected machines.\u003c/li\u003e\n    \u003cli\u003eInstall packages on connected machines and restart affected agents.\u003c/li\u003e\n  \u003c/ul\u003e\n  \u003cp\u003eIn \u003ca href=\"/settings/general\"\u003eSettings › General\u003c/a\u003e, choose \u003cstrong\u003eSign out everywhere\u003c/strong\u003e to revoke access for all connected assistants and sign out all browsers for this account.\u003c/p\u003e\n  \u003cform method=\"post\" action=\"/oauth/authorize?client_id=$ID_002\u0026amp;code_challenge=7w_YNF9DSfIdPf_pRjSq646_kPr-2-o9NAl16JGghdM\u0026amp;code_challenge_method=S256\u0026amp;redirect_uri=http%3A%2F%2F127.0.0.1%3A4242%2Fcb%3Fx%3D1\u0026amp;resource=BASE%2Fmcp\u0026amp;response_type=code\u0026amp;scope=agentpack\u0026#43;offline_access\u0026amp;state=s\u0026#43;t\"\u003e\n    \u003cinput type=\"hidden\" name=\"consent\" value=\"$ID_018\"\u003e\n    \u003cbutton type=\"submit\" name=\"decision\" value=\"deny\"\u003eCancel\u003c/button\u003e\n    \u003cbutton type=\"submit\" name=\"decision\" value=\"allow\"\u003eAllow access\u003c/button\u003e\n  \u003c/form\u003e\n\n\u003c/main\u003e\n\u003c/body\u003e\n\u003c/html\u003e"
+    },
+    "binds": {
+      "consent": "$ID_018"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/oauth/authorize?client_id=$ID_002\u0026code_challenge=7w_YNF9DSfIdPf_pRjSq646_kPr-2-o9NAl16JGghdM\u0026code_challenge_method=S256\u0026redirect_uri=http%3A%2F%2F127.0.0.1%3A4242%2Fcb%3Fx%3D1\u0026resource=$ENCODED_ORIGIN%2Fmcp\u0026response_type=code\u0026scope=agentpack+offline_access\u0026state=s+t",
+    "request": {
+      "Content-Type": "application/x-www-form-urlencoded",
+      "Cookie": "agentpack_session=owner"
+    },
+    "input": "consent=$ID_018",
+    "reply": {
+      "status": 403,
+      "headers": {
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"error\":\"invalid_origin\"}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/oauth/authorize?client_id=$ID_002\u0026code_challenge=7w_YNF9DSfIdPf_pRjSq646_kPr-2-o9NAl16JGghdM\u0026code_challenge_method=S256\u0026redirect_uri=http%3A%2F%2F127.0.0.1%3A4242%2Fcb%3Fx%3D1\u0026resource=$ENCODED_ORIGIN%2Fmcp\u0026response_type=code\u0026scope=agentpack+offline_access\u0026state=s+t",
+    "request": {
+      "Content-Type": "application/x-www-form-urlencoded",
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "consent=$ID_018\u0026decision=allow",
+    "reply": {
+      "status": 303,
+      "headers": {
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+        "Location": "http://127.0.0.1:4242/cb?code=$ID_019\u0026state=s+t\u0026x=1",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": ""
+    },
+    "binds": {
+      "code": "$ID_019"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/oauth/authorize?client_id=$ID_002\u0026code_challenge=7w_YNF9DSfIdPf_pRjSq646_kPr-2-o9NAl16JGghdM\u0026code_challenge_method=S256\u0026redirect_uri=http%3A%2F%2F127.0.0.1%3A4242%2Fcb%3Fx%3D1\u0026resource=$ENCODED_ORIGIN%2Fmcp\u0026response_type=code\u0026scope=agentpack+offline_access\u0026state=s+t",
+    "request": {
+      "Content-Type": "application/x-www-form-urlencoded",
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "consent=$ID_018\u0026decision=allow",
+    "reply": {
+      "status": 400,
+      "headers": {
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; style-src 'sha256-9yzsEsCJw91Reh1d7gvtKmAzWghhkOfQPVXNwMqdnyo='",
+        "Content-Type": "text/html; charset=utf-8",
+        "Referrer-Policy": "same-origin"
+      },
+      "body": "\u003c!doctype html\u003e\n\u003chtml lang=\"en\"\u003e\n\u003chead\u003e\n  \u003cmeta charset=\"utf-8\"\u003e\n  \u003cmeta name=\"viewport\" content=\"width=device-width,initial-scale=1\"\u003e\n  \u003cmeta name=\"color-scheme\" content=\"light dark\"\u003e\n  \u003ctitle\u003eRestart authorization\u003c/title\u003e\n  \u003cstyle\u003e\n  body { margin: 0; font: 1rem/1.5 system-ui, sans-serif; }\n  main { box-sizing: border-box; max-width: 38rem; margin: 2rem auto; padding: 0 1.25rem; overflow-wrap: anywhere; }\n  h1 { font-size: 1.5rem; line-height: 1.25; }\n  h2 { font-size: 1rem; }\n  dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .25rem 1rem; }\n  dt { font-weight: 600; }\n  dd { margin: 0; }\n  ul { padding-inline-start: 1.25rem; }\n  li + li { margin-block-start: .25rem; }\n  form { display: flex; flex-wrap: wrap; gap: .5rem; }\n  button { min-height: 2.75rem; padding-inline: 1rem; font: inherit; }\n\u003c/style\u003e\n\u003c/head\u003e\n\u003cbody\u003e\n\u003cmain\u003e\n\n  \u003ch1\u003eAuthorization request expired or already used\u003c/h1\u003e\n  \u003cp\u003eRestart to review the connection and decide whether to allow access.\u003c/p\u003e\n  \u003cp\u003e\u003ca href=\"/oauth/authorize?client_id=$ID_002\u0026amp;code_challenge=7w_YNF9DSfIdPf_pRjSq646_kPr-2-o9NAl16JGghdM\u0026amp;code_challenge_method=S256\u0026amp;redirect_uri=http%3A%2F%2F127.0.0.1%3A4242%2Fcb%3Fx%3D1\u0026amp;resource=BASE%2Fmcp\u0026amp;response_type=code\u0026amp;scope=agentpack\u0026#43;offline_access\u0026amp;state=s\u0026#43;t\"\u003eRestart authorization\u003c/a\u003e\u003c/p\u003e\n\n\u003c/main\u003e\n\u003c/body\u003e\n\u003c/html\u003e"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/oauth/token",
+    "request": {
+      "Content-Type": "application/x-www-form-urlencoded"
+    },
+    "input": "client_id=$ID_002\u0026code=$ID_019\u0026code_verifier=vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv\u0026grant_type=authorization_code\u0026redirect_uri=http%3A%2F%2F127.0.0.1%3A4242%2Fcb%3Fx%3D1",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Access-Control-Allow-Headers": "Content-Type, Authorization",
+        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        "Access-Control-Allow-Origin": "*",
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"access_token\":\"$ID_020\",\"expires_in\":3599,\"refresh_token\":\"$ID_021\",\"scope\":\"agentpack\",\"token_type\":\"Bearer\"}"
+    },
+    "binds": {
+      "access_token": "$ID_020",
+      "refresh_token": "$ID_021"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer $ID_020",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-cache, no-transform",
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"id\":1,\"jsonrpc\":\"2.0\",\"result\":{}}"
+    }
+  },
+  {
+    "kind": "stall",
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer $ID_020",
+      "Content-Type": "application/json"
+    },
+    "reply": {
+      "status": 100,
+      "body": ""
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/healthz",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": "{\"ok\":true}"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/oauth/revoke",
+    "request": {
+      "Content-Type": "application/x-www-form-urlencoded"
+    },
+    "input": "client_id=other\u0026token=$ID_021",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Access-Control-Allow-Headers": "Content-Type, Authorization",
+        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        "Access-Control-Allow-Origin": "*",
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": ""
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/oauth/revoke",
+    "request": {
+      "Content-Type": "application/x-www-form-urlencoded"
+    },
+    "input": "token=$ID_021",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Access-Control-Allow-Headers": "Content-Type, Authorization",
+        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        "Access-Control-Allow-Origin": "*",
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": ""
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/oauth/revoke",
+    "request": {
+      "Content-Type": "application/x-www-form-urlencoded"
+    },
+    "input": "token=nope",
+    "reply": {
+      "status": 200,
+      "headers": {
+        "Access-Control-Allow-Headers": "Content-Type, Authorization",
+        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        "Access-Control-Allow-Origin": "*",
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+        "Referrer-Policy": "no-referrer"
+      },
+      "body": ""
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer $ID_020",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}",
+    "reply": {
+      "status": 401,
+      "headers": {
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+        "Content-Type": "application/json",
+        "Referrer-Policy": "no-referrer",
+        "Www-Authenticate": "Bearer resource_metadata=\"BASE/.well-known/oauth-protected-resource/mcp\", scope=\"agentpack\""
+      },
+      "body": "{\"error\":\"invalid_token\"}"
+    }
+  }
+]

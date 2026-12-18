@@ -1,0 +1,165 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/projects/apps?directory=$ROOT%2Fapps-checkout\u0026node=offline-app-fixture",
+    "status": 200,
+    "body": {
+      "": {
+        "apps": [
+          {
+            "instance": {
+              "branch": "apps-checkout",
+              "directory": "$ROOT/apps-checkout",
+              "name": "offline",
+              "node_id": "offline-app-fixture",
+              "own": true,
+              "port": 12345,
+              "project_key": "fixture",
+              "started_at": 1797609675005,
+              "state": "running",
+              "updated_at": 1797609675005,
+              "url_path": "/"
+            },
+            "instances": [
+              {
+                "branch": "apps-checkout",
+                "directory": "$ROOT/apps-checkout",
+                "name": "offline",
+                "node_id": "offline-app-fixture",
+                "own": true,
+                "port": 12345,
+                "project_key": "fixture",
+                "started_at": 1797609675005,
+                "state": "running",
+                "updated_at": 1797609675005,
+                "url_path": "/"
+              }
+            ],
+            "name": "offline"
+          }
+        ],
+        "env": [],
+        "project_key": "fixture",
+        "source": "snapshot"
+      }
+    },
+    "fields": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/projects/apps/lost/instance?directory=$ROOT%2Fapps-checkout",
+    "status": 200,
+    "body": {
+      "error_code": "worker_lost",
+      "listening_ports": [
+        12345
+      ],
+      "state": "failed"
+    },
+    "fields": [
+      "error_code",
+      "state",
+      "listening_ports"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/projects/apps/lost/logs?directory=$ROOT%2Fapps-checkout",
+    "status": 200,
+    "body": {
+      "text": "safe tail"
+    },
+    "fields": [
+      "text"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/projects/apps/demo",
+    "input": "{\"app\":{\"run\":\"printf 'app-ready\\\\n'; exec cat\"},\"directory\":\"$ROOT/apps-checkout\"}",
+    "status": 200,
+    "body": null
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/apps/demo/start",
+    "input": "{\"directory\":\"$ROOT/apps-checkout\",\"request_id\":\"fixture-start\"}",
+    "status": 202,
+    "body": {
+      "run_id": "$RUN"
+    },
+    "fields": [
+      "run_id"
+    ],
+    "binds": {
+      "run_id": "$RUN"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/apps/demo/start",
+    "input": "{\"directory\":\"$ROOT/apps-checkout\",\"request_id\":\"fixture-start\"}",
+    "status": 202,
+    "body": {
+      "run_id": "$RUN"
+    },
+    "fields": [
+      "run_id"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/apps/demo/start",
+    "input": "{\"directory\":\"$ROOT/apps-checkout\",\"request_id\":\"fixture-start\",\"restart\":true}",
+    "status": 409,
+    "body": null
+  },
+  {
+    "method": "GET",
+    "path": "/api/projects/apps/demo/instance?directory=$ROOT%2Fapps-checkout\u0026run_id=superseded",
+    "status": 409,
+    "body": null
+  },
+  {
+    "method": "GET",
+    "path": "/api/projects/apps/demo/instance?directory=$ROOT%2Fapps-checkout",
+    "status": 200,
+    "body": {
+      "run_id": "$RUN"
+    },
+    "fields": [
+      "run_id"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/apps/demo/stop",
+    "input": "{\"directory\":\"$ROOT/apps-checkout\"}",
+    "status": 200,
+    "body": {
+      "run_id": "$RUN",
+      "state": "stopped"
+    },
+    "fields": [
+      "run_id",
+      "state"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/projects/apps/demo/logs?directory=$ROOT%2Fapps-checkout\u0026max_bytes=10",
+    "status": 200,
+    "body": {
+      "run_id": "$RUN",
+      "text": "app-ready\n",
+      "truncated": true
+    },
+    "fields": [
+      "run_id",
+      "text",
+      "truncated"
+    ]
+  }
+]

@@ -1,0 +1,12 @@
+[
+  {
+    "path": "plugin-source/.claude-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\"name\":\"fixture-plugin\"}"
+  },
+  {
+    "path": "plugin-source/skills/fixture-plugin/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: Fixture plugin\ndescription: Tests plugin skills\n---\nPlugin body\n"
+  }
+]

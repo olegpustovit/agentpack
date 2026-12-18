@@ -1,0 +1,27 @@
+[
+  {
+    "path": "project/.agents/agents/team/project-review.md",
+    "mode": 384,
+    "body": "---\nname: Project review\ndescription: Review project files\n---\nReview project files.\n"
+  },
+  {
+    "path": "project/.agents/commands/project-check.md",
+    "mode": 384,
+    "body": "---\nname: Project check\ndescription: Check project files\n---\nCheck project files.\n"
+  },
+  {
+    "path": "project/.agents/skills/authored/SKILL.md",
+    "mode": 384,
+    "body": "---\nname: authored\ndescription: Authored skill\n---\nAuthored body\n"
+  },
+  {
+    "path": "project/agentpack.toml",
+    "mode": 384,
+    "body": "name = 'artifact-fixture'\n"
+  },
+  {
+    "path": "project/pack.lock",
+    "mode": 420,
+    "body": "lockfile_version = 3\n\n[meta]\nname = '001'\nversion = '0.0.1'\n\n[[packages]]\nmodule = 'local/fixture'\nkind = 'plugin'\nurl = 'file://$ROOT/source'\nowner = 'path'\nrepo = 'fixture'\ncommit = '7088f74e650f2069d1524c19d88b7a8c7d607648'\ncache_key = 'cb2edf7ab09ad00a94f8b6cf0dc9ec11a9f8f527d046c1c3240b1847cb51ecc9'\ncontent_hash = 'sha256-tree-v2:3c1b6ced853304d01ee506d10511b3a3f02f56d8acb789623a09db8313c27130'\n"
+  }
+]

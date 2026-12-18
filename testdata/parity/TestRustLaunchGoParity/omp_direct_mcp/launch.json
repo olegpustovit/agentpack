@@ -1,0 +1,65 @@
+[
+  {
+    "args": [
+      "--debug",
+      "omp",
+      "--workspace",
+      "$ROOT/project",
+      "--mode",
+      "mcp-fixture",
+      "--yolo",
+      "fixture",
+      "--",
+      "--mode=child"
+    ],
+    "argv": [
+      "$ROOT/project",
+      "--plugin-dir",
+      "$BUNDLE",
+      "--config",
+      "$ROOT/home/omp/settings.yml",
+      "--yolo",
+      "fixture",
+      "--",
+      "--mode=child",
+      ""
+    ],
+    "binary_key": "OMP_PATH",
+    "digest": "sha256-tree-v2:d1515436182858de82162cca396afd84bd16f2783c9e8b32aa6af79b667d5106",
+    "fake": "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$@\"\n",
+    "flags": {
+      "direct_mcp": true
+    },
+    "inventory": {
+      "omp": {
+        ".claude-plugin/plugin.json": {
+          "digest": "d059984d2687b8a0b752be747830709affbb4486aac775dc90315adeec3de10a",
+          "kind": "f",
+          "size": 27
+        },
+        ".mcp.json": {
+          "digest": "ae58c8457b3741ab06011ae98d93a084c9a8d5a6ba8dfe189931f5ab146a5f9d",
+          "kind": "f",
+          "size": 812
+        },
+        ".omp-plugin/plugin.json": {
+          "digest": "d059984d2687b8a0b752be747830709affbb4486aac775dc90315adeec3de10a",
+          "kind": "f",
+          "size": 27
+        },
+        "rules/agentpack-guidance.md": {
+          "digest": "eb969a17d78cf8b78cb36d419f0cc7418410bc5a5b1a40546f864596aa0bcc78",
+          "kind": "f",
+          "size": 515
+        },
+        "skills/fixture/SKILL.md": {
+          "digest": "242275f04b88b0ebdca8d0f213ca9cbd270d2f189f5d6a5c4eb26d9efb05e43a",
+          "kind": "f",
+          "size": 58
+        }
+      }
+    },
+    "mode": "mcp-fixture",
+    "target": "omp"
+  }
+]
