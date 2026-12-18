@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/goccy/go-yaml"
+	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/olegpustovit/agentpack/internal/cache"
 	"github.com/olegpustovit/agentpack/internal/cache/indexdb"
 	"github.com/olegpustovit/agentpack/internal/gateway"
@@ -640,12 +641,39 @@ direct = true
 				})
 				t.Run("mcp_login_bindings", func(t *testing.T) {
 					const endpoint = "/api/projects/settings"
-					const canonical = "https://mcp.example.invalid/docs"
-					const raw = "https://MCP.EXAMPLE.INVALID:443/docs/"
+					const headerValue = "fixture-docs-header"
+					sdkServer := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "docs-fixture", Version: "1"}, nil)
+					handler := mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server { return sdkServer },
+						&mcpsdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
+					upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if r.URL.Path != "/docs/" || r.Header.Get("X-Fixture-Login") != headerValue {
+							http.Error(w, "fixture header is missing", http.StatusForbidden)
+							return
+						}
+						handler.ServeHTTP(w, r)
+					}))
+					t.Cleanup(upstream.Close)
+					canonical := upstream.URL + "/docs"
+					raw := canonical + "/"
 					const credential = "fixture-owner-mcp"
 					const plugin = "binding-plugin"
+					key := projectFixtureMeshKey(t, host.home)
+					sealed, err := (native.SecretCodec{}).SealMCPRecord(native.SecretRecord{
+						Table: "mcp_credentials", Account: "owner@example.com", Row: credential, Revision: 1,
+					}, &key, native.MCPRecord{State: native.MCPCredentialState{
+						Generation: 1, Status: "connected", Headers: native.NewMCPBridgeHeaders(map[string]string{"X-Fixture-Login": headerValue}),
+					}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					record, err := json.Marshal(map[string]any{"seal_format": 1, "seal_revision": 1, "sealed_payload": sealed, "generation": 1, "status": "connected"})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := store.DB.ExecContext(t.Context(), "INSERT INTO mcp_credentials(id,match,kind,account,state) VALUES(?,?,'header','owner@example.com',?)", credential, canonical, string(record)); err != nil {
+						t.Fatal(err)
+					}
 					for _, data := range []struct{ id, kind, account string }{
-						{credential, "header", "owner@example.com"},
 						{"other-account", "header", "member@example.com"},
 						{"environment", "env", "owner@example.com"},
 					} {
@@ -678,7 +706,7 @@ direct = true
 					}
 					direct(raw, "other-account", 404)
 					direct(raw, "environment", 404)
-					direct("https://mcp.example.invalid/other", credential, 404)
+					direct(upstream.URL+"/other", credential, 404)
 					direct(raw, credential, 204)
 					if got := read("mcp-logins.json"); !reflect.DeepEqual(got, map[string]any{canonical: credential}) {
 						t.Fatalf("direct login binding mismatch: %+v", got)
@@ -759,8 +787,16 @@ direct = true
 					if err := json.Unmarshal(data, &config); err != nil {
 						t.Fatal(err)
 					}
-					if args := config.Servers["docs"].Args; !reflect.DeepEqual(args, []string{"mcp-bridge", credential, "--url", raw}) {
-						t.Fatalf("full-mode Claude staging did not use the project login: %q", args)
+					args := config.Servers["docs"].Args
+					if !reflect.DeepEqual(args, []string{"mcp-bridge", credential, "--url", raw}) || bytes.Contains(data, []byte(headerValue)) {
+						t.Fatal("full-mode Claude staging did not reference the project login safely")
+					}
+					if os.Getenv("AGENTPACK_RUST_SECRETS") != "" {
+						binary := ""
+						if host.name == "rust" {
+							binary = filepath.Join(root, filepath.Base(os.Getenv("AGENTPACK_RUST_HOST")))
+						}
+						checkProjectMCPBridge(t, binary, host.home, work, args)
 					}
 				})
 			})
@@ -1020,6 +1056,59 @@ func testProjectCheckoutRemoval(t *testing.T, client *http.Client, goURL, goHome
 	})
 }
 
+func projectFixtureMeshKey(t *testing.T, home string) [32]byte {
+	t.Helper()
+	keyDir := filepath.Join(home, "vault-keys")
+	if err := os.MkdirAll(keyDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	key := sha256.Sum256([]byte("project parity fixture"))
+	if err := os.WriteFile(filepath.Join(keyDir, "mesh.key"), key[:], 0600); err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+func checkProjectMCPBridge(t *testing.T, binary, home, work string, args []string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	input, request := io.Pipe()
+	reply, output := io.Pipe()
+	defer context.AfterFunc(ctx, func() {
+		_ = input.CloseWithError(ctx.Err())
+		_ = reply.CloseWithError(ctx.Err())
+	})()
+	done := make(chan error, 1)
+	var stderr bytes.Buffer
+	go func() {
+		defer output.Close()
+		if binary == "" {
+			_, err := gateway.RunMCPBridge(ctx, gateway.MCPBridgeOptions{
+				Home: home, ID: args[1], URL: args[3], Stdin: input, Stdout: output, Stderr: &stderr,
+			})
+			done <- err
+		} else {
+			cmd := exec.CommandContext(ctx, binary, args...)
+			cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.Stderr = work, input, output, &stderr
+			done <- cmd.Run()
+		}
+	}()
+	_, sendErr := fmt.Fprintln(request, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}}`)
+	line, readErr := bufio.NewReader(reply).ReadBytes('\n')
+	_ = request.Close()
+	_ = reply.Close()
+	if err := <-done; err != nil {
+		t.Fatalf("staged MCP bridge did not exit cleanly: %v (%s)", err, stderr.String())
+	}
+	var result struct {
+		Result struct{ ServerInfo struct{ Name string } }
+	}
+	if sendErr != nil || readErr != nil || json.Unmarshal(line, &result) != nil || result.Result.ServerInfo.Name != "docs-fixture" {
+		t.Fatalf("staged MCP bridge did not authenticate to the fixture server: %v %v", sendErr, readErr)
+	}
+}
+
 func testSealedAppEnvironment(t *testing.T, client *http.Client, project string, goURL, goHome, rustURL, rustHome string) {
 	t.Helper()
 	const run = "session-appparity-vault"
@@ -1037,14 +1126,7 @@ func testSealedAppEnvironment(t *testing.T, client *http.Client, project string,
 	}
 	defer os.Remove(folder)
 	for _, home := range []string{goHome, rustHome} {
-		keyDir := filepath.Join(home, "vault-keys")
-		if err := os.Mkdir(keyDir, 0700); err != nil {
-			t.Fatal(err)
-		}
-		key := sha256.Sum256([]byte("project parity fixture"))
-		if err := os.WriteFile(filepath.Join(keyDir, "mesh.key"), key[:], 0600); err != nil {
-			t.Fatal(err)
-		}
+		key := projectFixtureMeshKey(t, home)
 		store, err := state.Open(home)
 		if err != nil {
 			t.Fatal(err)
