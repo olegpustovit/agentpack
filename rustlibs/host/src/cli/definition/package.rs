@@ -122,6 +122,19 @@ pub(super) fn run(
                 false,
             )?);
             added.push(changed_key.clone());
+        } else if plugin.is_none() && args[0].trim().starts_with("library/") {
+            let pin = library_pin(pm, home, args[0].trim(), true)?;
+            let entry = format!("{{ commit = {} }}", quoted(&pin.commit));
+            proposed = Some(document::set(
+                &text,
+                &["dependencies"],
+                &pin.module,
+                &entry,
+                false,
+            )?);
+            added.push(pin.module.clone());
+            previous.packages.retain(|p| p.module != pin.module);
+            previous.packages.push(pin);
         } else {
             let source = match plugin {
                 Some(plugin) => remote.catalog_plugin(pm, args[0], plugin)?,
@@ -194,6 +207,7 @@ pub(super) fn run(
         &previous,
         progress,
         refresh,
+        false,
         &selected,
         &mut remote,
     )?;
@@ -324,8 +338,13 @@ fn select(root: &Path, project: &Value, spec: &str) -> Result<String, String> {
             .collect();
         return match matches.as_slice() {
             [key] => Ok((*key).to_owned()),
-            [] => Err(format!("module id must start with github.com/<owner>/<repo>[/…], got {spec:?}")),
-            _ => Err(format!("ambiguous remove spec {spec:?} matches multiple dependencies ({}); specify a fuller owner/repo/path", matches.join(", "))),
+            [] => Err(format!(
+                "module id must start with github.com/<owner>/<repo>[/…], got {spec:?}"
+            )),
+            _ => Err(format!(
+                "ambiguous remove spec {spec:?} matches multiple dependencies ({}); specify a fuller owner/repo/path",
+                matches.join(", ")
+            )),
         };
     }
     let mut path = base
@@ -397,6 +416,7 @@ pub(super) fn resolve(
     previous: &Lock,
     progress: bool,
     refresh: bool,
+    repair: bool,
     selected: &[String],
     remote: &mut github::Client<'_>,
 ) -> Result<Vec<Package>, String> {
@@ -406,7 +426,31 @@ pub(super) fn resolve(
         pending.push_back((name.to_owned(), value.clone(), true));
     }
     while let Some((name, value, direct)) = pending.pop_front() {
-        let package = if let Some(relative) = value["table"]["path"]
+        let package = if name.starts_with("library/") {
+            let pin = value["table"]["commit"]
+                .as_str()
+                .or_else(|| value["short"].as_str())
+                .filter(|value| !value.is_empty())
+                .or_else(|| {
+                    previous
+                        .packages
+                        .iter()
+                        .find(|pin| pin.module == name)
+                        .map(|pin| pin.commit.as_str())
+                });
+            let spec = match pin {
+                Some(commit) => format!("{name}@{commit}"),
+                None => name.clone(),
+            };
+            if let Some(cached) = packages.get_mut(&name) {
+                if pin.is_some_and(|pin| pin != cached.commit) {
+                    return Err("conflicting pins for a Library package".into());
+                }
+                cached.direct |= direct;
+                continue;
+            }
+            library_pin(pm, home, &spec, false)?
+        } else if let Some(relative) = value["table"]["path"]
             .as_str()
             .filter(|_| !name.starts_with("library/"))
         {
@@ -425,7 +469,7 @@ pub(super) fn resolve(
                     source.display().to_string()
                 ));
             }
-            install_path(pm, home, &source, &name, previous)?
+            install_path(pm, home, &source, &name, previous, repair)?
         } else {
             let source = github::Source::from_spec(&name)?;
             let module = source.module();
@@ -477,7 +521,7 @@ pub(super) fn resolve(
                 reference.into()
             };
             remote
-                .package(pm, source, &selected_ref, old, refresh, false)
+                .package(pm, source, &selected_ref, old, refresh, repair)
                 .map_err(String::from)?
         };
         let mut package = package;
@@ -500,12 +544,18 @@ pub(super) fn resolve(
     Ok(packages.into_values().collect())
 }
 
+fn library_pin(pm: &mut Handle, home: &Path, spec: &str, live: bool) -> Result<Package, String> {
+    let value = crate::gateway::projects::library::saved::cache::pin(pm, home, spec, live)?;
+    serde_json::from_value(value).map_err(|_| "invalid Library package pin".into())
+}
+
 fn install_path(
     pm: &mut Handle,
     home: &Path,
     source: &Path,
     name: &str,
     previous: &Lock,
+    repair: bool,
 ) -> Result<Package, String> {
     let cache = home.join("cache");
     let staged = tempfile::Builder::new()
@@ -612,6 +662,16 @@ fn install_path(
     };
     let destination = cache.join(&pkg.cache_key);
     if destination.exists() {
+        #[cfg(unix)]
+        if repair && old.is_some() {
+            if let Some(previous) = cache_mismatch(pm, home, &pkg)? {
+                github::replace_cache_tree(staged.path(), &destination)?;
+                github::record_repair(home, &pkg, &previous)?;
+            }
+            return Ok(pkg);
+        }
+        #[cfg(not(unix))]
+        let _ = repair;
         verify(pm, home, &pkg)?;
     } else if let Err(error) = fs::rename(staged.path(), &destination) {
         if !destination.exists() {
@@ -669,7 +729,11 @@ pub(super) fn verify(pm: &mut Handle, home: &Path, pkg: &Package) -> Result<(), 
     ))
 }
 
-pub(super) fn cache_mismatch(pm: &mut Handle, home: &Path, pkg: &Package) -> Result<Option<String>, String> {
+pub(super) fn cache_mismatch(
+    pm: &mut Handle,
+    home: &Path,
+    pkg: &Package,
+) -> Result<Option<String>, String> {
     if pkg.cache_key.is_empty() || pkg.content_hash.is_empty() {
         return Ok(None);
     }
@@ -811,42 +875,78 @@ pub(super) fn shadowed(pm: &mut Handle, lock: &Lock) -> Result<usize, String> {
     Ok(flags.into_iter().filter(|flag| flag & 2 != 0).count())
 }
 
-fn verify_staging(pm: &mut Handle, home: &Path, root: &Path, workspace: &Path, mode: &str) -> Result<(), String> {
-    let changes = staged_drift(pm, home, root, workspace, mode, "")?.ok_or_else(|| format!("cannot verify staging: no sync by this version of agentpack has recorded what it staged for mode {mode:?}; run \x60agentpack sync\x60 once"))?;
+fn verify_staging(
+    pm: &mut Handle,
+    home: &Path,
+    root: &Path,
+    workspace: &Path,
+    mode: &str,
+) -> Result<(), String> {
+    let state = super::state_dir(home, root);
+    let staging = Staging::read(&state, &super::mode_component(mode))?;
+    let changes = staged_drift(pm, &staging, &state, workspace, mode, "")?.ok_or_else(|| format!("cannot verify staging: no sync by this version of agentpack has recorded what it staged for mode {mode:?}; run \x60agentpack sync\x60 once"))?;
     if changes.is_empty() {
         return Ok(());
     }
-    eprintln!("staged tree does not match the last sync\n  {}\n  fix       agentpack sync   (rebuilds staging from the verified cache and reports what it replaced)", changes.join("\n  "));
+    eprintln!(
+        "staged tree does not match the last sync\n  {}\n  fix       agentpack sync   (rebuilds staging from the verified cache and reports what it replaced)",
+        changes.join("\n  ")
+    );
     Err(format!(
         "staged tree does not match the last sync: {} file(s) differ",
         changes.len()
     ))
 }
 
-pub(super) fn staged_drift(pm: &mut Handle, home: &Path, root: &Path, workspace: &Path, mode: &str, selected_target: &str) -> Result<Option<Vec<String>>, String> {
-    let state = super::state_dir(home, root);
-    let hash = state.file_name().unwrap().to_string_lossy();
-    let stage = env::var_os("AGENTPACK_STAGING_ROOT").map_or_else(
-        || env::temp_dir().join(format!("agentpack-{hash}")),
-        |path| PathBuf::from(path).join("projects").join(hash.as_ref()),
-    );
-    let component = super::mode_component(mode);
-    let modes = stage.join("modes");
+pub(super) struct Staging {
+    pub(super) generation: PathBuf,
+    record: PathBuf,
     #[cfg(unix)]
-    let published = crate::pm::frozen::lease_published(&modes, &state, &component)?;
-    #[cfg(not(unix))]
-    let published: Option<(PathBuf, ())> = None;
-    let (generation, record) = match &published {
-        Some((root, _)) => (root.clone(), root.join(".staged.json")),
-        None => (
-            modes.join(&component),
-            state.join(format!("staged-{component}.json")),
-        ),
-    };
-    let Some(staged) = read(&record)? else {
+    _lease: Option<crate::launch::files::LockedFile>,
+}
+
+impl Staging {
+    pub(super) fn read(state: &Path, component: &str) -> Result<Self, String> {
+        let hash = state.file_name().unwrap().to_string_lossy();
+        let stage = env::var_os("AGENTPACK_STAGING_ROOT").map_or_else(
+            || env::temp_dir().join(format!("agentpack-{hash}")),
+            |path| PathBuf::from(path).join("projects").join(hash.as_ref()),
+        );
+        let modes = stage.join("modes");
+        #[cfg(unix)]
+        let published = crate::pm::frozen::lease_published(&modes, state, component)?;
+        #[cfg(not(unix))]
+        let published: Option<(PathBuf, ())> = None;
+        let (generation, record) = match &published {
+            Some((root, _)) => (root.clone(), root.join(".staged.json")),
+            None => (
+                modes.join(component),
+                state.join(format!("staged-{component}.json")),
+            ),
+        };
+        Ok(Self {
+            generation,
+            record,
+            #[cfg(unix)]
+            _lease: published.map(|(_, lease)| lease),
+        })
+    }
+}
+
+pub(super) fn staged_drift(
+    pm: &mut Handle,
+    staging: &Staging,
+    state: &Path,
+    workspace: &Path,
+    mode: &str,
+    selected_target: &str,
+) -> Result<Option<Vec<String>>, String> {
+    let component = super::mode_component(mode);
+    let Some(staged) = read(&staging.record)? else {
         return Ok(None);
     };
-    let expected: Value = serde_json::from_str(&staged).map_err(|error| format!("read staged manifest {}: {error}", record.display()))?;
+    let expected: Value = serde_json::from_str(&staged)
+        .map_err(|error| format!("read staged manifest {}: {error}", staging.record.display()))?;
     let mut roots = Vec::new();
     let mut paths = Vec::new();
     let mut changes = Vec::new();
@@ -859,10 +959,12 @@ pub(super) fn staged_drift(pm: &mut Handle, home: &Path, root: &Path, workspace:
         ("omp", "omp"),
         ("opencode", "opencode"),
     ] {
-        if (!selected_target.is_empty() && target != selected_target) || expected.get(target).is_none() {
+        if (!selected_target.is_empty() && target != selected_target)
+            || expected.get(target).is_none()
+        {
             continue;
         }
-        let mut path = generation.join(dir);
+        let mut path = staging.generation.join(dir);
         if target == "codex" {
             if let Some(selected) = read(
                 &state
@@ -889,7 +991,10 @@ pub(super) fn staged_drift(pm: &mut Handle, home: &Path, root: &Path, workspace:
             }
         }
         if !path.is_dir() {
-            if expected[target].as_object().is_some_and(|files| !files.is_empty()) {
+            if expected[target]
+                .as_object()
+                .is_some_and(|files| !files.is_empty())
+            {
                 changes.push(format!("missing   the staged {target} root"));
             }
             continue;

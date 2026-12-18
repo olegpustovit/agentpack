@@ -141,6 +141,7 @@ impl Agent {
     ) -> Result<Self> {
         let PreparedAgent {
             mut env,
+            projected,
             mut prepared,
         } = setup;
         let info = &launch.session;
@@ -352,7 +353,9 @@ impl Agent {
         let shell_env = env
             .iter()
             .filter(|(key, _)| {
-                !worker_key(key) && !masked.is_some_and(|s| s.split(',').any(|name| name == *key))
+                !worker_key(key)
+                    && !projected.contains(key.as_str())
+                    && !masked.is_some_and(|s| s.split(',').any(|name| name == *key))
             })
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();

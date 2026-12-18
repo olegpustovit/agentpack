@@ -7,6 +7,7 @@ pub(super) mod code;
 pub(super) mod oauth;
 pub(super) mod tasks;
 mod tools;
+mod chats;
 mod transcript;
 
 use super::*;

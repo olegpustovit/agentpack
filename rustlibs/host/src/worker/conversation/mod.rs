@@ -275,14 +275,22 @@ fn same_actor(owner: &Value, actor: &Value) -> bool {
         || !field(owner, "node").is_empty() && owner["node"] == actor["node"]
 }
 // Check the permanent native binding as well as archived aliases, including in other folders.
-fn native_owner(db: &mut Handle, info: &Value, native: &str, remember: bool) -> Result<()> {
+pub(in crate::gateway) fn native_owner(
+    db: &mut Handle,
+    info: &Value,
+    native: &str,
+    remember: bool,
+) -> Result<()> {
     use sha2::{Digest, Sha256};
     if native.is_empty() {
         return Ok(());
     }
     let actor = &info["started_by"];
     let folder = field(info, "folder_id");
-    let harness = field(info, "harness");
+    let harness = match field(info, "harness") {
+        "agent" => "cursor",
+        target => target,
+    };
     if folder.is_empty()
         || field(actor, "user").is_empty()
         || field(actor, "node").is_empty() && field(actor, "stable_node_id").is_empty()
@@ -299,7 +307,7 @@ fn native_owner(db: &mut Handle, info: &Value, native: &str, remember: bool) -> 
     let mut found = false;
     bound_rows(db,DB_PREPARE,br#"SELECT started_by,owner_email,archived_at FROM sessions
         WHERE agent_session_id=?1 AND (CASE harness WHEN 'agent' THEN 'cursor' ELSE harness END)=?2
-        AND (archived_at>0 OR (folder_id=?3 AND node_id=(SELECT node_id FROM local_node WHERE id=1)))
+        AND (archived_at>0 OR (transport='acp' AND folder_id=?3 AND node_id=(SELECT node_id FROM local_node WHERE id=1)))
         UNION ALL SELECT started_by,owner_email,0 FROM acp_session_owners
         WHERE key=?4 AND node_id=(SELECT node_id FROM local_node WHERE id=1)"#,
         &[&text_param(native),&target,&folder,&key],3,|row|{
@@ -327,6 +335,7 @@ fn native_owner(db: &mut Handle, info: &Value, native: &str, remember: bool) -> 
 }
 struct PreparedAgent {
     env: BTreeMap<String, String>,
+    projected: std::collections::BTreeSet<String>,
     prepared: crate::launch::PreparedLaunch,
 }
 
@@ -366,7 +375,7 @@ fn prepare_agent(
     }
     let prepared = crate::launch::prepare_for_worker(definition, workspace, mode, target)?;
     let owner = super::terminal::Worker::new(launch, endpoint, home)?;
-    let mut env = owner.env()?;
+    let (mut env, projected) = owner.env()?;
     if !prepared.environment.is_empty() {
         let mut shared: std::collections::BTreeSet<String> = env
             .remove("AGENTPACK_SHARED_ENV")
@@ -389,7 +398,11 @@ fn prepare_agent(
             shared.into_iter().collect::<Vec<_>>().join(","),
         );
     }
-    Ok(Some(PreparedAgent { env, prepared }))
+    Ok(Some(PreparedAgent {
+        env,
+        projected,
+        prepared,
+    }))
 }
 
 struct Chat<'a> {

@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -477,6 +478,10 @@ func TestRustMCPGoParity(t *testing.T) {
 		{"list_secrets", `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_secrets","arguments":{}}}`},
 		{"write_terminal", `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"write_terminal","arguments":{"session_id":"session-helper","input":"x"}}}`},
 		{"stop_session outside its tree", `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"stop_session","arguments":{"session_id":"public"}}}`},
+		{"start_session terminal forbidden for a chat", `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"start_session","arguments":{"directory":"/fixture","agent":"claude","terminal":true}}}`},
+		{"start_session helper name required", `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"start_session","arguments":{"directory":"/fixture","agent":"claude"}}}`},
+		{"fork_session helper name required", `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"fork_session","arguments":{"session_id":"session-chat"}}}`},
+		{"run_helper prompt required", `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"run_helper","arguments":{"name":"Review"}}}`},
 		{"restart_session outside its tree", `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"restart_session","arguments":{"session_id":"public","operation_id":"op-0123456789abcdef"}}}`},
 		{"respond_permission", `{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"respond_permission","arguments":{"session_id":"session-chat","request_id":"p1","option_id":"ok"}}}`},
 		{"cancel outside its tree", `{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"cancel","arguments":{"session_id":"public"}}}`},
@@ -1056,8 +1061,8 @@ if [ "$1" = --version ]; then echo 2.0.0; exit 0; fi
 while IFS= read -r line; do
  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
  case "$line" in
- *'"method":"initialize"'*) result='{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}' ;;
- *'"method":"session/new"'*) result='{"sessionId":"mcp-code-worker"}' ;;
+ *'"method":"initialize"'*) result='{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true}}}' ;;
+ *'"method":"session/new"'*) printf '%s\n' "$line" > .relay-fixture.json; result='{"sessionId":"mcp-code-worker"}' ;;
  *'"id":'*) result='{}' ;;
  *) continue ;;
  esac
@@ -1074,14 +1079,98 @@ done
 			if err := os.Mkdir(workspace, 0700); err != nil {
 				t.Fatal(err)
 			}
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if strings.HasSuffix(r.URL.Path, "/agent-env") {
+					if r.URL.Query().Get("git") == "1" {
+						w.Header().Set("X-Agentpack-Agent-Env", "git")
+						_, _ = io.WriteString(w, `{"env":{"WP08_GRANTED":"synthetic-value"},"masked":["WP08_GRANTED"]}`)
+					} else {
+						_, _ = io.WriteString(w, `{"env":{"WP08_AGENT_ONLY":"synthetic-agent-value"},"masked":["WP08_AGENT_ONLY"]}`)
+					}
+					return
+				}
+				if r.URL.Path != "/mcp" {
+					_, _ = io.WriteString(w, `{}`)
+					return
+				}
+				if r.Method != "POST" || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer session-") || r.Header.Get("Agentpack-Crew-Delivery") != "" {
+					t.Error("MCP relay changed the caller or forwarded a supplied Crew proof")
+					w.WriteHeader(403)
+				}
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
+			})
+			networkDir := filepath.Join(home, "network")
+			if err := os.MkdirAll(networkDir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			startUpstream := func() *httptest.Server {
+				server := httptest.NewServer(handler)
+				t.Cleanup(server.Close)
+				if err := os.WriteFile(filepath.Join(networkDir, "node.json"), []byte(fmt.Sprintf(`{"address":%q,"secret":%q}`, server.Listener.Addr().String(), strings.Repeat("a", 64))), 0600); err != nil {
+					t.Fatal(err)
+				}
+				return server
+			}
+			upstream := startUpstream()
 			owner := session.Actor{Kind: "browser", Node: "fixture-cancel-node", User: "owner@example.com", Incarnation: "owner-fixture"}
-			launch := network.WorkerLaunch{Program: fake, Directory: workspace, StageInWorker: true, Transport: "acp", Session: session.SessionInfo{Harness: "claude", Transport: "acp", Directory: workspace, StartedBy: &owner}}
+			launch := network.WorkerLaunch{Program: fake, Directory: workspace, StageInWorker: true, Transport: "acp", Session: session.SessionInfo{Harness: "claude", Transport: "acp", Directory: workspace, StartedBy: &owner, Tools: true}}
 			id := startParityWorker(t, home, lane.host, launch)
 			rec, err := network.ReadWorkerRecord(home, id)
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = network.StopWorker(context.Background(), home, id) })
+			var sessionNew struct {
+				Params struct {
+					MCPServers []struct {
+						Name, URL string
+						Headers   []struct{ Name, Value string }
+					} `json:"mcpServers"`
+				}
+			}
+			for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+				raw, err := os.ReadFile(filepath.Join(workspace, ".relay-fixture.json"))
+				if err == nil && json.Unmarshal(raw, &sessionNew) == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("adapter did not receive session/new")
+				}
+			}
+			found := false
+			for _, server := range sessionNew.Params.MCPServers {
+				if server.Name != "agentpack" || server.URL == "" {
+					continue
+				}
+				found = true
+				ping := func() {
+					req, err := http.NewRequestWithContext(t.Context(), "POST", server.URL, strings.NewReader(`{"jsonrpc":"2.0","method":"ping","id":1}`))
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, header := range server.Headers {
+						req.Header.Set(header.Name, header.Value)
+					}
+					req.Header.Set("Agentpack-Crew-Delivery", "fabricated")
+					response, err := (&http.Client{Timeout: time.Second}).Do(req)
+					if err != nil {
+						t.Fatal(err)
+					}
+					raw, err := io.ReadAll(response.Body)
+					response.Body.Close()
+					if err != nil || response.StatusCode != 200 || !bytes.Contains(raw, []byte(`"result":{}`)) {
+						t.Fatalf("relay ping failed: %d %v", response.StatusCode, err)
+					}
+				}
+				ping()
+				upstream.Close()
+				startUpstream()
+				ping()
+			}
+			if !found {
+				t.Fatal("adapter did not receive the Agentpack HTTP relay")
+			}
 			const cell = "0123456789abcdef"
 			const tag = "script-cell-" + cell
 			post := func(path, body string) []byte {
@@ -1165,9 +1254,9 @@ done
 					return nil
 				}
 			}
-			raw := send("/exec", `{"cmd":"printf out; printf err >&2; exit 7","cell":"`+tag+`"}`, "allow")
+			raw := send("/exec", `{"cmd":"printf %s ${WP08_AGENT_ONLY-isolated}:$WP08_GRANTED; printf err >&2; exit 7","cell":"`+tag+`"}`, "allow")
 			var out network.ExecResult
-			if err := json.Unmarshal(raw, &out); err != nil || out.ExitCode != 7 || out.Stdout != "out" || out.Stderr != "err" || out.Truncated {
+			if err := json.Unmarshal(raw, &out); err != nil || out.ExitCode != 7 || out.Stdout != "isolated:[redacted]" || out.Stderr != "err" || out.Truncated {
 				t.Fatalf("exec result: %s", raw)
 			}
 			asked := send("/exec/ask", `{"cmd":"printf harmless","machine":"fixture-peer","cell":"`+tag+`"}`, "allow")
@@ -1175,11 +1264,176 @@ done
 				t.Fatalf("ask response: %s", asked)
 			}
 			post("/exec/done", fmt.Sprintf(`{"call":%q,"cell":"%s","result":{"output":"remote result"}}`, call.Call, tag))
+			const patch = "*** Begin Patch\n*** Add File: nested/proof.txt\n+one\n+two\n*** End Patch"
+			changed := send("/exec", fmt.Sprintf("{\"cell\":%q,\"file\":{\"op\":\"patch\",\"patch\":%q}}", tag, patch), "allow")
+			if err := json.Unmarshal(changed, &out); err != nil || out.Stdout != "A nested/proof.txt" {
+				t.Fatalf("patch result: %s", changed)
+			}
+			read := post("/exec", `{"file":{"op":"read","path":"nested/proof.txt","offset":2,"limit":1}}`)
+			if err := json.Unmarshal(read, &out); err != nil || out.Stdout != "two\n" {
+				t.Fatalf("read result: %s", read)
+			}
 			_, history := conversationCall(t, rec, "GET", "/conversation", nil)
-			for _, value := range []string{`"_cell":"` + tag + `"`, `"title":"execute"`, `"title":"list_sessions"`, `"rawOutput":"done"`} {
+			for _, value := range []string{`"_cell":"` + tag + `"`, `"title":"execute"`, `"title":"list_sessions"`, `"rawOutput":"done"`, `"title":"apply_patch"`, `"type":"diff"`} {
 				if !bytes.Contains(history, []byte(value)) {
 					t.Errorf("missing transcript match %s", value)
 				}
+			}
+		})
+	}
+}
+
+// TestRustMCPSessionStartGoParity exercises launch tools through gateways with real worker launchers.
+func TestRustMCPSessionStartGoParity(t *testing.T) {
+	host := rustHost(t)
+	db := os.Getenv("AGENTPACK_RUST_DB")
+	if db == "" || runtime.GOOS == "windows" {
+		t.Skip("requires the DB library and managed POSIX gateways")
+	}
+	root := isolatedConversationHome(t)
+	workspace := t.TempDir()
+	folderID, err := network.FolderIdentity(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstReply := filepath.Join(root, "first-reply.jsonl")
+	if err := os.WriteFile(firstReply, []byte(`{"seq":1,"ts":1,"kind":"agent_message_chunk","payload":{"text":{"text":"ready"}}}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTPACK_TEST_ACP", "2")
+	t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", firstReply)
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	t.Setenv("AGENTPACK_PUBLIC_URL", "")
+	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
+	seedLifecycleState(t, goHome, "fixture-mcp-start")
+	store := openCrewThreadStore(t, goHome)
+	owner := &session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "owner-fixture", Node: "fixture-mcp-start"}
+	base := session.SessionInfo{ID: "session-mcp-root", Directory: workspace, FolderID: folderID, Harness: "codex", Mode: "default", Transport: "acp", StartedBy: owner, Tools: true, LastUsed: time.Now(), State: session.TerminalState{Running: true}}
+	ended := base
+	ended.ID, ended.AgentSessionID, ended.EndedAt, ended.State.Running = "session-mcp-stopped", "fixture-native", time.Now(), false
+	for _, row := range []session.SessionInfo{base, ended} {
+		if err := session.UpsertSession(t.Context(), store.DB, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := session.EndSession(t.Context(), store.DB, ended.ID, session.TerminalState{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	goNode, rustNode := startCrewThreadParity(t, root, goHome, rustHome, host, db)
+	const token = "session-mcp-root.fixture"
+	for _, home := range []string{goHome, rustHome} {
+		path := filepath.Join(home, "network", "sessions", "session-mcp-root", "tools.token")
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(token), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	client := &http.Client{Timeout: 4 * time.Second}
+	t.Cleanup(client.CloseIdleConnections)
+	stopAtCleanup(t, []string{goHome, rustHome}, ended.ID)
+	parentTest := t
+	for _, test := range []struct{ name, args string }{
+		{"start_session", fmt.Sprintf(`{"directory":%q,"agent":"codex","mode":"default","name":"MCP start","prompt":"Please verify the fixture."}`, workspace)},
+		{"run_helper", `{"name":"MCP helper","prompt":"Please check the fixture."}`},
+		{"top_level", fmt.Sprintf(`{"directory":%q,"agent":"codex","mode":"default","name":"MCP top-level start","top_level":true}`, workspace)},
+		{"fork_session", `{"session_id":"session-mcp-stopped","name":"MCP fork"}`},
+		{"restart_session", `{"session_id":"session-mcp-stopped","operation_id":"op-0123456789abcdef"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var answers []any
+			for lane, node := range []network.NodeRecord{goNode, rustNode} {
+				tool := test.name
+				if tool == "top_level" {
+					tool = "start_session"
+				}
+				body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, tool, test.args)
+				req, err := http.NewRequestWithContext(t.Context(), "POST", "http://"+node.Address+"/mcp", strings.NewReader(body))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Accept", "application/json, text/event-stream")
+				req.Header.Set("Authorization", "Bearer "+token)
+				res, err := client.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				raw, err := io.ReadAll(res.Body)
+				res.Body.Close()
+				var out struct {
+					Result struct {
+						IsError           bool
+						StructuredContent map[string]any
+					}
+				}
+				if err != nil || res.StatusCode != 200 || json.Unmarshal(raw, &out) != nil || out.Result.IsError || out.Result.StructuredContent == nil {
+					t.Fatalf("%s %s: %d %s", []string{"Go", "Rust"}[lane], test.name, res.StatusCode, raw)
+				}
+				started := ended.ID
+				home := []string{goHome, rustHome}[lane]
+				result := out.Result.StructuredContent
+				if test.name == "run_helper" {
+					if id, _ := result["task_id"].(string); !strings.HasPrefix(id, "t_") {
+						t.Fatalf("expected a helper task: %#v", result)
+					}
+					result, _ = result["session"].(map[string]any)
+				}
+				if test.name != "restart_session" {
+					id, _ := result["id"].(string)
+					if strings.HasPrefix(id, "session-") {
+						stopAtCleanup(parentTest, []string{home}, id)
+						started = id
+					}
+					var parent any = base.ID
+					if test.name == "top_level" {
+						parent = nil
+					}
+					if !strings.HasPrefix(id, "session-") || result["parent_id"] != parent {
+						t.Fatalf("unexpected started chat: %#v", result)
+					}
+					if test.name == "top_level" {
+						store := openCrewThreadStore(t, []string{goHome, rustHome}[lane])
+						defer store.Close()
+						var origin string
+						if err := store.Reader.QueryRow("SELECT origin_id FROM sessions WHERE id=?", id).Scan(&origin); err != nil || origin != base.ID {
+							t.Fatalf("top-level creator = %q, err=%v", origin, err)
+						}
+					}
+					if test.name == "start_session" || test.name == "run_helper" {
+						store := openCrewThreadStore(t, []string{goHome, rustHome}[lane])
+						defer store.Close()
+						for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+							var count int
+							err := store.Reader.QueryRow("SELECT count(*) FROM agent_tasks WHERE role='in' AND from_session=? AND to_session=?", base.ID, id).Scan(&count)
+							if err != nil {
+								t.Fatal(err)
+							}
+							if count == 1 {
+								break
+							}
+							if time.Now().After(deadline) {
+								t.Fatalf("%s did not deliver the first prompt", []string{"Go", "Rust"}[lane])
+							}
+						}
+					}
+					delete(result, "id")
+					delete(result, "last_used")
+					delete(result, "last_event_at")
+				}
+				if lane == 1 {
+					store := openCrewThreadStore(t, rustHome)
+					defer store.Close()
+					awaitStart(t, store.Reader, started, 0)
+				}
+				answers = append(answers, result)
+			}
+			if diff := jsonDiff("result", answers[0], answers[1]); len(diff) > 0 {
+				t.Error(strings.Join(diff, "\n"))
 			}
 		})
 	}

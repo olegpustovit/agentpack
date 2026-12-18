@@ -1,14 +1,16 @@
 use super::{
-    Failure, Invocation, LOCK, MANIFEST, Roots, base, decode_manifest, env, fs, home, io_detail,
-    libraries, lock, no_args, package, read, state_dir,
+    base, decode_manifest, env, fs, home, io_detail, libraries, lock, no_args, package, read,
+    state_dir, Failure, Invocation, Roots, LOCK, MANIFEST,
 };
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::Digest;
 use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
 };
+
+mod contract;
 
 #[derive(Serialize)]
 struct Target<'a> {
@@ -226,22 +228,14 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<Valu
             "load contract: open {contract}: no such file or directory"
         )));
     }
-    if let Some(text) = &contract_text {
-        let value = serde_json::from_str::<Value>(text).map_err(|error| {
-            invalid(format!("load contract: parse {}: {error}", path.display()))
-        })?;
-        let schema = value["schema_version"].as_i64().unwrap_or_default();
-        if schema != 1 {
-            let context = if contract.is_empty() {
-                "identify source: load contract for source identity"
-            } else {
-                "load contract"
-            };
-            return Err(invalid(format!(
-                "{context}: unsupported contract schema_version {schema} (want 1)"
-            )));
-        }
-    }
+    let contract = contract_text.as_deref().map(contract::Contract::parse).transpose().map_err(|error| {
+        let context = if contract.is_empty() {
+            "identify source: load contract for source identity"
+        } else {
+            "load contract"
+        };
+        invalid(format!("{context}: {error}"))
+    })?;
     let mut findings = Vec::new();
     let workspace = &roots.workspace;
     let (materialize, action) = if root == workspace {
@@ -395,14 +389,16 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<Valu
         findings.push(item);
     }
     let component = super::mode_component(mode);
+    let stage = package::Staging::read(&state, &component);
     let identity = if options.target.is_empty() {
         Ok(None)
     } else {
         read(&state.join(format!("materialized-{component}-{}.json", options.target)))
     }
     .and_then(|record| match record {
-        None => read(&state.join(format!("materialized-{component}.json"))),
-        Some(_) => Ok(record),
+        None => read(&state.join(format!("materialized-{component}.json")))
+            .map(|record| record.map(|text| ("", text))),
+        Some(text) => Ok(Some((options.target, text))),
     });
     match identity {
         Ok(None) => findings.push(staging(
@@ -412,20 +408,43 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<Valu
             "unknown",
         )),
         Err(error) => findings.push(staging("STAGING_UNREADABLE", "error", &error, "unknown")),
-        Ok(Some(text))
-            if !serde_json::from_str::<Value>(&text)
-                .is_ok_and(|record| record["digest"].is_string()) =>
-        {
-            findings.push(staging(
-                "STAGING_UNREADABLE",
-                "error",
-                "invalid staging materialization record",
-                "unknown",
-            ));
+        Ok(Some((record_target, text))) => {
+            let record = serde_json::from_str::<Value>(&text).ok();
+            match record.as_ref().and_then(|record| record["digest"].as_str()) {
+                None => findings.push(staging(
+                    "STAGING_UNREADABLE",
+                    "error",
+                    "invalid staging materialization record",
+                    "unknown",
+                )),
+                #[cfg(unix)]
+                Some(recorded) if !matches!(record_target, "" | "opencode") => {
+                    if let Ok(stage) = &stage {
+                        let identity = crate::launch::config_inputs(workspace, record_target)
+                            .and_then(|inputs| crate::pm::frozen::provenance::fingerprints_for(
+                                &home, &state, root, workspace, &stage.generation, mode, record_target, &inputs,
+                            ).map_err(str::to_owned));
+                        match identity {
+                            Ok((_, current)) if current != recorded => findings.push(staging(
+                                "STAGING_INPUTS_STALE",
+                                "violation",
+                                "staged configuration was built from different definition, mode, workspace, or inherited inputs",
+                                "generated",
+                            )),
+                            Err(error) => findings.push(staging("STAGING_UNREADABLE", "error", &error, "unknown")),
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {
+                    let _ = record_target;
+                }
+            }
         }
-        _ => {}
     }
-    match package::staged_drift(&mut pm, &home, root, workspace, mode, options.target) {
+    match stage.and_then(|stage| {
+        package::staged_drift(&mut pm, &stage, &state, workspace, mode, options.target)
+    }) {
         Ok(None) => findings.push(staging(
             "STAGING_NOT_RECORDED",
             "warning",
@@ -488,6 +507,9 @@ strict={}
             report["planned_writes"] = json!([workspace.join(path)]);
         }
     }
+    if let Some(contract) = contract {
+        contract.apply(&mut report);
+    }
     Ok(report)
 }
 
@@ -514,7 +536,9 @@ fn conclude(inv: &Invocation, report: &Value, probe: bool) -> Result<(), Failure
             item["severity"] == "error"
                 || matches!(
                     item["code"].as_str(),
-                    Some("STAGING_INPUTS_UNKNOWN" | "STAGING_NOT_RECORDED")
+                    Some(
+                        "STAGING_INPUTS_UNKNOWN" | "STAGING_INPUTS_STALE" | "STAGING_NOT_RECORDED"
+                    )
                 )
         }) {
             let code = blocker["code"].as_str().unwrap_or_default();
@@ -643,7 +667,8 @@ const TARGETS: &[Harness] = &[
         name: "omp",
         program: "omp",
         override_var: "OMP_PATH",
-        capability: "external: uses --plugin-dir; native profile, settings and credentials remain in place",
+        capability:
+            "external: uses --plugin-dir; native profile, settings and credentials remain in place",
         overlay: None,
     },
 ];

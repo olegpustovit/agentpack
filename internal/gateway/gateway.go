@@ -816,6 +816,9 @@ func EnsureNode(ctx context.Context, home, executable string) error {
 	if _, err := NodeRequest(ctx, home, "GET", "/healthz"); err == nil {
 		return nil
 	}
+	if os.Getenv("AGENTPACK_TEST_HOME") != "" && os.Getenv("AGENTPACK_TEST_ALLOW_DETACHED_GATEWAY") != "1" {
+		return ErrGatewayDisabled
+	}
 	if err := paths.EnsurePrivateDirectory(filepath.Join(home, "network")); err != nil {
 		return err
 	}

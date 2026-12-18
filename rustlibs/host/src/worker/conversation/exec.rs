@@ -1,3 +1,4 @@
+pub(in crate::gateway) mod file;
 pub(in crate::gateway) mod shell;
 
 use super::*;
@@ -116,7 +117,7 @@ struct CommandRequest {
     machine: Option<String>,
     #[serde(rename = "project")]
     _project: Option<String>,
-    file: Option<Value>,
+    file: Option<file::FileOp>,
 }
 
 struct Work {
@@ -129,6 +130,7 @@ struct Work {
     hooks: PathBuf,
     target: String,
     session: String,
+    home: PathBuf,
     bypass: bool,
     ask: bool,
     socket: Option<TcpStream>,
@@ -143,7 +145,7 @@ enum Event {
     },
     Finish {
         work: Box<Work>,
-        result: Result<Value>,
+        result: Result<(Value, Vec<Value>)>,
     },
 }
 
@@ -173,14 +175,7 @@ impl Chat<'_> {
         let Ok(input) = serde_json::from_value::<CommandRequest>(body) else {
             return fail(req, BAD.0, BAD.1);
         };
-        if input.file.is_some() && !ask {
-            return fail(
-                req,
-                409,
-                "Code-mode file tools are unavailable on this worker",
-            );
-        }
-        if !ask && input.cmd.trim().is_empty() {
+        if !ask && input.file.is_none() && input.cmd.trim().is_empty() {
             return fail(req, BAD.0, BAD.1);
         }
         let Some(slot) =
@@ -191,7 +186,15 @@ impl Chat<'_> {
         let Ok(call) = token() else {
             return unavailable(req);
         };
-        let call = format!("sh-{call}");
+        let (prefix, kind, raw) = match &input.file {
+            Some(op) if !ask => (
+                "file",
+                if op.mutates() { "edit" } else { "read" },
+                json!(op),
+            ),
+            _ => ("sh", "execute", json!({"command":input.cmd})),
+        };
+        let call = format!("{prefix}-{call}");
         let title = if ask {
             format!(
                 "{}: {}",
@@ -199,10 +202,13 @@ impl Chat<'_> {
                 input.cmd
             )
         } else {
-            input.cmd.clone()
+            input
+                .file
+                .as_ref()
+                .map_or_else(|| input.cmd.clone(), file::FileOp::title)
         };
         let cell = input.cell.as_deref().unwrap_or_default();
-        let row = json!({"sessionUpdate":"tool_call","toolCallId":call,"title":title,"kind":"execute","status":"in_progress","rawInput":{"command":input.cmd}});
+        let row = json!({"sessionUpdate":"tool_call","toolCallId":call,"title":title,"kind":kind,"status":"in_progress","rawInput":raw});
         let target = field(&self.launch.session, "harness").to_owned();
         let hooks = agent.prepared.plugin_dir.join(if target == "opencode" {
             "agentpack-hooks/assets"
@@ -238,6 +244,7 @@ impl Chat<'_> {
             hooks,
             target,
             session: self.log.id.clone(),
+            home: self.home.to_path_buf(),
             bypass,
             ask,
             socket,
@@ -287,15 +294,25 @@ impl Chat<'_> {
                     }
                     if !work.ask || result.is_err() {
                         let (status, text) = match &result {
-                            Ok(value) if value["exit_code"] == 0 => {
+                            Ok((value, _)) if value["exit_code"] == 0 => {
                                 ("completed", field(value, "output").to_owned())
                             }
-                            Ok(value) => ("failed", field(value, "output").to_owned()),
+                            Ok((value, _)) => ("failed", field(value, "output").to_owned()),
                             Err(error) => ("failed", error.to_string()),
                         };
                         let output =
                             &text[text.ceil_char_boundary(text.len().saturating_sub(LOG_LIMIT))..];
-                        let row = json!({"sessionUpdate":"tool_call_update","toolCallId":work.call,"status":status,"rawOutput":output});
+                        let mut row = json!({"sessionUpdate":"tool_call_update","toolCallId":work.call,"status":status,"rawOutput":output});
+                        if work.input.file.is_some() && !work.ask {
+                            let content = match &result {
+                                Ok((_, diffs)) => json!(diffs),
+                                Err(_) => {
+                                    json!([{"type":"content","content":{"type":"text","text":output}}])
+                                }
+                            };
+                            row.as_object_mut().unwrap().remove("rawOutput");
+                            row["content"] = content;
+                        }
                         if self
                             .exec_update(
                                 "tool_call_update",
@@ -308,7 +325,7 @@ impl Chat<'_> {
                         }
                     }
                     match result {
-                        Ok(value) => reply(work.req, value),
+                        Ok((value, _)) => reply(work.req, value),
                         Err(error) => {
                             failure("worker.exec", 409, header(&work.req, "traceparent"));
                             respond(
@@ -330,22 +347,27 @@ impl Work {
         self.agent.strong_count() > 0 && shell::alive(self.socket.as_ref())
     }
 
-    fn run(&self, events: &mpsc::Sender<Event>) -> Result<Value> {
+    fn run(&self, events: &mpsc::Sender<Event>) -> Result<(Value, Vec<Value>)> {
         if !self.active() {
             return Err("context canceled".into());
         }
+        let op = self.input.file.as_ref();
         if !self.ask {
-            crate::launch::hook::code_command(
-                &self.hooks,
-                &self.target,
-                "PreToolUse",
-                &self.dir,
-                &self.session,
-                &self.input.cmd,
-                None,
-            )?;
+            if let Some(op) = op {
+                op.pre(&self.dir, &self.hooks, &self.target, &self.session)?;
+            } else {
+                crate::launch::hook::code_command(
+                    &self.hooks,
+                    &self.target,
+                    "PreToolUse",
+                    &self.dir,
+                    &self.session,
+                    ("Bash", json!({"command":self.input.cmd})),
+                    None,
+                )?;
+            }
         }
-        if !self.bypass {
+        if !self.bypass && (self.ask || op.is_none_or(file::FileOp::mutates)) {
             let (decision, reply) = mpsc::sync_channel(1);
             events
                 .send(Event::Permit {
@@ -375,7 +397,10 @@ impl Work {
             return Err("context canceled".into());
         }
         if self.ask {
-            return Ok(json!({"call":self.call}));
+            return Ok((json!({"call":self.call}), Vec::new()));
+        }
+        if let Some(op) = op {
+            return op.run(&self.dir, Some(&self.hooks), &self.target, &self.session);
         }
         let timeout = Duration::from_millis(
             self.input
@@ -384,18 +409,22 @@ impl Work {
                 .unwrap_or(600_000)
                 .min(1_800_000),
         );
-        let output = shell::run(&self.dir, &self.env, &self.input.cmd, timeout, || {
-            self.active()
-        })?;
+        let mut env = self.env.clone();
+        env.remove("AGENTPACK_MASKED_ENV");
+        env.extend(
+            session_environment(&self.home, &self.session, true)
+                .map_err(|_| "could not read this chat's Git identity")?,
+        );
+        let output = shell::run(&self.dir, &env, &self.input.cmd, timeout, || self.active())?;
         let _ = crate::launch::hook::code_command(
             &self.hooks,
             &self.target,
             "PostToolUse",
             &self.dir,
             &self.session,
-            &self.input.cmd,
+            ("Bash", json!({"command":self.input.cmd})),
             Some(&output),
         );
-        Ok(output)
+        Ok((output, Vec::new()))
     }
 }

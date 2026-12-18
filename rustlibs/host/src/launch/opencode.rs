@@ -16,6 +16,7 @@ use crate::libraries::{self, Handle};
 
 const OP_LAUNCH: u32 = 5;
 const OP_STAGE_COMPANION: u32 = 10;
+const OP_STAGE_MCP: u32 = 11;
 const INSTRUCTIONS: &str = "agentpack-no-attribution.md";
 const PLUGIN: &str = "agentpack-hooks/index.js";
 const CLASSIC_CONFIG: &str = "opencode.json";
@@ -113,7 +114,19 @@ impl Profile {
                     .is_ok_and(|info| info.is_file())
                     && root.join(PLUGIN).is_file() == requires_plugin
             },
-            |root| self.setup(library, root),
+            |root, mcp| {
+                self.setup(library, root)?;
+                if let Some(mcp) = mcp {
+                    let config = root.join(self.config_file);
+                    let seed = if self.version == 0 {
+                        self.native.join(CLASSIC_CONFIG)
+                    } else {
+                        config.clone()
+                    };
+                    write_mcp(library, root, &config, &seed, mcp)?;
+                }
+                Ok(())
+            },
         )
     }
 
@@ -129,6 +142,70 @@ impl Profile {
     pub(super) fn setup(&self, library: &mut Handle, root: &Path) -> Result<(), String> {
         setup(library, root, &self.native, self.config_file, self.version)
     }
+}
+
+fn write_mcp(
+    library: &mut Handle,
+    root: &Path,
+    path: &Path,
+    seed: &Path,
+    mcp: &Value,
+) -> Result<(), String> {
+    let Some(entries) = mcp.get("servers").and_then(Value::as_object) else {
+        return Ok(());
+    };
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let mut config = read_optional_config(seed)?.unwrap_or_else(|| {
+        Map::from_iter([("$schema".into(), "https://opencode.ai/config.json".into())])
+    });
+    let servers = config
+        .entry("mcp")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or("MCP seed: mcp must be a JSON object")?;
+    let mut code = BTreeMap::new();
+    for (name, server) in entries {
+        if servers.contains_key(name) {
+            continue;
+        }
+        let config = super::mcp::local_server(name, server)?;
+        let enabled = super::mcp::disabled(mcp, name, server) != Some(true);
+        let command = std::iter::once(&config.command)
+            .chain(&config.args)
+            .collect::<Vec<_>>();
+        let command = serde_json::to_vec(&command).map_err(|_| "encode OpenCode MCP command")?;
+        let cwd = config
+            .cwd
+            .as_ref()
+            .map(serde_json::to_vec)
+            .transpose()
+            .map_err(|_| "encode OpenCode MCP working directory")?
+            .unwrap_or_default();
+        let environment = if config.env.is_empty() {
+            Vec::new()
+        } else {
+            serde_json::to_vec(&config.env).map_err(|_| "encode OpenCode MCP environment")?
+        };
+        let (status, [data]) = library.invoke(
+            OP_STAGE_MCP,
+            &[&command, &cwd, boolean(enabled), &environment],
+            1 << 20,
+        )?;
+        let data = data
+            .strip_prefix(b"mcp\0")
+            .filter(|_| status == ap_abi::ERR_OK)
+            .ok_or("invalid OpenCode MCP staging response")?;
+        let value = serde_json::from_slice(data).map_err(|_| "invalid OpenCode MCP server JSON")?;
+        servers.insert(name.clone(), value);
+        if enabled {
+            code.insert(name, config);
+        }
+    }
+    super::files::write_private(path, pretty(&Value::Object(config), false)?.as_bytes())?;
+    let stage = root.parent().ok_or("missing OpenCode staging generation")?;
+    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "opencode", code)
 }
 
 fn config_paths(workspace: &Path) -> Result<(PathBuf, PathBuf, Option<PathBuf>), String> {
@@ -454,9 +531,17 @@ fn merge(destination: &mut Map<String, Value>, source: Map<String, Value>) {
 }
 
 fn read_config(file: &Path) -> Result<Map<String, Value>, String> {
-    let bytes = read_regular(file)?
-        .ok_or_else(|| format!("OpenCode config missing: {}", file.display()))?;
-    serde_json::from_slice(&bytes).map_err(|_| format!("parse OpenCode config: {}", file.display()))
+    read_optional_config(file)?
+        .ok_or_else(|| format!("OpenCode config missing: {}", file.display()))
+}
+
+fn read_optional_config(file: &Path) -> Result<Option<Map<String, Value>>, String> {
+    read_regular(file)?
+        .map(|bytes| {
+            serde_json::from_slice(&bytes)
+                .map_err(|_| format!("parse OpenCode config: {}", file.display()))
+        })
+        .transpose()
 }
 
 fn pretty(config: &Value, newline: bool) -> Result<String, String> {

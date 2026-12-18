@@ -1,20 +1,28 @@
 //! Project pack state shared by the gateway and the standalone CLI.
-use super::{checkout, *};
+use super::{apps_config, checkout, snapshot::Snapshot, *};
+
+mod eject;
+pub(super) mod journal;
+pub(super) mod moves;
+mod promote;
+pub(in crate::gateway) use moves::serve as move_pack;
 use std::{collections::BTreeSet, path::PathBuf};
 
 #[derive(Serialize)]
 pub(super) struct Pack {
-    location: String,
+    pub(super) location: String,
     state: &'static str,
     #[serde(skip_serializing_if = "String::is_empty")]
-    agentpack_id: String,
+    pub(super) agentpack_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     definition_root: Option<PathBuf>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    heads: Vec<String>,
+    pub(super) heads: Vec<String>,
     added: usize,
     changed: usize,
     removed: usize,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    preview_digest: String,
 }
 
 impl Pack {
@@ -28,6 +36,7 @@ impl Pack {
             added: 0,
             changed: 0,
             removed: 0,
+            preview_digest: String::new(),
         }
     }
 }
@@ -49,6 +58,17 @@ pub(super) fn status(
         &[&text_param(key)],
     )?
     else {
+        if repo.is_none() {
+            let config = apps_config::stored_config(db, key)?;
+            if !config.apps.is_empty() || !config.env.is_empty() {
+                let root = checkout::definition(directory).0.unwrap_or(directory);
+                let heads = heads(db, &keyed_id(key))?;
+                result.preview_digest =
+                    moves::preview(db, root, key, "", heads.first().map_or("", String::as_str))?;
+                result.location = "agentpack".into();
+                result.state = "folded";
+            }
+        }
         return Ok(result);
     };
     let [location, id]: [String; 2] = serde_json::from_str(&row).map_err(|_| UNAVAILABLE)?;
@@ -63,6 +83,28 @@ pub(super) fn status(
         (_, None) => "missing_here",
         _ => "ejected",
     };
+    if let ("agentpack", Some(repo), [head]) = (location.as_str(), repo, result.heads.as_slice()) {
+        match super::library::capture::revision(db, head)
+            .and_then(|revision| super::library::compare_checkout(repo, &revision))
+        {
+            Ok((same, [added, changed, removed])) => {
+                if !same {
+                    result.state = "conflict";
+                }
+                result.added = added;
+                result.changed = changed;
+                result.removed = removed;
+            }
+            Err(_) => result.state = "conflict",
+        }
+    }
+    result.preview_digest = moves::preview(
+        db,
+        checkout::definition(directory).0.unwrap_or(directory),
+        key,
+        &location,
+        result.heads.first().map_or("", String::as_str),
+    )?;
     result.location = location;
     result.agentpack_id = id;
     result.definition_root = Some(repo.map_or(folded, Path::to_owned));
@@ -83,13 +125,24 @@ fn heads(db: &mut Handle, id: &str) -> Result<Vec<String>, Failure> {
     Ok(heads)
 }
 
-pub(crate) fn print_status(home: &Path, workspace: &Path, quiet: bool) -> Result<(), String> {
+pub(crate) fn print_status(
+    home: &Path,
+    workspace: &Path,
+    action: &str,
+    quiet: bool,
+) -> Result<(), String> {
     let workspace = checkout::canonical(workspace).map_err(|err| err.to_string())?;
     let lib = libraries::load_pinned("db")?;
     let mut db = crate::state::bootstrap::open(home, &lib)?;
     let node = mesh::node_id(&mut db).map_err(|err| err.1)?;
     let key = checkout::key(&workspace, &node).unwrap_or_default();
-    let pack = status(&mut db, home, &key, &workspace).map_err(|err| err.1)?;
+    promote::origin(&mut db, home, &workspace, &node, &key).map_err(|err| err.1)?;
+    let pack = if action.is_empty() {
+        status(&mut db, home, &key, &workspace)
+    } else {
+        moves::apply(&mut db, home, &workspace, &node, &key, action, "")
+    }
+    .map_err(|err| err.1)?;
     if !quiet {
         println!(
             "Key: {key}\nLocation: {} ({})\nDefinition root: {}\nCheckouts:",
@@ -106,7 +159,7 @@ pub(crate) fn print_status(home: &Path, workspace: &Path, quiet: bool) -> Result
     Ok(())
 }
 
-fn checkouts(
+pub(super) fn checkouts(
     db: &mut Handle,
     workspace: &Path,
     node: &str,
@@ -191,15 +244,7 @@ impl<'a> InitialInstall<'a> {
                 "this project already has a pack; select its definition before installing".into(),
             );
         }
-        let mut builder = std::fs::DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(&root).map_err(|err| err.to_string())?;
-        #[cfg(unix)]
-        crate::state::bootstrap::ensure_private_home(&root)?;
-        #[cfg(windows)]
-        crate::platform::private_directory(&root)?;
+        private_dir(&root)?;
         if ["agentpack.toml", "pack.lock", ".project-pack"]
             .iter()
             .any(|name| {
@@ -230,13 +275,11 @@ impl<'a> InitialInstall<'a> {
     }
 
     pub(crate) fn publish(mut self) -> Result<(), String> {
-        use super::library::capture::{Input, capture};
-        let id = crate::gateway::projects::snapshot::sha256(
-            format!("agentpack-library-key-v1\0{}", self.key).as_bytes(),
-        );
+        use super::library::capture::{capture, Input};
+
         let input = Input {
             directory: self.workspace.to_string_lossy().into_owned(),
-            agentpack_id: id[..32].into(),
+            agentpack_id: keyed_id(&self.key),
             name: self
                 .workspace
                 .file_name()
@@ -254,12 +297,15 @@ impl<'a> InitialInstall<'a> {
         )
         .map_err(|err| err.1)?;
         self.published = true;
-        for checkout in
-            checkouts(&mut self.db, &self.workspace, &self.node, &self.key).map_err(|err| err.1)?
-        {
-            bind(self.home, &self.root, &checkout)?;
-        }
-        Ok(())
+        bind_project(
+            &mut self.db,
+            self.home,
+            &self.root,
+            &self.workspace,
+            &self.node,
+            &self.key,
+        )
+        .map_err(|err| err.1.into())
     }
 }
 
@@ -271,6 +317,38 @@ impl Drop for InitialInstall<'_> {
             }
         }
     }
+}
+
+pub(super) fn private_dir(root: &Path) -> Result<(), String> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(root).map_err(|err| err.to_string())?;
+    #[cfg(unix)]
+    crate::state::bootstrap::ensure_private_home(root)?;
+    #[cfg(windows)]
+    crate::platform::private_directory(root)?;
+    Ok(())
+}
+
+pub(super) fn keyed_id(key: &str) -> String {
+    snapshot::sha256(format!("agentpack-library-key-v1\0{key}").as_bytes())[..32].into()
+}
+
+pub(super) fn bind_project(
+    db: &mut Handle,
+    home: &Path,
+    root: &Path,
+    workspace: &Path,
+    node: &str,
+    key: &str,
+) -> Result<(), Failure> {
+    for checkout in checkouts(db, workspace, node, key)? {
+        bind(home, root, &checkout)
+            .map_err(|_| (422, "Cannot bind the checkout to the project pack"))?;
+    }
+    Ok(())
 }
 
 fn bind(home: &Path, root: &Path, workspace: &Path) -> Result<(), String> {
@@ -311,6 +389,28 @@ fn bind(home: &Path, root: &Path, workspace: &Path) -> Result<(), String> {
     document["workspace_root"] = toml_edit::value(workspace.to_string_lossy().into_owned());
     document["folder_id"] = toml_edit::value(folder_id);
     lifecycle::publish_private(&path, document.to_string().as_bytes())
+}
+
+pub(crate) fn discover_folded(
+    home: &Path,
+    checkout_root: &Path,
+) -> Result<Option<PathBuf>, String> {
+    let Some(origin) = checkout::origin(checkout_root) else {
+        return Ok(None);
+    };
+    let root = checkout::folded_root(home, &origin);
+    if !root
+        .join("agentpack.toml")
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file())
+    {
+        return Ok(None);
+    }
+    if moves::clean_mirror(&root).map_err(|err| err.1)?.is_none() {
+        return Ok(None);
+    }
+    bind(home, &root, checkout_root)?;
+    Ok(Some(root))
 }
 
 pub(crate) fn path_base<'a>(home: &Path, definition: &'a Path, workspace: &'a Path) -> &'a Path {

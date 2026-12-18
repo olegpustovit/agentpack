@@ -236,40 +236,7 @@ impl<'a> Worker<'a> {
         }
         Ok(())
     }
-    fn agent_secrets(&self) -> Result<BTreeMap<String, String>> {
-        #[derive(Default, Deserialize)]
-        #[serde(default)]
-        struct Secrets {
-            env: BTreeMap<String, String>,
-            masked: Vec<String>,
-        }
-        let network = self.home.join("network");
-        if !network.join("node.json").try_exists()? {
-            return Ok(BTreeMap::new());
-        }
-        let (node, addr) = load_node(&network)?;
-        let mut response = local_client(Duration::from_secs(5))
-            .get(format!(
-                "http://{addr}/api/sessions/{}/agent-env?masked=1",
-                self.endpoint.id
-            ))
-            .header("Authorization", format!("Bearer {}", node.secret))
-            .call()?;
-        if response.status() != 200 {
-            return Err("agent environment refused".into());
-        }
-        let bytes = response
-            .body_mut()
-            .with_config()
-            .limit(1 << 20)
-            .read_to_vec()?;
-        let Secrets { mut env, masked } = serde_json::from_slice(&bytes)?;
-        if !masked.is_empty() {
-            env.insert("AGENTPACK_MASKED_ENV".into(), masked.join(","));
-        }
-        Ok(env)
-    }
-    pub(super) fn env(&self) -> Result<BTreeMap<String, String>> {
+    pub(super) fn env(&self) -> Result<(BTreeMap<String, String>, BTreeSet<String>)> {
         let mut env: BTreeMap<String, String> = match &self.launch.environment {
             None => std::env::vars_os()
                 .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
@@ -295,9 +262,13 @@ impl<'a> Worker<'a> {
                 SESSION.get().unwrap().trace_id.clone(),
             ),
         ]);
+        let mut projected = BTreeSet::new();
         if self.launch.transport != "shell" {
-            match self.agent_secrets() {
-                Ok(vars) => extra.extend(vars),
+            match session_environment(self.home, &self.endpoint.id, false) {
+                Ok(vars) => {
+                    projected.extend(vars.keys().cloned());
+                    extra.extend(vars);
+                }
                 Err(_) => failure("worker.agent_env", 1, ""),
             }
         }
@@ -312,7 +283,7 @@ impl<'a> Worker<'a> {
             "AGENTPACK_SHARED_ENV".into(),
             shared.into_iter().collect::<Vec<_>>().join(","),
         );
-        Ok(env)
+        Ok((env, projected))
     }
     pub fn spawn(&mut self) -> Result<()> {
         self.validate()?;
@@ -326,7 +297,7 @@ impl<'a> Worker<'a> {
         let mut cmd = Command::new(&l.program);
         cmd.current_dir(&l.directory)
             .env_clear()
-            .envs(self.env()?)
+            .envs(self.env()?.0)
             .args(l.arguments.as_deref().unwrap_or_default());
         if !self.agent_id.is_empty() && l.transport != "shell" {
             match field(&l.session, "harness") {

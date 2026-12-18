@@ -2,10 +2,10 @@ use super::lifecycle::{load_node, local_client, private_network, publish_private
 use crate::state::obs::{self, Event};
 use crate::{
     libraries::{self, Handle},
-    state::{self, bound_rows, execute, integer, take_integer, text_param, DB_EXEC, DB_PREPARE},
+    state::{self, DB_EXEC, DB_PREPARE, bound_rows, execute, integer, take_integer, text_param},
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     ffi::OsStr,
     fs,
@@ -13,8 +13,8 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, ExitCode},
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc, Condvar, Mutex,
+        atomic::{AtomicBool, Ordering},
     },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -34,7 +34,7 @@ pub(super) mod os;
 mod output;
 pub(super) mod socket;
 mod terminal;
-use output::{Output, CHUNK};
+use output::{CHUNK, Output};
 
 type Result<T, E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
@@ -75,6 +75,56 @@ fn failure(name: &'static str, status: i64, parent: &str) {
     if obs::spool::write(&home, event).is_err() {
         eprintln!("worker diagnostic could not be saved");
     }
+}
+
+fn session_environment(
+    home: &Path,
+    id: &str,
+    git_only: bool,
+) -> Result<std::collections::BTreeMap<String, String>> {
+    use std::collections::BTreeMap;
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct Secrets {
+        env: BTreeMap<String, String>,
+        masked: Vec<String>,
+    }
+    let network = home.join("network");
+    if !network.join("node.json").try_exists()? {
+        return Ok(BTreeMap::new());
+    }
+    let (node, addr) = load_node(&network)?;
+    let query = if git_only {
+        "git=1&masked=1"
+    } else {
+        "masked=1"
+    };
+    let mut response = local_client(Duration::from_secs(5))
+        .get(format!("http://{addr}/api/sessions/{id}/agent-env?{query}"))
+        .header("Authorization", format!("Bearer {}", node.secret))
+        .call()?;
+    if response.status() != 200 {
+        return Err("agent environment refused".into());
+    }
+    if git_only
+        && response
+            .headers()
+            .get("X-Agentpack-Agent-Env")
+            .and_then(|v| v.to_str().ok())
+            != Some("git")
+    {
+        return Ok(BTreeMap::new());
+    }
+    let bytes = response
+        .body_mut()
+        .with_config()
+        .limit(1 << 20)
+        .read_to_vec()?;
+    let Secrets { mut env, masked } = serde_json::from_slice(&bytes)?;
+    if !masked.is_empty() {
+        env.insert("AGENTPACK_MASKED_ENV".into(), masked.join(","));
+    }
+    Ok(env)
 }
 
 fn token() -> Result<String> {

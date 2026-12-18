@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -30,6 +31,7 @@ func TestRustGatewayEntrypointGoParity(t *testing.T) {
 		t.Skip("set AGENTPACK_RUST_DB to the real DB dylib")
 	}
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	t.Setenv("AGENTPACK_TEST_ALLOW_DETACHED_GATEWAY", "1")
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
 	t.Setenv("AGENTPACK_VAULT_PROVISION_FILE", "")
 	t.Setenv("AGENTPACK_STAGE_VAULT_READINESS", "")
@@ -103,6 +105,7 @@ printf '%s|%s\n' "$1" "${ENTRYPOINT_FIXTURE_SECRET:+inherited}" > "$ENTRYPOINT_B
 				t.Fatal(err)
 			}
 			t.Cleanup(func() {
+				defer reapEntrypointGateways(t, impl.executable)
 				if _, err := network.LoadNode(home); err == nil {
 					ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 					defer cancel()
@@ -254,5 +257,39 @@ printf '%s|%s\n' "$1" "${ENTRYPOINT_FIXTURE_SECRET:+inherited}" > "$ENTRYPOINT_B
 				t.Fatalf("claimed status after gateway restart: %v %q", err, out)
 			}
 		})
+	}
+}
+
+func reapEntrypointGateways(t *testing.T, executable string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	for {
+		out, err := exec.CommandContext(ctx, "/bin/ps", "-axww", "-o", "pid=,pgid=,stat=,command=").Output()
+		if err != nil {
+			t.Errorf("check detached gateway processes: %v", err)
+			return
+		}
+		found := false
+		for _, line := range strings.Split(string(out), "\n") {
+			prefix, _, match := strings.Cut(line, executable+" gateway ")
+			fields := strings.Fields(prefix)
+			if !match || len(fields) != 3 || strings.HasPrefix(fields[2], "Z") {
+				continue
+			}
+			pid, err := strconv.Atoi(fields[0])
+			if err != nil || pid <= 1 || fields[0] != fields[1] {
+				t.Errorf("invalid detached gateway process group: %s", prefix)
+				continue
+			}
+			found = true
+			if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+				t.Errorf("stop detached gateway group %d: %v", pid, err)
+			}
+		}
+		if !found {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
