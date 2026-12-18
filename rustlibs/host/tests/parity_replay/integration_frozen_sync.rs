@@ -827,3 +827,140 @@ fn recorded_integration_frozen_sync_claude_strip() {
 fn recorded_integration_frozen_sync_claude_keep() {
     claude_bundle("keep_attribution");
 }
+
+#[test]
+fn recorded_integration_staging_orphans() {
+    use std::{collections::BTreeMap, os::unix::fs::symlink};
+
+    const RECORDING: &str = "TestRustStagingOrphansGoParity";
+    const MARKER: &str = ".agentpack-project";
+    let replay = Replay::new();
+    for library in [
+        "pm", "harness_claude", "harness_codex", "harness_cursor", "harness_opencode",
+        "harness_agy", "harness_grok", "harness_omp",
+    ] {
+        if pin_home(&replay.home, library).is_none() {
+            return;
+        }
+    }
+    let short = tempfile::Builder::new()
+        .prefix("")
+        .rand_bytes(1)
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = short.path().canonicalize().unwrap();
+    let project = root.join("live");
+    private_dir(&project);
+    for (name, data) in recording::<(String, String)>(RECORDING, "definition.json") {
+        fs::write(project.join(name), data).unwrap();
+    }
+    let temporary = root.join("tmp");
+    let homes = root.join("ap-c");
+    let gone = root.join("deleted");
+    let create = |parent: &Path, name: &str, marker: Option<&Path>| {
+        let path = parent.join(name);
+        fs::create_dir_all(path.join("modes")).unwrap();
+        if let Some(marker) = marker {
+            fs::write(path.join(MARKER), format!("{}\n", marker.display())).unwrap();
+        }
+        path
+    };
+    let samples = [
+        (
+            "missing_stage",
+            create(&temporary, "agentpack-0000000000000001", Some(&gone)),
+        ),
+        (
+            "missing_codex",
+            create(&homes, "0000000000000001", Some(&gone)),
+        ),
+        (
+            "live",
+            create(&temporary, "agentpack-0000000000000002", Some(&project)),
+        ),
+        (
+            "unmarked",
+            create(&temporary, "agentpack-0000000000000003", None),
+        ),
+        (
+            "relative",
+            create(
+                &temporary,
+                "agentpack-0000000000000004",
+                Some(Path::new("deleted")),
+            ),
+        ),
+        ("unrelated", create(&temporary, "unrelated", Some(&gone))),
+        (
+            "leased_stage",
+            create(&temporary, "agentpack-0000000000000005", Some(&gone)),
+        ),
+        (
+            "leased_codex",
+            create(&homes, "0000000000000005", Some(&gone)),
+        ),
+    ];
+    let leases: Vec<_> = samples
+        .iter()
+        .filter(|(name, _)| name.starts_with("leased_"))
+        .map(|(_, path)| {
+            let lock = File::create(path.join("modes/generation.lease")).unwrap();
+            lock.lock_shared().unwrap();
+            lock
+        })
+        .collect();
+    let hash: String = Sha256::digest(project.as_os_str().as_encoded_bytes())[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let stage = root.join("projects").join(&hash);
+    let codex = homes.join(hash);
+    private_dir(&codex);
+    let user = root.join("user");
+    private_dir(&user);
+    let protected = user.join("Documents/deleted");
+    let alias = user.join("alias");
+    symlink(&protected, &alias).unwrap();
+    let private = create(&temporary, "agentpack-0000000000000006", Some(&alias));
+    let copied_auth = create(&homes, "0000000000000007", Some(&gone));
+    fs::create_dir(copied_auth.join("modes/g-1")).unwrap();
+    fs::write(copied_auth.join("modes/g-1/auth.json"), b"fixture only").unwrap();
+    let observe = || {
+        let mut result: BTreeMap<_, _> = samples
+            .iter()
+            .map(|(name, path)| (name.to_string(), path.exists()))
+            .collect();
+        let marker = format!("{}\n", project.display());
+        for (name, path) in [("stage_marked", &stage), ("codex_marked", &codex)] {
+            result.insert(
+                name.to_string(),
+                fs::read_to_string(path.join(MARKER)).is_ok_and(|data| data == marker),
+            );
+        }
+        result
+    };
+    let sync = || {
+        let output = replay
+            .command()
+            .env("HOME", &user)
+            .env("TMPDIR", &temporary)
+            .env("AGENTPACK_TEST_HOME", &root)
+            .env("AGENTPACK_STAGING_ROOT", &root)
+            .current_dir(&project)
+            .arg("sync")
+            .output()
+            .unwrap();
+        check(&output, 0, "");
+    };
+    sync();
+    let first = observe();
+    drop(leases);
+    sync();
+    assert_eq!(
+        vec![first, observe()],
+        recording::<BTreeMap<String, bool>>(RECORDING, "sweep.json")
+    );
+    assert_eq!(private.exists(), cfg!(target_os = "macos"));
+    assert!(copied_auth.join("modes/g-1/auth.json").is_file());
+    replay.check_budget(RECORDING);
+}

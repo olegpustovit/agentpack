@@ -239,7 +239,7 @@ fn binding(pointer: &Path) -> PathBuf {
     pointer.with_extension("stage")
 }
 
-fn generation_name(root: &Path) -> bool {
+pub(crate) fn generation_name(root: &Path) -> bool {
     root.file_name()
         .and_then(|name| name.to_str())
         .and_then(|name| name.strip_prefix("g-"))
@@ -248,13 +248,17 @@ fn generation_name(root: &Path) -> bool {
         })
 }
 
-fn homes(project: &Path, mode: &str) -> Result<PathBuf, String> {
+pub(crate) fn can_retire_orphan(root: &Path, state: &Path) -> Result<bool, String> {
+    Ok(super::credentials::orphan_store_is_durable(root, state)? && can_retire_codex(root))
+}
+
+pub(crate) fn homes_base() -> Result<PathBuf, String> {
     let candidate = env::var_os("AGENTPACK_STAGING_ROOT")
         .filter(|root| !root.is_empty())
         .map(PathBuf::from)
         .and_then(|root| root.canonicalize().ok())
         .map(|root| root.join("ap-c"));
-    let base = match candidate {
+    Ok(match candidate {
         Some(base)
             if base.as_os_str().len() + 1 + 16 + 1 + 10 + 1 + 12 + SOCKET.len() < MAX_SOCKET =>
         {
@@ -265,7 +269,11 @@ fn homes(project: &Path, mode: &str) -> Result<PathBuf, String> {
             .or_else(|_| env::temp_dir().canonicalize())
             .map_err(|error| format!("resolve Codex short home parent: {error}"))?
             .join("ap-c"),
-    };
+    })
+}
+
+fn homes(project: &Path, mode: &str) -> Result<PathBuf, String> {
+    let base = homes_base()?;
     if !base.exists() {
         match fs::create_dir(&base) {
             Ok(()) => (),

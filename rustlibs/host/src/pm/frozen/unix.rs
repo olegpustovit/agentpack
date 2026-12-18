@@ -3,6 +3,7 @@ use crate::launch::registry::{by_target, HARNESSES};
 mod authored;
 mod claude;
 mod generation;
+mod leftovers;
 mod hooks;
 pub(crate) use generation::lease_published;
 #[cfg(target_os = "linux")]

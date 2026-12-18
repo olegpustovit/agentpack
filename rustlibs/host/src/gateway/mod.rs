@@ -27,7 +27,7 @@ pub(crate) mod service;
 #[path = "scheduler.rs"]
 pub(crate) mod service;
 mod service_process;
-mod sessions;
+pub(crate) mod sessions;
 #[path = "../worker/mod.rs"]
 pub(crate) mod worker;
 mod worker_conversation;

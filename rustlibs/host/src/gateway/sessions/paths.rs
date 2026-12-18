@@ -66,7 +66,7 @@ fn clean_parts(path: &str, sep: char) -> String {
 }
 
 // paths.RequiresUserAccess: whether an unsolicited read could trigger macOS privacy consent.
-pub(in crate::gateway) fn requires_user_access(path: &Path) -> bool {
+pub(crate) fn requires_user_access(path: &Path) -> bool {
     if !cfg!(target_os = "macos") || !path.is_absolute() {
         return false;
     }
