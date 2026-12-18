@@ -57,7 +57,7 @@ row; WP15 decides which of them ship.
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | commands | 209 | 154 | 52 | 0 | 3 |
-| routes | 238 | 223 | 14 | 0 | 1 |
+| routes | 238 | 224 | 13 | 0 | 1 |
 | side-routes | 47 | 47 | 0 | 0 | 0 |
 | tasks | 63 | 59 | 4 | 0 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
@@ -887,7 +887,7 @@ recorded and has a replay.
 | `POST /api/projects/apps/{name}/start` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/projects/apps/{name}/start`; `rustlibs/host/src/gateway/projects/apps/worker.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity`; `integration/rust_host_project_apps_test.go#TestRustProjectAppWorkersGoParity` | — |
 | `POST /api/projects/apps/{name}/stop` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/projects/apps/{name}/stop`; `rustlibs/host/src/gateway/projects/apps/worker.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity`; `integration/rust_host_project_apps_test.go#TestRustProjectAppWorkersGoParity` | — |
 | `POST /api/projects/artifacts/extract` | done | `rustlibs/host/src/gateway/projects/artifacts/moves.rs#fn extract` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | WP12 |
-| `POST /api/projects/artifacts/put-back` | partial | `rustlibs/host/src/gateway/projects/artifacts/moves.rs#fn put_back` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | WP12 |
+| `POST /api/projects/artifacts/put-back` | done | `rustlibs/host/src/gateway/projects/artifacts/moves.rs#fn put_back` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | WP12 |
 | `POST /api/projects/pack` | done | `rustlibs/host/src/gateway/projects/pack/moves.rs#fn serve` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity`; `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
 | `POST /api/push/subscription` | done | `rustlibs/host/src/gateway/push.rs#fn subscribe` | `integration/rust_host_usage_push_test.go#TestRustPushGoParity`; `rustlibs/host/tests/parity_replay/integration_push.rs#fn recorded_integration_push` | — |
 | `POST /api/push/test` | done | `rustlibs/host/src/gateway/push.rs#fn test` | `integration/rust_host_usage_push_test.go#TestRustPushGoParity`; `rustlibs/host/tests/parity_replay/integration_push.rs#fn recorded_integration_push` | — |
