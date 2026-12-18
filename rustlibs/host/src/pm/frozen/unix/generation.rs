@@ -1,4 +1,4 @@
-use super::{io_error, libraries, publication, rejected, unsupported, Error};
+use super::{io_error, leftovers, libraries, publication, rejected, unsupported, Error};
 use crate::launch::files::LockedFile;
 use rustix::fs::{openat, Mode, OFlags, CWD};
 use sha2::{Digest, Sha256};
@@ -133,7 +133,7 @@ impl Builder {
         lease_recorded(&self.modes, &self.component, root, self.owner)
     }
 
-    pub(super) fn reclaim_obsolete(&self, command: &str, wait: Duration) {
+    pub(super) fn tidy(&self, command: &str, wait: Duration, published: bool) {
         let command = std::ffi::OsString::from(command);
         let background_command = command.clone();
         let modes = self.modes.clone();
@@ -150,7 +150,8 @@ impl Builder {
         let result = std::thread::Builder::new()
             .name("launch-staging-cleanup".into())
             .spawn(move || {
-                if reclaim(&modes, &state, &home, owner, &component).is_err() {
+                let failed = published && reclaim(&modes, &state, &home, owner, &component).is_err();
+                if leftovers::sweep(&home, owner, wait.is_zero()).is_err() || failed {
                     crate::state::obs::command_failure(&[background_command]);
                 }
                 if let Some(completed) = completed {

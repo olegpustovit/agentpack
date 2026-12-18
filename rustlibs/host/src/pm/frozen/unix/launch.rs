@@ -484,7 +484,8 @@ fn prepare_target<T>(
         }
     };
     let (root, lease) = reservation.into_lease();
-    builder.reclaim_obsolete(target, std::time::Duration::ZERO);
+    super::leftovers::mark(project, &builder, target);
+    builder.tidy(target, std::time::Duration::ZERO, true);
     Ok(Prepared {
         root,
         warm: false,

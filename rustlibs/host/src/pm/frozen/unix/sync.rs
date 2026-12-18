@@ -140,6 +140,7 @@ pub(in crate::pm::frozen) fn synchronize(
                 if inputs_unchanged()?
                     && recorded == synced_record(&context, &materialization(&current.generation)?, options.strict_external)?
                 {
+                    builder.tidy("sync", std::time::Duration::from_millis(200), false);
                     return Ok((skills, plugins));
                 }
                 return Err(rejected("project definition or cache changed during staging verification"));
@@ -213,7 +214,8 @@ pub(in crate::pm::frozen) fn synchronize(
         }
         eprintln!("warning: {} staged file(s) changed since the last sync and were replaced from the verified cache: {}", changes.len(), shown.join("; "));
     }
-    builder.reclaim_obsolete("sync", std::time::Duration::from_millis(200));
+    super::leftovers::mark(definition, &builder, "sync");
+    builder.tidy("sync", std::time::Duration::from_millis(200), true);
     Ok((skills, plugins))
 }
 

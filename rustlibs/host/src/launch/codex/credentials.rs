@@ -14,6 +14,22 @@ const CREDENTIALS: &str = ".credentials.json";
 const BASELINE: &str = ".agentpack-mcp-credentials-baseline.json";
 const OAUTH_LOCKS: &str = "mcp-oauth-locks";
 
+pub(super) fn orphan_store_is_durable(root: &Path, state: &Path) -> Result<bool, String> {
+    // A native CLI can replace its auth link with a new token. Leave that copy for recovery.
+    match root.join("auth.json").symlink_metadata() {
+        Ok(info) if info.is_symlink() => (),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+        Ok(_) => return Ok(false),
+        Err(error) => return Err(error.to_string()),
+    }
+    let staged = read_regular(&root.join(CREDENTIALS))?;
+    if staged == read_regular(&root.join(BASELINE))? {
+        return Ok(true);
+    }
+    let durable = state.join("codex-mcp-oauth").join(CREDENTIALS);
+    Ok(staged.is_some() && staged == read_regular(&durable)?)
+}
+
 #[derive(Clone)]
 pub(super) struct Credentials {
     native: PathBuf,

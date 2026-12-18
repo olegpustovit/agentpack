@@ -62,7 +62,7 @@ row; WP15 decides which of them ship.
 | tasks | 63 | 63 | 0 | 0 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
 | harness | 83 | 79 | 4 | 0 | 0 |
-| packages | 45 | 35 | 6 | 0 | 4 |
+| packages | 45 | 36 | 5 | 0 | 4 |
 <!-- /inventory:summary -->
 
 ## Work packages
@@ -1424,7 +1424,7 @@ recorded and has a replay.
 | `internal/resolve` | done | `rustlibs/host/src/cli/definition/package.rs#fn resolve` | `integration/rust_host_marketplace_test.go#resolve_graph`; `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `internal/session` | done | `rustlibs/host/src/gateway/saved_sessions.rs` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity`; `integration/rust_host_sessions_test.go#TestRustSessionLifecycleGoParity`; `integration/rust_host_start_test.go#TestRustSessionStartGoParity` | — |
 | `internal/sqlite` | drop | `rustlibs/host/src/state.rs` | `integration/rust_host_state_test.go#TestRustStateSelfcheckGoParity` | WP15 |
-| `internal/staging` | partial | `rustlibs/pm/src/staging.rs`; `rustlibs/host/src/pm/frozen/unix.rs` | `integration/rust_host_frozen_sync_unix_test.go#TestRustFrozenSyncGoParity`; `rustlibs/host/tests/parity_replay/integration_frozen_sync.rs`; `integration/rust_stage_inventory_unix_test.go#TestRustStageInventoryGoParity` | WP04 |
+| `internal/staging` | done | `rustlibs/pm/src/staging.rs`; `rustlibs/host/src/pm/frozen/unix.rs`; `rustlibs/host/src/pm/frozen/unix/leftovers.rs#fn sweep_parent` | `integration/rust_host_frozen_sync_unix_test.go#TestRustFrozenSyncGoParity`; `integration/rust_stage_inventory_unix_test.go#TestRustStageInventoryGoParity`; `integration/rust_host_frozen_sync_unix_test.go#TestRustStagingOrphansGoParity`; `rustlibs/host/tests/parity_replay/integration_frozen_sync.rs#recorded_integration_staging_orphans` | WP04 |
 | `internal/state` | done | `rustlibs/host/src/gateway/replication/migrations.rs#fn upgrade`; `rustlibs/host/src/gateway/replication/apply.rs`; `rustlibs/host/src/state.rs`; `rustlibs/host/src/state/bootstrap.rs` | `integration/rust_host_replication_test.go#TestRustStateUpgradeGoParity`; `integration/rust_host_bootstrap_test.go#TestRustFreshBootstrapGoParity`; `integration/rust_host_state_test.go#TestRustStateInspectionGoParity` | WP10 |
 | `internal/state/statetest` | drop | `rustlibs/host/tests/parity_replay.rs` | `integration/rust_host_state_test.go#TestRustStateCutoverStatusGoParity` | WP15 |
 | `internal/sync` | partial | `rustlibs/host/src/pm/frozen/unix.rs` | `integration/rust_host_frozen_sync_unix_test.go#TestRustFrozenSyncGoParity`; `rustlibs/host/tests/parity_replay/integration_frozen_sync.rs` | WP04 |

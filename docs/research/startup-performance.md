@@ -1803,3 +1803,24 @@ Go-recorded samples in milliseconds were 29.197, 28.438, 29.050, 31.174 and
 138.916 before, and 29.331, 29.884, 37.114, 31.953 and 31.294 after. These are
 end-to-end HTTP and adapter startup timings. The private writer runs only from
 `ap pm stage-launch-state`.
+
+## Orphan staging cleanup launch smoke (2026-12-18)
+
+Five alternating pairs on the Apple M1 host compare the debug host at
+`41905ba6` with the orphan cleanup change. Both use the same pinned PM and
+Codex libraries, isolated agent homes, a short private staging root under
+`/tmp`, and a `CODEX_PATH` executable that exits immediately. Run
+`ap-host --debug codex` in a fresh directory with an empty dependency
+manifest and a v2 lock, then run it again in the same directory. Check
+`fast-sync=false` on the first invocation and `fast-sync=true` on the second.
+These are end-to-end CLI timings in milliseconds, including process startup and
+exit. The Linux ARM64 setup benchmark measures only setup.
+
+| Launch | Before median (range) | After median (range) |
+| --- | ---: | ---: |
+| Fresh project | 154.95 (134.68–168.03) | 167.32 (150.71–176.90) |
+| Verified warm | 96.32 (82.90–99.12) | 96.01 (92.14–99.39) |
+
+A fresh build records up to two project markers before starting the background
+sweep. Warm launches return through the existing verified fast path before
+reaching either operation.

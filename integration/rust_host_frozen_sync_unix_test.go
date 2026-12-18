@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	githubsource "github.com/olegpustovit/agentpack/internal/github"
 	"github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/harness/claude"
+	"github.com/olegpustovit/agentpack/internal/harness/codex"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/manifest"
 	"github.com/olegpustovit/agentpack/internal/mode"
@@ -828,4 +830,166 @@ func installFrozenHost(t *testing.T, host, library string) string {
 		t.Fatal(err)
 	}
 	return binary
+}
+
+func TestRustStagingOrphansGoParity(t *testing.T) {
+	isolateRustLaunchFixture(t)
+	host := rustHost(t)
+	library := os.Getenv("AGENTPACK_RUST_PM")
+	if library == "" {
+		t.Skip("set AGENTPACK_RUST_PM to the candidate PM dylib")
+	}
+	t.Setenv("AGENTPACK_LIB_PM", library)
+	t.Setenv("OPENCODE_PATH", filepath.Join(t.TempDir(), "unavailable-opencode"))
+	rust := installFrozenHost(t, host, library)
+	for _, target := range []string{"claude", "codex", "cursor", "opencode", "agy", "grok", "omp"} {
+		variable := "AGENTPACK_RUST_" + strings.ToUpper(target)
+		library := os.Getenv(variable)
+		if library == "" {
+			t.Skipf("set %s to the candidate harness library", variable)
+		}
+		appendLaunchLibrary(t, rust, "harness_"+target, library)
+	}
+	goHost := CompiledGoCLI(t)
+	run := func(t *testing.T, binary string) []map[string]bool {
+		t.Helper()
+		// Darwin needs a one-character /tmp leaf for the Codex control socket.
+		var root string
+		for _, name := range "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ" {
+			candidate := filepath.Join("/tmp", string(name))
+			if err := os.Mkdir(candidate, 0700); err == nil {
+				t.Cleanup(func() { _ = os.RemoveAll(candidate) })
+				var err error
+				root, err = filepath.EvalSymlinks(candidate)
+				if err != nil {
+					t.Fatal(err)
+				}
+				break
+			} else if !os.IsExist(err) {
+				t.Fatal(err)
+			}
+		}
+		if root == "" {
+			t.Fatal("could not reserve a short temporary directory")
+		}
+		t.Setenv("AGENTPACK_STAGING_ROOT", root)
+		t.Setenv("AGENTPACK_TEST_HOME", root)
+		t.Setenv("AGENTPACK_HOME", t.TempDir())
+		t.Setenv("TMPDIR", filepath.Join(root, "tmp"))
+		project := filepath.Join(root, "live")
+		if err := os.Mkdir(project, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := manifest.WriteStub(project, "fixture", "1.0.0"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := lockfile.EmptyForProject(project).SaveBytes(project); err != nil {
+			t.Fatal(err)
+		}
+		gone := filepath.Join(root, "deleted")
+		temporary, homes := os.TempDir(), codex.HomesBase()
+		if homes != filepath.Join(root, "ap-c") {
+			t.Fatalf("Codex homes must be inside the fixture, got %s", homes)
+		}
+		makeDirectory := func(parent, name, project string) string {
+			t.Helper()
+			path := filepath.Join(parent, name)
+			if err := os.MkdirAll(filepath.Join(path, "modes"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if project != "" {
+				if err := os.WriteFile(filepath.Join(path, ".agentpack-project"), []byte(project+"\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return path
+		}
+		samples := map[string]string{
+			"missing_stage": makeDirectory(temporary, "agentpack-0000000000000001", gone),
+			"missing_codex": makeDirectory(homes, "0000000000000001", gone),
+			"live":          makeDirectory(temporary, "agentpack-0000000000000002", project),
+			"unmarked":      makeDirectory(temporary, "agentpack-0000000000000003", ""),
+			"relative":      makeDirectory(temporary, "agentpack-0000000000000004", "deleted"),
+			"unrelated":     makeDirectory(temporary, "unrelated", gone),
+			"leased_stage":  makeDirectory(temporary, "agentpack-0000000000000005", gone),
+			"leased_codex":  makeDirectory(homes, "0000000000000005", gone),
+		}
+		var leases []*flock.Flock
+		for _, name := range []string{"leased_stage", "leased_codex"} {
+			lease := flock.New(filepath.Join(samples[name], "modes", "generation.lease"))
+			if err := lease.RLock(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = lease.Unlock() })
+			leases = append(leases, lease)
+		}
+		stage, _, err := paths.StagingProjectDir(project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		codexHome, err := codex.ProjectHomes(project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Stage and Codex project markers are independent of their mode generations.
+		if err := os.Mkdir(codexHome, 0700); err != nil {
+			t.Fatal(err)
+		}
+		observe := func() map[string]bool {
+			result := make(map[string]bool)
+			for label, path := range samples {
+				if _, err := os.Stat(path); err != nil && !os.IsNotExist(err) {
+					t.Fatal(err)
+				} else {
+					result[label] = err == nil
+				}
+			}
+			for label, path := range map[string]string{"stage_marked": stage, "codex_marked": codexHome} {
+				data, err := os.ReadFile(filepath.Join(path, ".agentpack-project"))
+				result[label] = err == nil && string(data) == project+"\n"
+			}
+			return result
+		}
+		sync := func() {
+			t.Helper()
+			command := exec.CommandContext(t.Context(), binary, "sync")
+			command.Dir = project
+			if output, err := command.CombinedOutput(); err != nil {
+				t.Fatalf("sync: %v\n%s", err, output)
+			}
+		}
+		sync()
+		first := observe()
+		for _, lease := range leases {
+			if err := lease.Unlock(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sync()
+		if binary == goHost {
+			var inputs [][2]string
+			for _, name := range []string{"agentpack.toml", "pack.lock"} {
+				data, err := os.ReadFile(filepath.Join(project, name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				inputs = append(inputs, [2]string{name, string(data)})
+			}
+			recordGoParity(t, "definition.json", inputs)
+		}
+		return []map[string]bool{first, observe()}
+	}
+	want := run(t, goHost)
+	for name, keep := range want[0] {
+		if keep == strings.HasPrefix(name, "missing_") {
+			t.Fatalf("Go stage %s exists/marked = %v", name, keep)
+		}
+	}
+	if want[1]["leased_stage"] || want[1]["leased_codex"] {
+		t.Fatalf("Go kept released leases: %v", want[1])
+	}
+	recordGoParity(t, "sweep.json", want)
+	if got := run(t, rust); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Rust sweep = %v, Go = %v", got, want)
+	}
 }

@@ -1,0 +1,10 @@
+[
+  [
+    "agentpack.toml",
+    "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.0.0\"\n\n[dependencies]\n# \"github.com/owner/repo/path\" = {}\n"
+  ],
+  [
+    "pack.lock",
+    "lockfile_version = 2\n\n[meta]\nname = 'live'\nversion = '0.0.1'\n"
+  ]
+]
