@@ -193,6 +193,7 @@ pub unsafe extern "C" fn ap_pm_call(
         | OP_PM_GIT_TAGS => (1, 1),
         OP_PM_STAGED_MANIFEST
             if cfg!(any(
+                windows,
                 target_os = "macos",
                 all(
                     target_os = "linux",
@@ -204,6 +205,7 @@ pub unsafe extern "C" fn ap_pm_call(
         }
         OP_PM_STAGE_SEED
             if cfg!(any(
+                windows,
                 target_os = "macos",
                 all(
                     target_os = "linux",
