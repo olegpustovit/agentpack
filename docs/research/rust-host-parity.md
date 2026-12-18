@@ -59,7 +59,7 @@ row; WP15 decides which of them ship.
 | commands | 209 | 151 | 55 | 3 | 0 |
 | routes | 238 | 196 | 41 | 0 | 1 |
 | side-routes | 47 | 46 | 1 | 0 | 0 |
-| tasks | 63 | 55 | 8 | 0 | 0 |
+| tasks | 63 | 56 | 7 | 0 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
 | harness | 83 | 37 | 33 | 13 | 0 |
 | packages | 45 | 10 | 28 | 3 | 4 |
@@ -879,7 +879,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `gateway.events.nodes` | done | `rustlibs/host/src/gateway/events/peers.rs#fn poll` | `internal/gateway/rust_events_parity_test.go#TestRustEventRelayGoParity` | — |
 | `gateway.events.peer` | done | `rustlibs/host/src/gateway/events/peers.rs#fn relay` | `internal/gateway/rust_events_parity_test.go#TestRustEventRelayGoParity` | — |
 | `gateway.folders` | done | `rustlibs/host/src/gateway/sessions/folders.rs#gateway.folders` | `integration/rust_host_sessions_test.go#TestRustSessionLifecycleGoParity` | — |
-| `gateway.follow_conversation` | partial | `rustlibs/host/src/gateway/sessions/follow.rs#fn start` | `integration/rust_host_events_test.go#TestRustEventsGoParity` | WP07 |
+| `gateway.follow_conversation` | done | `rustlibs/host/src/gateway/sessions/follow.rs#fn start` | `integration/rust_host_events_test.go#TestRustEventsGoParity` | — |
 | `gateway.github_login` | done | `rustlibs/host/src/gateway/credentials/git_identities.rs#serve_start_github_login` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `gateway.limits_after_turn` | done | `rustlibs/host/src/gateway/usage_limits.rs#fn after_turns` | `integration/rust_host_usage_push_test.go#TestRustLimitsGoParity`; `rustlibs/host/src/gateway/usage_limits.rs#limits_after_turn_keeps_changes_during_the_probe_gate` | — |
 | `gateway.limits_refresh` | done | `rustlibs/host/src/gateway/usage_limits.rs#fn collect` | `integration/rust_host_usage_push_test.go#TestRustLimitsGoParity` | — |
