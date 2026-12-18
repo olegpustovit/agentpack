@@ -5,18 +5,22 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/ed25519"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
 	"io"
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/cgi"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -25,6 +29,8 @@ import (
 	"testing"
 	"time"
 
+	gitclient "github.com/go-git/go-git/v5/plumbing/transport/client"
+	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
 	"github.com/olegpustovit/agentpack/internal/github"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	packSync "github.com/olegpustovit/agentpack/internal/sync"
@@ -32,6 +38,7 @@ import (
 
 func testRustMarketplaceAddAll(t *testing.T, root string, run func(*testing.T, []string) (int, string, string)) {
 	t.Helper()
+	gitHandler, gitTag := marketplaceGit(t)
 	good, bad := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	files := map[string]string{
 		"one/.claude-plugin/plugin.json": "{\"name\":\"one\",\"version\":\"1.0.0\"}",
@@ -54,8 +61,13 @@ func testRustMarketplaceAddAll(t *testing.T, root string, run func(*testing.T, [
 	archives[privateArchive] = archives["/acme/market/tar.gz/"+good]
 	retryArchive := "/acme/retry/tar.gz/" + good
 	archives[retryArchive] = archives[privateArchive]
-	var refQueries, tagQueries, privateQueries, retryQueries atomic.Int32
+	var refQueries, tagQueries, privateQueries, retryQueries, gitQueries atomic.Int32
 	backend, transport := marketplaceUpstream(t, root, func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == "github.com" && strings.HasPrefix(r.URL.Path, "/acme/fallback.git/") && gitHandler != nil {
+			gitQueries.Add(1)
+			gitHandler.ServeHTTP(w, r)
+			return
+		}
 		if r.Method != http.MethodGet {
 			http.Error(w, "unexpected fixture request", http.StatusBadGateway)
 			return
@@ -89,6 +101,10 @@ func testRustMarketplaceAddAll(t *testing.T, root string, run func(*testing.T, [
 			_, _ = w.Write(archives[r.URL.Path])
 			return
 		}
+		if r.Host == "codeload.github.com" && strings.HasPrefix(r.URL.Path, "/acme/fallback/tar.gz/") {
+			http.Error(w, "archive unavailable", http.StatusNotFound)
+			return
+		}
 		switch r.URL.Path {
 		case "/repos/acme/market/commits/from-go", "/repos/acme/market/commits/from-rust":
 			refQueries.Add(1)
@@ -102,7 +118,7 @@ func testRustMarketplaceAddAll(t *testing.T, root string, run func(*testing.T, [
 	})
 	// The Rust CLI uses production GitHub URLs and trusts only the fixture certificate.
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodConnect || r.Host != "codeload.github.com:443" && r.Host != "api.github.com:443" {
+		if r.Method != http.MethodConnect || r.Host != "codeload.github.com:443" && r.Host != "api.github.com:443" && r.Host != "github.com:443" {
 			http.Error(w, "unexpected fixture request", http.StatusBadGateway)
 			return
 		}
@@ -132,6 +148,7 @@ func testRustMarketplaceAddAll(t *testing.T, root string, run func(*testing.T, [
 	}))
 	t.Cleanup(proxy.Close)
 	t.Setenv("ALL_PROXY", proxy.URL)
+	t.Setenv("HTTPS_PROXY", proxy.URL)
 	t.Setenv("PATH", t.TempDir())
 	for _, key := range []string{"NO_PROXY", "no_proxy", "SSL_CERT_DIR"} {
 		t.Setenv(key, "")
@@ -373,6 +390,96 @@ func testRustMarketplaceAddAll(t *testing.T, root string, run func(*testing.T, [
 			}
 		})
 	}
+	t.Run("git_archive_fallback", func(t *testing.T) {
+		if gitHandler == nil {
+			t.Skip("requires Git to build the fixture repository")
+		}
+		client := &http.Client{Transport: transport}
+		previous := gitclient.Protocols["https"]
+		gitclient.InstallProtocol("https", githttp.NewClient(client))
+		t.Cleanup(func() { gitclient.InstallProtocol("https", previous) })
+		var want []byte
+		for _, host := range []string{"go", "rust"} {
+			setParityAgentpackHome(t, root, "git-archive-"+host)
+			dir := filepath.Join(root, "git-fallback-"+host)
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "agentpack.toml"), []byte("name = 'git fallback'\n[dependencies]\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			spec := "acme/fallback@" + gitTag
+			if host == "go" {
+				service := packSync.Service{Client: client}
+				if _, err := service.Add(t.Context(), dir, spec); err != nil {
+					t.Fatal(err)
+				}
+			} else if code, out, stderr := run(t, []string{"--definition-root", dir, "--quiet", "add", spec}); code != 0 || out != "" || stderr != "" {
+				t.Fatalf("Rust Git archive fallback: exit=%d, stdout=%q, stderr=%q", code, out, stderr)
+			}
+			data, err := os.ReadFile(filepath.Join(dir, "pack.lock"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if host == "go" {
+				want = data
+			} else if !bytes.Equal(data, want) {
+				t.Fatalf("Git fallback lock differs\nGo: %s\nRust: %s", want, data)
+			}
+		}
+		if got := gitQueries.Load(); got < 4 {
+			t.Fatalf("expected both hosts to use Git fetch, got %d requests", got)
+		}
+	})
+}
+
+func marketplaceGit(t *testing.T) (http.Handler, string) {
+	t.Helper()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		return nil, ""
+	}
+	checkout := t.TempDir()
+	run := func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), git, args...)
+		cmd.Dir = checkout
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	run("init", "-q")
+	if err := os.Mkdir(filepath.Join(checkout, ".claude-plugin"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(checkout, ".claude-plugin", "plugin.json"), []byte("{\"name\":\"fallback\"}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(checkout, "tool.sh"), []byte("#!/bin/sh\necho fixture\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Symlink("tool.sh", filepath.Join(checkout, "tool-link")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("add", ".")
+	run("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture")
+	const tag = "v1.2.3"
+	run("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "tag.gpgsign=false", "tag", "-am", "fixture tag", tag)
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "acme"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	repository := filepath.Join(root, "acme", "fallback.git")
+	run("clone", "--quiet", "--bare", checkout, repository)
+	run("--git-dir", repository, "config", "uploadpack.allowTipSHA1InWant", "true")
+	return &cgi.Handler{Path: git, Args: []string{"http-backend"}, Dir: root, Env: []string{
+		"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull,
+	}}, tag
 }
 
 func makeMarketplaceArchive(t *testing.T, files map[string]string) []byte {
@@ -399,19 +506,34 @@ func makeMarketplaceArchive(t *testing.T, files map[string]string) []byte {
 
 func marketplaceUpstream(t *testing.T, root string, handler http.HandlerFunc) (string, *http.Transport) {
 	t.Helper()
-	public, private, err := ed25519.GenerateKey(rand.Reader)
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	template := x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"codeload.github.com", "api.github.com"},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
-		KeyUsage:    x509.KeyUsageDigitalSignature,
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true}
-	der, err := x509.CreateCertificate(rand.Reader, &template, &template, public, private)
+	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	now := time.Now()
+	issuer := x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Agentpack marketplace fixture CA"},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
+		KeyUsage: x509.KeyUsageCertSign, IsCA: true, BasicConstraintsValid: true,
+	}
+	rootDER, err := x509.CreateCertificate(rand.Reader, &issuer, &issuer, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := x509.Certificate{
+		SerialNumber: big.NewInt(2), DNSNames: []string{"codeload.github.com", "api.github.com", "github.com"},
+		NotBefore: issuer.NotBefore, NotAfter: issuer.NotAfter,
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &template, &issuer, &private.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootDER})
 	caFile := filepath.Join(root, "marketplace-ca.pem")
 	if err := os.WriteFile(caFile, ca, 0600); err != nil {
 		t.Fatal(err)
@@ -429,7 +551,7 @@ func marketplaceUpstream(t *testing.T, root string, handler http.HandlerFunc) (s
 	transport := &http.Transport{
 		TLSClientConfig: &tls.Config{RootCAs: pool},
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if addr != "codeload.github.com:443" && addr != "api.github.com:443" {
+			if addr != "codeload.github.com:443" && addr != "api.github.com:443" && addr != "github.com:443" {
 				return nil, fmt.Errorf("unexpected fixture request to %s", addr)
 			}
 			return (&net.Dialer{}).DialContext(ctx, network, backend)

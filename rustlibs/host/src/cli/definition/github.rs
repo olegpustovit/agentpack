@@ -1,4 +1,5 @@
 mod catalog;
+mod git;
 
 use super::{
     Handle, MANIFEST, Path, Value, base, decode_manifest, env, fs, io, io_detail, libraries,
@@ -170,6 +171,11 @@ pub(crate) struct Client<'a> {
 pub(super) enum FetchError {
     Failed(String),
     Marketplace(Vec<(String, Source)>),
+}
+
+enum CodeloadError {
+    Unavailable(String),
+    Fatal(String),
 }
 
 impl From<String> for FetchError {
@@ -502,44 +508,12 @@ impl<'a> Client<'a> {
     }
 
     fn advertised_refs(&mut self, source: &Source) -> Result<Vec<u8>, String> {
-        let url = format!(
-            "https://github.com/{}/{}.git/info/refs?service=git-upload-pack",
-            source.owner, source.repo
-        );
-        let network = self.network().clone();
-        let request = || {
-            network
-                .get(&url)
-                .header("Accept", "application/x-git-upload-pack-advertisement")
-        };
-        let mut response = request()
-            .call()
-            .map_err(|_| "GitHub Git ref discovery failed")?;
-        if matches!(response.status().as_u16(), 401 | 403 | 404) {
-            use base64::Engine;
+        let remote = format!("https://github.com/{}/{}.git", source.owner, source.repo);
+        let cache = self.home.join("cache");
+        git::refs(&cache, &remote, "").or_else(|error| {
             let token = self.token.get_or_insert_with(token);
-            if !token.is_empty() {
-                let auth = base64::engine::general_purpose::STANDARD
-                    .encode(format!("x-access-token:{token}"));
-                response = request()
-                    .header("Authorization", format!("Basic {auth}"))
-                    .call()
-                    .map_err(|_| "GitHub Git ref discovery failed")?;
-            }
-        }
-        if response.status() != 200 {
-            return Err(format!(
-                "GitHub Git ref discovery answered {}",
-                response.status()
-            ));
-        }
-        let bytes = response
-            .body_mut()
-            .with_config()
-            .limit(32 << 20)
-            .read_to_vec()
-            .map_err(|error| format!("read GitHub Git advertisement: {error}"))?;
-        advertise_listing(&bytes)
+            if token.is_empty() { Err(error) } else { git::refs(&cache, &remote, token) }
+        })
     }
 
     fn commit(
@@ -771,17 +745,7 @@ impl<'a> Client<'a> {
     fn archive(&mut self, source: &Source, commit: &str) -> Result<&mut fs::File, String> {
         let key = format!("{}/{}@{commit}", source.owner, source.repo);
         if !self.archives.contains_key(&key) {
-            let url = format!(
-                "https://codeload.github.com/{}/{}/tar.gz/{commit}",
-                source.owner, source.repo
-            );
-            let (mut status, mut temp) = self.codeload(&url, false)?;
-            if matches!(status.as_u16(), 401 | 403 | 404)
-                && !self.token.get_or_insert_with(token).is_empty()
-            {
-                (status, temp) = self.codeload(&url, true)?;
-            }
-            let temp = temp.ok_or_else(|| format!("GET {url} -> {status}"))?;
+            let temp = self.fetch_archive(source, commit)?;
             self.archives.insert(key.clone(), temp);
         }
         let file = self.archives.get_mut(&key).unwrap();
@@ -790,7 +754,55 @@ impl<'a> Client<'a> {
         Ok(file)
     }
 
-    fn codeload(&mut self, url: &str, authenticated: bool) -> Result<(ureq::http::StatusCode, Option<fs::File>), String> {
+    fn fetch_archive(&mut self, source: &Source, commit: &str) -> Result<fs::File, String> {
+        let repo = format!("{}/{}", source.owner, source.repo);
+        let url = format!("https://codeload.github.com/{repo}/tar.gz/{commit}");
+        let mut attempts = Vec::new();
+        let mut denied = true;
+        for authenticated in [false, true] {
+            if authenticated && self.token.get_or_insert_with(token).is_empty() {
+                break;
+            }
+            let label = if authenticated { "codeload-auth" } else { "codeload-anon" };
+            match self.codeload(&url, authenticated) {
+                Ok((_, Some(file))) => return Ok(file),
+                Ok((status, None)) => {
+                    denied &= matches!(status.as_u16(), 401 | 403 | 404);
+                    attempts.push(format!("{label}: {status}"));
+                }
+                Err(CodeloadError::Unavailable(error)) => {
+                    denied = false;
+                    attempts.push(format!("{label}: {error}"));
+                }
+                Err(CodeloadError::Fatal(error)) => return Err(error),
+            }
+        }
+        let remote = format!("https://github.com/{repo}.git");
+        let cache = self.home.join("cache");
+        let result = git::archive(&cache, &remote, commit, "").or_else(|error| {
+            let token = self.token.get_or_insert_with(token);
+            if token.is_empty() { Err(error) } else { git::archive(&cache, &remote, commit, token) }
+        });
+        match result {
+            Ok(file) => Ok(file),
+            Err(error) => {
+                attempts.push(format!("git-protocol: {error}"));
+                let short = commit.get(..8).unwrap_or(commit);
+                let mut message = format!("all tarball sources failed for {repo}@{short}:\n  {}", attempts.join("\n  "));
+                if denied {
+                    let hint = if self.token.as_deref().is_none_or(str::is_empty) {
+                        format!("{repo} may be private or missing and no GitHub credentials were found: run \x60gh auth login\x60 or set GH_TOKEN")
+                    } else {
+                        format!("the authenticated GitHub account may lack access to {repo} (or the repository does not exist)")
+                    };
+                    message.push_str(&format!("\n  hint: {hint}"));
+                }
+                Err(message)
+            }
+        }
+    }
+
+    fn codeload(&mut self, url: &str, authenticated: bool) -> Result<(ureq::http::StatusCode, Option<fs::File>), CodeloadError> {
         const MAX_TARBALL_BYTES: u64 = 1 << 30;
         for attempt in 0..3 {
             match self.request(url, false, authenticated) {
@@ -798,19 +810,27 @@ impl<'a> Client<'a> {
                     let status = response.status();
                     if status.is_success() {
                         let mut file = tempfile::tempfile_in(self.home.join("cache"))
-                            .map_err(|error| io_detail(&error))?;
+                            .map_err(|error| CodeloadError::Fatal(io_detail(&error)))?;
                         let mut body = response.body_mut().as_reader().take(MAX_TARBALL_BYTES + 1);
                         match io::copy(&mut body, &mut file) {
                             Ok(count) if count <= MAX_TARBALL_BYTES => return Ok((status, Some(file))),
-                            Ok(_) => return Err(format!("GET {url}: archive is larger than {} MiB", MAX_TARBALL_BYTES >> 20)),
-                            Err(error) if attempt == 2 => return Err(format!("download GitHub archive: {}", io_detail(&error))),
+                            Ok(_) => return Err(CodeloadError::Fatal(format!("GET {url}: archive is larger than {} MiB", MAX_TARBALL_BYTES >> 20))),
+                            Err(error) if attempt == 2 => return Err(CodeloadError::Unavailable(format!("download GitHub archive: {}", io_detail(&error)))),
                             Err(_) => (),
                         }
-                    } else if attempt == 2 || !(status.as_u16() == 429 || status.is_server_error()) {
-                        return Ok((status, None));
+                    } else {
+                        if matches!(status.as_u16(), 401 | 403 | 404) {
+                            return Ok((status, None));
+                        }
+                        if status.as_u16() != 429 && !status.is_server_error() {
+                            return Err(CodeloadError::Fatal(format!("GET {url} -> {status}")));
+                        }
+                        if attempt == 2 {
+                            return Ok((status, None));
+                        }
                     }
                 }
-                Err(error) if attempt == 2 => return Err(error),
+                Err(error) if attempt == 2 => return Err(CodeloadError::Unavailable(error)),
                 Err(_) => (),
             }
             std::thread::sleep(Duration::from_millis(400 << attempt));
@@ -993,63 +1013,6 @@ fn blob(bytes: &[u8]) -> Vec<u8> {
     [b"\x04", bytes].concat()
 }
 
-fn advertise_listing(bytes: &[u8]) -> Result<Vec<u8>, String> {
-    use gix_packetline::{PacketLineRef, blocking_io::StreamingPeekableIter};
-    let mut reader = StreamingPeekableIter::new(bytes, &[], false);
-    let invalid = "invalid Git upload-pack service advertisement";
-    if !matches!(
-        reader.read_line(),
-        Some(Ok(Ok(PacketLineRef::Data(b"# service=git-upload-pack\n"))))
-    ) || !matches!(reader.read_line(), Some(Ok(Ok(PacketLineRef::Flush))))
-    {
-        return Err(invalid.into());
-    }
-    let mut refs = Vec::new();
-    while let Some(line) = reader.read_line() {
-        match line
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?
-        {
-            PacketLineRef::Flush => return Ok(refs),
-            PacketLineRef::Data(line) => {
-                let line = line.strip_suffix(b"\n").unwrap_or(line);
-                let line = line.split(|&byte| byte == 0).next().unwrap_or_default();
-                if line.get(40) == Some(&b' ') && line[..40].iter().all(u8::is_ascii_hexdigit) {
-                    refs.extend_from_slice(line);
-                    refs.push(b'\n');
-                }
-            }
-            _ => {}
-        }
-    }
-    Err(invalid.into())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn git_advertisement_retains_heads_and_peeled_tags() {
-        let packets = [
-            b"# service=git-upload-pack\n".as_slice(),
-            b"0123456789012345678901234567890123456789 HEAD\0symref=HEAD:refs/heads/main\n",
-            b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/tags/v1.0.0^{}\n",
-        ];
-        let mut bytes = Vec::new();
-        for (index, packet) in packets.into_iter().enumerate() {
-            bytes.extend_from_slice(format!("{:04x}", packet.len() + 4).as_bytes());
-            bytes.extend_from_slice(packet);
-            if index == 0 {
-                bytes.extend_from_slice(b"0000");
-            }
-        }
-        bytes.extend_from_slice(b"0000");
-        assert_eq!(advertise_listing(&bytes).unwrap(), b"0123456789012345678901234567890123456789 HEAD\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/tags/v1.0.0^{}\n");
-        assert!(advertise_listing(&bytes[..bytes.len() - 4]).is_err());
-        assert!(advertise_listing(b"invalid").is_err());
-    }
-}
 pub(super) struct VersionClause {
     required: semver::VersionReq,
     excluded: Vec<semver::VersionReq>,
