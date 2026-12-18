@@ -127,7 +127,7 @@ pub(super) fn start(g: &mut Gateway, request: Request, call: &Call, input: Input
                     set_workspace(&mut info, &selected.workspace);
                     selected.retain();
                 }
-                let id = launch_harness(home, &info, None).map_err(|_| UNAVAILABLE)?;
+                let id = launch_harness(home, &info, None, None).map_err(|_| UNAVAILABLE)?;
                 let body = if let Some(claim) = claim {
                     if id != claim.id {
                         return Err(OUTCOME_UNKNOWN);

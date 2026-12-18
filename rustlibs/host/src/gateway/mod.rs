@@ -335,11 +335,7 @@ fn logout(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, 
 }
 
 fn sessions(g: &mut Gateway, _: &mut Request, call: &Call) -> Result<Reply, Failure> {
-    let sessions = g.sessions.clone();
-    saved_sessions::read(g.db, call, call.params.get("id"), &call.query, &|id| {
-        sessions.resume_pending(id)
-    })
-    .map(json_response)
+    saved_sessions::read(g, call).map(json_response)
 }
 
 fn conversation_page(g: &mut Gateway, request: Request, call: &Call) {

@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -132,7 +133,48 @@ func TestRustSessionStartGoParity(t *testing.T) {
 		}
 		return goBody
 	}
-	start := `{"id":"` + id + `","directory":"` + project + `","harness":"codex","mode":"default","transport":"acp","name":"Start <one>","first_message":"hello <world>","git_identity":"fixture-git"}`
+	const firstImages = `,"first_images":[{"name":"fixture.txt","data":"ZXhhbXBsZQ=="}]`
+	{
+		const id = "session-0123456789abcdef0123456789abcdee"
+		// A regular file blocks the claimed session's blob directory on both hosts.
+		for _, home := range []string{goHome, rustHome} {
+			dir := filepath.Join(home, "network", "sessions", id)
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "blobs"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		input := `{"id":"` + id + `","directory":"` + project + `","harness":"codex","mode":"default","transport":"acp"` + firstImages + "}"
+		for range 2 {
+			if body := compare(input, 200); !strings.Contains(body, `"exit_code":1`) || !strings.Contains(body, `"conversation_state":"idle"`) || !strings.Contains(body, "ended_at") {
+				t.Fatalf("expected the ended chat: %s", body)
+			}
+		}
+		for _, home := range []string{goHome, rustHome} {
+			reader := openCrewThreadStore(t, home).Reader
+			var payload string
+			if err := reader.QueryRow(`SELECT json_extract(body,'$.payload') FROM conversation_events WHERE session_id=? AND kind='notice'`, id).Scan(&payload); err != nil {
+				t.Fatal(err)
+			}
+			var notice map[string]string
+			if err := json.Unmarshal([]byte(payload), &notice); err != nil {
+				t.Fatal(err)
+			}
+			if notice["title"] != "Could not start codex" || notice["description"] != "The attached files could not be saved. Start the chat again." || notice["severity"] != "error" || notice["sessionUpdate"] != "notice" || len(notice["trace_id"]) != 32 || notice["code"] != "" {
+				t.Fatalf("%s incorrect failure notice: %s", home, payload)
+			}
+			var sequence string
+			if err := reader.QueryRow(`SELECT group_concat(kind, ',') FROM (SELECT kind FROM conversation_events WHERE session_id=? ORDER BY seq)`, id).Scan(&sequence); err != nil {
+				t.Fatal(err)
+			}
+			if sequence != "queued_prompt,notice,agent_exit" {
+				t.Fatalf("%s failure events: %s", home, sequence)
+			}
+		}
+	}
+	start := `{"id":"` + id + `","directory":"` + project + `","harness":"codex","mode":"default","transport":"acp","name":"Start <one>","first_message":"hello <world>","git_identity":"fixture-git"` + firstImages + "}"
 	compare(`{"id":"session-bad","directory":"`+project+`","harness":"codex","mode":"default","transport":"acp"}`, 400)
 	compare(`{"id":"`+id+`","directory":"`+root+`/missing","harness":"codex","mode":"default","transport":"acp"}`, 400)
 	compare(`{"id":"`+id+`","directory":"`+project+`","harness":"codex","mode":"default","transport":"acp","name":"`+strings.Repeat("x", 81)+`"}`, 400)
@@ -147,6 +189,11 @@ func TestRustSessionStartGoParity(t *testing.T) {
 	var firstEvent json.RawMessage
 	for _, home := range []string{goHome, rustHome} {
 		db := openCrewThreadStore(t, home)
+		sha := fmt.Sprintf("%x", sha256.Sum256([]byte("example")))
+		data, err := network.ReadSessionBlob(filepath.Join(home, "network", "sessions", id), sha)
+		if err != nil || string(data) != "example" {
+			t.Fatalf("%s first attachment: %q, %v", home, data, err)
+		}
 		// A starting worker can briefly publish idle before replaying its queued prompt.
 		awaitStart(t, db.Reader, id, 1)
 		var first string
