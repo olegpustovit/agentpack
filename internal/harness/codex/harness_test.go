@@ -150,6 +150,13 @@ func TestPreserveReloginOverExistingSharedAuth(t *testing.T) {
 	}
 }
 
+func testLogoutPlan(op uint32, _ ...string) []string {
+	if op == opAuthExit {
+		return []string{"logout"}
+	}
+	return nil
+}
+
 func TestLogoutRemovesNativeAndSharedAuth(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -176,8 +183,7 @@ func TestLogoutRemovesNativeAndSharedAuth(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(staged, "config.toml"), []byte(""), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	logoutPlan := func(uint32, ...string) []string { return []string{"logout"} }
-	if err := finishAuthLaunch(staged, []string{"-c", "model=example", "logout"}, logoutPlan); err != nil {
+	if err := finishAuthLaunch(staged, []string{"-c", "model=example", "logout"}, testLogoutPlan); err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range []string{native, shared} {
@@ -254,7 +260,7 @@ func TestInteractiveLogoutRemovesDurableAuth(t *testing.T) {
 			if err := os.Remove(filepath.Join(staged, "auth.json")); err != nil {
 				t.Fatal(err)
 			}
-			if err := finishAuthLaunch(staged, arguments, nativePlan); err != nil {
+			if err := finishAuthLaunch(staged, arguments, testLogoutPlan); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := os.Stat(credential); !os.IsNotExist(err) {
@@ -743,7 +749,7 @@ func TestLaunchFinishesAgainstOriginalGenerationAfterSwitch(t *testing.T) {
 		}
 	})
 	launchCtx := base.LaunchContext{ProjectRoot: project, Mode: mode.ImplicitEffective()}
-	_, finish, err := harness.Launch(launchCtx)
+	_, finish, err := launchWithPlan(launchCtx, testLogoutPlan)
 	if err != nil {
 		t.Fatal(err)
 	}
