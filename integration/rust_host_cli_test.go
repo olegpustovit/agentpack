@@ -2211,10 +2211,11 @@ FIXTURE_TRACE = ''
 		write(project, ".agents/rules/team/workspace.mdc", "---\ndescription: Review workspace inputs\n---\nReview workspace inputs.\n")
 		write(project, ".agents/mcp.json", "{\n// Workspace MCP source\n\"authored\":{\"url\":\"http://127.0.0.1:1/sse\",\"type\":\"sse\",\"credential\":\"fixture-login-reference\"},\n}\n")
 		write(source, ".claude-plugin/plugin.json", `{"name":"fixture","commands":"command-variants/*.md"}`)
-		write(source, "command-variants/inspect.md", "---\nname: Inspect\ndescription: Inspect changes\nallowed-tools: [Read, Grep]\nargument-hint: '[revision]'\narguments:\n  revision: HEAD\n---\nInspect the changes.\n")
+		write(source, "command-variants/inspect.md", "---\nname: Inspect\ndescription: Inspect changes\nallowed-tools: [Read, Grep]\nargument-hint: [revision] [path]\n# Comment outside the malformed field.\narguments:\n  revision: HEAD\n---\nInspect the changes.\n")
 		write(source, ".opencode/agents/team/review.md", "---\nname: Review\ndescription: Review changes\n---\nReview the changes.\n")
-		write(source, ".claude/skills/native-skill/SKILL.md", "---\nname: Native skill\ndescription: Native-prefixed package skill\n---\nUse native guidance.\n")
-		write(source, "rules/scoped.mdc", "---\ndescription: Review Go code\nglobs: ['**/*.go']\n---\nCheck the changed code.\n")
+		write(source, ".claude/skills/native-skill/SKILL.md", "---\nname: Native skill\ndescription: Native-prefixed package skill\nlicense: MIT\nfixture-only: ignored\n---\nUse native guidance.\n")
+		write(source, "rules/scoped.mdc", "---\ndescription: Review Go code\nglobs: ['**/*.go']\nlicense: MIT\nfixture-only: ignored\n---\nCheck the changed code.\n")
+		write(source, ".cursor/rules/review.mdc", "---\ndescription: Review rule before the agent\n---\nApply the review rule.\n")
 		write(source, ".mcp.json", "{\"service\":{\"command\":\"fixture-tool\",\"cwd\":\"/fixture\"}}")
 		write(source, ".lsp.json", `{"fixture":{"command":"node","args":["${CLAUDE_PLUGIN_ROOT}/lsp.js"],"extensionToLanguage":{".go":"go"},"restartOnCrash":true},"incomplete":{"command":"node"}}`)
 		write(source, "lsp.js", "fixture server input")
@@ -2287,7 +2288,7 @@ FIXTURE_TRACE = ''
 					recordGoParity(t, "report.json", []json.RawMessage{json.RawMessage(strings.NewReplacer(project, "$ROOT/project", source, "$ROOT/source").Replace(string(value)))})
 				}
 				got, rustReport := inspect(rust)
-				count := 5
+				count := 6
 				if target == "claude" || target == "codex" {
 					count += 3
 				}
@@ -2873,6 +2874,8 @@ printf 'launched without hooks\n'
 		for path, contents := range map[string]string{
 			".claude-plugin/plugin.json":     "{\"name\":\"fixture-plugin\"}",
 			"skills/fixture-plugin/SKILL.md": "---\nname: Fixture plugin\ndescription: Tests plugin skills\n---\nPlugin body\n",
+			"agents/team/shared.md":          "---\ndescription: Check shared resources\n---\nReview shared resources.\n",
+			"rules/shared.mdc":               "---\ndescription: Share resources\n---\nApply shared guidance.\n",
 		} {
 			path := filepath.Join(pluginSource, filepath.FromSlash(path))
 			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -2900,6 +2903,22 @@ printf 'launched without hooks\n'
 		}
 		normalize := strings.NewReplacer(cache.FileURL(source), "file://$ROOT/source", cache.FileURL(pluginSource), "file://$ROOT/plugin-source", cache.FileURL(ruleSource), "file://$ROOT/rule-source", root, "$ROOT")
 		var observations []cliRecording
+		observeStage := func(args []string, result result, changedFile string) cliRecording {
+			aliases := []string{source, "$ROOT/source"}
+			if changedFile != "" {
+				aliases = append(aliases, changedFile, "$STAGED_FILE")
+			}
+			step := observe(args, result, aliases...)
+			lines := strings.Split(step.Stderr, "\n")
+			for index, line := range lines {
+				const timePrefixSize = len("2006/01/02 15:04:05 ")
+				if strings.Index(line, "warning: local/plugin: codex stages ") == timePrefixSize {
+					lines[index] = line[timePrefixSize:]
+				}
+			}
+			step.Stderr = strings.Join(lines, "\n")
+			return step
+		}
 		stageSnapshots := map[string]map[string]map[string]map[string]any{}
 		mcpSnapshots := map[string]map[string]map[string]map[string]any{}
 		mcpCode := map[string][]byte{}
@@ -2989,7 +3008,7 @@ printf 'launched without hooks\n'
 					}
 					refused := run(t, candidate.executable, append(slices.Clone(args), "sync"))
 					if candidate.name == "go" {
-						observations = append(observations, observe(append(slices.Clone(args), "sync"), refused, source, "$ROOT/source"))
+						observations = append(observations, observeStage(append(slices.Clone(args), "sync"), refused, ""))
 					}
 					actual, err := cache.TreeDigest(cacheEntry)
 					if err != nil {
@@ -3039,7 +3058,7 @@ printf 'launched without hooks\n'
 				key := strings.Join(command, " ")
 				if candidate.name == "go" {
 					wantOutput[key] = got.stdout
-					observations = append(observations, observe(invocation, got, source, "$ROOT/source"))
+					observations = append(observations, observeStage(invocation, got, changedFile))
 				} else if got.stdout != wantOutput[key] {
 					t.Errorf("%q: Rust stdout %q, Go stdout %q", command, got.stdout, wantOutput[key])
 				}
@@ -3094,6 +3113,11 @@ printf 'launched without hooks\n'
 			for _, files := range inventory {
 				for _, metadata := range files {
 					delete(metadata, "mtime")
+				}
+			}
+			for _, artifact := range []string{"skills/shared/SKILL.md", "skills/shared-rule/SKILL.md", "agents/shared.toml"} {
+				if inventory["codex"][artifact] == nil {
+					t.Fatalf("%s omitted generated Codex artifact %s", candidate.name, artifact)
 				}
 			}
 			stageSnapshots[candidate.name] = inventory

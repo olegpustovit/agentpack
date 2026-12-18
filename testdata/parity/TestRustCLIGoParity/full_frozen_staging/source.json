@@ -1,7 +1,17 @@
 [
   {
+    "path": "source/.gitignore",
+    "mode": 420,
+    "body": ".gitignore\nexcluded.txt\n"
+  },
+  {
     "path": "source/SKILL.md",
     "mode": 420,
     "body": "---\nname: Fixture\ndescription: Tests explicit staging\n---\nBody\n"
+  },
+  {
+    "path": "source/excluded.txt",
+    "mode": 420,
+    "body": "not in the package\n"
   }
 ]

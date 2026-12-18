@@ -3,7 +3,7 @@
     "artifacts": {
       "local/fixture": {
         "properties": {
-          "source_digest": "sha256-tree-v2:3c1b6ced853304d01ee506d10511b3a3f02f56d8acb789623a09db8313c27130"
+          "source_digest": "sha256-tree-v2:4f3b450e4f390f26aac2920aac0fce98f14cf34dc6477ab8c937702989d971b0"
         },
         "id": "local/fixture",
         "kind": "plugin",
@@ -12,7 +12,40 @@
         "winner": "package",
         "evidence": "declared"
       },
-      "local/fixture:agents/team/review.md": {
+      "local/fixture:.claude/skills/native-skill/SKILL.md": {
+        "properties": {
+          "dropped_fields": [
+            "fixture-only"
+          ],
+          "output_path": "skills/native-skill/SKILL.md",
+          "rendered_digest": "sha256:8c3a55a037b88a3000f87b9570680f137c34f119aa0d3f16816507230adf1f00",
+          "source_digest": "sha256:8ef4f7576c2b4b8a9779a39dc41ceec7894449c8abc199e0a4ea88179ce5125d",
+          "source_kind": "skill"
+        },
+        "output_path": "skills/native-skill/SKILL.md",
+        "id": "local/fixture:.claude/skills/native-skill/SKILL.md",
+        "kind": "skill",
+        "name": "native-skill",
+        "module": "local/fixture",
+        "winner": "package",
+        "evidence": "generated"
+      },
+      "local/fixture:.cursor/rules/review.mdc": {
+        "properties": {
+          "output_path": "skills/review/SKILL.md",
+          "rendered_digest": "sha256:e87a020de5e3a7541c9942fa97dcb20d40b5a839145e9e1705bd27ed0e0b84dc",
+          "source_digest": "sha256:a6a2aea9507279b366a32f3c606a7a02ae5e24b8c37e2102b45498c76ec87f5a",
+          "source_kind": "rule"
+        },
+        "output_path": "skills/review/SKILL.md",
+        "id": "local/fixture:.cursor/rules/review.mdc",
+        "kind": "skill",
+        "name": "review",
+        "module": "local/fixture",
+        "winner": "package",
+        "evidence": "generated"
+      },
+      "local/fixture:.opencode/agents/team/review.md": {
         "properties": {
           "output_path": "agents/review.md",
           "rendered_digest": "sha256:dde90c8352c771ae240339c28499f73d747f89e5f8cd530f541e487c200e5461",
@@ -20,22 +53,22 @@
           "source_kind": "agent"
         },
         "output_path": "agents/review.md",
-        "id": "local/fixture:agents/team/review.md",
+        "id": "local/fixture:.opencode/agents/team/review.md",
         "kind": "agent",
         "name": "review",
         "module": "local/fixture",
         "winner": "package",
         "evidence": "generated"
       },
-      "local/fixture:commands/inspect.md": {
+      "local/fixture:command-variants/inspect.md": {
         "properties": {
           "output_path": "commands/inspect.md",
-          "rendered_digest": "sha256:c50599833d28d26176eaf02b1f79cf9591785167ce16d701b788e56426a3f730",
-          "source_digest": "sha256:103598955f68ace63b02f5544d516b3ec8922aeac8eb14a17ce4877fbf0f0d2d",
+          "rendered_digest": "sha256:fc98e273364ad0f0c398fecc7e0ef6b69b36235f3a02168011052ffa7a4e2056",
+          "source_digest": "sha256:c0698a2fc1bd2a71223e3bd81cb0a1d3d5a8d53ef6c145896433118209b2480b",
           "source_kind": "command"
         },
         "output_path": "commands/inspect.md",
-        "id": "local/fixture:commands/inspect.md",
+        "id": "local/fixture:command-variants/inspect.md",
         "kind": "command",
         "name": "inspect",
         "module": "local/fixture",
@@ -44,10 +77,13 @@
       },
       "local/fixture:rules/scoped.mdc": {
         "properties": {
+          "dropped_fields": [
+            "fixture-only"
+          ],
           "output_path": "skills/scoped/SKILL.md",
-          "rendered_digest": "sha256:ece86389270aeea9f77804cdf7cacacca4ddf7a1881acc2f1cb82970d42b1dee",
+          "rendered_digest": "sha256:ae28d6cdb44d0d67370483487b624743b7adbc3b80b4678c288691dbb0f1136a",
           "scope_preserved": false,
-          "source_digest": "sha256:22e6b24519cf13f98a1c73850af6aaa221da811ad338829eee03177d263f422d",
+          "source_digest": "sha256:2af5c62eecccf37425dbf76f4509b9d9c6774d5f7d3edf703bc0d5030fb6d074",
           "source_kind": "rule"
         },
         "output_path": "skills/scoped/SKILL.md",
@@ -70,6 +106,10 @@
       },
       {
         "requirement_id": "rule",
+        "result": "satisfied"
+      },
+      {
+        "requirement_id": "native-skill",
         "result": "satisfied"
       }
     ]

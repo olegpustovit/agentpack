@@ -165,81 +165,82 @@ fn plan(
                 })
                 .collect();
             let mut flattened = BTreeSet::new();
-            for (path, file) in components.clone().filter(|(path, _)| path.starts_with("commands") || path.starts_with("agents")) {
-                let filename = path.file_name().unwrap().to_str().unwrap();
-                if !super::plugin::named_artifact(filename) {
-                    continue;
+            for (path, file) in components.clone() {
+                if path.starts_with("commands") || path.starts_with("agents") {
+                    let filename = path.file_name().unwrap().to_str().unwrap();
+                    if !super::plugin::named_artifact(filename) {
+                        continue;
+                    }
+                    let mut input = super::open_package_file(&root, &file.source)
+                        .map_err(|error| io_error(&source.join(&file.source), error))?;
+                    let contents = super::read_artifact_file(&mut input, &source.join(&file.source))?;
+                    let omission = omitted(&file.source);
+                    let category = if path.starts_with("commands") { "command" } else { "agent" };
+                    let name = path.file_stem().unwrap().to_str().unwrap();
+                    let mut record = json!({
+                        "id":format!("{}:{}", package.module, file.source.display()), "kind":category,
+                        "name": name, "module":package.module, "winner":"package", "evidence":"generated",
+                        "properties":{"source_digest":digest(&contents),"source_kind":category},
+                    });
+                    if target.is_empty() {
+                        add_artifact(&mut plan, record, "", &[], omission);
+                        continue;
+                    }
+                    let reserved = omission.is_none().then_some(&mut skill_names);
+                    let projection = named::render(target, path, &contents, false, false, None, reserved)
+                        .map_err(super::unsupported)?;
+                    let mut output = projection.files.into_iter().next().unwrap();
+                    if output.path.starts_with("agents") && output.path != *path && omission.is_none() && !flattened.insert(output.path.clone()) {
+                        output.path = path.to_owned();
+                    }
+                    if omission.is_none() && output.path.starts_with("skills") {
+                        record["kind"] = "skill".into();
+                    }
+                    if target == "codex" && category == "agent" && selected.package(&package.module, file.source.to_str().unwrap()) {
+                        record["properties"]["additional_outputs"] = json!([format!("agents/{name}.toml")]);
+                    }
+                    if omission.is_none() && !projection.dropped_fields.is_empty() {
+                        record["properties"]["dropped_fields"] = json!(projection.dropped_fields);
+                    }
+                    add_artifact(&mut plan, record, output.path.to_str().unwrap(), &output.bytes, omission);
+                } else if rule_source(&file.output) {
+                    let path = &file.output;
+                    let filename = path.file_name().unwrap().to_str().unwrap();
+                    let Some(stem) = crate::launch::staging::rule::markdown_stem(filename) else {
+                        continue;
+                    };
+                    let mut input = super::open_package_file(&root, &file.source)
+                        .map_err(|error| io_error(&source.join(&file.source), error))?;
+                    let contents = super::read_artifact_file(&mut input, &source.join(&file.source))?;
+                    let text = std::str::from_utf8(&contents)
+                        .map_err(|_| super::unsupported("invalid rule encoding"))?;
+                    let omission = omitted(&file.source);
+                    let mut record = json!({
+                        "id":format!("{}:{}", package.module, file.source.display()),"kind":"rule",
+                        "name":stem,"module":package.module,"winner":"package","evidence":"generated",
+                        "properties":{"source_digest":digest(&contents),"source_kind":"rule"},
+                    });
+                    if target.is_empty() || omission.is_some() {
+                        add_artifact(&mut plan, record, "", &[], omission);
+                        continue;
+                    }
+                    let rule = project_rule(path, stem, text, target, &mut skill_names, None, &mut agy)?;
+                    let converted = rule.path.starts_with("skills");
+                    if converted {
+                        record["kind"] = "skill".into();
+                    }
+                    if rule.loses_scope && converted {
+                        record["properties"]["scope_preserved"] = false.into();
+                    }
+                    record_dropped_fields(&mut record, text, &rule.rendered);
+                    add_artifact(
+                        &mut plan,
+                        record,
+                        rule.path.to_str().unwrap(),
+                        rule.rendered.as_bytes(),
+                        omitted(&file.source),
+                    );
                 }
-                let mut input = super::open_package_file(&root, &file.source)
-                    .map_err(|error| io_error(&source.join(&file.source), error))?;
-                let contents = super::read_artifact_file(&mut input, &source.join(&file.source))?;
-                let omission = omitted(&file.source);
-                let category = if path.starts_with("commands") { "command" } else { "agent" };
-                let name = path.file_stem().unwrap().to_str().unwrap();
-                let mut record = json!({
-                    "id":format!("{}:{}", package.module, file.source.display()), "kind":category,
-                    "name": name, "module":package.module, "winner":"package", "evidence":"generated",
-                    "properties":{"source_digest":digest(&contents),"source_kind":category},
-                });
-                if target.is_empty() {
-                    add_artifact(&mut plan, record, "", &[], omission);
-                    continue;
-                }
-                let reserved = omission.is_none().then_some(&mut skill_names);
-                let projection = named::render(target, path, &contents, false, false, None, reserved)
-                    .map_err(super::unsupported)?;
-                let mut output = projection.files.into_iter().next().unwrap();
-                if output.path.starts_with("agents") && output.path != *path && omission.is_none() && !flattened.insert(output.path.clone()) {
-                    output.path = path.to_owned();
-                }
-                if omission.is_none() && output.path.starts_with("skills") {
-                    record["kind"] = "skill".into();
-                }
-                if target == "codex" && category == "agent" && selected.package(&package.module, file.source.to_str().unwrap()) {
-                    record["properties"]["additional_outputs"] = json!([format!("agents/{name}.toml")]);
-                }
-                if omission.is_none() && !projection.dropped_fields.is_empty() {
-                    record["properties"]["dropped_fields"] = json!(projection.dropped_fields);
-                }
-                add_artifact(&mut plan, record, output.path.to_str().unwrap(), &output.bytes, omission);
-            }
-            for file in files.iter().filter(|file| rule_source(&file.output)) {
-                let path = &file.output;
-                let filename = path.file_name().unwrap().to_str().unwrap();
-                let Some(stem) = crate::launch::staging::rule::markdown_stem(filename) else {
-                    continue;
-                };
-                let mut input = super::open_package_file(&root, &file.source)
-                    .map_err(|error| io_error(&source.join(&file.source), error))?;
-                let contents = super::read_artifact_file(&mut input, &source.join(&file.source))?;
-                let text = std::str::from_utf8(&contents)
-                    .map_err(|_| super::unsupported("invalid rule encoding"))?;
-                let omission = omitted(&file.source);
-                let mut record = json!({
-                    "id":format!("{}:{}", package.module, file.source.display()),"kind":"rule",
-                    "name":stem,"module":package.module,"winner":"package","evidence":"generated",
-                    "properties":{"source_digest":digest(&contents),"source_kind":"rule"},
-                });
-                if target.is_empty() || omission.is_some() {
-                    add_artifact(&mut plan, record, "", &[], omission);
-                    continue;
-                }
-                let rule = project_rule(path, stem, text, target, &mut skill_names, None, &mut agy)?;
-                let converted = rule.path.starts_with("skills");
-                if converted {
-                    record["kind"] = "skill".into();
-                    record["name"] = rule.path.parent().unwrap().file_name().unwrap().to_str().unwrap().into();
-                }
-                if rule.loses_scope && converted {
-                    record["properties"]["scope_preserved"] = false.into();
-                }
-                add_artifact(
-                    &mut plan,
-                    record,
-                    rule.path.to_str().unwrap(),
-                    rule.rendered.as_bytes(),
-                    omitted(&file.source),
-                );
             }
             for (path, file) in components.filter(|(path, _)| {
                 path.starts_with("skills") && path.ends_with("SKILL.md") && path.components().count() == 3
@@ -517,9 +518,26 @@ fn add_skill(
     }
     let rendered = super::plugin::named::render_skill(target, contents, name)
         .map_err(super::unsupported)?;
+    if !authored && omission.is_none() {
+        record_dropped_fields(&mut record, std::str::from_utf8(contents).unwrap(), &rendered);
+    }
     let projected = if authored { contents } else { rendered.as_bytes() };
     add_artifact(plan, record, &output, projected, omission);
     Ok(())
+}
+
+fn record_dropped_fields(record: &mut Value, source: &str, rendered: &str) {
+    use crate::launch::staging::rule::split_frontmatter;
+    let (source, _) = split_frontmatter(source);
+    let (rendered, _) = split_frontmatter(rendered);
+    let mut dropped: Vec<_> = source.keys().filter(|key| {
+        !matches!(key.as_str(), "name" | "description" | "disable-model-invocation" | "alwaysApply" | "globs")
+            && !rendered.contains_key(*key)
+    }).collect();
+    dropped.sort_unstable();
+    if !dropped.is_empty() {
+        record["properties"]["dropped_fields"] = json!(dropped);
+    }
 }
 
 fn digest(data: &[u8]) -> String {

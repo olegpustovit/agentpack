@@ -67,7 +67,8 @@ func testRustCodexLaunchGoParity(t *testing.T, mode string, withMCP bool) {
 	}
 	write(filepath.Join(native, "config.toml"), config, 0644)
 	write(filepath.Join(native, "auth.json"), `{"OPENAI_API_KEY":"fixture"}`, 0600)
-	write(filepath.Join(native, "hooks.json"), `{"SessionStart":[{"matcher":"startup","type":"command","command":"true","timeout":2,"async":true}],"PreToolUse":[{"matcher":"Read","hooks":[{"type":"command","command":"echo user-hook"}]}],"PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"true"},{"type":"prompt","prompt":"Synthetic fixture"}]}]}`, 0600)
+	const nativeHooks = `{"SessionStart":[{"matcher":"startup","type":"command","command":"true","timeout":2,"async":true}],"PreToolUse":[{"matcher":"Read","hooks":[{"type":"command","command":"echo user-hook"}]}],"PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"true"},{"type":"prompt","prompt":"Synthetic fixture"}]}]}`
+	write(filepath.Join(native, "hooks.json"), nativeHooks, 0600)
 	history := filepath.Join(native, "history.jsonl")
 	write(history, "fixture", 0600)
 	if err := os.Truncate(history, 32<<20); err != nil {
@@ -107,6 +108,8 @@ func testRustCodexLaunchGoParity(t *testing.T, mode string, withMCP bool) {
 	write(filepath.Join(plugin, ".claude-plugin", "plugin.json"), `{"name":"artifact-collisions"}`, 0644)
 	write(filepath.Join(plugin, "agents", "ops", "reviewer.md"), "---\ndescription: Ops review\n---\nReview operations.\n", 0644)
 	write(filepath.Join(plugin, "agents", "team", "reviewer.md"), "---\ndescription: Team review\n---\nReview changes.\n", 0644)
+	write(filepath.Join(plugin, ".cursor", "rules", "reviewer.mdc"), "---\ndescription: Review rule\nlicense: MIT\n---\nApply the review rule.\n", 0644)
+	write(filepath.Join(plugin, "commands", "reviewer.md"), "---\ndescription: Review command\n---\nRun the review.\n", 0644)
 	pluginKey, pluginCommit, _, pluginContent, err := cache.CopyPackageDirToCache(plugin, "fixture:codex-launch-artifacts")
 	if err != nil {
 		t.Fatal(err)
@@ -127,6 +130,7 @@ func testRustCodexLaunchGoParity(t *testing.T, mode string, withMCP bool) {
 		recordGoParity(t, "native.json", []stagingReplayFile{
 			{Path: "HOME/.codex/config.toml", Body: config, Mode: 0644},
 			{Path: "HOME/.codex/auth.json", Body: `{"OPENAI_API_KEY":"fixture"}`, Mode: 0600},
+			{Path: "HOME/.codex/hooks.json", Body: nativeHooks, Mode: 0600},
 		})
 	}
 	var goOut, goErr bytes.Buffer
@@ -179,9 +183,13 @@ func testRustCodexLaunchGoParity(t *testing.T, mode string, withMCP bool) {
 	if err != nil || !bytes.Contains(wantAgent, []byte("Review changes.")) {
 		t.Fatalf("Go Codex agent must use the final source: %q (%v)", wantAgent, err)
 	}
-	for _, skill := range []string{"reviewer", "reviewer-agent"} {
-		if _, err := os.Stat(filepath.Join(goHome, "skills", skill, "SKILL.md")); err != nil {
-			t.Fatal(err)
+	for skill, body := range map[string]string{
+		"reviewer": "Apply the review rule.", "reviewer-agent": "Review operations.",
+		"reviewer-agent-2": "Review changes.", "reviewer-command": "Run the review.",
+	} {
+		contents, err := os.ReadFile(filepath.Join(goHome, "skills", skill, "SKILL.md"))
+		if err != nil || !bytes.Contains(contents, []byte(body)) {
+			t.Fatalf("Go Codex skill %s: %q (%v)", skill, contents, err)
 		}
 	}
 	rustHome := run(false)

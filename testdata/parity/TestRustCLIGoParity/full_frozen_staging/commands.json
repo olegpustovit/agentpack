@@ -24,7 +24,7 @@
     ],
     "exit_code": 0,
     "stdout": "Sync finished — 1 skill(s), 1 plugin(s), 0 cache index entr(ies). One merged bundle: agentpack-bundle.\n",
-    "stderr": ""
+    "stderr": "warning: local/plugin: codex stages rules as skills and the skill name shared is taken; rule shared is staged as skill shared-rule\n"
   },
   {
     "args": [
@@ -51,8 +51,8 @@
       "--update-lock"
     ],
     "exit_code": 0,
-    "stdout": "Sync finished — 1 skill(s), 1 plugin(s), 0 cache index entr(ies). One merged bundle: agentpack-bundle.\n",
-    "stderr": ""
+    "stdout": "Sync finished — 1 skill(s), 1 plugin(s), 1 cache index entr(ies). One merged bundle: agentpack-bundle.\n",
+    "stderr": "warning: 1 staged file(s) changed since the last sync and were replaced from the verified cache: modified $STAGED_FILE\nwarning: local/plugin: codex stages rules as skills and the skill name shared is taken; rule shared is staged as skill shared-rule\n"
   },
   {
     "args": [

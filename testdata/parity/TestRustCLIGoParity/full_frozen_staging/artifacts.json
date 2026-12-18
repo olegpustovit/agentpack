@@ -33,7 +33,7 @@
     },
     "local/plugin": {
       "properties": {
-        "source_digest": "sha256-tree-v2:dd2bd0a452a8bd87bee0fb1699628c7eab1a0535003413f027944f7dd76be68b"
+        "source_digest": "sha256-tree-v2:c695bd2d27c162155d3d07d962309eed3a13b85b221d4dc66c192880b24ce513"
       },
       "id": "local/plugin",
       "kind": "plugin",
@@ -41,6 +41,21 @@
       "module": "local/plugin",
       "winner": "package",
       "evidence": "declared"
+    },
+    "local/plugin:rules/shared.mdc": {
+      "properties": {
+        "output_path": "skills/shared/SKILL.md",
+        "rendered_digest": "sha256:a01c29db157685eb6e071285e01aae05c2bfb2c62ac87fe117d29c59655bf765",
+        "source_digest": "sha256:50670681f5950419e242a73b4c0c4ef0bb7b0b964cb2b33ab95b35447c5a1b35",
+        "source_kind": "rule"
+      },
+      "output_path": "skills/shared/SKILL.md",
+      "id": "local/plugin:rules/shared.mdc",
+      "kind": "skill",
+      "name": "shared",
+      "module": "local/plugin",
+      "winner": "package",
+      "evidence": "generated"
     },
     "local/plugin:skills/fixture-plugin/SKILL.md": {
       "properties": {
