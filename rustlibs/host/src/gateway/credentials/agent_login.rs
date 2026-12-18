@@ -421,6 +421,7 @@ pub(crate) struct AgentAccountsState {
     pub(crate) cached: Arc<Mutex<Vec<AgentAccountRow>>>,
     attempts: BTreeMap<String, Arc<LoginAttempt>>,
     pub(crate) refresh_failed: Arc<Mutex<BTreeMap<SignInRevision, DateTime<Utc>>>>,
+    pub(crate) wake: Option<std::sync::mpsc::SyncSender<()>>,
 }
 
 impl AgentAccountsState {

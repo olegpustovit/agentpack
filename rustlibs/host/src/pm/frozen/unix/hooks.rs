@@ -89,7 +89,7 @@ pub(super) fn authored_snapshot(
     }
     let stamp = super::provenance::dot_agents(&source).map_err(|error| io_error(&source, error))?;
     let snapshot = tempfile::tempdir_in(scratch).map_err(|error| io_error(scratch, error))?;
-    let entries = ["hooks", "skills", "mcp.json"].map(std::ffi::OsString::from);
+    let entries = ["hooks", "skills", "mcp.json", "commands", "agents"].map(std::ffi::OsString::from);
     crate::launch::copy_seed_using(pm, &source, snapshot.path(), &entries)?;
     for path in super::list_files(pm, snapshot.path())? {
         if !selected.authored(path.to_str().ok_or_else(|| rejected("invalid authored hook input"))?) {
