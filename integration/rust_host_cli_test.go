@@ -2472,11 +2472,12 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 			{"cursor", []string{"--target", "cursor"}, 3},
 			{"omp", []string{"--target", "omp"}, 3},
 			{"opencode", []string{"--target", "opencode"}, 3},
-			{"codex_seeded", []string{"--target", "codex"}, 4},
+			{"codex_seeded", []string{"--target", "codex"}, 5},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				if tc.name == "codex_seeded" {
 					write(os.Getenv("HOME"), ".codex/hooks.json", `{"post-tool-use":[{"matcher":"shell_command","type":"command","command":"fixture-native-command","timeout":2}]}`)
+					write(project, ".agents/codex/hooks.json", `{"hooks":{"PostToolUse":[{"matcher":"shell_command","hooks":[{"type":"command","command":"fixture-workspace-command","timeout":3}]}]}}`)
 					fake := filepath.Join(t.TempDir(), "codex")
 					if err := os.WriteFile(fake, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
 						t.Fatal(err)
