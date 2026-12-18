@@ -32,7 +32,7 @@ mod answer;
 mod app;
 
 #[cfg(unix)]
-fn mock_worker_record(
+pub(super) fn mock_worker_record(
     home: &std::path::Path,
     directory: &str,
     id: &str,

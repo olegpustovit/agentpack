@@ -13,31 +13,35 @@ mod tell_wake;
 #[path = "crew_turn.rs"]
 mod turn;
 
+#[path = "crew_archive.rs"]
+mod archive;
+
+#[derive(Deserialize)]
+struct CrewSeed {
+    node: String,
+    sql: Vec<String>,
+    #[serde(default)]
+    normalize: Vec<String>,
+    #[serde(default)]
+    libraries: Vec<String>,
+    #[serde(default)]
+    state: Vec<CrewState>,
+    #[serde(default)]
+    startup: bool,
+    #[serde(default)]
+    tools: Option<String>,
+    #[serde(default)]
+    preview: bool,
+}
+#[derive(Deserialize)]
+struct CrewState {
+    query: String,
+    want: serde_json::Value,
+    #[serde(default)]
+    after_http: usize,
+}
+
 fn replay_crew(name: &str, steps: Option<std::ops::Range<usize>>) {
-    #[derive(Deserialize)]
-    struct CrewSeed {
-        node: String,
-        sql: Vec<String>,
-        #[serde(default)]
-        normalize: Vec<String>,
-        #[serde(default)]
-        libraries: Vec<String>,
-        #[serde(default)]
-        state: Vec<CrewState>,
-        #[serde(default)]
-        startup: bool,
-        #[serde(default)]
-        tools: Option<String>,
-        #[serde(default)]
-        preview: bool,
-    }
-    #[derive(Deserialize)]
-    struct CrewState {
-        query: String,
-        want: serde_json::Value,
-        #[serde(default)]
-        after_http: usize,
-    }
     let resolve_query = |query: &str, ids: &std::collections::BTreeMap<String, String>| {
         let mut query = query.to_owned();
         for (id, alias) in ids {
