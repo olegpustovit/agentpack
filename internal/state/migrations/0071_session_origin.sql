@@ -1,1 +1,0 @@
-ALTER TABLE sessions ADD COLUMN origin_id TEXT NOT NULL DEFAULT '';

@@ -1,1 +1,0 @@
-ALTER TABLE sessions ADD COLUMN account_private INTEGER NOT NULL DEFAULT 0;
