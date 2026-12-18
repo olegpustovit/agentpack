@@ -157,9 +157,17 @@ fn selected(
         {
             continue;
         }
-        if is_plugin && effective.package(&package.module, "mcp.json") {
-            let entries = servers.entry(&package.cache_key).or_default();
-            crate::cli::definition::mcp::plugin_entries(entries, &root, &package.module);
+        let mut entries = BTreeMap::new();
+        let definitions = if is_plugin {
+            crate::cli::definition::mcp::plugin_entries(&mut entries, &root, &package.module)
+        } else {
+            BTreeSet::new()
+        };
+        if effective.package(&package.module, "mcp.json") {
+            servers
+                .entry(&package.cache_key)
+                .or_insert_with(BTreeMap::new)
+                .extend(entries);
         }
         let files = plugin::files::package_files(&mut pm, &root, &package.module, is_plugin)?;
         for file in files {
@@ -178,7 +186,9 @@ fn selected(
             if !effective.package(&package.module, path.to_str().unwrap()) {
                 continue;
             }
-            if matches!(virtual_path, "mcp.json" | ".mcp.json") {
+            if matches!(path.to_str().unwrap(), "mcp.json" | ".mcp.json")
+                || definitions.contains(path)
+            {
                 continue;
             }
             let input =

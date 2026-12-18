@@ -7,7 +7,7 @@ use super::{
 };
 use serde_json::json;
 use sha2::Digest;
-use std::{collections::{BTreeMap, BTreeSet}, time::Duration};
+use std::{collections::{BTreeMap, BTreeSet}, path::PathBuf, time::Duration};
 
 pub(super) fn run(
     inv: &Invocation,
@@ -266,30 +266,29 @@ pub(crate) fn parse_mcp_json(data: &[u8]) -> Option<Value> {
     jsonc_parser::cst::CstRootNode::parse(text, &Default::default()).ok()?.to_serde_value()
 }
 
-pub(crate) fn plugin_entries(output: &mut BTreeMap<String, Entry>, root: &Path, module: &str) {
-    let Ok(root) = root.canonicalize() else { return };
-    let read_json = |relative: &str| {
+pub(crate) fn plugin_entries(output: &mut BTreeMap<String, Entry>, root: &Path, module: &str) -> BTreeSet<PathBuf> {
+    let Ok(root) = root.canonicalize() else { return BTreeSet::new() };
+    let resolve = |relative: &str| {
         let relative = relative.replace('\\', "/");
         if relative.starts_with('/') || relative.contains(':') {
             return None;
         }
         let path = root.join(relative).canonicalize().ok()?;
-        if !path.starts_with(&root) || !path.is_file() {
-            return None;
-        }
-        let parsed = read_mcp_json(&path)?;
-        Some((path, parsed))
+        (path.starts_with(&root) && path.is_file()).then_some(path)
     };
     let mut seen = BTreeSet::new();
-    let merge_file_source = |output: &mut BTreeMap<String, Entry>, seen: &mut BTreeSet<_>, path: &str| {
-        if let Some((path, value)) = read_json(path) {
+    let mut definitions = BTreeSet::new();
+    let mut merge_file_source = |output: &mut BTreeMap<String, Entry>, path: PathBuf| {
+        if let Some(value) = read_mcp_json(&path) {
             if seen.insert(path) {
                 merge_file(output, &value, "plugin", Some(module));
             }
         }
     };
     for leaf in ["mcp.json", ".mcp.json"] {
-        merge_file_source(output, &mut seen, leaf);
+        if let Some(path) = resolve(leaf) {
+            merge_file_source(output, path);
+        }
     }
     for leaf in [
         ".omp-plugin/plugin.json",
@@ -297,20 +296,26 @@ pub(crate) fn plugin_entries(output: &mut BTreeMap<String, Entry>, root: &Path, 
         ".cursor-plugin/plugin.json",
         ".claude-plugin/plugin.json",
     ] {
-        let Some((_, manifest)) = read_json(leaf) else {
+        let Some(manifest) = resolve(leaf).and_then(|path| read_mcp_json(&path)) else {
             continue;
         };
         let declared = &manifest["mcpServers"];
         let items = declared
             .as_array()
             .map_or_else(|| std::slice::from_ref(declared), Vec::as_slice);
-        for path in items.iter().filter_map(Value::as_str).filter(|path| path.to_ascii_lowercase().ends_with(".json")) {
-            merge_file_source(output, &mut seen, path);
+        for declaration in items.iter().filter_map(Value::as_str) {
+            if let Some(path) = resolve(declaration) {
+                definitions.insert(path.strip_prefix(&root).unwrap().to_owned());
+                if declaration.to_ascii_lowercase().ends_with(".json") {
+                    merge_file_source(output, path);
+                }
+            }
         }
         for item in items.iter().filter(|item| item.is_object()) {
             merge_file(output, item, "plugin", Some(module));
         }
     }
+    definitions
 }
 
 pub(crate) fn authored_entries(output: &mut BTreeMap<String, Entry>, mcp: &Value) {

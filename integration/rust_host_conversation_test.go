@@ -1134,11 +1134,11 @@ func TestRustWorkerSelectedEnvironmentGoParity(t *testing.T) {
 	writeACPFile(t, filepath.Join(project, ".agents", "hooks", "hooks.json"), `{"hooks":{"SessionEnd":[{"hooks":[{"type":"command","command":"printf authored"}]}]}}`)
 	writeACPFile(t, filepath.Join(source, "skills", "fixture", "SKILL.md"), "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n")
 	writeACPFile(t, filepath.Join(source, ".claude-plugin", "plugin.json"), `{"name":"fixture"}`)
-	writeACPFile(t, filepath.Join(source, ".cursor-plugin", "plugin.json"), `{"name":"fixture","hooks":"cursor-hooks.json"}`)
+	writeACPFile(t, filepath.Join(source, ".cursor-plugin", "plugin.json"), `{"name":"fixture","hooks":"cursor-hooks.json","mcpServers":"definitions/mcp.json"}`)
 	writeACPFile(t, filepath.Join(source, "hooks", "hooks.json"), `{"hooks":{"PreToolUse":[{"matcher":"Read","parallel":false,"hooks":[{"type":"command","command":"printf fixture","timeout":8,"async":true}]}]}}`)
 	writeACPFile(t, filepath.Join(source, "cursor-hooks.json"), `{"version":1,"hooks":{"beforeReadFile":[{"command":"printf cursor","timeout":3,"matcher":"*.md"}]}}`)
 	const service = "http://127.0.0.1:17901/mcp"
-	writeACPFile(t, filepath.Join(source, ".mcp.json"), `{"mcpServers":{"available":{"url":"`+service+`","type":"sse"},"unavailable":{"url":"`+service+`"}}}`)
+	writeACPFile(t, filepath.Join(source, "definitions", "mcp.json"), `{"mcpServers":{"available":{"url":"`+service+`","type":"sse"},"unavailable":{"url":"`+service+`"}}}`)
 	const index = `{"credentials":[{"id":"fixture-login","match":"` + service + `","label":"Fixture MCP login","kind":"header"}]}`
 	const logins = `{"available":{"module":"local/fixture","url":"` + service + `","credential":"fixture-login"},"unavailable":{"module":"local/fixture","url":"` + service + `","credential":"missing-fixture-login"}}`
 	loginPath, err := paths.ProjectMCPPluginLoginsPath(project)
