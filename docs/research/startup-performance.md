@@ -1,5 +1,35 @@
 # Home-workspace startup performance
 
+## Phase 7 strict-launch preflight (2026-12-18)
+
+Five alternating pairs compared `147a3f49` and `d028ae93` on the shared Apple
+M1 Mac mini with Go 1.27.3, the 32 MiB history fixture, published PM `v0.1.3`
+and Codex `v0.1.2`. Each sample ran 40 iterations with `GOMAXPROCS=2` and
+`-test.cpu=2` in a scratch directory on the local filesystem.
+
+| Benchmark | Before median (ms) | After median (ms) |
+| --- | ---: | ---: |
+| `BenchmarkMaterializationHome` | 1.080 | 0.923 |
+| `BenchmarkCodexSetup/cold` | 75.215 | 56.995 |
+| `BenchmarkCodexSetup/warm` | 0.968 | 0.865 |
+| `BenchmarkCodexSetup/warm-packages` | 24.478 | 27.663 |
+
+The observed cold samples ranged from 55 to 98 ms across both builds, and
+the warm-package samples ranged from 23 to 57 ms. The local measurements
+compare the usual Go setup paths. The strict-launch regression separately
+checks that preflight can reuse the held definition lock. The published
+Linux ARM64 budgets use the reference VM and tmpfs.
+
+Build each revision with `CGO_ENABLED=0 go test -c -o sync.test ./internal/sync`.
+Point `AGENTPACK_LIB_PM` and `AGENTPACK_LIB_HARNESS_CODEX` at the named Darwin
+arm64 release libraries. With an isolated `HOME`, `AGENTPACK_HOME` and
+`TMPDIR`, run each binary as follows, alternating the order of the pairs.
+
+```sh
+GOMAXPROCS=2 ./sync.test -test.run='^$' -test.cpu=2 -test.benchtime=40x \
+  -test.bench='^BenchmarkMaterializationHome$|^BenchmarkCodexSetup$'
+```
+
 ## WP04 Go baseline check (2026-12-17)
 
 Five runs of 40 iterations on the same Linux ARM64 Colima VM used the Go
