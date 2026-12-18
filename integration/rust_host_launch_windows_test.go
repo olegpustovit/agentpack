@@ -325,6 +325,17 @@ func observeWindowsProcess[T comparable](t *testing.T, shim string, hosts [2]str
 		if err := manifest.WriteStub(project, "fixture", "1.0.0"); err != nil {
 			t.Fatal(err)
 		}
+		if command == "--fixture-worker" {
+			if i == 0 {
+				// The Go gateway stages OpenCode before dispatching its worker.
+				windowsRun(t, host, project, "opencode")
+			} else {
+				// The Rust worker provisions its private home and state database.
+				if err := os.Remove(os.Getenv("AGENTPACK_HOME")); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
 		cmd := exec.CommandContext(t.Context(), shim, append([]string{command, host}, extra...)...)
 		cmd.Dir = project
 		var stderr bytes.Buffer

@@ -261,9 +261,9 @@ fn replay_windows_process(name: &str, path: &str, mode: &str, extra: &[&str], li
         );
         return;
     };
-    let replay = Replay::new();
+    let mut replay = Replay::new();
     for library in libraries {
-        if pin_home(&replay.home, library).is_none() {
+        if replay.pin(library).is_none() {
             return;
         }
     }

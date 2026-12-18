@@ -232,13 +232,6 @@ public static class LauncherFixture
         };
         start.EnvironmentVariables["OPENCODE_PATH"] = Exe;
         var directory = Environment.CurrentDirectory;
-        // The gateway stages before dispatching an OpenCode worker.
-        using (var prepare = Process.Start(new ProcessStartInfo(host,
-            "--workspace " + Quote(directory) + " --no-progress opencode --fixture-exit-37") { UseShellExecute = false }))
-        {
-            try { ExpectExit(prepare, 37); }
-            finally { Kill(prepare); }
-        }
         using (var worker = Process.Start(start))
         {
             Process[] release = new Process[0], shutdown = new Process[0];

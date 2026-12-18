@@ -263,9 +263,10 @@ impl Endpoint {
         {
             crate::platform::private_directory(&root)?;
             if !reuse || !dir.try_exists()? {
-                fs::create_dir(&dir)?;
+                crate::platform::create_directory_exclusive(&dir)?;
+            } else {
+                crate::platform::private_directory(&dir)?;
             }
-            crate::platform::private_directory(&dir)?;
         }
         let claim = if reuse {
             Some(conversation::claim(&dir)?)
