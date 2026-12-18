@@ -139,9 +139,11 @@ fn legacy(args: &[std::ffi::OsString]) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            // Inspection of a missing home must leave it absent, including the spool.
-            if !args.starts_with(&["state".into(), "inspect".into()])
-                || libraries::agentpack_home().is_some_and(|home| home.is_dir())
+            // Read-only failures must leave a missing home absent, including the spool.
+            let existing_home_only = matches!(args,
+                [command, action, ..] if command == "state" && action == "inspect"
+                    || command == "gateway" && (action == "install" || action == "uninstall"));
+            if !existing_home_only || libraries::agentpack_home().is_some_and(|home| home.is_dir())
             {
                 state::obs::command_failure(args);
             }
