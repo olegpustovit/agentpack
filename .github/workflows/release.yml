@@ -329,6 +329,8 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             cargo test --locked -p ap-host --bin ap-host confined_walk_and_durable_rename_preserve_execute_stream
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cargo test --locked -p ap-host --bin ap-host replaces_and_removes_only_the_overlay_link
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $build = cargo test --locked -p ap-host --test parity_replay --no-run --message-format=json
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $replay = ($build | ConvertFrom-Json | Where-Object { $_.target.name -eq 'parity_replay' -and $_.executable }).executable

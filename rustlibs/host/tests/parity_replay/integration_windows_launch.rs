@@ -62,6 +62,9 @@ fn recorded_integration_windows_launches() {
             return;
         }
         let home = replay.root().join("HOME");
+        let skill = home.join(".claude/skills/résumé");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(skill.join("SKILL.md"), "---\nname: native-resume\ndescription: Tests Windows Unicode paths\n---\nNative fixture.\n").unwrap();
         let native = home.join(".codex");
         fs::create_dir_all(&native).unwrap();
         fs::write(

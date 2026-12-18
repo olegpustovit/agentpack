@@ -71,6 +71,7 @@ func TestRustLaunchGoParity(t *testing.T) {
 					t.Fatal(err)
 				}
 				windowsPut(t, filepath.Join(project, ".agents", "skills", "fixture", "SKILL.md"), windowsLaunchSkill)
+				windowsPut(t, filepath.Join(os.Getenv("HOME"), ".claude", "skills", "résumé", "SKILL.md"), "---\nname: native-resume\ndescription: Tests Windows Unicode paths\n---\nNative fixture.\n")
 				// Codex login reads only this fixture credential, even on a runner with a keyring.
 				windowsPut(t, filepath.Join(os.Getenv("CODEX_HOME"), "auth.json"), `{"OPENAI_API_KEY":"synthetic-windows-fixture"}`)
 				args := []string{"fixture arg \", quoted", "", "résumé"}

@@ -598,12 +598,8 @@ pub(super) fn mode_string(info: &Metadata, permissions: u32) -> String {
 }
 
 fn go_quote(value: &std::ffi::OsStr) -> io::Result<String> {
-    // shortcut: printable ASCII quotes match Go %q, extend when Unicode file names need native provenance.
-    let value = value
-        .to_str()
-        .filter(|value| value.bytes().all(|byte| matches!(byte, b' '..=b'~')))
-        .ok_or_else(unsupported_path)?;
-    Ok(serde_json::to_string(value).expect("encode string"))
+    let value = value.to_str().ok_or_else(unsupported_path)?;
+    Ok(crate::pm::go_quote(value))
 }
 
 fn unsupported_path() -> io::Error {
