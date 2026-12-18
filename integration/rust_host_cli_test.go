@@ -1313,6 +1313,42 @@ func TestRustCLIGoParity(t *testing.T) {
 			})
 		}
 	})
+	t.Run("mcp_file_warnings", func(t *testing.T) {
+		setParityAgentpackHome(t, root, "mcp-file-warnings")
+		project := filepath.Join(root, "mcp-warning-project")
+		if err := os.MkdirAll(filepath.Join(project, ".agents"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := manifest.WriteStub(project, "mcp-warnings", "1.0.0"); err != nil {
+			t.Fatal(err)
+		}
+		if err := lockfile.Init(project, "mcp-warnings", "1.0.0"); err != nil {
+			t.Fatal(err)
+		}
+		const definitions = "{ // parsed with comments and trailing commas\n\"mcpServers\": { \"broken\": [\"not a server\"], \"empty\": {}, \"keep\": { \"command\": \"tool\", \"unsupported\": \"fixture value\", }, }, }"
+		if err := os.WriteFile(filepath.Join(project, ".agents", "mcp.json"), []byte(definitions), 0600); err != nil {
+			t.Fatal(err)
+		}
+		args := []string{"--workspace", project, "--no-progress", "mcp", "list"}
+		inspect := func(binary string) result {
+			t.Helper()
+			got := run(t, binary, args)
+			var warnings []string
+			for _, line := range strings.Split(strings.TrimSpace(got.stderr), "\n") {
+				_, warning, ok := strings.Cut(line, "warning: ")
+				if !ok || strings.Contains(line, "fixture value") {
+					t.Fatalf("%s unexpected diagnostic %q", filepath.Base(binary), line)
+				}
+				warnings = append(warnings, warning)
+			}
+			if got.code != 0 || !strings.Contains(got.stdout, "keep") || len(warnings) != 3 {
+				t.Fatalf("%s malformed server isolation: %+v", filepath.Base(binary), got)
+			}
+			got.stderr = strings.Join(warnings, "\n")
+			return got
+		}
+		compare(t, args, inspect(rust), inspect(goHost))
+	})
 	t.Run("definition_bytes", func(t *testing.T) {
 		registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.EscapedPath() != "/@agentpack%2Ffixture/latest" {
