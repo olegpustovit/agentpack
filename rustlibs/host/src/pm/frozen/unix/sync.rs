@@ -33,7 +33,7 @@ pub(in crate::pm::frozen) fn synchronize(
     let mut lock = read_lock(pm, lock_bytes.as_deref())?;
     check_pins(pm, &lock.packages)?;
     check_dot_agents(workspace)?;
-    staging_profile(workspace, manifest.as_ref(), &lock, mode, false)?;
+    staging_profile(workspace, manifest.as_ref(), &lock, mode, true)?;
     if !options.frozen
         && manifest
             .as_ref()
@@ -51,7 +51,7 @@ pub(in crate::pm::frozen) fn synchronize(
         lock = read_lock(pm, Some(&written))?;
         lock_bytes = Some(written);
         check_pins(pm, &lock.packages)?;
-        staging_profile(workspace, manifest.as_ref(), &lock, mode, false)?;
+        staging_profile(workspace, manifest.as_ref(), &lock, mode, true)?;
     }
     if lock_bytes.is_none() {
         return Err(rejected(format!("missing {}", lock_path.display())));
@@ -98,6 +98,7 @@ pub(in crate::pm::frozen) fn synchronize(
                 root,
                 agentpack: &builder.home,
             },
+            workspace,
             manifest_bytes.as_deref(),
             lock_bytes.as_deref().unwrap(),
         )?;
@@ -131,13 +132,15 @@ pub(in crate::pm::frozen) fn synchronize(
 pub(super) fn stage_mode(
     pm: &mut Handle,
     stage: &ModeStage<'_>,
+    authored_workspace: &Path,
     manifest: Option<&[u8]>,
     lock: &[u8],
 ) -> Result<StagedHarnesses, Error> {
-    let authored = super::authored::Skills::read(pm, stage.workspace)?;
+    let authored = super::authored::Skills::read(pm, authored_workspace)?;
     let scratch =
         tempfile::tempdir_in(stage.root).map_err(|error| super::io_error(stage.root, error))?;
     let overlay = scratch.path().join("skills-overlay");
+    let mut servers = std::collections::BTreeMap::new();
     render_packages(
         stage.definition,
         stage.workspace,
@@ -147,34 +150,47 @@ pub(super) fn stage_mode(
         None,
         manifest,
         Some(lock),
+        Some(&mut servers),
         || Ok(()),
     )?;
-    let harnesses = stage.write(pm, &overlay, |root, companions| {
+    let project = manifest
+        .map(|bytes| decode_manifest(pm, bytes, stage.definition))
+        .transpose()?;
+    let selected = super::ModeSelection(
+        project.as_ref().and_then(|manifest| manifest.modes.get(stage.mode)),
+    );
+    let project_mcp = project.as_ref().and_then(|manifest| manifest.mcp.as_ref());
+    if let Some(mcp) = project_mcp.filter(|_| selected.all()) {
+        crate::cli::definition::mcp::manifest_entries(&mut servers, mcp);
+    }
+    let mcp = crate::launch::mcp::bindings::apply(stage.agentpack, stage.state, servers, project_mcp)?;
+    let harnesses = stage.write(pm, &overlay, mcp.as_ref(), |root, companions| {
         super::claude::write_companions(root, Some(companions)).map_err(super::super::launch_error)
     })?;
     drop(scratch);
     if let Some(authored) = &authored {
-        let project = manifest
-            .map(|bytes| decode_manifest(pm, bytes, stage.definition))
-            .transpose()?;
-        let selected = super::ModeSelection(project.as_ref().and_then(|manifest| manifest.modes.get(stage.mode)));
         if selected.all() {
             let (_, claude) = harnesses.roots.iter()
                 .find(|(target, _)| *target == "claude")
                 .unwrap();
-            authored.write(claude)?;
+            authored.write(claude, authored_workspace != stage.workspace)?;
         }
     }
+    let project_agents = if stage.definition == stage.workspace {
+        authored_workspace
+    } else {
+        stage.definition
+    }.join(".agents");
     write_inventory(
         pm,
-        stage.definition,
+        &project_agents,
         stage.root,
         harnesses
             .roots
             .iter()
             .map(|(target, path)| (*target, path.as_path())),
     )?;
-    super::authored::validate(authored.as_ref(), pm, stage.workspace)?;
+    super::authored::validate(authored.as_ref(), pm, authored_workspace)?;
     Ok(harnesses)
 }
 

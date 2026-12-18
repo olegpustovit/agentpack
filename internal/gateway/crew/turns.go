@@ -33,7 +33,11 @@ func (s *Service) cancelThread(thread string) {
 }
 
 func (s *Service) Run(ctx context.Context) {
-	ticker := time.NewTicker(2 * time.Second)
+	interval := s.PollInterval
+	if interval <= 0 {
+		interval = 2 * time.Second
+	}
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	var turns sync.WaitGroup
 	defer turns.Wait()

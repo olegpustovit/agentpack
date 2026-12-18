@@ -34,23 +34,23 @@ const PEER: Failure = (
 #[derive(Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[derive(Default)]
-struct RequestBody {
-    directory: String,
-    items: Vec<Selection>,
-    operation_id: String,
+pub(in crate::gateway::projects) struct RequestBody {
+    pub directory: String,
+    pub items: Vec<Selection>,
+    pub operation_id: String,
     #[serde(skip_serializing_if = "String::is_empty")]
-    name: String,
+    pub name: String,
     #[serde(skip_serializing_if = "String::is_empty")]
-    package_id: String,
+    pub package_id: String,
     #[serde(skip_serializing_if = "String::is_empty")]
-    expected_revision: String,
+    pub expected_revision: String,
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Selection {
-    id: String,
-    content_hash: String,
+pub(in crate::gateway::projects) struct Selection {
+    pub id: String,
+    pub content_hash: String,
 }
 
 #[derive(Deserialize, Serialize, PartialEq)]
@@ -108,9 +108,9 @@ pub(in crate::gateway::projects) struct Offer {
     pub name: String,
     pub revision: String,
     pub commit: String,
-    cache_key: String,
+    pub cache_key: String,
     content_hash: String,
-    spec: String,
+    pub spec: String,
     changed: bool,
 }
 
@@ -148,7 +148,7 @@ pub(in crate::gateway) fn save(
     artifacts::artifact_result(g, result.0, code, result.1)
 }
 
-fn write(g: &mut Gateway, mut input: RequestBody) -> Result<Offer, Failure> {
+pub(in crate::gateway::projects) fn write(g: &mut Gateway, mut input: RequestBody) -> Result<Offer, Failure> {
     let mut op = input.operation_id.to_ascii_lowercase();
     if op.len() == 36
         && [8, 13, 18, 23]

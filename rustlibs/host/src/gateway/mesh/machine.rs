@@ -13,7 +13,7 @@ pub(super) const OS: &str = if cfg!(target_os = "macos") {
 } else {
     env::consts::OS
 };
-const AGENTS: [(&str, &str, &str); 7] = [
+pub(in crate::gateway) const AGENTS: [(&str, &str, &str); 7] = [
     ("claude", "CLAUDE_CODE_PATH", "claude"),
     ("cursor", "CURSOR_AGENT_PATH", "cursor-agent"),
     ("codex", "CODEX_PATH", "codex"),
@@ -113,7 +113,7 @@ fn safe(path: &Path, links: u8) -> bool {
     }
     true
 }
-fn executable(key: &str, default: &str) -> Option<(PathBuf, fs::Metadata)> {
+pub(in crate::gateway) fn executable(key: &str, default: &str) -> Option<(PathBuf, fs::Metadata)> {
     let command = env::var(key)
         .ok()
         .filter(|s| !s.trim().is_empty())

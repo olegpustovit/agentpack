@@ -1,3 +1,4 @@
+use super::authored::FutureSkills;
 use super::generation::{Builder, Reservation};
 use super::{
     document, io_error, launch, provenance, publication, rejected, staging_pm, sync, Error,
@@ -20,11 +21,80 @@ pub(crate) struct DefinitionBytes<'a> {
 }
 
 /// The exact files covered by checkout recovery, in publication order.
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 pub(crate) struct PublicationFile {
     pub(crate) path: PathBuf,
+    #[serde(with = "crate::gateway::credentials::secrets::opt_base64_bytes")]
     pub(crate) before: Option<Vec<u8>>,
+    #[serde(with = "crate::gateway::credentials::secrets::base64_bytes")]
     pub(crate) after: Vec<u8>,
     pub(crate) mode: u32,
+}
+
+/// The caller holds the definition lock and keeps its guard journal until the
+/// checkout and the pointer writes have settled to the same side.
+pub(crate) fn recover_publication(
+    definition: &Path,
+    modes: &[String],
+    files: &[PublicationFile],
+    reconcile_checkout: impl FnOnce(bool) -> Result<(), String>,
+) -> Result<bool, String> {
+    recover(definition, modes, files, reconcile_checkout).map_err(launch_error)
+}
+
+fn recover(
+    definition: &Path,
+    modes: &[String],
+    files: &[PublicationFile],
+    reconcile_checkout: impl FnOnce(bool) -> Result<(), String>,
+) -> Result<bool, Error> {
+    use super::generation::{locations, open_lock};
+    let (_, state, staging) = locations(definition)?;
+    let owner = rustix::process::geteuid().as_raw();
+    let mut components: Vec<_> = modes.iter().map(|mode| mode_component(mode)).collect();
+    components.sort_unstable();
+    if components.is_empty() || components.windows(2).any(|two| two[0] == two[1]) {
+        return Err(rejected("invalid publication modes"));
+    }
+    let mut paths = vec![definition.join("agentpack.toml"), definition.join("pack.lock")];
+    let mut guards = Vec::new();
+    let mut pointer_guards = Vec::new();
+    for mode in &components {
+        guards.push(state.join(format!("staging-{mode}.lock")));
+        let current = staging.join(format!("{mode}.current"));
+        let codex = state.join("codex-generations").join(format!("{mode}.current"));
+        pointer_guards.push(current.with_extension("current.lock"));
+        pointer_guards.push(codex.with_extension("current.lock"));
+        paths.extend([codex.with_extension("stage"), codex, current]);
+    }
+    if files.len() != paths.len() || files.iter().zip(&paths).any(|(file, path)| &file.path != path || file.mode > 0o777) {
+        return Err(rejected("invalid publication journal"));
+    }
+    let _locks = guards.iter().chain(&pointer_guards).map(|path| {
+        let lock = open_lock(path, owner, false)?;
+        lock.lock().map_err(|error| io_error(path, error))?;
+        Ok(lock)
+    }).collect::<Result<Vec<_>, Error>>()?;
+    let mut complete = true;
+    for file in files {
+        let current = document(&file.path)?;
+        if current.as_deref() == Some(&file.after) {
+            continue;
+        }
+        if current != file.before {
+            return Err(rejected("publication changed after interruption"));
+        }
+        complete = false;
+    }
+    reconcile_checkout(complete)?;
+    if !complete {
+        for file in files.iter().rev() {
+            if document(&file.path)? != file.before {
+                publication::write_document(&file.path, file.before.as_deref(), file.mode)?;
+            }
+        }
+    }
+    Ok(complete)
 }
 
 impl PublicationFile {
@@ -73,10 +143,10 @@ impl PreparedMode {
         &self.harnesses.as_ref().unwrap().roots
     }
 
-    fn verify(&self, pm: &mut Handle, definition: &Path) -> Result<(), Error> {
+    fn verify(&self, pm: &mut Handle, project_agents: &Path) -> Result<(), Error> {
         let inventory = launch::inventory(
             pm,
-            definition,
+            project_agents,
             self.roots()
                 .iter()
                 .map(|(target, path)| (*target, path.as_path())),
@@ -111,18 +181,23 @@ impl Drop for PreparedMode {
 
 pub(crate) struct PreparedPublication {
     definition_root: PathBuf,
+    workspace: PathBuf,
+    future: Option<FutureSkills>,
     definition: Vec<PublicationFile>,
     modes: Vec<PreparedMode>,
 }
 
+/// Authored edits use workspace-relative skill files. Additions must keep the
+/// candidate inode when apply_checkout installs the new file.
 pub(crate) fn prepare_publication(
     pm: &mut Handle,
     definition: &Path,
     workspace: &Path,
     proposed: DefinitionBytes<'_>,
     modes: &[String],
+    authored: &BTreeMap<PathBuf, Option<PathBuf>>,
 ) -> Result<PreparedPublication, String> {
-    prepare(pm, definition, workspace, proposed, modes).map_err(launch_error)
+    prepare(pm, definition, workspace, proposed, modes, authored).map_err(launch_error)
 }
 
 fn prepare(
@@ -131,6 +206,7 @@ fn prepare(
     workspace: &Path,
     proposed: DefinitionBytes<'_>,
     modes: &[String],
+    authored: &BTreeMap<PathBuf, Option<PathBuf>>,
 ) -> Result<PreparedPublication, Error> {
     let mut ordered = BTreeMap::new();
     for mode in modes {
@@ -167,6 +243,8 @@ fn prepare(
             PublicationFile::capture(definition.join("pack.lock"), proposed.lock.to_vec(), 0o644)?,
         ],
         definition_root: definition.clone(),
+        workspace: workspace.clone(),
+        future: None,
         modes: Vec::with_capacity(modes.len()),
     };
     for ((_, mode), builder) in ordered.into_iter().zip(builders) {
@@ -180,6 +258,9 @@ fn prepare(
             reservation: Some(reservation),
             harnesses: None,
         };
+        if publication.modes.is_empty() {
+            publication.future = FutureSkills::prepare(pm, &workspace, &candidate.root, authored)?;
+        }
         let stage = ModeStage {
             definition: &definition,
             workspace: &workspace,
@@ -191,6 +272,10 @@ fn prepare(
         candidate.harnesses = Some(sync::stage_mode(
             pm,
             &stage,
+            publication
+                .future
+                .as_ref()
+                .map_or(workspace.as_path(), FutureSkills::workspace),
             Some(proposed.manifest),
             proposed.lock,
         )?);
@@ -236,6 +321,13 @@ impl PreparedPublication {
         let mut guards = Vec::with_capacity(self.modes.len() * 2);
         let mut pointers = Vec::with_capacity(self.modes.len() * 3);
         let mut pm = staging_pm()?;
+        let actual_agents = self.definition_root.join(".agents");
+        let candidate_agents = match &self.future {
+            Some(future) if self.definition_root == self.workspace => {
+                future.workspace().join(".agents")
+            }
+            _ => actual_agents.clone(),
+        };
         for candidate in &self.modes {
             let home = &candidate.harnesses.as_ref().unwrap().codex;
             guards.push(candidate.builder.publication_guard()?);
@@ -249,11 +341,14 @@ impl PreparedPublication {
                 format!("{name}\n").into_bytes(),
                 0o600,
             )?);
-            candidate.verify(&mut pm, &self.definition_root)?;
+            candidate.verify(&mut pm, &candidate_agents)?;
             publication::sync_tree(&candidate.root)?;
             publication::sync_directory(&candidate.builder.modes)?;
             publication::sync_tree(home.root())?;
             publication::sync_directory(home.root().parent().unwrap())?;
+        }
+        if let Some(future) = &self.future {
+            future.verify_before(&mut pm, &self.workspace)?;
         }
         self.definition.extend(pointers);
         let files = &self.definition;
@@ -263,8 +358,11 @@ impl PreparedPublication {
         let mut attempted = Vec::new();
         let result = (|| {
             apply_checkout(files)?;
+            if let Some(future) = self.future.take() {
+                future.verify_after(&mut pm, &self.workspace)?;
+            }
             for candidate in &self.modes {
-                candidate.verify(&mut pm, &self.definition_root)?;
+                candidate.verify(&mut pm, &actual_agents)?;
             }
             for file in files {
                 file.ensure_unchanged()?;

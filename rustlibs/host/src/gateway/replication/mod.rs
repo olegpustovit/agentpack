@@ -367,12 +367,23 @@ fn state_peer(
                 })
             });
         if result.as_ref().is_ok_and(|(_, tables, _)| {
-            ["registry_objects", "registry_heads", "registry_tombstones"]
+            ["registry_objects", "registry_heads", "registry_tombstones", "project_packs"]
                 .iter()
                 .any(|table| tables.contains(*table))
         }) {
-            if let Err((_, message)) = super::projects::library::merge::reconcile(&mut db) {
-                failure(&logs, "gateway.state_peer", message);
+            if let Some(home) = crate::libraries::agentpack_home() {
+                if let Err((_, message)) = super::projects::library::merge::reconcile(&mut db, &home) {
+                    failure(&logs, "gateway.state_peer", message);
+                }
+            }
+        }
+        if result.as_ref().is_ok_and(|(_, tables, _)| {
+            ["local_node", "users", "mcp_credentials", "mcp_credential_approvals"].iter().any(|table| tables.contains(*table))
+        }) {
+            if let Some(home) = crate::libraries::agentpack_home() {
+                if let Err((_, message)) = super::credentials::mcp::write_index(&mut db, &home) {
+                    failure(&logs, "gateway.mcp_index", message);
+                }
             }
         }
         let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc3339();
@@ -472,6 +483,21 @@ impl Replication {
                         .is_some_and(|at| at > since)
                 })
         }
+    }
+
+    pub(super) fn usage_coverage(&self, node: &str) -> Value {
+        let view = self.contacts.lock().unwrap();
+        let contact = view.get(node);
+        let last = contact.and_then(|contact| contact.get("last_sync"));
+        let state = match contact {
+            Some(contact) if contact["reachable"] != true => "offline",
+            Some(contact) if contact["error"].as_str().is_some_and(|s| !s.is_empty()) => "stale",
+            _ if last.is_some() => "current",
+            _ => "pending",
+        };
+        let mut row = json!({"node_id":node,"state":state});
+        if let Some(last) = last { row["last_sync"] = last.clone(); }
+        row
     }
 
     // nodeContact: a peer is reachable while its last state pull answered within 90 seconds.

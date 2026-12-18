@@ -402,6 +402,10 @@ impl SessionRow {
         self.code_mode
     }
 
+    pub(super) fn crew_agent(&self) -> Option<&str> {
+        self.crew_link.as_ref().map(|link| link.agent_id.as_str())
+    }
+
     pub(super) fn turn_chat(&self) -> bool {
         self.crew_link.as_ref().is_some_and(|link| link.turn_chat)
     }

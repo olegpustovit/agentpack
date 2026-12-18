@@ -3,11 +3,12 @@
 // Tool names, schemas and descriptions come from tools.json, which TestToolInventory writes from
 // the Go servers, so both hosts publish the same list. Mirrors internal/gateway/mcp.
 mod apps;
+mod chats;
 pub(super) mod code;
+mod connected;
 pub(super) mod oauth;
 pub(super) mod tasks;
 mod tools;
-mod chats;
 mod transcript;
 
 use super::*;
@@ -216,7 +217,7 @@ fn chat_caller(
         owner,
         chat: id.to_owned(),
         local_paths: false,
-        crew_delivery: row.crew().then(|| {
+        crew_delivery: row.turn_chat().then(|| {
             let proof = unique_header(request, "Agentpack-Crew-Delivery")
                 .ok()
                 .flatten()
@@ -440,6 +441,18 @@ fn answer(sender: &Link, actor: &Actor, flavour: &str, method: &str, params: &Va
                     !(name == "show" && actor.kind == "mcp" && actor.chat.is_empty()
                         || APP_TOOLS.contains(&name) && !actor.owner)
                 });
+                if let Some(execute) = tools.iter_mut().find(|t| t["name"] == "execute") {
+                    let ctx = Ctx { sender, actor };
+                    let connected = connected::list(&ctx).unwrap_or_default();
+                    if !connected.is_empty() {
+                        let mut description = execute["description"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned();
+                        connected::describe(&mut description, &connected);
+                        execute["description"] = description.into();
+                    }
+                }
             }
             result(list)
         }
@@ -870,6 +883,30 @@ mod schema {
                 )));
             }
         }
+        if let Some(one) = schema["oneOf"].as_array() {
+            let matches = one
+                .iter()
+                .filter(|sub| check(sub, value, "").is_ok())
+                .count();
+            if matches == 0 {
+                let names = vec!["<anonymous schema>"; one.len()].join(" ");
+                return Err(inner(format!(
+                    "oneOf: did not validate against any of [{names}]"
+                )));
+            }
+            if matches > 1 {
+                return Err(inner(
+                    "oneOf: validated against both <anonymous schema> and <anonymous schema>"
+                        .into(),
+                ));
+            }
+        }
+        if schema
+            .get("not")
+            .is_some_and(|sub| check(sub, value, "").is_ok())
+        {
+            return Err(inner("not: validated against <anonymous schema>".into()));
+        }
         if let Some(text) = value.as_str() {
             let count = text.chars().count() as u64;
             if let Some(min) = schema["minLength"].as_u64().filter(|m| count < *m) {
@@ -892,6 +929,15 @@ mod schema {
         }
         if let Some(items) = value.as_array() {
             let length = items.len() as u64;
+            if schema["uniqueItems"] == true {
+                for (i, item) in items.iter().enumerate() {
+                    if let Some(j) = items[..i].iter().position(|earlier| earlier == item) {
+                        return Err(inner(format!(
+                            "uniqueItems: array items {j} and {i} are equal"
+                        )));
+                    }
+                }
+            }
             if let Some(min) = schema["minItems"].as_u64().filter(|m| length < *m) {
                 return Err(inner(format!(
                     "minItems: array length {length} is less than {min}"

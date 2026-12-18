@@ -84,7 +84,7 @@ pub(super) fn prepare(
     )
 }
 
-fn write_mcp(library: &mut Handle, root: &Path, mcp: &Value) -> Result<(), String> {
+pub(super) fn write_mcp(library: &mut Handle, root: &Path, mcp: &Value) -> Result<(), String> {
     let Some(entries) = mcp.get("servers").and_then(Value::as_object) else {
         return Ok(());
     };

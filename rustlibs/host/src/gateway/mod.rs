@@ -14,8 +14,6 @@ use http::{Call, Caller, Request};
 mod claude_launch;
 mod conversation;
 mod crew_threads;
-// The dispatcher must supply a live attempt before the Crew MCP route can use this guard.
-#[cfg(all(test, target_os = "linux"))]
 mod crew_tool_auth;
 pub(crate) mod entrypoint;
 pub(crate) mod lifecycle;
@@ -34,6 +32,9 @@ mod sessions;
 pub(crate) mod worker;
 mod worker_conversation;
 mod worktrees;
+mod usage;
+mod push;
+mod update;
 
 use crate::state::{
     accounts, bound_rows, current_schema, db_string, execute, integer, take, take_integer,
@@ -126,6 +127,12 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         mesh::bind_initial(&mut db)?;
     }
     let logs = diagnostics::Logs::open(&home)?;
+    if let Err((_, message)) = credentials::mcp::write_index(&mut db, &home) {
+        let runtime = logs.hook.logs();
+        let mut event = crate::state::obs::Event::new(&runtime.node, "gateway", "gateway", "mcp_index", "");
+        event.fail(message);
+        runtime.record(event);
+    }
     let build = ui::Build::installed()?;
     let _omp_overlay = projects::Overlay::start(&home, &logs.hook.logs)?;
     let server = Arc::new(
@@ -164,6 +171,12 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         sessions: sessions::Sessions::default(),
         events: hub,
         wakes: Default::default(),
+        crew_relay: Default::default(),
+        turns: Default::default(),
+        updates: Default::default(),
+        usage_limits: Default::default(),
+        limits_clients: Default::default(),
+        push_tests: Default::default(),
         #[cfg(target_os = "linux")]
         launches: claude_launch::Launches::default(),
     };
@@ -184,6 +197,8 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
             ),
         );
         let stop = lc.stop_signal();
+        push::spawn(home.clone(), gateway.logs.hook.logs(), stop.clone());
+        usage::after_turns(home.clone(), gateway.usage_limits.clone(), stop.clone(), gateway.logs.hook.logs());
         credentials::agent_sync::spawn_agent_credentials_loop(
             home.clone(),
             Arc::clone(&stop),
@@ -195,10 +210,26 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
             Arc::clone(&stop),
             gateway.logs.hook.logs(),
         );
+        gateway.turns = crew_threads::spawn_turns(
+            home.clone(),
+            Arc::clone(&stop),
+            gateway.logs.hook.logs(),
+            gateway.sessions.clone(),
+            Arc::clone(&gateway.credentials.agents.cached),
+            gateway.replication.caught_up(false),
+        );
+        gateway.crew_relay = crew_threads::spawn_relay(
+            home.clone(),
+            Arc::clone(&stop),
+            gateway.logs.hook.logs(),
+            gateway.turns.clone(),
+        );
         gateway.wakes = crew_threads::spawn_wakes(
             home.clone(),
             stop,
             gateway.logs.hook.logs(),
+            gateway.crew_relay.clone(),
+            gateway.turns.clone(),
             gateway.replication.caught_up(false),
         );
     }
@@ -248,6 +279,13 @@ struct Gateway<'a> {
     sessions: sessions::Sessions,
     events: events::Hub,
     wakes: crew_threads::WakeSignal,
+    crew_relay: crew_threads::WakeSignal,
+    // Wakes the Crew turn dispatcher after a write that may queue or cancel a turn.
+    turns: crew_threads::Dispatcher,
+    updates: update::Updates,
+    usage_limits: usage::Control,
+    limits_clients: Arc<std::sync::atomic::AtomicUsize>,
+    push_tests: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(target_os = "linux")]
     launches: claude_launch::Launches,
 }

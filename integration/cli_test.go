@@ -24,8 +24,8 @@ var agentpackBinary string
 
 func TestMain(m *testing.M) {
 	paths.ClearGitLocalEnv()
-	// A fixture gateway reruns this binary for one test and never uses the CLI build.
-	if os.Getenv("AGENTPACK_TEST_RUST_LIFECYCLE_GO_HOME") != "" {
+	// Fixture subprocesses rerun this binary for one test and do not use the CLI build.
+	if os.Getenv("AGENTPACK_TEST_RUST_LIFECYCLE_GO_HOME") != "" || os.Getenv("AGENTPACK_TEST_MCP_STDIO") != "" {
 		os.Exit(paths.RunIsolated(m))
 	}
 	_, source, _, _ := runtime.Caller(0)
@@ -43,6 +43,10 @@ func TestMain(m *testing.M) {
 	if output, err := command.CombinedOutput(); err != nil {
 		_ = os.RemoveAll(buildRoot)
 		panic(string(output) + err.Error())
+	}
+	// The internal parity tests use this same binary for the tagged Go entrypoint.
+	if err := os.Setenv("AGENTPACK_TEST_GO_ENTRYPOINT", agentpackBinary); err != nil {
+		panic(err)
 	}
 	// os.Exit skips deferred calls, so the build directory is removed first.
 	code := paths.RunIsolated(m)

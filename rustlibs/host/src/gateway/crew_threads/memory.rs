@@ -7,7 +7,9 @@ mod tests;
 mod tools;
 
 pub(in crate::gateway) use screen::screen_text;
-pub(in crate::gateway) use tools::{call, select, validate_selection, MemorySelection};
+pub(in crate::gateway) use tools::{
+    call, select, validate_selection, MemoryReceiptEntry, MemorySelection,
+};
 
 const INVALID_MEMORY: Failure = (400, "invalid_memory");
 const CREDENTIAL: Failure = (400, "memory_contains_credential");

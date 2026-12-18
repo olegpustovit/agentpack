@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/state"
+	"github.com/olegpustovit/agentpack/internal/state/statetest"
 )
 
 // The gated Rust worker fixture consumes the same cases and checks the same durable state.
@@ -42,10 +43,8 @@ func TestRustCrewWakeOutcomesGoParity(t *testing.T) {
 			const account, thread, agent, id, key = "fixture-account", "fixture-thread", "fixture-agent", "fixture-wake", "fixture-schedule"
 			const slot = "due:11000"
 			ctx := context.Background()
-			s, err := state.Open(t.TempDir())
-			must(err)
-			t.Cleanup(func() { must(s.Close()) })
-			_, err = s.DB.Exec(`
+			s := statetest.Open(t, t.TempDir())
+			_, err := s.DB.Exec(`
 				UPDATE local_node SET node_id='fixture-node';
 				INSERT INTO users(email,incarnation,role) VALUES('owner@example.com','fixture-account','owner');
 				INSERT INTO crew_agents(id,account) VALUES('fixture-agent','fixture-account');

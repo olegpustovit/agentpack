@@ -2,7 +2,10 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::{
     ffi::CStr,
-    os::unix::{ffi::OsStrExt, fs::PermissionsExt},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, PermissionsExt},
+    },
 };
 
 #[test]
@@ -233,6 +236,7 @@ fn verify_mode_publication(project: &Path, app: &Path) {
                 lock: &lock_bytes,
             },
             &modes,
+            &BTreeMap::new(),
         )
         .unwrap()
     };
@@ -384,7 +388,150 @@ fn verify_mode_publication(project: &Path, app: &Path) {
         assert!(!root.exists());
         assert!(!root.with_extension("lease").exists());
     }
+    verify_future_authored(&mut pm, &checkout, old, &lock_bytes, &modes);
     fs::remove_dir_all(codex_dir).unwrap();
+}
+
+fn verify_future_authored(
+    pm: &mut crate::libraries::Handle,
+    checkout: &Path,
+    definition: &[u8],
+    lock: &[u8],
+    modes: &[String],
+) {
+    use crate::pm::frozen::{prepare_publication, DefinitionBytes};
+    use std::cell::Cell;
+
+    let removed = PathBuf::from(".agents/skills/removed/SKILL.md");
+    let added = PathBuf::from(".agents/skills/added/SKILL.md");
+    let asset = PathBuf::from(".agents/skills/added/bin/tool");
+    let removed_file = checkout.join(&removed);
+    let added_file = checkout.join(&added);
+    let asset_file = checkout.join(&asset);
+    fs::create_dir_all(removed_file.parent().unwrap()).unwrap();
+    fs::write(&removed_file, b"---\nname: removed\n---\nold\n").unwrap();
+    let candidate = checkout.join("put-back-candidate.md");
+    let executable = checkout.join("put-back-candidate-tool");
+    let saved = checkout.join("extract-backup.md");
+    let expected = b"---\nname: added\n---\nnew\n";
+    fs::write(&candidate, expected).unwrap();
+    fs::write(&executable, b"#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+    let proposal = || DefinitionBytes {
+        manifest: definition,
+        lock,
+    };
+    let invalid = BTreeMap::from([(
+        PathBuf::from(".agents/skills/../outside"),
+        Some(candidate.clone()),
+    )]);
+    let result = prepare_publication(pm, checkout, checkout, proposal(), modes, &invalid);
+    assert!(matches!(result, Err(error) if error.contains("invalid authored skill edit path")));
+    let edits = BTreeMap::from([
+        (removed, None),
+        (added, Some(candidate.clone())),
+        (asset, Some(executable.clone())),
+    ]);
+    let prepare = |pm: &mut _| {
+        prepare_publication(pm, checkout, checkout, proposal(), modes, &edits).unwrap()
+    };
+    let stage_roots = |staged: &crate::pm::frozen::PreparedPublication| {
+        staged
+            .modes()
+            .iter()
+            .map(|mode| {
+                let bundle = &mode
+                    .roots()
+                    .iter()
+                    .find(|(target, _)| *target == "claude")
+                    .unwrap()
+                    .1;
+                let inventory: serde_json::Value = serde_json::from_slice(&mode.inventory).unwrap();
+                assert_eq!(
+                    inventory["claude"]["skills/added/SKILL.md"]["project"],
+                    true
+                );
+                assert!(inventory["claude"]["skills/removed/SKILL.md"].is_null());
+                assert_eq!(
+                    inventory["claude"]["skills/added/bin/tool"]["project"],
+                    true
+                );
+                assert!(removed_file.is_file());
+                assert!(!added_file.exists());
+                assert_eq!(
+                    fs::read(bundle.join("skills/added/SKILL.md")).unwrap(),
+                    expected
+                );
+                bundle.to_owned()
+            })
+            .collect::<Vec<_>>()
+    };
+    let staged = prepare(pm);
+    let rejected = stage_roots(&staged);
+    let rolled_back = Cell::new(false);
+    let failure = staged
+        .commit(
+            |_| {
+                fs::rename(&removed_file, &saved).unwrap();
+                fs::create_dir_all(asset_file.parent().unwrap()).unwrap();
+                fs::copy(&candidate, &added_file).unwrap();
+                fs::hard_link(&executable, &asset_file).unwrap();
+                Ok(())
+            },
+            |restored| {
+                assert!(restored);
+                fs::remove_file(&added_file).unwrap();
+                fs::remove_file(&asset_file).unwrap();
+                fs::rename(&saved, &removed_file).unwrap();
+                rolled_back.set(true);
+                Ok(())
+            },
+        )
+        .unwrap_err();
+    assert!(
+        failure.contains("applied authored skills differ"),
+        "{failure}"
+    );
+    assert!(rolled_back.get());
+    assert!(rejected.iter().all(|bundle| !bundle.exists()));
+
+    let staged = prepare(pm);
+    let installed = stage_roots(&staged);
+    staged
+        .commit(
+            |_| {
+                fs::rename(&removed_file, &saved).unwrap();
+                fs::rename(&candidate, &added_file).unwrap();
+                fs::rename(&executable, &asset_file).unwrap();
+                Ok(())
+            },
+            |_| panic!("a verified authored publication must not roll back"),
+        )
+        .unwrap();
+    let authored = added_file.metadata().unwrap();
+    let asset = asset_file.metadata().unwrap();
+    for bundle in installed {
+        let staged = bundle.join("skills/added/SKILL.md").metadata().unwrap();
+        assert_eq!(
+            (staged.dev(), staged.ino()),
+            (authored.dev(), authored.ino())
+        );
+        let staged_asset = bundle.join("skills/added/bin/tool").metadata().unwrap();
+        assert_eq!(
+            (staged_asset.dev(), staged_asset.ino()),
+            (asset.dev(), asset.ino())
+        );
+        assert_eq!(staged_asset.permissions().mode() & 0o777, 0o755);
+        let generation = bundle.parent().unwrap().parent().unwrap();
+        assert!(fs::read_dir(generation).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .as_encoded_bytes()
+                .starts_with(b".authored-")
+        }));
+    }
+    assert!(!removed_file.exists());
 }
 
 fn verify_credential_lifecycle(

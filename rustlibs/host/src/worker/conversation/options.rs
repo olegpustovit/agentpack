@@ -2,18 +2,45 @@ use super::*;
 use crate::gateway::credentials::harnesses::HarnessKind;
 use agent::recipe;
 
-pub(super) fn code_servers(root: &Path, target: &str) -> Result<Vec<String>> {
-    let path = root.join("mcp-code-servers.json");
+const CODE_SERVERS: &str = "mcp-code-servers.json";
+
+fn staged_code_servers(root: &Path, target: &str) -> Result<BTreeMap<String, Value>> {
+    let path = root.join(CODE_SERVERS);
     if !path.try_exists()? {
-        return Ok(Vec::new());
+        return Ok(BTreeMap::new());
     }
-    let servers: BTreeMap<String, BTreeMap<String, Value>> =
+    let mut servers: BTreeMap<String, BTreeMap<String, Value>> =
         serde_json::from_slice(&cache::small_file(&path, 4 << 20)?)?;
-    Ok(servers
-        .into_iter()
-        .find(|(k, _)| k == target)
-        .map(|(_, map)| map.into_keys().collect())
-        .unwrap_or_default())
+    Ok(servers.remove(target).unwrap_or_default())
+}
+
+pub(super) fn code_servers(root: &Path, target: &str) -> Result<Vec<String>> {
+    Ok(staged_code_servers(root, target)?.into_keys().collect())
+}
+
+pub(super) fn snapshot_code_servers(
+    dir: &Path,
+    staged: &Path,
+    target: &str,
+    code: bool,
+) -> Result<()> {
+    let path = dir.join(CODE_SERVERS);
+    if code {
+        let bundle = staged.join("plugins/agentpack-bundle");
+        let servers = staged_code_servers(&bundle, target)?;
+        if !servers.is_empty() {
+            let data = serde_json::to_vec(&servers)?;
+            if data.len() > 1 << 20 {
+                return Err("code mode MCP configuration exceeds 1 MiB".into());
+            }
+            return Ok(publish_private(&path, &data)?);
+        }
+    }
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err.into()),
+    }
 }
 
 pub(super) fn claude_sign_in(

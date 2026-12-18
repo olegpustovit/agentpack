@@ -154,13 +154,14 @@ impl TestHome {
                 command.env(key, value);
             }
         }
-        let paths: [(&str, OsString); 8] = [
+        let paths: [(&str, OsString); 9] = [
             ("HOME", home.clone().into()),
             ("USERPROFILE", home.clone().into()),
             ("APPDATA", home.join("AppData").join("Roaming").into()),
             ("LOCALAPPDATA", home.join("AppData").join("Local").into()),
             ("AGENTPACK_HOME", self.0.join("agentpack").into()),
             ("AGENTPACK_TEST_HOME", self.0.join("agentpack").into()),
+            ("AGENTPACK_STAGING_ROOT", self.0.join("staging").into()),
             ("TS_SOCKET", self.0.join("no-tailscale.sock").into()),
             ("AGENTPACK_ACTIVE_PROBES", "0".into()),
         ];
@@ -326,6 +327,10 @@ mod tests {
             Some(Some(root.join("agentpack").as_os_str()))
         );
         assert_eq!(value("AGENTPACK_TEST_HOME"), value("AGENTPACK_HOME"));
+        assert_eq!(
+            value("AGENTPACK_STAGING_ROOT"),
+            Some(Some(root.join("staging").as_os_str()))
+        );
         assert_eq!(
             value("TS_SOCKET"),
             Some(Some(root.join("no-tailscale.sock").as_os_str()))

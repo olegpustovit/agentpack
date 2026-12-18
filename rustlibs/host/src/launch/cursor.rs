@@ -16,6 +16,7 @@ use crate::libraries::{self, Handle};
 const OP_LAUNCH: u32 = 6;
 const OP_STAGE_BUNDLE: u32 = 10;
 const OP_STAGE_POLICY: u32 = 11;
+const OP_STAGE_MCP: u32 = 12;
 const BUNDLE: &str = "agentpack-bundle";
 const OVERLAY: &str = "cursor-overlay.manifest";
 const ARTIFACTS: [&str; 7] = [
@@ -105,7 +106,7 @@ pub(super) fn prepare(
         mode,
         &config_inputs(home),
         |bundle, state| verify(bundle, state, workspace),
-        |bundle, pm| stage(library, pm, bundle, home, &native),
+        |bundle, pm, mcp| stage(library, pm, bundle, home, &native, mcp),
     )
 }
 
@@ -146,6 +147,7 @@ pub(super) fn stage(
     bundle: &Path,
     home: &Path,
     native: &Path,
+    mcp: Option<&Value>,
 ) -> Result<(), String> {
     let outer = bundle.parent().unwrap();
     let fake = outer.parent().unwrap().join("cursor-home");
@@ -191,19 +193,7 @@ pub(super) fn stage(
     for name in ARTIFACTS {
         link_present(&bundle.join(name), &cursor.join(name))?;
     }
-    if let Some(user) = read_regular(&native.join("mcp.json"))? {
-        let value: Value =
-            serde_json::from_slice(&user).map_err(|_| "invalid Cursor MCP configuration")?;
-        let servers = value
-            .get("mcpServers")
-            .cloned()
-            .unwrap_or_else(|| json!({}));
-        write_json(
-            &cursor.join("mcp.json"),
-            &json!({"mcpServers": servers}),
-            true,
-        )?;
-    }
+    stage_mcp(library, bundle, native, &cursor, mcp)?;
     let (status, [policy]) = library.invoke(OP_STAGE_POLICY, &[], 4096)?;
     let [attribution, matcher] = policy
         .split(|byte| *byte == 0)
@@ -270,6 +260,97 @@ pub(super) fn stage(
     }
     link_present(&home.join(".artifacts"), &fake.join(".artifacts"))?;
     storage(home, &fake, native, &cursor)
+}
+
+fn stage_mcp(
+    library: &mut Handle,
+    bundle: &Path,
+    native: &Path,
+    cursor: &Path,
+    mcp: Option<&Value>,
+) -> Result<(), String> {
+    let user = read_regular(&native.join("mcp.json"))?;
+    let user_servers = if let Some(data) = user.as_deref().filter(|data| !data.is_empty()) {
+        let text = std::str::from_utf8(data).map_err(|_| "invalid Cursor MCP configuration")?;
+        let value = jsonc_parser::cst::CstRootNode::parse(text, &Default::default())
+            .map_err(|_| "invalid Cursor MCP configuration")?
+            .to_serde_value()
+            .filter(|value| value.is_object() || value.is_null())
+            .ok_or("invalid Cursor MCP configuration")?;
+        match value.get("mcpServers") {
+            Some(Value::Object(servers)) => servers.clone(),
+            None | Some(Value::Null) => Map::new(),
+            _ => return Err("invalid Cursor MCP servers".into()),
+        }
+    } else {
+        Map::new()
+    };
+    let mut servers = Map::new();
+    if let Some((mcp, entries)) = mcp
+        .and_then(|mcp| Some((mcp, mcp.get("servers")?.as_object()?)))
+        .filter(|(_, entries)| !entries.is_empty())
+    {
+        let mut code = BTreeMap::new();
+        let mut fields = Vec::new();
+        let encode = |value: &Value| {
+            crate::pm::go_json_escapes(&serde_json::to_string_pretty(value).unwrap())
+        };
+        for (name, server) in entries {
+            let projection = super::mcp::local_server(name, server)?;
+            let disabled = super::mcp::disabled(mcp, name, server);
+            if projection.cwd.is_some() {
+                eprintln!("agentpack: MCP server {name}: Cursor has no setting for a working directory (cwd); the server is staged for it without it");
+            }
+            fields.extend([
+                encode(&json!(name)),
+                (!projection.args.is_empty())
+                    .then(|| encode(&json!(&projection.args)))
+                    .unwrap_or_default(),
+                encode(&json!(&projection.command)),
+                disabled
+                    .map(|disabled| disabled.to_string())
+                    .unwrap_or_default(),
+                (!projection.env.is_empty())
+                    .then(|| encode(&json!(&projection.env)))
+                    .unwrap_or_default(),
+                server.get("type").map(encode).unwrap_or_default(),
+            ]);
+            if disabled != Some(true) && !user_servers.contains_key(name) {
+                code.insert(name, projection);
+            }
+        }
+        let inputs = fields
+            .iter()
+            .map(|field| field.as_bytes())
+            .collect::<Vec<_>>();
+        let (status, [data]) = library.invoke(OP_STAGE_MCP, &inputs, 1 << 20)?;
+        let data = data
+            .strip_prefix(b"plan\0")
+            .filter(|_| status == ap_abi::ERR_OK)
+            .ok_or("invalid Cursor MCP staging response")?;
+        let decoded: Value =
+            serde_json::from_slice(data).map_err(|_| "invalid Cursor MCP staging response")?;
+        servers = decoded
+            .get("mcpServers")
+            .and_then(Value::as_object)
+            .ok_or("missing Cursor MCP servers")?
+            .clone();
+        write(&bundle.join("mcp.json"), data)?;
+        let stage = bundle
+            .parent()
+            .and_then(Path::parent)
+            .ok_or("missing Cursor staging generation")?;
+        super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "cursor", code)?;
+    }
+    if !servers.is_empty() || user.is_some_and(|data| !data.is_empty()) {
+        servers.extend(user_servers);
+        write_json(
+            &cursor.join("mcp.json"),
+            &json!({"mcpServers": servers}),
+            true,
+        )?;
+    }
+    Ok(())
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {

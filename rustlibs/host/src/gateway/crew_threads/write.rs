@@ -4,9 +4,8 @@ use std::collections::HashSet;
 
 mod answer;
 mod post;
-pub(super) use answer::{answer, resume};
-use post::Posted;
-pub(super) use post::post;
+pub(super) use answer::{answer, resume, routed, Answer, Transfer};
+pub(super) use post::{post, Posted};
 
 pub(super) const CONFLICT: Failure = (409, "conflict");
 pub(super) const OFFLINE: Failure = (503, "thread_offline");
@@ -82,7 +81,12 @@ pub(super) fn same_account(db: &mut Handle, call: &Call, caller: &[u8]) -> Resul
     Ok(())
 }
 
-pub(super) fn local_thread(db: &mut Handle, account: &[u8], id: &[u8], node: &str) -> Result<Thread, Failure> {
+pub(super) fn local_thread(
+    db: &mut Handle,
+    account: &[u8],
+    id: &[u8],
+    node: &str,
+) -> Result<Thread, Failure> {
     let thread = thread(db, account, id)?;
     if !thread.node_id.is_empty() && thread.node_id != node {
         return Err(OFFLINE);
@@ -125,97 +129,130 @@ pub(super) fn save(
         .map_err(|_| INVALID);
     transaction(db, true, |db| {
         same_account(db, call, &account)?;
-        let node = local_node(db)?;
-        let mut thread = if let Some(id) = id {
-            local_thread(db, &account, &text_param(id), &node)?
-        } else {
-            Thread::default()
-        };
-        let edit = edit?;
-        let creating = id.is_none();
-        let Edit {
-            title,
-            lead,
-            project_key,
-            harness,
-            model,
-            agents,
-            rev,
-        } = edit;
-        if let Some(title) = title {
-            thread.title = title;
-        }
-        if let Some(lead) = lead {
-            thread.lead = lead;
-        }
-        if let Some(project_key) = project_key {
-            thread.project_key = project_key;
-        }
-        if let Some(harness) = harness {
-            if !matches!(
-                harness.as_str(),
-                "" | "claude" | "codex" | "cursor" | "opencode" | "grok" | "agy" | "omp"
-            ) {
-                return Err(INVALID);
-            }
-            thread.harness = harness;
-        }
-        if let Some(model) = model {
-            thread.model = model;
-        }
-        if thread.title.len() > 512
-            || thread.project_key.len() > 1024
-            || agents.as_ref().is_some_and(|agents| agents.len() > 64)
-        {
-            return Err(INVALID);
-        }
-        if creating {
-            if rev != 0 || agents.as_ref().is_none_or(Vec::is_empty) {
-                return Err(INVALID);
-            }
-            thread.id = new_id()?;
-            thread.created_ms = now_ms()?;
-            thread.created_at = date(thread.created_ms);
-        } else if rev <= 0 {
-            return Err(INVALID);
-        } else if rev != thread.rev {
-            return Err(CONFLICT);
-        }
-        let id = text_param(&thread.id);
-        if !creating {
-            adopt(db, &account, &id, &text_param(&node), &thread)?;
-        }
-        thread.node_id = node;
-        let current = Thread::members(db, &[&account, &id])?;
-        let agents = match agents {
-            Some(agents) => agents.into_iter().map(Option::unwrap_or_default).collect(),
-            None => current
-                .iter()
-                .filter(|member| member.active)
-                .map(|member| member.agent_id.clone())
-                .collect::<Vec<_>>(),
-        };
-        if thread.lead.is_empty() {
-            thread.lead = agents.first().cloned().ok_or(INVALID)?;
-        }
-        if !agents.contains(&thread.lead) {
-            return Err(INVALID);
-        }
-        let high = high_water(db, &account, &id)?;
-        if !(0..=high).contains(&thread.summary_through) {
-            return Err(INVALID);
-        }
-        roster(db, &account, &thread.id, current, &agents, high)?;
-        thread.rev = revision(thread.rev)?;
-        let spec = spec(&thread)?;
-        if creating {
-            mutate(db, &[b"INSERT INTO crew_threads(spec,id,account,created_at,node_id) VALUES(?,?,?,?,?)", &spec, &id, &account, &integer(thread.created_ms), &text_param(&thread.node_id)])?;
-        } else {
-            update_spec(db, &account, &id, &spec)?;
-        }
-        thread.enrich(db, &account)?;
-        render(&thread)
+        render(&save_thread(db, &account, id, edit?)?)
     })
+}
+
+pub(super) fn new_agent_thread(
+    db: &mut Handle,
+    account: &[u8],
+    title: String,
+    agent: &str,
+) -> Result<String, Failure> {
+    let edit = Edit {
+        title: Some(title),
+        lead: Some(agent.into()),
+        agents: Some(vec![Some(agent.into())]),
+        ..Edit::default()
+    };
+    save_thread(db, account, None, edit).map(|thread| thread.id)
+}
+
+fn save_thread(
+    db: &mut Handle,
+    account: &[u8],
+    id: Option<&str>,
+    edit: Edit,
+) -> Result<Thread, Failure> {
+    let node = local_node(db)?;
+    let mut thread = if let Some(id) = id {
+        local_thread(db, account, &text_param(id), &node)?
+    } else {
+        Thread::default()
+    };
+    let creating = id.is_none();
+    let Edit {
+        title,
+        lead,
+        project_key,
+        harness,
+        model,
+        agents,
+        rev,
+    } = edit;
+    if let Some(title) = title {
+        thread.title = title;
+    }
+    if let Some(lead) = lead {
+        thread.lead = lead;
+    }
+    if let Some(project_key) = project_key {
+        thread.project_key = project_key;
+    }
+    if let Some(harness) = harness {
+        if !matches!(
+            harness.as_str(),
+            "" | "claude" | "codex" | "cursor" | "opencode" | "grok" | "agy" | "omp"
+        ) {
+            return Err(INVALID);
+        }
+        thread.harness = harness;
+    }
+    if let Some(model) = model {
+        thread.model = model;
+    }
+    if thread.title.len() > 512
+        || thread.project_key.len() > 1024
+        || agents.as_ref().is_some_and(|agents| agents.len() > 64)
+    {
+        return Err(INVALID);
+    }
+    if creating {
+        if rev != 0 || agents.as_ref().is_none_or(Vec::is_empty) {
+            return Err(INVALID);
+        }
+        thread.id = new_id()?;
+        thread.created_ms = now_ms()?;
+        thread.created_at = date(thread.created_ms);
+    } else if rev <= 0 {
+        return Err(INVALID);
+    } else if rev != thread.rev {
+        return Err(CONFLICT);
+    }
+    let id = text_param(&thread.id);
+    if !creating {
+        adopt(db, account, &id, &text_param(&node), &thread)?;
+    }
+    thread.node_id = node;
+    let current = Thread::members(db, &[account, &id])?;
+    let agents = match agents {
+        Some(agents) => agents.into_iter().map(Option::unwrap_or_default).collect(),
+        None => current
+            .iter()
+            .filter(|member| member.active)
+            .map(|member| member.agent_id.clone())
+            .collect::<Vec<_>>(),
+    };
+    if thread.lead.is_empty() {
+        thread.lead = agents.first().cloned().ok_or(INVALID)?;
+    }
+    if !agents.contains(&thread.lead) {
+        return Err(INVALID);
+    }
+    let high = high_water(db, account, &id)?;
+    if !(0..=high).contains(&thread.summary_through) {
+        return Err(INVALID);
+    }
+    roster(db, account, &thread.id, current, &agents, high)?;
+    thread.rev = revision(thread.rev)?;
+    let spec = spec(&thread)?;
+    if creating {
+        mutate(
+            db,
+            &[
+                b"INSERT INTO crew_threads(spec,id,account,created_at,node_id) VALUES(?,?,?,?,?)",
+                &spec,
+                &id,
+                account,
+                &integer(thread.created_ms),
+                &text_param(&thread.node_id),
+            ],
+        )?;
+    } else {
+        update_spec(db, account, &id, &spec)?;
+    }
+    thread.enrich(db, account)?;
+    Ok(thread)
 }
 
 pub(super) fn stop(
@@ -223,10 +260,16 @@ pub(super) fn stop(
     request: &mut Request,
     call: &Call,
     home: &std::path::Path,
+    turns: &Dispatcher,
     id: &str,
     archive: bool,
 ) -> Result<(), Failure> {
     let (account, _) = write_body(db, request, call)?;
+    // The worker can report its canceled outcome before acknowledging this request.
+    let outcome = turns.slots.lock().map_err(|_| crew_failure())?
+        .get(id).filter(|slot| text_param(&slot.account) == account)
+        .map(|slot| slot.outcome.clone());
+    let _guard = outcome.as_ref().map(|lock| lock.lock()).transpose().map_err(|_| crew_failure())?;
     let id = text_param(id);
     let target = transaction(db, false, |db| {
         same_account(db, call, &account)?;
@@ -486,10 +529,78 @@ pub(super) fn active_member(
 }
 
 // Queue a turn that starts its own chain, as Go's enqueueCrewTurn does for a new trigger.
-pub(super) fn enqueue(db: &mut Handle, account: &[u8], thread: &[u8], turn: &[u8], agent: &[u8], seq: &[u8]) -> Result<(), Failure> {
+pub(super) fn enqueue(
+    db: &mut Handle,
+    account: &[u8],
+    thread: &[u8],
+    turn: &[u8],
+    agent: &[u8],
+    seq: &[u8],
+    chain: Option<(&[u8], i64)>,
+) -> Result<(), Failure> {
+    let (root, depth) = chain.unwrap_or((turn, 1));
     mutate(db, &[br#"INSERT INTO crew_turns(id,account,thread_id,agent_id,trigger_seq,chain_root,chain_depth,execution)
-        VALUES(?,?,?,?,?,?,1,'{"status":"queued","attempt":0,"session_id":"","started_at":0,"ended_at":0,"receipt":null,"usage":{"used":null,"size":null,"input":null,"output":null,"cost":null},"rev":1}')"#,
-        turn, account, thread, agent, seq, turn])
+        VALUES(?,?,?,?,?,?,?,'{"status":"queued","attempt":0,"session_id":"","started_at":0,"ended_at":0,"receipt":null,"usage":{"used":null,"size":null,"input":null,"output":null,"cost":null},"rev":1}')"#,
+        turn, account, thread, agent, seq, root, &integer(depth)])
+}
+
+pub(super) struct Draft<'a> {
+    pub author_kind: &'a str,
+    pub author_id: &'a str,
+    pub kind: &'a str,
+    pub body: &'a str,
+    pub to: &'a [String],
+    pub reply_to: i64,
+    pub op: &'a str,
+}
+
+pub(super) fn append(
+    db: &mut Handle,
+    account: &[u8],
+    thread: &[u8],
+    item: Draft<'_>,
+) -> Result<(Item, bool), Failure> {
+    if item.op.is_empty() || item.op.len() > 256 || item.body.len() > 64 << 10 {
+        return Err(INVALID);
+    }
+    let op = text_param(item.op);
+    let find = |db: &mut Handle| -> Result<Option<Item>, Failure> {
+        Ok(rows(
+            db,
+            &format!("{ITEM} AND op_id=?"),
+            &[account, thread, &op],
+            11,
+            scan_item,
+        )?
+        .pop())
+    };
+    if let Some(prior) = find(db)? {
+        if prior.kind != item.kind
+            || prior.author_kind != item.author_kind
+            || prior.author_id != item.author_id
+            || prior.reply_to != item.reply_to
+            || prior.to.as_deref().unwrap_or_default() != item.to
+            || prior.body.get() != item.body
+        {
+            return Err(CONFLICT);
+        }
+        return Ok((prior, true));
+    }
+    let node = local_node(db)?;
+    if local_thread(db, account, thread, &node)?.archived_ms != 0 {
+        return Err(CONFLICT);
+    }
+    for agent in item.to {
+        active_member(db, account, thread, agent)?;
+    }
+    let seq = high_water(db, account, thread)?
+        .checked_add(1)
+        .ok_or(CONFLICT)?;
+    mutate(db, &[b"INSERT INTO crew_items(thread_id,seq,id,account,at,author_kind,author_id,kind,body,targets,reply_to,op_id)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", thread, &integer(seq), &text_param(&new_id()?), account,
+        &integer(now_ms()?), &text_param(item.author_kind), &text_param(item.author_id), &text_param(item.kind),
+        &text_param(item.body), &json_param(&item.to)?, &integer(item.reply_to), &op])?;
+    Ok((find(db)?.ok_or_else(crew_failure)?, false))
 }
 
 pub(super) fn local_node(db: &mut Handle) -> Result<String, Failure> {
