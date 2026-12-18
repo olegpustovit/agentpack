@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -44,6 +45,10 @@ func testRustMarketplaceAddAll(t *testing.T, root string, run func(*testing.T, [
 		files[".claude-plugin/marketplace.json"] = "{\"name\":\"fixture\",\"plugins\":" + plugins + "}"
 		archives["/acme/market/tar.gz/"+commit] = makeMarketplaceArchive(t, files)
 	}
+	archives["/acme/parent/tar.gz/"+good] = makeMarketplaceArchive(t, map[string]string{
+		".claude-plugin/plugin.json": "{\"name\":\"parent\"}",
+		"agentpack.toml":             "name = 'parent'\n[dependencies]\n'github.com/acme/market/one' = { commit = '" + bad + "' }\n",
+	})
 	const fixtureToken = "agentpack-codeload-fixture"
 	privateArchive := "/acme/private/tar.gz/" + good
 	archives[privateArchive] = archives["/acme/market/tar.gz/"+good]
@@ -284,6 +289,49 @@ func testRustMarketplaceAddAll(t *testing.T, root string, run func(*testing.T, [
 		}
 		if got := tagQueries.Load(); got != 2 {
 			t.Fatalf("expected one tag request from each host, got %d", got)
+		}
+	})
+	t.Run("resolve_graph", func(t *testing.T) {
+		service := packSync.Service{Client: &http.Client{Transport: transport}}
+		var want [][]byte
+		for _, host := range []string{"go", "rust"} {
+			dir := filepath.Join(root, "resolve-graph-"+host)
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			setParityAgentpackHome(t, root, "resolve-graph-home-"+host)
+			for i, fixture := range []struct{ deps, commit string }{
+				{"'github.com/acme/market/one' = { version = '^1.0.0' }\n", good},
+				{"'github.com/acme/market/one' = { tag = 'v2.0.0' }\n", bad},
+				{"'github.com/acme/market/one' = { version = '^1.0.0' }\n'github.com/acme/parent' = { commit = '" + good + "' }\n", bad},
+			} {
+				manifest := "name = 'resolution'\n[dependencies]\n" + fixture.deps
+				if err := os.WriteFile(filepath.Join(dir, "agentpack.toml"), []byte(manifest), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if host == "go" {
+					if _, err := service.LockWithOptions(t.Context(), dir, packSync.LockOptions{}); err != nil {
+						t.Fatal(err)
+					}
+				} else if code, out, stderr := run(t, []string{"--definition-root", dir, "--quiet", "lock"}); code != 0 || out != "" {
+					t.Fatalf("Rust resolve step %d: exit=%d, stdout=%q, stderr=%q", i, code, out, stderr)
+				}
+				locked, err := lockfile.Load(dir)
+				if err != nil || !slices.ContainsFunc(locked.Packages, func(pkg lockfile.Package) bool {
+					return pkg.Module == "github.com/acme/market/one" && pkg.Direct && pkg.Commit == fixture.commit
+				}) {
+					t.Fatalf("%s resolve step %d: %+v, %v", host, i, locked, err)
+				}
+				data, err := os.ReadFile(filepath.Join(dir, "pack.lock"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if host == "go" {
+					want = append(want, data)
+				} else if !bytes.Equal(data, want[i]) {
+					t.Fatalf("step %d lock differs\nGo: %s\nRust: %s", i, want[i], data)
+				}
+			}
 		}
 	})
 	for _, variant := range []struct {

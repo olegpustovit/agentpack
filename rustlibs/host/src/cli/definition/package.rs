@@ -7,7 +7,7 @@ use super::{
 use ap_abi::{ERR_OK, OP_PM_CACHE_VERIFY, OP_PM_DIGEST, OP_PM_PREPARE_PROJECT_TREE};
 use sha2::Digest;
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::BTreeMap,
     io::{Read, Write},
     path::Component,
 };
@@ -88,6 +88,7 @@ pub(super) fn run(
     let quiet = inv.global("quiet") == "true";
     ensure_home(home)?;
     let mut previous = previous.unwrap_or_default();
+    let original_pins = previous.packages.clone();
     let mut project = project.unwrap_or(Value::Null);
     let mut proposed = None;
     let mut changed_key = String::new();
@@ -208,6 +209,7 @@ pub(super) fn run(
         progress,
         refresh,
         false,
+        true,
         &selected,
         &mut remote,
     )?;
@@ -244,6 +246,9 @@ pub(super) fn run(
         }
     } else {
         lock.save(root)?;
+    }
+    for change in lock_changes(&original_pins, &lock.packages, false) {
+        eprintln!("warning: pack.lock: {change}");
     }
     if matches!(action, "lock" | "add") {
         super::mcp::report_unpinned(&lock);
@@ -408,6 +413,138 @@ fn relative_path(root: &Path, path: &Path) -> Result<String, String> {
     })
 }
 
+#[derive(Default)]
+struct Constraints {
+    commit: String,
+    tag: String,
+    branch: String,
+    versions: Vec<String>,
+}
+
+impl Constraints {
+    fn parse(name: &str, value: &Value, source: Option<&github::Source>) -> Result<Self, String> {
+        let table = &value["table"];
+        if source.is_none() {
+            if name.contains('@') || !table.is_object() || ["path", "tag", "branch", "version"].iter().any(|field| !table[*field].is_null()) {
+                return Err("Library dependencies require an empty table or an exact commit".into());
+            }
+            let commit = table["commit"].as_str().unwrap_or_default();
+            if table.get("commit").is_some() && !valid_cache_key(commit) {
+                return Err("Library dependencies require a 64-digit lowercase commit".into());
+            }
+            return Ok(Self { commit: commit.into(), ..Self::default() });
+        }
+        if table["path"].is_string() {
+            return Err("path dependencies should be resolved before constraint parsing".into());
+        }
+        let mut fields = ["commit", "branch", "tag", "version"].into_iter()
+            .filter_map(|field| table[field].as_str().map(|value| (field, value)));
+        let field = fields.next();
+        if fields.next().is_some() {
+            return Err("dependency table may only specify one of commit, tag, branch, version".into());
+        }
+        let mut pins = Self::default();
+        match field {
+            Some(("commit", commit)) => pins.commit = commit.to_ascii_lowercase(),
+            Some(("tag", tag)) => pins.tag = tag.into(),
+            Some(("branch", branch)) => pins.branch = branch.into(),
+            Some(("version", version)) => {
+                github::version_requirements(version)?;
+                pins.versions.push(version.trim().into());
+            }
+            Some(_) => unreachable!(),
+            None => {
+                let reference = value["short"].as_str().map(str::trim).filter(|s| !s.is_empty())
+                    .unwrap_or(&source.unwrap().reference);
+                if github::full_sha(reference) {
+                    pins.commit = reference.to_ascii_lowercase();
+                } else if github::version_requirements(reference).is_ok() {
+                    pins.versions.push(reference.into());
+                } else if reference != "HEAD" {
+                    pins.tag = reference.into();
+                }
+            }
+        }
+        Ok(pins)
+    }
+
+    fn merge(&mut self, incoming: Self) -> Result<(), String> {
+        for (old, new, kind) in [
+            (&mut self.commit, incoming.commit, "commit pins"),
+            (&mut self.tag, incoming.tag, "tags"),
+            (&mut self.branch, incoming.branch, "branches"),
+        ] {
+            if new.is_empty() {
+                continue;
+            }
+            if !old.is_empty() && *old != new {
+                return Err(format!("conflicting {kind} for the same module: {old} vs {new}"));
+            }
+            *old = new;
+        }
+        self.versions.extend(incoming.versions);
+        Ok(())
+    }
+}
+
+struct Dependency {
+    source: Option<github::Source>,
+    pins: Constraints,
+    direct: bool,
+}
+
+fn nested(pm: &mut Handle, home: &Path, package: &Package) -> Result<Value, String> {
+    let cache = home.join("cache").join(&package.cache_key);
+    let Some(text) = read(&cache.join(MANIFEST))? else {
+        return Ok(Value::Null);
+    };
+    Ok(decode_manifest(pm, &text, base(&cache))?["dependencies"].take())
+}
+
+fn enqueue(
+    name: &str,
+    value: &Value,
+    parent: Option<&str>,
+    graph: &mut BTreeMap<String, Dependency>,
+    queue: &mut Vec<String>,
+    packages: &mut BTreeMap<String, Package>,
+    progress: bool,
+) -> Result<(), String> {
+    let source = if name.starts_with("library/") { None } else {
+        if !name.starts_with("github.com/") {
+            return Err(format!("module id must start with github.com/<owner>/<repo>[/…], got {name:?}"));
+        }
+        Some(github::Source::from_spec(name)?)
+    };
+    let module = source.as_ref().map_or_else(|| name.into(), github::Source::module);
+    let pins = Constraints::parse(name, value, source.as_ref())?;
+    if let Some(dependency) = graph.get_mut(&module) {
+        let was_exact = !dependency.pins.commit.is_empty();
+        dependency.pins.merge(pins).map_err(|error| match parent {
+            Some(parent) if !parent.is_empty() => format!("{module} (required by {parent}): {error}"),
+            _ => error,
+        })?;
+        dependency.direct |= parent.is_none();
+        let commit = &dependency.pins.commit;
+        if let Some(previous) = packages.get(&module).filter(|p| !commit.is_empty() && p.commit != *commit) {
+            let parent = parent.unwrap_or_default();
+            if was_exact {
+                return Err(format!("transitive dependency {module:?} must be at commit {commit} (required by {parent}), but is already pinned at {}", previous.commit));
+            }
+            if progress {
+                let short: String = commit.chars().take(12).collect();
+                eprintln!("Pinning {module} at {short} required by {parent}");
+            }
+            packages.remove(&module);
+            queue.push(module);
+        }
+    } else {
+        graph.insert(module.clone(), Dependency { source, pins, direct: parent.is_none() });
+        queue.push(module);
+    }
+    Ok(())
+}
+
 pub(super) fn resolve(
     pm: &mut Handle,
     home: &Path,
@@ -417,129 +554,96 @@ pub(super) fn resolve(
     progress: bool,
     refresh: bool,
     repair: bool,
+    record_hashes: bool,
     selected: &[String],
     remote: &mut github::Client<'_>,
 ) -> Result<Vec<Package>, String> {
-    let mut packages: BTreeMap<String, Package> = BTreeMap::new();
-    let mut pending = VecDeque::new();
+    let mut packages = BTreeMap::new();
+    let mut graph = BTreeMap::new();
+    let mut queue = Vec::new();
+    let mut from_paths = Vec::new();
     for (name, value) in document::table(&project["dependencies"]) {
-        pending.push_back((name.to_owned(), value.clone(), true));
+        let path = value["table"]["path"].as_str().filter(|_| !name.starts_with("library/"));
+        let Some(relative) = path else {
+            continue;
+        };
+        if progress {
+            eprintln!("Copying {name}");
+        }
+        let source = super::canonical(&root.join(relative)).map_err(|_| {
+            format!("path dependency {name:?} points to {relative:?} which does not exist")
+        })?;
+        if !source.is_dir() {
+            return Err(format!("path dependency {name:?} at {:?} is not a directory", source.display().to_string()));
+        }
+        let package = install_path(pm, home, &source, name, previous, repair)?;
+        for (key, dependency) in document::table(&nested(pm, home, &package)?) {
+            if dependency["table"]["path"].is_string() && !key.starts_with("library/") {
+                return Err(format!("transitive path dependencies are not supported (found in path dep {name:?})"));
+            }
+            from_paths.push((key.to_owned(), dependency.clone()));
+        }
+        packages.insert(name.to_owned(), package);
     }
-    while let Some((name, value, direct)) = pending.pop_front() {
-        let package = if name.starts_with("library/") {
-            let pin = value["table"]["commit"]
-                .as_str()
-                .or_else(|| value["short"].as_str())
-                .filter(|value| !value.is_empty())
-                .or_else(|| {
-                    previous
-                        .packages
-                        .iter()
-                        .find(|pin| pin.module == name)
-                        .map(|pin| pin.commit.as_str())
-                });
-            let spec = match pin {
-                Some(commit) => format!("{name}@{commit}"),
-                None => name.clone(),
-            };
-            if let Some(cached) = packages.get_mut(&name) {
-                if pin.is_some_and(|pin| pin != cached.commit) {
-                    return Err("conflicting pins for a Library package".into());
-                }
-                cached.direct |= direct;
+    for (name, value) in document::table(&project["dependencies"]) {
+        if packages.contains_key(name) {
+            continue;
+        }
+        enqueue(name, value, None, &mut graph, &mut queue, &mut packages, progress)?;
+    }
+    from_paths.sort_by(|left, right| left.0.cmp(&right.0));
+    for (name, value) in from_paths {
+        enqueue(&name, &value, Some(""), &mut graph, &mut queue, &mut packages, progress)?;
+    }
+    while !queue.is_empty() {
+        let wave = std::mem::take(&mut queue);
+        let mut fetched = Vec::with_capacity(wave.len());
+        for module in wave {
+            if packages.contains_key(&module) {
                 continue;
             }
-            library_pin(pm, home, &spec, false)?
-        } else if let Some(relative) = value["table"]["path"]
-            .as_str()
-            .filter(|_| !name.starts_with("library/"))
-        {
-            if !direct {
-                return Err("transitive path dependencies are not supported".into());
-            }
-            if progress {
-                eprintln!("Copying {name}");
-            }
-            let source = super::canonical(&root.join(relative)).map_err(|_| {
-                format!("path dependency {name:?} points to {relative:?} which does not exist")
-            })?;
-            if !source.is_dir() {
-                return Err(format!(
-                    "path dependency {name:?} at {:?} is not a directory",
-                    source.display().to_string()
-                ));
-            }
-            install_path(pm, home, &source, &name, previous, repair)?
-        } else {
-            let source = github::Source::from_spec(&name)?;
-            let module = source.module();
-            let table = &value["table"];
-            let fields: Vec<_> = ["commit", "branch", "tag", "version"]
-                .into_iter()
-                .filter_map(|field| table[field].as_str().map(|value| (field, value.trim())))
-                .collect();
-            if fields.len() > 1 {
-                return Err(
-                    "dependency table may only specify one of commit, tag, branch, version".into(),
-                );
-            }
-            let (field, reference) = fields.first().copied().unwrap_or((
-                "short",
-                value["short"]
-                    .as_str()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(&source.reference)
-                    .trim(),
-            ));
-            let exact = field == "commit" || github::full_sha(reference);
-            if let Some(existing) = packages.get_mut(&module) {
-                if exact && !existing.commit.eq_ignore_ascii_case(reference) {
-                    return Err(format!(
-                        "conflicting commit pins for the same module: {} vs {reference}",
-                        existing.commit
-                    ));
-                }
-                existing.direct |= direct;
-                continue;
-            }
+            let dependency = &graph[&module];
+            let pins = &dependency.pins;
+            let old = previous.packages.iter().find(|p| p.module == module);
             if progress {
                 eprintln!("Resolving {module}");
             }
-            let old = previous.packages.iter().find(|p| p.module == module);
-            let refresh = !exact && refresh && (selected.is_empty() || selected.contains(&name));
-            let semver = field == "version"
-                || field == "short"
-                    && !reference.starts_with('v')
-                    && semver::VersionReq::parse(reference).is_ok();
-            let selected_ref = if exact {
-                reference.to_owned()
-            } else if let Some(old) = old.filter(|_| !refresh) {
-                old.commit.clone()
-            } else if semver {
-                remote.select(pm, &source, reference, refresh)?
-            } else {
-                reference.into()
-            };
-            remote
-                .package(pm, source, &selected_ref, old, refresh, repair)
-                .map_err(String::from)?
-        };
-        let mut package = package;
-        package.direct = direct;
-        let cache = home.join("cache").join(&package.cache_key);
-        if let Some(text) = read(&cache.join(MANIFEST))? {
-            let nested = decode_manifest(pm, &text, base(&cache))?;
-            for (name, dependency) in document::table(&nested["dependencies"]) {
-                if dependency["table"]["path"].is_string() && !name.starts_with("library/") {
-                    return Err(format!(
-                        "transitive path dependencies are not supported (found in path dep {:?})",
-                        package.module
-                    ));
+            let mut package = if let Some(source) = &dependency.source {
+                let selected = selected.is_empty() || selected.iter().any(|name| {
+                    github::Source::from_spec(name).is_ok_and(|source| source.module() == module)
+                });
+                let refresh = pins.commit.is_empty() && refresh && selected;
+                let reference = remote.resolve_ref(pm, source, &pins.commit, &pins.versions, &pins.tag, &pins.branch, old, refresh)?;
+                if let Some(old) = old.filter(|old| {
+                    !record_hashes && !refresh && old.commit == reference && old.content_hash.is_empty()
+                        && valid_cache_key(&old.cache_key)
+                        && {
+                            let slot = home.join("cache").join(&old.cache_key);
+                            slot.symlink_metadata().is_ok_and(|info| info.is_dir())
+                                && fs::read_dir(slot).is_ok_and(|mut files| files.next().is_some_and(|entry| entry.is_ok()))
+                        }
+                }) {
+                    old.clone()
+                } else {
+                    remote.package(pm, source.clone(), &reference, old, refresh, repair).map_err(String::from)?
                 }
-                pending.push_back((name.to_owned(), dependency.clone(), false));
+            } else {
+                let commit = (!pins.commit.is_empty()).then_some(pins.commit.as_str())
+                    .or_else(|| old.map(|pin| pin.commit.as_str()));
+                let spec = commit.map_or_else(|| module.clone(), |commit| format!("{module}@{commit}"));
+                library_pin(pm, home, &spec, false)?
+            };
+            package.direct = dependency.direct;
+            if dependency.source.is_some() {
+                fetched.push((module.clone(), nested(pm, home, &package)?));
+            }
+            packages.insert(module, package);
+        }
+        for (parent, children) in fetched {
+            for (name, value) in document::table(&children) {
+                enqueue(name, value, Some(&parent), &mut graph, &mut queue, &mut packages, progress)?;
             }
         }
-        packages.insert(package.module.clone(), package);
     }
     Ok(packages.into_values().collect())
 }

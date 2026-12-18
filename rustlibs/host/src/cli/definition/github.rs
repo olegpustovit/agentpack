@@ -18,6 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Clone)]
 pub(crate) struct Source {
     owner: String,
     repo: String,
@@ -677,26 +678,52 @@ impl<'a> Client<'a> {
         }
     }
 
-    pub fn select(
+    pub(super) fn resolve_ref(
         &mut self,
         pm: &mut Handle,
         source: &Source,
-        spec: &str,
+        commit: &str,
+        versions: &[String],
+        tag: &str,
+        branch: &str,
+        previous: Option<&Package>,
         refresh: bool,
     ) -> Result<String, String> {
-        let selectors: Result<Vec<_>, _> = spec
-            .split("||")
-            .map(|part| {
-                let part = part.trim();
-                semver::VersionReq::parse(part).or_else(|_| {
-                    semver::VersionReq::parse(
-                        &part.split_whitespace().collect::<Vec<_>>().join(", "),
-                    )
-                })
-            })
-            .collect();
-        let selectors = selectors.map_err(|error| format!("semver: {error}"))?;
-        let tags = self.tags(pm, source, refresh)?;
+        if !commit.is_empty() {
+            return Ok(commit.into());
+        }
+        if let Some(previous) = previous.filter(|_| !refresh) {
+            let version_tag = tag.strip_prefix('v').unwrap_or(tag).split(['-', '+']).next().is_some_and(|core| {
+                core.contains('.') && core.split('.').all(|field| !field.is_empty() && field.bytes().all(|b| b.is_ascii_digit()))
+            });
+            if versions.is_empty() && !version_tag {
+                return Ok(previous.commit.clone());
+            }
+            if let Ok(tags) = self.tags(pm, source, false) {
+                let selected = if versions.is_empty() {
+                    Ok(tag.to_owned())
+                } else {
+                    Self::select(pm, source, &tags, versions)
+                };
+                if let Ok(selected) = selected {
+                    if tags.as_array().into_iter().flatten().any(|tag| {
+                        tag["name"] == selected && tag["sha"].as_str().is_some_and(|sha| !sha.eq_ignore_ascii_case(&previous.commit))
+                    }) {
+                        return Ok(selected);
+                    }
+                }
+            }
+            return Ok(previous.commit.clone());
+        }
+        if !versions.is_empty() {
+            let tags = self.tags(pm, source, refresh)?;
+            return Self::select(pm, source, &tags, versions);
+        }
+        Ok([tag, branch, "HEAD"].into_iter().find(|value| !value.is_empty()).unwrap().into())
+    }
+
+    fn select(pm: &mut Handle, source: &Source, tags: &Value, versions: &[String]) -> Result<String, String> {
+        let selectors = versions.iter().map(|version| version_requirements(version)).collect::<Result<Vec<_>, _>>()?;
         let mut wire = Vec::new();
         let mut candidates = Vec::new();
         for tag in tags.as_array().into_iter().flatten() {
@@ -706,7 +733,7 @@ impl<'a> Client<'a> {
             let Ok(version) = semver::Version::parse(name.strip_prefix('v').unwrap_or(name)) else {
                 continue;
             };
-            if selectors.iter().all(|selector| !selector.matches(&version)) {
+            if !selectors.iter().all(|group| group.iter().any(|selector| selector.matches(&version))) {
                 continue;
             }
             for field in [
@@ -735,8 +762,8 @@ impl<'a> Client<'a> {
             .map(|(name, _)| name.to_owned())
             .ok_or_else(|| {
                 format!(
-                    "no tag matching semver constraints [{spec}] for {}/{}",
-                    source.owner, source.repo
+                    "no tag matching semver constraints [{}] for {}/{}",
+                    versions.join(" "), source.owner, source.repo
                 )
             })
     }
@@ -1023,6 +1050,19 @@ mod tests {
         assert!(advertise_listing(b"invalid").is_err());
     }
 }
+pub(super) fn version_requirements(spec: &str) -> Result<Vec<semver::VersionReq>, String> {
+    let spec = spec.trim();
+    if spec.is_empty() || spec.starts_with('v') {
+        return Err(format!("semver: invalid semantic version requirement {spec:?}"));
+    }
+    spec.split("||").map(|part| {
+        let part = part.trim();
+        semver::VersionReq::parse(part).or_else(|_| {
+            semver::VersionReq::parse(&part.split_whitespace().collect::<Vec<_>>().join(", "))
+        }).map_err(|_| "semver: improper constraint".to_owned())
+    }).collect()
+}
+
 fn fresh(value: &Value, now: i64, ttl: i64) -> bool {
     value["checked_at_unix"]
         .as_i64()

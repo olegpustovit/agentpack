@@ -313,6 +313,7 @@ pub(crate) fn resolve_staging_dependencies(
         false,
         refresh,
         repair,
+        false,
         &[],
         &mut github::Client::new(home),
     )?;
@@ -324,7 +325,7 @@ pub(crate) fn resolve_staging_dependencies(
         previous.packages = next;
         previous.save(project)?;
         for change in changes.into_iter().flatten() {
-            eprintln!("pack.lock: {change}");
+            eprintln!("warning: pack.lock: {change}");
         }
     }
     Ok(())
