@@ -147,13 +147,6 @@ pub(in crate::pm::frozen) fn prepare_codex<T>(
         &[],
         verify,
         |root, state, pm, mcp| {
-            super::sync_with_pm(
-                project,
-                workspace,
-                mode,
-                super::super::Output::LaunchOverlay(root, "codex"),
-                pm,
-            )?;
             Ok(render(root, state, pm, mcp)?)
         },
         finish,
@@ -405,7 +398,8 @@ fn prepare_target<T>(
         super::staging_profile(workspace, manifest.as_ref(), &lock, mode, supports_mcp)?;
     }
     let stamp = launch_state::cache_stamp(&cache, &lock.packages)?;
-    let authored = super::authored::Skills::read(&mut pm, workspace)?;
+    let authored_root = workspace.join(super::authored::SKILLS);
+    let authored = super::authored::Tree::read(&mut pm, authored_root.clone())?;
     let reservation = builder.reserve()?;
     let result = (|| {
         let root = &reservation.root;
@@ -423,9 +417,11 @@ fn prepare_target<T>(
             if let Some(authored) = &authored {
                 authored.write(&bundle, selected, false, &std::collections::BTreeSet::new())?;
             }
+            super::authored::write_named(&mut pm, workspace, &bundle, selected, "claude")?;
         }
         write_inventory(&mut pm, &project.join(".agents"), root, [(target, bundle.as_path())])?;
-        super::authored::validate(authored.as_ref(), &mut pm, workspace)?;
+        super::check_dot_agents(workspace)?;
+        super::authored::validate_input(authored.as_ref(), &mut pm, &authored_root)?;
         if document(&project.join("pack.lock"))? != raw_lock
             || document(&project.join("agentpack.toml"))? != raw_manifest
             || launch_state::cache_stamp(&cache, &lock.packages)? != stamp

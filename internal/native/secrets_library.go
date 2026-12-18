@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
 	"runtime"
 	"slices"
 	"sync"
@@ -32,11 +31,8 @@ var processSecretCodec = sync.OnceValue(func() SecretCodec {
 	return codec
 })
 
-// InstalledSecretCodec loads the optional native codec once, with a Go rollback.
+// InstalledSecretCodec loads the native codec once when a verified pin is present.
 func InstalledSecretCodec() SecretCodec {
-	if os.Getenv("AGENTPACK_IMPL_SECRETS") == "go" {
-		return SecretCodec{}
-	}
 	return processSecretCodec()
 }
 

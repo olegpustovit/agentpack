@@ -2,6 +2,7 @@ use crate::cli::definition::lock::Package;
 mod authored;
 mod claude;
 mod generation;
+mod hooks;
 pub(crate) use generation::lease_published;
 #[cfg(target_os = "linux")]
 pub(crate) use generation::lock_publication_reader;
@@ -43,7 +44,7 @@ const PREPARE_MISMATCH: i32 = 3;
 const PREPARE_NEEDS_MANIFEST: i32 = 5;
 
 #[derive(Debug)]
-pub(super) enum Error {
+pub(crate) enum Error {
     Unsupported(String),
     Refused(String),
 }
@@ -120,6 +121,14 @@ impl ModeSelection<'_> {
         })
     }
 
+    fn allows_authored_path(&self, relative: &Path) -> bool {
+        self.allows_matching(|selector| {
+            selection_name(selector, ".agents:")
+                .and_then(|path| crate::cli::definition::mode::normalize_relative_selector(path).ok())
+                .is_some_and(|path| Path::new(&path) == relative)
+        })
+    }
+
     fn allows_matching(&self, matches: impl Fn(&str) -> bool) -> bool {
         let Some(definition) = self.0 else {
             return true;
@@ -183,7 +192,7 @@ pub(super) fn sync(project: &Path, output: super::Output<'_>) -> Result<serde_js
     sync_with_pm(project, project, "default", output, &mut staging_pm()?)
 }
 
-fn sync_with_pm(
+pub(crate) fn sync_with_pm(
     project: &Path,
     workspace: &Path,
     mode: &str,
@@ -195,7 +204,7 @@ fn sync_with_pm(
     let manifest_path = project.join("agentpack.toml");
     let launching = matches!(
         output,
-        super::Output::ClaudeLaunch(_, _) | super::Output::LaunchOverlay(_, _)
+        super::Output::ClaudeLaunch(_, _) | super::Output::LaunchOverlay(_, _) | super::Output::CodexLaunch(_, _)
     );
     let builder = if matches!(output, super::Output::CheckGeneration) {
         Some(generation::Builder::open(&project)?)
@@ -233,7 +242,8 @@ fn render_packages(
         Output::Overlay(path)
         | Output::ClaudeBundle(path)
         | Output::ClaudeLaunch(path, _)
-        | Output::ModeOverlay(path)
+        | Output::ModeOverlay(path, _, _)
+        | Output::CodexLaunch(path, _)
         | Output::LaunchOverlay(path, _) => Some(path),
         Output::CheckGeneration => None,
     };
@@ -244,10 +254,11 @@ fn render_packages(
         .transpose()?;
     let target = match output {
         Output::ClaudeLaunch(_, _) => Some("claude"),
+        Output::CodexLaunch(_, _) => Some("codex"),
         Output::LaunchOverlay(_, target) => Some(target),
         _ => None,
     };
-    let supports_mcp = target.is_some() || matches!(output, Output::ModeOverlay(_));
+    let supports_mcp = target.is_some() || matches!(output, Output::ModeOverlay(..));
     let effective = staging_profile(
         workspace,
         manifest.as_ref(),
@@ -307,7 +318,21 @@ fn render_packages(
         let mut staged = 0;
         let mut staged_plugins = 0;
         let mut restored = 0;
-        let mut hooks = claude::hooks::Hooks::default();
+        let mut guidance = plugin::rules::Guidance::default();
+        use crate::launch::staging::{MODE_HOOKS, TARGETS};
+        let mut hooks = Vec::new();
+        match output {
+            Output::ModeOverlay(_, root, codex) => {
+                for (target, relative) in TARGETS.into_iter().filter(|(target, _)| *target != "grok") {
+                    let published = if target == "codex" { codex.to_owned() } else { root.join(relative) };
+                    hooks.push((hooks::Hooks::new(target), stage.join(MODE_HOOKS).join(target), published));
+                }
+            }
+            Output::CodexLaunch(_, root) => hooks.push((hooks::Hooks::new("codex"), stage.clone(), root.to_owned())),
+            _ => if let Some(target) = target.filter(|target| *target != "grok") {
+                hooks.push((hooks::Hooks::new(target), stage.clone(), destination.clone()));
+            },
+        }
         let mut servers = std::collections::BTreeMap::new();
         let mut inputs = inputs;
         inputs.sort_by_key(|entry| &entry.package.cache_key);
@@ -326,27 +351,43 @@ fn render_packages(
                 verify(pm, snapshot.path(), &entry.package.content_hash)?;
             }
             if entry.stage {
-                let default_hooks = matches!(output, Output::ClaudeLaunch(_, _))
-                    && hooks.collect(pm, snapshot.path(), &stage, &destination, entry.package)?;
+                let mut default_hooks = target == Some("grok") || matches!(output, Output::ModeOverlay(..));
+                if !hooks.is_empty() {
+                    let sources = hooks::package_sources(snapshot.path(), &entry.package.module)?;
+                    let origin = hooks::Origin { module: &entry.package.module, key: &entry.package.cache_key, layer: if entry.package.kind == "skill" { 2 } else { 1 } };
+                    for (hooks, path, published) in &mut hooks {
+                        default_hooks |= hooks.collect(pm, snapshot.path(), path, published, &origin, &sources)?;
+                    }
+                }
                 if entry.package.kind == "plugin" {
                     let layout = match output {
-                        Output::ModeOverlay(_) => {
+                        Output::ModeOverlay(..) => {
                             if let Some(servers) = plugin_mcp.as_deref_mut() {
                                 crate::cli::definition::mcp::plugin_entries(servers, snapshot.path(), &entry.package.module);
                             }
                             plugin::Layout::Mode
                         }
                         Output::LaunchOverlay(_, target) => plugin::Layout::Target(target),
+                        Output::CodexLaunch(_, _) => plugin::Layout::Target("codex"),
                         _ => plugin::Layout::Claude,
                     };
                     if target.is_some() {
                         crate::cli::definition::mcp::plugin_entries(&mut servers, snapshot.path(), &entry.package.module);
                     }
-                    staged += plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, layout, supports_mcp, default_hooks)?;
+                    staged += plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, layout, supports_mcp, default_hooks, &mut guidance)?;
                     staged_plugins += 1;
                 } else {
                     stage_skill(snapshot.path(), &stage, entry.package)?;
                     staged += 1;
+                }
+            }
+        }
+        if !hooks.is_empty() {
+            if let Some((authored, source)) = hooks::authored_snapshot(pm, workspace, scratch.path(), effective)? {
+                let origin = hooks::Origin { module: "dot-agents", key: "dot-agents-dot-agents", layer: 3 };
+                let sources = [("hooks/hooks.json".into(), source, hooks::Dialect::Claude)];
+                for (hooks, path, published) in &mut hooks {
+                    hooks.collect(pm, authored.path(), path, published, &origin, &sources)?;
                 }
             }
         }
@@ -356,9 +397,23 @@ fn render_packages(
             mcp_stage::stage(&stage, target, servers)?;
         }
         validate()?;
-        hooks.write(&stage)?;
+        for (hooks, path, _) in hooks {
+            hooks.write(&path)?;
+        }
+        match output {
+            Output::ClaudeLaunch(..) => guidance.write(&stage, &destination)?,
+            Output::ModeOverlay(_, root, _) => guidance.write(&stage.join(MODE_HOOKS).join("claude"), &root.join("plugins/agentpack-bundle"))?,
+            _ => (),
+        }
+        match output {
+            Output::CodexLaunch(..) => authored::write_named(pm, workspace, &stage, effective, "codex")?,
+            Output::ModeOverlay(..) => authored::write_named(
+                pm, workspace, &stage.join(crate::launch::staging::MODE_ARTIFACTS).join("codex"), effective, "codex",
+            )?,
+            _ => (),
+        }
         let stage_digest = digest(pm, stage.as_os_str().as_encoded_bytes())?;
-        let bundle_digest = if matches!(output, Output::Overlay(_) | Output::LaunchOverlay(_, _) | Output::ModeOverlay(_)) {
+        let bundle_digest = if matches!(output, Output::Overlay(_) | Output::LaunchOverlay(_, _) | Output::CodexLaunch(_, _) | Output::ModeOverlay(..)) {
             None
         } else {
             let companions = match output {
@@ -453,6 +508,25 @@ fn read_lock(pm: &mut Handle, input: Option<&[u8]>) -> Result<Lock, Error> {
         Some(input) => decode(pm, OP_PM_DECODE_PROJECT_LOCK, &[input], "pack.lock"),
         None => Ok(Lock::default()),
     }
+}
+
+fn read_artifact_file(file: &mut File, path: &Path) -> Result<Vec<u8>, Error> {
+    let meta = file.metadata().map_err(|error| io_error(path, error))?;
+    if !meta.is_file() || meta.len() > MAX_WIRE as u64 {
+        return Err(unsupported(
+            "artifact source must be a bounded regular file",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_WIRE as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| io_error(path, error))?;
+    if bytes.len() > MAX_WIRE {
+        return Err(unsupported(
+            "artifact source must be a bounded regular file",
+        ));
+    }
+    Ok(bytes)
 }
 
 fn required_document(path: &Path) -> Result<Vec<u8>, Error> {
@@ -648,7 +722,9 @@ fn staging_profile<'a>(
         } else if let Some(path) = selection_name(selector, ".agents:") {
             let path = crate::cli::definition::mode::normalize_relative_selector(path)
                 .map_err(rejected)?;
-            if !Path::new(&path).starts_with("skills")
+                if !Path::new(&path).components().next().is_some_and(|part| {
+                    matches!(part.as_os_str().to_str(), Some("skills" | "hooks" | "commands" | "agents"))
+                })
                 || !project.join(".agents").join(&path)
                     .symlink_metadata().is_ok_and(|info| info.is_file())
             {
@@ -680,7 +756,7 @@ fn check_dot_agents(project: &Path) -> Result<(), Error> {
                 continue;
             }
             if directory == &agents
-                && (name == "skills" || name.as_encoded_bytes().starts_with(b".agentpack-bundle-"))
+                && (matches!(name.to_str(), Some("skills" | "hooks" | "commands" | "agents")) || name.as_encoded_bytes().starts_with(b".agentpack-bundle-"))
                 && entry.file_type().map_err(|error| io_error(&entry.path(), error))?.is_dir()
             {
                 continue;
@@ -1024,6 +1100,7 @@ fn stage_skill(snapshot: &Path, stage: &Path, entry: &Package) -> Result<(), Err
     stage_member(snapshot, &target)
 }
 
+#[derive(Clone, Copy)]
 enum MarkdownKind {
     Skill,
     Command,
@@ -1063,7 +1140,13 @@ fn stage_member(source: &Path, target: &Path) -> Result<(), Error> {
 }
 
 // shortcut: render two plain scalar fields, defer richer frontmatter until the YAML renderer moves.
-fn render_markdown(bytes: &[u8], kind: MarkdownKind, filename: &str) -> Option<String> {
+struct Markdown<'a> {
+    name: &'a str,
+    description: &'a str,
+    body: &'a str,
+}
+
+fn parse_markdown<'a>(bytes: &'a [u8], kind: MarkdownKind, filename: &'a str) -> Option<Markdown<'a>> {
     let text = std::str::from_utf8(bytes).ok()?.strip_prefix("---\n")?;
     let (header, body) = text.split_once("\n---\n")?;
     let (name, description) = match header.split_once('\n') {
@@ -1084,19 +1167,23 @@ fn render_markdown(bytes: &[u8], kind: MarkdownKind, filename: &str) -> Option<S
     if !plain_scalar(name) || !plain_scalar(description) {
         return None;
     }
-    let body = body.trim_start_matches('\n');
-    let newline = if body.is_empty() || body.ends_with('\n') {
-        ""
-    } else {
-        "\n"
-    };
+    Some(Markdown { name, description, body: body.trim_start_matches('\n') })
+}
+
+fn render_markdown(bytes: &[u8], kind: MarkdownKind, filename: &str) -> Option<String> {
+    let Markdown { name, description, body } = parse_markdown(bytes, kind, filename)?;
     let fields = match kind {
         MarkdownKind::Skill | MarkdownKind::Agent => {
             format!("name: {name}\ndescription: {description}")
         }
         MarkdownKind::Command => format!("description: {description}\nname: {name}"),
     };
-    Some(format!("---\n{fields}\n---\n\n{body}{newline}"))
+    Some(markdown_output(&fields, body))
+}
+
+fn markdown_output(fields: &str, body: &str) -> String {
+    let newline = if body.is_empty() || body.ends_with('\n') { "" } else { "\n" };
+    format!("---\n{fields}\n---\n\n{body}{newline}")
 }
 
 fn plain_scalar(value: &str) -> bool {

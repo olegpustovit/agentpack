@@ -1,0 +1,34 @@
+[
+  {
+    "browser_status": 200,
+    "input": [
+      {
+        "topic": "state",
+        "node": ""
+      },
+      {
+        "topic": "nested-fixture",
+        "node": "unrelated"
+      },
+      {
+        "topic": "direct-fixture",
+        "node": ""
+      }
+    ],
+    "observed": [
+      {
+        "topic": "nodes",
+        "node": ""
+      },
+      {
+        "topic": "state",
+        "node": "go-node"
+      },
+      {
+        "topic": "direct-fixture",
+        "node": "go-node"
+      }
+    ],
+    "request": "GET /api/sync/events"
+  }
+]

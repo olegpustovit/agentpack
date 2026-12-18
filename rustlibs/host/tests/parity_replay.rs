@@ -22,6 +22,8 @@ mod conversation_resume;
 mod crew;
 #[path = "parity_replay/db.rs"]
 mod db;
+#[path = "parity_replay/gateway.rs"]
+mod gateway;
 #[cfg(unix)]
 #[path = "parity_replay/gateway_conversation.rs"]
 mod gateway_conversation;

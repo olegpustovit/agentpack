@@ -1,14 +1,13 @@
-mod rules;
+pub(super) mod named;
+pub(super) mod rules;
 
 use super::{
-    io_error, list_files, render_markdown_file, required_document, stage_member, unsupported,
+    list_files, render_markdown_file, required_document, stage_member, unsupported,
     Error, Handle, MarkdownKind,
 };
-use crate::launch::staging::rule::markdown_stem;
 use serde_json::{Map, Value};
 use std::{
     collections::BTreeSet,
-    fs,
     path::{Path, PathBuf},
 };
 
@@ -34,11 +33,12 @@ pub(super) fn stage(
     layout: Layout,
     code_mcp: bool,
     default_hooks: bool,
+    guidance: &mut rules::Guidance,
 ) -> Result<usize, Error> {
     let files = list_files(pm, snapshot)?;
     let mut members = BTreeSet::new();
     let mut artifacts = Vec::new();
-    let mut agents = Vec::new();
+    let mut names = Vec::new();
     let mut skills = BTreeSet::new();
     let mut rule_files = Vec::new();
     for path in &files {
@@ -52,6 +52,7 @@ pub(super) fn stage(
         let second = parts.next();
         match (first, second) {
             ("rules", Some(_)) => rule_files.push(path.as_path()),
+            ("hooks", Some(_)) if default_hooks && matches!(layout, Layout::Target("agy" | "opencode" | "codex")) => (),
             ("hooks", Some(member)) if default_hooks && member != "_packages" => {
                 if member != "hooks.json" || !output.join("hooks/hooks.json").exists() {
                     members.insert(PathBuf::from(first).join(member));
@@ -59,15 +60,16 @@ pub(super) fn stage(
             }
             (".claude" | ".cursor" | ".opencode" | ".agents" | ".grok" | ".omp", Some("rules"))
                 if parts.next().is_some() => rule_files.push(path.as_path()),
+            ("commands" | "agents", Some(_)) => names.push(path.as_path()),
             (
-                "commands" | "agents" | "core" | "examples" | "utils" | "matchers"
+                "core" | "examples" | "utils" | "matchers"
                 | "assets" | "scripts" | "tools" | "prompts" | "extensions",
                 Some(_),
             ) if matches!(layout, Layout::Mode) || matches!(layout, Layout::Target(target) if target != "cursor") => {
                 return Err(unsupported(format!("target-specific plugin component {relative} in {module}")));
             }
             (
-                "skills" | "commands" | "agents" | "core" | "examples" | "utils"
+                "skills" | "core" | "examples" | "utils"
                 | "matchers",
                 Some(member),
             ) => {
@@ -75,15 +77,6 @@ pub(super) fn stage(
                 if first == "skills" && parts.next() == Some("SKILL.md") && parts.next().is_none() {
                     skills.insert(member.to_owned());
                     artifacts.push((path, MarkdownKind::Skill));
-                }
-                if first == "commands"
-                    && markdown_stem(path.file_name().unwrap().to_str().unwrap()).is_some()
-                {
-                    artifacts.push((path, MarkdownKind::Command));
-                }
-                if first == "agents" && markdown_stem(path.file_name().unwrap().to_str().unwrap()).is_some()
-                {
-                    agents.push(path.as_path());
                 }
             }
             (".mcp.json" | "mcp.json", None) if code_mcp => (),
@@ -105,18 +98,22 @@ pub(super) fn stage(
         let path = snapshot.join(path);
         render_markdown_file(&path, &path, module, kind)?;
     }
-    if !agents.is_empty() {
-        render_agents(snapshot, module, agents, &mut members)?;
-    }
-    let rule_skills = match layout {
-        Layout::Claude => rules::project(snapshot, output, module, "claude", &rule_files, &skills)?,
-        Layout::Target(target) => rules::project(snapshot, output, module, target, &rule_files, &skills)?,
+    let mut render_target = |target: &str, output: &Path| -> Result<usize, Error> {
+        let mut skills = skills.clone();
+        named::project(snapshot, output, module, target, &names, &mut skills)?;
+        let guide = (target == "claude").then_some(&mut *guidance);
+        let rules = rules::project(snapshot, output, module, target, &rule_files, &skills, guide)?;
+        Ok(skills.len() + rules)
+    };
+    let staged = match layout {
+        Layout::Claude => render_target("claude", output)?,
+        Layout::Target(target) => render_target(target, output)?,
         Layout::Mode => {
-            use crate::launch::staging::{MODE_RULES, TARGETS};
+            use crate::launch::staging::{MODE_ARTIFACTS, TARGETS};
             let mut count = 0;
             for (target, _) in TARGETS {
-                let overlay = output.join(MODE_RULES).join(target);
-                let projected = rules::project(snapshot, &overlay, module, target, &rule_files, &skills)?;
+                let overlay = output.join(MODE_ARTIFACTS).join(target);
+                let projected = render_target(target, &overlay)?;
                 count = count.max(projected);
             }
             count
@@ -125,42 +122,7 @@ pub(super) fn stage(
     for member in members {
         stage_member(&snapshot.join(&member), &output.join(&member))?;
     }
-    Ok(skills.len() + rule_skills)
-}
-
-fn render_agents(
-    snapshot: &Path,
-    module: &str,
-    agents: Vec<&Path>,
-    members: &mut BTreeSet<PathBuf>,
-) -> Result<(), Error> {
-    let parent = snapshot.parent().unwrap();
-    let rendered = tempfile::tempdir_in(parent).map_err(|error| io_error(parent, error))?;
-    let mut flattened = BTreeSet::new();
-    let mut outputs = BTreeSet::new();
-    // Keep source bytes intact until every projection has read them. Go applies renders in bytewise source order.
-    for source in agents {
-        let filename = source.file_name().unwrap();
-        let flat = Path::new("agents").join(filename);
-        let relative = if source != flat && flattened.insert(filename) {
-            members.insert(flat.clone());
-            flat
-        } else {
-            source.to_path_buf()
-        };
-        let target = rendered.path().join(&relative);
-        let parent = target.parent().unwrap();
-        fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
-        render_markdown_file(&snapshot.join(source), &target, module, MarkdownKind::Agent)?;
-        outputs.insert(relative);
-    }
-    for relative in outputs {
-        // A rendered artifact may replace its own package's raw support file.
-        let target = snapshot.join(&relative);
-        fs::rename(rendered.path().join(relative), &target)
-            .map_err(|error| io_error(&target, error))?;
-    }
-    Ok(())
+    Ok(staged)
 }
 
 pub(super) fn check_manifest_fields(

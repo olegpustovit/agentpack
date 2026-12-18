@@ -90,15 +90,8 @@ var codeModeProfile = map[string]any{
 func refuseOtherMCP(rawInput any, plan func(uint32, ...string) []string) bool {
 	input, _ := rawInput.(map[string]any)
 	name, _ := input["tool_name"].(string)
-	if result := plan(opRefuseTool, name); len(result) == 1 {
-		switch result[0] {
-		case "refuse":
-			return true
-		case "allow":
-			return false
-		}
-	}
-	return strings.Contains(name, "__") && !strings.HasPrefix(name, "agentpack__")
+	decision := plan(opRefuseTool, name)
+	return len(decision) != 1 || decision[0] != "allow"
 }
 
 // rewriteClientFrame adds the profile to requests that pick a session's agent.

@@ -161,7 +161,7 @@ fn selected(
             hash_record(&mut hash, &file)?;
         }
     }
-    if let Some(authored) = super::authored::Skills::read(&mut pm, workspace)? {
+    if let Some(authored) = super::authored::Tree::read(&mut pm, workspace.join(super::authored::SKILLS))? {
         for path in authored.files.iter().filter(|path| effective.allows_authored_skill(path)) {
             let relative = format!("skills/{}", path.to_str().unwrap());
             let file = SelectedFile::read(authored.open(path)?, ".agents", "", &relative)

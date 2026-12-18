@@ -64,10 +64,6 @@ func TestAOTLibraryABI(t *testing.T) {
 	if m.codeMode.runtimeOptions(t.Context()).InstantiateGuest == nil {
 		t.Fatal("verified Code Mode guest ABI was not selected")
 	}
-	t.Setenv("AGENTPACK_CODEMODE", "off")
-	if m.codeMode.runtimeOptions(t.Context()).InstantiateGuest != nil {
-		t.Fatal("forced wazero still selected native")
-	}
 }
 
 func TestAOTGuestReentrantExport(t *testing.T) {

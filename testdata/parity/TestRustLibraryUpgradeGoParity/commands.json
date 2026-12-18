@@ -1,0 +1,133 @@
+[
+  {
+    "args": [
+      "lib",
+      "upgrade",
+      "db",
+      "1.2.3"
+    ],
+    "exit_code": 0,
+    "stdout": "Installed libap_db 1.2.3 for new processes\n"
+  },
+  {
+    "args": [
+      "lib",
+      "upgrade",
+      "pm",
+      "1.2.3"
+    ],
+    "exit_code": 0,
+    "stdout": "Installed libap_pm 1.2.3 for new processes\n"
+  },
+  {
+    "args": [
+      "lib",
+      "upgrade",
+      "db",
+      "1.2.3"
+    ],
+    "exit_code": 0,
+    "stdout": "Installed libap_db 1.2.3 for new processes\n"
+  },
+  {
+    "args": [
+      "lib",
+      "upgrade",
+      "harness_agy",
+      "1.2.3"
+    ],
+    "exit_code": 0,
+    "stdout": "Installed libap_harness_agy 1.2.3 for new processes\n"
+  },
+  {
+    "args": [
+      "lib",
+      "upgrade",
+      "db",
+      "1.2.4"
+    ],
+    "exit_code": 2,
+    "stdout": "",
+    "stderr_contains": [
+      "SHA-256 mismatch"
+    ]
+  },
+  {
+    "args": [
+      "lib",
+      "upgrade",
+      "db",
+      "1.2.5"
+    ],
+    "exit_code": 2,
+    "stdout": "",
+    "stderr_contains": [
+      "ABI"
+    ]
+  },
+  {
+    "args": [
+      "lib",
+      "upgrade",
+      "db",
+      "1.2.6"
+    ],
+    "exit_code": 2,
+    "stdout": "",
+    "stderr_contains": [
+      "manifest pins"
+    ]
+  },
+  {
+    "args": [
+      "lib",
+      "upgrade",
+      "db",
+      "1.2.8"
+    ],
+    "exit_code": 2,
+    "stdout": "",
+    "stderr_contains": [
+      "404"
+    ]
+  },
+  {
+    "args": [
+      "lib",
+      "upgrade",
+      "db",
+      "1.2.9"
+    ],
+    "exit_code": 2,
+    "stdout": "",
+    "stderr_contains": [
+      "exceeds 65536 bytes"
+    ]
+  },
+  {
+    "args": [
+      "lib",
+      "upgrade",
+      "db",
+      "1.2.10"
+    ],
+    "exit_code": 2,
+    "stdout": "",
+    "stderr_contains": [
+      "exceeds 33554432 bytes"
+    ]
+  },
+  {
+    "args": [
+      "lib",
+      "upgrade",
+      "db",
+      "../bad"
+    ],
+    "exit_code": 2,
+    "stdout": "",
+    "stderr_contains": [
+      "invalid db release version"
+    ]
+  }
+]

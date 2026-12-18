@@ -7,7 +7,8 @@ use crate::libraries::{self, Handle};
 
 pub(crate) mod rule;
 
-pub(crate) const MODE_RULES: &str = ".rule-projections";
+pub(crate) const MODE_ARTIFACTS: &str = ".artifact-projections";
+pub(crate) const MODE_HOOKS: &str = ".hook-projections";
 pub(crate) const TARGETS: [(&str, &str); 7] = [
     ("claude", "plugins/agentpack-bundle"),
     ("cursor", "cursor/agentpack-bundle"),
@@ -49,6 +50,7 @@ impl ModeStage<'_> {
         pm: &mut Handle,
         overlay: &Path,
         mcp: Option<&serde_json::Value>,
+        codex: super::codex::LaunchHome,
         mut claude: impl FnMut(&Path, &[u8]) -> Result<(), String>,
     ) -> Result<StagedHarnesses, String> {
         let home = env::var_os("HOME")
@@ -57,18 +59,24 @@ impl ModeStage<'_> {
             .ok_or("cannot find the user home")?;
         let component = crate::cli::definition::mode_component(self.mode);
         let mut entries = overlay_entries(overlay)?;
-        entries.retain(|entry| entry != MODE_RULES);
+        entries.retain(|entry| entry != MODE_ARTIFACTS && entry != MODE_HOOKS);
         let mut roots = Vec::with_capacity(TARGETS.len());
-        let mut codex = None;
         let mut grok = None;
         for (target, relative) in TARGETS {
             let root = self.root.join(relative);
             fs::create_dir_all(&root)
                 .map_err(|error| format!("create staging directory {}: {error}", root.display()))?;
-            if !entries.is_empty() {
-                super::copy_seed_using(pm, overlay, &root, &entries)?;
+            let raw = entries.iter()
+                .filter(|entry| *entry != "hooks" || matches!(target, "claude" | "cursor" | "omp" | "grok"))
+                .cloned().collect::<Vec<_>>();
+            if !raw.is_empty() {
+                super::copy_seed_using(pm, overlay, &root, &raw)?;
             }
-            let rules = overlay.join(MODE_RULES).join(target);
+            let hooks = overlay.join(MODE_HOOKS).join(target);
+            if hooks.is_dir() {
+                super::copy_seed_using(pm, &hooks, &root, &overlay_entries(&hooks)?)?;
+            }
+            let rules = overlay.join(MODE_ARTIFACTS).join(target);
             if rules.is_dir() {
                 let skills = rules.join("skills");
                 if skills.is_dir() {
@@ -105,20 +113,14 @@ impl ModeStage<'_> {
                     root
                 }
                 "codex" => {
-                    let staged = super::codex::LaunchHome::stage(
-                        self.definition,
-                        self.mode,
-                        self.state,
+                    codex.stage(
                         &home.join(".codex"),
-                        self.agentpack,
                         &root,
                         &mut library,
                         pm,
                         mcp,
                     )?;
-                    let inventory = staged.root().to_owned();
-                    codex = Some(staged);
-                    inventory
+                    codex.root().to_owned()
                 }
                 "opencode" => {
                     let version = match super::process::command(
@@ -167,7 +169,7 @@ impl ModeStage<'_> {
         roots.sort_unstable_by_key(|(target, _)| *target);
         Ok(StagedHarnesses {
             roots,
-            codex: codex.unwrap(),
+            codex,
             grok: grok.unwrap(),
         })
     }

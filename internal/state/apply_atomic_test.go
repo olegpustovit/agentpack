@@ -227,8 +227,8 @@ func TestNativeApplyPathUsesTypedDatabaseOperations(t *testing.T) {
 		}
 		t.Skip("full native replication capabilities unavailable")
 	}
-	if os.Getenv("AGENTPACK_IMPL_DB_APPLY") != "" || os.Getenv("AGENTPACK_IMPL_DB_CAPTURE") != "" {
-		t.Skip("default admission requires no apply or capture override")
+	if os.Getenv("AGENTPACK_IMPL_DB_APPLY") != "" {
+		t.Skip("default admission requires no apply override")
 	}
 	ctx := t.Context()
 	source, receiver := originStore(t, "source"), originStore(t, "receiver")

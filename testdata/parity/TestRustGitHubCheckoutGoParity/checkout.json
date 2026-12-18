@@ -1,0 +1,12 @@
+[
+  {
+    "body": "{\"path\":\"$CHECKOUT\",\"reuse\":true}\n",
+    "query": "owner=new-owner\u0026name=new-repo",
+    "status": 200
+  },
+  {
+    "body": "{\"path\":\"$CHECKOUT\",\"reuse\":true}\n",
+    "query": "owner=prior-owner\u0026name=prior-repo",
+    "status": 200
+  }
+]

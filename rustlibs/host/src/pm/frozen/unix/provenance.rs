@@ -343,7 +343,7 @@ pub(crate) fn mode_input(
     ))
 }
 
-fn dot_agents(root: &Path) -> io::Result<String> {
+pub(super) fn dot_agents(root: &Path) -> io::Result<String> {
     fn collect(root: &Path, path: &Path, files: &mut Vec<(PathBuf, u64)>) -> io::Result<()> {
         for entry in fs::read_dir(path)? {
             let entry = entry?;

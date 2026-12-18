@@ -19,7 +19,6 @@ func BenchmarkEmptyOriginWAL(b *testing.B) {
 		b.Run(mode.name, func(b *testing.B) {
 			b.Setenv("AGENTPACK_IMPL_DB", mode.driver)
 			b.Setenv("AGENTPACK_IMPL_DB_APPLY", mode.apply)
-			b.Setenv("AGENTPACK_IMPL_DB_CAPTURE", mode.apply)
 			if mode.driver == "" {
 				if lib := stateDBLibrary(); lib == nil || !lib.nativeReplication("") {
 					b.Fatal("set AGENTPACK_LIB_DB to a DB ABI 1.18 or later dylib")

@@ -64,6 +64,7 @@ func TestRustGatewayUsersGoParity(t *testing.T) {
 	passwd := []string{"gateway", "passwd", "MEMBER@example.com"}
 	disable := []string{"gateway", "user", "disable", "mEmBer@example.com"}
 	list := []string{"gateway", "user", "list"}
+	var observations []map[string]any
 	compare := func(args, passwords []string, stdout string, status int, reason string) {
 		t.Helper()
 		for _, impl := range both {
@@ -94,6 +95,16 @@ func TestRustGatewayUsersGoParity(t *testing.T) {
 			message = strings.TrimPrefix(strings.ToLower(message), "add user: sqlite3: constraint failed: ")
 			if message != strings.ToLower(reason) {
 				t.Fatalf("%s %v: stderr %q, wanted %q", filepath.Base(impl.binary), args, message, reason)
+			}
+			if impl.binary == reference && goParityFixtureDir(t) != "" {
+				inputs := make([]string, len(passwords))
+				for i, password := range passwords {
+					inputs[i] = map[string]string{old: "initial", replacement: "replacement", "short": "short"}[password]
+					if inputs[i] == "" {
+						t.Fatal("unexpected fixture password")
+					}
+				}
+				observations = append(observations, map[string]any{"args": args, "inputs": inputs, "stdout": got.stdout, "exit_code": code, "message": message})
 			}
 		}
 	}
@@ -157,6 +168,7 @@ func TestRustGatewayUsersGoParity(t *testing.T) {
 			}
 		})
 	}
+	recordGoParity(t, "commands.json", observations)
 }
 
 func withAccountDB(t *testing.T, home string, use func(*state.Store)) {

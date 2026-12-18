@@ -3,11 +3,10 @@ package opencode
 import (
 	"encoding/json"
 	"testing"
-
-	base "github.com/olegpustovit/agentpack/internal/harness"
 )
 
-func TestAdaptAgentLine(t *testing.T) {
+func checkChildSessionToolGroups(t *testing.T, plan planCall) {
+	t.Helper()
 	tests := []struct {
 		name      string
 		line      string
@@ -35,7 +34,7 @@ func TestAdaptAgentLine(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := adaptAgentLine([]byte(tt.line))
+			got := adaptAgentLineWithMeta([]byte(tt.line), childSessionUpdatesMeta, plan)
 			if tt.wantTools == 0 {
 				if len(got.Log) != 0 || got.Forward != nil {
 					t.Fatalf("log=%v forward=%q", got.Log, got.Forward)
@@ -80,8 +79,4 @@ func TestCodeModePermissionDeniesReplacedToolsOverTheConfiguredAction(t *testing
 	if kept["webfetch"] != "ask" || kept["bash"] != "deny" {
 		t.Fatalf("permission = %v", kept)
 	}
-}
-
-func adaptAgentLine(line []byte) base.AgentAdaptResult {
-	return adaptAgentLineWithMeta(line, childSessionUpdatesMeta, nativePlan)
 }

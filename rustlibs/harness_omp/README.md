@@ -17,8 +17,7 @@ return a single NUL-delimited output buffer.
 
 Only launch plans allocate in Rust. The buffer is exactly the output size and
 is released through `libap_harness_omp_free`. NUL-containing or oversized argv
-falls back to Go as does an unavailable library or unsupported operation. Set
-`AGENTPACK_IMPL_HARNESS_OMP=go` to force the Go adapter.
+falls back to Go for launch planning. Prompt steering uses the native decision.
 
 ## Linux qualification
 

@@ -1,0 +1,62 @@
+[
+  {
+    "path": "workspace/.agents/mcp.json",
+    "mode": 384,
+    "body": "{\"override\":{\"url\":\"http://127.0.0.1:8080/authored\"}}"
+  },
+  {
+    "path": "workspace/agentpack.toml",
+    "mode": 384,
+    "body": "name = \"fixture\"\n[mcp.servers.direct]\nurl = \"http://127.0.0.1:8080/direct\"\ntype = \"sse\"\nheaders = { x-test = \"fixture\" }\n[mcp.servers.override]\nurl = \"http://127.0.0.1:8080/manifest\"\n[mcp.enabled]\nhidden = false\n"
+  },
+  {
+    "path": "workspace/pack.lock",
+    "mode": 420,
+    "body": "lockfile_version = 3\n\n[meta]\nname = 'workspace'\nversion = '0.0.1'\n\n[[packages]]\nmodule = 'local/plugin'\nkind = 'plugin'\nurl = 'file://$ROOT/plugin'\nowner = 'path'\nrepo = 'plugin'\ncommit = '43eeaf8d403b1dd2594105e53007bfe8ddef289e'\ncache_key = '64402a906c05531a64365951bf1769890cb6bf5426bfe480ea8d11b02e2171b2'\ncontent_hash = 'sha256-tree-v2:c0d0bf1df1ce97aa68116dd48dd257ad988bd78c2fe90df83a0e181264d37027'\n"
+  },
+  {
+    "path": "plugin/.claude-plugin/plugin.json",
+    "mode": 384,
+    "body": "{\"name\":\"fixture\",\"mcpServers\":[\"servers.json\",{\"inline\":{\"url\":\"http://127.0.0.1:8080/inline\"}}]}"
+  },
+  {
+    "path": "plugin/.mcp.json",
+    "mode": 384,
+    "body": "{\"override\":{\"url\":\"http://127.0.0.1:8080/replaced\"},\"local\":{\"command\":\"fixture-program\"}}"
+  },
+  {
+    "path": "plugin/servers.json",
+    "mode": 384,
+    "body": "{\"plugin\":{\"url\":\"http://127.0.0.1:8080/plugin\"},\"hidden\":{\"url\":\"http://127.0.0.1:8080/hidden\"}}"
+  },
+  {
+    "path": "home/cache/64402a906c05531a64365951bf1769890cb6bf5426bfe480ea8d11b02e2171b2/.claude-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\"name\":\"fixture\",\"mcpServers\":[\"servers.json\",{\"inline\":{\"url\":\"http://127.0.0.1:8080/inline\"}}]}"
+  },
+  {
+    "path": "home/cache/64402a906c05531a64365951bf1769890cb6bf5426bfe480ea8d11b02e2171b2/.codex-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"name\": \"fixture\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "home/cache/64402a906c05531a64365951bf1769890cb6bf5426bfe480ea8d11b02e2171b2/.cursor-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"displayName\": \"fixture\",\n  \"name\": \"fixture\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "home/cache/64402a906c05531a64365951bf1769890cb6bf5426bfe480ea8d11b02e2171b2/.mcp.json",
+    "mode": 420,
+    "body": "{\"override\":{\"url\":\"http://127.0.0.1:8080/replaced\"},\"local\":{\"command\":\"fixture-program\"}}"
+  },
+  {
+    "path": "home/cache/64402a906c05531a64365951bf1769890cb6bf5426bfe480ea8d11b02e2171b2/mcp.json",
+    "mode": 420,
+    "body": "{\"override\":{\"url\":\"http://127.0.0.1:8080/replaced\"},\"local\":{\"command\":\"fixture-program\"}}"
+  },
+  {
+    "path": "home/cache/64402a906c05531a64365951bf1769890cb6bf5426bfe480ea8d11b02e2171b2/servers.json",
+    "mode": 420,
+    "body": "{\"plugin\":{\"url\":\"http://127.0.0.1:8080/plugin\"},\"hidden\":{\"url\":\"http://127.0.0.1:8080/hidden\"}}"
+  }
+]

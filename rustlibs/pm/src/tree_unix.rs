@@ -37,6 +37,10 @@ const MAX_FAST_DEPTH: usize = 32;
 extern "C" {
     #[cfg(target_os = "linux")]
     fn syscall(number: c_long, ...) -> c_long;
+    #[cfg_attr(
+        all(target_os = "macos", target_arch = "x86_64"),
+        link_name = "fdopendir$INODE64"
+    )]
     fn fdopendir(fd: c_int) -> *mut c_void;
     fn closedir(dir: *mut c_void) -> c_int;
     #[cfg_attr(

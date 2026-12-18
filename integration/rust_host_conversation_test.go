@@ -592,7 +592,7 @@ done
 				checkCodexRecovery(t, root, rec)
 			}
 			if harness == "agy" {
-				t.Setenv("AGENTPACK_IMPL_HARNESS_AGY", "go")
+				t.Setenv("AGENTPACK_LIB_HARNESS_AGY", filepath.Join(t.TempDir(), "unavailable-library"))
 				t.Setenv("AGENTPACK_HOME", goHome)
 				realGo := conversationWorker(t, goHome, "", root, harness)
 				run(t, realGo, "")
@@ -1221,7 +1221,7 @@ func TestRustWorkerSelectedEnvironmentGoParity(t *testing.T) {
 		t.Setenv(key, fake)
 	}
 	writeACPFile(t, filepath.Join(home, "shared", "grok", "auth.json"), "{}")
-	writeACPFile(t, fake, `#!/bin/sh
+	const adapter = `#!/bin/sh
 if [ "$1" = --version ]; then echo 2.0.0; exit 0; fi
 while IFS= read -r line; do
  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
@@ -1234,11 +1234,21 @@ while IFS= read -r line; do
  esac
  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
 done
-`)
+`
+	writeACPFile(t, fake, adapter)
 	lock.Packages = nil
 	empty, err := lock.SaveBytes(project)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if goParityFixtureDir(t) != "" {
+		if err := os.WriteFile(paths.LockPath(project), b, 0600); err != nil {
+			t.Fatal(err)
+		}
+		recordFrozenInputs(t, project, home, map[string]string{key: source}, nil)
+		adapters := captureStagingReplayTree(t, filepath.Join(home, "adapters"), "home/adapters", strings.NewReplacer())
+		recordGoParity(t, "adapters.json", adapters)
+		recordGoParity(t, "launch.json", []any{map[string]any{"adapter": adapter, "empty_lock": string(empty), "digest": want, "items": items}})
 	}
 	startManagedRust(t, binary, home)
 	for _, tc := range []struct{ name, host string }{{"Go", ""}, {"Rust", binary}} {
@@ -1273,6 +1283,13 @@ done
 			if len(plugins) == 0 || !strings.HasPrefix(plugins[0].Path, os.Getenv("AGENTPACK_STAGING_ROOT")+string(os.PathSeparator)) {
 				t.Fatal("Claude did not receive staged plugins")
 			}
+			if tc.name == "Go" && goParityFixtureDir(t) != "" {
+				paths := make([]string, len(plugins))
+				for i, plugin := range plugins {
+					paths[i] = filepath.Base(plugin.Path)
+				}
+				recordGoParity(t, "plugins.json", paths)
+			}
 			path := filepath.Join(home, "network", "sessions", id, "environment")
 			var env network.Environment
 			deadline := time.Now().Add(time.Second)
@@ -1305,6 +1322,9 @@ done
 			if !bytes.Contains(history, []byte("Reloaded: −"+items[0])) {
 				t.Fatal("missing removed skill notice")
 			}
+			if tc.name == "Go" {
+				recordGoParity(t, "reload.json", []any{map[string]any{"digest": after.Digest, "notice": "Reloaded: −" + items[0]}})
+			}
 		})
 	}
 	if err := os.WriteFile(paths.LockPath(project), b, 0600); err != nil {
@@ -1316,6 +1336,7 @@ done
 			if err != nil || len(items) == 0 {
 				t.Fatalf("select Go environment: %v", err)
 			}
+			recordGoParity(t, "selected.json", []any{map[string]any{"digest": digest, "items": items, "harness": target}})
 			rec := conversationWorker(t, home, binary, project, string(target))
 			data, err := os.ReadFile(filepath.Join(home, "network", "sessions", rec.ID, "environment"))
 			var env network.Environment

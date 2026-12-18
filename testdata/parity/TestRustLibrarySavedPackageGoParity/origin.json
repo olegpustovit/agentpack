@@ -1,0 +1,84 @@
+[
+  {
+    "index": {
+      "schema": 1355446320,
+      "site_id": "QkJCQkJCQkJCQkJCQkJCQg==",
+      "positions": [
+        {
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "seq": 3
+        }
+      ],
+      "next": 0
+    },
+    "origin": "42424242424242424242424242424242",
+    "page": {
+      "schema": 1355446320,
+      "site_id": "QkJCQkJCQkJCQkJCQkJCQg==",
+      "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+      "next": 3,
+      "changes": [
+        {
+          "table": "registry_objects",
+          "pk": "WyI2MmQ5YmY0NTY2MTFiNTE0NTRlMTM3NzUzZjc5YTJlZWVhY2I0MDAzZDJkN2U1NTE5ZmQ2YmExMmMyYWNkOGIwIl0=",
+          "column": "body",
+          "value": {
+            "type": "text",
+            "data": "{\"object_type\":\"saved-package-tree\",\"schema\":1,\"content_hash\":\"sha256-tree-v2:5fb419a47c2d2d9b2fffc17a20f51d34bd362eef10b0ca9de37e26e88923b955\",\"files\":[{\"path\":\".claude-plugin/plugin.json\",\"data\":\"eyJuYW1lIjoiZml4dHVyZSJ9Cg==\"},{\"path\":\".codex-plugin/plugin.json\",\"data\":\"ewogICJkZXNjcmlwdGlvbiI6ICIiLAogICJuYW1lIjogImZpeHR1cmUiLAogICJ2ZXJzaW9uIjogIjEuMC4wIgp9\"},{\"path\":\".cursor-plugin/plugin.json\",\"data\":\"ewogICJkZXNjcmlwdGlvbiI6ICIiLAogICJkaXNwbGF5TmFtZSI6ICJmaXh0dXJlIiwKICAibmFtZSI6ICJmaXh0dXJlIiwKICAidmVyc2lvbiI6ICIxLjAuMCIKfQ==\"},{\"path\":\"skills/fixture/SKILL.md\",\"data\":\"IyBTYXZlZCBmaXh0dXJlCg==\"},{\"path\":\"skills/fixture/run.sh\",\"executable\":true,\"data\":\"IyEvYmluL3NoCg==\"}]}"
+          },
+          "hlc": 114688000000000000,
+          "batch": 3,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 3,
+          "node": "go-node",
+          "op": "insert"
+        },
+        {
+          "table": "registry_objects",
+          "pk": "WyJjMDY4MjYyNjE3MzU3ODYzMGFiM2YwNmZkNWQ4YTE3NjZiZTY4MDIwOGYxMzhlNjY1OTI1YTRlMzg1NTA4ODgwIl0=",
+          "column": "body",
+          "value": {
+            "type": "text",
+            "data": "{\"id\":\"\",\"schema\":1,\"module\":\"library/5984e00b390a1383b9b89cbd3424c823\",\"direct\":true,\"commit\":\"62d9bf456611b51454e137753f79a2eeeacb4003d2d7e5519fd6ba12c2acd8b0\",\"content_hash\":\"sha256-tree-v2:5fb419a47c2d2d9b2fffc17a20f51d34bd362eef10b0ca9de37e26e88923b955\",\"kind\":\"plugin\",\"url\":\"agentpack-library:5984e00b390a1383b9b89cbd3424c823@62d9bf456611b51454e137753f79a2eeeacb4003d2d7e5519fd6ba12c2acd8b0\",\"owner\":\"library\",\"repo\":\"5984e00b390a1383b9b89cbd3424c823\",\"cache_key\":\"237e6b089244a82bf35b83d2776c46400149ac974053ba505aab1021b466f37e\",\"name\":\"fixture\",\"source_node\":\"go-node\",\"project\":\"/fixture/saved-package\"}"
+          },
+          "hlc": 114688000000000000,
+          "batch": 3,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 3,
+          "node": "go-node",
+          "op": "insert"
+        },
+        {
+          "table": "registry_objects",
+          "pk": "WyJjYjZmYzc0ZjY4YjgxMWE4OGNjNjc0ZDEzYTYyYjYxNjAwNTVjOTJmNGNiNmZmYzExODcxMzZkNjczZTZhNDhhIl0=",
+          "column": "body",
+          "value": {
+            "type": "text",
+            "data": "{\"saved_package\":{\"checkout\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"items\":[{\"id\":\"skill:fixture\",\"paths\":[\".claude/skills/fixture\"],\"content_hash\":\"sha256-tree-v2:e76e1c5c5018f60996e429d2c33f1c483ed6a0c2d5b85455e0879835eb4aa0ef\"}]},\"id\":\"\",\"schema\":1,\"agentpack_id\":\"5984e00b390a1383b9b89cbd3424c823\",\"manifest\":\"[dependencies]\\n\\\"library/5984e00b390a1383b9b89cbd3424c823\\\" = { commit = \\\"62d9bf456611b51454e137753f79a2eeeacb4003d2d7e5519fd6ba12c2acd8b0\\\" }\\n\",\"lock\":\"lockfile_version = 3\\n\\n[meta]\\nname = ''\\nversion = ''\\n\\n[[packages]]\\ncache_key = '237e6b089244a82bf35b83d2776c46400149ac974053ba505aab1021b466f37e'\\ncommit = '62d9bf456611b51454e137753f79a2eeeacb4003d2d7e5519fd6ba12c2acd8b0'\\ncontent_hash = 'sha256-tree-v2:5fb419a47c2d2d9b2fffc17a20f51d34bd362eef10b0ca9de37e26e88923b955'\\ndirect = true\\nkind = 'plugin'\\nmodule = 'library/5984e00b390a1383b9b89cbd3424c823'\\nname = 'fixture'\\nowner = 'library'\\nrepo = '5984e00b390a1383b9b89cbd3424c823'\\nurl = 'agentpack-library:5984e00b390a1383b9b89cbd3424c823@62d9bf456611b51454e137753f79a2eeeacb4003d2d7e5519fd6ba12c2acd8b0'\\n\",\"package_ids\":[\"c0682626173578630ab3f06fd5d8a1766be680208f138e665925a4e385508880\"],\"source_node\":\"go-node\",\"project\":\"/fixture/saved-package\",\"created_at\":\"2026-12-18T09:21:10.086504Z\"}"
+          },
+          "hlc": 114688000000000000,
+          "batch": 3,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 3,
+          "node": "go-node",
+          "op": "insert"
+        },
+        {
+          "table": "registry_objects",
+          "pk": "WyIyZGNmNWIyNTA5YzlhYjU2YWNkNDMwMDg3YTNkMDBmOGQ4ZjRmZGI3NWFiODQ4OGU5NzZhYjk4ZDZhNzljNjIyIl0=",
+          "column": "body",
+          "value": {
+            "type": "text",
+            "data": "{\"object_type\":\"saved-package-operation\",\"schema\":1,\"key\":\"a515a73c71cd53e3aacafa1b1144fba0390c1580758e8cb068765f21af80cce4\",\"request\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"revision\":\"cb6fc74f68b811a88cc674d13a62b6160055c92f4cb6ffc1187136d673e6a48a\",\"changed\":true}"
+          },
+          "hlc": 114688000000000000,
+          "batch": 3,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 3,
+          "node": "go-node",
+          "op": "insert"
+        }
+      ]
+    }
+  }
+]

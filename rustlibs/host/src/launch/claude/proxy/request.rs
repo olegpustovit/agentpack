@@ -17,6 +17,17 @@ const ALIASES: [(&str, &str, usize); 4] = [
 
 pub(super) struct Models([String; 3]);
 
+pub(super) fn diagnostic_model(name: &str) -> &str {
+    if name.is_empty()
+        || MODELS.contains(&name.strip_suffix("-fast").unwrap_or(name))
+        || ALIASES.iter().any(|(id, _, _)| id == &name)
+    {
+        name
+    } else {
+        "<redacted>"
+    }
+}
+
 impl Models {
     pub(super) fn load() -> Self {
         Self(

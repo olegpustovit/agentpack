@@ -49,7 +49,7 @@ func inputError(err error) error {
 
 // Preflight inspects an already-available definition without repairing cache,
 // downloading, amending the lock, rebuilding staging, or writing overlays.
-func (service Service) Preflight(definitionRoot string, options PreflightOptions) (environment.Report, error) {
+func (service Service) Preflight(ctx context.Context, definitionRoot string, options PreflightOptions) (environment.Report, error) {
 	if options.Policy == "" {
 		options.Policy = environment.PolicyLocal
 	}
@@ -83,7 +83,11 @@ func (service Service) Preflight(definitionRoot string, options PreflightOptions
 	if err != nil {
 		return report, inputError(err)
 	}
-	releaseStage, err := paths.LockStagingPublicationRead(definitionRoot, effective.Name())
+	mutationPath, err := paths.ProjectStateFile(definitionRoot, "mutation.lock")
+	if err != nil {
+		return report, err
+	}
+	releaseStage, err := paths.LockStagingPublicationRead(definitionRoot, effective.Name(), ctx.Value(mutationHeld{mutationPath}) != nil)
 	if err != nil {
 		return report, err
 	}
