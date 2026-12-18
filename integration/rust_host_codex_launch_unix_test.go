@@ -66,6 +66,7 @@ func testRustCodexLaunchGoParity(t *testing.T, mode string, withMCP bool) {
 		config += "\n[mcp_servers.shadowed]\ncommand = 'native-tool'\n"
 	}
 	write(filepath.Join(native, "config.toml"), config, 0644)
+	write(filepath.Join(native, "hooks.json"), `{"hooks":{"PreToolUse":[{"matcher":"Read","hooks":[{"type":"command","command":"echo user-hook"}]}]}}`, 0600)
 	write(filepath.Join(native, "auth.json"), `{"OPENAI_API_KEY":"fixture"}`, 0600)
 	write(filepath.Join(native, "hooks.json"), `{"SessionStart":[{"matcher":"startup","type":"command","command":"true","timeout":2,"async":true}],"PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"true"},{"type":"prompt","prompt":"Synthetic fixture"}]}]}`, 0600)
 	history := filepath.Join(native, "history.jsonl")
@@ -77,6 +78,7 @@ func testRustCodexLaunchGoParity(t *testing.T, mode string, withMCP bool) {
 		t.Fatal(err)
 	}
 	writeLaunchMode(t, project, mode)
+	write(filepath.Join(project, ".agents", "codex", "hooks.json"), `{"hooks":{"PreToolUse":[{"matcher":"Read","hooks":[{"type":"command","command":"echo workspace-hook"}]}]}}`, 0644)
 	authoredGuide := filepath.Join(project, ".agents", "AGENTS.md")
 	write(authoredGuide, "# Fixture instructions\n", 0644)
 	write(filepath.Join(project, ".agents", "commands", "project-check.md"), "---\nname: Project check\ndescription: Check project files\n---\nCheck project files.\n", 0644)
@@ -163,6 +165,10 @@ func testRustCodexLaunchGoParity(t *testing.T, mode string, withMCP bool) {
 		return home
 	}
 	rustHome := run(false)
+	gotHooks, err := os.ReadFile(filepath.Join(rustHome, "hooks.json"))
+	if err != nil || !bytes.Contains(gotHooks, []byte("echo workspace-hook")) || !bytes.Contains(gotHooks, []byte("echo user-hook")) {
+		t.Fatalf("Codex launch omitted a native hook: %s (%v)", gotHooks, err)
+	}
 	authored, err := os.Stat(authoredGuide)
 	if err != nil {
 		t.Fatal(err)

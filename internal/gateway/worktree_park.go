@@ -782,8 +782,7 @@ func (g *Gateway) cleanMoveLeftovers(ctx context.Context, folder string, now tim
 	}
 }
 
-// cleanMoveRefs deletes the snapshot refs of moves a day old: an abandoned move would otherwise keep its
-// worktree from being parked. They live in the repositories of the chats here and of the projects cloned here.
+// cleanMoveRefs removes abandoned snapshot refs older than a day from local chat and project repositories.
 func (g *Gateway) cleanMoveRefs(ctx context.Context, sessions []session.SessionInfo, now time.Time) {
 	seen := map[string]bool{}
 	var repos []string
@@ -808,17 +807,42 @@ func (g *Gateway) cleanMoveRefs(ctx context.Context, sessions []session.SessionI
 		add(cmp.Or(info.WorktreeOf, info.Directory))
 	}
 	for _, repo := range repos {
-		out, err := network.RunGit(ctx, network.GitTimeout, repo, "for-each-ref", "--format=%(refname) %(committerdate:unix)", moveRefPrefix, incomingRefPrefix)
+		out, err := network.RunGit(ctx, network.GitTimeout, repo, "for-each-ref", "--format=%(refname) %(objectname) %(committerdate:unix)", moveRefPrefix, incomingRefPrefix)
 		if err != nil {
 			continue
 		}
-		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-			ref, stamp, _ := strings.Cut(line, " ")
+		for _, line := range strings.Split(out, "\n") {
+			fields := strings.Fields(line)
+			if len(fields) != 3 {
+				continue
+			}
+			ref, object, stamp := fields[0], fields[1], fields[2]
 			if seconds, err := strconv.ParseInt(stamp, 10, 64); err == nil && now.Sub(time.Unix(seconds, 0)) >= 24*time.Hour {
-				_, _ = network.RunGit(ctx, network.GitTimeout, repo, "update-ref", "-d", ref)
+				g.pruneMoveRef(ctx, repo, ref, object)
 			}
 		}
 	}
+}
+
+func (g *Gateway) pruneMoveRef(ctx context.Context, repo, ref, object string) {
+	id, ok := strings.CutPrefix(ref, moveRefPrefix)
+	if !ok {
+		id, ok = strings.CutPrefix(ref, incomingRefPrefix)
+		if !ok {
+			return
+		}
+	}
+	// Reserve the ID in both directions until Git commits the deletion.
+	if _, busy := g.moveIn.LoadOrStore(id, struct{}{}); busy {
+		return
+	}
+	defer g.moveIn.Delete(id)
+	if _, busy := g.moveOut.LoadOrStore(id, struct{}{}); busy {
+		return
+	}
+	defer g.moveOut.Delete(id)
+	_, err := network.RunGit(ctx, network.GitTimeout, repo, "update-ref", "-d", ref, object)
+	obs.From(ctx).Fail(err)
 }
 
 func (g *Gateway) runWorktreeCleanup(ctx context.Context, interval time.Duration) {

@@ -103,6 +103,7 @@ func testRustFullModeHooksProfile(t *testing.T, nativeOpenCode bool) {
 	write(project, ".agents/.agentpack-bundle-fixture/runtime.json", "{}", 0600)
 	write(project, ".agents/commands/project-check.md", "---\nname: Project check\ndescription: Check project files\n---\nCheck project files.\n", 0644)
 	write(project, ".agents/agents/team/project-review.md", "---\nname: Project review\ndescription: Review project files\n---\nReview project files.\n", 0644)
+	write(project, ".agents/codex/hooks.json", `{"hooks":{"PreToolUse":[{"matcher":"WorkspaceFixture","hooks":[{"type":"command","command":"echo workspace-codex-hook"}]}]}}`, 0644)
 	write(project, ".agents/rules/team/workspace.mdc", "---\ndescription: Workspace guidance\nalwaysApply: true\n---\nUse the workspace guidance.\n", 0644)
 	const userGuide = "# Authored guide\n\nKeep this workspace note.\n"
 	write(project, ".agents/AGENTS.md", userGuide, 0644)

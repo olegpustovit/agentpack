@@ -80,6 +80,10 @@ func PlanDotAgents(dotRoot string, effective mode.Effective, target *harness.Tar
 				return err
 			}
 			selectorRelative := filepath.ToSlash(filepath.Join(sourceRelative, relative))
+			// Codex's hook renderer has already merged this input with its managed hooks.
+			if destination == harness.Codex && selectorRelative == codexAuthoredHooks {
+				return nil
+			}
 			allowed, err := effective.AllowsDotAgentsPath(selectorRelative)
 			if err != nil {
 				return err

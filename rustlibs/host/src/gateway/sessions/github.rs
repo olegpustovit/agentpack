@@ -63,6 +63,23 @@ struct Client {
 }
 
 impl Client {
+    fn new(trace: Arc<Mutex<obs::Event>>, budget: Duration) -> Self {
+        let agent = ureq::Agent::new_with_config(
+            ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .redirect_auth_headers(ureq::config::RedirectAuthHeaders::SameHost)
+                .build(),
+        );
+        let base = std::env::var("AGENTPACK_GITHUB_API_URL")
+            .unwrap_or_else(|_| "https://api.github.com".into());
+        Self {
+            agent,
+            base: base.trim_end_matches('/').into(),
+            deadline: Instant::now() + budget,
+            trace,
+        }
+    }
+
     fn get(&self, token: &str, path: &str, op: &str) -> Result<(Value, bool), Reply> {
         let timeout = self
             .deadline
@@ -216,6 +233,47 @@ fn owners(client: &Client, id: String, login: String, token: &str) -> Value {
     result
 }
 
+pub(in crate::gateway) fn organization_token(
+    trace: Arc<Mutex<obs::Event>>,
+    owner: &str,
+    mut identities: Vec<(String, String, Zeroizing<String>)>,
+) -> Option<Zeroizing<String>> {
+    let client = Client::new(trace, Duration::from_secs(2));
+    let mut matched = None;
+    for (offset, batch) in identities.chunks(4).enumerate() {
+        if Instant::now() >= client.deadline {
+            break;
+        }
+        let results = std::thread::scope(|scope| {
+            let client = &client;
+            let jobs: Vec<_> = batch
+                .iter()
+                .map(|(id, login, token)| {
+                    scope.spawn(move || {
+                        owners(client, id.clone(), login.clone(), token)["owners"]
+                            .as_array()
+                            .is_some_and(|names| {
+                                names.iter().any(|name| {
+                                    name.as_str()
+                                        .is_some_and(|name| name.eq_ignore_ascii_case(owner))
+                                })
+                            })
+                    })
+                })
+                .collect();
+            jobs.into_iter()
+                .map(|job| job.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        for (index, found) in results.into_iter().enumerate() {
+            if found && matched.replace(offset * 4 + index).is_some() {
+                return None;
+            }
+        }
+    }
+    matched.map(|index| identities.swap_remove(index).2)
+}
+
 fn repos(
     client: &Client,
     id: String,
@@ -302,20 +360,7 @@ pub(in crate::gateway) fn serve(g: &mut Gateway, request: Request, call: &Call) 
         .name("github".into())
         .spawn(move || {
             let _slot = slot;
-            let agent = ureq::Agent::new_with_config(
-                ureq::Agent::config_builder()
-                    .http_status_as_error(false)
-                    .redirect_auth_headers(ureq::config::RedirectAuthHeaders::SameHost)
-                    .build(),
-            );
-            let base = std::env::var("AGENTPACK_GITHUB_API_URL")
-                .unwrap_or_else(|_| "https://api.github.com".into());
-            let client = Client {
-                agent,
-                base: base.trim_end_matches('/').into(),
-                deadline: Instant::now() + Duration::from_secs(60),
-                trace,
-            };
+            let client = Client::new(trace, Duration::from_secs(60));
             let reply = match work(&client) {
                 Ok(value) => http::conditional(
                     &request,
