@@ -34,12 +34,7 @@ pub(super) fn list(g: &mut Gateway, request: Request, call: &Call) {
             call.arg("directory").unwrap_or_default(),
         )?;
         for row in &mut rows {
-            row.resume_pending = g.sessions.resume_pending(&row.id);
-            let (reachable, sync) = g.replication.contact(&row.node_id, &local);
-            row.reachable = reachable;
-            row.last_sync = sync
-                .and_then(|stamp| stamp.timestamp_nanos_opt())
-                .and_then(timestamp);
+            decorate(&g.sessions, &g.replication, &local, row);
         }
         Ok((rows, local))
     })();
@@ -82,12 +77,13 @@ pub(super) fn list(g: &mut Gateway, request: Request, call: &Call) {
 }
 
 pub(super) fn read(g: &mut Gateway, call: &Call) -> Result<String, Failure> {
-    let viewer = account(g.db, call)?;
-    let local = mesh::node_id(g.db)?;
     let argument = |key| call.arg(key).unwrap_or_default();
     let id = call.params.get("id");
-    let pending = |id: &str| g.sessions.resume_pending(id);
+    let sessions = &g.sessions;
+    let replication = &g.replication;
     transaction(g.db, false, |db| {
+        let viewer = account(db, call)?;
+        let local = mesh::node_id(db)?;
         if let Some(id) = id {
             let id = percent_encoding::percent_decode_str(id)
                 .decode_utf8()
@@ -96,12 +92,7 @@ pub(super) fn read(g: &mut Gateway, call: &Call) -> Result<String, Failure> {
             let mut row = result
                 .filter(|row| row.readable(&viewer))
                 .ok_or(NOT_FOUND)?;
-            row.resume_pending = pending(&row.id);
-            let (reachable, sync) = g.replication.contact(&row.node_id, &local);
-            row.reachable = reachable;
-            row.last_sync = sync
-                .and_then(|stamp| stamp.timestamp_nanos_opt())
-                .and_then(timestamp);
+            decorate(sessions, replication, &local, &mut row);
             let node = argument("node");
             if !node.is_empty() && node != row.node_id {
                 return Err((400, "session belongs to another node"));
@@ -140,7 +131,7 @@ pub(super) fn read(g: &mut Gateway, call: &Call) -> Result<String, Failure> {
         parameters.push(&count);
         let mut entries = Vec::new();
         query_rows(db, &sql, &parameters, &local, |mut row, stamp| {
-            row.resume_pending = pending(&row.id);
+            decorate(sessions, replication, &local, &mut row);
             entries.push((row, stamp))
         })?;
         let next = if entries.len() > limit as usize {
@@ -160,6 +151,20 @@ pub(super) fn read(g: &mut Gateway, call: &Call) -> Result<String, Failure> {
             next,
         })
     })
+}
+
+fn decorate(
+    sessions: &sessions::Sessions,
+    replication: &replication::Replication,
+    local: &str,
+    row: &mut SessionRow,
+) {
+    row.resume_pending = sessions.resume_pending(&row.id);
+    let (reachable, sync) = replication.contact(&row.node_id, local);
+    row.reachable = reachable;
+    row.last_sync = sync
+        .and_then(|stamp| stamp.timestamp_nanos_opt())
+        .and_then(timestamp);
 }
 
 // The status list includes active sessions, the 100 most recent ended chats,
