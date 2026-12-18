@@ -27,13 +27,6 @@ pub(super) fn start(g: &mut Gateway, request: Request, call: &Call, input: Input
             }
         }
         validate_git_identity(g.db, &account, input.git_identity.as_deref())?;
-        if input.github.is_some() || !input.packages.is_empty() || !input.mcp_servers.is_empty() {
-            // shortcut: terminal and chat starts need the same workspace preparation support.
-            return Err((
-                400,
-                "this start needs workspace preparation the Rust gateway does not offer yet",
-            ));
-        }
         let directory = paths::clean(&input.directory);
         let native = if input.agent_session_id.is_empty() {
             &input.resume
@@ -106,7 +99,8 @@ pub(super) fn start(g: &mut Gateway, request: Request, call: &Call, input: Input
             let logs = g.logs.hook.logs();
             respond_after_launch(g, request, slot, move |home| {
                 if let Some(plan) = preparation {
-                    let selected = plan.materialize().map_err(|cause| {
+                    let mut db = connection().map_err(|_| UNAVAILABLE)?;
+                    let selected = plan.materialize(&mut db).map_err(|failure| {
                         let mut event = obs::Event::new(
                             &logs.node,
                             "gateway",
@@ -114,10 +108,21 @@ pub(super) fn start(g: &mut Gateway, request: Request, call: &Call, input: Input
                             "worktree_create",
                             "",
                         );
-                        event.fail(&cause);
+                        event.fail(&failure.cause);
                         logs.record(event);
-                        (422, "could not prepare the worktree")
-                    })?;
+                        failure
+                    });
+                    let selected = match selected {
+                        Ok(selected) => selected,
+                        Err(failure) => {
+                            if failure.response == workspace_start::GITHUB_PREPARATION {
+                                if let Some(claim) = &claim {
+                                    claim.release(&mut db)?;
+                                }
+                            }
+                            return Err(failure.response);
+                        }
+                    };
                     info["directory"] = selected.directory.clone().into();
                     set_workspace(&mut info, &selected.workspace);
                     selected.retain();
@@ -171,6 +176,11 @@ struct Claim {
 }
 
 impl Claim {
+    fn release(&self, db: &mut Handle) -> Result<(), Failure> {
+        let fingerprint = [&[4][..], &self.fingerprint].concat();
+        exec(db, &[b"DELETE FROM session_start_requests WHERE session_id=?1 AND fingerprint=?2 AND NOT EXISTS (SELECT 1 FROM sessions WHERE id=?1)", &text_param(&self.id), &fingerprint]).map_err(|_| UNAVAILABLE)
+    }
+
     fn read(&self, db: &mut Handle) -> Result<Option<SessionRow>, Failure> {
         if !claim_exists(db, &self.id, &self.fingerprint)? {
             return Ok(None);

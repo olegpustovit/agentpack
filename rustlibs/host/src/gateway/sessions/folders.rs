@@ -370,25 +370,8 @@ pub(in crate::gateway) fn found(g: &mut Gateway, request: Request, call: &Call) 
 pub(in crate::gateway) fn github_checkout(g: &mut Gateway, request: Request, call: &Call) {
     let owner = call.arg("owner").unwrap_or_default();
     let name = call.arg("name").unwrap_or_default();
-    if owner.len() > 39
-        || !owner
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphanumeric)
-        || !owner
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-        || matches!(name, "" | "." | "..")
-        || name.starts_with('-')
-        || name.len() > 100
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-    {
-        return call.finish(
-            request,
-            Err((400, "valid owner and repository name are required")),
-        );
+    if !github::valid_repo(owner, name) {
+        return call.finish(request, Err(github::INVALID_REPO));
     }
     let origin = format!("github.com/{owner}/{name}").to_ascii_lowercase();
     let name = name.to_ascii_lowercase();
@@ -406,7 +389,7 @@ pub(in crate::gateway) fn github_checkout(g: &mut Gateway, request: Request, cal
     );
 }
 
-fn resolve_checkout(
+pub(in crate::gateway) fn resolve_checkout(
     db: &mut Handle,
     home: &Path,
     origin: &str,
@@ -433,7 +416,7 @@ fn resolve_checkout(
         }
         let wait = deadline.checked_duration_since(Instant::now())?;
         let raw = worktrees::git::run(top, wait, &["config", "--get", "remote.origin.url"]).ok()?;
-        (checkout::origin_key(home, &raw).as_deref() == Some(origin.as_str())).then(|| top.to_owned())
+        (!origin.is_empty() && checkout::origin_key(home, &raw).as_deref() == Some(origin.as_str())).then(|| top.to_owned())
     };
     for row in recent_launches(db, &node, None)? {
         if let Some(top) = matches(row.directory()) {

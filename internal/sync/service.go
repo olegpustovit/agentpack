@@ -49,7 +49,9 @@ type SyncOptions struct {
 	Target           *base.Target
 	// WorkspaceRoot selects checkout inputs (.agents); empty means projectRoot.
 	WorkspaceRoot string
-	reviewed      *reviewedSync
+	// EjectedFiles marks generated checkout files that must not become inputs to their replacement.
+	EjectedFiles map[string]struct{}
+	reviewed     *reviewedSync
 	// StrictExternal refuses Cursor/Agy workspace overlay writes.
 	StrictExternal bool
 	// Progress, when set, names the step about to run.
@@ -504,6 +506,7 @@ func (service Service) sync(ctx context.Context, projectRoot string, options Syn
 		Lock:           lock,
 		Manifest:       project,
 		Mode:           effective,
+		EjectedFiles:   options.EjectedFiles,
 		Target:         options.Target,
 		StrictExternal: options.StrictExternal,
 		Info:           service.Info,

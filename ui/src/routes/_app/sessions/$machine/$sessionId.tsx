@@ -75,7 +75,7 @@ function PaneSkeleton({ terminal = false, failed = false }: { terminal?: boolean
 
 function SessionRoute() {
   const { machine, sessionId } = Route.useParams()
-  const start = useStartSession()
+  const start = useStartSession({ restore: { machine, sessionId } })
   const live = useEventsConnected()
   const machines = useMachines()
   const host = machines.find((item) => item.id === machine)

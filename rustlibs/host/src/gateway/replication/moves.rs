@@ -279,8 +279,12 @@ fn snapshot(
         },
         name,
         branch,
+        origin_key: projects::checkout::origin_key(
+            &lifecycle::home().map_err(|_| UNAVAILABLE)?,
+            &origin,
+        )
+        .unwrap_or_default(),
         origin,
-        origin_key: String::new(),
     };
     Ok((
         Pending {
@@ -465,6 +469,9 @@ pub(in crate::gateway) fn finish(
         }
         Ok(())
     })?;
+    if !failed {
+        worktrees::clean::park_source(g, state.top.clone());
+    }
     Ok(json_response(
         if failed {
             json!({"failed":true})
@@ -722,21 +729,37 @@ fn checkout(db: &mut Handle, node: &str, email: &str, offer: &Offer) -> Result<R
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
         .take(64)
         .collect();
-    let temporary = tempfile::Builder::new()
-        .prefix(&format!("{slug}-"))
-        .tempdir_in(&projects)
-        .map_err(|_| GIT)?;
-    let top = temporary.path();
+    let home = lifecycle::home().map_err(|_| UNAVAILABLE)?;
+    let origin = if offer.origin_key.is_empty() {
+        projects::checkout::origin_key(&home, &offer.origin).unwrap_or_default()
+    } else {
+        offer.origin_key.clone()
+    };
+    let (path, reused) = sessions::folders::resolve_checkout(db, &home, &origin, &slug)?;
+    let temporary = if reused {
+        None
+    } else {
+        Some(
+            tempfile::Builder::new()
+                .prefix(&format!("{slug}-"))
+                .tempdir_in(&projects)
+                .map_err(|_| GIT)?,
+        )
+    };
+    let top = temporary.as_ref().map_or(path.as_path(), |t| t.path());
     let run = |args: &[&str]| git(top, None, args);
-    run(&["init", "-q"])?;
+    if !reused {
+        run(&["init", "-q"])?;
+    }
     let mut file = tempfile::NamedTempFile::new().map_err(|_| GIT)?;
     if io::copy(&mut fetch("full")?, &mut file).map_err(|_| GIT)? > LIMIT {
         return Err(INVALID);
     }
     let bundle = file.path().to_str().ok_or(GIT)?;
     run(&["bundle", "verify", bundle])?;
-    let snap = format!("refs/agentpack/moves/{}", offer.id);
-    run(&["fetch", "--no-tags", bundle, &format!("{snap}:{snap}")])?;
+    let exported = format!("refs/agentpack/moves/{}", offer.id);
+    let snap = format!("refs/agentpack/incoming/{}", offer.id);
+    run(&["fetch", "--no-tags", bundle, &format!("{exported}:{snap}")])?;
     run(&["cat-file", "-e", &format!("{}^{{commit}}", offer.head)])?;
     let objects = lfs(top, &offer.head, &snap)?;
     if !objects.is_empty() {
@@ -744,18 +767,26 @@ fn checkout(db: &mut Handle, node: &str, email: &str, offer: &Offer) -> Result<R
         fs::create_dir_all(&store).map_err(|_| GIT)?;
         unpack(fetch("lfs")?, &store, Some(objects))?;
     }
-    run(&["reset", "--hard", &offer.head])?;
-    if safe_origin(&offer.origin) {
-        run(&["remote", "add", "origin", &offer.origin])?;
+    if !reused {
+        run(&["reset", "--hard", &offer.head])?;
+        if safe_origin(&offer.origin) {
+            run(&["remote", "add", "origin", &offer.origin])?;
+        }
     }
-    let worktrees = workspace.join("worktrees");
+    let real = projects::checkout::canonical(top).map_err(|_| GIT)?;
+    let worktrees = workspace
+        .join("worktrees")
+        .join(worktrees::git::project_hash(&real.to_string_lossy()));
     fs::create_dir_all(&worktrees).map_err(|_| GIT)?;
     let linked = tempfile::Builder::new()
         .prefix(&format!("{slug}-"))
         .tempdir_in(worktrees)
         .map_err(|_| GIT)?;
     let root = linked.path();
-    let branch = format!("ap/{}", offer.id);
+    let branch = format!(
+        "ap/{}",
+        root.file_name().and_then(|part| part.to_str()).ok_or(GIT)?
+    );
     run(&[
         "worktree",
         "add",
@@ -786,7 +817,10 @@ fn checkout(db: &mut Handle, node: &str, email: &str, offer: &Offer) -> Result<R
         branch,
         folder_id,
     };
-    let _ = temporary.keep();
+    let _ = run(&["update-ref", "-d", &snap]);
+    if let Some(temporary) = temporary {
+        let _ = temporary.keep();
+    }
     let _ = linked.keep();
     Ok(ready)
 }

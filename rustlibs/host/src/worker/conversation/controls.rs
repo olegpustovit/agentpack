@@ -102,7 +102,7 @@ impl Chat<'_> {
         if method == "POST"
             && matches!(path.as_str(), "/exec/script" | "/exec/start" | "/exec/done")
         {
-            return match self.exec_log(&path, &p) {
+            return match self.exec_log(&path, &p, header(&req, "traceparent")) {
                 Ok(value) => reply(req, value),
                 Err((status, message)) => {
                     failure("worker.exec", status.into(), header(&req, "traceparent"));

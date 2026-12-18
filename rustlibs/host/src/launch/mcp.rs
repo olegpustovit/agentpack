@@ -1,6 +1,6 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use ring::digest::{Context, SHA256};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     env,
     ffi::OsString,
@@ -56,10 +56,131 @@ pub(super) fn local_server(name: &str, server: &serde_json::Value) -> Result<Loc
 }
 
 #[cfg(unix)]
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct CodeServer {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    credential: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    url: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    sse: bool,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    headers: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    command: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    args: Vec<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    env: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    cwd: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    module: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    oauth: bool,
+}
+
+#[cfg(unix)]
+impl From<LocalServer> for CodeServer {
+    fn from(server: LocalServer) -> Self {
+        Self { command: server.command, args: server.args, env: server.env,
+            cwd: server.cwd.unwrap_or_default(), ..Default::default() }
+    }
+}
+
+#[cfg(unix)]
+#[derive(Deserialize)]
+pub(super) struct RemoteServer {
+    pub(super) url: String,
+    #[serde(rename = "type")]
+    pub(super) kind: Option<String>,
+    #[serde(default)]
+    pub(super) headers: BTreeMap<String, String>,
+    pub(super) oauth: Option<OAuth>,
+}
+
+#[cfg(unix)]
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, rename_all(serialize = "PascalCase"))]
+pub(crate) struct OAuth {
+    #[serde(rename(serialize = "ClientID"), alias = "clientId")]
+    pub(super) client_id: String,
+    #[serde(alias = "clientSecret")]
+    pub(super) client_secret: String,
+    #[serde(alias = "callbackPort")]
+    pub(super) callback_port: i64,
+    pub(super) scopes: Option<Vec<String>>,
+    #[serde(rename(serialize = "MetadataURL"), alias = "metadataUrl")]
+    pub(super) metadata_url: String,
+}
+
+#[cfg(unix)]
+impl OAuth {
+    pub(super) fn json_client(&self) -> serde_json::Map<String, serde_json::Value> {
+        let mut client = serde_json::Map::new();
+        if !self.client_id.is_empty() {
+            client.insert("clientId".into(), self.client_id.clone().into());
+        }
+        if !self.client_secret.is_empty() {
+            client.insert("clientSecret".into(), self.client_secret.clone().into());
+        }
+        if let Some(scopes) = &self.scopes {
+            if !scopes.is_empty() {
+                client.insert("scope".into(), scopes.join(" ").into());
+            }
+        }
+        client
+    }
+}
+
+#[cfg(unix)]
+pub(super) fn warn_unsupported(agent: &str, name: &str, settings: &[(bool, &str)]) {
+    let missing = settings.iter().filter_map(|(set, field)| set.then_some(*field)).collect::<Vec<_>>();
+    if !missing.is_empty() {
+        let pronoun = if missing.len() == 1 { "it" } else { "them" };
+        let fields = missing.join(", ");
+        eprintln!("warning: MCP server {name}: {agent} has no setting for {fields}; the server is staged for it without {pronoun}");
+    }
+}
+
+#[cfg(unix)]
+impl RemoteServer {
+    pub(super) fn parse(name: &str, value: &serde_json::Value) -> Result<Option<Self>, String> {
+        if value.get("url").is_none() || value.get("command").is_some() {
+            return Ok(None);
+        }
+        if value["credential"].as_str().is_some_and(|id| !id.is_empty()) {
+            return Err(format!("MCP server {name:?} requires an unresolved credential"));
+        }
+        let remote: Self = serde_json::from_value(value.clone())
+            .map_err(|_| format!("invalid MCP remote configuration for {name:?}"))?;
+        if remote.url.is_empty() {
+            return Err(format!("MCP server {name:?} requires a URL"));
+        }
+        Ok(Some(remote))
+    }
+
+    pub(super) fn code(self) -> Option<CodeServer> {
+        self.oauth.is_none().then(|| CodeServer {
+            sse: self.kind.as_ref().is_some_and(|kind| kind.eq_ignore_ascii_case("sse")),
+            url: self.url, headers: self.headers, ..Default::default()
+        })
+    }
+}
+
+#[cfg(unix)]
+pub(super) fn toml_strings(strings: &BTreeMap<String, String>) -> Vec<String> {
+    strings.iter().flat_map(|(key, value)| {
+        [toml_edit::Key::new(key).display_repr().into_owned(), toml_edit::Value::from(value.as_str()).to_string()]
+    }).collect()
+}
+
+#[cfg(unix)]
 pub(super) fn write_code_servers(
     bundle: &Path,
     target: &str,
-    servers: BTreeMap<&String, LocalServer>,
+    servers: BTreeMap<&String, impl Into<CodeServer>>,
 ) -> Result<(), String> {
     if servers.is_empty() {
         return Ok(());
@@ -67,14 +188,14 @@ pub(super) fn write_code_servers(
     let path = bundle.join("mcp-code-servers.json");
     let mut existing = match super::files::read_regular(&path)? {
         Some(bytes) => {
-            serde_json::from_slice::<BTreeMap<String, BTreeMap<String, LocalServer>>>(&bytes)
+            serde_json::from_slice::<BTreeMap<String, BTreeMap<String, CodeServer>>>(&bytes)
                 .map_err(|_| "invalid staged code-mode MCP config")?
         }
         None => BTreeMap::new(),
     };
     existing.insert(
         target.to_owned(),
-        servers.into_iter().map(|(name, server)| (name.clone(), server)).collect(),
+        servers.into_iter().map(|(name, server)| (name.clone(), server.into())).collect(),
     );
     let contents = serde_json::to_string(&existing)
         .map_err(|_| "encode code-mode MCP config")?;
@@ -149,39 +270,39 @@ fn execute(path: &Path, args: Vec<&std::ffi::OsStr>) -> Result<u8, String> {
         .map_err(|error| error.to_string())
 }
 
-#[derive(Deserialize)]
-struct Spec {
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Spec {
     server: String,
     package: String,
+    #[serde(default)]
+    version: String,
     registry: String,
     bin: String,
     tree_digest: String,
     tree: Vec<Entry>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Entry {
-    #[serde(alias = "Path")]
+    #[serde(rename = "Path", alias = "path")]
     path: String,
-    #[serde(alias = "Version")]
+    #[serde(rename = "Version", alias = "version")]
     version: String,
-    #[serde(alias = "Integrity")]
+    #[serde(rename = "Integrity", alias = "integrity")]
     integrity: String,
-    #[serde(default, alias = "Resolved")]
+    #[serde(default, rename = "Resolved", alias = "resolved")]
     resolved: String,
-    #[serde(default, alias = "Optional")]
+    #[serde(default, rename = "Optional", alias = "optional")]
     optional: bool,
-    #[serde(default, alias = "OS")]
+    #[serde(default, rename = "OS", alias = "os")]
     os: Option<Vec<String>>,
-    #[serde(default, alias = "CPU")]
+    #[serde(default, rename = "CPU", alias = "cpu")]
     cpu: Option<Vec<String>>,
 }
 
-fn install(cache: &Path, spec: &Spec) -> Result<PathBuf, String> {
-    let mut entries: Vec<_> = spec.tree.iter().collect();
-    entries.sort_unstable_by_key(|entry| entry.path.as_str());
+fn validate_tree(spec: &Spec, entries: &[&Entry]) -> Result<String, String> {
     let mut digest = Context::new(&SHA256);
-    for entry in &entries {
+    for entry in entries {
         digest
             .update(format!("{}\0{}\0{}\n", entry.path, entry.version, entry.integrity).as_bytes());
     }
@@ -190,6 +311,64 @@ fn install(cache: &Path, spec: &Spec) -> Result<PathBuf, String> {
     if computed != spec.tree_digest {
         return Err(format!("MCP server {:?}: the locked tree has digest {computed}, not {} as recorded; nothing was run", spec.server, spec.tree_digest));
     }
+    Ok(hex)
+}
+
+impl Spec {
+    fn sorted_entries(&self) -> Vec<&Entry> {
+        let mut entries: Vec<_> = self.tree.iter().collect();
+        entries.sort_by_key(|entry| entry.path.as_str());
+        entries
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn from_record(
+        record: &serde_json::Value,
+        server: &serde_json::Value,
+    ) -> Result<Option<Self>, String> {
+        use crate::cli::definition::mcp::{definition, program_name};
+        let text = |key| record[key].as_str().unwrap_or_default();
+        let Some(tree) = record["tree"].as_array().filter(|tree| !tree.is_empty()) else {
+            return Ok(None);
+        };
+        if text("status") != "pinned" || text("launcher") != "npm" || text("bin").is_empty()
+            || !server["command"].as_str().is_some_and(|command| program_name(command) == "npx")
+            || text("definition") != definition(server)
+        {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            server: text("name").into(),
+            package: text("package").into(),
+            version: text("version").into(),
+            registry: text("registry").into(),
+            bin: text("bin").into(),
+            tree_digest: text("treeDigest").into(),
+            tree: serde_json::from_value(serde_json::Value::Array(tree.clone()))
+                .map_err(|_| format!("MCP server {:?} has an invalid locked tree", text("name")))?,
+        }))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn check_digest(&self) -> Result<(), String> {
+        validate_tree(self, &self.sorted_entries()).map(|_| ())
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn render(&self) -> Result<String, String> {
+        let mut bytes = Vec::new();
+        let formatter = serde_json::ser::PrettyFormatter::with_indent(b" ");
+        self.serialize(&mut serde_json::Serializer::with_formatter(&mut bytes, formatter))
+            .map_err(|error| error.to_string())?;
+        let mut contents = crate::pm::go_json_escapes(std::str::from_utf8(&bytes).unwrap());
+        contents.push('\n');
+        Ok(contents)
+    }
+}
+
+fn install(cache: &Path, spec: &Spec) -> Result<PathBuf, String> {
+    let entries = spec.sorted_entries();
+    let hex = validate_tree(spec, &entries)?;
     let package = format!("node_modules/{}", spec.package);
     if !safe_path(&spec.package)
         || !safe_path(&spec.bin)
@@ -212,7 +391,7 @@ fn install(cache: &Path, spec: &Spec) -> Result<PathBuf, String> {
         .map_err(io_message)?;
     lock.lock().map_err(io_message)?;
     let program = root.join(package).join(&spec.bin);
-    if installed(&root, &computed) {
+    if installed(&root, &spec.tree_digest) {
         return Ok(program);
     }
 
@@ -242,7 +421,7 @@ fn install(cache: &Path, spec: &Spec) -> Result<PathBuf, String> {
     let checksum = files_digest(staging.path()).map_err(io_message)?;
     fs::write(
         staging.path().join(COMPLETE),
-        format!("{computed}\n{checksum}\n"),
+        format!("{}\n{checksum}\n", spec.tree_digest),
     )
     .map_err(io_message)?;
     match fs::remove_dir_all(&root) {

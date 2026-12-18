@@ -162,9 +162,10 @@ def replay_coverage(root):
     fixtures = {p.name for p in (root / "testdata/parity").iterdir()
                 if p.is_dir() and any(p.rglob("*.json"))}
     rust_tests = set()
-    tests = root / "rustlibs/host/tests"
-    for path in [*tests.glob("parity_replay.rs"), *tests.glob("parity_replay/**/*.rs")]:
-        rust_tests.update(re.findall(r'"(TestRust\w*GoParity)"', path.read_text()))
+    host = root / "rustlibs/host"
+    for glob in ("tests/parity_replay.rs", "tests/parity_replay/**/*.rs", "src/**/tests/*.rs"):
+        for path in host.glob(glob):
+            rust_tests.update(re.findall(r'"(TestRust\w*GoParity)"', path.read_text()))
     converted = go_tests & fixtures & rust_tests
     return len(converted), len(go_tests), sorted(go_tests - converted), sorted((fixtures | rust_tests) - go_tests)
 

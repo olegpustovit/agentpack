@@ -1,0 +1,279 @@
+{
+  "requests": [
+    {
+      "path": "/api/usage?from=1767225600\u0026to=1767229200",
+      "user": "owner",
+      "status": 200,
+      "value": {
+        "coverage": [
+          {
+            "node_id": "wp14-node",
+            "state": "current"
+          }
+        ],
+        "hourly": [
+          {
+            "agent_ms": 0,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "cost_micros": 0,
+            "folder_id": "project",
+            "harness": "codex",
+            "hour": 1767225600,
+            "input_tokens": 17,
+            "model": "model",
+            "node_id": "wp14-node",
+            "output_tokens": 0,
+            "sessions": 0,
+            "turns": 1
+          }
+        ],
+        "samples": [
+          {
+            "harness": "codex",
+            "hour": 1767225600,
+            "node_id": "wp14-node",
+            "reset_at": 1767229200,
+            "used_percent": 12.5,
+            "window_id": "primary"
+          }
+        ],
+        "sessions": [
+          {
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "cost_micros": -1,
+            "directory": "/private",
+            "folder_id": "private",
+            "harness": "codex",
+            "id": "private",
+            "input_tokens": 17,
+            "last_event_ms": 1767225720000,
+            "model": "",
+            "name": "",
+            "node_id": "wp14-node",
+            "output_tokens": 0,
+            "started_ms": 1767225660002,
+            "title": "private",
+            "turns": 1
+          },
+          {
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "cost_micros": -1,
+            "directory": "/project",
+            "folder_id": "project",
+            "harness": "codex",
+            "id": "worktree",
+            "input_tokens": 17,
+            "last_event_ms": 1767225720000,
+            "model": "",
+            "name": "",
+            "node_id": "wp14-node",
+            "output_tokens": 0,
+            "started_ms": 1767225660001,
+            "title": "worktree",
+            "turns": 1
+          },
+          {
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "cost_micros": -1,
+            "directory": "/project",
+            "folder_id": "project",
+            "harness": "codex",
+            "id": "main",
+            "input_tokens": 17,
+            "last_event_ms": 1767225720000,
+            "model": "",
+            "name": "",
+            "node_id": "wp14-node",
+            "output_tokens": 0,
+            "started_ms": 1767225660000,
+            "title": "main",
+            "turns": 1
+          }
+        ]
+      }
+    },
+    {
+      "path": "/api/usage?from=1767225600\u0026to=1767229200",
+      "user": "member",
+      "status": 200,
+      "value": {
+        "coverage": [
+          {
+            "node_id": "wp14-node",
+            "state": "current"
+          }
+        ],
+        "hourly": [
+          {
+            "agent_ms": 0,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "cost_micros": 0,
+            "folder_id": "project",
+            "harness": "codex",
+            "hour": 1767225600,
+            "input_tokens": 17,
+            "model": "model",
+            "node_id": "wp14-node",
+            "output_tokens": 0,
+            "sessions": 0,
+            "turns": 1
+          }
+        ],
+        "samples": [
+          {
+            "harness": "codex",
+            "hour": 1767225600,
+            "node_id": "wp14-node",
+            "reset_at": 1767229200,
+            "used_percent": 12.5,
+            "window_id": "primary"
+          }
+        ],
+        "sessions": [
+          {
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "cost_micros": -1,
+            "directory": "/project",
+            "folder_id": "project",
+            "harness": "codex",
+            "id": "worktree",
+            "input_tokens": 17,
+            "last_event_ms": 1767225720000,
+            "model": "",
+            "name": "",
+            "node_id": "wp14-node",
+            "output_tokens": 0,
+            "started_ms": 1767225660001,
+            "title": "worktree",
+            "turns": 1
+          },
+          {
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "cost_micros": -1,
+            "directory": "/project",
+            "folder_id": "project",
+            "harness": "codex",
+            "id": "main",
+            "input_tokens": 17,
+            "last_event_ms": 1767225720000,
+            "model": "",
+            "name": "",
+            "node_id": "wp14-node",
+            "output_tokens": 0,
+            "started_ms": 1767225660000,
+            "title": "main",
+            "turns": 1
+          }
+        ]
+      }
+    },
+    {
+      "path": "/api/usage?from=1767225600\u0026to=1767229200",
+      "user": "",
+      "status": 401,
+      "value": null
+    },
+    {
+      "path": "/api/usage?from=1\u0026to=2",
+      "user": "owner",
+      "status": 200,
+      "value": {
+        "coverage": [
+          {
+            "node_id": "wp14-node",
+            "state": "current"
+          }
+        ],
+        "hourly": [],
+        "samples": [],
+        "sessions": []
+      }
+    },
+    {
+      "path": "/api/usage?from=2\u0026to=1",
+      "user": "owner",
+      "status": 400,
+      "value": null
+    },
+    {
+      "path": "/api/usage?from=1\u0026to=8640002",
+      "user": "owner",
+      "status": 400,
+      "value": null
+    },
+    {
+      "path": "/api/limits",
+      "user": "owner",
+      "status": 200,
+      "value": {
+        "limits": [
+          {
+            "harness": "codex",
+            "node_id": "wp14-node",
+            "observed_at": "2026-01-01T00:00:00Z",
+            "reachable": true,
+            "state": "available",
+            "windows": [
+              {
+                "id": "primary",
+                "label": "Primary",
+                "used_percent": 12.5
+              }
+            ]
+          },
+          {
+            "harness": "codex",
+            "node_id": "wp14-offline",
+            "observed_at": "2026-01-01T00:00:00Z",
+            "reachable": false,
+            "state": "available",
+            "windows": [
+              {
+                "id": "primary",
+                "label": "Primary",
+                "used_percent": 12.5
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "path": "/api/limits?node=wp14-offline",
+      "user": "owner",
+      "status": 502,
+      "value": null
+    },
+    {
+      "path": "/api/node/update",
+      "user": "owner",
+      "status": 200,
+      "value": {
+        "error": "",
+        "state": "idle"
+      }
+    }
+  ],
+  "sql": [
+    "UPDATE local_node SET node_id='wp14-node' WHERE id=1",
+    "INSERT INTO users(email,role,incarnation) VALUES ('member@example.com','member','member')",
+    "INSERT INTO users(email,role,incarnation) VALUES ('owner@example.com','owner','owner')",
+    "INSERT INTO sessions(id,node_id,name,title,directory,folder_id,worktree_of,harness,mode,transport,last_used,started_at,started_by,owner_email,account_private,turns,input_tokens,cost_micros,last_event_at) VALUES ('main','wp14-node','','main','/project','project','','codex','dev','acp',1767225660000000000,1767225660000000000,'{\"kind\":\"browser\",\"incarnation\":\"owner\",\"user\":\"owner@example.com\"}','owner@example.com',0,1,17,-1,1767225720000000000)",
+    "INSERT INTO sessions(id,node_id,name,title,directory,folder_id,worktree_of,harness,mode,transport,last_used,started_at,started_by,owner_email,account_private,turns,input_tokens,cost_micros,last_event_at) VALUES ('private','wp14-node','','private','/private','private','','codex','dev','acp',1767225660000000000,1767225660002000000,'{\"kind\":\"browser\",\"incarnation\":\"owner\",\"user\":\"owner@example.com\"}','owner@example.com',1,1,17,-1,1767225720000000000)",
+    "INSERT INTO sessions(id,node_id,name,title,directory,folder_id,worktree_of,harness,mode,transport,last_used,started_at,started_by,owner_email,account_private,turns,input_tokens,cost_micros,last_event_at) VALUES ('worktree','wp14-node','','worktree','/home/worktrees/1234567890abcdef/project','worktree','/project','codex','dev','acp',1767225660000000000,1767225660001000000,'{\"kind\":\"browser\",\"incarnation\":\"owner\",\"user\":\"owner@example.com\"}','owner@example.com',0,1,17,-1,1767225720000000000)",
+    "INSERT INTO usage_hourly(hour,node_id,harness,folder_id,model,turns,input_tokens) VALUES (1767225600,'wp14-node','codex','worktree','model',1,17)",
+    "INSERT INTO limit_samples(hour,node_id,harness,window_id,used_percent,reset_at) VALUES (1767225600,'wp14-node','codex','primary',12.5,1767229200)",
+    "INSERT INTO limits(node_id,harness,snapshot) VALUES ('wp14-node','codex','{\"harness\":\"codex\",\"state\":\"available\",\"observed_at\":\"2026-01-01T00:00:00Z\",\"windows\":[{\"id\":\"primary\",\"label\":\"Primary\",\"used_percent\":12.5}]}')",
+    "INSERT INTO limits(node_id,harness,snapshot) VALUES ('wp14-offline','codex','{\"harness\":\"codex\",\"state\":\"available\",\"observed_at\":\"2026-01-01T00:00:00Z\",\"windows\":[{\"id\":\"primary\",\"label\":\"Primary\",\"used_percent\":12.5}]}')",
+    "INSERT INTO auth_sessions(token_hash,email,created_at,expires_at) VALUES(x'4c1029697ee358715d3a14a2add817c4b01651440de808371f78165ac90dc581','owner@example.com',1,9000000000000)",
+    "INSERT INTO auth_sessions(token_hash,email,created_at,expires_at) VALUES(x'e31ab643c44f7a0ec824b59d1194d60dac334200d845e61d2d289daa0f087ea4','member@example.com',1,9000000000000)",
+    "UPDATE limits SET collected_at=unixepoch('now')*1000"
+  ]
+}

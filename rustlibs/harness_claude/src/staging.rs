@@ -59,3 +59,38 @@ pub(super) fn mcp_companions(
     output.extend_from_slice(b"\n}");
     output.len() <= 1 << 20
 }
+
+pub(super) fn hook_command(output: &mut Vec<u8>, executable: &[u8], spec: &[u8]) -> bool {
+    if [executable, spec].into_iter().any(|path| {
+        path.is_empty()
+            || path.len() > 4096
+            || path.contains(&0)
+            || std::str::from_utf8(path).is_err()
+    }) {
+        return false;
+    }
+    output.extend_from_slice(b"plan\0");
+    shell_word(output, executable);
+    output.extend_from_slice(b" hook-exec command --target claude --spec ");
+    shell_word(output, spec);
+    true
+}
+
+fn shell_word(output: &mut Vec<u8>, word: &[u8]) {
+    if !word
+        .iter()
+        .any(|byte| b" \t\n'\"\\$\x60!&|;()<>*?[]{}".contains(byte))
+    {
+        output.extend_from_slice(word);
+        return;
+    }
+    output.push(b'\'');
+    for &byte in word {
+        if byte == b'\'' {
+            output.extend_from_slice(b"'\\''");
+        } else {
+            output.push(byte);
+        }
+    }
+    output.push(b'\'');
+}

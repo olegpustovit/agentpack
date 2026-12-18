@@ -11,9 +11,11 @@ pub(crate) use unix::lock_publication_reader;
 #[cfg(unix)]
 pub(crate) use unix::provenance;
 #[cfg(unix)]
+pub(crate) use unix::preflight::skill_artifacts;
+#[cfg(unix)]
 pub(crate) use unix::transaction::{DefinitionBytes, PreparedPublication, PublicationFile, prepare_publication, recover_publication};
 
-use std::{path::Path, process::ExitCode};
+use std::{collections::BTreeSet, path::{Path, PathBuf}, process::ExitCode};
 
 pub(crate) enum Output<'a> {
     Overlay(&'a Path),
@@ -59,6 +61,7 @@ pub(crate) struct SyncOptions {
     pub(crate) frozen: bool,
     pub(crate) refresh: bool,
     pub(crate) repair: bool,
+    pub(crate) ejected_files: BTreeSet<PathBuf>,
 }
 
 pub(crate) fn synchronize(

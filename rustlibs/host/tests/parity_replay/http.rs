@@ -5,6 +5,15 @@ use super::{
 use base64::prelude::*;
 use sha2::Digest;
 
+#[path = "browser_claim.rs"]
+mod claim;
+#[path = "browser_startup.rs"]
+mod startup;
+
+#[cfg(unix)]
+#[path = "events.rs"]
+mod events;
+
 #[derive(Default, Deserialize)]
 pub(super) struct HttpObservation {
     pub(super) method: String,
@@ -24,11 +33,26 @@ pub(super) struct HttpObservation {
     pub(super) before_sql: String,
     #[serde(default)]
     pub(super) denied: bool,
+    #[serde(default)]
+    pub(super) race_statuses: Vec<u16>,
 }
 
 pub(super) struct Server {
     child: std::process::Child,
     drain: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Server {
+    pub(super) fn wait_for_exit(&mut self, timeout: Duration) -> std::process::ExitStatus {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status;
+            }
+            assert!(std::time::Instant::now() < deadline, "host failed to exit");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 }
 
 impl Drop for Server {
@@ -64,7 +88,7 @@ pub(super) fn announce(mut command: Command, input: Option<&[u8]>) -> (Server, S
         let _ = std::io::copy(&mut reader, &mut std::io::sink());
     }));
     let line = receive
-        .recv_timeout(Duration::from_secs(1))
+        .recv_timeout(Duration::from_millis(1500))
         .unwrap()
         .unwrap();
     (server, line)

@@ -1,0 +1,34 @@
+{
+  "approval": "{\"op_id\":\"Approve\",\"value\":\"start\"}",
+  "build": {
+    "project_key": "github.com/new-owner/new-build",
+    "machine": "fixture-build-node",
+    "objective": "Check the checkout",
+    "done_when": "Checks pass",
+    "verify": "Check fixture",
+    "thread_id": "builds",
+    "agent_id": "lead",
+    "harness": "codex",
+    "session_id": "$SESSION",
+    "title": "Check the checkout",
+    "state": "starting"
+  },
+  "config": "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n\tignorecase = true\n\tprecomposeunicode = true\n[remote \"origin\"]\n\turl = git@fixture-build-ssh:prior-owner/prior-build.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n",
+  "denied": {
+    "error": "not_found"
+  },
+  "events": "{\"seq\":1,\"ts\":1000,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"Verified the checkout.\"}}}",
+  "index": "INSERT INTO github_metadata(bucket,key,body) VALUES(CAST('github_repo_name' AS BLOB),CAST('prior-owner'||char(0)||'prior-build' AS BLOB),CAST('{\"name\":\"new-owner/new-build\",\"checked_at_unix\":2000000000}' AS BLOB))",
+  "node": "fixture-build-node",
+  "path": "/api/crew/threads/builds/items/1/answer",
+  "sql": [
+    "INSERT INTO sessions(id,node_id,directory,folder_id,project_key,harness,transport,ended_at) VALUES ('session-checkout','fixture-build-node','$CHECKOUT','$FOLDER','github.com/new-owner/new-build','codex','acp',1)",
+    "INSERT INTO node_settings(node_id,key,value) VALUES ('fixture-build-node','sharing','{\"enabled\":false}')",
+    "INSERT INTO crew_agents(id,account,spec) VALUES ('lead','owner-fixture','{\"name\":\"Lead\",\"harness\":\"codex\",\"builds\":\"ask\",\"builds_max\":1,\"rev\":1}')",
+    "INSERT INTO crew_threads(id,account,node_id,spec) VALUES ('builds','owner-fixture','fixture-build-node','{\"lead\":\"lead\",\"title\":\"Builds\",\"rev\":1}')",
+    "INSERT INTO crew_members(thread_id,agent_id,account,spec) VALUES ('builds','lead','owner-fixture','{\"active\":true,\"joined_seq\":1,\"rev\":1}')",
+    "INSERT INTO crew_items(thread_id,seq,id,account,at,author_kind,author_id,kind,body,targets,op_id) VALUES ('builds',1,'build-approval','owner-fixture',1700000000000,'agent','lead','build_request','{\"project_key\":\"github.com/new-owner/new-build\",\"machine\":\"fixture-build-node\",\"objective\":\"Check the checkout\",\"done_when\":\"Checks pass\",\"verify\":\"Check fixture\",\"thread_id\":\"builds\",\"agent_id\":\"lead\",\"harness\":\"codex\",\"title\":\"Check the checkout\",\"state\":\"requested\"}','[]','request-fixture')"
+  ],
+  "ssh": "#!/bin/sh\n[ \"$1\" = -G ] \u0026\u0026 [ \"$2\" = -- ] \u0026\u0026 [ \"$3\" = fixture-build-ssh ] || exit 1\nprintf 'hostname github.com\\n'\n",
+  "state": "Project: github.com/new-owner/new-build\n\nObjective: Check the checkout\n\nDone when: Checks pass\n\nVerify: Check fixture\n\nYou are the coordinator for this Agentpack Build. If parallel work helps, start Agentpack helpers with run_helper. Wait for their replies (answers in execute, or wait and tasks) and verify the combined work before giving your final result. Handle follow-ups in this Build.\n{\"thread_id\":\"builds\",\"agent_id\":\"lead\"}\ngithub.com/new-owner/new-build\nowner-fixture\nVerified the checkout."
+}

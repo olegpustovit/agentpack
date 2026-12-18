@@ -6,7 +6,10 @@ use super::{
 };
 use base64::prelude::*;
 
-fn replay_crew(name: &str) {
+#[path = "crew_build.rs"]
+mod build;
+
+fn replay_crew(name: &str, steps: Option<std::ops::Range<usize>>) {
     #[derive(Deserialize)]
     struct CrewSeed {
         node: String,
@@ -21,12 +24,23 @@ fn replay_crew(name: &str) {
         startup: bool,
         #[serde(default)]
         tools: Option<String>,
+        #[serde(default)]
+        preview: bool,
     }
     #[derive(Deserialize)]
     struct CrewState {
         query: String,
         want: serde_json::Value,
+        #[serde(default)]
+        after_http: usize,
     }
+    let resolve_query = |query: &str, ids: &std::collections::BTreeMap<String, String>| {
+        let mut query = query.to_owned();
+        for (id, alias) in ids {
+            query = query.replace(&format!("'{alias}'"), &format!("'{id}'"));
+        }
+        query
+    };
     let mut replay = Replay::new();
     let Some((library, _)) = replay.pin("db") else {
         return;
@@ -74,13 +88,18 @@ fn replay_crew(name: &str) {
         String::new()
     };
     let mut command = replay.command();
-    command
-        .args(["gateway", "serve", "--listen", "127.0.0.1:0"])
-        .env("AGENTPACK_TEST_CREW_POLL", "50ms");
+    if seed.preview {
+        command.arg("serve-browser");
+    } else {
+        command.args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
+    }
+    command.env("AGENTPACK_TEST_CREW_POLL", "50ms");
     let (server, address) = serve(command);
-    let node: serde_json::Value =
-        serde_json::from_slice(&fs::read(replay.home.join("network/node.json")).unwrap()).unwrap();
-    let token = node["secret"].as_str().unwrap();
+    let node: serde_json::Value = if seed.preview {
+        serde_json::Value::Null
+    } else {
+        serde_json::from_slice(&fs::read(replay.home.join("network/node.json")).unwrap()).unwrap()
+    };
     let random_id = regex::Regex::new(r"\b[A-Z2-7]{26}\b").unwrap();
     let clock = regex::Regex::new(
         r#""(at|created_at|retired_at|expires_at|last_slot|started_at|ended_at)":("[^"]*"|\d+)"#,
@@ -112,7 +131,31 @@ fn replay_crew(name: &str) {
     } else {
         recording::<HttpObservation>(name, "http.json")
     };
-    for mut observation in observations {
+    assert!(seed
+        .state
+        .iter()
+        .all(|step| step.after_http <= observations.len()));
+    let steps = steps.unwrap_or(0..observations.len());
+    assert!(steps.end <= observations.len());
+    for (index, observation) in observations
+        .into_iter()
+        .skip(steps.start)
+        .take(steps.len())
+        .map(Some)
+        .chain([None])
+        .enumerate()
+    {
+        let index = index + steps.start;
+        if index > steps.start {
+            for step in seed.state.iter().filter(|step| step.after_http == index) {
+                let query = resolve_query(&step.query, &ids);
+                assert_eq!(db_value(&mut writer, &query), step.want, "{query}");
+            }
+        }
+        let Some(mut observation) = observation else {
+            break;
+        };
+
         // Rewrite aliases as whole path segments so id-1 never replaces part of id-10.
         let (base, query) = observation
             .path
@@ -132,21 +175,40 @@ fn replay_crew(name: &str) {
             path.push_str(query);
         }
         observation.path = path;
+        if observation.input.contains("$OVERSIZE_TITLE") {
+            observation.input = observation
+                .input
+                .replace("$OVERSIZE_TITLE", &"x".repeat(128 << 10));
+        }
         observation.input = observation
             .input
             .replace("$WAKE_DUE", &due)
             .replace("$TEST_TOKEN_HEX", &hex_token)
             .replace("$TEST_TOKEN", &synthetic_token);
         for header in observation.request.values_mut() {
-            *header = header
-                .replace("$NODE_TOKEN", token)
-                .replace("$TOOLS_TOKEN", &tools_token);
+            if header.contains("$NODE_TOKEN") {
+                *header = header.replace("$NODE_TOKEN", node["secret"].as_str().unwrap());
+            }
+            *header = header.replace("$TOOLS_TOKEN", &tools_token);
         }
         if !observation.before_sql.is_empty() {
             sql(&mut writer, &observation.before_sql);
         }
-        let reply = observation.request(address);
         let label = format!("{} {}", observation.method, observation.path);
+        if !observation.race_statuses.is_empty() {
+            let mut statuses = std::thread::scope(|scope| {
+                (0..observation.race_statuses.len())
+                    .map(|_| scope.spawn(|| observation.request(address).status))
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .map(|handle| handle.join().unwrap())
+                    .collect::<Vec<_>>()
+            });
+            statuses.sort_unstable();
+            assert_eq!(statuses, observation.race_statuses, "{label}");
+            continue;
+        }
+        let reply = observation.request(address);
         if observation.denied {
             assert!(
                 reply.status >= 400 && reply.header("ETag").is_empty(),
@@ -175,13 +237,15 @@ fn replay_crew(name: &str) {
             );
             continue;
         }
-        if !observation.headers.is_empty() {
-            assert_eq!(
-                [reply.header("Content-Type")].as_slice(),
-                observation.headers,
-                "{label}"
-            );
-        }
+        let fields = ["Content-Type", "Cache-Control"];
+        assert_eq!(
+            fields[..observation.headers.len()]
+                .iter()
+                .map(|field| reply.header(field))
+                .collect::<Vec<_>>(),
+            observation.headers,
+            "{label}"
+        );
         if !observation.body_b64.is_empty() {
             assert_eq!(
                 BASE64_STANDARD.encode(reply.body),
@@ -213,7 +277,7 @@ fn replay_crew(name: &str) {
                         body = value.to_string();
                     }
                 }
-                "tell-result" => {
+                "tell-result" if observation.path == "/mcp" => {
                     let value: serde_json::Value = serde_json::from_str(&body).unwrap();
                     let result = &value["result"];
                     assert_eq!(result["content"].as_array().unwrap().len(), 1, "{label}");
@@ -222,6 +286,7 @@ fn replay_crew(name: &str) {
                         .unwrap_or_else(|_| text.into());
                     body = serde_json::json!({"error": result["isError"].as_bool().unwrap_or(false), "text": text}).to_string();
                 }
+                "tell-result" => {}
                 "wake-due" => {
                     if body.contains(r#""kind":"ci""#) || body.contains(r#""kind":"daily""#) {
                         body = wake_due
@@ -236,11 +301,8 @@ fn replay_crew(name: &str) {
     }
     if !seed.state.is_empty() {
         let mut reader = open_db(&library, &replay.home.join("state.db"));
-        for step in seed.state {
-            let mut query = step.query;
-            for (id, alias) in &ids {
-                query = query.replace(&format!("'{alias}'"), &format!("'{id}'"));
-            }
+        for step in seed.state.into_iter().filter(|step| step.after_http == 0) {
+            let query = resolve_query(&step.query, &ids);
             loop {
                 let got = db_value(&mut reader, &query);
                 if got == step.want {
@@ -262,40 +324,159 @@ fn replay_crew(name: &str) {
 
 #[test]
 fn recorded_crew_agents() {
-    replay_crew("TestRustCrewAgentsGoParity");
+    replay_crew("TestRustCrewAgentsGoParity", None);
 }
 
 #[test]
 fn recorded_crew_answer() {
-    replay_crew("TestRustCrewAnswerGoParity");
+    replay_crew("TestRustCrewAnswerGoParity", None);
+}
+
+#[test]
+fn recorded_crew_post_rejections() {
+    replay_crew("TestRustCrewPostGoParity", Some(0..5));
+}
+
+#[test]
+fn recorded_crew_post() {
+    replay_crew("TestRustCrewPostGoParity", Some(5..13));
+}
+
+#[test]
+fn recorded_crew_thread_write_rejections() {
+    replay_crew("TestRustCrewThreadWritesGoParity", Some(0..16));
+}
+
+#[test]
+fn recorded_crew_thread_writes() {
+    replay_crew("TestRustCrewThreadWritesGoParity", Some(16..25));
 }
 
 #[test]
 fn recorded_crew_memories() {
-    replay_crew("TestRustCrewMemoriesGoParity");
+    replay_crew("TestRustCrewMemoriesGoParity", None);
 }
 
 #[test]
 fn recorded_crew_wakes() {
-    replay_crew("TestRustCrewWakesGoParity");
+    replay_crew("TestRustCrewWakesGoParity", None);
 }
 
 #[test]
 fn recorded_crew_wake_schedule() {
-    replay_crew("TestRustCrewWakeScheduleGoParity");
+    replay_crew("TestRustCrewWakeScheduleGoParity", None);
 }
 
 #[test]
 fn recorded_crew_relay() {
-    replay_crew("TestRustCrewRelayGoParity");
+    replay_crew("TestRustCrewRelayGoParity", None);
 }
 
 #[test]
 fn recorded_crew_tell() {
-    replay_crew("TestRustCrewTellGoParity");
+    replay_crew("TestRustCrewTellGoParity", None);
 }
 
 #[test]
 fn recorded_crew_threads() {
-    replay_crew("TestRustCrewThreadsGoParity");
+    replay_crew("TestRustCrewThreadsGoParity", None);
+}
+
+#[test]
+fn recorded_crew_ci_wake() {
+    use serde_json::Value;
+    use tiny_http::{Response, Server};
+
+    #[derive(Deserialize)]
+    struct Check {
+        path: String,
+        response: Value,
+    }
+    #[derive(Deserialize)]
+    struct Ci {
+        sql: Vec<String>,
+        query: String,
+        update: String,
+        checks: [Check; 2],
+        states: [Value; 2],
+    }
+    let name = "TestRustCrewCIWakeGoParity";
+    let mut replay = Replay::new();
+    let Some((library, _)) = replay.pin("db") else {
+        return;
+    };
+    let test: Ci =
+        serde_json::from_slice(&fs::read(fixture(name).join("ci.json")).unwrap()).unwrap();
+    let token = "fixture-github-token";
+    let mut writer = gateway_state(&replay, &library, "fixture-ci");
+    for query in &test.sql {
+        sql(&mut writer, &query.replace("$GITHUB_TOKEN", token));
+    }
+    let github = Server::http("127.0.0.1:0").unwrap();
+    let mut command = replay.command();
+    command
+        .args(["gateway", "serve", "--listen", "127.0.0.1:0"])
+        .env(
+            "AGENTPACK_GITHUB_API_URL",
+            format!("http://{}", github.server_addr()),
+        );
+    std::thread::scope(|scope| {
+        let fake = scope.spawn(|| {
+            for check in &test.checks {
+                let request = github
+                    .recv_timeout(Duration::from_secs(2))
+                    .unwrap()
+                    .expect("CI request");
+                let normalize = |uri: &str| {
+                    let (path, query) = uri.split_once('?').unwrap();
+                    let query: std::collections::BTreeMap<_, _> =
+                        url::form_urlencoded::parse(query.as_bytes())
+                            .into_owned()
+                            .collect();
+                    (path.to_owned(), query)
+                };
+                assert_eq!(request.method(), &tiny_http::Method::Get);
+                assert_eq!(normalize(request.url()), normalize(&check.path));
+                assert!(request
+                    .headers()
+                    .iter()
+                    .any(|header| header.field.equiv("Authorization")
+                        && header.value.as_str() == format!("Bearer {token}")));
+                request
+                    .respond(Response::from_string(check.response.to_string()))
+                    .unwrap();
+            }
+        });
+        let (gateway, address) = serve(command);
+        let wait = |db: &mut super::libraries::Handle, expected: &Value| loop {
+            let got = db_value(db, &test.query);
+            if &got == expected {
+                break;
+            }
+            assert!(
+                replay.started.elapsed() < Duration::from_millis(1700),
+                "CI state {got}, want {expected}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let node: Value =
+            serde_json::from_slice(&fs::read(replay.home.join("network/node.json")).unwrap())
+                .unwrap();
+        let node_token = node["secret"].as_str().unwrap();
+        let visit = HttpObservation {
+            method: "PATCH".into(),
+            path: "/api/crew/wakes/ci".into(),
+            request: [("Authorization".into(), format!("Bearer {node_token}"))].into(),
+            ..Default::default()
+        };
+        // An invalid edit wakes the scheduler while leaving the stored schedule intact.
+        assert_eq!(visit.request(address).status, 400);
+        wait(&mut writer, &test.states[0]);
+        sql(&mut writer, &test.update);
+        assert_eq!(visit.request(address).status, 400);
+        wait(&mut writer, &test.states[1]);
+        fake.join().unwrap();
+        drop(gateway);
+    });
+    replay.check_budget(name);
 }

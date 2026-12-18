@@ -269,7 +269,7 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 		t.Cleanup(func() { write(paths.LockPath(project), string(rawLock), 0644) })
 		assertFailure(t, 2, "frontmatter in review.md")
 	})
-	t.Run("rule glob array fallback", func(t *testing.T) {
+	t.Run("rule glob array", func(t *testing.T) {
 		source := t.TempDir()
 		write(filepath.Join(source, ".claude-plugin", "plugin.json"), `{"name":"rich-rule"}`, 0600)
 		write(filepath.Join(source, "rules", "review.mdc"), "---\ndescription: Check the package\nglobs: [a, b]\n---\nBody", 0600)
@@ -281,7 +281,24 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { write(paths.LockPath(project), string(rawLock), 0644) })
-		assertFailure(t, 2, "rule frontmatter in review.mdc")
+		t.Setenv("AGENTPACK_HOME", goHome)
+		if err := packsync.NewService().RestoreFrozenOptions(t.Context(), project, packsync.SyncOptions{Target: &claude, StrictExternal: true}); err != nil {
+			t.Fatal(err)
+		}
+		bundle, err := paths.StagingBundleDir(project, mode.DefaultName, "plugins")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("AGENTPACK_HOME", rustHome)
+		published := filepath.Join(t.TempDir(), "published")
+		if out, err := command(published).CombinedOutput(); err != nil {
+			t.Fatalf("stage rule with glob array: %v: %s", err, out)
+		}
+		for _, dir := range []string{"skills", "rules"} {
+			if got, want := treeDigest(filepath.Join(published, dir)), treeDigest(filepath.Join(bundle, dir)); got != want {
+				t.Fatalf("%s digest = %s, Go = %s", dir, got, want)
+			}
+		}
 	})
 	t.Run("ownership conflict", func(t *testing.T) {
 		conflict := lock

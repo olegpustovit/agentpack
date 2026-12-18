@@ -55,13 +55,16 @@ class HostParityTest(unittest.TestCase):
                 "internal/gateway/parity_test.go": "func TestRustThreeGoParity(t *testing.T) {}",
                 "testdata/parity/TestRustOneGoParity/case.json": "{}",
                 "testdata/parity/TestRustTwoGoParity/case.json": "{}",
+                "testdata/parity/TestRustFourGoParity/case.json": "{}",
+                "integration/unit_parity_test.go": "func TestRustFourGoParity(t *testing.T) {}",
+                "rustlibs/host/src/crew/tests/wake.rs": 'replay("TestRustFourGoParity");',
                 "rustlibs/host/tests/parity_replay/http.rs": 'replay("TestRustOneGoParity"); replay("TestRustThreeGoParity"); replay("TestRustRemovedGoParity");',
             }
             for name, text in sources.items():
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text)
-            self.assertEqual(parity.replay_coverage(root), (1, 3, ["TestRustThreeGoParity", "TestRustTwoGoParity"], ["TestRustRemovedGoParity"]))
+            self.assertEqual(parity.replay_coverage(root), (2, 4, ["TestRustThreeGoParity", "TestRustTwoGoParity"], ["TestRustRemovedGoParity"]))
 
 
 if __name__ == "__main__":

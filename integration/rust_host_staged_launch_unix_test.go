@@ -82,6 +82,9 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 			mcp += "[mcp.servers.shadowed]\ncommand = 'ignored'\ntype = 'stdio'\n"
 			write(filepath.Join(os.Getenv("HOME"), ".cursor", "mcp.json"), "{\n // native name wins in the fake home\n \"mcpServers\": {\"shadowed\": {\"command\": \"native-tool\"},},\n}\n", 0644)
 		}
+		mcp += "[mcp.servers.remote]\nurl = 'http://127.0.0.1:1/sse'\ntype = 'sse'\nheaders = { 'X-Fixture' = '<fixture>' }\n" +
+			"[mcp.servers.oauth]\nurl = 'http://127.0.0.1:1/mcp'\noauth = { client_id = 'fixture-client', client_secret = 'fixture-private', scopes = ['read', 'write'], callback_port = 1222 }\n" +
+			"[mcp.servers.offline]\nurl = 'http://127.0.0.1:1/disabled'\ndisabled = true\n"
 		mcp += "[mcp.enabled]\ndisabled = false\n"
 		write(path, string(manifest)+mcp, 0644)
 	}
@@ -234,7 +237,7 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 	if want, got := inventory(goBundle), inventory(rustBundle); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Rust inventory %v, Go inventory %v", got, want)
 	}
-	if mode != "default" && target != "opencode" {
+	if mode != "default" {
 		assertRustPreflightMaterialization(t, binary, project, mode, target)
 	}
 	if withMCP {

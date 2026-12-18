@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query"
-import { useNavigate, useParams, useRouter } from "@tanstack/react-router"
+import { useNavigate, useRouter } from "@tanstack/react-router"
 import { useEffect, useRef } from "react"
 import { api, LOCAL, routeMissing } from "@/lib/api"
 import { useIntent } from "@/lib/intent"
@@ -61,15 +61,18 @@ async function readFirstImage(file: File): Promise<FirstImage> {
   return { name: file.name, ...dimensions, data }
 }
 
-export function useStartSession(review?: { onAccepted?: (input: StartInput) => void }) {
+export function useStartSession(options?: {
+  onAccepted?: (input: StartInput) => void
+  restore?: { machine: string; sessionId: string }
+}) {
   const navigate = useNavigate()
-  const { machine: routeMachine, sessionId: routeID } = useParams({ strict: false })
+  const { machine: routeMachine, sessionId: routeID } = options?.restore ?? {}
   const router = useRouter()
   const queryClient = useQueryClient()
   const key = sessionsQuery(false).queryKey
   const open = (machine: string, sessionId: string, replace = false) => navigate({
     to: "/sessions/$machine/$sessionId", params: { machine, sessionId }, replace,
-    search: review ? sessionSearch : undefined,
+    search: options?.onAccepted ? sessionSearch : undefined,
   })
   const onRoute = (id: string) => router.state.location.pathname.endsWith(`/${id}`)
   function accepted(info: SessionInfo, input: StartInput, intentID: string) {
@@ -95,7 +98,7 @@ export function useStartSession(review?: { onAccepted?: (input: StartInput) => v
       starting.delete(id)
       forgetStart(id, input.files)
     }
-    review?.onAccepted?.(input)
+    options?.onAccepted?.(input)
     if (id !== info.id && onRoute(id)) void open(input.machine, info.id, true)
     void queryClient.invalidateQueries({ queryKey: key })
   }
@@ -190,12 +193,9 @@ export function useStartSession(review?: { onAccepted?: (input: StartInput) => v
   useEffect(() => {
     if (!routeID?.startsWith("session-") || !routeMachine || starting.has(routeID)) return
     let cancelled = false
-    starting.add(routeID)
     void loadStart(routeID, routeMachine).then((input) => {
-      if (input && !cancelled) replay.current(input, routeID.slice("session-".length))
-      else starting.delete(routeID)
+      if (input && !cancelled && !starting.has(routeID)) replay.current(input, routeID.slice("session-".length))
     }, (error: unknown) => {
-      starting.delete(routeID)
       if (!cancelled) hud.error(error instanceof Error ? error.message : "Couldn't restore the first message.", () => location.reload(), error)
     })
     return () => { cancelled = true }

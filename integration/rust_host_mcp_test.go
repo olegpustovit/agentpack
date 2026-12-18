@@ -498,6 +498,88 @@ func TestRustMCPGoParity(t *testing.T) {
 		want, got, _ := pair(func(base string) (exchange, []byte) { return send(base, "POST", "/mcp", header(base), call.body) })
 		compare("oauth "+call.label, want, got)
 	}
+	const modern = "2026-07-28"
+	metadata := func(version string) string {
+		return fmt.Sprintf(`{"io.modelcontextprotocol/protocolVersion":%q,"io.modelcontextprotocol/clientCapabilities":{}}`, version)
+	}
+	callFrame := func(method, params string) string {
+		return fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":%q,"params":%s}`, method, params)
+	}
+	for _, operation := range []struct{ label, version, method, name, body string }{
+		{"empty POST", "", "", "", ""},
+		{"invalid frame version", "", "", "", `{"jsonrpc":"1.0","id":1,"method":"ping"}`},
+		{"invalid frame ID", "", "", "", `{"jsonrpc":"2.0","id":true,"method":"ping"}`},
+		{"notification with ID", "", "", "", `{"jsonrpc":"2.0","id":1,"method":"notifications/initialized"}`},
+		{"call missing params", "", "", "", `{"jsonrpc":"2.0","id":1,"method":"tools/call"}`},
+		{"list resource templates", "", "", "", callFrame("resources/templates/list", `{}`)},
+		{"discover", modern, "server/discover", "", callFrame("server/discover", `{"_meta":`+metadata(modern)+`}`)},
+		{"current tool list", modern, "tools/list", "", callFrame("tools/list", `{"_meta":`+metadata(modern)+`}`)},
+		{"missing method header", modern, "", "", callFrame("tools/list", `{"_meta":`+metadata(modern)+`}`)},
+		{"method header mismatch", modern, "server/discover", "", callFrame("tools/list", `{"_meta":`+metadata(modern)+`}`)},
+		{"name header mismatch", modern, "tools/call", "wrong", callFrame("tools/call", `{"_meta":`+metadata(modern)+`,"name":"list_nodes","arguments":{}}`)},
+		{"missing request metadata", modern, "tools/list", "", callFrame("tools/list", `{}`)},
+		{"removed method", modern, "ping", "", callFrame("ping", `{"_meta":`+metadata(modern)+`}`)},
+		{"unknown current method", modern, "does/not/exist", "", callFrame("does/not/exist", `{}`)},
+		{"future version", "2027-01-01", "tools/list", "", callFrame("tools/list", `{"_meta":`+metadata("2027-01-01")+`}`)},
+	} {
+		want, got, _ := pair(func(base string) (exchange, []byte) {
+			headers := mcpHeader(oauthToken(base))
+			for k, value := range map[string]string{"Mcp-Protocol-Version": operation.version, "Mcp-Method": operation.method, "Mcp-Name": operation.name} {
+				if value != "" {
+					headers[k] = value
+				}
+			}
+			return send(base, "POST", "/mcp", headers, operation.body)
+		})
+		compare(operation.label, want, got)
+	}
+	for _, base := range []string{goURL, rustURL} {
+		for _, active := range []bool{false, true} {
+			body := callFrame("subscriptions/listen", fmt.Sprintf(`{"_meta":%s,"notifications":{"toolsListChanged":%t,"resourcesListChanged":true}}`, metadata(modern), active))
+			req, err := http.NewRequestWithContext(t.Context(), "POST", base+"/mcp", strings.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, value := range mcpHeader(oauthToken(base)) {
+				req.Header.Set(name, value)
+			}
+			req.Header.Set("Mcp-Protocol-Version", modern)
+			req.Header.Set("Mcp-Method", "subscriptions/listen")
+			res, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			func() {
+				defer res.Body.Close()
+				if res.StatusCode != 200 || res.Header.Get("Content-Type") != "text/event-stream" {
+					t.Fatalf("%s: subscription status %d, type %s", base, res.StatusCode, res.Header.Get("Content-Type"))
+				}
+				stream := bufio.NewScanner(res.Body)
+				var events []string
+				for stream.Scan() {
+					if payload, ok := strings.CutPrefix(stream.Text(), "data: "); ok {
+						events = append(events, payload)
+						if active || len(events) == 2 {
+							break
+						}
+					}
+				}
+				var ack struct {
+					Method string
+					Params struct {
+						Notifications map[string]bool
+						Meta          map[string]int `json:"_meta"`
+					}
+				}
+				if len(events) == 0 || json.Unmarshal([]byte(events[0]), &ack) != nil || ack.Method != "notifications/subscriptions/acknowledged" || ack.Params.Notifications["toolsListChanged"] != active || ack.Params.Notifications["resourcesListChanged"] || ack.Params.Meta["io.modelcontextprotocol/subscriptionId"] != 1 {
+					t.Fatalf("%s: subscription acknowledgment %v, %v", base, events, stream.Err())
+				}
+				if !active && (len(events) != 2 || !strings.Contains(events[1], `"resultType":"complete"`)) {
+					t.Fatalf("%s: declined subscription did not complete: %v", base, events)
+				}
+			}()
+		}
+	}
 	both("mcp wrong content type", "POST", "/mcp", map[string]string{"Content-Type": "text/plain", "Accept": "application/json, text/event-stream", "Authorization": "Bearer x"}, "{}")
 
 	// A chat's own bearer: loopback only, its account, its helpers first, and its tools switch.
@@ -1337,6 +1419,7 @@ done
 			if err := os.Mkdir(workspace, 0700); err != nil {
 				t.Fatal(err)
 			}
+			releaseStream := make(chan struct{})
 			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				if strings.HasSuffix(r.URL.Path, "/agent-env") {
@@ -1355,6 +1438,20 @@ done
 				if r.Method != "POST" || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer session-") || r.Header.Get("Agentpack-Crew-Delivery") != "" {
 					t.Error("MCP relay changed the caller or forwarded a supplied Crew proof")
 					w.WriteHeader(403)
+				}
+				if r.Header.Get("Mcp-Method") != "" {
+					if r.Header.Get("Mcp-Protocol-Version") != "2026-07-28" || r.Header.Get("Mcp-Method") != "tools/call" || r.Header.Get("Mcp-Name") != "test" || r.Header.Get("Mcp-Param-Mode") != "fixture" {
+						t.Error("relay dropped MCP routing headers")
+					}
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = io.WriteString(w, "data: first\n\n")
+					w.(http.Flusher).Flush()
+					select {
+					case <-releaseStream:
+						_, _ = io.WriteString(w, "data: done\n\n")
+					case <-r.Context().Done():
+					}
+					return
 				}
 				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
 			})
@@ -1429,6 +1526,29 @@ done
 				upstream.Close()
 				startUpstream()
 				ping()
+				req, err := http.NewRequestWithContext(t.Context(), "POST", server.URL, strings.NewReader(`{"jsonrpc":"2.0","method":"tools/call","id":1}`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, header := range server.Headers {
+					req.Header.Set(header.Name, header.Value)
+				}
+				for k, value := range map[string]string{"Mcp-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/call", "Mcp-Name": "test", "Mcp-Param-Mode": "fixture"} {
+					req.Header.Set(k, value)
+				}
+				stream, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
+				if err != nil {
+					close(releaseStream)
+					t.Fatal(err)
+				}
+				prefix := make([]byte, len("data: first\n\n"))
+				_, err = io.ReadFull(stream.Body, prefix)
+				close(releaseStream)
+				tail, tailErr := io.ReadAll(stream.Body)
+				stream.Body.Close()
+				if err != nil || tailErr != nil || stream.Header.Get("Content-Type") != "text/event-stream" || string(prefix) != "data: first\n\n" || string(tail) != "data: done\n\n" {
+					t.Fatalf("relay did not flush the stream: %q %q %v %v", prefix, tail, err, tailErr)
+				}
 			}
 			if !found {
 				t.Fatal("adapter did not receive the Agentpack HTTP relay")
@@ -1475,8 +1595,17 @@ done
 				t.Fatalf("start response: %s", started)
 			}
 			post("/exec/done", fmt.Sprintf(`{"call":%q,"cell":"%s","result":{"output":"done"}}`, call.Call, tag))
-			post("/exec/script", `{"cell_id":"`+cell+`","result":{"cell_id":"`+cell+`","result":42}}`)
-			client := &http.Client{Timeout: 2 * time.Second}
+			post("/exec/script", `{"cell_id":"`+cell+`","result":{"cell_id":"`+cell+`","running":true,"output":"progress"}}`)
+			image := []byte("\x89PNG\r\n\x1a\nscript fixture")
+			sha := fmt.Sprintf("%x", sha256.Sum256(image))
+			post("/exec/script", fmt.Sprintf(`{"cell_id":%q,"result":{"cell_id":%q,"result":42},"images":[{"data":%q,"mime_type":"image/png"},{"data":"YQ==","mime_type":"image/png"}]}`, cell, cell, base64.StdEncoding.EncodeToString(image)))
+			if code, raw := conversationCall(t, rec, "GET", "/blobs/"+sha, nil); code != 200 || !bytes.Equal(raw, image) {
+				t.Fatalf("script attachment retrieval: %d %q", code, raw)
+			}
+			if code, raw := conversationCall(t, rec, "POST", "/exec/script", []byte(`{"cell_id":"`+cell+`","result":{"cell_id":"`+cell+`","running":"true"}}`)); code != 409 || strings.TrimSpace(string(raw)) != "invalid script cell result" {
+				t.Fatalf("malformed script result: %d %s", code, raw)
+			}
+			client := &http.Client{Timeout: 6 * time.Second}
 			t.Cleanup(client.CloseIdleConnections)
 			answered := map[string]bool{}
 			send := func(path, body, decision string) []byte {
@@ -1551,6 +1680,11 @@ done
 			if err := json.Unmarshal(raw, &out); err != nil || out.ExitCode != 7 || out.Stdout != "isolated:[redacted]" || out.Stderr != "err" || out.Truncated {
 				t.Fatalf("exec result: %s", raw)
 			}
+			var complete network.ExecResult
+			bounded := send("/exec", `{"cmd":"head -c 1048576 /dev/zero | tr '\\000' x; printf y","timeout_ms":-1}`, "allow")
+			if err := json.Unmarshal(bounded, &complete); err != nil || !complete.Truncated || complete.ExitCode != 0 || len(complete.Stdout) != 1<<20 || !strings.HasSuffix(complete.Stdout, "y") {
+				t.Fatalf("bounded shell tail: stdout=%d truncated=%v exit=%d, decode=%v", len(complete.Stdout), complete.Truncated, complete.ExitCode, err)
+			}
 			asked := send("/exec/ask", `{"cmd":"printf harmless","machine":"fixture-peer","cell":"`+tag+`"}`, "allow")
 			if err := json.Unmarshal(asked, &call); err != nil || call.Call == "" {
 				t.Fatalf("ask response: %s", asked)
@@ -1566,7 +1700,7 @@ done
 				t.Fatalf("read result: %s", read)
 			}
 			_, history := conversationCall(t, rec, "GET", "/conversation", nil)
-			matches := []string{`"_cell":"` + tag + `"`, `"title":"execute"`, `"title":"list_sessions"`, `"rawOutput":"done"`, `"title":"apply_patch"`, `"type":"diff"`}
+			matches := []string{`"_cell":"` + tag + `"`, `"title":"execute"`, `"title":"list_sessions"`, `"rawOutput":"done"`, `"title":"apply_patch"`, `"type":"diff"`, `"output":"progress"`, `"blob":"sha256:` + sha + `"`, `[image not shown: unsupported image type]`}
 			for _, value := range matches {
 				if !bytes.Contains(history, []byte(value)) {
 					t.Errorf("missing transcript match %s", value)

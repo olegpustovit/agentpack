@@ -334,7 +334,7 @@ fn present(value: &Value) -> bool {
     value.as_str().is_some_and(|str| !str.is_empty())
 }
 
-fn definition(server: &Value) -> String {
+pub(crate) fn definition(server: &Value) -> String {
     let mut hash = Sha256::new();
     for field in ["type", "command", "url"] {
         if let Some(value) = server[field].as_str() {
@@ -466,21 +466,15 @@ fn describe(name: &str, entry: &Entry) -> Value {
         record["reason"] = json!("no command or url");
         return record;
     };
-    let name = command
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let program = [".cmd", ".exe", ".bat"]
-        .iter()
-        .find_map(|suffix| name.strip_suffix(suffix))
-        .unwrap_or(&name);
+    let program = program_name(command);
+    let program = program.as_str();
     let args: Vec<_> = document::strings(&server["args"]).collect();
     if let Some(package) = npm_argument(program, &args) {
         record["launcher"] = json!("npm");
         let reason = match package {
             None => "could not find the package argument",
-            Some(arg) => {
+            Some(index) => {
+                let arg = args[index];
                 record["requested"] = json!(arg);
                 if let Some((package, spec)) = split_npm(arg) {
                     record["package"] = json!(package);
@@ -543,7 +537,22 @@ fn describe(name: &str, entry: &Entry) -> Value {
     record
 }
 
-fn npm_argument<'a>(program: &str, args: &'a [&str]) -> Option<Option<&'a str>> {
+pub(crate) fn program_name(command: &str) -> String {
+    let mut name = command
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
+    for suffix in [".cmd", ".exe", ".bat"] {
+        if name.ends_with(suffix) {
+            name.truncate(name.len() - suffix.len());
+        }
+    }
+    name
+}
+
+fn npm_argument(program: &str, args: &[&str]) -> Option<Option<usize>> {
     let positional = |args: &[&str]| -> Option<usize> {
         let i = args
             .iter()
@@ -554,24 +563,52 @@ fn npm_argument<'a>(program: &str, args: &'a [&str]) -> Option<Option<&'a str>> 
             Some(i)
         }
     };
-    let args = match program {
-        "npx" | "bunx" => args,
-        "npm" => return None,
+    let start = match program {
+        "npx" | "bunx" => 0,
         "pnpm" | "yarn" | "bun" => {
             let index = positional(args)?;
             if args[index] != "dlx" && !(program == "bun" && args[index] == "x") {
                 return None;
             }
-            &args[index + 1..]
+            index + 1
         }
         _ => return None,
     };
+    let args = &args[start..];
     if args.iter().take_while(|arg| **arg != "--").any(|arg| {
         matches!(*arg, "-p" | "-c" | "--call" | "--package") || arg.starts_with("--package=")
     }) {
         return Some(None);
     }
-    Some(positional(args).map(|i| args[i]))
+    Some(positional(args).map(|i| start + i))
+}
+
+pub(crate) fn pinned_argument<'a>(
+    name: &str,
+    server: &Value,
+    records: &'a [Value],
+) -> Option<(usize, String, &'a Value)> {
+    let record = records.iter().find(|record| record["name"] == name)?;
+    if record["status"] != "pinned"
+        || record["launcher"] != "npm"
+        || record["definition"] != definition(server)
+    {
+        return None;
+    }
+    let command = server["command"].as_str()?;
+    let args: Vec<_> = server["args"]
+        .as_array()?
+        .iter()
+        .map(Value::as_str)
+        .collect::<Option<_>>()?;
+    let index = npm_argument(&program_name(command), &args)??;
+    (record["requested"] == args[index]).then(|| {
+        (
+            index,
+            format!("{}@{}", string(record, "package"), string(record, "version")),
+            record,
+        )
+    })
 }
 
 fn split_npm(value: &str) -> Option<(&str, &str)> {

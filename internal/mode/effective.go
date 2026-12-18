@@ -1,6 +1,9 @@
 package mode
 
-import "fmt"
+import (
+	"fmt"
+	"path"
+)
 
 type SelectorValidator interface{ ValidateSelector(Selector) error }
 
@@ -9,6 +12,7 @@ type Effective struct {
 	definition Definition
 	enabled    []Selector
 	disabled   []Selector
+	ejected    map[string]struct{}
 }
 
 func NewEffective(name string, definition Definition, validator SelectorValidator) (Effective, error) {
@@ -50,6 +54,11 @@ func (mode Effective) Name() string           { return mode.name }
 func (mode Effective) Definition() Definition { return mode.definition }
 func (mode Effective) Base() Base             { return mode.definition.Base }
 
+func (mode Effective) WithoutEjectedFiles(files map[string]struct{}) Effective {
+	mode.ejected = files
+	return mode
+}
+
 func (mode Effective) AllowsPackagePath(module, relativePath string) (bool, error) {
 	enabled, err := packageMatches(mode.enabled, module, relativePath)
 	if err != nil {
@@ -63,6 +72,9 @@ func (mode Effective) AllowsPackagePath(module, relativePath string) (bool, erro
 }
 
 func (mode Effective) AllowsDotAgentsPath(relativePath string) (bool, error) {
+	if _, exported := mode.ejected[path.Join(".agents", relativePath)]; exported {
+		return false, nil
+	}
 	enabled, err := dotAgentsMatches(mode.enabled, relativePath)
 	if err != nil {
 		return false, err

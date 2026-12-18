@@ -198,6 +198,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         );
         let stop = lc.stop_signal();
         push::spawn(home.clone(), gateway.logs.hook.logs(), stop.clone());
+        worktrees::clean::spawn(home.clone(), gateway.mesh.sender.clone(), gateway.logs.hook.logs(), stop.clone());
         usage::after_turns(home.clone(), gateway.usage_limits.clone(), stop.clone(), gateway.logs.hook.logs());
         credentials::agent_sync::spawn_agent_credentials_loop(
             home.clone(),
@@ -257,7 +258,8 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         }
         gateway.dispatch(&routes::ROUTER, request, None);
     }
-    Ok(())
+    // Background loops still own the diagnostics writer when the gateway exits.
+    gateway.logs.hook.logs.import(Vec::new())
 }
 
 struct Gateway<'a> {
