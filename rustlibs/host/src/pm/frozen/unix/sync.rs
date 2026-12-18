@@ -225,11 +225,8 @@ pub(crate) fn verify_selected_skills(
                 continue;
             }
             let native = |root: &Path, marker: bool| {
-                fs::read_dir(root).into_iter().flatten().filter_map(Result::ok).any(|entry| {
-                    entry.file_type().is_ok_and(|kind| kind.is_dir())
-                        && entry.file_name().to_string_lossy().eq_ignore_ascii_case(&folder)
-                        && (!marker || entry.path().join("SKILL.md").is_file())
-                })
+                crate::cli::definition::package::skill_names(root, marker)
+                    .is_ok_and(|names| names.contains(&folder.to_lowercase()))
             };
             if user_home.as_ref().is_some_and(|home| {
                 matches!(target, "claude" | "grok") && native(&home.join(".claude/skills"), false)

@@ -10,6 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod ambient;
 mod contract;
 mod freshness;
 #[cfg(unix)]
@@ -615,6 +616,21 @@ strict={}
         report["workspace_digest"] = workspace_digest.into();
         report["generation_id"] = generation.into();
     }
+    ambient::append(&mut report, workspace, options);
+    if let Some(artifacts) = report["artifacts"].as_array() {
+        let mut details = Vec::new();
+        let severity = if options.policy == "ci" { "violation" } else { "warning" };
+        for artifact in artifacts.iter().filter(|item| item["omitted"] != true) {
+            if artifact["properties"]["scope_preserved"] == false {
+                let mut item = finding("RULE_SCOPE_DEGRADED", severity, "scoped rule rendered as an unscoped skill; native glob enforcement is not preserved", "generated");
+                item["source"] = artifact["id"].clone();
+                item["target"] = artifact["properties"]["target"].as_str().unwrap_or(options.target).into();
+                remedy(&mut item, "choose a native rule target, disable this rule in the selected mode, or explicitly accept conversion under policy local");
+                details.push(item);
+            }
+        }
+        report["findings"].as_array_mut().unwrap().extend(details);
+    }
     if inv.command.path == "preflight" && !inv.flag("receipt").is_empty() {
         freshness::apply_receipt(&mut report, workspace, inv.flag("receipt"));
     }
@@ -627,7 +643,7 @@ strict={}
             p["mcp"].as_object().is_none_or(|settings| settings.is_empty())
                 && (pure || super::document::table(&p["dependencies"]).next().is_none())
         })
-        && empty_artifact_inputs(workspace);
+        && workspace_artifacts_supported(workspace, options.target);
     let findings = report["findings"].as_array_mut().unwrap();
     let status = match overall_status(findings) {
         "ready" | "ready_with_warnings" if !verified_inputs => {
@@ -679,15 +695,12 @@ fn run_probe(inv: &Invocation, roots: &Roots, options: Options<'_>, report: &Val
     Err(Failure::command(4, "probe observation unknown"))
 }
 
-fn empty_artifact_inputs(workspace: &Path) -> bool {
+fn workspace_artifacts_supported(workspace: &Path, target: &str) -> bool {
     let missing = |path: PathBuf| {
         path.symlink_metadata().is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
     };
-    let home_var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    std::env::var_os(home_var).filter(|home| !home.is_empty()).map(PathBuf::from)
-        .is_some_and(|home| [".claude/skills", ".grok/skills"].into_iter().all(|rel| missing(home.join(rel))))
-        && [".agents", ".claude/skills", ".opencode/skills", ".codex/skills", ".mcp.json"]
-            .into_iter().all(|rel| missing(workspace.join(rel)))
+    [".agents/hooks", ".agents/mcp.json", ".mcp.json"].into_iter().all(|rel| missing(workspace.join(rel)))
+        && (matches!(target, "claude" | "codex") || missing(workspace.join(".agents")))
 }
 
 fn overall_status(findings: &[Value]) -> &'static str {

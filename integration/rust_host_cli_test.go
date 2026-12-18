@@ -576,6 +576,56 @@ func TestRustCLIGoParity(t *testing.T) {
 			compareCacheFailure()
 		})
 	})
+	t.Run("ambient_preflight", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("requires Unix artifact planning")
+		}
+		setParityAgentpackHome(t, root, "ambient-preflight")
+		project := filepath.Join(root, "ambient-workspace")
+		if err := os.MkdirAll(filepath.Join(project, "fixture"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		copyParityFile(t, filepath.Join(fixture, "SKILL.md"), filepath.Join(project, "fixture", "SKILL.md"), 0644)
+		if err := os.WriteFile(filepath.Join(project, "agentpack.toml"), []byte("name = 'ambient'\n[dependencies]\nfixture = { path = './fixture' }\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		fake := filepath.Join(project, "claude")
+		if err := os.WriteFile(fake, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("CLAUDE_CODE_PATH", fake)
+		if got := run(t, goHost, []string{"--workspace", project, "--no-progress", "lock"}); got.code != 0 {
+			t.Fatalf("Go lock: %+v", got)
+		}
+		for _, name := range []string{"fixture", "standalone"} {
+			dir := filepath.Join(os.Getenv("HOME"), ".claude", "skills", name)
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(dir) })
+			copyParityFile(t, filepath.Join(fixture, "SKILL.md"), filepath.Join(dir, "SKILL.md"), 0644)
+		}
+		for policy, status := range map[string]int{"local": 0, "ci": 3} {
+			args := []string{"--workspace", project, "preflight", "--agent", "claude", "--policy", policy, "--json"}
+			inspect := func(binary string) environment.Report {
+				t.Helper()
+				got := run(t, binary, args)
+				var report environment.Report
+				if err := json.Unmarshal([]byte(got.stdout), &report); err != nil || got.code != status {
+					t.Fatalf("%s ambient %s: %+v (%v)", filepath.Base(binary), policy, got, err)
+				}
+				report.Artifacts = slices.DeleteFunc(report.Artifacts, func(item environment.ArtifactRecord) bool { return item.Kind != "skill" })
+				report.Findings = slices.DeleteFunc(report.Findings, func(item environment.Finding) bool {
+					return item.Code != "AMBIENT_ARTIFACT" && item.Code != "CONFIG_SHADOWED"
+				})
+				return report
+			}
+			want, got := inspect(goHost), inspect(rust)
+			if len(want.Artifacts) != 3 || len(want.Findings) != 2 || !reflect.DeepEqual(got.Artifacts, want.Artifacts) || !reflect.DeepEqual(got.Findings, want.Findings) {
+				t.Fatalf("ambient %s differs\nGo: %+v %+v\nRust: %+v %+v", policy, want.Artifacts, want.Findings, got.Artifacts, got.Findings)
+			}
+		}
+	})
 	t.Run("preflight_inputs", func(t *testing.T) {
 		setParityAgentpackHome(t, root, "preflight-home")
 		definition := filepath.Join(root, "preflight")

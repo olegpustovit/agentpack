@@ -5,7 +5,7 @@ use super::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{collections::BTreeSet, path::Path};
 
 pub(crate) fn planned_artifacts(
     pm: &mut Handle,
@@ -38,32 +38,6 @@ fn plan(
 ) -> Result<(Vec<Value>, bool), Error> {
     if target.is_empty() && workspace.join(".agents").exists() {
         return Err(super::unsupported("targetless authored artifact planning"));
-    }
-    if target == "claude" {
-        let user_home =
-            std::env::var_os("HOME").ok_or_else(|| super::rejected("cannot find the user home"))?;
-        for root in [
-            &workspace.join(".claude/skills"),
-            &Path::new(&user_home).join(".claude/skills"),
-        ] {
-            match fs::read_dir(root) {
-                Ok(entries) => {
-                    if entries
-                        .into_iter()
-                        .next()
-                        .transpose()
-                        .map_err(|error| io_error(root, error))?
-                        .is_some()
-                    {
-                        return Err(super::unsupported("ambient Claude skills"));
-                    }
-                }
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(io_error(root, error));
-                }
-                _ => {}
-            }
-        }
     }
     let manifest = super::decode_manifest(pm, manifest, definition)?;
     let lock = super::read_lock(pm, Some(lock))?;
@@ -382,18 +356,6 @@ fn add_skill(
     };
     let winner = if authored { "project" } else { "package" };
     let output = if projected { format!("skills/{name}/SKILL.md") } else { String::new() };
-    if authored
-        && plan.iter().any(|prior| {
-            prior["kind"] == "skill"
-                && prior["name"]
-                    .as_str()
-                    .is_some_and(|prior| prior.eq_ignore_ascii_case(name))
-        })
-    {
-        return Err(super::unsupported(
-            "authored Claude skill shadows a package skill",
-        ));
-    }
     let mut record = json!({
         "id": id, "kind": "skill", "name": name, "module": module, "winner": winner,
         "evidence": "generated", "properties": {"source_digest": digest(contents), "source_kind": "skill"},

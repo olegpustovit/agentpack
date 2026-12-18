@@ -7,8 +7,8 @@ use super::{
 use ap_abi::{ERR_OK, OP_PM_CACHE_VERIFY, OP_PM_DIGEST, OP_PM_PREPARE_PROJECT_TREE};
 use sha2::Digest;
 use std::{
-    collections::BTreeMap,
-    io::{Read, Write},
+    collections::{BTreeMap, BTreeSet},
+    io::{self, Read, Write},
     path::Component,
 };
 
@@ -671,6 +671,25 @@ pub(crate) fn path_package_files(source: &Path) -> Result<Vec<PathBuf>, String> 
 
     files.sort_unstable();
     Ok(files)
+}
+
+pub(crate) fn skill_names(root: &Path, require_marker: bool) -> Result<BTreeSet<String>, String> {
+    let read = || -> io::Result<_> {
+        let entries = match fs::read_dir(root) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+            Err(error) => return Err(error),
+        };
+        let mut names = BTreeSet::new();
+        for entry in entries {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() && (!require_marker || entry.path().join("SKILL.md").is_file()) {
+                names.insert(entry.file_name().to_string_lossy().to_lowercase());
+            }
+        }
+        Ok(names)
+    };
+    read().map_err(|error| format!("open {}: {}", root.display(), io_detail(&error)))
 }
 
 fn install_path(
