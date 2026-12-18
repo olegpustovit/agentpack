@@ -600,7 +600,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `GET /api/library/agentpacks/{id}` | done | `rustlibs/host/src/gateway/projects/library/details.rs#fn agentpack` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | WP12 |
 | `GET /api/library/agentpacks/{id}/conflict` | partial | `rustlibs/host/src/gateway/projects/library/merge.rs#fn conflict` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | WP12 |
 | `GET /api/library/agentpacks/{id}/revisions/{revision}/restore-preview` | partial | `rustlibs/host/src/gateway/projects/library/preview.rs#fn restore_preview` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | WP12 |
-| `GET /api/library/catalog` | done | `rustlibs/host/src/gateway/projects/library/catalog.rs#fn catalog` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity/catalog` | — |
+| `GET /api/library/catalog` | done | `rustlibs/host/src/gateway/projects/library/catalog.rs#fn catalog` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | — |
 | `GET /api/library/drafts` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/library/drafts`; `rustlibs/host/src/gateway/projects/library.rs` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | — |
 | `GET /api/library/packages` | done | `rustlibs/host/src/gateway/projects/library/packages.rs#fn library_packages` | `integration/rust_host_library_bootstrap_test.go#TestRustLibraryBootstrapGoParity`; `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | — |
 | `GET /api/library/replication/peers` | done | `rustlibs/host/src/gateway/replication/mod.rs#fn peers` | `internal/gateway/rust_replication_test.go#TestRustReplicationGoParity` | — |
@@ -691,7 +691,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `POST /api/library/draft-state` | partial | `rustlibs/host/src/gateway/projects/library/draft_review.rs#fn draft_state` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | WP12 |
 | `POST /api/library/drafts` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/library/drafts`; `rustlibs/host/src/gateway/projects/library.rs` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | — |
 | `POST /api/library/drafts/{id}/review` | partial | `rustlibs/host/src/gateway/projects/library/draft_review.rs#fn review` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | WP12 |
-| `POST /api/library/latest` | done | `rustlibs/host/src/gateway/projects/library/catalog.rs#fn latest` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity/catalog` | — |
+| `POST /api/library/latest` | done | `rustlibs/host/src/gateway/projects/library/catalog.rs#fn latest` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | — |
 | `POST /api/library/packages` | done | `rustlibs/host/src/gateway/projects/library/saved.rs#fn save` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity`; `internal/gateway/rust_library_parity_test.go#TestRustLibrarySavedPackageGoParity` | WP12 |
 | `POST /api/library/replication/peers` | done | `rustlibs/host/src/gateway/replication/mod.rs#fn peers` | `internal/gateway/rust_replication_test.go#TestRustReplicationGoParity` | — |
 | `POST /api/library/replication/sync` | done | `rustlibs/host/src/gateway/replication/mod.rs#fn peers` | `internal/gateway/rust_replication_test.go#TestRustReplicationGoParity` | — |
