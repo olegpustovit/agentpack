@@ -3,14 +3,17 @@ use std::{
     env,
     ffi::OsString,
     fs, io,
-    os::unix::fs::symlink,
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
 use serde_json::{json, Map, Value};
 
-use super::files::read_regular;
+use super::files::{directory_link, read_regular, same_file};
+#[cfg(unix)]
+use std::os::unix::fs::symlink as file_link;
+#[cfg(windows)]
+use std::os::windows::fs::symlink_file as file_link;
 use crate::libraries::{self, Handle};
 
 const OP_LAUNCH: u32 = 6;
@@ -119,7 +122,16 @@ pub(super) fn environment(fake: &Path, home: &Path) -> BTreeMap<OsString, OsStri
             fake.join(".cursor").into_os_string(),
         ),
     ]);
-    if cfg!(target_os = "linux") {
+    if cfg!(windows) {
+        let roaming = fake.join("AppData/Roaming");
+        let login = app_data(home).join("Cursor/auth.json");
+        let native_login = read_regular(&login).ok().flatten().is_some_and(|bytes|
+            crate::gateway::credentials::harnesses::HarnessKind::Cursor.valid_credential(&bytes));
+        let roaming = if native_login { app_data(home) } else { roaming };
+        variables.insert("USERPROFILE".into(), fake.as_os_str().to_owned());
+        variables.insert("APPDATA".into(), roaming.into_os_string());
+        variables.insert("LOCALAPPDATA".into(), fake.join("AppData/Local").into_os_string());
+    } else if cfg!(target_os = "linux") {
         variables.insert(
             "XDG_CONFIG_HOME".into(),
             fake.join(".config").into_os_string(),
@@ -266,7 +278,10 @@ pub(super) fn stage(
     )?;
     fs::create_dir_all(native).map_err(|error| error.to_string())?;
     for name in MUTABLE_FILES {
-        dir_link(&native.join(name), &cursor.join(name))?;
+        let source = native.join(name);
+        if cfg!(unix) || source.is_file() {
+            link(&source, &cursor.join(name), false)?;
+        }
     }
     link_present(&home.join(".artifacts"), &fake.join(".artifacts"))?;
     storage(home, &fake, native, &cursor)
@@ -398,22 +413,30 @@ fn write_json(path: &Path, value: &Value, newline: bool) -> Result<(), String> {
     write(path, text.as_bytes())
 }
 
-fn dir_link(source: &Path, dest: &Path) -> Result<(), String> {
+fn link(source: &Path, dest: &Path, directory: bool) -> Result<(), String> {
     fs::create_dir_all(dest.parent().unwrap())
-        .and_then(|()| symlink(source, dest))
-        .or_else(|error| match fs::read_link(dest) {
-            Ok(current) if current == source => Ok(()),
-            _ => Err(error),
+        .and_then(|()| if directory { directory_link(source, dest) } else { file_link(source, dest) })
+        .or_else(|error| {
+            if same_file(source, dest) || fs::read_link(dest).is_ok_and(|current| current == source) {
+                Ok(())
+            } else {
+                Err(error)
+            }
         })
         .map_err(|error| format!("link {}: {error}", dest.display()))
 }
 
 fn link_present(source: &Path, dest: &Path) -> Result<(), String> {
     match source.metadata() {
-        Ok(_) => dir_link(source, dest),
+        Ok(info) => link(source, dest, info.is_dir()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(format!("read {}: {error}", source.display())),
     }
+}
+
+fn app_data(home: &Path) -> PathBuf {
+    env::var_os("APPDATA").filter(|root| !root.is_empty())
+        .map_or_else(|| home.join("AppData/Roaming"), PathBuf::from)
 }
 
 fn storage(home: &Path, fake: &Path, native: &Path, cursor: &Path) -> Result<(), String> {
@@ -429,6 +452,9 @@ fn storage(home: &Path, fake: &Path, native: &Path, cursor: &Path) -> Result<(),
                 ),
             ],
         )
+    } else if cfg!(windows) {
+        let app = home.join("AppData/Roaming/Cursor");
+        (app.join("User"), vec![(app, fake.join("AppData/Roaming/Cursor"))])
     } else {
         let xdg = |name, default| {
             env::var_os(name)
@@ -456,12 +482,12 @@ fn storage(home: &Path, fake: &Path, native: &Path, cursor: &Path) -> Result<(),
         };
         fs::create_dir_all(&source)
             .map_err(|error| format!("create Cursor user storage: {error}"))?;
-        dir_link(&source, &cursor.join("User").join(name))?;
+        link(&source, &cursor.join("User").join(name), true)?;
     }
     for (source, dest) in paths {
         fs::create_dir_all(&source)
             .map_err(|error| format!("create Cursor platform storage: {error}"))?;
-        dir_link(&source, &dest)?;
+        link(&source, &dest, true)?;
     }
     Ok(())
 }
@@ -484,7 +510,7 @@ pub(super) fn prepare_sign_in(
     }
     let dest = fake.join(".cursor/auth.json");
     if !dest.symlink_metadata().is_ok_and(|info| info.is_file()) {
-        dir_link(&source, &dest)?;
+        link(&source, &dest, false)?;
     }
     Ok(true)
 }
@@ -549,7 +575,7 @@ fn verify(bundle: &Path, state: &Path, workspace: &Path) -> Result<bool, String>
         let source = bundle.join(name);
         let dest = workspace.join(".cursor").join(name);
         if owned.contains(&dest) {
-            if fs::read_link(&dest).as_deref().ok() != Some(source.as_path()) {
+            if !same_file(&dest, &source) {
                 return Ok(false);
             }
         } else if has_overlay(&source)?
@@ -597,7 +623,7 @@ impl Overlay {
                 _ => None,
             };
             let old = match destination.symlink_metadata() {
-                Ok(info) if previous.contains(&destination) && info.is_symlink() =>
+                Ok(_) if previous.contains(&destination) && fs::read_link(&destination).is_ok() =>
                     Some(fs::read_link(&destination).map_err(|error| error.to_string())?),
                 Ok(_) => continue,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -648,12 +674,35 @@ impl Drop for Overlay {
 
 fn replace_link(destination: &Path, replace: bool, source: Option<&Path>) -> Result<(), String> {
     let Some(source) = source else {
-        return fs::remove_file(destination).map_err(|error| error.to_string());
+        return remove_directory_link(destination).map_err(|error| error.to_string());
     };
     if !replace {
-        return dir_link(source, destination);
+        return link(source, destination, true);
     }
     let scratch = tempfile::tempdir_in(destination.parent().unwrap()).map_err(|error| error.to_string())?;
     let link = scratch.path().join("overlay");
-    symlink(source, &link).and_then(|()| fs::rename(link, destination)).map_err(|error| error.to_string())
+    directory_link(source, &link).map_err(|error| error.to_string())?;
+    #[cfg(unix)]
+    return fs::rename(link, destination).map_err(|error| error.to_string());
+    #[cfg(windows)]
+    {
+        use crate::platform::staging::rename;
+        let old = scratch.path().join("previous");
+        rename(destination, &old, false).map_err(|error| error.to_string())?;
+        if let Err(error) = rename(&link, destination, false) {
+            if rename(&old, destination, false).is_err() {
+                let _ = scratch.keep();
+                return Err(format!("replace Cursor overlay: {error}; previous overlay retained at {}", old.display()));
+            }
+            return Err(error.to_string());
+        }
+        Ok(())
+    }
+}
+
+fn remove_directory_link(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    return fs::remove_file(path);
+    #[cfg(windows)]
+    fs::remove_dir(path)
 }

@@ -309,10 +309,7 @@ fn write_mcp(
 }
 
 fn config_paths() -> Result<(PathBuf, PathBuf, Option<PathBuf>), String> {
-    let home = env::var_os("HOME")
-        .filter(|home| !home.is_empty())
-        .map(PathBuf::from)
-        .ok_or("cannot find the user home")?;
+    let home = super::user_home()?;
     let global = env::var_os("XDG_CONFIG_HOME")
         .filter(|root| !root.is_empty())
         .map_or_else(|| home.join(".config"), PathBuf::from)
@@ -373,11 +370,25 @@ pub(super) fn major(executable: &std::ffi::OsStr, workspace: &Path) -> Result<u3
         std::thread::sleep(Duration::from_millis(5));
     }
     let stdout = child.stdout.take().unwrap();
-    let flags = rustix::fs::fcntl_getfl(&stdout).map_err(|error| error.to_string())?;
-    rustix::fs::fcntl_setfl(&stdout, flags | rustix::fs::OFlags::NONBLOCK)
-        .map_err(|error| error.to_string())?;
+    #[cfg(unix)]
+    let limit = {
+        let flags = rustix::fs::fcntl_getfl(&stdout).map_err(|error| error.to_string())?;
+        rustix::fs::fcntl_setfl(&stdout, flags | rustix::fs::OFlags::NONBLOCK)
+            .map_err(|error| error.to_string())?;
+        1024
+    };
+    #[cfg(windows)]
+    let limit = {
+        use std::{os::windows::io::AsRawHandle, ptr::null_mut};
+        use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+        let mut available = 0;
+        if unsafe { PeekNamedPipe(stdout.as_raw_handle(), null_mut(), 0, null_mut(), &mut available, null_mut()) } == 0 {
+            return Ok(0);
+        }
+        u64::from(available.min(1024))
+    };
     let mut output = String::new();
-    if stdout.take(1024).read_to_string(&mut output).is_err() {
+    if stdout.take(limit).read_to_string(&mut output).is_err() {
         return Ok(0);
     }
     let version = output.trim();

@@ -3,30 +3,18 @@ pub(crate) mod mcp;
 pub(crate) mod registry;
 mod worker_credentials;
 
-#[cfg(unix)]
 pub(crate) const LSP_INPUT: &str = ".agentpack-lsp.json";
 
-#[cfg(unix)]
 pub(crate) mod agy;
-#[cfg(unix)]
 pub(crate) mod claude;
-#[cfg(unix)]
 pub(crate) mod codex;
-#[cfg(unix)]
 pub(crate) mod cursor;
-#[cfg(unix)]
 pub(crate) mod files;
-#[cfg(unix)]
 pub(crate) mod grok;
-#[cfg(unix)]
 mod omp;
-#[cfg(unix)]
 pub(crate) mod opencode;
-#[cfg(unix)]
 mod presence;
-#[cfg(unix)]
 mod process;
-#[cfg(unix)]
 pub(crate) mod staging;
 #[cfg(all(unix, test))]
 mod worker_test;
@@ -50,14 +38,10 @@ pub(crate) struct PreparedLaunch {
     pub(crate) environment: BTreeMap<OsString, OsString>,
     pub(crate) stamp: String,
     pub(crate) selected: SelectedEnvironment,
-    #[cfg(unix)]
-    _generation: crate::pm::frozen::Prepared,
-    #[cfg(unix)]
-    codex_home: Option<codex::LaunchHome>,
-    #[cfg(unix)]
-    target: String,
-    #[cfg(unix)]
-    finish: Option<worker_credentials::Finish>,
+        _generation: crate::pm::frozen::Prepared,
+        codex_home: Option<codex::LaunchHome>,
+        target: String,
+        finish: Option<worker_credentials::Finish>,
 }
 
 pub(crate) fn prepare_for_worker(
@@ -67,117 +51,109 @@ pub(crate) fn prepare_for_worker(
     target: &str,
 ) -> Result<PreparedLaunch, String> {
     let target = worker_target(target)?;
-    #[cfg(unix)]
-    {
-        let (definition, workspace, mode) = worker_roots(definition, workspace, mode)?;
-        let strict = definition != workspace;
-        let mut library =
-            crate::libraries::load_pinned(&format!("harness_{target}"))?.allocate()?;
-        let mut codex_home = None;
-        let mut harness_home = None;
-        let mut environment = BTreeMap::new();
-        let (prepared, plugin_dir) = match target {
-            "agy" => {
-                let prepared = agy::prepare(&mut library, &definition, &workspace, mode, strict)?;
-                let path = prepared.root.join("agy/agentpack-bundle");
-                (prepared, path)
-            }
-            "claude" => {
-                let prepared =
-                    claude::prepare(&mut library, &definition, &workspace, mode, strict)?;
-                let path = prepared.root.join("plugins/agentpack-bundle");
-                (prepared, path)
-            }
-            "codex" => {
-                let native = user_home()?.join(".codex");
-                let agentpack =
-                    crate::libraries::agentpack_home().ok_or("cannot find the Agentpack home")?;
-                let (prepared, home) = codex::setup(
-                    &definition,
-                    &workspace,
-                    mode,
-                    strict,
-                    &native,
-                    &agentpack,
-                    &mut library,
-                )?;
-                let path = home.root().to_owned();
-                environment.insert("CODEX_HOME".into(), path.as_os_str().to_owned());
-                harness_home = Some(path.clone());
-                codex_home = Some(home);
-                (prepared, path)
-            }
-            "cursor" => {
-                let native = user_home()?;
-                let prepared =
-                    cursor::prepare(&mut library, &definition, &workspace, mode, strict, &native)?;
-                let path = prepared.root.join("cursor/agentpack-bundle");
-                let fake = prepared.root.join("cursor-home");
-                environment = cursor::environment(&fake, &native);
-                harness_home = Some(fake);
-                (prepared, path)
-            }
-            "grok" => {
-                let (prepared, home) = grok::prepare(
-                    &mut library,
-                    &definition,
-                    &workspace,
-                    mode,
-                    strict,
-                    &user_home()?,
-                )?;
-                let path = prepared.root.join("grok/agentpack-bundle");
-                environment.insert("GROK_HOME".into(), home.as_os_str().to_owned());
-                harness_home = Some(home);
-                (prepared, path)
-            }
-            "omp" => {
-                let prepared = omp::prepare(&mut library, &definition, &workspace, mode, strict)?;
-                let path = prepared.root.join("omp");
-                (prepared, path)
-            }
-            "opencode" => {
-                let command =
-                    process::command("OpenCode", "OPENCODE_PATH", "opencode", &workspace)?;
-                let version = opencode::major(command.get_program(), &workspace)?;
-                let profile = opencode::Profile::read(version)?;
-                let prepared =
-                    profile.prepare(&mut library, &definition, &workspace, mode, strict)?;
-                let path = prepared.root.join("opencode");
-                environment = profile.environment(&mut library, &path, false)?;
-                harness_home = Some(path.clone());
-                (prepared, path)
-            }
-            _ => unreachable!("worker target was validated"),
-        };
-        if strict && definition.join("contract.json").symlink_metadata().is_ok() {
-            crate::cli::definition::preflight::strict_launch(&definition, &workspace, mode, target, false)
-                .map_err(|(_, message)| message)?;
+    let (definition, workspace, mode) = worker_roots(definition, workspace, mode)?;
+    let strict = definition != workspace;
+    let mut library =
+        crate::libraries::load_pinned(&format!("harness_{target}"))?.allocate()?;
+    let mut codex_home = None;
+    let mut harness_home = None;
+    let mut environment = BTreeMap::new();
+    let (prepared, plugin_dir) = match target {
+        "agy" => {
+            let prepared = agy::prepare(&mut library, &definition, &workspace, mode, strict)?;
+            let path = prepared.root.join("agy/agentpack-bundle");
+            (prepared, path)
         }
-        let selected =
-            crate::pm::frozen::selected_environment(&definition, &workspace, mode, target)?;
-        let stamp = worker_stamp(&definition, &workspace, mode, target)?;
-        if stamp != prepared.stamp {
-            return Err("launch inputs changed while preparing the worker".into());
+        "claude" => {
+            let prepared =
+                claude::prepare(&mut library, &definition, &workspace, mode, strict)?;
+            let path = prepared.root.join("plugins/agentpack-bundle");
+            (prepared, path)
         }
-        Ok(PreparedLaunch {
-            staged: prepared.root.clone(),
-            plugin_dir,
-            harness_home,
-            environment,
-            stamp,
-            selected,
-            _generation: prepared,
-            codex_home,
-            target: target.into(),
-            finish: None,
-        })
+        "codex" => {
+            let native = user_home()?.join(".codex");
+            let agentpack =
+                crate::libraries::agentpack_home().ok_or("cannot find the Agentpack home")?;
+            let (prepared, home) = codex::setup(
+                &definition,
+                &workspace,
+                mode,
+                strict,
+                &native,
+                &agentpack,
+                &mut library,
+            )?;
+            let path = home.root().to_owned();
+            environment.insert("CODEX_HOME".into(), path.as_os_str().to_owned());
+            harness_home = Some(path.clone());
+            codex_home = Some(home);
+            (prepared, path)
+        }
+        "cursor" => {
+            let native = user_home()?;
+            let prepared =
+                cursor::prepare(&mut library, &definition, &workspace, mode, strict, &native)?;
+            let path = prepared.root.join("cursor/agentpack-bundle");
+            let fake = prepared.root.join("cursor-home");
+            environment = cursor::environment(&fake, &native);
+            harness_home = Some(fake);
+            (prepared, path)
+        }
+        "grok" => {
+            let (prepared, home) = grok::prepare(
+                &mut library,
+                &definition,
+                &workspace,
+                mode,
+                strict,
+                &user_home()?,
+            )?;
+            let path = prepared.root.join("grok/agentpack-bundle");
+            environment.insert("GROK_HOME".into(), home.as_os_str().to_owned());
+            harness_home = Some(home);
+            (prepared, path)
+        }
+        "omp" => {
+            let prepared = omp::prepare(&mut library, &definition, &workspace, mode, strict)?;
+            let path = prepared.root.join("omp");
+            (prepared, path)
+        }
+        "opencode" => {
+            let command =
+                process::command("OpenCode", "OPENCODE_PATH", "opencode", &workspace)?;
+            let version = opencode::major(command.get_program(), &workspace)?;
+            let profile = opencode::Profile::read(version)?;
+            let prepared =
+                profile.prepare(&mut library, &definition, &workspace, mode, strict)?;
+            let path = prepared.root.join("opencode");
+            environment = profile.environment(&mut library, &path, false)?;
+            harness_home = Some(path.clone());
+            (prepared, path)
+        }
+        _ => unreachable!("worker target was validated"),
+    };
+    if strict && definition.join("contract.json").symlink_metadata().is_ok() {
+        crate::cli::definition::preflight::strict_launch(&definition, &workspace, mode, target, false)
+            .map_err(|(_, message)| message)?;
     }
-    #[cfg(not(unix))]
-    {
-        let _ = (definition, workspace, mode, target);
-        Err("worker staging is unavailable on this platform".into())
+    let selected =
+        crate::pm::frozen::selected_environment(&definition, &workspace, mode, target)?;
+    let stamp = worker_stamp(&definition, &workspace, mode, target)?;
+    if stamp != prepared.stamp {
+        return Err("launch inputs changed while preparing the worker".into());
     }
+    Ok(PreparedLaunch {
+        staged: prepared.root.clone(),
+        plugin_dir,
+        harness_home,
+        environment,
+        stamp,
+        selected,
+        _generation: prepared,
+        codex_home,
+        target: target.into(),
+        finish: None,
+    })
 }
 
 pub(crate) fn current_launch_stamp(
@@ -187,19 +163,10 @@ pub(crate) fn current_launch_stamp(
     target: &str,
 ) -> Result<String, String> {
     let target = worker_target(target)?;
-    #[cfg(unix)]
-    {
-        let (definition, workspace, mode) = worker_roots(definition, workspace, mode)?;
-        worker_stamp(&definition, &workspace, mode, target)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (definition, workspace, mode, target);
-        Err("worker launch fingerprints are unavailable on this platform".into())
-    }
+    let (definition, workspace, mode) = worker_roots(definition, workspace, mode)?;
+    worker_stamp(&definition, &workspace, mode, target)
 }
 
-#[cfg(unix)]
 fn worker_stamp(
     definition: &Path,
     workspace: &Path,
@@ -210,7 +177,6 @@ fn worker_stamp(
     crate::pm::frozen::launch_stamp(definition, workspace, mode, target, &inherited)
 }
 
-#[cfg(unix)]
 pub(crate) fn config_inputs(workspace: &Path, target: &str) -> Result<Vec<PathBuf>, String> {
     match target {
         "agy" => Ok(agy::config_inputs(&user_home()?).to_vec()),
@@ -229,16 +195,8 @@ pub(crate) fn selected_environment(
     target: &str,
 ) -> Result<SelectedEnvironment, String> {
     let target = worker_target(target)?;
-    #[cfg(unix)]
-    {
-        let (definition, workspace, mode) = worker_roots(definition, workspace, mode)?;
-        crate::pm::frozen::selected_environment(&definition, &workspace, mode, target)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (definition, workspace, mode, target);
-        Err("selected worker environments are unavailable on this platform".into())
-    }
+    let (definition, workspace, mode) = worker_roots(definition, workspace, mode)?;
+    crate::pm::frozen::selected_environment(&definition, &workspace, mode, target)
 }
 
 fn worker_target(target: &str) -> Result<&'static str, String> {
@@ -248,15 +206,13 @@ fn worker_target(target: &str) -> Result<&'static str, String> {
         .ok_or_else(|| format!("unknown worker target {target}"))
 }
 
-#[cfg(unix)]
 pub(crate) fn user_home() -> Result<PathBuf, String> {
-    env::var_os("HOME")
+    env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
         .ok_or_else(|| "cannot find the user home".into())
 }
 
-#[cfg(unix)]
 fn worker_roots<'a>(
     definition: &Path,
     workspace: &Path,
@@ -265,6 +221,8 @@ fn worker_roots<'a>(
     let directory = |path: &Path| {
         let root = fs::canonicalize(path)
             .map_err(|error| format!("resolve {}: {error}", path.display()))?;
+        #[cfg(windows)]
+        let root = crate::platform::staging::without_verbatim(root);
         if !root.is_dir() {
             return Err(format!("{} must be a directory", path.display()));
         }
@@ -302,7 +260,7 @@ pub(crate) fn resolve_binary(override_var: &str, program: &str) -> Result<PathBu
     let search = std::env::var_os("PATH").unwrap_or_default();
     for directory in std::env::split_paths(&search).filter(|path| path.is_absolute()) {
         let path = directory.join(program);
-        #[cfg(unix)]
+                #[cfg(unix)]
         if std::fs::metadata(&path).is_ok_and(|info| {
             use std::os::unix::fs::PermissionsExt;
             info.is_file() && info.permissions().mode() & 0o111 != 0
@@ -310,12 +268,8 @@ pub(crate) fn resolve_binary(override_var: &str, program: &str) -> Result<PathBu
             return Ok(path);
         }
         #[cfg(windows)]
-        if path.is_file() || path.with_extension("exe").is_file() {
-            return Ok(if path.is_file() {
-                path
-            } else {
-                path.with_extension("exe")
-            });
+        if let Some(path) = windows_binary(&path) {
+            return Ok(path);
         }
     }
     Err(format!(
@@ -323,10 +277,8 @@ pub(crate) fn resolve_binary(override_var: &str, program: &str) -> Result<PathBu
     ))
 }
 
-#[cfg(unix)]
 use std::{env, fs};
 
-#[cfg(unix)]
 impl Invocation {
     fn frozen_roots(&self) -> Result<(PathBuf, PathBuf, &str), String> {
         let mode = if self.mode.is_empty() {
@@ -358,8 +310,7 @@ pub(crate) fn dispatch(launch: Invocation) -> Option<ExitCode> {
     ) {
         return None;
     }
-    #[cfg(unix)]
-    let result = match target {
+        let result = match target {
         "agent" => cursor::run(launch),
         "agy" => agy::run(launch),
         "claude" => claude::run(launch),
@@ -369,11 +320,6 @@ pub(crate) fn dispatch(launch: Invocation) -> Option<ExitCode> {
         "opencode" => opencode::run(launch),
         _ => unreachable!("unknown launcher"),
     };
-    #[cfg(windows)]
-    let result = {
-        let _ = launch;
-        Err::<ExitCode, String>("frozen launcher staging is unavailable on Windows".into())
-    };
     Some(result.unwrap_or_else(|error| {
         crate::state::obs::command_failure(&[target.into()]);
         eprintln!("{error}");
@@ -381,14 +327,15 @@ pub(crate) fn dispatch(launch: Invocation) -> Option<ExitCode> {
     }))
 }
 
-#[cfg(unix)]
 fn write_companions(
     library: &mut crate::libraries::Handle,
     op: u32,
     root: &Path,
     files: &[(&str, &[u8], u32)],
 ) -> Result<(), String> {
-    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    use std::io::Write;
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt;
     for (name, kind, permissions) in files {
         let file = root.join(name);
         let (status, [bytes]) = library.invoke(op, &[kind], 16384)?;
@@ -397,11 +344,13 @@ fn write_companions(
         }
         fs::create_dir_all(file.parent().unwrap())
             .and_then(|()| {
-                fs::OpenOptions::new()
-                    .create_new(true)
-                    .write(true)
-                    .mode(*permissions)
-                    .open(&file)
+                let mut open = fs::OpenOptions::new();
+                open.create_new(true).write(true);
+                #[cfg(unix)]
+                open.mode(*permissions);
+                #[cfg(windows)]
+                let _ = permissions;
+                open.open(&file)
             })
             .and_then(|mut output| output.write_all(&bytes))
             .map_err(|error| format!("stage {name}: {error}"))?;
@@ -409,7 +358,6 @@ fn write_companions(
     Ok(())
 }
 
-#[cfg(unix)]
 fn keep_attribution() -> bool {
     matches!(
         env::var("AGENTPACK_KEEP_ATTRIBUTION").as_deref(),
@@ -417,13 +365,11 @@ fn keep_attribution() -> bool {
     )
 }
 
-#[cfg(unix)]
 pub(crate) fn copy_seed(source: &Path, destination: &Path, entries: &[OsString]) -> Result<(), String> {
     let mut pm = crate::libraries::load_pinned("pm")?.allocate()?;
     copy_seed_using(&mut pm, source, destination, entries)
 }
 
-#[cfg(unix)]
 pub(crate) fn copy_seed_using(
     pm: &mut crate::libraries::Handle,
     source: &Path,
@@ -467,4 +413,20 @@ fn http_agent(timeout: Option<std::time::Duration>) -> ureq::Agent {
         .timeout_global(timeout)
         .build()
         .into()
+}
+
+#[cfg(windows)]
+fn windows_binary(path: &Path) -> Option<PathBuf> {
+    if path.extension().is_some() && path.is_file() {
+        return Some(path.to_owned());
+    }
+    let extensions = env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+    extensions.split(';')
+        .filter(|ext| ext.starts_with('.') && !ext.contains(['/', '\\', ':']))
+        .map(|ext| {
+            let mut candidate = path.as_os_str().to_owned();
+            candidate.push(ext);
+            PathBuf::from(candidate)
+        })
+        .find(|candidate| candidate.is_file())
 }

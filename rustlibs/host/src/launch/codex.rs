@@ -9,14 +9,18 @@ use std::{
     collections::BTreeMap,
     ffi::OsString,
     fs::{self, OpenOptions},
-    os::unix::fs::{symlink, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
+#[cfg(unix)]
+use std::os::unix::fs::{symlink as file_link, OpenOptionsExt};
+#[cfg(windows)]
+use std::os::windows::fs::{symlink_file as file_link, OpenOptionsExt};
+
 use toml_edit::{DocumentMut, Item, Key, Table};
 
-use super::files::{read_regular, write_private};
+use super::files::{different_volume, directory_link, read_regular, same_file, write_private};
 use crate::libraries::{self, Handle};
 use credentials::Credentials;
 use generation::Home;
@@ -102,6 +106,8 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
             .prefix(".codex-login-")
             .tempdir_in(launch_home.home.root.parent().unwrap())
             .map_err(|error| format!("create isolated Codex login: {error}"))?;
+        #[cfg(windows)]
+        crate::platform::private_directory(temp.path())?;
         let config =
             fs::read(launch_home.home.root.join(CONFIG)).map_err(|error| error.to_string())?;
         write_private(&temp.path().join(CONFIG), &config)?;
@@ -321,24 +327,23 @@ fn prepare_home(
     for name in DURABLE_DIRECTORIES {
         let directory = native.join(name);
         fs::create_dir_all(&directory)
-            .and_then(|()| symlink(directory, root.join(name)))
+            .and_then(|()| directory_link(&directory, &root.join(name)))
             .map_err(|error| format!("link Codex {name}: {error}"))?;
     }
     let history = native.join(HISTORY);
-    let file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(&history)
+    let mut open = OpenOptions::new();
+    open.create(true).append(true);
+    #[cfg(unix)]
+    open.mode(0o600).custom_flags(libc::O_NONBLOCK);
+    let file = open.open(&history)
         .map_err(|error| format!("open Codex history: {error}"))?;
     if !file.metadata().is_ok_and(|info| info.is_file()) {
         return Err("Codex history must be a regular file".into());
     }
     match fs::hard_link(&history, root.join(HISTORY)) {
         Ok(()) => (),
-        Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
-            symlink(history, root.join(HISTORY))
+        Err(error) if different_volume(&error) => {
+            file_link(history, root.join(HISTORY))
                 .map_err(|error| format!("link Codex history: {error}"))?
         }
         Err(error) => return Err(format!("link Codex history: {error}")),
@@ -455,14 +460,17 @@ fn stage_config(
     }
     config.as_table_mut().sort_values();
     let text = config.to_string();
-    let mut file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .mode(0o644)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-        .open(&file)
+    let mut open = OpenOptions::new();
+    open.create(true).write(true);
+    #[cfg(unix)]
+    open.truncate(true).mode(0o644).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    #[cfg(windows)]
+    open.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    let mut file = open.open(&file)
         .map_err(|error| format!("open staged Codex config: {error}"))?;
+    #[cfg(windows)]
+    crate::platform::staging::check_regular(&file, false).and_then(|()| file.set_len(0))
+        .map_err(|error| format!("update staged Codex config: {error}"))?;
     std::io::Write::write_all(&mut file, text.as_bytes())
         .map_err(|error| format!("write staged Codex config: {error}"))
 }
@@ -591,11 +599,4 @@ fn verify_history(root: &Path, native: &Path) -> bool {
             .join(CONFIG)
             .symlink_metadata()
             .is_ok_and(|info| info.is_file())
-}
-
-fn same_file(left: &Path, right: &Path) -> bool {
-    left.metadata()
-        .ok()
-        .zip(right.metadata().ok())
-        .is_some_and(|(left, right)| (left.dev(), left.ino()) == (right.dev(), right.ino()))
 }
