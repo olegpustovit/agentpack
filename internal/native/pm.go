@@ -459,53 +459,55 @@ func StageFiles(root string) ([]string, bool) {
 
 // StageSnapshot returns the Go metadata fingerprint and regular-file listing
 // from one walk. A nil listing leaves link discovery to the staging planner.
-func StageSnapshot(root string) (digest string, files []string, attempted bool) {
-	pm := enabledPM()
-	if pm == nil || pm.info.caps&(1<<(pmOpStageSnapshot-1)) == 0 {
-		return "", nil, false
+func StageSnapshot(root string) (string, []string, error) {
+	pm := processPM()
+	if pm == nil || pm.info.minor < pmStageMetadataABI {
+		return "", nil, fmt.Errorf("snapshot package tree %s: libap_pm ABI 1.29 or newer is required", root)
 	}
-	inputs := [][]byte{[]byte(root)}
-	if pm.info.minor >= pmStageMetadataABI {
-		inputs = append(inputs, []byte("metadata"))
+	records, ok := pm.list(pmOpStageSnapshot, []byte(root), []byte("metadata"))
+	if !ok {
+		// Package consumers may use a link to the current cache directory.
+		if resolved, err := filepath.EvalSymlinks(root); err == nil && resolved != root {
+			records, ok = pm.list(pmOpStageSnapshot, []byte(resolved), []byte("metadata"))
+		}
 	}
-	records, ok := pm.list(pmOpStageSnapshot, inputs...)
 	if !ok || len(records) == 0 || len(records[0]) != 64 {
-		return "", nil, true
+		return "", nil, fmt.Errorf("snapshot package tree %s: invalid PM snapshot", root)
 	}
 	if len(records) == 1 {
-		return records[0], nil, true
+		return records[0], nil, nil
 	}
 	for _, file := range records[1:] {
 		local := filepath.FromSlash(file)
 		if !filepath.IsLocal(local) || filepath.ToSlash(filepath.Clean(local)) != file {
-			return "", nil, true
+			return "", nil, fmt.Errorf("snapshot package tree %s: invalid PM path %q", root, file)
 		}
 	}
-	return records[0], records[1:], true
+	return records[0], records[1:], nil
 }
 
 // ClassifyStageFiles plans source handling before Go opens or renders the files.
-func ClassifyStageFiles(paths iter.Seq[string], bareSkill string) ([]StageFileClass, bool) {
-	pm := enabledPM()
-	if pm == nil {
-		return nil, false
+func ClassifyStageFiles(paths iter.Seq[string], bareSkill string) ([]StageFileClass, error) {
+	pm := processPM()
+	if pm == nil || pm.info.minor < pmStageMetadataABI {
+		return nil, fmt.Errorf("classify staging paths: libap_pm ABI 1.29 or newer is required")
 	}
 	var input strings.Builder
 	count := 0
 	for path := range paths {
 		if path == "" || strings.ContainsRune(path, 0) || filepath.ToSlash(filepath.Clean(filepath.FromSlash(path))) != path {
-			return nil, false
+			return nil, fmt.Errorf("classify staging paths: invalid path %q", path)
 		}
 		input.WriteString(path)
 		input.WriteByte(0)
 		count++
 	}
 	if count == 0 {
-		return nil, false
+		return nil, nil
 	}
 	output, ok := pm.list(pmOpStageClassify, []byte(input.String()), []byte(bareSkill))
 	if !ok || len(output) != count {
-		return nil, false
+		return nil, fmt.Errorf("classify staging paths: invalid libap_pm classification")
 	}
 	classes := make([]StageFileClass, count)
 	for i, record := range output {
@@ -516,10 +518,10 @@ func ClassifyStageFiles(paths iter.Seq[string], bareSkill string) ([]StageFileCl
 		case strings.HasPrefix(record, "sskills/"):
 			classes[i].SupportPath = record[1:]
 		default:
-			return nil, false
+			return nil, fmt.Errorf("classify staging paths: invalid libap_pm classification")
 		}
 	}
-	return classes, true
+	return classes, nil
 }
 
 // StageOverlay returns the disable and shadow decisions in input order.
@@ -719,19 +721,27 @@ func validPMDigest(digest string) bool {
 }
 
 func findPM() *pmLibrary {
+	var pm *pmLibrary
+	tryCurrent := func(path string) bool {
+		loaded, err := loadPM(path)
+		if err != nil {
+			return false
+		}
+		if loaded.info.minor < pmStageMetadataABI {
+			loaded.unload()
+			return false
+		}
+		pm = loaded
+		return true
+	}
 	if override := os.Getenv("AGENTPACK_LIB_PM"); override != "" {
 		path, err := filepath.Abs(override)
-		if err != nil {
-			return nil
+		if err == nil {
+			tryCurrent(path)
 		}
-		pm, _ := loadPM(path)
 		return pm
 	}
-	var pm *pmLibrary
-	FindInstalledLibrary("pm", pmABIMajor, func(path string) bool {
-		pm, _ = loadPM(path)
-		return pm != nil
-	})
+	FindInstalledLibrary("pm", pmABIMajor, tryCurrent)
 	return pm
 }
 
@@ -741,16 +751,10 @@ func loadPM(path string) (*pmLibrary, error) {
 		return nil, err
 	}
 	pm := &pmLibrary{unload: unload}
-	prefix := "ap_pm_"
-	abiSymbol, err := lookup(prefix + "abi")
+	abiSymbol, err := lookup("ap_pm_abi")
 	if err != nil {
-		// The Rust workspace exports the library name as its symbol prefix.
-		prefix = "libap_pm_"
-		abiSymbol, err = lookup(prefix + "abi")
-		if err != nil {
-			unload()
-			return nil, err
-		}
+		unload()
+		return nil, err
 	}
 	var abi func(*abiInfo) int32
 	purego.RegisterFunc(&abi, abiSymbol)
@@ -765,7 +769,7 @@ func loadPM(path string) (*pmLibrary, error) {
 	}{
 		{"open", &pm.open}, {"call", &pm.call}, {"free", &pm.free}, {"close", &pm.close},
 	} {
-		addr, err := lookup(prefix + symbol.name)
+		addr, err := lookup("ap_pm_" + symbol.name)
 		if err != nil {
 			unload()
 			return nil, err

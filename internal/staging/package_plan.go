@@ -59,15 +59,11 @@ type PlannedPackageFile struct {
 // rendering, and returns the files that staging would publish. Plugin support
 // files are included when plugin is true.
 func PlanPackageTree(sourceRoot, module, bareSkillName string, effective mode.Effective, roots []HarnessRoot, plugin bool) (PackageTreePlan, error) {
-	digest, listing, attempted := native.StageSnapshot(sourceRoot)
-	if digest == "" {
-		var err error
-		digest, _, err = paths.TreeMetadata(sourceRoot)
-		if err != nil {
-			return PackageTreePlan{}, err
-		}
+	digest, listing, err := native.StageSnapshot(sourceRoot)
+	if err != nil {
+		return PackageTreePlan{}, err
 	}
-	files, err := packageFiles(sourceRoot, module, plugin, listing, !attempted)
+	files, err := packageFiles(sourceRoot, module, plugin, listing, false)
 	if err != nil {
 		return PackageTreePlan{}, err
 	}
@@ -86,27 +82,22 @@ func PlanPackageTree(sourceRoot, module, bareSkillName string, effective mode.Ef
 	}
 	parsed := make([]parsedFile, 0)
 	skillSources := make(map[string]string)
-	classes, classified := native.ClassifyStageFiles(func(yield func(string) bool) {
+	classes, err := native.ClassifyStageFiles(func(yield func(string) bool) {
 		for _, file := range files {
 			if !yield(file.Virtual) {
 				return
 			}
 		}
 	}, bareSkillName)
+	if err != nil {
+		return PackageTreePlan{}, err
+	}
 	for i, file := range files {
 		allowed, err := effective.AllowsPackagePath(module, file.Real)
 		if err != nil {
 			return PackageTreePlan{}, err
 		}
-		var class native.StageFileClass
-		if classified {
-			class = classes[i]
-		} else if destination, ok := artifacts.StagedSkillSupportPath(file.Virtual, bareSkillName); ok {
-			class.SupportPath = destination
-		} else {
-			extension := strings.ToLower(filepath.Ext(file.Virtual))
-			class.Markdown = extension == ".md" || extension == ".mdc"
-		}
+		class := classes[i]
 		if destination := class.SupportPath; destination != "" {
 			if allowed {
 				data, err := packageFileContents(file.Path, contents)
@@ -334,7 +325,7 @@ func packageFileContents(path string, contents map[string][]byte) ([]byte, error
 
 // Validate also detects newly added files and changed package manifests or links.
 func (plan PackageTreePlan) Validate() error {
-	actual, _, err := paths.TreeMetadata(plan.SourceRoot)
+	actual, _, err := native.StageSnapshot(plan.SourceRoot)
 	if err != nil {
 		return fmt.Errorf("package input changed after planning: %s: %w", plan.SourceRoot, err)
 	}

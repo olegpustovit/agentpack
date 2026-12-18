@@ -298,6 +298,37 @@ passed. PM's clean and warm medians were 1.586 s and 0.142 s. The Linux ARM64
 host startup budgets also passed in the
 [Colima measurements](startup-performance.md#phase-7-linux-arm64-reference-2026-12-18).
 
+### PM 0.1.7 staging qualification on December 18, 2026
+
+`lib/pm/v0.1.7` published from `54fa51d8` in
+[run 50298801026](https://github.com/olegpustovit/agentpack/actions/runs/50298801026),
+following [preflight 50297981449](https://github.com/olegpustovit/agentpack/actions/runs/50297981449).
+The five release targets passed the Rust suite and zero-allocation warm gates.
+Linux amd64 and Windows amd64 passed release source parity, including the
+staged manifest, stage seed and staging snapshot fixtures. Both Darwin
+libraries passed strict signature verification. The Windows DLL reported
+ABI 1.29 and capabilities `0x77fefffff` with SHA-256
+`2f7bde2673a9b53efd6883e928c7745667bc37f7482b960df9d1e1cf3f4b2b0d`.
+
+The local macOS arm64 product from `54eac8cc` had SHA-256
+`16341e2847ac3f59d1118a19531f3d2ac4db1b504aff88421586504b2e19a09d`. It installed and
+discovered the exact published pin in a scratch home. The installed library
+reported ABI 1.29 and capabilities `0x47fdfffff` with SHA-256
+`8a04c1dcc137ec3a1a976019037458f26a566c307a7b6904d9a194c2611e5ea4`. The installed-pin discovery,
+product sync and integrity checks, stage snapshot, full and metadata-only
+manifests, configuration seed, and remaining source parity all passed in
+`scripts/qualify-product-native.sh`. The binary, pin, and dylib hashes matched
+at the start and end. The packaged smoke verified the release checksums for
+all five target assets during staging and loaded the Darwin arm64 asset.
+
+The macOS build budget run passed for all eleven crates. PM measured 2.855 s
+clean and 0.151 s warm. Its local release tests and the Windows GNU cross-check
+also passed. The product pin now selects PM 0.1.7. Package planning and its
+freshness check use the native snapshot and classifier. The Go adapter
+requires ABI 1.29 and resolves the published `ap_pm_` symbol prefix.
+The Go build, `go vet ./...`, affected package and harness suites, fresh
+PM ABI test, and installed-product regression passed after that cutover.
+
 ### macOS arm64 installed-product evidence
 
 The product executable from `77d440c60dbd5d13c9fe6da9d8d150ac0089c4f1`
@@ -411,4 +442,4 @@ bootstrap and transaction checks passed. The ACP deferred-row regression passed
 ## Remaining cutover gates
 
 - Phase 5 supports host-only product tags through a committed UI and source-map pin. Tagged staging and publication use the same verified UI, and both Darwin archives supply the resources before the universal app is signed. Complete the hosted snapshot matrix and qualify the signed external-only snapshot and native installers before adding the first production pin.
-- Phase 7's local Go product evidence covers the installed-pin path and the fallback removals above. PM still uses Go for inputs and platforms the released ABI declines, including Windows staged manifests and stage seeds and staging snapshots outside Linux. Keep those paths until a released library covers the same inputs.
+- PM 0.1.7 covers Windows stage seeds and staged manifests, plus staging snapshots on macOS and Windows. The seed and manifest fallback remains for inputs the Rust walks still decline, including deeply nested authored staging paths. The Go host also still covers project TOML outside the native writer subset, archive and marketplace inputs that the PM ABI declines, and preflight's independent pin checks.

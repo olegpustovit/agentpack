@@ -56,11 +56,15 @@ func ResolveEdge(byte, string, string) (ResolveEdgeAction, bool) { return 0, fal
 
 func ArchiveEntry(byte, string, string) (ArchiveAction, bool) { return 0, false }
 
-func ClassifyStageFiles(iter.Seq[string], string) ([]StageFileClass, bool) { return nil, false }
+func ClassifyStageFiles(iter.Seq[string], string) ([]StageFileClass, error) {
+	return nil, errors.New("libap_pm unavailable")
+}
 
 func StageOverlay(int, iter.Seq[StagePackage], []string) ([]byte, bool) { return nil, false }
 
-func StageSnapshot(string) (string, []string, bool) { return "", nil, false }
+func StageSnapshot(string) (string, []string, error) {
+	return "", nil, errors.New("libap_pm unavailable")
+}
 
 func GitRemoteRef(string, string) (string, bool) { return "", false }
 

@@ -275,13 +275,6 @@ content_hash = "` + emptyTree + `"
 		if allowed, checked := ArchiveLink("", "/README.md"); allowed || !checked {
 			t.Fatalf("ArchiveLink for an absolute target = %t, %t", allowed, checked)
 		}
-
-		paths := slices.Values([]string{".claude/skills/demo/SKILL.md", "skills/demo/a.md", "ignore.txt"})
-		want := []StageFileClass{{Markdown: true}, {SupportPath: "skills/demo/a.md"}, {}}
-		if classes, ok := ClassifyStageFiles(paths, ""); !ok || !slices.Equal(classes, want) {
-			t.Fatalf("ClassifyStageFiles = %+v, %t; want %+v", classes, ok, want)
-		}
-
 		if files, ok := StageFiles(root); !ok || len(files) != 1 || files[0] != "file" {
 			t.Fatalf("StageFiles = %q, %t; want [file], true", files, ok)
 		}
@@ -397,6 +390,12 @@ func TestNativeStageSnapshotParity(t *testing.T) {
 }
 
 func checkStageSnapshot(t *testing.T) {
+	inputs := slices.Values([]string{".claude/skills/demo/SKILL.md", "skills/demo/a.md", "ignore.txt"})
+	wantClasses := []StageFileClass{{Markdown: true}, {SupportPath: "skills/demo/a.md"}, {}}
+	if classes, err := ClassifyStageFiles(inputs, ""); err != nil || !slices.Equal(classes, wantClasses) {
+		t.Fatalf("ClassifyStageFiles = %+v, %v; want %+v", classes, err, wantClasses)
+	}
+
 	tree := t.TempDir()
 	if err := os.Mkdir(filepath.Join(tree, "a"), 0o755); err != nil {
 		t.Fatal(err)
@@ -418,9 +417,9 @@ func checkStageSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	digest, files, ok := StageSnapshot(tree)
-	if !ok || digest != want || !slices.Equal(files, []string{"a-file", "a/nested"}) {
-		t.Fatalf("snapshot = %q, %q, %t; want digest %q and both paths", digest, files, ok, want)
+	digest, files, err := StageSnapshot(tree)
+	if err != nil || digest != want || !slices.Equal(files, []string{"a-file", "a/nested"}) {
+		t.Fatalf("snapshot = %q, %q, %v; want digest %q and both paths", digest, files, err, want)
 	}
 	if err := os.Symlink(filepath.Join(tree, "a", "nested"), filepath.Join(tree, "link")); err != nil {
 		if runtime.GOOS == "windows" {
@@ -433,8 +432,8 @@ func checkStageSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if digest, files, ok := StageSnapshot(tree); !ok || digest != want || files != nil {
-		t.Fatalf("linked snapshot = %q, %q, %t; want digest %q and no regular listing", digest, files, ok, want)
+	if digest, files, err := StageSnapshot(tree); err != nil || digest != want || files != nil {
+		t.Fatalf("linked snapshot = %q, %q, %v; want digest %q and no regular listing", digest, files, err, want)
 	}
 }
 
@@ -540,9 +539,6 @@ func checkOptionalPMFallback(t *testing.T, root string) {
 	if _, ok := ResolveWave("a\x00"); ok {
 		t.Fatal("ResolveWave succeeded without falling back")
 	}
-	if _, ok := ClassifyStageFiles(slices.Values([]string{"SKILL.md"}), "demo"); ok {
-		t.Fatal("ClassifyStageFiles succeeded without falling back")
-	}
 	if _, ok := ResolveEdge(ResolveWasResolved, "new", "old"); ok {
 		t.Fatal("ResolveEdge succeeded without falling back")
 	}
@@ -554,9 +550,6 @@ func checkOptionalPMFallback(t *testing.T, root string) {
 	}
 	if _, checked := ArchiveLink("scripts", "../README.md"); checked {
 		t.Fatal("ArchiveLink succeeded without falling back")
-	}
-	if digest, _, _ := StageSnapshot(root); digest != "" {
-		t.Fatal("StageSnapshot succeeded without falling back")
 	}
 	if _, ok := StageFiles(root); ok {
 		t.Fatal("StageFiles succeeded without falling back")
