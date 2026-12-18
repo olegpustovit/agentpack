@@ -1050,16 +1050,59 @@ mod tests {
         assert!(advertise_listing(b"invalid").is_err());
     }
 }
-pub(super) fn version_requirements(spec: &str) -> Result<Vec<semver::VersionReq>, String> {
+pub(super) struct VersionClause {
+    required: semver::VersionReq,
+    excluded: Vec<semver::VersionReq>,
+}
+
+impl VersionClause {
+    fn matches(&self, version: &semver::Version) -> bool {
+        self.required.matches(version) && !self.excluded.iter().any(|req| req.matches(version))
+    }
+}
+
+pub(super) fn version_requirements(spec: &str) -> Result<Vec<VersionClause>, String> {
+    use std::sync::LazyLock;
+    static RANGE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"([^,\s]+)\s+-\s+([^,\s]+)").unwrap()
+    });
+    static COMPARATOR: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(!=|>=|<=|~>|[=<>~^])?\s*v?([0-9xX*][^,\s]*)").unwrap()
+    });
     let spec = spec.trim();
     if spec.is_empty() || spec.starts_with('v') {
         return Err(format!("semver: invalid semantic version requirement {spec:?}"));
     }
     spec.split("||").map(|part| {
-        let part = part.trim();
-        semver::VersionReq::parse(part).or_else(|_| {
-            semver::VersionReq::parse(&part.split_whitespace().collect::<Vec<_>>().join(", "))
-        }).map_err(|_| "semver: improper constraint".to_owned())
+        let part = RANGE.replace_all(part.trim(), ">=${1}, <=${2}");
+        let invalid = || "semver: improper constraint".to_owned();
+        let allowed_separator = |gap: &str| gap.bytes().all(|b| b.is_ascii_whitespace() || b == b',');
+        let mut required = Vec::new();
+        let mut excluded = Vec::new();
+        let mut end = 0;
+        for comparator in COMPARATOR.captures_iter(&part) {
+            let matched = comparator.get(0).unwrap();
+            if !allowed_separator(&part[end..matched.start()]) {
+                return Err(invalid());
+            }
+            end = matched.end();
+            let version = &comparator[2];
+            match comparator.get(1).map(|op| op.as_str()) {
+                Some("!=") => excluded.push(semver::VersionReq::parse(&format!("={version}")).map_err(|_| invalid())?),
+                Some("~>") => required.push(format!("~{version}")),
+                Some(op) => required.push(format!("{op}{version}")),
+                None => required.push(version.to_owned()),
+            }
+        }
+        if end == 0 || !allowed_separator(&part[end..]) {
+            return Err(invalid());
+        }
+        let required = if required.is_empty() {
+            semver::VersionReq::STAR
+        } else {
+            semver::VersionReq::parse(&required.join(", ")).map_err(|_| invalid())?
+        };
+        Ok(VersionClause { required, excluded })
     }).collect()
 }
 

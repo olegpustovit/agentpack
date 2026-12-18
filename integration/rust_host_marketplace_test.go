@@ -301,7 +301,8 @@ func testRustMarketplaceAddAll(t *testing.T, root string, run func(*testing.T, [
 			}
 			setParityAgentpackHome(t, root, "resolve-graph-home-"+host)
 			for i, fixture := range []struct{ deps, commit string }{
-				{"'github.com/acme/market/one' = { version = '^1.0.0' }\n", good},
+				{"'github.com/acme/market/one' = { version = '>= 1.0.0 < 2.0.0' }\n", good},
+				{"'github.com/acme/market/one' = { version = '1.0.0 - 2.0.0, != 2.0.0' }\n", good},
 				{"'github.com/acme/market/one' = { tag = 'v2.0.0' }\n", bad},
 				{"'github.com/acme/market/one' = { version = '^1.0.0' }\n'github.com/acme/parent' = { commit = '" + good + "' }\n", bad},
 			} {
