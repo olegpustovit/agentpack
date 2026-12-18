@@ -465,7 +465,7 @@ fn render_packages(
         for (hooks, path, _) in hooks {
             hooks.write(&path)?;
         }
-        if matches!(target, Some("claude" | "codex" | "opencode")) || matches!(output, Output::ModeOverlay(..)) {
+        if matches!(target, Some("claude" | "codex" | "opencode" | "grok" | "omp")) || matches!(output, Output::ModeOverlay(..)) {
             guidance.authored(pm, workspace, effective)?;
         }
         match output {
@@ -476,12 +476,16 @@ fn render_packages(
                     let source = authored::guidance_path(workspace, target, effective);
                     guidance.write_markdown(&stage.join(MODE_ARTIFACTS).join(target), source.as_deref())?;
                 }
+                for target in ["grok", "omp"] {
+                    guidance.write_input(&stage.join(MODE_ARTIFACTS).join(target))?;
+                }
             }
             Output::CodexLaunch(..) => {
                 let source = authored::guidance_path(workspace, "codex", effective);
                 guidance.write_markdown(&stage, source.as_deref())?;
             }
             Output::LaunchOverlay(_, "opencode") => guidance.write_markdown(&stage, None)?,
+            Output::LaunchOverlay(_, "grok" | "omp") => guidance.write_input(&stage)?,
             _ => (),
         }
         match output {

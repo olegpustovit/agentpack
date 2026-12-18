@@ -162,6 +162,12 @@ pub(super) fn stage(
     )?;
     let staged = Home::reserve(home_path(bundle, state, component))?;
     setup(library, native, &staged.root, bundle)?;
+    if let Some(guidance) = super::staging::take_guidance(bundle)? {
+        let output = staged.root.join("AGENTS.md");
+        let existing = read_regular(&output)?.unwrap_or_default();
+        let base = std::str::from_utf8(&existing).map_err(|_| "invalid Grok guidance")?;
+        super::staging::write_guidance(&output, base, &guidance)?;
+    }
     if let Some(mcp) = mcp {
         write_mcp(library, &staged.root, bundle, mcp)?;
     }

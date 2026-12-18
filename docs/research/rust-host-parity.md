@@ -189,7 +189,9 @@ fixture checks the authored rule’s output path, digests and mode selection. Co
 OpenCode materialize the same ordered guidance in `AGENTS.md`. The full-mode fixture
 compares both files byte for byte with Go. Authored `CLAUDE.md` and `AGENTS.md`
 retain their checkout inodes when linked as-is. Both hosts write a separate Codex
-file when adding generated guidance, preserving the authored source.
+file when adding generated guidance, preserving the authored source. Grok and OMP
+receive the same rule guidance in their native locations. The mode fixture compares
+the complete guidance files with attribution enabled and disabled.
 Package language servers merge default files, declared paths,
 and inline settings from verified package snapshots. The mode fixture compares the
 Claude, OMP and Grok files byte for byte after normalizing generation paths, and checks

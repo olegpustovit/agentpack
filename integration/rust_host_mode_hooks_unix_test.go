@@ -30,7 +30,7 @@ func testRustFullModeHooksGoParity(t *testing.T) {
 func testRustFullModeHooksProfile(t *testing.T, nativeOpenCode bool) {
 	isolateRustLaunchFixture(t)
 	if nativeOpenCode {
-		t.Setenv("AGENTPACK_KEEP_ATTRIBUTION", "YeS")
+		t.Setenv("AGENTPACK_KEEP_ATTRIBUTION", "yes")
 	}
 	host := rustHost(t)
 	pm := os.Getenv("AGENTPACK_RUST_PM")
@@ -298,6 +298,24 @@ func testRustFullModeHooksProfile(t *testing.T, nativeOpenCode bool) {
 						t.Fatalf("%s changed or lost the authored Codex guide: %v: %s", engine, err, original)
 					}
 				}
+			}
+			if target == "omp" || target == "grok" {
+				guide := filepath.Join(root, "rules", "agentpack-guidance.md")
+				if target == "grok" {
+					home, err := grok.StagingHome(project, "review")
+					if err != nil {
+						t.Fatal(err)
+					}
+					guide = filepath.Join(home, "AGENTS.md")
+				}
+				data, err := os.ReadFile(guide)
+				if err != nil || !bytes.Contains(data, []byte("Use the fixture guidance.")) || !bytes.Contains(data, []byte("Use the workspace guidance.")) {
+					t.Fatalf("%s %s guidance: %v: %s", engine, target, err, data)
+				}
+				if bytes.Contains(data, []byte("# Attribution policy")) == nativeOpenCode {
+					t.Fatalf("%s %s attribution policy: %s", engine, target, data)
+				}
+				projected[target+":guidance"] = string(data)
 			}
 			if target == "claude" {
 				original, readErr := os.Stat(filepath.Join(project, ".agents", "CLAUDE.md"))

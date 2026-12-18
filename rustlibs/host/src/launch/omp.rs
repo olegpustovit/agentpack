@@ -144,14 +144,35 @@ pub(super) fn write_mcp(library: &mut Handle, root: &Path, mcp: &Value) -> Resul
 }
 
 pub(super) fn write_companions(library: &mut Handle, root: &Path) -> Result<(), String> {
-    let mut files = vec![
+    let files = [
         (".claude-plugin/plugin.json", b"manifest".as_slice(), 0o644),
         (".omp-plugin/plugin.json", b"manifest".as_slice(), 0o644),
     ];
-    if !super::keep_attribution() {
-        files.push(("rules/agentpack-guidance.md", b"attribution", 0o644));
+    super::write_companions(library, OP_STAGE_COMPANION, root, &files)?;
+    let guidance = super::staging::take_guidance(root)?;
+    let keep_attribution = super::keep_attribution();
+    let Some(mut guidance) = guidance else {
+        return if keep_attribution {
+            Ok(())
+        } else {
+            super::write_companions(library, OP_STAGE_COMPANION, root, &[
+                ("rules/agentpack-guidance.md", b"attribution", 0o644),
+            ])
+        };
+    };
+    if !keep_attribution {
+        let (status, [data]) = library.invoke(OP_STAGE_COMPANION, &[b"attribution"], 16 << 10)?;
+        let (_, attribution, _) = std::str::from_utf8(&data).ok()
+            .filter(|_| status == ap_abi::ERR_OK)
+            .and_then(super::staging::guidance_parts)
+            .ok_or("invalid OMP attribution guide")?;
+        guidance = format!("{}\n\n{guidance}", attribution.trim());
     }
-    super::write_companions(library, OP_STAGE_COMPANION, root, &files)
+    let output = root.join("rules/agentpack-guidance.md");
+    let existing = super::files::read_regular(&output)?;
+    let existing = existing.as_deref().unwrap_or(b"---\nalwaysApply: true\n---\n");
+    let base = std::str::from_utf8(existing).map_err(|_| "invalid OMP guidance")?;
+    super::staging::write_guidance(&output, base, &guidance)
 }
 
 pub(super) fn config_inputs(workspace: &Path) -> Result<Vec<PathBuf>, String> {

@@ -69,8 +69,6 @@ impl Guidance {
         if self.sections.is_empty() {
             return Ok(());
         }
-        const BEGIN: &str = "<!-- agentpack:guidance:begin -->";
-        const END: &str = "<!-- agentpack:guidance:end -->";
         let existing = source
             .map(super::super::document)
             .transpose()?
@@ -78,23 +76,19 @@ impl Guidance {
             .unwrap_or_default();
         let existing = std::str::from_utf8(&existing)
             .map_err(|_| unsupported("authored guidance encoding"))?;
-        let mut base = if let Some((before, after)) = existing
-            .split_once(BEGIN)
-            .and_then(|(before, rest)| rest.split_once(END).map(|(_, after)| (before, after)))
-        {
-            before.trim_end_matches('\n').to_owned() + after.trim_start_matches('\n')
-        } else {
-            existing.to_owned()
-        };
-        base.truncate(base.trim_end_matches('\n').len());
-        if base.is_empty() {
-            base.push_str("# AGENTS.md");
-        }
         fs::create_dir_all(root).map_err(|error| io_error(root, error))?;
         write_rendered(
             &root.join("AGENTS.md"),
-            format!("{base}\n\n{BEGIN}\n{}\n{END}\n", self.text().trim()),
+            crate::launch::staging::render_guidance(existing, &self.text()),
         )
+    }
+
+    pub(in crate::pm::frozen::unix) fn write_input(&self, root: &Path) -> Result<(), Error> {
+        if self.sections.is_empty() {
+            return Ok(());
+        }
+        fs::create_dir_all(root).map_err(|error| io_error(root, error))?;
+        write_rendered(&root.join(crate::launch::staging::GUIDANCE_INPUT), self.text())
     }
 
     pub(in crate::pm::frozen::unix) fn write_claude(
