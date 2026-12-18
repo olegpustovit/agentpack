@@ -416,7 +416,7 @@ impl PublicationFs for Disk {
         let temporary = tempfile::NamedTempFile::new_in(parent);
         #[cfg(windows)]
         let temporary = if self.0 == 0o600 {
-            fsops::private_temp(parent)
+            crate::platform::staging::private_temp(parent)
         } else {
             tempfile::NamedTempFile::new_in(parent)
         };

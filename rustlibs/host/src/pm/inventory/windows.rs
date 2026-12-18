@@ -201,9 +201,7 @@ pub(super) fn inventory(action: &OsStr, generation: &Path) -> Result<(), Failure
     let path = generation.join(RECORD);
     let data = snapshot(&generation, &root)?;
     parse(&path, &data, true)?;
-    let mut temporary =
-        tempfile::NamedTempFile::new_in(&generation).map_err(|error| failure(&path, error))?;
-    platform::private_file(temporary.path(), false).map_err(|error| failure(&path, error))?;
+    let mut temporary = staging::private_temp(&generation).map_err(|error| failure(&path, error))?;
     temporary
         .write_all(&data)
         .and_then(|()| temporary.as_file().sync_all())

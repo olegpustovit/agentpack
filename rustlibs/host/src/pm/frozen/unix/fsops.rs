@@ -139,12 +139,6 @@ pub(super) fn create_file(path: &Path, mode: u32, exclusive: bool) -> io::Result
     options.open(path)
 }
 
-#[cfg(windows)]
-pub(super) fn private_temp(directory: &Path) -> io::Result<tempfile::NamedTempFile> {
-    // An elevated Windows token can otherwise assign Administrators ownership.
-    tempfile::Builder::new().make_in(directory, |path| staging::create_private(path, true))
-}
-
 pub(super) fn create_private_dir(path: &Path, recursive: bool) -> io::Result<()> {
     #[cfg(unix)]
     return fs::DirBuilder::new()

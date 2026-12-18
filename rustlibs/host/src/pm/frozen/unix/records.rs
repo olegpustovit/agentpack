@@ -223,7 +223,7 @@ fn write_record(
     #[cfg(unix)]
     let file = tempfile::NamedTempFile::new_in(directory);
     #[cfg(windows)]
-    let file = fsops::private_temp(directory);
+    let file = crate::platform::staging::private_temp(directory);
     let mut file = file.map_err(|error| io_error(directory, error))?;
     let bytes = serde_json::to_vec(&record).map_err(|error| rejected(error.to_string()))?;
     file.write_all(&bytes)
