@@ -86,6 +86,9 @@ mod integration_systemd;
 #[path = "integration_staging.rs"]
 mod integration_staging;
 #[cfg(unix)]
+#[path = "integration_frozen_sync.rs"]
+mod integration_frozen_sync;
+#[cfg(unix)]
 #[path = "gateway_replication.rs"]
 mod replication;
 
