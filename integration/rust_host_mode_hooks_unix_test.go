@@ -22,6 +22,11 @@ import (
 )
 
 func testRustFullModeHooksGoParity(t *testing.T) {
+	t.Run("classic", func(t *testing.T) { testRustFullModeHooksProfile(t, false) })
+	t.Run("native_opencode", func(t *testing.T) { testRustFullModeHooksProfile(t, true) })
+}
+
+func testRustFullModeHooksProfile(t *testing.T, nativeOpenCode bool) {
 	isolateRustLaunchFixture(t)
 	host := rustHost(t)
 	pm := os.Getenv("AGENTPACK_RUST_PM")
@@ -78,7 +83,12 @@ func testRustFullModeHooksGoParity(t *testing.T) {
 	write(project, ".agents/agents/team/project-review.md", "---\nname: Project review\ndescription: Review project files\n---\nReview project files.\n", 0644)
 	write(os.Getenv("HOME"), ".codex/hooks.json", `{"hooks":{"PreToolUse":[{"matcher":"NativeFixture","hooks":[{"type":"command","command":"true"}]}]}}`, 0600)
 	fake := filepath.Join(project, "opencode-stub")
-	write(project, "opencode-stub", "#!/bin/sh\nexit 1\n", 0700)
+	if nativeOpenCode {
+		write(project, "opencode-stub", "#!/bin/sh\nprintf '2.1.0\\n'\n", 0700)
+		write(project, "opencode.json", `{"lsp":{"extra":{"command":["native-extra"],"extensions":[".rs"]}}}`, 0600)
+	} else {
+		write(project, "opencode-stub", "#!/bin/sh\nexit 1\n", 0700)
+	}
 	t.Setenv("OPENCODE_PATH", fake)
 	key, commit, _, content, err := cache.CopyPackageDirToCache(source, "fixture:mode-hooks")
 	if err != nil {
@@ -130,6 +140,9 @@ func testRustFullModeHooksGoParity(t *testing.T) {
 				lspFile = filepath.Join(root, ".lsp.json")
 			case "opencode":
 				lspFile = filepath.Join(root, "opencode.json")
+				if nativeOpenCode {
+					lspFile = filepath.Join(root, "agentpack-config.json")
+				}
 			case "grok":
 				home, err := grok.StagingHome(project, "review")
 				if err != nil {
@@ -163,7 +176,12 @@ func testRustFullModeHooksGoParity(t *testing.T) {
 				if target == "opencode" {
 					config, _ = config["lsp"].(map[string]any)
 				}
-				if len(config) != 2 || config["fixture"] == nil || config["extra"] == nil {
+				expectExtra := target != "opencode" || !nativeOpenCode
+				expectedCount := 1
+				if expectExtra {
+					expectedCount++
+				}
+				if len(config) != expectedCount || config["fixture"] == nil || (config["extra"] != nil) != expectExtra {
 					t.Fatalf("%s %s language servers: %v", engine, target, config)
 				}
 				if target == "opencode" {
