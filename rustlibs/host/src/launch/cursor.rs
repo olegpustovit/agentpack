@@ -662,7 +662,8 @@ impl Drop for Overlay {
         }
         for change in self.changes.iter().rev() {
             let same = match fs::read_link(&change.destination) {
-                Ok(path) => change.installed.as_ref() == Some(&path),
+                Ok(path) => change.installed.as_ref().is_some_and(|source|
+                    source == &path || same_file(&change.destination, source)),
                 Err(error) => change.installed.is_none() && error.kind() == io::ErrorKind::NotFound,
             };
             if same && replace_link(&change.destination, change.installed.is_some(), change.previous.as_deref()).is_err() {
@@ -705,4 +706,25 @@ fn remove_directory_link(path: &Path) -> io::Result<()> {
     return fs::remove_file(path);
     #[cfg(windows)]
     fs::remove_dir(path)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn replaces_and_removes_only_the_overlay_link() {
+    let fixture = tempfile::tempdir().unwrap();
+    let first = fixture.path().join("first");
+    let second = fixture.path().join("second");
+    let overlay = fixture.path().join("overlay");
+    for source in [&first, &second] {
+        fs::create_dir(source).unwrap();
+        fs::write(source.join("rule.md"), b"fixture").unwrap();
+    }
+    replace_link(&overlay, false, Some(&first)).unwrap();
+    assert!(same_file(&overlay, &first));
+    replace_link(&overlay, true, Some(&second)).unwrap();
+    assert!(same_file(&overlay, &second));
+    replace_link(&overlay, true, None).unwrap();
+    assert!(overlay.symlink_metadata().is_err());
+    assert!(first.join("rule.md").is_file());
+    assert!(second.join("rule.md").is_file());
 }

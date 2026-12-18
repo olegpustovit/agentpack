@@ -15,9 +15,7 @@ use crate::gateway::worker::conversation::can_retire_codex;
 
 use super::Credentials;
 
-#[cfg(unix)]
 const MAX_SOCKET: usize = if cfg!(target_os = "macos") { 104 } else { 108 };
-#[cfg(unix)]
 const SOCKET: &str = "/app-server-control/app-server-control.sock";
 const LEASE: &str = "lease";
 
@@ -65,9 +63,8 @@ impl Home {
         for _ in 0..8 {
             getrandom::fill(&mut random).map_err(|error| error.to_string())?;
             let root = dir.join(format!("g-{}", u32::from_ne_bytes(random)));
-            #[cfg(unix)]
             if root.as_os_str().len() + SOCKET.len() >= MAX_SOCKET {
-                return Err("Codex home exceeds the Unix socket path limit".into());
+                return Err("Codex home exceeds the local socket path limit".into());
             }
             match create_private_directory(&root) {
                 Ok(()) => {}
