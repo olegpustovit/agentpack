@@ -136,7 +136,12 @@ pub(in crate::pm::frozen) fn prepare_codex<T>(
     strict_external: bool,
     inherited: &[PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
-    render: impl FnOnce(&Path, &Path, &mut crate::libraries::Handle) -> Result<(PathBuf, T), String>,
+    render: impl FnOnce(
+        &Path,
+        &Path,
+        &mut crate::libraries::Handle,
+        Option<&serde_json::Value>,
+    ) -> Result<(PathBuf, T), String>,
     finish: impl FnOnce(T) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
     prepare_target(
@@ -149,7 +154,7 @@ pub(in crate::pm::frozen) fn prepare_codex<T>(
         inherited,
         &[],
         verify,
-        |root, state, pm, _| {
+        |root, state, pm, manifest| {
             super::sync_with_pm(
                 project,
                 workspace,
@@ -157,7 +162,7 @@ pub(in crate::pm::frozen) fn prepare_codex<T>(
                 super::super::Output::LaunchOverlay(root, "codex"),
                 pm,
             )?;
-            Ok(render(root, state, pm)?)
+            Ok(render(root, state, pm, direct_mcp(manifest, mode))?)
         },
         finish,
     )

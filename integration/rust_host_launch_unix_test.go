@@ -43,7 +43,8 @@ func TestRustLaunchGoParity(t *testing.T) {
 
 func testRustLaunchModeGoParity(t *testing.T, mode string) {
 	t.Run("claude", func(t *testing.T) { testRustClaudeLaunchGoParity(t, mode, false, false, false) })
-	t.Run("codex", func(t *testing.T) { testRustCodexLaunchGoParity(t, mode) })
+	t.Run("codex", func(t *testing.T) { testRustCodexLaunchGoParity(t, mode, false) })
+	t.Run("codex_direct_mcp", func(t *testing.T) { testRustCodexLaunchGoParity(t, mode, true) })
 	t.Run("cursor", func(t *testing.T) {
 		testRustStagedLaunchGoParity(t, mode, "cursor", "AGENTPACK_RUST_CURSOR", "CURSOR_AGENT_PATH", false)
 	})

@@ -61,7 +61,7 @@ row; WP15 decides which of them ship.
 | side-routes | 47 | 40 | 1 | 6 | 0 |
 | tasks | 63 | 36 | 11 | 16 | 0 |
 | tools | 53 | 17 | 2 | 34 | 0 |
-| harness | 83 | 23 | 34 | 26 | 0 |
+| harness | 83 | 23 | 35 | 25 | 0 |
 | packages | 45 | 7 | 29 | 5 | 4 |
 <!-- /inventory:summary -->
 
@@ -945,7 +945,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `codex/hooks.go` | missing | — | — | WP04 |
 | `codex/limits.go` | missing | — | — | WP14 |
 | `codex/login.go` | done | `rustlibs/harness_codex/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#HarnessKind` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
-| `codex/mcp.go` | missing | — | — | WP04 |
+| `codex/mcp.go` | partial | `rustlibs/harness_codex/src/staging.rs#fn local_mcp` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `codex/mcp_auth.go` | done | `rustlibs/host/src/gateway/credentials/harnesses.rs#codex_reconcile_mcp_credentials` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `codex/native.go` | partial | `rustlibs/harness_codex/src/lib.rs` | `rustlibs/harness_codex/src/lib.rs#[test]`; `internal/harness/codex/native_plan_test.go` | WP04 |
 | `codex/probe.go` | missing | — | — | WP03 |

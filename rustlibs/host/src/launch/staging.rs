@@ -89,6 +89,7 @@ impl ModeStage<'_> {
                         &root,
                         &mut library,
                         pm,
+                        None,
                     )?;
                     let inventory = staged.root().to_owned();
                     codex = Some(staged);
