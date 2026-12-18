@@ -3,6 +3,27 @@ use serde_json::{json, Map, Value};
 use std::{ops::Range, path::Path};
 use toml_edit::{Document, Item, Table, TableLike};
 
+pub(crate) fn parse_jsonc(data: &[u8]) -> Option<Value> {
+    let input = std::str::from_utf8(data).ok()?;
+    jsonc_parser::cst::CstRootNode::parse(
+        input,
+        &jsonc_parser::ParseOptions {
+            allow_comments: true,
+            allow_trailing_commas: true,
+            allow_loose_object_property_names: false,
+            allow_missing_commas: false,
+            allow_single_quoted_strings: false,
+            allow_hexadecimal_numbers: false,
+            allow_unary_plus_numbers: false,
+            allow_bare_decimal_point_numbers: false,
+            allow_non_finite_numbers: false,
+            allow_extended_string_escapes: false,
+        },
+    )
+    .ok()?
+    .to_serde_value()
+}
+
 fn parse(text: &str) -> Result<Document<&str>, String> {
     Document::parse(text).map_err(|error| format!("parse editable TOML: {}", error.message()))
 }

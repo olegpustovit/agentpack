@@ -31,7 +31,7 @@ pub(super) fn mcp(workspace: &Path) -> Result<Option<serde_json::Value>, Error> 
 }
 
 fn decode_mcp(bytes: &[u8]) -> Option<serde_json::Value> {
-    crate::cli::definition::mcp::parse_mcp_json(bytes)
+    crate::cli::definition::document::parse_jsonc(bytes)
 }
 
 pub(super) struct Authored {

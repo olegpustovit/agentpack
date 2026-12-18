@@ -1480,30 +1480,34 @@ pub(super) fn package_sources(
         .canonicalize()
         .map_err(|error| io_error(snapshot, error))?;
     let mut files = BTreeSet::new();
-    let read =
-        |relative: &str, files: &mut BTreeSet<_>| -> Result<Option<_>, Error> {
-            let path = root.join(relative);
-            let canonical = match path.canonicalize() {
-                Ok(canonical) => canonical,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-                Err(error) => return Err(io_error(&path, error)),
-            };
-            if !canonical.starts_with(&root) || !files.insert(canonical.clone()) {
-                return Ok(None);
-            }
-            Ok(document(&canonical)?.map(|bytes| {
-                let digest = super::provenance::hex(&Sha256::digest(&bytes));
-                let (value, invalid) = match serde_json::from_slice(&bytes) {
-                    Ok(value) => (value, None),
-                    Err(error) if error.is_eof() => (Value::Null, Some("unexpected end of JSON input".into())),
-                    Err(error) => (Value::Null, Some(error.to_string())),
-                };
-                (value, digest, invalid.map(SourceError::File))
-            }))
+    let read = |relative: &str, files: &mut BTreeSet<_>| -> Result<Option<Vec<u8>>, Error> {
+        let path = root.join(relative);
+        let canonical = match path.canonicalize() {
+            Ok(canonical) => canonical,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(io_error(&path, error)),
         };
+        if !canonical.starts_with(&root) || !files.insert(canonical.clone()) {
+            return Ok(None);
+        }
+        document(&canonical)
+    };
+    let read_hook = |relative: &str, files: &mut BTreeSet<_>| -> Result<Option<_>, Error> {
+        Ok(read(relative, files)?.map(|bytes| {
+            let digest = super::provenance::hex(&Sha256::digest(&bytes));
+            let (value, invalid) = match serde_json::from_slice(&bytes) {
+                Ok(value) => (value, None),
+                Err(error) if error.is_eof() => {
+                    (Value::Null, Some("unexpected end of JSON input".into()))
+                }
+                Err(error) => (Value::Null, Some(error.to_string())),
+            };
+            (value, digest, invalid.map(SourceError::File))
+        }))
+    };
     let mut sources = Vec::new();
     let default = "hooks/hooks.json";
-    if let Some((value, digest, invalid)) = read(default, &mut files)? {
+    if let Some((value, digest, invalid)) = read_hook(default, &mut files)? {
         let dialect = if value["hooks"].as_object().is_some_and(|events| {
             !events.keys().any(|name| EVENTS.contains(&name.as_str()))
                 && events.keys().any(|name| cursor_event(name).is_some())
@@ -1527,14 +1531,18 @@ pub(super) fn package_sources(
         ("claude", Dialect::Claude),
     ] {
         let manifest = format!(".{vendor}-plugin/plugin.json");
-        let Some((doc, manifest_digest, None)) = read(&manifest, &mut files)? else {
+        let Some(bytes) = read(&manifest, &mut files)? else {
             continue;
         };
+        let Some(doc) = crate::cli::definition::document::parse_jsonc(&bytes) else {
+            continue;
+        };
+        let manifest_digest = super::provenance::hex(&Sha256::digest(&bytes));
         let declared = &doc["hooks"];
         if dialect == Dialect::Codex
             && (declared.is_null() || declared.as_array().is_some_and(Vec::is_empty))
         {
-            if let Some((value, digest, invalid)) = read("hooks.json", &mut files)? {
+            if let Some((value, digest, invalid)) = read_hook("hooks.json", &mut files)? {
                 sources.push(Source {
                     relative: "hooks.json".into(),
                     value,
@@ -1549,7 +1557,7 @@ pub(super) fn package_sources(
             .map_or_else(|| std::slice::from_ref(declared), Vec::as_slice);
         for reference in items.iter().filter_map(Value::as_str).filter(|path| !path.trim().is_empty()) {
             match declared_path(&root, reference) {
-                Ok(relative) => if let Some((value, digest, invalid)) = read(&relative, &mut files)? {
+                Ok(relative) => if let Some((value, digest, invalid)) = read_hook(&relative, &mut files)? {
                     sources.push(Source {
                         relative,
                         value,

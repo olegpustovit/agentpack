@@ -206,6 +206,7 @@ warm launch. The live OpenCode check runs the 60-sample catalog probe with a syn
 native executable and compares the receipt properties. The Rust replay checks those properties through
 the same observer with the synthetic command output supplied in-process.
 Claude terminal staging renders default plugin and bare skill hooks and manifest declarations.
+The launch fixture covers declared paths and inline hooks in a JSONC plugin manifest.
 It prefers a package’s Claude hooks, with Cursor and Codex fallbacks that preserve spec indices.
 The pinned Claude library wraps command hooks, preserving their timeouts and options.
 The parity fixture executes both hosts’ staged specs and checks support assets and

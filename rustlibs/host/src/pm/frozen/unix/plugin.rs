@@ -7,7 +7,6 @@ use super::{
     io_error, list_files, render_markdown_file, required_document, stage_member, unsupported,
     Error, Handle,
 };
-use serde_json::{Map, Value};
 use std::{
     collections::BTreeSet,
     fs,
@@ -269,8 +268,9 @@ pub(super) fn named_artifact(name: &str) -> bool {
 }
 
 pub(super) fn check_manifest_fields(path: &Path, relative: &str, module: &str, mode_mcp: bool, native_hooks: bool) -> Result<(), Error> {
-    let fields = serde_json::from_slice::<Map<String, Value>>(&required_document(path)?)
-        .map_err(|_| unsupported(format!("plugin manifest {relative} in {module}")))?;
+    let document = crate::cli::definition::document::parse_jsonc(&required_document(path)?);
+    let fields = document.as_ref().and_then(serde_json::Value::as_object)
+        .ok_or_else(|| unsupported(format!("plugin manifest {relative} in {module}")))?;
     for field in fields.keys() {
         if files::COMPONENTS.contains(&field.as_str())
             || mode_mcp && matches!(field.as_str(), "mcpServers" | "lspServers")
