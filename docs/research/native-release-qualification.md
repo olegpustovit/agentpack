@@ -296,6 +296,22 @@ uses the native decision for MCP permission requests in Code Mode and denies
 requests when the policy is unavailable. Cursor uses the native run-error
 classifier.
 
+The same product qualified Code Mode `lib/codemode/v0.1.1` from
+[run 50260153518](https://github.com/olegpustovit/agentpack/actions/runs/50260153518)
+and Codex `lib/harness/codex/v0.1.2` from
+[run 50264816384](https://github.com/olegpustovit/agentpack/actions/runs/50264816384).
+Code Mode's installed dylib SHA-256 was
+`4dfe373fea742354177636605716e87758892708ece402370a31e39032637fac`. The Go broker
+selected the native guest and passed reentrant calls, memory limits,
+cancellation and cell isolation. Codex's installed dylib SHA-256 was
+`55a626806a44bf25c1b28979949ddb4cc593e5b4e3359bae4591647a793671b9`.
+The candidate, published ABI 1.0, four rebuilt intermediate ABIs and forced Go
+passed the seven ACP stdio lanes.
+
+When a verified Code Mode guest is present, cells now use it and surface guest
+startup failures. The Go host retains its embedded guest for homes without a
+native pin.
+
 ## Remaining cutover gates
 
 - Phase 5 supports host-only product tags through a committed UI and source-map pin. Tagged staging and publication use the same verified UI, and both Darwin archives supply the resources before the universal app is signed. Complete the hosted snapshot matrix and qualify the signed external-only snapshot and native installers before adding the first production pin.
