@@ -370,7 +370,8 @@ func WriteMCPProjection(projection MCPProjection) error {
 		if err := os.MkdirAll(filepath.Dir(file.Path), 0o755); err != nil {
 			return err
 		}
-		if err := os.WriteFile(file.Path, file.Contents, 0o644); err != nil {
+		// An authored config can be hard-linked into the stage.
+		if err := paths.WriteAtomic(file.Path, file.Contents, 0o644); err != nil {
 			return err
 		}
 	}

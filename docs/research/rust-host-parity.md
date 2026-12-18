@@ -310,9 +310,10 @@ A process-kill test covers recovery of the selected index entries, definition fi
 The artifact inventory verifies each installed pin before looking for duplicates, including files
 projected by a plugin's declared paths. Both hosts report an incomplete inventory and refuse moves
 when a competing installed pin lacks a verified digest. The move fixture also verifies authored
-Claude and Codex instructions and rules survive publication. Moves remain partial for authored
-resources the frozen publisher refuses, including project hook definitions and native configuration
-outside the supported resource trees. Extract also refuses a source projection when a harness
+Claude and Codex instructions and rules survive publication. The move fixture also checks the
+authored hook tree and the selected native settings on both sides of the move, including managed
+MCP fields and the unchanged authored configuration. Moves remain partial for native resources
+outside the frozen publisher’s supported trees and settings files. Extract also refuses a source projection when a harness
 reports that it would lose tool or model settings. The Rust gateway opens the Library registry
 through the required state database. The transitional Go gateway registers Library routes when it
 has a Library store.
@@ -1217,7 +1218,7 @@ recorded and has a replay.
 | `internal/gateway/crew` | done | `rustlibs/host/src/gateway/crew_threads.rs` | `integration/rust_host_crew_threads_test.go#TestRustCrewThreadsGoParity`; `integration/rust_host_crew_writes_test.go#TestRustCrewThreadWritesGoParity`; `integration/rust_host_crew_tools_test.go#TestRustCrewToolsGoParity`; `integration/rust_host_crew_wakes_test.go#TestRustCrewWakeScheduleGoParity`; `internal/gateway/rust_crew_build_test.go#TestRustCrewBuildMeshGoParity` | — |
 | `internal/gateway/mcp` | done | `rustlibs/host/src/gateway/mcp/mod.rs` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `internal/gateway/mesh` | done | `rustlibs/host/src/gateway/mesh/` | `internal/gateway/rust_mesh_test.go#TestRustMeshGoParity`; `rustlibs/host/tests/parity_replay/gateway_mesh_cases.rs#fn recorded_gateway_mesh` | — |
-| `internal/gateway/projectartifacts` | partial | `rustlibs/host/src/gateway/projects/apps.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | WP12 |
+| `internal/gateway/projectartifacts` | partial | `rustlibs/host/src/gateway/projects/artifacts/moves.rs`; `rustlibs/host/src/gateway/projects/library/merge.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity`; `integration/rust_host_projects_test.go#TestRustLibraryGoParity`; `internal/gateway/rust_library_parity_test.go#TestRustLibrarySavedPackageGoParity` | WP12 |
 | `internal/github` | partial | `rustlibs/host/src/cli/definition/github.rs` | — | WP03 |
 | `internal/harness` | missing | — | — | WP04 |
 | `internal/harness/agy` | partial | `rustlibs/harness_agy/src/lib.rs` | `rustlibs/harness_agy/src/lib.rs#[test]` | WP04 |
