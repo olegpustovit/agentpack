@@ -1,4 +1,4 @@
-use super::{io_error, write_rendered, Error, Handle, ModeSelection};
+use super::{io_error, write_rendered, Error, Handle, Selection};
 use jsonc_parser::cst::{CstNode, CstRootNode};
 use serde::{
     ser::{Error as _, SerializeMap, SerializeSeq},
@@ -70,9 +70,9 @@ impl LanguageServers {
         snapshot: &Path,
         scratch: &Path,
         package: &super::Package,
-        mode: ModeSelection<'_>,
+        mode: &Selection,
     ) -> Result<(), Error> {
-        if !mode.allows_package_path(&package.module, Path::new(".lsp.json")) {
+        if !mode.package(&package.module, ".lsp.json") {
             return Ok(());
         }
         let root = snapshot

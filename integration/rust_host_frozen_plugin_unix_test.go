@@ -283,7 +283,7 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 		t.Cleanup(func() { write(paths.LockPath(project), string(rawLock), 0644) })
 		assertProjection(t, "commands")
 	})
-	t.Run("rich agent fallback", func(t *testing.T) {
+	t.Run("rich agent", func(t *testing.T) {
 		source := t.TempDir()
 		write(filepath.Join(source, ".claude-plugin", "plugin.json"), `{"name":"rich-agent"}`, 0600)
 		write(filepath.Join(source, "agents", "team", "review.md"), "---\nname: Review\ndescription: Tests the agent path\ntools: Read\n---\nBody", 0600)
@@ -295,7 +295,7 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { write(paths.LockPath(project), string(rawLock), 0644) })
-		assertFailure(t, 2, "frontmatter in review.md")
+		assertProjection(t, "agents")
 	})
 	t.Run("rule glob array", func(t *testing.T) {
 		source := t.TempDir()

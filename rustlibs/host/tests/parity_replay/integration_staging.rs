@@ -215,15 +215,17 @@ fn recorded_integration_frozen_plugin_integrity() {
 
 #[test]
 fn recorded_integration_frozen_plugin_unsupported() {
-    plugin_refusals([
-        "declared_component_fallback",
-        "rich_agent_fallback",
-    ]);
+    plugin_refusals(["declared_component_fallback"]);
 }
 
 #[test]
 fn recorded_integration_frozen_plugin_rule_glob_array() {
     replay_frozen_projection("rule_glob_array");
+}
+
+#[test]
+fn recorded_integration_frozen_plugin_rich_agent() {
+    replay_frozen_projection("rich_agent");
 }
 
 #[test]

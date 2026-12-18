@@ -23,6 +23,16 @@ pub(super) struct Endpoint {
 }
 
 impl Endpoint {
+    fn live(home: &Path, run_id: &str) -> Option<Self> {
+        let worker = Self::load(home, run_id)?;
+        let response = lifecycle::local_client(Duration::from_secs(2))
+            .get(format!("http://{}/state", worker.address))
+            .header("Authorization", format!("Bearer {}", worker.secret))
+            .call()
+            .ok()?;
+        (response.status() == 204).then_some(worker)
+    }
+
     pub(super) fn load(home: &Path, run_id: &str) -> Option<Self> {
         let path = root(home, run_id)?.join("worker.json");
         let data = checkout::metadata(&path, 4096).ok()?;
@@ -80,14 +90,9 @@ pub(super) fn stop(g: &mut Gateway, instance: &Instance) -> Result<(), Failure> 
         return Ok(());
     }
     let home = g.archive.home;
-    let Some(endpoint) = Endpoint::load(home, &instance.run_id) else {
-        // shortcut: retain the existing claim if a worker process record needs recovery.
-        if root(home, &instance.run_id)
-            .is_some_and(|root| root.join("child.json").symlink_metadata().is_ok())
-        {
-            return Err(NOT_STOPPED);
-        }
-        return set_phase(g.db, &instance.run_id, "failed", "worker_lost").map_err(|_| NOT_STOPPED);
+    let Some(endpoint) = Endpoint::live(home, &instance.run_id) else {
+        record_failure(g, "app worker exited without recording its final state");
+        return recover_run(g.db, home, &instance.run_id).map_err(|_| NOT_STOPPED);
     };
     set_phase(g.db, &instance.run_id, "stopping", "").map_err(|_| NOT_STOPPED)?;
     let request = lifecycle::local_client(Duration::from_secs(15))
@@ -99,6 +104,88 @@ pub(super) fn stop(g: &mut Gateway, instance: &Instance) -> Result<(), Failure> 
         return Err(NOT_STOPPED);
     }
     Ok(())
+}
+
+fn recover_process(home: &Path, run: &str) -> Result<(), Failure> {
+    let Some(root) = root(home, run) else {
+        return Ok(());
+    };
+    match checkout::metadata(&root.join("child.json"), 4096) {
+        Ok(data) => crate::gateway::worker::os::recover_app_process(&data).map_err(|_| NOT_STOPPED),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(NOT_STOPPED),
+    }
+}
+
+fn recover_run(db: &mut Handle, home: &Path, run: &str) -> Result<(), Failure> {
+    recover_process(home, run)?;
+    set_phase(db, run, "failed", "worker_lost")?;
+    if let Some(root) = root(home, run) {
+        if std::fs::remove_file(root.join("worker.json"))
+            .is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound)
+        {
+            return Err(NOT_STOPPED);
+        }
+    }
+    Ok(())
+}
+
+pub(in crate::gateway) fn reap_apps(
+    db: &mut Handle,
+    home: &Path,
+    logs: &crate::state::obs::runtime::Runtime,
+) {
+    let mut runs = Vec::new();
+    let now = now_ms().unwrap_or_default();
+    let rows = bound_rows(db, DB_PREPARE, b"SELECT json_array(run_id,started_at,trace_id) FROM app_instances WHERE node_id=(SELECT node_id FROM local_node WHERE id=1) AND state IN ('preparing','starting','running','stopping')", &[], 1, |row| {
+        runs.push(serde_json::from_str::<(String,i64,String)>(&db_string(row)?).map_err(|_| "invalid active app")?);
+        Ok(())
+    });
+    if rows.is_err() {
+        let mut event = crate::state::obs::Event::new(
+            &logs.node,
+            "gateway",
+            "background",
+            "app.worker_lost",
+            "",
+        );
+        event.fail("Cannot read active apps");
+        logs.record(event);
+        return;
+    }
+    for (run, started, trace) in runs {
+        let missing = root(home, &run).is_none_or(|path| {
+            path.join("worker.json")
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        });
+        if (missing && now.saturating_sub(started) < 60_000) || Endpoint::live(home, &run).is_some()
+        {
+            continue;
+        }
+        let mut event = crate::state::obs::Event::new(
+            &logs.node,
+            "gateway",
+            "background",
+            "app.worker_lost",
+            "",
+        );
+        if !trace.is_empty() {
+            event.trace_id = trace;
+        }
+        event.fail(match recover_run(db, home, &run) {
+            Ok(()) => "app worker exited without recording its final state",
+            Err((_, reason)) => reason,
+        });
+        logs.record(event);
+    }
+}
+
+pub(super) fn listening_ports(home: &Path, run: &str) -> Vec<u16> {
+    root(home, run)
+        .and_then(|path| checkout::metadata(&path.join("ports.json"), 4096).ok())
+        .and_then(|data| serde_json::from_slice(&data).ok())
+        .unwrap_or_default()
 }
 
 pub(super) fn stop_route(g: &mut Gateway, instance: &Instance) -> Result<Reply, Failure> {
@@ -214,9 +301,13 @@ fn forward_log_stream(request: Request, mut body: impl Read) -> std::io::Result<
     let (mut trace, request) = request.into_upgrade();
     let mut writer = request.into_writer();
     let reply = add(
-        Response::from_data(Vec::new()),
-        "Content-Type",
-        "text/event-stream",
+        add(
+            Response::from_data(Vec::new()),
+            "Content-Type",
+            "text/event-stream",
+        ),
+        "Cache-Control",
+        "no-store",
     );
     let headers = trace
         .prepare(secure_headers(reply, true))
@@ -266,14 +357,20 @@ fn logs_reply(
     });
     let mut tail = if let Some(tail) = tail {
         tail
-    } else if let Some(root) = root(home, &instance.run_id) {
-        match checkout::metadata(&root.join("tail.json"), 2 << 20) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| LOG_FAILED)?,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Tail::default(),
-            Err(_) => return Err(LOG_FAILED),
-        }
     } else {
-        Tail::default()
+        let empty = Tail {
+            truncated: true,
+            ..Default::default()
+        };
+        if let Some(root) = root(home, &instance.run_id) {
+            match checkout::metadata(&root.join("tail.json"), 2 << 20) {
+                Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| LOG_FAILED)?,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => empty,
+                Err(_) => return Err(LOG_FAILED),
+            }
+        } else {
+            empty
+        }
     };
     let cut = tail
         .text
@@ -393,25 +490,27 @@ pub(super) fn start(
     let cwd_id = folder_identity(&cwd).ok_or((400, "app checkout or directory changed"))?;
     if let Some(a) = &previous {
         stop(g, a)?;
-        if root(g.archive.home, &a.run_id)
-            .is_some_and(|root| root.join("child.json").symlink_metadata().is_ok())
-        {
-            return Err((409, "Cannot verify the previous app process group"));
-        }
+        recover_process(g.archive.home, &a.run_id)
+            .map_err(|_| (409, "Cannot verify the previous app process group"))?;
     }
-    let worktree = project
-        .checkout
-        .join(".git")
-        .symlink_metadata()
-        .is_ok_and(|m| m.is_file())
-        .then(|| {
-            project
-                .checkout
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or_default()
-        })
-        .unwrap_or_default();
+    let worktree = checkout::git(
+        &project.checkout,
+        &["worktree", "list", "--porcelain", "-z"],
+    )
+    .and_then(|output| {
+        checkout::worktrees(&output)
+            .next()
+            .map(|first| first.path != project.checkout)
+    })
+    .unwrap_or(false)
+    .then(|| {
+        project
+            .checkout
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+    })
+    .unwrap_or_default();
     let plain: BTreeMap<_, _> = config
         .env
         .iter()

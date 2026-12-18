@@ -90,7 +90,7 @@ fn selected(
     definition: &Path,
     workspace: &Path,
     mode: &str,
-    _target: &str,
+    target: &str,
 ) -> Result<SelectedEnvironment, Error> {
     let mut pm = staging_pm()?;
     let (home, _, _) = generation::locations(definition)?;
@@ -102,7 +102,15 @@ fn selected(
         .as_deref()
         .map(|bytes| decode_manifest(&mut pm, bytes, definition))
         .transpose()?;
-    let effective = staging_profile(workspace, manifest.as_ref(), &lock, mode, true)?;
+    let effective = staging_profile(
+        workspace,
+        manifest.as_ref(),
+        &lock,
+        mode,
+        super::supports_direct_mcp(target),
+        false,
+    )?;
+    super::validate_selectors(&effective, workspace, &home.join("cache"), manifest.as_ref(), &lock)?;
     let mut hash = Sha256::new();
     let mut items = BTreeSet::new();
     lock.packages
@@ -116,8 +124,7 @@ fn selected(
             .map_err(|error| io_error(&root, error.into()))?;
         verify(&mut pm, &root, &package.content_hash)?;
         let is_plugin = package.kind == "plugin";
-        if (!effective.allows("package:", &package.module)
-            && effective.package_paths(&package.module).next().is_none())
+        if !effective.any_package(&package.module)
             || is_plugin
                 && disabled
                     .iter()
@@ -125,7 +132,7 @@ fn selected(
         {
             continue;
         }
-        if is_plugin && effective.allows_package_path(&package.module, Path::new("mcp.json")) {
+        if is_plugin && effective.package(&package.module, "mcp.json") {
             let entries = servers.entry(&package.cache_key).or_default();
             crate::cli::definition::mcp::plugin_entries(entries, &root, &package.module);
         }
@@ -136,12 +143,12 @@ fn selected(
                 .cmp(b.as_os_str().as_encoded_bytes())
         });
         for path in files {
-            if !effective.allows_package_path(&package.module, &path) {
-                continue;
-            }
             let virtual_path = path.to_str().unwrap();
             if plugin::MANIFESTS.contains(&virtual_path) {
                 plugin::check_manifest_fields(&root.join(&path), virtual_path, &package.module, true, false)?;
+                continue;
+            }
+            if !effective.package(&package.module, virtual_path) {
                 continue;
             }
             if matches!(virtual_path, "mcp.json" | ".mcp.json") {
@@ -165,20 +172,24 @@ fn selected(
             hash_record(&mut hash, &file)?;
         }
     }
-    if let Some(authored) = super::authored::Tree::read(&mut pm, workspace.join(super::authored::SKILLS))? {
-        for path in authored.files.iter().filter(|path| effective.allows_authored_skill(path)) {
-            let relative = format!("skills/{}", path.to_str().unwrap());
-            let file = SelectedFile::read(authored.open(path)?, ".agents", "", &relative)
-                .map_err(|error| io_error(&workspace.join(".agents").join(&relative), error))?;
+    let authored = super::authored::Authored::read(&mut pm, workspace)?;
+    {
+        for (path, input) in authored.files() {
+            let relative = path.to_str().unwrap();
+            if !effective.authored(relative) {
+                continue;
+            }
+            let file = SelectedFile::read(input?, ".agents", "", relative)
+                .map_err(|error| io_error(&workspace.join(".agents").join(relative), error))?;
             if let Some(item) = file.item() {
                 items.insert(item);
             }
             hash_record(&mut hash, &file)?;
         }
-        authored.validate(&mut pm)?;
+        authored.validate(&mut pm, workspace)?;
     }
     let entries = servers.into_values().flatten().collect();
-    let servers = super::mcp_stage::finish(entries, workspace, manifest.as_ref(), &effective);
+    let servers = super::mcp_stage::finish(entries, authored.mcp().as_ref(), manifest.as_ref(), &effective);
     #[derive(Serialize)]
     #[serde(rename_all = "PascalCase")]
     struct Record<'a> {
@@ -288,7 +299,8 @@ impl<'a> SelectedFile<'a> {
                 Some(format!("skill {name}"))
             }
             ["skills", .., name, "SKILL.md"] => Some(format!("skill {name}")),
-            [kind @ ("commands" | "agents" | "rules"), file] => {
+            [kind @ ("commands" | "agents" | "rules"), .., file]
+                if super::plugin::named_artifact(file) => {
                 let name = file.rsplit_once('.').map_or(*file, |(stem, _)| stem);
                 Some(format!("{} {name}", kind.trim_end_matches('s')))
             }

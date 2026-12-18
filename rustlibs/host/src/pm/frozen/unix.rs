@@ -1,4 +1,4 @@
-use crate::cli::definition::lock::Package;
+use crate::cli::definition::{lock::Package, mode::{ModeDefinition, Selection, Selector}};
 mod authored;
 mod claude;
 mod generation;
@@ -11,7 +11,7 @@ mod launch_state;
 mod lsp;
 mod mcp;
 mod mcp_stage;
-mod plugin;
+pub(crate) mod plugin;
 pub(super) mod preflight;
 pub(crate) mod provenance;
 mod publication;
@@ -95,92 +95,6 @@ struct Manifest {
     modes: std::collections::BTreeMap<String, ModeDefinition>,
 }
 
-#[derive(Deserialize)]
-struct ModeDefinition {
-    base: String,
-    #[serde(default)]
-    enable: Vec<String>,
-    #[serde(default)]
-    disable: Vec<String>,
-}
-
-#[derive(Clone, Copy)]
-struct ModeSelection<'a>(Option<&'a ModeDefinition>);
-
-impl ModeSelection<'_> {
-    fn all(&self) -> bool {
-        self.0.is_none_or(|definition| definition.base == "all")
-    }
-
-    fn allows(&self, prefix: &str, name: &str) -> bool {
-        self.allows_matching(|selector| selection_name(selector, prefix) == Some(name))
-    }
-
-    fn package_paths<'a>(&'a self, module: &'a str) -> impl Iterator<Item = &'a str> {
-        self.0.into_iter().flat_map(|mode| mode.enable.iter().chain(&mode.disable))
-            .filter_map(|selector| package_path_selector(selector))
-            .filter(move |(selected_module, _)| *selected_module == module)
-            .map(|(_, path)| path)
-    }
-
-    fn allows_package_path(&self, module: &str, relative: &Path) -> bool {
-        let Some(mode) = self.0 else { return true };
-        let specificity = |selectors: &[String]| {
-            selectors.iter().filter_map(|selector| {
-                if selection_name(selector, "package:") == Some(module) {
-                    return Some(0);
-                }
-                let (selected_module, path) = package_path_selector(selector)?;
-                if selected_module != module {
-                    return None;
-                }
-                let path = crate::cli::definition::mode::normalize_relative_selector(path).ok()?;
-                let path = Path::new(&path);
-                relative.starts_with(path).then(|| path.components().count())
-            }).max()
-        };
-        match (specificity(&mode.enable), specificity(&mode.disable)) {
-            (Some(enabled), Some(disabled)) => enabled > disabled,
-            (Some(_), None) => true,
-            (None, Some(_)) => false,
-            (None, None) => self.all(),
-        }
-    }
-
-    fn allows_authored_skill(&self, relative: &Path) -> bool {
-        self.allows_matching(|selector| {
-            selection_name(selector, ".agents:")
-                .and_then(|path| crate::cli::definition::mode::normalize_relative_selector(path).ok())
-                .is_some_and(|path| Path::new(&path).strip_prefix("skills").ok() == Some(relative))
-        })
-    }
-
-    fn allows_authored_path(&self, relative: &Path) -> bool {
-        self.allows_matching(|selector| {
-            selection_name(selector, ".agents:")
-                .and_then(|path| crate::cli::definition::mode::normalize_relative_selector(path).ok())
-                .is_some_and(|path| Path::new(&path) == relative)
-        })
-    }
-
-    fn allows_matching(&self, matches: impl Fn(&str) -> bool) -> bool {
-        let Some(definition) = self.0 else {
-            return true;
-        };
-        !definition.disable.iter().any(|selector| matches(selector))
-            && (self.all() || definition.enable.iter().any(|selector| matches(selector)))
-    }
-}
-
-fn selection_name<'a>(selector: &'a str, prefix: &str) -> Option<&'a str> {
-    selector.trim().strip_prefix(prefix).map(str::trim).filter(|name| !name.is_empty())
-}
-
-fn package_path_selector(selector: &str) -> Option<(&str, &str)> {
-    let (module, path) = selection_name(selector, "package-path:")?.split_once(':')?;
-    Some((module.trim(), path.trim()))
-}
-
 fn plugin_data_dir(project: &Path, module: &str) -> Result<PathBuf, Error> {
     let (_, state, _) = generation::locations(project)?;
     let directory: String = module.chars().map(|ch| {
@@ -247,7 +161,7 @@ pub(crate) fn sync_with_pm(
         Some(required_document(&lock_path)?)
     };
     let raw_manifest = document(&manifest_path)?;
-    render_packages(&project, workspace, mode, output, pm, builder.as_ref(), raw_manifest.as_deref(), raw_lock.as_deref(), None, || {
+    render_packages(&project, workspace, mode, output, pm, builder.as_ref(), raw_manifest.as_deref(), raw_lock.as_deref(), None, None, || {
         if document(&lock_path)? != raw_lock || document(&manifest_path)? != raw_manifest {
             return Err(rejected("project definition changed during frozen sync"));
         }
@@ -265,6 +179,7 @@ fn render_packages(
     raw_manifest: Option<&[u8]>,
     raw_lock: Option<&[u8]>,
     mut plugin_mcp: Option<&mut std::collections::BTreeMap<String, crate::cli::definition::mcp::Entry>>,
+    authored_inputs: Option<(&authored::Authored, &std::collections::BTreeSet<PathBuf>)>,
     validate: impl FnOnce() -> Result<(), Error>,
 ) -> Result<serde_json::Value, Error> {
     use super::Output;
@@ -295,12 +210,14 @@ fn render_packages(
         &lock,
         mode,
         supports_mcp,
+        matches!(output, Output::ModeOverlay(..)),
     )?;
     let selections = overlay(pm, &lock)?;
     let cache = libraries::agentpack_home()
         .ok_or_else(|| rejected("cannot find the Agentpack home"))?
         .join("cache");
-    let inputs = plan_inputs(pm, &cache, &lock.packages, &selections, effective)?;
+    validate_selectors(&effective, workspace, &cache, manifest.as_ref(), &lock)?;
+    let inputs = plan_inputs(pm, &cache, &lock.packages, &selections, &effective)?;
     let parent = match (destination, builder) {
         (Some(path), _) => path
             .parent()
@@ -374,22 +291,27 @@ fn render_packages(
             }
             let snapshot = tempfile::tempdir_in(scratch.path())
                 .map_err(|error| io_error(scratch.path(), error))?;
+            // Legacy pins still stage from a coherent private copy of the cache entry.
+            let observed = if !entry.restore && entry.package.content_hash.is_empty() {
+                Some(digest(pm, entry.source.as_os_str().as_encoded_bytes())?)
+            } else {
+                None
+            };
             copy_input(&entry, snapshot.path())?;
             if entry.restore {
                 prepare_local(pm, snapshot.path(), entry.package)?;
                 restored += 1;
             } else {
                 // Verify the exact private bytes the projection will consume.
-                verify(pm, snapshot.path(), &entry.package.content_hash)?;
+                verify(pm, snapshot.path(), observed.as_deref().unwrap_or(&entry.package.content_hash))?;
             }
             if entry.stage {
+                let module = &entry.package.module;
+                select_package_files(pm, snapshot.path(), entry.package, &effective, true)?;
                 let mut default_hooks = target == Some("grok") || matches!(output, Output::ModeOverlay(..));
                 if !hooks.is_empty() {
-                    let mut sources = hooks::package_sources(snapshot.path(), &entry.package.module)?;
-                    sources.retain(|(relative, _, _)| {
-                        let relative = relative.split_once("#hooks[").map_or(relative.as_str(), |(path, _)| path);
-                        effective.allows_package_path(&entry.package.module, Path::new(relative))
-                    });
+                    let mut sources = hooks::package_sources(snapshot.path(), module)?;
+                    sources.retain(|(relative, _, _)| effective.package(module, relative.split_once("#hooks[").map_or(relative, |(path, _)| path)));
                     let origin = hooks::Origin { module: &entry.package.module, key: &entry.package.cache_key, layer: if entry.package.kind == "skill" { 2 } else { 1 } };
                     for (hooks, path, published) in &mut hooks {
                         default_hooks |= hooks.collect(pm, snapshot.path(), path, published, &origin, &sources)?;
@@ -397,35 +319,41 @@ fn render_packages(
                 }
                 if entry.package.kind == "plugin" {
                     if supports_mcp {
-                        language_servers.collect(pm, snapshot.path(), &lsp_roots, entry.package, effective)?;
+                        language_servers.collect(pm, snapshot.path(), &lsp_roots, entry.package, &effective)?;
                     }
                     let layout = match output {
                         Output::ModeOverlay(..) => {
-                            if effective.allows_package_path(&entry.package.module, Path::new("mcp.json")) {
-                                if let Some(servers) = plugin_mcp.as_deref_mut() {
-                                    crate::cli::definition::mcp::plugin_entries(servers, snapshot.path(), &entry.package.module);
-                                }
+                            if let Some(servers) = plugin_mcp.as_deref_mut().filter(|_| effective.package(&entry.package.module, "mcp.json")) {
+                                crate::cli::definition::mcp::plugin_entries(servers, snapshot.path(), &entry.package.module);
                             }
                             plugin::Layout::Mode
                         }
                         Output::LaunchOverlay(_, target) => plugin::Layout::Target(target),
                         Output::CodexLaunch(_, _) => plugin::Layout::Target("codex"),
-                        _ => plugin::Layout::Claude,
+                        _ => plugin::Layout::Target("claude"),
                     };
-                    if target.is_some() && effective.allows_package_path(&entry.package.module, Path::new("mcp.json")) {
+                    if target.is_some() && effective.package(&entry.package.module, "mcp.json") {
                         crate::cli::definition::mcp::plugin_entries(&mut servers, snapshot.path(), &entry.package.module);
                     }
-                    select_package_files(pm, snapshot.path(), entry.package, effective, true)?;
                     staged += plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, layout, supports_mcp, default_hooks, &mut guidance)?;
                     staged_plugins += 1;
                 } else {
-                    select_package_files(pm, snapshot.path(), entry.package, effective, true)?;
-                    staged += usize::from(stage_skill(snapshot.path(), &stage, entry.package)?);
+                    if exists(&snapshot.path().join("SKILL.md"))? {
+                        let target = match output {
+                            Output::ModeOverlay(..) => None,
+                            Output::LaunchOverlay(_, target) => Some(target),
+                            _ => target.or(Some("claude")),
+                        };
+                        stage_skill(snapshot.path(), &stage, entry.package, target)?;
+                        staged += 1;
+                    } else {
+                        stage_member(snapshot.path(), &stage.join("skills").join(skill_folder(entry.package)?))?;
+                    }
                 }
             }
         }
         if !hooks.is_empty() {
-            if let Some((authored, source)) = hooks::authored_snapshot(pm, workspace, scratch.path(), effective)? {
+            if let Some((authored, source)) = hooks::authored_snapshot(pm, workspace, scratch.path(), &effective)? {
                 let origin = hooks::Origin { module: "dot-agents", key: "dot-agents-dot-agents", layer: 3 };
                 let sources = [("hooks/hooks.json".into(), source, hooks::Dialect::Claude)];
                 for (hooks, path, published) in &mut hooks {
@@ -449,14 +377,15 @@ fn render_packages(
             },
         }
         if let Some(root) = launch_root {
-            let mut servers = mcp_stage::finish(servers, workspace, manifest.as_ref(), &effective);
+            let authored = authored::mcp(workspace)?;
+            let mut servers = mcp_stage::finish(servers, authored.as_ref(), manifest.as_ref(), &effective);
             let mut trees = mcp::Trees::new(root);
             for (name, entry) in &mut servers {
                 if let Some(server) = mcp::pin(name, &entry.server, &lock.mcp_servers, Some(&mut trees))? {
                     entry.server = server;
                 }
             }
-            mcp_stage::resolve_plugin_paths(pm, &mut servers, &lock, effective, project, root)?;
+            mcp_stage::resolve_plugin_paths(pm, &mut servers, &lock, &effective, project, root)?;
             trees.write((target == Some("claude")).then_some(stage.as_path()))?;
             let (home, state, _) = generation::locations(project)?;
             mcp_stage::write_native_config(&stage, &home, &state, servers, manifest.as_ref().and_then(|manifest| manifest.mcp.as_ref()))?;
@@ -466,34 +395,37 @@ fn render_packages(
             hooks.write(&path)?;
         }
         if matches!(target, Some("claude" | "codex" | "opencode" | "grok" | "omp")) || matches!(output, Output::ModeOverlay(..)) {
-            guidance.authored(pm, workspace, effective)?;
-        }
-        match output {
-            Output::ClaudeLaunch(..) => guidance.write_claude(&stage, &destination)?,
-            Output::ModeOverlay(_, root, _) => {
-                guidance.write_claude(&stage.join(MODE_HOOKS).join("claude"), &root.join("plugins/agentpack-bundle"))?;
-                for target in ["codex", "opencode"] {
-                    let source = authored::guidance_path(workspace, target, effective);
-                    guidance.write_markdown(&stage.join(MODE_ARTIFACTS).join(target), source.as_deref())?;
+            let initial;
+            let empty = std::collections::BTreeSet::new();
+            let (authored, ejected) = match authored_inputs {
+                Some(inputs) => inputs,
+                None => {
+                    initial = authored::Authored::read(pm, workspace)?;
+                    (&initial, &empty)
                 }
-                for target in ["grok", "omp"] {
-                    guidance.write_input(&stage.join(MODE_ARTIFACTS).join(target))?;
+            };
+            authored.add_guidance(&mut guidance, &effective, ejected)?;
+            let authored_agents = authored.agents_md().filter(|_| {
+                effective.authored("AGENTS.md") && !ejected.contains(&workspace.join(".agents/AGENTS.md"))
+            });
+            match output {
+                Output::ClaudeLaunch(..) => guidance.write_claude(&stage, &destination)?,
+                Output::ModeOverlay(_, root, _) => {
+                    guidance.write_claude(&stage.join(MODE_HOOKS).join("claude"), &root.join("plugins/agentpack-bundle"))?;
+                    for target in ["codex", "opencode"] {
+                        let source = if target == "codex" { authored_agents } else { None };
+                        guidance.write_markdown(&stage.join(MODE_ARTIFACTS).join(target), source)?;
+                    }
+                    for target in ["grok", "omp"] {
+                        guidance.write_input(&stage.join(MODE_ARTIFACTS).join(target))?;
+                    }
                 }
+                Output::CodexLaunch(..) => guidance.write_markdown(&stage, authored_agents)?,
+                Output::LaunchOverlay(_, "opencode") => guidance.write_markdown(&stage, None)?,
+                Output::LaunchOverlay(_, "grok" | "omp") => guidance.write_input(&stage)?,
+                _ => (),
             }
-            Output::CodexLaunch(..) => {
-                let source = authored::guidance_path(workspace, "codex", effective);
-                guidance.write_markdown(&stage, source.as_deref())?;
-            }
-            Output::LaunchOverlay(_, "opencode") => guidance.write_markdown(&stage, None)?,
-            Output::LaunchOverlay(_, "grok" | "omp") => guidance.write_input(&stage)?,
-            _ => (),
-        }
-        match output {
-            Output::CodexLaunch(..) => authored::write_named(pm, workspace, &stage, effective, "codex")?,
-            Output::ModeOverlay(..) => authored::write_named(
-                pm, workspace, &stage.join(crate::launch::staging::MODE_ARTIFACTS).join("codex"), effective, "codex",
-            )?,
-            _ => (),
+            authored.validate(pm, workspace)?;
         }
         let stage_digest = digest(pm, stage.as_os_str().as_encoded_bytes())?;
         let bundle_digest = if matches!(output, Output::Overlay(_) | Output::LaunchOverlay(_, _) | Output::CodexLaunch(_, _) | Output::ModeOverlay(..)) {
@@ -543,47 +475,6 @@ fn render_packages(
         reservation.discard()?;
     }
     result
-}
-
-pub(crate) fn check_artifact_providers<'a>(
-    pm: &mut Handle,
-    home: &Path,
-    bytes: &[u8],
-    selection: impl IntoIterator<Item = &'a str>,
-) -> Result<(), String> {
-    let lock = read_lock(pm, Some(bytes)).map_err(super::launch_error)?;
-    if lock.packages.is_empty() {
-        return Ok(());
-    }
-    let names = selection.into_iter()
-        .map(|id| id.strip_prefix("skill:").map(str::to_uppercase))
-        .collect::<Option<std::collections::BTreeSet<_>>>()
-        .ok_or("cannot check non-skill artifact providers")?;
-    check_pins(pm, &lock.packages).map_err(super::launch_error)?;
-    let cache = home.join("cache");
-    for entry in &lock.packages {
-        validate_cache_key(entry).map_err(super::launch_error)?;
-        let root = cache.join(&entry.cache_key);
-        verify(pm, &root, &entry.content_hash)?;
-        let found = if entry.kind == "skill" {
-            names.contains(&skill_folder(entry).map_err(super::launch_error)?.to_uppercase())
-        } else {
-            list_files(pm, &root).map_err(super::launch_error)?.iter().any(|path| {
-                let mut parts = path.iter().map(|part| part.to_str().unwrap());
-                let root = parts.next();
-                let component = match root {
-                    Some(".agents" | ".claude" | ".cursor" | ".codex" | ".opencode" | ".grok" | ".agy" | ".omp") => parts.next(),
-                    other => other,
-                };
-                component == Some("skills") && parts.next().is_some_and(|name| names.contains(&name.to_uppercase()))
-                    && parts.next() == Some("SKILL.md") && parts.next().is_none()
-            })
-        };
-        if found {
-            return Err("an installed package already provides the selected skill".into());
-        }
-    }
-    Ok(())
 }
 
 fn read_lock(pm: &mut Handle, input: Option<&[u8]>) -> Result<Lock, Error> {
@@ -682,12 +573,9 @@ fn decode_manifest(pm: &mut Handle, data: &[u8], root: &Path) -> Result<Manifest
         .unwrap_or(root.as_os_str())
         .to_str()
         .ok_or_else(|| unsupported("project directory name requires UTF-8"))?;
-    decode(
-        pm,
-        OP_PM_DECODE_PROJECT_MANIFEST,
-        &[data, basename.as_bytes()],
-        "agentpack.toml",
-    )
+    let text = std::str::from_utf8(data).map_err(|_| rejected("agentpack.toml requires UTF-8"))?;
+    let manifest = crate::cli::definition::decode_manifest(pm, text, basename).map_err(rejected)?;
+    serde_json::from_value(manifest).map_err(|error| rejected(format!("agentpack.toml: {error}")))
 }
 
 fn nul_field(wire: &mut Vec<u8>, field: &str) -> Result<(), Error> {
@@ -752,13 +640,18 @@ fn check_pins(pm: &mut Handle, packages: &[Package]) -> Result<(), Error> {
     }
 }
 
-fn staging_profile<'a>(
+fn supports_direct_mcp(target: &str) -> bool {
+    matches!(target, "claude" | "agy" | "omp" | "opencode" | "grok" | "codex" | "cursor")
+}
+
+fn staging_profile(
     project: &Path,
-    manifest: Option<&'a Manifest>,
+    manifest: Option<&Manifest>,
     lock: &Lock,
     mode: &str,
     direct_mcp: bool,
-) -> Result<ModeSelection<'a>, Error> {
+    allow_legacy: bool,
+) -> Result<Selection, Error> {
     check_dot_agents(project)?;
     if lock.mcp_servers.iter().any(|server| {
         !direct_mcp
@@ -769,58 +662,70 @@ fn staging_profile<'a>(
     {
         return Err(unsupported("MCP staging"));
     }
-    if lock.legacy_content_hashes != 0 {
-        return Err(unsupported("pack.lock contains legacy content hashes"));
+    let unverified = lock.packages.iter().filter(|entry| entry.content_hash.is_empty()).count();
+    let require_verified = std::env::var("AGENTPACK_REQUIRE_VERIFIED").is_ok_and(|value| matches!(value.to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+    if (!allow_legacy || require_verified) && (unverified != 0 || lock.legacy_content_hashes != 0) {
+        return Err(unsupported("frozen staging requires content-hashed skill or plugin packages"));
     }
     if lock.packages.iter().any(|entry| {
-        !matches!(entry.kind.as_str(), "skill" | "plugin") || !valid_digest(&entry.content_hash)
+        !matches!(entry.kind.as_str(), "skill" | "plugin") || !entry.content_hash.is_empty() && !valid_digest(&entry.content_hash)
     }) {
-        return Err(unsupported(
-            "frozen staging requires content-hashed skill or plugin packages",
-        ));
+        return Err(unsupported("invalid frozen package kind or content hash"));
     }
-    let Some(definition) = manifest.and_then(|manifest| manifest.modes.get(mode)) else {
-        return if mode == "default" {
-            Ok(ModeSelection(None))
-        } else {
-            Err(rejected(format!("unknown mode: {mode}")))
-        };
-    };
-    if !matches!(definition.base.as_str(), "all" | "none") {
-        return Err(rejected("invalid mode base"));
+    let definition = manifest.and_then(|manifest| manifest.modes.get(mode));
+    if definition.is_none() && mode != "default" {
+        return Err(rejected(format!("unknown mode: {mode}")));
     }
-    for selector in definition.enable.iter().chain(&definition.disable) {
-        if let Some((module, path)) = package_path_selector(selector) {
-            crate::cli::definition::mode::normalize_relative_selector(path).map_err(rejected)?;
-            if !lock.packages.iter().any(|entry| entry.module == module)
-                && !manifest.is_some_and(|manifest| manifest.dependencies.contains_key(module))
-            {
-                return Err(rejected(format!("mode: unknown package selector target: {module}")));
+    Selection::new(definition).map_err(rejected)
+}
+
+fn validate_selectors(
+    selection: &Selection,
+    workspace: &Path,
+    cache: &Path,
+    manifest: Option<&Manifest>,
+    lock: &Lock,
+) -> Result<(), Error> {
+    let exists = |path: &Path| path.symlink_metadata().is_ok_and(|info| !info.is_dir());
+    for selector in selection.selectors() {
+        match selector {
+            Selector::Package(module, path) => {
+                let package = lock.packages.iter().find(|entry| entry.module == *module);
+                if package.is_none() && !manifest.is_some_and(|manifest| manifest.dependencies.contains_key(module)) {
+                    return Err(rejected(format!("mode: unknown package selector target: {module}")));
+                }
+                if let Some(path) = path {
+                    if !package.is_some_and(|package| validate_cache_key(package).is_ok()
+                        && exists(&cache.join(&package.cache_key).join(path))) {
+                        return Err(rejected(format!("mode: unknown package path selector target: {module}:{path}")));
+                    }
+                }
             }
-        } else if let Some(module) = selection_name(selector, "package:") {
-            if !lock.packages.iter().any(|entry| entry.module == module)
-                && !manifest.is_some_and(|manifest| manifest.dependencies.contains_key(module))
-            {
-                return Err(rejected(format!("mode: unknown package selector target: {module}")));
-            }
-        } else if direct_mcp && selection_name(selector, "mcp:").is_some() {
-            // Package and authored MCP definitions are collected from verified inputs.
-        } else if let Some(path) = selection_name(selector, ".agents:") {
-            let path = crate::cli::definition::mode::normalize_relative_selector(path)
-                .map_err(rejected)?;
-                if !Path::new(&path).components().next().is_some_and(|part| {
-                    matches!(part.as_os_str().to_str(), Some("skills" | "hooks" | "commands" | "agents" | "rules" | "AGENTS.md" | "CLAUDE.md" | "mcp.json"))
-                })
-                || !project.join(".agents").join(&path)
-                    .symlink_metadata().is_ok_and(|info| info.is_file())
-            {
+            Selector::Authored(path) if !exists(&workspace.join(".agents").join(path)) => {
                 return Err(rejected(format!("mode: unknown .agents selector target: {path}")));
             }
-        } else {
-            return Err(unsupported("mode selector outside package, direct MCP and authored skill selection"));
+            Selector::Mcp(name) => {
+                let mut entries = std::collections::BTreeMap::new();
+                for package in lock.packages.iter().filter(|package| package.kind == "plugin") {
+                    validate_cache_key(package)?;
+                    if !lock.config.disabled_plugins.iter().any(|key| key == &package.cache_key || key == &package.cache_key[..16]) {
+                        crate::cli::definition::mcp::plugin_entries(&mut entries, &cache.join(&package.cache_key), &package.module);
+                    }
+                }
+                if let Some(mcp) = manifest.and_then(|manifest| manifest.mcp.as_ref()) {
+                    crate::cli::definition::mcp::manifest_entries(&mut entries, mcp);
+                }
+                if let Some(mcp) = authored::mcp(workspace)? {
+                    crate::cli::definition::mcp::authored_entries(&mut entries, &mcp);
+                }
+                if !entries.contains_key(name) {
+                    return Err(rejected(format!("mode: unknown MCP selector target: {name}")));
+                }
+            }
+            Selector::Authored(_) => {}
         }
     }
-    Ok(ModeSelection(Some(definition)))
+    Ok(())
 }
 
 fn check_dot_agents(project: &Path) -> Result<(), Error> {
@@ -836,14 +741,13 @@ fn check_dot_agents(project: &Path) -> Result<(), Error> {
         for entry in fs::read_dir(directory).map_err(|error| io_error(directory, error))? {
             let entry = entry.map_err(|error| io_error(directory, error))?;
             let name = entry.file_name();
-            if directory == &agents && matches!(name.to_str(), Some("mcp.json" | "AGENTS.md" | "CLAUDE.md"))
-                && entry.file_type().map_err(|error| io_error(&entry.path(), error))?.is_file()
+            if directory == &agents && (authored::component(&name) || name.as_encoded_bytes().starts_with(b".agentpack-bundle-"))
+                && entry.file_type().map_err(|error| io_error(&entry.path(), error))?.is_dir()
             {
                 continue;
             }
-            if directory == &agents
-                && (matches!(name.to_str(), Some("skills" | "hooks" | "commands" | "agents" | "rules")) || name.as_encoded_bytes().starts_with(b".agentpack-bundle-"))
-                && entry.file_type().map_err(|error| io_error(&entry.path(), error))?.is_dir()
+            if directory == &agents && authored::DOCUMENTS.iter().any(|name| entry.file_name() == *name)
+                && entry.file_type().map_err(|error| io_error(&entry.path(), error))?.is_file()
             {
                 continue;
             }
@@ -895,13 +799,12 @@ fn plan_inputs<'a>(
     cache: &Path,
     packages: &'a [Package],
     selections: &[u8],
-    mode: ModeSelection<'_>,
+    mode: &Selection,
 ) -> Result<Vec<Input<'a>>, Error> {
     let mut entries = Vec::new();
     for (entry, flags) in packages.iter().zip(selections) {
         validate_cache_key(entry)?;
-        let paths = mode.package_paths(&entry.module).collect::<Vec<_>>();
-        let stage = (mode.allows("package:", &entry.module) || !paths.is_empty()) && *flags == 0;
+        let stage = mode.any_package(&entry.module) && *flags == 0;
         let cached = cache.join(&entry.cache_key);
         let (source, restore) = match fs::symlink_metadata(&cached) {
             Ok(info) if info.is_dir() => {
@@ -912,7 +815,7 @@ fn plan_inputs<'a>(
                 {
                     (local_source(entry)?, true)
                 } else {
-                    verify(pm, &cached, &entry.content_hash)?;
+                    if !entry.content_hash.is_empty() { verify(pm, &cached, &entry.content_hash)?; }
                     (cached, false)
                 }
             }
@@ -925,7 +828,7 @@ fn plan_inputs<'a>(
             Err(error) if error.kind() == io::ErrorKind::NotFound => (local_source(entry)?, true),
             Err(error) => return Err(io_error(&cached, error)),
         };
-        let files = if restore || stage || !paths.is_empty() {
+        let files = if restore || stage {
             let files = list_files(pm, &source)?;
             if restore {
                 check_local_files(entry, &files)?;
@@ -934,13 +837,6 @@ fn plan_inputs<'a>(
         } else {
             Vec::new()
         };
-        for path in &paths {
-            let path = crate::cli::definition::mode::normalize_relative_selector(path).map_err(rejected)?;
-            if !files.iter().any(|file| file == Path::new(&path)) {
-                return Err(rejected(format!("mode: unknown package path selector target: {}:{path}", entry.module)));
-            }
-        }
-        let stage = stage && (paths.is_empty() || files.iter().any(|path| mode.allows_package_path(&entry.module, path)));
         let markers: &[&str] = if entry.kind == "plugin" {
             &plugin::MANIFESTS
         } else {
@@ -1179,20 +1075,16 @@ fn prepare_local(pm: &mut Handle, root: &Path, package: &Package) -> Result<(), 
             package.module, package.kind
         )));
     }
-    if data.get(1..) != Some(package.content_hash.as_bytes()) {
+    if !package.content_hash.is_empty() && data.get(1..) != Some(package.content_hash.as_bytes()) {
         return Err(rejected("invalid prepared digest"));
     }
     Ok(())
 }
 
-fn select_package_files(pm: &mut Handle, snapshot: &Path, package: &Package, mode: ModeSelection<'_>, preserve_manifest: bool) -> Result<(), Error> {
-    if mode.allows("package:", &package.module) && mode.package_paths(&package.module).next().is_none() {
-        return Ok(());
-    }
+fn select_package_files(pm: &mut Handle, snapshot: &Path, package: &Package, selection: &Selection, preserve_manifest: bool) -> Result<(), Error> {
     for path in list_files(pm, snapshot)? {
-        if !(preserve_manifest && plugin::MANIFESTS.iter().any(|marker| path == Path::new(marker)))
-            && !mode.allows_package_path(&package.module, &path)
-        {
+        let relative = path.to_str().unwrap();
+        if !(selection.package(&package.module, relative) || preserve_manifest && plugin::MANIFESTS.contains(&relative)) {
             let path = snapshot.join(path);
             fs::remove_file(&path).map_err(|error| io_error(&path, error))?;
         }
@@ -1200,36 +1092,21 @@ fn select_package_files(pm: &mut Handle, snapshot: &Path, package: &Package, mod
     Ok(())
 }
 
-fn stage_skill(snapshot: &Path, stage: &Path, entry: &Package) -> Result<bool, Error> {
-    let skill = snapshot.join("SKILL.md");
-    let has_skill = exists(&skill)?;
-    if has_skill {
-        render_markdown_file(&skill, &skill, &entry.module, MarkdownKind::Skill)?;
+fn stage_skill(snapshot: &Path, stage: &Path, entry: &Package, target: Option<&str>) -> Result<(), Error> {
+    let folder = skill_folder(entry)?;
+    if let Some(target) = target {
+        let skill = snapshot.join("SKILL.md");
+        render_markdown_file(target, &skill, &skill, &folder)?;
     }
     fs::set_permissions(snapshot, fs::Permissions::from_mode(0o755))
         .map_err(|error| io_error(snapshot, error))?;
-    let target = stage.join("skills").join(skill_folder(entry)?);
-    stage_member(snapshot, &target)?;
-    Ok(has_skill)
+    stage_member(snapshot, &stage.join("skills").join(folder))
 }
 
-#[derive(Clone, Copy)]
-enum MarkdownKind {
-    Skill,
-    Agent,
-}
-
-fn render_markdown_file(
-    source: &Path,
-    target: &Path,
-    module: &str,
-    kind: MarkdownKind,
-) -> Result<(), Error> {
-    let data = required_document(source)?;
-    let filename = source.file_name().unwrap().to_str().unwrap();
-    let rendered = render_markdown(&data, kind, filename)
-        .ok_or_else(|| unsupported(format!("frontmatter in {filename} for {module}")))?;
-    write_rendered(target, rendered)
+fn render_markdown_file(target: &str, source: &Path, destination: &Path, folder: &str) -> Result<(), Error> {
+    let rendered = plugin::named::render_skill(target, &required_document(source)?, folder)
+        .map_err(unsupported)?;
+    write_rendered(destination, rendered)
 }
 
 fn write_rendered(target: &Path, rendered: String) -> Result<(), Error> {
@@ -1249,63 +1126,6 @@ fn stage_member(source: &Path, target: &Path) -> Result<(), Error> {
         ))),
         Err(error) => Err(io_error(target, error.into())),
     }
-}
-
-// shortcut: render two plain scalar fields, defer richer frontmatter until the YAML renderer moves.
-struct Markdown<'a> {
-    name: &'a str,
-    description: &'a str,
-    body: &'a str,
-}
-
-fn parse_markdown<'a>(bytes: &'a [u8], kind: MarkdownKind, filename: &'a str) -> Option<Markdown<'a>> {
-    let text = std::str::from_utf8(bytes).ok()?.strip_prefix("---\n")?;
-    let (header, body) = text.split_once("\n---\n")?;
-    let (name, description) = match header.split_once('\n') {
-        Some((first, second)) if first.starts_with("name: ") => (
-            first.strip_prefix("name: ")?,
-            second.strip_prefix("description: ")?,
-        ),
-        Some((first, second)) => (
-            second.strip_prefix("name: ")?,
-            first.strip_prefix("description: ")?,
-        ),
-        None if matches!(kind, MarkdownKind::Agent) => (
-            filename.rsplit_once('.')?.0,
-            header.strip_prefix("description: ")?,
-        ),
-        None => return None,
-    };
-    if !plain_scalar(name) || !plain_scalar(description) {
-        return None;
-    }
-    Some(Markdown { name, description, body: body.trim_start_matches('\n') })
-}
-
-fn render_markdown(bytes: &[u8], kind: MarkdownKind, filename: &str) -> Option<String> {
-    let Markdown { name, description, body } = parse_markdown(bytes, kind, filename)?;
-    let fields = format!("name: {name}\ndescription: {description}");
-    Some(markdown_output(&fields, body))
-}
-
-fn markdown_output(fields: &str, body: &str) -> String {
-    let newline = if body.is_empty() || body.ends_with('\n') { "" } else { "\n" };
-    format!("---\n{fields}\n---\n\n{body}{newline}")
-}
-
-fn plain_scalar(value: &str) -> bool {
-    value
-        .as_bytes()
-        .first()
-        .is_some_and(u8::is_ascii_alphabetic)
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b' ' | b'-'))
-        && !value.ends_with(' ')
-        && !matches!(
-            value.to_ascii_lowercase().as_str(),
-            "null" | "true" | "false" | "yes" | "no" | "on" | "off" | "y" | "n"
-        )
 }
 
 fn exists(path: &Path) -> Result<bool, Error> {

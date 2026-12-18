@@ -73,6 +73,7 @@ impl Builder {
             directory(path)?;
         }
         let definition = Arc::new(lock(&state.join("mutation.lock"))?);
+        super::transaction::recover_definition(project, &state)?;
         check_definition_journal(&home, state.file_name().unwrap().to_str().unwrap())?;
         publication::recover(&state, owner)?;
         directory(modes.parent().unwrap())?;

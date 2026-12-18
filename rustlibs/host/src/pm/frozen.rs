@@ -5,7 +5,9 @@ pub(crate) use unix::launch::Prepared;
 #[cfg(unix)]
 pub(crate) use unix::worker::{launch_stamp, selected_environment};
 #[cfg(unix)]
-pub(crate) use unix::{check_artifact_providers, lease_published, sync_with_pm};
+pub(crate) use unix::{lease_published, sync_with_pm};
+#[cfg(unix)]
+pub(crate) use unix::plugin::{named, stage_named};
 #[cfg(target_os = "linux")]
 pub(crate) use unix::lock_publication_reader;
 #[cfg(unix)]

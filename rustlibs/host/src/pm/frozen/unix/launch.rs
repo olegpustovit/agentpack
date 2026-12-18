@@ -378,7 +378,7 @@ fn prepare_target<T>(
         .map(|bytes| decode_manifest(&mut pm, bytes, project))
         .transpose()?;
     let supports_mcp = true;
-    super::staging_profile(workspace, manifest.as_ref(), &lock, mode, supports_mcp)?;
+    super::staging_profile(workspace, manifest.as_ref(), &lock, mode, supports_mcp, false)?;
     if manifest
         .as_ref()
         .is_some_and(|definition| !definition.dependencies.is_empty())
@@ -394,20 +394,10 @@ fn prepare_target<T>(
         raw_lock = document(&project.join("pack.lock"))?;
         lock = super::read_lock(&mut pm, raw_lock.as_deref())?;
         check_pins(&mut pm, &lock.packages)?;
-        super::staging_profile(workspace, manifest.as_ref(), &lock, mode, supports_mcp)?;
+        super::staging_profile(workspace, manifest.as_ref(), &lock, mode, supports_mcp, false)?;
     }
     let stamp = launch_state::cache_stamp(&cache, &lock.packages)?;
-    let authored_root = workspace.join(super::authored::SKILLS);
-    let authored = super::authored::Tree::read(&mut pm, authored_root.clone())?;
-    let selected = super::ModeSelection(manifest.as_ref().and_then(|manifest| manifest.modes.get(mode)));
-    let guidance = super::authored::guidance_path(workspace, target, selected);
-    let guidance_input = guidance.as_deref().map(document).transpose()?;
-    let rule_root = workspace.join(super::authored::RULES);
-    let rules = if target == "claude" {
-        super::authored::Tree::read(&mut pm, rule_root.clone())?
-    } else {
-        None
-    };
+    let authored = super::authored::Authored::read(&mut pm, workspace)?;
     let reservation = builder.reserve()?;
     let result = (|| {
         let root = &reservation.root;
@@ -415,22 +405,11 @@ fn prepare_target<T>(
         let parent = bundle.parent().unwrap();
         fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
         let (bundle, staged) = stage(&bundle, &builder.state, &mut pm)?;
-        if target == "claude" {
-            if let Some(authored) = &authored {
-                authored.write(&bundle, selected, false, &std::collections::BTreeSet::new())?;
-            }
-            super::authored::write_named(&mut pm, workspace, &bundle, selected, "claude")?;
-        }
-        super::authored::link_guidance(guidance.as_deref(), &bundle)?;
+        let selected = super::Selection::new(manifest.as_ref().and_then(|manifest| manifest.modes.get(mode))).map_err(rejected)?;
+        let ejected_files = std::collections::BTreeSet::new();
+        authored.write(workspace, target, &bundle, false, &selected, &ejected_files)?;
         write_inventory(&mut pm, &project.join(".agents"), root, [(target, bundle.as_path())])?;
-        super::check_dot_agents(workspace)?;
-        super::authored::validate_input(authored.as_ref(), &mut pm, &authored_root)?;
-        if target == "claude" {
-            super::authored::validate_input(rules.as_ref(), &mut pm, &rule_root)?;
-        }
-        if guidance.as_deref().map(document).transpose()? != guidance_input {
-            return Err(rejected("authored guidance changed during staging"));
-        }
+        authored.validate(&mut pm, workspace)?;
         if document(&project.join("pack.lock"))? != raw_lock
             || document(&project.join("agentpack.toml"))? != raw_manifest
             || launch_state::cache_stamp(&cache, &lock.packages)? != stamp

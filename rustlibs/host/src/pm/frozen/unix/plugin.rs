@@ -1,9 +1,10 @@
-pub(super) mod named;
+mod extras;
+pub(crate) mod named;
 pub(super) mod rules;
 
 use super::{
     io_error, list_files, render_markdown_file, required_document, stage_member, unsupported,
-    Error, Handle, MarkdownKind,
+    Error, Handle,
 };
 use serde_json::{Map, Value};
 use std::{
@@ -21,9 +22,8 @@ pub(super) const MANIFESTS: [&str; 4] = [
     ".omp-plugin/plugin.json",
 ];
 
-pub(super) enum Layout {
-    Claude,
-    Target(&'static str),
+pub(super) enum Layout<'a> {
+    Target(&'a str),
     Mode,
 }
 
@@ -33,7 +33,7 @@ pub(super) fn stage(
     snapshot: &Path,
     output: &Path,
     module: &str,
-    layout: Layout,
+    layout: Layout<'_>,
     code_mcp: bool,
     default_hooks: bool,
     guidance: &mut rules::Guidance,
@@ -41,7 +41,7 @@ pub(super) fn stage(
     let files = list_files(pm, snapshot)?;
     let mut members = BTreeSet::new();
     let mut artifacts = Vec::new();
-    let mut names = Vec::new();
+    let mut named_files = Vec::new();
     let mut skills = BTreeSet::new();
     let mut rule_files = Vec::new();
     let mut support = Vec::new();
@@ -64,14 +64,12 @@ pub(super) fn stage(
             }
             (".claude" | ".cursor" | ".opencode" | ".agents" | ".grok" | ".omp", Some("rules"))
                 if parts.next().is_some() => rule_files.push(path.as_path()),
-            ("commands" | "agents", Some(_)) => names.push(path.as_path()),
             (
                 category @ ("core" | "examples" | "utils" | "matchers"
                 | "assets" | "scripts" | "tools"),
                 Some(_),
-            ) => {
-                support.push((category, path.as_path()));
-            }
+            ) => support.push((category, path.as_path())),
+            ("commands" | "agents", Some(_)) => named_files.push(path),
             (
                 "skills",
                 Some(member),
@@ -79,7 +77,7 @@ pub(super) fn stage(
                 members.insert(PathBuf::from(first).join(member));
                 if first == "skills" && parts.next() == Some("SKILL.md") && parts.next().is_none() {
                     skills.insert(member.to_owned());
-                    artifacts.push((path, MarkdownKind::Skill));
+                    artifacts.push(path);
                 }
             }
             (".mcp.json" | "mcp.json", None) if code_mcp => (),
@@ -98,15 +96,14 @@ pub(super) fn stage(
             _ => {}
         }
     }
-    for (path, kind) in artifacts {
-        let path = snapshot.join(path);
-        render_markdown_file(&path, &path, module, kind)?;
+    if let Layout::Target(target) = layout {
+        for path in artifacts {
+            let folder = path.parent().unwrap().file_name().unwrap().to_str().unwrap();
+            let path = snapshot.join(path);
+            render_markdown_file(target, &path, &path, folder)?;
+        }
     }
-    let guidance_target = match layout {
-        Layout::Target(target) => target,
-        Layout::Mode | Layout::Claude => "claude",
-    };
-    let mut render_target = |target: &str, output: &Path| -> Result<usize, Error> {
+    let render_support = |target: &str, output: &Path| -> Result<(), Error> {
         for &(category, relative) in &support {
             if raw_support(target, category) {
                 let source = snapshot.join(relative);
@@ -124,22 +121,21 @@ pub(super) fn stage(
                 io::copy(&mut input, &mut file).map_err(|error| io_error(&path, error))?;
             }
         }
-        let mut skills = skills.clone();
-        named::project(snapshot, output, module, target, &names, &mut skills)?;
-        let guide = (target == guidance_target).then_some(&mut *guidance);
-        let rules = rules::project(snapshot, output, module, target, &rule_files, &skills, guide)?;
-        Ok(skills.len() + rules)
+        Ok(())
     };
-    let staged = match layout {
-        Layout::Claude => render_target("claude", output)?,
-        Layout::Target(target) => render_target(target, output)?,
+    let rule_skills = match layout {
+        Layout::Target(target) => {
+            render_support(target, output)?;
+            rules::project(snapshot, output, module, target, &rule_files, &skills, Some(guidance))?
+        }
         Layout::Mode => {
             use crate::launch::staging::{MODE_ARTIFACTS, TARGETS};
             let mut count = 0;
             for (target, _) in TARGETS {
-                let overlay = output.join(MODE_ARTIFACTS).join(target);
-                let projected = render_target(target, &overlay)?;
-                count = count.max(projected);
+                let output = output.join(MODE_ARTIFACTS).join(target);
+                render_support(target, &output)?;
+                let rules = rules::project(snapshot, &output, module, target, &rule_files, &skills, (target == "claude").then_some(&mut *guidance))?;
+                count = count.max(rules);
             }
             count
         }
@@ -147,7 +143,31 @@ pub(super) fn stage(
     for member in members {
         stage_member(&snapshot.join(&member), &output.join(&member))?;
     }
-    Ok(staged)
+    match layout {
+        Layout::Mode => {
+            for path in named_files {
+                stage_member(&snapshot.join(path), &output.join(path))?;
+            }
+        }
+        Layout::Target(target) => {
+            let mut codex = (target == "codex" && !named_files.is_empty())
+                .then(|| crate::libraries::load_pinned("harness_codex")?.allocate())
+                .transpose()?;
+            if !named_files.is_empty() {
+                let projected = tempfile::tempdir_in(snapshot.parent().unwrap())
+                    .map_err(|error| io_error(snapshot, error))?;
+                project_named(snapshot, projected.path(), named_files, target, codex.as_mut(), skills.clone())?;
+                let members: BTreeSet<PathBuf> = list_files(pm, projected.path())?
+                    .into_iter()
+                    .map(|path| path.components().take(2).collect())
+                    .collect();
+                for member in members {
+                    stage_member(&projected.path().join(&member), &output.join(&member))?;
+                }
+            }
+        }
+    }
+    Ok(skills.len() + rule_skills)
 }
 
 fn raw_support(target: &str, category: &str) -> bool {
@@ -161,13 +181,92 @@ fn raw_support(target: &str, category: &str) -> bool {
     }
 }
 
-pub(super) fn check_manifest_fields(
-    path: &Path,
-    relative: &str,
-    module: &str,
-    mode_mcp: bool,
-    native_hooks: bool,
+pub(crate) fn stage_named(
+    overlay: &Path,
+    output: &Path,
+    files: &[PathBuf],
+    target: &str,
+    codex: Option<&mut Handle>,
+) -> Result<(), String> {
+    let (skills, named): (Vec<_>, Vec<_>) = files.iter().partition(|path| path.starts_with("skills"));
+    for path in skills {
+        let folder = path.parent().unwrap().file_name().unwrap().to_str().unwrap();
+        render_markdown_file(target, &overlay.join(path), &output.join(path), folder)
+            .map_err(super::super::launch_error)?;
+    }
+    let reserved = match fs::read_dir(output.join("skills")) {
+        Ok(entries) => entries.map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
+            .collect::<Result<_, _>>().map_err(|error| error.to_string())?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => BTreeSet::new(),
+        Err(error) => return Err(error.to_string()),
+    };
+    project_named(overlay, output, named, target, codex, reserved).map_err(super::super::launch_error)
+}
+
+fn project_named<'a>(
+    source: &Path,
+    output: &Path,
+    paths: impl IntoIterator<Item = &'a PathBuf>,
+    target: &str,
+    mut codex: Option<&mut Handle>,
+    mut reserved_skills: BTreeSet<String>,
 ) -> Result<(), Error> {
+    let mut flattened = BTreeSet::new();
+    let mut written_agents = BTreeSet::new();
+    for path in paths {
+        let filename = path.file_name().unwrap().to_str().unwrap();
+        let component = path.iter().next().unwrap().to_str().unwrap();
+        let input = source.join(path);
+        if named_artifact(filename) {
+            let metadata = input.symlink_metadata().map_err(|error| io_error(&input, error))?;
+            let executable = metadata.permissions().mode() & 0o111 != 0;
+            let bytes = required_document(&input)?;
+            let artifacts = named::render(target, path, &bytes, executable, true, codex.as_deref_mut(), Some(&mut reserved_skills))
+                .map_err(unsupported)?;
+            for mut file in artifacts.files {
+                if component == "agents" && file.path.starts_with("agents") && file.path.file_name() == path.file_name() {
+                    if file.path != *path && !flattened.insert(file.path.clone()) {
+                        file.path = path.clone();
+                    }
+                    if !written_agents.insert(file.path.clone()) {
+                        let destination = output.join(&file.path);
+                        fs::remove_file(&destination).map_err(|error| io_error(&destination, error))?;
+                    }
+                }
+                named::write(output, file)?;
+            }
+        } else if named::raw_tree(target, component) {
+            let destination = output.join(path);
+            let parent = destination.parent().unwrap();
+            fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+            fs::hard_link(&input, &destination).map_err(|error| io_error(&destination, error))?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn named_artifact(name: &str) -> bool {
+    let Some((stem, extension)) = name.rsplit_once('.') else {
+        return false;
+    };
+    (extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("mdc"))
+        && !matches!(
+            stem,
+            "README"
+                | "CHANGELOG"
+                | "LICENSE"
+                | "LICENCE"
+                | "NOTICE"
+                | "CONTRIBUTING"
+                | "SECURITY"
+                | "CODE_OF_CONDUCT"
+                | "AGENTS"
+                | "CLAUDE"
+                | "GEMINI"
+        )
+}
+
+pub(super) fn check_manifest_fields(path: &Path, relative: &str, module: &str, mode_mcp: bool, native_hooks: bool) -> Result<(), Error> {
     let fields = serde_json::from_slice::<Map<String, Value>>(&required_document(path)?)
         .map_err(|_| unsupported(format!("plugin manifest {relative} in {module}")))?;
     for field in fields.keys() {

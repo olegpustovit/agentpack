@@ -87,6 +87,10 @@ static FOLDER_READS: std::sync::LazyLock<Arc<std::sync::atomic::AtomicUsize>> =
     std::sync::LazyLock::new(Default::default);
 static FOUND: Mutex<Option<(Instant, BTreeSet<PathBuf>, Vec<Value>)>> = Mutex::new(None);
 
+pub(in crate::gateway) fn invalidate_discovery() {
+    FOUND.lock().unwrap_or_else(|poison| poison.into_inner()).take();
+}
+
 #[derive(serde::Serialize)]
 struct Entry {
     name: String,
@@ -106,8 +110,8 @@ fn read_off_handler(
     slots: &'static std::sync::LazyLock<Arc<std::sync::atomic::AtomicUsize>>,
     limit: usize,
     read: impl FnOnce(&mut Handle, &Path, &mut crate::state::obs::Event) -> Result<Value, Failure>
-    + Send
-    + 'static,
+        + Send
+        + 'static,
 ) {
     let Some(slot) = worker_conversation::DispatchSlot::take(slots, limit) else {
         g.logs.hook.fail_msg("Folder read timed out.");
@@ -141,20 +145,23 @@ fn read_off_handler(
     if spawned.is_err() {
         return call.finish(request, Err(UNAVAILABLE));
     }
-    let route = call.route;
+    let respond = call.responder();
+    let event = Arc::clone(&g.logs.hook.current.borrow());
     // The handler waits off the receiver thread, so a slow mount never blocks the gateway.
     let _ = std::thread::Builder::new()
         .name("folders-wait".into())
         .spawn(move || {
-            let reply = match receive.recv_timeout(timeout) {
-                Ok(Ok(value)) => {
-                    json_response(saved_sessions::escape_json(&value.to_string()) + "\n")
-                }
-                Ok(Err((status, message))) => error(status, message),
-                Err(_) => error(504, "Folder read timed out."),
+            let result = match receive.recv_timeout(timeout) {
+                Ok(Ok(value)) => Ok(json_response(
+                    saved_sessions::escape_json(&value.to_string()) + "\n",
+                )),
+                Ok(Err(failure)) => Err(failure),
+                Err(_) => Err((504, "Folder read timed out.")),
             };
-            let _ = route;
-            http::respond(request, reply);
+            if let Err((_, message)) = result {
+                event.lock().unwrap().fail(message);
+            }
+            respond(request, result);
         });
 }
 
@@ -166,6 +173,24 @@ fn folder_failure(e: &std::io::Error) -> Failure {
         std::io::ErrorKind::PermissionDenied => (403, "Folder is inaccessible."),
         _ => (500, "Couldn't read folders."),
     }
+}
+
+pub(in crate::gateway) fn project_files(
+    g: &mut Gateway,
+    request: Request,
+    call: &Call,
+    read: impl FnOnce(&mut Handle, &Path, Instant) -> Result<Value, Failure> + Send + 'static,
+) {
+    let deadline = Instant::now() + READ_TIMEOUT;
+    read_off_handler(
+        g,
+        request,
+        call,
+        READ_TIMEOUT,
+        &FOLDER_READS,
+        4,
+        move |db, home, _| read(db, home, deadline),
+    );
 }
 
 // GET /api/folders?path= lists a folder's subfolders (at most 1,000) and its project row.

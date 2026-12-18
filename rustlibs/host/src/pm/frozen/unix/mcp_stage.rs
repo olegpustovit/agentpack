@@ -1,7 +1,5 @@
-use super::{
-    rejected, Error, Handle, Lock, Manifest, ModeSelection, PLUGIN_DATA_VARS, PLUGIN_ROOT_VARS,
-};
-use crate::cli::definition::mcp::{merge_project, Entry};
+use super::{Error, Handle, Lock, Manifest, Selection, PLUGIN_DATA_VARS, PLUGIN_ROOT_VARS, rejected};
+use crate::cli::definition::mcp::{Entry, apply_enabled, authored_entries, manifest_entries};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -11,19 +9,17 @@ use std::{
 
 pub(super) fn finish(
     mut entries: BTreeMap<String, Entry>,
-    workspace: &Path,
+    authored: Option<&Value>,
     manifest: Option<&Manifest>,
-    mode: &ModeSelection<'_>,
+    mode: &Selection,
 ) -> BTreeMap<String, Entry> {
-    merge_project(
-        &mut entries,
-        workspace,
-        manifest
-            .and_then(|m| m.mcp.as_ref())
-            .unwrap_or(&Value::Null),
-        mode.allows_authored_path(Path::new("mcp.json")),
-    );
-    entries.retain(|name, _| mode.allows("mcp:", name));
+    let project = manifest.and_then(|m| m.mcp.as_ref()).unwrap_or(&Value::Null);
+    manifest_entries(&mut entries, project);
+    if let Some(authored) = authored.filter(|_| mode.authored("mcp.json")) {
+        authored_entries(&mut entries, authored);
+    }
+    apply_enabled(&mut entries, project);
+    entries.retain(|name, _| mode.mcp(name));
     entries
 }
 
@@ -31,7 +27,7 @@ pub(super) fn resolve_plugin_paths(
     pm: &mut Handle,
     entries: &mut BTreeMap<String, Entry>,
     lock: &Lock,
-    mode: ModeSelection<'_>,
+    mode: &Selection,
     project: &Path,
     generation: &Path,
 ) -> Result<(), Error> {
@@ -75,7 +71,7 @@ pub(super) fn resolve_plugin_paths(
                     &home.join("cache"),
                     std::slice::from_ref(package),
                     &[0],
-                    ModeSelection(None),
+                    &Selection::new(None).map_err(rejected)?,
                 )?
                 .try_into()
                 .map_err(|_| rejected("missing MCP package input"))?;

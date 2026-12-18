@@ -211,7 +211,7 @@ pub(crate) struct Entry {
     pub(crate) server: Value,
 }
 
-pub(super) fn entries(
+pub(crate) fn entries(
     home: &Path,
     root: &Path,
     lock: &Lock,
@@ -241,9 +241,13 @@ pub(crate) fn merge_project(output: &mut BTreeMap<String, Entry>, root: &Path, p
     manifest_entries(output, project_mcp);
     if include_authored {
         if let Some(value) = read_mcp_json(&root.join(".agents/mcp.json")) {
-            merge_file(output, &value, ".agents", None);
+            authored_entries(output, &value);
         }
     }
+    apply_enabled(output, project_mcp);
+}
+
+pub(crate) fn apply_enabled(output: &mut BTreeMap<String, Entry>, project_mcp: &Value) {
     for (name, enabled) in document::table(&project_mcp["enabled"]) {
         if let (Some(entry), Some(enabled)) = (output.get_mut(name), enabled.as_bool()) {
             entry.server["disabled"] = json!(!enabled);
@@ -253,7 +257,11 @@ pub(crate) fn merge_project(output: &mut BTreeMap<String, Entry>, root: &Path, p
 
 fn read_mcp_json(path: &Path) -> Option<Value> {
     let data = crate::gateway::worker::conversation::cache::small_file(path, 1 << 20).ok()?;
-    let text = std::str::from_utf8(&data).ok()?;
+    parse_mcp_json(&data)
+}
+
+pub(crate) fn parse_mcp_json(data: &[u8]) -> Option<Value> {
+    let text = std::str::from_utf8(data).ok()?;
     jsonc_parser::cst::CstRootNode::parse(text, &Default::default()).ok()?.to_serde_value()
 }
 
@@ -302,6 +310,10 @@ pub(crate) fn plugin_entries(output: &mut BTreeMap<String, Entry>, root: &Path, 
             merge_file(output, item, "plugin", Some(module));
         }
     }
+}
+
+pub(crate) fn authored_entries(output: &mut BTreeMap<String, Entry>, mcp: &Value) {
+    merge_file(output, mcp, ".agents", None);
 }
 
 pub(crate) fn manifest_entries(output: &mut BTreeMap<String, Entry>, mcp: &Value) {
@@ -453,7 +465,7 @@ pub(super) fn report_unpinned(lock: &Lock) {
     }
 }
 
-fn describe(name: &str, entry: &Entry) -> Value {
+pub(crate) fn describe(name: &str, entry: &Entry) -> Value {
     let server = &entry.server;
     let mut record =
         json!({"name": name, "source": entry.source, "definition": definition(server)});
