@@ -1,0 +1,17 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/projects",
+    "status": 200,
+    "body": {
+      "0.available": true,
+      "0.details_deferred": true,
+      "0.directory": "$ROOT/bound-checkout"
+    },
+    "fields": [
+      "0.directory",
+      "0.available",
+      "0.details_deferred"
+    ]
+  }
+]

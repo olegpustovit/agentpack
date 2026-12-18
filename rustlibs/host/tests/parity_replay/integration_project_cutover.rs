@@ -176,6 +176,43 @@ fn write_files(directory: &Path, entries: BTreeMap<String, String>) {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn recorded_integration_environment_binding() {
+    let Some(mut fixture) = Cutover::new("TestRustEnvironmentBindingGoParity", "bound-checkout")
+    else {
+        return;
+    };
+    let definition = fixture
+        .project
+        .replay
+        .root()
+        .join("HOME/Library/Mobile Documents/definition");
+    fs::create_dir_all(&definition).unwrap();
+    let state = fixture
+        .project
+        .replay
+        .home
+        .join("projects")
+        .join(super::integration_projects::project_hash(&fixture.checkout));
+    fs::create_dir_all(&state).unwrap();
+    fs::write(
+        state.join("environment.toml"),
+        format!(
+            "environment = 'protected'\ndefinition_root = '{}'\nworkspace_root = '{}'\n",
+            definition.display(),
+            fixture.checkout.display(),
+        ),
+    )
+    .unwrap();
+    fixture.seed_session();
+    let (server, address) = fixture.server();
+    let body = fixture.call(address, 0);
+    assert_eq!(body.as_array().unwrap().len(), 1);
+    drop(server);
+    fixture.check_budget();
+}
+
 #[test]
 fn recorded_integration_library_bootstrap() {
     let Some(mut fixture) = Cutover::new(BOOTSTRAP, "recent-library-project") else {

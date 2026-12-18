@@ -76,6 +76,7 @@ func TestRustEnvironmentBindingGoParity(t *testing.T) {
 	goURL, rustURL := startProjectParity(t, root, goHome, rustHome, host, db, gateway.GatewayOptions{})
 	client := &http.Client{Timeout: 5 * time.Second}
 	t.Cleanup(client.CloseIdleConnections)
+	parity := newProjectCutoverRecorder(t, root)
 	for _, base := range []string{goURL, rustURL} {
 		response := projectParityRequest(t, client, base, "GET", "/api/projects", "", "owner", "")
 		rows, ok := response.body.([]any)
@@ -85,6 +86,9 @@ func TestRustEnvironmentBindingGoParity(t *testing.T) {
 		row, ok := rows[0].(map[string]any)
 		if !ok || row["directory"] != workspace || row["available"] != true || row["details_deferred"] != true {
 			t.Fatalf("%s inspected a protected definition during background discovery: %+v", base, response)
+		}
+		if base == goURL {
+			parity.observe(t, "GET", "/api/projects", "", response, nil, "0.directory", "0.available", "0.details_deferred")
 		}
 	}
 }
