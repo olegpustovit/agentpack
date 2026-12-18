@@ -57,9 +57,9 @@ row; WP15 decides which of them ship.
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | commands | 209 | 150 | 55 | 4 | 0 |
-| routes | 238 | 177 | 46 | 14 | 1 |
+| routes | 238 | 178 | 45 | 14 | 1 |
 | side-routes | 47 | 43 | 3 | 1 | 0 |
-| tasks | 63 | 44 | 12 | 7 | 0 |
+| tasks | 63 | 45 | 11 | 7 | 0 |
 | tools | 53 | 45 | 3 | 5 | 0 |
 | harness | 83 | 30 | 26 | 27 | 0 |
 | packages | 45 | 7 | 30 | 4 | 4 |
@@ -262,9 +262,12 @@ Accept: `TestRustCrewThreadsGoParity`, `TestRustCrewThreadWritesGoParity`, `Test
 `TestRustCrewWakeOutcomesGoParity` extended to scheduling, a full turn with a fake adapter.
 
 `TestRustCrewToolsGoParity` runs a fake ACP adapter through Code Mode. It checks a follow-up posted
-while the turn is active and verifies that the next prompt sees the saved skill in Claude's staged
-plugin. `TestRustCrewBuildMeshGoParity` verifies Build claims in both directions using authenticated
-Go and Rust peer handlers and a fake Tailscale LocalAPI.
+while the turn is active, verifies that Claude sees the saved skill on its next ACP launch, and
+stops a live turn through ACP cancellation. `TestRustCrewTellWakeGoParity` retries pending Crew posts
+when a wake is claimed and verifies one delivered post across both hosts. `TestRustCrewBuildGoParity`
+claims a checkout through an SSH alias and a cached GitHub rename. `TestRustCrewBuildMeshGoParity`
+verifies Build claims in both directions using authenticated Go and Rust peer handlers and a fake
+Tailscale LocalAPI.
 
 ### WP14 Usage, limits, push and updates
 
@@ -645,7 +648,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `POST /api/crew/threads/{id}/continue` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/crew/threads/{id}/continue` | `integration/rust_host_crew_answer_test.go#TestRustCrewAnswerGoParity` | — |
 | `POST /api/crew/threads/{id}/items` | done | `rustlibs/host/src/gateway/crew_threads/steer.rs#fn post` | `integration/rust_host_crew_post_test.go#TestRustCrewPostGoParity`; `integration/rust_host_crew_turn_test.go#TestRustCrewTurnGoParity`; `integration/rust_host_crew_tools_test.go#TestRustCrewToolsGoParity` | — |
 | `POST /api/crew/threads/{id}/items/{seq}/answer` | done | `rustlibs/host/src/gateway/crew_threads/write/answer.rs#fn answer` | `integration/rust_host_crew_answer_test.go#TestRustCrewAnswerGoParity`; `integration/rust_host_crew_build_test.go#TestRustCrewBuildGoParity`; `internal/gateway/rust_crew_build_test.go#TestRustCrewBuildMeshGoParity` | — |
-| `POST /api/crew/threads/{id}/stop` | partial | `rustlibs/host/src/gateway/routes.rs#POST /api/crew/threads/{id}/stop` | `integration/rust_host_crew_archive_test.go#TestRustCrewArchiveGoParity` | WP13 |
+| `POST /api/crew/threads/{id}/stop` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/crew/threads/{id}/stop` | `integration/rust_host_crew_archive_test.go#TestRustCrewArchiveGoParity`; `integration/rust_host_crew_tools_test.go#TestRustCrewToolsGoParity` | — |
 | `POST /api/crew/wakes` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/crew/wakes` | `integration/rust_host_crew_wakes_test.go#TestRustCrewWakesGoParity` | — |
 | `POST /api/crew/wakes/{id}/run` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/crew/wakes/{id}/run` | `integration/rust_host_crew_wakes_test.go#TestRustCrewWakesGoParity` | — |
 | `POST /api/debug/timings` | done | `rustlibs/host/src/gateway/diagnostics.rs#fn timings` | `integration/rust_host_logs_test.go#TestRustLogsRoutesGoParity` | — |
@@ -825,7 +828,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `gateway.close_stop` | done | `rustlibs/host/src/gateway/sessions/mod.rs#fn finish_closed` | `integration/rust_host_sessions_test.go#TestRustSessionLifecycleGoParity` | — |
 | `gateway.content_locations` | done | `rustlibs/host/src/gateway/replication/cache.rs#fn advertise` | `internal/gateway/rust_replication_test.go#TestRustContentLocationsGoParity` | — |
 | `gateway.crew` | done | `rustlibs/host/src/gateway/crew_threads/turns.rs#fn spawn` | `integration/rust_host_crew_turn_test.go#TestRustCrewTurnGoParity`; `integration/rust_host_crew_build_test.go#TestRustCrewBuildGoParity`; `integration/rust_host_crew_tools_test.go#TestRustCrewToolsGoParity`; `internal/gateway/rust_crew_build_test.go#TestRustCrewBuildMeshGoParity` | — |
-| `gateway.crew_relay` | partial | `rustlibs/host/src/gateway/crew_threads/relay.rs#fn spawn` | `integration/rust_host_crew_relay_test.go#TestRustCrewRelayGoParity`; `integration/rust_host_crew_relay_test.go#TestRustCrewTellGoParity` | WP13 |
+| `gateway.crew_relay` | done | `rustlibs/host/src/gateway/crew_threads/relay.rs#fn spawn` | `integration/rust_host_crew_relay_test.go#TestRustCrewRelayGoParity`; `integration/rust_host_crew_relay_test.go#TestRustCrewTellGoParity`; `integration/rust_host_crew_tell_wake_test.go#TestRustCrewTellWakeGoParity` | — |
 | `gateway.crew_wakes` | done | `rustlibs/host/src/gateway/crew_threads/wakes.rs#fn spawn_scheduler` | `integration/rust_host_crew_wakes_test.go#TestRustCrewWakeScheduleGoParity`; `integration/rust_host_crew_ci_test.go#TestRustCrewCIWakeGoParity` | — |
 | `gateway.events.*` | partial | `rustlibs/host/src/gateway/events.rs#fn poll` | `integration/rust_host_events_test.go#TestRustEventsGoParity` | WP07 |
 | `gateway.events.nodes` | missing | — | — | WP07 |
@@ -923,7 +926,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `stop_app` | done | `rustlibs/host/src/gateway/mcp/apps.rs#"stop_app"` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `stop_session` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"stop_session" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `tasks` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"tasks" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
-| `tell_agent` | done | `rustlibs/host/src/gateway/crew_threads/tell.rs#fn mcp_tell` | `integration/rust_host_crew_relay_test.go#TestRustCrewTellGoParity` | — |
+| `tell_agent` | done | `rustlibs/host/src/gateway/crew_threads/tell.rs#fn mcp_tell` | `integration/rust_host_crew_relay_test.go#TestRustCrewTellGoParity`; `integration/rust_host_crew_tell_wake_test.go#TestRustCrewTellWakeGoParity` | — |
 | `tool_search` | partial | `rustlibs/host/src/gateway/mcp/code.rs#fn search` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity` | WP08 |
 | `update_charter` | done | `rustlibs/host/src/gateway/crew_threads/tools.rs#"update_charter"` | `integration/rust_host_crew_tools_test.go#TestRustCrewToolsGoParity` | — |
 | `wait` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"wait" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |

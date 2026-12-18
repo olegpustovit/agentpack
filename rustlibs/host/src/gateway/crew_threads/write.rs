@@ -260,10 +260,16 @@ pub(super) fn stop(
     request: &mut Request,
     call: &Call,
     home: &std::path::Path,
+    turns: &Dispatcher,
     id: &str,
     archive: bool,
 ) -> Result<(), Failure> {
     let (account, _) = write_body(db, request, call)?;
+    // The worker can report its canceled outcome before acknowledging this request.
+    let outcome = turns.slots.lock().map_err(|_| crew_failure())?
+        .get(id).filter(|slot| text_param(&slot.account) == account)
+        .map(|slot| slot.outcome.clone());
+    let _guard = outcome.as_ref().map(|lock| lock.lock()).transpose().map_err(|_| crew_failure())?;
     let id = text_param(id);
     let target = transaction(db, false, |db| {
         same_account(db, call, &account)?;
