@@ -55,23 +55,43 @@ pub(crate) struct JsonString<'a>(pub(crate) &'a str);
 impl fmt::Display for JsonString<'_> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         out.write_char('"')?;
-        for c in self.0.chars() {
-            match c {
-                '"' => out.write_str("\\\""),
-                '\\' => out.write_str("\\\\"),
-                '\n' => out.write_str("\\n"),
-                '\r' => out.write_str("\\r"),
-                '\t' => out.write_str("\\t"),
-                '\u{8}' => out.write_str("\\b"),
-                '\u{c}' => out.write_str("\\f"),
-                '\0'..='\u{1f}' | '<' | '>' | '&' | '\u{2028}' | '\u{2029}' => {
-                    write!(out, "\\u{:04x}", u32::from(c))
-                }
-                _ => out.write_char(c),
-            }?;
+        escape_json(self.0, out)?;
+        out.write_char('"')
+    }
+}
+
+pub(crate) struct JsonBytes<'a>(pub(crate) &'a [u8]);
+
+impl fmt::Display for JsonBytes<'_> {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_char('"')?;
+        for chunk in self.0.utf8_chunks() {
+            escape_json(chunk.valid(), out)?;
+            for _ in chunk.invalid() {
+                out.write_char('\u{fffd}')?;
+            }
         }
         out.write_char('"')
     }
+}
+
+fn escape_json(value: &str, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+    for c in value.chars() {
+        match c {
+            '"' => out.write_str("\\\""),
+            '\\' => out.write_str("\\\\"),
+            '\n' => out.write_str("\\n"),
+            '\r' => out.write_str("\\r"),
+            '\t' => out.write_str("\\t"),
+            '\u{8}' => out.write_str("\\b"),
+            '\u{c}' => out.write_str("\\f"),
+            '\0'..='\u{1f}' | '<' | '>' | '&' | '\u{2028}' | '\u{2029}' => {
+                write!(out, "\\u{:04x}", u32::from(c))
+            }
+            _ => out.write_char(c),
+        }?;
+    }
+    Ok(())
 }
 
 fn manifest_fields(mut json: &str) -> Option<[Cow<'_, str>; 4]> {

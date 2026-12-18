@@ -85,7 +85,7 @@ impl WalkScratch {
         visit: &mut impl FnMut(&Path, Metadata) -> io::Result<()>,
     ) -> io::Result<()> {
         if depth == MAX_FAST_DEPTH {
-            return Err(io::ErrorKind::Unsupported.into());
+            return walk_deep(Path::new(OsStr::from_bytes(&self.path)), visit);
         }
         let dir = OpenOptions::new()
             .read(true)
@@ -129,7 +129,7 @@ impl WalkScratch {
         visit: &mut impl FnMut(&Path, Metadata) -> io::Result<()>,
     ) -> io::Result<()> {
         if depth == MAX_FAST_DEPTH {
-            return Err(io::ErrorKind::Unsupported.into());
+            return walk_deep(Path::new(OsStr::from_bytes(&self.path)), visit);
         }
         let parent_len = self.path.len();
         let mut directory = Directory::open(Path::new(OsStr::from_bytes(&self.path)))?;
@@ -149,6 +149,23 @@ impl WalkScratch {
         }
         Ok(())
     }
+}
+
+fn walk_deep(
+    root: &Path,
+    visit: &mut impl FnMut(&Path, Metadata) -> io::Result<()>,
+) -> io::Result<()> {
+    // Close the directory before descending so deep authored trees fit the descriptor limit.
+    let entries = fs::read_dir(root)?.collect::<io::Result<Vec<_>>>()?;
+    for entry in entries {
+        let meta = entry.metadata()?;
+        if meta.is_dir() {
+            walk_deep(&entry.path(), visit)?;
+        } else {
+            visit(&entry.path(), meta)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]

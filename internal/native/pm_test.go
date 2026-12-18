@@ -109,17 +109,13 @@ func TestPMCargoLibrary(t *testing.T) {
 		t.Fatalf("ABI major = %d, want 1", got)
 	}
 	caps := (uint64(1<<pmOpStageSeed) - 1) | pmConcurrentHandle
-	if runtime.GOOS != "linux" {
-		caps &^= 1 << (pmOpStageSnapshot - 1)
-	}
 	if runtime.GOOS == "windows" {
-		caps &^= (1 << (pmOpStagedManifest - 1)) | (1 << (pmOpStageSeed - 1))
 		caps &^= 1 << (pmOpMaterializeLinkedMarketplace - 1)
 		caps |= pmWindowsExecutableStream | pmWindowsStageFiles
 	} else {
 		caps &^= 1 << (pmOpMaterializeWindowsLinks - 1)
 	}
-	if pm.info.minor != pmOpStageSeed-pmOpVerify || pm.info.caps != caps {
+	if pm.info.minor != pmProjectDocumentsABI || pm.info.caps != caps {
 		t.Fatalf("PM ABI minor = %d, caps = %#x", pm.info.minor, pm.info.caps)
 	}
 
@@ -192,13 +188,12 @@ commit = " ABCDEF "
 cache_key = "eebc115e14241e315fb57e853be1c77e0488b1af9ef00889a3c71a9852761865"
 content_hash = "` + emptyTree + `"
 `)
-	encode := func() ([]byte, error) { return lock, nil }
 
 	if digest, err := TreeDigest(root); err != nil || digest != emptyTree {
 		t.Fatalf("empty tree digest = %q, %v; want %q", digest, err, emptyTree)
 	}
-	if !CheckLock(encode) {
-		t.Fatal("libap_pm did not accept the valid lock")
+	if status, err := pm.invoke(pmOpLockCheck, nil, lock); err != nil || status != pmOK {
+		t.Fatalf("valid lock returned status %d, %v", status, err)
 	}
 	if checked, matched := VerifyPackage(root, emptyTree); !checked || !matched {
 		t.Fatalf("VerifyPackage on empty tree = %v, %v; want match", checked, matched)
@@ -242,8 +237,8 @@ content_hash = "` + emptyTree + `"
 	})
 
 	checkArchiveEntry(t)
-	if action, ok := PeerArchiveEntry('2', "tools/run", "../README.md"); ok != (runtime.GOOS != "windows") || ok && action != PeerArchiveSymlink {
-		t.Fatalf("peer archive entry = %d, %t", action, ok)
+	if action, err := PeerArchiveEntry('2', "tools/run", "../README.md"); err != nil || action != PeerArchiveSymlink {
+		t.Fatalf("peer archive entry = %d, %v", action, err)
 	}
 	for _, tc := range []struct {
 		name, prefix, target, relative string
@@ -256,19 +251,19 @@ content_hash = "` + emptyTree + `"
 		{"repo/pkg-other/run", "pkg", "", "", 0, ArchiveSkip, true},
 		{"repo/pkg/", "pkg", "", "", ArchiveIsDirectory, ArchiveSkip, true},
 		{"repo/README.md", "", "", "README.md", 0, ArchiveFile, true},
-		{"repo/pkg/tools/../run", "pkg", "", "", 0, ArchiveSkip, false},
+		{"repo/pkg/tools/../run", "pkg", "", "tools/../run", 0, ArchiveFile, true},
 		{"repo/pkg/../../outside", "pkg", "", "", 0, ArchiveSkip, false},
 		{"repo/pkg//absolute", "pkg", "", "", 0, ArchiveSkip, false},
-		{"./repo/pkg/tools/run", "pkg", "", "", 0, ArchiveSkip, false},
-		{`repo\pkg\run`, "pkg", "", "", 0, ArchiveSkip, false},
+		{"./repo/pkg/tools/run", "pkg", "", "tools/run", 0, ArchiveFile, true},
+		{`repo\pkg\run`, "pkg", "", "run", 0, ArchiveFile, true},
 	} {
-		if relative, action, ok := ArchiveHeader(tc.flags, tc.name, tc.prefix, tc.target); relative != tc.relative || action != tc.action || ok != tc.ok {
-			t.Errorf("ArchiveHeader(%q, %q) = %q, %d, %t; want %q, %d, %t", tc.name, tc.prefix, relative, action, ok, tc.relative, tc.action, tc.ok)
+		if relative, action, err := ArchiveHeader(tc.flags, tc.name, tc.prefix, tc.target); relative != tc.relative || action != tc.action || (err == nil) != tc.ok {
+			t.Errorf("ArchiveHeader(%q, %q) = %q, %d, %v; want %q, %d, handled %t", tc.name, tc.prefix, relative, action, err, tc.relative, tc.action, tc.ok)
 		}
 	}
 	if runtime.GOOS == "windows" {
-		if _, _, ok := ArchiveHeader(ArchiveIsSymlink, "repo/pkg/link", "pkg", "C:README.md"); ok {
-			t.Fatal("ArchiveHeader handled a Windows volume instead of using Go path policy")
+		if relative, action, err := ArchiveHeader(ArchiveIsSymlink, "repo/pkg/link", "pkg", "C:README.md"); err != nil || relative != "link" || action != ArchiveFile {
+			t.Fatalf("Windows volume link: %q, %d, %v", relative, action, err)
 		}
 	}
 
@@ -279,13 +274,6 @@ content_hash = "` + emptyTree + `"
 		if allowed, checked := ArchiveLink("", "/README.md"); allowed || !checked {
 			t.Fatalf("ArchiveLink for an absolute target = %t, %t", allowed, checked)
 		}
-
-		paths := slices.Values([]string{".claude/skills/demo/SKILL.md", "skills/demo/a.md", "ignore.txt"})
-		want := []StageFileClass{{Markdown: true}, {SupportPath: "skills/demo/a.md"}, {}}
-		if classes, ok := ClassifyStageFiles(paths, ""); !ok || !slices.Equal(classes, want) {
-			t.Fatalf("ClassifyStageFiles = %+v, %t; want %+v", classes, ok, want)
-		}
-
 		if files, ok := StageFiles(root); !ok || len(files) != 1 || files[0] != "file" {
 			t.Fatalf("StageFiles = %q, %t; want [file], true", files, ok)
 		}
@@ -305,43 +293,11 @@ content_hash = "` + emptyTree + `"
 		t.Fatalf("ResolveEdge = %d, %t; want repin", action, ok)
 	}
 
-	if runtime.GOOS == "linux" {
-		t.Run("staging snapshot", func(t *testing.T) {
-			tree := t.TempDir()
-			if err := os.Mkdir(filepath.Join(tree, "a"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			for _, path := range []string{"a-file", "a/nested"} {
-				file := filepath.Join(tree, filepath.FromSlash(path))
-				if err := os.WriteFile(file, []byte(path), 0o751); err != nil {
-					t.Fatal(err)
-				}
-				mtime := time.Unix(-15, 123456789)
-				if err := os.Chtimes(file, mtime, mtime); err != nil {
-					t.Fatal(err)
-				}
-			}
-			want, _, err := paths.TreeMetadata(tree)
-			if err != nil {
-				t.Fatal(err)
-			}
-			digest, files, ok := StageSnapshot(tree)
-			if !ok || digest != want || !slices.Equal(files, []string{"a-file", "a/nested"}) {
-				t.Fatalf("snapshot = %q, %q, %t; want digest %q and both paths", digest, files, ok, want)
-			}
-			if err := os.Symlink("a/nested", filepath.Join(tree, "link")); err != nil {
-				t.Fatal(err)
-			}
-			if digest, _, attempted := StageSnapshot(tree); digest != "" || !attempted {
-				t.Fatal("symlink tree did not fall back")
-			}
-		})
-	}
+	t.Run("staging snapshot", checkStageSnapshot)
 
-	if CheckLock(func() ([]byte, error) {
-		return []byte(strings.Replace(string(lock), " ABCDEF ", "123456", 1)), nil
-	}) {
-		t.Fatal("libap_pm accepted a changed commit with the old cache key")
+	edited := strings.Replace(string(lock), " ABCDEF ", "123456", 1)
+	if status, err := pm.invoke(pmOpLockCheck, nil, []byte(edited)); err != nil || status == pmOK {
+		t.Fatalf("edited lock returned status %d, %v", status, err)
 	}
 
 	t.Run("candidate selection", func(t *testing.T) {
@@ -376,7 +332,7 @@ content_hash = "` + emptyTree + `"
 	t.Run("unsupported", func(t *testing.T) {
 		pm.call = func(uintptr, uint32, *apBuf, uintptr, *apBuf, uintptr) int32 { return pmUnsupported }
 		defer func() { pm.call = call }()
-		checkPMFallback(t, encode, root, emptyTree)
+		checkPMFallback(t, root, emptyTree)
 	})
 	t.Run("legacy capability mask", func(t *testing.T) {
 		info := pm.info
@@ -395,9 +351,6 @@ content_hash = "` + emptyTree + `"
 		}
 		if digest, err := TreeDigest(emptyRoot); digest != wantDigest || (err != nil) != (wantDigest == "") {
 			t.Fatalf("legacy TreeDigest = %q, %v", digest, err)
-		}
-		if !CheckLock(encode) {
-			t.Fatal("legacy lock check was skipped")
 		}
 		if checked, matched := VerifyPackage(emptyRoot, emptyTree); checked != (wantDigest != "") || matched != checked {
 			t.Fatalf("legacy cache verification = %t, %t", checked, matched)
@@ -420,8 +373,63 @@ content_hash = "` + emptyTree + `"
 		t.Setenv("AGENTPACK_LIB_PM", filepath.Join(target, "missing"))
 		processPM = findPM
 		defer func() { processPM = func() *pmLibrary { return pm } }()
-		checkPMFallback(t, encode, root, emptyTree)
+		checkPMFallback(t, root, emptyTree)
 	})
+}
+
+func TestNativeStageSnapshotParity(t *testing.T) {
+	if os.Getenv("AGENTPACK_TEST_PM_STAGE_SNAPSHOT") != "native" {
+		t.Skip("requires PM release qualification")
+	}
+	checkStageSnapshot(t)
+}
+
+func checkStageSnapshot(t *testing.T) {
+	inputs := slices.Values([]string{".claude/skills/demo/SKILL.md", "skills/demo/a.md", "ignore.txt"})
+	wantClasses := []StageFileClass{{Markdown: true}, {SupportPath: "skills/demo/a.md"}, {}}
+	if classes, err := ClassifyStageFiles(inputs, ""); err != nil || !slices.Equal(classes, wantClasses) {
+		t.Fatalf("ClassifyStageFiles = %+v, %v; want %+v", classes, err, wantClasses)
+	}
+
+	tree := t.TempDir()
+	if err := os.Mkdir(filepath.Join(tree, "a"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"a-file", "a/nested"} {
+		file := filepath.Join(tree, filepath.FromSlash(path))
+		if err := os.WriteFile(file, []byte(path), 0o751); err != nil {
+			t.Fatal(err)
+		}
+		if err := paths.PackageFileMode(file, 0o751); err != nil {
+			t.Fatal(err)
+		}
+		mtime := time.Unix(-15, 123456789)
+		if err := os.Chtimes(file, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, _, err := paths.TreeMetadata(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, files, err := StageSnapshot(tree)
+	if err != nil || digest != want || !slices.Equal(files, []string{"a-file", "a/nested"}) {
+		t.Fatalf("snapshot = %q, %q, %v; want digest %q and both paths", digest, files, err, want)
+	}
+	if err := os.Symlink(filepath.Join(tree, "a", "nested"), filepath.Join(tree, "link")); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Logf("Windows symlink fixture unavailable: %v", err)
+			return
+		}
+		t.Fatal(err)
+	}
+	want, _, err = paths.TreeMetadata(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if digest, files, err := StageSnapshot(tree); err != nil || digest != want || files != nil {
+		t.Fatalf("linked snapshot = %q, %q, %v; want digest %q and no regular listing", digest, files, err, want)
+	}
 }
 
 // TestPMRelease011 uses an unpacked PM 0.1.1 release library supplied by qualification.
@@ -450,7 +458,7 @@ func TestPMRelease011(t *testing.T) {
 	processPM = func() *pmLibrary { return pm }
 	t.Setenv("AGENTPACK_IMPL_PM", "")
 	checkArchiveEntry(t)
-	if _, ok := PeerArchiveEntry('0', "README.md", ""); ok {
+	if _, err := PeerArchiveEntry('0', "README.md", ""); err == nil {
 		t.Fatal("older PM library unexpectedly handled peer archive headers")
 	}
 	if index, checked := ResolveCandidate(1, slices.Values([]ResolveVersion{{Index: 0, Major: 2}})); !checked || index != 0 {
@@ -464,7 +472,7 @@ func TestPMRelease011(t *testing.T) {
 	if _, checked := ArchivePackageRoot([]string{""}, []string{"SKILL.md"}); checked {
 		t.Fatal("PM 0.1.1 unexpectedly handled archive package root selection")
 	}
-	if _, _, ok := ArchiveHeader(0, "repo/README.md", "", ""); ok {
+	if _, _, err := ArchiveHeader(0, "repo/README.md", "", ""); err == nil {
 		t.Fatal("PM 0.1.1 unexpectedly handled archive header planning")
 	}
 	if _, _, ok := ManifestStubs([]byte("{}")); ok {
@@ -492,22 +500,19 @@ func checkArchiveEntry(t *testing.T) {
 		t.Fatalf("ArchiveEntry below a link = %d, %t; want skip", action, ok)
 	}
 	if runtime.GOOS == "windows" {
-		if _, ok := ArchiveEntry(ArchiveIsExecutable, "scripts", ""); ok {
-			t.Fatal("ArchiveEntry handled an ordinary Windows header instead of using Go")
+		if action, ok := ArchiveEntry(ArchiveIsExecutable, "scripts", ""); !ok || action != ArchiveFile|ArchiveExecutable {
+			t.Fatalf("ordinary Windows archive header: %d, %t", action, ok)
 		}
-		if _, ok := ArchiveEntry(ArchiveIsSymlink, "scripts", "C:README.md"); ok {
-			t.Fatal("ArchiveEntry handled a Windows volume instead of using Go path policy")
+		if action, ok := ArchiveEntry(ArchiveIsSymlink, "scripts", "C:README.md"); !ok || action != ArchiveFile {
+			t.Fatalf("Windows archive volume link: %d, %t", action, ok)
 		}
 	}
 }
 
-func checkPMFallback(t *testing.T, encode func() ([]byte, error), root, expected string) {
+func checkPMFallback(t *testing.T, root, expected string) {
 	t.Helper()
 	if got, err := TreeDigest(root); err == nil || got != "" {
 		t.Fatalf("TreeDigest = %q, %v; want a native digest error", got, err)
-	}
-	if CheckLock(encode) {
-		t.Fatal("CheckLock accepted the lock without falling back")
 	}
 	checkOptionalPMFallback(t, root)
 	if checked, matched := VerifyPackage(root, expected); checked || matched {
@@ -526,23 +531,14 @@ func checkOptionalPMFallback(t *testing.T, root string) {
 	if _, ok := ResolveWave("a\x00"); ok {
 		t.Fatal("ResolveWave succeeded without falling back")
 	}
-	if _, ok := ClassifyStageFiles(slices.Values([]string{"SKILL.md"}), "demo"); ok {
-		t.Fatal("ClassifyStageFiles succeeded without falling back")
-	}
 	if _, ok := ResolveEdge(ResolveWasResolved, "new", "old"); ok {
 		t.Fatal("ResolveEdge succeeded without falling back")
 	}
 	if _, ok := ArchiveEntry(ArchiveIsSymlink, "scripts", "../README.md"); ok {
 		t.Fatal("ArchiveEntry succeeded without falling back")
 	}
-	if _, _, ok := ArchiveHeader(0, "repo/README.md", "", ""); ok {
-		t.Fatal("ArchiveHeader succeeded without falling back")
-	}
 	if _, checked := ArchiveLink("scripts", "../README.md"); checked {
 		t.Fatal("ArchiveLink succeeded without falling back")
-	}
-	if digest, _, _ := StageSnapshot(root); digest != "" {
-		t.Fatal("StageSnapshot succeeded without falling back")
 	}
 	if _, ok := StageFiles(root); ok {
 		t.Fatal("StageFiles succeeded without falling back")

@@ -92,12 +92,15 @@ pub(crate) struct LockScratch {
     config: Option<usize>,
     packages: Vec<usize>,
     servers: Vec<usize>,
+    packages_present: bool,
+    servers_present: bool,
 }
 
 #[derive(Default)]
 struct Record {
     fields: Vec<(Text, Value)>,
     tree: Vec<usize>,
+    tree_present: bool,
 }
 
 enum Value {
@@ -116,6 +119,38 @@ enum Section {
     Tree,
 }
 
+enum Field {
+    String,
+    Bool,
+    Strings,
+}
+
+impl Section {
+    fn field(self, key: &str) -> Option<Field> {
+        use Field::*;
+        match (self, key) {
+            (Self::Meta, "name" | "version")
+            | (
+                Self::Package,
+                "module" | "kind" | "url" | "owner" | "repo" | "path" | "commit" | "cache_key"
+                | "content_hash" | "name",
+            )
+            | (
+                Self::Server,
+                "name" | "source" | "launcher" | "status" | "definition" | "requested" | "package"
+                | "version" | "integrity" | "registry" | "host" | "command" | "reason" | "bin"
+                | "tree_digest",
+            )
+            | (Self::Tree, "path" | "version" | "integrity" | "resolved") => Some(String),
+            (Self::Package, "direct")
+            | (Self::Server, "allow_unpinned")
+            | (Self::Tree, "optional") => Some(Bool),
+            (Self::Config, "disabled_plugins") | (Self::Tree, "os" | "cpu") => Some(Strings),
+            _ => None,
+        }
+    }
+}
+
 impl LockScratch {
     pub(crate) fn clear(&mut self) {
         self.text.clear();
@@ -124,6 +159,8 @@ impl LockScratch {
         self.config = None;
         self.packages.clear();
         self.servers.clear();
+        self.packages_present = false;
+        self.servers_present = false;
     }
 
     pub(crate) fn decode<'a>(
@@ -136,7 +173,13 @@ impl LockScratch {
             input: std::str::from_utf8(data).map_err(|_| UnsupportedSyntax)?,
             directory: "",
         };
-        let (current, legacy) = self.read(&doc).ok_or(UnsupportedSyntax)?;
+        let (current, legacy) = match self.read(&doc) {
+            Some(versions) => versions,
+            None => {
+                self.clear();
+                self.read_toml(&doc).ok_or(UnsupportedSyntax)?
+            }
+        };
         if current != 0 && legacy != 0 && legacy != current {
             return Err(VersionConflict);
         }
@@ -180,13 +223,14 @@ impl LockScratch {
         if let Some(record) = self.records.get_mut(index) {
             record.fields.clear();
             record.tree.clear();
+            record.tree_present = false;
         } else {
             self.records.push(Record::default());
         }
         index
     }
 
-    // shortcut: accept writer-shaped lock tables and one-line values, defer other TOML syntax until the full parser lands.
+    // Keep writer forms allocation-free after warmup.
     fn read(&mut self, doc: &Document<'_>) -> Option<(u32, u32)> {
         let mut current = None;
         let mut legacy = None;
@@ -254,45 +298,90 @@ impl LockScratch {
             {
                 return None;
             }
-            let value = match (section, key) {
-                (Section::Meta, "name" | "version")
-                | (
-                    Section::Package,
-                    "module" | "kind" | "url" | "owner" | "repo" | "path" | "commit" | "cache_key"
-                    | "content_hash" | "name",
-                )
-                | (
-                    Section::Server,
-                    "name" | "source" | "launcher" | "status" | "definition" | "requested"
-                    | "package" | "version" | "integrity" | "registry" | "host" | "command"
-                    | "reason" | "bin" | "tree_digest",
-                )
-                | (Section::Tree, "path" | "version" | "integrity" | "resolved") => {
+            let value = match section.field(key)? {
+                Field::String => {
                     let (string, rest) = doc.quoted(&mut self.text, value)?;
                     if !bare(rest).is_empty() {
                         return None;
                     }
                     Value::String(string)
                 }
-                (Section::Package, "direct")
-                | (Section::Server, "allow_unpinned")
-                | (Section::Tree, "optional") => Value::Bool(match bare(value) {
+                Field::Bool => Value::Bool(match bare(value) {
                     "true" => true,
                     "false" => false,
                     _ => return None,
                 }),
-                (Section::Config, "disabled_plugins") | (Section::Tree, "os" | "cpu") => {
+                Field::Strings => {
                     let range = doc.array(&mut self.text, &mut value)?;
                     if !bare(value).is_empty() {
                         return None;
                     }
                     Value::Strings(range)
                 }
-                _ => return None,
             };
             fields.push((doc.borrow(key), value));
         }
         Some((current.unwrap_or_default(), legacy.unwrap_or_default()))
+    }
+
+    fn read_toml(&mut self, doc: &Document<'_>) -> Option<(u32, u32)> {
+        let lock = toml_edit::Document::parse(doc.input).ok()?;
+        let (mut current, mut legacy) = (0, 0);
+        for (key, item) in lock.iter() {
+            match key {
+                "lockfile_version" => current = item.as_integer()?.try_into().ok()?,
+                "lockfile-version" => legacy = item.as_integer()?.try_into().ok()?,
+                "meta" => self.meta = Some(self.read_record(item.as_table_like()?, Section::Meta)?),
+                "config" => {
+                    self.config = Some(self.read_record(item.as_table_like()?, Section::Config)?)
+                }
+                "packages" => {
+                    let records = self.read_records(item, Section::Package)?;
+                    self.packages.extend(records);
+                    self.packages_present = true;
+                }
+                "mcp_servers" => {
+                    let records = self.read_records(item, Section::Server)?;
+                    self.servers.extend(records);
+                    self.servers_present = true;
+                }
+                _ => return None,
+            }
+        }
+        Some((current, legacy))
+    }
+
+    fn read_records(&mut self, item: &toml_edit::Item, section: Section) -> Option<Vec<usize>> {
+        if let Some(tables) = item.as_array_of_tables() {
+            return tables
+                .iter()
+                .map(|table| self.read_record(table, section))
+                .collect();
+        }
+        item.as_array()?
+            .iter()
+            .map(|value| self.read_record(value.as_inline_table()?, section))
+            .collect()
+    }
+
+    fn read_record(&mut self, table: &dyn toml_edit::TableLike, section: Section) -> Option<usize> {
+        let index = self.record();
+        for (key, item) in table.iter() {
+            if matches!(section, Section::Server) && key == "tree" {
+                self.records[index].tree = self.read_records(item, Section::Tree)?;
+                self.records[index].tree_present = true;
+                continue;
+            }
+            let value = match section.field(key)? {
+                Field::String => Value::String(self.text.store(item.as_str()?)),
+                Field::Bool => Value::Bool(item.as_bool()?),
+                Field::Strings => Value::Strings(self.text.store_strings(item.as_array()?)?),
+            };
+            self.records[index]
+                .fields
+                .push((self.text.store(key), value));
+        }
+        Some(index)
     }
 
     fn json(&self, doc: &Document<'_>, out: &mut String, version: u32, legacy_hashes: usize) {
@@ -308,17 +397,17 @@ impl LockScratch {
                 out.push('}');
             }
         }
-        if !self.packages.is_empty() {
+        if self.packages_present || !self.packages.is_empty() {
             out.push_str(",\"packages\":");
             self.write_records(doc, out, &self.packages);
         }
-        if !self.servers.is_empty() {
+        if self.servers_present || !self.servers.is_empty() {
             out.push_str(",\"mcpServers\":[");
             for (index, &server) in self.servers.iter().enumerate() {
                 comma(out, index);
                 let server = &self.records[server];
                 server.start_json(doc, &self.text, out);
-                if !server.tree.is_empty() {
+                if server.tree_present || !server.tree.is_empty() {
                     comma(out, server.fields.len());
                     out.push_str("\"tree\":");
                     self.write_records(doc, out, &server.tree);

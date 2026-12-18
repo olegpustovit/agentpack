@@ -60,6 +60,7 @@ const (
 	pmWindowsExecutableStream        = 1 << 32
 	pmWindowsStageFiles              = 1 << 33
 	pmConcurrentHandle               = 1 << 34
+	pmProjectDocumentsABI            = 30
 )
 
 // These layouts match rustlibs/ap_abi.h.
@@ -234,8 +235,7 @@ func DecodeProjectLock(data []byte, lock any) bool {
 	return decodePMJSON(pmOpDecodeProjectLock, lock, data)
 }
 
-// DecodeProjectManifest decodes writer-shaped project settings. A false result
-// defers to the authoritative manifest parser.
+// DecodeProjectManifest decodes project settings and package definitions.
 func DecodeProjectManifest(data []byte, directoryName string, manifest any) bool {
 	return decodePMJSON(pmOpDecodeProjectManifest, manifest, data, []byte(directoryName))
 }
@@ -245,6 +245,9 @@ func decodePMJSON(op uint32, value any, inputs ...[]byte) bool {
 	if pm == nil || pm.info.caps&(1<<(op-1)) == 0 {
 		return false
 	}
+	if op == pmOpDecodeProjectManifest && pm.info.minor >= pmProjectDocumentsABI {
+		inputs = append(inputs, []byte("project-config"))
+	}
 	var output apBuf
 	status, err := pm.invoke(op, &output, inputs...)
 	if output.ptr != nil {
@@ -252,20 +255,6 @@ func decodePMJSON(op uint32, value any, inputs ...[]byte) bool {
 	}
 	return err == nil && status == pmOK && output.ptr != nil && output.len != 0 &&
 		json.Unmarshal(unsafe.Slice(output.ptr, output.len), value) == nil
-}
-
-// CheckLock checks an encoded lock. Encode runs only when the native PM is available.
-func CheckLock(encode func() ([]byte, error)) bool {
-	pm := enabledPM()
-	if pm == nil {
-		return false
-	}
-	data, err := encode()
-	if err != nil {
-		return false
-	}
-	status, err := pm.invoke(pmOpLockCheck, nil, data)
-	return err == nil && status == pmOK
 }
 
 // CheckLockPins checks decoded pins in lock order. Package -1 means acceptance.
@@ -360,12 +349,12 @@ func VerifyPackage(root, expected string) (checked, matched bool) {
 
 // ArchiveLink reports whether the target may be kept under a clean package parent.
 func ArchiveLink(parent, target string) (allowed, checked bool) {
-	if runtime.GOOS == "windows" {
-		return false, false
-	}
 	pm := enabledPM()
 	if pm == nil {
 		return false, false
+	}
+	if filepath.VolumeName(target) != "" {
+		return false, true
 	}
 	status, err := pm.invoke(pmOpArchiveLink, nil, []byte(parent), []byte(target))
 	return status == pmOK && err == nil, err == nil && (status == pmOK || status == pmMismatch)
@@ -373,13 +362,12 @@ func ArchiveLink(parent, target string) (allowed, checked bool) {
 
 // ArchiveEntry plans the action for a decoded entry with a validated output path.
 func ArchiveEntry(flags byte, parent, target string) (ArchiveAction, bool) {
-	// On Windows, cross the ABI only for symlink policy after Go checks volume syntax.
-	if runtime.GOOS == "windows" && (flags&ArchiveIsSymlink == 0 || filepath.VolumeName(target) != "") {
-		return 0, false
-	}
 	pm := enabledPM()
 	if pm == nil {
 		return 0, false
+	}
+	if filepath.VolumeName(target) != "" {
+		flags &^= ArchiveIsSymlink
 	}
 	action, ok := pm.decision(pmOpArchiveEntry, append([]byte{flags}, parent...), []byte(target))
 	switch ArchiveAction(action) {
@@ -391,50 +379,68 @@ func ArchiveEntry(flags byte, parent, target string) (ArchiveAction, bool) {
 	}
 }
 
-// PeerArchiveEntry validates a decoded peer tar header. Windows keeps its
-// platform-specific path and volume checks in the Go extractor.
-func PeerArchiveEntry(kind byte, name, target string) (PeerArchiveAction, bool) {
-	if runtime.GOOS == "windows" {
-		return 0, false
-	}
-	pm := enabledPM()
+// PeerArchiveEntry validates a decoded peer tar header.
+func PeerArchiveEntry(kind byte, name, target string) (PeerArchiveAction, error) {
+	pm := processPM()
 	if pm == nil || pm.info.caps&(1<<(pmOpPeerArchiveEntry-1)) == 0 {
-		return 0, false
+		return 0, fmt.Errorf("classify peer archive entry: a compatible libap_pm is required")
+	}
+	if !filepath.IsLocal(filepath.FromSlash(name)) {
+		return PeerArchiveInvalidPath, nil
 	}
 	action, ok := pm.decision(pmOpPeerArchiveEntry, append([]byte{kind}, name...), []byte(target))
-	return PeerArchiveAction(action), ok && action <= byte(PeerArchiveUnsupported)
+	if !ok || action > byte(PeerArchiveUnsupported) {
+		return 0, fmt.Errorf("classify peer archive entry %q: invalid libap_pm decision", name)
+	}
+	if PeerArchiveAction(action) == PeerArchiveSymlink && filepath.VolumeName(target) != "" {
+		return PeerArchiveInvalidLink, nil
+	}
+	return PeerArchiveAction(action), nil
 }
 
-// ArchiveHeader selects and classifies a tar member. An empty path with ok
-// means the member is outside the package.
-func ArchiveHeader(flags byte, name, prefix, target string) (string, ArchiveAction, bool) {
-	pm := enabledPM()
+// ArchiveHeader selects and classifies a tar member. ArchiveSkip means the member
+// is outside the selected package.
+func ArchiveHeader(flags byte, name, prefix, target string) (string, ArchiveAction, error) {
+	pm := processPM()
 	if pm == nil || pm.info.caps&(1<<(pmOpArchiveHeader-1)) == 0 {
-		return "", 0, false
+		return "", 0, fmt.Errorf("plan archive entry: a compatible libap_pm is required")
 	}
-	if runtime.GOOS == "windows" && flags&ArchiveIsSymlink != 0 && filepath.VolumeName(target) != "" {
-		return "", 0, false
+	if filepath.VolumeName(target) != "" {
+		flags &^= ArchiveIsSymlink
+	}
+	name = strings.TrimPrefix(strings.ReplaceAll(name, "\\", "/"), "./")
+	if strings.HasPrefix(name, "./") {
+		// The repository wrapper is opaque to the package path selection.
+		name = "repo" + name[1:]
 	}
 	var output apBuf
 	status, err := pm.invoke(pmOpArchiveHeader, &output, append([]byte{flags}, name...), []byte(prefix), []byte(target))
 	if output.ptr != nil {
 		defer pm.free(output)
 	}
-	if err != nil || status != pmOK || output.ptr == nil || output.len != 9 {
-		return "", 0, false
+	if err != nil {
+		return "", 0, err
+	}
+	if status == pmUnsupported {
+		return "", 0, fmt.Errorf("unsafe path in archive entry (path traversal): %s", name)
+	}
+	if status != pmOK || output.ptr == nil || output.len != 9 {
+		return "", 0, fmt.Errorf("plan archive entry %s: invalid libap_pm decision", name)
 	}
 	wire := unsafe.Slice(output.ptr, 9)
 	action, offset := ArchiveAction(wire[0]), binary.LittleEndian.Uint64(wire[1:])
 	switch action {
 	case ArchiveSkip:
-		return "", action, offset == 0
+		if offset == 0 {
+			return "", action, nil
+		}
 	case ArchiveFile, ArchiveFile | ArchiveExecutable, ArchiveDirectory, ArchiveSymlink, ArchiveSymlink | ArchiveExecutable:
 		name = strings.TrimSuffix(name, "/")
 		if offset > 0 && offset < uint64(len(name)) && name[offset-1] == '/' {
-			return name[offset:], action, true
+			return name[offset:], action, nil
 		}
 	}
-	return "", 0, false
+	return "", 0, fmt.Errorf("plan archive entry %s: invalid libap_pm decision", name)
 }
 
 // StageFiles lists a regular package tree. Go handles links and walk errors.
@@ -457,53 +463,56 @@ func StageFiles(root string) ([]string, bool) {
 }
 
 // StageSnapshot returns the Go metadata fingerprint and regular-file listing
-// from one walk. An empty digest with attempted set tells the caller to use
-// the Go walk directly, since the older native listing also needs a regular tree.
-func StageSnapshot(root string) (digest string, files []string, attempted bool) {
-	if runtime.GOOS != "linux" {
-		return "", nil, false
+// from one walk. A nil listing leaves link discovery to the staging planner.
+func StageSnapshot(root string) (string, []string, error) {
+	pm := processPM()
+	if pm == nil || pm.info.minor < pmProjectDocumentsABI {
+		return "", nil, fmt.Errorf("snapshot package tree %s: libap_pm ABI 1.30 or newer is required", root)
 	}
-	pm := enabledPM()
-	if pm == nil || pm.info.caps&(1<<(pmOpStageSnapshot-1)) == 0 {
-		return "", nil, false
-	}
-	records, ok := pm.list(pmOpStageSnapshot, []byte(root))
-	if !ok || len(records) == 0 || len(records[0]) != 64 {
-		return "", nil, true
-	}
-	for _, file := range records[1:] {
-		if !filepath.IsLocal(file) || filepath.Clean(file) != file {
-			return "", nil, true
+	records, ok := pm.list(pmOpStageSnapshot, []byte(root), []byte("metadata"))
+	if !ok {
+		// Package consumers may use a link to the current cache directory.
+		if resolved, err := filepath.EvalSymlinks(root); err == nil && resolved != root {
+			records, ok = pm.list(pmOpStageSnapshot, []byte(resolved), []byte("metadata"))
 		}
 	}
-	return records[0], records[1:], true
+	if !ok || len(records) == 0 || len(records[0]) != 64 {
+		return "", nil, fmt.Errorf("snapshot package tree %s: invalid PM snapshot", root)
+	}
+	if len(records) == 1 {
+		return records[0], nil, nil
+	}
+	for _, file := range records[1:] {
+		local := filepath.FromSlash(file)
+		if !filepath.IsLocal(local) || filepath.ToSlash(filepath.Clean(local)) != file {
+			return "", nil, fmt.Errorf("snapshot package tree %s: invalid PM path %q", root, file)
+		}
+	}
+	return records[0], records[1:], nil
 }
 
 // ClassifyStageFiles plans source handling before Go opens or renders the files.
-func ClassifyStageFiles(paths iter.Seq[string], bareSkill string) ([]StageFileClass, bool) {
-	if runtime.GOOS == "windows" {
-		return nil, false
-	}
-	pm := enabledPM()
-	if pm == nil {
-		return nil, false
+func ClassifyStageFiles(paths iter.Seq[string], bareSkill string) ([]StageFileClass, error) {
+	pm := processPM()
+	if pm == nil || pm.info.minor < pmProjectDocumentsABI {
+		return nil, fmt.Errorf("classify staging paths: libap_pm ABI 1.30 or newer is required")
 	}
 	var input strings.Builder
 	count := 0
 	for path := range paths {
-		if path == "" || strings.ContainsRune(path, 0) || filepath.Clean(path) != path {
-			return nil, false
+		if path == "" || strings.ContainsRune(path, 0) || filepath.ToSlash(filepath.Clean(filepath.FromSlash(path))) != path {
+			return nil, fmt.Errorf("classify staging paths: invalid path %q", path)
 		}
 		input.WriteString(path)
 		input.WriteByte(0)
 		count++
 	}
 	if count == 0 {
-		return nil, false
+		return nil, nil
 	}
 	output, ok := pm.list(pmOpStageClassify, []byte(input.String()), []byte(bareSkill))
 	if !ok || len(output) != count {
-		return nil, false
+		return nil, fmt.Errorf("classify staging paths: invalid libap_pm classification")
 	}
 	classes := make([]StageFileClass, count)
 	for i, record := range output {
@@ -514,10 +523,10 @@ func ClassifyStageFiles(paths iter.Seq[string], bareSkill string) ([]StageFileCl
 		case strings.HasPrefix(record, "sskills/"):
 			classes[i].SupportPath = record[1:]
 		default:
-			return nil, false
+			return nil, fmt.Errorf("classify staging paths: invalid libap_pm classification")
 		}
 	}
-	return classes, true
+	return classes, nil
 }
 
 // StageOverlay returns the disable and shadow decisions in input order.
@@ -717,19 +726,27 @@ func validPMDigest(digest string) bool {
 }
 
 func findPM() *pmLibrary {
+	var pm *pmLibrary
+	tryCurrent := func(path string) bool {
+		loaded, err := loadPM(path)
+		if err != nil {
+			return false
+		}
+		if loaded.info.minor < pmProjectDocumentsABI {
+			loaded.unload()
+			return false
+		}
+		pm = loaded
+		return true
+	}
 	if override := os.Getenv("AGENTPACK_LIB_PM"); override != "" {
 		path, err := filepath.Abs(override)
-		if err != nil {
-			return nil
+		if err == nil {
+			tryCurrent(path)
 		}
-		pm, _ := loadPM(path)
 		return pm
 	}
-	var pm *pmLibrary
-	FindInstalledLibrary("pm", pmABIMajor, func(path string) bool {
-		pm, _ = loadPM(path)
-		return pm != nil
-	})
+	FindInstalledLibrary("pm", pmABIMajor, tryCurrent)
 	return pm
 }
 
@@ -739,16 +756,10 @@ func loadPM(path string) (*pmLibrary, error) {
 		return nil, err
 	}
 	pm := &pmLibrary{unload: unload}
-	prefix := "ap_pm_"
-	abiSymbol, err := lookup(prefix + "abi")
+	abiSymbol, err := lookup("ap_pm_abi")
 	if err != nil {
-		// The Rust workspace exports the library name as its symbol prefix.
-		prefix = "libap_pm_"
-		abiSymbol, err = lookup(prefix + "abi")
-		if err != nil {
-			unload()
-			return nil, err
-		}
+		unload()
+		return nil, err
 	}
 	var abi func(*abiInfo) int32
 	purego.RegisterFunc(&abi, abiSymbol)
@@ -763,7 +774,7 @@ func loadPM(path string) (*pmLibrary, error) {
 	}{
 		{"open", &pm.open}, {"call", &pm.call}, {"free", &pm.free}, {"close", &pm.close},
 	} {
-		addr, err := lookup(prefix + symbol.name)
+		addr, err := lookup("ap_pm_" + symbol.name)
 		if err != nil {
 			unload()
 			return nil, err
@@ -853,52 +864,63 @@ func GitRemoteTags(listing string) ([]string, bool) {
 }
 
 // StagedManifest renders a snapshot from sorted, NUL-separated target/root pairs.
-func StagedManifest(projectAgents string, roots []byte) ([]byte, bool) {
-	pm := enabledPM()
-	if pm == nil {
-		return nil, false
+func StagedManifest(projectAgents string, roots []byte, hash bool) ([]byte, error) {
+	pm := processPM()
+	if pm == nil || pm.info.minor < pmProjectDocumentsABI {
+		return nil, fmt.Errorf("read staged manifest: libap_pm ABI 1.30 or newer is required")
+	}
+	inputs := [][]byte{[]byte(projectAgents), roots}
+	if !hash {
+		inputs = append(inputs, []byte("metadata"))
 	}
 	var output apBuf
-	status, err := pm.invoke(pmOpStagedManifest, &output, []byte(projectAgents), roots)
+	status, err := pm.invoke(pmOpStagedManifest, &output, inputs...)
 	if output.ptr != nil {
 		defer pm.free(output)
 	}
-	if err != nil || status != pmOK || output.ptr == nil || output.len == 0 {
-		return nil, false
+	if err != nil {
+		return nil, err
 	}
-	return bytes.Clone(unsafe.Slice(output.ptr, output.len)), true
+	if status != pmOK || output.ptr == nil || output.len == 0 {
+		return nil, fmt.Errorf("read staged manifest for %s: libap_pm status %d", projectAgents, status)
+	}
+	return bytes.Clone(unsafe.Slice(output.ptr, output.len)), nil
 }
 
-// CopyStageSeed copies selected ordinary configuration entries into staging.
-func CopyStageSeed(source, destination string, entries []string) (bool, error) {
-	pm := enabledPM()
-	if pm == nil || pm.info.caps&(1<<(pmOpStageSeed-1)) == 0 {
-		return false, nil
+// CopyStageSeed copies selected configuration entries into staging.
+func CopyStageSeed(source, destination string, entries []string) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	pm := processPM()
+	if pm == nil || pm.info.minor < pmProjectDocumentsABI {
+		return fmt.Errorf("stage configuration from %s: libap_pm ABI 1.30 or newer is required", source)
 	}
 	for _, entry := range entries {
 		if strings.IndexByte(entry, 0) >= 0 {
-			return false, nil
+			return fmt.Errorf("stage configuration from %s: invalid entry %q", source, entry)
 		}
+	}
+	source, err := filepath.Abs(source)
+	if err != nil {
+		return err
+	}
+	destination, err = filepath.Abs(destination)
+	if err != nil {
+		return err
 	}
 	var output apBuf
 	status, err := pm.invoke(pmOpStageSeed, &output, []byte(source), []byte(destination), []byte(strings.Join(entries, "\x00")))
 	if output.ptr != nil {
 		defer pm.free(output)
 	}
-	if err != nil {
-		return true, err
+	if err != nil || status == pmOK {
+		return err
 	}
-	switch status {
-	case pmOK:
-		return true, nil
-	case pmUnsupported:
-		return false, nil
-	default:
-		if output.ptr != nil && output.len != 0 {
-			return true, fmt.Errorf("stage configuration from %s: %s", source, unsafe.Slice(output.ptr, output.len))
-		}
-		return true, fmt.Errorf("stage configuration from %s: status %d", source, status)
+	if output.ptr != nil && output.len != 0 {
+		return fmt.Errorf("stage configuration from %s: %s", source, unsafe.Slice(output.ptr, output.len))
 	}
+	return fmt.Errorf("stage configuration from %s: libap_pm status %d", source, status)
 }
 
 // ArchivePackageRoot selects the first marked directory, or len(directories)
