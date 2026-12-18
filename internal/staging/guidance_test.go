@@ -10,8 +10,13 @@ import (
 )
 
 func TestWriteGuidancePreservesUserContentAndIsIdempotent(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "AGENTS.md")
-	if err := os.WriteFile(path, []byte("# User\n\nKeep me.\n"), 0o644); err != nil {
+	root := t.TempDir()
+	authored, path := filepath.Join(root, "authored.md"), filepath.Join(root, "AGENTS.md")
+	const user = "# User\n\nKeep me.\n"
+	if err := os.WriteFile(authored, []byte(user), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(authored, path); err != nil {
 		t.Fatal(err)
 	}
 	if err := base.WriteGuidance(path, "first"); err != nil {
@@ -27,6 +32,9 @@ func TestWriteGuidancePreservesUserContentAndIsIdempotent(t *testing.T) {
 	}
 	if strings.Count(output, "<!-- agentpack:guidance:begin -->") != 1 {
 		t.Fatalf("markers = %q", output)
+	}
+	if data, err := os.ReadFile(authored); err != nil || string(data) != user {
+		t.Fatalf("authored guidance changed: %q, %v", data, err)
 	}
 }
 
