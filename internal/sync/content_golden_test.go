@@ -112,7 +112,7 @@ func contentIdentities(t *testing.T, definition string) (content, generations ma
 		}
 		content["environment "+item.mode+"/"+string(item.target)] = value
 		target := item.target
-		report, err := NewService().Preflight(definition, PreflightOptions{Target: &target, WorkspaceRoot: definition, Mode: item.mode, Policy: environment.PolicyCI})
+		report, err := NewService().Preflight(t.Context(), definition, PreflightOptions{Target: &target, WorkspaceRoot: definition, Mode: item.mode, Policy: environment.PolicyCI})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -65,7 +65,7 @@ func TestNativeRestoredPackConformance(t *testing.T) {
 		if err = service.RestoreFrozenOptions(context.Background(), definition, packSync.SyncOptions{WorkspaceRoot: workspace, Target: &target, StrictExternal: true}); err != nil {
 			t.Fatal(err)
 		}
-		report, err := service.Preflight(definition, packSync.PreflightOptions{WorkspaceRoot: workspace, Target: &target, StrictExternal: true, Policy: environment.PolicyLocal})
+		report, err := service.Preflight(t.Context(), definition, packSync.PreflightOptions{WorkspaceRoot: workspace, Target: &target, StrictExternal: true, Policy: environment.PolicyLocal})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -80,7 +80,7 @@ func TestNativeRestoredPackConformance(t *testing.T) {
 		if err := json.Unmarshal(output.Bytes(), &receipt); err != nil {
 			t.Fatal(err)
 		}
-		verified, err := service.Preflight(definition, packSync.PreflightOptions{WorkspaceRoot: workspace, Target: &target, StrictExternal: true, Policy: environment.PolicyLocal, ReceiptID: "latest"})
+		verified, err := service.Preflight(t.Context(), definition, packSync.PreflightOptions{WorkspaceRoot: workspace, Target: &target, StrictExternal: true, Policy: environment.PolicyLocal, ReceiptID: "latest"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -119,7 +119,7 @@ func TestNativeRestoredPackConformance(t *testing.T) {
 				t.Fatalf("mode-filtered sentinel falsely observed: %+v", property)
 			}
 		}
-		checked, err := service.Preflight(definition, packSync.PreflightOptions{Mode: "held-out", WorkspaceRoot: workspace, Target: &target, StrictExternal: true, Policy: environment.PolicyLocal, ReceiptID: "latest"})
+		checked, err := service.Preflight(t.Context(), definition, packSync.PreflightOptions{Mode: "held-out", WorkspaceRoot: workspace, Target: &target, StrictExternal: true, Policy: environment.PolicyLocal, ReceiptID: "latest"})
 		if err != nil {
 			t.Fatal(err)
 		}
