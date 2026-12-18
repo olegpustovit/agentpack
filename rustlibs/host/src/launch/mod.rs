@@ -70,9 +70,6 @@ pub(crate) fn prepare_for_worker(
     {
         let (definition, workspace, mode) = worker_roots(definition, workspace, mode)?;
         let strict = definition != workspace;
-        if strict && definition.join("contract.json").symlink_metadata().is_ok() {
-            return Err("frozen staging cannot check environment contracts".into());
-        }
         let mut library =
             crate::libraries::load_pinned(&format!("harness_{target}"))?.allocate()?;
         let mut codex_home = None;
@@ -152,6 +149,10 @@ pub(crate) fn prepare_for_worker(
             }
             _ => unreachable!("worker target was validated"),
         };
+        if strict && definition.join("contract.json").symlink_metadata().is_ok() {
+            crate::cli::definition::preflight::strict_launch(&definition, &workspace, mode, target, false)
+                .map_err(|(_, message)| message)?;
+        }
         let selected =
             crate::pm::frozen::selected_environment(&definition, &workspace, mode, target)?;
         let stamp = worker_stamp(&definition, &workspace, mode, target)?;
@@ -333,16 +334,19 @@ impl Invocation {
         } else {
             &self.mode
         };
-        if self.strict_external
-            && self
-                .definition
-                .join("contract.json")
-                .symlink_metadata()
-                .is_ok()
-        {
-            return Err("frozen staging cannot check environment contracts".into());
-        }
         Ok((self.definition.clone(), self.workspace.clone(), mode))
+    }
+
+    fn strict_refusal(&self, mode: &str) -> Option<ExitCode> {
+        if !self.strict_external {
+            return None;
+        }
+        let (code, message) = crate::cli::definition::preflight::strict_launch(
+            &self.definition, &self.workspace, mode, self.target, true,
+        ).err()?;
+        crate::state::obs::command_failure(&[self.target.into()]);
+        eprintln!("{message}");
+        Some(ExitCode::from(code))
     }
 }
 

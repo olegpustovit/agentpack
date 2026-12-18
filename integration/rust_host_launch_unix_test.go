@@ -32,6 +32,7 @@ func TestRustLaunchGoParity(t *testing.T) {
 	t.Run("claude_authored_skills", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "review", false, false, true, false) })
 	t.Run("external_definition", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "review", false, true, false, false) })
 	t.Run("external_authored_skills", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "review", false, true, true, false) })
+	t.Run("strict_contract", testRustStrictContractLaunchGoParity)
 	t.Run("agy_hooks", func(t *testing.T) {
 		testRustStagedLaunchGoParity(t, "default", "agy", "AGENTPACK_RUST_AGY", "AGY_PATH", false, true)
 	})
@@ -62,6 +63,60 @@ func TestRustLaunchGoParity(t *testing.T) {
 	t.Run("cursor_direct_mcp", func(t *testing.T) {
 		testRustStagedLaunchGoParity(t, "mcp-fixture", "cursor", "AGENTPACK_RUST_CURSOR", "CURSOR_AGENT_PATH", true, false)
 	})
+}
+
+func testRustStrictContractLaunchGoParity(t *testing.T) {
+	isolateRustLaunchFixture(t)
+	host := rustHost(t)
+	pm, claude := os.Getenv("AGENTPACK_RUST_PM"), os.Getenv("AGENTPACK_RUST_CLAUDE")
+	if pm == "" || claude == "" {
+		t.Skip("set candidate PM and Claude libraries")
+	}
+	binary := installFrozenHost(t, host, pm)
+	appendLaunchLibrary(t, binary, "harness_claude", claude)
+	goHost := CompiledGoCLI(t)
+	project := t.TempDir()
+	write := func(relative, contents string) {
+		t.Helper()
+		path := filepath.Join(project, relative)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(contents), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("agentpack.toml", "name = 'strict-fixture'\n")
+	write("pack.lock", "lockfile_version = 2\n")
+	write(".agents/skills/fixture/SKILL.md", "---\nname: fixture\ndescription: Fixture skill\n---\nFixture body.\n")
+	write("claude", "#!/bin/sh\necho launched-fixture\n")
+	t.Setenv("CLAUDE_CODE_PATH", filepath.Join(project, "claude"))
+	t.Setenv("AGENTPACK_SESSION_WORKER", "1")
+	for _, test := range []struct {
+		name, requirement, line string
+		code                    int
+	}{
+		{"generated", `{"selector":{"category":"skill","name":"fixture"},"predicate":"present"}`, "launched-fixture", 0},
+		{"violated", `{"selector":{"category":"skill","name":"fixture"},"predicate":"absent"}`, "strict launch preflight failed", 3},
+		{"unknown", `{"selector":{"category":"skill","name":"fixture","scope":"native_catalog"},"predicate":"present","minimum_evidence":"observed"}`, "strict launch requires fresh observation", 4},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			write("contract.json", `{"schema_version":1,"requirements":[{"id":"fixture",`+test.requirement[1:]+`]}`)
+			for _, executable := range []string{goHost, binary} {
+				cmd := exec.CommandContext(t.Context(), executable, "--workspace", project, "--strict-external", "claude")
+				output, err := cmd.CombinedOutput()
+				code := 0
+				if failure, ok := err.(*exec.ExitError); ok {
+					code = failure.ExitCode()
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				if code != test.code || !strings.Contains(strings.ToLower(string(output)), test.line) || code != 0 && bytes.Contains(output, []byte("launched-fixture")) {
+					t.Fatalf("%s exit %d (want %d): %s", filepath.Base(executable), code, test.code, output)
+				}
+			}
+		})
+	}
 }
 
 func testRustLaunchModeGoParity(t *testing.T, mode string) {

@@ -160,6 +160,15 @@ impl Contract {
             report["contract_results"] = json!(outcomes);
         }
     }
+
+    #[cfg(unix)]
+    pub(super) fn needs_observation(&self, target: &str) -> bool {
+        self.requirements.iter().flatten().any(|requirement| {
+            (matches!(requirement.target.as_str(), "" | "*") || requirement.target == target)
+                && (requirement.minimum_evidence == "observed"
+                    || matches!(requirement.predicate.as_str(), "native_property" | "coverage_complete"))
+        })
+    }
 }
 
 impl Requirement {
