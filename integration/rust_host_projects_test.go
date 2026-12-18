@@ -1928,6 +1928,15 @@ func TestRustLibraryGoParity(t *testing.T) {
 		if want.code != 200 || got.code != 200 || !reflect.DeepEqual(want.body, got.body) {
 			t.Fatalf("conflict review Go %+v, Rust %+v", want, got)
 		}
+		incomplete, err := json.Marshal(map[string]any{"heads": heads})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, base := range []string{goURL, rustURL} {
+			if missing := projectParityRequest(t, client, base, "POST", path+"/resolve", string(incomplete), "owner", ""); missing.code != 400 || missing.body != "choose a version for name\n" {
+				t.Fatalf("missing resolution choice: %+v", missing)
+			}
+		}
 		body, err := json.Marshal(map[string]any{"heads": heads, "choices": map[string]string{"manifest:name": heads[1]}})
 		if err != nil {
 			t.Fatal(err)

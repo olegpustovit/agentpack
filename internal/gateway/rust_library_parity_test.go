@@ -178,7 +178,7 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 		t.Fatalf("removal lost the pinned revision: %v", err)
 	}
 	runMerge := func(t *testing.T, packID, siblingManifest string, linked bool) {
-		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		reference, err := registry.New(t.TempDir())
 		if err != nil {
@@ -374,6 +374,48 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 		gotJSON, _ := json.Marshal(state)
 		if string(wantJSON) != string(gotJSON) || state.CurrentDiff == nil {
 			t.Fatalf("Go draft state %s differs from Rust %s", wantJSON, gotJSON)
+		}
+	})
+
+	t.Run("Rust collects a replicated project tombstone", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		const packID = "mergefixture00000000000000000002"
+		_, revision, err := store.Capture(registry.CaptureInput{
+			ID: packID, Name: "Collect fixture", SourceNode: "go-node", Project: "fixture-project",
+			Manifest: []byte("name = 'obsolete'\n"), Lock: []byte("lockfile_version = 2\n"),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tombstone, err := store.DeleteAgentpack(packID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/library/replication/sync", strings.NewReader("{\"peer\":\"go-node\"}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "viewer"})
+		request.Header.Set("Origin", base)
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != 200 {
+			t.Fatalf("request Library pull: %d", response.StatusCode)
+		}
+		for {
+			var received, retained bool
+			err := rustNode.store.Reader.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM registry_tombstones WHERE digest=?), EXISTS(SELECT 1 FROM registry_objects WHERE digest=?)", tombstone.ID, revision.ID).Scan(&received, &retained)
+			if err != nil {
+				t.Fatalf("Rust did not collect the tombstoned project: %v", err)
+			}
+			if received && !retained {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
 	})
 

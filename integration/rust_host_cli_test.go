@@ -380,6 +380,10 @@ func TestRustCLIGoParity(t *testing.T) {
 				}
 				git("add", "--", "agentpack.toml", "pack.lock")
 				git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Author project pack")
+				if err := os.WriteFile(filepath.Join(checkout, "unrelated"), []byte("staged independently\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				git("add", "--", "unrelated")
 				move := func(action, location string) {
 					t.Helper()
 					result := run(t, host.exe, []string{"--workspace", checkout, "pack", action})
@@ -404,6 +408,9 @@ func TestRustCLIGoParity(t *testing.T) {
 					t.Fatalf("fold must stage both removals: %q", got)
 				}
 				move("eject", "repo (ejected)")
+				if got := git("show", ":unrelated"); got != "staged independently\n" {
+					t.Fatalf("pack moves changed an unrelated staged file: %q", got)
+				}
 				for _, name := range []string{"agentpack.toml", "pack.lock"} {
 					if _, err := os.ReadFile(filepath.Join(checkout, name)); err != nil {
 						t.Fatal(err)

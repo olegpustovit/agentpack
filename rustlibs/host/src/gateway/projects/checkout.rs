@@ -305,9 +305,12 @@ pub(in crate::gateway) fn origin_key(home: &Path, raw: &str) -> Option<String> {
     normalize_origin(raw).map(|origin| canonical_origin(home, origin))
 }
 
+pub(super) fn raw_origin(directory: &Path) -> Option<String> {
+    normalize_origin(&git(directory, &["remote", "get-url", "origin"])?)
+}
+
 pub(super) fn origin(directory: &Path) -> Option<String> {
-    let raw = git(directory, &["remote", "get-url", "origin"])?;
-    let origin = normalize_origin(&raw)?;
+    let origin = raw_origin(directory)?;
     Some(match libraries::agentpack_home() {
         Some(home) => canonical_origin(&home, origin),
         None => origin,

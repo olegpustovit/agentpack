@@ -152,9 +152,26 @@ pub(in crate::gateway::projects) fn capture(
             vec![parent.clone()]
         } else {
             if pack.heads.len() > 1 {
-                return Err((400, "resolve the Library heads before capturing the pack"));
+                merge::merge_all_heads(db, &id)?;
+                pack = rename::agentpack(db, &id)?;
             }
-            pack.heads.clone()
+            match pack.heads.as_slice() {
+                [] => pack.revisions.last().cloned().into_iter().collect(),
+                [head] => vec![head.clone()],
+                heads => {
+                    let mut parent: Option<(bool, DateTime<Utc>, String)> = None;
+                    for head in heads {
+                        let revision = revision(db, head)?;
+                        let own = revision.source_node == node && revision.project == project;
+                        if parent.as_ref().is_none_or(|(current_own, created_at, _)| {
+                            (own, revision.created_at) > (*current_own, *created_at)
+                        }) {
+                            parent = Some((own, revision.created_at, revision.id));
+                        }
+                    }
+                    parent.map(|(_, _, id)| id).into_iter().collect()
+                }
+            }
         };
         for head in &pack.heads {
             let known = revision(db, head)?;
@@ -272,25 +289,42 @@ pub(super) fn put_bindings(
 
 fn capture_path(home: &Path, definition: &Path) -> PathBuf {
     let hash = crate::gateway::projects::snapshot::sha256(definition.to_string_lossy().as_bytes());
-    home.join("registry/captures").join(format!("{}.json", &hash[..16]))
+    home.join("registry/captures")
+        .join(format!("{}.json", &hash[..16]))
 }
 
-pub(in crate::gateway::projects) fn capture_enabled(db: &mut Handle, home: &Path, definition: &Path, workspace: &Path) -> Result<(), Failure> {
+pub(in crate::gateway::projects) fn capture_enabled(
+    db: &mut Handle,
+    home: &Path,
+    definition: &Path,
+    workspace: &Path,
+) -> Result<(), Failure> {
     #[derive(Deserialize)]
-    struct Setting { agentpack_id: String, enabled: bool }
+    struct Setting {
+        agentpack_id: String,
+        enabled: bool,
+    }
     let bytes = match checkout::metadata(&capture_path(home, definition), 8192) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(_) => return Err(UNAVAILABLE),
     };
     let setting: Setting = serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE)?;
-    if !setting.enabled || !valid_id(&setting.agentpack_id) { return Err(UNAVAILABLE); }
+    if !setting.enabled || !valid_id(&setting.agentpack_id) {
+        return Err(UNAVAILABLE);
+    }
     let hostname = hostname::get().map_err(|_| UNAVAILABLE)?;
-    capture(db, definition, &hostname.to_string_lossy(), &Input {
-        directory: workspace.to_string_lossy().into_owned(),
-        agentpack_id: setting.agentpack_id,
-        ..Default::default()
-    }, None)?;
+    capture(
+        db,
+        definition,
+        &hostname.to_string_lossy(),
+        &Input {
+            directory: workspace.to_string_lossy().into_owned(),
+            agentpack_id: setting.agentpack_id,
+            ..Default::default()
+        },
+        None,
+    )?;
     Ok(())
 }
 

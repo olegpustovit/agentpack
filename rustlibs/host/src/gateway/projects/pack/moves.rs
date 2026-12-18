@@ -64,6 +64,52 @@ pub(in crate::gateway) fn serve(
     super::super::json(serde_json::json!({"pack": pack}))
 }
 
+pub(in crate::gateway::projects) fn recover_pending(db: &mut Handle, home: &Path) -> Result<(), Failure> {
+    let node = mesh::node_id(db)?;
+    let entries = match std::fs::read_dir(home.join("registry/transactions")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(UNAVAILABLE),
+    };
+    #[derive(Deserialize)]
+    struct Header { project: PathBuf, pack_fold: Option<Fold>, pack_eject: Option<journal::Eject> }
+    let mut failure = None;
+    for entry in entries {
+        let entry = entry.map_err(|_| UNAVAILABLE)?;
+        let path = entry.path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("json") { continue; }
+        let result = (|| {
+            let bytes = match checkout::metadata(&path, 64 << 20) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(_) => return Err(CHANGED),
+            };
+            let Header { project, pack_fold, pack_eject } = serde_json::from_slice(&bytes).map_err(|_| CHANGED)?;
+            if pack_fold.is_none() && pack_eject.is_none() { return Ok(()); }
+            if !project.is_absolute() || protected::background_read_blocked(&project) || checkout::journal_path(home, &project) != path {
+                return Err(CHANGED);
+            }
+            if let Some(fold) = pack_fold {
+                let root = checkout::folded_root(home, &fold.key);
+                if fold.directory != project || checkout::key(&project, &node).as_deref() != Some(&fold.key) { return Err(CHANGED); }
+                let _folded = checkout::mutation_lock(home, &root).map_err(|_| BUSY)?;
+                let _checkout = checkout::lock_definition(home, &project, true).map_err(|_| BUSY)?;
+                if let Some(pending) = Journal::read(&path, &project)?.filter(|pending| pending.pack_fold.is_some()) {
+                    self::fold(db, home, &root, &project, &path, &pending, &node, &fold.key)?;
+                }
+            } else {
+                let _checkout = checkout::lock_definition(home, &project, true).map_err(|_| BUSY)?;
+                if let Some(pending) = Journal::read(&path, &project)?.filter(|pending| pending.pack_eject.is_some()) {
+                    super::eject::recover(db, &path, &pending)?;
+                }
+            }
+            Ok(())
+        })();
+        if let Err(reason) = result { failure.get_or_insert(reason); }
+    }
+    failure.map_or(Ok(()), Err)
+}
+
 pub(super) fn preview(
     db: &mut Handle,
     directory: &Path,
@@ -117,6 +163,10 @@ pub(super) fn apply(
     let (_, repo) = checkout::definition(directory);
     if repo.is_some_and(|repo| repo != checkout) {
         return Err((422, "The pack must be at the checkout root"));
+    }
+    if action != "eject" {
+        let record = status(db, home, key, checkout)?;
+        preserve_mirror(db, &root, node, &record.agentpack_id)?;
     }
     let state = status(db, home, key, checkout)?;
     if state.heads.len() > 1 {
@@ -366,17 +416,35 @@ pub(in crate::gateway::projects) fn publish_mirror(
     {
         return Err(CHANGED);
     }
-    journal::publish(&root.join(NAMES[0]), manifest, 0o600)?;
-    journal::publish(&root.join(NAMES[1]), lock, 0o600)?;
-    stamp(root, revision)?;
     transaction(db, true, |db| {
         let current = heads(db, id)?;
         if current.as_slice() != [revision] {
             return Err(CHANGED);
         }
+        write_mirror(root, manifest, lock, revision)?;
         exec(db, &[b"INSERT INTO project_packs(key,location,agentpack_id,name) VALUES (?,?,?,?) ON CONFLICT(key) DO UPDATE SET location=excluded.location,agentpack_id=excluded.agentpack_id,name=excluded.name", &text_param(key), &text_param(location), &text_param(id), &text_param(name)])?;
         exec(db, &[b"INSERT INTO project_app_configs(project_key,spec) VALUES (?,?) ON CONFLICT(project_key) DO UPDATE SET spec=excluded.spec WHERE spec<>excluded.spec", &text_param(key), &text_param(&config)])
     })
+}
+
+pub(in crate::gateway::projects) fn write_mirror(root: &Path, manifest: &[u8], lock: &[u8], revision: &str) -> Result<(), Failure> {
+    journal::publish(&root.join(NAMES[0]), manifest, 0o600)?;
+    journal::publish(&root.join(NAMES[1]), lock, 0o600)?;
+    stamp(root, revision)
+}
+
+pub(in crate::gateway::projects) fn preserve_mirror(db: &mut Handle, root: &Path, node: &str, id: &str) -> Result<Option<String>, Failure> {
+    let (parent, clean) = materialized(root)?;
+    if clean { return Ok(parent); }
+    if id.is_empty() { return Err(CHANGED); }
+    let revision = capture::capture(db, root, node, &Input {
+        agentpack_id: id.into(),
+        directory: root.to_string_lossy().into_owned(),
+        parent_revision: Some(parent.ok_or(CHANGED)?),
+        ..Default::default()
+    }, None)?.revision.id;
+    stamp(root, &revision)?;
+    Ok(Some(revision))
 }
 
 pub(in crate::gateway::projects) fn clean_mirror(root: &Path) -> Result<Option<String>, Failure> {
