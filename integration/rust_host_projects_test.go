@@ -2214,27 +2214,26 @@ func startProjectParity(t *testing.T, root, goHome, rustHome, host, db string, o
 	mesh.Tailscale.Socket, mesh.Tailscale.UseSocketOnly = filepath.Join(os.TempDir(), "ap-offline-"+network.RandomToken()[:14]+".sock"), true
 	t.Cleanup(func() { mesh.Tailscale.Socket, mesh.Tailscale.UseSocketOnly = socket, only })
 	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
+	done := make(chan struct{})
+	ready := make(chan string, 1)
+	var startErr error
 	options.Home, options.Address, options.Version = goHome, "127.0.0.1:0", "fixture"
-	go func() { done <- gateway.ServeGateway(ctx, options) }()
+	options.OnReady = func(origin string) { ready <- origin }
+	go func() {
+		defer close(done)
+		startErr = gateway.ServeGateway(ctx, options)
+	}()
 	t.Cleanup(func() {
 		cancel()
 		select {
-		case err := <-done:
-			if err != nil {
-				t.Error(err)
+		case <-done:
+			if startErr != nil {
+				t.Error(startErr)
 			}
 		case <-time.After(5 * time.Second):
 			t.Error("Go gateway did not stop")
 		}
 	})
-	if err := gateway.WaitForGateway(ctx, goHome); err != nil {
-		t.Fatal(err)
-	}
-	goURL, err := gateway.GatewayURL(goHome)
-	if err != nil {
-		t.Fatal(err)
-	}
 	binary := installBrowserParity(t, root, host, db)
 	for name, artifact := range projectParityHarnesses() {
 		installProjectParityLibrary(t, root, "harness_"+name, artifact)
@@ -2242,16 +2241,26 @@ func startProjectParity(t *testing.T, root, goHome, rustHome, host, db string, o
 	if pm := os.Getenv("AGENTPACK_RUST_PM"); pm != "" {
 		installProjectParityLibrary(t, root, "pm", pm)
 	}
+	var rustURL string
 	if secrets := os.Getenv("AGENTPACK_RUST_SECRETS"); secrets != "" && runtime.GOOS != "windows" {
 		installProjectParityLibrary(t, root, "secrets", secrets)
 		login, err := user.Current()
 		if err != nil {
 			t.Fatal(err)
 		}
-		rustURL, _ := startRustManagedGateway(t, login.HomeDir, binary, rustHome, os.Getenv("HOME"))
-		return goURL, rustURL
+		rustURL, _ = startRustManagedGateway(t, login.HomeDir, binary, rustHome, os.Getenv("HOME"))
+	} else {
+		rustURL = startRustBrowser(t, binary, rustHome)
 	}
-	return goURL, startRustBrowser(t, binary, rustHome)
+	select {
+	case goURL := <-ready:
+		return goURL, rustURL
+	case <-done:
+		t.Fatalf("Go gateway exited before publishing its node record: %v", startErr)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Go gateway did not publish its node record")
+	}
+	return "", ""
 }
 
 func seedProjectPackageSession(t *testing.T, home, directory string, launched time.Time) {
