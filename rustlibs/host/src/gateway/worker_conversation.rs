@@ -379,6 +379,8 @@ pub(super) fn authorize(
 #[derive(Deserialize)]
 pub(super) struct WorkerRecord {
     id: String,
+    #[serde(default)]
+    pub(super) pid: u32,
     pub(super) address: SocketAddr,
     pub(super) secret: String,
     #[serde(skip)]

@@ -59,7 +59,7 @@ row; WP15 decides which of them ship.
 | commands | 209 | 152 | 54 | 3 | 0 |
 | routes | 238 | 203 | 34 | 0 | 1 |
 | side-routes | 47 | 46 | 1 | 0 | 0 |
-| tasks | 63 | 56 | 7 | 0 | 0 |
+| tasks | 63 | 57 | 6 | 0 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
 | harness | 83 | 37 | 33 | 13 | 0 |
 | packages | 45 | 11 | 27 | 3 | 4 |
@@ -896,7 +896,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `gateway.project_origins` | partial | `rustlibs/host/src/gateway/projects/rows.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | WP12 |
 | `gateway.project_packs` | partial | `rustlibs/host/src/gateway/replication/mod.rs#fn reconcile_projects` | `internal/gateway/rust_library_parity_test.go#TestRustLibrarySavedPackageGoParity` | WP12 |
 | `gateway.push` | done | `rustlibs/host/src/gateway/push.rs#fn spawn` | `integration/rust_host_usage_push_test.go#TestRustPushGoParity`; `rustlibs/host/src/gateway/push.rs#push_watch_matches_go_transition_and_main_fixtures` | — |
-| `gateway.reaper` | partial | `rustlibs/host/src/gateway/sessions/reaper.rs#fn reap` | `integration/rust_host_reaper_test.go#TestRustReaperGoParity` | WP07 |
+| `gateway.reaper` | done | `rustlibs/host/src/gateway/sessions/reaper.rs#fn reap` | `integration/rust_host_reaper_test.go#TestRustReaperGoParity`; `integration/rust_host_reaper_test.go#TestRustAutoResumeGoParity` | — |
 | `gateway.reload_sessions` | done | `rustlibs/host/src/gateway/credentials/agent_sync.rs#reload_sessions_for_credential` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `gateway.reload_signed_out_chats` | done | `rustlibs/host/src/gateway/credentials/agent_sync.rs#reload_signed_out_chats` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `gateway.replication_effects` | partial | `rustlibs/host/src/gateway/replication/mod.rs#fn background` | `internal/gateway/rust_replication_test.go#TestRustReplicationGoParity` | WP10 |
