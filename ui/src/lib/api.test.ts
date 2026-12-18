@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
+import legacyPeer from "../../../testdata/parity/TestRustRollingUpgradeGoParity/legacy-browser.json"
 import { api, ApiError, errorText, request, responseError, routeMissing, traceOf } from "./api"
 
 const page = '<!DOCTYPE html> <!--[if lt IE 7]> <html class="no-js ie6 oldie" lang="en-US"> <![endif]-->'
@@ -23,6 +24,16 @@ describe("api errors", () => {
     await expect(api("/api/projects")).rejects.toThrow(
       "The machine took too long to answer. Try again in a moment.",
     )
+  })
+
+  it("shows Needs update for the recorded older peer", async () => {
+    vi.stubGlobal("location", { origin: "https://gateway.test" })
+    const reply = legacyPeer[0]!
+    const fetch = vi.fn(async (_url: URL) => new Response(reply.body, { status: reply.status }))
+    vi.stubGlobal("fetch", fetch)
+    const error = await api("/api/projects/artifacts", { machine: "go-node", query: { directory: "/fixture" } }).catch((caught: unknown) => caught)
+    expect(String(fetch.mock.calls[0]?.[0])).toBe("https://gateway.test/api/projects/artifacts?node=go-node&directory=%2Ffixture")
+    expect(errorText(error)).toBe("Needs update")
   })
 
   it("keeps the gateway's own messages", async () => {
