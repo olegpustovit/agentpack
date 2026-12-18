@@ -141,12 +141,6 @@ func TestNormalizeProjectManifestParity(t *testing.T) {
 			if !tc.valid && candidateErr.Error() != baselineErr.Error() && !(tc.name == "invalid syntax" && strings.HasPrefix(candidateErr.Error(), "parse agentpack.toml: invalid TOML")) {
 				t.Fatalf("validation diagnostic: %v, want %v", candidateErr, baselineErr)
 			}
-			if tc.valid && checked {
-				want, err := TreeDigest(baseline)
-				if err != nil || prepared.Digest != want || prepared.InvalidLayout || prepared.Mismatch {
-					t.Fatalf("prepared = %+v, want %s (error %v)", prepared, want, err)
-				}
-			}
 			for _, relative := range []string{".claude-plugin/plugin.json", ".cursor-plugin/plugin.json", ".codex-plugin/plugin.json", "mcp.json"} {
 				got, gotErr := os.ReadFile(filepath.Join(candidate, relative))
 				want, wantErr := os.ReadFile(filepath.Join(baseline, relative))
@@ -158,6 +152,12 @@ func TestNormalizeProjectManifestParity(t *testing.T) {
 				}
 				if gotErr != nil || wantErr != nil || !bytes.Equal(got, want) {
 					t.Fatalf("%s: candidate %q (%v), Go %q (%v)", relative, got, gotErr, want, wantErr)
+				}
+			}
+			if tc.valid && checked {
+				want, err := TreeDigest(baseline)
+				if err != nil || prepared.Digest != want || prepared.InvalidLayout || prepared.Mismatch {
+					t.Fatalf("prepared = %+v, want %s (error %v)", prepared, want, err)
 				}
 			}
 		})

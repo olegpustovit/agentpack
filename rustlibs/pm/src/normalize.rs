@@ -60,36 +60,12 @@ pub(crate) fn project_manifest_stubs(
     if name.is_empty() || version.is_empty() {
         return None;
     }
-    let name = EscapedJsonBytes(name);
     Some(render_stubs(
-        name,
-        EscapedJsonBytes(version),
-        EscapedJsonBytes(description),
-        name,
+        JsonBytes(name),
+        JsonBytes(version),
+        JsonBytes(description),
+        JsonBytes(name),
     ))
-}
-
-pub(crate) fn project_tree_stubs(
-    name: &[u8],
-    version: &[u8],
-    description: &[u8],
-) -> Option<Vec<u8>> {
-    let mut output = project_manifest_stubs(name, version, description)?;
-    if [name, version, description]
-        .iter()
-        .any(|bytes| std::str::from_utf8(bytes).is_err())
-    {
-        // Codex was synthesized from Claude's written JSON and receives literal replacement runes.
-        write!(
-            &mut output,
-            "\0{{\n  \"description\": {},\n  \"name\": {},\n  \"version\": {}\n}}",
-            JsonBytes(description),
-            JsonBytes(name),
-            JsonBytes(version)
-        )
-        .unwrap();
-    }
-    Some(output)
 }
 
 fn render_stubs(
@@ -120,28 +96,15 @@ pub(crate) struct JsonBytes<'a>(pub(crate) &'a [u8]);
 
 impl fmt::Display for JsonBytes<'_> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        json_bytes(self.0, "\u{fffd}", out)
-    }
-}
-
-#[derive(Clone, Copy)]
-struct EscapedJsonBytes<'a>(&'a [u8]);
-
-impl fmt::Display for EscapedJsonBytes<'_> {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        json_bytes(self.0, "\\ufffd", out)
-    }
-}
-
-fn json_bytes(bytes: &[u8], replacement: &str, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-    out.write_char('"')?;
-    for chunk in bytes.utf8_chunks() {
-        escape_json(chunk.valid(), out)?;
-        for _ in chunk.invalid() {
-            out.write_str(replacement)?;
+        out.write_char('"')?;
+        for chunk in self.0.utf8_chunks() {
+            escape_json(chunk.valid(), out)?;
+            for _ in chunk.invalid() {
+                out.write_char('\u{fffd}')?;
+            }
         }
+        out.write_char('"')
     }
-    out.write_char('"')
 }
 
 fn escape_json(value: &str, out: &mut fmt::Formatter<'_>) -> fmt::Result {

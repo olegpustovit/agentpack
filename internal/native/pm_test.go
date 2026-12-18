@@ -140,8 +140,8 @@ func TestPMCargoLibrary(t *testing.T) {
 			t.Fatalf("project manifest stubs = %s, %s; native %t", plain, cursor, ok)
 		}
 		plain, cursor, ok = ProjectManifestStubs("invalid\xff", "0.0.1", "")
-		if !ok || !strings.Contains(string(plain), `"name": "invalid\ufffd"`) ||
-			!strings.Contains(string(cursor), `"displayName": "invalid\ufffd"`) {
+		if !ok || !strings.Contains(string(plain), `"name": "invalid�"`) ||
+			!strings.Contains(string(cursor), `"displayName": "invalid�"`) {
 			t.Fatalf("opaque project manifest stubs = %s, %s; native %t", plain, cursor, ok)
 		}
 	})

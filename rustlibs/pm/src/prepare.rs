@@ -1,7 +1,7 @@
 #[cfg(windows)]
 use crate::windows_fs::{self, Metadata};
 use crate::{
-    normalize::{manifest_stubs, project_tree_stubs},
+    normalize::{manifest_stubs, project_manifest_stubs},
     tree, Digest,
 };
 #[cfg(not(windows))]
@@ -195,7 +195,7 @@ fn normalize_layout(
             }
             None => {
                 let [name, version, description] = project.ok_or(NeedsProjectManifest)?;
-                Some(project_tree_stubs(name, version, description).ok_or(Unsupported)?)
+                Some(project_manifest_stubs(name, version, description).ok_or(Unsupported)?)
             }
         };
         let legacy = join(legacy_mcp, root, ".mcp.json");
@@ -252,11 +252,12 @@ fn apply_plugin_layout(
     copy_mcp: Option<u32>,
 ) -> Result<(), PrepareTreeError> {
     if let Some(stubs) = stubs {
-        let mut stubs = stubs.split(|&byte| byte == 0);
-        let plain = stubs.next().unwrap();
-        let cursor = stubs.next().ok_or(PrepareTreeError::Unsupported)?;
-        let codex = stubs.next().unwrap_or(plain);
-        for (i, stub) in [plain, cursor, codex].into_iter().enumerate() {
+        let delimiter = stubs
+            .iter()
+            .position(|&byte| byte == 0)
+            .ok_or(PrepareTreeError::Unsupported)?;
+        let (plain, cursor) = (&stubs[..delimiter], &stubs[delimiter + 1..]);
+        for (i, stub) in [plain, cursor, plain].into_iter().enumerate() {
             if present[i] {
                 continue;
             }
