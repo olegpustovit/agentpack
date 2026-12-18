@@ -206,12 +206,12 @@ fn cli_server(inv: &Invocation, args: &[&str]) -> Result<String, String> {
 }
 
 pub(crate) struct Entry {
-    source: &'static str,
+    pub(crate) source: &'static str,
     pub(crate) module: Option<String>,
     pub(crate) server: Value,
 }
 
-pub(super) fn entries(
+pub(crate) fn entries(
     home: &Path,
     root: &Path,
     lock: &Lock,
@@ -244,9 +244,13 @@ pub(crate) fn merge_project(output: &mut BTreeMap<String, Entry>, root: &Path, p
         if let Ok(value) = fs::read(&dot).ok().map_or(Err(()), |bytes| {
             serde_json::from_slice::<Value>(&bytes).map_err(|_| ())
         }) {
-            merge_file(output, &value, ".agents", None);
+            authored_entries(output, &value);
         }
     }
+    apply_enabled(output, project_mcp);
+}
+
+pub(crate) fn apply_enabled(output: &mut BTreeMap<String, Entry>, project_mcp: &Value) {
     for (name, enabled) in document::table(&project_mcp["enabled"]) {
         if let (Some(entry), Some(enabled)) = (output.get_mut(name), enabled.as_bool()) {
             entry.server["disabled"] = json!(!enabled);
@@ -293,6 +297,10 @@ pub(crate) fn plugin_entries(output: &mut BTreeMap<String, Entry>, root: &Path, 
             }
         }
     }
+}
+
+pub(crate) fn authored_entries(output: &mut BTreeMap<String, Entry>, mcp: &Value) {
+    merge_file(output, mcp, ".agents", None);
 }
 
 pub(crate) fn manifest_entries(output: &mut BTreeMap<String, Entry>, mcp: &Value) {
@@ -444,7 +452,7 @@ pub(super) fn report_unpinned(lock: &Lock) {
     }
 }
 
-fn describe(name: &str, entry: &Entry) -> Value {
+pub(crate) fn describe(name: &str, entry: &Entry) -> Value {
     let server = &entry.server;
     let mut record =
         json!({"name": name, "source": entry.source, "definition": definition(server)});

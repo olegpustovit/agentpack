@@ -13,7 +13,7 @@ pub(super) fn reconcile(
     bound_rows(
         db,
         DB_PREPARE,
-        b"SELECT key FROM project_packs WHERE agentpack_id=? AND location='agentpack' ORDER BY key",
+        b"SELECT key FROM project_packs WHERE agentpack_id=? AND location IN ('agentpack','repo') ORDER BY key",
         &[&text_param(id)],
         1,
         |row| {
@@ -40,26 +40,8 @@ pub(super) fn reconcile(
             interrupted.restore()?;
             journal::remove(&path)?;
         }
-        let (mut parent, clean) = pack::moves::materialized(&root)?;
-        if !clean {
-            let previous = parent.ok_or(CHANGED)?;
-            let revision = capture::capture(
-                db,
-                &root,
-                node,
-                &capture::Input {
-                    agentpack_id: id.into(),
-                    directory: root.to_string_lossy().into_owned(),
-                    parent_revision: Some(previous),
-                    ..capture::Input::default()
-                },
-                None,
-            )?
-            .revision;
-            pack::moves::stamp(&root, &revision.id)?;
-            parent = Some(revision.id);
-        }
-        work.push((key, root, path, parent, lock));
+        let parent = pack::moves::preserve_mirror(db, &root, node, id)?;
+        work.push((root, path, parent, lock));
     }
     merge_heads(db, id)?;
     if work.is_empty() {
@@ -69,7 +51,7 @@ pub(super) fn reconcile(
     let [head] = pack.heads.as_slice() else {
         return Ok(());
     };
-    for (key, root, path, parent, _lock) in work {
+    for (root, path, parent, _lock) in work {
         if parent.as_ref() == Some(head) {
             continue;
         }
@@ -78,21 +60,9 @@ pub(super) fn reconcile(
         crate::cli::definition::verify_restore(home, &root, &manifest, &lock)?;
         let mut original = Journal::from_snapshot(&root, Snapshot::read(&root)?)?;
         original.track_mirror()?;
-        let mut proposed = Journal::from_snapshot(&root, Snapshot::read(&root)?)?;
-        proposed.manifest = Some(manifest.into_bytes());
-        proposed.lock = Some(lock.into_bytes());
         pack::private_dir(path.parent().ok_or(UNAVAILABLE)?).map_err(|_| UNAVAILABLE)?;
         original.write(&path)?;
-        if let Err(failure) = pack::moves::publish_mirror(
-            db,
-            &root,
-            &proposed,
-            head,
-            &key,
-            id,
-            &pack.name,
-            "agentpack",
-        ) {
+        if let Err(failure) = pack::moves::write_mirror(&root, manifest.as_bytes(), lock.as_bytes(), head) {
             original.restore()?;
             journal::remove(&path)?;
             return Err(failure);

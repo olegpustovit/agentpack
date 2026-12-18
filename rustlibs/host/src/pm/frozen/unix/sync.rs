@@ -33,7 +33,7 @@ pub(in crate::pm::frozen) fn synchronize(
     let mut lock = read_lock(pm, lock_bytes.as_deref())?;
     check_pins(pm, &lock.packages)?;
     check_dot_agents(workspace)?;
-    staging_profile(workspace, manifest.as_ref(), &lock, mode, true)?;
+    staging_profile(workspace, manifest.as_ref(), &lock, mode, true, true)?;
     if !options.frozen
         && manifest
             .as_ref()
@@ -51,7 +51,7 @@ pub(in crate::pm::frozen) fn synchronize(
         lock = read_lock(pm, Some(&written))?;
         lock_bytes = Some(written);
         check_pins(pm, &lock.packages)?;
-        staging_profile(workspace, manifest.as_ref(), &lock, mode, true)?;
+        staging_profile(workspace, manifest.as_ref(), &lock, mode, true, true)?;
     }
     if lock_bytes.is_none() {
         return Err(rejected(format!("missing {}", lock_path.display())));
@@ -63,19 +63,7 @@ pub(in crate::pm::frozen) fn synchronize(
         .count();
     let plugins = lock.packages.len() - skills;
     let cache = builder.home.join("cache");
-    if !lock.packages.is_empty() {
-        fs::create_dir_all(&cache).map_err(|error| super::io_error(&cache, error))?;
-        super::generation::private_dir(&cache, builder.owner)?;
-    }
-    for package in &lock.packages {
-        restore_package(
-            pm,
-            &builder.home,
-            &cache,
-            package,
-            options.repair && !options.frozen,
-        )?;
-    }
+    restore_packages(pm, &builder.home, &lock.packages, options.repair && !options.frozen)?;
     let stamp = launch_state::cache_stamp(&cache, &lock.packages)?;
     let reservation = builder.reserve()?;
     let root = &reservation.root;
@@ -148,8 +136,7 @@ pub(super) fn stage_mode(
     lock: &[u8],
     ejected_files: &BTreeSet<PathBuf>,
 ) -> Result<StagedHarnesses, Error> {
-    let authored_root = authored_workspace.join(super::authored::SKILLS);
-    let authored = super::authored::Tree::read(pm, authored_root.clone())?;
+    let authored = super::authored::Authored::read(pm, authored_workspace)?;
     let codex = crate::launch::codex::LaunchHome::reserve(
         stage.definition, stage.mode, stage.state,
         &crate::launch::user_home()?.join(".codex"), stage.agentpack,
@@ -173,36 +160,34 @@ pub(super) fn stage_mode(
     let project = manifest
         .map(|bytes| decode_manifest(pm, bytes, stage.definition))
         .transpose()?;
-    let selected = super::ModeSelection(
+    let selected = super::Selection::new(
         project.as_ref().and_then(|manifest| manifest.modes.get(stage.mode)),
-    );
+    ).map_err(rejected)?;
     let project_mcp = project.as_ref().and_then(|manifest| manifest.mcp.as_ref());
-    crate::cli::definition::mcp::merge_project(&mut servers, authored_workspace, project_mcp.unwrap_or(&serde_json::Value::Null));
-    servers.retain(|name, _| selected.allows("mcp:", name));
+    let mut servers = super::mcp_stage::finish(servers, authored.mcp().as_ref(), project.as_ref(), &selected);
     let mut trees = super::mcp::Trees::new(stage.root);
     if !servers.is_empty() {
         let lock = read_lock(pm, Some(lock))?;
         for (name, entry) in &mut servers {
-            if let Some(server) =
-                super::mcp::pin(name, &entry.server, &lock.mcp_servers, Some(&mut trees))?
-            {
+            if let Some(server) = super::mcp::pin(name, &entry.server, &lock.mcp_servers, Some(&mut trees))? {
                 entry.server = server;
             }
         }
     }
     let mcp = crate::launch::mcp::bindings::apply(stage.agentpack, stage.state, servers, project_mcp)?;
-    let harnesses = stage.write(pm, &overlay, mcp.as_ref(), codex, |root, companions| {
+    let named = super::list_files(pm, &overlay)?.into_iter()
+        .filter(|path| path.starts_with("commands") || path.starts_with("agents")
+            || path.starts_with("skills") && path.components().count() == 3 && path.file_name().is_some_and(|name| name == "SKILL.md"))
+        .collect::<Vec<_>>();
+    let harnesses = stage.write(pm, &overlay, mcp.as_ref(), &named, codex, |root, companions| {
         super::claude::write_companions(root, Some(companions)).map_err(super::super::launch_error)
     })?;
     trees.write()?;
     drop(scratch);
-    let (_, claude) = harnesses.roots.iter()
-        .find(|(target, _)| *target == "claude")
-        .unwrap();
-    if let Some(authored) = &authored {
-        authored.write(claude, selected, authored_workspace != stage.workspace, ejected_files)?;
+    for (target, root) in &harnesses.roots {
+        authored.write(authored_workspace, target, root, authored_workspace != stage.workspace, &selected, ejected_files)?;
     }
-    super::authored::write_named(pm, stage.workspace, claude, selected, "claude")?;
+    harnesses.write_guidance(&authored.guidance(&selected, ejected_files)?)?;
     let project_agents = if stage.definition == stage.workspace {
         authored_workspace
     } else {
@@ -217,9 +202,19 @@ pub(super) fn stage_mode(
             .iter()
             .map(|(target, path)| (*target, path.as_path())),
     )?;
-    super::check_dot_agents(authored_workspace)?;
-    super::authored::validate_input(authored.as_ref(), pm, &authored_root)?;
+    authored.validate(pm, authored_workspace)?;
     Ok(harnesses)
+}
+
+pub(super) fn restore_packages(pm: &mut Handle, home: &Path, packages: &[super::Package], repair: bool) -> Result<(), Error> {
+    if packages.is_empty() { return Ok(()); }
+    let cache = home.join("cache");
+    fs::create_dir_all(&cache).map_err(|error| super::io_error(&cache, error))?;
+    super::generation::private_dir(&cache, rustix::process::geteuid().as_raw())?;
+    for package in packages {
+        restore_package(pm, home, &cache, package, repair)?;
+    }
+    Ok(())
 }
 
 fn restore_package(
@@ -241,7 +236,7 @@ fn restore_package(
                 .map_err(|error| super::io_error(&slot, error))?
                 .is_some()
             {
-                if !repair {
+                if !repair || package.content_hash.is_empty() {
                     return Ok(());
                 }
                 let (status, []) = pm.invoke::<0>(
@@ -299,7 +294,7 @@ fn restore_package(
             if error != rustix::io::Errno::EXIST {
                 return Err(super::io_error(&slot, error.into()));
             }
-            super::verify(pm, &slot, &package.content_hash)?;
+            if !package.content_hash.is_empty() { super::verify(pm, &slot, &package.content_hash)?; }
         }
         if let Some(previous) = previous {
             return github::record_repair(home, package, &previous).map_err(Into::into);

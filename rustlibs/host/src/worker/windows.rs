@@ -9,6 +9,11 @@ use windows_sys::Win32::{
     System::{Console::*, JobObjects::*},
 };
 
+pub(in crate::gateway) fn recover_app_process(_: &[u8]) -> Result<()> {
+    // The app worker owns a Windows Job with kill-on-close.
+    Ok(())
+}
+
 pub fn identity(path: &Path) -> Result<String> {
     let file = fs::OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES)

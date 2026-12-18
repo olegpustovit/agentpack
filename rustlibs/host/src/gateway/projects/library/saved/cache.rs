@@ -5,17 +5,9 @@ use std::{
 };
 
 pub(crate) fn pin(pm: &mut Handle, home: &Path, spec: &str, live: bool) -> Result<Value, String> {
-    let (module, commit) = spec.split_once('@').unwrap_or((spec, ""));
-    let id = module
-        .strip_prefix("library/")
-        .filter(|id| id_valid(id))
-        .ok_or("invalid Library package spec")?;
-    if !commit.is_empty() && !valid_digest(commit) {
-        return Err("invalid Library package commit".into());
-    }
     let lib = libraries::load_pinned("db")?;
     let mut db = crate::state::bootstrap::open(home, &lib)?;
-    let (offer, revision) = resolve(&mut db, id, commit, live).map_err(|error| error.1)?;
+    let (offer, revision) = resolve(&mut db, spec, live).map_err(|error| error.1)?;
     materialize(pm, &mut db, home, &offer)?;
     let pin = scalar(
         &mut db,
@@ -27,12 +19,16 @@ pub(crate) fn pin(pm: &mut Handle, home: &Path, spec: &str, live: bool) -> Resul
     Ok(serde_json::from_str(&pin).map_err(|_| "invalid Library package pin")?)
 }
 
-fn resolve(
-    db: &mut Handle,
-    id: &str,
-    commit: &str,
-    live: bool,
-) -> Result<(Offer, Revision), Failure> {
+pub(in crate::gateway::projects) fn resolve(db: &mut Handle, spec: &str, live: bool) -> Result<(Offer, Revision), Failure> {
+    let (module, commit) = spec.split_once('@').unwrap_or((spec, ""));
+    let id = module
+        .strip_prefix("library/")
+        .filter(|id| id_valid(id))
+        .ok_or(INVALID)?;
+    if !commit.is_empty() && !valid_digest(commit) {
+        return Err(INVALID);
+    }
+
     const UNAVAILABLE: Failure = (
         503,
         "The Library revision is not available here. Retry after replication.",
