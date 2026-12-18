@@ -1,10 +1,10 @@
-use super::super::{fs, recording, Duration, Replay};
+use super::super::{Duration, Replay, fs, recording};
 use super::replication::browser;
 use super::{
     await_state, db_value, gateway_db, mesh, peer_http, pin_home, seed_mesh_owner, serve, sql,
 };
-use base64::{engine::general_purpose::STANDARD, Engine};
-use serde_json::{json, Value};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -65,6 +65,20 @@ fn verify_files(root: &Path, files: &Value) {
 
 #[test]
 fn recorded_gateway_move_destination() {
+    replay_destination("", false, false);
+}
+
+#[test]
+fn recorded_gateway_move_destination_clones_before_thin_bundle() {
+    replay_destination("clones_before_requesting_full_history/", true, false);
+}
+
+#[test]
+fn recorded_gateway_move_destination_carries_lfs_objects() {
+    replay_destination("carries_lfs_objects/", false, true);
+}
+
+fn replay_destination(lane: &str, clone: bool, lfs: bool) {
     let name = "TestRustMoveGoParity";
     let replay = Replay::new();
     let Some(library) = pin_home(&replay.home, "db") else {
@@ -76,12 +90,48 @@ fn recorded_gateway_move_destination() {
         &mut db,
         "INSERT INTO registry_peers(node_id,mesh) VALUES('go-node',1)",
     );
-    let offer = recording::<mesh::Exchange>(name, "to-rust.json")
+    drop(db);
+    let input = |file| format!("{lane}{file}");
+    let bin = git_bin(&replay);
+    let upstream = replay.root().join("upstream");
+    let bare = upstream.join("owner/repo.git");
+    fs::create_dir_all(&upstream).unwrap();
+    if clone {
+        fs::create_dir_all(&bare).unwrap();
+        let repository = recording::<String>(name, &input("checkout.json"))
+            .pop()
+            .unwrap();
+        let repository = STANDARD.decode(repository).unwrap();
+        tar::Archive::new(repository.as_slice())
+            .unpack(&bare)
+            .unwrap();
+    }
+    let expected_lfs = if lfs {
+        let Some(git_lfs) = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .map(|dir| dir.join("git-lfs"))
+            .find(|path| path.is_absolute() && path.is_file())
+        else {
+            assert!(
+                std::env::var_os("AGENTPACK_REQUIRE_PARITY_REPLAY").is_none(),
+                "Git LFS is required for the LFS move replay"
+            );
+            return;
+        };
+        std::os::unix::fs::symlink(git_lfs, bin.join("git-lfs")).unwrap();
+        recording::<String>(name, &input("lfs.json"))
+    } else {
+        Vec::new()
+    };
+    let upstream = url::Url::from_directory_path(upstream).unwrap();
+    let upstream = upstream.as_str().trim_end_matches('/');
+    let offer = recording::<mesh::Exchange>(name, &input("to-rust.json"))
         .pop()
         .unwrap();
-    let sequence = recording::<mesh::Exchange>(name, "to-go.json");
+    let sequence = recording::<mesh::Exchange>(name, &input("to-go.json"));
     let mut pending = std::collections::VecDeque::from(sequence);
-    let want = recording::<Value>(name, "state.json").pop().unwrap();
+    let want = recording::<Value>(name, &input("state.json"))
+        .pop()
+        .unwrap();
     let (send, receive) = mpsc::sync_channel(1);
     let root = replay.root().canonicalize().unwrap();
     let (peer, remote) = mesh::FakeServer::tcp(move |request| {
@@ -102,6 +152,17 @@ fn recorded_gateway_move_destination() {
                     format!("{:x}", fs::metadata(directory).unwrap().ino())
                 );
                 verify_files(directory, &want["files"]);
+                if lfs {
+                    assert_eq!(
+                        fs::read_to_string(worktree.join("data.bin")).unwrap(),
+                        expected_lfs[0]
+                    );
+                    assert_eq!(
+                        fs::read_to_string(directory.join("data.bin")).unwrap(),
+                        expected_lfs[1]
+                    );
+                    assert_eq!(expected_lfs[1], expected_lfs[2]);
+                }
                 assert_eq!(body["definition_root"], body["worktree_of"]);
                 body["definition_root"] = json!("$WORKTREE");
                 body["directory"] = json!("$DESTINATION");
@@ -117,18 +178,29 @@ fn recorded_gateway_move_destination() {
     let mesh = mesh::Mesh::new(remote);
     let mut command = replay.command();
     mesh.configure(&mut command);
-    git_env(&mut command, &git_bin(&replay));
+    git_env(&mut command, &bin);
+    if lfs {
+        let config = replay.root().join("gitconfig");
+        let recorded = recording::<String>(name, &input("lfs-config.json"));
+        fs::write(&config, recorded[0].replace("$UPSTREAM", upstream)).unwrap();
+        command.env("GIT_CONFIG_GLOBAL", config);
+    }
     command.args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
     let (server, _) = serve(command);
     mesh.ready();
+    let startup = replay.started.elapsed();
+    let offer_input = offer.input.replace("$UPSTREAM", upstream);
     let request = peer_http(
         &offer.method,
         &offer.path,
         json!(offer.request),
-        &offer.input,
+        &offer_input,
     );
     assert_eq!(request.request(mesh.inbound).status, offer.status);
-    receive.recv_timeout(Duration::from_secs(1)).unwrap();
+    let accepted = replay.started.elapsed();
+    receive
+        .recv_timeout(Duration::from_secs(2).saturating_sub(replay.started.elapsed()))
+        .unwrap_or_else(|error| panic!("Move did not finish: {error} (mesh ready at {startup:?}, offer accepted at {accepted:?})"));
     drop((server, mesh, peer));
     replay.check_budget(name);
 }
@@ -272,9 +344,24 @@ fn replay_source(name: &str, fail: bool) {
             );
         }
     }
-    assert_eq!(db_value(&mut db,&format!("SELECT json_array(node_id,agent_session_id,worktree_of<>'',folder_id<>'') FROM sessions WHERE id='{id}'")),json!([want["node"],want["agent_session_id"],i64::from(!fail),i64::from(!fail)]));
+    assert_eq!(
+        db_value(
+            &mut db,
+            &format!(
+                "SELECT json_array(node_id,agent_session_id,worktree_of<>'',folder_id<>'') FROM sessions WHERE id='{id}'"
+            )
+        ),
+        json!([
+            want["node"],
+            want["agent_session_id"],
+            i64::from(!fail),
+            i64::from(!fail)
+        ])
+    );
     if fail {
-        let notices = format!("SELECT json_group_array(code) FROM (SELECT json_extract(body,'$.payload.code') code FROM conversation_events WHERE session_id='{id}' AND kind='notice' ORDER BY seq)");
+        let notices = format!(
+            "SELECT json_group_array(code) FROM (SELECT json_extract(body,'$.payload.code') code FROM conversation_events WHERE session_id='{id}' AND kind='notice' ORDER BY seq)"
+        );
         await_state(&mut db, &notices, &want["notices"]);
     }
     verify_files(if fail { &checkout } else { &target }, &want["files"]);
