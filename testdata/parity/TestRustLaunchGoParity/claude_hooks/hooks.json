@@ -1,0 +1,55 @@
+[
+  {
+    "Hooks": {
+      "SessionStart": [
+        {
+          "Matcher": "inline",
+          "Hooks": [
+            {
+              "command": "wrapped command",
+              "type": "command"
+            }
+          ]
+        },
+        {
+          "Matcher": "startup",
+          "Hooks": [
+            {
+              "command": "wrapped command",
+              "statusMessage": "Checking fixture",
+              "timeout": 5,
+              "type": "command"
+            }
+          ]
+        },
+        {
+          "Matcher": "startup",
+          "Hooks": [
+            {
+              "prompt": "Check the fixture",
+              "type": "prompt"
+            }
+          ]
+        },
+        {
+          "Matcher": "declared",
+          "Hooks": [
+            {
+              "command": "wrapped command",
+              "type": "command"
+            }
+          ]
+        },
+        {
+          "Matcher": "bare",
+          "Hooks": [
+            {
+              "command": "wrapped command",
+              "type": "command"
+            }
+          ]
+        }
+      ]
+    }
+  }
+]

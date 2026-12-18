@@ -1,0 +1,63 @@
+[
+  {
+    "args": [
+      "--debug",
+      "claude",
+      "--workspace",
+      "$ROOT/project",
+      "--mode",
+      "default",
+      "--yolo",
+      "fixture",
+      "--",
+      "--mode=child"
+    ],
+    "argv": [
+      "$ROOT/project",
+      "--settings",
+      "{\n  \"attribution\": {\n    \"commit\": \"\",\n    \"pr\": \"\"\n  },\n  \"enabledMcpjsonServers\": [\n    \"fixture\",\n    \"oauth\",\n    \"pinned\",\n    \"remote\",\n    \"stale\"\n  ],\n  \"includeCoAuthoredBy\": false\n}",
+      "--plugin-dir",
+      "$BUNDLE",
+      "--dangerously-skip-permissions",
+      "fixture",
+      "--",
+      "--mode=child",
+      ""
+    ],
+    "binary_key": "CLAUDE_CODE_PATH",
+    "digest": "sha256-tree-v2:0749ab3460386bcb5223437c2a746ab82fd1562b95c5e3cb28e758796e3ae62b",
+    "fake": "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$@\"\n",
+    "flags": {
+      "authored": false,
+      "direct_mcp": true,
+      "external": false,
+      "hooks": false
+    },
+    "inventory": {
+      "claude": {
+        ".claude-plugin/plugin.json": {
+          "digest": "0818c4642defea346713f56dfea4819acaec428e7a543d1347902a30d84da0c2",
+          "kind": "f",
+          "size": 139
+        },
+        ".mcp.json": {
+          "digest": "772ed8d8ed8982e9829ff9f61c1f3283914ff98d7c90768c76db0df5f36e5c22",
+          "kind": "f",
+          "size": 939
+        },
+        "mcp-code-servers.json": {
+          "digest": "a0f540178e038b6a6a95465e5003648fbd6338ac5dd8ea00448f0d8f44348f28",
+          "kind": "f",
+          "size": 420
+        },
+        "skills/fixture/SKILL.md": {
+          "digest": "242275f04b88b0ebdca8d0f213ca9cbd270d2f189f5d6a5c4eb26d9efb05e43a",
+          "kind": "f",
+          "size": 58
+        }
+      }
+    },
+    "mode": "default",
+    "target": "claude"
+  }
+]

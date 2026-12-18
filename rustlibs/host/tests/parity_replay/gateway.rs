@@ -68,6 +68,9 @@ mod integration_presence;
 #[path = "integration_launchd.rs"]
 mod integration_launchd;
 #[cfg(unix)]
+#[path = "integration_launch.rs"]
+mod integration_launch;
+#[cfg(unix)]
 #[path = "integration_staging.rs"]
 mod integration_staging;
 #[cfg(unix)]

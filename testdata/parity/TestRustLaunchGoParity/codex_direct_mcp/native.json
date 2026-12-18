@@ -1,0 +1,12 @@
+[
+  {
+    "path": "HOME/.codex/config.toml",
+    "mode": 420,
+    "body": "commit_attribution = 'fixture'\nmodel = 'fixture'\n\n[mcp_servers.shadowed]\ncommand = 'native-tool'\n"
+  },
+  {
+    "path": "HOME/.codex/auth.json",
+    "mode": 384,
+    "body": "{\"OPENAI_API_KEY\":\"fixture\"}"
+  }
+]
