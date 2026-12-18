@@ -31,6 +31,8 @@ func TestRustCrewPostGoParity(t *testing.T) {
 	seedCrewThreadWrites(t, goHome, "fixture-post-node")
 	goStore := openCrewThreadStore(t, goHome)
 	for _, query := range []string{
+		// Keep the Rust dispatcher at its catch-up gate while Go uses route-only fixtures.
+		"INSERT INTO registry_peers(node_id,mesh) VALUES('offline-post-fixture',1)",
 		"INSERT INTO crew_members(thread_id,agent_id,account,spec) VALUES('legacy','peer','owner-fixture','{\"active\":true,\"joined_seq\":2}')",
 		"INSERT INTO crew_items(thread_id,seq,id,account,at,author_kind,author_id,kind,body,op_id) VALUES('legacy',6,'fixture-question','owner-fixture',1700000000457,'agent','peer','question','{\"text\":\"question\"}','question:waiting')",
 		"INSERT INTO crew_turns(id,account,thread_id,agent_id,trigger_seq,chain_root,chain_depth,execution) VALUES('waiting','owner-fixture','legacy','peer',5,'waiting',1,'{\"status\":\"needs_you\",\"rev\":1}')",
@@ -150,15 +152,9 @@ func TestRustCrewPostGoParity(t *testing.T) {
 		if replay := call(true, path, step.body, "owner"); replay != got {
 			t.Fatalf("duplicate produced a different post: %+v, first %+v", replay, got)
 		}
-		changes, next, err := rustStore.Replicator().Changes(t.Context(), before, nil, 1<<20)
-		if err != nil || next != before+1 {
-			t.Fatalf("post and replay used %d DB versions, %v", next-before, err)
-		}
+		changes, _, next := crewBatch(t, rustStore, before)
 		var item, turn, thread bool
 		for _, change := range changes {
-			if change.DBVersion != next {
-				t.Fatalf("post used more than one capture batch: %+v", change)
-			}
 			item = item || change.Table == "crew_items"
 			turn = turn || change.Table == "crew_turns"
 			thread = thread || change.Table == "crew_threads"
@@ -201,7 +197,8 @@ func TestRustCrewPostGoParity(t *testing.T) {
 	if err != nil || turn.SessionID != chat.ID || string(turn.Receipt) != string(receipt) {
 		t.Fatalf("receipt lost its original binding: %+v, %v", turn, err)
 	}
-	if busy := call(true, path, "{\"op_id\":\"busy\",\"text\":\"text\"}", "owner"); busy.status != 409 {
-		t.Fatalf("Rust accepted a live follow-up without steering support: %+v", busy)
+	const follow = `{"op_id":"busy","text":"text"}`
+	if goPost, rustPost := normalize(call(false, path, follow, "owner"), "peer"), normalize(call(true, path, follow, "owner"), "peer"); goPost != rustPost {
+		t.Fatalf("queued follow-up differs\nGo   %s\nRust %s", goPost, rustPost)
 	}
 }

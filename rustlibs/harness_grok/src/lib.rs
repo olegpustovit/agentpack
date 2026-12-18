@@ -5,6 +5,9 @@ use ap_abi::output::{publish, reclaim, Output};
 use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
 
 mod staging;
+mod limits;
+
+const OP_LIMITS: u32 = 20;
 
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
@@ -23,8 +26,11 @@ pub unsafe extern "C" fn libap_harness_grok_abi(out: *mut AbiInfo) -> i32 {
     }
     let mut info = ap_abi::info();
     info.abi_minor = 4;
-    info.caps = (1 << (OP_ACP_COMMAND - 1)) | (1 << (OP_REFUSE_TOOL - 1))
-        | (1 << (OP_STAGE_COMPANION - 1)) | (1 << (OP_STAGE_MCP - 1));
+    info.caps = (1 << (OP_ACP_COMMAND - 1))
+        | (1 << (OP_REFUSE_TOOL - 1))
+        | (1 << (OP_STAGE_COMPANION - 1))
+        | (1 << (OP_STAGE_MCP - 1))
+        | (1 << (OP_LIMITS - 1));
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -67,6 +73,11 @@ pub unsafe extern "C" fn libap_harness_grok_call(
     } else {
         unsafe { std::slice::from_raw_parts(inn, nin) }
     };
+    if op == OP_LIMITS {
+        let Some(window) = limits::project(input) else { return ERR_UNSUPPORTED; };
+        unsafe { out.write(window) };
+        return ERR_OK;
+    }
     if matches!(op, 12..=OP_ACP_COMMAND) {
         return unsafe { command_plan(op, input, out) };
     }
@@ -260,7 +271,9 @@ fn warm_calls_do_not_allocate() {
     let mut handle = std::ptr::null_mut();
     assert_eq!(unsafe { libap_harness_grok_open(&mut handle) }, ERR_OK);
     let mut covered = 0;
+    let limits = limits::FIXTURE.map(input);
     for (op, args) in [
+        (OP_LIMITS, &limits[..]),
         (1, &[][..]),
         (2, &[]),
         (3, &[]),

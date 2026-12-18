@@ -21,11 +21,80 @@ pub(crate) struct DefinitionBytes<'a> {
 }
 
 /// The exact files covered by checkout recovery, in publication order.
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 pub(crate) struct PublicationFile {
     pub(crate) path: PathBuf,
+    #[serde(with = "crate::gateway::credentials::secrets::opt_base64_bytes")]
     pub(crate) before: Option<Vec<u8>>,
+    #[serde(with = "crate::gateway::credentials::secrets::base64_bytes")]
     pub(crate) after: Vec<u8>,
     pub(crate) mode: u32,
+}
+
+/// The caller holds the definition lock and keeps its guard journal until the
+/// checkout and the pointer writes have settled to the same side.
+pub(crate) fn recover_publication(
+    definition: &Path,
+    modes: &[String],
+    files: &[PublicationFile],
+    reconcile_checkout: impl FnOnce(bool) -> Result<(), String>,
+) -> Result<bool, String> {
+    recover(definition, modes, files, reconcile_checkout).map_err(launch_error)
+}
+
+fn recover(
+    definition: &Path,
+    modes: &[String],
+    files: &[PublicationFile],
+    reconcile_checkout: impl FnOnce(bool) -> Result<(), String>,
+) -> Result<bool, Error> {
+    use super::generation::{locations, open_lock};
+    let (_, state, staging) = locations(definition)?;
+    let owner = rustix::process::geteuid().as_raw();
+    let mut components: Vec<_> = modes.iter().map(|mode| mode_component(mode)).collect();
+    components.sort_unstable();
+    if components.is_empty() || components.windows(2).any(|two| two[0] == two[1]) {
+        return Err(rejected("invalid publication modes"));
+    }
+    let mut paths = vec![definition.join("agentpack.toml"), definition.join("pack.lock")];
+    let mut guards = Vec::new();
+    let mut pointer_guards = Vec::new();
+    for mode in &components {
+        guards.push(state.join(format!("staging-{mode}.lock")));
+        let current = staging.join(format!("{mode}.current"));
+        let codex = state.join("codex-generations").join(format!("{mode}.current"));
+        pointer_guards.push(current.with_extension("current.lock"));
+        pointer_guards.push(codex.with_extension("current.lock"));
+        paths.extend([codex.with_extension("stage"), codex, current]);
+    }
+    if files.len() != paths.len() || files.iter().zip(&paths).any(|(file, path)| &file.path != path || file.mode > 0o777) {
+        return Err(rejected("invalid publication journal"));
+    }
+    let _locks = guards.iter().chain(&pointer_guards).map(|path| {
+        let lock = open_lock(path, owner, false)?;
+        lock.lock().map_err(|error| io_error(path, error))?;
+        Ok(lock)
+    }).collect::<Result<Vec<_>, Error>>()?;
+    let mut complete = true;
+    for file in files {
+        let current = document(&file.path)?;
+        if current.as_deref() == Some(&file.after) {
+            continue;
+        }
+        if current != file.before {
+            return Err(rejected("publication changed after interruption"));
+        }
+        complete = false;
+    }
+    reconcile_checkout(complete)?;
+    if !complete {
+        for file in files.iter().rev() {
+            if document(&file.path)? != file.before {
+                publication::write_document(&file.path, file.before.as_deref(), file.mode)?;
+            }
+        }
+    }
+    Ok(complete)
 }
 
 impl PublicationFile {

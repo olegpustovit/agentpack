@@ -349,11 +349,6 @@ fn open_verified(path: &Path, name: &str) -> Result<VerifiedLibrary, String> {
     })
 }
 
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) fn open_test_db(path: &Path) -> Result<VerifiedLibrary, String> {
-    open_verified(path, "libap_db")
-}
-
 #[cfg(test)]
 pub(crate) fn open_test_lib(path: &Path, expected_name: &str) -> Result<VerifiedLibrary, String> {
     open_verified(path, expected_name)

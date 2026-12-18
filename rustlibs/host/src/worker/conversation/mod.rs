@@ -1,7 +1,7 @@
 use super::*;
 pub(in crate::gateway) mod blobs;
 pub(crate) mod cache;
-mod reduce;
+pub(in crate::gateway) mod reduce;
 mod store;
 mod terminal;
 mod usage;
@@ -9,11 +9,13 @@ mod usage;
 mod agent;
 pub(in crate::gateway) mod controls;
 mod daemon;
+pub(in crate::gateway) mod exec;
 mod goal;
 mod history;
 mod options;
 pub(in crate::gateway) mod prompt;
 mod questions;
+mod relay;
 mod rollout;
 use agent::Agent;
 use std::collections::{BTreeMap, VecDeque};
@@ -116,15 +118,16 @@ pub(super) fn run(
     }
     let result = (|| -> Result<()> {
         let owner = super::terminal::Worker::new(&mut launch, &endpoint, home)?;
-        let env = owner.env()?;
         if !resume {
             owner.register(db)?;
         }
+        let fixture = std::env::var("AGENTPACK_TEST_ACP").unwrap_or_default();
+        // The gateway serves agent-env and may itself be waiting for prompt.lock.
+        let env = prepare_agent(&mut launch, &endpoint, home, &fixture)?;
         let handoff =
             crate::gateway::lifecycle::open_lock(&endpoint.dir.join("prompt.lock"), true)?;
         handoff.lock()?;
         let mut log = Log::open(db, &endpoint.id, field(&launch.session, "harness"))?;
-        let fixture = std::env::var("AGENTPACK_TEST_ACP").unwrap_or_default();
         let mut replay = Vec::new();
         if matches!(fixture.as_str(), "1" | "2") {
             for line in fs::read_to_string(
@@ -157,19 +160,44 @@ pub(super) fn run(
             }
             log.append("agent_configuration", config)?;
         }
+        let session = match field(&launch.session, "agent_session_id") {
+            "" if fixture == "2" => "test-session", // Go's replay adapter's NewSession ID.
+            id => id,
+        }
+        .to_owned();
+        let tools_relay = if launch.session["tools"] == true
+            && env.is_some()
+            && home.join("network/node.json").is_file()
+        {
+            match relay::Relay::open(
+                home,
+                &endpoint,
+                launch.session["crew_link"]["turn_chat"] == true,
+            ) {
+                Ok(relay) => Some(relay),
+                Err(_) => {
+                    failure("worker.chat_tools_relay", 500, "");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let mut chat = Chat {
+            tools_relay,
             log,
-            launch: &launch,
+            launch: &mut launch,
             home,
             endpoint: &endpoint,
-            env,
             replay,
             fixture,
-            session: field(&launch.session, "agent_session_id").into(),
+            session,
             agent: None,
             pending: BTreeMap::new(),
+            exec_commands: exec::Commands::default(),
             current: None,
             steer: None,
+            steer_wait: None,
             config: BTreeMap::new(),
             last: String::new(),
             cancelled: false,
@@ -177,6 +205,7 @@ pub(super) fn run(
             due: None,
             restored: false,
             restarts: VecDeque::new(),
+            deferred: None,
             pause: None,
             goal_held: false,
             cleared_goal: None,
@@ -186,16 +215,17 @@ pub(super) fn run(
             goal_idle: 0,
             goal_blocked: 0,
             used_tools: false,
+            crew_from: 0,
         };
         chat.goal_held = matches!(field(&chat.log.goal, "state"), "blocked" | "paused");
         let interrupted = chat.log.fold.in_turn;
-        chat.connect()?;
+        chat.start(env, false)?;
         if interrupted && resume && chat.log.queue.is_empty() {
             chat.log.append("turn_end", json!({"stopReason":"error"}))?;
             chat.continue_interrupted()?;
         }
         endpoint.publish()?;
-        drop(handoff);
+        handoff.unlock()?;
         ready(&endpoint.id, announced)?;
         chat.drain()?;
         chat.serve()?;
@@ -203,7 +233,11 @@ pub(super) fn run(
         Ok(())
     })();
     // session.EndSession: the row ends idle, with the worker's exit code, as Go's worker records it.
-    crate::gateway::sessions::reaper::end_worker_session(db, &endpoint.id, if result.is_ok() { 0 } else { 1 })?;
+    crate::gateway::sessions::reaper::end_worker_session(
+        db,
+        &endpoint.id,
+        if result.is_ok() { 0 } else { 1 },
+    )?;
     result?;
     Ok(0)
 }
@@ -241,14 +275,22 @@ fn same_actor(owner: &Value, actor: &Value) -> bool {
         || !field(owner, "node").is_empty() && owner["node"] == actor["node"]
 }
 // Check the permanent native binding as well as archived aliases, including in other folders.
-fn native_owner(db: &mut Handle, info: &Value, native: &str, remember: bool) -> Result<()> {
+pub(in crate::gateway) fn native_owner(
+    db: &mut Handle,
+    info: &Value,
+    native: &str,
+    remember: bool,
+) -> Result<()> {
     use sha2::{Digest, Sha256};
     if native.is_empty() {
         return Ok(());
     }
     let actor = &info["started_by"];
     let folder = field(info, "folder_id");
-    let harness = field(info, "harness");
+    let harness = match field(info, "harness") {
+        "agent" => "cursor",
+        target => target,
+    };
     if folder.is_empty()
         || field(actor, "user").is_empty()
         || field(actor, "node").is_empty() && field(actor, "stable_node_id").is_empty()
@@ -265,7 +307,7 @@ fn native_owner(db: &mut Handle, info: &Value, native: &str, remember: bool) -> 
     let mut found = false;
     bound_rows(db,DB_PREPARE,br#"SELECT started_by,owner_email,archived_at FROM sessions
         WHERE agent_session_id=?1 AND (CASE harness WHEN 'agent' THEN 'cursor' ELSE harness END)=?2
-        AND (archived_at>0 OR (folder_id=?3 AND node_id=(SELECT node_id FROM local_node WHERE id=1)))
+        AND (archived_at>0 OR (transport='acp' AND folder_id=?3 AND node_id=(SELECT node_id FROM local_node WHERE id=1)))
         UNION ALL SELECT started_by,owner_email,0 FROM acp_session_owners
         WHERE key=?4 AND node_id=(SELECT node_id FROM local_node WHERE id=1)"#,
         &[&text_param(native),&target,&folder,&key],3,|row|{
@@ -291,19 +333,93 @@ fn native_owner(db: &mut Handle, info: &Value, native: &str, remember: bool) -> 
     }
     Ok(())
 }
+struct PreparedAgent {
+    env: BTreeMap<String, String>,
+    projected: std::collections::BTreeSet<String>,
+    prepared: crate::launch::PreparedLaunch,
+}
+
+fn launch_inputs(launch: &Launch) -> (&Path, &Path, &str, &str) {
+    let workspace = launch.directory.as_path();
+    let definition = match field(&launch.session, "definition_root") {
+        "" => workspace
+            .ancestors()
+            .find(|dir| dir.join("agentpack.toml").is_file() || dir.join("pack.lock").is_file())
+            .unwrap_or(workspace),
+        path => Path::new(path),
+    };
+    let mode = match field(&launch.session, "mode") {
+        "" => "default",
+        value => value,
+    };
+    (
+        definition,
+        workspace,
+        mode,
+        field(&launch.session, "harness"),
+    )
+}
+
+fn prepare_agent(
+    launch: &mut Launch,
+    endpoint: &Endpoint,
+    home: &Path,
+    fixture: &str,
+) -> Result<Option<PreparedAgent>> {
+    if matches!(fixture, "1" | "2") {
+        return Ok(None);
+    }
+    let (definition, workspace, mode, target) = launch_inputs(launch);
+    if launch.stage_in_worker && target != "claude" {
+        return Err("ACP adapter requires staging before startup".into());
+    }
+    let prepared = crate::launch::prepare_for_worker(definition, workspace, mode, target)?;
+    let owner = super::terminal::Worker::new(launch, endpoint, home)?;
+    let (mut env, projected) = owner.env()?;
+    if !prepared.environment.is_empty() {
+        let mut shared: std::collections::BTreeSet<String> = env
+            .remove("AGENTPACK_SHARED_ENV")
+            .unwrap_or_default()
+            .split(',')
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        for (key, value) in &prepared.environment {
+            let key = key.to_str().ok_or("invalid environment key")?;
+            if shared.insert(key.into()) {
+                env.insert(
+                    key.into(),
+                    value.to_str().ok_or("invalid environment value")?.into(),
+                );
+            }
+        }
+        env.insert(
+            "AGENTPACK_SHARED_ENV".into(),
+            shared.into_iter().collect::<Vec<_>>().join(","),
+        );
+    }
+    Ok(Some(PreparedAgent {
+        env,
+        projected,
+        prepared,
+    }))
+}
+
 struct Chat<'a> {
     log: Log<'a>,
-    launch: &'a Launch,
+    launch: &'a mut Launch,
     home: &'a Path,
     endpoint: &'a Endpoint,
-    env: BTreeMap<String, String>,
     agent: Option<Agent>,
     session: String,
     fixture: String,
     replay: Vec<Value>,
     pending: BTreeMap<String, (Value, questions::Pending)>,
+    exec_commands: exec::Commands,
+    tools_relay: Option<relay::Relay>,
     current: Option<(u64, String)>,
     steer: Option<(u64, Value)>,
+    steer_wait: Option<(Request, String, Instant)>,
     config: BTreeMap<u64, (Request, Value, Instant)>,
     last: String,
     cancelled: bool,
@@ -311,6 +427,7 @@ struct Chat<'a> {
     due: Option<Instant>,
     restored: bool,
     restarts: VecDeque<String>,
+    deferred: Option<String>,
     pause: Option<(u64, Request, Instant)>,
     goal_held: bool,
     cleared_goal: Option<String>,
@@ -320,32 +437,51 @@ struct Chat<'a> {
     goal_idle: u32,
     goal_blocked: u32,
     used_tools: bool,
+    // The log position before the current Crew attempt's prompt (Go's crewFrom).
+    crew_from: i64,
 }
 impl Chat<'_> {
     fn connect(&mut self) -> Result<()> {
         self.agent = None;
+        if let Some(relay) = &self.tools_relay {
+            relay.revoke();
+        }
         self.pending.clear();
         if let Some((_, req, _)) = self.pause.take() {
             fail(req, 409, "session unavailable");
         }
         self.steer = None;
+        self.reply_steer(false);
         for (_, (req, _, _)) in std::mem::take(&mut self.config) {
             fail(req, 409, "could not set config");
         }
+        let env = prepare_agent(self.launch, self.endpoint, self.home, &self.fixture)?;
+        self.start(env, true)
+    }
+    fn start(&mut self, env: Option<PreparedAgent>, reloading: bool) -> Result<()> {
         let mut caps = Value::Null;
-        if !matches!(self.fixture.as_str(), "1" | "2") {
+        if let Some(env) = env {
             let native = if self.session.is_empty() {
                 &self.launch.fork_session_id
             } else {
                 &self.session
             };
             native_owner(self.log.db, &self.launch.session, native, false)?;
+            options::snapshot_code_servers(
+                &self.endpoint.dir,
+                &env.prepared.staged,
+                field(&self.launch.session, "harness"),
+                self.launch.session["tools"] == true
+                    && self.launch.session["code_mode"] == true
+                    && self.tools_relay.is_some(),
+            )?;
             let mut agent = Agent::spawn(
                 self.launch,
                 self.home,
-                &self.env,
+                env,
                 &self.session,
                 &mut self.log,
+                self.tools_relay.as_ref(),
             )?;
             native_owner(self.log.db, &self.launch.session, &agent.session, true)?;
             self.session.clone_from(&agent.session);
@@ -361,30 +497,62 @@ impl Chat<'_> {
             }
         }
         execute(self.log.db,DB_EXEC,&[b"UPDATE sessions SET state=json_set(state,'$.running',json('true'),'$.exit_code',-1),ended_at=0,conversation_state=?,agent_session_id=?,agent_capabilities=? WHERE id=? AND archived_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1)",&text_param(self.log.fold.state.status()),&text_param(&self.session),&text_param(&caps.to_string()),&text_param(&self.log.id)])?;
+        self.deferred = None;
         if let Err(e) = fs::remove_file(self.endpoint.dir.join("restart_pending")) {
             if e.kind() != io::ErrorKind::NotFound {
                 return Err(e.into());
             }
         }
-        let directory = self.endpoint.dir.clone();
-        let root = field(&self.launch.session, "definition_root").to_owned();
-        if self.fixture.is_empty() {
-            let root = if root.is_empty() {
-                self.launch
-                    .directory
-                    .ancestors()
-                    .find(|dir| dir.join("agentpack.toml").is_file())
-                    .unwrap_or(&self.launch.directory)
-                    .to_owned()
-            } else {
-                PathBuf::from(root)
-            };
-            thread::spawn(move || {
-                if record_environment(&directory, &root).is_err() {
-                    failure("worker.record_environment", 500, "");
+        if let Some(agent) = &self.agent {
+            match record_environment(&self.endpoint.dir, &agent.prepared) {
+                Ok(Some(title)) if reloading => {
+                    self.log.append(
+                        "notice",
+                        json!({"sessionUpdate":"notice","severity":"info","title":title}),
+                    )?;
                 }
-            });
+                Ok(_) => (),
+                Err(_) => failure("worker.record_environment", 500, ""),
+            }
         }
+        Ok(())
+    }
+    fn stale(&mut self) -> Result<bool> {
+        let Some(plan) = self.agent.as_mut().map(|a| &mut a.prepared) else {
+            return Ok(false);
+        };
+        let (definition, workspace, mode, target) = launch_inputs(self.launch);
+        let stamp = crate::launch::current_launch_stamp(definition, workspace, mode, target)?;
+        if plan.stamp == stamp {
+            return Ok(false);
+        }
+        let selected = crate::launch::selected_environment(definition, workspace, mode, target)?;
+        if selected.digest != plan.selected.digest {
+            return Ok(true);
+        }
+        plan.stamp = stamp;
+        record_environment(&self.endpoint.dir, plan)?;
+        Ok(false)
+    }
+    fn idle(&self) -> bool {
+        self.current.is_none()
+            && self.log.fold.state.status() == "idle"
+            && self.log.queue.is_empty()
+            && self.log.fold.state.waiting.is_empty()
+            && !self.goal_wants_turn()
+    }
+    fn restart(&mut self, key: &str) -> Result<()> {
+        if self.current.is_some() {
+            self.cancel()?;
+            self.current = None;
+            self.log
+                .append("turn_end", json!({"stopReason":"cancelled"}))?;
+        }
+        self.connect()?;
+        if self.restarts.len() == 64 {
+            self.restarts.pop_front();
+        }
+        self.restarts.push_back(key.to_owned());
         Ok(())
     }
     fn continue_interrupted(&mut self) -> Result<()> {
@@ -402,6 +570,7 @@ impl Chat<'_> {
     }
     fn serve(&mut self) -> Result<()> {
         while !self.endpoint.stop.load(Ordering::Acquire) {
+            self.exec_tick();
             if let Some(agent) = self.agent.as_mut() {
                 for (id, result) in agent.terminals.completed() {
                     agent.answer(&id, result)?;
@@ -416,6 +585,9 @@ impl Chat<'_> {
                         Err(_) => {
                             failure("worker.acp_agent", 500, "");
                             self.agent = None;
+                            if let Some(relay) = &self.tools_relay {
+                                relay.revoke();
+                            }
                             let interrupted = self.current.take().is_some() && !self.cancelled;
                             self.log.append("agent_exit", json!({}))?;
                             if self.restored || self.session.is_empty() {
@@ -451,12 +623,25 @@ impl Chat<'_> {
                 failure("acp.goal_pause", 408, "");
                 fail(req, 409, "session unavailable");
             }
+            if self
+                .steer_wait
+                .as_ref()
+                .is_some_and(|(_, _, deadline)| Instant::now() >= *deadline)
+            {
+                self.reply_steer(false);
+            }
             if self.current.is_none()
                 && !self.log.fold.in_turn
                 && self.log.fold.state.status() == "working"
             {
                 if let Some(reason) = self.log.fold.settle.due(Instant::now()) {
                     self.log.append("turn_end", json!({"stopReason":reason}))?;
+                }
+            }
+            if self.deferred.is_some() && self.idle() {
+                let key = self.deferred.take().unwrap();
+                if self.restart(&key).is_err() {
+                    failure("worker.restart_when_idle", 500, "");
                 }
             }
             self.drain()?;
@@ -470,6 +655,15 @@ impl Chat<'_> {
             }
         }
         Ok(())
+    }
+
+    fn reply_steer(&mut self, delivered: bool) {
+        if let Some((request, queued, _)) = self.steer_wait.take() {
+            reply(
+                request,
+                json!({"accepted":true,"queued":queued,"delivered":delivered}),
+            );
+        }
     }
     fn frame(&mut self, mut f: Value) -> Result<()> {
         if !self.agent.as_mut().unwrap().adapt(
@@ -498,12 +692,13 @@ impl Chat<'_> {
                 }
             } else if self.steer.as_ref().is_some_and(|(i, _)| *i == number) {
                 let (_, mut item) = self.steer.take().unwrap();
-                if f["result"]["outcome"] == "injected"
-                    || self.agent.as_ref().is_some_and(|a| a.prompt_steers) && f["error"].is_null()
-                {
+                let delivered = f["result"]["outcome"] == "injected"
+                    || self.agent.as_ref().is_some_and(|a| a.prompt_steers) && f["error"].is_null();
+                if delivered {
                     item["steered"] = json!(true);
                     self.log.append("prompt", item)?;
                 }
+                self.reply_steer(delivered);
             } else if let Some((req, change, _)) = self.config.remove(&number) {
                 if let Some(options) = f["result"].get("configOptions") {
                     self.agent.as_mut().unwrap().config["configOptions"] = options.clone();
@@ -631,45 +826,98 @@ impl Chat<'_> {
         Ok(())
     }
 }
-fn record_environment(dir: &Path, root: &Path) -> Result<()> {
-    use sha2::{Digest, Sha256};
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+#[serde(default)]
+struct Environment {
+    binary: String,
+    stamp: String,
+    digest: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    items: Vec<String>,
+}
+
+fn record_environment(dir: &Path, plan: &crate::launch::PreparedLaunch) -> Result<Option<String>> {
+    store_environment(
+        dir,
+        Environment {
+            binary: String::new(),
+            stamp: plan.stamp.clone(),
+            digest: plan.selected.digest.clone(),
+            items: plan.selected.items.clone(),
+        },
+    )
+}
+fn store_environment(dir: &Path, mut environment: Environment) -> Result<Option<String>> {
     let binary = std::env::current_exe()?;
     let meta = binary.metadata()?;
-    let tag = format!(
+    environment.binary = format!(
         "{}:{}:{}",
         binary.display(),
         meta.len(),
         meta.modified()?.duration_since(UNIX_EPOCH)?.as_nanos()
     );
-    let mut sha = Sha256::new();
-    for name in ["agentpack.toml", "pack.lock"] {
-        let path = root.join(name);
-        if path.try_exists()? {
-            if !path.symlink_metadata()?.is_file() {
-                return Err("invalid environment file".into());
-            }
-            let mut f = fs::File::open(path)?;
-            if !f.metadata()?.is_file() {
-                return Err("invalid environment file".into());
-            }
-            sha.update(name);
-            let mut buf = [0; 8192];
-            loop {
-                let n = f.read(&mut buf)?;
-                if n == 0 {
-                    break;
-                }
-                sha.update(&buf[..n]);
-            }
-        }
+    let path = dir.join("environment");
+    let previous: Environment = match cache::small_file(&path, 4 << 20) {
+        Ok(data) => serde_json::from_slice(&data).unwrap_or_default(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Environment::default(),
+        Err(e) => return Err(e.into()),
+    };
+    let changed = previous.binary == environment.binary
+        && !previous.digest.is_empty()
+        && previous.digest != environment.digest;
+    publish_private(&path, &serde_json::to_vec(&environment)?)?;
+    Ok(changed.then(|| reload_notice(&previous.items, &environment.items)))
+}
+fn reload_notice(before: &[String], after: &[String]) -> String {
+    let mut changes = Vec::new();
+    for item in after.iter().filter(|item| !before.contains(item)) {
+        changes.push(if item.ends_with(" connected") {
+            item.to_owned()
+        } else {
+            format!("+{item}")
+        });
     }
-    let digest: String = sha.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    publish_private(
-        &dir.join("environment"),
-        &serde_json::to_vec(&json!({"binary":tag,"digest":digest}))?,
-    )?;
+    for item in before.iter().filter(|item| !after.contains(item)) {
+        changes.push(match item.strip_suffix(" connected") {
+            Some(name) => format!("{name} disconnected"),
+            None => format!("−{item}"),
+        });
+    }
+    if changes.is_empty() {
+        "Reloaded".into()
+    } else {
+        format!("Reloaded: {}", changes.join(", "))
+    }
+}
+#[test]
+fn report_selected_changes_only() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let record = |stamp: &str, digest: &str, items: &[&str]| {
+        store_environment(
+            dir.path(),
+            Environment {
+                binary: String::new(),
+                stamp: stamp.into(),
+                digest: digest.repeat(64),
+                items: items.iter().map(|s| s.to_string()).collect(),
+            },
+        )
+    };
+    let old = ["edit", "shared", "docs connected"];
+    assert_eq!(record("first", "a", &old)?, None);
+    assert_eq!(record("rechecked", "a", &old)?, None);
+    assert_eq!(
+        record("changed", "b", &["shared", "view", "files connected"])?.as_deref(),
+        Some("Reloaded: +view, files connected, −edit, docs disconnected")
+    );
+    assert_eq!(
+        record("changed-again", "c", &["shared", "view", "files connected"])?.as_deref(),
+        Some("Reloaded")
+    );
     Ok(())
 }
+
 #[test]
 fn peer_identity_is_stable() {
     let owner = json!({"kind":"peer","user":"u","node":"node","stable_node_id":"p"});

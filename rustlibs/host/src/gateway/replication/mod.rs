@@ -364,6 +364,26 @@ fn state_peer(
                     }
                 })
             });
+        if result.as_ref().is_ok_and(|(_, tables, _)| {
+            ["registry_objects", "registry_heads", "registry_tombstones", "project_packs"]
+                .iter()
+                .any(|table| tables.contains(*table))
+        }) {
+            if let Some(home) = crate::libraries::agentpack_home() {
+                if let Err((_, message)) = super::projects::library::merge::reconcile(&mut db, &home) {
+                    failure(&logs, "gateway.state_peer", message);
+                }
+            }
+        }
+        if result.as_ref().is_ok_and(|(_, tables, _)| {
+            ["local_node", "users", "mcp_credentials", "mcp_credential_approvals"].iter().any(|table| tables.contains(*table))
+        }) {
+            if let Some(home) = crate::libraries::agentpack_home() {
+                if let Err((_, message)) = super::credentials::mcp::write_index(&mut db, &home) {
+                    failure(&logs, "gateway.mcp_index", message);
+                }
+            }
+        }
         let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc3339();
         let mut view = contacts.lock().unwrap();
         let prior = view.get(peer);
@@ -408,6 +428,54 @@ fn state_peer(
     }
 }
 impl Replication {
+    /// Go's stateCaughtUp(false), for background owners acting on replicated rows: state was pulled
+    /// from an enrolled peer since the start or last wake, nothing is enrolled, or 3 minutes passed.
+    pub(in crate::gateway) fn caught_up(&self) -> impl FnMut(&mut Handle) -> bool + Send + 'static {
+        const LIMIT: chrono::TimeDelta = chrono::TimeDelta::minutes(3);
+        // More than this between two looks means the machine slept: wait for a fresh pull.
+        const WAKE_GAP: chrono::TimeDelta = chrono::TimeDelta::seconds(90);
+        let contacts = self.contacts.clone();
+        let clock = || chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now());
+        let (mut since, mut last) = (clock(), clock());
+        move |db| {
+            let now = clock();
+            if now - last > WAKE_GAP {
+                since = now;
+            }
+            last = now;
+            if now - since >= LIMIT {
+                return true;
+            }
+            let Ok(peers) = strings(db, "SELECT node_id FROM registry_peers WHERE removed=0 AND mesh=1", &[], 1) else {
+                return false;
+            };
+            let view = contacts.lock().unwrap();
+            peers.is_empty()
+                || peers.iter().any(|row| {
+                    view.get(&row[0])
+                        .and_then(|contact| contact.get("last_sync"))
+                        .and_then(Value::as_str)
+                        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                        .is_some_and(|at| at > since)
+                })
+        }
+    }
+
+    pub(super) fn usage_coverage(&self, node: &str) -> Value {
+        let view = self.contacts.lock().unwrap();
+        let contact = view.get(node);
+        let last = contact.and_then(|contact| contact.get("last_sync"));
+        let state = match contact {
+            Some(contact) if contact["reachable"] != true => "offline",
+            Some(contact) if contact["error"].as_str().is_some_and(|s| !s.is_empty()) => "stale",
+            _ if last.is_some() => "current",
+            _ => "pending",
+        };
+        let mut row = json!({"node_id":node,"state":state});
+        if let Some(last) = last { row["last_sync"] = last.clone(); }
+        row
+    }
+
     // nodeContact: a peer is reachable while its last state pull answered within 90 seconds.
     pub(in crate::gateway) fn contact(&self, node: &str, local: &str) -> (bool, Option<chrono::DateTime<chrono::Utc>>) {
         if node == local {

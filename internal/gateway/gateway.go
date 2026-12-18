@@ -61,6 +61,8 @@ type GatewayOptions struct {
 	VaultProvisionFile       string
 	// ReapInterval replaces the reaper's 15 s interval; tests set it to drive a pass at once.
 	ReapInterval time.Duration
+	// StatePollInterval replaces the events hub's 2 s state poll; tests set it to see changes at once.
+	StatePollInterval time.Duration
 
 	// ProjectMCPLogin saves the login a project uses for a remote MCP server; "" restores the first.
 	ProjectMCPLogin func(ctx context.Context, directory, url, credential string) error
@@ -813,6 +815,9 @@ func EnsureNode(ctx context.Context, home, executable string) error {
 	}
 	if _, err := NodeRequest(ctx, home, "GET", "/healthz"); err == nil {
 		return nil
+	}
+	if os.Getenv("AGENTPACK_TEST_HOME") != "" && os.Getenv("AGENTPACK_TEST_ALLOW_DETACHED_GATEWAY") != "1" {
+		return ErrGatewayDisabled
 	}
 	if err := paths.EnsurePrivateDirectory(filepath.Join(home, "network")); err != nil {
 		return err

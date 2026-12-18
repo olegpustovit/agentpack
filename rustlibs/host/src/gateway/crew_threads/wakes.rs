@@ -199,7 +199,9 @@ pub(in super::super) fn list(
     call: &Call,
 ) -> Result<Reply, Failure> {
     if *request.method() == Method::Post {
-        return save(g.db, request, call, None);
+        let reply = save(g.db, request, call, None);
+        g.wakes.notify();
+        return reply;
     }
     reply(
         transaction(g.db, false, |db| {
@@ -225,8 +227,11 @@ pub(in super::super) fn detail(
 ) -> Result<Reply, Failure> {
     let id = call.param("id")?;
     if *request.method() != Method::Delete {
-        return save(g.db, request, call, Some(&id));
+        let reply = save(g.db, request, call, Some(&id));
+        g.wakes.notify();
+        return reply;
     }
+    g.wakes.notify();
     let rev = call.arg("rev").and_then(|rev| rev.parse::<i64>().ok());
     let (account, _) = match write::write_body(g.db, request, call) {
         Ok(caller) => caller,
@@ -296,6 +301,7 @@ pub(in super::super) fn run(
     call: &Call,
 ) -> Result<Reply, Failure> {
     let id = call.param("id")?;
+    g.wakes.notify();
     let key = unique_header(request, "Idempotency-Key")
         .ok()
         .flatten()
@@ -305,26 +311,40 @@ pub(in super::super) fn run(
         Ok(caller) => caller,
         Err(failure) => return respond(Err(failure)),
     };
-    reply(
-        transaction(g.db, true, |db| {
-            write::same_account(db, call, &account)?;
-            let wake = wake(db, &account, &id)?;
-            let node = write::local_node(db)?;
-            write::local_thread(db, &account, &text_param(&wake.thread_id), &node)?;
-            if key.len() > 128 {
-                return Err(INVALID);
-            }
-            let key = if key.is_empty() { new_id()? } else { key };
-            let slot = Slot {
-                key: format!("manual:{key}"),
-                status: "queued",
-                manual: true,
-                ..Slot::default()
-            };
-            claim(db, &account, &wake, &slot, now_ms()?).map(|_| None)
-        }),
-        202,
-    )
+    let result = transaction(g.db, true, |db| {
+        write::same_account(db, call, &account)?;
+        let wake = wake(db, &account, &id)?;
+        let node = write::local_node(db)?;
+        write::local_thread(db, &account, &text_param(&wake.thread_id), &node)?;
+        if key.len() > 128 {
+            return Err(INVALID);
+        }
+        let key = if key.is_empty() { new_id()? } else { key };
+        let slot = Slot {
+            key: format!("manual:{key}"),
+            status: "queued",
+            manual: true,
+            ..Slot::default()
+        };
+        claim(db, &account, &wake, &slot, now_ms()?)
+    });
+    if result == Ok(true) {
+        g.crew_relay.notify();
+        g.turns.notify();
+    }
+    reply(result.map(|_| None), 202)
+}
+
+/// Wakes the scheduler early after a wake edit or manual run, as Go's notify does.
+#[derive(Clone, Default)]
+pub(in crate::gateway) struct Signal(pub(super) Option<std::sync::mpsc::SyncSender<()>>);
+
+impl Signal {
+    pub(in crate::gateway) fn notify(&self) {
+        if let Some(sender) = &self.0 {
+            let _ = sender.try_send(());
+        }
+    }
 }
 
 /// Runs the wake schedule for threads this gateway owns until the gateway stops.
@@ -333,17 +353,13 @@ pub(in crate::gateway) fn spawn_scheduler(
     home: std::path::PathBuf,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     logs: std::sync::Arc<crate::state::obs::runtime::Runtime>,
-) {
+    relay: Signal,
+    turns: Dispatcher,
+    mut caught_up: impl FnMut(&mut Handle) -> bool + Send + 'static,
+) -> Signal {
     use std::sync::atomic::Ordering;
-    let started = std::time::Instant::now();
-    // Like Go's CaughtUp, act on replicated state only after catching up with the mesh.
-    let catchup = std::env::var("AGENTPACK_CATCHUP_SECONDS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .map_or(
-            std::time::Duration::from_secs(180),
-            std::time::Duration::from_secs,
-        );
+    use std::time::{Duration, Instant};
+    let (sender, signals) = std::sync::mpsc::sync_channel(1);
     let spawn_logs = std::sync::Arc::clone(&logs);
     let run = move || {
         let mut db = None;
@@ -354,35 +370,32 @@ pub(in crate::gateway) fn spawn_scheduler(
                     .and_then(|library| crate::state::bootstrap::open(&home, &library))
                     .ok();
             }
-            // shortcut: with mesh peers, wait out the catch-up window instead of tracking each peer's first successful pull.
-            if started.elapsed() >= catchup
-                || db.as_mut().is_some_and(|db| {
-                    integer_query(
-                        db,
-                        b"SELECT EXISTS(SELECT 1 FROM registry_peers WHERE removed=0 AND mesh=1)",
-                        &[],
-                    ) == Ok(Some(0))
-                })
-            {
-                match db.as_mut().ok_or(FAILED).and_then(tick) {
-                    Ok((next, failed)) => {
-                        delay = next;
-                        if failed {
-                            replication::failure(&logs, "gateway.crew_wakes", "schedule wake");
-                        }
-                    }
+            let ready = db.as_mut().is_some_and(&mut caught_up);
+            if let Some(db) = db.as_mut().filter(|_| ready) {
+                match tick(db, &home, &logs, || {
+                    relay.notify();
+                    turns.notify();
+                }) {
+                    Ok(next) => delay = next,
                     Err(_) => {
-                        db = None;
-                        replication::failure(&logs, "gateway.crew_wakes", "list scheduled wakes");
+                        replication::failure(&logs, "gateway.crew_wakes", "list scheduled wakes")
                     }
                 }
+            } else if db.is_none() {
+                replication::failure(&logs, "gateway.crew_wakes", "open state");
             }
-            // shortcut: writes and session changes do not wake the loop early, so a due slot waits up to 15 s.
-            let until = std::time::Instant::now() + delay;
-            while !stop.load(Ordering::Relaxed) && std::time::Instant::now() < until {
-                std::thread::sleep(
-                    std::time::Duration::from_millis(250).min(until - std::time::Instant::now()),
-                );
+            let until = Instant::now() + delay;
+            while !stop.load(Ordering::Relaxed) {
+                let Some(left) = until.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                match signals.recv_timeout(left.min(Duration::from_millis(250))) {
+                    Ok(()) => break,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        std::thread::sleep(left.min(Duration::from_millis(250)))
+                    }
+                }
             }
         }
     };
@@ -392,13 +405,19 @@ pub(in crate::gateway) fn spawn_scheduler(
         .is_err()
     {
         replication::failure(&spawn_logs, "gateway.crew_wakes", "start wake scheduler");
+        return Signal::default();
     }
+    Signal(Some(sender))
 }
 
-fn tick(db: &mut Handle) -> Result<(std::time::Duration, bool), Failure> {
+fn tick(
+    db: &mut Handle,
+    home: &std::path::Path,
+    logs: &crate::state::obs::runtime::Runtime,
+    on_claim: impl Fn(),
+) -> Result<std::time::Duration, Failure> {
     let wakes = transaction(db, false, |db| rows(db, SCHEDULED, &[], 4, scan))?;
     let mut delay = HEARTBEAT;
-    let mut failed = false;
     for wake in wakes.iter().filter(|wake| wake.enabled) {
         let now = now_ms()?;
         for at in [wake.next_due, wake.expires_at] {
@@ -406,40 +425,50 @@ fn tick(db: &mut Handle) -> Result<(std::time::Duration, bool), Failure> {
                 delay = delay.min(std::time::Duration::from_millis((at - now) as u64));
             }
         }
-        match transaction(db, true, |db| schedule(db, wake, now)) {
-            Ok(()) | Err(write::CONFLICT | NOT_FOUND | BUSY | write::OFFLINE) => {}
-            Err(_) => failed = true,
+        let expired = wake.expires_at != 0 && wake.expires_at <= now;
+        // The checks request runs outside any transaction.
+        let result = if wake.kind == "ci" && !expired && wake.next_due <= now {
+            poll_ci(db, home, logs, wake, now)
+        } else {
+            transaction(db, true, |db| schedule(db, wake, now))
+        };
+        match result {
+            Ok(true) => on_claim(),
+            Ok(false) | Err(write::CONFLICT | NOT_FOUND | BUSY | write::OFFLINE) => {}
+            Err(_) => replication::failure(logs, "gateway.crew_wakes", "schedule wake"),
         }
     }
-    Ok((delay, failed))
+    Ok(delay)
 }
 
-fn schedule(db: &mut Handle, wake: &Wake, now: i64) -> Result<(), Failure> {
+fn wake_account(db: &mut Handle, wake: &Wake) -> Result<String, Failure> {
+    rows(db, "SELECT account FROM crew_wakes WHERE id=? AND account<>'' AND account IN (SELECT incarnation FROM users WHERE disabled=0)",
+        &[&text_param(&wake.id)], 1, db_string)?.pop().ok_or(NOT_FOUND)
+}
+
+fn schedule(db: &mut Handle, wake: &Wake, now: i64) -> Result<bool, Failure> {
     let expired = wake.expires_at != 0 && wake.expires_at <= now;
     if !expired && wake.next_due > now {
-        return Ok(());
+        return Ok(false);
     }
-    let account = rows(db, "SELECT account FROM crew_wakes WHERE id=? AND account<>'' AND account IN (SELECT incarnation FROM users WHERE disabled=0)",
-        &[&text_param(&wake.id)], 1, db_string)?.pop().map(|account| text_param(&account)).ok_or(NOT_FOUND)?;
+    let account = text_param(&wake_account(db, wake)?);
     if expired {
-        return expire(db, &account, wake, now);
+        return observe(db, &account, wake, now, 0, "").map(|()| false);
     }
     let mut slot = Slot {
         status: "queued",
         ..Slot::default()
     };
     match wake.kind.as_str() {
-        "once" | "daily" if wake.next_due == 0 => return Ok(()),
+        "once" | "daily" if wake.next_due == 0 => return Ok(false),
         "once" => slot.due_at = wake.next_due,
         "daily" => {
             slot.due_at = wake.next_due;
             slot.next_due = next_daily(&wake.spec, now)?;
         }
-        // shortcut: CI watches need the GitHub checks poll with the project's Git identity token; Go still runs them.
-        "ci" => return Ok(()),
         "build_finished" | "build_needs_you" => {
             let Some((session, at)) = build_signal(db, &account, wake, now)? else {
-                return Ok(());
+                return Ok(false);
             };
             slot.key = format!("event:{session}:{at}");
             slot.source_since = at;
@@ -447,11 +476,161 @@ fn schedule(db: &mut Handle, wake: &Wake, now: i64) -> Result<(), Failure> {
         }
         _ => return Err(INVALID),
     }
-    claim(db, &account, wake, &slot, now).map(|_| ())
+    claim(db, &account, wake, &slot, now)
 }
 
-// Pause a watch whose lifetime ended, dropping its queued run.
-fn expire(db: &mut Handle, account: &[u8], wake: &Wake, now: i64) -> Result<(), Failure> {
+const POLL_MS: i64 = 5 * 60 * 1000;
+
+// A CI watch wakes its agent when the branch's check health changes, and records each poll.
+fn poll_ci(
+    db: &mut Handle,
+    home: &std::path::Path,
+    logs: &crate::state::obs::runtime::Runtime,
+    wake: &Wake,
+    now: i64,
+) -> Result<bool, Failure> {
+    let incarnation = transaction(db, false, |db| wake_account(db, wake))?;
+    let account = text_param(&incarnation);
+    let next = now + POLL_MS;
+    let current = check_github(db, home, &incarnation, &wake.spec);
+    let now = now_ms()?;
+    if let Ok(state) = &current {
+        if wake.ci_state.is_empty() || *state == wake.ci_state {
+            return transaction(db, true, |db| observe(db, &account, wake, now, next, state))
+                .map(|()| false);
+        }
+    }
+    let mut slot = Slot {
+        due_at: wake.next_due,
+        next_due: next,
+        status: "queued",
+        ..Slot::default()
+    };
+    match current {
+        Ok(state) => slot.ci_state = state,
+        Err(message) => {
+            replication::failure(logs, "gateway.crew_wakes", message);
+            slot.status = "failed";
+        }
+    }
+    match transaction(db, true, |db| claim(db, &account, wake, &slot, now)) {
+        // Keep the last dispatched state so a persistent change can wake at the next eligible poll.
+        Err(BUSY) => transaction(db, true, |db| {
+            observe(db, &account, wake, now, next, &wake.ci_state)
+        })
+        .map(|()| false),
+        result => result,
+    }
+}
+
+// GitHub check-run health of the watched branch: failed, pending, passed or none.
+fn check_github(
+    db: &mut Handle,
+    home: &std::path::Path,
+    incarnation: &str,
+    spec: &Schedule,
+) -> Result<String, &'static str> {
+    use percent_encoding::{AsciiSet, NON_ALPHANUMERIC};
+    // Go's url.PathEscape leaves these unescaped in a path segment.
+    const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
+        .remove(b'-')
+        .remove(b'_')
+        .remove(b'.')
+        .remove(b'~')
+        .remove(b'$')
+        .remove(b'&')
+        .remove(b'+')
+        .remove(b':')
+        .remove(b'=')
+        .remove(b'@');
+    #[derive(Deserialize)]
+    struct Run {
+        #[serde(default, deserialize_with = "nullable")]
+        status: String,
+        #[serde(default, deserialize_with = "nullable")]
+        conclusion: String,
+    }
+    #[derive(Deserialize)]
+    struct Checks {
+        check_runs: Option<Vec<Run>>,
+    }
+    if !valid_ci(spec) {
+        return Err("invalid CI watch");
+    }
+    let token =
+        credentials::git_identities::crew_github_token(db, home, incarnation, &spec.project_key)
+            .map_err(|_| "project Git identity token unavailable")?;
+    let base = std::env::var("AGENTPACK_GITHUB_API_URL")
+        .unwrap_or_else(|_| "https://api.github.com".into());
+    let target = format!(
+        "{}/repos/{}/commits/{}/check-runs?per_page=100&page=",
+        base.trim_end_matches('/'),
+        spec.repo,
+        percent_encoding::utf8_percent_encode(&format!("refs/heads/{}", spec.branch), SEGMENT)
+    );
+    let agent = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .timeout_global(Some(std::time::Duration::from_secs(15)))
+            .build(),
+    );
+    let mut health = "none";
+    // shortcut: stop after 1,000 checks, increase the bound if real projects exceed it.
+    for page in 1..=10 {
+        let mut response = agent
+            .get(&format!("{target}{page}"))
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .header("Authorization", &format!("Bearer {}", token.as_str()))
+            .call()
+            .map_err(|_| "GitHub checks request failed")?;
+        if response.status() != 200 {
+            return Err("GitHub checks returned an error status");
+        }
+        let next = response
+            .headers()
+            .get("Link")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.contains("rel=\"next\""));
+        let body = response
+            .body_mut()
+            .with_config()
+            .limit((4 << 20) + 1)
+            .read_to_vec()
+            .map_err(|_| "invalid GitHub checks response")?;
+        let runs = serde_json::from_slice::<Checks>(&body)
+            .ok()
+            .filter(|_| body.len() <= 4 << 20)
+            .and_then(|checks| checks.check_runs)
+            .ok_or("invalid GitHub checks response")?;
+        for run in runs {
+            if run.status != "completed" {
+                health = "pending";
+            } else if matches!(run.conclusion.as_str(), "success" | "neutral" | "skipped") {
+                if health == "none" {
+                    health = "passed";
+                }
+            } else {
+                return Ok("failed".into());
+            }
+        }
+        if !next {
+            return Ok(health.into());
+        }
+    }
+    Err("GitHub checks exceeded the page limit")
+}
+
+// Move a poll cursor, or pause a watch whose lifetime ended and drop its queued run, without a run.
+fn observe(
+    db: &mut Handle,
+    account: &[u8],
+    wake: &Wake,
+    now: i64,
+    next_due: i64,
+    ci_state: &str,
+) -> Result<(), Failure> {
     let mut w = self::wake(db, account, &wake.id)?;
     let node = write::local_node(db)?;
     let thread = write::local_thread(db, account, &text_param(&w.thread_id), &node)?;
@@ -460,6 +639,11 @@ fn expire(db: &mut Handle, account: &[u8], wake: &Wake, now: i64) -> Result<(), 
     }
     if w.rev != wake.rev || w.schedule_key != wake.schedule_key || !w.enabled {
         return Err(write::CONFLICT);
+    }
+    if w.expires_at == 0 || w.expires_at > now {
+        w.next_due = next_due;
+        w.ci_state = ci_state.into();
+        return update_runtime(db, account, &w);
     }
     if !w.active_turn.is_empty() {
         write::mutate(db, &[b"UPDATE crew_turns SET execution=json_set(execution,'$.status','canceled','$.ended_at',?,'$.rev',json_extract(execution,'$.rev')+1)
@@ -639,6 +823,7 @@ fn claim(
             &op_param,
             &text_param(&w.agent_id),
             &seq,
+            None,
         )?;
         w.active_turn = op;
     }

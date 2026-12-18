@@ -407,6 +407,7 @@ func TestEnsureNodeReportsEarlyProcessExitAndDiagnosticLog(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake executable is a shell script")
 	}
+	t.Setenv("AGENTPACK_TEST_ALLOW_DETACHED_GATEWAY", "1")
 	home := legacyGatewayHome(t)
 	executable := filepath.Join(home, "ap")
 	if err := os.WriteFile(executable, []byte("#!/bin/sh\necho 'test gateway startup failure' >&2\nexit 7\n"), 0700); err != nil {

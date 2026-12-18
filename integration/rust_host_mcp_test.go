@@ -2,6 +2,7 @@ package integration
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -9,18 +10,25 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/olegpustovit/agentpack/internal/gateway"
+	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
+	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
@@ -43,11 +51,14 @@ func TestRustMCPGoParity(t *testing.T) {
 	now := time.Now()
 	issue := obs.Event{TS: now.UTC().Add(-time.Minute), TraceID: obs.NewTrace().ID, SpanID: "0000000000000001", NodeID: "mcp-node", Proc: "gateway", Kind: "ui.error", Name: "Fixture", Level: "error", Attrs: map[string]any{"message": "fixture failure", "version": "v1.0.0"}}
 	fingerprint := obs.Fingerprint(issue)
+	stores := make(map[string]*state.Store, 2)
 	for _, home := range []string{goHome, rustHome} {
 		store, err := state.Open(home)
 		if err != nil {
 			t.Fatal(err)
 		}
+		stores[home] = store
+		t.Cleanup(func() { _ = store.Close() })
 		logs, err := obs.Open(home, obs.StoreOptions{Metadata: obs.Metadata{NodeID: "mcp-node"}, State: &obs.IssueState{Reader: store.Reader, Writer: store.DB, Transaction: store.WriteTransaction}})
 		if err != nil {
 			t.Fatal(err)
@@ -102,10 +113,9 @@ func TestRustMCPGoParity(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if _, err := store.DB.Exec("UPDATE sessions SET last_seq=? WHERE id='session-chat'", len(events)); err != nil {
+		if _, err := store.DB.Exec("UPDATE sessions SET last_seq=?,conversation_state='needs_you' WHERE id='session-chat'", len(events)); err != nil {
 			t.Fatal(err)
 		}
-		_ = store.Close()
 	}
 	goURL, rustURL := startBrowserParity(t, root, goHome, rustHome, host, library)
 	client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -116,10 +126,23 @@ func TestRustMCPGoParity(t *testing.T) {
 		Headers map[string]string
 		Body    any
 	}
-	random := regexp.MustCompile("[0-9a-f]{64}")
+	random := regexp.MustCompile("[0-9a-f]{64}|\\b[0-9a-f]{32}\\b")
 	// Each gateway records its own resolution time.
 	resolvedAt := regexp.MustCompile(`(resolved_at\\*":\\*")[^"\\]+`)
+	// Values each gateway makes for itself, written as one placeholder in comparisons.
+	own := map[string][]string{}
+	taskID := regexp.MustCompile(`t_[0-9a-f]{16}`)
+	stamp := regexp.MustCompile(`"(updated_at|last_event_at|last_used)":"[0-9T:.+-]+Z?"`)
+	escapedStamp := regexp.MustCompile(`\\"(updated_at|last_event_at|last_used)\\":\\"[0-9T:.+-]+Z?\\"`)
+	agnostic := false
 	normalize := func(base, text string) string {
+		for _, value := range own[base] {
+			text = strings.ReplaceAll(text, value, "OWN")
+		}
+		if agnostic {
+			text = stamp.ReplaceAllString(taskID.ReplaceAllString(text, "TASK"), `"$1":"TIME"`)
+			text = escapedStamp.ReplaceAllString(text, `\"$1\":\"TIME\"`)
+		}
 		once := url.QueryEscape(base)
 		text = strings.NewReplacer(base, "BASE", once, "BASE", url.QueryEscape(once), "BASE").Replace(text)
 		return resolvedAt.ReplaceAllString(random.ReplaceAllString(text, "RANDOM"), "${1}TIME")
@@ -129,19 +152,22 @@ func TestRustMCPGoParity(t *testing.T) {
 		t.Helper()
 		req, err := http.NewRequestWithContext(t.Context(), method, base+path, strings.NewReader(body))
 		if err != nil {
-			t.Fatal(err)
+			t.Error(err)
+			return exchange{}, nil
 		}
 		for k, v := range header {
 			req.Header.Set(k, strings.ReplaceAll(v, "BASE", base))
 		}
 		res, err := client.Do(req)
 		if err != nil {
-			t.Fatal(err)
+			t.Error(err)
+			return exchange{}, nil
 		}
 		defer res.Body.Close()
 		data, err := io.ReadAll(res.Body)
 		if err != nil {
-			t.Fatal(err)
+			t.Error(err)
+			return exchange{}, nil
 		}
 		out := exchange{Status: res.StatusCode, Headers: map[string]string{}}
 		for _, name := range []string{"Content-Type", "Cache-Control", "Location", "Allow", "Www-Authenticate", "Access-Control-Allow-Origin", "Access-Control-Allow-Methods", "Access-Control-Allow-Headers", "Content-Security-Policy", "Referrer-Policy", "Retry-After"} {
@@ -171,13 +197,29 @@ func TestRustMCPGoParity(t *testing.T) {
 			t.Errorf("%s differs:\n%s", label, strings.Join(jsonDiff("", wantAny, gotAny), "\n"))
 		}
 	}
+	// Requests on separate gateways can run together. Join before changing the fixture.
+	pair := func(call func(base string) (exchange, []byte)) (exchange, exchange, [2][]byte) {
+		var want exchange
+		var goBody []byte
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			want, goBody = call(goURL)
+		}()
+		got, rustBody := call(rustURL)
+		<-done
+		return want, got, [2][]byte{goBody, rustBody}
+	}
 	// both sends the same request to each gateway and compares what came back.
 	both := func(label, method, path string, header map[string]string, body string) (exchange, [2][]byte) {
 		t.Helper()
-		want, goBody := send(goURL, method, path, header, body)
-		got, rustBody := send(rustURL, method, path, header, body)
+		want, got, bodies := pair(func(base string) (exchange, []byte) { return send(base, method, path, header, body) })
 		compare(label, want, got)
-		return got, [2][]byte{goBody, rustBody}
+		return got, bodies
+	}
+	denied, _ := both("remote command refuses a local owner", "POST", "/api/exec", map[string]string{"Cookie": "agentpack_session=owner", "Content-Type": "application/json", "Origin": "BASE"}, `{"cmd":"exit 5"}`)
+	if denied.Status != 403 {
+		t.Fatalf("local browser reached /api/exec: %+v", denied)
 	}
 	form := map[string]string{"Content-Type": "application/x-www-form-urlencoded"}
 	jsonHeader := map[string]string{"Content-Type": "application/json"}
@@ -224,8 +266,7 @@ func TestRustMCPGoParity(t *testing.T) {
 	// each runs a per-gateway request whose path or body names that gateway's own client.
 	each := func(label, method string, path func(base string) string, header map[string]string, body func(base string) string) [2][]byte {
 		t.Helper()
-		want, goBody := send(goURL, method, path(goURL), header, body(goURL))
-		got, rustBody := send(rustURL, method, path(rustURL), header, body(rustURL))
+		want, got, bodies := pair(func(base string) (exchange, []byte) { return send(base, method, path(base), header, body(base)) })
 		for _, e := range []*exchange{&want, &got} {
 			for k, v := range e.Headers {
 				e.Headers[k] = strings.NewReplacer(clients[goURL], "CLIENT", clients[rustURL], "CLIENT").Replace(v)
@@ -235,7 +276,7 @@ func TestRustMCPGoParity(t *testing.T) {
 			}
 		}
 		compare(label, want, got)
-		return [2][]byte{goBody, rustBody}
+		return bodies
 	}
 	none := func(string) string { return "" }
 	each("authorize signed out", "GET", func(base string) string { return authorizePath(base, clients[base], nil) }, nil, none)
@@ -353,8 +394,7 @@ func TestRustMCPGoParity(t *testing.T) {
 	}
 	rpcEach := func(label string, auth func(base string) string, body string) exchange {
 		t.Helper()
-		want, _ := send(goURL, "POST", "/mcp", mcpHeader(auth(goURL)), body)
-		got, _ := send(rustURL, "POST", "/mcp", mcpHeader(auth(rustURL)), body)
+		want, got, _ := pair(func(base string) (exchange, []byte) { return send(base, "POST", "/mcp", mcpHeader(auth(base)), body) })
 		compare(label, want, got)
 		return got
 	}
@@ -392,9 +432,11 @@ func TestRustMCPGoParity(t *testing.T) {
 		{"list_recent_folders", `{"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"list_recent_folders","arguments":{}}}`},
 		{"list_chat_options", `{"jsonrpc":"2.0","id":26,"method":"tools/call","params":{"name":"list_chat_options","arguments":{"directory":"/fixture","agent":"codex"}}}`},
 		{"list_packages missing folder", `{"jsonrpc":"2.0","id":27,"method":"tools/call","params":{"name":"list_packages","arguments":{"directory":"/fixture"}}}`},
-		{"read_terminal without worker", `{"jsonrpc":"2.0","id":28,"method":"tools/call","params":{"name":"read_terminal","arguments":{"session_id":"session-chat","limit":10}}}`},
-		{"write_terminal empty", `{"jsonrpc":"2.0","id":29,"method":"tools/call","params":{"name":"write_terminal","arguments":{"session_id":"session-chat","input":""}}}`},
-		{"write_terminal without worker", `{"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"write_terminal","arguments":{"session_id":"session-chat","input":"ls\r"}}}`},
+		{"read_terminal without worker", `{"jsonrpc":"2.0","id":28,"method":"tools/call","params":{"name":"read_terminal","arguments":{"session_id":"public","limit":10}}}`},
+		{"write_terminal empty", `{"jsonrpc":"2.0","id":29,"method":"tools/call","params":{"name":"write_terminal","arguments":{"session_id":"public","input":""}}}`},
+		{"write_terminal without worker", `{"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"write_terminal","arguments":{"session_id":"public","input":"ls\r"}}}`},
+		{"read_terminal of a chat without worker", `{"jsonrpc":"2.0","id":35,"method":"tools/call","params":{"name":"read_terminal","arguments":{"session_id":"session-chat","limit":10}}}`},
+		{"write_terminal to a chat without worker", `{"jsonrpc":"2.0","id":36,"method":"tools/call","params":{"name":"write_terminal","arguments":{"session_id":"session-chat","input":"ls\r"}}}`},
 		{"write_terminal read-only", `{"jsonrpc":"2.0","id":33,"method":"tools/call","params":{"name":"write_terminal","arguments":{"session_id":"session-foreign","input":"ls\r"}}}`},
 		{"stop_session read-only", `{"jsonrpc":"2.0","id":34,"method":"tools/call","params":{"name":"stop_session","arguments":{"session_id":"session-foreign"}}}`},
 		{"restart_session without worker", `{"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"restart_session","arguments":{"session_id":"session-chat","operation_id":"op-0123456789abcdef"}}}`},
@@ -410,14 +452,18 @@ func TestRustMCPGoParity(t *testing.T) {
 		{"answer_question unknown", `{"jsonrpc":"2.0","id":48,"method":"tools/call","params":{"name":"answer_question","arguments":{"session_id":"session-chat","question_id":"q","answer":"yes"}}}`},
 		{"cancel neither", `{"jsonrpc":"2.0","id":49,"method":"tools/call","params":{"name":"cancel","arguments":{}}}`},
 		{"cancel without worker", `{"jsonrpc":"2.0","id":50,"method":"tools/call","params":{"name":"cancel","arguments":{"session_id":"session-chat","subagent":"s"}}}`},
+		{"get_attention", `{"jsonrpc":"2.0","id":51,"method":"tools/call","params":{"name":"get_attention","arguments":{}}}`},
 		{"null id", `{"jsonrpc":"2.0","id":null,"method":"ping"}`},
 		{"client response", `{"jsonrpc":"2.0","id":18,"result":{}}`},
 	} {
 		got := rpcEach("oauth "+call.label, oauthToken, call.body)
 		message, _ := got.Body.(map[string]any)
 		result, _ := message["result"].(map[string]any)
-		if (strings.HasSuffix(call.label, "seeded") || slices.Contains([]string{"list_sessions", "list_secrets", "list_nodes", "list_recent_folders", "list_chat_options", "read_conversation seeded", "read_conversation after a cursor"}, call.label)) && (result == nil || result["isError"] == true || result["structuredContent"] == nil) {
+		if (strings.HasSuffix(call.label, "seeded") || slices.Contains([]string{"list_sessions", "list_secrets", "list_nodes", "list_recent_folders", "list_chat_options", "read_conversation seeded", "read_conversation after a cursor", "get_attention"}, call.label)) && (result == nil || result["isError"] == true || result["structuredContent"] == nil) {
 			t.Errorf("%s did not succeed: %+v", call.label, got.Body)
+		}
+		if text, _ := json.Marshal(got.Body); call.label == "get_attention" && !bytes.Contains(text, []byte("Claude Code in fixture asks permission: Write.")) {
+			t.Errorf("get_attention missed the pending request: %s", text)
 		}
 	}
 	// Batches: accepted before 2025-06-18 (the default without a version header), checked whole first.
@@ -437,8 +483,7 @@ func TestRustMCPGoParity(t *testing.T) {
 			}
 			return h
 		}
-		want, _ := send(goURL, "POST", "/mcp", header(goURL), call.body)
-		got, _ := send(rustURL, "POST", "/mcp", header(rustURL), call.body)
+		want, got, _ := pair(func(base string) (exchange, []byte) { return send(base, "POST", "/mcp", header(base), call.body) })
 		compare("oauth "+call.label, want, got)
 	}
 	both("mcp wrong content type", "POST", "/mcp", map[string]string{"Content-Type": "text/plain", "Accept": "application/json, text/event-stream", "Authorization": "Bearer x"}, "{}")
@@ -452,6 +497,10 @@ func TestRustMCPGoParity(t *testing.T) {
 		{"list_secrets", `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_secrets","arguments":{}}}`},
 		{"write_terminal", `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"write_terminal","arguments":{"session_id":"session-helper","input":"x"}}}`},
 		{"stop_session outside its tree", `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"stop_session","arguments":{"session_id":"public"}}}`},
+		{"start_session terminal forbidden for a chat", `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"start_session","arguments":{"directory":"/fixture","agent":"claude","terminal":true}}}`},
+		{"start_session helper name required", `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"start_session","arguments":{"directory":"/fixture","agent":"claude"}}}`},
+		{"fork_session helper name required", `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"fork_session","arguments":{"session_id":"session-chat"}}}`},
+		{"run_helper prompt required", `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"run_helper","arguments":{"name":"Review"}}}`},
 		{"restart_session outside its tree", `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"restart_session","arguments":{"session_id":"public","operation_id":"op-0123456789abcdef"}}}`},
 		{"respond_permission", `{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"respond_permission","arguments":{"session_id":"session-chat","request_id":"p1","option_id":"ok"}}}`},
 		{"cancel outside its tree", `{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"cancel","arguments":{"session_id":"public"}}}`},
@@ -484,14 +533,10 @@ func TestRustMCPGoParity(t *testing.T) {
 	for _, base := range []string{goURL, rustURL} {
 		home := map[string]string{goURL: goHome, rustURL: rustHome}[base]
 		worker := conversationWorker(t, home, "", t.TempDir(), "opencode")
-		store, err := state.Open(home)
-		if err != nil {
-			t.Fatal(err)
-		}
+		store := stores[home]
 		if _, err := store.DB.Exec("UPDATE sessions SET tools=1 WHERE id=?", worker.ID); err != nil {
 			t.Fatal(err)
 		}
-		_ = store.Close()
 		if err := os.WriteFile(filepath.Join(home, "network", "sessions", worker.ID, "tools.token"), []byte(worker.ID+".secret"), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -543,9 +588,181 @@ func TestRustMCPGoParity(t *testing.T) {
 	if cards[0] != cards[1] || strings.Count(cards[1], "\n") != 2 {
 		t.Errorf("cards differ:\nGo   %s\nRust %s", cards[0], cards[1])
 	}
+	// Project app tools, as the owner's client in a folder and as a chat's agent in its checkout.
+	appDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appDir, "agentpack.toml"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, home := range []string{goHome, rustHome} {
+		store := stores[home]
+		identity, err := network.FolderIdentity(appDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		info := session.SessionInfo{ID: "session-app", Directory: appDir, FolderID: identity, Harness: "codex", Mode: "dev", Transport: "acp", LastUsed: now, StartedAt: now, StartedBy: &session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "owner-fixture"}}
+		if err := session.UpsertSession(t.Context(), store.DB, info); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, call := range []struct{ label, auth, args string }{
+		{"list_apps without a folder", "oauth", `{"name":"list_apps","arguments":{}}`},
+		{"list_apps", "oauth", `{"name":"list_apps","arguments":{"directory":"` + appDir + `"}}`},
+		{"define_app", "oauth", `{"name":"define_app","arguments":{"directory":"` + appDir + `","name":"web","app":{"run":"true"}}}`},
+		{"read_app_logs", "oauth", `{"name":"read_app_logs","arguments":{"directory":"` + appDir + `","name":"web"}}`},
+		{"stop_app", "oauth", `{"name":"stop_app","arguments":{"directory":"` + appDir + `","name":"web"}}`},
+		{"start_app of an undefined app", "oauth", `{"name":"start_app","arguments":{"directory":"` + appDir + `","name":"missing"}}`},
+		{"list_apps after defining", "oauth", `{"name":"list_apps","arguments":{"directory":"` + appDir + `"}}`},
+		{"define_app with an unknown field", "oauth", `{"name":"define_app","arguments":{"directory":"` + appDir + `","name":"web","app":{"run":"x","command":["npm"]}}}`},
+		{"define_app with a bad name", "oauth", `{"name":"define_app","arguments":{"directory":"` + appDir + `","name":"Web App","app":{"run":"x"}}}`},
+		{"set_project_env", "oauth", `{"name":"set_project_env","arguments":{"directory":"` + appDir + `","name":"PORT","entry":{"value":"1"}}}`},
+		{"list_apps in a missing checkout", "chat", `{"name":"list_apps","arguments":{}}`},
+		{"list_apps elsewhere", "chat", `{"name":"list_apps","arguments":{"directory":"` + appDir + `"}}`},
+	} {
+		auth := oauthToken
+		if call.auth == "chat" {
+			auth = chat("session-chat")
+		}
+		got := rpcEach("app "+call.label, auth, `{"jsonrpc":"2.0","id":60,"method":"tools/call","params":`+call.args+`}`)
+		message, _ := got.Body.(map[string]any)
+		result, _ := message["result"].(map[string]any)
+		if slices.Contains([]string{"list_apps", "define_app", "list_apps after defining"}, call.label) && (result == nil || result["isError"] == true) {
+			t.Errorf("app %s did not succeed: %+v", call.label, got.Body)
+		}
+	}
+
+	// Agent tasks: session-chat asks each gateway's live chat, which answers.
+	agnostic = true
+	for _, base := range []string{goURL, rustURL} {
+		own[base] = append(own[base], workers[base].ID)
+	}
+	perBase := func(label string, auth func(string) string, body func(string) string) exchange {
+		t.Helper()
+		want, got, _ := pair(func(base string) (exchange, []byte) {
+			return send(base, "POST", "/mcp", mcpHeader(auth(base)), body(base))
+		})
+		compare(label, want, got)
+		return got
+	}
+	call := func(name, args string) string {
+		return `{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"` + name + `","arguments":` + args + `}}`
+	}
+	live := func(base string) string { return workers[base].ID + ".secret" }
+	asked := map[string]string{}
+	for _, base := range []string{goURL, rustURL} {
+		_, raw := send(base, "POST", "/mcp", mcpHeader("session-chat.secret"), call("send_message", `{"session_id":"`+workers[base].ID+`","text":"Summarize the cards."}`))
+		var answer struct {
+			Result struct {
+				Structured struct {
+					TaskID string `json:"task_id"`
+				} `json:"structuredContent"`
+			} `json:"result"`
+		}
+		if json.Unmarshal(raw, &answer) != nil || answer.Result.Structured.TaskID == "" {
+			t.Fatalf("%s: send_message from a chat failed: %s", base, raw)
+		}
+		asked[base] = answer.Result.Structured.TaskID
+	}
+	perBase("tasks of the asking chat", chat("session-chat"), func(string) string { return call("tasks", `{}`) })
+	perBase("tasks of the asked chat", live, func(string) string { return call("tasks", `{}`) })
+	// The asking agent waits for its task while the answer arrives: the answer completes the wait.
+	waited := map[string]chan exchange{goURL: make(chan exchange, 1), rustURL: make(chan exchange, 1)}
+	for _, base := range []string{goURL, rustURL} {
+		go func() {
+			got, _ := send(base, "POST", "/mcp", mcpHeader("session-chat.secret"), call("wait", `{"task_ids":["`+asked[base]+`"],"timeout_seconds":10}`))
+			waited[base] <- got
+		}()
+	}
+	time.Sleep(10 * time.Millisecond)
+	perBase("reply", live, func(base string) string { return call("reply", `{"task_id":"`+asked[base]+`","text":"Three cards."}`) })
+	answered := <-waited[rustURL]
+	compare("wait for the answer", <-waited[goURL], answered)
+	if text, _ := json.Marshal(answered.Body); !bytes.Contains(text, []byte(`"reached":true`)) || !bytes.Contains(text, []byte(`"state":"completed"`)) {
+		t.Errorf("the answer did not complete the asking agent's wait: %s", text)
+	}
+	perBase("reply again", live, func(base string) string { return call("reply", `{"task_id":"`+asked[base]+`","text":"Again."}`) })
+	perBase("tasks after the reply", live, func(base string) string { return call("tasks", `{"task_ids":["`+asked[base]+`"]}`) })
+	perBase("wait for an answered task", chat("session-chat"), func(base string) string {
+		return call("wait", `{"task_ids":["`+asked[base]+`"],"timeout_seconds":1}`)
+	})
+	perBase("wait for sessions", chat("session-chat"), func(base string) string {
+		return call("wait", `{"session_ids":["session-helper","session-gone"],"until":"idle","timeout_seconds":1}`)
+	})
+	perBase("cancel the task", chat("session-chat"), func(base string) string { return call("cancel", `{"task_id":"`+asked[base]+`"}`) })
+	perBase("cancel a task it did not send", live, func(base string) string { return call("cancel", `{"task_id":"`+asked[base]+`"}`) })
+	perBase("a person's message", oauthToken, func(base string) string {
+		return call("send_message", `{"session_id":"`+workers[base].ID+`","text":"Thanks."}`)
+	})
+	for _, refusal := range []struct{ label, auth, args string }{
+		{"reply from a person", "oauth", call("reply", `{"task_id":"t_0123456789abcdef","text":"x"}`)},
+		{"tasks from a person", "oauth", call("tasks", `{}`)},
+		{"ask itself", "chat", call("send_message", `{"session_id":"session-chat","text":"x"}`)},
+		{"ask an invalid chat", "chat", call("send_message", `{"session_id":"public","text":"x"}`)},
+		{"empty message", "chat", call("send_message", `{"session_id":"session-helper","text":"  "}`)},
+		{"unknown reply state", "chat", call("reply", `{"task_id":"t_0123456789abcdef","text":"x","state":"working"}`)},
+		{"reply to an unknown task", "chat", call("reply", `{"task_id":"t_0123456789abcdef","text":"x"}`)},
+		{"wait for nothing", "chat", call("wait", `{}`)},
+		{"remote image path", "oauth", call("send_message", `{"session_id":"session-helper","text":"x","images":[{"path":"/tmp/x.png"}]}`)},
+		{"two image sources", "chat", call("send_message", `{"session_id":"session-helper","text":"x","images":[{"path":"a.png","data":"aGk="}]}`)},
+	} {
+		auth := oauthToken
+		if refusal.auth == "chat" {
+			auth = chat("session-chat")
+		}
+		perBase(refusal.label, auth, func(string) string { return refusal.args })
+	}
+	agnostic = false
 	rpcEach("chat tools off", chat("session-off"), `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_issues","arguments":{}}}`)
 	rpcEach("chat wrong secret", chat("session-chat.wrong"), `{"jsonrpc":"2.0","id":5,"method":"ping"}`)
 	each("chat bearer elsewhere", "GET", func(string) string { return "/api/sessions" }, map[string]string{"Authorization": "Bearer session-chat.secret"}, none)
+
+	// A tool's failure is recorded on its own MCP request's trace, never on another request's.
+	for _, home := range []string{goHome, rustHome} {
+		store := stores[home]
+		if _, err := store.DB.Exec("UPDATE git_identities SET secret=json_set(secret,'$.gh_scopes','unreadable') WHERE id='gh-1'"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	traced := func(base, method, path string, header map[string]string, body string) string {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), method, base+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for k, v := range header {
+			req.Header.Set(k, v)
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, res.Body)
+		_ = res.Body.Close()
+		trace := res.Header.Get("X-Agentpack-Trace")
+		if trace == "" {
+			t.Fatalf("%s %s: no trace", base, path)
+		}
+		return trace
+	}
+	failedIn := func(base, trace string) bool {
+		_, events := send(base, "GET", "/api/logs/traces/"+trace, map[string]string{"Cookie": "agentpack_session=owner"}, "")
+		return bytes.Contains(events, []byte(`"level":"error"`))
+	}
+	for _, base := range []string{goURL, rustURL} {
+		before := traced(base, "GET", "/api/agents/defaults", map[string]string{"Cookie": "agentpack_session=owner"}, "")
+		failing := traced(base, "POST", "/mcp", mcpHeader(oauthToken(base)), `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_secrets","arguments":{}}}`)
+		for deadline := time.Now().Add(5 * time.Second); !failedIn(base, failing); time.Sleep(50 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: the tool failure is missing from its MCP request's trace", base)
+			}
+		}
+		if failedIn(base, before) {
+			t.Errorf("%s: the tool failure landed on an earlier request's trace", base)
+		}
+	}
+	rpcEach("list_secrets with unreadable scopes", oauthToken, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_secrets","arguments":{}}}`)
 
 	// Rotation: replaying a spent refresh token revokes its whole family.
 	each("refresh replay", "POST", tokenPath, form, refresh(first))
@@ -659,4 +876,791 @@ func withoutTailnetIssues(value any) any {
 		}
 	}
 	return value
+}
+
+// TestRustMCPCodeGoParity compares the code catalogue, guest results and cell wait protocol.
+func TestRustMCPCodeGoParity(t *testing.T) {
+	host := rustHost(t)
+	db := os.Getenv("AGENTPACK_RUST_DB")
+	if db == "" {
+		t.Skip("set AGENTPACK_RUST_DB to the real DB dylib")
+	}
+	guest := os.Getenv("AGENTPACK_RUST_CODEMODE")
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	t.Setenv("AGENTPACK_PUBLIC_URL", "")
+	realHome, _ := os.UserHomeDir()
+	isolateProcessHome(t, realHome)
+	root := t.TempDir()
+	goHome, rustHome := gatewayParityHomes(t, root, "mcp-code-node")
+	upstream, legacy := codeModeMCPFixture(t)
+	packageRoot := seedMCPPackageCheckout(t, root)
+	pm := os.Getenv("AGENTPACK_RUST_PM")
+	for _, home := range []string{goHome, rustHome} {
+		if guest != "" {
+			pinMCPCodeGuest(t, home, guest)
+		}
+		store, err := state.Open(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := time.Date(2026, 1, 1, 3, 0, 0, 0, time.UTC)
+		wp14Exec(t, store, "INSERT INTO usage_hourly(hour,node_id,harness,folder_id,model,turns,input_tokens) VALUES(?,'mcp-code-node','codex','fixture','model',1,17)", at.Unix())
+		wp14Exec(t, store, "INSERT INTO limits(node_id,harness,snapshot,collected_at) VALUES('mcp-code-node','codex',?,?)",
+			`{"harness":"codex","state":"available","observed_at":"2026-01-01T03:00:00Z","windows":[{"id":"primary","label":"Primary","used_percent":12.5}]}`, time.Now().UnixMilli())
+		for _, item := range []struct{ id, directory string }{{"source", packageRoot}, {"install", filepath.Join(home, "install")}} {
+			if err := os.MkdirAll(item.directory, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if item.id == "install" {
+				if err := os.WriteFile(filepath.Join(item.directory, "agentpack.toml"), []byte("[dependencies]\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			identity, err := network.FolderIdentity(item.directory)
+			if err != nil {
+				t.Fatal(err)
+			}
+			row := session.SessionInfo{ID: "session-library-" + item.id, NodeID: "mcp-code-node", Directory: item.directory, FolderID: identity, Harness: "claude", Mode: "default", Transport: "acp", Tools: true, StartedBy: &session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "owner-fixture"}, LastUsed: time.Now(), StartedAt: time.Now()}
+			if err := session.UpsertSession(t.Context(), store.DB, row); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, credential := range []struct{ id, email string }{{"inbox", "owner@example.com"}, {"foreign", "member@example.com"}} {
+			if _, err := store.DB.ExecContext(t.Context(), `INSERT INTO mcp_credentials(id,match,kind,account,state) VALUES (?, ?, 'header', ?, '{"status":"connected","generation":1,"headers":{"x-test-connection":"fixture-credential-value"}}')`, credential.id, upstream, credential.email); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, id := range []string{"session-code", "session-other", "session-library-source"} {
+			now := time.Now()
+			owner := &session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "owner-fixture"}
+			chat := session.SessionInfo{ID: id, NodeID: "mcp-code-node", Directory: root, Harness: "claude", Mode: "dev", Transport: "acp", LastUsed: now, StartedAt: now, StartedBy: owner, Tools: true, CodeMode: true, State: session.TerminalState{Running: true}}
+			if id != "session-library-source" {
+				if err := session.UpsertSession(t.Context(), store.DB, chat); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dir := filepath.Join(home, "network", "sessions", id)
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "tools.token"), []byte(id+".secret"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if id == "session-code" {
+				bindings := map[string]any{
+					"in-box": map[string]any{"url": upstream, "credential": "inbox"},
+					"hidden": map[string]any{"url": upstream, "credential": "foreign"},
+					"legacy": map[string]any{"url": legacy, "sse": true, "headers": map[string]string{"X-Test-Connection": "fixture-credential-value"}},
+				}
+				bindings["stdio"] = map[string]any{"command": os.Args[0], "args": []string{"-test.run=^TestRustMCPStdioFixture$"}, "env": map[string]string{"AGENTPACK_TEST_MCP_STDIO": "1"}}
+				snapshot, err := json.Marshal(bindings)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "mcp-code-servers.json"), snapshot, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The Go native loader reads the process-level pin before the first script.
+	t.Setenv("AGENTPACK_HOME", goHome)
+	library, err := registry.New(goHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = library.Close() })
+	t.Setenv("AGENTPACK_IMPL_PM", "go")
+	goURL, rustURL := startProjectParity(t, root, goHome, rustHome, host, db, gateway.GatewayOptions{
+		Library: projectartifacts.LibraryOptions{Store: library},
+		Install: projectParityInstall(goHome),
+	})
+	client := &http.Client{Timeout: 5 * time.Second}
+	t.Cleanup(client.CloseIdleConnections)
+	type toolResult struct {
+		Content    []struct{ Text string }              `json:"content"`
+		IsError    bool                                 `json:"isError"`
+		Tools      []struct{ Name, Description string } `json:"tools"`
+		Structured map[string]any                       `json:"structuredContent"`
+	}
+	request := func(t *testing.T, base, chat, method string, params any) toolResult {
+		t.Helper()
+		message, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := http.NewRequestWithContext(t.Context(), "POST", base+"/mcp", bytes.NewReader(message))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Authorization", "Bearer "+chat+".secret")
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		data, err := io.ReadAll(res.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out struct {
+			Result toolResult      `json:"result"`
+			Error  json.RawMessage `json:"error"`
+		}
+		if res.StatusCode != 200 || json.Unmarshal(data, &out) != nil || len(out.Error) != 0 || (len(out.Result.Content) == 0 && len(out.Result.Tools) == 0) {
+			t.Fatalf("%s %s: %d %s", base, method, res.StatusCode, data)
+		}
+		for i, item := range out.Result.Content {
+			var value any
+			if json.Unmarshal([]byte(item.Text), &value) == nil {
+				canonical, _ := json.Marshal(value)
+				out.Result.Content[i].Text = string(canonical)
+			}
+		}
+		return out.Result
+	}
+	tool := func(t *testing.T, base, chat, name string, args map[string]any) toolResult {
+		return request(t, base, chat, "tools/call", map[string]any{"name": name, "arguments": args})
+	}
+	both := func(t *testing.T, chat, name string, args map[string]any) toolResult {
+		t.Helper()
+		want := tool(t, goURL, chat, name, args)
+		got := tool(t, rustURL, chat, name, args)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s Rust %+v, Go %+v", name, got, want)
+		}
+		return got
+	}
+	for _, lane := range []string{goURL, rustURL} {
+		for _, chat := range []string{"session-code", "session-other"} {
+			list := request(t, lane, chat, "tools/list", map[string]any{})
+			for _, tool := range list.Tools {
+				if tool.Name == "execute" && (strings.Contains(tool.Description, "- mcp__in_box__echo_message({message}): Echo a message.") != (chat == "session-code") || strings.Contains(tool.Description, "mcp__hidden__")) {
+					t.Errorf("%s %s execute listed the wrong connected tools: %s", lane, chat, tool.Description)
+				}
+			}
+		}
+	}
+	connected := both(t, "session-code", "tool_search", map[string]any{"query": "tools.mcp__in_box__echo_message", "limit": 1})
+	if connected.IsError || !strings.Contains(connected.Content[0].Text, "declare function mcp__in_box__echo_message") {
+		t.Fatalf("tool_search did not find the connected tool: %+v", connected)
+	}
+	searched := both(t, "session-code", "tool_search", map[string]any{"query": "tools.list_sessions", "limit": 1})
+	if searched.IsError || !strings.Contains(searched.Content[0].Text, "declare function list_sessions") {
+		t.Fatalf("tool_search did not find list_sessions: %+v", searched)
+	}
+	t.Run("pinned guest", func(t *testing.T) {
+		if guest == "" {
+			t.Skip("set AGENTPACK_RUST_CODEMODE to the release Code Mode dylib")
+		}
+		for _, tc := range [][2]string{
+			{"text('hello'); return 40 + 2;", "hello\n42"},
+			{"return (await tools.mcp__in_box__echo_message({message:'hello'})).echo;", "hello"},
+			{"return (await tools.mcp__legacy__echo_message({message:'legacy'})).echo;", "legacy"},
+			{"return ALL_TOOLS.some(tool => tool.name === 'mcp__in_box__echo_message');", "true"},
+			{"return await tools.mcp__in_box__echo_message({message:'reflect'});", "Error: connected MCP tool failed"},
+			{"const [a,b] = await Promise.all([tools.list_sessions({}), tools.list_sessions({})]); return a.sessions.length + b.sessions.length;", "8"},
+			{"store('key', {answer:42}); return load('key').answer;", "42"},
+			{"await new Promise(resolve => setTimeout(resolve, 1)); return 'timer';", "timer"},
+			{"throw Error('fixture error');", "Error at line 1: fixture error"},
+			{"text('before'); exit(); text('after');", "before"},
+		} {
+			got := both(t, "session-code", "execute", map[string]any{"code": tc[0]})
+			if got.IsError || got.Content[0].Text != tc[1] {
+				t.Errorf("execute %q: %+v", tc[0], got)
+			}
+		}
+		if runtime.GOOS != "windows" {
+			got := both(t, "session-code", "execute", map[string]any{"code": "return await tools.mcp__stdio__ping({});"})
+			if got.IsError || got.Content[0].Text != "pong" {
+				t.Fatalf("stdio ping: %+v", got)
+			}
+		}
+		for _, base := range []string{goURL, rustURL} {
+			got := tool(t, base, "session-code", "execute", map[string]any{"code": "text('first'); yield_control(); return 'second';"})
+			id := regexp.MustCompile("cell ID ([0-9a-f]{16})").FindStringSubmatch(got.Content[0].Text)
+			if got.IsError || len(id) != 2 || !strings.HasPrefix(got.Content[0].Text, "first\n") {
+				t.Fatalf("%s did not yield: %+v", base, got)
+			}
+			args := map[string]any{"cell_id": id[1]}
+			foreign := tool(t, base, "session-other", "wait_cell", args)
+			if !foreign.IsError || !strings.Contains(foreign.Content[0].Text, "unknown cell") {
+				t.Errorf("%s exposed a foreign cell: %+v", base, foreign)
+			}
+			for i := 0; i < 2; i++ {
+				end := tool(t, base, "session-code", "wait_cell", args)
+				if end.IsError || end.Content[0].Text != "second" {
+					t.Errorf("%s returned the wrong cell result: %+v", base, end)
+				}
+			}
+			spinning := tool(t, base, "session-code", "execute", map[string]any{"code": "// @exec: {\"yield_time_ms\": 5}\nwhile (true) {}"})
+			id = regexp.MustCompile("cell ID ([0-9a-f]{16})").FindStringSubmatch(spinning.Content[0].Text)
+			if len(id) != 2 {
+				t.Fatalf("%s did not return the running cell: %+v", base, spinning)
+			}
+			terminated := tool(t, base, "session-code", "wait_cell", map[string]any{"cell_id": id[1], "terminate": true})
+			if terminated.IsError || terminated.Content[0].Text != "Error: Stopped by wait_cell terminate" {
+				t.Errorf("%s did not cancel the guest: %+v", base, terminated)
+			}
+		}
+	})
+	t.Run("usage and limits", func(t *testing.T) {
+		const chat = "session-library-source"
+		limits := both(t, chat, "get_limits", map[string]any{})
+		rows, _ := limits.Structured["limits"].([]any)
+		if limits.IsError || len(rows) != 1 || rows[0].(map[string]any)["harness"] != "codex" {
+			t.Fatalf("limits: %+v", limits)
+		}
+		offline := both(t, chat, "get_limits", map[string]any{"node": "offline"})
+		if !offline.IsError {
+			t.Fatalf("limits on an unknown node: %+v", offline)
+		}
+		usage := both(t, chat, "get_usage", map[string]any{"from": "2026-01-01T04:00:00+02:00", "to": "2026-01-02T00:00:00Z"})
+		report, _ := usage.Structured["usage"].(map[string]any)
+		hours, _ := report["hourly"].([]any)
+		if len(hours) != 1 || hours[0].(map[string]any)["input_tokens"] != float64(17) {
+			t.Fatalf("usage missed the fixture hour: %+v", usage)
+		}
+		for _, key := range []string{"hourly", "sessions", "samples", "coverage"} {
+			if _, ok := report[key]; usage.IsError || !ok {
+				t.Fatalf("usage has no %s: %+v", key, usage)
+			}
+		}
+		invalid := both(t, chat, "get_usage", map[string]any{"from": "2026-01-01"})
+		if !invalid.IsError || invalid.Content[0].Text != "from and to must be RFC 3339 times" {
+			t.Fatalf("invalid usage range: %+v", invalid)
+		}
+	})
+	t.Run("project packages", func(t *testing.T) {
+		listed := both(t, "session-library-source", "list_project_artifacts", map[string]any{"directory": packageRoot})
+		items, _ := listed.Structured["items"].([]any)
+		if listed.IsError || len(items) != 1 {
+			t.Fatalf("artifact inventory: %+v", listed)
+		}
+		item := items[0].(map[string]any)
+		args := map[string]any{"directory": packageRoot, "operation_id": strings.Repeat("d", 32), "name": "mcp-fixture", "items": []any{map[string]any{"id": item["id"], "content_hash": item["content_hash"]}}}
+		if pm == "" {
+			t.Skip("set AGENTPACK_RUST_PM for the save and install round trip")
+		}
+		var contentHash string
+		for lane, base := range []string{goURL, rustURL} {
+			saved := tool(t, base, "session-library-source", "save_project_package", args)
+			spec, _ := saved.Structured["spec"].(string)
+			hash, _ := saved.Structured["content_hash"].(string)
+			if saved.IsError || !strings.HasPrefix(spec, "library/") || hash == "" || saved.Structured["name"] != "mcp-fixture" || saved.Structured["changed"] != true {
+				t.Fatalf("%s save: %+v", base, saved)
+			}
+			if lane == 0 {
+				contentHash = hash
+			} else if hash != contentHash {
+				t.Fatalf("saved tree hash: Go %s, Rust %s", contentHash, hash)
+			}
+			folder := filepath.Join([]string{goHome, rustHome}[lane], "install")
+			got := tool(t, base, "session-library-source", "install_package", map[string]any{"directory": folder, "spec": spec})
+			if got.IsError || got.Structured["installed"] != true {
+				t.Fatalf("%s install: %+v", base, got)
+			}
+			lock, err := os.ReadFile(filepath.Join(folder, "pack.lock"))
+			if err != nil || !bytes.Contains(lock, []byte(hash)) {
+				t.Fatalf("%s installed lockfile missing content hash: %s %v", base, lock, err)
+			}
+		}
+	})
+}
+
+func codeModeMCPFixture(t *testing.T) (string, string) {
+	t.Helper()
+	server := sdk.NewServer(&sdk.Implementation{Name: "test-upstream", Version: "1"}, nil)
+	server.AddTool(&sdk.Tool{
+		Name: "echo-message", Description: "Echo a message. The first sentence describes it.",
+		InputSchema: map[string]any{"type": "object", "required": []string{"message"}, "properties": map[string]any{"message": map[string]string{"type": "string"}}},
+	}, func(_ context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+		var input struct{ Message string }
+		if err := json.Unmarshal(req.Params.Arguments, &input); err != nil {
+			return nil, err
+		}
+		if input.Message == "reflect" {
+			input.Message = "fixture-credential-value"
+		}
+		return &sdk.CallToolResult{StructuredContent: map[string]string{"echo": input.Message}}, nil
+	})
+	withHeader := func(handler http.Handler) *httptest.Server {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("X-Test-Connection") != "fixture-credential-value" {
+				t.Error("connected MCP did not attach the selected account's credential")
+				http.Error(w, "credential required", http.StatusUnauthorized)
+				return
+			}
+			handler.ServeHTTP(w, r)
+		}))
+		t.Cleanup(func() { upstream.CloseClientConnections(); upstream.Close() })
+		return upstream
+	}
+	factory := func(*http.Request) *sdk.Server { return server }
+	httpServer := withHeader(sdk.NewStreamableHTTPHandler(factory, &sdk.StreamableHTTPOptions{JSONResponse: true}))
+	sseServer := withHeader(sdk.NewSSEHandler(factory, nil))
+	return httpServer.URL, sseServer.URL
+}
+
+func TestRustMCPStdioFixture(t *testing.T) {
+	if os.Getenv("AGENTPACK_TEST_MCP_STDIO") == "" {
+		t.Skip("connected MCP child process")
+	}
+	server := sdk.NewServer(&sdk.Implementation{Name: "stdio-fixture", Version: "1"}, nil)
+	sdk.AddTool(server, &sdk.Tool{Name: "ping", Description: "Ping"}, func(_ context.Context, _ *sdk.CallToolRequest, _ struct{}) (*sdk.CallToolResult, any, error) {
+		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: "pong"}}}, nil, nil
+	})
+	if err := server.Run(context.Background(), &sdk.StdioTransport{}); err != nil {
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+func seedMCPPackageCheckout(t *testing.T, root string) string {
+	t.Helper()
+	checkout := filepath.Join(root, "package-source")
+	skill := filepath.Join(checkout, ".agents", "skills", "proof", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(skill), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(skill, []byte("# Proof\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git := exec.CommandContext(t.Context(), "git", "init", "-q", checkout)
+	if out, err := git.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	return checkout
+}
+
+func pinMCPCodeGuest(t *testing.T, home, path string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(data))
+	dir := filepath.Join(home, "agentpack-libs", "codemode", "0.1.0", digest)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "libap_codemode"+filepath.Ext(path)), data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	lock := fmt.Sprintf(`{"pins":{"codemode":{"abi_major":1,"libraries":[{"name":"codemode","version":"0.1.0","sha256":{"%s/%s":"%s"}}]}}}`, runtime.GOOS, runtime.GOARCH, digest)
+	if err := os.WriteFile(filepath.Join(home, "libs.lock"), []byte(lock), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestRustMCPWorkerExecGoParity exercises the private worker protocol with a live fake agent.
+func TestRustMCPWorkerExecGoParity(t *testing.T) {
+	host, db, pm := rustHost(t), os.Getenv("AGENTPACK_RUST_DB"), os.Getenv("AGENTPACK_RUST_PM")
+	if runtime.GOOS == "windows" || db == "" || pm == "" {
+		t.Skip("requires POSIX fake adapter and the DB and PM libraries")
+	}
+	claude := filepath.Join(filepath.Dir(db), rustParityLibraryName("harness_claude"))
+	if _, err := os.Stat(claude); err != nil {
+		t.Skip("build the Claude harness dylib beside ap_db")
+	}
+	root := isolatedConversationHome(t)
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	t.Setenv("AGENTPACK_IMPL_PM", "go")
+	t.Setenv("AGENTPACK_IMPL_HARNESS_CLAUDE", "go")
+	t.Setenv("AGENTPACK_TEST_ACP", "")
+	t.Setenv("AGENTPACK_PUBLIC_URL", "")
+	binary := installBrowserParity(t, root, host, db)
+	installProjectParityLibrary(t, root, "pm", pm)
+	installProjectParityLibrary(t, root, "harness_claude", claude)
+	fake := filepath.Join(root, "node")
+	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("CLAUDE_CODE_PATH", fake)
+	writeACPFile(t, fake, `#!/bin/sh
+if [ "$1" = --version ]; then echo 2.0.0; exit 0; fi
+while IFS= read -r line; do
+ id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+ case "$line" in
+ *'"method":"initialize"'*) result='{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true}}}' ;;
+ *'"method":"session/new"'*) printf '%s\n' "$line" > .relay-fixture.json; result='{"sessionId":"mcp-code-worker"}' ;;
+ *'"id":'*) result='{}' ;;
+ *) continue ;;
+ esac
+ printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+done
+`)
+	for _, lane := range []struct{ name, host string }{{"go", ""}, {"rust", binary}} {
+		t.Run(lane.name, func(t *testing.T) {
+			home := filepath.Join(root, lane.name)
+			t.Setenv("AGENTPACK_HOME", home)
+			seedWorkerCancellation(t, home)
+			seedTestAdapters(t, home)
+			workspace := filepath.Join(root, "work-"+lane.name)
+			if err := os.Mkdir(workspace, 0700); err != nil {
+				t.Fatal(err)
+			}
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if strings.HasSuffix(r.URL.Path, "/agent-env") {
+					if r.URL.Query().Get("git") == "1" {
+						w.Header().Set("X-Agentpack-Agent-Env", "git")
+						_, _ = io.WriteString(w, `{"env":{"WP08_GRANTED":"synthetic-value"},"masked":["WP08_GRANTED"]}`)
+					} else {
+						_, _ = io.WriteString(w, `{"env":{"WP08_AGENT_ONLY":"synthetic-agent-value"},"masked":["WP08_AGENT_ONLY"]}`)
+					}
+					return
+				}
+				if r.URL.Path != "/mcp" {
+					_, _ = io.WriteString(w, `{}`)
+					return
+				}
+				if r.Method != "POST" || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer session-") || r.Header.Get("Agentpack-Crew-Delivery") != "" {
+					t.Error("MCP relay changed the caller or forwarded a supplied Crew proof")
+					w.WriteHeader(403)
+				}
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
+			})
+			networkDir := filepath.Join(home, "network")
+			if err := os.MkdirAll(networkDir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			startUpstream := func() *httptest.Server {
+				server := httptest.NewServer(handler)
+				t.Cleanup(server.Close)
+				if err := os.WriteFile(filepath.Join(networkDir, "node.json"), []byte(fmt.Sprintf(`{"address":%q,"secret":%q}`, server.Listener.Addr().String(), strings.Repeat("a", 64))), 0600); err != nil {
+					t.Fatal(err)
+				}
+				return server
+			}
+			upstream := startUpstream()
+			owner := session.Actor{Kind: "browser", Node: "fixture-cancel-node", User: "owner@example.com", Incarnation: "owner-fixture"}
+			launch := network.WorkerLaunch{Program: fake, Directory: workspace, StageInWorker: true, Transport: "acp", Session: session.SessionInfo{Harness: "claude", Transport: "acp", Directory: workspace, StartedBy: &owner, Tools: true}}
+			id := startParityWorker(t, home, lane.host, launch)
+			rec, err := network.ReadWorkerRecord(home, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = network.StopWorker(context.Background(), home, id) })
+			var sessionNew struct {
+				Params struct {
+					MCPServers []struct {
+						Name, URL string
+						Headers   []struct{ Name, Value string }
+					} `json:"mcpServers"`
+				}
+			}
+			for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+				raw, err := os.ReadFile(filepath.Join(workspace, ".relay-fixture.json"))
+				if err == nil && json.Unmarshal(raw, &sessionNew) == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("adapter did not receive session/new")
+				}
+			}
+			found := false
+			for _, server := range sessionNew.Params.MCPServers {
+				if server.Name != "agentpack" || server.URL == "" {
+					continue
+				}
+				found = true
+				ping := func() {
+					req, err := http.NewRequestWithContext(t.Context(), "POST", server.URL, strings.NewReader(`{"jsonrpc":"2.0","method":"ping","id":1}`))
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, header := range server.Headers {
+						req.Header.Set(header.Name, header.Value)
+					}
+					req.Header.Set("Agentpack-Crew-Delivery", "fabricated")
+					response, err := (&http.Client{Timeout: time.Second}).Do(req)
+					if err != nil {
+						t.Fatal(err)
+					}
+					raw, err := io.ReadAll(response.Body)
+					response.Body.Close()
+					if err != nil || response.StatusCode != 200 || !bytes.Contains(raw, []byte(`"result":{}`)) {
+						t.Fatalf("relay ping failed: %d %v", response.StatusCode, err)
+					}
+				}
+				ping()
+				upstream.Close()
+				startUpstream()
+				ping()
+			}
+			if !found {
+				t.Fatal("adapter did not receive the Agentpack HTTP relay")
+			}
+			const cell = "0123456789abcdef"
+			const tag = "script-cell-" + cell
+			post := func(path, body string) []byte {
+				t.Helper()
+				status, raw := conversationCall(t, rec, "POST", path, []byte(body))
+				if status != 200 {
+					t.Fatalf("%s: %d %s", path, status, raw)
+				}
+				return raw
+			}
+			post("/exec/script", `{"cell_id":"`+cell+`","code":"return 42;"}`)
+			started := post("/exec/start", `{"cell":"`+tag+`","title":"list_sessions","input":{}}`)
+			var call struct{ Call string }
+			if err := json.Unmarshal(started, &call); err != nil || call.Call == "" {
+				t.Fatalf("start response: %s", started)
+			}
+			post("/exec/done", fmt.Sprintf(`{"call":%q,"cell":"%s","result":{"output":"done"}}`, call.Call, tag))
+			post("/exec/script", `{"cell_id":"`+cell+`","result":{"cell_id":"`+cell+`","result":42}}`)
+			client := &http.Client{Timeout: 2 * time.Second}
+			t.Cleanup(client.CloseIdleConnections)
+			answered := map[string]bool{}
+			send := func(path, body, decision string) []byte {
+				t.Helper()
+				req, err := http.NewRequestWithContext(t.Context(), "POST", "http://"+rec.Address+path, strings.NewReader(body))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Authorization", "Bearer "+rec.Secret)
+				req.Header.Set("Content-Type", "application/json")
+				type response struct {
+					status int
+					body   []byte
+					err    error
+				}
+				done := make(chan response, 1)
+				go func() {
+					res, err := client.Do(req)
+					if err != nil {
+						done <- response{err: err}
+						return
+					}
+					defer res.Body.Close()
+					bytes, err := io.ReadAll(res.Body)
+					done <- response{res.StatusCode, bytes, err}
+				}()
+				var ask string
+				requestID := regexp.MustCompile(`"requestId":"([^"]+)"`)
+				deadline := time.Now().Add(time.Second)
+				for time.Now().Before(deadline) {
+					_, history := conversationCall(t, rec, "GET", "/conversation", nil)
+					matches := requestID.FindAllSubmatch(history, -1)
+					for i := len(matches) - 1; i >= 0; i-- {
+						candidate := string(matches[i][1])
+						if !answered[candidate] {
+							ask = candidate
+							break
+						}
+					}
+					if ask != "" {
+						break
+					}
+					select {
+					case answer := <-done:
+						t.Fatalf("command returned before permission: %+v", answer)
+					case <-time.After(5 * time.Millisecond):
+					}
+				}
+				if ask == "" {
+					t.Fatal("worker never asked for permission")
+				}
+				answered[ask] = true
+				post("/conversation/permission", fmt.Sprintf(`{"request_id":%q,"option_id":%q}`, ask, decision))
+				select {
+				case answer := <-done:
+					if answer.err != nil || answer.status != 200 {
+						t.Fatalf("%s: %d %s %v", path, answer.status, answer.body, answer.err)
+					}
+					return answer.body
+				case <-t.Context().Done():
+					t.Fatal("worker request did not finish")
+					return nil
+				}
+			}
+			raw := send("/exec", `{"cmd":"printf %s ${WP08_AGENT_ONLY-isolated}:$WP08_GRANTED; printf err >&2; exit 7","cell":"`+tag+`"}`, "allow")
+			var out network.ExecResult
+			if err := json.Unmarshal(raw, &out); err != nil || out.ExitCode != 7 || out.Stdout != "isolated:[redacted]" || out.Stderr != "err" || out.Truncated {
+				t.Fatalf("exec result: %s", raw)
+			}
+			asked := send("/exec/ask", `{"cmd":"printf harmless","machine":"fixture-peer","cell":"`+tag+`"}`, "allow")
+			if err := json.Unmarshal(asked, &call); err != nil || call.Call == "" {
+				t.Fatalf("ask response: %s", asked)
+			}
+			post("/exec/done", fmt.Sprintf(`{"call":%q,"cell":"%s","result":{"output":"remote result"}}`, call.Call, tag))
+			const patch = "*** Begin Patch\n*** Add File: nested/proof.txt\n+one\n+two\n*** End Patch"
+			changed := send("/exec", fmt.Sprintf("{\"cell\":%q,\"file\":{\"op\":\"patch\",\"patch\":%q}}", tag, patch), "allow")
+			if err := json.Unmarshal(changed, &out); err != nil || out.Stdout != "A nested/proof.txt" {
+				t.Fatalf("patch result: %s", changed)
+			}
+			read := post("/exec", `{"file":{"op":"read","path":"nested/proof.txt","offset":2,"limit":1}}`)
+			if err := json.Unmarshal(read, &out); err != nil || out.Stdout != "two\n" {
+				t.Fatalf("read result: %s", read)
+			}
+			_, history := conversationCall(t, rec, "GET", "/conversation", nil)
+			for _, value := range []string{`"_cell":"` + tag + `"`, `"title":"execute"`, `"title":"list_sessions"`, `"rawOutput":"done"`, `"title":"apply_patch"`, `"type":"diff"`} {
+				if !bytes.Contains(history, []byte(value)) {
+					t.Errorf("missing transcript match %s", value)
+				}
+			}
+		})
+	}
+}
+
+// TestRustMCPSessionStartGoParity exercises launch tools through gateways with real worker launchers.
+func TestRustMCPSessionStartGoParity(t *testing.T) {
+	host := rustHost(t)
+	db := os.Getenv("AGENTPACK_RUST_DB")
+	if db == "" || runtime.GOOS == "windows" {
+		t.Skip("requires the DB library and managed POSIX gateways")
+	}
+	root := isolatedConversationHome(t)
+	workspace := t.TempDir()
+	folderID, err := network.FolderIdentity(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstReply := filepath.Join(root, "first-reply.jsonl")
+	if err := os.WriteFile(firstReply, []byte(`{"seq":1,"ts":1,"kind":"agent_message_chunk","payload":{"text":{"text":"ready"}}}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTPACK_TEST_ACP", "2")
+	t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", firstReply)
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	t.Setenv("AGENTPACK_PUBLIC_URL", "")
+	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
+	seedLifecycleState(t, goHome, "fixture-mcp-start")
+	store := openCrewThreadStore(t, goHome)
+	owner := &session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "owner-fixture", Node: "fixture-mcp-start"}
+	base := session.SessionInfo{ID: "session-mcp-root", Directory: workspace, FolderID: folderID, Harness: "codex", Mode: "default", Transport: "acp", StartedBy: owner, Tools: true, LastUsed: time.Now(), State: session.TerminalState{Running: true}}
+	ended := base
+	ended.ID, ended.AgentSessionID, ended.EndedAt, ended.State.Running = "session-mcp-stopped", "fixture-native", time.Now(), false
+	for _, row := range []session.SessionInfo{base, ended} {
+		if err := session.UpsertSession(t.Context(), store.DB, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := session.EndSession(t.Context(), store.DB, ended.ID, session.TerminalState{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	goNode, rustNode := startCrewThreadParity(t, root, goHome, rustHome, host, db)
+	const token = "session-mcp-root.fixture"
+	for _, home := range []string{goHome, rustHome} {
+		path := filepath.Join(home, "network", "sessions", "session-mcp-root", "tools.token")
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(token), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	client := &http.Client{Timeout: 4 * time.Second}
+	t.Cleanup(client.CloseIdleConnections)
+	homes := []string{goHome, rustHome}
+	stopAtCleanup(t, homes, ended.ID)
+	stores := []*state.Store{openCrewThreadStore(t, goHome), openCrewThreadStore(t, rustHome)}
+	for _, store := range stores {
+		defer store.Close()
+	}
+	parentTest := t
+	for _, test := range []struct{ name, args string }{
+		{"start_session", fmt.Sprintf(`{"directory":%q,"agent":"codex","mode":"default","name":"MCP start","prompt":"Please verify the fixture."}`, workspace)},
+		{"run_helper", `{"name":"MCP helper","prompt":"Please check the fixture."}`},
+		{"top_level", fmt.Sprintf(`{"directory":%q,"agent":"codex","mode":"default","name":"MCP top-level start","top_level":true}`, workspace)},
+		{"fork_session", `{"session_id":"session-mcp-stopped","name":"MCP fork"}`},
+		{"restart_session", `{"session_id":"session-mcp-stopped","operation_id":"op-0123456789abcdef"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var answers []any
+			for lane, node := range []network.NodeRecord{goNode, rustNode} {
+				tool := test.name
+				if tool == "top_level" {
+					tool = "start_session"
+				}
+				body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, tool, test.args)
+				req, err := http.NewRequestWithContext(t.Context(), "POST", "http://"+node.Address+"/mcp", strings.NewReader(body))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Accept", "application/json, text/event-stream")
+				req.Header.Set("Authorization", "Bearer "+token)
+				res, err := client.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				raw, err := io.ReadAll(res.Body)
+				res.Body.Close()
+				var out struct {
+					Result struct {
+						IsError           bool
+						StructuredContent map[string]any
+					}
+				}
+				if err != nil || res.StatusCode != 200 || json.Unmarshal(raw, &out) != nil || out.Result.IsError || out.Result.StructuredContent == nil {
+					t.Fatalf("%s %s: %d %s", []string{"Go", "Rust"}[lane], test.name, res.StatusCode, raw)
+				}
+				started := ended.ID
+				home := homes[lane]
+				result := out.Result.StructuredContent
+				if test.name == "run_helper" {
+					if id, _ := result["task_id"].(string); !strings.HasPrefix(id, "t_") {
+						t.Fatalf("expected a helper task: %#v", result)
+					}
+					result, _ = result["session"].(map[string]any)
+				}
+				if test.name != "restart_session" {
+					id, _ := result["id"].(string)
+					if strings.HasPrefix(id, "session-") {
+						stopAtCleanup(parentTest, []string{home}, id)
+						started = id
+					}
+					var parent any = base.ID
+					if test.name == "top_level" {
+						parent = nil
+					}
+					if !strings.HasPrefix(id, "session-") || result["parent_id"] != parent {
+						t.Fatalf("unexpected started chat: %#v", result)
+					}
+					if test.name == "top_level" {
+						store := stores[lane]
+						var origin string
+						if err := store.Reader.QueryRow("SELECT origin_id FROM sessions WHERE id=?", id).Scan(&origin); err != nil || origin != base.ID {
+							t.Fatalf("top-level creator = %q, err=%v", origin, err)
+						}
+					}
+					if test.name == "start_session" || test.name == "run_helper" {
+						store := openCrewThreadStore(t, []string{goHome, rustHome}[lane])
+						defer store.Close()
+						for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+							var count int
+							err := store.Reader.QueryRow("SELECT count(*) FROM agent_tasks WHERE role='in' AND from_session=? AND to_session=?", base.ID, id).Scan(&count)
+							if err != nil {
+								t.Fatal(err)
+							}
+							if count == 1 {
+								break
+							}
+							if time.Now().After(deadline) {
+								t.Fatalf("%s did not deliver the first prompt", []string{"Go", "Rust"}[lane])
+							}
+						}
+					}
+					delete(result, "id")
+					delete(result, "last_used")
+					delete(result, "last_event_at")
+				}
+				if lane == 1 {
+					awaitStart(t, stores[lane].Reader, started, 0)
+				}
+				answers = append(answers, result)
+			}
+			if diff := jsonDiff("result", answers[0], answers[1]); len(diff) > 0 {
+				t.Error(strings.Join(diff, "\n"))
+			}
+		})
+	}
 }

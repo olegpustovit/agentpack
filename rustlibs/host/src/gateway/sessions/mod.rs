@@ -340,7 +340,7 @@ pub(super) fn valid_operation_id(id: &str) -> bool {
 }
 
 // A missing worker record means no worker; any other unreadable record is a failure.
-fn worker_record(home: &Path, id: &str) -> Result<Option<WorkerRecord>, Failure> {
+pub(super) fn worker_record(home: &Path, id: &str) -> Result<Option<WorkerRecord>, Failure> {
     let path = home
         .join("network")
         .join("sessions")
@@ -360,10 +360,29 @@ pub(super) fn stop_worker(home: &Path, id: &str, key: Option<&str>) -> Result<()
     }
 }
 
+// Go's stopAndWait gives a worker time to persist the end after acknowledging the stop.
+fn stop_and_wait(db: &mut Handle, record: &WorkerRecord, id: &str) -> Result<bool, String> {
+    record.control("stop", None, STOP_TIMEOUT)?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while std::time::Instant::now() < deadline {
+        if integer_query(
+            db,
+            b"SELECT ended_at>0 FROM sessions WHERE id=?",
+            &[&text_param(id)],
+        )? == Some(1)
+        {
+            return Ok(true);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(false)
+}
+
 // In-memory session bookkeeping shared by the lifecycle routes and background loops.
 #[derive(Default, Clone)]
 pub(super) struct Sessions {
     closing: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    retiring: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     // Chats this gateway is launching; their rows may have no worker yet.
     starting: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     pub(super) auto_resume:
@@ -372,24 +391,32 @@ pub(super) struct Sessions {
     pub(super) events: Arc<std::sync::OnceLock<events::Hub>>,
 }
 
-pub(super) struct Closing(
+struct SessionClaim(
     Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     String,
 );
 
-impl Drop for Closing {
+impl SessionClaim {
+    fn take(
+        ids: &Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+        id: &str,
+    ) -> Option<Self> {
+        ids.lock()
+            .unwrap()
+            .insert(id.to_owned())
+            .then(|| Self(Arc::clone(ids), id.to_owned()))
+    }
+}
+
+impl Drop for SessionClaim {
     fn drop(&mut self) {
         self.0.lock().unwrap().remove(&self.1);
     }
 }
 
 impl Sessions {
-    fn begin_close(&self, id: &str) -> Option<Closing> {
-        self.closing
-            .lock()
-            .unwrap()
-            .insert(id.to_owned())
-            .then(|| Closing(Arc::clone(&self.closing), id.to_owned()))
+    fn begin_close(&self, id: &str) -> Option<SessionClaim> {
+        SessionClaim::take(&self.closing, id)
     }
 
     pub(super) fn starting(&self, id: &str) -> bool {
@@ -420,7 +447,7 @@ impl WorkerRecord {
         path: &str,
         key: Option<&str>,
         timeout: Duration,
-    ) -> Result<ureq::http::Response<ureq::Body>, String> {
+    ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
         let request = ureq::http::Request::builder()
             .method(method)
             .uri(format!("http://{}{path}", self.address))
@@ -429,10 +456,7 @@ impl WorkerRecord {
             Some(key) => request.header("Idempotency-Key", key),
             None => request,
         };
-        let request = request.body(()).map_err(|e| e.to_string())?;
-        lifecycle::local_client(timeout)
-            .run(request)
-            .map_err(|e| format!("worker {path}: {e}"))
+        lifecycle::local_client(timeout).run(request.body(()).map_err(ureq::Error::Http)?)
     }
 
     // network.ControlWorkerRecord
@@ -442,7 +466,15 @@ impl WorkerRecord {
         key: Option<&str>,
         timeout: Duration,
     ) -> Result<(), String> {
-        let response = self.request("POST", &format!("/{action}"), key, timeout)?;
+        let response = match self.request("POST", &format!("/{action}"), key, timeout) {
+            // Shutdown can close the listener before removing worker.json.
+            Err(ureq::Error::Io(e))
+                if action == "stop" && e.kind() == std::io::ErrorKind::ConnectionRefused =>
+            {
+                return Ok(());
+            }
+            result => result.map_err(|e| format!("worker /{action}: {e}"))?,
+        };
         if response.status() != 200 {
             return Err(format!(
                 "worker control rejected: {action} returned {}",
@@ -469,14 +501,19 @@ impl WorkerRecord {
                 }
             }
             Ok(_) => reaper::Probe::Dead,
-            Err(e) if e.contains("imeout") || e.contains("timed out") => reaper::Probe::Slow,
+            Err(ureq::Error::Timeout(_)) => reaper::Probe::Slow,
+            Err(ureq::Error::Io(e)) if e.kind() == std::io::ErrorKind::TimedOut => {
+                reaper::Probe::Slow
+            }
             Err(_) => reaper::Probe::Dead,
         }
     }
 
     // network.SessionState
     pub(super) fn state(&self) -> Result<saved_sessions::Terminal, String> {
-        let mut response = self.request("GET", "/state", None, Duration::from_secs(2))?;
+        let mut response = self
+            .request("GET", "/state", None, Duration::from_secs(2))
+            .map_err(|e| format!("worker /state: {e}"))?;
         if response.status() != 200 {
             return Err("session unavailable".into());
         }
@@ -494,7 +531,10 @@ impl WorkerRecord {
 pub(super) fn stop_agents(g: &mut Gateway, request: Request, call: &Call) {
     let listed = transaction(g.db, false, |db| {
         let actor = account(db, call)?;
-        let sql = format!("SELECT {} FROM sessions WHERE node_id=(SELECT node_id FROM local_node WHERE id=1) AND ended_at=0 ORDER BY id", saved_sessions::COLUMNS);
+        let sql = format!(
+            "SELECT {} FROM sessions WHERE node_id=(SELECT node_id FROM local_node WHERE id=1) AND ended_at=0 ORDER BY id",
+            saved_sessions::COLUMNS
+        );
         let mut rows = Vec::new();
         saved_sessions::query_rows(db, &sql, &[], "", |row, _| {
             let skip = row.transport == "shell"

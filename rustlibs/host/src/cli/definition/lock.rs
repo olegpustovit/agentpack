@@ -1,4 +1,4 @@
-use super::{atomic, document, quoted, read, Handle, Value, LOCK};
+use super::{Handle, LOCK, Value, atomic, document, quoted, read};
 use ap_abi::{ERR_OK, ERR_UNSUPPORTED, OP_PM_DECODE_PROJECT_LOCK, OP_PM_LOCK_CHECK};
 use serde::Deserialize;
 use std::{fmt::Write, path::Path};
@@ -31,7 +31,9 @@ pub(crate) struct Package {
     pub repo: String,
     pub path: String,
     pub commit: String,
+    #[serde(alias = "cache_key")]
     pub cache_key: String,
+    #[serde(alias = "content_hash")]
     pub content_hash: String,
     pub name: String,
 }
@@ -79,18 +81,26 @@ pub(super) fn load_text(pm: &mut Handle, path: &Path, text: &str) -> Result<Lock
     } else {
         serde_json::from_slice(&data).map_err(|error| format!("parse lockfile: {error}"))?
     };
-    let malformed = |module: &Value, value: &Value| {
-        Error {
-        message: format!("invalid content hash in lockfile: package {} has content_hash {value} in {}, but a content hash must be sha256-tree-v2: followed by 64 lowercase hex digits; nothing was fetched or staged; restore pack.lock from version control, or upgrade agentpack if a newer version wrote it", module.as_str().unwrap_or_default(), path.display()),
+    let malformed = |module: &Value, value: &Value| Error {
+        message: format!(
+            "invalid content hash in lockfile: package {} has content_hash {value} in {}, but a content hash must be sha256-tree-v2: followed by 64 lowercase hex digits; nothing was fetched or staged; restore pack.lock from version control, or upgrade agentpack if a newer version wrote it",
+            module.as_str().unwrap_or_default(),
+            path.display()
+        ),
         hash: true,
-    }
     };
     if status != ERR_OK && status != ERR_UNSUPPORTED {
         let error = match value["error"].as_str() {
             Some("malformedHash") => return Err(malformed(&value["module"], &value["value"])),
             Some("invalidKind") => format!("unknown package kind {}", value["value"]),
-            Some("versionConflict") => format!("conflicting lockfile_version values in {}", path.display()),
-            Some("unsupportedVersion") => format!("unsupported lockfile_version {} (expected 2 to 4); run \x60agentpack lock\x60 to regenerate {}", value["value"], path.display()),
+            Some("versionConflict") => {
+                format!("conflicting lockfile_version values in {}", path.display())
+            }
+            Some("unsupportedVersion") => format!(
+                "unsupported lockfile_version {} (expected 2 to 4); run \x60agentpack lock\x60 to regenerate {}",
+                value["value"],
+                path.display()
+            ),
             _ => "decode project lock".to_owned(),
         };
         return Err(format!("parse lockfile: {error}").into());
@@ -171,7 +181,7 @@ impl Lock {
         Ok(())
     }
 
-    fn encode(&self) -> String {
+    pub(super) fn encode(&self) -> String {
         let version = if self.mcp_servers.iter().any(|server| {
             server["tree"]
                 .as_array()

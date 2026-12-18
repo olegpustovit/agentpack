@@ -18,7 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) struct Source {
+pub(crate) struct Source {
     owner: String,
     repo: String,
     pub path: String,
@@ -158,7 +158,7 @@ impl Source {
     }
 }
 
-pub(super) struct Client<'a> {
+pub(crate) struct Client<'a> {
     home: &'a Path,
     network: Option<ureq::Agent>,
     token: Option<String>,
@@ -330,28 +330,15 @@ impl<'a> Client<'a> {
         bound_rows(self.index()?, DB_PREPARE, b"INSERT INTO github_metadata(bucket,key,body) VALUES(?,?,?) ON CONFLICT(bucket,key) DO UPDATE SET body=excluded.body", &[&blob(bucket.as_bytes()), &blob(key.as_bytes()), &blob(&encoded)], 0, |_| Err("unexpected GitHub index row".into()))
     }
 
+    pub(crate) fn with_timeout(home: &'a Path, timeout: Duration) -> Self {
+        let mut client = Self::new(home);
+        client.network = Some(https_client(timeout));
+        client
+    }
+
     fn network(&mut self) -> &ureq::Agent {
-        self.network.get_or_insert_with(|| {
-            #[allow(deprecated)]
-            let provider = rustls::crypto::ring::default_provider();
-            let roots = rustls_native_certs::load_native_certs()
-                .certs
-                .into_iter()
-                .map(|der| ureq::tls::Certificate::from_der(der.as_ref()).to_owned())
-                .collect::<Vec<_>>();
-            let tls = ureq::tls::TlsConfig::builder()
-                .root_certs(roots.into())
-                .unversioned_rustls_crypto_provider(provider.into())
-                .build();
-            ureq::Agent::new_with_config(
-                ureq::Agent::config_builder()
-                    .tls_config(tls)
-                    .max_redirects(0)
-                    .timeout_global(Some(Duration::from_secs(120)))
-                    .http_status_as_error(false)
-                    .build(),
-            )
-        })
+        self.network
+            .get_or_insert_with(|| https_client(Duration::from_secs(120)))
     }
 
     fn request(
@@ -397,6 +384,108 @@ impl<'a> Client<'a> {
             .read_to_vec()
             .map_err(|error| format!("read GitHub response: {error}"))?;
         serde_json::from_slice(&bytes).map_err(|error| format!("GitHub API JSON: {error}"))
+    }
+
+    pub(crate) fn repo_file(
+        &mut self,
+        source: &Source,
+        file: &str,
+        ttl: Duration,
+    ) -> Result<Vec<u8>, String> {
+        use base64::Engine;
+        let key = format!("{}\0{file}", source.repo_key());
+        let decode = |value: &Value| {
+            let raw = value["content"]
+                .as_str()
+                .ok_or("GitHub file was not inlined")?
+                .replace('\n', "");
+            base64::engine::general_purpose::STANDARD
+                .decode(raw)
+                .map_err(|_| "GitHub file was not base64 encoded")
+        };
+        let bucket = "github_file_cache";
+        let cached = self.cached(bucket, &key)?;
+        let now = now_ms()? / 1000;
+        if let Some(record) = cached
+            .as_ref()
+            .filter(|value| fresh(value, now, ttl.as_secs() as i64))
+        {
+            return decode(record).map_err(str::to_owned);
+        }
+        let fetched = self.json(&format!(
+            "/repos/{}/{}/contents/{file}",
+            source.owner, source.repo
+        ));
+        match fetched.and_then(|body| {
+            if body["encoding"] != "base64" {
+                return Err("GitHub file was not inlined".into());
+            }
+            let bytes = decode(&body)?;
+            Ok((bytes, body["content"].clone()))
+        }) {
+            Ok((bytes, content)) => {
+                self.record(
+                    bucket,
+                    &key,
+                    &json!({"content":content,"checked_at_unix":now}),
+                )?;
+                Ok(bytes)
+            }
+            Err(failure) => match cached {
+                Some(record) => decode(&record).map_err(str::to_owned),
+                None => Err(failure),
+            },
+        }
+    }
+
+    pub(crate) fn latest(&mut self, source: &Source, pins: &[String]) -> Result<Value, String> {
+        let repo = format!("/repos/{}/{}", source.owner, source.repo);
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        query.append_pair("per_page", "1");
+        if !source.path.is_empty() {
+            query.append_pair("path", &source.path);
+        }
+        let endpoint = format!("{repo}/commits?{}", query.finish());
+        let result = self
+            .json(&endpoint)
+            .ok()
+            .and_then(|result| result.as_array()?.first().cloned());
+        let Some(result) = result else {
+            let mut pm = libraries::load_pinned("pm")?.allocate()?;
+            let commit = self.commit(&mut pm, source, "HEAD", false)?;
+            let pins = if pins.contains(&commit) {
+                vec![commit.clone()]
+            } else {
+                Vec::new()
+            };
+            return Ok(json!({"commit":commit,"current":pins,"exact":false}));
+        };
+        let commit = sha(&result["sha"]).ok_or("invalid commit in GitHub response")?;
+        let mut current = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let sorted: BTreeSet<_> = pins.iter().filter(|pin| full_sha(pin)).collect();
+        for pin in sorted {
+            if pin == &commit
+                || !source.path.is_empty()
+                    && Instant::now() < deadline
+                    && self
+                        .json(&format!("{repo}/compare/{commit}...{pin}"))
+                        .ok()
+                        .is_some_and(|result| {
+                            matches!(result["status"].as_str(), Some("ahead" | "identical"))
+                        })
+            {
+                current.push(pin);
+            }
+        }
+        let mut latest = json!({"commit":commit,"current":current,"exact":true});
+        if let Some(date) = result["commit"]["committer"]["date"]
+            .as_str()
+            .filter(|date| !date.is_empty())
+        {
+            latest["committed_at"] = date.into();
+        }
+        Ok(latest)
     }
 
     fn advertised_refs(&mut self, source: &Source) -> Result<Vec<u8>, String> {
@@ -810,6 +899,28 @@ impl<'a> Client<'a> {
         }
         Ok(existing.cloned().unwrap_or(pkg))
     }
+}
+
+pub(crate) fn https_client(timeout: Duration) -> ureq::Agent {
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    let roots = rustls_native_certs::load_native_certs()
+        .certs
+        .into_iter()
+        .map(|der| ureq::tls::Certificate::from_der(der.as_ref()).to_owned())
+        .collect::<Vec<_>>();
+    let tls = ureq::tls::TlsConfig::builder()
+        .root_certs(roots.into())
+        .unversioned_rustls_crypto_provider(provider.into())
+        .build();
+    ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .tls_config(tls)
+            .max_redirects(0)
+            .timeout_global(Some(timeout))
+            .http_status_as_error(false)
+            .build(),
+    )
 }
 
 fn blob(bytes: &[u8]) -> Vec<u8> {

@@ -2,26 +2,104 @@ use super::*;
 use crate::gateway::credentials::harnesses::HarnessKind;
 use agent::recipe;
 
-pub(super) fn code_servers(root: Option<&Path>, target: &str) -> Result<Vec<String>> {
-    let Some(root) = root else {
-        return Ok(Vec::new());
-    };
-    let path = root.join("plugins/agentpack-bundle/mcp-code-servers.json");
+const CODE_SERVERS: &str = "mcp-code-servers.json";
+
+fn staged_code_servers(root: &Path, target: &str) -> Result<BTreeMap<String, Value>> {
+    let path = root.join(CODE_SERVERS);
     if !path.try_exists()? {
-        return Ok(Vec::new());
+        return Ok(BTreeMap::new());
     }
-    let servers: BTreeMap<String, BTreeMap<String, Value>> =
+    let mut servers: BTreeMap<String, BTreeMap<String, Value>> =
         serde_json::from_slice(&cache::small_file(&path, 4 << 20)?)?;
-    Ok(servers
-        .into_iter()
-        .find(|(k, _)| k == target)
-        .map(|(_, map)| map.into_keys().collect())
-        .unwrap_or_default())
+    Ok(servers.remove(target).unwrap_or_default())
+}
+
+pub(super) fn code_servers(root: &Path, target: &str) -> Result<Vec<String>> {
+    Ok(staged_code_servers(root, target)?.into_keys().collect())
+}
+
+pub(super) fn snapshot_code_servers(
+    dir: &Path,
+    staged: &Path,
+    target: &str,
+    code: bool,
+) -> Result<()> {
+    let path = dir.join(CODE_SERVERS);
+    if code {
+        let bundle = staged.join("plugins/agentpack-bundle");
+        let servers = staged_code_servers(&bundle, target)?;
+        if !servers.is_empty() {
+            let data = serde_json::to_vec(&servers)?;
+            if data.len() > 1 << 20 {
+                return Err("code mode MCP configuration exceeds 1 MiB".into());
+            }
+            return Ok(publish_private(&path, &data)?);
+        }
+    }
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+pub(super) fn claude_sign_in(
+    home: &Path,
+    env: &BTreeMap<String, String>,
+    target: &str,
+    binary: &str,
+    harness: &mut Handle,
+) -> Result<Option<(String, String)>> {
+    if env.contains_key("CLAUDE_CONFIG_DIR") || env.contains_key("CLAUDE_SECURESTORAGE_CONFIG_DIR")
+    {
+        return Ok(None);
+    }
+    let Some(pair) = crate::gateway::credentials::harnesses::claude_shell_env(home, &mut None)
+    else {
+        return Ok(None);
+    };
+    if target == "claude" {
+        let args = recipe(harness, 8, &["status"])?;
+        if !claude_fallback(binary, &args, &pair)? {
+            return Ok(None);
+        }
+    }
+    Ok(Some(pair))
+}
+
+// A native Claude sign-in takes precedence over a mirrored one on macOS.
+fn claude_fallback(binary: &str, args: &[String], pair: &(String, String)) -> Result<bool> {
+    use std::{io::Seek, process::Stdio};
+    let probe = |synced: bool| -> Result<bool> {
+        let mut out = tempfile::tempfile()?;
+        let mut command = Command::new(binary);
+        command
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .stdout(out.try_clone()?);
+        if synced {
+            command.env(&pair.0, &pair.1);
+        }
+        let status = crate::gateway::service_process::run(
+            &mut command,
+            Instant::now() + Duration::from_secs(3),
+        )?;
+        if !matches!(status.code(), Some(0 | 1)) {
+            return Err("Claude auth probe failed".into());
+        }
+        out.rewind()?;
+        let result: Value = serde_json::from_reader(out.take(32 << 10))?;
+        result["loggedIn"]
+            .as_bool()
+            .ok_or_else(|| "missing Claude auth status".into())
+    };
+    Ok(!probe(false)? && probe(true)?)
 }
 
 pub(super) fn claude(
     harness: &mut Handle,
-    root: Option<&Path>,
+    root: &Path,
     replace: &str,
     code: bool,
 ) -> Result<Value> {
@@ -43,12 +121,11 @@ pub(super) fn claude(
     if !denied.is_empty() {
         options["disallowedTools"] = json!(denied);
     }
-    let Some(root) = root else { return Ok(options) };
-    let plugins = root.join("plugins");
+    let plugins = root.parent().ok_or("missing plugin directory")?;
     if !plugins.try_exists()? {
         return Ok(options);
     }
-    let settings = plugins.join("agentpack-bundle/agentpack-settings.json");
+    let settings = root.join("agentpack-settings.json");
     match settings.symlink_metadata() {
         Ok(m) if m.is_file() => options["settings"] = json!(settings),
         Ok(_) => return Err("invalid staged Claude settings".into()),
@@ -383,4 +460,18 @@ fn permission_picker_preserves_native_choice() {
     );
     p.select("permissions", &json!("ask"));
     assert!(!p.bypassing());
+}
+
+#[cfg(unix)]
+#[test]
+fn prefer_native_claude_sign_in() -> Result<()> {
+    let pair = ("WP06_FIXTURE_LOGIN".to_owned(), "1".to_owned());
+    let probe = |script: &str| claude_fallback("/bin/sh", &["-c".into(), script.into()], &pair);
+    assert!(!probe(r#"echo '{"loggedIn":true}'"#)?);
+    assert!(probe(
+        r#"if test -n "$WP06_FIXTURE_LOGIN"; then echo '{"loggedIn":true}'; else echo '{"loggedIn":false}'; exit 1; fi"#
+    )?);
+    assert!(!probe(r#"echo '{"loggedIn":false}'"#)?);
+    assert!(probe("exit 2").is_err());
+    Ok(())
 }

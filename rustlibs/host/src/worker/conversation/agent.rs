@@ -1,6 +1,6 @@
 use super::*;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{BufRead, BufReader},
     process::{Child, Stdio},
     sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
@@ -92,9 +92,11 @@ pub(super) struct Agent {
     version: String,
     pub repaired: bool,
     pub prompt_steers: bool,
-    group: Arc<terminal::Group>,
+    pub(super) group: Arc<terminal::Group>,
+    pub(super) shell_env: BTreeMap<String, String>,
     dir: PathBuf,
     _lease: Option<fs::File>,
+    pub prepared: crate::launch::PreparedLaunch,
     tx: SyncSender<Value>,
     rx: Receiver<Frame>,
     next: u64,
@@ -105,8 +107,14 @@ pub(super) struct Agent {
 }
 impl Drop for Agent {
     fn drop(&mut self) {
-        if self.group.kill().is_err() || self.child.wait().is_err() {
+        if self.group.kill().is_err() {
             failure("worker.acp_agent", 500, "");
+            let _ = self.child.kill();
+        }
+        if self.child.wait().is_err() {
+            failure("worker.acp_agent", 500, "");
+        } else if self.prepared.after_exit().is_err() {
+            failure("worker.acp_finish", 500, "");
         }
     }
 }
@@ -126,14 +134,25 @@ impl Agent {
     pub fn spawn(
         launch: &Launch,
         home: &Path,
-        env: &BTreeMap<String, String>,
+        setup: PreparedAgent,
         load: &str,
         log: &mut store::Log,
+        relay: Option<&relay::Relay>,
     ) -> Result<Self> {
+        let PreparedAgent {
+            mut env,
+            projected,
+            mut prepared,
+        } = setup;
         let info = &launch.session;
         let target = field(info, "harness");
+        let owner_authorized = matches!(target, "codex" | "grok" | "cursor")
+            && crate::gateway::conversation::owns_worker_credentials(log.db, &log.id)
+                .map_err(|_| "worker account lookup failed")?;
+        prepared.before_spawn(home, owner_authorized, &mut env)?;
+        let env = &env;
         let workspace = launch.directory.to_str().ok_or("invalid workspace")?;
-        let tools = info["tools"] == true;
+        let tools = info["tools"] == true && relay.is_some();
         let code = tools && info["replace_shell"] == true;
         let replace = (tools && info["keep_native_subagents"] != true).to_string();
         let kind = if code { "code-acp" } else { "acp" };
@@ -167,21 +186,17 @@ impl Agent {
         let mut lease = None;
         let mut steering = false;
         let mut params = json!({"cwd":workspace,"mcpServers":[]});
-        let staging: Option<&Path> = None;
+        let plugin = prepared.plugin_dir.as_path();
         let mut extra = BTreeMap::<String, String>::new();
+        match options::claude_sign_in(home, env, target, binary, &mut harness) {
+            Ok(Some((key, value))) => {
+                extra.insert(key, value);
+            }
+            Ok(None) => (),
+            Err(_) => failure("acp.claude_auth", 500, ""),
+        }
         let native = std::env::home_dir().map(|dir| dir.join(format!(".{target}")));
         let mut codex_index = native.clone().filter(|_| target == "codex");
-        if launch.stage_in_worker && matches!(target, "grok" | "codex") {
-            let root = native.as_ref().ok_or("native history path unavailable")?;
-            let staged = env
-                .get(if target == "grok" {
-                    "GROK_HOME"
-                } else {
-                    "CODEX_HOME"
-                })
-                .ok_or("staged history path unavailable")?;
-            history::link(Path::new(staged), root, target == "codex")?;
-        }
         match target {
             "claude" | "codex" => {
                 let plan = if target == "claude" {
@@ -196,7 +211,7 @@ impl Agent {
                 cmd.arg(&adapter);
                 steering = plan.get(2).is_some_and(|s| s == "true");
                 if target == "claude" {
-                    let options = options::claude(&mut harness, staging, &replace, code)?;
+                    let options = options::claude(&mut harness, plugin, &replace, code)?;
                     if options != json!({}) {
                         params["_meta"]["claudeCode"]["options"] = options;
                     }
@@ -215,7 +230,7 @@ impl Agent {
                     }
                     if let Some(path) = config["sqlite_home"].as_str() {
                         codex_index = Some(PathBuf::from(path));
-                    } else if launch.stage_in_worker {
+                    } else {
                         config["sqlite_home"] = json!(codex_index);
                     }
                     if !agents.is_empty() {
@@ -229,7 +244,10 @@ impl Agent {
                             Path::new(root),
                             env
                         )?);
-                        for name in options::code_servers(staging, "codex")? {
+                        for name in options::code_servers(
+                            &prepared.staged.join("plugins/agentpack-bundle"),
+                            "codex",
+                        )? {
                             config[format!("{prefix}{name}{suffix}")] = json!(false);
                         }
                     }
@@ -279,12 +297,7 @@ impl Agent {
                         (plan, 4)
                     }
                     "omp" => {
-                        let root = staging.map(|s| s.join("omp"));
-                        let bundle = root
-                            .as_deref()
-                            .and_then(Path::to_str)
-                            .or_else(|| env.get("OMP_PLUGIN_DIR").map(String::as_str))
-                            .unwrap_or(workspace);
+                        let bundle = plugin.to_str().ok_or("invalid OMP bundle path")?;
                         let overlay = home.join("omp/settings.yml");
                         let settings = if overlay.try_exists()? {
                             overlay.to_str().ok_or("invalid OMP overlay")?
@@ -317,10 +330,39 @@ impl Agent {
                 cmd.args(&plan[start..]);
             }
         }
+        // A gateway launched by the agent must discard the harness overlay and account secrets.
+        extra.insert("PWD".into(), workspace.into());
+        let worker_key = |key: &str| {
+            key.eq_ignore_ascii_case("AGENTPACK_SESSION_WORKER")
+                || key.eq_ignore_ascii_case("AGENTPACK_SESSION_ID")
+        };
+        let mut shared: BTreeSet<&str> = env
+            .get("AGENTPACK_SHARED_ENV")
+            .into_iter()
+            .flat_map(|s| s.split(','))
+            .filter(|s| !s.is_empty() && !worker_key(s))
+            .collect();
+        for (key, value) in &extra {
+            if env.get(key) != Some(value) {
+                shared.insert(key);
+            }
+        }
+        let names = shared.into_iter().collect::<Vec<_>>().join(",");
+        // Masked project/Vault values remain exclusive to the agent until a chat grants them to commands.
+        let masked = env.get("AGENTPACK_MASKED_ENV");
+        let shell_env = env
+            .iter()
+            .filter(|(key, _)| {
+                !worker_key(key)
+                    && !projected.contains(key.as_str())
+                    && !masked.is_some_and(|s| s.split(',').any(|name| name == *key))
+            })
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         cmd.env_clear()
-            .envs(env)
+            .envs(env.iter().filter(|(k, _)| !worker_key(k)))
             .envs(extra)
-            .env("PWD", workspace)
+            .env("AGENTPACK_SHARED_ENV", names)
             .current_dir(workspace)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -349,6 +391,7 @@ impl Agent {
         });
         let mut agent = Self {
             group,
+            shell_env,
             child,
             harness,
             child_updates,
@@ -363,6 +406,7 @@ impl Agent {
             repaired: false,
             prompt_steers: false,
             _lease: lease,
+            prepared,
             tx,
             rx,
             dir: home.join("network/sessions").join(&log.id),
@@ -376,6 +420,10 @@ impl Agent {
         agent.goals = goal::Support::from_init(&init);
         agent.version = field(&init["agentInfo"], "version").into();
         agent.capabilities = init["agentCapabilities"].clone();
+        if let Some(relay) = relay {
+            params["mcpServers"] =
+                relay.servers(agent.capabilities["mcpCapabilities"]["http"] == true);
+        }
         if let Some(method) = auth {
             if !init["authMethods"]
                 .as_array()
@@ -813,7 +861,7 @@ impl Agent {
             let block = &u["content"];
             u = match field(block, "type") {
                 "image" => {
-                    use base64::{engine::general_purpose::STANDARD, Engine};
+                    use base64::{Engine, engine::general_purpose::STANDARD};
                     let saved = STANDARD
                         .decode(field(block, "data"))
                         .ok()

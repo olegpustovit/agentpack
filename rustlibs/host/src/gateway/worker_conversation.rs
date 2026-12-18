@@ -81,12 +81,24 @@ pub(super) fn control(g: &mut Gateway, request: Request, call: &Call) {
 }
 
 fn dispatch(g: &mut Gateway, mut request: Request, call: &Call, action: Action) {
+    let (mut worker, operation, body) =
+        match prepare(g.db, &mut request, call, &action, g.archive.home) {
+            Ok(prepared) => prepared,
+            Err(failure) => return call.finish(request, Err(failure)),
+        };
+    if action.is_prompt() {
+        worker.mentions = match super::conversation::live_prompt_metadata(
+            g,
+            call,
+            &worker.id,
+            &body,
+            operation.as_deref().unwrap_or_default(),
+        ) {
+            Ok(mentions) => mentions,
+            Err(failure) => return call.finish(request, Err(failure)),
+        };
+    }
     let slots = &g.worker_slots;
-    let (worker, operation, body) = match prepare(g.db, &mut request, call, &action, g.archive.home)
-    {
-        Ok(prepared) => prepared,
-        Err(failure) => return call.finish(request, Err(failure)),
-    };
     let lane = match action {
         Action::Restart => Some((
             &slots.restarts,
@@ -300,6 +312,8 @@ pub(super) struct WorkerRecord {
     id: String,
     pub(super) address: SocketAddr,
     pub(super) secret: String,
+    #[serde(skip)]
+    mentions: Option<String>,
 }
 
 impl WorkerRecord {
@@ -315,6 +329,22 @@ impl WorkerRecord {
             return Err(MISSING);
         }
         Ok(record)
+    }
+
+    pub(super) fn restart_when_idle(&self, operation: &str) -> Result<(), Failure> {
+        lifecycle::local_client(Duration::from_secs(10))
+            .post(format!("http://{}/restart?when=idle", self.address))
+            .header("Authorization", format!("Bearer {}", self.secret))
+            .header("Idempotency-Key", operation)
+            .send_empty()
+            .map_err(|_| RESTART_UNAVAILABLE)
+            .and_then(|response| {
+                if response.status().as_u16() == 200 {
+                    Ok(())
+                } else {
+                    Err(RESTART_UNAVAILABLE)
+                }
+            })
     }
 
     fn forward(&self, request: Request, action: Action, operation: Option<&str>, body: &[u8]) {
@@ -368,6 +398,9 @@ impl WorkerRecord {
             if let Some(operation) = operation {
                 request = request.header("Idempotency-Key", operation);
             }
+            if let Some(mentions) = &self.mentions {
+                request = request.header("X-Agentpack-Mentions", mentions.as_str());
+            }
             request.send(body)
         }
         .map_err(|_| WORKER_FAILED)?;
@@ -415,16 +448,32 @@ pub(super) fn crew_attempt_id(turn: &str, attempt: i64) -> String {
 }
 
 impl WorkerRecord {
-    #[cfg(all(test, target_os = "linux"))]
-    pub(super) fn submit_crew_prompt(&self, operation: &str, body: &[u8]) -> Result<(), Failure> {
+    pub(super) fn steer_prompt(&self, operation: &str, body: &[u8]) -> Result<Vec<u8>, Failure> {
         let response = self.send(Action::Prompt, Some(operation), body)?;
+        if response.status_code() != StatusCode(200) {
+            return Err(WORKER_FAILED);
+        }
+        Ok(response.into_reader().into_inner())
+    }
+
+    pub(super) fn submit_crew_prompt(
+        &self,
+        operation: &str,
+        images: bool,
+        body: &[u8],
+    ) -> Result<(), Failure> {
+        let action = if images {
+            Action::PromptImages
+        } else {
+            Action::Prompt
+        };
+        let response = self.send(action, Some(operation), body)?;
         if response.status_code() != StatusCode(200) {
             return Err(WORKER_FAILED);
         }
         Ok(())
     }
 
-    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn proves_crew_delivery(
         &self,
         home: &Path,
@@ -459,6 +508,12 @@ impl WorkerRecord {
         bool::from(expected.as_bytes().ct_eq(tag.as_bytes()))
     }
 
+    // POST /conversation/config with a ConfigSelection; false when the agent refused it.
+    pub(super) fn configure(&self, selection: &[u8]) -> Result<bool, Failure> {
+        let response = self.send(Action::Control("/config"), None, selection)?;
+        Ok(response.status_code() == StatusCode(200))
+    }
+
     pub(super) fn cancel_crew_prompt(&self, operation: &str) -> Result<(), Failure> {
         use std::time::Instant;
         let url = format!(
@@ -491,6 +546,15 @@ pub(super) fn read_private_session_file(
     id: &str,
     name: &str,
 ) -> Result<Vec<u8>, Failure> {
+    read_private_session_file_bounded(home, id, name, 4096)
+}
+
+pub(super) fn read_private_session_file_bounded(
+    home: &Path,
+    id: &str,
+    name: &str,
+    max: usize,
+) -> Result<Vec<u8>, Failure> {
     if !id.starts_with("session-")
         || !id
             .bytes()
@@ -500,10 +564,10 @@ pub(super) fn read_private_session_file(
     }
     let mut data = Vec::new();
     open_private_session_file(home, id, name)?
-        .take(4097)
+        .take(max as u64 + 1)
         .read_to_end(&mut data)
         .map_err(|_| MISSING)?;
-    if data.len() > 4096 {
+    if data.len() > max {
         return Err(MISSING);
     }
     Ok(data)

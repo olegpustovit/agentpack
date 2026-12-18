@@ -122,6 +122,19 @@ pub(super) fn run(
                 false,
             )?);
             added.push(changed_key.clone());
+        } else if plugin.is_none() && args[0].trim().starts_with("library/") {
+            let pin = library_pin(pm, home, args[0].trim(), true)?;
+            let entry = format!("{{ commit = {} }}", quoted(&pin.commit));
+            proposed = Some(document::set(
+                &text,
+                &["dependencies"],
+                &pin.module,
+                &entry,
+                false,
+            )?);
+            added.push(pin.module.clone());
+            previous.packages.retain(|p| p.module != pin.module);
+            previous.packages.push(pin);
         } else {
             let source = match plugin {
                 Some(plugin) => remote.catalog_plugin(pm, args[0], plugin)?,
@@ -325,8 +338,13 @@ fn select(root: &Path, project: &Value, spec: &str) -> Result<String, String> {
             .collect();
         return match matches.as_slice() {
             [key] => Ok((*key).to_owned()),
-            [] => Err(format!("module id must start with github.com/<owner>/<repo>[/…], got {spec:?}")),
-            _ => Err(format!("ambiguous remove spec {spec:?} matches multiple dependencies ({}); specify a fuller owner/repo/path", matches.join(", "))),
+            [] => Err(format!(
+                "module id must start with github.com/<owner>/<repo>[/…], got {spec:?}"
+            )),
+            _ => Err(format!(
+                "ambiguous remove spec {spec:?} matches multiple dependencies ({}); specify a fuller owner/repo/path",
+                matches.join(", ")
+            )),
         };
     }
     let mut path = base
@@ -408,7 +426,31 @@ pub(super) fn resolve(
         pending.push_back((name.to_owned(), value.clone(), true));
     }
     while let Some((name, value, direct)) = pending.pop_front() {
-        let package = if let Some(relative) = value["table"]["path"]
+        let package = if name.starts_with("library/") {
+            let pin = value["table"]["commit"]
+                .as_str()
+                .or_else(|| value["short"].as_str())
+                .filter(|value| !value.is_empty())
+                .or_else(|| {
+                    previous
+                        .packages
+                        .iter()
+                        .find(|pin| pin.module == name)
+                        .map(|pin| pin.commit.as_str())
+                });
+            let spec = match pin {
+                Some(commit) => format!("{name}@{commit}"),
+                None => name.clone(),
+            };
+            if let Some(cached) = packages.get_mut(&name) {
+                if pin.is_some_and(|pin| pin != cached.commit) {
+                    return Err("conflicting pins for a Library package".into());
+                }
+                cached.direct |= direct;
+                continue;
+            }
+            library_pin(pm, home, &spec, false)?
+        } else if let Some(relative) = value["table"]["path"]
             .as_str()
             .filter(|_| !name.starts_with("library/"))
         {
@@ -500,6 +542,11 @@ pub(super) fn resolve(
         packages.insert(package.module.clone(), package);
     }
     Ok(packages.into_values().collect())
+}
+
+pub(super) fn library_pin(pm: &mut Handle, home: &Path, spec: &str, live: bool) -> Result<Package, String> {
+    let value = crate::gateway::projects::library::saved::cache::pin(pm, home, spec, live)?;
+    serde_json::from_value(value).map_err(|_| "invalid Library package pin".into())
 }
 
 fn install_path(
@@ -682,7 +729,11 @@ pub(super) fn verify(pm: &mut Handle, home: &Path, pkg: &Package) -> Result<(), 
     ))
 }
 
-pub(super) fn cache_mismatch(pm: &mut Handle, home: &Path, pkg: &Package) -> Result<Option<String>, String> {
+pub(super) fn cache_mismatch(
+    pm: &mut Handle,
+    home: &Path,
+    pkg: &Package,
+) -> Result<Option<String>, String> {
     if pkg.cache_key.is_empty() || pkg.content_hash.is_empty() {
         return Ok(None);
     }
@@ -837,7 +888,10 @@ fn verify_staging(
     if changes.is_empty() {
         return Ok(());
     }
-    eprintln!("staged tree does not match the last sync\n  {}\n  fix       agentpack sync   (rebuilds staging from the verified cache and reports what it replaced)", changes.join("\n  "));
+    eprintln!(
+        "staged tree does not match the last sync\n  {}\n  fix       agentpack sync   (rebuilds staging from the verified cache and reports what it replaced)",
+        changes.join("\n  ")
+    );
     Err(format!(
         "staged tree does not match the last sync: {} file(s) differ",
         changes.len()

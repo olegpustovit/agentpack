@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 // crewParity sends the same Crew request to a Go and a Rust gateway that
@@ -155,4 +156,30 @@ func execCrew(t *testing.T, home string, queries ...string) {
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// crewBatch reads the Crew captures after cursor. Background work commits its own
+// batches meanwhile: both hosts publish failed requests and background failures to the
+// issue tables, and startup records one-time markers in node_settings. It fails unless
+// every Crew change is in one batch, and returns that batch (0 when no Crew row
+// changed) and the next cursor.
+func crewBatch(t *testing.T, store *state.Store, cursor int64) ([]state.Change, int64, int64) {
+	t.Helper()
+	changes, next, err := store.Replicator().Changes(t.Context(), cursor, nil, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept []state.Change
+	var batch int64
+	for _, change := range changes {
+		if !strings.HasPrefix(change.Table, "crew_") {
+			continue
+		}
+		if batch != 0 && change.DBVersion != batch {
+			t.Fatalf("Crew write used more than one capture batch after %d: %+v", cursor, changes)
+		}
+		batch = change.DBVersion
+		kept = append(kept, change)
+	}
+	return kept, batch, next
 }

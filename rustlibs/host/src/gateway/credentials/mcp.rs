@@ -167,6 +167,8 @@ pub(crate) struct PendingMcpLogin {
 
 #[derive(Default)]
 pub(crate) struct McpBroker {
+    // Per-process grants hold connection IDs only. Recheck ownership on each command.
+    chat_secrets: BTreeMap<String, BTreeSet<String>>,
     pub(crate) logins: Arc<Mutex<BTreeMap<String, PendingMcpLogin>>>,
     pub(crate) login_cond: Arc<Condvar>,
     pub(crate) refresh_locks: Arc<Mutex<BTreeMap<String, Arc<Mutex<()>>>>>,
@@ -204,6 +206,32 @@ pub(crate) fn canonical_mcp_url(raw: &str) -> Result<String, String> {
     Ok(format!("{}://{host}{port}{path}", parsed.scheme()))
 }
 
+pub(in crate::gateway) fn validate_project_login(
+    db: &mut Handle,
+    account: &str,
+    raw_url: &str,
+    id: &str,
+) -> Result<String, Failure> {
+    const INVALID: Failure = (400, "an http(s) MCP URL is required");
+    let parsed = url::Url::parse(raw_url.trim()).map_err(|_| INVALID)?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(INVALID);
+    }
+    let mut canonical = canonical_mcp_url(raw_url).map_err(|_| INVALID)?;
+    if let Some(query) = parsed.query().filter(|query| !query.is_empty()) {
+        canonical.push('?');
+        canonical.push_str(query);
+    }
+    if !id.is_empty() && gateway::integer_query(
+        db,
+        b"SELECT EXISTS(SELECT 1 FROM mcp_credentials WHERE id=? AND account=? AND match=? AND kind<>'env')",
+        &[&text_param(id), &text_param(account), &text_param(&canonical)],
+    ).map_err(|_| gateway::UNAVAILABLE)? != Some(1) {
+        return Err((404, "MCP credential not found"));
+    }
+    Ok(canonical)
+}
+
 fn valid_env_name(name: &str) -> bool {
     let mut chars = name.chars();
     let Some(first) = chars.next() else {
@@ -215,24 +243,13 @@ fn valid_env_name(name: &str) -> bool {
 
 fn reserved_agent_env(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
-    matches!(
-        upper.as_str(),
-        "PATH"
-            | "HOME"
-            | "USER"
-            | "SHELL"
-            | "LD_PRELOAD"
-            | "LD_LIBRARY_PATH"
-            | "DYLD_INSERT_LIBRARIES"
-            | "DYLD_LIBRARY_PATH"
-            | "AGENTPACK_HOME"
-            | "GIT_SSH_COMMAND"
-            | "GH_TOKEN"
-            | "GITHUB_TOKEN"
-    )
+    matches!(upper.as_str(), "PATH" | "HOME" | "SHELL")
+        || ["LD_", "DYLD_", "AGENTPACK_", "GIT_"]
+            .iter()
+            .any(|prefix| upper.starts_with(prefix))
 }
 
-fn load_mcp_row(db: &mut Handle, id: &str) -> Result<Option<McpCredentialRow>, Failure> {
+pub(in crate::gateway) fn load_mcp_row(db: &mut Handle, id: &str) -> Result<Option<McpCredentialRow>, Failure> {
     let mut out = None;
     bound_rows(
         db,
@@ -259,7 +276,7 @@ fn load_mcp_row(db: &mut Handle, id: &str) -> Result<Option<McpCredentialRow>, F
     Ok(out)
 }
 
-fn load_mcp_approvals(db: &mut Handle, credential_id: &str) -> Result<Vec<String>, Failure> {
+pub(in crate::gateway) fn load_mcp_approvals(db: &mut Handle, credential_id: &str) -> Result<Vec<String>, Failure> {
     let mut out = Vec::new();
     bound_rows(
         db,
@@ -409,18 +426,13 @@ fn encode_mcp_storage(
     Ok((String::new(), state_json))
 }
 
-pub(in crate::gateway) fn serve_list_mcp_credentials(
-    g: &mut Gateway,
-    _request: &mut Request,
-    call: &Call,
-) -> Result<Reply, Failure> {
-    let account = super::require_enabled_account(g.db, call)?;
+fn account_rows(db: &mut Handle, account: &str) -> Result<Vec<McpCredentialRow>, Failure> {
     let mut rows = Vec::new();
     bound_rows(
-        g.db,
+        db,
         DB_PREPARE,
         b"SELECT id, match, kind, label, account, client, state, created_node, created_at FROM mcp_credentials WHERE account=? ORDER BY created_at, id",
-        &[&text_param(&account.email)],
+        &[&text_param(account)],
         9,
         |row| {
             rows.push(McpCredentialRow {
@@ -438,6 +450,44 @@ pub(in crate::gateway) fn serve_list_mcp_credentials(
         },
     )
     .map_err(|_| gateway::UNAVAILABLE)?;
+    Ok(rows)
+}
+
+pub(in crate::gateway) fn write_index(db: &mut Handle, home: &Path) -> Result<(), Failure> {
+    let mut credentials = Vec::new();
+    if let Some(account) = gateway::lifecycle::local_account(db)? {
+        bound_rows(db, DB_PREPARE,
+            b"SELECT id, match, kind, label FROM mcp_credentials WHERE account=? ORDER BY created_at, id",
+            &[&text_param(&account.email)], 4,
+            |row| {
+                credentials.push(json!({"id":db_string(row)?, "match":db_string(row)?, "kind":db_string(row)?, "label":db_string(row)?}));
+                Ok(())
+            },
+        ).map_err(|_| gateway::UNAVAILABLE)?;
+        for row in &mut credentials {
+            let id = row["id"].as_str().ok_or(gateway::UNAVAILABLE)?;
+            row["plugins"] = json!(load_mcp_approvals(db, id)?);
+        }
+    }
+    let path = home.join("mcp-credentials.json");
+    if credentials.is_empty() && path.symlink_metadata().is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
+        return Ok(());
+    }
+    let bytes = serde_json::to_vec_pretty(&json!({"credentials":credentials})).map_err(|_| gateway::UNAVAILABLE)?;
+    if gateway::lifecycle::regular(&path).map_err(|_| gateway::UNAVAILABLE)?
+       && std::fs::read(&path).is_ok_and(|previous| previous == bytes) {
+        return Ok(());
+    }
+    super::harnesses::atomic_write_private(&path, &bytes).map_err(|_| gateway::UNAVAILABLE)
+}
+
+pub(in crate::gateway) fn serve_list_mcp_credentials(
+    g: &mut Gateway,
+    _request: &mut Request,
+    call: &Call,
+) -> Result<Reply, Failure> {
+    let account = super::require_enabled_account(g.db, call)?;
+    let rows = account_rows(g.db, &account.email)?;
     let mut infos = Vec::with_capacity(rows.len());
     for r in &rows {
         infos.push(info_from_row(g.db, r)?);
@@ -555,6 +605,7 @@ pub(in crate::gateway) fn serve_create_mcp_credential(
         created_node: node,
         created_at,
     };
+    write_index(g.db, g.archive.home)?;
     let info = info_from_row(g.db, &row)?;
     Ok(gateway::json_response(format!(
         "{}\n",
@@ -598,6 +649,7 @@ pub(in crate::gateway) fn serve_delete_mcp_credential(
         )
         .map_err(|_| gateway::UNAVAILABLE)
     })?;
+    write_index(g.db, g.archive.home)?;
     if let Some((rec, _)) = revocation {
         spawn_mcp_revoke(rec, g.logs.hook.logs());
     }
@@ -784,6 +836,7 @@ pub(in crate::gateway) fn serve_mcp_approval(
         }
         .map_err(|_| gateway::UNAVAILABLE)
     })?;
+    write_index(g.db, g.archive.home)?;
     let info = info_from_row(g.db, &row)?;
     Ok(gateway::json_response(format!(
         "{}\n",
@@ -791,27 +844,24 @@ pub(in crate::gateway) fn serve_mcp_approval(
     )))
 }
 
-pub(in crate::gateway) fn serve_mcp_credential_secret(
+pub(in crate::gateway) struct Delivery {
+    pub status: String,
+    pub generation: i64,
+    expires_at: Option<String>,
+    pub headers: BTreeMap<String, Zeroizing<String>>,
+    pub env: BTreeMap<String, Zeroizing<String>>,
+}
+
+fn delivery(
     g: &mut Gateway,
-    _request: &mut Request,
-    call: &Call,
-) -> Result<Reply, Failure> {
-    let account = super::require_enabled_account(g.db, call)?;
-    let id = call.param("id")?;
-    let Some(row) = load_mcp_row(g.db, &id)? else {
-        return Err((404, "MCP credential not found"));
-    };
-    if row.account != account.email {
-        return Err((404, "MCP credential not found"));
-    }
-    let approvals = load_mcp_approvals(g.db, &id)?;
+    row: &McpCredentialRow,
+    codec: &mut Option<SecretsCodec>,
+) -> Result<Delivery, Failure> {
+    let approvals = load_mcp_approvals(g.db, &row.id)?;
     if approvals.iter().any(|m| m == AGENT_SHARED_MODULE) {
         return Err((403, "agent shared secrets are never returned via MCP"));
     }
-    let mut codec = g.credentials.codec().ok();
-    let connect_url = format!("{}/system#vault", g.origin);
-
-    let (status, generation, expires_at, headers_map, env_map) = if is_sealed_cell(&row.state_raw) {
+    let (status, generation, expires_at, headers, env) = if is_sealed_cell(&row.state_raw) {
         let cell: McpSealedCell =
             serde_json::from_str(&row.state_raw).map_err(|_| gateway::UNAVAILABLE)?;
         let mesh_key = load_mesh_secret_key(g.archive.home).map_err(|e| {
@@ -838,7 +888,13 @@ pub(in crate::gateway) fn serve_mcp_credential_secret(
                 .as_ref()
                 .map(|t| t.expiry.clone())
                 .filter(|s| !s.is_empty());
-            (deliv.status, deliv.generation, exp, deliv.headers, deliv.env)
+            (
+                deliv.status,
+                deliv.generation,
+                exp,
+                deliv.headers,
+                deliv.env,
+            )
         } else {
             let deliv = c
                 .static_mcp_delivery(
@@ -852,10 +908,16 @@ pub(in crate::gateway) fn serve_mcp_credential_secret(
                     gateway::UNAVAILABLE
                 })?
                 .ok_or(gateway::UNAVAILABLE)?;
-            (deliv.status, deliv.generation, None, deliv.headers, deliv.env)
+            (
+                deliv.status,
+                deliv.generation,
+                None,
+                deliv.headers,
+                deliv.env,
+            )
         }
     } else {
-        let (rec, _) = open_mcp_record(g.archive.home, &mut codec, &row).map_err(|e| {
+        let (rec, _) = open_mcp_record(g.archive.home, codec, row).map_err(|e| {
             g.logs.hook.fail_msg(&e);
             gateway::UNAVAILABLE
         })?;
@@ -892,6 +954,91 @@ pub(in crate::gateway) fn serve_mcp_credential_secret(
         }
         (rec.state.status, rec.state.generation, exp, headers, env)
     };
+
+    Ok(Delivery {
+        status,
+        generation,
+        expires_at,
+        headers,
+        env,
+    })
+}
+
+pub(in crate::gateway) fn code_delivery(
+    g: &mut Gateway,
+    account: &str,
+    id: &str,
+    command: bool,
+    rejected: Option<i64>,
+) -> Result<Delivery, Failure> {
+    let row = load_mcp_row(g.db, id)?.ok_or((404, "MCP credential not found"))?;
+    if row.account != account || (row.kind == "env") != command {
+        return Err((404, "MCP credential not found"));
+    }
+    if load_mcp_approvals(g.db, id)?
+        .iter()
+        .any(|module| module == AGENT_SHARED_MODULE)
+    {
+        return Err((403, "agent shared secrets are never returned via MCP"));
+    }
+    let mut codec = g.credentials.codec().ok();
+    let current = delivery(g, &row, &mut codec)?;
+    if row.kind != "oauth" || rejected.is_some_and(|generation| generation < current.generation) {
+        return Ok(current);
+    }
+    let expired = current
+        .expires_at
+        .as_deref()
+        .and_then(|time| DateTime::parse_from_rfc3339(time).ok())
+        .is_some_and(|time| time <= DateTime::<Utc>::from(SystemTime::now()));
+    if rejected.is_none() && !expired {
+        return Ok(current);
+    }
+    let local = gateway::mesh::node_id(g.db)?;
+    let roles = MainRoles::load(g.db, &local).map_err(|_| gateway::UNAVAILABLE)?;
+    if current.status == "needs_login"
+        || !roles.acting_main && (!roles.main_node.is_empty() || row.created_node != local)
+    {
+        // shortcut: re-use a newer replicated token here until WP11 exposes on-demand peer renewal.
+        return Err((502, "MCP token refresh unavailable on this machine"));
+    }
+    let lock = g.credentials.mcp.lock_for(id);
+    let _guard = lock.lock().unwrap();
+    refresh_one_mcp_credential(
+        g.db,
+        g.archive.home,
+        &mut codec,
+        &row,
+        current.generation,
+        true,
+    )
+    .map_err(|_| (502, "MCP token refresh failed"))?;
+    let row = load_mcp_row(g.db, id)?.ok_or((404, "MCP credential not found"))?;
+    delivery(g, &row, &mut codec)
+}
+
+pub(in crate::gateway) fn serve_mcp_credential_secret(
+    g: &mut Gateway,
+    _request: &mut Request,
+    call: &Call,
+) -> Result<Reply, Failure> {
+    let account = super::require_enabled_account(g.db, call)?;
+    let id = call.param("id")?;
+    let Some(row) = load_mcp_row(g.db, &id)? else {
+        return Err((404, "MCP credential not found"));
+    };
+    if row.account != account.email {
+        return Err((404, "MCP credential not found"));
+    }
+    let mut codec = g.credentials.codec().ok();
+    let Delivery {
+        status,
+        generation,
+        expires_at,
+        headers: headers_map,
+        env: env_map,
+    } = delivery(g, &row, &mut codec)?;
+    let connect_url = format!("{}/system#vault", g.origin);
 
     let headers_json_val: Value = if let Some(c) = codec.as_mut() {
         let raw = c
@@ -1421,6 +1568,7 @@ fn finish_mcp_oauth_login(
         match save {
             Ok(()) => {
                 execute(&mut db, DB_EXEC, &[b"COMMIT"])?;
+                write_index(&mut db, &home).map_err(|error| error.1)?;
                 Ok(id)
             }
             Err(e) => {
@@ -1698,9 +1846,92 @@ pub(in crate::gateway) fn serve_project_mcp_login(
     Ok(gateway::json_response("{\"ok\":true}\n".into()))
 }
 
-/// GET /api/sessions/{id}/agent-env (CLI-only, noETag)
-/// Returns env connections approved for agentpack:agents (owned by session's account)
-/// plus the session's Git identity env (and masked names list).
+fn secret_words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphabetic() && !c.is_numeric() && c != '_')
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+fn requested_secret(words: &[String], info: &McpCredentialInfo) -> usize {
+    let boundary = |n: usize| {
+        words.get(n).is_none_or(|word| {
+            matches!(word.as_str(), "for" | "to" | "from" | "without" | "please")
+        })
+    };
+    let mut label = secret_words(&info.label);
+    let n = label.len();
+    if n > 0 && n <= words.len() && boundary(n) {
+        let mut target = words[..n].to_vec();
+        label.sort_unstable();
+        target.sort_unstable();
+        if label == target {
+            return n;
+        }
+    }
+    usize::from(
+        boundary(1)
+            && info
+                .names
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(&words[0])),
+    )
+}
+
+pub(in crate::gateway) fn note_named_secrets(
+    g: &mut Gateway,
+    id: &str,
+    account: &str,
+    text: &str,
+) -> Result<(), Failure> {
+    use regex_lite::Regex;
+    use std::sync::LazyLock;
+    static REQUEST: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)^(?:(?:can|could|would|will)\s+you\s+)?(?:please[,\s]+)?use\s+(?:(?:my|the)\s+)?",
+        )
+        .unwrap()
+    });
+    static REFUSAL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(?:do\s+not|don['’]t|never)\s+(?:actually\s+)?use\b").unwrap()
+    });
+    let text = text.trim();
+    let Some(verb) = REQUEST.find(text) else {
+        return Ok(());
+    };
+    if REFUSAL.is_match(text) {
+        return Ok(());
+    }
+    let words = secret_words(text[verb.end()..].split('\n').next().unwrap_or_default());
+    if words.is_empty() {
+        return Ok(());
+    }
+    let mut selected = None;
+    let mut longest = 0;
+    for row in account_rows(g.db, account)?
+        .into_iter()
+        .filter(|row| row.kind == "env")
+    {
+        let n = requested_secret(&words, &info_from_row(g.db, &row)?);
+        if n > longest {
+            selected = Some(row.id);
+            longest = n;
+        } else if n == longest {
+            selected = None;
+        }
+    }
+    if let Some(connection) = selected {
+        g.credentials
+            .mcp
+            .chat_secrets
+            .entry(id.to_owned())
+            .or_default()
+            .insert(connection);
+    }
+    Ok(())
+}
+
+/// The session owner's agent approvals and masked chat grants for startup and commands.
 pub(in crate::gateway) fn serve_session_agent_env(
     g: &mut Gateway,
     _request: &mut Request,
@@ -1709,44 +1940,54 @@ pub(in crate::gateway) fn serve_session_agent_env(
     let session_id = call.param("id")?;
     let git_only = call.arg("git") == Some("1");
     let masks_only = call.arg("masks") == Some("1");
-    let mut session_user = String::new();
-    let mut found = false;
-    bound_rows(
-        g.db,
-        DB_PREPARE,
-        b"SELECT coalesce(nullif(json_extract(started_by,'$.user'),''), owner_email, '') FROM sessions WHERE id=?",
-        &[&text_param(&session_id)],
-        1,
-        |row| {
-            session_user = db_string(row)?;
-            found = true;
-            Ok(())
-        },
-    )
-    .map_err(|_| gateway::UNAVAILABLE)?;
-    if !found {
-        return Err((404, "session not found"));
+    let info = gateway::saved_sessions::lookup(g.db, &session_id, false, "")?
+        .ok_or((404, "session not found"))?;
+    let mut account = String::new();
+    let mut incarnation = String::new();
+    if let Some(owner) = info.started_by().filter(|o| {
+        info.transport != "shell" && info.writable_by_account(&o.user, &o.incarnation, true)
+    }) {
+        bound_rows(
+            g.db,
+            DB_PREPARE,
+            b"SELECT email, incarnation FROM users WHERE email=? AND disabled=0",
+            &[&text_param(&owner.user)],
+            2,
+            |row| {
+                account = db_string(row)?;
+                incarnation = db_string(row)?;
+                Ok(())
+            },
+        )
+        .map_err(|_| gateway::UNAVAILABLE)?;
     }
-    let account = if !session_user.is_empty() {
-        session_user
+    let named = if call.arg("masked") == Some("1")
+        && info.transport == "acp"
+        && info.writable_by_account(&account, &incarnation, true)
+    {
+        g.credentials.mcp.chat_secrets.get(&session_id)
     } else {
-        gateway::account(g.db, call)?.email
+        None
     };
+    let has_grants = named.is_some();
+    let ids = serde_json::to_string(&named).map_err(|_| gateway::UNAVAILABLE)?;
     let mut env: BTreeMap<String, String> = BTreeMap::new();
+    let mut credentials = Vec::new();
     let mut masked: BTreeSet<String> = BTreeSet::new();
     let mut codec = g.credentials.codec().ok();
 
-    if !git_only && !account.is_empty() {
+    if (!git_only || has_grants) && !account.is_empty() {
         let mut rows = Vec::new();
         bound_rows(
             g.db,
             DB_PREPARE,
             b"SELECT m.id, m.match, m.kind, m.label, m.account, m.client, m.state, m.created_node, m.created_at
               FROM mcp_credentials m
-              JOIN mcp_credential_approvals a ON a.credential_id = m.id
-              WHERE m.account=? AND m.kind='env' AND a.module='agentpack:agents'
+              WHERE m.account=? AND m.kind='env' AND
+                ((? AND EXISTS(SELECT 1 FROM mcp_credential_approvals a WHERE a.credential_id=m.id AND a.module='agentpack:agents'))
+                 OR m.id IN (SELECT value FROM json_each(?)))
               ORDER BY m.created_at, m.id",
-            &[&text_param(&account)],
+            &[&text_param(&account), &integer(i64::from(!git_only)), &text_param(&ids)],
             9,
             |row| {
                 rows.push(McpCredentialRow {
@@ -1768,41 +2009,44 @@ pub(in crate::gateway) fn serve_session_agent_env(
             let env_entries: BTreeMap<String, Zeroizing<String>> = if is_sealed_cell(&row.state_raw)
             {
                 let cell: McpSealedCell =
-                    serde_json::from_str(&row.state_raw).unwrap_or_default();
-                let Ok(mesh_key) = load_mesh_secret_key(g.archive.home) else {
-                    continue;
-                };
-                let Some(c) = codec.as_mut() else {
-                    continue;
-                };
+                    serde_json::from_str(&row.state_raw).map_err(|_| gateway::UNAVAILABLE)?;
+                let mesh_key =
+                    load_mesh_secret_key(g.archive.home).map_err(|_| gateway::UNAVAILABLE)?;
                 let rec = mcp_seal_record(&row.account, &row.id, cell.envelope.seal_revision);
-                match c.static_mcp_delivery(
-                    &rec,
-                    &mesh_key,
-                    &cell.envelope.sealed_payload,
-                    cell.generation,
-                ) {
-                    Ok(Some(d)) => d.env,
-                    _ => continue,
-                }
+                codec
+                    .as_mut()
+                    .ok_or(gateway::UNAVAILABLE)?
+                    .static_mcp_delivery(
+                        &rec,
+                        &mesh_key,
+                        &cell.envelope.sealed_payload,
+                        cell.generation,
+                    )
+                    .map_err(|_| gateway::UNAVAILABLE)?
+                    .ok_or(gateway::UNAVAILABLE)?
+                    .env
             } else {
-                match open_mcp_record(g.archive.home, &mut codec, row) {
-                    Ok((rec, _)) => rec
-                        .state
-                        .env
-                        .into_iter()
-                        .map(|(k, v)| (k, Zeroizing::new(v)))
-                        .collect(),
-                    Err(_) => continue,
-                }
+                let (record, _) = open_mcp_record(g.archive.home, &mut codec, row)
+                    .map_err(|_| gateway::UNAVAILABLE)?;
+                record
+                    .state
+                    .env
+                    .into_iter()
+                    .map(|(k, v)| (k, Zeroizing::new(v)))
+                    .collect()
             };
+            let mut used = false;
             for (k, v) in env_entries {
                 if valid_env_name(&k) && !reserved_agent_env(&k) {
+                    used = true;
                     masked.insert(k.clone());
                     if !masks_only {
                         env.insert(k, v.to_string());
                     }
                 }
+            }
+            if used {
+                credentials.push(row.id.clone());
             }
         }
     }
@@ -1822,11 +2066,16 @@ pub(in crate::gateway) fn serve_session_agent_env(
         }
     }
 
-    let masked_vec: Vec<String> = masked.into_iter().collect();
-    Ok(gateway::json_response(format!(
-        "{}\n",
-        json!({"env": env, "masked": masked_vec})
-    )))
+    let mut body = json!({"env": env, "masked": masked});
+    if !credentials.is_empty() {
+        body["credentials"] = json!(credentials);
+    }
+    let mut reply = gateway::json_response(format!("{body}\n"));
+    if git_only {
+        // A command worker discards responses from gateways that ignored its git-only filter.
+        reply = gateway::add(reply, "X-Agentpack-Agent-Env", "git");
+    }
+    Ok(reply)
 }
 
 pub(crate) fn spawn_mcp_credentials_loop(

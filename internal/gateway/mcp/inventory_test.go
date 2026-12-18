@@ -54,9 +54,15 @@ func checkToolLists(t *testing.T, m *Server) {
 		t.Fatal(err)
 	}
 	ctx := session.WithActor(t.Context(), session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "owner"})
+	type catalogTool struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		Declaration string `json:"declaration"`
+	}
 	type flavour struct {
 		Instructions string               `json:"instructions"`
 		List         *mcp.ListToolsResult `json:"list"`
+		Catalog      []catalogTool        `json:"catalog,omitempty"`
 	}
 	lists := map[string]flavour{}
 	for name, server := range map[string]*mcp.Server{"std": m.stdMCP, "code": m.codeMCP, "crew": m.crewMCP, "crew_code": m.crewCodeMCP} {
@@ -74,7 +80,28 @@ func checkToolLists(t *testing.T, m *Server) {
 		}
 		_ = session.Close()
 		list.Meta, list.ResultType = nil, "" // the client's own annotations, not on the wire
-		lists[name] = flavour{session.InitializeResult().Instructions, list}
+		entry := flavour{Instructions: session.InitializeResult().Instructions, List: list}
+		var cat *catalog
+		switch name {
+		case "code":
+			cat = m.codeCat
+		case "crew_code":
+			cat = newCatalog()
+			m.buildMCPServer(mcp.NewServer(&mcp.Implementation{Name: "agentpack", Version: "1"}, nil), cat, true, true)
+		}
+		if cat != nil {
+			for _, tool := range codeTools(cat) {
+				if codeExcluded[tool.name] {
+					continue
+				}
+				ts, truncated := schemaToTS(tool.name, tool.description, tool.input, tool.output)
+				if truncated {
+					ts += codeTypeCut
+				}
+				entry.Catalog = append(entry.Catalog, catalogTool{tool.name, tool.description, ts})
+			}
+		}
+		lists[name] = entry
 	}
 	got, err := json.MarshalIndent(lists, "", " ")
 	if err != nil {

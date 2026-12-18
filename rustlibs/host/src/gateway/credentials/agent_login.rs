@@ -418,7 +418,7 @@ fn replay_loopback_callback(target: &str) -> Result<(), String> {
 #[derive(Default)]
 pub(crate) struct AgentAccountsState {
     cached_at: Option<Instant>,
-    cached: Vec<AgentAccountRow>,
+    pub(crate) cached: Arc<Mutex<Vec<AgentAccountRow>>>,
     attempts: BTreeMap<String, Arc<LoginAttempt>>,
     pub(crate) refresh_failed: Arc<Mutex<BTreeMap<SignInRevision, DateTime<Utc>>>>,
 }
@@ -426,6 +426,7 @@ pub(crate) struct AgentAccountsState {
 impl AgentAccountsState {
     pub(crate) fn forget(&mut self) {
         self.cached_at = None;
+        self.cached.lock().unwrap().clear();
     }
 
     fn read(
@@ -440,7 +441,7 @@ impl AgentAccountsState {
         if !fresh {
             if let Some(at) = self.cached_at {
                 if !probe || at.elapsed() < AGENT_ACCOUNTS_TTL {
-                    return self.cached.clone();
+                    return self.cached.lock().unwrap().clone();
                 }
             }
         }
@@ -471,7 +472,7 @@ impl AgentAccountsState {
         }
         if probe {
             self.cached_at = Some(Instant::now());
-            self.cached = rows.clone();
+            *self.cached.lock().unwrap() = rows.clone();
         }
         rows
     }

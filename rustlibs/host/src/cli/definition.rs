@@ -4,7 +4,7 @@ mod environment;
 mod extra;
 pub(crate) mod github;
 pub(crate) mod lock;
-mod mcp;
+pub(crate) mod mcp;
 pub(crate) mod mode;
 mod package;
 mod preflight;
@@ -46,6 +46,8 @@ pub(super) fn owns(path: &str) -> bool {
             | "preflight"
             | "probe"
             | "pack"
+            | "pack fold"
+            | "pack eject"
             | "eject"
             | "mcp add"
             | "mcp remove"
@@ -61,9 +63,15 @@ pub(super) fn run(inv: &Invocation) -> Result<(), Failure> {
     if inv.command.path == "init" {
         return init(inv);
     }
-    if inv.command.path == "pack" {
+    if matches!(inv.command.path, "pack" | "pack fold" | "pack eject") {
         no_args(&inv.args()?, 2)?;
-        crate::gateway::projects::pack::print_status(&home()?, &selected_workspace(inv)?, inv.global("quiet") == "true")?;
+        let action = inv.command.path.strip_prefix("pack ").unwrap_or_default();
+        crate::gateway::projects::pack::print_status(
+            &home()?,
+            &selected_workspace(inv)?,
+            action,
+            inv.global("quiet") == "true",
+        )?;
         return Ok(());
     }
     let mut roots = Roots::resolve(inv)?;
@@ -90,8 +98,10 @@ pub(super) fn run(inv: &Invocation) -> Result<(), Failure> {
     ) || super::ancestor("mode", action)
         && !matches!(action, "mode show" | "mode list");
     let home = home()?;
-    let first_install = if action == "add" && args.len() == 1
-        && inv.global("definition-root").is_empty() && inv.global("env").is_empty()
+    let first_install = if action == "add"
+        && args.len() == 1
+        && inv.global("definition-root").is_empty()
+        && inv.global("env").is_empty()
         && roots.definition == roots.workspace
     {
         crate::gateway::projects::pack::InitialInstall::begin(&home, &roots.workspace)?
@@ -109,7 +119,7 @@ pub(super) fn run(inv: &Invocation) -> Result<(), Failure> {
             return Err(Failure::command(
                 2,
                 format!("{action} requires exactly one package spec"),
-            ))
+            ));
         }
         "list" | "lock" | "sync" => no_args(&args, 2)?,
         _ => {}
@@ -148,6 +158,125 @@ pub(super) fn run(inv: &Invocation) -> Result<(), Failure> {
     }?;
     if let Some(install) = first_install {
         install.publish()?;
+    }
+    Ok(())
+}
+
+/// Applies a single dependency change under the caller's definition lock.
+pub(crate) fn edit_dependency(
+    home: &Path,
+    workspace: &Path,
+    definition: &Path,
+    action: &str,
+    spec: &str,
+) -> Result<(), (u16, &'static str)> {
+    const FAILED: (u16, &str) = (500, "gateway operation failed");
+    let command = super::catalog::COMMANDS
+        .iter()
+        .find(|c| c.path == action)
+        .ok_or(FAILED)?;
+    let arguments = ["--quiet".into(), action.into(), "--".into(), spec.into()];
+    let inv = super::parse::parse(command, &arguments).map_err(|_| FAILED)?;
+    let roots = Roots {
+        definition: definition.to_owned(),
+        workspace: workspace.to_owned(),
+    };
+    let mut pm = libraries::load_pinned("pm")
+        .and_then(|lib| lib.allocate())
+        .map_err(|_| FAILED)?;
+    let manifest = read(&definition.join(MANIFEST)).map_err(|_| FAILED)?;
+    let project = manifest
+        .as_deref()
+        .map(|text| decode_manifest(&mut pm, text, base(definition)))
+        .transpose()
+        .map_err(|_| FAILED)?;
+    if action == "remove"
+        && !project
+            .as_ref()
+            .is_some_and(|p| p["dependencies"].get(spec).is_some())
+    {
+        return Err((400, "package is not a direct dependency of this project"));
+    }
+    let previous = lock::load(&mut pm, definition).map_err(|_| FAILED)?;
+    package::run(
+        &inv,
+        &[spec],
+        &mut pm,
+        home,
+        &roots,
+        manifest,
+        project,
+        previous,
+        false,
+    )
+    .map_err(|_| FAILED)
+}
+
+/// Build an artifact move's pinned definition without resolving any unrelated dependency.
+#[cfg(unix)]
+pub(crate) fn artifact_definition(
+    pm: &mut Handle,
+    home: &Path,
+    workspace: &Path,
+    original: [Option<&[u8]>; 2],
+    spec: &str,
+    returning: bool,
+) -> Result<[Vec<u8>; 2], String> {
+    let (module, commit) = spec.split_once('@').ok_or("invalid artifact package pin")?;
+    let pin = package::library_pin(pm, home, spec, false)?;
+    let text = original[0]
+        .map(std::str::from_utf8)
+        .transpose().map_err(|_| "invalid project manifest")?
+        .map_or_else(|| stub(base(workspace), "0.0.1"), str::to_owned);
+    let mut lock = match original[1] {
+        Some(bytes) => lock::load_text(pm, &workspace.join(LOCK), std::str::from_utf8(bytes).map_err(|_| "invalid project lockfile")?)
+            .map_err(|error| error.message)?,
+        None => lock::empty(base(workspace), "0.0.1"),
+    };
+    let parsed = document::decode_toml(&text)?;
+    let dependency = parsed["dependencies"].get(module);
+    let manifest = if returning {
+        if !dependency.is_some_and(|entry| entry["commit"] == commit) || !lock.packages.contains(&pin) {
+            return Err("the active Library package pin changed".into());
+        }
+        lock.packages.retain(|entry| entry.module != module);
+        document::remove(&text, &["dependencies", module])?.ok_or("the Library package is missing")?
+    } else {
+        if dependency.is_some() || lock.packages.iter().any(|entry| entry.module == module) {
+            return Err("the Library package is already installed".into());
+        }
+        lock.packages.push(pin);
+        document::set(&text, &["dependencies"], module, &format!("{{ commit = {} }}", quoted(commit)), false)?
+    };
+    Ok([manifest.into_bytes(), lock.encode().into_bytes()])
+}
+
+/// Checks the pinned trees before a Library restore changes the working definition.
+pub(crate) fn verify_restore(
+    home: &Path,
+    root: &Path,
+    manifest: &str,
+    lock: &str,
+) -> Result<(), (u16, &'static str)> {
+    const INVALID: (u16, &str) = (400, "invalid agentpack revision snapshot");
+    let mut pm = libraries::load_pinned("pm")
+        .and_then(|lib| lib.allocate())
+        .map_err(|_| (503, "package manager unavailable"))?;
+    decode_manifest(&mut pm, manifest, base(root)).map_err(|_| INVALID)?;
+    let lock = lock::load_text(&mut pm, &root.join(LOCK), lock).map_err(|_| INVALID)?;
+    for pin in &lock.packages {
+        if !package::valid_cache_key(&pin.cache_key)
+            || !home
+                .join("cache")
+                .join(&pin.cache_key)
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_dir())
+        {
+            return Err((400, "a pinned package is unavailable in the local cache"));
+        }
+        if !package::cache_mismatch(&mut pm, home, pin).is_ok_and(|mismatch| mismatch.is_none()) {
+            return Err((400, "a pinned package failed content verification"));
+        }
     }
     Ok(())
 }
@@ -248,6 +377,11 @@ impl Roots {
                     if bound.is_some() {
                         break;
                     }
+                }
+            }
+            if bound.is_none() {
+                if let Some(checkout) = checkout.filter(|_| found.is_none()) {
+                    bound = crate::gateway::projects::pack::discover_folded(&home, checkout)?;
                 }
             }
             if let Some(bound) = bound {
@@ -423,7 +557,11 @@ fn atomic(path: &Path, contents: &str) -> Result<(), String> {
     write().map_err(|error| format!("write {}: {}", path.display(), io_detail(&error)))
 }
 
-fn decode_manifest(pm: &mut Handle, text: &str, directory: &str) -> Result<Value, String> {
+pub(crate) fn decode_manifest(
+    pm: &mut Handle,
+    text: &str,
+    directory: &str,
+) -> Result<Value, String> {
     let (status, [data]) = pm.invoke(
         OP_PM_DECODE_PROJECT_MANIFEST,
         &[text.as_bytes(), directory.as_bytes()],
@@ -449,7 +587,16 @@ fn quoted(value: &str) -> String {
 }
 
 fn stub(name: &str, version: &str) -> String {
-    format!("# Agentpack project manifest — direct dependencies only. Run \x60agentpack lock\x60 to refresh pack.lock.\n\nname = {}\nversion = {}\n\n[dependencies]\n# \"github.com/owner/repo/path\" = {{}}\n", quoted(name), quoted(version))
+    format!(
+        "# Agentpack project manifest — direct dependencies only. Run \x60agentpack lock\x60 to refresh pack.lock.\n\nname = {}\nversion = {}\n\n[dependencies]\n# \"github.com/owner/repo/path\" = {{}}\n",
+        quoted(name),
+        quoted(version)
+    )
+}
+
+pub(crate) fn write_empty_definition(root: &Path, name: &str) -> Result<(), String> {
+    atomic(&root.join(MANIFEST), &stub(name, "0.0.1"))?;
+    lock::empty(name, "0.0.1").save(root)
 }
 
 fn init(inv: &Invocation) -> Result<(), Failure> {

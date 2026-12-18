@@ -51,6 +51,14 @@ func TestRustCrewArchiveGoParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	copyParityFile(t, filepath.Join(goHome, "state.db"), filepath.Join(rustHome, "state.db"), 0600)
+	// Hold the Rust dispatcher at its catch-up gate, like the Go route-only fixture.
+	paused := openCrewThreadStore(t, rustHome)
+	if _, err := paused.DB.Exec("INSERT INTO registry_peers(node_id,mesh) VALUES('offline-archive-fixture',1)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := paused.Close(); err != nil {
+		t.Fatal(err)
+	}
 	binary := installBrowserParity(t, root, host, library)
 	record, _, _ := startManagedRust(t, binary, rustHome)
 	goStore, rustStore, receiver := openCrewThreadStore(t, goHome), openCrewThreadStore(t, rustHome), openCrewThreadStore(t, receiverHome)
@@ -145,19 +153,16 @@ func TestRustCrewArchiveGoParity(t *testing.T) {
 	}
 	unchanged := func() {
 		t.Helper()
-		if now, err := rustStore.DBVersion(ctx); err != nil || now != cursor {
-			t.Fatalf("no-op or rejected request captured changes after %d: %d (%v)", cursor, now, err)
+		if changes, _, _ := crewBatch(t, rustStore, cursor); len(changes) != 0 {
+			t.Fatalf("no-op or rejected request captured changes after %d: %+v", cursor, changes)
 		}
 	}
 	replay := func(id string, tables ...string) {
 		t.Helper()
-		changes, next, err := rustStore.Replicator().Changes(ctx, cursor, nil, 1<<20)
-		if err != nil || next != cursor+1 {
-			t.Fatalf("expected a single batch after %d, got %d: %v", cursor, next, err)
-		}
+		changes, batch, next := crewBatch(t, rustStore, cursor)
 		seen := map[string]bool{}
 		for _, c := range changes {
-			if c.DBVersion != next || c.Node != archiveFixtureNode {
+			if c.DBVersion != batch || c.Node != archiveFixtureNode {
 				t.Fatalf("unexpected capture version or owner: %+v", c)
 			}
 			seen[c.Table] = true
@@ -268,7 +273,7 @@ func TestRustCrewArchiveGoParity(t *testing.T) {
 		want := "/conversation/crew-attempts/" + network.CrewAttemptID(thread+"-working", 1)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != http.MethodDelete || r.URL.Path != want || r.Header.Get("Authorization") != "Bearer "+secret || r.Header.Get("Cookie") != "" {
-				t.Errorf("unexpected request to guarded worker for %s", thread)
+				t.Errorf("unexpected request to guarded worker for %s: %s %s auth=%q cookie=%q", thread, r.Method, r.URL.Path, r.Header.Get("Authorization"), r.Header.Get("Cookie"))
 				http.Error(w, "unexpected worker request", 500)
 				return
 			}

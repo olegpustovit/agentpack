@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/olegpustovit/agentpack/internal/cache"
 	"github.com/olegpustovit/agentpack/internal/environment"
@@ -35,8 +37,9 @@ var parityHomeDirs = []string{
 	"AGENTPACK_CONTINUITY_HOME", "AGENTPACK_TEST_HOME",
 	"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
 	"CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CURSOR_HOME", "CURSOR_CONFIG_DIR", "CURSOR_DATA_DIR",
-	"GROK_HOME", "OPENCODE_CONFIG_DIR", "OPENCODE_STATE_DIR", "OPENCODE_DATA_DIR", "PI_CODING_AGENT_DIR",
-	"PI_CONFIG_DIR", "OMP_HOME", "OMP_CONFIG_DIR", "GEMINI_CLI_HOME", "AGY_HOME", "ANTIGRAVITY_HOME", "GH_CONFIG_DIR",
+	"GROK_HOME", "OPENCODE_CONFIG_DIR", "OPENCODE_DATA_DIR", "OPENCODE_HOME", "OPENCODE_STATE_DIR",
+	"PI_CODING_AGENT_DIR", "PI_CONFIG_DIR", "OMP_HOME", "OMP_CONFIG_DIR",
+	"AGY_HOME", "ANTIGRAVITY_HOME", "GEMINI_CLI_HOME", "GEMINI_HOME", "GH_CONFIG_DIR",
 }
 
 func isolateParityHomes(t *testing.T, root string) func(*testing.T) {
@@ -187,7 +190,14 @@ func TestRustCLIGoParity(t *testing.T) {
 			matrix = append(matrix, []string{"completion", shell}, []string{"completion", shell, "--no-descriptions"})
 		}
 		for _, args := range matrix {
-			compare(t, args, run(t, rust, args), run(t, goHost, args))
+			name := strings.Join(args, " ")
+			if name == "" {
+				name = "bare"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				compare(t, args, run(t, rust, args), run(t, goHost, args))
+			})
 		}
 	})
 	t.Run("pack_status", func(t *testing.T) {
@@ -212,7 +222,7 @@ func TestRustCLIGoParity(t *testing.T) {
 		git("init", "-q")
 		git("remote", "add", "origin", "https://github.com/fixture/pack.git")
 		args := []string{"--workspace", checkout, "pack"}
-		check := func(location string) {
+		check := func(t *testing.T, location string) {
 			t.Helper()
 			want, got := run(t, goHost, args), run(t, rust, args)
 			if want.code != 0 || !strings.Contains(want.stdout, "Location: "+location+"\n") {
@@ -220,12 +230,12 @@ func TestRustCLIGoParity(t *testing.T) {
 			}
 			compare(t, args, got, want)
 		}
-		check("none (none)")
+		t.Run("no_pack", func(t *testing.T) { check(t, "none (none)") })
 		manifest := filepath.Join(checkout, "agentpack.toml")
 		if err := os.WriteFile(manifest, []byte("name = 'fixture'\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		check("repo (ejected)")
+		t.Run("repo", func(t *testing.T) { check(t, "repo (ejected)") })
 		if err := os.Remove(manifest); err != nil {
 			t.Fatal(err)
 		}
@@ -238,7 +248,33 @@ func TestRustCLIGoParity(t *testing.T) {
 		if err := store.PutProjectPack(t.Context(), state.ProjectPack{Key: key, Location: "agentpack", Name: "fixture", AgentpackID: registry.KeyedProjectID(key)}); err != nil {
 			t.Fatal(err)
 		}
-		check("agentpack (folded)")
+		t.Run("folded", func(t *testing.T) { check(t, "agentpack (folded)") })
+		if os.Getenv("AGENTPACK_RUST_PM") != "" {
+			write := func(name, data string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(checkout, name), []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("agentpack.toml", "name = 'fixture'\nversion = '0.0.1'\n")
+			write("pack.lock", "lockfile_version = 2\n[meta]\nname = 'fixture'\nversion = '0.0.1'\n")
+			lib, err := registry.New(os.Getenv("AGENTPACK_HOME"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = lib.Close() })
+			input, err := registry.ProjectCapture(checkout, checkout, "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			input.ID = registry.KeyedProjectID(key)
+			if _, _, err := lib.Capture(input); err != nil {
+				t.Fatal(err)
+			}
+			t.Run("matches_library_head", func(t *testing.T) { check(t, "agentpack (folded)") })
+			write("agentpack.toml", "name = 'edited'\nversion = '0.0.1'\n")
+			t.Run("checkout_conflict", func(t *testing.T) { check(t, "agentpack (conflict)") })
+		}
 	})
 	t.Run("first_git_install", func(t *testing.T) {
 		if os.Getenv("AGENTPACK_RUST_DB") == "" {
@@ -255,13 +291,15 @@ func TestRustCLIGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		const key = "github.com/fixture/fold"
-		for _, args := range [][]string{{"init", "-q"}, {"remote", "add", "origin", "https://" + key + ".git"}} {
+		git := func(directory string, args ...string) {
+			t.Helper()
 			cmd := exec.CommandContext(t.Context(), "git", args...)
-			cmd.Dir = checkout
+			cmd.Dir = directory
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("git %v: %v %s", args, err, out)
 			}
 		}
+		git(checkout, "init", "-q")
 		for _, host := range []struct{ exe, name string }{{goHost, "fold-go-home"}, {rust, "fold-rust-home"}} {
 			setParityAgentpackHome(t, root, host.name)
 			home := os.Getenv("AGENTPACK_HOME")
@@ -272,6 +310,10 @@ func TestRustCLIGoParity(t *testing.T) {
 				if _, err := os.Lstat(filepath.Join(checkout, name)); !errors.Is(err, os.ErrNotExist) {
 					t.Fatalf("first install put %s in the checkout: %v", name, err)
 				}
+			}
+			git(checkout, "remote", "add", "origin", "https://"+key+".git")
+			if got := run(t, host.exe, []string{"--workspace", checkout, "pack"}); got.code != 0 || !strings.Contains(got.stdout, "Key: "+key+"\nLocation: agentpack (folded)") {
+				t.Fatalf("%s could not promote the local pack: %+v", host.name, got)
 			}
 			store, err := registry.New(home)
 			if err != nil {
@@ -295,9 +337,98 @@ func TestRustCLIGoParity(t *testing.T) {
 			if err != nil || !strings.HasPrefix(string(stamp), revs[0].ID+" ") {
 				t.Fatalf("missing folded pack stamp: %v", err)
 			}
-			if result := run(t, host.exe, []string{"--workspace", checkout, "--quiet", "list"}); result.code != 0 {
-				t.Fatalf("%s could not reopen its folded definition: %+v", host.name, result)
+			fresh := filepath.Join(root, host.name+"-fresh")
+			if err := os.MkdirAll(filepath.Join(fresh, "subfolder"), 0700); err != nil {
+				t.Fatal(err)
 			}
+			git(fresh, "init", "-q")
+			git(fresh, "remote", "add", "origin", "https://"+key+".git")
+			if result := run(t, host.exe, []string{"--workspace", filepath.Join(fresh, "subfolder"), "--quiet", "list"}); result.code != 0 {
+				t.Fatalf("%s could not reopen its folded definition from a fresh checkout: %+v", host.name, result)
+			}
+			git(checkout, "remote", "remove", "origin")
+		}
+	})
+	t.Run("pack_moves", func(t *testing.T) {
+		if os.Getenv("AGENTPACK_RUST_DB") == "" {
+			t.Skip("requires pinned DB")
+		}
+		t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+		t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+		for _, host := range []struct{ exe, name string }{{goHost, "move-go"}, {rust, "move-rust"}} {
+			t.Run(host.name, func(t *testing.T) {
+				setParityAgentpackHome(t, root, host.name+"-home")
+				checkout := filepath.Join(root, host.name)
+				if err := os.Mkdir(checkout, 0700); err != nil {
+					t.Fatal(err)
+				}
+				git := func(args ...string) string {
+					t.Helper()
+					cmd := exec.CommandContext(t.Context(), "git", args...)
+					cmd.Dir = checkout
+					out, err := cmd.CombinedOutput()
+					if err != nil {
+						t.Fatalf("git %v: %v %s", args, err, out)
+					}
+					return string(out)
+				}
+				git("init", "-q")
+				git("remote", "add", "origin", "https://github.com/fixture/moves.git")
+				const definition = "name = 'fixture'\nversion = '0.0.1'\n"
+				const pins = "lockfile_version = 2\n[meta]\nname = 'fixture'\nversion = '0.0.1'\n"
+				for name, text := range map[string]string{"agentpack.toml": definition, "pack.lock": pins} {
+					if err := os.WriteFile(filepath.Join(checkout, name), []byte(text), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				git("add", "--", "agentpack.toml", "pack.lock")
+				git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Author project pack")
+				move := func(action, location string) {
+					t.Helper()
+					result := run(t, host.exe, []string{"--workspace", checkout, "pack", action})
+					if result.code != 0 || !strings.Contains(result.stdout, "Location: "+location+"\n") {
+						t.Fatalf("%s: %+v", action, result)
+					}
+				}
+				if host.exe == rust {
+					store, err := registry.New(os.Getenv("AGENTPACK_HOME"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := store.BeginPackFold(registry.PackFold{Key: "github.com/fixture/moves", Directory: checkout}, registry.Revision{}); err != nil {
+						t.Fatal(err)
+					}
+					if err := store.Close(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				move("fold", "agentpack (folded)")
+				if got := git("diff", "--cached", "--name-status", "--", "agentpack.toml", "pack.lock"); got != "D\tagentpack.toml\nD\tpack.lock\n" {
+					t.Fatalf("fold must stage both removals: %q", got)
+				}
+				move("eject", "repo (ejected)")
+				for _, name := range []string{"agentpack.toml", "pack.lock"} {
+					if _, err := os.ReadFile(filepath.Join(checkout, name)); err != nil {
+						t.Fatal(err)
+					}
+					if git("show", ":"+name) == "" {
+						t.Fatalf("%s not staged", name)
+					}
+				}
+				store, err := registry.New(os.Getenv("AGENTPACK_HOME"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = store.Close() })
+				folds, err := store.PendingPackFolds()
+				if err != nil || len(folds) != 0 {
+					t.Fatalf("fold journal remains: %+v, %v", folds, err)
+				}
+				ejects, err := store.PendingPackEjects()
+				if err != nil || len(ejects) != 0 {
+					t.Fatalf("eject journal remains: %+v, %v", ejects, err)
+				}
+			})
 		}
 	})
 	t.Run("preflight_inputs", func(t *testing.T) {
@@ -436,11 +567,39 @@ func TestRustCLIGoParity(t *testing.T) {
 		if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 			return
 		}
-		// Gateway startup publishes the MCP credential index asynchronously, changing staging inputs.
-		t.Setenv("AGENTPACK_SESSION_WORKER", "1")
+		t.Setenv("AGENTPACK_SESSION_WORKER", "")
+		t.Setenv("AGENTPACK_TEST_ALLOW_DETACHED_GATEWAY", "")
+		socketDir, err := os.MkdirTemp("", "ap-cli-ts-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
+		socket := filepath.Join(socketDir, "spy.sock")
+		listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("TS_SOCKET", socket)
+		networkDir := filepath.Join(os.Getenv("AGENTPACK_HOME"), "network")
+		t.Cleanup(func() {
+			defer listener.Close()
+			if err := listener.SetDeadline(time.Now().Add(10 * time.Millisecond)); err != nil {
+				t.Error(err)
+			} else if conn, err := listener.Accept(); err == nil {
+				_ = conn.Close()
+				t.Error("CLI fixture connected to Tailscale LocalAPI")
+			} else if !errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Errorf("check LocalAPI listener: %v", err)
+			}
+			for _, name := range []string{"gateway.log", "node.json", "workers.log", "sessions"} {
+				if _, err := os.Lstat(filepath.Join(networkDir, name)); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("CLI fixture started a gateway or worker (%s): %v", name, err)
+				}
+			}
+		})
 		args = append(slices.Clone(roots), "claude")
-		if result := run(t, goHost, args); result.code != 1 {
-			t.Fatalf("Go launch did not return the fake CLI exit: %+v", result)
+		if actual := run(t, goHost, args); actual.code != 1 {
+			t.Fatalf("Go launch did not return the fake Claude exit: %+v", actual)
 		}
 		if err := os.Remove(marker); err != nil {
 			t.Fatalf("Go launch did not publish the targeted fixture: %v", err)

@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -188,6 +190,21 @@ func TestNameFromTailnetNamesOnlyUnnamedPeers(t *testing.T) {
 	NameFromTailnet(nodes, status)
 	if nodes["nA"].Name != "gigacomp" || nodes["nB"].Name != "kept" || nodes["nC"].Name != "nC" {
 		t.Fatalf("names = %v", nodes)
+	}
+}
+
+func TestIsolatedLocalAPISkipsAppDiscovery(t *testing.T) {
+	home := os.Getenv("AGENTPACK_TEST_HOME")
+	socket := filepath.Join(home, "no-tailscale.sock")
+	if home == "" || os.Getenv("TS_SOCKET") != socket || os.Getenv("AGENTPACK_ACTIVE_PROBES") != "0" {
+		t.Fatal("test network isolation is missing")
+	}
+	if _, err := os.Lstat(socket); !os.IsNotExist(err) {
+		t.Fatalf("test LocalAPI path must be absent: %v", err)
+	}
+	client := LocalAPI()
+	if client.Socket != socket || !client.UseSocketOnly || !client.OmitAuth {
+		t.Fatal("isolated LocalAPI can discover the macOS app port or token")
 	}
 }
 

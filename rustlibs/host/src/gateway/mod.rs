@@ -4,23 +4,20 @@ mod diagnostics;
 mod events;
 mod http;
 mod mcp;
-pub(crate) mod projects;
-pub(crate) mod presence;
-pub(crate) mod replication;
 pub(crate) mod mesh;
+pub(crate) mod presence;
+pub(crate) mod projects;
+pub(crate) mod replication;
 mod routes;
 use http::{Call, Caller, Request};
 #[cfg(target_os = "linux")]
 mod claude_launch;
 mod conversation;
 mod crew_threads;
-// The dispatcher must supply a live attempt before the Crew MCP route can use this guard.
-#[cfg(all(test, target_os = "linux"))]
 mod crew_tool_auth;
 pub(crate) mod entrypoint;
 pub(crate) mod lifecycle;
 mod saved_sessions;
-mod sessions;
 #[cfg(target_os = "linux")]
 pub(crate) mod service;
 #[cfg(target_os = "macos")]
@@ -30,10 +27,14 @@ pub(crate) mod service;
 #[path = "scheduler.rs"]
 pub(crate) mod service;
 mod service_process;
+mod sessions;
 #[path = "../worker/mod.rs"]
 pub(crate) mod worker;
 mod worker_conversation;
 mod worktrees;
+mod usage;
+mod push;
+mod update;
 
 use crate::state::{
     accounts, bound_rows, current_schema, db_string, execute, integer, take, take_integer,
@@ -126,6 +127,12 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         mesh::bind_initial(&mut db)?;
     }
     let logs = diagnostics::Logs::open(&home)?;
+    if let Err((_, message)) = credentials::mcp::write_index(&mut db, &home) {
+        let runtime = logs.hook.logs();
+        let mut event = crate::state::obs::Event::new(&runtime.node, "gateway", "gateway", "mcp_index", "");
+        event.fail(message);
+        runtime.record(event);
+    }
     let build = ui::Build::installed()?;
     let _omp_overlay = projects::Overlay::start(&home, &logs.hook.logs)?;
     let server = Arc::new(Server::http(address).map_err(|error| error.to_string())?);
@@ -161,6 +168,13 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         worker_slots: worker_conversation::DispatchSlots::default(),
         sessions: sessions::Sessions::default(),
         events: hub,
+        wakes: Default::default(),
+        crew_relay: Default::default(),
+        turns: Default::default(),
+        updates: Default::default(),
+        usage_limits: Default::default(),
+        limits_clients: Default::default(),
+        push_tests: Default::default(),
         #[cfg(target_os = "linux")]
         launches: claude_launch::Launches::default(),
     };
@@ -168,8 +182,15 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
     gateway.launches.attach_events(gateway.events.clone());
     let _ = gateway.sessions.events.set(gateway.events.clone());
     if let Some(lc) = lifecycle.as_ref() {
-        sessions::reaper::spawn(home.clone(), gateway.sessions.clone(), gateway.logs.hook.logs(), lc.stop_signal());
+        sessions::reaper::spawn(
+            home.clone(),
+            gateway.sessions.clone(),
+            gateway.logs.hook.logs(),
+            lc.stop_signal(),
+        );
         let stop = lc.stop_signal();
+        push::spawn(home.clone(), gateway.logs.hook.logs(), stop.clone());
+        usage::after_turns(home.clone(), gateway.usage_limits.clone(), stop.clone(), gateway.logs.hook.logs());
         credentials::agent_sync::spawn_agent_credentials_loop(
             home.clone(),
             Arc::clone(&stop),
@@ -181,8 +202,30 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
             Arc::clone(&stop),
             gateway.logs.hook.logs(),
         );
-        crew_threads::spawn_wakes(home.clone(), stop, gateway.logs.hook.logs());
+        gateway.turns = crew_threads::spawn_turns(
+            home.clone(),
+            Arc::clone(&stop),
+            gateway.logs.hook.logs(),
+            gateway.sessions.clone(),
+            Arc::clone(&gateway.credentials.agents.cached),
+            gateway.replication.caught_up(),
+        );
+        gateway.crew_relay = crew_threads::spawn_relay(
+            home.clone(),
+            Arc::clone(&stop),
+            gateway.logs.hook.logs(),
+            gateway.turns.clone(),
+        );
+        gateway.wakes = crew_threads::spawn_wakes(
+            home.clone(),
+            stop,
+            gateway.logs.hook.logs(),
+            gateway.crew_relay.clone(),
+            gateway.turns.clone(),
+            gateway.replication.caught_up(),
+        );
     }
+    mcp::tasks::spawn(&mut gateway);
     let stopping = || {
         lifecycle
             .as_ref()
@@ -227,6 +270,14 @@ struct Gateway<'a> {
     worker_slots: worker_conversation::DispatchSlots,
     sessions: sessions::Sessions,
     events: events::Hub,
+    wakes: crew_threads::WakeSignal,
+    crew_relay: crew_threads::WakeSignal,
+    // Wakes the Crew turn dispatcher after a write that may queue or cancel a turn.
+    turns: crew_threads::Dispatcher,
+    updates: update::Updates,
+    usage_limits: usage::Control,
+    limits_clients: Arc<std::sync::atomic::AtomicUsize>,
+    push_tests: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(target_os = "linux")]
     launches: claude_launch::Launches,
 }
@@ -274,7 +325,10 @@ fn logout(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, 
 
 fn sessions(g: &mut Gateway, _: &mut Request, call: &Call) -> Result<Reply, Failure> {
     let sessions = g.sessions.clone();
-    saved_sessions::read(g.db, call, call.params.get("id"), &call.query, &|id| sessions.resume_pending(id)).map(json_response)
+    saved_sessions::read(g.db, call, call.params.get("id"), &call.query, &|id| {
+        sessions.resume_pending(id)
+    })
+    .map(json_response)
 }
 
 fn conversation_page(g: &mut Gateway, request: Request, call: &Call) {
@@ -452,7 +506,10 @@ fn read_input<T: serde::de::DeserializeOwned>(request: &mut Request) -> Result<T
 }
 
 // network.ReadJSONLimit, for a route whose body may be larger than 1 MiB.
-fn read_input_limit<T: serde::de::DeserializeOwned>(request: &mut Request, limit: u64) -> Result<T, Failure> {
+fn read_input_limit<T: serde::de::DeserializeOwned>(
+    request: &mut Request,
+    limit: u64,
+) -> Result<T, Failure> {
     let error = (400, "invalid request");
     let mut bytes = Vec::new();
     request

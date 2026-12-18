@@ -1,4 +1,7 @@
-use super::{command::probe, *};
+use super::{
+    command::{Probe, run},
+    *,
+};
 use std::{fs, io, path::PathBuf, process::Command};
 
 pub(super) fn git(directory: &Path, args: &[&str]) -> Option<String> {
@@ -6,6 +9,25 @@ pub(super) fn git(directory: &Path, args: &[&str]) -> Option<String> {
 }
 
 pub(super) fn git_index(directory: &Path, args: &[&str], index: Option<&Path>) -> Option<String> {
+    git_run(directory, args, index, std::process::Stdio::null())
+}
+
+pub(super) fn git_run(
+    directory: &Path,
+    args: &[&str],
+    index: Option<&Path>,
+    stdin: std::process::Stdio,
+) -> Option<String> {
+    let output = git_probe(directory, args, index, stdin)?;
+    String::from_utf8(output.success().ok()?.to_vec()).ok()
+}
+
+pub(super) fn git_probe(
+    directory: &Path,
+    args: &[&str],
+    index: Option<&Path>,
+    stdin: std::process::Stdio,
+) -> Option<Probe> {
     let mut command = Command::new("git");
     command
         .current_dir(directory)
@@ -24,8 +46,7 @@ pub(super) fn git_index(directory: &Path, args: &[&str], index: Option<&Path>) -
     if let Some(index) = index {
         command.env("GIT_INDEX_FILE", index);
     }
-    let output = probe(&mut command, 2).ok()?;
-    String::from_utf8(output.success().ok()?.to_vec()).ok()
+    run(&mut command, 2, stdin).ok()
 }
 
 pub(super) struct Worktree<'a> {
@@ -54,7 +75,7 @@ pub(super) fn worktrees(output: &str) -> impl Iterator<Item = Worktree<'_>> {
     })
 }
 
-pub(super) fn definition(directory: &Path) -> (Option<&Path>, Option<&Path>) {
+pub(in crate::gateway) fn definition(directory: &Path) -> (Option<&Path>, Option<&Path>) {
     let mut pack = None;
     for parent in directory.ancestors() {
         if pack.is_none()
@@ -74,7 +95,7 @@ pub(super) fn definition(directory: &Path) -> (Option<&Path>, Option<&Path>) {
     (None, pack)
 }
 
-pub(super) fn canonical(path: &Path) -> io::Result<PathBuf> {
+pub(in crate::gateway) fn canonical(path: &Path) -> io::Result<PathBuf> {
     let real = path.canonicalize()?;
     #[cfg(windows)]
     {
@@ -89,7 +110,7 @@ pub(super) fn canonical(path: &Path) -> io::Result<PathBuf> {
     Ok(real)
 }
 
-fn normalize_origin(raw: &str) -> Option<String> {
+pub(in crate::gateway) fn normalize_origin(raw: &str) -> Option<String> {
     let raw = raw.trim();
     let url = url::Url::parse(raw).ok();
     let (host, path) = match url
@@ -138,11 +159,14 @@ pub(super) fn common_dir(directory: &Path) -> Option<PathBuf> {
     path.is_absolute().then(|| canonical(path).ok()).flatten()
 }
 
-pub(super) fn key(directory: &Path, node: &str) -> Option<String> {
-    if let Some(origin) = git(directory, &["remote", "get-url", "origin"])
+pub(super) fn origin(directory: &Path) -> Option<String> {
+    git(directory, &["remote", "get-url", "origin"])
         .as_deref()
         .and_then(normalize_origin)
-    {
+}
+
+pub(in crate::gateway) fn key(directory: &Path, node: &str) -> Option<String> {
+    if let Some(origin) = origin(directory) {
         return Some(origin);
     }
     if let Some(common) = common_dir(directory) {
@@ -184,7 +208,22 @@ pub(super) fn folded_root(home: &Path, key: &str) -> PathBuf {
     home.join("environments").join(format!("pack-{slug}-{id}"))
 }
 
+pub(super) fn journal_path(home: &Path, directory: &Path) -> PathBuf {
+    home.join("registry")
+        .join("transactions")
+        .join(state_dir(home, directory).file_name().unwrap())
+        .with_extension("json")
+}
+
 pub(super) fn mutation_lock(home: &Path, directory: &Path) -> io::Result<fs::File> {
+    lock_definition(home, directory, false)
+}
+
+pub(super) fn lock_definition(
+    home: &Path,
+    directory: &Path,
+    recover_pack: bool,
+) -> io::Result<fs::File> {
     let state = state_dir(home, directory);
     let mut directories = fs::DirBuilder::new();
     directories.recursive(true);
@@ -213,12 +252,12 @@ pub(super) fn mutation_lock(home: &Path, directory: &Path) -> io::Result<fs::Fil
     }
     lock.try_lock().map_err(io::Error::from)?;
     // shortcut: the pack recovery owner must finish an interrupted pack write before app edits.
-    let restore = home
-        .join("registry")
-        .join("transactions")
-        .join(state.file_name().unwrap())
-        .with_extension("json");
-    for path in [restore, state.join("staging-default.publish")] {
+    let restore = journal_path(home, directory);
+    let restore = (!recover_pack).then_some(restore);
+    for path in restore
+        .into_iter()
+        .chain([state.join("staging-default.publish")])
+    {
         if !path
             .symlink_metadata()
             .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)

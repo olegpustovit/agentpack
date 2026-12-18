@@ -1,27 +1,35 @@
 use super::*;
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{Serialize, de::DeserializeOwned};
 use std::path::Path;
 
 mod apps;
 mod apps_config;
-mod checkout;
+pub(super) mod artifacts;
+pub(in crate::gateway) mod checkout;
 pub(super) use apps::{apps, environment, logs};
 mod command;
 pub(crate) mod pack;
+pub(super) use pack::move_pack;
+pub(super) mod package_edit;
 mod packages;
-mod protected;
+pub(in crate::gateway) mod protected;
 mod remove;
-mod rows;
+pub(in crate::gateway) mod rows;
 mod snapshot;
 pub(super) use packages::{mcp_command, packages};
 pub(super) use remove::remove_checkouts;
 pub(super) use rows::projects;
 mod files;
-mod library;
-pub(super) use library::{delete_library_item, drafts, library_packages, rename_agentpack, restore_preview, save_agentpack};
+pub(crate) mod library;
+mod mcp_bindings;
+pub(super) use library::{
+    agentpack, agentpacks, catalog, conflict, delete_library_item, draft_state, drafts, latest,
+    library_packages, rename_agentpack, resolve_conflict, restore, restore_preview, review_draft,
+    save_agentpack, save_package,
+};
 mod omp;
 pub(super) use files::tracked_files;
-pub(super) use omp::{models, settings, Overlay, Settings};
+pub(super) use omp::{Overlay, Settings, models, settings};
 
 fn json_string(value: impl Serialize) -> Result<String, Failure> {
     Ok(serde_json::to_string(&value)
@@ -67,6 +75,12 @@ fn scalar(db: &mut Handle, sql: &[u8], params: &[&[u8]]) -> Result<Option<String
     Ok(result)
 }
 
+fn trace_parent(g: &Gateway) -> String {
+    let event = g.logs.hook.current.borrow();
+    let event = event.lock().unwrap();
+    format!("00-{}-{}-01", event.trace_id, event.span_id)
+}
+
 fn record_failure(g: &Gateway, message: &'static str) {
     g.logs.hook.current.borrow().lock().unwrap().fail(message);
 }
@@ -86,7 +100,7 @@ fn folder_identity(path: &Path) -> Option<String> {
         os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, GetFileInformationByHandle,
     };
     let dir = OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES)

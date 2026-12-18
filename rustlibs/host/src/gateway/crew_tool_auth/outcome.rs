@@ -1,6 +1,6 @@
 use super::*;
 use crate::state::scan_bound_rows;
-use crew_threads::{high_water, new_id, Usage};
+use crew_threads::{high_water, new_id, rows, Usage};
 
 mod memory;
 
@@ -176,14 +176,24 @@ pub(super) fn commit(
     let turn = text_param(attempt.turn);
     let at = integer(now_ms()?);
     let text = String::from_utf8_lossy(&result.text);
-    let visible = result.status == "completed" && !text.trim().is_empty();
-    if visible {
+    let reply = result.status == "completed" && !text.trim().is_empty();
+    if reply {
+        let sender = rows(db, "SELECT coalesce(json_extract(body,'$.from'),'') FROM crew_items WHERE account=? AND thread_id=? AND seq=? AND kind='handoff' AND json_extract(body,'$.mode')='ask_agent'", &[&account, &thread, &integer(trigger)], 1, db_string)?.pop().filter(|sender| !sender.is_empty());
+        let targets = match &sender {
+            Some(sender) => serde_json::json!([sender]).to_string(),
+            None => "[]".to_owned(),
+        };
+        let text = if sender.is_some() {
+            &text[..text.floor_char_boundary(4 << 10)]
+        } else {
+            &text
+        };
         let encode = |text: &str| {
             saved_sessions::escape_json(
                 &serde_json::json!({"text": text, "turn_id": attempt.turn}).to_string(),
             )
         };
-        let mut body = encode(&text);
+        let mut body = encode(text);
         if body.len() > MAX_REPLY_BYTES {
             body = encode(&text[..text.floor_char_boundary(10 << 10)]);
         }
@@ -191,12 +201,13 @@ pub(super) fn commit(
             .checked_add(1)
             .ok_or(UNAVAILABLE)?;
         let reply_id = new_id()?;
-        exec(db, &[br#"INSERT INTO crew_items(thread_id,seq,id,account,at,author_kind,author_id,kind,body,reply_to,op_id)
-            VALUES(?,?,?,?,?,'agent',?,'message',?,?,?)"#, &thread, &integer(seq), &text_param(&reply_id),
-            &account, &at, &text_param(attempt.agent), &text_param(&body), &integer(trigger),
+        exec(db, &[br#"INSERT INTO crew_items(thread_id,seq,id,account,at,author_kind,author_id,kind,body,targets,reply_to,op_id)
+            VALUES(?,?,?,?,?,'agent',?,'message',?,?,?,?)"#, &thread, &integer(seq), &text_param(&reply_id),
+            &account, &at, &text_param(attempt.agent), &text_param(&body), &text_param(&targets), &integer(trigger),
             &text_param(&format!("final:{}", attempt.turn))])?;
         memory::record(db, attempt, seq, &reply_id, &at)?;
     }
+    let visible = reply || attempt.visible(db)?;
     let usage = serde_json::to_string(&result.usage).map_err(|_| UNAVAILABLE)?;
     exec(db, &[br#"
         UPDATE crew_turns SET execution=json_set(

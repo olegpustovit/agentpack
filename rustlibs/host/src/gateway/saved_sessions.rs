@@ -402,6 +402,10 @@ impl SessionRow {
         self.code_mode
     }
 
+    pub(super) fn crew_agent(&self) -> Option<&str> {
+        self.crew_link.as_ref().map(|link| link.agent_id.as_str())
+    }
+
     pub(super) fn turn_chat(&self) -> bool {
         self.crew_link.as_ref().is_some_and(|link| link.turn_chat)
     }
@@ -410,8 +414,12 @@ impl SessionRow {
         self.readable_by(&viewer.email, &viewer.incarnation)
     }
 
+    pub(super) fn is_account_private(&self) -> bool {
+        self.account_private || self.crew_link.is_some()
+    }
+
     pub(super) fn readable_by(&self, email: &str, incarnation: &str) -> bool {
-        if !self.account_private && self.crew_link.is_none() {
+        if !self.is_account_private() {
             return true;
         }
         self.started_by.as_ref().is_some_and(|actor| {
@@ -501,7 +509,7 @@ struct Empty {}
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 pub(super) struct Terminal {
-    interactive: bool,
+    pub(super) interactive: bool,
     pub(super) running: bool,
     pub(super) restarting: bool,
     #[serde(skip_serializing_if = "String::is_empty")]

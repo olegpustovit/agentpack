@@ -5,11 +5,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -23,6 +26,8 @@ import (
 	"time"
 
 	"github.com/goccy/go-yaml"
+	"github.com/olegpustovit/agentpack/internal/cache"
+	"github.com/olegpustovit/agentpack/internal/cache/indexdb"
 	"github.com/olegpustovit/agentpack/internal/gateway"
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
@@ -32,9 +37,12 @@ import (
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/session"
+	"github.com/olegpustovit/agentpack/internal/staging"
 	"github.com/olegpustovit/agentpack/internal/state"
+	packSync "github.com/olegpustovit/agentpack/internal/sync"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -80,8 +88,101 @@ esac
 	launched := time.Now()
 	seedProjectPackageSession(t, goHome, project, launched)
 	seedProjectPackageSession(t, rustHome, project, launched)
+	library, err := registry.New(goHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = library.Close() })
 	goURL, rustURL := startProjectParity(t, root, goHome, rustHome, host, db, gateway.GatewayOptions{
+		Library:       projectartifacts.LibraryOptions{Store: library},
 		AgentSettings: &omp.NetworkSettings{},
+		Install:       projectParityInstall(goHome),
+		SaveProject: func(ctx context.Context, input gateway.ProjectSettingsInput) error {
+			service := packSync.Service{WorkspaceRoot: input.Directory}
+			_, err := projectartifacts.EditLocalProjectPack(ctx, goHome, input.Directory, input.Directory, len(input.Add)+len(input.Servers) > 0, func(ctx context.Context, definition string) error {
+				if input.RemoveModule != "" {
+					project, err := manifest.Load(definition)
+					if err != nil {
+						return err
+					}
+					if project == nil {
+						return gateway.ErrPackageNotDirect
+					}
+					if _, ok := project.Dependencies[input.RemoveModule]; !ok {
+						return gateway.ErrPackageNotDirect
+					}
+					_, err = service.Remove(ctx, definition, input.RemoveModule)
+					return err
+				}
+				for _, spec := range input.Add {
+					if _, err := service.AddAll(ctx, definition, spec); err != nil {
+						return err
+					}
+				}
+				if len(input.RenameMCP) > 0 {
+					if err := manifest.RenameMCPServers(definition, input.RenameMCP); err != nil {
+						return err
+					}
+				}
+				for _, name := range input.RemoveMCP {
+					if _, err := manifest.RemoveMCPServer(definition, name); err != nil {
+						return err
+					}
+				}
+				for _, entry := range input.Servers {
+					if err := manifest.AddMCPServer(definition, entry.Name, mcp.Server{Command: &entry.Command, Args: entry.Args, Cwd: entry.Cwd}); err != nil {
+						return err
+					}
+				}
+				if len(input.Servers)+len(input.RemoveMCP)+len(input.RenameMCP) > 0 {
+					if err := service.RefreshMCPRecords(ctx, definition, len(input.Servers) > 0, false, input.RenameMCP); err != nil {
+						return err
+					}
+				}
+				if len(input.MCPEnabled) > 0 {
+					if err := manifest.SetMCPEnabled(definition, input.MCPEnabled); err != nil {
+						return err
+					}
+				}
+				if len(input.PluginLogins) > 0 {
+					lock, err := lockfile.Load(definition)
+					if err != nil && !errors.Is(err, os.ErrNotExist) {
+						return err
+					}
+					project, err := manifest.Load(definition)
+					if err != nil {
+						return err
+					}
+					plan, err := staging.CollectMCPPlan(input.Directory, lock, project, nil)
+					if err != nil {
+						return err
+					}
+					for name, login := range input.PluginLogins {
+						if !login.Matches(plan.Entries[name]) {
+							return gateway.ErrProjectPluginServerChanged
+						}
+					}
+					path, err := paths.ProjectMCPPluginLoginsPath(definition)
+					if err != nil {
+						return err
+					}
+					if err := mcp.SaveProjectPluginLogins(path, input.PluginLogins); err != nil {
+						return err
+					}
+				}
+				for url, id := range input.Logins {
+					path, err := paths.ProjectMCPLoginsPath(definition)
+					if err != nil {
+						return err
+					}
+					if err := mcp.SaveProjectLogin(path, url, id); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			return err
+		},
 		ReadProjectMCP: func(directory, name string) (mcp.ServerInput, error) {
 			definition, err := manifest.Load(directory)
 			if err != nil {
@@ -126,6 +227,8 @@ esac
 		check(t, "GET", "/api/projects?directory=relative", "", "owner", 400)
 		check(t, "GET", "/api/projects", "", "owner", 200)
 		check(t, "GET", "/api/projects?directory="+url.QueryEscape(project), "", "owner", 200)
+	})
+	t.Run("tracked_files", func(t *testing.T) {
 		path := "/api/projects/files?directory=" + url.QueryEscape(project)
 		files := check(t, "GET", path, "", "member", 200)
 		if !reflect.DeepEqual(files.body, map[string]any{"files": []any{"a.txt", "b & c.txt"}, "truncated": false}) {
@@ -140,6 +243,8 @@ esac
 		check(t, "GET", "/api/projects/files?directory=relative", "", "owner", 400)
 		check(t, "GET", "/api/projects/files?directory="+url.QueryEscape(filepath.Join(root, "absent")), "", "owner", 400)
 		check(t, "GET", "/api/projects/files?directory="+url.QueryEscape(root), "", "owner", 200)
+	})
+	t.Run("project_packages", func(t *testing.T) {
 		check(t, "GET", "/api/packages?directory="+url.QueryEscape(root), "", "owner", 400)
 		packageRoute := "/api/packages?directory=" + url.QueryEscape(project)
 		check(t, "GET", packageRoute, "", "owner", 200)
@@ -232,6 +337,8 @@ direct = true
 		check(t, "PUT", apps+"/demo", appBody(map[string]any{"app": nil}), "owner", 200)
 		check(t, "PUT", "/api/projects/app-env/PROJECT_FLAG", appBody(map[string]any{"entry": nil}), "owner", 200)
 		check(t, "GET", apps+query, "", "owner", 200)
+	})
+	t.Run("repository_app_configuration", func(t *testing.T) {
 		manifest := filepath.Join(project, "agentpack.toml")
 		const authored = "# Authored settings\n[dependencies]\n[mcp.servers.fixture]\ncommand = 'tool-fixture'\nargs = ['--test']\ncwd = './fixture'\n[mcp.servers.fixture.env]\nTOKEN = 'hidden-fixture'\n"
 		define := appBody(map[string]any{"app": map[string]any{"run": "echo repo", "url_path": "/health"}})
@@ -280,6 +387,12 @@ direct = true
 			if defined.code != 200 {
 				t.Fatalf("define worker fixture: %+v", defined)
 			}
+			defer func() {
+				removed := request("PUT", "/run", appBody(map[string]any{"app": nil}))
+				if removed.code != 200 {
+					t.Fatalf("remove Rust-only worker fixture: %+v", removed)
+				}
+			}()
 			started := request("POST", "/run/start", appBody(map[string]any{"request_id": "same-request"}))
 			if started.code != 202 {
 				t.Fatalf("start worker fixture: %+v", started)
@@ -363,6 +476,410 @@ direct = true
 	})
 	t.Run("checkout removal", func(t *testing.T) {
 		testProjectCheckoutRemoval(t, client, goURL, goHome, rustURL, rustHome)
+	})
+	t.Run("package edits", func(t *testing.T) {
+		if os.Getenv("AGENTPACK_RUST_PM") == "" {
+			t.Skip("requires pinned PM")
+		}
+		for _, host := range []struct{ base, home, name string }{{goURL, goHome, "go"}, {rustURL, rustHome, "rust"}} {
+			t.Run(host.name, func(t *testing.T) {
+				work := filepath.Join(root, "packages-"+host.name)
+				for _, name := range []string{"first", "second"} {
+					path := filepath.Join(work, name)
+					if err := os.MkdirAll(path, 0700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(path, "SKILL.md"), []byte("---\nname: "+name+"\ndescription: Fixture skill\n---\n"), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				identity, err := network.FolderIdentity(work)
+				if err != nil {
+					t.Fatal(err)
+				}
+				store, err := state.Open(host.home)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = store.Close() })
+				if err := session.UpsertSession(t.Context(), store.DB, session.SessionInfo{ID: "session-package-edits-fixture", Directory: work, FolderID: identity, Harness: "codex", Mode: "default", Transport: "acp", NodeID: "projects-node", LastUsed: time.Now(), StartedAt: time.Now()}); err != nil {
+					t.Fatal(err)
+				}
+				request := func(t *testing.T, method, path string, input map[string]any, status int) {
+					t.Helper()
+					input["directory"] = work
+					body, err := json.Marshal(input)
+					if err != nil {
+						t.Fatal(err)
+					}
+					result := projectParityRequest(t, client, host.base, method, path, string(body), "owner", "")
+					if result.code != status {
+						t.Fatalf("%s %s: %+v, want %d", method, path, result, status)
+					}
+				}
+				pins := func(expected ...string) {
+					t.Helper()
+					lock, err := lockfile.LoadFromPath(filepath.Join(work, "pack.lock"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					var names []string
+					for _, p := range lock.Packages {
+						if !p.Direct || !strings.HasPrefix(p.ContentHash, "sha256-tree-v2:") {
+							t.Fatalf("unverified package: %+v", p)
+						}
+						names = append(names, p.Module)
+					}
+					if !reflect.DeepEqual(names, expected) {
+						t.Fatalf("pins got %v, want %v", names, expected)
+					}
+				}
+				request(t, "POST", "/api/packages", map[string]any{"spec": "./first", "restart": false, "preview_digest": "stale"}, 409)
+				request(t, "POST", "/api/packages", map[string]any{"spec": "./first", "restart": false}, 200)
+				pins("first")
+				var restarted chan struct{}
+				var workerEndpoint string
+				if host.name == "rust" && len(projectParityHarnesses()) == 7 && runtime.GOOS != "windows" {
+					restarted = make(chan struct{}, 16)
+					const id = "session-package-edits-fixture"
+					secret := strings.Repeat("a", 64)
+					worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if r.Header.Get("Authorization") != "Bearer "+secret {
+							http.Error(w, "forbidden", 403)
+							return
+						}
+						switch r.URL.Path {
+						case "/state":
+							fmt.Fprint(w, `{"running":true,"interactive":true}`)
+						case "/restart":
+							if r.URL.Query().Get("when") != "idle" || len(r.Header.Get("Idempotency-Key")) < 16 {
+								http.Error(w, "expected idle restart", 400)
+								return
+							}
+							hash := sha256.Sum256([]byte(work))
+							modes := filepath.Join(os.Getenv("AGENTPACK_STAGING_ROOT"), "projects", fmt.Sprintf("%x", hash[:8]), "modes")
+							pointer, err := os.ReadFile(filepath.Join(modes, "default.current"))
+							if err != nil {
+								http.Error(w, "missing staged generation pointer", 409)
+								return
+							}
+							if _, err := os.Stat(filepath.Join(modes, strings.TrimSpace(string(pointer)), ".staged.json")); err != nil {
+								http.Error(w, "missing staged inventory", 409)
+								return
+							}
+							restarted <- struct{}{}
+							fmt.Fprint(w, `{"deferred":true}`)
+						default:
+							http.NotFound(w, r)
+						}
+					}))
+					t.Cleanup(worker.Close)
+					dir := filepath.Join(host.home, "network", "sessions", id)
+					if err := os.MkdirAll(dir, 0700); err != nil {
+						t.Fatal(err)
+					}
+					workerEndpoint = filepath.Join(dir, "worker.json")
+					if err := network.PublishWorkerEndpoint(dir, network.WorkerRecord{ID: id, Address: worker.Listener.Addr().String(), Secret: secret}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				request(t, "PUT", "/api/projects/settings", map[string]any{"add": []string{"./second"}}, 204)
+				if restarted != nil {
+					select {
+					case <-restarted:
+					default:
+						t.Fatal("project edit did not request an idle reload")
+					}
+				}
+				pins("first", "second")
+				if workerEndpoint != "" {
+					if err := os.Remove(workerEndpoint); err != nil {
+						t.Fatal(err)
+					}
+				}
+				request(t, "DELETE", "/api/packages", map[string]any{"module": "unknown"}, 400)
+				request(t, "DELETE", "/api/packages", map[string]any{"module": "first"}, 204)
+				pins("second")
+				t.Run("mcp_settings", func(t *testing.T) {
+					const path = "/api/projects/settings"
+					cwd := "./config"
+					request(t, "PUT", path, map[string]any{"servers": []mcp.ServerInput{{Name: "docs", Command: "fixture-search", Args: []string{"--stdio"}, Cwd: &cwd}}}, 204)
+					request(t, "PUT", path, map[string]any{"rename_mcp": map[string]string{"docs": "reference"}, "mcp_enabled": map[string]bool{"reference": false}}, 204)
+					after, err := manifest.Load(work)
+					if err != nil {
+						t.Fatal(err)
+					}
+					server, exists := after.MCP.Servers["reference"]
+					enabled, overridden := after.MCP.Enabled["reference"]
+					if _, old := after.MCP.Servers["docs"]; old || !exists || server.Command == nil || *server.Command != "fixture-search" || !reflect.DeepEqual(server.Args, []string{"--stdio"}) || server.Cwd == nil || *server.Cwd != cwd || !overridden || enabled {
+						t.Fatal("renaming MCP server did not preserve its command and apply its override")
+					}
+					lock, err := lockfile.LoadFromPath(filepath.Join(work, "pack.lock"))
+					if err != nil || len(lock.MCPServers) != 1 || lock.MCPServers[0].Name != "reference" || lock.MCPServers[0].Status != "unpinnable" {
+						t.Fatalf("MCP lock did not follow rename: %v", err)
+					}
+					request(t, "PUT", path, map[string]any{"remove_mcp": []string{"reference"}}, 204)
+					after, err = manifest.Load(work)
+					if err != nil || len(after.MCP.Servers) != 0 {
+						t.Fatalf("MCP server was not removed: %v", err)
+					}
+					lock, err = lockfile.LoadFromPath(filepath.Join(work, "pack.lock"))
+					if err != nil || len(lock.MCPServers) != 0 {
+						t.Fatalf("MCP record was not removed: %v", err)
+					}
+				})
+				t.Run("mcp_login_bindings", func(t *testing.T) {
+					const endpoint = "/api/projects/settings"
+					const canonical = "https://mcp.example.invalid/docs"
+					const raw = "https://MCP.EXAMPLE.INVALID:443/docs/"
+					const credential = "fixture-owner-mcp"
+					const plugin = "binding-plugin"
+					for _, data := range []struct{ id, kind, account string }{
+						{credential, "header", "owner@example.com"},
+						{"other-account", "header", "member@example.com"},
+						{"environment", "env", "owner@example.com"},
+					} {
+						if _, err := store.DB.ExecContext(t.Context(), "INSERT INTO mcp_credentials(id,match,kind,account,state) VALUES(?,?,?,?,?)", data.id, canonical, data.kind, data.account, "{}"); err != nil {
+							t.Fatal(err)
+						}
+					}
+					read := func(name string) map[string]any {
+						t.Helper()
+						hash, err := paths.ProjectPathHash(work)
+						if err != nil {
+							t.Fatal(err)
+						}
+						bytes, err := os.ReadFile(filepath.Join(host.home, "projects", hash, name))
+						if errors.Is(err, os.ErrNotExist) {
+							return nil
+						}
+						if err != nil {
+							t.Fatal(err)
+						}
+						var values map[string]any
+						if err := json.Unmarshal(bytes, &values); err != nil {
+							t.Fatal(err)
+						}
+						return values
+					}
+					direct := func(url, id string, status int) {
+						t.Helper()
+						request(t, "PUT", endpoint, map[string]any{"logins": map[string]string{url: id}}, status)
+					}
+					direct(raw, "other-account", 404)
+					direct(raw, "environment", 404)
+					direct("https://mcp.example.invalid/other", credential, 404)
+					direct(raw, credential, 204)
+					if got := read("mcp-logins.json"); !reflect.DeepEqual(got, map[string]any{canonical: credential}) {
+						t.Fatalf("direct login binding mismatch: %+v", got)
+					}
+					path := filepath.Join(work, plugin)
+					if err := os.MkdirAll(filepath.Join(path, ".claude-plugin"), 0700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(path, ".claude-plugin", "plugin.json"), []byte("{\"name\":\"binding-plugin\"}"), 0600); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(path, ".mcp.json"), []byte(fmt.Sprintf("{\"docs\":{\"type\":\"http\",\"url\":%q}}", raw)), 0600); err != nil {
+						t.Fatal(err)
+					}
+					request(t, "POST", "/api/packages", map[string]any{"spec": "./" + plugin, "restart": false}, 200)
+					lock, err := lockfile.Load(work)
+					if err != nil || len(lock.Packages) != 2 {
+						t.Fatalf("missing fixture plugin pin: %v", err)
+					}
+					module := ""
+					for _, pin := range lock.Packages {
+						if pin.Kind == lockfile.PackagePlugin {
+							module = pin.Module
+						}
+					}
+					if module == "" {
+						t.Fatal("fixture did not install as a plugin")
+					}
+					request(t, "PUT", endpoint, map[string]any{"logins": map[string]string{raw: ""}, "plugin_logins": map[string]mcp.PluginLogin{"docs": {Module: "stale", URL: raw, Credential: credential}}}, 409)
+					if read("mcp-logins.json")[canonical] != credential {
+						t.Fatal("failed plugin validation removed the direct login")
+					}
+					request(t, "PUT", endpoint, map[string]any{"plugin_logins": map[string]mcp.PluginLogin{"docs": {Module: module, URL: raw, Credential: credential}}}, 204)
+					want := map[string]any{"docs": map[string]any{"module": module, "url": canonical, "credential": credential}}
+					if got := read("mcp-plugin-logins.json"); !reflect.DeepEqual(got, want) {
+						t.Fatalf("plugin login binding mismatch: %+v", got)
+					}
+					direct(raw, "", 204)
+					if read("mcp-logins.json") != nil {
+						t.Fatal("clearing the final binding did not remove the file")
+					}
+					if runtime.GOOS == "windows" || len(projectParityHarnesses()) != 7 {
+						return
+					}
+					t.Setenv("AGENTPACK_HOME", host.home)
+					if host.name == "go" {
+						// The Go gateway publishes this metadata asynchronously after account changes.
+						index := mcp.CredentialIndex{Credentials: []mcp.CredentialRef{{ID: credential, Match: canonical, Kind: mcp.CredentialHeader}}}
+						data, err := json.Marshal(index)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(filepath.Join(host.home, "mcp-credentials.json"), data, 0600); err != nil {
+							t.Fatal(err)
+						}
+						if _, err := (packSync.Service{WorkspaceRoot: work}).Sync(t.Context(), work, packSync.SyncOptions{Frozen: true}); err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						binary := filepath.Join(root, filepath.Base(os.Getenv("AGENTPACK_RUST_HOST")))
+						cmd := exec.CommandContext(t.Context(), binary, "--quiet", "sync")
+						cmd.Dir = work
+						if out, err := cmd.CombinedOutput(); err != nil {
+							t.Fatalf("full-mode sync: %v %s", err, out)
+						}
+					}
+					bundle, err := paths.StagingBundleDir(work, "default", "plugins")
+					if err != nil {
+						t.Fatal(err)
+					}
+					data, err := os.ReadFile(filepath.Join(bundle, ".mcp.json"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					var config struct {
+						Servers map[string]mcp.Server `json:"mcpServers"`
+					}
+					if err := json.Unmarshal(data, &config); err != nil {
+						t.Fatal(err)
+					}
+					if args := config.Servers["docs"].Args; !reflect.DeepEqual(args, []string{"mcp-bridge", credential, "--url", raw}) {
+						t.Fatalf("full-mode Claude staging did not use the project login: %q", args)
+					}
+				})
+			})
+		}
+	})
+	t.Run("app_only_pack", func(t *testing.T) {
+		if os.Getenv("AGENTPACK_RUST_PM") == "" {
+			t.Skip("requires pinned PM")
+		}
+		for _, host := range []struct{ base, home string }{{goURL, goHome}, {rustURL, rustHome}} {
+			checkout := filepath.Join(t.TempDir(), "app-only")
+			if err := os.Mkdir(checkout, 0700); err != nil {
+				t.Fatal(err)
+			}
+			gitRun := func(args ...string) string {
+				t.Helper()
+				cmd := exec.CommandContext(t.Context(), git, args...)
+				cmd.Dir = checkout
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("git %v: %v %s", args, err, out)
+				}
+				return string(out)
+			}
+			gitRun("init", "-q")
+			gitRun("remote", "add", "origin", "https://github.com/Test/App-Only.git")
+			folder, err := network.FolderIdentity(checkout)
+			if err != nil {
+				t.Fatal(err)
+			}
+			store, err := state.Open(host.home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = store.Close() })
+			now := time.Now()
+			if err := session.UpsertSession(t.Context(), store.DB, session.SessionInfo{
+				ID: "session-app-only-fixture", Directory: checkout, FolderID: folder,
+				Harness: "codex", Mode: "default", Transport: "acp", NodeID: "projects-node", LastUsed: now, StartedAt: now,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			post := func(method, path string, input any, status int) projectParityResponse {
+				t.Helper()
+				body, err := json.Marshal(input)
+				if err != nil {
+					t.Fatal(err)
+				}
+				response := projectParityRequest(t, client, host.base, method, path, string(body), "owner", "")
+				if response.code != status {
+					t.Fatalf("%s %s: %+v, want %d", method, path, response, status)
+				}
+				return response
+			}
+			const command = "printf app-only"
+			post("PUT", "/api/projects/apps/serve", map[string]any{"directory": checkout, "app": map[string]any{"run": command}}, 200)
+			result := post("POST", "/api/projects/pack", projectartifacts.PackAction{Key: "github.com/test/app-only", Directory: checkout, Action: "eject"}, 200)
+			if pack := result.body.(map[string]any)["pack"].(map[string]any); pack["location"] != "repo" || pack["state"] != "ejected" {
+				t.Fatalf("app-only pack: %+v", pack)
+			}
+			definition, err := manifest.Load(checkout)
+			if err != nil || definition == nil || definition.AppConfig.Apps["serve"].Run != command {
+				t.Fatalf("ejected pack lost the app: %v", err)
+			}
+			for _, name := range []string{"agentpack.toml", "pack.lock"} {
+				if !strings.Contains(gitRun("ls-files", "--", name), name) {
+					t.Fatalf("eject did not stage %s", name)
+				}
+			}
+		}
+	})
+	t.Run("pack moves", func(t *testing.T) {
+		if os.Getenv("AGENTPACK_RUST_PM") == "" {
+			t.Skip("requires pinned PM")
+		}
+		gitRun := func(args ...string) string {
+			t.Helper()
+			cmd := exec.CommandContext(t.Context(), git, args...)
+			cmd.Dir = project
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("git %v: %v %s", args, err, out)
+			}
+			return string(out)
+		}
+		for name, data := range map[string]string{"agentpack.toml": "name = 'fixture'\nversion = '0.0.1'\n", "pack.lock": "lockfile_version = 2\n[meta]\nname = 'fixture'\nversion = '0.0.1'\n"} {
+			if err := os.WriteFile(filepath.Join(project, name), []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		gitRun("add", "--", "agentpack.toml", "pack.lock")
+		gitRun("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Author project pack")
+		const path = "/api/projects/pack"
+		move := func(base, account, action, preview string, status int) map[string]any {
+			t.Helper()
+			body, err := json.Marshal(projectartifacts.PackAction{Key: "github.com/test/fixture", Directory: project, Action: action, PreviewDigest: preview})
+			if err != nil {
+				t.Fatal(err)
+			}
+			res := projectParityRequest(t, client, base, "POST", path, string(body), account, "")
+			if res.code != status {
+				t.Fatalf("%s: %+v, want %d", action, res, status)
+			}
+			if status != 200 {
+				return nil
+			}
+			return res.body.(map[string]any)["pack"].(map[string]any)
+		}
+		for _, base := range []string{goURL, rustURL} {
+			move(base, "member", "fold", "", 403)
+			fold := move(base, "owner", "fold", "", 200)
+			if fold["location"] != "agentpack" || fold["state"] != "folded" || len(fold["preview_digest"].(string)) != 64 {
+				t.Fatalf("folded pack: %+v", fold)
+			}
+			if gitRun("diff", "--cached", "--name-status", "--", "agentpack.toml", "pack.lock") != "D\tagentpack.toml\nD\tpack.lock\n" {
+				t.Fatal("fold did not stage pack removal")
+			}
+			move(base, "owner", "eject", "stale", 409)
+			ejected := move(base, "owner", "eject", fold["preview_digest"].(string), 200)
+			if ejected["location"] != "repo" || ejected["state"] != "ejected" || ejected["definition_root"] != project {
+				t.Fatalf("ejected pack: %+v", ejected)
+			}
+			gitRun("restore", "--source=HEAD", "--staged", "--worktree", "--", "agentpack.toml", "pack.lock")
+		}
+		for _, name := range []string{"agentpack.toml", "pack.lock"} {
+			if err := os.Remove(filepath.Join(project, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
 	})
 }
 
@@ -656,6 +1173,29 @@ func testSealedAppEnvironment(t *testing.T, client *http.Client, project string,
 
 func TestRustLibraryGoParity(t *testing.T) {
 	root, goHome, rustHome, host, db := projectParityHomes(t)
+	startLibraryCatalogFixture(t)
+	t.Setenv("GH_CONFIG_DIR", filepath.Join(root, "HOME"))
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("GH_TOKEN", "")
+	for _, home := range []string{goHome, rustHome} {
+		t.Setenv("AGENTPACK_HOME", home)
+		index, err := indexdb.Open(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const catalog = `{"plugins":[{"name":"fixture-local","description":"Fixture catalog entry","source":"./plugins/fixture"},{"name":"fixture-external","source":{"repo":"fixtures/example","path":"tools","ref":"v1"}},{"name":"fixture-pinned","source":{"url":"https://github.com/fixtures/pinned.git","path":"./plugins/sub/../pinned","ref":"main","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},{"name":"fixture-unsupported","source":{"url":"https://elsewhere.invalid/fixtures/pinned.git"}},{"name":"fixture-traversal","source":"../outside"}]}`
+		data, err := json.Marshal(map[string]any{"content": base64.StdEncoding.EncodeToString([]byte(catalog)), "checked_at_unix": time.Now().Unix()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := index.Exec("INSERT INTO github_metadata(bucket,key,body) VALUES (?,?,?)", []byte("github_file_cache"), []byte("anthropics\x00claude-plugins-official\x00.claude-plugin/marketplace.json"), data); err != nil {
+			t.Fatal(err)
+		}
+		if err := index.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("AGENTPACK_HOME", goHome)
 	library, err := registry.New(goHome)
 	if err != nil {
 		t.Fatal(err)
@@ -711,6 +1251,12 @@ func TestRustLibraryGoParity(t *testing.T) {
 			_, diff, err := library.Preview(id, revision, directory)
 			return diff, err
 		},
+		Restore: func(_ context.Context, id, revision, directory string, _ bool, preview string) error {
+			return library.Restore(id, revision, directory, preview, nil)
+		},
+		DraftState: func(_ context.Context, draft registry.Draft) (registry.DraftState, error) {
+			return library.DraftStateOf(draft, draft.Directory)
+		},
 	}})
 	client := &http.Client{Timeout: 5 * time.Second}
 	t.Cleanup(client.CloseIdleConnections)
@@ -762,6 +1308,15 @@ func TestRustLibraryGoParity(t *testing.T) {
 		}
 		if packages := got.body.([]any); len(packages) != 2 || packages[0].(map[string]any)["module"] != "github.com/fixture/a" {
 			t.Fatalf("invalid Library package order: %+v", packages)
+		}
+	})
+	t.Run("agentpack revisions", func(t *testing.T) {
+		for _, path := range []string{"/api/library/agentpacks", "/api/library/agentpacks?include=revisions", "/api/library/agentpacks/" + packID} {
+			want := projectParityRequest(t, client, goURL, "GET", path, "", "member", "")
+			got := projectParityRequest(t, client, rustURL, "GET", path, "", "member", "")
+			if want.code != 200 || got.code != 200 || !reflect.DeepEqual(got.body, want.body) || got.etag != want.etag {
+				t.Fatalf("%s: Go %+v, Rust %+v", path, want, got)
+			}
 		}
 	})
 	t.Run("rename", func(t *testing.T) {
@@ -823,6 +1378,44 @@ func TestRustLibraryGoParity(t *testing.T) {
 			t.Fatalf("restore preview digest did not change after a file edit: %+v", second)
 		}
 	})
+	t.Run("restore revision", func(t *testing.T) {
+		if os.Getenv("AGENTPACK_RUST_PM") == "" {
+			t.Skip("requires pinned PM")
+		}
+		const edited = "name = 'current'\n"
+		path := "/api/library/agentpacks/" + packID + "/revisions/" + revision
+		for _, base := range []string{goURL, rustURL} {
+			name := filepath.Join(workspace, "agentpack.toml")
+			if err := os.WriteFile(name, []byte(edited), 0600); err != nil {
+				t.Fatal(err)
+			}
+			got := projectParityRequest(t, client, base, "GET", path+"/restore-preview?directory="+url.QueryEscape(workspace), "", "owner", "")
+			if got.code != 200 {
+				t.Fatalf("restore preview: %+v", got)
+			}
+			restore := func(digest string, status int) {
+				t.Helper()
+				body, err := json.Marshal(map[string]any{"directory": workspace, "restart": false, "preview_digest": digest})
+				if err != nil {
+					t.Fatal(err)
+				}
+				result := projectParityRequest(t, client, base, "POST", path+"/restore", string(body), "owner", "")
+				if result.code != status || status == 200 && !reflect.DeepEqual(result.body, map[string]any{"restored": true}) {
+					t.Fatalf("restore: %+v", result)
+				}
+			}
+			restore("stale", 409)
+			data, err := os.ReadFile(name)
+			if err != nil || string(data) != edited {
+				t.Fatalf("stale restore changed the revision: %v", err)
+			}
+			restore(got.body.(map[string]any)["preview_digest"].(string), 200)
+			data, err = os.ReadFile(name)
+			if err != nil || !strings.Contains(string(data), "fixture") {
+				t.Fatalf("snapshot was not restored: %v", err)
+			}
+		}
+	})
 	t.Run("capture redacts local values", func(t *testing.T) {
 		if os.Getenv("AGENTPACK_RUST_PM") == "" {
 			t.Skip("requires pinned PM")
@@ -872,6 +1465,400 @@ func TestRustLibraryGoParity(t *testing.T) {
 			t.Fatal("normalized snapshots differ")
 		}
 	})
+	var savedOffer string
+	t.Run("save project artifacts", func(t *testing.T) {
+		if os.Getenv("AGENTPACK_RUST_PM") == "" {
+			t.Skip("requires pinned PM")
+		}
+		checkout := filepath.Join(root, "artifact-checkout")
+		for name, data := range map[string]string{
+			".claude/skills/build/SKILL.md":   "# Build\n\n[script](bin/run.sh) and [docs](https://example.test/)\n",
+			".claude/skills/build/bin/run.sh": "#!/bin/sh\n",
+			".claude/commands/ops/check.md":   "Claude",
+			".agents/commands/ops/check.md":   "Agents",
+			".agents/agents/reviewer.md":      "[missing][ref]\n\n[ref]: ../missing.md\n",
+		} {
+			file := filepath.Join(checkout, filepath.FromSlash(name))
+			if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+				t.Fatal(err)
+			}
+			mode := os.FileMode(0600)
+			if strings.HasSuffix(name, ".sh") {
+				mode = 0700
+			}
+			if err := os.WriteFile(file, []byte(data), mode); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := exec.CommandContext(t.Context(), "git", "init", "-q")
+		cmd.Dir = checkout
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git init: %v %s", err, out)
+		}
+		identity, err := network.FolderIdentity(checkout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, store := range []*registry.Store{library, rustLibrary} {
+			if err := session.UpsertSession(t.Context(), store.StateStore().DB, session.SessionInfo{ID: "library-author-fixture", Directory: checkout, FolderID: identity, Harness: "codex", Mode: "default", Transport: "acp", NodeID: "projects-node", LastUsed: time.Now(), StartedAt: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		const catalog = "/api/library/packages"
+		path := "/api/projects/artifacts?directory=" + url.QueryEscape(checkout)
+		want := projectParityRequest(t, client, goURL, "GET", path, "", "owner", "")
+		got := projectParityRequest(t, client, rustURL, "GET", path, "", "owner", "")
+		if want.code != 200 || got.code != 200 || !reflect.DeepEqual(want.body, got.body) {
+			t.Fatalf("artifact inventory: Go %+v, Rust %+v", want, got)
+		}
+		var contentHash string
+		for _, item := range got.body.(map[string]any)["items"].([]any) {
+			if fields := item.(map[string]any); fields["id"] == "skill:build" {
+				contentHash, _ = fields["content_hash"].(string)
+			}
+		}
+		if contentHash == "" {
+			t.Fatal("saveable skill was missing")
+		}
+		if err := os.WriteFile(filepath.Join(checkout, "agentpack.toml"), []byte("name = 'artifact-fixture'\n[modes.review]\nbase = 'all'\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{{"add", "--", ".claude/skills/build", "agentpack.toml"}, {"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Track artifact fixture"}} {
+			cmd := exec.CommandContext(t.Context(), "git", args...)
+			cmd.Dir = checkout
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v %s", args, err, out)
+			}
+		}
+		input := map[string]any{"directory": checkout, "name": "move-fixture", "operation_id": strings.Repeat("d", 32), "items": []map[string]string{{"id": "skill:build", "content_hash": contentHash}}}
+		t.Run("extract_preview", func(t *testing.T) {
+			body, err := json.Marshal(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var previews []any
+			for _, base := range []string{goURL, rustURL} {
+				result := projectParityRequest(t, client, base, "POST", "/api/projects/artifacts/extract", string(body), "owner", "")
+				if result.code != 200 {
+					t.Fatalf("artifact move preview: %+v", result)
+				}
+				value := result.body.(map[string]any)
+				digest, _ := value["preview_digest"].(string)
+				if len(digest) != 64 || !reflect.DeepEqual(value["modes"], []any{"default", "review"}) {
+					t.Fatal("move preview omitted digest or named mode")
+				}
+				delete(value, "preview_digest")
+				previews = append(previews, value)
+			}
+			if !reflect.DeepEqual(previews[0], previews[1]) {
+				t.Fatalf("move previews: Go %+v, Rust %+v", previews[0], previews[1])
+			}
+		})
+		t.Run("missing_put_back_receipt", func(t *testing.T) {
+			missing, err := json.Marshal(map[string]string{"directory": checkout, "operation_id": strings.Repeat("e", 32), "receipt": strings.Repeat("f", 32)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, base := range []string{goURL, rustURL} {
+				if result := projectParityRequest(t, client, base, "POST", "/api/projects/artifacts/put-back", string(missing), "owner", ""); result.code != 404 {
+					t.Fatalf("missing move receipt: %+v", result)
+				}
+			}
+		})
+		body, err := json.Marshal(map[string]any{"directory": checkout, "name": "build-fixture", "operation_id": "cccccccc-cccc-cccc-cccc-cccccccccccc", "items": []map[string]string{{"id": "skill:build", "content_hash": contentHash}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		commits := []string{}
+		var goOffer registry.SavedPackage
+		for i, base := range []string{goURL, rustURL} {
+			if denied := projectParityRequest(t, client, base, "POST", catalog, string(body), "member", ""); denied.code != 404 {
+				t.Fatalf("member can save Library package: %+v", denied)
+			}
+			first := projectParityRequest(t, client, base, "POST", catalog, string(body), "owner", "")
+			second := projectParityRequest(t, client, base, "POST", catalog, string(body), "owner", "")
+			if first.code != 200 || second.code != 200 || !reflect.DeepEqual(first.body, second.body) {
+				t.Fatalf("%s saved package authoring and replay: %+v, %+v", []string{"Go", "Rust"}[i], first, second)
+			}
+			offer := first.body.(map[string]any)
+			store := []*registry.Store{library, rustLibrary}[i]
+			offers, err := store.SavedHeads()
+			if err != nil || len(offers) != 1 || offers[0].ID != offer["id"] || offers[0].Commit != offer["commit"] || offers[0].ContentHash != offer["content_hash"] {
+				t.Fatalf("Go rejected authored package objects: %+v, %v", offers, err)
+			}
+			if _, err := store.LookupSavedPackage(offers[0].ID, offers[0].Commit, true); err != nil {
+				t.Fatalf("Go could not reopen authored pin: %v", err)
+			}
+			commits = append(commits, offers[0].Commit)
+			if base == goURL {
+				goOffer = offers[0]
+			}
+			if base == rustURL {
+				install, err := json.Marshal(map[string]any{"spec": offers[0].Spec, "directory": workspace, "restart": false})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if result := projectParityRequest(t, client, base, "POST", "/api/packages", string(install), "owner", ""); result.code != 200 {
+					t.Fatalf("install authored package: %+v", result)
+				}
+				locked, err := lockfile.LoadFromPath(filepath.Join(workspace, "pack.lock"))
+				if err != nil || len(locked.Packages) != 1 || locked.Packages[0].Commit != offers[0].Commit || locked.Packages[0].ContentHash != offers[0].ContentHash {
+					t.Fatalf("installed Library package pin: %+v, %v", locked.Packages, err)
+				}
+			}
+		}
+		if commits[0] != commits[1] {
+			t.Fatalf("Go and Rust package tree objects differ: %v", commits)
+		}
+		savedOffer = "build-fixture"
+		t.Run("go_receipt_put_back_preview", func(t *testing.T) {
+			// Use a completed receipt with the saved Go pin and the original Git index entries.
+			selection := ".claude/skills/build"
+			files := []string{selection + "/SKILL.md", selection + "/bin/run.sh"}
+			git := func(args ...string) string {
+				t.Helper()
+				cmd := exec.CommandContext(t.Context(), "git", args...)
+				cmd.Dir = checkout
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("git %v: %v %s", args, err, out)
+				}
+				return string(out)
+			}
+			index := git("ls-files", "--stage", "-z", "--", selection)
+			git("rm", "-r", "--", selection)
+			pin := cache.LibraryPackage(goOffer.ID, goOffer.Commit, goOffer.Name, goOffer.ContentHash)
+			pin.Direct = true
+			if err := manifest.AppendDependencyPin(checkout, pin.Module, pin.Commit); err != nil {
+				t.Fatal(err)
+			}
+			if err := (lockfile.PackLock{Packages: []lockfile.Package{pin}}).Save(checkout); err != nil {
+				t.Fatal(err)
+			}
+			receipt := strings.Repeat("d", 32)
+			data, err := json.Marshal(map[string]any{
+				"Version": 1, "Directory": map[string]any{"Root": checkout, "Checkout": checkout, "Identity": fmt.Sprintf("%x", sha256.Sum256([]byte(checkout+"\x00"+identity)))},
+				"Operation": receipt, "Receipt": receipt, "Phase": "done", "Returning": false, "IndexBefore": index, "Package": goOffer,
+				"Files": []map[string]any{{"path": files[0], "source": "skills/build/SKILL.md", "mode": 0600}, {"path": files[1], "source": "skills/build/bin/run.sh", "mode": 0700}},
+				"Items": []registry.SavedPackageItem{{ID: "skill:build", Paths: []string{selection}, ContentHash: contentHash}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, store := range []*registry.Store{library, rustLibrary} {
+				dir := store.ArtifactTransactions(checkout)
+				if err := os.MkdirAll(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, receipt+".json"), data, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			body, err := json.Marshal(map[string]string{"directory": checkout, "operation_id": strings.Repeat("e", 32), "receipt": receipt})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var reviews []any
+			for _, base := range []string{goURL, rustURL} {
+				review := projectParityRequest(t, client, base, "POST", "/api/projects/artifacts/put-back", string(body), "owner", "")
+				if review.code != 200 {
+					t.Fatalf("put-back preview from %s: %+v", base, review)
+				}
+				result := review.body.(map[string]any)
+				delete(result, "preview_digest")
+				reviews = append(reviews, result)
+			}
+			if !reflect.DeepEqual(reviews[0], reviews[1]) {
+				t.Fatalf("reviewing one receipt yielded different results: %+v", reviews)
+			}
+		})
+	})
+	t.Run("draft review", func(t *testing.T) {
+		if os.Getenv("AGENTPACK_RUST_PM") == "" {
+			t.Skip("requires pinned PM")
+		}
+		if err := os.WriteFile(filepath.Join(workspace, "pack.lock"), []byte("lockfile_version = 2\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		identity, err := network.FolderIdentity(workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			name, folder, item, holder, reason string
+			node                               string
+			pins                               map[string]registry.PackagePin
+			ready                              bool
+		}{
+			{name: "ready", folder: identity, reason: "ready for review", ready: true},
+			{name: "changed_folder", folder: "changed", reason: "destination folder changed"},
+			{name: "changed_pins", folder: identity, reason: "destination pins changed; review the refreshed diff", ready: true, pins: map[string]registry.PackagePin{"fixture-old": {Commit: "gone", CacheKey: "fixture-old"}}},
+			{name: "missing_cached_package", folder: identity, item: "github.com/fixture/a@234", holder: "other-node", reason: "exact package bytes are available only on other-node"},
+			{name: "offline_destination", folder: identity, node: "offline-node", holder: "other-node", reason: "machine is offline; exact package bytes are available on other-node"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var reviews, states []any
+				for _, base := range []string{goURL, rustURL} {
+					item := tc.item
+					if item == "" {
+						item = "github.com/fixture/install@" + strings.Repeat("a", 40)
+					}
+					node := tc.node
+					if node == "" {
+						node = "local"
+					}
+					input := registry.DraftInput{Item: item, Node: node, Directory: workspace, Reason: "fixture", FolderIdentity: tc.folder, ExpectedPins: tc.pins, NeededHolder: tc.holder}
+					body, err := json.Marshal(input)
+					if err != nil {
+						t.Fatal(err)
+					}
+					created := projectParityRequest(t, client, base, "POST", path, string(body), "owner", "")
+					if created.code != 200 {
+						t.Fatalf("create draft: %+v", created)
+					}
+					id := created.body.(map[string]any)["id"].(string)
+					body, err = json.Marshal(created.body)
+					if err != nil {
+						t.Fatal(err)
+					}
+					state := projectParityRequest(t, client, base, "POST", "/api/library/draft-state", string(body), "owner", "")
+					if state.code != 200 {
+						t.Fatalf("draft state: %+v", state)
+					}
+					states = append(states, state.body)
+					review := projectParityRequest(t, client, base, "POST", path+"/"+id+"/review", "", "owner", "")
+					if review.code != 200 {
+						t.Fatalf("review: %+v", review)
+					}
+					value := review.body.(map[string]any)
+					delete(value, "draft")
+					if value["ready"] != tc.ready || value["reason"] != tc.reason {
+						t.Fatalf("unexpected review result: %+v", value)
+					}
+					reviews = append(reviews, value)
+				}
+				if !reflect.DeepEqual(reviews[0], reviews[1]) || !reflect.DeepEqual(states[0], states[1]) {
+					t.Fatalf("draft parity reviews=%+v states=%+v", reviews, states)
+				}
+			})
+		}
+	})
+	t.Run("catalog", func(t *testing.T) {
+		const path = "/api/library/catalog?q=fixture"
+		for _, account := range []string{"owner", "member"} {
+			var values []any
+			for _, base := range []string{goURL, rustURL} {
+				response := projectParityRequest(t, client, base, "GET", path, "", account, "")
+				if response.code != 200 {
+					t.Fatalf("catalog: %+v", response)
+				}
+				body := response.body.(map[string]any)
+				var official, servers []any
+				var savedNames []string
+				for _, item := range body["items"].([]any) {
+					entry := item.(map[string]any)
+					switch entry["source"] {
+					case "claude-plugins-official":
+						official = append(official, item)
+					case "Library":
+						savedNames = append(savedNames, entry["name"].(string))
+					case "MCP Registry":
+						servers = append(servers, item)
+					}
+				}
+				if len(official) != 3 {
+					t.Fatalf("catalog was not read from the offline fixture: %+v", body["sources"])
+				}
+				if account == "owner" && savedOffer != "" && !reflect.DeepEqual(savedNames, []string{savedOffer}) || account == "member" && len(savedNames) != 0 {
+					t.Fatalf("catalog exposed the wrong saved offers: %v", savedNames)
+				}
+				sources := body["sources"].([]any)
+				if account == "owner" && len(sources) != 3 || account == "member" && len(sources) != 2 {
+					t.Fatalf("catalog source access: %+v", sources)
+				}
+				registry := sources[len(sources)-1].(map[string]any)
+				if registry["name"] != "MCP Registry" || registry["count"] != float64(1) || registry["error"] != nil || len(servers) != 1 {
+					t.Fatalf("Registry source did not return the supported server: %+v", registry)
+				}
+				if command := servers[0].(map[string]any)["command"]; command != "agentpack mcp add docs --url 'https://fixture.invalid/mcp?team=docs&region=local' --type http" {
+					t.Fatalf("catalog copied the wrong command: %s", command)
+				}
+				values = append(values, append(official, servers...))
+			}
+			if !reflect.DeepEqual(values[0], values[1]) {
+				t.Fatalf("catalog offers: Go %+v, Rust %+v", values[0], values[1])
+			}
+		}
+		head, ahead := strings.Repeat("a", 40), strings.Repeat("b", 40)
+		latest, err := json.Marshal(map[string]any{"owner": "fixtures", "repo": "pinned", "path": "plugins/pinned", "pins": []string{ahead, head, head, "invalid"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, base := range []string{goURL, rustURL} {
+			response := projectParityRequest(t, client, base, "POST", "/api/library/latest", string(latest), "member", "")
+			want := map[string]any{"commit": head, "current": []any{head, ahead}, "exact": true, "committed_at": "2025-01-02T03:04:05Z"}
+			if response.code != 200 || !reflect.DeepEqual(response.body, want) {
+				t.Fatalf("latest package lookup: %+v", response)
+			}
+			offline := projectParityRequest(t, client, base, "GET", "/api/library/catalog?q=offline", "", "member", "")
+			if offline.code != 200 {
+				t.Fatalf("offline catalog: %+v", offline)
+			}
+			registry := offline.body.(map[string]any)["sources"].([]any)[1].(map[string]any)
+			if registry["name"] != "MCP Registry" || registry["count"] != float64(0) || registry["error"] == nil {
+				t.Fatalf("catalog lost its offline source status: %+v", registry)
+			}
+			if response := projectParityRequest(t, client, base, "POST", "/api/library/latest", `{"owner":"../unsafe","repo":"fixture"}`, "member", ""); response.code != 500 {
+				t.Fatalf("invalid latest lookup: %+v", response)
+			}
+		}
+	})
+	t.Run("resolve conflict", func(t *testing.T) {
+		if os.Getenv("AGENTPACK_RUST_PM") == "" {
+			t.Skip("requires pinned PM")
+		}
+		const id = "ccc33333333333333333333333333333"
+		var heads []string
+		for _, store := range []*registry.Store{library, rustLibrary} {
+			inputs := registry.CaptureInput{ID: id, Name: "Conflict fixture", Project: workspace, SourceNode: "projects-node", Manifest: []byte("name = 'base'\n"), Lock: []byte("lockfile_version = 2\n"), CreatedAt: time.Unix(1, 0)}
+			_, base, err := store.Capture(inputs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inputs.ParentIDs = []string{base.ID}
+			heads = nil
+			for i, name := range []string{"first", "second"} {
+				inputs.Manifest = []byte("name = '" + name + "'\n")
+				inputs.CreatedAt = time.Unix(int64(i)+2, 0)
+				_, revision, err := store.Capture(inputs)
+				if err != nil {
+					t.Fatal(err)
+				}
+				heads = append(heads, revision.ID)
+			}
+		}
+		path := "/api/library/agentpacks/" + id
+		want := projectParityRequest(t, client, goURL, "GET", path+"/conflict", "", "owner", "")
+		got := projectParityRequest(t, client, rustURL, "GET", path+"/conflict", "", "owner", "")
+		if want.code != 200 || got.code != 200 || !reflect.DeepEqual(want.body, got.body) {
+			t.Fatalf("conflict review Go %+v, Rust %+v", want, got)
+		}
+		body, err := json.Marshal(map[string]any{"heads": heads, "choices": map[string]string{"manifest:name": heads[1]}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, base := range []string{goURL, rustURL} {
+			result := projectParityRequest(t, client, base, "POST", path+"/resolve", string(body), "owner", "")
+			if result.code != 200 {
+				t.Fatalf("resolve: %+v", result)
+			}
+			store := []*registry.Store{library, rustLibrary}[i]
+			pack, revisions, err := store.Get(id)
+			if err != nil || len(pack.Heads) != 1 || len(revisions) != 4 || !strings.Contains(revisions[3].Manifest, "second") || revisions[3].Label != "Resolved conflict" {
+				t.Fatalf("resolved pack: %+v, %v", pack, err)
+			}
+		}
+	})
 	t.Run("revision deletion", func(t *testing.T) {
 		path := "/api/library/agentpacks/" + packID
 		var bodies []any
@@ -899,6 +1886,203 @@ func TestRustLibraryGoParity(t *testing.T) {
 			t.Fatalf("Go and Rust tombstone responses differ: %+v", bodies)
 		}
 	})
+	t.Run("artifact_move_apply", func(t *testing.T) {
+		if os.Getenv("AGENTPACK_RUST_PM") == "" {
+			t.Skip("requires pinned PM and harnesses")
+		}
+		for i, tc := range []struct {
+			name, base string
+			store      *registry.Store
+		}{{"go", goURL, library}, {"rust", rustURL, rustLibrary}} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				checkout := filepath.Join(root, "move-"+tc.name)
+				const skill = ".agents/skills/build/SKILL.md"
+				const script = ".agents/skills/build/bin/run.sh"
+				const skillText = "---\nname: build\ndescription: Build the fixture\n---\n\n[helper](bin/run.sh)\n"
+				if err := os.MkdirAll(filepath.Dir(filepath.Join(checkout, script)), 0700); err != nil {
+					t.Fatal(err)
+				}
+				for path, data := range map[string]string{skill: skillText, script: "#!/bin/sh\n", "unrelated": "original", "agentpack.toml": "name = 'move-fixture'\n[modes.review]\nbase = 'all'\n"} {
+					mode := os.FileMode(0600)
+					if path == script {
+						mode = 0755
+					}
+					if err := os.WriteFile(filepath.Join(checkout, path), []byte(data), mode); err != nil {
+						t.Fatal(err)
+					}
+				}
+				git := func(args ...string) string {
+					t.Helper()
+					cmd := exec.CommandContext(t.Context(), "git", args...)
+					cmd.Dir = checkout
+					out, err := cmd.CombinedOutput()
+					if err != nil {
+						t.Fatalf("git %v: %v %s", args, err, out)
+					}
+					return string(out)
+				}
+				git("init", "-q")
+				git("add", ".")
+				git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Track skill")
+				if err := os.WriteFile(filepath.Join(checkout, "unrelated"), []byte("staged"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				git("add", "unrelated")
+				original := git("ls-files", "--stage", "-z")
+				identity, err := network.FolderIdentity(checkout)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := session.UpsertSession(t.Context(), tc.store.StateStore().DB, session.SessionInfo{ID: "move-" + tc.name, Directory: checkout, FolderID: identity, Harness: "codex", Mode: "default", Transport: "acp", NodeID: "projects-node", LastUsed: time.Now(), EndedAt: time.Unix(1, 0)}); err != nil {
+					t.Fatal(err)
+				}
+				inventory := projectParityRequest(t, client, tc.base, "GET", "/api/projects/artifacts?directory="+url.QueryEscape(checkout), "", "owner", "")
+				if inventory.code != 200 {
+					t.Fatalf("inventory: %+v", inventory)
+				}
+				items := inventory.body.(map[string]any)["items"].([]any)
+				if len(items) != 1 {
+					t.Fatalf("inventory: %+v", inventory)
+				}
+				post := func(path string, body map[string]any) map[string]any {
+					t.Helper()
+					encoded, err := json.Marshal(body)
+					if err != nil {
+						t.Fatal(err)
+					}
+					res := projectParityRequest(t, client, tc.base, "POST", "/api/projects/artifacts/"+path, string(encoded), "owner", "")
+					if res.code != 200 {
+						t.Fatalf("%s: %+v", path, res)
+					}
+					return res.body.(map[string]any)
+				}
+				op := fmt.Sprintf("%032x", i+20)
+				extract := map[string]any{"directory": checkout, "operation_id": op, "name": "extract-" + tc.name, "items": []map[string]any{{"id": "skill:build", "content_hash": items[0].(map[string]any)["content_hash"]}}}
+				extract["preview_digest"] = post("extract", extract)["preview_digest"]
+				extracted := post("extract", extract)
+				if extracted["extracted"] != true || extracted["receipt"] != op || !reflect.DeepEqual(post("extract", extract), extracted) {
+					t.Fatalf("extract receipt or retry: %+v", extracted)
+				}
+				if _, err := os.Stat(filepath.Join(checkout, skill)); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("source still present: %v", err)
+				}
+				if git("diff", "--cached", "--name-status") != "D\t"+skill+"\nD\t"+script+"\nM\tunrelated\n" {
+					t.Fatalf("unexpected index after extract: %q", git("diff", "--cached", "--name-status"))
+				}
+				putBack := map[string]any{"directory": checkout, "operation_id": fmt.Sprintf("%032x", i+30), "receipt": op}
+				putBack["preview_digest"] = post("put-back", putBack)["preview_digest"]
+				restored := post("put-back", putBack)
+				if restored["restored"] != true || !reflect.DeepEqual(post("put-back", putBack), restored) {
+					t.Fatalf("put-back receipt or retry: %+v", restored)
+				}
+				if git("ls-files", "--stage", "-z") != original {
+					t.Fatal("put-back changed the original index or unrelated entries")
+				}
+				if data, err := os.ReadFile(filepath.Join(checkout, skill)); err != nil || string(data) != skillText {
+					t.Fatalf("restored skill: %q %v", data, err)
+				}
+				if info, err := os.Stat(filepath.Join(checkout, script)); err != nil || info.Mode().Perm() != 0755 {
+					t.Fatalf("restored executable: %v %v", info, err)
+				}
+			})
+		}
+	})
+}
+
+func startLibraryCatalogFixture(t *testing.T) {
+	t.Helper()
+	const api, registryHost = "api.github.com", "registry.modelcontextprotocol.io"
+	cert, roots, caFile := rustProxyCertificate(t, api, registryHost)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, connect *http.Request) {
+		if connect.Method != http.MethodConnect || (connect.Host != api+":443" && connect.Host != registryHost+":443") {
+			http.Error(w, "unexpected catalog target", http.StatusBadRequest)
+			return
+		}
+		conn, rw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+		_, _ = rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n")
+		if err := rw.Flush(); err != nil {
+			t.Error(err)
+			return
+		}
+		secure := tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{cert}})
+		request, err := http.ReadRequest(bufio.NewReader(secure))
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer request.Body.Close()
+		if request.Header.Get("Authorization") != "" {
+			t.Error("catalog sent an unexpected authorization header")
+		}
+		body, status := `[]`, http.StatusOK
+		switch {
+		case request.Host == registryHost && request.URL.Path == "/v0/servers" && request.URL.Query().Get("search") == "fixture":
+			body = `{"servers":[{"server":{"name":"examples/docs","description":"Fixture docs","remotes":[{"type":"streamable-http","url":"https://fixture.invalid/mcp?team=docs&region=local"}]}},{"server":{"name":"examples/unsupported","packages":[{"registryType":"unsupported","identifier":"ignored","transport":{"type":"stdio"}}]}}]}`
+		case request.Host == api && request.URL.Path == "/repos/fixtures/pinned/commits" && request.URL.Query().Get("path") == "plugins/pinned":
+			body = fmt.Sprintf(`[{"sha":%q,"commit":{"committer":{"date":"2025-01-02T03:04:05Z"}}}]`, strings.Repeat("a", 40))
+		case request.Host == api && request.URL.Path == "/repos/fixtures/pinned/compare/"+strings.Repeat("a", 40)+"..."+strings.Repeat("b", 40):
+			body = `{"status":"ahead"}`
+		default:
+			status = http.StatusServiceUnavailable
+		}
+		response := http.Response{StatusCode: status, ProtoMajor: 1, ProtoMinor: 1, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body)), Close: true}
+		if err := response.Write(secure); err != nil {
+			t.Error(err)
+		}
+	}))
+	t.Cleanup(proxy.Close)
+	t.Setenv("SSL_CERT_FILE", caFile)
+	for _, key := range []string{"HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"} {
+		t.Setenv(key, proxy.URL)
+	}
+	t.Setenv("NO_PROXY", "localhost,127.0.0.1")
+	t.Setenv("no_proxy", "localhost,127.0.0.1")
+	original := http.DefaultTransport
+	transport := original.(*http.Transport).Clone()
+	transport.TLSClientConfig = &tls.Config{RootCAs: roots}
+	transport.Proxy = func(request *http.Request) (*url.URL, error) {
+		switch request.URL.Hostname() {
+		case api, registryHost:
+			return url.Parse(proxy.URL)
+		case "localhost", "127.0.0.1":
+			return nil, nil
+		default:
+			return nil, errors.New("unexpected catalog fixture host")
+		}
+	}
+	http.DefaultTransport = transport
+	t.Cleanup(func() { http.DefaultTransport = original; transport.CloseIdleConnections() })
+}
+
+func projectParityHarnesses() map[string]string {
+	artifacts := make(map[string]string)
+	for _, target := range []string{"agy", "claude", "codex", "cursor", "grok", "omp", "opencode"} {
+		if artifact := os.Getenv("AGENTPACK_RUST_" + strings.ToUpper(target)); artifact != "" {
+			artifacts[target] = artifact
+		}
+	}
+	return artifacts
+}
+
+func projectParityInstall(goHome string) func(context.Context, string, string, bool, string) error {
+	return func(ctx context.Context, directory, spec string, _ bool, preview string) error {
+		service := packSync.Service{WorkspaceRoot: directory}
+		_, err := projectartifacts.EditLocalProjectPack(ctx, goHome, directory, directory, true, func(ctx context.Context, definition string) error {
+			if err := registry.CheckInstallPreview(definition, spec, preview); err != nil {
+				return err
+			}
+			_, err := service.AddAll(ctx, definition, spec)
+			return err
+		})
+		return err
+	}
 }
 
 func startProjectParity(t *testing.T, root, goHome, rustHome, host, db string, options gateway.GatewayOptions) (string, string) {
@@ -929,6 +2113,9 @@ func startProjectParity(t *testing.T, root, goHome, rustHome, host, db string, o
 		t.Fatal(err)
 	}
 	binary := installBrowserParity(t, root, host, db)
+	for name, artifact := range projectParityHarnesses() {
+		installProjectParityLibrary(t, root, "harness_"+name, artifact)
+	}
 	if pm := os.Getenv("AGENTPACK_RUST_PM"); pm != "" {
 		installProjectParityLibrary(t, root, "pm", pm)
 	}
@@ -1032,9 +2219,9 @@ func projectParityHomes(t *testing.T) (root, goHome, rustHome, host, db string) 
 	}
 	for _, key := range []string{
 		"HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR",
-		"APPDATA", "LOCALAPPDATA", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+		"APPDATA", "LOCALAPPDATA", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "AGENTPACK_STAGING_ROOT",
 		"CURSOR_CONFIG_DIR", "CURSOR_DATA_DIR", "GROK_HOME", "OPENCODE_CONFIG_DIR", "OPENCODE_DATA_DIR", "PI_CODING_AGENT_DIR",
-		"ANTIGRAVITY_HOME", "GEMINI_CLI_HOME", "OMP_HOME", "AGENTPACK_HOME",
+		"ANTIGRAVITY_HOME", "GEMINI_CLI_HOME", "OMP_HOME", "CURSOR_HOME", "OPENCODE_HOME", "OPENCODE_STATE_DIR", "AGY_HOME", "GEMINI_HOME", "GH_CONFIG_DIR", "AGENTPACK_HOME",
 	} {
 		path := filepath.Join(root, key)
 		if err := os.Mkdir(path, 0700); err != nil {
