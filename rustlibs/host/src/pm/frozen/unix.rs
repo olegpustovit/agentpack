@@ -351,7 +351,7 @@ fn render_packages(
         let mut language_servers = lsp::LanguageServers::default();
         let lsp_roots = scratch.path().join("lsp-roots");
         let mut guidance = plugin::rules::Guidance::default();
-        use crate::launch::staging::{MODE_HOOKS, TARGETS};
+        use crate::launch::staging::{MODE_ARTIFACTS, MODE_HOOKS, TARGETS};
         let mut hooks = Vec::new();
         match output {
             Output::ModeOverlay(_, root, codex) => {
@@ -465,12 +465,18 @@ fn render_packages(
         for (hooks, path, _) in hooks {
             hooks.write(&path)?;
         }
-        if matches!(output, Output::ClaudeLaunch(..) | Output::ModeOverlay(..)) {
+        if matches!(target, Some("claude" | "codex" | "opencode")) || matches!(output, Output::ModeOverlay(..)) {
             guidance.authored(pm, workspace, effective)?;
         }
         match output {
-            Output::ClaudeLaunch(..) => guidance.write(&stage, &destination)?,
-            Output::ModeOverlay(_, root, _) => guidance.write(&stage.join(MODE_HOOKS).join("claude"), &root.join("plugins/agentpack-bundle"))?,
+            Output::ClaudeLaunch(..) => guidance.write_claude(&stage, &destination)?,
+            Output::ModeOverlay(_, root, _) => {
+                guidance.write_claude(&stage.join(MODE_HOOKS).join("claude"), &root.join("plugins/agentpack-bundle"))?;
+                for target in ["codex", "opencode"] {
+                    guidance.write_markdown(&stage.join(MODE_ARTIFACTS).join(target))?;
+                }
+            }
+            Output::CodexLaunch(..) | Output::LaunchOverlay(_, "opencode") => guidance.write_markdown(&stage)?,
             _ => (),
         }
         match output {

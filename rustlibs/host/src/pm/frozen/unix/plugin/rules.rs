@@ -48,8 +48,24 @@ impl Guidance {
         write!(&mut self.sections, "{}\n\n", rule.body.trim()).unwrap();
     }
 
-    pub(in crate::pm::frozen::unix) fn write(
-        self,
+    fn text(&self) -> String {
+        let header = "# Agentpack-injected guidance\n\n_The following rules were declared with \x60alwaysApply: true\x60 in one or more pinned plugins. They are injected into every supported harness for consistency._\n\n";
+        header.to_owned() + &self.sections
+    }
+
+    pub(in crate::pm::frozen::unix) fn write_markdown(&self, root: &Path) -> Result<(), Error> {
+        if self.sections.is_empty() {
+            return Ok(());
+        }
+        fs::create_dir_all(root).map_err(|error| io_error(root, error))?;
+        write_rendered(&root.join("AGENTS.md"), format!(
+            "# AGENTS.md\n\n<!-- agentpack:guidance:begin -->\n{}\n<!-- agentpack:guidance:end -->\n",
+            self.text().trim(),
+        ))
+    }
+
+    pub(in crate::pm::frozen::unix) fn write_claude(
+        &self,
         stage: &Path,
         published: &Path,
     ) -> Result<(), Error> {
@@ -90,9 +106,8 @@ impl Guidance {
             .ok_or_else(|| rejected("invalid Claude SessionStart hook groups"))?;
         sessions.retain(|group| !group.to_string().contains(" hook-exec inject-guidance "));
         sessions.push(json!({"hooks":[{"type":"command","command":command}]}));
-        let header = "# Agentpack-injected guidance\n\n_The following rules were declared with \x60alwaysApply: true\x60 in one or more pinned plugins. They are injected into every supported harness for consistency._\n\n";
         for (path, text) in [
-            (stage.join(file), header.to_owned() + &self.sections),
+            (stage.join(file), self.text()),
             (
                 hooks,
                 crate::pm::go_json_escapes(&serde_json::to_string_pretty(&root).unwrap()),

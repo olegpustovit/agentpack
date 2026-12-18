@@ -102,6 +102,10 @@ pub(super) fn stage(
         let path = snapshot.join(path);
         render_markdown_file(&path, &path, module, kind)?;
     }
+    let guidance_target = match layout {
+        Layout::Target(target) => target,
+        Layout::Mode | Layout::Claude => "claude",
+    };
     let mut render_target = |target: &str, output: &Path| -> Result<usize, Error> {
         for &(category, relative) in &support {
             if raw_support(target, category) {
@@ -122,7 +126,7 @@ pub(super) fn stage(
         }
         let mut skills = skills.clone();
         named::project(snapshot, output, module, target, &names, &mut skills)?;
-        let guide = (target == "claude").then_some(&mut *guidance);
+        let guide = (target == guidance_target).then_some(&mut *guidance);
         let rules = rules::project(snapshot, output, module, target, &rule_files, &skills, guide)?;
         Ok(skills.len() + rules)
     };

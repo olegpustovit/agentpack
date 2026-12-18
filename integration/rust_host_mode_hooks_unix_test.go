@@ -283,6 +283,13 @@ func testRustFullModeHooksProfile(t *testing.T, nativeOpenCode bool) {
 				}
 				projected[target+":"+file] = string(data)
 			}
+			if target == "codex" || target == "opencode" {
+				data, err := os.ReadFile(filepath.Join(root, "AGENTS.md"))
+				if err != nil || !bytes.Contains(data, []byte("Use the fixture guidance.")) || !bytes.Contains(data, []byte("Use the workspace guidance.")) {
+					t.Fatalf("%s %s guidance: %v: %s", engine, target, err, data)
+				}
+				projected[target+":guidance"] = string(data)
+			}
 			if target == "claude" {
 				settings, err := os.ReadFile(filepath.Join(root, "agentpack-settings.json"))
 				if err != nil {

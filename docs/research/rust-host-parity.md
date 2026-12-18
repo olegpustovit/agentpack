@@ -185,7 +185,9 @@ skill links with Go. Authored commands and agents retain their inodes in Claude
 staging. Codex stages them as skills, and the launch and preflight fixtures check both
 projections against Go. Claude flattens authored workspace rules into the bundle with
 checkout inodes intact. Always-on rules follow package guidance, and the preflight
-fixture checks the authored rule’s output path, digests and mode selection.
+fixture checks the authored rule’s output path, digests and mode selection. Codex and
+OpenCode materialize the same ordered guidance in `AGENTS.md`. The full-mode fixture
+compares both files byte for byte with Go.
 Package language servers merge default files, declared paths,
 and inline settings from verified package snapshots. The mode fixture compares the
 Claude, OMP and Grok files byte for byte after normalizing generation paths, and checks
