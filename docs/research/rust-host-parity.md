@@ -177,6 +177,8 @@ keeps that home through a rebuild, then observes reclamation after releasing the
 The legacy lock fixture covers missing and v1 package hashes on cold, warm and fully verified
 launches. Both hosts warn while staging the unchanged lock and honor `AGENTPACK_REQUIRE_VERIFIED`
 even when the launch can reuse a generation.
+The frozen-sync fixture verifies that Go reuses the Claude launch record from Rust's
+Go-generation publisher. Ordinary Rust launches also fingerprint native artifact collisions.
 Authored workspace
 skills remain hard-linked to the checkout where Go expects links. Publication can prepare leased
 candidates against proposed authored skill files and verify their identity after checkout changes.
