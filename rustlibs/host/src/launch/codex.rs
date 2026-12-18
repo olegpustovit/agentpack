@@ -106,8 +106,6 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
             .prefix(".codex-login-")
             .tempdir_in(launch_home.home.root.parent().unwrap())
             .map_err(|error| format!("create isolated Codex login: {error}"))?;
-        #[cfg(windows)]
-        crate::platform::private_directory(temp.path())?;
         let config =
             fs::read(launch_home.home.root.join(CONFIG)).map_err(|error| error.to_string())?;
         write_private(&temp.path().join(CONFIG), &config)?;
