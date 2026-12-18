@@ -38,6 +38,7 @@ func TestRustLaunchGoParity(t *testing.T) {
 	t.Run("strict_contract", testRustStrictContractLaunchGoParity)
 	t.Run("legacy_lock", testRustLegacyLockLaunchGoParity)
 	t.Run("claude_worker_state", testRustClaudeWorkerStateLaunchGoParity)
+	t.Run("claude_extra_bundle", testRustClaudeExtraBundleLaunchGoParity)
 	t.Run("agy_hooks", func(t *testing.T) {
 		testRustStagedLaunchGoParity(t, "default", "agy", "AGENTPACK_RUST_AGY", "AGY_PATH", false, true)
 	})
@@ -68,6 +69,61 @@ func TestRustLaunchGoParity(t *testing.T) {
 	t.Run("cursor_direct_mcp", func(t *testing.T) {
 		testRustStagedLaunchGoParity(t, "mcp-fixture", "cursor", "AGENTPACK_RUST_CURSOR", "CURSOR_AGENT_PATH", true, false)
 	})
+}
+
+func testRustClaudeExtraBundleLaunchGoParity(t *testing.T) {
+	isolateRustLaunchFixture(t)
+	host := rustHost(t)
+	pm, claude := os.Getenv("AGENTPACK_RUST_PM"), os.Getenv("AGENTPACK_RUST_CLAUDE")
+	if pm == "" || claude == "" {
+		t.Skip("set candidate PM and Claude libraries")
+	}
+	binary := installFrozenHost(t, host, pm)
+	appendLaunchLibrary(t, binary, "harness_claude", claude)
+	fake := filepath.Join(t.TempDir(), "claude")
+	if err := os.WriteFile(fake, []byte(`#!/bin/sh
+while [ "$#" -ge 2 ]; do
+  if [ "$1" = --plugin-dir ]; then printf '%s' "$2"; exit; fi
+  shift
+done
+exit 1
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_CODE_PATH", fake)
+	for _, engine := range []struct{ name, binary string }{{"go", CompiledGoCLI(t)}, {"rust", binary}} {
+		t.Run(engine.name, func(t *testing.T) {
+			project := t.TempDir()
+			if err := manifest.WriteStub(project, "fixture", "1.0.0"); err != nil {
+				t.Fatal(err)
+			}
+			launch := func(warm bool) string {
+				t.Helper()
+				var diagnostics bytes.Buffer
+				cmd := exec.CommandContext(t.Context(), engine.binary, "--workspace", project, "--debug", "claude")
+				cmd.Stderr = &diagnostics
+				out, err := cmd.Output()
+				if err != nil || !strings.Contains(diagnostics.String(), fmt.Sprintf("fast-sync=%t", warm)) {
+					t.Fatalf("launch warm=%t: %v: %s", warm, err, &diagnostics)
+				}
+				return string(out)
+			}
+			bundle := launch(false)
+			if reused := launch(true); reused != bundle {
+				t.Fatalf("warm launch moved from %q to %q", bundle, reused)
+			}
+			injected := filepath.Join(filepath.Dir(bundle), "extra", ".claude-plugin")
+			if err := os.MkdirAll(injected, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(injected, "plugin.json"), []byte(`{"name":"extra"}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if rebuilt := launch(false); rebuilt == bundle {
+				t.Fatalf("launch reused generation with an extra plugin bundle: %q", rebuilt)
+			}
+		})
+	}
 }
 
 func testRustLegacyLockLaunchGoParity(t *testing.T) {

@@ -37,7 +37,7 @@ pub(in crate::pm::frozen) fn prepare(
         BUNDLE,
         &[],
         &[".claude-plugin/plugin.json", "agentpack-settings.json"],
-        |_, _| Ok(true),
+        |bundle, _| Ok(claude_bundle_only(bundle)),
         |bundle, _, pm| {
             super::sync_with_pm(
                 project,
@@ -53,6 +53,23 @@ pub(in crate::pm::frozen) fn prepare(
         },
         |()| Ok(()),
     )
+}
+
+fn claude_bundle_only(bundle: &Path) -> bool {
+    let read = || -> std::io::Result<bool> {
+        for sibling in fs::read_dir(bundle.parent().unwrap())? {
+            let sibling = sibling?;
+            let path = sibling.path();
+            if path != bundle
+                && sibling.file_type()?.is_dir()
+                && path.join(".claude-plugin/plugin.json").exists()
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    read().unwrap_or(false)
 }
 
 pub(in crate::pm::frozen) fn prepare_omp(
