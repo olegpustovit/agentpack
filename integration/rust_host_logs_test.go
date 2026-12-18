@@ -335,7 +335,8 @@ func TestRustLogsProfileGoParity(t *testing.T) {
 	home := t.TempDir()
 	seedLifecycleState(t, home, "profile")
 	node, _, done := startManagedRust(t, binary, home)
-	for _, path := range []string{"/api/debug/timings", "/api/debug/pprof/profile"} {
+	paths := []string{"/api/debug/timings", "/api/debug/pprof/profile"}
+	for _, path := range paths {
 		data, err := gateway.NodeRequest(t.Context(), home, "GET", path)
 		if err != nil || !json.Valid(data) {
 			t.Fatalf("%s %s %v", path, data, err)
@@ -374,6 +375,17 @@ func TestRustLogsProfileGoParity(t *testing.T) {
 	if err != nil || len(events) != 1 || events[0].Name != "POST /api/node/stop" || events[0].Status != 200 || events[0].Attrs["response_bytes"] != float64(len(body)) {
 		t.Fatalf("shutdown trace %v: %v", events, err)
 	}
+	recordGoParity(t, "profile.json", map[string]any{
+		"paths":     paths,
+		"stop_body": json.RawMessage(body),
+		"trace": map[string]any{
+			"name":           events[0].Name,
+			"kind":           events[0].Kind,
+			"status":         events[0].Status,
+			"node_id":        events[0].NodeID,
+			"response_bytes": events[0].Attrs["response_bytes"],
+		},
+	})
 }
 
 func TestRustLogsRoutesGoParity(t *testing.T) {

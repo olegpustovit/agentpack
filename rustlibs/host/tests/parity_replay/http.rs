@@ -31,7 +31,6 @@ pub(super) struct Server {
     drain: Option<std::thread::JoinHandle<()>>,
 }
 
-#[cfg(unix)]
 impl Server {
     pub(super) fn wait_for_exit(&mut self, timeout: Duration) -> std::process::ExitStatus {
         let deadline = std::time::Instant::now() + timeout;

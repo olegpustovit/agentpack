@@ -276,3 +276,94 @@ fn recorded_logs_changes() {
     drop(gateway);
     replay.check_budget(name);
 }
+
+#[test]
+fn recorded_logs_shutdown_profile() {
+    use super::{fixture, http::HttpObservation, Duration};
+    use serde_json::json;
+
+    let name = "TestRustLogsProfileGoParity";
+    let mut replay = Replay::new();
+    let Some((library, _)) = replay.pin("db") else {
+        return;
+    };
+    let expected: Value =
+        serde_json::from_slice(&fs::read(fixture(name).join("profile.json")).unwrap()).unwrap();
+    drop(gateway_state(&replay, &library, "profile"));
+    let mut command = replay.command();
+    command.args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
+    let (mut gateway, address) = serve(command);
+    let node: Value =
+        serde_json::from_slice(&fs::read(replay.home.join("network/node.json")).unwrap()).unwrap();
+    let secret = node["secret"].as_str().unwrap();
+    for path in expected["paths"].as_array().unwrap() {
+        let path = path.as_str().unwrap();
+        let reply = HttpObservation {
+            method: "GET".into(),
+            path: path.into(),
+            request: [("Authorization".into(), format!("Bearer {secret}"))].into(),
+            ..Default::default()
+        }
+        .request(address);
+        assert_eq!(reply.status, 200, "{path}");
+        let value: Value = serde_json::from_slice(&reply.body).unwrap();
+        if path.contains("pprof") {
+            assert!(value["routes"]["GET /api/debug/timings"]["requests"]
+                .as_u64()
+                .is_some_and(|count| count > 0));
+        }
+    }
+    let trace = "0123456789abcdef0123456789abcdef";
+    let stop = HttpObservation {
+        method: "POST".into(),
+        path: "/api/node/stop".into(),
+        request: [
+            ("Origin".into(), "$ORIGIN".into()),
+            ("Cookie".into(), "agentpack_session=owner".into()),
+            (
+                "traceparent".into(),
+                format!("00-{trace}-0123456789abcdef-01"),
+            ),
+        ]
+        .into(),
+        ..Default::default()
+    }
+    .request(address);
+    assert_eq!(
+        stop.status,
+        expected["trace"]["status"].as_u64().unwrap() as u16
+    );
+    assert_eq!(stop.header("X-Agentpack-Trace"), trace);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&stop.body).unwrap(),
+        expected["stop_body"]
+    );
+    assert!(gateway.wait_for_exit(Duration::from_secs(1)).success());
+    let output = replay
+        .command()
+        .args(["logs", "--json", "trace", trace])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let events: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+    let [event] = events.as_slice() else {
+        panic!("expected one shutdown trace event, got {events:?}");
+    };
+    assert_eq!(event["trace_id"], trace);
+    assert_eq!(event["attrs"]["response_bytes"], stop.body.len());
+    assert_eq!(
+        json!({
+            "name": event["name"],
+            "kind": event["kind"],
+            "status": event["status"],
+            "node_id": event["node_id"],
+            "response_bytes": event["attrs"]["response_bytes"],
+        }),
+        expected["trace"]
+    );
+    replay.check_budget(name);
+}

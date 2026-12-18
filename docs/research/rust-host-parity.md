@@ -361,7 +361,7 @@ state hooks, hook dispatch, Main and archive readiness, mesh commands, PM digest
 precedence, staged inventory, state inspection and cutover status across SQLite transactions, WAL
 self-check, the version-58 state upgrade, Crew agent edits, answers, thread reads, memories, wake schedules and replies,
 worker conversation controls and history, fresh state bootstrap, usage scope, and diagnostics
-queries, routes and redacted bundles. The Crew recorder captures the synthetic SQL setup, HTTP
+queries, routes, redacted bundles and the graceful shutdown trace. The Crew recorder captures the synthetic SQL setup, HTTP
 sequence and durable state. The worker recorder hashes large payloads after observing Go's tail
 eviction and SQLite replay.
 Keep the version-58 migration input and diagnostic redaction cases when moving the remaining parity
@@ -377,7 +377,7 @@ recorded and has a replay.
    gateway deployment scripts and exercise them against a scratch target.
 2. Require `scripts/host-parity.py --replays` to report full coverage of the live
    `TestRust…GoParity` inventory. The WP15 branch at the `66e3f7a4` integration checkpoint
-   covers 31 of 105 scenarios. Port the remaining installer and release checks to run without Go.
+   covers 32 of 105 scenarios. Port the remaining installer and release checks to run without Go.
    While the inventory can still run against Go, regenerate both route goldens and save the reviewed
    final inventory with its proof links. Switch the
    checker to the frozen inventory and recorded coverage before deleting their Go sources.

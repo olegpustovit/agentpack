@@ -257,7 +257,8 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         }
         gateway.dispatch(&routes::ROUTER, request, None);
     }
-    Ok(())
+    // Background loops still own the diagnostics writer when the gateway exits.
+    gateway.logs.hook.logs.import(Vec::new())
 }
 
 struct Gateway<'a> {
