@@ -83,6 +83,8 @@ printf 'loginctl %s\n' "$*" >> "$FAKE_SERVICE_CALLS"
 			}
 			const secret = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 			stopped := make(chan bool, 1)
+			var observations []map[string]any
+			var calls [][]string
 			lock := flock.New(filepath.Join(home, "network", "gateway.lock"))
 			t.Cleanup(func() { _ = lock.Close() })
 			gatewayServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -137,15 +139,26 @@ printf 'loginctl %s\n' "$*" >> "$FAKE_SERVICE_CALLS"
 				if got != code || stdout.String() != wantStdout || (err == nil) != (code == 0) || !strings.Contains(stderr.String()+" "+errorText(err), why) {
 					t.Fatalf("%s: exit=%d, stdout=%q, stderr=%q, error=%v", action, got, stdout.String(), stderr.String(), err)
 				}
+				if name == "go" {
+					observations = append(observations, map[string]any{"action": action, "code": got,
+						"stdout": strings.ReplaceAll(stdout.String(), gatewayServer.URL, "$ORIGIN"), "diagnostic": why})
+				}
 			}
 			assertCalls := func(lines ...string) {
 				t.Helper()
 				data, err := os.ReadFile(log)
 				if len(lines) == 0 && os.IsNotExist(err) {
+					if name == "go" {
+						calls = append(calls, []string{})
+					}
 					return
 				}
 				if err != nil || strings.TrimSpace(string(data)) != strings.Join(lines, "\n") {
 					t.Fatalf("manager calls = %q, want %q (%v)", data, lines, err)
+				}
+				if name == "go" {
+					text := strings.NewReplacer("user@"+strconv.Itoa(os.Getuid()), "user@$UID", "enable-linger "+owner.Username, "enable-linger $USER").Replace(strings.TrimSpace(string(data)))
+					calls = append(calls, strings.Split(text, "\n"))
 				}
 				if err := os.Remove(log); err != nil {
 					t.Fatal(err)
@@ -227,6 +240,13 @@ printf 'loginctl %s\n' "$*" >> "$FAKE_SERVICE_CALLS"
 			}
 			run("uninstall", 0, "", "")
 			assertCalls()
+			if name == "go" {
+				homeWord := strconv.Quote(strings.ReplaceAll(home, "%", "%%"))
+				recordGoParity(t, "systemd.json", []any{map[string]any{
+					"manager": managerScript, "login": loginScript, "actions": observations, "calls": calls,
+					"unit": strings.NewReplacer(execLine, "$EXEC", homeWord[1:len(homeWord)-1], "$HOME").Replace(string(contents)),
+				}})
+			}
 			if name == "rust" {
 				invalid := filepath.Join(base, "ap-host'quoted")
 				copyParityFile(t, launcher, invalid, 0700)

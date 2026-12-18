@@ -70,6 +70,9 @@ mod integration_launchd;
 #[cfg(unix)]
 #[path = "integration_launch.rs"]
 mod integration_launch;
+#[cfg(target_os = "linux")]
+#[path = "integration_systemd.rs"]
+mod integration_systemd;
 #[cfg(unix)]
 #[path = "integration_staging.rs"]
 mod integration_staging;
