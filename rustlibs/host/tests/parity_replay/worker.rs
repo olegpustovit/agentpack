@@ -9,6 +9,10 @@ mod cancel;
 mod restart;
 
 #[cfg(unix)]
+#[path = "reaper.rs"]
+mod reaper;
+
+#[cfg(unix)]
 #[path = "shell_start.rs"]
 mod shell;
 

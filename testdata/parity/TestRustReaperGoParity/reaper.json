@@ -1,0 +1,49 @@
+{
+  "node": "fixture-reaper-node",
+  "outcomes": {
+    "session-reap-closed": {
+      "ended": true,
+      "events": "{\"seq\":1,\"ts\":0,\"kind\":\"agent_configuration\",\"payload\":{}}\n",
+      "hidden": true,
+      "state": "idle"
+    },
+    "session-reap-dead-agent": {
+      "ended": true,
+      "events": "{\"seq\":1,\"ts\":0,\"kind\":\"notice\",\"payload\":{\"description\":\"Send a message to resume the chat.\",\"sessionUpdate\":\"notice\",\"severity\":\"error\",\"title\":\"The agent stopped unexpectedly\"}}\n{\"seq\":2,\"ts\":0,\"kind\":\"agent_exit\",\"payload\":{}}\n",
+      "hidden": true,
+      "state": "idle"
+    },
+    "session-reap-settled": {
+      "ended": true,
+      "events": "",
+      "hidden": false,
+      "state": "idle"
+    },
+    "session-reap-starting": {
+      "ended": true,
+      "events": "{\"seq\":1,\"ts\":0,\"kind\":\"notice\",\"payload\":{\"code\":\"start_failed\",\"description\":\"Startup was interrupted before the agent connected. Send a message to try again.\",\"sessionUpdate\":\"notice\",\"severity\":\"error\",\"title\":\"Could not start codex\",\"ts\":0}}\n{\"seq\":2,\"ts\":0,\"kind\":\"agent_exit\",\"payload\":{}}\n",
+      "hidden": false,
+      "state": "idle"
+    },
+    "session-reap-terminal": {
+      "ended": true,
+      "events": "",
+      "hidden": false,
+      "state": ""
+    },
+    "session-reap-working": {
+      "ended": true,
+      "events": "{\"seq\":1,\"ts\":0,\"kind\":\"agent_exit\",\"payload\":{}}\n",
+      "hidden": false,
+      "state": "idle"
+    }
+  },
+  "sql": [
+    "INSERT INTO sessions(id,node_id,directory,harness,mode,transport,conversation_state,state,started_by,last_used,ended_at) VALUES ('session-reap-closed','fixture-reaper-node','$DIR','codex','default','acp','idle','{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0}','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',$OLD,0)",
+    "INSERT INTO sessions(id,node_id,directory,harness,mode,transport,conversation_state,state,started_by,last_used,ended_at) VALUES ('session-reap-dead-agent','fixture-reaper-node','$DIR','codex','default','acp','idle','{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0}','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',$OLD,0)",
+    "INSERT INTO sessions(id,node_id,directory,harness,mode,transport,conversation_state,state,started_by,last_used,ended_at) VALUES ('session-reap-settled','fixture-reaper-node','$DIR','codex','default','acp','idle','{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0}','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',$OLD,$OLD)",
+    "INSERT INTO sessions(id,node_id,directory,harness,mode,transport,conversation_state,state,started_by,last_used,ended_at) VALUES ('session-reap-starting','fixture-reaper-node','$DIR','codex','default','acp','starting','{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0}','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',$OLD,0)",
+    "INSERT INTO sessions(id,node_id,directory,harness,mode,transport,conversation_state,state,started_by,last_used,ended_at) VALUES ('session-reap-terminal','fixture-reaper-node','$DIR','codex','default','','','{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0}','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',$OLD,0)",
+    "INSERT INTO sessions(id,node_id,directory,harness,mode,transport,conversation_state,state,started_by,last_used,ended_at) VALUES ('session-reap-working','fixture-reaper-node','$DIR','codex','default','acp','working','{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0}','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',$OLD,$OLD)"
+  ]
+}
