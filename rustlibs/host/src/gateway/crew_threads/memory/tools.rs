@@ -17,9 +17,12 @@ impl Audience {
         thread_id: &str,
         agent_id: &str,
     ) -> Result<Self, Failure> {
+        if !exists(db, b"SELECT EXISTS(SELECT 1 FROM users WHERE incarnation=? AND incarnation<>'' AND disabled=0)", &[account])? {
+            return Err(NOT_FOUND);
+        }
         let id = &text_param(thread_id);
         let thread = thread(db, account, id).map_err(store_failure)?;
-        if !thread.archived_at.is_empty() {
+        if thread.archived_ms != 0 {
             return Err(CONFLICT);
         }
         write::active_member(db, account, id, agent_id).map_err(store_failure)?;

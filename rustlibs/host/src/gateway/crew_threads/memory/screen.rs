@@ -51,7 +51,7 @@ pub(in crate::gateway) fn screen_text(
                 matched = match kind.as_str() {
                     "signin" => signin(&stored, &mut contains)?,
                     _ => contains(&stored)? || match stored.split_once(' ') {
-                        Some((scheme, token)) if scheme.eq_ignore_ascii_case("Bearer") || scheme.eq_ignore_ascii_case("Basic") => contains(token)?,
+                        Some((scheme, token)) if scheme.eq_ignore_ascii_case("Bearer") || scheme.replace('ſ', "s").eq_ignore_ascii_case("Basic") => contains(token)?,
                         _ => false,
                     },
                 };
@@ -124,7 +124,17 @@ fn signin_fields(
         }
         Value::Object(fields) => {
             for (key, field) in fields {
-                let key = key.replace('_', "").to_lowercase();
+                let key: String = key
+                    .chars()
+                    .filter(|&c| c != '_')
+                    .map(|c| {
+                        if c == 'İ' {
+                            'i'
+                        } else {
+                            c.to_lowercase().next().unwrap_or(c)
+                        }
+                    })
+                    .collect();
                 let secret = matches!(
                     key.as_str(),
                     "access"
