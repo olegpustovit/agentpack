@@ -1806,6 +1806,15 @@ record before each measurement. Warm setup verifies reuse of the published gener
 | BenchmarkCodexSetup/cold | 6960665, 6611768, 6677832, 7149151, 6618581 | 6.678 ms | <20 ms |
 | BenchmarkCodexSetup/warm | 134040, 120822, 158729, 112939, 125549 | 0.126 ms | <1 ms |
 
+The integrated host at `1ed1816e` passed the same benchmark on December 18, 2026,
+after the Windows launcher and staging changes and the shared fingerprint changes.
+
+| Benchmark | Samples in ns/op | Median | Budget |
+| --- | --- | --- | --- |
+| BenchmarkMaterializationHome | 412991, 218455, 209279, 159757, 124624 | 0.209 ms | <1 ms |
+| BenchmarkCodexSetup/cold | 6240861, 5695100, 5583283, 5543302, 5493381 | 5.583 ms | <20 ms |
+| BenchmarkCodexSetup/warm | 166059, 109111, 114793, 113283, 112517 | 0.113 ms | <1 ms |
+
 From `rustlibs/`, build the release tests and PM and Codex libraries for
 `aarch64-unknown-linux-gnu`. On the reference host, point
 `AGENTPACK_RUST_PM` and `AGENTPACK_RUST_CODEX` at those binaries and place
