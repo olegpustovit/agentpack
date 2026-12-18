@@ -51,11 +51,12 @@ func TestRustCrewToolsGoParity(t *testing.T) {
 		"INSERT INTO crew_agents(id,account,spec) VALUES ('lead','owner-fixture','{\"name\":\"Lead\",\"harness\":\"claude\",\"builds\":\"never\",\"rev\":1}')",
 		"INSERT INTO crew_threads(id,account,node_id,spec) VALUES ('tools','owner-fixture','fixture-tools-node','{\"lead\":\"lead\",\"rev\":1}')",
 		"INSERT INTO crew_members(thread_id,agent_id,account,spec) VALUES ('tools','lead','owner-fixture','{\"active\":true,\"joined_seq\":1}')",
-		`INSERT INTO crew_threads(id,account,node_id,spec) VALUES ('question','owner-fixture','fixture-tools-node','{"lead":"lead","rev":1}')`,
-		`INSERT INTO crew_members(thread_id,agent_id,account,spec) VALUES ('question','lead','owner-fixture','{"active":true,"joined_seq":1}')`,
+		`INSERT INTO crew_agents(id,account,spec) VALUES ('router','owner-fixture','{"name":"Router","harness":"claude","rev":1}')`,
+		`INSERT INTO crew_threads(id,account,node_id,spec) VALUES ('question','owner-fixture','fixture-tools-node','{"lead":"router","rev":1}')`,
+		`INSERT INTO crew_members(thread_id,agent_id,account,spec) VALUES ('question','router','owner-fixture','{"active":true,"joined_seq":1}')`,
 		`INSERT INTO crew_agents(id,account,spec) VALUES ('peer','owner-fixture','{"name":"Peer","harness":"claude","rev":1}')`,
-		`INSERT INTO crew_threads(id,account,node_id,spec) VALUES ('routing','owner-fixture','fixture-tools-node','{"lead":"lead","rev":1}')`,
-		`INSERT INTO crew_members(thread_id,agent_id,account,spec) VALUES ('routing','lead','owner-fixture','{"active":true,"joined_seq":1}'), ('routing','peer','owner-fixture','{"active":true,"joined_seq":1}')`,
+		`INSERT INTO crew_threads(id,account,node_id,spec) VALUES ('routing','owner-fixture','fixture-tools-node','{"lead":"router","rev":1}')`,
+		`INSERT INTO crew_members(thread_id,agent_id,account,spec) VALUES ('routing','router','owner-fixture','{"active":true,"joined_seq":1}'), ('routing','peer','owner-fixture','{"active":true,"joined_seq":1}')`,
 	)
 	seedTestAdapters(t, goHome)
 	pinMCPCodeGuest(t, goHome, guest)
@@ -200,11 +201,11 @@ func TestRustCrewToolsGoParity(t *testing.T) {
 				}
 				if len(turns) == 2*(i+1) && turns[len(turns)-1].Status == "completed" {
 					root, next := turns[len(turns)-2], turns[len(turns)-1]
-					if root.Status != "completed" || root.AgentID != "lead" || next.AgentID != "peer" || next.ChainRoot != root.ID || next.ChainDepth != 2 {
+					if root.Status != "completed" || root.AgentID != "router" || next.AgentID != "peer" || next.ChainRoot != root.ID || next.ChainDepth != 2 {
 						t.Fatalf("%s: tool did not deliver the handoff chain", lane.home)
 					}
 					reply, err := store.CrewItemByOp(t.Context(), "owner-fixture", "routing", "final:"+next.ID)
-					if err != nil || !strings.Contains(string(reply.Body), "Routed peer reply") || i == 0 && (len(reply.To) != 1 || reply.To[0] != "lead") || i == 1 && len(reply.To) != 0 {
+					if err != nil || !strings.Contains(string(reply.Body), "Routed peer reply") || i == 0 && (len(reply.To) != 1 || reply.To[0] != "router") || i == 1 && len(reply.To) != 0 {
 						t.Fatalf("%s: routed final reply targets %v: %v", lane.home, reply.To, err)
 					}
 					break
@@ -219,13 +220,12 @@ func TestRustCrewToolsGoParity(t *testing.T) {
 	}
 }
 
-const crewMCPFakeAdapter = `import json, os, sys, time, urllib.request
+const crewMCPFakeAdapter = `import json, os, sys, time, urllib.request, uuid
 
 if '--version' in sys.argv:
     print('2.0.0')
     sys.exit(0)
 
-session = '01a00000-0000-7000-8000-000000000001'
 def emit(value):
     print(json.dumps(dict(jsonrpc='2.0', **value)), flush=True)
 
@@ -238,6 +238,7 @@ for line in sys.stdin:
     if method == 'initialize':
         reply = {'protocolVersion': 1, 'agentCapabilities': {'mcpCapabilities': {'http': True}}}
     elif method in ('session/new', 'session/load'):
+        session = params.get('sessionId') or str(uuid.uuid4())
         workspace = params['cwd']
         server = next(s for s in params['mcpServers'] if s['name'] == 'agentpack')
         reply = {'sessionId': session}
