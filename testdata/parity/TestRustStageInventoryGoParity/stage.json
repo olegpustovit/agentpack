@@ -1,0 +1,19 @@
+{
+  "bundle": "plugins/agentpack-bundle",
+  "inventory": "{\"claude\":{\".claude-plugin/plugin.json\":{\"kind\":\"f\",\"digest\":\"0818c4642defea346713f56dfea4819acaec428e7a543d1347902a30d84da0c2\",\"size\":139,\"mtime\":0},\"skills/fixture/SKILL.md\":{\"kind\":\"f\",\"digest\":\"cffd4f49ffca734dec3308488c172bed781e2610ece90a1bcee915ca9cd7730e\",\"size\":58,\"mtime\":0},\"skills/fixture/run\\u003c\\u0026\\u003e.sh\":{\"kind\":\"x\",\"digest\":\"306c6ca7407560340797866e077e053627ad409277d1b9da58106fce4cf717cb\",\"size\":17,\"mtime\":0}}}",
+  "drift": "staged tree does not match the last sync\n  added     $GENERATION/plugins/agentpack-bundle/skills/fixture/added.link\n  missing   $GENERATION/plugins/agentpack-bundle/skills/fixture/run\u003c\u0026\u003e.sh\n  modified  $GENERATION/plugins/agentpack-bundle/skills/fixture/SKILL.md\n  fix       agentpack sync   (rebuilds staging from the verified cache and reports what it replaced)\n",
+  "files": {
+    ".claude-plugin/plugin.json": {
+      "text": "{\"name\":\"agentpack-bundle\",\"version\":\"1.0.0\",\"description\":\"Merged pack.lock plugins/skills; optional user settings.json and .claude.json\"}",
+      "mode": 420
+    },
+    "skills/fixture/SKILL.md": {
+      "text": "---\nname: Fixture\ndescription: Tests the record\n---\n\nBody\n",
+      "mode": 420
+    },
+    "skills/fixture/run\u003c\u0026\u003e.sh": {
+      "text": "#!/bin/sh\nexit 0\n",
+      "mode": 493
+    }
+  }
+}

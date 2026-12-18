@@ -398,3 +398,84 @@ fn recorded_crew_agents() {
 fn recorded_crew_answer() {
     replay_crew("TestRustCrewAnswerGoParity");
 }
+
+#[test]
+fn recorded_logs_usage() {
+    #[derive(Deserialize)]
+    struct Usage {
+        args: Vec<String>,
+        value: serde_json::Value,
+        requests: Vec<String>,
+    }
+    let name = "TestRustLogsUsageGoParity";
+    let mut replay = Replay::new();
+    if replay.pin("db").is_none() {
+        return;
+    }
+    let fixture: Usage =
+        serde_json::from_slice(&fs::read(fixture(name).join("usage.json")).unwrap()).unwrap();
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let directory = replay.home.join("network");
+    fs::create_dir_all(&directory).unwrap();
+    let lock = fs::File::create(directory.join("gateway.lock")).unwrap();
+    lock.lock().unwrap();
+    let token = "a".repeat(64);
+    fs::write(
+        directory.join("node.json"),
+        super::json!({"address": server.server_addr().to_string(), "secret": token}).to_string(),
+    )
+    .unwrap();
+    let count = fixture.requests.len();
+    let fake = std::thread::spawn(move || {
+        let mut observed = Vec::new();
+        for _ in 0..count {
+            let request = server
+                .recv_timeout(Duration::from_millis(750))
+                .unwrap()
+                .expect("usage request");
+            assert_eq!(request.method(), &tiny_http::Method::Get);
+            let authorization = format!("Bearer {token}");
+            assert!(request
+                .headers()
+                .iter()
+                .any(|header| header.field.equiv("Authorization")
+                    && header.value.as_str() == authorization));
+            let url = url::Url::parse(&format!("http://localhost{}", request.url())).unwrap();
+            let body = match url.path() {
+                "/api/nodes" => {
+                    super::json!([{"id":"other","online":true},{"id":"offline","online":false}])
+                }
+                "/api/ui-usage" => {
+                    let query: std::collections::BTreeMap<_, _> = url.query_pairs().collect();
+                    assert_eq!(query.get("days").map(AsRef::as_ref), Some("10"));
+                    let view = match query.get("node").map(AsRef::as_ref) {
+                        None => "view.home",
+                        Some("other") => "view.peer",
+                        node => panic!("unexpected node {node:?}"),
+                    };
+                    super::json!({"days":10,"rows":[{"id":"save","uses":2,"days":1}],"viewed":[view]})
+                }
+                path => panic!("unexpected path {path}"),
+            };
+            observed.push(request.url().to_owned());
+            request
+                .respond(tiny_http::Response::from_string(body.to_string()))
+                .unwrap();
+        }
+        observed.sort();
+        observed
+    });
+    let result = replay.command().args(fixture.args).output();
+    assert_eq!(fake.join().unwrap(), fixture.requests);
+    let output = result.unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+        fixture.value
+    );
+    replay.check_budget(name);
+}

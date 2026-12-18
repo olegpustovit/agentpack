@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -224,12 +225,14 @@ func TestRustLogsUsageGoParity(t *testing.T) {
 	run := logsRunner(t, binary)
 	home := t.TempDir()
 	secret := strings.Repeat("a", 64)
+	requests := make(chan string, 10)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+secret {
 			t.Error("missing gateway authorization")
 			w.WriteHeader(403)
 			return
 		}
+		requests <- r.URL.RequestURI()
 		if r.URL.Path == "/api/nodes" {
 			io.WriteString(w, `[{"id":"other","online":true},{"id":"offline","online":false}]`)
 			return
@@ -261,10 +264,21 @@ func TestRustLogsUsageGoParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := []string{"ui-usage", "--days", "10", "--all-nodes"}
-	want, got := run(home, false, args...), run(home, true, args...)
+	want := run(home, false, args...)
+	var goRequests []string
+	for len(requests) > 0 {
+		goRequests = append(goRequests, <-requests)
+	}
+	slices.Sort(goRequests)
+	got := run(home, true, args...)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v want %v", got, want)
 	}
+	recordGoParity(t, "usage.json", struct {
+		Args     []string `json:"args"`
+		Value    any      `json:"value"`
+		Requests []string `json:"requests"`
+	}{append([]string{"logs", "--json"}, args...), want, goRequests})
 }
 
 func TestRustLogsProfileGoParity(t *testing.T) {
