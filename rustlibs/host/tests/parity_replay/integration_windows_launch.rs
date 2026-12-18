@@ -31,6 +31,15 @@ fn current(stage: &Path, project: &Path) -> PathBuf {
     modes.join(pointer.trim())
 }
 
+fn short_temp() -> tempfile::TempDir {
+    // Codex needs room for its generation path and AF_UNIX socket under TEMP.
+    tempfile::Builder::new()
+        .prefix("w")
+        .rand_bytes(4)
+        .tempdir()
+        .unwrap()
+}
+
 #[test]
 fn recorded_integration_windows_launches() {
     let Some(shim) = std::env::var_os("AGENTPACK_RUST_WINDOWS_LAUNCH_SHIM") else {
@@ -40,6 +49,7 @@ fn recorded_integration_windows_launches() {
         );
         return;
     };
+    let temp = short_temp();
     for (target, key) in [
         ("agy", "AGY_PATH"),
         ("claude", "CLAUDE_CODE_PATH"),
@@ -91,6 +101,8 @@ fn recorded_integration_windows_launches() {
                 .env("USERPROFILE", &home)
                 .env("CODEX_HOME", &native)
                 .env("PI_CONFIG_DIR", ".omp")
+                .env("TMP", temp.path())
+                .env("TEMP", temp.path())
                 .env(key, &shim)
                 .arg("--workspace")
                 .arg(&project)
@@ -165,6 +177,7 @@ fn recorded_integration_windows_frozen_sync() {
             return;
         }
     }
+    let temp = short_temp();
     let want = recording::<SyncReceipt>("TestRustFrozenSyncGoParity", "windows/sync.json")
         .pop()
         .unwrap();
@@ -193,6 +206,8 @@ fn recorded_integration_windows_frozen_sync() {
             .command()
             .current_dir(&project)
             .env("PI_CONFIG_DIR", ".omp")
+            .env("TMP", temp.path())
+            .env("TEMP", temp.path())
             .arg("--workspace")
             .arg(&project)
             .args(args)
