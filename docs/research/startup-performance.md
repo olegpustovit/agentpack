@@ -50,6 +50,16 @@ shared lease on the staged Codex home.
 | `BenchmarkCodexSetup/cold` | 5395193, 5115679, 5253631, 4908097, 5571032 | 5.254 | <20 |
 | `BenchmarkCodexSetup/warm` | 127224, 109642, 102542, 139259, 104921 | 0.110 | <1 |
 
+The command MCP staging build at `7591d028` repeated the same Linux ARM64
+Colima release benchmarks with five batches of 40 iterations and 32 MiB of
+history. All three medians met the setup budgets.
+
+| Benchmark | Samples (ns/op) | Median (ms) | Budget (ms) |
+| --- | --- | ---: | ---: |
+| `BenchmarkMaterializationHome` | 627371, 195685, 149240, 101928, 136709 | 0.149 | <1 |
+| `BenchmarkCodexSetup/cold` | 5568110, 5440583, 5007243, 4972778, 5609288 | 5.441 | <20 |
+| `BenchmarkCodexSetup/warm` | 173948, 112801, 117507, 110842, 104133 | 0.113 | <1 |
+
 From `rustlibs/`, cross-build the pinned libraries and the host test binary.
 Use the executable for the `ap-host` test target from Cargo's JSON output.
 
