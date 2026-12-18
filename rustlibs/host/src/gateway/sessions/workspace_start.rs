@@ -20,15 +20,31 @@ pub(super) enum Preparation {
     Failed(&'static str),
 }
 
+pub(super) struct PrepareError {
+    pub cause: String,
+    pub response: Failure,
+}
+
+pub(super) const GITHUB_PREPARATION: Failure = (422, "could not prepare the GitHub checkout");
+
+impl From<String> for PrepareError {
+    fn from(cause: String) -> Self {
+        Self {
+            cause,
+            response: (422, "could not prepare the worktree"),
+        }
+    }
+}
+
 impl Preparation {
-    pub(super) fn materialize(self, db: &mut Handle) -> Result<Selection, String> {
+    pub(super) fn materialize(self, db: &mut Handle) -> Result<Selection, PrepareError> {
         let mut selected = match self {
             Self::Existing(selected) => selected,
             Self::New(plan) => plan.create()?,
             Self::GitHub(plan) => plan.materialize(db)?,
-            Self::Failed(message) => return Err(message.into()),
+            Self::Failed(message) => return Err(message.to_owned().into()),
         };
-        selected.validate().map_err(|(_, message)| message)?;
+        selected.validate().map_err(|(_, message)| message.to_owned())?;
         if let (Some(_), Some(pack)) =
             projects::checkout::definition(Path::new(&selected.directory))
         {

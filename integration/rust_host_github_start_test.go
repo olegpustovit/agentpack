@@ -97,6 +97,18 @@ func TestRustGitHubStartGoParity(t *testing.T) {
 			return data
 		}
 		call("PUT", "/api/worktrees/settings", map[string]string{"folder": workspace, "clean_after": "never"}, 200)
+		badClone := map[string]any{
+			"id": "session-6123456789abcdef0123456789abcdef", "transport": "terminal", "harness": "codex", "mode": "default",
+			"github": map[string]string{"account": "github-fixture", "owner": "fixture", "name": "start", "branch": "no-such-branch"},
+		}
+		for range 2 {
+			body := call("POST", "/api/sessions", badClone, 422)
+			var problem struct{ Field string }
+			check(json.Unmarshal(body, &problem))
+			if problem.Field != "github" || strings.Contains(string(body), "fixture-clone-token") {
+				t.Fatalf("incorrect GitHub failure: %s", body)
+			}
+		}
 		ids := []string{"session-4123456789abcdef0123456789abcdef", "session-5123456789abcdef0123456789abcdef"}
 		var main string
 		for index, branch := range []string{"main", "feature"} {

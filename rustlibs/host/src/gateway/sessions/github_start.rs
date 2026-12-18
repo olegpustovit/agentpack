@@ -4,7 +4,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use projects::package_edit;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use workspace_start::{create, Selection};
+use workspace_start::{create, PrepareError, Selection, GITHUB_PREPARATION};
 use worktrees::{files, git};
 use zeroize::Zeroizing;
 
@@ -121,13 +121,19 @@ fn valid_branch(branch: &str) -> bool {
 }
 
 impl ClonePlan {
-    pub(super) fn materialize(self, db: &mut Handle) -> Result<Selection, String> {
+    pub(super) fn materialize(self, db: &mut Handle) -> Result<Selection, PrepareError> {
+        let github_error = |cause| PrepareError {
+            cause,
+            response: GITHUB_PREPARATION,
+        };
         let url = format!(
             "https://github.com/{}/{}.git",
             self.repo.owner, self.repo.name
         );
-        let (directory, reuse) = self.checkout(db, &url)?;
-        let main = directory.to_str().ok_or("invalid checkout path")?;
+        let (directory, reuse) = self.checkout(db, &url).map_err(github_error)?;
+        let main = directory
+            .to_str()
+            .ok_or_else(|| github_error("invalid checkout path".into()))?;
         let settings =
             (!self.servers.is_empty()).then(|| package_edit::Settings::for_start(self.servers));
         let definition = if settings.is_some() || !self.specs.is_empty() {
@@ -141,7 +147,7 @@ impl ClonePlan {
                 "",
                 settings.as_ref(),
             )
-            .map_err(|(_, message)| message)?
+            .map_err(|(_, message)| message.to_owned())?
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default()
         } else {
@@ -165,7 +171,8 @@ impl ClonePlan {
                 }
             }
             if mode == "new" {
-                let remote = git::line(&directory, &["remote", "get-url", "origin"])?;
+                let remote = git::line(&directory, &["remote", "get-url", "origin"])
+                    .map_err(github_error)?;
                 base = format!("refs/remotes/origin/{branch}");
                 let refspec = format!("+refs/heads/{branch}:{base}");
                 run(
@@ -174,18 +181,20 @@ impl ClonePlan {
                     &self.token,
                     &remote,
                     &["fetch", "--quiet", "origin", "--", &refspec],
-                )?;
+                )
+                .map_err(github_error)?;
                 carry = false;
             }
         }
         match mode {
             "" => Selection::checkout(main.to_owned(), definition),
             "new" => create::plan(db, &self.home, main, name, carry, &base)
-                .map_err(|(_, m)| m)?
+                .map_err(|(_, m)| m.to_owned())?
                 .create(),
             existing => workspace_start::existing(db, &self.home, main, existing)
                 .map_err(|(_, m)| m.to_owned()),
         }
+        .map_err(Into::into)
     }
 
     fn checkout(&self, db: &mut Handle, url: &str) -> Result<(PathBuf, bool), String> {

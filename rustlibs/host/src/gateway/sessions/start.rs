@@ -339,8 +339,13 @@ fn finish_start_error(request: Request, call: &Call, failure: Failure) {
 
 fn start_error((status, message): Failure) -> Reply {
     if status == 422 {
+        let field = if (status, message) == workspace_start::GITHUB_PREPARATION {
+            "github"
+        } else {
+            "worktree"
+        };
         let body = saved_sessions::escape_json(
-            &serde_json::json!({"error": message, "field": "worktree"}).to_string(),
+            &serde_json::json!({"error": message, "field": field}).to_string(),
         );
         return json_response(body + "\n").with_status_code(422);
     }
@@ -1031,6 +1036,7 @@ impl Launch {
                     let row = if let Some(plan) = self.workspace {
                         let prepared = plan
                             .materialize(&mut db)
+                            .map_err(|failure| failure.cause)
                             .and_then(|selected| selected.publish(&mut db, &self.id));
                         if let Err(message) = prepared {
                             let _ = reaper::fail_start(
