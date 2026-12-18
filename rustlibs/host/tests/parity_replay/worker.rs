@@ -1,6 +1,10 @@
 use super::{recording, Observation, Replay};
 
 #[cfg(unix)]
+#[path = "worker_app.rs"]
+mod app;
+
+#[cfg(unix)]
 #[test]
 fn recorded_hook_session_state() {
     use super::{fs, json, Deserialize, Duration};

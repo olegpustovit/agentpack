@@ -1,0 +1,452 @@
+[
+  {
+    "method": "POST",
+    "path": "/api/crew/threads",
+    "request": {
+      "Content-Type": "application/json",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"title\":\"New \u003cthread\u003e\",\"project_key\":\"proj\",\"harness\":\"codex\",\"model\":\"fixture\",\"agents\":[\"lead\",\"peer\",\"lead\"]}",
+    "status": 401,
+    "headers": [
+      "text/plain; charset=utf-8",
+      "no-store"
+    ],
+    "body": [
+      "login required\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads",
+    "request": {
+      "Content-Type": "application/json",
+      "Cookie": "agentpack_session=member",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"title\":\"New \u003cthread\u003e\",\"project_key\":\"proj\",\"harness\":\"codex\",\"model\":\"fixture\",\"agents\":[\"lead\",\"peer\",\"lead\"]}",
+    "status": 404,
+    "headers": [
+      "application/json",
+      "no-store"
+    ],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads",
+    "request": {
+      "Content-Type": "application/json",
+      "Cookie": "agentpack_session=owner"
+    },
+    "input": "{\"title\":\"New \u003cthread\u003e\",\"project_key\":\"proj\",\"harness\":\"codex\",\"model\":\"fixture\",\"agents\":[\"lead\",\"peer\",\"lead\"]}",
+    "status": 403,
+    "headers": [
+      "text/plain; charset=utf-8",
+      "no-store"
+    ],
+    "body": [
+      "origin required\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads",
+    "request": {
+      "Authorization": "Bearer $NODE_TOKEN",
+      "Content-Type": "application/json",
+      "X-Forwarded-Host": "outside.example"
+    },
+    "input": "{\"title\":\"New \u003cthread\u003e\",\"project_key\":\"proj\",\"harness\":\"codex\",\"model\":\"fixture\",\"agents\":[\"lead\",\"peer\",\"lead\"]}",
+    "status": 0,
+    "headers": [
+      "",
+      ""
+    ],
+    "body": [
+      ""
+    ],
+    "denied": true
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads",
+    "request": {
+      "Content-Type": "application/json",
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"agents\":[\"lead\",\"member-agent\"]}",
+    "status": 404,
+    "headers": [
+      "application/json",
+      "no-store"
+    ],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads",
+    "request": {
+      "Content-Type": "application/json",
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"agents\":[\"retired\"]}",
+    "status": 409,
+    "headers": [
+      "application/json",
+      "no-store"
+    ],
+    "body": [
+      "{\"error\":\"conflict\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads",
+    "request": {
+      "Content-Type": "application/json",
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"agents\":[]}",
+    "status": 400,
+    "headers": [
+      "application/json",
+      "no-store"
+    ],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads",
+    "request": {
+      "Content-Type": "application/json",
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"agents\":[\"lead\"],\"lead\":\"peer\"}",
+    "status": 400,
+    "headers": [
+      "application/json",
+      "no-store"
+    ],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads",
+    "request": {
+      "Content-Type": "application/json",
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"agents\":[\"lead\"],\"harness\":\"agent\"}",
+    "status": 400,
+    "headers": [
+      "application/json",
+      "no-store"
+    ],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads",
+    "request": {
+      "Content-Type": "application/json",
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"agents\":[\"lead\"]} {}",
+    "status": 400,
+    "headers": [
+      "application/json",
+      "no-store"
+    ],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads",
+    "request": {
+      "Content-Type": "application/json",
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"title\":\"$OVERSIZE_TITLE\"}",
+    "status": 400,
+    "headers": [
+      "application/json",
+      "no-store"
+    ],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/crew/threads/foreign",
+    "request": {
+      "Content-Type": "application/json",
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"rev\":1}",
+    "status": 404,
+    "headers": [
+      "application/json",
+      "no-store"
+    ],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/crew/threads/offline",
+    "request": {
+      "Content-Type": "application/json",
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"rev\":1}",
+    "status": 503,
+    "headers": [
+      "application/json",
+      "no-store"
+    ],
+    "body": [
+      "{\"error\":\"thread_offline\"}\n"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/crew/threads/legacy",
+    "request": {
+      "Content-Type": "application/json",
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"rev\":2,\"title\":\"stale\"}",
+    "status": 409,
+    "headers": [
+      "application/json",
+      "no-store"
+    ],
+    "body": [
+      "{\"error\":\"conflict\"}\n"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/crew/threads/legacy",
+    "request": {
+      "Content-Type": "application/json",
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"rev\":1,\"agents\":[\"lead\",\"peer\",\"missing\"]}",
+    "status": 404,
+    "headers": [
+      "application/json",
+      "no-store"
+    ],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/crew/threads/legacy",
+    "request": {
+      "Content-Type": "application/json",
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"rev\":1,\"title\":\"failed commit\",\"agents\":[\"peer\"],\"lead\":\"peer\"}",
+    "status": 500,
+    "headers": [
+      "application/json",
+      "no-store"
+    ],
+    "body": [
+      "{\"error\":\"crew_failed\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads",
+    "request": {
+      "Content-Type": "application/json",
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"title\":\"New \u003cthread\u003e\",\"project_key\":\"proj\",\"harness\":\"codex\",\"model\":\"fixture\",\"agents\":[\"lead\",\"peer\",\"lead\"]}",
+    "status": 200,
+    "headers": [
+      "application/json",
+      "no-store"
+    ],
+    "body": [
+      "{\"id\":\"id-1\",\"title\":\"New \\u003cthread\\u003e\",\"lead\":\"lead\",\"project_key\":\"proj\",\"summary\":\"\",\"summary_through\":0,\"rev\":1,\"harness\":\"codex\",\"model\":\"fixture\",\"created_at\":\"AT\",\"members\":[{\"thread_id\":\"id-1\",\"agent_id\":\"lead\",\"active\":true,\"joined_seq\":1,\"rev\":1},{\"thread_id\":\"id-1\",\"agent_id\":\"peer\",\"active\":true,\"joined_seq\":1,\"rev\":1}],\"asks\":0,\"working\":false,\"builds\":[],\"working_builds\":0}\n"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/crew/threads/legacy?node=irrelevant",
+    "request": {
+      "Authorization": "Bearer $NODE_TOKEN",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"REV\":1,\"TITLE\":\"before\",\"title\":\"after\",\"agents\":[\"peer\"],\"lead\":\"peer\"}",
+    "status": 200,
+    "headers": [
+      "application/json",
+      "no-store"
+    ],
+    "body": [
+      "{\"id\":\"legacy\",\"title\":\"after\",\"lead\":\"peer\",\"project_key\":\"\",\"summary\":\"preserve this\",\"summary_through\":3,\"rev\":2,\"harness\":\"\",\"model\":\"\",\"created_at\":\"AT\",\"members\":[{\"thread_id\":\"legacy\",\"agent_id\":\"lead\",\"active\":false,\"joined_seq\":2,\"rev\":2},{\"thread_id\":\"legacy\",\"agent_id\":\"peer\",\"active\":true,\"joined_seq\":6,\"rev\":1}],\"last_item\":{\"thread_id\":\"legacy\",\"seq\":5,\"id\":\"fixture-post\",\"author_kind\":\"owner\",\"author_id\":\"\",\"kind\":\"message\",\"body\":{\"text\":\"keep\"},\"to\":[],\"reply_to\":0,\"op_id\":\"\",\"at\":\"AT\"},\"asks\":0,\"working\":false,\"builds\":[],\"working_builds\":0}\n"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/crew/threads/legacy",
+    "request": {
+      "Content-Type": "application/json",
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"rev\":2,\"agents\":null,\"model\":\"changed\"}",
+    "status": 200,
+    "headers": [
+      "application/json",
+      "no-store"
+    ],
+    "body": [
+      "{\"id\":\"legacy\",\"title\":\"after\",\"lead\":\"peer\",\"project_key\":\"\",\"summary\":\"preserve this\",\"summary_through\":3,\"rev\":3,\"harness\":\"\",\"model\":\"changed\",\"created_at\":\"AT\",\"members\":[{\"thread_id\":\"legacy\",\"agent_id\":\"lead\",\"active\":false,\"joined_seq\":2,\"rev\":2},{\"thread_id\":\"legacy\",\"agent_id\":\"peer\",\"active\":true,\"joined_seq\":6,\"rev\":1}],\"last_item\":{\"thread_id\":\"legacy\",\"seq\":5,\"id\":\"fixture-post\",\"author_kind\":\"owner\",\"author_id\":\"\",\"kind\":\"message\",\"body\":{\"text\":\"keep\"},\"to\":[],\"reply_to\":0,\"op_id\":\"\",\"at\":\"AT\"},\"asks\":0,\"working\":false,\"builds\":[],\"working_builds\":0}\n"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/crew/threads/legacy",
+    "request": {
+      "Content-Type": "application/json",
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"rev\":3,\"agents\":[]}",
+    "status": 400,
+    "headers": [
+      "application/json",
+      "no-store"
+    ],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/crew/threads/legacy",
+    "request": {
+      "Content-Type": "application/json",
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"rev\":3,\"agents\":[\"lead\",\"peer\"],\"lead\":\"lead\"}",
+    "status": 200,
+    "headers": [
+      "application/json",
+      "no-store"
+    ],
+    "body": [
+      "{\"id\":\"legacy\",\"title\":\"after\",\"lead\":\"lead\",\"project_key\":\"\",\"summary\":\"preserve this\",\"summary_through\":3,\"rev\":4,\"harness\":\"\",\"model\":\"changed\",\"created_at\":\"AT\",\"members\":[{\"thread_id\":\"legacy\",\"agent_id\":\"lead\",\"active\":true,\"joined_seq\":6,\"rev\":3},{\"thread_id\":\"legacy\",\"agent_id\":\"peer\",\"active\":true,\"joined_seq\":6,\"rev\":1}],\"last_item\":{\"thread_id\":\"legacy\",\"seq\":5,\"id\":\"fixture-post\",\"author_kind\":\"owner\",\"author_id\":\"\",\"kind\":\"message\",\"body\":{\"text\":\"keep\"},\"to\":[],\"reply_to\":0,\"op_id\":\"\",\"at\":\"AT\"},\"asks\":0,\"working\":false,\"builds\":[],\"working_builds\":0}\n"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/crew/threads/legacy",
+    "request": {
+      "Content-Type": "application/json",
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"rev\":4,\"title\":\"one update\"}",
+    "status": 0,
+    "headers": [
+      "",
+      ""
+    ],
+    "body": [
+      ""
+    ],
+    "race_statuses": [
+      200,
+      409
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/legacy",
+    "request": {
+      "Content-Type": "application/json",
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 200,
+    "headers": [
+      "application/json",
+      "no-cache, private"
+    ],
+    "body": [
+      "{\"id\":\"legacy\",\"title\":\"one update\",\"lead\":\"lead\",\"project_key\":\"\",\"summary\":\"preserve this\",\"summary_through\":3,\"rev\":5,\"harness\":\"\",\"model\":\"changed\",\"created_at\":\"AT\",\"members\":[{\"thread_id\":\"legacy\",\"agent_id\":\"lead\",\"active\":true,\"joined_seq\":6,\"rev\":3},{\"thread_id\":\"legacy\",\"agent_id\":\"peer\",\"active\":true,\"joined_seq\":6,\"rev\":1}],\"last_item\":{\"thread_id\":\"legacy\",\"seq\":5,\"id\":\"fixture-post\",\"author_kind\":\"owner\",\"author_id\":\"\",\"kind\":\"message\",\"body\":{\"text\":\"keep\"},\"to\":[],\"reply_to\":0,\"op_id\":\"\",\"at\":\"AT\"},\"asks\":0,\"working\":false,\"builds\":[],\"working_builds\":0}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads",
+    "request": {
+      "Authorization": "Bearer $NODE_TOKEN",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"title\":\"New \u003cthread\u003e\",\"project_key\":\"proj\",\"harness\":\"codex\",\"model\":\"fixture\",\"agents\":[\"lead\",\"peer\",\"lead\"]}",
+    "status": 404,
+    "headers": [
+      "application/json",
+      "no-store"
+    ],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ],
+    "before_sql": "UPDATE local_node SET account_email='member@example.com' WHERE id=1"
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/legacy",
+    "request": {
+      "Content-Type": "application/json",
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 200,
+    "headers": [
+      "application/json",
+      "no-cache, private"
+    ],
+    "body": [
+      "{\"id\":\"legacy\",\"title\":\"one update\",\"lead\":\"lead\",\"project_key\":\"\",\"summary\":\"preserve this\",\"summary_through\":3,\"rev\":5,\"harness\":\"\",\"model\":\"changed\",\"created_at\":\"AT\",\"members\":[{\"thread_id\":\"legacy\",\"agent_id\":\"lead\",\"active\":true,\"joined_seq\":6,\"rev\":3},{\"thread_id\":\"legacy\",\"agent_id\":\"peer\",\"active\":true,\"joined_seq\":6,\"rev\":1}],\"last_item\":{\"thread_id\":\"legacy\",\"seq\":5,\"id\":\"fixture-post\",\"author_kind\":\"owner\",\"author_id\":\"\",\"kind\":\"message\",\"body\":{\"text\":\"keep\"},\"to\":[],\"reply_to\":0,\"op_id\":\"\",\"at\":\"AT\"},\"asks\":0,\"working\":false,\"builds\":[],\"working_builds\":0}\n"
+    ]
+  }
+]

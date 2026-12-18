@@ -67,6 +67,7 @@ type crewReplayInput struct {
 	State     []crewReplayState `json:"state,omitempty"`
 	Startup   bool              `json:"startup,omitempty"`
 	Tools     string            `json:"tools,omitempty"`
+	Preview   bool              `json:"preview,omitempty"`
 }
 
 func (p *crewParity) record(node string, seed []string, normalize ...string) {
@@ -91,11 +92,17 @@ func (p *crewParity) recordSetup(input crewReplayInput) {
 }
 
 type crewReplayState struct {
-	Query string          `json:"query"`
-	Want  json.RawMessage `json:"want"`
+	Query     string          `json:"query"`
+	Want      json.RawMessage `json:"want"`
+	AfterHTTP int             `json:"after_http,omitempty"`
 }
 
 func (p *crewParity) recordState(store *state.Store, query string) {
+	p.t.Helper()
+	p.recordStateAfter(store, query, 0)
+}
+
+func (p *crewParity) recordStateAfter(store *state.Store, query string, afterHTTP int) {
 	p.t.Helper()
 	if p.input == nil {
 		return
@@ -108,7 +115,7 @@ func (p *crewParity) recordState(store *state.Store, query string) {
 	if err := store.Reader.QueryRow(actual).Scan(&data); err != nil {
 		p.t.Fatal(err)
 	}
-	p.input.State = append(p.input.State, crewReplayState{query, json.RawMessage(data)})
+	p.input.State = append(p.input.State, crewReplayState{query, json.RawMessage(data), afterHTTP})
 }
 
 type crewReply struct {

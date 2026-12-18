@@ -7,6 +7,8 @@ use sha2::Digest;
 
 #[path = "browser_claim.rs"]
 mod claim;
+#[path = "browser_startup.rs"]
+mod startup;
 
 #[derive(Default, Deserialize)]
 pub(super) struct HttpObservation {
@@ -27,6 +29,8 @@ pub(super) struct HttpObservation {
     pub(super) before_sql: String,
     #[serde(default)]
     pub(super) denied: bool,
+    #[serde(default)]
+    pub(super) race_statuses: Vec<u16>,
 }
 
 pub(super) struct Server {

@@ -712,6 +712,16 @@ func TestRustBrowserStartupGoParity(t *testing.T) {
 	copyParityFile(t, filepath.Join(goHome, "state.db"), filepath.Join(rustHome, "state.db"), 0600)
 	build := t.TempDir()
 	const page = `<!doctype html><script type="module" src="/assets/index-bootstrap.js"></script>`
+	const claim = `{"email":"owner@example.com","password":"fixture-password"}`
+	var observations []goParityHTTP
+	var configBuild string
+	var schemaDigest string
+	t.Cleanup(func() {
+		if !t.Failed() {
+			recordGoParity(t, "startup.json", map[string]any{"page": page, "claim": claim, "http": observations,
+				"config_build": configBuild, "schema_sha256": schemaDigest, "schema_version": state.SchemaVersion()})
+		}
+	})
 	if err := os.WriteFile(filepath.Join(build, "index.html"), []byte(page), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -729,9 +739,10 @@ func TestRustBrowserStartupGoParity(t *testing.T) {
 		if want.status != status || got.status != status || !slices.Equal(want.body, got.body) || !slices.Equal(want.headers, got.headers) {
 			t.Errorf("%s: Go %+v, Rust %+v", path, want, got)
 		}
+		observations = append(observations, goParityHTTP{Method: "GET", Path: path, Status: want.status, Body: want.body, Headers: want.headers})
 	}
 	for _, base := range []string{goURL, rustURL} {
-		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+"/api/claim", strings.NewReader(`{"email":"owner@example.com","password":"fixture-password"}`))
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+"/api/claim", strings.NewReader(claim))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -748,6 +759,9 @@ func TestRustBrowserStartupGoParity(t *testing.T) {
 		var config map[string]any
 		if err := json.Unmarshal([]byte(got.body[0]), &config); got.status != 200 || err != nil || config["ui_build_id"] != "bootstrap" {
 			t.Fatalf("%s config did not describe the selected UI build: %+v (%v)", base, got, err)
+		}
+		if base == goURL {
+			configBuild, _ = config["ui_build_id"].(string)
 		}
 	}
 	if got := requestAsset(t, client, rustURL, http.MethodGet, "/api/unknown", nil); got.status != http.StatusUnauthorized {
@@ -827,6 +841,7 @@ func TestRustBrowserStartupGoParity(t *testing.T) {
 		return home
 	}
 	want := schema(prior("current", state.SchemaVersion()))
+	schemaDigest = fmt.Sprintf("%x", sha256.Sum256([]byte(want)))
 	older := prior("older", state.SchemaVersion()-1, "DROP INDEX crew_tell_posts_pending", "DROP TABLE crew_tell_posts")
 	if out, err := run(older, "state", "init"); err != nil {
 		t.Fatalf("state init did not upgrade the prior schema: %v %s", err, out)

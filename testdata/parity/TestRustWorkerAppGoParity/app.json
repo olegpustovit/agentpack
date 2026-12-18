@@ -1,0 +1,40 @@
+{
+  "command": "echo app-started; exec /bin/cat",
+  "saved_text": "app-started\n",
+  "state": "stopped",
+  "steps": [
+    {
+      "method": "GET",
+      "path": "/state",
+      "status": 204,
+      "headers": null,
+      "body": null
+    },
+    {
+      "method": "GET",
+      "path": "/logs?follow=1",
+      "status": 200,
+      "headers": null,
+      "body": null
+    },
+    {
+      "method": "GET",
+      "path": "/logs?max_bytes=12",
+      "status": 200,
+      "headers": null,
+      "body": null
+    },
+    {
+      "method": "POST",
+      "path": "/stop",
+      "status": 204,
+      "headers": null,
+      "body": null
+    }
+  ],
+  "stream_marker": "app-started",
+  "tail": {
+    "text": "app-started\n",
+    "truncated": true
+  }
+}
