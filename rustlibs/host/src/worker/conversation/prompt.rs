@@ -390,7 +390,7 @@ impl Chat<'_> {
                 agent.request("_session/steering",json!({"sessionId":agent.session,"prompt":blocks,"_meta":{"steering":{"idleBehavior":"promptRequired"}}}))?
             };
             self.steer = Some((id, item));
-        } else {
+        } else if !field(&item, "queueId").starts_with("crew-followup-") {
             self.cancel()?;
         }
         Ok(())

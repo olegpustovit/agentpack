@@ -173,6 +173,17 @@ func startCrewThreadParityBinary(t *testing.T, goHome, rustHome, binary string) 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = command.Process.Kill(); _ = command.Wait() })
+	t.Cleanup(func() {
+		entries, err := os.ReadDir(filepath.Join(rustHome, "network", "sessions"))
+		if err != nil && !os.IsNotExist(err) {
+			t.Error(err)
+		}
+		for _, entry := range entries {
+			if entry.IsDir() {
+				stopFixtureWorker(t, rustHome, entry.Name())
+			}
+		}
+	})
 	rustRecord, _, _ := startManagedRust(t, binary, rustHome)
 	if err := gateway.WaitForGateway(t.Context(), goHome); err != nil {
 		t.Fatal(err)
