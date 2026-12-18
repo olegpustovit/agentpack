@@ -152,8 +152,8 @@ struct Actor {
     agent: String,
 }
 
-// A browser starter is session.BrowserActor with its account's incarnation.
-// shortcut: CLI and peer starters keep their own actor kinds once WP09 hands them over.
+// Browser and loopback starters retain Go’s account incarnation and actor kind.
+// shortcut: peer attribution needs WP09 to carry the verified node display name.
 fn actor_json(db: &mut Handle, call: &Call) -> Result<(Value, lifecycle::LocalAccount), Failure> {
     let account = account(db, call)?;
     let host = || {
@@ -174,7 +174,12 @@ fn actor_json(db: &mut Handle, call: &Call) -> Result<(Value, lifecycle::LocalAc
         return Ok((actor, account));
     }
     let actor = Actor {
-        kind: "browser".into(),
+        kind: if call.caller == Caller::Cli {
+            "local"
+        } else {
+            "browser"
+        }
+        .into(),
         account: !matches!(call.caller, Caller::Browser),
         incarnation: account.incarnation.clone(),
         user: account.email.clone(),

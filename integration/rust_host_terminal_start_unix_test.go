@@ -22,7 +22,13 @@ import (
 	"github.com/olegpustovit/agentpack/internal/session"
 )
 
-func TestRustTerminalStartGoParity(t *testing.T) {
+type openCodeLane struct {
+	home   string
+	record network.NodeRecord
+}
+
+func startOpenCodeParity(t *testing.T, script string) (string, [2]openCodeLane) {
+	t.Helper()
 	host := rustHost(t)
 	db, pm, harness := os.Getenv("AGENTPACK_RUST_DB"), os.Getenv("AGENTPACK_RUST_PM"), os.Getenv("AGENTPACK_RUST_OPENCODE")
 	if db == "" || pm == "" || harness == "" {
@@ -46,37 +52,52 @@ func TestRustTerminalStartGoParity(t *testing.T) {
 	check(err)
 	check(os.WriteFile(paths.LockPath(project), lock, 0600))
 	agent := filepath.Join(root, "opencode")
-	check(os.WriteFile(agent, []byte(`#!/bin/sh
-if [ "$1" = --version ]; then echo 1.0.0; exit; fi
-echo test-terminal-ready
-while IFS= read -r line; do [ "$line" = exit ] && exit 0; done
-`), 0700))
+	check(os.WriteFile(agent, []byte(script), 0700))
 	t.Setenv("OPENCODE_PATH", agent)
 	binary := installFrozenHost(t, host, pm)
 	appendLaunchLibrary(t, binary, "db", db)
 	appendLaunchLibrary(t, binary, "harness_opencode", harness)
 	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
-	const node = "fixture-terminal-start-node"
+	const node = "fixture-opencode-start-node"
 	seedLifecycleState(t, goHome, node)
 	store := openCrewThreadStore(t, goHome)
 	_, err = store.DB.Exec("INSERT INTO node_settings(node_id,key,value) VALUES(?,'sharing','{\"enabled\":false}')", node)
 	check(err)
 	check(store.Close())
 	goRecord, rustRecord := startCrewThreadParityBinary(t, goHome, rustHome, binary)
+	return project, [2]openCodeLane{{goHome, goRecord}, {rustHome, rustRecord}}
+}
+
+func TestRustTerminalStartGoParity(t *testing.T) {
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	project, lanes := startOpenCodeParity(t, `#!/bin/sh
+if [ "$1" = --version ]; then echo 1.0.0; exit; fi
+echo test-terminal-ready
+while IFS= read -r line; do [ "$line" = exit ] && exit 0; done
+`)
 	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{}}
 	t.Cleanup(client.CloseIdleConnections)
 	const id = "session-0123456789abcdef0123456789abcdef"
 	body := fmt.Sprintf("{\"id\":%q,\"directory\":%q,\"harness\":\"opencode\",\"mode\":\"default\",\"transport\":\"terminal\",\"name\":\"Terminal <one>\"}", id, project)
 	var fingerprints [][]byte
-	for i, record := range []network.NodeRecord{goRecord, rustRecord} {
-		home := []string{goHome, rustHome}[i]
+	for _, lane := range lanes {
+		home, record := lane.home, lane.record
 		call := func(path, body, cookie string, want int) string {
 			t.Helper()
 			origin := "http://" + record.Address
 			req, err := http.NewRequestWithContext(t.Context(), "POST", origin+path, strings.NewReader(body))
 			check(err)
-			req.Header.Set("Origin", origin)
-			req.AddCookie(&http.Cookie{Name: "agentpack_session", Value: cookie})
+			if cookie == "" {
+				req.Header.Set("Authorization", "Bearer "+record.Secret)
+			} else {
+				req.Header.Set("Origin", origin)
+				req.AddCookie(&http.Cookie{Name: "agentpack_session", Value: cookie})
+			}
 			res, err := client.Do(req)
 			check(err)
 			defer res.Body.Close()
@@ -134,11 +155,12 @@ while IFS= read -r line; do [ "$line" = exit ] && exit 0; done
 		}
 		finish(endpoint)
 
-		// Legacy callers with no transport or client ID receive a generated ID.
+		// Loopback callers keep their local actor and may omit both transport and client ID.
 		legacy := strings.Replace(strings.Replace(body, `"id":"`+id+`",`, "", 1), `"transport":"terminal",`, "", 1)
-		check(json.Unmarshal([]byte(call(path, legacy, "owner", 200)), &info))
-		if info.ID == "" || info.ID == id {
-			t.Fatalf("expected a generated terminal ID, got %q", info.ID)
+		info = session.SessionInfo{}
+		check(json.Unmarshal([]byte(call(path, legacy, "", 200)), &info))
+		if info.ID == "" || info.ID == id || info.StartedBy == nil || info.StartedBy.Kind != "local" || !info.StartedBy.Account || info.StartedBy.Incarnation != "owner-fixture" {
+			t.Fatalf("expected a generated terminal ID and the bound local actor, got %+v", info)
 		}
 		stopAtCleanup(t, []string{home}, info.ID)
 		endpoint, err = network.ReadWorkerRecord(home, info.ID)
