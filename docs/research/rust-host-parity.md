@@ -59,7 +59,7 @@ row; WP15 decides which of them ship.
 | commands | 209 | 151 | 55 | 3 | 0 |
 | routes | 238 | 194 | 43 | 0 | 1 |
 | side-routes | 47 | 43 | 3 | 1 | 0 |
-| tasks | 63 | 52 | 11 | 0 | 0 |
+| tasks | 63 | 53 | 10 | 0 | 0 |
 | tools | 53 | 51 | 2 | 0 | 0 |
 | harness | 83 | 37 | 28 | 18 | 0 |
 | packages | 45 | 7 | 30 | 4 | 4 |
@@ -883,7 +883,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `gateway.trace_peer` | done | `rustlibs/host/src/obs/trace.rs#fn page` | `internal/gateway/rust_logs_test.go#TestRustLogsForwardGoParity` | — |
 | `gateway.ui_usage` | done | `rustlibs/host/src/obs/store.rs#fn maintain` | `integration/rust_host_logs_test.go#TestRustLogsRoutesGoParity` | — |
 | `gateway.update` | done | `rustlibs/host/src/gateway/update.rs#fn install` | `integration/rust_host_usage_push_test.go#TestRustUpdateGoParity` | — |
-| `gateway.worktrees` | partial | `rustlibs/host/src/gateway/worktrees/clean.rs#fn spawn` | `integration/rust_host_worktree_cleanup_test.go#TestRustWorktreeCleanupGoParity` | WP07 |
+| `gateway.worktrees` | done | `rustlibs/host/src/gateway/worktrees/clean.rs#fn spawn` | `integration/rust_host_worktree_cleanup_test.go#TestRustWorktreeCleanupGoParity` | — |
 | `mcp.first_prompt` | done | `rustlibs/host/src/gateway/mcp/chats.rs#fn first_prompt` | `integration/rust_host_mcp_test.go#TestRustMCPSessionStartGoParity` | WP08 |
 | `worker.acp_agent` | done | `rustlibs/host/src/worker/conversation/mod.rs#fn serve` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity` | — |
 | `worker.chat_tools_relay` | partial | `rustlibs/host/src/worker/conversation/relay.rs#fn serve` | `integration/rust_host_mcp_test.go#TestRustMCPWorkerExecGoParity` | WP08 |

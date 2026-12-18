@@ -98,7 +98,7 @@ func TestRustWorktreesGoParity(t *testing.T) {
 	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
 	seedLifecycleState(t, goHome, "fixture-worktree-node")
 	store := openCrewThreadStore(t, goHome)
-	if _, err := store.DB.Exec(`INSERT INTO node_settings(node_id,key,value) VALUES('fixture-worktree-node','sharing','{"enabled":false}')`); err != nil {
+	if _, err := store.DB.Exec(`INSERT INTO node_settings(node_id,key,value) VALUES('fixture-worktree-node','sharing','{"enabled":false}'),('fixture-worktree-node','worktree_clean_after','never')`); err != nil {
 		t.Fatal(err)
 	}
 	owner := session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "owner-fixture"}
