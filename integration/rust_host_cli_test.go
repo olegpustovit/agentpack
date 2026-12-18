@@ -623,6 +623,11 @@ func TestRustCLIGoParity(t *testing.T) {
 		setParityAgentpackHome(t, root, "preflight-settings")
 		t.Setenv("AGENTPACK_KEEP_ATTRIBUTION", "1")
 		project := t.TempDir()
+		opencode := filepath.Join(project, "fixture-opencode")
+		if err := os.WriteFile(opencode, []byte("#!/bin/sh\nprintf '0.1.0\\n'\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("OPENCODE_PATH", opencode)
 		seed := filepath.Join(os.Getenv("HOME"), ".grok", "config.toml")
 		for path, contents := range map[string]string{
 			filepath.Join(project, "agentpack.toml"): "name = 'settings'\n[dependencies]\n",
@@ -645,12 +650,46 @@ func TestRustCLIGoParity(t *testing.T) {
 				t.Fatalf("%s settings preflight: %+v (%v)", filepath.Base(binary), result, err)
 			}
 			return slices.DeleteFunc(report.Artifacts, func(record environment.ArtifactRecord) bool {
-				return !strings.HasPrefix(record.Kind, "settings_")
+				return !strings.HasPrefix(record.Kind, "settings_") && !strings.HasPrefix(record.Kind, "lsp_")
 			})
 		}
 		want, got := inspect(goHost), inspect(rust)
-		if len(want) != 6 || !reflect.DeepEqual(got, want) {
+		if len(want) != 11 || !reflect.DeepEqual(got, want) {
 			t.Fatalf("planned settings differ\nGo: %+v\nRust: %+v", want, got)
+		}
+	})
+	t.Run("preflight_claude_mcp", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Getenv("AGENTPACK_RUST_CLAUDE") == "" {
+			t.Skip("requires pinned Claude staging library on Unix")
+		}
+		installProjectParityLibrary(t, root, "harness_claude", os.Getenv("AGENTPACK_RUST_CLAUDE"))
+		setParityAgentpackHome(t, root, "preflight-claude-mcp")
+		project := t.TempDir()
+		binary := filepath.Join(project, "fixture-claude")
+		if err := os.WriteFile(binary, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("CLAUDE_CODE_PATH", binary)
+		for path, data := range map[string]string{
+			"agentpack.toml": "name = 'mcp'\n[mcp.servers.local]\ncommand = 'fixture'\nargs = ['--health']\n[mcp.servers.local.env]\nTOKEN = 'mcp-preflight-fixture-value'\n[mcp.servers.remote]\nurl = 'https://example.test/mcp'\n[mcp.enabled]\nremote = false\n",
+			"pack.lock":      "lockfile_version = 2\n",
+		} {
+			if err := os.WriteFile(filepath.Join(project, path), []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		inspect := func(binary string) environment.Report {
+			t.Helper()
+			result := run(t, binary, []string{"--definition-root", project, "--workspace", project, "preflight", "--agent", "claude", "--json"})
+			var report environment.Report
+			if err := json.Unmarshal([]byte(result.stdout), &report); err != nil || result.code != 0 || !report.OK || strings.Contains(result.stdout, "mcp-preflight-fixture-value") {
+				t.Fatalf("%s MCP preflight: %+v (%v)", filepath.Base(binary), result, err)
+			}
+			return report
+		}
+		want, got := inspect(goHost), inspect(rust)
+		if len(want.Artifacts) != 5 || got.OverallStatus != want.OverallStatus || !reflect.DeepEqual(got.Artifacts, want.Artifacts) {
+			t.Fatalf("MCP preflight differs\nGo: %s %+v\nRust: %s %+v", want.OverallStatus, want.Artifacts, got.OverallStatus, got.Artifacts)
 		}
 	})
 	t.Run("ambient_preflight", func(t *testing.T) {

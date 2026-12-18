@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, path::Path};
 
+mod mcp;
 mod settings;
 
 pub(crate) fn planned_artifacts(
@@ -253,10 +254,17 @@ fn plan(
             plan_authored(pm, &mut plan, workspace, target, tree, selected)?;
         }
     }
+    let clean_mcp = manifest.mcp.as_ref().and_then(Value::as_object).is_none_or(|config| config.is_empty())
+        && lock.mcp_servers.is_empty();
+    let direct = if pure && target == "claude" && !clean_mcp && !workspace.join(".agents/mcp.json").exists() {
+        mcp::claude(workspace, &manifest, &lock, selected)?
+    } else {
+        None
+    };
     if pure {
-        settings::append(&mut plan, target)?;
+        settings::append(&mut plan, target, workspace, direct.as_ref())?;
     }
-    Ok((plan, pure))
+    Ok((plan, pure && (clean_mcp || direct.is_some())))
 }
 
 fn plan_authored(

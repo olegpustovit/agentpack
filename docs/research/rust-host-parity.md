@@ -631,7 +631,7 @@ recorded and has a replay.
 | `ap pack` | done | `rustlibs/host/src/gateway/projects/pack.rs#fn print_status` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP12 |
 | `ap pack eject` | partial | `rustlibs/host/src/gateway/projects/pack/eject.rs#fn eject` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP12 |
 | `ap pack fold` | partial | `rustlibs/host/src/gateway/projects/pack/moves.rs#fn fold` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP12 |
-| `ap preflight` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn run` | `integration/rust_host_cli_test.go#targetless_packages`; `integration/rust_host_cli_test.go#ambient_preflight`; `integration/rust_host_cli_test.go#authored_preflight`; `integration/rust_host_cli_test.go#preflight_settings` | WP03 |
+| `ap preflight` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn run` | `integration/rust_host_cli_test.go#targetless_packages`; `integration/rust_host_cli_test.go#ambient_preflight`; `integration/rust_host_cli_test.go#authored_preflight`; `integration/rust_host_cli_test.go#preflight_settings`; `integration/rust_host_cli_test.go#preflight_claude_mcp` | WP03 |
 | `ap preflight --agent` | done | `rustlibs/host/src/cli/definition/preflight.rs#fn inputs` | `integration/rust_host_cli_test.go#target_and_policy` | WP03 |
 | `ap preflight --contract` | done | `rustlibs/host/src/cli/definition/preflight.rs#fn inspect` | `integration/rust_host_cli_test.go#projected_artifact_contract` | WP03 |
 | `ap preflight --json` | done | `rustlibs/host/src/cli/definition/preflight.rs#fn run` | `integration/rust_host_cli_test.go#preflight_inputs` | WP03 |

@@ -203,7 +203,7 @@ fn cli_server(inv: &Invocation, args: &[&str]) -> Result<String, String> {
 }
 
 pub(crate) struct Entry {
-    source: &'static str,
+    pub(crate) source: &'static str,
     pub(crate) module: Option<String>,
     pub(crate) server: Value,
 }

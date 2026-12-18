@@ -637,13 +637,12 @@ strict={}
     if let Some(contract) = contract {
         contract.apply(&mut report);
     }
-    let verified_inputs = (pure || lock.packages.is_empty())
-        && lock.mcp_servers.is_empty()
+    let empty_definition = lock.packages.is_empty() && lock.mcp_servers.is_empty()
         && project.as_ref().is_some_and(|p| {
             p["mcp"].as_object().is_none_or(|settings| settings.is_empty())
-                && (pure || super::document::table(&p["dependencies"]).next().is_none())
-        })
-        && workspace_artifacts_supported(workspace);
+                && super::document::table(&p["dependencies"]).next().is_none()
+        });
+    let verified_inputs = (pure || empty_definition) && workspace_artifacts_supported(workspace);
     let findings = report["findings"].as_array_mut().unwrap();
     let status = match overall_status(findings) {
         "ready" | "ready_with_warnings" if !verified_inputs => {

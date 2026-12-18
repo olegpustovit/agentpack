@@ -5,7 +5,7 @@ mod worker_credentials;
 #[cfg(unix)]
 mod agy;
 #[cfg(unix)]
-mod claude;
+pub(crate) mod claude;
 #[cfg(unix)]
 pub(crate) mod codex;
 #[cfg(unix)]

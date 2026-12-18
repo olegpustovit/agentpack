@@ -110,12 +110,32 @@ pub(super) fn stage_direct_mcp(
     attribution: bool,
     mcp: &Value,
 ) -> Result<(), String> {
-    let Some(entries) = mcp.get("servers").and_then(Value::as_object) else {
-        return Ok(());
-    };
-    if entries.is_empty() {
-        return Ok(());
+    let Some(plan) = plan_direct_mcp(library, attribution, mcp)? else { return Ok(()) };
+    for warning in plan.warnings.values().flatten() {
+        eprintln!("agentpack: {warning}");
     }
+    std::fs::write(bundle.join("agentpack-settings.json"), &plan.settings)
+        .and_then(|()| std::fs::write(bundle.join(".mcp.json"), &plan.config))
+        .map_err(|error| format!("stage Claude MCP configuration: {error}"))?;
+    super::mcp::write_code_servers(bundle, "claude", plan.code)
+}
+
+pub(crate) struct McpPlan<'a> {
+    pub(crate) settings: Vec<u8>,
+    pub(crate) config: Vec<u8>,
+    pub(crate) warnings: std::collections::BTreeMap<&'a String, Vec<String>>,
+    code: std::collections::BTreeMap<&'a String, super::mcp::CodeServer>,
+}
+
+pub(crate) fn plan_direct_mcp<'a>(
+    library: &mut crate::libraries::Handle,
+    attribution: bool,
+    mcp: &'a Value,
+) -> Result<Option<McpPlan<'a>>, String> {
+    let Some(entries) = mcp.get("servers").and_then(Value::as_object).filter(|entries| !entries.is_empty()) else {
+        return Ok(None);
+    };
+    let mut warnings = std::collections::BTreeMap::<_, Vec<_>>::new();
     let mut servers = Map::new();
     let mut code = std::collections::BTreeMap::new();
     for (name, server) in entries {
@@ -141,7 +161,7 @@ pub(super) fn stage_direct_mcp(
                     client.insert("scopes".into(), scopes.join(" ").into());
                 }
                 if !oauth.client_secret.is_empty() {
-                    eprintln!("agentpack: MCP server {name}: Claude Code has no setting for an OAuth client secret in the file (set MCP_CLIENT_SECRET or use claude mcp add --client-secret); the server is staged for it without it");
+                    warnings.entry(name).or_default().push(format!("MCP server {name}: Claude Code has no setting for an OAuth client secret in the file (set MCP_CLIENT_SECRET or use claude mcp add --client-secret); the server is staged for it without it"));
                 }
                 if !client.is_empty() {
                     projection["oauth"] = client.into();
@@ -158,9 +178,7 @@ pub(super) fn stage_direct_mcp(
             serde_json::to_value(&config).map_err(|_| "encode Claude MCP config")?;
         let object = projection.as_object_mut().unwrap();
         if object.remove("cwd").is_some() {
-            eprintln!(
-                "agentpack: MCP server {name}: Claude Code has no setting for a working directory (cwd); the server is staged for it without it"
-            );
+            warnings.entry(name).or_default().push(format!("MCP server {name}: Claude Code has no setting for a working directory (cwd); the server is staged for it without it"));
         }
         if server.get("type").is_some() {
             object.insert("type".into(), "stdio".into());
@@ -190,8 +208,7 @@ pub(super) fn stage_direct_mcp(
         .splitn(2, |byte| *byte == 0);
     let settings = files.next().unwrap();
     let config = files.next().ok_or_else(invalid_response)?;
-    std::fs::write(bundle.join("agentpack-settings.json"), settings)
-        .and_then(|()| std::fs::write(bundle.join(".mcp.json"), config))
-        .map_err(|error| format!("stage Claude MCP configuration: {error}"))?;
-    super::mcp::write_code_servers(bundle, "claude", code)
+    Ok(Some(McpPlan {
+        settings: settings.to_vec(), config: config.to_vec(), warnings, code,
+    }))
 }

@@ -257,7 +257,7 @@ fn config_paths() -> Result<(PathBuf, PathBuf, Option<PathBuf>), String> {
     Ok((home, global, custom))
 }
 
-pub(super) fn major(executable: &std::ffi::OsStr, workspace: &Path) -> Result<u32, String> {
+pub(crate) fn major(executable: &std::ffi::OsStr, workspace: &Path) -> Result<u32, String> {
     let Ok(mut child) = Command::new(executable)
         .arg("--version")
         .current_dir(workspace)
