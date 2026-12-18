@@ -275,13 +275,13 @@ pub(crate) fn code_command(
     event: &str,
     cwd: &Path,
     session: &str,
-    cmd: &str,
+    (tool, tool_input): (&str, Value),
     response: Option<&Value>,
 ) -> Result<(), String> {
     if target == "grok" {
         return Ok(());
     }
-    let mut input = json!({"hook_event_name":event,"session_id":session,"cwd":cwd,"tool_name":"Bash","tool_input":{"command":cmd}});
+    let mut input = json!({"hook_event_name":event,"session_id":session,"cwd":cwd,"tool_name":tool,"tool_input":tool_input});
     if let Some(response) = response {
         input["tool_response"] = response.clone();
     }

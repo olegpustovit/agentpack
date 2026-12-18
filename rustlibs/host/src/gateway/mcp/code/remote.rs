@@ -1,5 +1,5 @@
 use super::*;
-use crate::gateway::worker::conversation::exec::shell;
+use crate::gateway::worker::conversation::exec::{file::FileOp, shell};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -10,7 +10,7 @@ struct Command {
     cwd: Option<PathBuf>,
     timeout_ms: Option<u64>,
     project: Option<String>,
-    file: Option<Value>,
+    file: Option<FileOp>,
     #[serde(rename = "cell")]
     _cell: Option<String>,
     #[serde(rename = "node")]
@@ -39,12 +39,6 @@ pub(in crate::gateway) fn serve(g: &mut Gateway, mut request: Request, call: &Ca
     let Ok(command) = serde_json::from_slice::<Command>(&raw) else {
         return call.finish(request, Err((400, "invalid request")));
     };
-    if command.file.is_some() {
-        return call.finish(
-            request,
-            Err((409, "Code-mode file tools are unavailable on this gateway")),
-        );
-    }
     let path = match command.cwd.as_deref().filter(|p| !p.as_os_str().is_empty()) {
         Some(dir) if dir.is_absolute() => dir.to_path_buf(),
         Some(_) => {
@@ -158,6 +152,19 @@ fn run(
     let (git, definition) = projects::checkout::definition(&resolved);
     let definition = definition.or(git).unwrap_or(&resolved);
     let (specs, _lease) = hooks(home, definition, mode, target, harness)?;
+    if let Some(file) = &command.file {
+        if let Some(specs) = &specs {
+            file.pre(&resolved, specs, target, "")
+                .map_err(|e| e.to_string())?;
+        }
+        if !shell::alive(socket.as_ref()) {
+            return Err("context canceled".into());
+        }
+        return file
+            .run(&resolved, specs.as_deref(), target, "")
+            .map(|(value, _)| value)
+            .map_err(|e| e.to_string());
+    }
     if let Some(specs) = &specs {
         crate::launch::hook::code_command(
             specs,
@@ -165,7 +172,7 @@ fn run(
             "PreToolUse",
             &resolved,
             "",
-            &command.cmd,
+            ("Bash", json!({"command":command.cmd})),
             None,
         )?;
     }
@@ -190,7 +197,7 @@ fn run(
             "PostToolUse",
             &resolved,
             "",
-            &command.cmd,
+            ("Bash", json!({"command":command.cmd})),
             Some(&result),
         );
     }

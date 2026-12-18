@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -1056,8 +1057,8 @@ if [ "$1" = --version ]; then echo 2.0.0; exit 0; fi
 while IFS= read -r line; do
  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
  case "$line" in
- *'"method":"initialize"'*) result='{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}' ;;
- *'"method":"session/new"'*) result='{"sessionId":"mcp-code-worker"}' ;;
+ *'"method":"initialize"'*) result='{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true}}}' ;;
+ *'"method":"session/new"'*) printf '%s\n' "$line" > .relay-fixture.json; result='{"sessionId":"mcp-code-worker"}' ;;
  *'"id":'*) result='{}' ;;
  *) continue ;;
  esac
@@ -1074,14 +1075,77 @@ done
 			if err := os.Mkdir(workspace, 0700); err != nil {
 				t.Fatal(err)
 			}
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path != "/mcp" {
+					_, _ = io.WriteString(w, `{}`)
+					return
+				}
+				if r.Method != "POST" || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer session-") || r.Header.Get("Agentpack-Crew-Delivery") != "" {
+					t.Error("MCP relay changed the caller or forwarded a supplied Crew proof")
+					w.WriteHeader(403)
+				}
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
+			}))
+			t.Cleanup(upstream.Close)
+			if err := os.MkdirAll(filepath.Join(home, "network"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(home, "network", "node.json"), []byte(fmt.Sprintf(`{"address":%q,"secret":%q}`, upstream.Listener.Addr().String(), strings.Repeat("a", 64))), 0600); err != nil {
+				t.Fatal(err)
+			}
 			owner := session.Actor{Kind: "browser", Node: "fixture-cancel-node", User: "owner@example.com", Incarnation: "owner-fixture"}
-			launch := network.WorkerLaunch{Program: fake, Directory: workspace, StageInWorker: true, Transport: "acp", Session: session.SessionInfo{Harness: "claude", Transport: "acp", Directory: workspace, StartedBy: &owner}}
+			launch := network.WorkerLaunch{Program: fake, Directory: workspace, StageInWorker: true, Transport: "acp", Session: session.SessionInfo{Harness: "claude", Transport: "acp", Directory: workspace, StartedBy: &owner, Tools: true}}
 			id := startParityWorker(t, home, lane.host, launch)
 			rec, err := network.ReadWorkerRecord(home, id)
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = network.StopWorker(context.Background(), home, id) })
+			var sessionNew struct {
+				Params struct {
+					MCPServers []struct {
+						Name, URL string
+						Headers   []struct{ Name, Value string }
+					} `json:"mcpServers"`
+				}
+			}
+			for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+				raw, err := os.ReadFile(filepath.Join(workspace, ".relay-fixture.json"))
+				if err == nil && json.Unmarshal(raw, &sessionNew) == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("adapter did not receive session/new")
+				}
+			}
+			found := false
+			for _, server := range sessionNew.Params.MCPServers {
+				if server.Name != "agentpack" || server.URL == "" {
+					continue
+				}
+				found = true
+				req, err := http.NewRequestWithContext(t.Context(), "POST", server.URL, strings.NewReader(`{"jsonrpc":"2.0","method":"ping","id":1}`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, header := range server.Headers {
+					req.Header.Set(header.Name, header.Value)
+				}
+				req.Header.Set("Agentpack-Crew-Delivery", "fabricated")
+				response, err := (&http.Client{Timeout: time.Second}).Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				raw, err := io.ReadAll(response.Body)
+				response.Body.Close()
+				if err != nil || response.StatusCode != 200 || !bytes.Contains(raw, []byte(`"result":{}`)) {
+					t.Fatalf("relay ping failed: %d %v", response.StatusCode, err)
+				}
+			}
+			if !found {
+				t.Fatal("adapter did not receive the Agentpack HTTP relay")
+			}
 			const cell = "0123456789abcdef"
 			const tag = "script-cell-" + cell
 			post := func(path, body string) []byte {
@@ -1175,8 +1239,17 @@ done
 				t.Fatalf("ask response: %s", asked)
 			}
 			post("/exec/done", fmt.Sprintf(`{"call":%q,"cell":"%s","result":{"output":"remote result"}}`, call.Call, tag))
+			const patch = "*** Begin Patch\n*** Add File: nested/proof.txt\n+one\n+two\n*** End Patch"
+			changed := send("/exec", fmt.Sprintf("{\"cell\":%q,\"file\":{\"op\":\"patch\",\"patch\":%q}}", tag, patch), "allow")
+			if err := json.Unmarshal(changed, &out); err != nil || out.Stdout != "A nested/proof.txt" {
+				t.Fatalf("patch result: %s", changed)
+			}
+			read := post("/exec", `{"file":{"op":"read","path":"nested/proof.txt","offset":2,"limit":1}}`)
+			if err := json.Unmarshal(read, &out); err != nil || out.Stdout != "two\n" {
+				t.Fatalf("read result: %s", read)
+			}
 			_, history := conversationCall(t, rec, "GET", "/conversation", nil)
-			for _, value := range []string{`"_cell":"` + tag + `"`, `"title":"execute"`, `"title":"list_sessions"`, `"rawOutput":"done"`} {
+			for _, value := range []string{`"_cell":"` + tag + `"`, `"title":"execute"`, `"title":"list_sessions"`, `"rawOutput":"done"`, `"title":"apply_patch"`, `"type":"diff"`} {
 				if !bytes.Contains(history, []byte(value)) {
 					t.Errorf("missing transcript match %s", value)
 				}

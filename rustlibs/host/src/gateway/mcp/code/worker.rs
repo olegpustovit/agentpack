@@ -136,11 +136,7 @@ pub(super) fn nested(
     result
 }
 
-// The socket belongs to the cell. Closing it on cancellation also cancels a Go worker's request.
 fn shell_request(ctx: &Ctx, cell: &Cell, body: Value) -> Result<Value, String> {
-    use std::io::Write;
-    use std::net::{Shutdown, TcpStream};
-
     let chat = ctx.actor.chat.clone();
     let (record, local) = ctx.gateway(move |g| {
         (
@@ -149,39 +145,191 @@ fn shell_request(ctx: &Ctx, cell: &Cell, body: Value) -> Result<Value, String> {
         )
     })?;
     let record = record.map_err(|_| UNAVAILABLE)?;
+    let local = local.map_err(|e| e.1)?;
     let node = body["node"].as_str().unwrap_or_default();
-    if !(node.is_empty() || local.as_deref() == Ok(node)) {
-        let enabled = ctx.gateway(|g| {
-            integer_query(g.db, b"SELECT coalesce((SELECT value FROM agent_defaults WHERE key='remote_commands'), 1)", &[]).ok().flatten().unwrap_or_default() != 0
-        })?;
-        return Err(if enabled {
-            "Remote code-mode commands are unavailable"
-        } else {
-            "Commands on other machines are off"
-        }
-        .into());
+    let auth = format!("Bearer {}", record.secret);
+    if node.is_empty() || node == local {
+        return exec_result(
+            send(
+                ctx,
+                cell,
+                record.address,
+                "/exec",
+                &[("Authorization", &auth)],
+                &body,
+                Duration::from_secs(31 * 60),
+            )
+            .map_err(|e| e.1)?,
+            OLD,
+        );
     }
-    let mut socket = TcpStream::connect_timeout(&record.address, Duration::from_secs(2))
-        .map_err(|_| UNAVAILABLE)?;
-    let io_error = |_| "the chat's worker stopped responding. The request may have gone through";
+    let chat = ctx.actor.chat.clone();
+    let (row, enabled) = ctx.gateway(move |g| {
+        (saved_sessions::lookup(g.db, &chat, false, ""), integer_query(g.db, b"SELECT coalesce((SELECT value FROM agent_defaults WHERE key='remote_commands'), 1)", &[]))
+    })?;
+    if enabled.map_err(|_| "agent defaults unavailable")? != Some(1) {
+        return Err("Commands on other machines are off".into());
+    }
+    let row = row.map_err(|e| e.1)?.ok_or(UNAVAILABLE)?;
+    let project = std::path::Path::new(&row.directory)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    let mut ask = body.clone();
+    ask["machine"] = node.into();
+    ask["project"] = project.into();
+    let permit = exec_result(
+        send(
+            ctx,
+            cell,
+            record.address,
+            "/exec/ask",
+            &[("Authorization", &auth)],
+            &ask,
+            Duration::from_secs(31 * 60),
+        )
+        .map_err(|e| e.1)?,
+        OLD,
+    )?;
+    let result = remote(ctx, cell, node, project, &row, &body);
+    let log = match &result {
+        Ok(value) => {
+            json!({"exit_code":value["exit_code"],"output":log_tail(value["output"].as_str().unwrap_or_default()),"truncated":value["truncated"]})
+        }
+        Err(_) => json!({}),
+    };
+    let error = result
+        .as_ref()
+        .err()
+        .map(|message| log_tail(message))
+        .unwrap_or_default();
+    let _ = self::row(
+        ctx,
+        "/exec/done",
+        json!({"call":permit["call"],"cell":body["cell"],"result":log,"error":error}),
+        5,
+        "finish_row",
+    );
+    result
+}
+
+fn log_tail(value: &str) -> &str {
+    &value[value.ceil_char_boundary(value.len().saturating_sub(LIMIT))..]
+}
+
+fn remote(
+    ctx: &Ctx,
+    cell: &Cell,
+    node: &str,
+    project: &str,
+    row: &saved_sessions::SessionRow,
+    body: &Value,
+) -> Result<Value, String> {
+    let id = node.to_owned();
+    let address = ctx.gateway(move |g| mesh::target(g, &id))?.map_err(|e| {
+        if e.0 == 503 {
+            format!("{node} is offline")
+        } else {
+            e.1.into()
+        }
+    })?;
+    let body = json!({"cmd":body["cmd"],"cwd":body["cwd"],"timeout_ms":body["timeout_ms"],"project":project,"file":body["file"]});
+    let headers = [
+        ("X-Agentpack-User", ctx.actor.email.as_str()),
+        ("X-Agentpack-Incarnation", ctx.actor.incarnation.as_str()),
+        ("X-Agentpack-Exec-Harness", row.harness.as_str()),
+        ("X-Agentpack-Exec-Mode", row.mode.as_str()),
+    ];
+    let response = send(
+        ctx,
+        cell,
+        address,
+        "/api/exec",
+        &headers,
+        &body,
+        Duration::from_secs(5 * 60),
+    )
+    .map_err(|(connect, message)| {
+        if connect {
+            format!("{node} is offline")
+        } else {
+            message
+        }
+    })?;
+    if response.0 == 503 {
+        return Err(format!("{node} is offline"));
+    }
+    exec_result(response, &format!("{node} needs update"))
+}
+
+fn exec_result((status, body): (u16, Vec<u8>), missing: &str) -> Result<Value, String> {
+    if status == 404 {
+        return Err(missing.into());
+    }
+    if status != 200 {
+        let reason = String::from_utf8_lossy(&body[..body.len().min(4096)]);
+        let text = reason.trim();
+        return Err(if text.is_empty() {
+            status_text(status)
+        } else {
+            text.to_owned()
+        });
+    }
+    serde_json::from_slice(&body).map_err(|_| "invalid worker response".into())
+}
+
+// The socket belongs to the cell. Closing it cancels the command on either a Go or Rust server.
+fn send(
+    ctx: &Ctx,
+    cell: &Cell,
+    address: std::net::SocketAddr,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &Value,
+    timeout: Duration,
+) -> Result<(u16, Vec<u8>), (bool, String)> {
+    use std::io::Write;
+    use std::net::{Shutdown, TcpStream};
+    let io_error = |_| {
+        (
+            false,
+            "the chat's worker stopped responding. The request may have gone through".to_owned(),
+        )
+    };
+    let mut socket = TcpStream::connect_timeout(&address, Duration::from_secs(2))
+        .map_err(|_| (true, UNAVAILABLE.into()))?;
     let data = body.to_string();
     socket
         .set_write_timeout(Some(Duration::from_secs(2)))
         .map_err(io_error)?;
-    write!(socket, "POST /exec HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\ntraceparent: {}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", record.address, record.secret, ctx.sender.traceparent(), data.len(), data).map_err(io_error)?;
+    let mut request = format!(
+        "POST {path} HTTP/1.1\r\nHost: {address}\r\ntraceparent: {}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+        ctx.sender.traceparent(),
+        data.len()
+    );
+    for (name, value) in headers {
+        if ureq::http::HeaderValue::from_str(value).is_err() {
+            return Err((false, "invalid command request header".into()));
+        }
+        request.push_str(&format!("{name}: {value}\r\n"));
+    }
+    write!(socket, "{request}\r\n{data}").map_err(io_error)?;
     socket
         .set_read_timeout(Some(Duration::from_millis(100)))
         .map_err(io_error)?;
+    let end = std::time::Instant::now() + timeout;
     let mut bytes = Vec::new();
     let mut chunk = [0; 8192];
     loop {
-        if cell.stop.cancelled() {
+        if cell.stop.cancelled() || std::time::Instant::now() >= end {
             let _ = socket.shutdown(Shutdown::Both);
-            return Err("context canceled".into());
+            return Err((false, "context canceled".into()));
         }
         match socket.read(&mut chunk) {
             Ok(0) => break,
-            Ok(n) if n + bytes.len() <= RESPONSE_LIMIT => bytes.extend_from_slice(&chunk[..n]),
+            Ok(n) if n + bytes.len() <= RESPONSE_LIMIT + (64 << 10) => {
+                bytes.extend_from_slice(&chunk[..n])
+            }
             Err(e)
                 if matches!(
                     e.kind(),
@@ -192,31 +340,13 @@ fn shell_request(ctx: &Ctx, cell: &Cell, body: Value) -> Result<Value, String> {
             {
                 continue;
             }
-            other => {
-                let _ = socket.shutdown(Shutdown::Both);
-                return Err(match other {
-                    Ok(_) => "worker response exceeds byte limit".into(),
-                    Err(e) => io_error(e).into(),
-                });
-            }
+            Ok(_) => return Err((false, "worker response exceeds byte limit".into())),
+            Err(e) => return Err(io_error(e)),
         }
     }
     let (status, data, _) =
         parse(&bytes).ok_or_else(|| io_error(std::io::Error::other("invalid response")))?;
-    if status == 404 {
-        return Err(OLD.into());
-    }
-    if status != 200 {
-        let text = String::from_utf8_lossy(&data[..data.len().min(4096)])
-            .trim()
-            .to_owned();
-        return Err(if text.is_empty() {
-            format!("the chat's worker returned {status}")
-        } else {
-            text
-        });
-    }
-    serde_json::from_slice(&data).map_err(|_| "invalid worker response".into())
+    Ok((status, data))
 }
 
 pub(super) fn call(
