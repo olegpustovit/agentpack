@@ -56,7 +56,7 @@ row; WP15 decides which of them ship.
 <!-- inventory:summary -->
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| commands | 209 | 166 | 40 | 0 | 3 |
+| commands | 209 | 167 | 39 | 0 | 3 |
 | routes | 238 | 228 | 9 | 0 | 1 |
 | side-routes | 47 | 47 | 0 | 0 | 0 |
 | tasks | 63 | 60 | 3 | 0 | 0 |
@@ -130,7 +130,9 @@ Accept: `TestRustCLIGoParity` (new; help text, exit codes and outputs over a fix
 
 The front-end parity fixture compares bash, zsh, fish and PowerShell scripts byte for byte,
 with and without descriptions. The preflight fixture checks portable source identities, contract parsing, generated-write
-outcomes and stale targeted and full-mode materialization, including OpenCode file and environment
+outcomes and stale targeted and full-mode materialization. The sync dry run validates the
+effective mode, including workspace-authored selectors, before reporting counts. Its fixture
+checks that an invalid selector leaves staging untouched. Preflight also covers OpenCode file and environment
 substitutions. Preflight checks Go-written receipt identities and retained native evidence before
 evaluating observed requirements against the receipt's scope and coverage. For the supported
 Claude layout, preflight plans generated package and authored skill records, native commands
@@ -834,7 +836,7 @@ recorded and has a replay.
 | `ap support export --json` | partial | `rustlibs/host/src/cli/definition/receipts.rs#fn capsule` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
 | `ap support export --output` | partial | `rustlibs/host/src/cli/definition/receipts.rs#fn capsule` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
 | `ap sync` | partial | `rustlibs/host/src/cli/definition/package.rs#fn sync` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
-| `ap sync --dry-run` | partial | `rustlibs/host/src/cli/definition/package.rs#fn sync` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
+| `ap sync --dry-run` | done | `rustlibs/host/src/cli/definition/package.rs#fn sync` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
 | `ap sync --repair` | partial | `rustlibs/host/src/cli/definition/package.rs#fn sync` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
 | `ap sync --update-lock` | partial | `rustlibs/host/src/cli/definition/package.rs#fn sync` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
 | `ap sync --verify-only` | partial | `rustlibs/host/src/cli/definition/package.rs#fn sync` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |

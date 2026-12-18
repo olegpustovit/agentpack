@@ -115,7 +115,11 @@ pub(super) fn run(
             } else {
                 args[1..]
                     .iter()
-                    .map(|value| selector(value, project, lock, &roots.definition, home))
+                    .map(|value| {
+                        let selector = Selector::parse(value)?;
+                        validate_selector(&selector, project, lock, &roots.definition, home)?;
+                        Ok::<_, String>(selector.canonical())
+                    })
                     .collect::<Result<Vec<_>, _>>()?
             };
             if name == "default" {
@@ -328,10 +332,9 @@ fn specificity(prefix: &str, path: &str) -> Option<usize> {
         .then(|| 10 + prefix.split('/').count())
 }
 
-fn selector(raw: &str, project: &Value, lock: Option<&Lock>, workspace: &Path, home: &Path) -> Result<String, String> {
-    let selector = Selector::parse(raw)?;
+pub(super) fn validate_selector(selector: &Selector, project: &Value, lock: Option<&Lock>, workspace: &Path, home: &Path) -> Result<(), String> {
     let is_file = |path: &Path| path.symlink_metadata().is_ok_and(|info| !info.is_dir());
-    match &selector {
+    match selector {
         Selector::Package(module, rel) => {
             let pkg = lock.and_then(|lock| lock.packages.iter().find(|p| p.module == *module));
             if pkg.is_none() && project["dependencies"].get(module).is_none() {
@@ -356,7 +359,7 @@ fn selector(raw: &str, project: &Value, lock: Option<&Lock>, workspace: &Path, h
             }
         }
     }
-    Ok(selector.canonical())
+    Ok(())
 }
 
 pub(crate) fn normalize_relative_selector(value: &str) -> Result<String, String> {

@@ -2099,7 +2099,8 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 				"[modes.include-skill]\nbase = 'none'\nenable = ['package:local/fixture']\n" +
 				"[modes.exclude-skill]\nbase = 'all'\ndisable = ['package:local/fixture']\n" +
 				"[modes.include-authored]\nbase = 'none'\nenable = ['.agents: ./skills//authored/SKILL.md']\n" +
-				"[modes.exclude-authored]\nbase = 'all'\ndisable = ['.agents:skills/authored/SKILL.md']\n",
+				"[modes.exclude-authored]\nbase = 'all'\ndisable = ['.agents:skills/authored/SKILL.md']\n" +
+				"[modes.missing-input]\nbase = 'none'\nenable = ['.agents:skills/missing/SKILL.md']\n",
 			"opencode-stub": "#!/bin/sh\nexit 1\n",
 		} {
 			if err := os.WriteFile(filepath.Join(fixture, name), []byte(data), 0700); err != nil {
@@ -2173,6 +2174,13 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 			}
 			if err := os.WriteFile(paths.LockPath(fixture), lock, 0644); err != nil {
 				t.Fatal(err)
+			}
+			missing := run(t, candidate.executable, []string{"--workspace", fixture, "--mode", "missing-input", "sync", "--dry-run"})
+			if missing.code != 1 || missing.stdout != "" || !strings.Contains(missing.stderr, "unknown .agents selector target: skills/missing/SKILL.md") {
+				t.Fatalf("%s dry run accepted a missing authored selector: %+v", candidate.name, missing)
+			}
+			if entries, err := os.ReadDir(staging); err != nil || len(entries) != 0 {
+				t.Fatalf("%s dry run created staging: %v, %v", candidate.name, entries, err)
 			}
 			if candidate.name == "go" && goParityFixtureDir(t) != "" {
 				for i, pin := range definition.Packages {

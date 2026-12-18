@@ -790,6 +790,13 @@ pub(super) fn sync(
     let quiet = inv.global("quiet") == "true";
     if inv.flag("dry-run") == "true" {
         let lock = lock.as_ref().ok_or_else(|| missing_lock(root))?;
+        let project = project.as_ref().unwrap_or(&Value::Null);
+        let definition = project["modes"].get(mode).cloned().map(serde_json::from_value).transpose()
+            .map_err(|error| format!("mode {mode:?}: {error}"))?;
+        let selection = mode::Selection::new(definition.as_ref())?;
+        for selector in selection.selectors() {
+            mode::validate_selector(selector, project, Some(lock), &roots.workspace, home)?;
+        }
         if !quiet {
             let skills = lock.packages.iter().filter(|p| p.kind == "skill").count();
             let plugins = lock.packages.iter().filter(|p| p.kind == "plugin").count();
