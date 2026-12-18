@@ -154,7 +154,25 @@ impl Broker<'_> {
         let field = |i: usize| value[i].as_str().unwrap_or_default();
         match field(0) {
             "start" => return self.start(field(1), field(2)),
-            "list" => return Ok("{}".into()),
+            "list" => {
+                let ctx = Ctx {
+                    sender: &self.link,
+                    actor: &self.actor,
+                };
+                let names: BTreeMap<_, _> = connected::list(&ctx)?
+                    .into_iter()
+                    .filter_map(|tool| {
+                        Some((
+                            tool["name"].as_str()?.to_owned(),
+                            connected::summary(tool["description"].as_str().unwrap_or_default())
+                                .to_owned(),
+                        ))
+                    })
+                    .collect();
+                return Ok(json!(
+                    serde_json::to_string(&names).map_err(|_| "invalid MCP catalog")?
+                ));
+            }
             "timer" => {
                 if self.timers.len() >= MAX_PENDING {
                     return Err("too many pending timers".into());
@@ -353,6 +371,9 @@ impl Broker<'_> {
 
 fn nested(ctx: &Ctx, flavour: &str, name: &str, input: Value) -> Result<Value, String> {
     ctx.tools_enabled()?;
+    if name.starts_with("mcp__") {
+        return connected::call(ctx, name, input);
+    }
     if let Some(tool) = SERVERS[flavour]["list"]["tools"]
         .as_array()
         .into_iter()

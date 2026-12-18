@@ -99,7 +99,7 @@ pub(super) fn nested(
     call: impl FnOnce() -> Result<Value, String>,
 ) -> Result<Value, String> {
     // App tool fields may carry environment values, so the transcript only records the tool name.
-    let hide = APP_TOOLS.contains(&name);
+    let hide = APP_TOOLS.contains(&name) || name.starts_with("mcp__");
     let started = row(
         ctx,
         "/exec/start",
@@ -118,7 +118,7 @@ pub(super) fn nested(
             Err(error) => (
                 String::new(),
                 if hide {
-                    "App tool failed".into()
+                    "Tool failed".into()
                 } else {
                     clip(error)
                 },
