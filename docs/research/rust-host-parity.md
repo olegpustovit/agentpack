@@ -57,7 +57,7 @@ row; WP15 decides which of them ship.
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | commands | 209 | 152 | 54 | 3 | 0 |
-| routes | 238 | 203 | 34 | 0 | 1 |
+| routes | 238 | 204 | 33 | 0 | 1 |
 | side-routes | 47 | 46 | 1 | 0 | 0 |
 | tasks | 63 | 57 | 6 | 0 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
@@ -581,7 +581,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `DELETE /api/recent` | done | `rustlibs/host/src/gateway/sessions/recent.rs#fn forget` | `integration/rust_host_sessions_test.go#TestRustSessionLifecycleGoParity` | — |
 | `DELETE /api/sessions/{id}/conversation/goal` | done | `rustlibs/host/src/gateway/routes.rs#DELETE /api/sessions/{id}/conversation/goal` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | — |
 | `DELETE /api/sessions/{id}/conversation/queue/{queueId}` | done | `rustlibs/host/src/gateway/worker_conversation.rs#Action::Dequeue` | `integration/rust_host_worker_cancel_test.go#TestRustWorkerCancellationGoParity` | — |
-| `GET /api/agent-sessions` | partial | `rustlibs/host/src/gateway/sessions/agents.rs#fn sessions` | `integration/rust_host_sessions_test.go#TestRustSessionLifecycleGoParity` | WP07 |
+| `GET /api/agent-sessions` | done | `rustlibs/host/src/gateway/sessions/agents.rs#fn sessions` | `integration/rust_host_native_fork_unix_test.go#TestRustNativeForkGoParity`; `integration/rust_host_sessions_test.go#TestRustSessionLifecycleGoParity` | — |
 | `GET /api/agent-snapshot` | done | `rustlibs/host/src/gateway/sessions/agents.rs#fn snapshot` | `integration/rust_host_sessions_test.go#TestRustSessionLifecycleGoParity` | — |
 | `GET /api/agents` | done | `rustlibs/host/src/gateway/credentials/agent_login.rs#serve_agents` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
 | `GET /api/agents/defaults` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/agents/defaults` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity` | — |

@@ -310,7 +310,7 @@ static ROUTES: &[Route] = &[
     route!("POST /api/sessions/{id}/git/pr", Stream(worktrees::session::pull_request), peer: Write, session: true),
     route!("POST /api/sessions/{id}/git/merge", Stream(worktrees::session::merge), peer: Write, session: true),
     route!("PUT /api/worktrees/settings", Serve(worktrees::settings), policy: Owner, peer: Write),
-    route!("GET /api/agent-sessions", Serve(sessions::agents::sessions), peer: Read, timeout: Timeout::Probe),
+    route!("GET /api/agent-sessions", Stream(sessions::agents::sessions), peer: Read, timeout: Timeout::Probe),
     route!("GET /api/sessions/{id}/terminal", Stream(worker::routes::terminal_socket), peer: Write, session: true, no_etag: true),
     route!("GET /api/sessions/{id}/output", Stream(worker::routes::data), peer: Read, session: true, no_etag: true),
     route!("POST /api/sessions/{id}/input", Stream(worker::routes::data), peer: Write, session: true),

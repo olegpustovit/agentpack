@@ -386,6 +386,7 @@ pub(super) struct Sessions {
     retiring: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     interactive_starts: Arc<std::sync::atomic::AtomicUsize>,
     pub(super) session_lists: Arc<std::sync::atomic::AtomicUsize>,
+    native_lists: Arc<std::sync::atomic::AtomicUsize>,
     // Chats this gateway is launching; their rows may have no worker yet.
     starting: Arc<std::sync::Mutex<std::collections::HashMap<String, usize>>>,
     pub(super) auto_resume:

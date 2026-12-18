@@ -130,15 +130,24 @@ pub(super) fn recipe(handle: &mut Handle, op: u32, args: &[&str]) -> Result<Vec<
         .map(str::to_string)
         .collect())
 }
+struct Connected {
+    agent: Agent,
+    params: Value,
+    init: Value,
+    code: bool,
+    native: Option<PathBuf>,
+    staged_codex: Option<PathBuf>,
+}
+
 impl Agent {
-    pub fn spawn(
+    fn connect(
         launch: &Launch,
         home: &Path,
         setup: PreparedAgent,
-        load: &str,
-        log: &mut store::Log,
+        mut log: Option<&mut store::Log>,
         relay: Option<&relay::Relay>,
-    ) -> Result<Self> {
+        owner_authorized: bool,
+    ) -> Result<Connected> {
         let PreparedAgent {
             mut env,
             projected,
@@ -146,9 +155,6 @@ impl Agent {
         } = setup;
         let info = &launch.session;
         let target = field(info, "harness");
-        let owner_authorized = matches!(target, "codex" | "grok" | "cursor")
-            && crate::gateway::conversation::owns_worker_credentials(log.db, &log.id)
-                .map_err(|_| "worker account lookup failed")?;
         prepared.before_spawn(home, owner_authorized, &mut env)?;
         let env = &env;
         let workspace = launch.directory.to_str().ok_or("invalid workspace")?;
@@ -270,7 +276,9 @@ impl Agent {
                             .and_then(|delay| delay.strip_suffix('s'))
                             .ok_or("invalid settle delay")?
                             .parse::<u32>()?;
-                        log.fold.settle.enable(Duration::from_secs(seconds.into()));
+                        if let Some(log) = log.as_deref_mut() {
+                            log.fold.settle.enable(Duration::from_secs(seconds.into()));
+                        }
                         (plan, 3)
                     }
                     "cursor" => {
@@ -285,7 +293,12 @@ impl Agent {
                             .map(String::as_str)
                             .ok_or("Grok home missing")?;
                         if !options::grok_login(home, Path::new(grok))? {
-                            log.append("notice", sign_in_notice(target, "Sign in to continue"))?;
+                            if let Some(log) = log.as_deref_mut() {
+                                log.append(
+                                    "notice",
+                                    sign_in_notice(target, "Sign in to continue"),
+                                )?;
+                            }
                             return Err("Grok ACP requires a stored login".into());
                         }
                         let plan = recipe(
@@ -409,14 +422,22 @@ impl Agent {
             prepared,
             tx,
             rx,
-            dir: home.join("network/sessions").join(&log.id),
+            dir: log.as_ref().map_or_else(PathBuf::new, |log| {
+                home.join("network/sessions").join(&log.id)
+            }),
             next: 0,
             session: String::new(),
             capabilities: Value::Null,
             terminals: Default::default(),
             steering,
         };
-        let init=agent.rpc("initialize",json!({"protocolVersion":1,"clientCapabilities":{"_meta":{"jetbrains":{"air":{"version":1,"capabilities":["asyncTasks"]}}},"fs":{"readTextFile":true,"writeTextFile":true},"terminal":true,"elicitation":{"form":{},"url":{}},"session":{"configOptions":{"boolean":{}},"notices":{},"compaction":{}},"subagents":{}}}),log)?;
+        let deadline = Instant::now() + Duration::from_secs(45);
+        let capabilities = json!({"protocolVersion":1,"clientCapabilities":{"_meta":{"jetbrains":{"air":{"version":1,"capabilities":["asyncTasks"]}}},"fs":{"readTextFile":true,"writeTextFile":true},"terminal":true,"elicitation":{"form":{},"url":{}},"session":{"configOptions":{"boolean":{}},"notices":{},"compaction":{}},"subagents":{}}});
+        let init = if let Some(log) = log.as_deref_mut() {
+            agent.rpc("initialize", capabilities, log)?
+        } else {
+            agent.probe_rpc("initialize", capabilities, deadline)?
+        };
         agent.goals = goal::Support::from_init(&init);
         agent.version = field(&init["agentInfo"], "version").into();
         agent.capabilities = init["agentCapabilities"].clone();
@@ -431,8 +452,81 @@ impl Agent {
             {
                 return Err("missing authentication method".into());
             }
-            agent.rpc("authenticate", json!({"methodId":method}), log)?;
+            let params = json!({"methodId":method});
+            if let Some(log) = log {
+                agent.rpc("authenticate", params, log)?;
+            } else {
+                agent.probe_rpc("authenticate", params, deadline)?;
+            }
         }
+        let staged_codex = env.get("CODEX_HOME").map(PathBuf::from);
+        Ok(Connected {
+            agent,
+            params,
+            init,
+            code,
+            native,
+            staged_codex,
+        })
+    }
+
+    pub(super) fn list(
+        launch: &Launch,
+        home: &Path,
+        setup: PreparedAgent,
+        owner_authorized: bool,
+    ) -> Result<Value> {
+        let Connected { mut agent, .. } =
+            Self::connect(launch, home, setup, None, None, owner_authorized)?;
+        let params = json!({"cwd": launch.directory});
+        agent.probe_rpc(
+            "session/list",
+            params,
+            Instant::now() + Duration::from_secs(45),
+        )
+    }
+
+    fn probe_rpc(&mut self, method: &str, params: Value, deadline: Instant) -> Result<Value> {
+        let id = self.request(method, params)?;
+        loop {
+            match self
+                .rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))?
+            {
+                Frame::Data(frame) if frame["method"].is_null() && frame["id"] == id => {
+                    return frame
+                        .get("result")
+                        .cloned()
+                        .ok_or_else(|| "ACP session probe refused".into());
+                }
+                Frame::Data(frame) if !frame["id"].is_null() => self.reject(&frame["id"])?,
+                Frame::Data(_) => (),
+                Frame::Oversize => return Err("oversized ACP session probe frame".into()),
+            }
+        }
+    }
+
+    pub fn spawn(
+        launch: &Launch,
+        home: &Path,
+        setup: PreparedAgent,
+        load: &str,
+        log: &mut store::Log,
+        relay: Option<&relay::Relay>,
+    ) -> Result<Self> {
+        let info = &launch.session;
+        let target = field(info, "harness");
+        let owner_authorized = matches!(target, "codex" | "grok" | "cursor")
+            && crate::gateway::conversation::owns_worker_credentials(log.db, &log.id)
+                .map_err(|_| "worker account lookup failed")?;
+        let Connected {
+            mut agent,
+            mut params,
+            init,
+            code,
+            native,
+            staged_codex,
+        } = Self::connect(launch, home, setup, Some(log), relay, owner_authorized)?;
         if code && target == "grok" {
             let method = if load.is_empty() {
                 "session/new"
@@ -472,7 +566,7 @@ impl Agent {
         let fork = &launch.fork_session_id;
         let thread = if load.is_empty() { fork.as_str() } else { load };
         if let (Some(native), Some(index)) = (&native, &agent.codex_index) {
-            let staged = env.get("CODEX_HOME").map(Path::new).unwrap_or(native);
+            let staged = staged_codex.as_deref().unwrap_or(native);
             if let Some(message) =
                 rollout::repair(&mut agent.harness, native, staged, index, thread)?
             {

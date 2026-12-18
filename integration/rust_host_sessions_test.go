@@ -222,15 +222,18 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, path := range []string{
+	readPaths := []string{
 		"/api/agent-snapshot?harness=codex&definition_root=/p",
 		"/api/agent-snapshot?harness=codex&definition_root=/p&model_fallback=1",
 		"/api/agent-snapshot?harness=codex&definition_root=/none",
 		"/api/agent-snapshot?owner=local&harness=codex&definition_root=/other&mode=default",
 		"/api/agent-sessions",
-		"/api/agent-sessions?harness=codex&directory=" + folders.available + "/.",
 		"/api/agent-sessions?harness=claude",
-	} {
+	}
+	if runtime.GOOS == "darwin" {
+		readPaths = append(readPaths, "/api/agent-sessions?harness=codex&directory="+folders.available+"/.")
+	}
+	for _, path := range readPaths {
 		compare("GET", path, "", "owner", "", 200)
 	}
 

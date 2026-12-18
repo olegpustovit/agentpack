@@ -339,6 +339,54 @@ struct PreparedAgent {
     prepared: crate::launch::PreparedLaunch,
 }
 
+#[derive(Clone, Deserialize)]
+pub(in crate::gateway) struct NativeSession {
+    #[serde(rename = "sessionId")]
+    pub id: String,
+    pub title: Option<String>,
+    pub cwd: String,
+}
+
+pub(in crate::gateway) fn list_native_sessions(
+    home: &Path,
+    directory: &str,
+    definition_root: &str,
+    mode: &str,
+    target: &str,
+    owner_authorized: bool,
+) -> Result<Vec<NativeSession>> {
+    if std::env::var("AGENTPACK_TEST_ACP").as_deref() == Ok("3") {
+        return Ok(vec![NativeSession {
+            id: "prior-1".into(),
+            title: Some("Test".into()),
+            cwd: directory.into(),
+        }]);
+    }
+    let launch = Launch {
+        session: json!({"harness":target,"mode":mode,"definition_root":definition_root}),
+        directory: directory.into(),
+        ..Launch::default()
+    };
+    let (definition, workspace, mode, target) = launch_inputs(&launch);
+    let prepared = crate::launch::prepare_for_worker(definition, workspace, mode, target)?;
+    let mut env: BTreeMap<_, _> = std::env::vars_os()
+        .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
+        .collect();
+    for (key, value) in &prepared.environment {
+        env.insert(
+            key.to_str().ok_or("invalid environment key")?.into(),
+            value.to_str().ok_or("invalid environment value")?.into(),
+        );
+    }
+    let setup = PreparedAgent {
+        env,
+        projected: Default::default(),
+        prepared,
+    };
+    let mut result = Agent::list(&launch, home, setup, owner_authorized)?;
+    Ok(serde_json::from_value(result["sessions"].take())?)
+}
+
 fn launch_inputs(launch: &Launch) -> (&Path, &Path, &str, &str) {
     let workspace = launch.directory.as_path();
     let definition = match field(&launch.session, "definition_root") {
