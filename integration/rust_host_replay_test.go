@@ -48,11 +48,15 @@ type goParityCommand struct {
 }
 
 type goParityHTTP struct {
-	Method  string            `json:"method"`
-	Path    string            `json:"path"`
-	Request map[string]string `json:"request,omitempty"`
-	Input   string            `json:"input,omitempty"`
-	Status  int               `json:"status"`
-	Headers []string          `json:"headers"`
-	Body    []string          `json:"body"`
+	Method    string            `json:"method"`
+	Path      string            `json:"path"`
+	Request   map[string]string `json:"request,omitempty"`
+	Input     string            `json:"input,omitempty"`
+	InputB64  string            `json:"input_b64,omitempty"`
+	Status    int               `json:"status"`
+	Headers   []string          `json:"headers"`
+	Body      []string          `json:"body"`
+	BodyB64   string            `json:"body_b64,omitempty"`
+	BeforeSQL string            `json:"before_sql,omitempty"`
+	Denied    bool              `json:"denied,omitempty"`
 }

@@ -1,0 +1,566 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/crew/wakes",
+    "request": {
+      "Cookie": "agentpack_session=member",
+      "Origin": "$ORIGIN"
+    },
+    "status": 404,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/wakes",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 200,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"wakes\":[]}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/wakes",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"agent_id\":\"lead\",\"thread_id\":\"legacy\",\"name\":\"x\",\"kind\":\"daily\",\"spec\":{\"time\":\"9:00\",\"tz\":\"UTC\"}}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_wake\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/wakes",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"agent_id\":\"lead\",\"thread_id\":\"legacy\",\"name\":\"x\",\"kind\":\"daily\",\"spec\":{\"time\":\"09:00\",\"tz\":\"Local\"}}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_wake\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/wakes",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"agent_id\":\"lead\",\"thread_id\":\"legacy\",\"name\":\"x\",\"kind\":\"daily\",\"spec\":{\"time\":\"09:00\",\"tz\":\"Mars/Base\"}}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_wake\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/wakes",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"agent_id\":\"lead\",\"thread_id\":\"legacy\",\"name\":\"x\",\"kind\":\"once\",\"spec\":{\"time\":\"2020-01-01T00:00:00Z\"}}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_wake\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/wakes",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"agent_id\":\"lead\",\"thread_id\":\"legacy\",\"name\":\"x\",\"kind\":\"ci\",\"spec\":{\"repo\":\"o/r\",\"branch\":\"a..b\",\"project_key\":\"github.com/o/r\"}}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_wake\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/wakes",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"agent_id\":\"lead\",\"thread_id\":\"legacy\",\"name\":\" \",\"kind\":\"build_finished\"}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_wake\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/wakes",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"agent_id\":\"lead\",\"thread_id\":\"legacy\",\"name\":\"x\",\"kind\":\"hourly\"}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_wake\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/wakes",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"agent_id\":\"lead\",\"thread_id\":\"legacy\",\"name\":\"x\",\"kind\":\"build_finished\",\"extra\":1}",
+    "status": 400,
+    "headers": [
+      "text/plain; charset=utf-8"
+    ],
+    "body": [
+      "invalid request\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/wakes",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"agent_id\":\"lead\",\"thread_id\":\"legacy\",\"name\":\"x\",\"kind\":\"build_finished\",\"spec\":{\"color\":\"red\"}}",
+    "status": 400,
+    "headers": [
+      "text/plain; charset=utf-8"
+    ],
+    "body": [
+      "invalid request\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/wakes",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"name\":\"x\"} {}",
+    "status": 400,
+    "headers": [
+      "text/plain; charset=utf-8"
+    ],
+    "body": [
+      "expected one JSON object\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/wakes",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"agent_id\":\"lead\",\"thread_id\":\"legacy\",\"name\":\"x\",\"kind\":\"build_finished\",\"rev\":3}",
+    "status": 409,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"stale_rev\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/wakes",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"agent_id\":\"retired\",\"thread_id\":\"legacy\",\"name\":\"x\",\"kind\":\"build_finished\"}",
+    "status": 404,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/wakes",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"AGENT_ID\":\"lead\",\"thread_id\":\"legacy\",\"Name\":\" Morning \u003ccheck\u003e \",\"kind\":\"daily\",\"spec\":{\"TIME\":\"09:30\",\"tz\":\"America/New_York\"}}",
+    "status": 200,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"id\":\"id-1\",\"agent_id\":\"lead\",\"thread_id\":\"legacy\",\"name\":\"Morning \\u003ccheck\\u003e\",\"kind\":\"daily\",\"spec\":{\"time\":\"09:30\",\"tz\":\"America/New_York\",\"project_key\":\"\",\"repo\":\"\",\"branch\":\"\"},\"enabled\":true,\"next_due\":\"AT\",\"failures\":0,\"silent_runs\":0,\"expires_at\":\"AT\",\"rev\":1}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/wakes",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"agent_id\":\"peer\",\"thread_id\":\"legacy\",\"name\":\"Once\",\"kind\":\"once\",\"spec\":{\"time\":\"$WAKE_DUE\"}}",
+    "status": 200,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"id\":\"id-2\",\"agent_id\":\"peer\",\"thread_id\":\"legacy\",\"name\":\"Once\",\"kind\":\"once\",\"spec\":{\"time\":\"$WAKE_DUE\",\"tz\":\"\",\"project_key\":\"\",\"repo\":\"\",\"branch\":\"\"},\"enabled\":true,\"next_due\":\"$WAKE_DUE\",\"failures\":0,\"silent_runs\":0,\"rev\":1}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/wakes",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"agent_id\":\"lead\",\"thread_id\":\"legacy\",\"name\":\"CI\",\"kind\":\"ci\",\"spec\":{\"repo\":\"Owner/repo\",\"branch\":\"main\",\"project_key\":\"github.com/owner/repo\"}}",
+    "status": 200,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"id\":\"id-3\",\"agent_id\":\"lead\",\"thread_id\":\"legacy\",\"name\":\"CI\",\"kind\":\"ci\",\"spec\":{\"time\":\"\",\"tz\":\"\",\"project_key\":\"github.com/owner/repo\",\"repo\":\"Owner/repo\",\"branch\":\"main\"},\"enabled\":true,\"next_due\":\"AT\",\"failures\":0,\"silent_runs\":0,\"expires_at\":\"AT\",\"rev\":1}\n"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/crew/wakes/id-1",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"rev\":2,\"name\":\"stale\"}",
+    "status": 409,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"stale_rev\"}\n"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/crew/wakes/id-1",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"rev\":1,\"agent_id\":\"peer\"}",
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_wake\"}\n"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/crew/wakes/id-1",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"rev\":1,\"enabled\":false,\"renew\":true}",
+    "status": 200,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"id\":\"id-1\",\"agent_id\":\"lead\",\"thread_id\":\"legacy\",\"name\":\"Morning \\u003ccheck\\u003e\",\"kind\":\"daily\",\"spec\":{\"time\":\"09:30\",\"tz\":\"America/New_York\",\"project_key\":\"\",\"repo\":\"\",\"branch\":\"\"},\"enabled\":false,\"next_due\":\"AT\",\"failures\":0,\"silent_runs\":0,\"expires_at\":\"AT\",\"rev\":2}\n"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/crew/wakes/missing",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"rev\":1}",
+    "status": 404,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/wakes/id-2/run",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Idempotency-Key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+      "Origin": "$ORIGIN"
+    },
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_wake\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/wakes/id-2/run",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Idempotency-Key": "first",
+      "Origin": "$ORIGIN"
+    },
+    "status": 202,
+    "headers": [
+      ""
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/wakes/id-2/run",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Idempotency-Key": "first",
+      "Origin": "$ORIGIN"
+    },
+    "status": 202,
+    "headers": [
+      ""
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/wakes/id-2/run",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Idempotency-Key": "second",
+      "Origin": "$ORIGIN"
+    },
+    "status": 409,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"wake_busy\"}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/wakes/id-2/runs",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 200,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"runs\":[{\"slot\":\"manual:first\",\"at\":\"AT\",\"status\":\"RUN\",\"turn_id\":\"wake:id-2:95c650dbfddc4ed4a6e372d8c860275ffba61cddc0dcaf92566a04ba786365fd\"}]}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/wakes/missing/run",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 404,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/crew/wakes/id-3",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 400,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"invalid_wake\"}\n"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/crew/wakes/id-3?rev=9",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 409,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"stale_rev\"}\n"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/crew/wakes/id-3?rev=1",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 204,
+    "headers": [
+      ""
+    ],
+    "body": [
+      ""
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/legacy/blobs",
+    "request": {
+      "Cookie": "agentpack_session=member",
+      "Origin": "$ORIGIN"
+    },
+    "input_b64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ",
+    "status": 404,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/legacy/blobs",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 400,
+    "headers": [
+      "text/plain; charset=utf-8"
+    ],
+    "body": [
+      "could not store blob\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/legacy/blobs",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input_b64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ",
+    "status": 200,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"mime\":\"image/png\",\"sha\":\"4ffd8bb30991e3a6f28d1d03f1aedcd02ccf8e0cc16bb9e969e7bc2bda1ddf03\"}\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/legacy/blobs/4ffd8bb30991e3a6f28d1d03f1aedcd02ccf8e0cc16bb9e969e7bc2bda1ddf03",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 200,
+    "headers": [
+      "image/png"
+    ],
+    "body": null,
+    "body_b64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ"
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/legacy/blobs/not-a-sha",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 404,
+    "headers": [
+      "text/plain; charset=utf-8"
+    ],
+    "body": [
+      "blob not found\n"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/crew/threads/foreign/blobs/4ffd8bb30991e3a6f28d1d03f1aedcd02ccf8e0cc16bb9e969e7bc2bda1ddf03",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "status": 404,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ]
+  }
+]

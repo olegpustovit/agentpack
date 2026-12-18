@@ -5,6 +5,9 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Write;
 
+#[cfg(unix)]
+#[path = "parity_replay/crew.rs"]
+mod crew;
 #[path = "parity_replay/db.rs"]
 mod db;
 #[path = "parity_replay/http.rs"]
@@ -118,7 +121,8 @@ impl Replay {
     }
 
     fn pin(&mut self, library: &str) -> Option<(PathBuf, serde_json::Value)> {
-        let variable = format!("AGENTPACK_RUST_{}", library.to_ascii_uppercase());
+        let suffix = library.strip_prefix("harness_").unwrap_or(library);
+        let variable = format!("AGENTPACK_RUST_{}", suffix.to_ascii_uppercase());
         let Some(source) = std::env::var_os(&variable) else {
             assert!(
                 std::env::var_os("AGENTPACK_REQUIRE_PARITY_REPLAY").is_none(),
@@ -130,7 +134,9 @@ impl Replay {
         let binary = self
             .root()
             .join(format!("ap{}", std::env::consts::EXE_SUFFIX));
-        fs::copy(env!("CARGO_BIN_EXE_ap-host"), &binary).unwrap();
+        if self.binary != binary && fs::hard_link(&self.binary, &binary).is_err() {
+            fs::copy(&self.binary, &binary).unwrap();
+        }
         let target = match (std::env::consts::OS, std::env::consts::ARCH) {
             ("macos", "aarch64") => "darwin/arm64",
             ("macos", "x86_64") => "darwin/amd64",
@@ -152,15 +158,16 @@ impl Replay {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
-        let manifest = json!({
-            "abi_major": 1,
-            "libraries": [{"name": library, "version": "1.2.3", "sha256": {target: digest}}],
-        });
-        fs::write(
-            self.root().join("release-manifest.json"),
-            manifest.to_string(),
-        )
-        .unwrap();
+        let manifest_path = self.root().join("release-manifest.json");
+        let mut manifest = if self.binary == binary {
+            serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap()
+        } else {
+            json!({"abi_major": 1, "libraries": []})
+        };
+        manifest["libraries"].as_array_mut().unwrap().push(json!({
+            "name": library, "version": "1.2.3", "sha256": {target: digest},
+        }));
+        fs::write(manifest_path, manifest.to_string()).unwrap();
         self.binary = binary;
         Some((path, manifest))
     }
