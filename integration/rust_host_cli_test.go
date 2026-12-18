@@ -1828,7 +1828,7 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 			}
 		}
 		write(project, "agentpack.toml", "name = 'fixture'\n[modes.review]\nbase = 'all'\ndisable = ['.agents:hooks/hooks.json']\n")
-		write(project, ".agents/hooks/hooks.json", `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"fixture-must-not-run"},{"type":"http","url":"http://127.0.0.1:1/hooks"}]}]}}`)
+		write(project, ".agents/hooks/hooks.json", `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"fixture-must-not-run"},{"type":"http","url":"http://127.0.0.1:1/hooks"},{"type":"fixture-unsupported"}]}],"UnknownEvent":[]}}`)
 		write(project, ".agents/scripts/support.sh", "authored support bytes")
 		write(project, ".agents/.agentpack-bundle-fixture/output", "generated overlay bytes")
 		write(source, ".claude-plugin/plugin.json", `{"name":"fixture","hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"fixture-must-not-run"}]}]}}`)
@@ -1850,6 +1850,10 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 			{"claude", []string{"--agent", "claude"}, 3},
 			{"all", nil, 18},
 			{"without_authored", []string{"--target", "claude", "--mode", "review"}, 1},
+			{"agy", []string{"--target", "agy"}, 3},
+			{"cursor", []string{"--target", "cursor"}, 3},
+			{"omp", []string{"--target", "omp"}, 3},
+			{"opencode", []string{"--target", "opencode"}, 3},
 			{"codex_seeded", []string{"--target", "codex"}, 4},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -1865,7 +1869,7 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 						t.Fatalf("publish Go Codex generation: %+v", launch)
 					}
 				}
-				inspect := func(binary string) map[string]environment.ArtifactRecord {
+				inspect := func(binary string) (map[string]environment.ArtifactRecord, []environment.Finding) {
 					t.Helper()
 					command := append([]string{"--workspace", project, "preflight", "--json"}, tc.args...)
 					response := runAtPath(t, binary, command)
@@ -1880,9 +1884,22 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 							records[record.ID] = record
 						}
 					}
-					return records
+					var diagnostics []environment.Finding
+					for _, finding := range report.Findings {
+						if strings.HasPrefix(finding.Code, "HOOK_") {
+							diagnostics = append(diagnostics, finding)
+						}
+					}
+					return records, diagnostics
 				}
-				want, got := inspect(goHost), inspect(rust)
+				want, wantDiagnostics := inspect(goHost)
+				got, gotDiagnostics := inspect(rust)
+				if tc.name != "all" && len(wantDiagnostics) == 0 {
+					t.Fatal("Go did not project any hook diagnostics")
+				}
+				if !reflect.DeepEqual(gotDiagnostics, wantDiagnostics) {
+					t.Errorf("hook diagnostics differ\nRust: %+v\nGo:   %+v", gotDiagnostics, wantDiagnostics)
+				}
 				hooks, files := 0, 0
 				for _, record := range want {
 					if record.Kind == "hook" {
