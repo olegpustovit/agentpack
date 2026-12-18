@@ -192,7 +192,10 @@ struct Input<'a> {
     payload: Value,
 }
 
-fn inputs(sources: &[Source]) -> Vec<Input<'_>> {
+fn inputs<'a>(
+    sources: &'a [Source],
+    mut skipped: impl FnMut(&Source, &str, Option<&str>),
+) -> Vec<Input<'a>> {
     let mut inputs = Vec::new();
     let mut offset = 0;
     for source in sources {
@@ -201,12 +204,12 @@ fn inputs(sources: &[Source]) -> Vec<Input<'_>> {
         };
         let mut next = offset;
         for (index, (name, groups)) in events.iter().enumerate() {
-            let Some(event) = event_name(name, source.dialect) else {
+            let Some(event) = event_name(name, source.dialect)
+                .filter(|event| source.dialect == Dialect::Cursor || EVENTS.contains(event))
+            else {
+                skipped(source, name, None);
                 continue;
             };
-            if source.dialect != Dialect::Cursor && !EVENTS.contains(&event) {
-                continue;
-            }
             for (group_index, group) in groups.as_array().unwrap().iter().enumerate() {
                 let mut group = group.as_object().unwrap().clone();
                 let matcher = group.remove("matcher").and_then(|value| {
@@ -230,6 +233,7 @@ fn inputs(sources: &[Source]) -> Vec<Input<'_>> {
                 for (hook_index, handler) in handlers.into_iter().enumerate() {
                     let handler = handler.as_object().unwrap().clone();
                     let Some(payload) = execution_handler(&handler) else {
+                        skipped(source, name, handler["type"].as_str());
                         continue;
                     };
                     let event_index = offset + index;
@@ -276,7 +280,7 @@ pub(super) struct HookArtifacts {
 impl HookArtifacts {
     pub(super) fn new(target: &str, stage: &Path, codex: Option<&Path>) -> Self {
         use crate::launch::registry::HARNESSES;
-        let renderers = HARNESSES
+        let mut renderers = HARNESSES
             .iter()
             .filter(|harness| {
                 harness.renders_hooks() && (target.is_empty() || harness.target() == target)
@@ -289,7 +293,10 @@ impl HookArtifacts {
                 };
                 (target, (root, Hooks::new(target)))
             })
-            .collect();
+            .collect::<BTreeMap<_, _>>();
+        if let Some((_, renderer)) = renderers.get_mut(target) {
+            renderer.diagnostics = Some(HookDiagnostics::default());
+        }
         Self {
             records: Vec::new(),
             outputs: BTreeMap::new(),
@@ -374,7 +381,20 @@ impl HookArtifacts {
         let Origin {
             module, key, root, ..
         } = *origin;
-        let inputs = inputs(sources);
+        let diagnostics = self.renderers.values_mut().find_map(|(_, renderer)| {
+            renderer.diagnostics.as_mut().map(|diagnostics| (renderer.target, diagnostics))
+        });
+        let mut diagnostics = diagnostics;
+        let inputs = inputs(sources, |source, event, kind| {
+            if let Some((target, diagnostics)) = &mut diagnostics {
+                let message = match kind {
+                    Some(kind) => format!("skipping a {event} hook: hooks of type {kind:?} are not run by agentpack"),
+                    None if source.dialect == Dialect::Cursor => format!("skipping its {event} hooks: {event:?} is not a Cursor hook event"),
+                    None => format!("skipping its {event} hooks: {event:?} is not a hook event of Claude Code or Codex"),
+                };
+                diagnostics.skip(target, module, root, &source.relative, &message);
+            }
+        });
         if inputs.is_empty() {
             return Ok(());
         }
@@ -403,7 +423,13 @@ impl HookArtifacts {
                     },
                 }));
             }
-            if origins.is_empty() || origin.layer == 0 {
+            if origins.is_empty() {
+                continue;
+            }
+            if origin.layer == 0 {
+                if renderer.diagnostics.is_some() {
+                    renderer.render_origin(stage, origin, sources, false)?;
+                }
                 continue;
             }
             if files.is_none() {
@@ -444,8 +470,12 @@ impl HookArtifacts {
         Ok(())
     }
 
-    pub(super) fn finish(mut self, workspace: &Path) -> Result<Vec<Value>, Error> {
-        for (target, (root, renderer)) in self.renderers {
+    pub(super) fn finish(mut self, workspace: &Path) -> Result<super::preflight::ArtifactPlan, Error> {
+        let mut findings = Vec::new();
+        for (target, (root, mut renderer)) in self.renderers {
+            if let Some(diagnostics) = renderer.diagnostics.take() {
+                findings = diagnostics.findings(target);
+            }
             let seed = self.codex_seed.as_deref().filter(|_| target == "codex");
             let mut codex_hooks = None;
             let mut did_render = false;
@@ -489,7 +519,7 @@ impl HookArtifacts {
                 record(&path, contents)?;
             }
         }
-        Ok(self.records)
+        Ok(super::preflight::ArtifactPlan { artifacts: self.records, findings })
     }
 
     fn record_file(
@@ -643,7 +673,7 @@ pub(super) struct PortableHooks(BTreeMap<Order, PortableHook>);
 
 impl PortableHooks {
     pub(super) fn collect(&mut self, target: &str, module: &str, layer: u8, sources: &[Source]) {
-        let inputs = inputs(sources);
+        let inputs = inputs(sources, |_, _, _| {});
         let selected = dialect_for(target, &inputs);
         for Input {
             source,
@@ -707,11 +737,77 @@ impl PortableHooks {
     }
 }
 
+enum HookSupport {
+    Native,
+    Emulated,
+    Degraded,
+    Omitted,
+}
+
+#[derive(Default)]
+struct HookDiagnostics {
+    skipped: Vec<Value>,
+    rendered: BTreeMap<Order, Value>,
+    native: usize,
+    emulated: usize,
+    degraded: usize,
+    omitted: usize,
+}
+
+impl HookDiagnostics {
+    fn skip(&mut self, target: &str, module: &str, root: &Path, relative: &str, message: &str) {
+        let relative = relative.split_once("#hooks[").map_or(relative, |(path, _)| path);
+        let remedy = "correct the hook definition or remove the unsupported event/handler";
+        self.skipped.push(json!({
+            "code": "HOOK_SKIPPED", "severity": "warning", "target": target,
+            "source": format!("{module} ({})", root.join(relative).display()),
+            "message": message, "remedy": remedy, "remediation": {"message": remedy},
+        }));
+    }
+
+    fn add(&mut self, target: &str, key: &Order, root: &Path, event: &str, support: HookSupport, message: &str) {
+        use HookSupport::*;
+        let (code, count) = match support {
+            Native => ("HOOK_DIAGNOSTIC", &mut self.native),
+            Emulated => ("HOOK_DIAGNOSTIC", &mut self.emulated),
+            Degraded => ("HOOK_DEGRADED", &mut self.degraded),
+            Omitted => ("HOOK_UNSUPPORTED", &mut self.omitted),
+        };
+        *count += 1;
+        let (_, module, relative, _) = key;
+        let relative = relative.split_once("#hooks[").map_or(relative.as_str(), |(path, _)| path);
+        let message = if matches!(support, Omitted) {
+            format!("skipping {event} hook: {message}")
+        } else {
+            message.to_owned()
+        };
+        let remedy = "disable the hook, choose a target with native support, or accept the finding under policy local";
+        self.rendered.insert(key.clone(), json!({
+            "code": code, "severity": "warning", "target": target,
+            "source": format!("{module} ({})", root.join(relative).display()),
+            "message": message, "remedy": remedy, "remediation": {"message": remedy},
+        }));
+    }
+
+    fn findings(self, target: &str) -> Vec<Value> {
+        let Self { skipped: mut findings, rendered, native, emulated, degraded, omitted } = self;
+        findings.extend(rendered.into_values());
+        if emulated + degraded + omitted != 0 {
+            findings.push(json!({
+                "code": "HOOK_SUMMARY", "severity": "info", "target": target,
+                "message": format!("hooks: native={native} emulated={emulated} degraded={degraded} omitted={omitted}"),
+            }));
+        }
+        findings
+    }
+}
+
 pub(super) struct Hooks {
     target: &'static str,
     events: BTreeMap<Order, (String, Value)>,
     library: Option<Handle>,
     has_selected_hooks: bool,
+    diagnostics: Option<HookDiagnostics>,
 }
 
 impl Hooks {
@@ -721,6 +817,7 @@ impl Hooks {
             events: BTreeMap::new(),
             library: None,
             has_selected_hooks: false,
+            diagnostics: None,
         }
     }
 
@@ -774,10 +871,11 @@ impl Hooks {
             root,
             ..
         } = *origin;
-        let inputs = inputs(sources);
+        let inputs = inputs(sources, |_, _, _| {});
         let Some(selected) = dialect_for(self.target, &inputs) else {
             return Ok(None);
         };
+        use HookSupport::*;
         let mut planned = Vec::new();
         for Input {
             source,
@@ -795,6 +893,12 @@ impl Hooks {
             }
             let [event_index, group_index, hook_index] = indices;
             let event_key = (layer, module.to_owned(), source.relative.clone(), indices);
+            let note = |this: &mut Self, support, message: &str| {
+                if let Some(diagnostics) = &mut this.diagnostics {
+                    diagnostics.add(this.target, &event_key, root, event, support, message);
+                }
+            };
+            let kind = handler["type"].as_str().unwrap();
             if self.target == "agy" {
                 let planned_hook = self.agy(
                     event,
@@ -803,13 +907,18 @@ impl Hooks {
                     matcher.as_deref(),
                     published_assets,
                 )?;
-                let warning = match (planned_hook.is_some(), event) {
-                    (false, _) => Some(format!("skipping {event} hook: Antigravity has no equivalent hook event")),
-                    (true, "PermissionRequest") => Some("Antigravity models permission requests as PreToolUse instead of a dedicated event".into()),
-                    (true, "UserPromptSubmit") => Some("Antigravity has no prompt-submit event; the hook runs as PreInvocation, before each model call".into()),
-                    _ => None,
+                let (support, message) = match (planned_hook.is_some(), event) {
+                    (false, _) => (Omitted, "Antigravity has no equivalent hook event"),
+                    (true, "PermissionRequest") => (Degraded, "Antigravity models permission requests as PreToolUse instead of a dedicated event"),
+                    (true, "UserPromptSubmit") => (Degraded, "Antigravity has no prompt-submit event; the hook runs as PreInvocation, before each model call"),
+                    _ => (Emulated, "routed via agentpack hook-exec dispatch"),
                 };
-                if let Some(warning) = warning.filter(|_| warn) {
+                if warn && matches!(support, Degraded | Omitted) {
+                    let warning = if matches!(support, Omitted) {
+                        format!("skipping {event} hook: {message}")
+                    } else {
+                        message.to_owned()
+                    };
                     let relative = source
                         .relative
                         .split_once("#hooks[")
@@ -819,6 +928,7 @@ impl Hooks {
                         root.join(relative).display()
                     );
                 }
+                note(self, support, message);
                 if let Some((settings, spec)) = planned_hook {
                     let filename =
                         format!("{event_index:03}-{group_index:03}-{hook_index:03}.json");
@@ -829,7 +939,8 @@ impl Hooks {
             }
             if self.target == "cursor" {
                 let filename = format!("{event_index:03}-{group_index:03}-{hook_index:03}.json");
-                if let Some((settings, spec)) = self.cursor(
+                let kind = kind.to_owned();
+                let entry = self.cursor(
                     event,
                     handler,
                     payload,
@@ -837,7 +948,19 @@ impl Hooks {
                     dialect,
                     published_assets,
                     &filename,
-                )? {
+                )?;
+                match (entry.is_some(), dialect, event, kind.as_str()) {
+                    (false, _, _, _) => note(self, Omitted, "Cursor has no equivalent hook event"),
+                    (true, Dialect::Cursor, _, "command") => note(self, Native, "rendered Cursor hook natively"),
+                    (true, Dialect::Cursor, _, kind) => note(self, Native, &format!("rendered Cursor {kind} hook natively")),
+                    (true, _, "PermissionRequest", "http" | "agent") => note(self, Degraded, "Cursor permission hooks are decomposed into preToolUse bridge commands"),
+                    (true, _, "PermissionRequest", _) => note(self, Degraded, "Cursor models permission requests as preToolUse instead of a dedicated event"),
+                    (true, _, "SessionStart" | "PreCompact", "http" | "agent") => note(self, Degraded, "Cursor supports the lifecycle but requires bridge execution for this handler type"),
+                    (true, _, "SessionStart" | "PreCompact", _) => note(self, Degraded, "Cursor cannot preserve Claude trigger-specific matchers for this lifecycle event"),
+                    (true, _, _, "command" | "prompt") => note(self, Native, "routed via agentpack hook-exec dispatch"),
+                    (true, _, _, _) => note(self, Emulated, "routed via agentpack hook-exec dispatch"),
+                }
+                if let Some((settings, spec)) = entry {
                     if let Some(spec) = spec {
                         planned.push((filename, spec));
                     }
@@ -848,7 +971,20 @@ impl Hooks {
             if matches!(self.target, "omp" | "opencode") {
                 let filename = format!("{event_index:03}-{group_index:03}-{hook_index:03}.json");
                 let path = published_assets.join("specs").join(&filename);
-                if let Some(entry) = self.extension(event, &handler, matcher.as_deref(), &path)? {
+                let entry = self.extension(event, &handler, matcher.as_deref(), &path)?;
+                match (self.target, entry.is_some(), event, kind) {
+                    ("omp", false, "PreCompact" | "SessionEnd", _) if matcher.as_deref().is_some_and(|pattern| pattern != "*") => note(self, Omitted, "OMP does not expose the source/reason required by this lifecycle matcher"),
+                    ("omp", false, _, _) => note(self, Omitted, "OMP has no equivalent cancellable lifecycle hook"),
+                    ("omp", true, "PermissionRequest", _) => note(self, Degraded, "OMP runs the permission hook before every tool call; allow preserves OMP's native approval policy and ask blocks the call"),
+                    ("omp", true, "PreCompact", _) => note(self, Degraded, "OMP compaction hooks add summary context; decisions cannot cancel compaction"),
+                    ("omp", true, "SessionStart" | "SessionEnd", _) => note(self, Degraded, "OMP session lifecycle hooks are notifications; decisions cannot cancel startup or shutdown"),
+                    ("omp", true, _, _) => note(self, Emulated, "executed through an OMP extension"),
+                    (_, false, _, _) => note(self, Omitted, "OpenCode has no equivalent lifecycle hook"),
+                    (_, true, "UserPromptSubmit", _) => note(self, Degraded, "OpenCode exposes chat.message after receipt rather than Claude's submit hook"),
+                    (_, true, _, "command") => note(self, Native, "rendered into generated OpenCode plugin"),
+                    (_, true, _, _) => note(self, Emulated, "wrapped into generated OpenCode plugin"),
+                }
+                if let Some(entry) = entry {
                     let spec = self.spec(event, payload, matcher.as_deref(), published_assets);
                     planned.push((filename, spec));
                     self.events.insert(event_key, (event.into(), entry));
@@ -856,7 +992,6 @@ impl Hooks {
                 continue;
             }
             if self.target == "codex" {
-                let kind = handler["type"].as_str().unwrap();
                 let filename = format!("{event_index:03}-{group_index:03}-{hook_index:03}.json");
                 let path = published_assets.join("specs").join(&filename);
                 let command = self.hook_plan(
@@ -864,10 +999,19 @@ impl Hooks {
                     &[
                         event.as_bytes(),
                         kind.as_bytes(),
-                        path.as_os_str().as_encoded_bytes(),
+                        if layer == 0 { b"native" } else { path.as_os_str().as_encoded_bytes() },
                     ],
                 )?;
                 if command.is_empty() {
+                    note(self, Omitted, "Codex has no such hook event");
+                    continue;
+                }
+                if matches!(kind, "command" | "prompt") {
+                    note(self, Native, "rendered into Codex native hooks.json");
+                } else {
+                    note(self, Emulated, "wrapped into agentpack hook-exec for Codex");
+                }
+                if layer == 0 {
                     continue;
                 }
                 let handler = if kind == "prompt" {
@@ -888,7 +1032,12 @@ impl Hooks {
                 self.events.insert(event_key, (event.into(), group));
                 continue;
             }
-            let kind = handler["type"].as_str().unwrap().to_owned();
+            if kind == "command" {
+                note(self, Emulated, "wrapped command hook to preserve package-relative working directory");
+            } else {
+                note(self, Native, &format!("rendered Claude {kind} hook natively"));
+            }
+            let kind = kind.to_owned();
             let mut output = if kind == "command" {
                 let mut fields = if dialect == Dialect::Claude {
                     handler_extra(handler)
@@ -920,7 +1069,7 @@ impl Hooks {
             group.insert("hooks".into(), json!([output]));
             self.events.insert(event_key, (event.into(), group.into()));
         }
-        self.has_selected_hooks = true;
+        self.has_selected_hooks |= layer != 0;
         Ok(Some(planned))
     }
 

@@ -559,10 +559,12 @@ strict={}
     let complete = false;
     #[cfg(any(unix, windows))]
     if !report["findings"].as_array().unwrap().iter().any(|finding| finding["code"] == "CACHE_INTEGRITY") {
-        if let Some(artifacts) = crate::pm::frozen::planned_artifacts(
+        if let Some(plan) = crate::pm::frozen::planned_artifacts(
             &mut pm, root, workspace, mode, options.target, manifest.as_deref().unwrap().as_bytes(), lock_text.as_bytes(), &home,
         ).map_err(operational)? {
             complete = true;
+            let artifacts = plan.artifacts;
+            report["findings"].as_array_mut().unwrap().extend(plan.findings);
             let count = |kind| artifacts.iter().filter(|item| item["kind"] == kind && item["omitted"] != true).count();
             report["skills"] = count("skill").into();
             report["plugins"] = count("plugin").into();

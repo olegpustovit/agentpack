@@ -8,6 +8,11 @@ use sha2::{Digest, Sha256};
 use std::{collections::{BTreeMap, BTreeSet}, path::Path};
 mod mcp_plan;
 
+pub(crate) struct ArtifactPlan {
+    pub(crate) artifacts: Vec<Value>,
+    pub(crate) findings: Vec<Value>,
+}
+
 pub(crate) fn planned_artifacts(
     pm: &mut Handle,
     definition: &Path,
@@ -17,7 +22,7 @@ pub(crate) fn planned_artifacts(
     manifest: &[u8],
     lock: &[u8],
     home: &Path,
-) -> Result<Option<Vec<Value>>, String> {
+) -> Result<Option<ArtifactPlan>, String> {
     match plan(
         pm, definition, workspace, mode, target, manifest, lock, home,
     ) {
@@ -36,7 +41,7 @@ fn plan(
     manifest: &[u8],
     lock: &[u8],
     home: &Path,
-) -> Result<Vec<Value>, Error> {
+) -> Result<ArtifactPlan, Error> {
     let manifest = super::decode_manifest(pm, manifest, definition)?;
     let lock = super::read_lock(pm, Some(lock))?;
     let selected = staging_profile(workspace, Some(&manifest), &lock, mode, true, true)?;
@@ -380,13 +385,14 @@ fn plan(
             hooks.add_origin(pm, &origin, &[source], &selected)?;
         }
     }
-    plan.extend(hooks.finish(workspace)?);
+    let ArtifactPlan { artifacts, findings } = hooks.finish(workspace)?;
+    plan.extend(artifacts);
     if target == "claude" {
         let mcp = super::mcp_stage::finish(mcp, authored.mcp().as_ref(), Some(&manifest), &selected);
         mcp_plan::claude_artifacts(pm, &mut plan, mcp, &lock, &selected, definition, &cache, stage)?;
     }
     authored.validate(pm, workspace)?;
-    Ok(plan)
+    Ok(ArtifactPlan { artifacts: plan, findings })
 }
 
 fn rule_source(path: &Path) -> bool {
