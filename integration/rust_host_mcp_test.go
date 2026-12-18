@@ -1308,7 +1308,7 @@ func TestRustMCPWorkerExecGoParity(t *testing.T) {
 	fake := filepath.Join(root, "node")
 	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("CLAUDE_CODE_PATH", fake)
-	writeACPFile(t, fake, `#!/bin/sh
+	const adapter = `#!/bin/sh
 if [ "$1" = --version ]; then echo 2.0.0; exit 0; fi
 while IFS= read -r line; do
  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
@@ -1320,13 +1320,19 @@ while IFS= read -r line; do
  esac
  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
 done
-`)
+`
+	writeACPFile(t, fake, adapter)
 	goHome, rustHome := gatewayParityHomes(t, root, "fixture-cancel-node")
 	for _, lane := range []struct{ name, host, home string }{{"go", "", goHome}, {"rust", binary, rustHome}} {
 		t.Run(lane.name, func(t *testing.T) {
 			home := lane.home
 			t.Setenv("AGENTPACK_HOME", home)
 			seedTestAdapters(t, home)
+			record := lane.name == "go" && goParityFixtureDir(t) != ""
+			if record {
+				files := captureStagingReplayTree(t, filepath.Join(home, "adapters"), "home/adapters", strings.NewReplacer())
+				recordGoParity(t, "adapters.json", files)
+			}
 			workspace := filepath.Join(root, "work-"+lane.name)
 			if err := os.Mkdir(workspace, 0700); err != nil {
 				t.Fatal(err)
@@ -1391,6 +1397,7 @@ done
 				}
 			}
 			found := false
+			var pings []map[string]any
 			for _, server := range sessionNew.Params.MCPServers {
 				if server.Name != "agentpack" || server.URL == "" {
 					continue
@@ -1414,6 +1421,9 @@ done
 					if err != nil || response.StatusCode != 200 || !bytes.Contains(raw, []byte(`"result":{}`)) {
 						t.Fatalf("relay ping failed: %d %v", response.StatusCode, err)
 					}
+					if record {
+						pings = append(pings, map[string]any{"status": response.StatusCode, "body": json.RawMessage(raw)})
+					}
 				}
 				ping()
 				upstream.Close()
@@ -1425,11 +1435,36 @@ done
 			}
 			const cell = "0123456789abcdef"
 			const tag = "script-cell-" + cell
+			var observations []map[string]any
+			capture := func(path, input, decision string, status int, body []byte) {
+				if record {
+					observations = append(observations, map[string]any{"path": path, "input": input, "decision": decision, "status": status, "body": json.RawMessage(body)})
+				}
+			}
 			post := func(path, body string) []byte {
 				t.Helper()
 				status, raw := conversationCall(t, rec, "POST", path, []byte(body))
 				if status != 200 {
 					t.Fatalf("%s: %d %s", path, status, raw)
+				}
+				switch path {
+				case "/exec/script", "/exec/start", "/exec":
+					if path == "/exec/start" {
+						capture(path, body, "", status, []byte(`{"call":"$CALL"}`))
+					} else {
+						capture(path, body, "", status, raw)
+					}
+				case "/exec/done":
+					var request map[string]any
+					if err := json.Unmarshal([]byte(body), &request); err != nil {
+						t.Fatal(err)
+					}
+					request["call"] = "$CALL"
+					input, err := json.Marshal(request)
+					if err != nil {
+						t.Fatal(err)
+					}
+					capture(path, string(input), "", status, raw)
 				}
 				return raw
 			}
@@ -1500,6 +1535,11 @@ done
 					if answer.err != nil || answer.status != 200 {
 						t.Fatalf("%s: %d %s %v", path, answer.status, answer.body, answer.err)
 					}
+					if path == "/exec/ask" {
+						capture(path, body, decision, answer.status, []byte(`{"call":"$CALL"}`))
+					} else {
+						capture(path, body, decision, answer.status, answer.body)
+					}
 					return answer.body
 				case <-t.Context().Done():
 					t.Fatal("worker request did not finish")
@@ -1526,10 +1566,14 @@ done
 				t.Fatalf("read result: %s", read)
 			}
 			_, history := conversationCall(t, rec, "GET", "/conversation", nil)
-			for _, value := range []string{`"_cell":"` + tag + `"`, `"title":"execute"`, `"title":"list_sessions"`, `"rawOutput":"done"`, `"title":"apply_patch"`, `"type":"diff"`} {
+			matches := []string{`"_cell":"` + tag + `"`, `"title":"execute"`, `"title":"list_sessions"`, `"rawOutput":"done"`, `"title":"apply_patch"`, `"type":"diff"`}
+			for _, value := range matches {
 				if !bytes.Contains(history, []byte(value)) {
 					t.Errorf("missing transcript match %s", value)
 				}
+			}
+			if record {
+				recordGoParity(t, "worker.json", []any{map[string]any{"adapter": adapter, "pings": pings, "commands": observations, "history": matches}})
 			}
 		})
 	}
