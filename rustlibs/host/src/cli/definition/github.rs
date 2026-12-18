@@ -748,30 +748,47 @@ impl<'a> Client<'a> {
                 "https://codeload.github.com/{}/{}/tar.gz/{commit}",
                 source.owner, source.repo
             );
-            let mut response = self.request(&url, false, false)?;
-            if matches!(response.status().as_u16(), 401 | 403 | 404)
+            let (mut status, mut temp) = self.codeload(&url, false)?;
+            if matches!(status.as_u16(), 401 | 403 | 404)
                 && !self.token.get_or_insert_with(token).is_empty()
             {
-                response = self.request(&url, false, true)?;
+                (status, temp) = self.codeload(&url, true)?;
             }
-            let status = response.status();
-            if !status.is_success() {
-                return Err(format!("GET {url} -> {status}"));
-            }
-            let mut temp = tempfile::tempfile_in(self.home.join("cache"))
-                .map_err(|error| io_detail(&error))?;
-            const MAX_TARBALL_BYTES: u64 = 1 << 30;
-            let count = io::copy(&mut response.body_mut().as_reader().take(MAX_TARBALL_BYTES + 1), &mut temp)
-                .map_err(|error| format!("download GitHub archive: {}", io_detail(&error)))?;
-            if count > MAX_TARBALL_BYTES {
-                return Err(format!("GET {url}: archive is larger than {} MiB", MAX_TARBALL_BYTES >> 20));
-            }
+            let temp = temp.ok_or_else(|| format!("GET {url} -> {status}"))?;
             self.archives.insert(key.clone(), temp);
         }
         let file = self.archives.get_mut(&key).unwrap();
         file.seek(SeekFrom::Start(0))
             .map_err(|error| io_detail(&error))?;
         Ok(file)
+    }
+
+    fn codeload(&mut self, url: &str, authenticated: bool) -> Result<(ureq::http::StatusCode, Option<fs::File>), String> {
+        const MAX_TARBALL_BYTES: u64 = 1 << 30;
+        for attempt in 0..3 {
+            match self.request(url, false, authenticated) {
+                Ok(mut response) => {
+                    let status = response.status();
+                    if status.is_success() {
+                        let mut file = tempfile::tempfile_in(self.home.join("cache"))
+                            .map_err(|error| io_detail(&error))?;
+                        let mut body = response.body_mut().as_reader().take(MAX_TARBALL_BYTES + 1);
+                        match io::copy(&mut body, &mut file) {
+                            Ok(count) if count <= MAX_TARBALL_BYTES => return Ok((status, Some(file))),
+                            Ok(_) => return Err(format!("GET {url}: archive is larger than {} MiB", MAX_TARBALL_BYTES >> 20)),
+                            Err(error) if attempt == 2 => return Err(format!("download GitHub archive: {}", io_detail(&error))),
+                            Err(_) => (),
+                        }
+                    } else if attempt == 2 || !(status.as_u16() == 429 || status.is_server_error()) {
+                        return Ok((status, None));
+                    }
+                }
+                Err(error) if attempt == 2 => return Err(error),
+                Err(_) => (),
+            }
+            std::thread::sleep(Duration::from_millis(400 << attempt));
+        }
+        unreachable!()
     }
 
     pub fn catalog_plugin(

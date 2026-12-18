@@ -47,13 +47,25 @@ func testRustMarketplaceAddAll(t *testing.T, root string, run func(*testing.T, [
 	const fixtureToken = "agentpack-codeload-fixture"
 	privateArchive := "/acme/private/tar.gz/" + good
 	archives[privateArchive] = archives["/acme/market/tar.gz/"+good]
-	var refQueries, tagQueries, privateQueries atomic.Int32
+	retryArchive := "/acme/retry/tar.gz/" + good
+	archives[retryArchive] = archives[privateArchive]
+	var refQueries, tagQueries, privateQueries, retryQueries atomic.Int32
 	backend, transport := marketplaceUpstream(t, root, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			http.Error(w, "unexpected fixture request", http.StatusBadGateway)
 			return
 		}
 		if r.Host == "codeload.github.com" && len(archives[r.URL.Path]) != 0 {
+			if r.URL.Path == retryArchive {
+				switch retryQueries.Add(1) % 3 {
+				case 1:
+					http.Error(w, "rate limited", http.StatusTooManyRequests)
+					return
+				case 2:
+					http.Error(w, "upstream unavailable", http.StatusBadGateway)
+					return
+				}
+			}
 			if r.URL.Path == privateArchive {
 				attempt := privateQueries.Add(1)
 				if attempt%2 == 1 {
@@ -274,35 +286,44 @@ func testRustMarketplaceAddAll(t *testing.T, root string, run func(*testing.T, [
 			t.Fatalf("expected one tag request from each host, got %d", got)
 		}
 	})
-	t.Run("archive_authentication", func(t *testing.T) {
-		t.Setenv("GITHUB_TOKEN", fixtureToken)
-		service := packSync.Service{Client: &http.Client{Transport: transport}}
-		spec := "acme/private/one@" + good
-		for _, host := range []string{"go", "rust"} {
-			dir := filepath.Join(root, "market-private-"+host)
-			if err := os.Mkdir(dir, 0700); err != nil {
-				t.Fatal(err)
-			}
-			setParityAgentpackHome(t, root, "private-archive-home-"+host)
-			if err := os.WriteFile(filepath.Join(dir, "agentpack.toml"), []byte("name = \"fixture\"\n[dependencies]\n"), 0600); err != nil {
-				t.Fatal(err)
-			}
-			if host == "go" {
-				if _, err := service.Add(t.Context(), dir, spec); err != nil {
+	for _, variant := range []struct {
+		name, repo string
+		queries    *atomic.Int32
+		attempts   int32
+	}{
+		{"archive_authentication", "private", &privateQueries, 2},
+		{"archive_retries", "retry", &retryQueries, 3},
+	} {
+		t.Run(variant.name, func(t *testing.T) {
+			t.Setenv("GITHUB_TOKEN", fixtureToken)
+			service := packSync.Service{Client: &http.Client{Transport: transport}}
+			spec := "acme/" + variant.repo + "/one@" + good
+			for _, host := range []string{"go", "rust"} {
+				dir := filepath.Join(root, "market-"+variant.repo+"-"+host)
+				if err := os.Mkdir(dir, 0700); err != nil {
 					t.Fatal(err)
 				}
-			} else if code, out, stderr := run(t, []string{"--definition-root", dir, "--quiet", "add", spec}); code != 0 || out != "" || stderr != "" {
-				t.Fatalf("Rust private archive: exit=%d, stdout=%q, stderr=%q", code, out, stderr)
+				setParityAgentpackHome(t, root, variant.repo+"-archive-home-"+host)
+				if err := os.WriteFile(filepath.Join(dir, "agentpack.toml"), []byte("name = \"fixture\"\n[dependencies]\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if host == "go" {
+					if _, err := service.Add(t.Context(), dir, spec); err != nil {
+						t.Fatal(err)
+					}
+				} else if code, out, stderr := run(t, []string{"--definition-root", dir, "--quiet", "add", spec}); code != 0 || out != "" || stderr != "" {
+					t.Fatalf("Rust archive: exit=%d, stdout=%q, stderr=%q", code, out, stderr)
+				}
+				locked, err := lockfile.Load(dir)
+				if err != nil || len(locked.Packages) != 1 || locked.Packages[0].Commit != good {
+					t.Fatalf("%s archive lock: %+v, %v", host, locked, err)
+				}
 			}
-			locked, err := lockfile.Load(dir)
-			if err != nil || len(locked.Packages) != 1 || locked.Packages[0].Commit != good {
-				t.Fatalf("%s private archive lock: %+v, %v", host, locked, err)
+			if got := variant.queries.Load(); got != 2*variant.attempts {
+				t.Fatalf("expected %d archive requests from each host, got %d total", variant.attempts, got)
 			}
-		}
-		if got := privateQueries.Load(); got != 4 {
-			t.Fatalf("expected an anonymous and an authenticated request from each host, got %d", got)
-		}
-	})
+		})
+	}
 }
 
 func makeMarketplaceArchive(t *testing.T, files map[string]string) []byte {
