@@ -1982,6 +1982,20 @@ func TestRustLibraryGoParity(t *testing.T) {
 		if os.Getenv("AGENTPACK_RUST_PM") == "" {
 			t.Skip("requires pinned PM and harnesses")
 		}
+		provider := t.TempDir()
+		if err := os.WriteFile(filepath.Join(provider, "SKILL.md"), []byte("---\nname: companion\ndescription: Already installed\n---\nBody\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		var companion lockfile.Package
+		for _, home := range []string{rustHome, goHome} {
+			t.Setenv("AGENTPACK_HOME", home)
+			key, commit, _, content, err := cache.CopyPackageDirToCache(provider, "artifact-move:companion")
+			if err != nil {
+				t.Fatal(err)
+			}
+			companion = lockfile.Package{Module: "companion", Kind: lockfile.PackageSkill, Owner: "path", Repo: "companion",
+				URL: cache.FileURL(provider), Commit: commit, CacheKey: key, ContentHash: content}
+		}
 		for i, tc := range []struct {
 			name, base string
 			store      *registry.Store
@@ -2003,6 +2017,15 @@ func TestRustLibraryGoParity(t *testing.T) {
 					if err := os.WriteFile(filepath.Join(checkout, path), []byte(data), mode); err != nil {
 						t.Fatal(err)
 					}
+				}
+				before := lockfile.EmptyForProject(checkout)
+				before.Packages = []lockfile.Package{companion}
+				lock, err := before.SaveBytes(checkout)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(paths.LockPath(checkout), lock, 0600); err != nil {
+					t.Fatal(err)
 				}
 				git := func(args ...string) string {
 					t.Helper()
@@ -2051,6 +2074,24 @@ func TestRustLibraryGoParity(t *testing.T) {
 				}
 				op := fmt.Sprintf("%032x", i+20)
 				extract := map[string]any{"directory": checkout, "operation_id": op, "name": "extract-" + tc.name, "items": []map[string]any{{"id": "skill:build", "content_hash": items[0].(map[string]any)["content_hash"]}}}
+				before.Packages[0].Repo = "build"
+				competing, err := before.SaveBytes(checkout)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(paths.LockPath(checkout), competing, 0600); err != nil {
+					t.Fatal(err)
+				}
+				body, err := json.Marshal(extract)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if response := projectParityRequest(t, client, tc.base, "POST", "/api/projects/artifacts/extract", string(body), "owner", ""); response.code != 409 {
+					t.Fatalf("extract accepted a competing skill provider: %d", response.code)
+				}
+				if err := os.WriteFile(paths.LockPath(checkout), lock, 0600); err != nil {
+					t.Fatal(err)
+				}
 				extract["preview_digest"] = post("extract", extract)["preview_digest"]
 				extracted := post("extract", extract)
 				if extracted["extracted"] != true || extracted["receipt"] != op || !reflect.DeepEqual(post("extract", extract), extracted) {
@@ -2070,6 +2111,10 @@ func TestRustLibraryGoParity(t *testing.T) {
 				}
 				if git("ls-files", "--stage", "-z") != original {
 					t.Fatal("put-back changed the original index or unrelated entries")
+				}
+				finalLock, err := lockfile.Load(checkout)
+				if err != nil || !reflect.DeepEqual(finalLock.Packages, []lockfile.Package{companion}) {
+					t.Fatalf("put-back changed the unrelated package pin: %v", err)
 				}
 				if data, err := os.ReadFile(filepath.Join(checkout, skill)); err != nil || string(data) != skillText {
 					t.Fatalf("restored skill: %q %v", data, err)
