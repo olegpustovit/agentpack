@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -76,6 +77,31 @@ class RustReleaseTest(unittest.TestCase):
             installer = (output / f'agentpack-installer.{suffix}').read_bytes()
             self.assertNotIn(b'@AGENTPACK_VERSION@', installer)
             self.assertIn(b'1.2.3', installer)
+
+    @unittest.skipIf(os.name == 'nt', 'macOS bundles use POSIX symlinks')
+    def test_macos_bundle_keeps_data_out_of_executable_directories(self):
+        output = self.root / 'qualified'
+        output.mkdir()
+        for target in ('darwin/amd64', 'darwin/arm64'):
+            archive = self.package(target)
+            archive.replace(output / archive.name)
+        contents = self.root.resolve() / 'Agentpack.app/Contents'
+
+        def lipo(args, *, check):
+            self.assertTrue(check)
+            if args[2] == '-create':
+                shutil.copyfile(args[3], args[-1])
+
+        with patch.object(subprocess, 'run', side_effect=lipo):
+            builder['bundle_macos'](output, contents, '1.2.3', signed=False)
+        self.assertEqual(list((contents / 'MacOS').iterdir()), [contents / 'MacOS/ap'])
+        resources = contents / 'Resources'
+        self.assertEqual((contents / 'ui').resolve(), resources / 'ui')
+        pins = qualifier['read_pins'](resources, release['LIBRARIES'])
+        for name, pin in pins.items():
+            library = contents / 'Frameworks' / f'libap_{name}.dylib'
+            self.assertEqual(qualifier['installed_library'](contents, 'darwin/arm64', pin).resolve(), library)
+            self.assertEqual(release['digest'](library), pin['sha256']['darwin/arm64'])
 
     def test_release_notes_use_version_pinned_installers(self):
         notes = builder['release_notes']('1.2.3', 'example/agentpack')
