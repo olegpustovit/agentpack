@@ -180,8 +180,9 @@ environment restore use the same writers and publish a single code-mode configur
 entry per harness. The CLI parity fixture checks staged inventory and code-mode bytes after sync,
 verification and restore. The Codex launch fixture leases a Rust-published home from Go,
 keeps that home through a rebuild, then observes reclamation after releasing the lease.
-Full sync writes the Go-compatible reference to its selected generation and gives reclamation
-a bounded window. The lease regression covers full-mode generations and preserves legacy
+Full sync records its selected generation and gives reclamation a bounded window.
+A repeated sync reuses that generation after verifying its inputs, staged inventory,
+and pinned cache contents. The lease regression covers full-mode generations and preserves legacy
 Codex homes with their own runtime state.
 The legacy lock fixture covers missing and v1 package hashes on cold, warm and fully verified
 launches. Both hosts warn while staging the unchanged lock and honor `AGENTPACK_REQUIRE_VERIFIED`

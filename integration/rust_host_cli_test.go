@@ -2261,6 +2261,13 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 			if err := json.Unmarshal(state, &synced); err != nil || synced.Root != stage || !strings.HasPrefix(synced.Digest, "sha256:") {
 				t.Fatalf("%s synced record does not name its full stage %q: %+v, %v", candidate.name, stage, synced, err)
 			}
+			if repeated := run(t, candidate.executable, append(slices.Clone(args), "sync")); repeated.code != 0 {
+				t.Fatalf("%s unchanged sync failed: %+v", candidate.name, repeated)
+			}
+			pointer := filepath.Join(filepath.Dir(stage), paths.ModePathComponent("review")+".current")
+			if current, err := os.ReadFile(pointer); err != nil || strings.TrimSpace(string(current)) != filepath.Base(stage) {
+				t.Fatalf("%s replaced a verified unchanged generation %q with %q: %v", candidate.name, stage, current, err)
+			}
 			data, err := os.ReadFile(filepath.Join(stage, ".staged.json"))
 			if err != nil {
 				t.Fatal(err)
