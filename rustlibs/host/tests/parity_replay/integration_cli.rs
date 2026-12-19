@@ -421,7 +421,7 @@ impl Cli {
 #[test]
 fn recorded_cli_pack_status() {
     use super::moves::{git, git_bin};
-    use super::{gateway_db, pin_home, sql};
+    use super::{pin_home, sql};
     let Some(mut cli) = Cli::new() else { return };
     cli.set_home("pack-status-home");
     let checkout = cli.root.join("pack-checkout");
@@ -440,7 +440,10 @@ fn recorded_cli_pack_status() {
         ],
     );
     let library = pin_home(&cli.replay.home, "db").unwrap();
-    let mut db = gateway_db(&cli.replay, &library);
+    #[cfg(unix)]
+    let mut db = super::snapshot_gateway_db(&cli.replay, &library);
+    #[cfg(windows)]
+    let mut db = super::gateway_db(&cli.replay, &library);
     let commands = recording::<CliOutput>(CLI, "pack_status/commands.json");
     let manifest = checkout.join("agentpack.toml");
     let lock = checkout.join("pack.lock");
