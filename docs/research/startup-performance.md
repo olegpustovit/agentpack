@@ -1888,3 +1888,38 @@ Warm setup asserts that every iteration reuses the initial generation.
 | BenchmarkMaterializationHome | 845276, 112711, 92372, 109469, 83418 | 325027, 107741, 130240, 121109, 111466 | 0.109 → 0.121 ms | <1 ms |
 | BenchmarkCodexSetup/cold | 7878963, 6773646, 6373286, 6239682, 5953908 | 7728569, 7315456, 7376917, 7099607, 6904577 | 6.373 → 7.315 ms | <20 ms |
 | BenchmarkCodexSetup/warm | 124169, 108597, 112625, 118912, 105337 | 141765, 118482, 115647, 107781, 108729 | 0.113 → 0.116 ms | <1 ms |
+
+### Library artifact publication
+
+On December 19, 2026, the Library publication change passed the Colima Linux ARM64
+startup benchmark. The run used the same five samples of 40 iterations and the
+32 MiB ignored history fixture described above.
+
+| Benchmark | Samples in ns/op | Median | Budget |
+| --- | --- | --- | --- |
+| BenchmarkMaterializationHome | 358560, 139675, 99955, 156162, 124598 | 0.140 ms | <1 ms |
+| BenchmarkCodexSetup/cold | 6949586, 6524489, 6407956, 6529674, 6451567 | 6.524 ms | <20 ms |
+| BenchmarkCodexSetup/warm | 145504, 109395, 105542, 104553, 105762 | 0.106 ms | <1 ms |
+
+The Linux release replays passed extract, put-back, competing-provider refusal,
+and unverified-provider refusal in three runs of 2.86 s, 2.51 s, and 2.17 s for
+all four cases combined. Each case kept its 1.5 s HTTP request deadline and
+2 s end-to-end budget. Run the Go-free parity executable
+with the PM, DB and seven harness libraries pinned and a short isolated home on
+the same filesystem as staging.
+
+On the shared macOS host, alternating debug builds of the live Go/Rust Library
+fixture measured the apply requests below. The baseline was b7aa2c51. Values
+are seconds for the initial apply in each run, excluding the idempotent retry.
+Both operations returned the expected result in all four runs.
+
+| Apply request | Baseline samples (s) | Publication change samples (s) |
+| --- | --- | --- |
+| Extract, first staging in gateway | 2.443, 4.344 | 3.973, 2.900 |
+| Put-back, same gateway | 1.496, 4.726 | 1.372, 1.416 |
+
+Before the change, the first mode spent 1.2 s loading the seven harness libraries
+in a cold gateway. Durable tree flushes took 0.52–0.73 s per apply under load.
+The change overlaps independent mode preparation, batches durable writes before
+releasing publication locks, and reuses the recorded schema in the replay setup.
+The macOS debug and release replays still timed out on cold apply.

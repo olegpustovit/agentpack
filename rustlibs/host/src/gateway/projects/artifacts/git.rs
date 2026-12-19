@@ -31,14 +31,16 @@ pub(super) fn idle(directory: &Path) -> Result<(), Failure> {
 
 pub(super) fn clean_index(directory: &Path, paths: &[String]) -> Result<String, Failure> {
     idle(directory)?;
-    let index = selected_index(directory, paths)?;
-    if entries(&index, paths)?.len() != paths.len() {
+    let flagged = git_paths(directory, &["ls-files", "-v", "--stage", "-z"], paths)?;
+    if !flagged.is_empty() && !flagged.ends_with('\0') {
         return Err(GIT);
     }
-    if git_paths(directory, &["ls-files", "-v", "-z"], paths)?
-        .split_terminator('\0')
-        .any(|entry| !entry.starts_with("H "))
-    {
+    let mut index = String::new();
+    for entry in flagged.split_terminator('\0') {
+        index.push_str(entry.strip_prefix("H ").ok_or(GIT)?);
+        index.push('\0');
+    }
+    if entries(&index, paths)?.len() != paths.len() {
         return Err(GIT);
     }
     for diff in [
@@ -142,14 +144,14 @@ pub(super) fn change_index(
     if current != before {
         return Err(STALE);
     }
-    entries(before, paths)?;
-    entries(after, paths)?;
-    let format = checkout::git(directory, &["rev-parse", "--show-object-format"]).ok_or(GIT)?;
-    let zero = "0".repeat(match format.trim() {
-        "sha1" => 40,
-        "sha256" => 64,
-        _ => return Err(GIT),
-    });
+    let before = entries(before, paths)?;
+    let after_entries = entries(after, paths)?;
+    let (_, oid) = before
+        .values()
+        .chain(after_entries.values())
+        .next()
+        .ok_or(GIT)?;
+    let zero = "0".repeat(oid.len());
     let mut input = tempfile::tempfile().map_err(|_| GIT)?;
     for path in paths {
         write!(input, "0 {zero}\t{path}\0").map_err(|_| GIT)?;

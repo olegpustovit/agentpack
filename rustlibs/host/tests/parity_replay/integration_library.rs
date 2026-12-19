@@ -1,10 +1,14 @@
-use super::super::{Deserialize, fs, recording};
+use super::super::{Deserialize, Replay, fs, libraries, recording};
 use super::integration_projects::{Projects, all_harnesses};
 use super::integration_staging::unpack;
 use super::moves::git_env;
 use super::{db_value, peer_http, serve, sql};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
 
 const LIBRARY: &str = "TestRustLibraryGoParity";
 const PACK: &str = "d3333333333333333333333333333333";
@@ -33,7 +37,11 @@ struct Library {
 
 impl Library {
     fn new() -> Option<Self> {
-        let mut test = Projects::setup(false, super::gateway_db)?;
+        Self::with_db(super::gateway_db)
+    }
+
+    fn with_db(create_db: fn(&Replay, &Path) -> libraries::Handle) -> Option<Self> {
+        let mut test = Projects::setup(false, create_db)?;
         let workspace = test.root.join("restore\u{a0}preview");
         fs::create_dir(&workspace).unwrap();
         test.seed(
@@ -472,7 +480,7 @@ struct ArtifactMove {
 
 impl ArtifactMove {
     fn new() -> Option<Self> {
-        let mut library = Library::new()?;
+        let mut library = Library::with_db(super::snapshot_gateway_db)?;
         all_harnesses(&library.test.replay.home)?;
         unpack(
             &library.test.root,
