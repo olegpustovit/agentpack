@@ -73,7 +73,7 @@ Logout invalidates the server session and active terminal access.
 - `GET /api/nodes`: array of `{id,name,online}` for allowed Tailscale peers.
 - `GET /api/topology`: `{self: {id,name,os,relay}, peers: [{id,name,os,state,connection,relay,rtt_ms?,last_seen?,sessions}]}`.
 - `GET /api/projects`: array of project rows `{directory,name,folder_id,available,unavailable_reason,last_used,launches,packages,mcp,error}`.
-- `GET /api/events`: Server-Sent Events. Each `message` carries one JSON event that the UI uses to refresh cached queries; the UI closes the stream while the page is hidden, reopens one the browser closed with a backoff capped at 30 s, and refetches every live query after a gap. A `state` event's `tables` map to readers in `src/features/events/use-events.tsx`; `internal/state` writes the replicated table list to `src/generated/replicated-tables.json` and a Vitest requires the map to cover it.
+- `GET /api/events`: Server-Sent Events. Each `message` carries one JSON event that the UI uses to refresh cached queries; the UI closes the stream while the page is hidden, reopens one the browser closed with a backoff capped at 30 s, and refetches every live query after a gap. A `state` event's `tables` map to readers in `src/features/events/use-events.tsx`; A Vitest requires the map to cover `src/generated/replicated-tables.json`.
 - `GET /api/library/agentpacks?include=revisions`: array of `{agentpack, revisions}`, one call instead of one request per saved agentpack.
 - `GET /api/sessions`: array (or `{sessions: [...]}`) of
   `{id, name?, directory, harness, mode, transport?, conversation_state?, agent_session_id?, closed_at?, state: {running,shared_input,responder?,rows,columns,exit_code}}`.

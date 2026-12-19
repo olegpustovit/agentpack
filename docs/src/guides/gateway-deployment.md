@@ -1,23 +1,23 @@
 # Deploy the public gateway
 
-`agentpack deploy` builds the current checkout for Linux ARM64 and deploys it over SSH to `oracle-vm`, serving `https://agentpack.microapps.space`. Run it from the Agentpack source repository with Go, Bash, Python 3.11+, curl, and OpenSSH installed. Source builds cross-compile a static Go binary with cgo disabled. Prebuilt deployment works from PowerShell, Bash, or other shells without the build toolchain.
+Use the Linux ARM64 Rust release archive, `checksums.txt`, and `agentpack-installer.sh`. Keep all three in the same directory. To build the archive from a checkout, use Cargo, cargo-zigbuild, Python 3, and the pinned UI and library inputs.
 
-```powershell
-agentpack deploy --dry-run
-agentpack deploy
+```sh
+make rust-release RUST_RELEASE_ARGS='--target linux/arm64 --ui /path/to/ui --libraries /path/to/libraries --output dist/local'
 ```
 
-To deploy a prebuilt Linux ARM64 executable without Go or a source checkout:
+Run the installer over SSH from the checkout with Bash and OpenSSH available.
 
-```powershell
-agentpack deploy --binary .\dist\agentpack-linux-arm64
+```sh
+./scripts/deploy-gateway.sh --dry-run
+./scripts/deploy-gateway.sh dist/local
 ```
 
-On macOS or Linux, use `--binary ./dist/agentpack-linux-arm64`. `--dry-run` prints the remote installation script without building, uploading, or changing the server.
+`--dry-run` prints the remote installation script. The installer deploys to `oracle-vm`, serving `https://agentpack.microapps.space`.
 
 The SSH alias `oracle-vm` must connect with an SSH key. The server needs Bash, systemd user services, curl, coreutils, and util-linux (`flock`). Enable persistent user services once with `sudo loginctl enable-linger "$USER"` on the VM. Caddy and DNS must already serve `agentpack.microapps.space`, forwarding to `127.0.0.1:7420`; deployment preserves your Caddy configuration.
 
-The service sets `AGENTPACK_PUBLIC_URL=https://agentpack.microapps.space`, which pins **Public access** on with that origin (see below). The installer verifies the uploaded SHA-256, installs `~/.local/lib/agentpack/agentpack`, and runs `agentpack-gateway.service` as the SSH user. Application data stays in `~/.local/share/agentpack-gateway` with private permissions. Subsequent deployments require no sudo.
+The service sets `AGENTPACK_PUBLIC_URL=https://agentpack.microapps.space`, which pins **Public access** on with that origin (see below). The installer verifies the uploaded SHA-256, installs the host, native libraries and UI under `~/.local/lib/agentpack/current`, and runs `agentpack-gateway.service` as the SSH user. Application data stays in `~/.local/share/agentpack-gateway` with private permissions. Subsequent deployments require no sudo.
 
 Keep a new gateway behind private tailnet access or an access-controlled proxy until its owner is claimed. Open the gateway URL and choose **Claim gateway**: enter an email, a password of 12–72 bytes, and confirmation. An unclaimed gateway exposes only its claim/status endpoints, health check and static UI to browsers. `gateway start`, `gateway status`, and bare `ap` print `UNCLAIMED: open <url> now` until an owner exists.
 
@@ -46,9 +46,9 @@ agentpack gateway reset-owner
 
 Password commands read hidden input twice from the terminal and accept no plaintext flags. Password changes and disabling revoke that account's logins. **Sign out everywhere** in Account settings also revokes its connected MCP assistants. `reset-owner` requires typing `reset`; it removes all accounts and revokes browser/OAuth logins, after which the gateway can be claimed again. Existing agents keep running.
 
-Subsequent deployments retain administrator credentials and application data. Activation requires a healthy gateway and a reachable public HTTPS endpoint. On success, the installer saves the previous executable at `~/.local/lib/agentpack/agentpack.previous`. On activation failure it restores the previous binary and service configuration, subject to the legacy cutover rule below. Rollback affects the binary and service configuration only.
+Subsequent deployments retain administrator credentials and application data. Activation requires a healthy gateway and a reachable public HTTPS endpoint. The installer retains the previous release directory. On activation failure it restores the previous release and service configuration, subject to the legacy cutover rule below.
 
-The first startup from legacy cr-sqlite state has a ten-minute readiness budget. The public installer command allows thirteen minutes for readiness, service operations, and the HTTPS check. If the schema upgrade has committed when activation fails, the public installer retains the new binary and service configuration.
+The first startup from legacy cr-sqlite state has a ten-minute readiness budget. If the schema upgrade has committed when activation fails, the public installer retains the new binary and service configuration.
 
 Inspect or stop the gateway from PowerShell or any SSH-capable terminal:
 
@@ -58,7 +58,7 @@ ssh oracle-vm journalctl --user -u agentpack-gateway -n 100 --no-pager
 ssh oracle-vm systemctl --user stop agentpack-gateway
 ```
 
-On the deployed host, `ap gateway install|start|restart` (and `ap service install|start`) restart the unit through systemd and never rewrite it; `ap gateway stop|uninstall` refuse, so only `systemctl` or `ap deploy` changes it. `make dev-deploy` and `make local-release` end with `make public-smoke`, which fetches `https://agentpack.microapps.space/api/status`.
+On the deployed host, `ap gateway install|start|restart` (and `ap service install|start`) restart the unit through systemd and never rewrite it; `ap gateway stop|uninstall` refuse, so deployment or `systemctl` manages those operations. `make dev-deploy` and `make local-release` end with `make public-smoke`, which fetches `https://agentpack.microapps.space/api/status`.
 
 ### Restarting the gateway from its own chat
 

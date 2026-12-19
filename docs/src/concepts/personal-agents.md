@@ -9,7 +9,7 @@ Personal agents ("crew") have a job, memory and threads. They work in ordinary A
 - A successful thread write claims a legacy thread with no recorded owner. Make the first write to a legacy thread on one gateway and let it replicate before writing to that thread on another gateway.
 - Every row carries `account` = the user's immutable **incarnation id** (`users.incarnation`, new column, random, created with the user, never reused when an email is recreated). Every read and write checks it.
 
-## Tables (internal/state, replicated, shared HLC fields unless noted)
+## Tables (replicated, shared HLC fields unless noted)
 
 | Table | Key | Columns |
 |---|---|---|
@@ -139,4 +139,4 @@ The memory API returns RFC 3339 timestamps. PATCH checks `rev` when present. `ed
 
 ## Diagnostics
 
-Every handler, loop and turn records failures through `internal/obs` with ids, kinds, counts and timings only: never prompts, replies, memory text, quotes or tool payloads.
+Every handler, loop and turn records failures through `rustlibs/host/src/obs` with ids, kinds, counts and timings only: never prompts, replies, memory text, quotes or tool payloads.

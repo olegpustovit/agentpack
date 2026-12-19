@@ -1,6 +1,8 @@
 # Code mode A/B evaluation
 
-Run from the checkout on gigacomp with the local gateway and Claude available. `-harness codex` runs the parent chats on Codex (its default model), and `-harness omp` or `-harness opencode` on those agents; helpers stay Claude Sonnet.
+These results and their Go harness are archived. To reproduce them, use the pre-cutover checkout at `cd114a0b`.
+
+Run from that checkout on gigacomp with the local gateway and Claude available. `-harness codex` runs the parent chats on Codex (its default model), and `-harness omp` or `-harness opencode` on those agents; helpers stay Claude Sonnet.
 The harness reads the gateway's loopback address and bearer from the Agentpack
 home. It requires the local CLI and both gateways to run v0.14.5-dev.410 or
 newer, with kyiv-grid synced in Topology. The account needs Agentpack tools,

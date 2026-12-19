@@ -1,31 +1,26 @@
 #!/usr/bin/env bash
-# Optional local ACP conformance gate (WP0). Not run in CI.
+# Optional local ACP conformance gate.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$root"
-echo "== shared fixture reducers =="
-go test ./internal/acp/ -run 'TestReduceLog(Fixture|PermissionResult)' -count=1
+echo "== Rust worker and UI fixtures =="
+(
+  cd rustlibs
+  case "$(uname -s)" in
+    Darwin) library=libap_db.dylib ;;
+    Linux) library=libap_db.so ;;
+    *) echo "ACP worker replay requires macOS or Linux" >&2; exit 1 ;;
+  esac
+  target="$PWD/target"
+  cargo build --locked -p ap_db --target-dir "$target"
+  export AGENTPACK_RUST_DB="$target/debug/$library" AGENTPACK_REQUIRE_PARITY_REPLAY=1
+  cargo test --locked -p ap-host --test parity_replay --target-dir "$target" -- \
+    --exact worker::recorded_worker_conversation worker::answer::recorded_worker_answers
+)
 (cd ui && bun run test src/features/conversation/reducer.test.ts --run)
-echo
-missing=0
+
 for h in claude codex opencode cursor grok agy omp; do
   if [ ! -f "testdata/acp/${h}.jsonl" ]; then
-    echo "  missing testdata/acp/${h}.jsonl (record via WP0 live probe)"
-    missing=$((missing + 1))
+    echo "  missing testdata/acp/${h}.jsonl (shared full.jsonl covers reducer tests)"
   fi
 done
-if [ "$missing" -gt 0 ]; then
-  echo "(shared full.jsonl covers reducer tests until harness fixtures exist)"
-fi
-echo
-if [ -n "${AGENTPACK_ACP_PROBE_PROJECT:-}" ]; then
-  # Live probes: one real prompt per agent, in a synced project. Needs each agent's login.
-  # Grok is left out unless asked for: without a login it starts a browser sign-in.
-  for h in ${AGENTPACK_ACP_PROBE_HARNESSES:-claude codex opencode cursor agy omp}; do
-    echo "== live $h"
-    AGENTPACK_ACP_PROBE="$h" AGENTPACK_ACP_PROBE_OUT="${TMPDIR:-/tmp}/acp-$h.jsonl" \
-      go test ./internal/network/ -run TestLiveACPProbe -count=1 -timeout 4m || true
-  done
-else
-  echo "Set AGENTPACK_ACP_PROBE_PROJECT to a synced project to run live probes."
-fi

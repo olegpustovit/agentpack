@@ -1,4 +1,4 @@
-// Run from the repository root with go run ./rustlibs/secrets/gitleaks/generate.go.
+// Historical generator. To reproduce rules.rs, run it from pre-cutover checkout cd114a0b.
 //go:build ignore
 
 package main

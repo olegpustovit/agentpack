@@ -1,14 +1,16 @@
-# ACP conformance (WP0)
+# ACP conformance
 
-Optional local gate — **not CI**. Run:
+Run the local check on macOS or Linux.
 
 ```bash
 ./scripts/acp-conformance/run
 ```
 
-That checks shared `testdata/acp/full.jsonl` reducers (Go `internal/acp`, Vitest `reducer.test.ts`). With `AGENTPACK_ACP_PROBE_PROJECT` set to a synced project, it also sends one real prompt to each agent through the worker's ACP path (`TestLiveACPProbe`) and writes the log to `$TMPDIR/acp-<harness>.jsonl`. Committed transcripts under `testdata/acp/<harness>.jsonl` keep only the staged test skill in command lists; personal user-scope commands are removed.
+The script builds the native database library, replays the shared `testdata/acp/full.jsonl` and permission answers through the Rust worker, and runs the UI reducer tests. It reports missing per-harness transcripts.
 
-The probe does not stage: run the harness's launcher once in the project first (for example `CURSOR_AGENT_PATH=/bin/true agentpack agent`), because staging generations are shared and another harness's rebuild leaves Cursor's fake home and the Antigravity overlay to be refreshed by their own launch. `AGENTPACK_ACP_PROBE_IMAGE=<png>` sends an image the way the gateway stores an upload.
+## Archived live probe results
+
+The historical Go probe is available at `cd114a0b`. A live probe uses the selected agent’s sign-in and may incur provider usage. Committed transcripts under `testdata/acp/<harness>.jsonl` retain only staged test commands.
 
 Image prompt (a solid red 32×32 PNG, "What single colour fills this image?"): claude, codex, cursor, agy, omp and grok all answered "Red".
 
