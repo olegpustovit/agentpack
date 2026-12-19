@@ -302,18 +302,25 @@ fn prepare(
     if candidates.len() == 1 {
         stage_modes(pm, &mut candidates)?;
     } else {
-        // Retain every reservation until both workers finish reading the authored snapshot.
-        let midpoint = candidates.len().div_ceil(2);
-        let (first, rest) = candidates.split_at_mut(midpoint);
+        // All workers can read the authored snapshot inside the first reservation.
+        let batch_size = candidates.len().div_ceil(3);
+        let mut batches = candidates.chunks_mut(batch_size);
+        let first = batches.next().unwrap();
+        let stage_modes = &stage_modes;
         std::thread::scope(|scope| {
-            let worker = std::thread::Builder::new()
-                .spawn_scoped(scope, || stage_modes(&mut staging_pm()?, rest))
-                .map_err(|error| io_error(&definition, error))?;
-            let first = stage_modes(pm, first);
-            let rest = worker
-                .join()
-                .map_err(|_| rejected("staging mode preparation failed"))?;
-            first.and(rest)
+            let workers = batches
+                .map(|batch| {
+                    std::thread::Builder::new()
+                        .spawn_scoped(scope, move || stage_modes(&mut staging_pm()?, batch))
+                        .map_err(|error| io_error(&definition, error))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut result = stage_modes(pm, first);
+            for worker in workers {
+                let staged = worker.join().map_err(|_| rejected("staging mode preparation failed"))?;
+                result = result.and(staged);
+            }
+            result
         })?;
     }
     publication.modes = candidates;

@@ -114,6 +114,8 @@ fn preview(g: &mut Gateway, input: Extract) -> Result<Value, Failure> {
     if !allow_extract(g.db, home, &directory, &node, &key)? {
         return Err(UNAVAILABLE_MOVE);
     }
+    #[cfg(target_os = "macos")]
+    warm_renderers();
     let guard = checkout::mutation_lock(home, &root).map_err(|_| STALE)?;
     let checkout_guard = (root != directory)
         .then(|| checkout::mutation_lock(home, &directory))
@@ -183,10 +185,6 @@ fn preview(g: &mut Gateway, input: Extract) -> Result<Value, Failure> {
                 visible.insert(file.path.clone(), true);
             }
         }
-    }
-    #[cfg(target_os = "macos")]
-    if input.preview_digest.is_empty() {
-        warm_renderers();
     }
     files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     let paths: Vec<_> = files.iter().map(|file| file.path.clone()).collect();
@@ -333,6 +331,8 @@ fn preview_put_back(
     if record["Directory"]["Root"].as_str().map(Path::new) != Some(&root) {
         return Err(STALE);
     }
+    #[cfg(target_os = "macos")]
+    warm_renderers();
     let files = record["Files"].as_array().ok_or(STALE)?;
     let items: Vec<saved::Item> = serde_json::from_value(record["Items"].clone()).map_err(|_| STALE)?;
     if items.is_empty() || items.len() > tree::MAX_FILES { return Err(STALE); }
@@ -404,10 +404,6 @@ fn preview_put_back(
     let index_after = git::head_index(directory, &paths)?;
     if !index_after.is_empty() && record["IndexBefore"].as_str() != Some(index_after.as_str()) { return Err(STALE); }
     let modes = with_default(declared_modes(snapshot.manifest.as_deref())?);
-    #[cfg(target_os = "macos")]
-    if expected.is_empty() {
-        warm_renderers();
-    }
     let head = checkout::git(directory, &["rev-parse", "--verify", "HEAD"]).ok_or(GIT)?;
     let selection = serde_json::json!({"receipt":record,"operation":operation,"head":head,"snapshot":snapshot.digest(&root,receipt)});
     let digest = snapshot::sha256(json_string(selection)?.as_bytes());
