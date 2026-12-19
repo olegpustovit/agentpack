@@ -8,7 +8,7 @@ on:
         description: Release work to run
         required: true
         type: choice
-        options: [ui-only, host-snapshot, native-qualification, rust-host-qualification, rust-release, windows-gateway-parity, windows-launch-parity, codemode-windows, codemode-macos]
+        options: [ui-only, host-snapshot, native-qualification, rust-host-qualification, rust-release, windows-gateway-parity, windows-launch-parity, codemode-windows, codemode-macos, library-artifact-perf]
       record_windows_parity:
         description: Record Go reference responses in the Windows gateway parity job
         type: boolean
@@ -66,6 +66,44 @@ env:
   NATIVE_RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || (github.event_name == 'workflow_dispatch' && inputs.mode == 'native-qualification' && inputs.native_tag) || '' }}
 
 jobs:
+  library-artifact-perf:
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'library-artifact-perf'
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the native pins and recorded replay
+        shell: bash
+        run: |
+          cd rustlibs
+          cargo build --locked -j 3 -p ap_pm -p ap_db -p ap_harness_agy -p ap_harness_claude -p ap_harness_codex -p ap_harness_cursor -p ap_harness_grok -p ap_harness_omp -p ap_harness_opencode
+          cargo test --locked -j 3 -p ap-host --test parity_replay --no-run --message-format=json > "$RUNNER_TEMP/parity-build.jsonl"
+          jq -er 'select(.reason=="compiler-artifact" and .target.name=="parity_replay" and .executable!=null)|.executable' "$RUNNER_TEMP/parity-build.jsonl" > "$RUNNER_TEMP/parity-binary"
+      - name: Measure apply and replay budgets without Go
+        shell: bash
+        run: |
+          cd rustlibs
+          isolated=$(mktemp -d /tmp/ap-lib.XXXXXXXX)
+          trap 'rm -rf "$isolated"' EXIT
+          git_bin=$(command -v git)
+          mkdir "$isolated/bin" "$isolated/home"
+          ln -s "$git_bin" "$isolated/bin/git"
+          export HOME="$isolated/home" AGENTPACK_HOME="$isolated/ap" AGENTPACK_STAGING_ROOT="$isolated/staging" TS_SOCKET="$isolated/no-tailscale" TMPDIR=/private/tmp
+          export AGENTPACK_REQUIRE_PARITY_REPLAY=1 PATH="$isolated/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+          export AGENTPACK_RUST_PM="$PWD/target/debug/libap_pm.dylib" AGENTPACK_RUST_DB="$PWD/target/debug/libap_db.dylib"
+          for harness in agy claude codex cursor grok omp opencode; do
+            upper=$(printf '%s' "$harness" | tr '[:lower:]' '[:upper:]')
+            export "AGENTPACK_RUST_$upper=$PWD/target/debug/libap_harness_$harness.dylib"
+          done
+          if command -v go; then exit 1; fi
+          replay=$(cat "$RUNNER_TEMP/parity-binary")
+          for sample in 1 2 3; do
+            echo "sample=$sample"
+            "$replay" --test-threads=1 --nocapture recorded_integration_library_competing_artifact_provider recorded_integration_library_extract_artifact recorded_integration_library_put_back_go_artifact recorded_integration_library_put_back_refuses_unverified_provider
+          done
+
   rust-host-inputs:
     if: >-
       github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' &&
