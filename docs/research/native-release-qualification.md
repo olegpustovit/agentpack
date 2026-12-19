@@ -659,7 +659,11 @@ The local Go-free host suite used Cargo-built binaries, the `cargo t` runner,
 24-name shards, and installed DB pins for the two replication unit tests. The
 first complete run reported 582 passes and one cold Library extract timeout.
 The extract replay passed on a focused rerun in 1.99 s, including a 1.157 s apply
-against the 1.5 s request limit. No test deadlines changed.
+against the 1.5 s request limit. The second full run reported 579 passes and
+four failures. First Git install and GitHub feature-worktree startup passed on
+focused reruns. Limits passed in 1.88 s on its focused rerun. The extract replay
+hit its request timeout again in the shards. All cases passed across these runs,
+with no all-green full run on the shared Mac and no change to the test deadlines.
 
 The Linux ARM64 candidate in run `50477157987` passed archive, installer, WAL,
 and UI qualification. Its five-sample setup medians were 0.073838 ms materialization,
