@@ -661,10 +661,17 @@ used 40 iterations per sample and a 32 MiB ignored history fixture. The original
 job misread the libtest prefix on the first result. Commit `7a30c742` fixes that
 parser and preserves the 1 ms, 20 ms, and 1 ms limits.
 
+The signed snapshot at `7a30c742` passed all five archive qualification jobs
+and assembled the release candidate in run `50479406787` (artifact
+`17307331235`). The corrected Linux ARM64 job reported 0.102559 ms
+materialization, 7.669443 ms cold setup, and 0.145445 ms warm setup. Both macOS
+archive jobs verified Developer ID signatures and hardened runtime.
+
 Windows launcher, frozen staging, and process-control replays passed in run
 `50479006341` with Go absent from PATH. The separate Windows gateway run
 `50479910617` exposed elevated-owner failures during cold startup and scheduled
 operations. Commit `a0788884` limits default-owner acceptance to SQLite sidecars
-with the current user's inherited private DACL. The Windows gateway rerun is
-`50480868130` and the signed five-target source snapshot at the same commit is
-`50481175135`.
+with the current user's inherited private DACL. All eleven cases passed in
+0.03–0.84 s on the Windows rerun `50480868130`. The Windows GNU compile check
+also passed with the `windows-scheduler-replay` feature. The signed five-target
+source snapshot at the same commit is `50481175135`.
