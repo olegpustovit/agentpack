@@ -652,7 +652,14 @@ Both installer paths, the manifest's eleven SHA-256 and ABI pins, the version,
 a WAL state exchange, and the managed gateway's UI passed. The local browser
 suite against the Rust host passed 372 checks across three shards and the timing
 project, with seven project-specific skips. Lint and typecheck passed. All 534 UI
-unit tests passed, with a 14.50 s run exceeding the 10 s budget on the shared Mac.
+unit tests passed. The 14.50 s and 15.96 s runs exceeded the 10 s budget on the
+shared Mac.
+
+The local Go-free host suite used Cargo-built binaries, the `cargo t` runner,
+24-name shards, and installed DB pins for the two replication unit tests. The
+first complete run reported 582 passes and one cold Library extract timeout.
+The extract replay passed on a focused rerun in 1.99 s, including a 1.157 s apply
+against the 1.5 s request limit. No test deadlines changed.
 
 The Linux ARM64 candidate in run `50477157987` passed archive, installer, WAL,
 and UI qualification. Its five-sample setup medians were 0.073838 ms materialization,
@@ -665,7 +672,10 @@ The signed snapshot at `7a30c742` passed all five archive qualification jobs
 and assembled the release candidate in run `50479406787` (artifact
 `17307331235`). The corrected Linux ARM64 job reported 0.102559 ms
 materialization, 7.669443 ms cold setup, and 0.145445 ms warm setup. Both macOS
-archive jobs verified Developer ID signatures and hardened runtime.
+archive jobs verified Developer ID signatures and hardened runtime. The same
+run notarized and stapled the universal macOS DMG, smoke-tested it, and verified
+the signed Sparkle appcast. The DMG and appcast are in snapshot artifact
+`17306574419`. The publish job was skipped.
 
 Windows launcher, frozen staging, and process-control replays passed in run
 `50479006341` with Go absent from PATH. The separate Windows gateway run
