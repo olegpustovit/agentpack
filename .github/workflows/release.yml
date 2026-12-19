@@ -279,6 +279,7 @@ jobs:
           export AGENTPACK_RUST_CODEX="$inputs/harness_codex/libap_harness_codex-linux_arm64.so"
           "$benchmark" --ignored --exact launch::codex::startup::benchmark_startup --nocapture --test-threads=1 | tee "$logfile"
           awk '
+            { sub(/^test [^ ]+ \.\.\. /, "") }
             $1 == "BenchmarkMaterializationHome" && $2 < 1000000 { home = 1 }
             $1 == "BenchmarkCodexSetup/cold" && $2 < 20000000 { cold = 1 }
             $1 == "BenchmarkCodexSetup/warm" && $2 < 1000000 { warm = 1 }
