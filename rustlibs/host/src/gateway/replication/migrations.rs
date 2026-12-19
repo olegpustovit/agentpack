@@ -224,7 +224,10 @@ pub(crate) fn upgrade(db: &mut Handle) -> Result<(), String> {
             return Err("invalid state schema version".into());
         }
         if current > SCRIPTS.len() as i64 {
-            return Err(format!("state schema {current} requires a newer agentpack (supports {})", SCRIPTS.len()));
+            return Err(format!(
+                "unsupported state schema {current}; this host supports {}",
+                SCRIPTS.len()
+            ));
         }
         let current = current as usize;
         if current == SCRIPTS.len() {

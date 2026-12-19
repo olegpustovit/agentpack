@@ -177,8 +177,13 @@ fn recorded_browser_startup_newer_schema() {
     let path = replay.home.join("state.db");
     let before = Sha256::digest(fs::read(&path).unwrap());
     let output = replay.command().args(["state", "init"]).output().unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported state schema"));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let expected = format!(
+        "unsupported state schema {}; this host supports {}",
+        fixture.schema_version + 1,
+        fixture.schema_version
+    );
+    assert!(!output.status.success() && stderr.contains(&expected), "{stderr}");
     assert_eq!(Sha256::digest(fs::read(path).unwrap()), before);
     replay.check_budget(NAME);
 }
