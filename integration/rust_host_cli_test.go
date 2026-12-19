@@ -3729,6 +3729,7 @@ printf 'launched without hooks\n'
 			t.Fatal(err)
 		}
 		var firstLock []byte
+		var goVerify result
 		for _, candidate := range []struct{ name, executable string }{{"go", goHost}, {"rust", rust}} {
 			t.Run(candidate.name+"_manifest_repair", func(t *testing.T) {
 				setParityAgentpackHome(t, root, candidate.name+"-manifest-repair-home")
@@ -3766,8 +3767,10 @@ printf 'launched without hooks\n'
 				if err := os.Remove(paths.LockPath(fixture)); err != nil {
 					t.Fatal(err)
 				}
-				if got := run(t, candidate.executable, append(slices.Clone(args), "--verify-only")); got != (result{stdout: "Staging checks passed\n"}) {
-					t.Fatalf("verify-only did not resolve the missing lock: %+v", got)
+				verify := append(slices.Clone(args), "--verify-only")
+				verified := run(t, candidate.executable, verify)
+				if verified != (result{stdout: "Staging checks passed\n"}) {
+					t.Fatalf("verify-only did not resolve the missing lock: %+v", verified)
 				}
 				if rebuilt, err := os.ReadFile(paths.LockPath(fixture)); err != nil || !bytes.Equal(rebuilt, data) {
 					t.Fatalf("verify-only produced a different lock: %s, %v", rebuilt, err)
@@ -3802,15 +3805,34 @@ printf 'launched without hooks\n'
 					if err != nil {
 						t.Fatal(err)
 					}
+					current := filepath.Join(filepath.Dir(before), "default.current")
+					published, err := os.ReadFile(current)
+					if err != nil || strings.TrimSpace(string(published)) != filepath.Base(before) {
+						t.Fatalf("unexpected current generation for %q: %q (%v)", before, published, err)
+					}
 					if err := os.WriteFile(paths.ManifestPath(fixture), []byte(manifest+"extra = { path = 'extra-skill' }\n"), 0600); err != nil {
 						t.Fatal(err)
 					}
-					got := run(t, candidate.executable, append(slices.Clone(args), "--verify-only"))
+					got := run(t, candidate.executable, verify)
 					if got.code != 1 || got.stdout != "" || !strings.Contains(strings.ToLower(got.stderr), "claude staging missing skill skill.md") || !strings.Contains(got.stderr, "pack.lock: added extra at commit") {
 						t.Fatalf("verify-only accepted a missing skill from the refreshed lock: %+v", got)
 					}
-					if after, err := paths.StagingRootForMode(fixture, "default"); err != nil || before != after {
-						t.Fatalf("verify-only published new staging: %q -> %q (%v)", before, after, err)
+					if after, err := os.ReadFile(current); err != nil || !bytes.Equal(published, after) {
+						t.Fatalf("verify-only published new staging: %q -> %q (%v)", published, after, err)
+					}
+					const diagnostic = "Claude staging missing skill SKILL.md"
+					missing := filepath.Join(before, "plugins", "agentpack-bundle", "skills", "extra", "SKILL.md")
+					prefix, wrappedPath, found := strings.Cut(got.stderr, diagnostic)
+					if !found || strings.Join(strings.Fields(wrappedPath), "") != strings.Join(strings.Fields(missing), "")+"." {
+						t.Fatalf("expected the missing staged file %q: %+v", missing, got)
+					}
+					got.stderr = strings.Join(strings.Fields(prefix+diagnostic+" $STAGED_FILE."), " ")
+					if candidate.name == "go" {
+						goVerify = got
+						command := verify[len(verify)-2:]
+						recordGoParity(t, "commands.json", []cliRecording{observe(command, verified), observe(command, goVerify)})
+					} else {
+						compare(t, verify, got, goVerify)
 					}
 				})
 				stage, _, err := paths.StagingProjectDir(fixture)
