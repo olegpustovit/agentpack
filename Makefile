@@ -8,7 +8,7 @@ ifeq ($(OS),Windows_NT)
 EXE := .exe
 endif
 
-.PHONY: help all build release install uninstall check-clean fmt fmt-check lint test ci ci-full hooks release-check ui-install ui-lint ui-typecheck ui-test ui-build ui-bundle ui-stage ui-e2e artifact dev-deploy local-release public-smoke host-smoke rust-release ship-minor ship-patch ship-dev
+.PHONY: help all build release install uninstall check-clean fmt fmt-check lint test ci ci-full hooks release-check ui-install ui-lint ui-typecheck ui-test ui-build ui-bundle ui-stage ui-e2e ui-smoke artifact dev-deploy local-release public-smoke host-smoke rust-release ship-minor ship-patch ship-dev
 .DEFAULT_GOAL := help
 
 help:
@@ -42,8 +42,10 @@ install: release
 uninstall:
 	rm -f "$(AGENTPACK_INSTALL_DIR)/ap$(EXE)"
 
-release-check: release
+release-check: ui-smoke
 	python3 -B scripts/test_rust_release.py
+
+ui-smoke: release
 	python3 -B scripts/qualify-rust-host.py --candidate "$(RUST_RELEASE_OUTPUT)" --version "$(VERSION)"
 
 fmt:
@@ -95,6 +97,7 @@ ui-bundle: ui-build
 ui-stage: ui-bundle
 
 ui-e2e: ui-build
+	cd rustlibs && $(CARGO) build --locked --target-dir target -p ap-host -p ap_db
 	cd ui && bun run e2e
 
 artifact: release-check

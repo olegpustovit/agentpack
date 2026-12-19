@@ -18,6 +18,10 @@ on:
       rust_candidate_run_id:
         description: Successful same-repository Rust candidate run to notarize in host-snapshot
         type: string
+      build_snapshot_libraries:
+        description: Build native libraries from this revision (host-snapshot only)
+        type: boolean
+        default: false
       sign_snapshot:
         description: Sign the Rust candidate or sign and notarize the host snapshot DMG (repository owner only)
         type: boolean
@@ -47,11 +51,14 @@ env:
 
 jobs:
   rust-host-inputs:
+    needs: [native-build]
     if: >-
-      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
-      (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' &&
-       github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
-       (inputs.mode == 'rust-release' || (inputs.mode == 'host-snapshot' && inputs.rust_candidate_run_id == '') || (inputs.mode == 'rust-host-qualification' && !inputs.sign_snapshot)))
+      !cancelled() &&
+      ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+       (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' &&
+        github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+        (inputs.mode == 'rust-release' || (inputs.mode == 'host-snapshot' && inputs.rust_candidate_run_id == '') || (inputs.mode == 'rust-host-qualification' && !inputs.sign_snapshot)))) &&
+      ((inputs.mode != 'host-snapshot' || !inputs.build_snapshot_libraries) || needs.native-build.result == 'success')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -122,21 +129,38 @@ jobs:
           python3 scripts/release-native.py ui-stage .release-assets/ui-input .release-assets/ui-maps "$UI_SHA" "$MAPS_SHA"
           python3 scripts/release-native.py ui-copy .release-assets/ui-input "$UI_SHA" "$root/payload"
           printf 'revision=%s\npm_tag=%s\ndb_tag=%s\nui_run_id=%s\nui_sha256=%s\nmaps_sha256=%s\n' "$GITHUB_SHA" "$pm_tag" "$DB_TAG" "$UI_RUN_ID" "$UI_SHA" "$MAPS_SHA" > "$root/inputs.txt"
+      - uses: actions/download-artifact@v4
+        if: inputs.mode == 'host-snapshot' && inputs.build_snapshot_libraries
+        with:
+          pattern: native-*
+          merge-multiple: true
+          path: .release-assets/rust-host-inputs/libraries
       - name: Stage independently pinned inputs for the Rust candidate
         if: (inputs.mode == 'rust-release' || inputs.mode == 'host-snapshot' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
         env:
           GH_TOKEN: ${{ github.token }}
           RUST_LIBRARY_TAGS: ${{ inputs.rust_library_tags }}
+          BUILD_SNAPSHOT_LIBRARIES: ${{ inputs.mode == 'host-snapshot' && inputs.build_snapshot_libraries }}
+          VERSION: ${{ steps.pins.outputs.version }}
           UI_SHA: ${{ steps.pins.outputs.ui_sha }}
           MAPS_SHA: ${{ steps.pins.outputs.maps_sha }}
         shell: bash
         run: |
           root=.release-assets/rust-host-inputs
-          if [[ -z $RUST_LIBRARY_TAGS ]]; then
-            export RUST_LIBRARY_TAGS
-            RUST_LIBRARY_TAGS=$(cat scripts/release-library-tags.txt)
+          if [[ $BUILD_SNAPSHOT_LIBRARIES == true ]]; then
+            while IFS= read -r tag; do
+              component=${tag#lib/}
+              component=${component%/v*}
+              library=${component/\//_}
+              python3 scripts/release-native.py pin "$root/libraries/$library" "lib/$component/v$VERSION"
+            done < scripts/release-library-tags.txt
+          else
+            if [[ -z $RUST_LIBRARY_TAGS ]]; then
+              export RUST_LIBRARY_TAGS
+              RUST_LIBRARY_TAGS=$(cat scripts/release-library-tags.txt)
+            fi
+            python3 scripts/rust-release.py fetch-libraries "$root/libraries"
           fi
-          python3 scripts/rust-release.py fetch-libraries "$root/libraries"
           python3 scripts/release-native.py ui-stage .release-assets/ui-input .release-assets/ui-maps "$UI_SHA" "$MAPS_SHA"
           python3 scripts/release-native.py ui-copy .release-assets/ui-input "$UI_SHA" "$root/ui"
           printf '%s\n' "$GITHUB_SHA" > "$root/revision.txt"
@@ -239,6 +263,33 @@ jobs:
           python3 scripts/rust-release.py build --version "$VERSION" --target '${{ matrix.goos }}/${{ matrix.goarch }}' \
             --ui "$inputs/ui" --libraries "$inputs/libraries" --output "$output" "${build[@]}"
           python3 -u scripts/qualify-rust-host.py --candidate "$output" --version "$VERSION" "${qualify[@]}" 2>&1 | tee "$output/qualification.log"
+      - name: Measure the Linux ARM64 startup budgets
+        if: inputs.mode == 'host-snapshot' && inputs.build_snapshot_libraries && matrix.goos == 'linux' && matrix.goarch == 'arm64'
+        run: |
+          inputs="$PWD/.release-assets/rust-host-inputs/libraries"
+          logfile="$PWD/.release-assets/rust-candidate/startup.log"
+          cd rustlibs
+          output=$(cargo test --locked --release --bin ap-host --no-run --message-format=json)
+          benchmark=$(python3 -c 'import json, sys; print(next(m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable") and m["profile"]["test"]))' <<< "$output")
+          sandbox=$(mktemp -d /dev/shm/ap-benchmark.XXXXXX)
+          trap 'rm -rf "$sandbox"' EXIT
+          export AGENTPACK_BENCH_SANDBOX="$sandbox"
+          for key in HOME USERPROFILE APPDATA LOCALAPPDATA AGENTPACK_HOME AGENTPACK_TEST_HOME AGENTPACK_STAGING_ROOT \
+              CODEX_HOME CLAUDE_CONFIG_DIR CURSOR_CONFIG_DIR GROK_HOME OPENCODE_CONFIG_DIR OPENCODE_DATA_DIR \
+              GEMINI_CLI_HOME PI_CONFIG_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME XDG_RUNTIME_DIR; do
+            mkdir -m 700 "$sandbox/$key"
+            export "$key=$sandbox/$key"
+          done
+          export TMPDIR="$sandbox" TS_SOCKET="$sandbox/no-tailscale" AGENTPACK_ACTIVE_PROBES=0
+          export AGENTPACK_RUST_PM="$inputs/pm/libap_pm-linux_arm64.so"
+          export AGENTPACK_RUST_CODEX="$inputs/harness_codex/libap_harness_codex-linux_arm64.so"
+          "$benchmark" --ignored --exact launch::codex::startup::benchmark_startup --nocapture --test-threads=1 | tee "$logfile"
+          awk '
+            $1 == "BenchmarkMaterializationHome" && $2 < 1000000 { home = 1 }
+            $1 == "BenchmarkCodexSetup/cold" && $2 < 20000000 { cold = 1 }
+            $1 == "BenchmarkCodexSetup/warm" && $2 < 1000000 { warm = 1 }
+            END { exit !(home && cold && warm) }
+          ' "$logfile"
       - uses: actions/upload-artifact@v4
         if: (inputs.mode == 'rust-release' || inputs.mode == 'host-snapshot' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
         with:
@@ -495,6 +546,13 @@ jobs:
 
   native-build:
     needs: [native-selection]
+    if: >-
+      !cancelled() && (needs.native-selection.result == 'success' ||
+        (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' &&
+         github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+         inputs.mode == 'host-snapshot' && inputs.build_snapshot_libraries && inputs.rust_candidate_run_id == ''))
+    env:
+      BUILD_SNAPSHOT_LIBRARIES: ${{ inputs.mode == 'host-snapshot' && inputs.build_snapshot_libraries }}
     strategy:
       fail-fast: false
       matrix:
@@ -525,12 +583,27 @@ jobs:
           cd rustlibs
           cargo install --locked --version 0.24.1 cargo-zigbuild
       - name: Build native library
+        if: env.BUILD_SNAPSHOT_LIBRARIES != 'true'
         env:
           LIBRARY: ${{ needs.native-selection.outputs.library }}
           AGENTPACK_TEST_RELEASE_LIB: ${{ github.event_name != 'pull_request' && '1' || '0' }}
         run: ./scripts/build-release-lib.sh "$LIBRARY" ${{ matrix.goos }} ${{ matrix.goarch }} .release-assets/native-input
-      - name: Sign independent macOS library
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/lib/') && matrix.goos == 'darwin'
+      - name: Build independent snapshot libraries
+        if: env.BUILD_SNAPSHOT_LIBRARIES == 'true'
+        env:
+          TARGET_OS: ${{ matrix.goos }}
+          TARGET_ARCH: ${{ matrix.goarch }}
+        run: |
+          while IFS= read -r tag; do
+            component=${tag#lib/}
+            component=${component%/v*}
+            library=${component/\//_}
+            scripts/build-release-lib.sh "$library" "$TARGET_OS" "$TARGET_ARCH" ".release-assets/native-input/$library"
+          done < scripts/release-library-tags.txt
+      - name: Sign independent macOS libraries
+        if: >-
+          matrix.goos == 'darwin' && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/lib/')) ||
+          (env.BUILD_SNAPSHOT_LIBRARIES == 'true' && inputs.sign_snapshot))
         env:
           MACOS_SIGNING_CERTIFICATE: ${{ secrets.MACOS_SIGNING_CERTIFICATE }}
           MACOS_SIGNING_PASSWORD: ${{ secrets.MACOS_SIGNING_PASSWORD }}
@@ -538,9 +611,12 @@ jobs:
           MACOS_NOTARY_TEAM_ID: ${{ secrets.MACOS_NOTARY_TEAM_ID }}
         run: |
           source scripts/setup-macos-signing.sh
-          scripts/sign-macos-library.sh .release-assets/native-input/libap_*-darwin_${{ matrix.goarch }}.dylib
+          shopt -s nullglob
+          libraries=(.release-assets/native-input/{,*/}libap_*-darwin_${{ matrix.goarch }}.dylib)
+          test "${#libraries[@]}" -gt 0
+          for library in "${libraries[@]}"; do scripts/sign-macos-library.sh "$library"; done
       - name: Collect Code Mode notices for the final library bytes
-        if: needs.native-selection.outputs.library == 'codemode'
+        if: needs.native-selection.outputs.library == 'codemode' || env.BUILD_SNAPSHOT_LIBRARIES == 'true'
         working-directory: rustlibs
         run: |
           rustup component add rust-docs
@@ -553,8 +629,10 @@ jobs:
             windows_amd64) triple=x86_64-pc-windows-msvc ;;
           esac
           output=../.release-assets/native-input
+          if [[ $BUILD_SNAPSHOT_LIBRARIES == true ]]; then output="$output/codemode"; fi
           python3 -B codemode/bench/notices.py "$triple" "$output"/libap_codemode-"$target".* "$output/codemode-notices-$target" --zip
       - name: Smoke the native ABI
+        if: env.BUILD_SNAPSHOT_LIBRARIES != 'true'
         env:
           AGENTPACK_REQUIRE_DB_BOOTSTRAP: ${{ needs.native-selection.outputs.library == 'db' && '1' || '0' }}
         run: python3 scripts/release-native.py smoke-asset .release-assets/native-input ${{ matrix.goos }}/${{ matrix.goarch }} "$NATIVE_RELEASE_TAG"

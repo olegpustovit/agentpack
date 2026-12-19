@@ -528,9 +528,9 @@ write transaction.
 The 222 default rules are from gitleaks v8.30.1 under its MIT license
 (gitleaks/LICENSE). The TOML SHA-256 is
 e163e53b9e7e8a8511e77271e2b323ed057759542a6d988258afe3a1fa329caf.
-Run go run ./rustlibs/secrets/gitleaks/generate.go from the repository root to
-verify the pin and regenerate the Rust tables using Go's RE2 parser. Rebuild the
-synthetic corpus with python3 rustlibs/secrets/gitleaks/corpus.py. The corpus
+The checked-in Rust tables preserve the results of the pinned generator. Run
+`cargo t -p ap_secrets` to validate them. Rebuild the synthetic corpus with
+`python3 rustlibs/secrets/gitleaks/corpus.py`. The corpus
 contains the upstream generator's examples and supplemental cases for the two
 Dropbox rules without upstream samples.
 

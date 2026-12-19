@@ -93,22 +93,15 @@ machine's own `~/.omp` value or OMP's default applies again. Agentpack never
 writes `~/.omp`.
 
 The page offers the rows of OMP's own `/settings` panel except Appearance and
-credentials, plus the model roles, presets and cycle order. The schema is
-generated from the OMP sources for the pinned release named in
-`internal/harness/omp/settings-ui.json`. To regenerate it for a new release, run
-`OMP_SOURCE=<oh-my-pi checkout at that tag> go test ./internal/harness/omp -run TestGenerateSettingsUI`
-with that release's `omp` installed.
+credentials, plus the model roles, presets and cycle order. The pinned schema is
+in `rustlibs/harness_omp/settings-ui.json`.
 
 ## Validation
 
-The integration targets OMP 18.14.0. Run the native discovery fixture with:
-
-```sh
-AGENTPACK_TEST_OMP=/absolute/path/to/omp go test ./internal/harness/omp
-```
-
-This fixture starts the released RPC runtime without inference and verifies
-converted skills, slash commands, agents, rules and attribution discovery.
+The integration targets OMP 18.14.0. From `rustlibs/` run the launcher replays
+with `cargo t -p ap-host recorded_integration_launch_omp` and the native ABI tests
+with `cargo t -p ap_harness_omp`. Earlier live validation exercised converted
+skills, slash commands, agents, rules and attribution without inference.
 Hook bridge tests check blocking, input/output changes, context and continuation.
 The compiled CLI integration fixture uses a local model stub and real MCP/LSP
 protocol peers; it verifies named-profile native skills, settings preservation,

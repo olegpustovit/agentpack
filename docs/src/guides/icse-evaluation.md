@@ -4,12 +4,10 @@ Agentpack's candidate contribution is an external locked environment with an exp
 
 ## Reproduce the offline contribution checks
 
-From the repository root:
+From the repository root with a qualified Agentpack installation:
 
 ```sh
-go build -o ./agentpack ./cmd/agentpack
-python3 evaluation/icse/run.py --binary ./agentpack
-go test ./internal/harness ./internal/harness/claude ./internal/harness/codex
+python3 evaluation/icse/run.py --binary "$(command -v ap)"
 ```
 
 On Linux with `strace`, add `--trace` to instrument process and network system calls. The runner rejects child execution, non-thread process creation and socket operations during every preflight case. File content, mode and symlink snapshots remain a separate check. This measurement covers the exercised fixtures on Linux; it does not imply measurements on other platforms.
@@ -40,14 +38,13 @@ The Claude parser covers the recorded 2.1.295 inventory shape, with native runs 
 
 The Codex 0.159.2/0.159.3 adapter uses `debug prompt-input` with a disposable HOME/CODEX_HOME, cloud skills disabled, file credential store, and a regular-file copy of staged skills. It does not copy raw user config, credentials, history or hooks. It observes positive names in native developer skill instructions; this is a **controlled projection**, not proof of the full interactive launch configuration. Symlinked skill inputs are refused. Neither adapter can prove model use or complete ambient-skill absence.
 
-Controlled real-native positive/removed-sentinel tests passed on macOS arm64 with Claude 2.1.296 and Codex 0.159.2. Run them explicitly:
-
-```sh
-AGENTPACK_NATIVE_PROBES=1 go test -v ./internal/harness/claude ./internal/harness/codex -run '^TestNative.*Sentinel$'
-AGENTPACK_NATIVE_PROBES=1 go test -v ./internal/cli -run '^TestNativeRestoredPackConformance$'
-```
-
-On 2026-10-28, both commands also passed on Linux arm64 with Claude Code 2.1.312 and Codex 0.159.3. Both adapters observed the restored sentinel; the held-out empty mode removed its positive observation and the required observed contract stayed unknown. The frozen lock and checkout remained unchanged. Exact executable hashes and coverage limits are recorded in `evaluation/icse/native-evidence-linux-arm64.json`. This is a run summary; the temporary raw evidence was removed by test cleanup.
+Controlled real-native positive/removed-sentinel tests passed on macOS ARM64
+with Claude 2.1.296 and Codex 0.159.2, and on Linux ARM64 with Claude Code 2.1.312
+and Codex 0.159.3. Both adapters observed the restored sentinel. The held-out
+empty mode removed its positive observation and left the observed rule unknown.
+The frozen lock and checkout remained unchanged. The retained run metadata is in
+`evaluation/icse/native-evidence-linux-arm64.json`. Use `ap probe` for new
+observations and the recorded parity replays for regression checks.
 
 These tests create benign disposable inputs and isolate native homes. They request no model inference or production MCP/hook execution. They check that the known-positive sentinel appears, that its observation disappears after the authored fixture is removed, and that the fixture workspace stays unchanged. Missing observations remain unknown; this is not a general negative-discovery guarantee. A second integration test freezes an independently authored, content-hashed local skill package, restores it through the actual materialization pipeline for both targets, and confirms the native positive sentinel in both generated configurations. It exercises the full CLI probe, private receipt save and latest-receipt validation. An independently defined empty mode removes the locked skill: neither adapter emits a positive removed-sentinel observation, and a required observed contract stays unknown under partial coverage. It checks equal source identity, unchanged lock bytes and no checkout files. This passed on the same native versions. Native network/global effects are unmeasured. Native writes observed in the spike include Claude config/backups and Codex installation/migration/temp/system-skill files inside diagnostic homes. Sanitized run metadata is in `evaluation/icse/native-evidence-macos-arm64.json`; bounded stdout/stderr and process status are retained as 0600 JSON evidence under 0700 managed receipt directories, with paths on the local receipt. Support export omits these diagnostic references and raw files.
 
