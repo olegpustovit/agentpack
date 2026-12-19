@@ -62,7 +62,7 @@ row; WP15 decides which of them ship.
 | tasks | 63 | 63 | 0 | 0 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
 | harness | 83 | 83 | 0 | 0 | 0 |
-| packages | 45 | 39 | 2 | 0 | 4 |
+| packages | 45 | 40 | 1 | 0 | 4 |
 <!-- /inventory:summary -->
 
 ## Work packages
