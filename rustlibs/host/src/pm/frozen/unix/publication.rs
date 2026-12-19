@@ -495,6 +495,17 @@ pub(super) fn write_pending_document(path: &Path, bytes: &[u8], mode: u32) -> Re
     replace_file(&mut Disk(mode), path, bytes, None)
 }
 
+pub(super) fn prepare_pointer(path: &Path, bytes: &[u8], mode: u32) -> Result<tempfile::NamedTempFile, Error> {
+    let mut disk = Disk(mode);
+    let mut pending = disk.write_temp(path, bytes)?;
+    disk.sync_file(&mut pending, path)?;
+    Ok(pending)
+}
+
+pub(super) fn install_pointer(path: &Path, pending: tempfile::NamedTempFile) -> Result<(), Error> {
+    Disk::default().rename(pending, path, false)
+}
+
 pub(super) fn write_document(path: &Path, bytes: Option<&[u8]>, mode: u32) -> Result<(), Error> {
     let parent = path.parent().unwrap();
     if let Some(bytes) = bytes {
