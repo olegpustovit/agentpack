@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if [[ $# != 4 ]]; then
-    echo "usage: $0 LIBRARY GOOS GOARCH OUTPUT_DIRECTORY" >&2
+    echo "usage: $0 LIBRARY OS ARCH OUTPUT_DIRECTORY" >&2
     exit 2
 fi
 library=$1

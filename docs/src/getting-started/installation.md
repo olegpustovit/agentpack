@@ -169,7 +169,7 @@ Linux. The Darwin jobs sign and verify each library before CI records its hash.
 
 Each independent release contains a `release-manifest.json` and one `libap_<library>-<os>_<arch>` file per target with the platform's shared-library extension. The product archives continue to select the independently pinned PM release.
 
-For unpublished builds, use the library name in `scripts/build-release-lib.sh LIBRARY GOOS GOARCH OUTPUT`. Collect the five files in `OUTPUT` and run `python3 scripts/release-native.py pin OUTPUT TAG` with the intended tag.
+For unpublished builds, use the library name in `scripts/build-release-lib.sh LIBRARY OS ARCH OUTPUT`. Collect the five files in `OUTPUT` and run `python3 scripts/release-native.py pin OUTPUT TAG` with the intended tag.
 
 For hosted qualification before tagging, dispatch Release with
 `mode=native-qualification` and the intended `native_tag`, such as
