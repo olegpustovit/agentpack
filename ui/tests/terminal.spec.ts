@@ -52,8 +52,19 @@ for (const viewport of viewports) {
   test(`wheel scrolls back through history at ${size}`, async ({ page }) => {
     await page.setViewportSize(viewport)
     const worker = await stubWorker(page)
-    worker.behave((conn) => serve(conn, { body: history(100) }))
+    worker.behave((conn) => serve(conn))
     await openRoute(page, "/sessions/local/s1")
+    // Let xterm render the fitted grid before its scrollback sets the scrollbar dimensions.
+    await page.evaluate(() => new Promise<void>((done) => {
+      const terminal = window.__agentpackTerminal!
+      const render = terminal.onRender(() => {
+        render.dispose()
+        requestAnimationFrame(() => done())
+      })
+      terminal.refresh(0, terminal.rows - 1)
+    }))
+    worker.conns[0]!.ws.send(history(100))
+    await page.waitForFunction(() => (window.__agentpackTerminal?.buffer.active.viewportY ?? 0) > 0)
     const bottom = await page.evaluate(() => window.__agentpackTerminal?.buffer.active.viewportY ?? 0)
     const point = await cell(page, 10, 10)
     await page.mouse.move(point.x, point.y)
