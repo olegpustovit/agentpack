@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import sqlite3
 import ssl
 import subprocess
@@ -238,7 +239,6 @@ class Scratch:
     def replace(self, binary):
         pending = self.install / 'ap.new'
         shutil.copy2(binary, pending)
-        pending.replace(self.binary)
         if binary == self.candidate:
             for name in ('agentpack-libs', 'ui', 'release-manifest.json', 'ui.current'):
                 source = binary.parent / name
@@ -246,6 +246,7 @@ class Scratch:
                     shutil.copytree(source, self.install / name)
                 else:
                     shutil.copy2(source, self.install / name)
+        pending.replace(self.binary)
 
     def run(self, args, **options):
         return subprocess.run([*self.prefix, self.binary, *args], cwd=self.project, env=self.env,
@@ -343,6 +344,13 @@ class Scratch:
                 pass
         for process, _ in reversed(self.children):
             self.stop(process)
+        # A detached worker can miss its record if a start request times out.
+        listing = subprocess.check_output(['/bin/ps', '-axo', 'pid=,command='], text=True, timeout=5)
+        for line in listing.splitlines():
+            pid, command = line.strip().split(maxsplit=1)
+            if command.startswith(str(self.binary) + ' '):
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(int(pid), signal.SIGTERM)
 
     def db(self):
         db = sqlite3.connect(self.home / 'state.db', timeout=5)
@@ -465,6 +473,8 @@ def lane(root, candidate, old, tls, ca, seconds):
             if old:
                 assert sys.platform == 'darwin', 'legacy soak requires the macOS loopback sandbox'
                 scratch.replace(old)
+                version = scratch.run(['--version'], check=True, capture_output=True, text=True)
+                assert version.stdout.strip() == 'agentpack 0.14.37', version.stdout
                 scratch.run(['gateway', 'sharing', 'off'], check=True, capture_output=True)
                 prior = scratch.gateway('go')
                 scratch.request('POST', '/api/claim', ACCOUNT)
@@ -478,8 +488,8 @@ def lane(root, candidate, old, tls, ca, seconds):
                 scratch.run(['gateway', 'sharing', 'off'], check=True, capture_output=True)
                 test_entry_tls(scratch, observed)
             seed(scratch)
-            start = time.monotonic()
             gateway = scratch.gateway('rust')
+            start = time.monotonic()
             if not old:
                 scratch.request('POST', '/api/claim', ACCOUNT)
             release = scratch.request('GET', '/api/version/latest')
