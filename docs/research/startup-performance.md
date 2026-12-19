@@ -1923,3 +1923,48 @@ in a cold gateway. Durable tree flushes took 0.52–0.73 s per apply under load.
 The change overlaps independent mode preparation, batches durable writes before
 releasing publication locks, and reuses the recorded schema in the replay setup.
 The macOS debug and release replays still timed out on cold apply.
+
+#### macOS apply deadline follow-up
+
+The cold artifact-move profile on December 19, 2026 measured 1.53 s for the
+first extract mode, including about 1.2 s in the first load of the seven native
+renderers. Candidate tree flushes took 0.52 s during extract and 0.73 s during
+put-back. The checkout mutation and index update took 0.26 s and 0.24 s.
+
+A second Mac mini profile used the first optimization commit (`2583dc0c`), the
+same nine native library builds for both arms, fresh isolated homes, and
+serial Go and Rust test lanes. The first Rust extract took 3.098 s over HTTP.
+Staging preparation took 1.851 s, candidate flushes took 0.348 s, and checkout
+mutation took 0.212 s. The following put-back took 1.466 s, including 0.458 s
+for staging preparation, 0.311 s for candidate flushes, and 0.209 s for checkout
+mutation. The same fixture on `bbde792c` took 1.353 s to extract and 1.090 s to
+put back. Both runs passed the Go/Rust comparisons.
+
+The follow-up warms the verified renderers during artifact review on macOS and
+still checks the pins at use. It prepares independent modes in parallel and
+flushes the worktree backup alongside staging. Candidate tree flushes, inventory
+checks, and private pointer preparation overlap. The journal and all data and
+validation barriers precede publication, and the final inventory is verified
+after the checkout changes. The selected index and HEAD checks use the existing
+Git library for ordinary checkouts, with Git available for unsupported index
+shapes. The update uses Git, and the host checks the resulting index.
+
+The recorded extract and put-back tests check the individual 1.5 s apply budgets
+and the existing 2 s end-to-end budgets. From `rustlibs/`, build the debug host
+and `parity_replay` test binary, pin the PM, DB, and seven harness libraries, then
+run the two recorded Library apply cases and both provider refusal cases. Run
+them with a short isolated temp home and without Go on PATH.
+
+GitHub-hosted macOS ARM64 run `50472414111`, attempt 2, passed all four cases
+in three consecutive runs. The apply samples below are milliseconds. Each
+individual replay also passed its 2 s end-to-end assertion.
+
+| Apply | Hosted samples (ms) |
+| --- | --- |
+| Extract | 604, 675, 759 |
+| Put-back | 518, 501, 755 |
+
+The first hosted attempt passed two rounds before a put-back request timed
+out in the third. The shared Mac mini also saw intermittent timeouts during
+the strict replay runs. Its passing round measured 1.185 s for extract and
+0.971 s for put-back.
