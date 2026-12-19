@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest"
 import type { LimitSnapshot, LimitWindow } from "@/lib/api-types"
 import { agentLimits, isWindowStale, needsLogin, observedAt, paceText, providerGroups, remainingPercent, resetAt, resetPassed, resetText, runsOutAt, selectReport, tightestWindow, untilText, type LimitReport } from "./model"

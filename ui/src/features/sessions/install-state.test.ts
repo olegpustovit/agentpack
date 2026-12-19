@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest"
 import type { ProjectRow } from "@/lib/api-types"
 import { affectedAgents, canApplyDraft, destinationState, expectedPins, restartCopy, restorePlan, runLimited, type Destination, type InstallItem } from "./install-state"

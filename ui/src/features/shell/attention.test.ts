@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest"
 import type { ProviderGroup } from "@/features/limits/model"
 import type { ListedSession } from "@/features/sessions/group"

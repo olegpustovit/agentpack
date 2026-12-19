@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { expect, test } from "vitest"
 import { applyMemoryOp, overlap, type CrewAgent, type CrewMemory } from "./queries"
 

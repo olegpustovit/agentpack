@@ -26,5 +26,10 @@ export default defineConfig({
     },
   },
   build: { outDir: "dist", emptyOutDir: true, sourcemap: "hidden" },
-  test: { environment: "jsdom", include: ["src/**/*.test.{ts,tsx}", "scripts/*.test.ts"] },
+  test: {
+    environment: "jsdom",
+    pool: "vmForks", // Reuse jsdom per worker and keep file isolation and local timezone tests.
+    include: ["src/**/*.test.{ts,tsx}", "scripts/*.test.ts"],
+    setupFiles: ["src/test-setup.ts"],
+  },
 })

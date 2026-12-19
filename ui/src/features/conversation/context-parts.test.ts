@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest"
 import type { ThreadItem } from "./model"
 import { contextParts } from "./context-parts"

@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest"
 import { issueStatus, pendingIssue, resolutionError, type DiagnosticIssue } from "./diagnostics-model"
 

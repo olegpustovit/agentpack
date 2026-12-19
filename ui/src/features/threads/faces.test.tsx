@@ -12,7 +12,6 @@ test("a progress step picks its face", () => {
 
 test("a turn that ends well lands as found for its hold, and nothing else does", () => {
   vi.useFakeTimers()
-  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   const seen: Mood[] = []
   const Probe = ({ mood }: { mood: Mood }) => { seen.push(useLanding(mood, 2400)); return null }
   const root = createRoot(document.createElement("div"))

@@ -5,9 +5,11 @@ import { expect, it, vi } from "vitest"
 import { clearActivity, useActivity, type Activity } from "@/lib/hud"
 import { WorktreesSection } from "./worktrees-section"
 
+// The clean-up button never opens the individual worktree confirmation.
+vi.mock("@/components/kit/overlays", () => ({ ConfirmAlert: () => null, ConfirmAlertContent: () => null }))
+
 it("hides only the eligible worktrees, keeps them hidden on remount and restores them on failure", async () => {
   vi.useFakeTimers()
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
   vi.stubGlobal("matchMedia", () => Object.assign(new EventTarget(), { matches: false }))
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} })
   let respond = (_response: Response) => {}

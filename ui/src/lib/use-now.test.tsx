@@ -12,7 +12,6 @@ function Clock({ out }: { out: number[] }) {
 
 it("drives every ticking component from one timer that stops with the last one", () => {
   vi.useFakeTimers({ now: 10_000 })
-  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   const root = createRoot(document.createElement("div"))
   const first: number[] = []
   const second: number[] = []

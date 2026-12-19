@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { expect, test } from "vitest"
 import { matchesFind } from "./history"
 import type { ListedSession } from "./group"

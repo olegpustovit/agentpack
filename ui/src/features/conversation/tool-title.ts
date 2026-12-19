@@ -1,60 +1,47 @@
-import { useQuery } from "@tanstack/react-query"
-import {
-  Activity, AppWindow, Bell, Bot, Bug, ChartColumn, CircleStop, Folder, Gauge, GitFork, Hourglass, ListChecks, MessageCircleQuestion,
-  MessagesSquare, Monitor, Package, PanelTop, Play, Plug, Reply, ScrollText, SlidersHorizontal, RotateCcw, Send, ShieldCheck, Square, SquareTerminal, type LucideIcon,
-} from "lucide-react"
-import { useEventsConnected } from "@/features/events/use-events"
-import { identityQuery, useMachines, type Machine } from "@/features/machines/queries"
-import { sessionsQuery } from "@/features/sessions/queries"
 import type { SessionInfo } from "@/lib/api-types"
-
 import { record, type McpCall } from "./mcp-call"
 
 // What each agentpack tool did, as a verb the target reads after.
-const agentpack: Record<string, [LucideIcon, string]> = {
-  get_attention: [Bell, "Checked what needs you"],
-  wait: [Hourglass, "Waited for"],
-  read_conversation: [MessagesSquare, "Read chat"],
-  send_message: [Send, "Sent a message to"],
-  send_prompt: [Send, "Sent a message to"],
-  respond_permission: [ShieldCheck, "Answered a permission in"],
-  answer_question: [MessageCircleQuestion, "Answered a question in"],
-  cancel: [CircleStop, "Cancelled the turn in"],
-  fork_session: [GitFork, "Forked"],
-  run_helper: [Bot, "Started a helper"],
-  get_usage: [ChartColumn, "Read usage"],
-  get_limits: [Gauge, "Read plan limits"],
-  show: [PanelTop, "Showed a card"],
-  ask: [Send, "Asked"],
-  reply: [Reply, "Replied"],
-  cancel_task: [CircleStop, "Cancelled a task"],
-  tasks: [ListChecks, "Read tasks"],
-  list_issues: [Bug, "Listed issues"],
-  get_issue: [Bug, "Read issue"],
-  get_trace: [Activity, "Read a trace"],
-  resolve_issue: [Bug, "Resolved issue"],
-  list_nodes: [Monitor, "Listed machines"],
-  list_sessions: [MessagesSquare, "Listed chats"],
-  list_recent_folders: [Folder, "Listed recent folders"],
-  start_session: [Play, "Started a chat in"],
-  stop_session: [Square, "Stopped"],
-  restart_session: [RotateCcw, "Restarted"],
-  read_terminal: [SquareTerminal, "Read the terminal of"],
-  write_terminal: [SquareTerminal, "Typed into"],
-  list_packages: [Package, "Listed packages in"],
-  install_package: [Package, "Installed"],
-  list_apps: [AppWindow, "Listed apps"],
-  define_app: [AppWindow, "Defined app"],
-  set_project_env: [SlidersHorizontal, "Set"],
-  start_app: [Play, "Started app"],
-  stop_app: [Square, "Stopped app"],
-  read_app_logs: [ScrollText, "Read logs of"],
-  list_project_artifacts: [Package, "Listed local skills in"],
-  save_project_package: [Package, "Saved"],
-}
-
-export function mcpIcon(call: McpCall): LucideIcon {
-  return call.server === "agentpack" ? agentpack[call.tool]?.[0] ?? Plug : Plug
+const agentpack: Record<string, string> = {
+  get_attention: "Checked what needs you",
+  wait: "Waited for",
+  read_conversation: "Read chat",
+  send_message: "Sent a message to",
+  send_prompt: "Sent a message to",
+  respond_permission: "Answered a permission in",
+  answer_question: "Answered a question in",
+  cancel: "Cancelled the turn in",
+  fork_session: "Forked",
+  run_helper: "Started a helper",
+  get_usage: "Read usage",
+  get_limits: "Read plan limits",
+  show: "Showed a card",
+  ask: "Asked",
+  reply: "Replied",
+  cancel_task: "Cancelled a task",
+  tasks: "Read tasks",
+  list_issues: "Listed issues",
+  get_issue: "Read issue",
+  get_trace: "Read a trace",
+  resolve_issue: "Resolved issue",
+  list_nodes: "Listed machines",
+  list_sessions: "Listed chats",
+  list_recent_folders: "Listed recent folders",
+  start_session: "Started a chat in",
+  stop_session: "Stopped",
+  restart_session: "Restarted",
+  read_terminal: "Read the terminal of",
+  write_terminal: "Typed into",
+  list_packages: "Listed packages in",
+  install_package: "Installed",
+  list_apps: "Listed apps",
+  define_app: "Defined app",
+  set_project_env: "Set",
+  start_app: "Started app",
+  stop_app: "Stopped app",
+  read_app_logs: "Read logs of",
+  list_project_artifacts: "Listed local skills in",
+  save_project_package: "Saved",
 }
 
 const words = (name: string) => name.replace(/[_-]+/g, " ").trim()
@@ -97,7 +84,7 @@ export function mcpLabel(call: McpCall, input: unknown, sessionName: (id: string
   const detail = [target, quote && `“${quote.split("\n")[0]}”`].filter(Boolean).join(" · ")
   // A start waits for the app to answer, so while it waits it says so instead of "Started".
   const restart = fields.restart === true
-  const verb = removed ? "Removed app" : call.tool === "cancel" && text("task_id") ? "Cancelled a task" : call.tool === "start_app" ? (pending ? (restart ? "Restarting app" : "Starting app") : restart ? "Restarted app" : "Started app") : agentpack[call.tool]![1]
+  const verb = removed ? "Removed app" : call.tool === "cancel" && text("task_id") ? "Cancelled a task" : call.tool === "start_app" ? (pending ? (restart ? "Restarting app" : "Starting app") : restart ? "Restarted app" : "Started app") : agentpack[call.tool]!
   return [verb, detail || call.fallback || ""]
 }
 
@@ -134,38 +121,9 @@ export function sessionNameMap(sessions: readonly SessionInfo[] = []): Map<strin
   return map
 }
 
-export function machineNameMap(machines: readonly Pick<Machine, "id" | "name">[], localNode?: { id: string; name: string }): Map<string, string> {
+export function machineNameMap(machines: readonly { id: string; name: string }[], localNode?: { id: string; name: string }): Map<string, string> {
   const map = new Map<string, string>()
   for (const machine of machines) map.set(machine.id, machine.name)
   if (localNode?.id && localNode.name) map.set(localNode.id, localNode.name)
   return map
-}
-
-function McpTitleText({ verb, detail }: { verb: string; detail: string }) {
-  return (
-    <span className="flex min-w-0 flex-1 items-baseline gap-(--s2)">
-      <span className="shrink-0 text-(--fg)">{verb}</span>
-      {detail && <span className="min-w-0 truncate text-(--fg2)"><span className="sr-only"> </span>{detail}</span>}
-    </span>
-  )
-}
-
-function AgentpackMcpTitle({ call, input, pending }: { call: McpCall; input: unknown; pending?: boolean }) {
-  const live = useEventsConnected()
-  const { data: sessions } = useQuery(sessionsQuery(live))
-  const machines = useMachines()
-  const localNode = useQuery(identityQuery).data?.node
-  const sessionNames = sessionNameMap(sessions)
-  const machineNames = machineNameMap(machines, localNode)
-  const sessionName = (id: string) => sessionNames.get(id) ?? sessionNames.get(id.replace(/^session-/, "")) ?? id.replace(/^session-/, "").slice(0, 8)
-  const machineName = (id: string) => machineNames.get(id) ?? id
-  const [verb, detail] = mcpLabel(call, input, sessionName, machineName, pending)
-  return <McpTitleText verb={verb} detail={detail} />
-}
-
-export function McpTitle({ call, input, pending }: { call: McpCall; input?: unknown; pending?: boolean }) {
-  const args = input ?? call.args
-  if (call.server === "agentpack") return <AgentpackMcpTitle call={call} input={args} pending={pending} />
-  const [verb, detail] = mcpLabel(call, args, String, String)
-  return <McpTitleText verb={verb} detail={detail} />
 }

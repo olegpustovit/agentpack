@@ -10,7 +10,7 @@ const CHATS_KEPT = 3
 const shellQueries = new Set(["config", "status", "identity", "nodes", "drafts", "agent-snapshot"])
 const machineLists = new Set(["sessions", "projects"])
 
-export const cacheBuildID = document.querySelector<HTMLScriptElement>('script[type="module"][src]')?.src.match(/index-(.+)\.js$/)?.[1]
+export const cacheBuildID = globalThis.document?.querySelector<HTMLScriptElement>('script[type="module"][src]')?.src.match(/index-(.+)\.js$/)?.[1]
 
 type Saved = {
   build: string

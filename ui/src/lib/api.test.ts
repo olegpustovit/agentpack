@@ -1,3 +1,5 @@
+// @vitest-environment-options {"url":"https://gateway.test"}
+
 import { afterEach, describe, expect, it, vi } from "vitest"
 import legacyPeer from "../../../testdata/parity/TestRustRollingUpgradeGoParity/legacy-browser.json"
 import { api, ApiError, errorText, request, responseError, routeMissing, traceOf } from "./api"
@@ -12,7 +14,6 @@ describe("api errors", () => {
   afterEach(() => vi.unstubAllGlobals())
 
   it("never shows a proxy's HTML error page", async () => {
-    vi.stubGlobal("location", { origin: "https://gateway.test" })
     respond(page, 502)
     await expect(api("/api/agent-sessions", { machine: "node-123" })).rejects.toThrow(
       "The gateway didn't answer. It may be restarting; try again in a moment.",
@@ -27,7 +28,6 @@ describe("api errors", () => {
   })
 
   it("shows Needs update for the recorded older peer", async () => {
-    vi.stubGlobal("location", { origin: "https://gateway.test" })
     const reply = legacyPeer[0]!
     const fetch = vi.fn(async (_url: URL) => new Response(reply.body, { status: reply.status }))
     vi.stubGlobal("fetch", fetch)
@@ -37,7 +37,6 @@ describe("api errors", () => {
   })
 
   it("keeps the gateway's own messages", async () => {
-    vi.stubGlobal("location", { origin: "https://gateway.test" })
     respond("remote node connection failed\n", 502)
     await expect(api("/api/projects")).rejects.toThrow("remote node connection failed")
     respond(JSON.stringify({ error: "not found" }), 404)
@@ -52,7 +51,6 @@ describe("api errors", () => {
   })
 
   it("replaces Go and network errors with plain words", async () => {
-    vi.stubGlobal("location", { origin: "https://gateway.test" })
     respond('Post "http://127.0.0.1:4242/prompt": dial tcp 127.0.0.1:4242: connect: connection refused\n', 502)
     await expect(api("/api/projects")).rejects.toThrow("The machine didn't answer. It may be offline or restarting.")
     respond("context canceled", 500)
@@ -82,7 +80,6 @@ describe("one fetch core", () => {
   afterEach(() => vi.unstubAllGlobals())
 
   it("routes to the node, sends an upload with its type and keeps the failing response's headers", async () => {
-    vi.stubGlobal("location", { origin: "https://gateway.test" })
     const sent: { url: string; init: RequestInit }[] = []
     vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
       sent.push({ url: String(url), init })

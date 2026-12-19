@@ -8,7 +8,6 @@ beforeAll(() => markdownReady)
 
 describe("ToolDiffBody", () => {
   it("syntax-highlights Go diff lines while retaining word marks", () => {
-    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
     const container = document.createElement("div")
     const root = createRoot(container)
     act(() => root.render(createElement(ToolDiffBody, {

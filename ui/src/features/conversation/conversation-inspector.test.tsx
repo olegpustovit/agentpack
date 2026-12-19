@@ -21,7 +21,6 @@ let root: Root
 const client = new QueryClient()
 
 beforeEach(() => {
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   container = document.createElement("div")
   document.body.appendChild(container)
   root = createRoot(container)

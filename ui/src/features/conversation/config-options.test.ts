@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest"
 import { configRole, dangerousMode, parseConfigOptions, resolveConfigOptions } from "./config-options"
 

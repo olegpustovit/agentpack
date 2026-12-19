@@ -45,7 +45,6 @@ describe("classifyOutput", () => {
 describe("ToolOutput", () => {
   it("highlights code and previews long output", () => {
     const long = Array.from({ length: PREVIEW_LINES + 5 }, (_, i) => `${String(i + 1).padStart(6)}→const v${i} = ${i}`).join("\n")
-    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
     const container = document.createElement("div")
     const root = createRoot(container)
     act(() => root.render(createElement(ToolOutput, { text: long, path: "x.ts" })))

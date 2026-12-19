@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, test } from "vitest"
 import { readConnections } from "./connections-model"
 import { AGENTS_MODULE, changesAgent, readSharedSignIns, refusedForAgents, secretReach, signInStatus, vaultBadge } from "./vault-model"
