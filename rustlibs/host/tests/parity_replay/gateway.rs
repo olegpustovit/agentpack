@@ -302,6 +302,9 @@ fn peer_http<'a>(
 }
 
 #[cfg(unix)]
+const PEER_REQUEST_BUDGET: Duration = Duration::from_millis(1500);
+
+#[cfg(unix)]
 impl PeerRequest<'_> {
     fn request(&self, address: std::net::SocketAddr) -> super::http::HttpReply {
         let client = ureq::Agent::new_with_config(
@@ -309,7 +312,7 @@ impl PeerRequest<'_> {
                 .proxy(None)
                 .http_status_as_error(false)
                 .max_redirects(0)
-                .timeout_global(Some(Duration::from_millis(1500)))
+                .timeout_global(Some(PEER_REQUEST_BUDGET))
                 .build(),
         );
         let origin = format!("http://{address}");

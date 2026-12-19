@@ -135,14 +135,16 @@ pub(crate) fn print_status(
     let lib = libraries::load_pinned("db")?;
     let mut db = crate::state::bootstrap::open(home, &lib)?;
     let node = mesh::node_id(&mut db).map_err(|err| err.1)?;
-    let key = checkout::key(&workspace, &node).unwrap_or_default();
-    let pack = if action.is_empty() {
-        promote::origin(&mut db, home, &workspace, &node, &key).map_err(|err| err.1)?;
-        status(&mut db, home, &key, &workspace)
+    let (key, pack) = if action.is_empty() {
+        let key = promote::resolve(&mut db, home, &workspace, &node, None).map_err(|err| err.1)?;
+        let pack = status(&mut db, home, &key, &workspace).map_err(|err| err.1)?;
+        (key, pack)
     } else {
-        moves::apply(&mut db, home, &workspace, &node, &key, action, "")
-    }
-    .map_err(|err| err.1)?;
+        let key = checkout::key(&workspace, &node).unwrap_or_default();
+        let pack = moves::apply(&mut db, home, &workspace, &node, &key, action, "")
+            .map_err(|err| err.1)?;
+        (key, pack)
+    };
     if !quiet {
         println!(
             "Key: {key}\nLocation: {} ({})\nDefinition root: {}\nCheckouts:",
@@ -177,14 +179,18 @@ pub(super) fn checkouts(
     .map_err(|_| UNAVAILABLE)?;
     let mut result = Vec::new();
     let mut seen = BTreeSet::new();
-    for folder in recent {
+    let mut probed = BTreeSet::new();
+    for folder in &recent {
+        if !probed.insert(folder) {
+            continue;
+        }
         if folder != workspace
-            && (protected::background_read_blocked(&folder)
-                || checkout::key(&folder, node).as_deref() != Some(key))
+            && (protected::background_read_blocked(folder)
+                || checkout::key(folder, node).as_deref() != Some(key))
         {
             continue;
         }
-        let root = checkout::definition(&folder).0.unwrap_or(&folder);
+        let root = checkout::definition(folder).0.unwrap_or(folder);
         if !seen.insert(root.to_owned()) {
             continue;
         }

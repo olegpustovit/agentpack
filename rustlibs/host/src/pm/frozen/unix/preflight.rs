@@ -77,7 +77,7 @@ fn plan(
     }
     let mut mcp = BTreeMap::new();
     let mut language_servers = super::lsp::LanguageServers::default();
-    let mut agy = None;
+    let mut harnesses = crate::launch::staging::HarnessLibraries::default();
     for (package, flags) in packages {
         if !cache_ready {
             let name = if package.kind == "skill" { skill_folder(package)? } else { package.name.clone() };
@@ -224,7 +224,7 @@ fn plan(
                         add_artifact(&mut plan, record, "", &[], omission);
                         continue;
                     }
-                    let rule = project_rule(path, stem, text, target, &mut skill_names, None, &mut agy)?;
+                    let rule = project_rule(path, stem, text, target, &mut skill_names, None, &mut harnesses)?;
                     let converted = rule.path.starts_with("skills");
                     if converted {
                         record["kind"] = "skill".into();

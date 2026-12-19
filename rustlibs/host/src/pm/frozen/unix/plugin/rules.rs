@@ -1,5 +1,5 @@
-use super::super::{io_error, required_document, unsupported, write_rendered, Error, Handle};
-use crate::launch::staging::rule::{markdown_stem, Rule};
+use super::super::{io_error, required_document, unsupported, write_rendered, Error};
+use crate::launch::staging::{HarnessLibraries, rule::{markdown_stem, Rule}};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeSet,
@@ -61,8 +61,9 @@ impl Guidance {
         &self,
         stage: &Path,
         published: &Path,
+        harnesses: &mut HarnessLibraries,
     ) -> Result<(), Error> {
-        use super::super::{document, libraries, rejected};
+        use super::super::{document, rejected};
         if self.sections.is_empty() {
             return Ok(());
         }
@@ -71,8 +72,7 @@ impl Guidance {
         let executable = std::env::current_exe()
             .and_then(fs::canonicalize)
             .map_err(|error| io_error(published, error))?;
-        let mut library = libraries::load_pinned("harness_claude")?.allocate()?;
-        let (status, [data]) = library.invoke(
+        let (status, [data]) = harnesses.load("claude")?.invoke(
             15,
             &[
                 executable.as_os_str().as_encoded_bytes(),
@@ -127,7 +127,7 @@ pub(in crate::pm::frozen::unix) fn project_rule(
     target: &str,
     names: &mut BTreeSet<String>,
     guidance: Option<&mut Guidance>,
-    agy: &mut Option<Handle>,
+    harnesses: &mut HarnessLibraries,
 ) -> Result<Projection, Error> {
     let rule = Rule::parse(text, stem);
     if let Some(guidance) = guidance {
@@ -140,10 +140,7 @@ pub(in crate::pm::frozen::unix) fn project_rule(
             source.iter().skip(1).collect()
         };
         let (path, rendered) = if target == "agy" {
-            if agy.is_none() {
-                *agy = Some(crate::libraries::load_pinned("harness_agy")?.allocate()?);
-            }
-            let rendered = crate::launch::agy::render_rule(agy.as_mut().unwrap(), &rule)?;
+            let rendered = crate::launch::agy::render_rule(harnesses.load("agy")?, &rule)?;
             let path = if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("mdc")) {
                 path.with_extension("md")
             } else {
@@ -184,7 +181,7 @@ pub(super) fn stage(
     raw: bool,
     names: &mut BTreeSet<String>,
     guidance: Option<&mut Guidance>,
-    agy: &mut Option<Handle>,
+    harnesses: &mut HarnessLibraries,
 ) -> Result<(), Error> {
     let filename = source.file_name().unwrap().to_str().unwrap();
     let original = snapshot.join(source);
@@ -192,7 +189,7 @@ pub(super) fn stage(
         let data = required_document(&original)?;
         let text = std::str::from_utf8(&data)
             .map_err(|_| unsupported(format!("rule encoding in {}", source.display())))?;
-        let rule = project_rule(source, stem, text, target, names, guidance, agy)?;
+        let rule = project_rule(source, stem, text, target, names, guidance, harnesses)?;
         super::warn_skill_rename(module, target, "rule", stem, &rule.path);
         Some(rule)
     } else {

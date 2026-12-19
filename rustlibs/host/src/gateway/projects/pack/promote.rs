@@ -5,12 +5,32 @@ use super::{
 use crate::gateway::projects::library::capture;
 use std::collections::BTreeMap;
 
+pub(super) fn resolve(
+    db: &mut Handle,
+    home: &Path,
+    workspace: &Path,
+    node: &str,
+    expected: Option<&str>,
+) -> Result<String, Failure> {
+    let raw = checkout::raw_origin(workspace);
+    let key = raw.as_ref()
+        .map(|raw| checkout::canonical_origin(home, raw.clone()))
+        .or_else(|| checkout::local_key(workspace, node));
+    if expected.is_some() && key.as_deref() != expected {
+        return Err(CHANGED);
+    }
+    let key = key.unwrap_or_default();
+    origin(db, home, workspace, node, &key, || raw)?;
+    Ok(key)
+}
+
 pub(in crate::gateway::projects) fn origin(
     db: &mut Handle,
     home: &Path,
     workspace: &Path,
     node: &str,
     key: &str,
+    raw_origin: impl FnOnce() -> Option<String>,
 ) -> Result<(), Failure> {
     if key.is_empty() || key.starts_with("local:") || key.starts_with("dir:") {
         return Ok(());
@@ -20,7 +40,7 @@ pub(in crate::gateway::projects) fn origin(
     };
     let local = format!("local:{node}:{}", common.display());
     promote(db, home, workspace, node, &local, key)?;
-    if let Some(raw) = checkout::raw_origin(workspace).filter(|origin| origin != key) {
+    if let Some(raw) = raw_origin().filter(|origin| origin != key) {
         promote(db, home, workspace, node, &raw, key)?;
     }
     Ok(())

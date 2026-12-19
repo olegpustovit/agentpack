@@ -114,7 +114,7 @@ impl Record {
 
     fn check_checkout(&self) -> Result<(), Failure> {
         if folder_key(&self.directory.checkout)? != self.directory.identity
-            || checkout::git(&self.directory.checkout, &["rev-parse", "--verify", "HEAD"])
+            || git::head(&self.directory.checkout)
                 .is_none_or(|head| head.trim() != self.head)
         {
             return Err(STALE);
@@ -342,21 +342,29 @@ pub(super) fn apply(
         return Err(failure);
     }
     let projection = files.projection();
-    let candidate = frozen::prepare_publication(
-        pm,
-        &root,
-        &directory,
-        DefinitionBytes {
-            manifest: &proposed[0],
-            lock: &proposed[1],
-        },
-        &borrowed.modes,
-        &projection,
-    )
-    .map_err(|_| BLOCKED);
-    let candidate = candidate.and_then(|candidate| {
-        borrowed.projection(&candidate, &proposed[0])?;
-        Ok(candidate)
+    // The staging code reads the prepared files. The journal requires them to be durable.
+    let candidate = std::thread::scope(|scope| {
+        let synced = std::thread::Builder::new()
+            .spawn_scoped(scope, || files.flush_backup())
+            .map_err(|_| STALE)?;
+        let candidate = frozen::prepare_publication(
+            pm,
+            &root,
+            &directory,
+            DefinitionBytes {
+                manifest: &proposed[0],
+                lock: &proposed[1],
+            },
+            &borrowed.modes,
+            &projection,
+        )
+        .map_err(|_| BLOCKED)
+        .and_then(|candidate| {
+            borrowed.projection(&candidate, &proposed[0])?;
+            Ok(candidate)
+        });
+        let synced = synced.join().map_err(|_| STALE)?;
+        candidate.and_then(|candidate| synced.map(|()| candidate))
     });
     let candidate = match candidate {
         Ok(candidate) => candidate,

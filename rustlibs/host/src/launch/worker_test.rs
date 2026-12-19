@@ -444,7 +444,11 @@ fn verify_future_authored(
         Some(candidate.clone()),
     )]);
     let result = prepare_publication(pm, checkout, checkout, proposal(), modes, &invalid);
-    assert!(matches!(result, Err(error) if error.contains("invalid authored skill edit path")));
+    assert!(
+        matches!(&result, Err(error) if error.contains("invalid authored artifact edit path")),
+        "unexpected prepare result: {:?}",
+        result.err()
+    );
     let edits = BTreeMap::from([
         (removed, None),
         (added, Some(candidate.clone())),
@@ -507,7 +511,7 @@ fn verify_future_authored(
         )
         .unwrap_err();
     assert!(
-        failure.contains("applied authored skills differ"),
+        failure.contains("applied authored artifacts differ"),
         "{failure}"
     );
     assert!(rolled_back.get());

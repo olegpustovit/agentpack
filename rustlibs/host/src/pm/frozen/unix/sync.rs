@@ -5,11 +5,11 @@ use super::{
 };
 use crate::cli::definition::{github, package::{Staging, staged_drift}};
 use crate::{
-    launch::staging::{ModeStage, StagedHarnesses},
+    launch::staging::{HarnessLibraries, ModeStage, StagedHarnesses},
     libraries::Handle,
     pm::frozen::{Output, SyncOptions},
 };
-use ap_abi::{ERR_OK, OP_PM_CACHE_VERIFY};
+use ap_abi::{ERR_OK, OP_PM_DIGEST};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, fs, io, path::{Path, PathBuf}};
 
@@ -19,7 +19,7 @@ pub(in crate::pm::frozen) fn synchronize(
     workspace: &Path,
     mode: &str,
     options: SyncOptions,
-) -> Result<(usize, usize), Error> {
+) -> Result<(usize, usize, usize), Error> {
     let component = crate::cli::definition::mode_component(mode);
     let builder = Builder::open_launch(definition, &component)?;
     let manifest_path = definition.join("agentpack.toml");
@@ -44,6 +44,7 @@ pub(in crate::pm::frozen) fn synchronize(
         crate::cli::definition::package::check_unverified(&lock, definition)?;
     }
     staging_profile(workspace, manifest.as_ref(), &lock, mode, true, options.allow_unverified)?;
+    let mut client = github::Client::new(&builder.home);
     if !options.frozen
         && manifest
             .as_ref()
@@ -57,6 +58,7 @@ pub(in crate::pm::frozen) fn synchronize(
             manifest_bytes.as_deref().unwrap(),
             options.refresh,
             options.repair,
+            &mut client,
         )?;
         let written = required_document(&lock_path)?;
         lock = read_lock(pm, Some(&written))?;
@@ -93,7 +95,11 @@ pub(in crate::pm::frozen) fn synchronize(
         staging_profile(workspace, manifest.as_ref(), &lock, mode, true, options.allow_unverified)?;
         None
     };
-    restore_packages(pm, &builder.home, &lock.packages, options.repair && !options.frozen)?;
+    restore_packages(pm, &builder.home, &lock.packages, options.repair && !options.frozen, &mut client)?;
+    let mut report = || -> Result<_, Error> {
+        let entries = if options.count_cache_entries { client.entry_count()? } else { 0 };
+        Ok((skills, plugins, entries))
+    };
     // Pin the bytes for this publication without recording hashes in the user's lock.
     let staged_lock = if let Some(lock) = unverified.as_mut() {
         for package in lock.packages.iter_mut().filter(|package| package.content_hash.is_empty()) {
@@ -140,7 +146,7 @@ pub(in crate::pm::frozen) fn synchronize(
                     && recorded == synced_record(&context, &materialization(&current.generation)?, options.strict_external)?
                 {
                     builder.tidy("sync", std::time::Duration::from_millis(200), false);
-                    return Ok((skills, plugins));
+                    return report();
                 }
                 return Err(rejected("project definition or cache changed during staging verification"));
             }
@@ -216,7 +222,7 @@ pub(in crate::pm::frozen) fn synchronize(
     #[cfg(unix)]
     super::leftovers::mark(definition, &builder, "sync");
     builder.tidy("sync", std::time::Duration::from_millis(200), true);
-    Ok((skills, plugins))
+    report()
 }
 
 fn synced_record(stage: &ModeStage<'_>, digest: &str, strict_external: bool) -> Result<String, Error> {
@@ -306,6 +312,7 @@ pub(super) fn stage_mode(
         tempfile::tempdir_in(stage.root).map_err(|error| super::io_error(stage.root, error))?;
     let overlay = scratch.path().join("skills-overlay");
     let mut servers = std::collections::BTreeMap::new();
+    let mut libraries = HarnessLibraries::default();
     render_packages(
         stage.definition,
         authored_workspace,
@@ -317,6 +324,7 @@ pub(super) fn stage_mode(
         Some(lock),
         Some(&mut servers),
         Some((&authored, ejected_files)),
+        &mut libraries,
         || Ok(()),
     )?;
     let project = manifest
@@ -345,13 +353,12 @@ pub(super) fn stage_mode(
     }
     if let Some(seed) = authored.codex_input("hooks.json", &selected, ejected_files)? {
         let path = overlay.join(crate::launch::staging::MODE_HOOKS).join("codex/hooks.json");
-        let mut library = crate::libraries::load_pinned("harness_codex")?.allocate()?;
-        crate::launch::codex::merge_seeded_hooks(&mut library, &path, &seed, path.is_file())?;
+        crate::launch::codex::merge_seeded_hooks(libraries.load("codex")?, &path, &seed, path.is_file())?;
     }
     let skills = super::list_files(pm, &overlay)?.into_iter()
         .filter(|path| path.starts_with("skills") && path.components().count() == 3 && path.ends_with("SKILL.md"))
         .collect::<Vec<_>>();
-    let harnesses = stage.write(pm, &overlay, mcp.as_ref(), &skills, codex, |root, companions| {
+    let harnesses = stage.write(pm, &overlay, mcp.as_ref(), &skills, codex, &mut libraries, |root, companions| {
         super::claude::write_companions(root, Some(companions)).map_err(super::super::launch_error)
     })?;
     trees.write(None)?;
@@ -398,28 +405,34 @@ pub(crate) fn restore_locked_cache(
     let mut restore = || -> Result<(), Error> {
         let lock = read_lock(pm, Some(lock_bytes))?;
         check_pins(pm, &lock.packages)?;
-        restore_packages(pm, home, &lock.packages, repair)
+        restore_packages(pm, home, &lock.packages, repair, &mut github::Client::new(home))
     };
     restore().map_err(super::super::launch_error)
 }
 
-pub(super) fn restore_packages(pm: &mut Handle, home: &Path, packages: &[super::Package], repair: bool) -> Result<(), Error> {
+pub(super) fn restore_packages(
+    pm: &mut Handle,
+    home: &Path,
+    packages: &[super::Package],
+    repair: bool,
+    client: &mut github::Client<'_>,
+) -> Result<(), Error> {
     if packages.is_empty() { return Ok(()); }
     let cache = home.join("cache");
     fsops::create_private_dir(&cache, true).map_err(|error| super::io_error(&cache, error))?;
     super::generation::private_dir(&cache, fsops::owner())?;
     for package in packages.iter().filter(|package| !package.cache_key.is_empty()) {
-        restore_package(pm, home, &cache, package, repair)?;
+        restore_package(pm, &cache, package, repair, client)?;
     }
     Ok(())
 }
 
 fn restore_package(
     pm: &mut Handle,
-    home: &Path,
     cache: &Path,
     package: &super::Package,
     repair: bool,
+    client: &mut github::Client<'_>,
 ) -> Result<(), Error> {
     super::validate_cache_key(package)?;
     let slot = cache.join(&package.cache_key);
@@ -436,26 +449,23 @@ fn restore_package(
                 if !repair || package.content_hash.is_empty() {
                     return Ok(());
                 }
-                let (status, []) = pm.invoke::<0>(
-                    OP_PM_CACHE_VERIFY,
-                    &[
-                        slot.as_os_str().as_encoded_bytes(),
-                        package.content_hash.as_bytes(),
-                    ],
-                    0,
+                let (status, [digest]) = pm.invoke(
+                    OP_PM_DIGEST,
+                    &[slot.as_os_str().as_encoded_bytes()],
+                    crate::pm::DIGEST_LENGTH,
                 )?;
-                match status {
-                    ERR_OK => return Ok(()),
-                    crate::pm::ERR_CACHE_MISMATCH => {
-                        previous = Some(super::digest(pm, slot.as_os_str().as_encoded_bytes())?)
-                    }
-                    _ => {
-                        return Err(rejected(format!(
-                            "cannot verify cached {} (PM status {status})",
-                            package.module
-                        )))
-                    }
+                if status != ERR_OK {
+                    return Err(rejected(format!(
+                        "cannot verify cached {} (PM status {status})",
+                        package.module
+                    )));
                 }
+                if digest == package.content_hash.as_bytes() {
+                    return Ok(());
+                }
+                previous = Some(String::from_utf8(digest).ok()
+                    .filter(|value| crate::pm::valid_digest(value))
+                    .ok_or_else(|| rejected("native PM returned an invalid digest"))?);
             }
             true
         }
@@ -497,11 +507,11 @@ fn restore_package(
             }
         }
         if let Some(previous) = previous {
-            return github::record_repair(home, package, &previous).map_err(Into::into);
+            return client.record_repair(package, &previous).map_err(Into::into);
         }
     } else {
-        github::restore_pinned(pm, home, package, replace)?;
+        client.restore_pinned(pm, package, replace)?;
     }
-    github::record_restored(home, package)?;
+    client.record_restored(package)?;
     Ok(())
 }
