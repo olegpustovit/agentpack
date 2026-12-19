@@ -11,7 +11,9 @@ in 45 packages; `rustlibs/host/src` holds 16.3K lines, plus the vendored `tiny_h
 
 ## Keeping it honest
 
-The tables below are generated. Do not edit their first column by hand.
+The cutover branch keeps the reviewed Go reference inventory in `testdata/parity/inventory.json`. Run `scripts/host-parity.py --cutover` to verify every row and recorded replay without a Go binary. The source commands below describe regeneration on the pre-cutover branch.
+
+The tables below are generated. Keep their first column in sync with the reference inventory.
 
 ```sh
 (cd rustlibs && AGENTPACK_UPDATE_HOST_INVENTORY=1 cargo t -p ap-host route_table_covers_mux)
@@ -56,13 +58,13 @@ row; WP15 decides which of them ship.
 <!-- inventory:summary -->
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| commands | 209 | 205 | 1 | 0 | 3 |
+| commands | 209 | 206 | 0 | 0 | 3 |
 | routes | 238 | 237 | 0 | 0 | 1 |
 | side-routes | 47 | 47 | 0 | 0 | 0 |
 | tasks | 63 | 63 | 0 | 0 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
 | harness | 83 | 83 | 0 | 0 | 0 |
-| packages | 45 | 38 | 3 | 0 | 4 |
+| packages | 45 | 41 | 0 | 0 | 4 |
 <!-- /inventory:summary -->
 
 ## Work packages
@@ -286,6 +288,10 @@ use a verified snapshot for handlers and support files and keep their order afte
 The full-mode fixture executes both layers, checks that authored helpers outside the hook directory
 retain their execute bits, and excludes generated Antigravity overlay files from the support tree.
 It also compares each harness’s generated hook configuration.
+Hook support snapshots copy selected regular files with their execute bits. The Claude launch
+comparison and Rust replay execute a staged hook that checks the selected manifest and script
+and verifies that an in-package link was left out. Full-mode sync also excludes a manifest
+disabled by the mode. Preflight omits the link from its planned support files.
 Preflight exposes hook origin, event, handler type, support file digests and rendered spec and
 config digests from the same package and workspace inputs. The fixture compares targeted and
 full-mode output plans, covers a mode that excludes authored hooks, and checks the Claude settings
@@ -744,7 +750,7 @@ archives and starts the universal bundled host in a temporary home.
 | `ap --yolo` | done | `rustlibs/host/src/cli/parse.rs#fn launcher_options_keep_harness_arguments` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/src/cli/parse.rs#fn launcher_options_keep_harness_arguments` | WP03 |
 | `ap add` | done | `rustlibs/host/src/cli/definition/package.rs#fn run` | `integration/rust_host_cli_test.go#definition_bytes`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
 | `ap add --plugin` | done | `rustlibs/host/src/cli/definition/github.rs#fn catalog_plugin` | `integration/rust_host_marketplace_test.go#named_plugin_and_shared_refs`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
-| `ap agent` | partial | `rustlibs/host/src/launch/cursor.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs` | WP04 |
+| `ap agent` | done | `rustlibs/host/src/launch/cursor.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_cursor_named`; `integration/rust_host_launch_windows_test.go#TestRustLaunchGoParity` | — |
 | `ap agy` | done | `rustlibs/host/src/launch/agy.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_agy_unowned_overlay`; `rustlibs/host/tests/parity_replay/integration_launch.rs` | WP04 |
 | `ap ap` | done | `rustlibs/host/src/cli/mod.rs#fn dispatch` | `integration/rust_host_cli_test.go#front_end`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
 | `ap claude` | done | `rustlibs/host/src/launch/claude.rs`; `rustlibs/host/src/pm/frozen/unix/launch.rs#fn claude_bundle_only` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `integration/rust_host_launch_unix_test.go#claude_extra_bundle`; `rustlibs/host/tests/parity_replay/integration_launch.rs` | WP04 |
@@ -1481,7 +1487,7 @@ archives and starts the universal bundled host in a temporary home.
 | `internal/gateway/mesh` | done | `rustlibs/host/src/gateway/mesh/` | `internal/gateway/rust_mesh_test.go#TestRustMeshGoParity`; `rustlibs/host/tests/parity_replay/gateway_mesh_cases.rs#fn recorded_gateway_mesh` | — |
 | `internal/gateway/projectartifacts` | done | `rustlibs/host/src/gateway/projects/artifacts/moves.rs`; `rustlibs/host/src/gateway/projects/library/merge.rs`; `rustlibs/host/src/gateway/projects/apps.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity`; `integration/rust_host_projects_test.go#TestRustLibraryGoParity`; `internal/gateway/rust_library_parity_test.go#TestRustLibrarySavedPackageGoParity`; `rustlibs/host/tests/parity_replay/integration_projects.rs#recorded_integration_project_app_configuration` | WP12 |
 | `internal/github` | done | `rustlibs/host/src/cli/definition/github.rs` | `integration/rust_host_marketplace_test.go#git_archive_fallback`; `integration/rust_host_marketplace_test.go#archive_retries`; `integration/rust_host_marketplace_test.go#archive_authentication` | WP03 |
-| `internal/harness` | partial | `rustlibs/host/src/launch/registry.rs`; `rustlibs/host/src/launch/mod.rs` | `integration/rust_host_mode_hooks_unix_test.go#testRustFullModeHooksGoParity`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity` | WP04 |
+| `internal/harness` | done | `rustlibs/host/src/launch/registry.rs`; `rustlibs/host/src/launch/mod.rs` | `integration/rust_host_cli_test.go#harness_registry`; `rustlibs/host/tests/parity_replay/integration_cli.rs#recorded_cli_harness_registry`; `integration/rust_host_mode_hooks_unix_test.go#testRustFullModeHooksGoParity`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity`; `rustlibs/host/tests/parity_replay/integration_staging.rs#recorded_integration_worker_selected_environment_cursor` | — |
 | `internal/harness/agy` | done | `rustlibs/harness_agy/src/lib.rs` | `internal/harness/agy/native_test.go#TestNativePlansMatchGo`; `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_agy_unowned_overlay` | WP04 |
 | `internal/harness/claude` | done | `rustlibs/harness_claude/src/lib.rs`; `rustlibs/host/src/launch/claude.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `integration/rust_host_launch_unix_test.go#TestRustMCPStagingGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_claude`; `rustlibs/harness_claude/src/lib.rs#warm_calls_do_not_allocate` | — |
 | `internal/harness/codex` | done | `rustlibs/harness_codex/src/lib.rs` | `rustlibs/harness_codex/src/lib.rs#[test]` | WP04 |
@@ -1490,7 +1496,7 @@ archives and starts the universal bundled host in a temporary home.
 | `internal/harness/omp` | done | `rustlibs/harness_omp/src/lib.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_omp`; `rustlibs/harness_omp/src/lib.rs#[test]` | — |
 | `internal/harness/opencode` | done | `rustlibs/harness_opencode/src/lib.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_opencode`; `rustlibs/harness_opencode/src/lib.rs#[test]` | — |
 | `internal/harness/registry` | done | `rustlibs/host/src/launch/registry.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#impl HarnessKind` | `integration/rust_host_mode_hooks_unix_test.go#testRustFullModeHooksGoParity`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity` | WP04 |
-| `internal/hooks` | partial | `rustlibs/host/src/launch/hook.rs`; `rustlibs/host/src/pm/frozen/unix/hooks.rs#fn add_origin` | `integration/rust_host_hook_test.go#TestRustHookExecGoParity`; `integration/rust_host_cli_test.go#projected_hooks`; `integration/rust_host_mcp_test.go#TestRustMCPWorkerExecGoParity`; `rustlibs/host/tests/parity_replay/integration_mcp_worker.rs#recorded_integration_mcp_worker_exec` | WP04 |
+| `internal/hooks` | done | `rustlibs/host/src/launch/hook.rs`; `rustlibs/host/src/pm/frozen/unix/hooks.rs#fn add_origin` | `integration/rust_host_hook_test.go#TestRustHookExecGoParity`; `integration/rust_host_launch_unix_test.go#claude_hooks`; `integration/rust_host_cli_test.go#projected_hooks`; `integration/rust_host_mcp_test.go#TestRustMCPWorkerExecGoParity`; `rustlibs/host/tests/parity_replay/worker.rs#recorded_hook_exec`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_claude_hooks_execute`; `rustlibs/host/tests/parity_replay/integration_mcp_worker.rs#recorded_integration_mcp_worker_exec` | WP04 |
 | `internal/lockfile` | done | `rustlibs/host/src/cli/definition/lock.rs` | `integration/rust_host_cli_test.go#lockfile_compatibility`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
 | `internal/manifest` | done | `rustlibs/host/src/cli/definition/document.rs` | `integration/rust_host_cli_test.go#manifest_compatibility`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
 | `internal/mcp` | done | `rustlibs/host/src/cli/definition/mcp.rs` | `integration/rust_host_cli_test.go#mcp_file_warnings`; `integration/rust_host_cli_test.go#_mcp_mode_gate`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
@@ -1507,6 +1513,6 @@ archives and starts the universal bundled host in a temporary home.
 | `internal/staging` | done | `rustlibs/pm/src/staging.rs`; `rustlibs/host/src/pm/frozen/unix.rs`; `rustlibs/host/src/pm/frozen/unix/leftovers.rs#fn sweep_parent` | `integration/rust_host_frozen_sync_unix_test.go#TestRustFrozenSyncGoParity`; `integration/rust_stage_inventory_unix_test.go#TestRustStageInventoryGoParity`; `integration/rust_host_frozen_sync_unix_test.go#TestRustStagingOrphansGoParity`; `rustlibs/host/tests/parity_replay/integration_frozen_sync.rs#recorded_integration_staging_orphans` | WP04 |
 | `internal/state` | done | `rustlibs/host/src/gateway/replication/migrations.rs#fn upgrade`; `rustlibs/host/src/gateway/replication/apply.rs`; `rustlibs/host/src/state.rs`; `rustlibs/host/src/state/bootstrap.rs` | `integration/rust_host_replication_test.go#TestRustStateUpgradeGoParity`; `integration/rust_host_bootstrap_test.go#TestRustFreshBootstrapGoParity`; `integration/rust_host_state_test.go#TestRustStateInspectionGoParity` | WP10 |
 | `internal/state/statetest` | drop | `rustlibs/host/tests/parity_replay.rs` | `integration/rust_host_state_test.go#TestRustStateCutoverStatusGoParity` | WP15 |
-| `internal/sync` | partial | `rustlibs/host/src/pm/frozen/unix.rs` | `integration/rust_host_frozen_sync_unix_test.go#TestRustFrozenSyncGoParity`; `rustlibs/host/tests/parity_replay/integration_frozen_sync.rs` | WP04 |
+| `internal/sync` | done | `rustlibs/host/src/cli/definition/package.rs#fn sync`; `rustlibs/host/src/pm/frozen/unix/sync.rs#fn synchronize` | `integration/rust_host_frozen_sync_unix_test.go#TestRustFrozenSyncGoParity`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_frozen_sync.rs`; `rustlibs/host/tests/parity_replay/integration_cli.rs#recorded_integration_cli_definition_bytes`; `rustlibs/host/tests/parity_replay/integration_cli_frozen.rs#recorded_cli_frozen_verify_refresh`; `rustlibs/host/tests/parity_replay/integration_windows_launch.rs#recorded_integration_windows_frozen_sync` | WP04 |
 | `internal/vaultfence` | done | `rustlibs/host/src/gateway/credentials/vault_fence.rs#Authority` | `rustlibs/host/src/gateway/credentials/tests.rs`; `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/tests/parity_replay/integration_credentials.rs` | WP11 |
 <!-- /inventory:packages -->

@@ -1,5 +1,5 @@
 {
-  "reference": "b7aa2c51d12fabb0dd722d960eece2f1aa71b469",
+  "reference": "cd114a0be37778d744b1adfab4e4605f539268ec",
   "sources": {
     "commands": [
       "ap",
@@ -897,6 +897,7 @@
     "`integration/rust_host_cli_test.go#external_environments`",
     "`integration/rust_host_cli_test.go#front_end`",
     "`integration/rust_host_cli_test.go#full_frozen_staging`",
+    "`integration/rust_host_cli_test.go#harness_registry`",
     "`integration/rust_host_cli_test.go#lockfile_compatibility`",
     "`integration/rust_host_cli_test.go#manifest_compatibility`",
     "`integration/rust_host_cli_test.go#mcp_file_warnings`",
@@ -965,6 +966,7 @@
     "`integration/rust_host_launch_unix_test.go#omp_hooks`",
     "`integration/rust_host_launch_unix_test.go#opencode_hooks`",
     "`integration/rust_host_launch_unix_test.go#strict_contract`",
+    "`integration/rust_host_launch_windows_test.go#TestRustLaunchGoParity`",
     "`integration/rust_host_lib_test.go#TestRustLibraryUpgradeGoParity`",
     "`integration/rust_host_library_bootstrap_test.go#TestRustLibraryBootstrapGoParity`",
     "`integration/rust_host_library_restore_test.go#TestRustLibraryRestoreGoParity`",

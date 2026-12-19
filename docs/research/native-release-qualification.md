@@ -632,14 +632,12 @@ check passed. The fixture uses synthetic sign-ins and an empty archive.
 
 ## Staged cutover gate
 
-The release gate includes dev2 checkpoint `b7aa2c51`. The frozen inventory validates
+The release gate includes dev2 checkpoint `cd114a0b`. The frozen inventory validates
 738 entries and has replay registrations and recordings for all 121 Go scenarios.
-Windows frozen staging and launcher dispatch clear the gate. Both Windows parity
-dispatches run committed recordings with Go absent from PATH.
+All parity rows and the Windows frozen-staging requirement clear the product gate.
+Both Windows parity dispatches run committed recordings with Go absent from PATH.
 
-The product-tag release gate reports four partial WP04 rows:
-
-- Command `ap agent`
-- Package `internal/harness`
-- Package `internal/hooks`
-- Package `internal/sync`
+An owner can dispatch `host-snapshot` with `build_snapshot_libraries=true` to
+qualify a host and independent libraries from the same commit. The Linux ARM64
+lane also measures the three setup budgets against these candidate libraries.
+Product release builds select their independently published library pins.

@@ -72,11 +72,11 @@ export const machineInfo = {
 
 // Legacy mockAPI shape: routes the API, records every request, and returns the record.
 // `fleet` switches the list endpoints to the audit fixture; `node` selects the machine in each reply.
-export async function mockAPI(page: Page, { authenticated = true, unclaimed = false, fleet = false }: { authenticated?: boolean; unclaimed?: boolean; fleet?: boolean } = {}) {
+export async function mockAPI(page: Page, { authenticated = true, unclaimed = false, fleet = false, passthrough = [] }: { authenticated?: boolean; unclaimed?: boolean; fleet?: boolean; passthrough?: string[] } = {}) {
   const requests: { method: string; path: string; query: URLSearchParams; body: unknown }[] = []
   let loggedIn = authenticated
   let claimNeeded = unclaimed
-  await page.route("**/api/**", async (route) => {
+  await page.route((url) => url.pathname.startsWith("/api/") && !passthrough.includes(url.pathname), async (route) => {
     const req = route.request()
     const url = new URL(req.url())
     const body = req.method() === "GET" ? undefined : req.postDataJSON()
