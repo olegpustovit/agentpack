@@ -271,9 +271,12 @@ pub(in crate::gateway) fn refresh_origins(g: &mut Gateway, stop: Arc<std::sync::
     };
     if let Err((_, reason)) = rekey_cached_origins(g.db, &home) { fail(reason); }
     let report = fail.clone();
+    let interval = std::env::var("AGENTPACK_TEST_ORIGINS_INTERVAL_MS").ok()
+        .and_then(|ms| ms.parse::<u64>().ok()).filter(|&ms| ms > 0)
+        .map(Duration::from_millis).unwrap_or(Duration::from_secs(60));
     if thread::Builder::new().name("project-origins".into()).spawn(move || {
         while !stop.load(Ordering::Acquire) {
-            thread::sleep(Duration::from_secs(60));
+            thread::sleep(interval);
             if stop.load(Ordering::Acquire) { break; }
             let due: Vec<_> = PENDING_ORIGINS.lock().unwrap().iter()
                 .filter(|(_, when)| **when <= Instant::now()).map(|(origin, _)| origin.clone()).collect();

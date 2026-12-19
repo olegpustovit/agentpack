@@ -5,7 +5,7 @@ use std::{
     env,
     ffi::OsString,
     fs::{self, File, OpenOptions},
-    io::{self, BufRead, BufReader, Read},
+    io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Command, ExitCode},
     time::Duration,
@@ -149,7 +149,7 @@ impl OAuth {
 pub(super) fn warn_unsupported(agent: &str, name: &str, settings: &[(bool, &str)]) {
     let missing = settings.iter().filter_map(|(set, field)| set.then_some(*field)).collect::<Vec<_>>();
     if !missing.is_empty() {
-        eprintln!("warning: {}", omission_warning(agent, name, &missing));
+        let _ = writeln!(std::io::stderr().lock(), "warning: {}", omission_warning(agent, name, &missing));
     }
 }
 
@@ -229,7 +229,7 @@ pub(crate) fn run(args: &[OsString]) -> ExitCode {
     let (path, args) = match parse(args) {
         Ok(args) => args,
         Err(error) => {
-            eprintln!("{error}");
+            let _ = writeln!(std::io::stderr().lock(), "{error}");
             return ExitCode::from(2);
         }
     };
@@ -237,7 +237,7 @@ pub(crate) fn run(args: &[OsString]) -> ExitCode {
         Ok(status) => ExitCode::from(status),
         Err(error) => {
             crate::state::obs::command_failure(&["mcp-exec".into()]);
-            eprintln!("{error}");
+            let _ = writeln!(std::io::stderr().lock(), "{error}");
             ExitCode::FAILURE
         }
     }

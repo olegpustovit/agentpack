@@ -25,6 +25,8 @@ Product GitHub releases (tags `v*`), when published, must begin with copyable, v
 
 The pinned DB library bundles SQLite. The Rust host and native libraries build with Cargo. Linux release builds use the glibc 2.17 target through cargo-zigbuild. The release workflow checks WAL and a real state exchange on each target before publishing.
 
+Before a Rust host release, run `python3 -u scripts/soak-rust-host.py --binary /path/to/candidate/ap --go-binary /path/to/go-0.14.37/ap` on the Mac mini. Use a candidate extracted with its published library pins. The script runs fresh and live-Go-worker gateways for 15 minutes each in separate loopback-only homes and checks the first HTTPS requests against a fixture CA. The hosted release runs the short TLS gate against the packaged macOS ARM64 host.
+
 Installer scripts must default to the user-owned `$HOME/.local/bin` directory on every platform. They may create that directory and replace the `agentpack` executable inside it, but must never edit shell startup files, change the current process environment, or persistently modify the user's `PATH`. `AGENTPACK_INSTALL_DIR` is the only supported destination override.
 
 Headless model prompts and exact-response launch checks are optional local checks; account quotas or expired credentials must not block a release. The release workflow is the required validation for the package, installers, snapshot configuration, and published assets, and it is the only GitHub workflow: everything else runs locally (`make ci`, the `.githooks` gates, the `ui/` checks). Docs are not auto-published.

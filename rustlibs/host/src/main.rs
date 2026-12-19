@@ -12,23 +12,29 @@ diagnostics: ap <dylib-directory> | verify-upgrade <home> | serve-ui [loopback-a
 
 #[cfg(any(unix, windows))]
 fn main() -> ExitCode {
+    // ureq and reqwest use the same Rustls provider in every entry point.
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
     cli::run(&std::env::args_os().skip(1).collect::<Vec<_>>())
 }
 
 #[cfg(any(unix, windows))]
 fn legacy(args: &[std::ffi::OsString]) -> ExitCode {
-    use std::path::Path;
+    use std::{
+        io::{self, Write},
+        path::Path,
+    };
 
     let result = match args {
         [command, rest @ ..] if command == "session-worker" || command == "session-signal" => {
             return gateway::worker::run(command, rest)
         }
         [command] if command == "--version" || command == "-v" || command == "-V" => {
-            println!("agentpack {VERSION}");
+            let _ = writeln!(io::stdout().lock(), "agentpack {VERSION}");
             Ok(())
         }
         [command] if command == "--help" || command == "-h" => {
-            println!("{USAGE}");
+            let _ = writeln!(io::stdout().lock(), "{USAGE}");
             Ok(())
         }
         [] => gateway::entrypoint::open(),
@@ -45,7 +51,7 @@ fn legacy(args: &[std::ffi::OsString]) -> ExitCode {
                 Ok(operation) => operation.run(),
                 Err(error) => {
                     state::obs::command_failure(args);
-                    eprintln!("ap-host: {error}");
+                    let _ = writeln!(io::stderr().lock(), "ap-host: {error}");
                     return ExitCode::from(2);
                 }
             }
@@ -74,25 +80,25 @@ fn legacy(args: &[std::ffi::OsString]) -> ExitCode {
         },
         [command, action] if command == "service" && action == "run" => gateway::serve_service(),
         [command, group, flags @ ..] if command == "gateway" && group == "user" && (flags.is_empty() || flags.len() == 1 && (flags[0] == "--help" || flags[0] == "-h")) => {
-            print!("{}", state::accounts::USER_HELP);
+            let _ = write!(io::stdout().lock(), "{}", state::accounts::USER_HELP);
             Ok(())
         }
         [command, action, email] if command == "gateway" && action == "whoami" => account_email(email, state::accounts::Command::Bind),
         [command, action] if command == "gateway" && action == "reset-owner" => state::accounts::run(state::accounts::Command::ResetOwner),
         [command, action, ..] if command == "gateway" && (action == "whoami" || action == "reset-owner") => {
-            eprintln!("unexpected arguments for gateway {}", action.to_string_lossy());
+            let _ = writeln!(io::stderr().lock(), "unexpected arguments for gateway {}", action.to_string_lossy());
             return ExitCode::from(2);
         }
         [command, action, extra @ ..] if command == "gateway" && matches!(action.to_str(), Some("status" | "restart" | "desktop-enable" | "stop-agents")) => {
             let extra = extra.iter().map(|arg| arg.to_string_lossy()).collect::<Vec<_>>();
-            eprintln!("unexpected arguments: {}", extra.join(" "));
+            let _ = writeln!(io::stderr().lock(), "unexpected arguments: {}", extra.join(" "));
             return ExitCode::from(2);
         }
         [command, group, action] if command == "gateway" && group == "user" && action == "list" => state::accounts::run(state::accounts::Command::List),
         [command, group, action, email] if command == "gateway" && group == "user" && action == "add" => account_email(email, state::accounts::Command::Add),
         [command, group, action, email] if command == "gateway" && group == "user" && action == "disable" => account_email(email, state::accounts::Command::Disable),
         [command, group, ..] if command == "gateway" && group == "user" => {
-            eprintln!("unknown gateway user command");
+            let _ = writeln!(io::stderr().lock(), "unknown gateway user command");
             return ExitCode::from(2);
         }
         [command, action, email] if command == "gateway" && action == "passwd" => account_email(email, state::accounts::Command::Password),
@@ -147,7 +153,7 @@ fn legacy(args: &[std::ffi::OsString]) -> ExitCode {
             {
                 state::obs::command_failure(args);
             }
-            eprintln!("ap-host: {error}");
+            let _ = writeln!(io::stderr().lock(), "ap-host: {error}");
             if args
                 .first()
                 .is_some_and(|command| command == "state-cutover-status" || command == "lib")

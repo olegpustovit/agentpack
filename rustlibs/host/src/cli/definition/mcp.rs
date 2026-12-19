@@ -772,8 +772,6 @@ fn npm_registry(server: &Value) -> String {
 }
 
 fn resolve_npm(registry: &str, name: &str, spec: &str) -> Result<(String, String), String> {
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let spec =
         percent_encoding::utf8_percent_encode(spec, percent_encoding::NON_ALPHANUMERIC).to_string();
     let endpoint = format!("{registry}/{}/{}", name.replace('/', "%2F"), spec);
@@ -781,6 +779,7 @@ fn resolve_npm(registry: &str, name: &str, spec: &str) -> Result<(String, String
         ureq::Agent::config_builder()
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(30)))
+            .tls_config(crate::launch::native_tls_config())
             .build(),
     );
     let mut response = agent

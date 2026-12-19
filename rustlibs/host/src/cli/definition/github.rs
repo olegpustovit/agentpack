@@ -1035,20 +1035,9 @@ impl<'a> Client<'a> {
 }
 
 pub(crate) fn https_client(timeout: Duration) -> ureq::Agent {
-    #[allow(deprecated)]
-    let provider = rustls::crypto::ring::default_provider();
-    let roots = rustls_native_certs::load_native_certs()
-        .certs
-        .into_iter()
-        .map(|der| ureq::tls::Certificate::from_der(der.as_ref()).to_owned())
-        .collect::<Vec<_>>();
-    let tls = ureq::tls::TlsConfig::builder()
-        .root_certs(roots.into())
-        .unversioned_rustls_crypto_provider(provider.into())
-        .build();
     ureq::Agent::new_with_config(
         ureq::Agent::config_builder()
-            .tls_config(tls)
+            .tls_config(crate::launch::native_tls_config())
             .max_redirects(0)
             .timeout_global(Some(timeout))
             .http_status_as_error(false)

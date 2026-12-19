@@ -472,10 +472,8 @@ impl Connector<()> for NativeRootsConnector {
     }
 }
 
-fn native_tls_config() -> ureq::tls::TlsConfig {
-    #[allow(deprecated)]
+pub(crate) fn native_tls_config() -> ureq::tls::TlsConfig {
     ureq::tls::TlsConfig::builder()
-        .unversioned_rustls_crypto_provider(rustls::crypto::ring::default_provider().into())
         .root_certs(ureq::tls::RootCerts::from(
             rustls_native_certs::load_native_certs()
                 .certs

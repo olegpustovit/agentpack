@@ -1607,6 +1607,7 @@ fn post_json_refresh(url: &str, body: &Value) -> Result<Value, RefreshOutcome> {
     let agent = ureq::Agent::new_with_config(
         ureq::Agent::config_builder()
             .http_status_as_error(false)
+            .tls_config(crate::launch::native_tls_config())
             .timeout_global(Some(Duration::from_secs(30)))
             .build(),
     );

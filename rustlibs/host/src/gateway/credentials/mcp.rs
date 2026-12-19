@@ -1271,6 +1271,7 @@ pub(crate) fn refresh_one_mcp_credential(
         ureq::Agent::config_builder()
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(30)))
+            .tls_config(crate::launch::native_tls_config())
             .build(),
     );
     let mut ser = url::form_urlencoded::Serializer::new(String::new());

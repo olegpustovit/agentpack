@@ -74,7 +74,7 @@ fn failure(name: &'static str, status: i64, parent: &str) {
     event.status = status;
     event.fail(&format!("{name} failed"));
     if obs::spool::write(&home, event).is_err() {
-        eprintln!("worker diagnostic could not be saved");
+        let _ = writeln!(std::io::stderr().lock(), "worker diagnostic could not be saved");
     }
 }
 
@@ -153,7 +153,7 @@ pub(crate) fn run(command: &OsStr, args: &[std::ffi::OsString]) -> ExitCode {
     if command == "session-signal" {
         let [pid] = args else {
             failure("session-signal", 2, "");
-            eprintln!("session-signal requires a process ID");
+            let _ = writeln!(std::io::stderr().lock(), "session-signal requires a process ID");
             return ExitCode::from(2);
         };
         let Some(pid) = pid
@@ -163,14 +163,14 @@ pub(crate) fn run(command: &OsStr, args: &[std::ffi::OsString]) -> ExitCode {
             .filter(|p| *p > 0)
         else {
             failure("session-signal", 2, "");
-            eprintln!("invalid session process ID");
+            let _ = writeln!(std::io::stderr().lock(), "invalid session process ID");
             return ExitCode::from(2);
         };
         return match os::signal(pid) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 failure("session-signal", 1, "");
-                eprintln!("{e}");
+                let _ = writeln!(std::io::stderr().lock(), "{e}");
                 ExitCode::FAILURE
             }
         };
@@ -190,7 +190,7 @@ pub(crate) fn run(command: &OsStr, args: &[std::ffi::OsString]) -> ExitCode {
     };
     let Some(launch) = launch else {
         failure("session-worker", 2, "");
-        println!("error \"invalid private worker launch specification\"");
+        let _ = writeln!(std::io::stdout().lock(), "error \"invalid private worker launch specification\"");
         return ExitCode::from(2);
     };
     match start(launch, &mut announced) {
@@ -198,9 +198,9 @@ pub(crate) fn run(command: &OsStr, args: &[std::ffi::OsString]) -> ExitCode {
         Err(_) => {
             failure("session-worker", 1, "");
             if !announced {
-                println!("error \"worker startup failed\"");
+                let _ = writeln!(std::io::stdout().lock(), "error \"worker startup failed\"");
             }
-            eprintln!("session worker failed");
+            let _ = writeln!(std::io::stderr().lock(), "session worker failed");
             ExitCode::FAILURE
         }
     }

@@ -187,14 +187,16 @@ pub(super) fn show(command: &Command) {
 }
 
 pub(super) fn error(failure: &Failure) {
+    use std::io::Write;
+    let mut stderr = std::io::stderr().lock();
     let width = width() - 4;
-    eprintln!("          \n   ERROR  \n          ");
+    let _ = writeln!(stderr, "          \n   ERROR  \n          ");
     for line in wrap(&format!("{}.", title_word(&failure.message)), width) {
-        eprintln!("  {line:<width$}");
+        let _ = writeln!(stderr, "  {line:<width$}");
     }
-    eprintln!();
+    let _ = writeln!(stderr);
     if failure.usage {
-        eprintln!("  Try --help for usage.\n");
+        let _ = writeln!(stderr, "  Try --help for usage.\n");
     }
 }
 

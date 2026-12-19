@@ -7,7 +7,6 @@ use gix::protocol::transport::client::blocking_io::http;
 use std::io::Write;
 
 fn transport(token: &str) -> Result<http::Options, String> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let certificates = std::env::var_os("SSL_CERT_FILE")
         .map(std::fs::read)
         .transpose()

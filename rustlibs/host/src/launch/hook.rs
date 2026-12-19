@@ -17,7 +17,7 @@ pub(crate) fn run(args: &[OsString]) -> ExitCode {
     match execute(args) {
         Ok(status) => ExitCode::from(status),
         Err((code, message)) => {
-            eprintln!("{message}");
+            let _ = writeln!(std::io::stderr().lock(), "{message}");
             if code == 1 {
                 record_failure();
             }

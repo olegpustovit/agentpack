@@ -257,6 +257,15 @@ jobs:
           python3 scripts/rust-release.py build --version "$VERSION" --target '${{ matrix.goos }}/${{ matrix.goarch }}' \
             --ui "$inputs/ui" --libraries "$inputs/libraries" --output "$output" "${build[@]}"
           python3 -u scripts/qualify-rust-host.py --candidate "$output" --version "$VERSION" "${qualify[@]}" 2>&1 | tee "$output/qualification.log"
+      - name: Verify release entry points over TLS
+        if: matrix.goos == 'darwin' && matrix.goarch == 'arm64' && (inputs.mode == 'rust-release' || inputs.mode == 'host-snapshot' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
+        env:
+          VERSION: ${{ needs.rust-host-inputs.outputs.version }}
+        run: |
+          scratch=$(mktemp -d /tmp/ap-release-tls.XXXXXX)
+          trap 'rm -rf "$scratch"' EXIT
+          tar -xzf ".release-assets/rust-candidate/agentpack_${VERSION}_darwin_arm64.tar.gz" -C "$scratch"
+          python3 -u scripts/soak-rust-host.py --binary "$scratch/ap" --smoke
       - name: Measure the Linux ARM64 startup budgets
         if: inputs.mode == 'host-snapshot' && inputs.build_snapshot_libraries && matrix.goos == 'linux' && matrix.goarch == 'arm64'
         run: |

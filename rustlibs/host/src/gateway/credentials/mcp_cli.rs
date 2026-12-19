@@ -251,7 +251,7 @@ pub(crate) fn run_mcp_bridge(args: &[OsString]) -> ExitCode {
     match run_mcp_bridge_inner(args) {
         Ok(code) => ExitCode::from(code as u8),
         Err((code, msg)) => {
-            eprintln!("agentpack mcp-bridge: {msg}");
+            let _ = writeln!(std::io::stderr().lock(), "agentpack mcp-bridge: {msg}");
             ExitCode::from(code as u8)
         }
     }

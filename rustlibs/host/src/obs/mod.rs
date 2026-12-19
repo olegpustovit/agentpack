@@ -240,7 +240,8 @@ pub(crate) fn command_failure(args: &[std::ffi::OsString]) {
     event.status = 1;
     event.fail("command exited with status 1");
     if let Err(e) = spool::write(&home, event) {
-        eprintln!("diagnostic spool is not saved: {}", clean(&e, 256));
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr().lock(), "diagnostic spool is not saved: {}", clean(&e, 256));
     }
 }
 
