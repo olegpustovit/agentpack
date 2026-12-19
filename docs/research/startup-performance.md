@@ -236,6 +236,7 @@ of history. Medians are in milliseconds.
 | `de79ad99` (JSONC hooks and preflight findings) | 0.112 | 5.805 | 0.109 |
 | `31bd3967` (disabled package hook sources) | 0.132 | 6.562 | 0.111 |
 | WP04 packaged artifact ordering | 0.118 | 7.186 | 0.107 |
+| `0ce23b57` (hook support snapshots) | 0.244 | 6.471 | 0.133 |
 
 The `e348a86a` run used the same five batches of 40 on the Linux ARM64 Colima VM.
 Its samples in ns/op were 351919, 110061, 80015, 101456, 122141 for materialization,
@@ -278,6 +279,11 @@ artifact planner before the cold-path rename diagnostic was added. Its samples
 in ns/op were 610053, 117767, 144962, 90440, 94141 for materialization,
 7993399, 7580137, 6470753, 6664774, 7185805 for cold setup, and
 134345, 117849, 105125, 107128, 104641 for warm setup.
+
+The `0ce23b57` release build used the same Linux ARM64 Colima VM, five batches
+of 40, and 32 MiB history fixture. Its samples in ns/op were 818235, 257224,
+243542, 143538, 223644 for materialization, 7716940, 6597504, 6471051, 6039441,
+6163105 for cold setup, and 134317, 110028, 133080, 120303, 148368 for warm setup.
 
 From `rustlibs/`, cross-build the pinned libraries and the host test binary.
 Use the executable for the `ap-host` test target from Cargo's JSON output.
