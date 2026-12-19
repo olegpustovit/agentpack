@@ -255,7 +255,7 @@ The list column is headed by the Agents / Build switch and footed by Crew and Sy
   - Give waits a deadline. Report failure at the item or through Hud for offscreen actions. Include Retry and the request trace (`ap logs trace <id>`). Pass the cause to every `hud.error(message, retry, error)`.
 - **Size budgets** (`ui/scripts/check-size.ts`, run by every `bun run build`): main JS 170 KB gzip, initial CSS 30 KB, every lazy JS chunk 100 KB (the terminal included). Never raise a budget. The root route imports only `Button`, `Input`, `Tooltip` and `DropdownMenu`; dialogs, selects, the command palette and context menus load inside routes or through `React.lazy`.
 - **Chat terminal:** ⌘J (Ctrl+J off Mac) or Ctrl+Backquote toggles the panel. Ctrl+Shift+Backquote opens a shell in the chat folder or worktree. ⌘⇧J (Ctrl+Shift+J off Mac) jumps to the next session that needs you. Child shells use the same PTY worker and stay out of the session list until opened as a session.
-- **Checks:** in `ui/`, `bun run lint && bun run test && bun run build && bun run e2e`. `make artifact` also runs `scripts/ui-smoke.sh` against the built gateway. `bun run capture` writes design-review screenshots; it is not part of the suite.
+- **Checks:** in `ui/`, `bun run lint && bun run test && bun run build && bun run e2e`. `make ui-e2e` serves the suite through the Rust host. `make artifact` also qualifies the native archive and smoke-tests its managed gateway. `bun run capture` writes design-review screenshots; it is not part of the suite.
 
 ## Test budgets
 

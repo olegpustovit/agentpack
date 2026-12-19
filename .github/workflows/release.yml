@@ -172,6 +172,8 @@ jobs:
 
   rust-host-qualification:
     needs: [rust-host-inputs]
+    if: >-
+      !cancelled() && needs.rust-host-inputs.result == 'success'
     strategy:
       fail-fast: false
       matrix:
@@ -298,8 +300,10 @@ jobs:
           if-no-files-found: error
 
   rust-release-assemble:
-    if: (inputs.mode == 'rust-release' || inputs.mode == 'host-snapshot' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
     needs: [rust-host-inputs, rust-host-qualification]
+    if: >-
+      !cancelled() && needs.rust-host-inputs.result == 'success' && needs.rust-host-qualification.result == 'success' &&
+      (inputs.mode == 'rust-release' || inputs.mode == 'host-snapshot' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
