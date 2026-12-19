@@ -640,4 +640,31 @@ Both Windows parity dispatches run committed recordings with Go absent from PATH
 An owner can dispatch `host-snapshot` with `build_snapshot_libraries=true` to
 qualify a host and independent libraries from the same commit. The Linux ARM64
 lane also measures the three setup budgets against these candidate libraries.
-Product release builds select their independently published library pins.
+Product release builds select the independently published pins in
+`scripts/release-library-tags.txt`. Refresh those pins before tagging a product
+release from the cutover. For example, the published Antigravity pin
+`lib/harness/agy/v0.1.2` exposes ABI 1.4 and omits the native rule operation used
+by the Rust host. The source-built snapshot uses ABI 1.7.
+
+The macOS ARM64 archive from `make artifact ui-smoke` at `f2961440` had
+SHA-256 `01b841d1c081fc345ba400d4431a155d4745bf9f408fe6987f10e309dac1f90d`.
+Both installer paths, the manifest's eleven SHA-256 and ABI pins, the version,
+a WAL state exchange, and the managed gateway's UI passed. The local browser
+suite against the Rust host passed 372 checks across three shards and the timing
+project, with seven project-specific skips. Lint and typecheck passed. All 534 UI
+unit tests passed, with a 14.50 s run exceeding the 10 s budget on the shared Mac.
+
+The Linux ARM64 candidate in run `50477157987` passed archive, installer, WAL,
+and UI qualification. Its five-sample setup medians were 0.073838 ms materialization,
+6.421044 ms cold Codex setup, and 0.103066 ms warm Codex setup. The benchmark
+used 40 iterations per sample and a 32 MiB ignored history fixture. The original
+job misread the libtest prefix on the first result. Commit `7a30c742` fixes that
+parser and preserves the 1 ms, 20 ms, and 1 ms limits.
+
+Windows launcher, frozen staging, and process-control replays passed in run
+`50479006341` with Go absent from PATH. The separate Windows gateway run
+`50479910617` exposed elevated-owner failures during cold startup and scheduled
+operations. Commit `a0788884` limits default-owner acceptance to SQLite sidecars
+with the current user's inherited private DACL. The Windows gateway rerun is
+`50480868130` and the signed five-target source snapshot at the same commit is
+`50481175135`.
