@@ -197,9 +197,22 @@ fn run() -> Result<bool, String> {
         return Err("usage: cargo t -p PACKAGE [FILTER ...]".into());
     }
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let mut command = Command::new(cargo);
+    // Build scripts track the package metadata that cargo run sets for this runner.
+    for (key, _) in std::env::vars_os() {
+        let name = key.to_string_lossy();
+        if name.starts_with("CARGO_PKG_")
+            || matches!(
+                name.as_ref(),
+                "CARGO_MANIFEST_DIR" | "CARGO_MANIFEST_PATH" | "OUT_DIR"
+            )
+        {
+            command.env_remove(key);
+        }
+    }
     // shortcut: --no-run discovers libtest binaries; doctests need separate rustdoc support.
     let (status, artifacts) = run_child(
-        Command::new(cargo).args([
+        command.args([
             "test",
             "--locked",
             "--no-run",
