@@ -291,6 +291,7 @@ pub(crate) fn resolve_staging_dependencies(
     manifest: &[u8],
     refresh: bool,
     repair: bool,
+    client: &mut github::Client<'_>,
 ) -> Result<(), String> {
     let text = std::str::from_utf8(manifest).map_err(|_| "agentpack.toml must be UTF-8")?;
     let definition = decode_manifest(pm, text, base(project))?;
@@ -315,7 +316,7 @@ pub(crate) fn resolve_staging_dependencies(
         repair,
         false,
         &[],
-        &mut github::Client::new(home),
+        client,
     )?;
     if read(&project.join(MANIFEST))?.as_deref() != Some(text) {
         return Err("project definition changed during dependency resolution".into());

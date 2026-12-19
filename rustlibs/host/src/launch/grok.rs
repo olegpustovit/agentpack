@@ -125,7 +125,8 @@ pub(super) fn prepare(
             Ok(true)
         },
         |bundle, state, mcp| {
-            stage(library, bundle, &native, state, &component, mcp)
+            let mut pm = libraries::load_pinned("pm")?.allocate()?;
+            stage(library, &mut pm, bundle, &native, state, &component, mcp)
         },
         |mut staged| {
             staged.published = true;
@@ -141,6 +142,7 @@ pub(super) fn prepare(
 
 pub(super) fn stage(
     library: &mut Handle,
+    pm: &mut Handle,
     bundle: &Path,
     native: &Path,
     state: &Path,
@@ -154,7 +156,7 @@ pub(super) fn stage(
         &[("plugin.json", b"manifest", 0o644)],
     )?;
     let staged = Home::reserve(home_path(bundle, state, component))?;
-    setup(library, native, &staged.root, bundle)?;
+    setup(library, pm, native, &staged.root, bundle)?;
     if let Some(guidance) = super::staging::take_guidance(bundle)? {
         let output = staged.root.join("AGENTS.md");
         let existing = read_regular(&output)?.unwrap_or_default();
@@ -226,12 +228,13 @@ impl Drop for Home {
     }
 }
 
-fn setup(library: &mut Handle, native: &Path, root: &Path, bundle: &Path) -> Result<(), String> {
+fn setup(library: &mut Handle, pm: &mut Handle, native: &Path, root: &Path, bundle: &Path) -> Result<(), String> {
     let sessions = native.join("sessions");
     fs::create_dir_all(&sessions)
         .and_then(|()| directory_link(&sessions, &root.join("sessions")))
         .map_err(|error| format!("link Grok sessions: {error}"))?;
-    super::copy_seed(
+    super::copy_seed_using(
+        pm,
         native,
         root,
         &[CONFIG, "skills", "agents", "commands", "plugins"].map(OsString::from),

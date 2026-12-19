@@ -70,6 +70,7 @@ pub(crate) struct SyncOptions {
     pub(crate) refresh: bool,
     pub(crate) repair: bool,
     pub(crate) reuse: bool,
+    pub(crate) count_cache_entries: bool,
     pub(crate) allow_unverified: bool,
     pub(crate) ejected_files: BTreeSet<PathBuf>,
 }
@@ -80,7 +81,7 @@ pub(crate) fn synchronize(
     workspace: &Path,
     mode: &str,
     options: SyncOptions,
-) -> Result<(usize, usize), String> {
+) -> Result<(usize, usize, usize), String> {
     #[cfg(any(unix, windows))]
     {
         unix::sync::synchronize(pm, definition, workspace, mode, options).map_err(launch_error)

@@ -576,7 +576,7 @@ pub(super) fn resolve(
         if !source.is_dir() {
             return Err(format!("path dependency {name:?} at {:?} is not a directory", source.display().to_string()));
         }
-        let package = install_path(pm, home, &source, name, previous, repair)?;
+        let package = install_path(pm, home, &source, name, previous, repair, remote)?;
         for (key, dependency) in document::table(&nested(pm, home, &package)?) {
             if dependency["table"]["path"].is_string() && !key.starts_with("library/") {
                 return Err(format!("transitive path dependencies are not supported (found in path dep {name:?})"));
@@ -704,6 +704,7 @@ fn install_path(
     name: &str,
     previous: &Lock,
     repair: bool,
+    client: &mut github::Client<'_>,
 ) -> Result<Package, String> {
     let cache = home.join("cache");
     let staged = tempfile::Builder::new()
@@ -808,12 +809,12 @@ fn install_path(
         if repair && old.is_some() {
             if let Some(previous) = cache_mismatch(pm, home, &pkg)? {
                 github::replace_cache_tree(staged.path(), &destination)?;
-                github::record_repair(home, &pkg, &previous)?;
+                client.record_repair(&pkg, &previous)?;
             }
             return Ok(pkg);
         }
         #[cfg(not(any(unix, windows)))]
-        let _ = repair;
+        let _ = (repair, client);
         verify(pm, home, &pkg)?;
     } else if let Err(error) = fs::rename(staged.path(), &destination) {
         if !destination.exists() {
@@ -1001,7 +1002,7 @@ pub(super) fn sync(
         #[cfg(unix)]
         let refreshed = if guard.is_some() {
             let manifest = read(&root.join(MANIFEST))?.ok_or("agentpack.toml required")?;
-            super::resolve_staging_dependencies(pm, home, root, &roots.workspace, manifest.as_bytes(), inv.flag("update-lock") == "true", inv.flag("repair") == "true")?;
+            super::resolve_staging_dependencies(pm, home, root, &roots.workspace, manifest.as_bytes(), inv.flag("update-lock") == "true", inv.flag("repair") == "true", &mut github::Client::new(home))?;
             lock::load(pm, root).map_err(lock::Error::command_message)?
         } else {
             None
@@ -1038,12 +1039,12 @@ pub(super) fn sync(
         refresh: inv.flag("update-lock") == "true",
         repair: inv.flag("repair") == "true",
         reuse: true,
+        count_cache_entries: !quiet,
         allow_unverified: true,
         ..Default::default()
     };
-    let (skills, plugins) = crate::pm::frozen::synchronize(pm, root, &roots.workspace, mode, options)?;
+    let (skills, plugins, entries) = crate::pm::frozen::synchronize(pm, root, &roots.workspace, mode, options)?;
     if !quiet {
-        let entries = github::Client::new(home).entry_count()?;
         println!("Sync finished — {skills} skill(s), {plugins} plugin(s), {entries} cache index entr(ies). One merged bundle: agentpack-bundle.");
     }
     Ok(())
