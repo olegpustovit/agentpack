@@ -2,7 +2,7 @@
   {
     "args": [
       "--debug",
-      "cursor-agent",
+      "agent",
       "--workspace",
       "$ROOT/project",
       "--mode",
@@ -10,7 +10,9 @@
       "--yolo",
       "fixture",
       "--",
-      "--mode=child"
+      "--mode=child",
+      "",
+      "prompt 雪"
     ],
     "argv": [
       "$ROOT/project",
@@ -21,6 +23,8 @@
       "fixture",
       "--",
       "--mode=child",
+      "",
+      "prompt 雪",
       ""
     ],
     "binary_key": "CURSOR_AGENT_PATH",

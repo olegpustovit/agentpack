@@ -28,6 +28,36 @@ struct CliOutput {
     lock: String,
 }
 
+#[test]
+fn recorded_cli_harness_registry() {
+    let mut replay = Replay::new();
+    if replay.pin("pm").is_none() || replay.pin("harness_cursor").is_none() {
+        return;
+    }
+    let project = replay.root().join("project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("agentpack.toml"), "name = 'fixture'\n").unwrap();
+    fs::write(project.join("pack.lock"), "lockfile_version = 2\n").unwrap();
+    let fake = project.join("cursor-fixture");
+    fs::write(&fake, "#!/bin/sh\nexit 1\n").unwrap();
+    let output = command(&replay, &project)
+        .env("CURSOR_AGENT_PATH", format!(" {} ", fake.display()))
+        .args(["preflight", "--json", "--target", "cursor"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let actual: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let want = recording::<Value>(CLI, "harness_registry/registry.json");
+    for (field, expected) in want[0].as_object().unwrap() {
+        assert_eq!(&actual[field], expected, "{field}");
+    }
+    replay.check_budget(CLI);
+}
+
 fn frontend(range: std::ops::Range<usize>) {
     let mut replay = Replay::new();
     let Some(_) = replay.pin("pm") else { return };

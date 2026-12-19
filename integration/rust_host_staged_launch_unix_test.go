@@ -157,8 +157,14 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 	launcher := target
 	if target == "cursor" {
 		launcher = "cursor-agent"
+		if mode == "keep-fixture" {
+			launcher = "agent"
+		}
 	}
 	args := []string{"--debug", launcher, "--workspace", project, "--mode", mode, "--yolo", "fixture", "--", "--mode=child"}
+	if launcher == "agent" {
+		args = append(args, "", "prompt 雪")
+	}
 	record := goParityFixtureDir(t) != ""
 	if record {
 		recordFrozenInputs(t, project, apHome, map[string]string{key: source}, nil)
