@@ -97,6 +97,10 @@ pub(in crate::gateway) fn list(
         |lock| inventory::duplicates(g.archive.home, &lock.packages, &items),
     );
     let allowed = allow_extract(g.db, g.archive.home, &checkout, &node, &key)?;
+    #[cfg(target_os = "macos")]
+    if allowed && !items.is_empty() {
+        moves::warm_renderers();
+    }
     let mut result = Vec::with_capacity(items.len());
     for item in items {
         let saved = saved_items
@@ -133,6 +137,10 @@ pub(in crate::gateway) fn list(
                     "revision":receipt.package["revision"],"paths":receipt.paths(),"content_hash":receipt.package["content_hash"]})
             }).collect::<Vec<_>>();
             if !extracted.is_empty() {
+                #[cfg(target_os = "macos")]
+                if allowed {
+                    moves::warm_renderers();
+                }
                 value["extracted"] = serde_json::json!(extracted);
             }
         }

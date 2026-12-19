@@ -442,8 +442,14 @@ fn render_packages(
             }
             authored.validate(pm, workspace)?;
         }
+        if publish_mode {
+            // Mode staging inventories the finished harness trees, which consume this overlay.
+            fsops::rename_noreplace(&stage, &destination)
+                .map_err(|error| io_error(&destination, error.into()))?;
+            return Ok(serde_json::Value::Null);
+        }
         let stage_digest = digest(pm, stage.as_os_str().as_encoded_bytes())?;
-        let bundle_digest = if matches!(output, Output::Overlay(_) | Output::LaunchOverlay(_, _) | Output::CodexLaunch(_, _) | Output::ModeOverlay(..)) {
+        let bundle_digest = if matches!(output, Output::Overlay(_) | Output::LaunchOverlay(_, _) | Output::CodexLaunch(_, _)) {
             None
         } else {
             let companions = match output {

@@ -429,12 +429,24 @@ impl PreparedPublication {
                 format!("{name}\n").into_bytes(),
                 0o600,
             )?);
-            candidate.verify(&mut pm, &candidate_agents)?;
         }
-        self.sync_candidates()?;
-        if let Some(future) = &self.future {
-            future.verify_before(&mut pm, &self.workspace)?;
-        }
+        // Both readers finish under the publication guards before checkout can change.
+        std::thread::scope(|scope| {
+            let flush = std::thread::Builder::new()
+                .spawn_scoped(scope, || self.sync_candidates())
+                .map_err(|error| io_error(&self.definition_root, error))?;
+            let verified = (|| {
+                for candidate in &self.modes {
+                    candidate.verify(&mut pm, &candidate_agents)?;
+                }
+                if let Some(future) = &self.future {
+                    future.verify_before(&mut pm, &self.workspace)?;
+                }
+                Ok(())
+            })();
+            let flushed = flush.join().map_err(|_| rejected("generation flush failed"))?;
+            verified.and(flushed)
+        })?;
         self.definition.extend(pointers);
         let files = &self.definition;
         for file in files {

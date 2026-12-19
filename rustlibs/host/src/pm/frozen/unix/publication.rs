@@ -509,55 +509,29 @@ pub(super) fn write_document(path: &Path, bytes: Option<&[u8]>, mode: u32) -> Re
     sync_directory(parent)
 }
 
-fn visit_tree(
-    path: &Path,
-    sync_file: &mut impl FnMut(&Path) -> Result<(), Error>,
-    sync_dir: &mut impl FnMut(&Path) -> Result<(), Error>,
-) -> Result<(), Error> {
+pub(super) fn sync_tree(path: &Path) -> Result<(), Error> {
     for entry in fs::read_dir(path).map_err(|error| io_error(path, error))? {
         let entry = entry.map_err(|error| io_error(path, error))?;
         let path = entry.path();
         let kind = entry.file_type().map_err(|error| io_error(&path, error))?;
         if kind.is_dir() {
-            visit_tree(&path, sync_file, sync_dir)?;
+            sync_tree(&path)?;
         } else if kind.is_file() {
-            sync_file(&path)?;
+            fsops::sync_file(&path).map_err(|error| io_error(&path, error))?;
         } else if !kind.is_symlink() {
             return Err(rejected("generation changed before publication"));
         }
     }
-    sync_dir(path)
-}
-
-fn sync_file(path: &Path) -> Result<(), Error> {
-    fsops::sync_file(path).map_err(|error| io_error(path, error))
-}
-
-pub(super) fn sync_tree(path: &Path) -> Result<(), Error> {
-    visit_tree(path, &mut sync_file, &mut sync_directory)
+    sync_directory(path)
 }
 
 pub(super) fn sync_trees<'a>(roots: impl Iterator<Item = &'a Path>) -> Result<(), Error> {
-    let mut files = Vec::new();
-    let mut directories = Vec::new();
-    for root in roots {
-        visit_tree(
-            root,
-            &mut |path| {
-                files.push(path.to_owned());
-                Ok(())
-            },
-            &mut |path| {
-                directories.push(path.to_owned());
-                Ok(())
-            },
-        )?;
-    }
-    // Candidate pointers stay locked until every file and directory has been flushed.
-    let chunk_size = files.len().div_ceil(4).max(1);
-    let flush = |files: &[PathBuf]| files.iter().try_for_each(|path| sync_file(path));
+    let roots = roots.collect::<Vec<_>>();
+    // Each tree is flushed from leaves to root. The caller publishes after all trees finish.
+    let chunk_size = roots.len().div_ceil(4).max(1);
+    let flush = |roots: &[&Path]| roots.iter().try_for_each(|path| sync_tree(path));
     std::thread::scope(|scope| {
-        let mut chunks = files.chunks(chunk_size);
+        let mut chunks = roots.chunks(chunk_size);
         let Some(first) = chunks.next() else {
             return Ok(());
         };
@@ -574,8 +548,7 @@ pub(super) fn sync_trees<'a>(roots: impl Iterator<Item = &'a Path>) -> Result<()
             result = result.and(flushed);
         }
         result
-    })?;
-    directories.iter().try_for_each(|path| sync_directory(path))
+    })
 }
 
 pub(super) fn sync_directory(path: &Path) -> Result<(), Error> {
