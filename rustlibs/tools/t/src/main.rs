@@ -170,6 +170,19 @@ impl TestHome {
         for key in AGENT_HOME_VARIABLES.into_iter().chain(GIT_LOCAL_VARIABLES) {
             command.env_remove(key);
         }
+        for (key, path) in [
+            ("CODEX_HOME", ".codex"),
+            ("CLAUDE_CONFIG_DIR", ".claude"),
+            ("GROK_HOME", ".grok"),
+            ("OPENCODE_DATA_DIR", ".local/share/opencode"),
+            ("XDG_CONFIG_HOME", ".config"),
+            ("XDG_DATA_HOME", ".local/share"),
+            ("XDG_CACHE_HOME", ".cache"),
+            ("XDG_STATE_HOME", ".local/state"),
+            ("XDG_RUNTIME_DIR", ".runtime"),
+        ] {
+            command.env(key, home.join(path));
+        }
         command
     }
 }
@@ -336,8 +349,14 @@ mod tests {
             Some(Some(root.join("no-tailscale.sock").as_os_str()))
         );
         assert_eq!(value("AGENTPACK_ACTIVE_PROBES"), Some(Some("0".as_ref())));
-        assert_eq!(value("CLAUDE_CONFIG_DIR"), Some(None));
-        assert_eq!(value("OPENCODE_DATA_DIR"), Some(None));
+        assert_eq!(
+            value("CLAUDE_CONFIG_DIR"),
+            Some(Some(root.join("home/.claude").as_os_str()))
+        );
+        assert_eq!(
+            value("OPENCODE_DATA_DIR"),
+            Some(Some(root.join("home/.local/share/opencode").as_os_str()))
+        );
         assert_eq!(value("GIT_DIR"), Some(None));
         assert_eq!(value("GIT_WORK_TREE"), Some(None));
         assert!(value("RUSTUP_HOME").is_some_and(|v| {
