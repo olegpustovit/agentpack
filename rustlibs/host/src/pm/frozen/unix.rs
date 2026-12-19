@@ -310,7 +310,7 @@ fn render_packages(
                 if let Some(sources) = sources {
                     let origin = hooks::Origin { module: &entry.package.module, key: &entry.package.cache_key, layer: if entry.package.kind == "skill" { 2 } else { 1 }, root: &entry.source };
                     for (hooks, path, published) in &mut hooks {
-                        hooks.collect(pm, snapshot.path(), path, published, &origin, &sources)?;
+                        hooks.collect(pm, snapshot.path(), path, published, &origin, &sources, &effective)?;
                     }
                 }
                 if entry.package.kind == "plugin" {
@@ -354,7 +354,7 @@ fn render_packages(
                 let root = workspace.join(".agents");
                 let origin = hooks::Origin { module: "dot-agents", key: "dot-agents-dot-agents", layer: 3, root: &root };
                 for (hooks, path, published) in &mut hooks {
-                    hooks.collect(pm, authored.path(), path, published, &origin, std::slice::from_ref(&source))?;
+                    hooks.collect(pm, authored.path(), path, published, &origin, std::slice::from_ref(&source), &effective)?;
                 }
             }
         }

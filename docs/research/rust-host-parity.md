@@ -62,7 +62,7 @@ row; WP15 decides which of them ship.
 | tasks | 63 | 63 | 0 | 0 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
 | harness | 83 | 83 | 0 | 0 | 0 |
-| packages | 45 | 38 | 3 | 0 | 4 |
+| packages | 45 | 39 | 2 | 0 | 4 |
 <!-- /inventory:summary -->
 
 ## Work packages
@@ -286,6 +286,10 @@ use a verified snapshot for handlers and support files and keep their order afte
 The full-mode fixture executes both layers, checks that authored helpers outside the hook directory
 retain their execute bits, and excludes generated Antigravity overlay files from the support tree.
 It also compares each harness’s generated hook configuration.
+Hook support snapshots copy selected regular files with their execute bits. The Claude launch
+comparison and Rust replay execute a staged hook that checks the selected manifest and script
+and verifies that an in-package link was left out. Full-mode sync also excludes a manifest
+disabled by the mode. Preflight omits the link from its planned support files.
 Preflight exposes hook origin, event, handler type, support file digests and rendered spec and
 config digests from the same package and workspace inputs. The fixture compares targeted and
 full-mode output plans, covers a mode that excludes authored hooks, and checks the Claude settings
@@ -1481,7 +1485,7 @@ recorded and has a replay.
 | `internal/harness/omp` | done | `rustlibs/harness_omp/src/lib.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_omp`; `rustlibs/harness_omp/src/lib.rs#[test]` | — |
 | `internal/harness/opencode` | done | `rustlibs/harness_opencode/src/lib.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_opencode`; `rustlibs/harness_opencode/src/lib.rs#[test]` | — |
 | `internal/harness/registry` | done | `rustlibs/host/src/launch/registry.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#impl HarnessKind` | `integration/rust_host_mode_hooks_unix_test.go#testRustFullModeHooksGoParity`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity` | WP04 |
-| `internal/hooks` | partial | `rustlibs/host/src/launch/hook.rs`; `rustlibs/host/src/pm/frozen/unix/hooks.rs#fn add_origin` | `integration/rust_host_hook_test.go#TestRustHookExecGoParity`; `integration/rust_host_cli_test.go#projected_hooks`; `integration/rust_host_mcp_test.go#TestRustMCPWorkerExecGoParity`; `rustlibs/host/tests/parity_replay/integration_mcp_worker.rs#recorded_integration_mcp_worker_exec` | WP04 |
+| `internal/hooks` | done | `rustlibs/host/src/launch/hook.rs`; `rustlibs/host/src/pm/frozen/unix/hooks.rs#fn add_origin` | `integration/rust_host_hook_test.go#TestRustHookExecGoParity`; `integration/rust_host_launch_unix_test.go#claude_hooks`; `integration/rust_host_cli_test.go#projected_hooks`; `integration/rust_host_mcp_test.go#TestRustMCPWorkerExecGoParity`; `rustlibs/host/tests/parity_replay/worker.rs#recorded_hook_exec`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_claude_hooks_execute`; `rustlibs/host/tests/parity_replay/integration_mcp_worker.rs#recorded_integration_mcp_worker_exec` | WP04 |
 | `internal/lockfile` | done | `rustlibs/host/src/cli/definition/lock.rs` | `integration/rust_host_cli_test.go#lockfile_compatibility`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
 | `internal/manifest` | done | `rustlibs/host/src/cli/definition/document.rs` | `integration/rust_host_cli_test.go#manifest_compatibility`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
 | `internal/mcp` | done | `rustlibs/host/src/cli/definition/mcp.rs` | `integration/rust_host_cli_test.go#mcp_file_warnings`; `integration/rust_host_cli_test.go#_mcp_mode_gate`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |

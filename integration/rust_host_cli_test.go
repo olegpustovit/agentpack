@@ -2835,7 +2835,14 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 		write(source, "hooks/truncated.json", `{"hooks":`)
 		write(source, "hooks/invalid.json", `{"hooks":{"PreToolUse":[{"hooks":[{"type":"command"}]}]}}`)
 		write(source, "scripts/support.sh", "package support bytes")
-		key, commit, _, content, err := cache.CopyPackageDirToCache(source, "fixture:preflight-hooks")
+		key, commit, cached, _, err := cache.CopyPackageDirToCache(source, "fixture:preflight-hooks")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("scripts/support.sh", filepath.Join(cached, "support-alias")); err != nil {
+			t.Fatal(err)
+		}
+		content, err := cache.TreeDigest(cached)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2921,6 +2928,9 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 						files++
 						if strings.Contains(record.OutputPath, ".agentpack-bundle-fixture") {
 							t.Fatalf("preflight included generated overlay state: %+v", record)
+						}
+						if strings.HasSuffix(record.OutputPath, "/support-alias") {
+							t.Fatalf("preflight included a symlink in hook support: %+v", record)
 						}
 					}
 				}

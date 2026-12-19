@@ -74,10 +74,13 @@ func testRustFullModeHooksProfile(t *testing.T, nativeOpenCode bool) {
 		}
 	}
 	write(source, ".claude-plugin/plugin.json", `{"name":"fixture","lspServers":["lsp-extra.json",{"fixture":{"command":"sh","args":["${PLUGIN_ROOT}/scripts/lsp.sh"],"env":{"CACHE":"${PLUGIN_DATA}"},"extensionToLanguage":{".go":"go"},"initializationOptions":{"fixture":true}}}]}`, 0644)
+	write(source, ".cursor-plugin/plugin.json", `{"name":"fixture"}`, 0644)
 	write(source, ".lsp.json", `{"fixture":{"command":"ignored","extensionToLanguage":{".go":"go"}},"incomplete":{"command":"ignored"}}`, 0644)
 	write(source, "lsp-extra.json", "{\n// Declared JSONC source\n\"extra\":{\"command\":\"extra\",\"extensionToLanguage\":{\".rs\":\"rust\"}},\n}\n", 0644)
 	write(source, "hooks/hooks.json", `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"sh","args":["${PLUGIN_ROOT}/hooks/check.sh"]}]}]}}`, 0644)
-	write(source, "hooks/check.sh", "#!/bin/sh\ntest -f \"$PLUGIN_ROOT/.claude-plugin/plugin.json\"\n", 0755)
+	write(source, "hooks/check.sh", `#!/bin/sh
+test -f "$PLUGIN_ROOT/.claude-plugin/plugin.json" && test ! -e "$PLUGIN_ROOT/.cursor-plugin/plugin.json"
+`, 0755)
 	write(source, "scripts/lsp.sh", "#!/bin/sh\nexit 0\n", 0755)
 	write(source, ".mcp.json", `{"local":{"command":"sh","args":["${PLUGIN_ROOT}/scripts/lsp.sh"],"cwd":"."}}`, 0600)
 	definitionPath := paths.ManifestPath(project)
@@ -85,7 +88,7 @@ func testRustFullModeHooksProfile(t *testing.T, nativeOpenCode bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	write(project, "agentpack.toml", strings.Replace(string(definitionBytes), "[modes.review]\nbase = \"all\"", "[modes.review]\nbase = \"all\"\ndisable = [\".agents:mcp.json\"]", 1), 0600)
+	write(project, "agentpack.toml", strings.Replace(string(definitionBytes), "[modes.review]\nbase = \"all\"", "[modes.review]\nbase = \"all\"\ndisable = [\".agents:mcp.json\", \"package-path:local/fixture:.cursor-plugin/plugin.json\"]", 1), 0600)
 	write(project, ".agents/mcp.json", "{\"excluded\":{\"url\":\"http://127.0.0.1:1/mcp\"}}", 0600)
 	write(source, ".cursor/commands/inspect.md", "---\nname: Inspect\ndescription: Inspect changes\nallowed-tools: [Read, Grep]\nargument-hint: '[revision]'\narguments:\n  revision: HEAD\n---\nInspect the changes.\n", 0644)
 	write(source, ".claude/agents/team/review.md", "---\nname: Review\ndescription: Review changes\n---\nReview the changes.\n", 0644)

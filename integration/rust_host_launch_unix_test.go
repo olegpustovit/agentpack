@@ -540,12 +540,26 @@ disabled = false
 		write(filepath.Join(source, "hooks.json"), `{"hooks":{"SessionStart":[{"matcher":"codex","hooks":[{"type":"command","command":"sh","args":["${PLUGIN_ROOT}/hooks/check.sh"],"async":true}]}]}}`, 0644)
 		write(filepath.Join(source, ".cursor-plugin", "plugin.json"), `{"name":"fixture","hooks":"hooks/flat.json"}`, 0644)
 		write(filepath.Join(source, "hooks", "flat.json"), `{"version":1,"hooks":{"afterShellExecution":[{"command":"fixture-must-not-run"}],"sessionStart":[{"matcher":"cursor","command":"sh","args":["${PLUGIN_ROOT}/hooks/check.sh"],"failClosed":true}]}}`, 0644)
-		write(filepath.Join(source, "hooks", "check.sh"), "#!/bin/sh\ntest -f \"$PLUGIN_ROOT/.claude-plugin/plugin.json\"\n", 0755)
+		write(filepath.Join(source, "hooks", "check.sh"), `#!/bin/sh
+test -x "$PLUGIN_ROOT/hooks/check.sh" &&
+test -f "$PLUGIN_ROOT/.claude-plugin/plugin.json" &&
+test ! -e "$PLUGIN_ROOT/support-alias" && test ! -L "$PLUGIN_ROOT/support-alias"
+`, 0755)
 	}
 	write(skill, "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n", 0644)
-	key, commit, _, content, err := cache.CopyPackageDirToCache(source, "fixture:launch")
+	key, commit, cached, content, err := cache.CopyPackageDirToCache(source, "fixture:launch")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if hooks {
+		// A downloaded package can have links that local-source installs omit.
+		if err := os.Symlink("hooks/check.sh", filepath.Join(cached, "support-alias")); err != nil {
+			t.Fatal(err)
+		}
+		content, err = cache.TreeDigest(cached)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	lock.Packages = []lockfile.Package{{Module: "local/fixture", Kind: kind, Owner: "path", Repo: "fixture", URL: cache.FileURL(source), Commit: commit, CacheKey: key, ContentHash: content}}
 	var bareKey string

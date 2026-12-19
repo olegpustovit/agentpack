@@ -75,6 +75,17 @@ pub(super) struct Origin<'a> {
     pub root: &'a Path,
 }
 
+impl Origin<'_> {
+    fn allows_support(&self, selection: &Selection, path: &Path) -> bool {
+        let relative = super::fsops::slash(path);
+        if self.layer == 3 {
+            selection.authored(&relative)
+        } else {
+            selection.package(self.module, &relative)
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct ExecutionSpec<'a> {
     target: &'a str,
@@ -602,34 +613,23 @@ fn support_digests(
     origin: &Origin<'_>,
     selection: &Selection,
 ) -> Result<Vec<(String, String)>, Error> {
-    let Origin {
-        module,
-        root,
-        layer,
-        ..
-    } = *origin;
-    let authored = layer == 3;
+    let root = origin.root;
     let directory = super::open_package_root(root)?;
-    let files = if authored {
+    let files = if origin.layer == 3 {
         super::provenance::dot_agents_files(root)
             .map_err(|error| io_error(root, error))?
             .into_iter()
             .map(|(path, _)| path.strip_prefix(root).unwrap().to_owned())
             .collect()
     } else {
-        super::list_files(pm, root)?
+        super::plugin::files::local_files(pm, root)?
     };
     let mut digests = Vec::new();
     for path in files {
-        let relative = path
-            .to_str()
-            .ok_or_else(|| rejected("invalid hook support path"))?;
-        let allowed = if authored {
-            selection.authored(relative)
-        } else {
-            selection.package(module, relative)
-        };
-        if !allowed {
+        if path.to_str().is_none() {
+            return Err(rejected("invalid hook support path"));
+        }
+        if !origin.allows_support(selection, &path) {
             continue;
         }
         let full_path = root.join(&path);
@@ -652,7 +652,7 @@ fn support_digests(
         super::provenance::hash_file(&mut file, &mut hash)
             .map_err(|error| io_error(&full_path, error))?;
         digests.push((
-            relative.to_owned(),
+            super::fsops::slash(&path).into_owned(),
             format!("sha256:{}", super::provenance::hex(&hash.finalize())),
         ));
     }
@@ -868,6 +868,7 @@ impl Hooks {
         published: &Path,
         origin: &Origin<'_>,
         sources: &[Source],
+        selection: &Selection,
     ) -> Result<(), Error> {
         if sources.is_empty() {
             return Ok(());
@@ -878,14 +879,9 @@ impl Hooks {
         if let Some(planned) = self.render_origin(&published_assets, origin, sources, true)? {
             let package = stage_assets.join("package");
             fs::create_dir_all(&package).map_err(|error| io_error(&package, error))?;
-            let entries = fs::read_dir(snapshot)
-                .and_then(|entries| {
-                    entries
-                        .map(|entry| entry.map(|entry| entry.file_name()))
-                        .collect::<std::io::Result<Vec<_>>>()
-                })
-                .map_err(|error| io_error(snapshot, error))?;
-            crate::launch::copy_staged_packages(pm, snapshot, &package, &entries)?;
+            let mut files = super::plugin::files::local_files(pm, snapshot)?;
+            files.retain(|path| origin.allows_support(selection, path));
+            super::copy_package_files(snapshot, &files, &package)?;
             if !planned.is_empty() {
                 let specs = stage_assets.join("specs");
                 fs::create_dir(&specs).map_err(|error| io_error(&specs, error))?;
