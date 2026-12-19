@@ -1,5 +1,9 @@
 # Home-workspace startup performance
 
+Run Go benchmark commands in the historical checkouts cited with the results.
+The current release measures the Rust startup budgets in the
+[host snapshot](native-release-qualification.md#staged-cutover-gate).
+
 ## Phase 7 Linux ARM64 reference (2026-12-18)
 
 The Linux ARM64 Colima VM (glibc 2.39) ran five alternating pairs of the Go

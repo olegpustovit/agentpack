@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 MANIFEST = ROOT / "rustlibs/codemode/runtime/Cargo.toml"
-GUEST = ROOT / "third_party/qjs/qjs-ng.wasm"
+GUEST = ROOT / "rustlibs/codemode/guest/qjs-ng.wasm"
 WINDOWS = "x86_64-pc-windows-msvc"
 TARGETS = {
     "x86_64-unknown-linux-gnu": ("ELF", "shared object", "x86-64"),

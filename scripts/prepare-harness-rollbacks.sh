@@ -10,8 +10,9 @@ case "$agent" in
     grok) revisions=(f159a5363be92f5e30a21e452a834f975cec10ab) ;;
     *) echo "Unsupported harness rollback: $agent" >&2; exit 2 ;;
 esac
-os=$(go env GOHOSTOS)
-arch=$(go env GOHOSTARCH)
+target=$(python3 -B -c 'import runpy; print(runpy.run_path("scripts/qualify-rust-host.py")["native_target"]())')
+os=${target%/*}
+arch=${target#*/}
 crate="ap_harness_$agent"
 case "$os" in
     linux) binary="lib$crate.so" ;;

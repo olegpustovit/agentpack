@@ -617,7 +617,10 @@ Repeat on the native runners and use `python3 scripts/rust-release.py assemble -
 with all five archives in one directory. For a signed macOS candidate, pass `--sign-macos` to the
 builder and `--signed` to the qualifier, using the release signing identity and team configuration.
 
-Record fixtures through the existing differential test. In the Go branch of a synthetic
+##### Historical Go recorder
+
+Run the recorder commands below from the pre-cutover checkout `cd114a0b`.
+Record fixtures through its differential test. In the Go branch of a synthetic
 scenario, pass the request inputs and the observed Go outputs to `recordGoParity`. It writes
 only when `AGENTPACK_RECORD_PARITY` points to an absolute directory. Record the fields the
 transitional test compares. Normalize generated origins, addresses and temporary paths at the
@@ -647,7 +650,7 @@ scripts/record-host-parity.sh "$pattern" ./integration
 Use the `recorded_integration_launch_` filter in `parity_replay` for the launcher scenarios and
 `recorded_launch_opencode_probe` in the `ap-host` unit test executable for the probe.
 
-To add a case, pass its Go test regex to `scripts/record-host-parity.sh` and add a Rust `recorded_` test under
+To replay a recording from the Rust checkout, add a Rust `recorded_` test under
 `rustlibs/host/tests/parity_replay/`. Reuse the isolated host and fixture readers in
 `parity_replay.rs`. Drive prerequisites in the Rust test and compare the host's live
 responses with the recording. Keep tests under two seconds and make timeouts and process
@@ -655,9 +658,9 @@ cleanup part of any loopback server driver. To verify the replay runner itself i
 of Go, build `cargo test --locked -p ap-host --test parity_replay --no-run` and run its printed
 executable directly with a `PATH` that contains no Go toolchain and with
 `AGENTPACK_REQUIRE_PARITY_REPLAY=1`. The host children also get a cleared environment, scratch
-homes and a `PATH` without Go. Only the transitional differential tests execute Go.
+homes and a `PATH` without Go.
 For the Windows scheduler replay, add `--features windows-scheduler-replay` and run the Windows gateway
-filter with `--test-threads=1`. The recording job uses the default build to exercise PowerShell.
+filter with `--test-threads=1`. The historical recording job uses the default build to exercise PowerShell.
 
 To record the gateway group, set `AGENTPACK_RUST_HOST_TEST` to the `ap-host` unit-test executable
 from `cargo test -p ap-host --bin ap-host --no-run` for the diagnostic sender, then run

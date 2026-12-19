@@ -1,6 +1,7 @@
 # Code mode A/B evaluation
 
-These results and their Go harness are archived. To reproduce them, use the pre-cutover checkout at `cd114a0b`.
+The results are archived here. The original harness and the commands below run
+from the pre-cutover checkout at `cd114a0b`.
 
 Run from that checkout on gigacomp with the local gateway and Claude available. `-harness codex` runs the parent chats on Codex (its default model), and `-harness omp` or `-harness opencode` on those agents; helpers stay Claude Sonnet.
 The harness reads the gateway's loopback address and bearer from the Agentpack

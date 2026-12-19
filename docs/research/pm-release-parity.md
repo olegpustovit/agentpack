@@ -1,5 +1,9 @@
 # Package manager release parity
 
+These records describe the Go-to-Rust transition. Reproduce Go measurements
+from their recorded revisions. Use [the staged cutover checks](native-release-qualification.md#staged-cutover-gate)
+for the Rust release.
+
 ## Phase 1 follow-up
 
 PM ABI 1.28 reuses handle-owned scratch for writer-shaped project locks and

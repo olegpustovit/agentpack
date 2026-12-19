@@ -19,7 +19,7 @@ class NativeReleaseTests(unittest.TestCase):
             path = Path(directory) / 'release-ui-pin.json'
             path.write_text(json.dumps(valid), encoding='utf-8')
             self.assertEqual(read_pin(path), tuple(valid.values()))
-            for bad in ({'run_id': 1234}, {'run_id': '01'}, {'run_id': '1\nGOFLAGS=bad'},
+            for bad in ({'run_id': 1234}, {'run_id': '01'}, {'run_id': '1\nOTHER=bad'},
                         {'maps_sha256': 'c' * 63}, {'ui_sha256': 'A' * 64}, {'version': '1'}):
                 with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'run ID and two SHA-256 digests'):
                     path.write_text(json.dumps(valid | bad), encoding='utf-8')

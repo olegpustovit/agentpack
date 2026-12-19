@@ -6,7 +6,8 @@ The [script](run.sh) initializes a project, adds a local skill without syncing, 
 
 ## Reproduce
 
-Build the binary from the repository root. Docker is used only to isolate the demo from your real agent settings:
+Use the recorded source revision above for the original demo. Build from the
+root of that historical checkout. Docker isolates the demo from your settings.
 
 ```sh
 go build -o /tmp/agentpack-demo-cli ./cmd/agentpack

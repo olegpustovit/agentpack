@@ -1,5 +1,9 @@
 # Native release qualification
 
+Current Rust candidates use the [staged cutover gate](#staged-cutover-gate).
+The Go-host procedures and results in the earlier sections are historical.
+Run those procedures from their recorded revisions.
+
 The library-tag job runs source parity against the tagged revision on Linux amd64. PM tags also run Windows linked marketplace parity on the built DLL. The jobs upload test events and command logs, including on failure. The separate five-target build matrix records each release artifact's SHA-256, ABI and capability bits after an actual native call. A missing required test, skipped required test or failed comparison fails qualification. Ordinary product releases run the packaged PM and UI smokes.
 
 ## Reproduce locally
@@ -687,5 +691,10 @@ Windows launcher, frozen staging, and process-control replays passed in run
 operations. Commit `a0788884` limits default-owner acceptance to SQLite sidecars
 with the current user's inherited private DACL. All eleven cases passed in
 0.03–0.84 s on the Windows rerun `50480868130`. The Windows GNU compile check
-also passed with the `windows-scheduler-replay` feature. The signed five-target
-source snapshot at the same commit is `50481175135`.
+also passed with the `windows-scheduler-replay` feature. The signed source snapshot
+at the same commit passed all five archive qualification jobs in run
+`50481175135`. The assembled candidate is artifact `17308835512`. Artifact
+`17308123588` contains the notarized and stapled universal macOS DMG and the
+verified Sparkle appcast. The publish job was skipped. The final Linux ARM64
+medians were 0.102982 ms materialization, 8.384126 ms cold setup, and 0.143363 ms
+warm setup.

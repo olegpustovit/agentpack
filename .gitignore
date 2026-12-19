@@ -12,9 +12,7 @@
 .claude
 .codex
 .envrc
-
-internal/gateway/webdist/*
-!internal/gateway/webdist/placeholder.html
+*.test
 
 /.build/
 .apple

@@ -290,7 +290,7 @@ def package(host, payload, target, version, dist):
         shutil.copyfile(ROOT / name, stage / name)
     notices = stage / 'licenses/qjs'
     notices.mkdir(parents=True)
-    for path in (ROOT / 'third_party/qjs').glob('LICENSE*'):
+    for path in (ROOT / 'rustlibs/codemode/guest').glob('LICENSE*'):
         shutil.copyfile(path, notices / path.name)
     shutil.copyfile(payload / 'release-manifest.json', stage / 'release-manifest.json')
     installed = release['library_path'](stage, target)

@@ -211,12 +211,16 @@ def main():
     write = sys.argv[1:] == ["--write"]
     freeze = sys.argv[1:] == ["--freeze"]
     cutover = sys.argv[1:] == ["--cutover"]
-    if write:
+    has_go_source = (ROOT / 'go.mod').is_file()
+    if freeze and not has_go_source:
+        sys.exit("freezing an inventory requires a pre-cutover Go checkout")
+    refresh_go = write and has_go_source
+    if refresh_go:
         env = dict(os.environ, AGENTPACK_UPDATE_HOST_INVENTORY="1")
         subprocess.run(["go", "test", "-count=1", "-run", "^(TestCommandInventory|TestToolInventory)$",
                         "./internal/cli", "./internal/gateway/mcp"], cwd=ROOT, env=env, check=True)
     doc = DOC.read_text()
-    snapshot = json.loads(FROZEN.read_text()) if FROZEN.exists() and not freeze and not write else None
+    snapshot = json.loads(FROZEN.read_text()) if FROZEN.exists() and not freeze and not refresh_go else None
     rendered, rows = render(doc, snapshot['sources'] if snapshot else sources())
     if write:
         DOC.write_text(rendered)

@@ -2,6 +2,9 @@
 
 The [native AOT qualification](aot.md) measures the same QuickJS-NG image in
 `libap_codemode` under a separate 64 MiB Wasm store limit.
+The Go-host comparisons below are historical. Reproduce those runs from the
+recorded revision or the pre-cutover checkout `cd114a0b`. For the current Rust
+release build, see the [Code Mode README](../README.md).
 
 ## Native Apple silicon comparison
 
@@ -35,7 +38,8 @@ include measurement boundaries and the signing requirements for release.
 The gateway selects the verified native guest when installed. Set
 `AGENTPACK_CODEMODE=off` for wazero. For the comparison arms on wazero,
 `AGENTPACK_CODEMODE_ENGINE=quickjs-ng` selects the NG image and
-`AGENTPACK_CODEMODE_ENGINE=shipping` selects the original image. See [the pinned sources and build](../../../third_party/qjs/README.md).
+`AGENTPACK_CODEMODE_ENGINE=shipping` selects the original image in those revisions.
+The [QuickJS-NG guest build](../guest/README.md) remains reproducible from this checkout.
 
 Both engines reuse their immutable compiled modules and retain Wasm export
 handles within the cell that owns them. Each cell starts a fresh Wasm instance,

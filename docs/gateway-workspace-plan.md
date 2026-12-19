@@ -2,6 +2,9 @@ Reference: https://artifacts.microapps.space/a/a88mxr1gd37z, version 9 (retrieve
 
 # PLAN: implement the Agentpack desktop workspace in the gateway
 
+This plan describes the original Go implementation. Its build and test commands
+apply to the historical checkout for that implementation.
+
 Audience: an implementing agent (Codex) working in the `agentpack` repository.
 Design reference: this artifact. `index.html` is the runnable prototype. `src/` holds its readable source (`shell.html`, `style.css`, `app.js`, `notes-sections.html`). `DESIGN.md` and `.impeccable/design.json` hold the tokens and components, and `DIRECTION.md` holds the layout and flows. All prototype data is synthetic. Treat the prototype as the visual and behavioral spec, not as code to paste wholesale.
 

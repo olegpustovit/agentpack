@@ -1,5 +1,9 @@
 # Code mode runtime
 
+Go-host procedures below apply to the historical revisions cited with the
+measurements. The [Code Mode README](../../rustlibs/codemode/README.md) documents
+the Rust release build and test entry points.
+
 The C1 plan named `fastschema/qjs v0.0.8`. Go's module resolver reported an
 unknown revision, and the published tags ended at v0.0.6. That version offers
 a QuickJS heap limit but mounts a host directory through WASI and does not

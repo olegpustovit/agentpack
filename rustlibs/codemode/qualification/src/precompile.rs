@@ -24,7 +24,7 @@ fn precompile() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let engine = Engine::new(&config)?;
     for (input, output) in [
         (
-            include_bytes!("../../../../third_party/qjs/qjs-ng.wasm").as_slice(),
+            include_bytes!("../../guest/qjs-ng.wasm").as_slice(),
             "qjs.cwasm",
         ),
         (

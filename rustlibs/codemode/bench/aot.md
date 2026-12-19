@@ -1,8 +1,12 @@
 # Native Code Mode qualification
 
+Run the Go-host comparisons and the archived qualification wrappers from the
+pre-cutover checkout `cd114a0b`. The [Code Mode README](../README.md) documents the
+current Rust release build and guest tests.
+
 The standalone `codemode/qualification` crate builds a research
 `libap_codemode` that runs the pinned QuickJS-NG
-`-Os` image from [third_party/qjs](../../../third_party/qjs/README.md). Wasmtime
+`-Os` image from the [QuickJS-NG guest](../guest/README.md). Wasmtime
 48.0.11 compiles it ahead of time at library build time. The native code is
 embedded in the resulting library and never loaded from a writable cache.
 A library build uses the same pinned runtime and compiler version. An engine
@@ -221,7 +225,7 @@ alone would leave most of this graph unreviewed.
 The embedded guest SHA-256 is
 `e2dd9b41060f47705e4a65dfb3600135f67ea30d54d5b0e7a6fd29426fc704ae`.
 The existing archives and DMG already include the binding, QuickJS-NG,
-wasi-libc, and compiler-rt texts from [third_party/qjs](../../../third_party/qjs).
+wasi-libc, and compiler-rt texts from the [guest directory](../guest).
 They carry no notices for a Wasmtime-based library. The runtime dependency
 inventory can be reproduced for each release target with the pinned lock.
 

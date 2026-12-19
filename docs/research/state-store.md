@@ -5,6 +5,7 @@ Baseline checkout: `0bd1c5b` (v0.13.9). No application state had been migrated a
 
 Completed and deployed as v0.14.0 on 2026-11-15. The final publication and
 deployment entry below supersedes the remaining gates in historical checkpoints.
+Go commands in this record apply to the historical revisions cited below.
 
 ## Phase 2 host check split (2026-12-14)
 

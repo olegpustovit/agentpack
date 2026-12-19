@@ -16,7 +16,8 @@ scratch=$(mktemp -d "$PWD/.build/codemode-wasm.XXXXXX")
 echo "Qualification outputs: $scratch"
 
 mkdir "$scratch/qjs"
-cp -R third_party/qjs/qjswasm "$scratch/qjs/"
+guest=rustlibs/codemode/guest
+cp -R "$guest/qjswasm" "$scratch/qjs/"
 bridge=$scratch/qjs/qjswasm
 mkdir "$bridge/quickjs"
 git -C "$engine" archive "$revision" | tar -xf - -C "$bridge/quickjs"
@@ -38,8 +39,8 @@ cmake -S "$bridge/quickjs" -B "$scratch/wasm-build" \
     -DQJS_BUILD_LIBC=ON -DQJS_BUILD_CLI_WITH_MIMALLOC=OFF
 cmake --build "$scratch/wasm-build" --target qjswasm --parallel 2
 wasm-opt "$opt" "$scratch/wasm-build/qjswasm" -o "$scratch/qjs/qjs.wasm"
-sha256sum third_party/qjs/qjs.wasm "$scratch/qjs/qjs.wasm"
+sha256sum "$guest/qjs-ng.wasm" "$scratch/qjs/qjs.wasm"
 
 if [[ $opt == -Os ]]; then
-    cmp "$scratch/qjs/qjs.wasm" third_party/qjs/qjs-ng.wasm
+    cmp "$scratch/qjs/qjs.wasm" "$guest/qjs-ng.wasm"
 fi
