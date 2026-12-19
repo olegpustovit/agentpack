@@ -1,0 +1,22 @@
+[
+  {
+    "target": "cursor",
+    "capabilities": {
+      "agy": "workspace-write: writes .agents/plugins/agentpack-bundle",
+      "claude": "external: uses --plugin-dir and --settings; no workspace overlay",
+      "codex": "external-home: uses CODEX_HOME; native project instructions may still apply",
+      "cursor": "workspace-write: writes .cursor/agents when agent artifacts exist",
+      "grok": "external-home: uses GROK_HOME; also reads real ~/.claude and ~/.grok",
+      "omp": "external: uses --plugin-dir; native profile, settings and credentials remain in place",
+      "opencode": "external: uses OPENCODE_CONFIG_DIR; no workspace overlay"
+    },
+    "inheritance": [
+      "credentials, remote MCP services, npm/npx installs, and model answers stay outside the portable closure",
+      "Cursor fake HOME bridges user cli-config/mcp, seeds ~/.cursor/skills, and may write .cursor/agents in the workspace"
+    ],
+    "expected_target": {
+      "adapter": "cursor",
+      "executable_identity": "sha256:275239824e00e61b0a220e61a41791c7e9b4bd726f8b0c27077a338f8131c9dc"
+    }
+  }
+]

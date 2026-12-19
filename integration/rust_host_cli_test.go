@@ -205,6 +205,44 @@ func TestRustCLIGoParity(t *testing.T) {
 			t.Errorf("%q\nRust exit %d: stdout %q stderr %q\nGo exit %d: stdout %q stderr %q", args, got.code, got.stdout, got.stderr, want.code, want.stdout, want.stderr)
 		}
 	}
+	t.Run("harness_registry", func(t *testing.T) {
+		if runtime.GOOS == "windows" || harnessLibraries["cursor"] == "" {
+			t.Skip("requires Unix and the pinned Cursor library")
+		}
+		setParityAgentpackHome(t, root, "harness-registry-home")
+		project := t.TempDir()
+		for file, body := range map[string]string{
+			"agentpack.toml": "name = 'fixture'\n",
+			"pack.lock":      "lockfile_version = 2\n",
+			"cursor-fixture": "#!/bin/sh\nexit 1\n",
+		} {
+			if err := os.WriteFile(filepath.Join(project, file), []byte(body), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		fake := filepath.Join(project, "cursor-fixture")
+		t.Setenv("CURSOR_AGENT_PATH", " "+fake+" ")
+		type registryReport struct {
+			Target         string                    `json:"target"`
+			Capabilities   map[string]string         `json:"capabilities"`
+			Inheritance    []string                  `json:"inheritance"`
+			ExpectedTarget environment.ReceiptTarget `json:"expected_target"`
+		}
+		inspect := func(binary string) registryReport {
+			t.Helper()
+			actual := run(t, binary, []string{"--workspace", project, "preflight", "--json", "--target", "cursor"})
+			var report registryReport
+			if err := json.Unmarshal([]byte(actual.stdout), &report); err != nil || actual.code != 0 {
+				t.Fatalf("Cursor target preflight: %+v (%v)", actual, err)
+			}
+			return report
+		}
+		want := inspect(goHost)
+		if got := inspect(rust); len(want.Capabilities) != 7 || want.Target != "cursor" || want.ExpectedTarget.ExecutableIdentity == "" || !reflect.DeepEqual(got, want) {
+			t.Fatalf("harness registry differs: Go %+v, Rust %+v", want, got)
+		}
+		recordGoParity(t, "registry.json", []registryReport{want})
+	})
 	t.Run("front_end", func(t *testing.T) {
 		setParityAgentpackHome(t, root, "help-home")
 		data, err := os.ReadFile(filepath.Join("..", "internal", "cli", "testdata", "commands.txt"))
