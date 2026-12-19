@@ -507,6 +507,12 @@ jobs:
         run: |
           python3 scripts/release-native.py ui-copy .release-assets/ui-input "$UI_SHA256" .release-assets/browser
           mv ".release-assets/browser/ui/$UI_SHA256" ui/dist
+      - name: Build the Rust telemetry test fixtures
+        if: matrix.part != 'timing'
+        working-directory: rustlibs
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        run: cargo build --locked --target-dir target -p ap-host -p ap_db
       - name: Run standalone browser tests
         working-directory: ui
         env:
