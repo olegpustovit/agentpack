@@ -432,6 +432,8 @@ jobs:
           try {
             cargo build --locked -p ap_db
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cargo test --locked -p ap-host --bin ap-host localapi_waits_for_a_busy_named_pipe
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $build = cargo test --locked -p ap-host --features windows-scheduler-replay --test parity_replay --no-run --message-format=json
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $replay = ($build | ConvertFrom-Json | Where-Object { $_.target.name -eq 'parity_replay' -and $_.executable }).executable

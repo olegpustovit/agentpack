@@ -180,12 +180,13 @@ fn listen(sender: &Sender) -> Result<(), String> {
     let mut discovery = Instant::now();
     while sender.server.strong_count() > 0 {
         let next = Instant::now() + Duration::from_secs(5);
+        let mut local_error = None;
         let mut refresh = || -> Result<Option<Peer>, Failure> {
             let sharing = Sharing::read(&mut db)?;
             if !sharing.enabled {
                 return Ok(None);
             }
-            let status = local::snapshot()?;
+            let status = local::snapshot_reporting(|error| local_error = Some(error.to_string()))?;
             bind(&mut db, &status.me.id)?;
             let address = endpoint(
                 status
@@ -217,12 +218,14 @@ fn listen(sender: &Sender) -> Result<(), String> {
             Ok(Some(me))
         };
         let result = refresh();
-        if let Err(err) = result.as_ref() {
-            if last_error != Some(*err) {
-                sender.failure("gateway.tailnet_sharing", err.1)
-            }
+        let error = result.as_ref().err().map(|(_, message)| match local_error {
+            Some(detail) => format!("{message}: {detail}"),
+            None => message.to_string(),
+        });
+        if let Some(message) = error.as_ref().filter(|_| error != last_error) {
+            sender.failure("gateway.tailnet_sharing", message);
         }
-        last_error = result.as_ref().err().copied();
+        last_error = error;
         let Ok(Some(me)) = result else {
             listener = None;
             std::thread::sleep(next.saturating_duration_since(Instant::now()));
