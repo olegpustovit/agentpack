@@ -83,7 +83,7 @@ test("a throwing component persists one browser error on pagehide with breadcrum
   await page.route("**/api/sessions", (route) => route.fulfill({ json: [{ ...session, directory: 0 }] }))
   await page.goto(gateway)
   await expect(page.getByRole("alert").filter({ hasText: /^Couldn't open this view:/ })).toBeVisible()
-  await page.goto("about:blank")
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide")))
   await expect.poll(async () => (await storedErrors(page.request, gateway)).map((event) => event.count)).toEqual([1])
   const [event] = await storedErrors(page.request, gateway)
   const config = await (await page.request.get(gateway + "/api/config")).json()

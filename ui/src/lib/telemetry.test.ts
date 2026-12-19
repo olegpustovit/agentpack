@@ -31,6 +31,7 @@ it("keeps only the last 30 breadcrumbs and correlates the last API trace", async
   for (let n = 0; n < 40; n++) breadcrumb({ kind: "click", name: String(n) })
   const trace = traceRequest()
   recordAPI("GET", "/api/sessions?secret=telemetry-fixture-secret", trace, 200)
+  traceRequest() // A request still in flight has no breadcrumb.
   reportError(new Error("component failed"))
   flushTelemetry()
   const [event] = batches()

@@ -16,8 +16,8 @@ export function breadcrumb(crumb: Crumb) {
 }
 
 export function traceRequest() {
-  lastTrace = [...crypto.getRandomValues(new Uint8Array(16))].map((n) => n.toString(16).padStart(2, "0")).join("")
-  return `00-${lastTrace}-${lastTrace.slice(0, 16)}-01`
+  const trace = [...crypto.getRandomValues(new Uint8Array(16))].map((n) => n.toString(16).padStart(2, "0")).join("")
+  return `00-${trace}-${trace.slice(0, 16)}-01`
 }
 
 // Expected failures: API errors are recorded by recordAPI, and an aborted request is the app moving on.
