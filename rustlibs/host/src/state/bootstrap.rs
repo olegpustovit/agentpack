@@ -47,7 +47,7 @@ pub(crate) fn open(home: &Path, library: &VerifiedLibrary) -> Result<Handle, Str
         regular(sidecar)?;
         #[cfg(windows)]
         if regular(sidecar)? {
-            match crate::platform::private_file(sidecar, false) {
+            match crate::platform::private_sqlite_sidecar(sidecar) {
                 Err(error) if regular(sidecar)? => return Err(error),
                 _ => {}
             }

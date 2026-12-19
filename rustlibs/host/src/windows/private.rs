@@ -13,9 +13,10 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{
     EqualSid, GetAce, GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetTokenInformation,
-    TokenUser, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, CONTAINER_INHERIT_ACE,
+    TokenOwner, TokenUser, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, CONTAINER_INHERIT_ACE,
     DACL_SECURITY_INFORMATION, INHERITED_ACE, OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION,
-    PROTECTED_DACL_SECURITY_INFORMATION, PSID, SECURITY_ATTRIBUTES, SE_DACL_PROTECTED, TOKEN_USER,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSID, SECURITY_ATTRIBUTES, SE_DACL_PROTECTED,
+    TOKEN_INFORMATION_CLASS, TOKEN_OWNER, TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateDirectoryW, CreateFileW, GetFileType, CREATE_NEW, FILE_ALL_ACCESS,
@@ -32,13 +33,18 @@ pub(crate) fn private_directory(path: &Path) -> Result<(), String> {
     {
         return Err("a volume root cannot be an Agentpack private directory".into());
     }
-    protect(path, true, true)
+    protect(path, true, true, false)
         .map_err(|error| format!("protect private directory {}: {error}", path.display()))
 }
 
 pub(crate) fn private_file(path: &Path, create: bool) -> Result<(), String> {
-    protect(path, false, create)
+    protect(path, false, create, false)
         .map_err(|error| format!("protect private file {}: {error}", path.display()))
+}
+
+pub(crate) fn private_sqlite_sidecar(path: &Path) -> Result<(), String> {
+    protect(path, false, false, true)
+        .map_err(|error| format!("protect SQLite sidecar {}: {error}", path.display()))
 }
 
 pub(crate) fn validate_private(file: &File, directory: bool) -> io::Result<()> {
@@ -46,7 +52,7 @@ pub(crate) fn validate_private(file: &File, directory: bool) -> io::Result<()> {
     if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
         || metadata.is_dir() != directory
         || unsafe { GetFileType(file.as_raw_handle()) } != FILE_TYPE_DISK
-        || !has_private_permissions(file, User::current()?.sid(), directory, false)?
+        || !has_private_permissions(file, User::current()?.sid(), directory, false, false)?
     {
         return Err(io::Error::other("expected a private regular file or directory"));
     }
@@ -63,26 +69,24 @@ impl Drop for Allocation {
 
 struct User(Vec<usize>);
 
+fn token_information(class: TOKEN_INFORMATION_CLASS, minimum: usize) -> io::Result<Vec<usize>> {
+    // GetCurrentProcessToken is a pseudohandle and needs no close.
+    let token = -4isize as *mut c_void;
+    let mut length = 0;
+    unsafe { GetTokenInformation(token, class, null_mut(), 0, &mut length) };
+    if (length as usize) < minimum {
+        return Err(io::Error::last_os_error());
+    }
+    let mut buffer = vec![0usize; (length as usize).div_ceil(size_of::<usize>())];
+    check(unsafe {
+        GetTokenInformation(token, class, buffer.as_mut_ptr().cast(), length, &mut length)
+    })?;
+    Ok(buffer)
+}
+
 impl User {
     fn current() -> io::Result<Self> {
-        // GetCurrentProcessToken is a pseudohandle and needs no close.
-        let token = -4isize as *mut c_void;
-        let mut length = 0;
-        unsafe { GetTokenInformation(token, TokenUser, null_mut(), 0, &mut length) };
-        if (length as usize) < size_of::<TOKEN_USER>() {
-            return Err(io::Error::last_os_error());
-        }
-        let mut buffer = vec![0usize; (length as usize).div_ceil(size_of::<usize>())];
-        check(unsafe {
-            GetTokenInformation(
-                token,
-                TokenUser,
-                buffer.as_mut_ptr().cast(),
-                length,
-                &mut length,
-            )
-        })?;
-        Ok(Self(buffer))
+        token_information(TokenUser, size_of::<TOKEN_USER>()).map(Self)
     }
 
     fn sid(&self) -> PSID {
@@ -113,7 +117,7 @@ impl User {
     }
 }
 
-fn protect(path: &Path, directory: bool, create: bool) -> io::Result<()> {
+fn protect(path: &Path, directory: bool, create: bool, sqlite_sidecar: bool) -> io::Result<()> {
     let user = User::current()?;
     let open = || {
         OpenOptions::new()
@@ -149,7 +153,7 @@ fn protect(path: &Path, directory: bool, create: bool) -> io::Result<()> {
             "expected a regular file or directory without a reparse point",
         ));
     }
-    if has_private_permissions(&file, user.sid(), directory, directory)? {
+    if has_private_permissions(&file, user.sid(), directory, directory, sqlite_sidecar)? {
         return Ok(());
     }
     let security = user.descriptor(directory)?;
@@ -173,7 +177,7 @@ fn protect(path: &Path, directory: bool, create: bool) -> io::Result<()> {
             null(),
         )
     })?;
-    if !has_private_permissions(&file, user.sid(), directory, directory)? {
+    if !has_private_permissions(&file, user.sid(), directory, directory, sqlite_sidecar)? {
         return Err(io::Error::other(
             "filesystem did not retain the private DACL",
         ));
@@ -181,7 +185,13 @@ fn protect(path: &Path, directory: bool, create: bool) -> io::Result<()> {
     Ok(())
 }
 
-fn has_private_permissions(file: &File, user: PSID, directory: bool, protected: bool) -> io::Result<bool> {
+fn has_private_permissions(
+    file: &File,
+    user: PSID,
+    directory: bool,
+    protected: bool,
+    sqlite_sidecar: bool,
+) -> io::Result<bool> {
     let mut owner = null_mut();
     let mut dacl = null_mut();
     let mut security = null_mut();
@@ -198,6 +208,14 @@ fn has_private_permissions(file: &File, user: PSID, directory: bool, protected: 
         )
     })?;
     let _security = Allocation(security);
+    if !owner.is_null() && unsafe { EqualSid(owner, user) } == 0 && sqlite_sidecar {
+        // SQLite uses the token's default owner and inherits the private database directory's DACL.
+        let token = token_information(TokenOwner, size_of::<TOKEN_OWNER>())?;
+        let default_owner = unsafe { (*token.as_ptr().cast::<TOKEN_OWNER>()).Owner };
+        if unsafe { EqualSid(owner, default_owner) } != 0 && already_private(dacl, user, false, true)? {
+            return Ok(true);
+        }
+    }
     if owner.is_null() || unsafe { EqualSid(owner, user) } == 0 {
         return Err(io::Error::other("path must be owned by the current user"));
     }
@@ -209,10 +227,10 @@ fn has_private_permissions(file: &File, user: PSID, directory: bool, protected: 
             return Ok(false);
         }
     }
-    already_private(dacl, user, directory)
+    already_private(dacl, user, directory, false)
 }
 
-fn already_private(dacl: *const ACL, user: PSID, directory: bool) -> io::Result<bool> {
+fn already_private(dacl: *const ACL, user: PSID, directory: bool, inherited: bool) -> io::Result<bool> {
     if dacl.is_null() || unsafe { (*dacl).AceCount } != 1 {
         return Ok(false);
     }
@@ -230,6 +248,7 @@ fn already_private(dacl: *const ACL, user: PSID, directory: bool) -> io::Result<
         0
     };
     Ok(ace.Mask == FILE_ALL_ACCESS
+        && (!inherited || ace.Header.AceFlags as u32 & INHERITED_ACE != 0)
         && (ace.Header.AceFlags as u32 & !INHERITED_ACE) == expected
         && unsafe { EqualSid((&raw const ace.SidStart).cast_mut().cast(), user) } != 0)
 }

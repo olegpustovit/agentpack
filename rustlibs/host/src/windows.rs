@@ -9,7 +9,10 @@ use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_
 
 #[path = "windows/private.rs"]
 mod private;
-pub(crate) use private::{private_directory, private_file, validate_private, open_private, create_directory_exclusive};
+pub(crate) use private::{
+    create_directory_exclusive, open_private, private_directory, private_file,
+    private_sqlite_sidecar, validate_private,
+};
 #[path = "windows/staging.rs"]
 pub(crate) mod staging;
 #[path = "windows/gateway.rs"]

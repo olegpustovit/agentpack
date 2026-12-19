@@ -173,7 +173,8 @@ impl Scheduler {
         let state = self.state(name);
         fs::write(self.task(), state.to_string()).unwrap();
         if state["Enabled"] == false {
-            fs::create_dir_all(self.disabled().parent().unwrap()).unwrap();
+            crate::platform::private_directory(self.disabled().parent().unwrap()).unwrap();
+            crate::platform::private_file(&self.disabled(), true).unwrap();
             fs::write(self.disabled(), b"disabled\n").unwrap();
         }
     }
