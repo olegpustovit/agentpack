@@ -1,10 +1,14 @@
-use super::super::{Deserialize, fs, recording};
+use super::super::{Deserialize, Replay, fs, libraries, recording};
 use super::integration_projects::{Projects, all_harnesses};
 use super::integration_staging::unpack;
 use super::moves::git_env;
-use super::{db_value, peer_http, serve, sql};
+use super::{PEER_REQUEST_BUDGET, db_value, peer_http, serve, sql};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
 
 const LIBRARY: &str = "TestRustLibraryGoParity";
 const PACK: &str = "d3333333333333333333333333333333";
@@ -33,7 +37,11 @@ struct Library {
 
 impl Library {
     fn new() -> Option<Self> {
-        let mut test = Projects::setup(false, super::gateway_db)?;
+        Self::with_db(super::gateway_db)
+    }
+
+    fn with_db(create_db: fn(&Replay, &Path) -> libraries::Handle) -> Option<Self> {
+        let mut test = Projects::setup(false, create_db)?;
         let workspace = test.root.join("restore\u{a0}preview");
         fs::create_dir(&workspace).unwrap();
         test.seed(
@@ -77,6 +85,18 @@ impl Library {
             .env("TS_SOCKET", self.test.root.join("no-tailscale"))
             .arg("serve-browser");
         serve(command)
+    }
+
+    fn artifact_apply(&mut self, address: SocketAddr, expected: &Step) -> Value {
+        let started = std::time::Instant::now();
+        let body = self.step(address, expected);
+        let elapsed = started.elapsed();
+        eprintln!("Library artifact apply {} took {elapsed:?}", expected.path);
+        assert!(
+            elapsed < PEER_REQUEST_BUDGET,
+            "artifact apply took {elapsed:?}"
+        );
+        body
     }
 
     fn step(&mut self, address: SocketAddr, expected: &Step) -> Value {
@@ -472,7 +492,7 @@ struct ArtifactMove {
 
 impl ArtifactMove {
     fn new() -> Option<Self> {
-        let mut library = Library::new()?;
+        let mut library = Library::with_db(super::snapshot_gateway_db)?;
         all_harnesses(&library.test.replay.home)?;
         unpack(
             &library.test.root,
@@ -610,7 +630,7 @@ fn recorded_integration_library_extract_artifact() {
     let (_server, address) = fixture.library.server();
     let library = &mut fixture.library;
     library.step(address, &fixture.steps[5]);
-    let extracted = library.step(address, &fixture.steps[6]);
+    let extracted = library.artifact_apply(address, &fixture.steps[6]);
     assert_eq!(library.step(address, &fixture.steps[7]), extracted);
     for path in [MOVE_AGENT, MOVE_COMMAND, MOVE_SKILL, MOVE_SCRIPT] {
         assert!(
@@ -659,7 +679,7 @@ fn recorded_integration_library_put_back_go_artifact() {
     let (_server, address) = fixture.library.server();
     let library = &mut fixture.library;
     library.step(address, &fixture.steps[9]);
-    let restored = library.step(address, &fixture.steps[10]);
+    let restored = library.artifact_apply(address, &fixture.steps[10]);
     assert_eq!(library.step(address, &fixture.steps[11]), restored);
     assert_eq!(
         library.git(&checkout, &["ls-files", "--stage", "-z"]),

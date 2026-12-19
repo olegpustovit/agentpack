@@ -238,7 +238,6 @@ fn prepare(
         .skip(1)
         .map(|name| first_builder.for_mode(name))
         .collect::<Result<Vec<_>, _>>()?;
-    let builders = std::iter::once(first_builder).chain(others);
     let mut publication = PreparedPublication {
         definition: vec![
             PublicationFile::capture(
@@ -251,48 +250,80 @@ fn prepare(
         definition_root: definition.clone(),
         workspace: workspace.clone(),
         future: None,
-        modes: Vec::with_capacity(modes.len()),
+        modes: Vec::new(),
     };
-    for ((_, mode), builder) in ordered.into_iter().zip(builders) {
-        let reservation = builder.reserve()?;
-        let mut candidate = PreparedMode {
-            mode: mode.clone(),
-            root: reservation.root.clone(),
-            inventory: Vec::new(),
-            digest: String::new(),
-            builder,
-            reservation: Some(reservation),
-            harnesses: None,
-        };
-        if publication.modes.is_empty() {
-            publication.future = FutureAuthored::prepare(pm, &workspace, &candidate.root, authored)?;
+    let mut candidates = ordered
+        .into_values()
+        .zip(std::iter::once(first_builder).chain(others))
+        .map(|(mode, builder)| {
+            let reservation = builder.reserve()?;
+            Ok(PreparedMode {
+                mode: mode.clone(),
+                root: reservation.root.clone(),
+                inventory: Vec::new(),
+                digest: String::new(),
+                builder,
+                reservation: Some(reservation),
+                harnesses: None,
+            })
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    publication.future = FutureAuthored::prepare(pm, &workspace, &candidates[0].root, authored)?;
+    let authored_workspace = publication
+        .future
+        .as_ref()
+        .map_or(workspace.as_path(), FutureAuthored::workspace);
+    let stage_modes = |pm: &mut Handle, candidates: &mut [PreparedMode]| {
+        for candidate in candidates {
+            let stage = ModeStage {
+                definition: &definition,
+                workspace: &workspace,
+                mode: &candidate.mode,
+                state: &candidate.builder.state,
+                root: &candidate.root,
+                agentpack: &candidate.builder.home,
+            };
+            candidate.harnesses = Some(sync::stage_mode(
+                pm,
+                &stage,
+                authored_workspace,
+                Some(proposed.manifest),
+                proposed.lock,
+                &BTreeSet::new(),
+            )?);
+            candidate.inventory = super::required_document(&candidate.root.join(".staged.json"))?;
+            candidate.digest = format!(
+                "sha256:{}",
+                provenance::hex(&Sha256::digest(&candidate.inventory))
+            );
         }
-        let stage = ModeStage {
-            definition: &definition,
-            workspace: &workspace,
-            mode: &candidate.mode,
-            state: &candidate.builder.state,
-            root: &candidate.root,
-            agentpack: &candidate.builder.home,
-        };
-        candidate.harnesses = Some(sync::stage_mode(
-            pm,
-            &stage,
-            publication
-                .future
-                .as_ref()
-                .map_or(workspace.as_path(), FutureAuthored::workspace),
-            Some(proposed.manifest),
-            proposed.lock,
-            &BTreeSet::new(),
-        )?);
-        candidate.inventory = super::required_document(&candidate.root.join(".staged.json"))?;
-        candidate.digest = format!(
-            "sha256:{}",
-            provenance::hex(&Sha256::digest(&candidate.inventory))
-        );
-        publication.modes.push(candidate);
+        Ok::<_, Error>(())
+    };
+    if candidates.len() == 1 {
+        stage_modes(pm, &mut candidates)?;
+    } else {
+        // All workers can read the authored snapshot inside the first reservation.
+        let batch_size = candidates.len().div_ceil(3);
+        let mut batches = candidates.chunks_mut(batch_size);
+        let first = batches.next().unwrap();
+        let stage_modes = &stage_modes;
+        std::thread::scope(|scope| {
+            let workers = batches
+                .map(|batch| {
+                    std::thread::Builder::new()
+                        .spawn_scoped(scope, move || stage_modes(&mut staging_pm()?, batch))
+                        .map_err(|error| io_error(&definition, error))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut result = stage_modes(pm, first);
+            for worker in workers {
+                let staged = worker.join().map_err(|_| rejected("staging mode preparation failed"))?;
+                result = result.and(staged);
+            }
+            result
+        })?;
     }
+    publication.modes = candidates;
     for file in &publication.definition {
         file.ensure_unchanged()?;
     }
@@ -362,6 +393,21 @@ impl PreparedPublication {
         result.map_err(launch_error)
     }
 
+    fn sync_candidates(&self) -> Result<(), Error> {
+        let roots = self.modes.iter().flat_map(|mode| {
+            [
+                mode.root.as_path(),
+                mode.harnesses.as_ref().unwrap().codex.root(),
+            ]
+        });
+        publication::sync_trees(roots.clone())?;
+        let parents = roots.map(|path| path.parent().unwrap()).collect::<BTreeSet<_>>();
+        for parent in parents {
+            publication::sync_directory(parent)?;
+        }
+        Ok(())
+    }
+
     fn commit_locked(
         &mut self,
         apply_checkout: impl FnOnce(&[PublicationFile]) -> Result<(), String>,
@@ -390,15 +436,35 @@ impl PreparedPublication {
                 format!("{name}\n").into_bytes(),
                 0o600,
             )?);
-            candidate.verify(&mut pm, &candidate_agents)?;
-            publication::sync_tree(&candidate.root)?;
-            publication::sync_directory(&candidate.builder.modes)?;
-            publication::sync_tree(home.root())?;
-            publication::sync_directory(home.root().parent().unwrap())?;
         }
-        if let Some(future) = &self.future {
-            future.verify_before(&mut pm, &self.workspace)?;
-        }
+        // Flush the candidate trees while verifying inputs and preparing private pointer files.
+        let pending = std::thread::scope(|scope| {
+            let flush = std::thread::Builder::new()
+                .spawn_scoped(scope, || self.sync_candidates())
+                .map_err(|error| io_error(&self.definition_root, error))?;
+            let verified = (|| {
+                for candidate in &self.modes {
+                    candidate.verify(&mut pm, &candidate_agents)?;
+                }
+                if let Some(future) = &self.future {
+                    future.verify_before(&mut pm, &self.workspace)?;
+                }
+                Ok(())
+            })();
+            let pending = verified.and_then(|()| {
+                pointers.iter().map(|file| {
+                    if file.before.as_deref() == Some(&file.after) {
+                        Ok(None)
+                    } else {
+                        publication::prepare_pointer(&file.path, &file.after, file.mode).map(Some)
+                    }
+                }).collect::<Result<Vec<_>, _>>()
+            });
+            let flushed = flush.join().map_err(|_| rejected("generation flush failed"))?;
+            pending.and_then(|pending| flushed.map(|()| pending))
+        })?;
+        let pending = self.definition.iter().map(|_| None).chain(pending);
+        let pending = pending.collect::<Vec<_>>();
         self.definition.extend(pointers);
         let files = &self.definition;
         for file in files {
@@ -413,12 +479,23 @@ impl PreparedPublication {
             for candidate in &self.modes {
                 candidate.verify(&mut pm, &actual_agents)?;
             }
-            for file in files {
+            for (file, pending) in files.iter().zip(pending) {
                 file.ensure_unchanged()?;
                 if file.before.as_deref() != Some(&file.after) {
                     attempted.push(file);
-                    publication::write_document(&file.path, Some(&file.after), file.mode)?;
+                    if let Some(pending) = pending {
+                        publication::install_pointer(&file.path, pending)?;
+                    } else {
+                        publication::write_pending_document(&file.path, &file.after, file.mode)?;
+                    }
                 }
+            }
+            let parents = attempted
+                .iter()
+                .map(|file| file.path.parent().unwrap())
+                .collect::<BTreeSet<_>>();
+            for parent in parents {
+                publication::sync_directory(parent)?;
             }
             Ok(())
         })();

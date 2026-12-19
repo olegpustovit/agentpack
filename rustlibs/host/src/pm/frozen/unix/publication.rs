@@ -464,6 +464,20 @@ fn replace(
     bytes: &[u8],
     point: Option<&str>,
 ) -> Result<(), Error> {
+    replace_file(fs, path, bytes, point)?;
+    fs.sync_dir(path.parent().unwrap())?;
+    if let Some(point) = point {
+        checkpoint(point, "");
+    }
+    Ok(())
+}
+
+fn replace_file(
+    fs: &mut impl PublicationFs,
+    path: &Path,
+    bytes: &[u8],
+    point: Option<&str>,
+) -> Result<(), Error> {
     let mut file = fs.write_temp(path, bytes)?;
     fs.sync_file(&mut file, path)?;
     if let Some(point) = point {
@@ -473,11 +487,23 @@ fn replace(
     if let Some(point) = point {
         checkpoint(point, "-renamed");
     }
-    fs.sync_dir(path.parent().unwrap())?;
-    if let Some(point) = point {
-        checkpoint(point, "");
-    }
     Ok(())
+}
+
+// The caller holds publication guards and flushes every changed parent before releasing them.
+pub(super) fn write_pending_document(path: &Path, bytes: &[u8], mode: u32) -> Result<(), Error> {
+    replace_file(&mut Disk(mode), path, bytes, None)
+}
+
+pub(super) fn prepare_pointer(path: &Path, bytes: &[u8], mode: u32) -> Result<tempfile::NamedTempFile, Error> {
+    let mut disk = Disk(mode);
+    let mut pending = disk.write_temp(path, bytes)?;
+    disk.sync_file(&mut pending, path)?;
+    Ok(pending)
+}
+
+pub(super) fn install_pointer(path: &Path, pending: tempfile::NamedTempFile) -> Result<(), Error> {
+    Disk::default().rename(pending, path, false)
 }
 
 pub(super) fn write_document(path: &Path, bytes: Option<&[u8]>, mode: u32) -> Result<(), Error> {
@@ -508,6 +534,32 @@ pub(super) fn sync_tree(path: &Path) -> Result<(), Error> {
         }
     }
     sync_directory(path)
+}
+
+pub(super) fn sync_trees<'a>(roots: impl Iterator<Item = &'a Path>) -> Result<(), Error> {
+    let roots = roots.collect::<Vec<_>>();
+    // Each tree is flushed from leaves to root. The caller publishes after all trees finish.
+    let chunk_size = roots.len().div_ceil(4).max(1);
+    let flush = |roots: &[&Path]| roots.iter().try_for_each(|path| sync_tree(path));
+    std::thread::scope(|scope| {
+        let mut chunks = roots.chunks(chunk_size);
+        let Some(first) = chunks.next() else {
+            return Ok(());
+        };
+        let workers = chunks
+            .map(|chunk| {
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, || flush(chunk))
+                    .map_err(|error| rejected(format!("start generation flush: {error}")))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut result = flush(first);
+        for worker in workers {
+            let flushed = worker.join().map_err(|_| rejected("generation flush failed"))?;
+            result = result.and(flushed);
+        }
+        result
+    })
 }
 
 pub(super) fn sync_directory(path: &Path) -> Result<(), Error> {
