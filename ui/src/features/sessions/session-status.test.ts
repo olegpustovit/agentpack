@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it, vi } from "vitest"
 import type { ListedSession } from "./group"
 import { chatLifecycle, isUnread, nextNeedsYou, openWaits, sessionGlyphState, sessionStatusWord, waitingDetail, waitingWord } from "./session-status"

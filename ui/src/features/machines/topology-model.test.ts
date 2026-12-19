@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest"
 import type { TopologyPeer } from "@/lib/api-types"
 import { machinePeers, meshState } from "./topology-model"

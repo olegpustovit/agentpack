@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest"
 import type { SessionInfo } from "@/lib/api-types"
 import { viewSwitchNeedsResume } from "./view-switch"

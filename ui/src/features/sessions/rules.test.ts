@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest"
 import { ApiError } from "@/lib/api"
 import { type ListedSession } from "./group"

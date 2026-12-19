@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest"
 import { diffAnchorId, fileLabel, groupByPath, listDiffChanges, reviewPrompt } from "./diff-summary"
 import type { ThreadItem } from "./model"

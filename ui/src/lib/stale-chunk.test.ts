@@ -1,14 +1,21 @@
+// @vitest-environment node
+
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 
 beforeEach(() => {
   vi.resetModules()
-  sessionStorage.clear()
+  // Draft detection enumerates the storage keys. Keep the methods on its prototype.
+  vi.stubGlobal("sessionStorage", Object.create({
+    getItem(this: Record<string, string>, key: string) { return this[key] ?? null },
+    setItem(this: Record<string, string>, key: string, value: string) { this[key] = value },
+    removeItem(this: Record<string, string>, key: string) { delete this[key] },
+    clear(this: Record<string, string>) {
+      for (const key of Object.keys(this)) delete this[key]
+    },
+  }))
   vi.stubGlobal("navigator", { sendBeacon: () => true })
 })
-afterEach(() => {
-  vi.unstubAllGlobals()
-  sessionStorage.clear()
-})
+afterEach(() => vi.unstubAllGlobals())
 
 it("recovers when verified or when a fresh /api/config build id disagrees", async () => {
   const reload = vi.fn()

@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { averageOf, bucketOf, bucketize, byProject, inView, comparisonWindowLabel, costCoverage, exactRangeLabel, fmt, reportsCost, usageDataState, windowOf, type UsageHour, type UsageSession } from "./model"
 

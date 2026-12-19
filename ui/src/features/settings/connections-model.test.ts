@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest"
 import type { ProjectMCP } from "@/lib/api-types"
 import { installedServers, loginsFor, readConnections, serverLogin, serverName } from "./connections-model"

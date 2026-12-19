@@ -63,7 +63,6 @@ let root: Root
 const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
 beforeEach(async () => {
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   vi.stubGlobal("EventSource", FakeEventSource)
   FakeEventSource.instances = []
   calls = []

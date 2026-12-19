@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { expect, test } from "vitest"
 import { applyHint } from "@/features/conversation/composer-hints"
 import { readFileSync } from "node:fs"

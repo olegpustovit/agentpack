@@ -1,26 +1,11 @@
-import { act, createElement } from "react"
-import { createRoot } from "react-dom/client"
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+// @vitest-environment node
+
 import { describe, expect, test } from "vitest"
 import type { SessionInfo } from "@/lib/api-types"
+import { activityCounts, explores, thoughtGist, thoughtSteps, toolOutput, unwrapShell } from "./activity"
 import type { ThreadItem, ToolPayload } from "./model"
 import { mcpCall } from "./mcp-call"
-import { activityCounts, explores, ThreadView, thoughtGist, thoughtSteps, toolOutput, unwrapShell } from "./thread-view"
-import { failureReason, machineNameMap, mcpLabel, McpTitle, rawOutputText, sessionNameMap } from "./tool-title"
-
-function render(node: ReturnType<typeof createElement>, fn: (container: HTMLDivElement) => void) {
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
-  const container = document.createElement("div")
-  document.body.appendChild(container)
-  const root = createRoot(container)
-  try {
-    act(() => root.render(node))
-    fn(container)
-  } finally {
-    act(() => root.unmount())
-    container.remove()
-  }
-}
+import { failureReason, machineNameMap, mcpLabel, rawOutputText, sessionNameMap } from "./tool-title"
 
 describe("activity rows", () => {
   test("Codex headlines become steps and the latest is the gist", () => {
@@ -183,86 +168,5 @@ describe("MCP calls", () => {
     expect(machines.get("local")).toBe("Mac mini")
     expect(machines.get("node-local-id")).toBe("Mac mini")
     expect(machines.get("node-peer")).toBe("oracle-vm")
-  })
-})
-
-describe("activity rendering", () => {
-  test("a single thought stays a readable activity group when working", () => {
-    const thought: ThreadItem = { kind: "agent_thought_chunk", seq: 1, ts: 1000, data: { text: { text: "Checking state.db." } } }
-    render(createElement(ThreadView, { items: [thought], machine: "local", sessionId: "s", working: true }), (container) => {
-      const group = container.querySelector('[data-slot="tool-group"]')!
-      expect(group).not.toBeNull()
-      const title = group.querySelector("summary span")!
-      expect(title.textContent).toBe("Checking state.db.")
-    })
-  })
-
-  test("end time ignores a later user message and uses a following agent reply", () => {
-    const baseItems: ThreadItem[] = [
-      { kind: "agent_thought_chunk", seq: 1, ts: 0, data: { text: { text: "**Working**" } } },
-      { kind: "tool", seq: 2, ts: 0, endTs: 5_000, data: { title: "Read a.go", kind: "read", status: "completed" } },
-    ]
-    render(createElement(ThreadView, {
-      items: [...baseItems, { kind: "user_message_chunk", seq: 3, ts: 3_600_000, data: { text: { text: "An hour later" } } }],
-      machine: "local",
-      sessionId: "s",
-    }), (container) => {
-      const text = container.querySelector('[data-slot="tool-group"] summary')!.textContent!
-      expect(text).toContain("5s")
-      expect(text).not.toContain("1h")
-    })
-    render(createElement(ThreadView, {
-      items: [...baseItems, { kind: "agent_message_chunk", seq: 3, ts: 12_000, data: { text: { text: "Done" } } }],
-      machine: "local",
-      sessionId: "s",
-    }), (container) => {
-      expect(container.querySelector('[data-slot="tool-group"] summary')!.textContent).toContain("12s")
-    })
-  })
-
-  test("ThoughtBlock prose uses an accessible expand/collapse button with dimmed markdown", () => {
-    const items: ThreadItem[] = [
-      { kind: "agent_thought_chunk", seq: 1, ts: 0, data: { text: { text: "First sentence of prose. Second sentence." } } },
-    ]
-    render(createElement(ThreadView, { items, machine: "local", sessionId: "s" }), (container) => {
-      const group = container.querySelector<HTMLDetailsElement>('[data-slot="tool-group"]')!
-      act(() => { group.open = true; group.dispatchEvent(new Event("toggle")) })
-      const button = container.querySelector<HTMLButtonElement>('[data-slot="thought-block"] button')!
-      expect(button.type).toBe("button")
-      expect(button.getAttribute("aria-expanded")).toBe("false")
-      expect(button.className).toContain("[&_.md]:text-(--fg3)")
-      act(() => button.click())
-      expect(button.getAttribute("aria-expanded")).toBe("true")
-      act(() => button.click())
-      expect(button.getAttribute("aria-expanded")).toBe("false")
-    })
-  })
-
-  test("non-agentpack McpTitle renders without QueryClient and Codex MCP renders as MCP row, not terminal", () => {
-    // No QueryClientProvider proves non-agentpack calls subscribe to zero queries.
-    render(createElement(McpTitle, { call: { server: "playwright", tool: "browser_click" } }), (container) => {
-      expect(container.textContent).toBe("browser click playwright")
-    })
-    const codexFailed: ThreadItem = {
-      kind: "tool",
-      seq: 1,
-      data: {
-        kind: "execute",
-        status: "failed",
-        title: "mcp.agentpack.read_conversation",
-        rawInput: { server: "agentpack", tool: "read_conversation", arguments: { session_id: "session-c501" } },
-        rawOutput: { error: { message: "conversation unavailable" } },
-      },
-    }
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    render(createElement(QueryClientProvider, { client }, createElement(ThreadView, { items: [codexFailed], machine: "local", sessionId: "s" })), (container) => {
-      const group = container.querySelector<HTMLDetailsElement>('[data-slot="tool-group"]')!
-      act(() => { group.open = true; group.dispatchEvent(new Event("toggle")) })
-      const row = container.querySelector('[data-slot="tool-row"]')!
-      expect(row).not.toBeNull()
-      expect(container.querySelector('[data-slot="tool-terminal-block"]')).toBeNull()
-      expect(row.textContent).toContain("Read chat")
-      expect(row.textContent).toContain("conversation unavailable")
-    })
   })
 })

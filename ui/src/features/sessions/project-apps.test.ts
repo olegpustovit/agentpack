@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest"
 import { mcpLabel } from "@/features/conversation/tool-title"
 import { applyChange, failedLine } from "./project-apps"
