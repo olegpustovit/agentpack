@@ -232,7 +232,12 @@ fn inherited_pipe_start(gateway: &WindowsGateway) -> (String, bool) {
     drop(output);
     let text = fs::read_to_string(output_path).unwrap();
     assert_eq!(result, WAIT_OBJECT_0, "{text}");
-    assert_eq!(code, 0, "{text}");
+    assert_eq!(
+        code,
+        0,
+        "{text}\n{}",
+        fs::read_to_string(gateway.replay.home.join("network/gateway.log")).unwrap_or_default()
+    );
     let (send, receive) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = send.send(reader.read(&mut [0]));

@@ -67,7 +67,10 @@ pub(super) fn init_db(replay: &Replay, library: &Path) -> libraries::Handle {
             .unwrap();
     }
     #[cfg(windows)]
-    std::fs::create_dir(&replay.home).unwrap();
+    {
+        crate::platform::private_directory(&replay.home).unwrap();
+        crate::platform::private_file(&path, true).unwrap();
+    }
     let mut db = open_db(library, &path);
     // Seeding this scratch database does not need fsync. The host opens its own connection.
     sql(&mut db, "PRAGMA synchronous=OFF");
