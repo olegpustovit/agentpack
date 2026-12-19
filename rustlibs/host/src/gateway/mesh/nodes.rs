@@ -1,6 +1,6 @@
 use super::*;
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Node {
     main: bool,
@@ -23,6 +23,13 @@ fn zero(n: &i64) -> bool {
 }
 
 type Hits = HashMap<String, Node>;
+
+pub(super) struct Probe {
+    started: Instant,
+    sharing: Sharing,
+    hits: Hits,
+}
+
 fn probe_one(peer: &Peer, deadline: Instant) -> Option<Node> {
     let target = endpoint(peer.address()?);
     let start = Instant::now();
@@ -239,30 +246,42 @@ fn map(db: &mut Handle, status: &Status, sharing: &Sharing, hits: &Hits) -> Resu
 }
 
 pub(in crate::gateway) fn nodes(g: &mut Gateway, request: Request, call: &Call) {
-    if call.arg("discover") != Some("1") {
-        let result = known(g.db, g.mesh.snapshot().ok(), Hits::new(), false).and_then(nodes_reply);
-        return call.finish(request, result);
-    }
     discover(g, request, call, false)
 }
 pub(in crate::gateway) fn topology(g: &mut Gateway, request: Request, call: &Call) {
     discover(g, request, call, true)
 }
 fn discover(g: &mut Gateway, request: Request, call: &Call, topology: bool) {
-    let (sharing, slot) =
-        match Sharing::read(g.db).and_then(|sharing| Ok((sharing, g.mesh.slot()?))) {
-            Ok(pair) => pair,
-            Err(e) => return call.finish(request, Err(e)),
-        };
-    if !topology && !sharing.enabled {
-        return call.finish(
-            request,
-            known(g.db, None, Hits::new(), false).and_then(nodes_reply),
-        );
+    let sharing = match Sharing::read(g.db) {
+        Ok(sharing) => sharing,
+        Err(e) => return call.finish(request, Err(e)),
+    };
+    let explicit = call.arg("discover") == Some("1");
+    if !topology {
+        if !sharing.enabled {
+            return call.finish(
+                request,
+                known(g.db, None, Hits::new(), false).and_then(nodes_reply),
+            );
+        }
+        if let Some(probe) = g.mesh.node_probe.as_ref().filter(|probe| {
+            !explicit
+                && probe.sharing == sharing
+                && probe.started.elapsed() < Duration::from_secs(5)
+        }) {
+            let hits = probe.hits.clone();
+            let result = known(g.db, g.mesh.snapshot().ok(), hits, false).and_then(nodes_reply);
+            return call.finish(request, result);
+        }
     }
+    let slot = match g.mesh.slot() {
+        Ok(slot) => slot,
+        Err(e) => return call.finish(request, Err(e)),
+    };
     let sender = g.mesh.sender.clone();
     std::thread::spawn(move || {
         let _slot = slot;
+        let started = Instant::now();
         let status = local::snapshot();
         let hits = status
             .as_ref()
@@ -274,9 +293,26 @@ fn discover(g: &mut Gateway, request: Request, call: &Call, topology: bool) {
                     .map_err(|_| UNAVAILABLE)
                     .and_then(|s| map(g.db, &s, &sharing, &hits))
             } else {
-                pair(g.db, &sharing, &hits)
-                    .and_then(|_| known(g.db, status.as_ref().ok(), hits, status.is_err()))
-                    .and_then(nodes_reply)
+                (|| {
+                    if Sharing::read(g.db)? != sharing {
+                        return known(g.db, None, Hits::new(), false).and_then(nodes_reply);
+                    }
+                    pair(g.db, &sharing, &hits)?;
+                    if status.is_ok()
+                        && g.mesh
+                            .node_probe
+                            .as_ref()
+                            .is_none_or(|probe| probe.started < started)
+                    {
+                        g.mesh.node_probe = Some(Probe {
+                            started,
+                            sharing,
+                            hits: hits.clone(),
+                        });
+                    }
+                    known(g.db, status.as_ref().ok(), hits, explicit && status.is_err())
+                        .and_then(nodes_reply)
+                })()
             };
             let response = result
                 .map(|reply| http::conditional(&request, reply))

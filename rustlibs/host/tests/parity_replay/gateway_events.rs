@@ -98,7 +98,24 @@ fn recorded_gateway_event_relay() {
     }
     assert!(wanted.peek().is_none(), "incomplete browser replay");
     received.try_recv().unwrap();
+    replay.check_budget(name);
+
+    // Both the browser's regular machine list and MCP list_nodes use this route.
+    let nodes: Value = serde_json::from_reader(
+        client
+            .get(format!("{origin}/api/nodes"))
+            .header("Cookie", "agentpack_session=viewer")
+            .call()
+            .unwrap()
+            .into_body()
+            .into_reader(),
+    )
+    .unwrap();
+    assert!(nodes
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|node| node["id"] == "go-node" && node["online"] == true));
     drop(gateway);
     drop(peer);
-    replay.check_budget(name);
 }

@@ -86,6 +86,7 @@ pub(super) struct Mesh {
     pub public: Public,
     active: Arc<AtomicUsize>,
     status: Option<(Instant, Status)>,
+    node_probe: Option<nodes::Probe>,
     identities: HashMap<IpAddr, (Instant, Peer)>,
 }
 impl Mesh {
@@ -119,6 +120,7 @@ impl Mesh {
                 public,
                 active: Arc::default(),
                 status: None,
+                node_probe: None,
                 identities: HashMap::new(),
             },
             rx,
