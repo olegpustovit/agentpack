@@ -62,7 +62,7 @@ row; WP15 decides which of them ship.
 | tasks | 63 | 63 | 0 | 0 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
 | harness | 83 | 83 | 0 | 0 | 0 |
-| packages | 45 | 40 | 1 | 0 | 4 |
+| packages | 45 | 41 | 0 | 0 | 4 |
 <!-- /inventory:summary -->
 
 ## Work packages
@@ -1502,6 +1502,6 @@ recorded and has a replay.
 | `internal/staging` | done | `rustlibs/pm/src/staging.rs`; `rustlibs/host/src/pm/frozen/unix.rs`; `rustlibs/host/src/pm/frozen/unix/leftovers.rs#fn sweep_parent` | `integration/rust_host_frozen_sync_unix_test.go#TestRustFrozenSyncGoParity`; `integration/rust_stage_inventory_unix_test.go#TestRustStageInventoryGoParity`; `integration/rust_host_frozen_sync_unix_test.go#TestRustStagingOrphansGoParity`; `rustlibs/host/tests/parity_replay/integration_frozen_sync.rs#recorded_integration_staging_orphans` | WP04 |
 | `internal/state` | done | `rustlibs/host/src/gateway/replication/migrations.rs#fn upgrade`; `rustlibs/host/src/gateway/replication/apply.rs`; `rustlibs/host/src/state.rs`; `rustlibs/host/src/state/bootstrap.rs` | `integration/rust_host_replication_test.go#TestRustStateUpgradeGoParity`; `integration/rust_host_bootstrap_test.go#TestRustFreshBootstrapGoParity`; `integration/rust_host_state_test.go#TestRustStateInspectionGoParity` | WP10 |
 | `internal/state/statetest` | drop | `rustlibs/host/tests/parity_replay.rs` | `integration/rust_host_state_test.go#TestRustStateCutoverStatusGoParity` | WP15 |
-| `internal/sync` | partial | `rustlibs/host/src/pm/frozen/unix.rs` | `integration/rust_host_frozen_sync_unix_test.go#TestRustFrozenSyncGoParity`; `rustlibs/host/tests/parity_replay/integration_frozen_sync.rs` | WP04 |
+| `internal/sync` | done | `rustlibs/host/src/cli/definition/package.rs#fn sync`; `rustlibs/host/src/pm/frozen/unix/sync.rs#fn synchronize` | `integration/rust_host_frozen_sync_unix_test.go#TestRustFrozenSyncGoParity`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_frozen_sync.rs`; `rustlibs/host/tests/parity_replay/integration_cli.rs#recorded_integration_cli_definition_bytes`; `rustlibs/host/tests/parity_replay/integration_cli_frozen.rs#recorded_cli_frozen_verify_refresh`; `rustlibs/host/tests/parity_replay/integration_windows_launch.rs#recorded_integration_windows_frozen_sync` | WP04 |
 | `internal/vaultfence` | done | `rustlibs/host/src/gateway/credentials/vault_fence.rs#Authority` | `rustlibs/host/src/gateway/credentials/tests.rs`; `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/tests/parity_replay/integration_credentials.rs` | WP11 |
 <!-- /inventory:packages -->

@@ -401,20 +401,23 @@ fn recorded_cli_remove_go_frozen_eject() {
     frozen.check();
 }
 
-#[test]
-fn recorded_cli_frozen_manifest_repair() {
-    let Some(frozen) = Frozen::new() else { return };
+const PATH_DEPENDENCY: &str = "name = 'repair'\n[dependencies]\nfixture = { path = 'path-skill' }\n";
+
+fn path_dependency() -> Option<Frozen> {
+    let frozen = Frozen::new()?;
     let path = frozen.workspace.join("path-skill");
     fs::create_dir(&path).unwrap();
     let skill = frozen.cli.root.join("source/SKILL.md");
     fs::copy(skill, path.join("SKILL.md")).unwrap();
-    fs::write(
-        frozen.workspace.join("agentpack.toml"),
-        "name = 'repair'\n[dependencies]\nfixture = { path = 'path-skill' }\n",
-    )
-    .unwrap();
+    fs::write(frozen.workspace.join("agentpack.toml"), PATH_DEPENDENCY).unwrap();
     fs::remove_file(frozen.workspace.join("pack.lock")).unwrap();
     frozen.success("default", &["sync"]);
+    Some(frozen)
+}
+
+#[test]
+fn recorded_cli_frozen_manifest_repair() {
+    let Some(frozen) = path_dependency() else { return };
     let lock = frozen.lock();
     let reference = frozen
         .cli
@@ -423,6 +426,7 @@ fn recorded_cli_frozen_manifest_repair() {
     let pin = &parsed["packages"][0];
     let key = pin["cache_key"].as_str().unwrap();
     let commit = pin["commit"].as_str().unwrap();
+    let path = frozen.workspace.join("path-skill");
     let destination: String = Sha256::digest(format!("path:{}\0{commit}", path.display()))
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -436,6 +440,56 @@ fn recorded_cli_frozen_manifest_repair() {
     frozen.success("default", &["sync", "--repair"]);
     assert_eq!(fs::read(cache).unwrap(), want);
     assert_eq!(frozen.lock(), lock);
+    frozen.check();
+}
+
+#[test]
+fn recorded_cli_frozen_verify_refresh() {
+    let Some(frozen) = path_dependency() else { return };
+    let lock = frozen.lock();
+    let stage = frozen.stage("default");
+    let steps = fixture::<CliOutput>("go_manifest_repair/verify_new_dependency/commands");
+
+    fs::remove_file(frozen.workspace.join("pack.lock")).unwrap();
+    frozen.cli.run(&steps[0], frozen.command("default"));
+    assert_eq!(frozen.lock(), lock);
+    assert_eq!(frozen.stage("default"), stage);
+
+    let extra = frozen.workspace.join("extra-skill");
+    fs::create_dir(&extra).unwrap();
+    fs::write(
+        extra.join("SKILL.md"),
+        "---\nname: extra\ndescription: New manifest dependency\n---\n",
+    )
+    .unwrap();
+    fs::write(
+        frozen.workspace.join("agentpack.toml"),
+        format!("{PATH_DEPENDENCY}extra = {{ path = 'extra-skill' }}\n"),
+    )
+    .unwrap();
+    let refusal = &steps[1];
+    let actual = frozen
+        .command("default")
+        .args(refusal.args.as_ref().unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(actual.status.code(), Some(refusal.exit_code));
+    assert_eq!(String::from_utf8_lossy(&actual.stdout), refusal.stdout);
+    let error = String::from_utf8_lossy(&actual.stderr);
+    let diagnostic = "Claude staging missing skill SKILL.md";
+    let (prefix, wrapped_path) = error.split_once(diagnostic).expect(&error);
+    let missing = stage.join("plugins/agentpack-bundle/skills/extra/SKILL.md");
+    let compact = |text: &str| text.split_whitespace().collect::<String>();
+    assert_eq!(
+        compact(wrapped_path),
+        compact(&format!("{}.", missing.display()))
+    );
+    let normalized = format!(
+        "{} {diagnostic} $STAGED_FILE.",
+        prefix.split_whitespace().collect::<Vec<_>>().join(" ")
+    );
+    assert_eq!(normalized, refusal.stderr);
+    assert_eq!(frozen.stage("default"), stage);
     frozen.check();
 }
 

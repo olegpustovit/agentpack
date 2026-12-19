@@ -1,0 +1,20 @@
+[
+  {
+    "args": [
+      "sync",
+      "--verify-only"
+    ],
+    "exit_code": 0,
+    "stdout": "Staging checks passed\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "sync",
+      "--verify-only"
+    ],
+    "exit_code": 1,
+    "stdout": "",
+    "stderr": "warning: pack.lock: added extra at commit ac4ececb0ad134b5237134294f0363840ed10e58 ERROR Claude staging missing skill SKILL.md $STAGED_FILE."
+  }
+]
