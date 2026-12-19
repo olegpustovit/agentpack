@@ -1,9 +1,10 @@
+use super::{CodeServer, LocalServer};
 use crate::{
-    cli::definition::mcp::{Entry, settings::PluginLogin},
+    cli::definition::mcp::{settings::PluginLogin, Entry},
     gateway::credentials::mcp::login_url,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::{collections::BTreeMap, path::Path};
 
 #[derive(Default, Deserialize)]
@@ -46,7 +47,12 @@ pub(crate) fn apply(
     let executable =
         std::env::current_exe().map_err(|_| "cannot locate agentpack for MCP bridge")?;
     let mut servers = BTreeMap::new();
+    let mut bridges = BTreeMap::new();
+    let mut modules = BTreeMap::new();
     for (name, entry) in &mut entries {
+        if let Some(module) = &entry.module {
+            modules.insert(name.clone(), module.clone());
+        }
         let server = &mut entry.server;
         let mut disabled = project
             .and_then(|mcp| mcp["enabled"].get(name))
@@ -55,10 +61,13 @@ pub(crate) fn apply(
             .or_else(|| server["disabled"].as_bool());
         if disabled == Some(true) {
             server["disabled"] = true.into();
+            if let Some(server) = server.as_object_mut() {
+                server.remove("credential");
+            }
             servers.insert(name, std::mem::take(server));
             continue;
         }
-        let url = server["url"].as_str();
+        let url = server["url"].as_str().filter(|_| server["command"].as_str().is_none());
         let credential = server["credential"].as_str().filter(|id| !id.is_empty());
         let has_auth = server["headers"].as_object().is_some_and(|headers| {
             headers
@@ -118,18 +127,30 @@ pub(crate) fn apply(
                 // The bridge fetches the credential from the local gateway for the bound account.
                 login_url(url)?;
                 args.extend(["--url".into(), url.into()]);
-                if server["type"]
+                let sse = server["type"]
                     .as_str()
-                    .is_some_and(|kind| kind.eq_ignore_ascii_case("sse"))
-                {
+                    .is_some_and(|kind| kind.eq_ignore_ascii_case("sse"));
+                if sse {
                     args.push("--sse".into());
                 }
+                let mut code_headers = BTreeMap::new();
                 if let Some(headers) = server["headers"].as_object() {
                     for (key, value) in headers {
                         let value = value.as_str().ok_or("invalid MCP header value")?;
                         args.extend(["--header".into(), format!("{key}={value}")]);
+                        code_headers.insert(key.clone(), value.into());
                     }
                 }
+                bridges.insert(
+                    name.clone(),
+                    CodeServer {
+                        credential: row.id.clone(),
+                        url: url.into(),
+                        sse,
+                        headers: code_headers,
+                        ..CodeServer::default()
+                    },
+                );
                 *server = json!({"command":executable,"args":args});
             } else if let Some(command) = server["command"].as_str().filter(|_| row.kind == "env") {
                 args.extend(["--".into(), command.into()]);
@@ -144,13 +165,23 @@ pub(crate) fn apply(
                         bridge[field] = value.clone();
                     }
                 }
+                let local: LocalServer = serde_json::from_value(server.clone())
+                    .map_err(|_| "invalid MCP command configuration")?;
+                let mut code = CodeServer::from(local);
+                code.credential = row.id.clone();
+                bridges.insert(name.clone(), code);
                 *server = bridge;
             }
+        }
+        if let Some(server) = server.as_object_mut() {
+            server.remove("credential");
         }
         if let Some(disabled) = disabled {
             server["disabled"] = disabled.into();
         }
         servers.insert(name, std::mem::take(server));
     }
-    Ok(Some(json!({"servers":servers})))
+    Ok(Some(
+        json!({"servers":servers, "bridges":bridges, "modules":modules}),
+    ))
 }

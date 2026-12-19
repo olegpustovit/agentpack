@@ -1,0 +1,12 @@
+[
+  {
+    "path": "HOME/.grok/auth.json",
+    "mode": 384,
+    "body": "{\"fixture\":\"isolated\"}"
+  },
+  {
+    "path": "HOME/.grok/config.toml",
+    "mode": 384,
+    "body": "[plugins]\nenabled = [\"fixture-plugin\"]\n"
+  }
+]

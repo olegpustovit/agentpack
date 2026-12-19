@@ -1,19 +1,15 @@
 use std::{
     cell::RefCell,
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     fs::{self, FileTimes},
     io::{self, Write},
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{symlink, DirBuilderExt, MetadataExt},
-    },
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
 use toml_edit::{Array, DocumentMut, Item, Key, Table, Value};
 
-use super::files::{lock_file, private_dir, read_regular, write_private};
+use super::files::{directory_link, lock_file, private_dir, read_regular, same_file, write_private};
 use crate::libraries::{self, Handle};
 
 const OP_LAUNCH: u32 = 12;
@@ -50,6 +46,9 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
             prepared.warm,
         );
     }
+    if let Some(code) = launch.strict_refusal(mode) {
+        return Ok(code);
+    }
     let mut inputs = vec![
         root.as_os_str().as_encoded_bytes(),
         workspace.as_os_str().as_encoded_bytes(),
@@ -74,7 +73,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     let _signals = super::process::Signals::install()?;
     let child = command
         .args(super::process::arguments(argv))
-        .env("GROK_HOME", OsStr::from_bytes(home))
+        .env("GROK_HOME", super::process::argument(home))
         .spawn()
         .map_err(|error| format!("start Grok: {error}"))?;
     let status = super::presence::wait(child, &workspace, "grok")?;
@@ -109,23 +108,17 @@ pub(super) fn prepare(
         &inherited,
         |bundle, state| {
             let root = home_path(bundle, state, &component);
-            let linked =
-                fs::read_link(root.join("plugins").join(PLUGIN)).is_ok_and(|link| link == bundle);
-            let sessions = root
-                .join("sessions")
-                .metadata()
-                .ok()
-                .zip(native.join("sessions").metadata().ok())
-                .is_some_and(|(left, right)| {
-                    (left.dev(), left.ino()) == (right.dev(), right.ino())
-                });
-            if !linked
-                || !sessions
-                || !root
-                    .join(CONFIG)
-                    .symlink_metadata()
-                    .is_ok_and(|info| info.is_file())
-            {
+            let linked = same_file(&root.join("plugins").join(PLUGIN), bundle);
+            let sessions = same_file(&root.join("sessions"), &native.join("sessions"));
+            let enabled = read_regular(&root.join(CONFIG)).ok().flatten()
+                .and_then(|bytes| parse(&bytes).ok())
+                .and_then(|config| {
+                    let entries = config.get("plugins")?.get("enabled")?.as_array()?;
+                    Some(entries.iter().all(|value| value.is_str())
+                        && entries.iter().any(|value| value.as_str() == Some(PLUGIN)))
+                })
+                .unwrap_or(false);
+            if !linked || !sessions || !enabled {
                 return Ok(false);
             }
             *selected.borrow_mut() = Some(root);
@@ -162,6 +155,12 @@ pub(super) fn stage(
     )?;
     let staged = Home::reserve(home_path(bundle, state, component))?;
     setup(library, native, &staged.root, bundle)?;
+    if let Some(guidance) = super::staging::take_guidance(bundle)? {
+        let output = staged.root.join("AGENTS.md");
+        let existing = read_regular(&output)?.unwrap_or_default();
+        let base = std::str::from_utf8(&existing).map_err(|_| "invalid Grok guidance")?;
+        super::staging::write_guidance(&output, base, &guidance)?;
+    }
     if let Some(mcp) = mcp {
         write_mcp(library, &staged.root, bundle, mcp)?;
     }
@@ -179,6 +178,29 @@ fn home_path(bundle: &Path, state: &Path, component: &str) -> PathBuf {
     state.join("grok-homes").join(component).join(generation)
 }
 
+pub(crate) fn retire_home(state: &Path, home: &Path, component: &str, generation: &str) -> io::Result<()> {
+    let homes = state.join("grok-homes");
+    let mode = homes.join(component);
+    let root = mode.join(generation);
+    for path in [&homes, &mode, &root] {
+        match path.symlink_metadata() {
+            Ok(metadata) if metadata.is_dir() => (),
+            Ok(_) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        }
+    }
+    let shared = home.join("shared/grok");
+    for name in CREDENTIALS {
+        match read_regular(&root.join(name)) {
+            Ok(None) => (),
+            Ok(Some(local)) if read_regular(&shared.join(name)).ok().flatten().as_ref() == Some(&local) => (),
+            _ => return Ok(()),
+        }
+    }
+    fs::remove_dir_all(root)
+}
+
 pub(super) struct Home {
     pub(super) root: PathBuf,
     pub(super) published: bool,
@@ -187,9 +209,7 @@ pub(super) struct Home {
 impl Home {
     fn reserve(root: PathBuf) -> Result<Self, String> {
         private_dir(root.parent().unwrap())?;
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&root)
+        super::files::create_private_directory(&root)
             .map_err(|error| format!("create Grok home: {error}"))?;
         Ok(Self {
             root,
@@ -209,7 +229,7 @@ impl Drop for Home {
 fn setup(library: &mut Handle, native: &Path, root: &Path, bundle: &Path) -> Result<(), String> {
     let sessions = native.join("sessions");
     fs::create_dir_all(&sessions)
-        .and_then(|()| symlink(&sessions, root.join("sessions")))
+        .and_then(|()| directory_link(&sessions, &root.join("sessions")))
         .map_err(|error| format!("link Grok sessions: {error}"))?;
     super::copy_seed(
         native,
@@ -227,6 +247,34 @@ fn setup(library: &mut Handle, native: &Path, root: &Path, bundle: &Path) -> Res
     let config_file = root.join(CONFIG);
     let config = read_regular(&config_file)?.unwrap_or_default();
     let mut config = parse(&config)?;
+    enable_bundle(library, &mut config)?;
+    let lsp_input = bundle.join(super::LSP_INPUT);
+    if let Some(servers) = read_regular(&lsp_input)? {
+        let features = config.entry("features")
+            .or_insert(Item::Table(Table::new()))
+            .as_table_like_mut()
+            .ok_or("features must be a TOML table")?;
+        match features.get("lsp_tools") {
+            Some(value) if value.as_bool() == Some(false) => {
+                eprintln!("warning: Grok user config already disables LSP tools");
+            }
+            Some(_) => (),
+            None => { features.insert("lsp_tools", toml_edit::value(true)); }
+        }
+        write_private(&root.join("lsp.json"), &servers)?;
+        fs::remove_file(&lsp_input).map_err(|error| format!("remove staged Grok LSP input: {error}"))?;
+    }
+    fs::write(&config_file, config.to_string())
+        .map_err(|error| format!("stage Grok configuration: {error}"))?;
+    let plugins = root.join("plugins");
+    let target = plugins.join(PLUGIN);
+    fs::create_dir_all(&plugins)
+        .and_then(|()| directory_link(bundle, &target))
+        .map_err(|error| format!("link trusted Grok plugin: {error}"))?;
+    Ok(())
+}
+
+pub(crate) fn enable_bundle(library: &mut Handle, config: &mut DocumentMut) -> Result<(), String> {
     let (status, [defaults]) = library.invoke(OP_STAGE_COMPANION, &[b"plugin"], 1024)?;
     if status != ap_abi::ERR_OK {
         return Err(format!("Grok plugin settings failed: status {status}"));
@@ -260,17 +308,10 @@ fn setup(library: &mut Handle, native: &Path, root: &Path, bundle: &Path) -> Res
             enabled.push_formatted(enabled_plugin.clone());
         }
     }
-    fs::write(&config_file, config.to_string())
-        .map_err(|error| format!("stage Grok configuration: {error}"))?;
-    let plugins = root.join("plugins");
-    let target = plugins.join(PLUGIN);
-    fs::create_dir_all(&plugins)
-        .and_then(|()| symlink(bundle, target))
-        .map_err(|error| format!("link trusted Grok plugin: {error}"))?;
     Ok(())
 }
 
-fn parse(data: &[u8]) -> Result<DocumentMut, String> {
+pub(crate) fn parse(data: &[u8]) -> Result<DocumentMut, String> {
     std::str::from_utf8(data)
         .ok()
         .and_then(|text| text.parse().ok())
@@ -291,6 +332,24 @@ fn write_mcp(
     }
     let path = home.join(CONFIG);
     let mut config = parse(&read_regular(&path)?.ok_or("missing staged Grok configuration")?)?;
+    let projection = project_mcp(library, &mut config, entries, mcp, |name, fields| {
+        eprintln!("warning: {}", super::mcp::omission_warning("Grok", name, fields));
+    })?;
+    write_private(&path, config.to_string().as_bytes())?;
+    let stage = bundle
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("missing Grok staging generation")?;
+    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "grok", projection.code, mcp)
+}
+
+pub(crate) fn project_mcp<'a>(
+    library: &mut Handle,
+    config: &mut DocumentMut,
+    entries: &'a serde_json::Map<String, serde_json::Value>,
+    mcp: &serde_json::Value,
+    mut omit: impl FnMut(&'a str, &[&'static str]),
+) -> Result<super::mcp::TomlProjection<'a>, String> {
     let servers = config
         .entry("mcp_servers")
         .or_insert_with(|| {
@@ -301,19 +360,25 @@ fn write_mcp(
         .as_table_like_mut()
         .ok_or("MCP seed: mcp_servers must be a TOML table")?;
     let mut code = std::collections::BTreeMap::new();
+    let mut shadowed = std::collections::BTreeSet::new();
     for (name, server) in entries {
         if servers.contains_key(name) {
+            shadowed.insert(name.as_str());
             continue;
         }
         let disabled = super::mcp::disabled(mcp, name, server) == Some(true);
         let (op, endpoint, args, vars, projection) = if let Some(remote) = super::mcp::RemoteServer::parse(name, server)? {
-            super::mcp::warn_unsupported("Grok", name, &[(remote.oauth.is_some(), "OAuth client settings")]);
+            if remote.oauth.is_some() {
+                omit(name, &["OAuth client settings"]);
+            }
             let endpoint = Value::from(remote.url.as_str()).to_string();
             let headers = super::mcp::toml_strings(&remote.headers);
             (OP_STAGE_REMOTE_MCP, endpoint, String::new(), headers, remote.code())
         } else {
             let local = super::mcp::local_server(name, server)?;
-            super::mcp::warn_unsupported("Grok", name, &[(local.cwd.is_some(), "a working directory (cwd)")]);
+            if local.cwd.is_some() {
+                omit(name, &["a working directory (cwd)"]);
+            }
             let command = Value::from(local.command.as_str()).to_string();
             let args = if local.args.is_empty() {
                 String::new()
@@ -345,12 +410,7 @@ fn write_mcp(
             code.extend(projection.map(|server| (name, server)));
         }
     }
-    write_private(&path, config.to_string().as_bytes())?;
-    let stage = bundle
-        .parent()
-        .and_then(Path::parent)
-        .ok_or("missing Grok staging generation")?;
-    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "grok", code)
+    Ok(super::mcp::TomlProjection { code, shadowed })
 }
 
 pub(super) fn sync_credentials(

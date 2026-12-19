@@ -32,6 +32,31 @@
           ]
         },
         {
+          "Matcher": "startup",
+          "Hooks": [
+            {
+              "body": {
+                "fixture": true
+              },
+              "headers": {
+                "X-Fixture": "fixture"
+              },
+              "type": "http",
+              "url": "http://127.0.0.1:1/hook"
+            }
+          ]
+        },
+        {
+          "Matcher": "startup",
+          "Hooks": [
+            {
+              "prompt": "Review the fixture",
+              "statusMessage": "Working",
+              "type": "agent"
+            }
+          ]
+        },
+        {
           "Matcher": "declared",
           "Hooks": [
             {

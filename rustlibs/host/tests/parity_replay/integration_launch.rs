@@ -1,5 +1,5 @@
-use super::super::{fixture, fs, recording, Deserialize, Replay};
-use super::integration_staging::{unpack, TreeFile};
+use super::super::{Deserialize, Replay, fixture, fs, recording};
+use super::integration_staging::{TreeFile, unpack};
 use super::pin_home;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -10,6 +10,40 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 const NAME: &str = "TestRustLaunchGoParity";
+
+#[test]
+fn recorded_integration_launch_claude_worker_state() {
+    let mut replay = Replay::new();
+    if replay.pin("pm").is_none() || replay.pin("harness_claude").is_none() {
+        return;
+    }
+    let project = replay.root().join("project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("agentpack.toml"), "name = 'fixture'\n").unwrap();
+    let fake = replay.root().join("claude");
+    fs::write(&fake, b"#!/bin/sh\nprintf '%s\\0' \"$@\"\n").unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+    let binary = replay.binary.canonicalize().unwrap();
+    let settings = |worker| {
+        let output = replay.command()
+            .env("CLAUDE_CODE_PATH", &fake)
+            .env("AGENTPACK_SESSION_WORKER", worker)
+            .env("AGENTPACK_SESSION_ID", "session-fixture'quoted")
+            .args(["claude", "--workspace"]).arg(&project)
+            .output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let mut args = output.stdout.split(|byte| *byte == 0);
+        assert_eq!(args.next(), Some(b"--settings".as_slice()));
+        let data = std::str::from_utf8(args.next().unwrap()).unwrap()
+            .replace(binary.to_str().unwrap(), "agentpack")
+            .replace(replay.binary.to_str().unwrap(), "agentpack");
+        serde_json::from_str::<Value>(&data).unwrap()
+    };
+    let want = recording::<Value>(NAME, "claude_worker_state/worker-settings.json");
+    assert_eq!(settings("1"), want[0]);
+    assert!(settings("")["hooks"].is_null());
+    replay.check_budget(NAME);
+}
 
 #[derive(Deserialize)]
 struct Launch {
@@ -127,6 +161,7 @@ impl Case {
         let mut command = self.replay.command();
         command
             .env(&self.want.binary_key, &self.fake)
+            .env("HOME", self.root.join("HOME"))
             .env("CODEX_HOME", self.root.join("HOME/.codex"))
             .env("CLAUDE_CONFIG_DIR", self.root.join("HOME/.claude"))
             .env("GROK_HOME", self.root.join("HOME/.grok"))
@@ -231,7 +266,15 @@ impl Case {
             for (name, raw) in target.as_object_mut().unwrap() {
                 let fields = raw.as_object_mut().unwrap();
                 fields.remove("mtime");
-                if self.flag("hooks") && (name == "hooks/hooks.json" || name.contains("/specs/")) {
+                if self.flag("hooks")
+                    && (name.contains("/specs/")
+                        || name == "hooks/hooks.json"
+                            && matches!(self.want.target.as_str(), "claude" | "cursor")
+                        || matches!(
+                            name.as_str(),
+                            "hooks/pre/agentpack.json" | "agentpack-hooks/config.json"
+                        ))
+                {
                     fields.remove("size");
                     fields.remove("digest");
                 }
@@ -305,6 +348,18 @@ impl Case {
         } else {
             assert_eq!(actual, want.native);
         }
+    }
+
+    fn grok(&self, staged: &Published) {
+        let native = self.root.join("HOME/.grok");
+        let launch = &staged.native_stage;
+        let source = fs::read(native.join("auth.json")).unwrap();
+        assert_eq!(fs::read(launch.join("auth.json")).unwrap(), source);
+        assert_eq!(
+            fs::read(self.replay.home.join("shared/grok/auth.json")).unwrap(),
+            source
+        );
+        same_inode(&launch.join("sessions"), &native.join("sessions"));
     }
 
     fn codex(&self, staged: &Published) {
@@ -481,6 +536,7 @@ fn baseline(kind: &'static str) {
                 test.root.join("HOME/.cursor/agent-cli-state.json")
             );
         }
+        "grok" => test.grok(&staged),
         "claude" if test.flag("authored") => {
             same_inode(
                 &test.workspace.join(".agents/skills/authored/SKILL.md"),
@@ -493,6 +549,129 @@ fn baseline(kind: &'static str) {
         }
         _ => (),
     }
+    test.replay.check_budget(NAME);
+}
+
+fn staged_hooks(kind: &'static str) {
+    let Some(test) = Case::new(kind) else { return };
+    let staged = test.launch(false, &[]);
+    test.inventory(&staged);
+    let target = &test.want.target;
+    if target == "grok" {
+        test.grok(&staged);
+        let data = fs::read(staged.native_stage.join("lsp.json")).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&data).unwrap(),
+            test.read_record::<Value>("lsp.json")[0]
+        );
+    } else {
+        let assets = if target == "opencode" {
+            "agentpack-hooks/assets"
+        } else {
+            "hooks/_packages"
+        };
+        let mut command = test
+            .command()
+            .args([
+                "hook-exec",
+                "dispatch",
+                "--target",
+                target,
+                "--event",
+                "PreToolUse",
+                "--specs-dir",
+            ])
+            .arg(staged.bundle.join(assets))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        command
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(br#"{"tool_name":"Bash"}"#)
+            .unwrap();
+        let output = command.wait_with_output().unwrap();
+        let decision = if target == "cursor" {
+            "permission"
+        } else {
+            "decision"
+        };
+        let out: Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)));
+        assert!(matches!(output.status.code(), Some(0 | 2)));
+        assert_eq!(out[decision], "deny");
+        assert!(out.to_string().contains("fixture rule"));
+    }
+    if target == "cursor" {
+        let bundle = &staged.bundle;
+        let canonical = bundle.canonicalize().unwrap();
+        let mut hooks: Value = serde_json::from_slice(
+            &fs::read(staged.native_stage.join(".cursor/hooks.json")).unwrap(),
+        )
+        .unwrap();
+        for entries in hooks["hooks"].as_object_mut().unwrap().values_mut() {
+            for hook in entries.as_array_mut().unwrap() {
+                if let Some((_, args)) = hook["command"]
+                    .as_str()
+                    .and_then(|command| command.split_once(" hook-exec "))
+                {
+                    hook["command"] = format!(
+                        "agentpack hook-exec {}",
+                        args.replace(canonical.to_str().unwrap(), "$BUNDLE")
+                            .replace(bundle.to_str().unwrap(), "$BUNDLE")
+                    )
+                    .into();
+                }
+            }
+        }
+        assert_eq!(hooks, test.read_record::<Value>("cursor-hooks.json")[0]);
+    }
+    test.replay.check_budget(NAME);
+}
+
+#[test]
+fn recorded_integration_launch_agy_unowned_overlay() {
+    #[derive(Deserialize)]
+    struct Observation {
+        args: Vec<String>,
+        argv: Vec<String>,
+        content: String,
+    }
+
+    let Some(mut test) = Case::new("agy") else { return };
+    test.launch(false, &[]);
+    let want = test.read_record::<Observation>("user-overlay.json").pop().unwrap();
+    let overlay = test.project.join(".agents/plugins/agentpack-bundle");
+    fs::remove_dir_all(&overlay).unwrap();
+    fs::create_dir(&overlay).unwrap();
+    let plugin = overlay.join("plugin.json");
+    fs::write(&plugin, &want.content).unwrap();
+    test.want.args = want.args;
+    let output = test.invoke(&[]);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = String::from_utf8(output.stdout).unwrap();
+    let argv = output.replace(test.root.to_str().unwrap(), "$ROOT");
+    assert_eq!(argv.split('\0').collect::<Vec<_>>(), want.argv);
+    assert_eq!(fs::read_to_string(plugin).unwrap(), want.content);
+    assert!(!overlay.join(".agentpack-overlay").exists());
+    test.replay.check_budget(NAME);
+}
+
+#[test]
+fn recorded_integration_launch_grok_disabled_bundle() {
+    let Some(test) = Case::new("grok") else {
+        return;
+    };
+    let staged = test.launch(false, &[]);
+    fs::write(
+        staged.native_stage.join("config.toml"),
+        "[plugins]\nenabled = []\n",
+    )
+    .unwrap();
+    assert_ne!(test.launch(false, &[]).bundle, staged.bundle);
     test.replay.check_budget(NAME);
 }
 
@@ -557,10 +736,12 @@ fn claude_rebuild(kind: &'static str) {
     .unwrap();
     let replacement = test.launch(false, &[]);
     assert_ne!(replacement.bundle, stage.bundle);
-    assert!(replacement
-        .bundle
-        .join("skills/replacement/SKILL.md")
-        .is_file());
+    assert!(
+        replacement
+            .bundle
+            .join("skills/replacement/SKILL.md")
+            .is_file()
+    );
     assert_eq!(test.launch(true, &[]).bundle, replacement.bundle);
     test.replay.check_budget(NAME);
 }
@@ -571,11 +752,12 @@ fn authored_switch(kind: &'static str) {
     let disabled = test.launch(false, &[("AGENTPACK_DOT_AGENTS", "0")]);
     assert_ne!(disabled.bundle, staged.bundle);
     assert!(!disabled.bundle.join("skills/authored/SKILL.md").exists());
-    assert!(test
-        .launch(false, &[])
-        .bundle
-        .join("skills/authored/SKILL.md")
-        .is_file());
+    assert!(
+        test.launch(false, &[])
+            .bundle
+            .join("skills/authored/SKILL.md")
+            .is_file()
+    );
     test.replay.check_budget(NAME);
 }
 
@@ -636,8 +818,10 @@ fn recorded_integration_launch_cursor_failed_publication() {
     fs::write(&manifest, format!("{original}\n")).unwrap();
     let output = test.invoke(&[]);
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr)
-        .contains("cannot fingerprint workspace configuration"));
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("cannot fingerprint workspace configuration")
+    );
     fs::remove_file(invalid).unwrap();
     fs::write(&manifest, original).unwrap();
     assert_eq!(
@@ -725,4 +909,12 @@ launch_cases!(cursor_switch;
     recorded_integration_launch_cursor_switch: "cursor",
     recorded_integration_launch_cursor_named_switch: "named_mode/cursor",
     recorded_integration_launch_cursor_mcp_switch: "cursor_direct_mcp",
+);
+
+launch_cases!(staged_hooks;
+    recorded_integration_launch_agy_hooks: "agy_hooks",
+    recorded_integration_launch_cursor_hooks: "cursor_hooks",
+    recorded_integration_launch_grok_hooks: "grok_hooks",
+    recorded_integration_launch_omp_hooks: "omp_hooks",
+    recorded_integration_launch_opencode_hooks: "opencode_hooks",
 );

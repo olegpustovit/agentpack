@@ -1,10 +1,11 @@
 use std::{
-    env, fs,
+    fs,
     io::{self, Write},
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
+#[cfg(unix)]
 use rustix::fs::{renameat_with, RenameFlags, CWD};
 
 use crate::libraries::{self, Handle};
@@ -13,6 +14,7 @@ const OP_LAUNCH: u32 = 8;
 const OP_STAGE_COMPANION: u32 = 11;
 const OP_STAGE_MCP: u32 = 12;
 const OP_STAGE_REMOTE_MCP: u32 = 13;
+const OP_STAGE_RULE: u32 = 15;
 const WORKSPACE_BUNDLE: &str = ".agents/plugins/agentpack-bundle";
 const MARKER: &str = ".agentpack-overlay";
 const MANIFEST: &str = "agy-overlay.manifest";
@@ -70,10 +72,7 @@ pub(super) fn prepare(
     if strict_external {
         return Err("agy workspace overlay refused under --strict-external".into());
     }
-    let home = env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .ok_or("cannot find the user home")?;
+    let home = super::user_home()?;
     let inherited = config_inputs(&home);
     let overlay = workspace.join(WORKSPACE_BUNDLE);
     crate::pm::frozen::prepare_agy(
@@ -98,16 +97,55 @@ pub(super) fn config_inputs(home: &Path) -> [PathBuf; 2] {
     [home.join(".gemini/settings.json"), home.join(".gemini/GEMINI.md")]
 }
 
+pub(crate) fn render_rule(
+    library: &mut Handle,
+    rule: &super::staging::rule::Rule<'_>,
+) -> Result<String, String> {
+    use super::staging::rule::scalar;
+    let description = scalar(&rule.description);
+    let globs = (!rule.globs.is_empty()).then(|| scalar(&rule.globs.join(",")));
+    let (status, [data]) = library.invoke(
+        OP_STAGE_RULE,
+        &[
+            if rule.always { b"1" } else { b"0" },
+            description.as_bytes(),
+            globs.as_deref().unwrap_or_default().as_bytes(),
+            rule.body.as_bytes(),
+        ],
+        (16 << 20) + 128,
+    )?;
+    let rule = data
+        .strip_prefix(b"plan\0")
+        .filter(|_| status == ap_abi::ERR_OK)
+        .ok_or("pinned Antigravity library could not stage a rule")?;
+    std::str::from_utf8(rule).map(str::to_owned).map_err(|_| "invalid Antigravity rule output".into())
+}
+
 pub(super) fn stage_mcp(
     library: &mut Handle,
     bundle: &Path,
     mcp: &serde_json::Value,
 ) -> Result<(), String> {
-    let Some(entries) = mcp.get("servers").and_then(serde_json::Value::as_object) else {
+    let Some(projection) = project_mcp(library, mcp, |name, fields| {
+        eprintln!("warning: {}", super::mcp::omission_warning("Antigravity", name, fields));
+    })? else {
         return Ok(());
     };
+    super::files::write_private(&bundle.join("mcp_config.json"), &projection.config)?;
+    let stage = bundle.parent().and_then(Path::parent).ok_or("missing Antigravity staging generation")?;
+    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "agy", projection.code, mcp)
+}
+
+pub(crate) fn project_mcp<'a>(
+    library: &mut Handle,
+    mcp: &'a serde_json::Value,
+    mut omit: impl FnMut(&'a str, &[&'static str]),
+) -> Result<Option<super::mcp::JsonProjection<'a>>, String> {
+    let Some(entries) = mcp.get("servers").and_then(serde_json::Value::as_object) else {
+        return Ok(None);
+    };
     if entries.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     use serde_json::json;
     let any_remote = entries.values().any(|server| server["url"].is_string());
@@ -127,11 +165,14 @@ pub(super) fn stage_mcp(
                     }
                     *auth = Some(client);
                 }
-                super::mcp::warn_unsupported("Antigravity", name, &[
+                let fields: Vec<_> = [
                     (oauth.scopes.as_ref().is_some_and(|scopes| !scopes.is_empty()), "OAuth scopes"),
                     (oauth.callback_port != 0, "an OAuth callback port"),
                     (!oauth.metadata_url.is_empty(), "an OAuth metadata URL"),
-                ]);
+                ].into_iter().filter_map(|(set, field)| set.then_some(field)).collect();
+                if !fields.is_empty() {
+                    omit(name, &fields);
+                }
             }
             *url = Some(json!(remote.url));
             remote.code()
@@ -158,9 +199,7 @@ pub(super) fn stage_mcp(
     let (status, [data]) = library.invoke(op, &input, 1 << 20)?;
     let data = data.strip_prefix(b"plan\0").filter(|_| status == ap_abi::ERR_OK)
         .ok_or("invalid Antigravity MCP staging response")?;
-    super::files::write_private(&bundle.join("mcp_config.json"), data)?;
-    let stage = bundle.parent().and_then(Path::parent).ok_or("missing Antigravity staging generation")?;
-    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "agy", code)
+    Ok(Some(super::mcp::JsonProjection { config: data.to_vec(), code, shadowed: Default::default() }))
 }
 
 pub(super) fn write_companions(library: &mut Handle, root: &Path) -> Result<(), String> {
@@ -221,6 +260,7 @@ impl Drop for Replacement {
         if self.committed {
             return;
         }
+        #[cfg(unix)]
         let result = if self.previous {
             renameat_with(CWD, &self.backup, CWD, &self.overlay, RenameFlags::EXCHANGE)
         } else {
@@ -231,6 +271,16 @@ impl Drop for Replacement {
                 &self.backup,
                 RenameFlags::NOREPLACE,
             )
+        };
+        #[cfg(windows)]
+        let result = {
+            use crate::platform::staging::rename;
+            rename(&self.overlay, &self.backup, false).and_then(|()| {
+                if self.previous {
+                    rename(&self._scratch.path().join("previous"), &self.overlay, false)?;
+                }
+                Ok(())
+            })
         };
         if result.is_err() {
             self._scratch.disable_cleanup(true);
@@ -275,8 +325,11 @@ impl Overlay {
             .prefix(".agentpack-bundle-")
             .tempdir_in(workspace)
             .map_err(|error| format!("create Antigravity overlay scratch: {error}"))?;
+        #[cfg(windows)]
+        let mut scratch = scratch;
         let backup = scratch.path().join("bundle");
-        fs::create_dir(&backup).map_err(|error| format!("prepare Antigravity overlay: {error}"))?;
+        super::files::create_private_directory(&backup)
+            .map_err(|error| format!("prepare Antigravity overlay: {error}"))?;
         super::copy_seed(
             bundle,
             &backup,
@@ -290,18 +343,30 @@ impl Overlay {
         )?;
         fs::write(backup.join(MARKER), bundle.as_os_str().as_encoded_bytes())
             .and_then(|()| fs::write(backup.join(".gitignore"), b"*\n"))
-            .and_then(|()| {
-                fs::set_permissions(&backup, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-            })
             .and_then(|()| fs::create_dir_all(overlay.parent().unwrap()))
             .map_err(|error| format!("prepare Antigravity overlay: {error}"))?;
-        let flags = if previous {
-            RenameFlags::EXCHANGE
-        } else {
-            RenameFlags::NOREPLACE
-        };
-        renameat_with(CWD, &backup, CWD, overlay, flags)
-            .map_err(|error| format!("install Antigravity workspace overlay: {error}"))?;
+        #[cfg(unix)]
+        {
+            let flags = if previous { RenameFlags::EXCHANGE } else { RenameFlags::NOREPLACE };
+            renameat_with(CWD, &backup, CWD, overlay, flags)
+                .map_err(|error| format!("install Antigravity workspace overlay: {error}"))?;
+        }
+        #[cfg(windows)]
+        {
+            use crate::platform::staging::rename;
+            let old = scratch.path().join("previous");
+            if previous {
+                rename(overlay, &old, false)
+                    .map_err(|error| format!("move previous Antigravity overlay: {error}"))?;
+            }
+            if let Err(error) = rename(&backup, overlay, false) {
+                if previous && rename(&old, overlay, false).is_err() {
+                    scratch.disable_cleanup(true);
+                    return Err(format!("install Antigravity workspace overlay: {error}; previous overlay retained at {}", old.display()));
+                }
+                return Err(format!("install Antigravity workspace overlay: {error}"));
+            }
+        }
         Ok(Self {
             replacement: Some(Replacement {
                 _scratch: scratch,

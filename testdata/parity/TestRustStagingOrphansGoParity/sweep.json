@@ -1,0 +1,26 @@
+[
+  {
+    "codex_marked": true,
+    "leased_codex": true,
+    "leased_stage": true,
+    "live": true,
+    "missing_codex": false,
+    "missing_stage": false,
+    "relative": true,
+    "stage_marked": true,
+    "unmarked": true,
+    "unrelated": true
+  },
+  {
+    "codex_marked": true,
+    "leased_codex": false,
+    "leased_stage": false,
+    "live": true,
+    "missing_codex": false,
+    "missing_stage": false,
+    "relative": true,
+    "stage_marked": true,
+    "unmarked": true,
+    "unrelated": true
+  }
+]

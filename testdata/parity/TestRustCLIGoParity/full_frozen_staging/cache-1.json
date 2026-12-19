@@ -1,21 +1,31 @@
 [
   {
-    "path": "cache/40ab293fb170823d4347e78f9d3754e87f919c0ca7a1f97990d9b9a53f4b0502/.claude-plugin/plugin.json",
+    "path": "cache/bbfeebf5ca73da815f695eaa335f8c217591a4a09a2713ac995ca3290aa44abe/.claude-plugin/plugin.json",
     "mode": 420,
     "body": "{\"name\":\"fixture-plugin\"}"
   },
   {
-    "path": "cache/40ab293fb170823d4347e78f9d3754e87f919c0ca7a1f97990d9b9a53f4b0502/.codex-plugin/plugin.json",
+    "path": "cache/bbfeebf5ca73da815f695eaa335f8c217591a4a09a2713ac995ca3290aa44abe/.codex-plugin/plugin.json",
     "mode": 420,
     "body": "{\n  \"description\": \"\",\n  \"name\": \"fixture-plugin\",\n  \"version\": \"1.0.0\"\n}"
   },
   {
-    "path": "cache/40ab293fb170823d4347e78f9d3754e87f919c0ca7a1f97990d9b9a53f4b0502/.cursor-plugin/plugin.json",
+    "path": "cache/bbfeebf5ca73da815f695eaa335f8c217591a4a09a2713ac995ca3290aa44abe/.cursor-plugin/plugin.json",
     "mode": 420,
     "body": "{\n  \"description\": \"\",\n  \"displayName\": \"fixture-plugin\",\n  \"name\": \"fixture-plugin\",\n  \"version\": \"1.0.0\"\n}"
   },
   {
-    "path": "cache/40ab293fb170823d4347e78f9d3754e87f919c0ca7a1f97990d9b9a53f4b0502/skills/fixture-plugin/SKILL.md",
+    "path": "cache/bbfeebf5ca73da815f695eaa335f8c217591a4a09a2713ac995ca3290aa44abe/agents/team/shared.md",
+    "mode": 420,
+    "body": "---\ndescription: Check shared resources\n---\nReview shared resources.\n"
+  },
+  {
+    "path": "cache/bbfeebf5ca73da815f695eaa335f8c217591a4a09a2713ac995ca3290aa44abe/rules/shared.mdc",
+    "mode": 420,
+    "body": "---\ndescription: Share resources\n---\nApply shared guidance.\n"
+  },
+  {
+    "path": "cache/bbfeebf5ca73da815f695eaa335f8c217591a4a09a2713ac995ca3290aa44abe/skills/fixture-plugin/SKILL.md",
     "mode": 420,
     "body": "---\nname: Fixture plugin\ndescription: Tests plugin skills\n---\nPlugin body\n"
   }

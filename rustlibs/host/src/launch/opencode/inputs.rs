@@ -6,7 +6,6 @@ use std::{
     collections::{BTreeMap, HashSet},
     env, fs,
     io::{self, Read},
-    os::unix::fs::MetadataExt,
     path::{Component, Path, PathBuf},
 };
 
@@ -113,28 +112,8 @@ pub(crate) fn fingerprint(workspace: &Path) -> Result<(String, Vec<PathBuf>), St
         .filter(|root| *root != &global && !same_directory(root, &global));
     let mut native_inputs = String::new();
     if version != 0 {
-        let mut paths = Vec::new();
-        if version != 2 {
-            paths.push(native.join("config.json"));
-        }
-        paths.extend(CONFIGS.map(|name| native.join(name)));
-        paths.extend(configured.iter().cloned());
-        if !matches!(disabled.to_ascii_lowercase().as_str(), "1" | "true") {
-            let parents = parents(workspace, version == 2);
-            for path in parents.iter().rev() {
-                paths.extend(CONFIGS.map(|name| path.join(name)));
-            }
-            for path in parents {
-                paths.extend(CONFIGS.map(|name| path.join(".opencode").join(name)));
-            }
-        }
-        if version != 2 {
-            paths.extend(CONFIGS.map(|name| home.join(".opencode").join(name)));
-            if let Some(custom) = distinct_custom {
-                paths.extend(CONFIGS.map(|name| custom.join(name)));
-            }
-        }
-        native_inputs = native_fingerprint(workspace, &home, paths, &inline)?;
+        let paths = native_candidates(workspace, &home, native, distinct_custom.map(PathBuf::as_path), configured.clone(), &disabled, version);
+        native_inputs = native_fingerprint(workspace, &home, paths, &inline, None)?;
     }
     hash.update(format!("opencode_native_inputs\0{native_inputs}"));
     if let Some(path) = binary {
@@ -161,6 +140,59 @@ pub(crate) fn fingerprint(workspace: &Path) -> Result<(String, Vec<PathBuf>), St
         }
     }
     Ok((hex(&hash.finalize()), inherited))
+}
+
+fn native_candidates(
+    workspace: &Path,
+    home: &Path,
+    native: &Path,
+    custom: Option<&Path>,
+    configured: Option<PathBuf>,
+    disabled: &str,
+    version: u32,
+) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if version != 2 {
+        paths.push(native.join("config.json"));
+    }
+    paths.extend(CONFIGS.map(|name| native.join(name)));
+    paths.extend(configured);
+    if !matches!(disabled.to_ascii_lowercase().as_str(), "1" | "true") {
+        let parents = parents(workspace, version == 2);
+        for path in parents.iter().rev() {
+            paths.extend(CONFIGS.map(|name| path.join(name)));
+        }
+        for path in parents {
+            paths.extend(CONFIGS.map(|name| path.join(".opencode").join(name)));
+        }
+    }
+    if version != 2 {
+        paths.extend(CONFIGS.map(|name| home.join(".opencode").join(name)));
+        if let Some(custom) = custom {
+            paths.extend(CONFIGS.map(|name| custom.join(name)));
+        }
+    }
+    paths
+}
+
+#[derive(Default)]
+pub(super) struct NativeServers {
+    pub lsp_disabled: bool,
+    pub lsp: HashSet<String>,
+    pub mcp: HashSet<String>,
+}
+
+pub(super) fn native_servers(workspace: &Path, version: u32) -> Result<NativeServers, String> {
+    let (home, global, custom) = super::config_paths()?;
+    let native = if version == 2 { custom.as_ref().unwrap_or(&global) } else { &global };
+    let custom = custom.as_deref().filter(|root| *root != global && !same_directory(root, &global));
+    let configured = env::var_os("OPENCODE_CONFIG").filter(|value| !value.is_empty()).map(|value| workspace.join(value));
+    let disabled = env::var("OPENCODE_DISABLE_PROJECT_CONFIG").unwrap_or_default();
+    let inline = env::var("OPENCODE_CONFIG_CONTENT").unwrap_or_default();
+    let paths = native_candidates(workspace, &home, native, custom, configured, &disabled, version);
+    let mut result = NativeServers::default();
+    native_fingerprint(workspace, &home, paths, &inline, Some(&mut result))?;
+    Ok(result)
 }
 
 fn clean(path: &Path) -> PathBuf {
@@ -209,9 +241,11 @@ fn entries(dir: &Path) -> Result<Vec<fs::DirEntry>, String> {
 }
 
 fn modified(info: &fs::Metadata) -> i64 {
-    info.mtime()
-        .wrapping_mul(1_000_000_000)
-        .wrapping_add(info.mtime_nsec())
+    use std::time::UNIX_EPOCH;
+    info.modified().ok().map_or(0, |time| match time.duration_since(UNIX_EPOCH) {
+        Ok(offset) => offset.as_nanos() as i64,
+        Err(error) => (error.duration().as_nanos() as i64).wrapping_neg(),
+    })
 }
 
 fn asset_names(hash: &mut Sha256, root: &Path, path: &Path) -> Result<(), String> {
@@ -264,6 +298,7 @@ fn native_fingerprint(
     home: &Path,
     paths: Vec<PathBuf>,
     inline: &str,
+    mut servers: Option<&mut NativeServers>,
 ) -> Result<String, String> {
     let mut seen = HashSet::new();
     let variables = Regex::new(r"\{env:([^}]+)\}").unwrap();
@@ -331,6 +366,17 @@ fn native_fingerprint(
                         return Err(format!(
                             "inspect OpenCode config {source}: {key} must be an object"
                         ));
+                    }
+                    if let Some(overrides) = servers.as_deref_mut() {
+                        match (key, value.as_object()) {
+                            ("mcp", Some(names)) => overrides.mcp.extend(names.keys().cloned()),
+                            ("lsp", Some(names)) => {
+                                overrides.lsp_disabled = false;
+                                overrides.lsp.extend(names.keys().cloned());
+                            }
+                            ("lsp", None) if value == false => overrides.lsp_disabled = true,
+                            _ => {}
+                        }
                     }
                 }
             }

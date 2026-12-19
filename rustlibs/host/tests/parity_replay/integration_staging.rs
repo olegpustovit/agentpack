@@ -214,13 +214,58 @@ fn recorded_integration_frozen_plugin_integrity() {
 }
 
 #[test]
-fn recorded_integration_frozen_plugin_unsupported() {
-    plugin_refusals([
-        "declared_component_fallback",
-        "rich_command_fallback",
-        "rich_agent_fallback",
-        "rule_glob_array_fallback",
-    ]);
+fn recorded_integration_frozen_plugin_declared_components() {
+    replay_frozen_projection("declared_components");
+}
+
+#[test]
+fn recorded_integration_frozen_plugin_rule_glob_array() {
+    replay_frozen_projection("rule_glob_array");
+}
+
+#[test]
+fn recorded_integration_frozen_plugin_linked_package_artifacts() {
+    replay_frozen_projection("linked_package_artifacts");
+}
+
+#[test]
+fn recorded_integration_frozen_plugin_rich_agent() {
+    replay_frozen_projection("rich_agent");
+}
+
+#[test]
+fn recorded_integration_frozen_plugin_rich_command() {
+    replay_frozen_projection("rich_command");
+}
+
+fn replay_frozen_projection(case: &str) {
+    let mut replay = Replay::new();
+    let Some(root) = frozen_inputs(&mut replay, FROZEN_PLUGIN) else {
+        return;
+    };
+    unpack(
+        &root,
+        &recording(FROZEN_PLUGIN, &format!("{case}/files.json")),
+    );
+    fs::create_dir(root.join("output")).unwrap();
+    let output = frozen_command(&replay, &root).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let digests = recording::<std::collections::BTreeMap<String, String>>(
+        FROZEN_PLUGIN,
+        &format!("{case}/digests.json"),
+    );
+    let published = root.join("output/published");
+    for (directory, want) in &digests[0] {
+        assert_eq!(&tree_digest(&replay, &published.join(directory)), want);
+    }
+    if case == "declared_components" {
+        assert!(!published.join("rules").exists());
+    }
+    replay.check_budget(FROZEN_PLUGIN);
 }
 
 #[test]
@@ -292,6 +337,7 @@ fn recorded_integration_frozen_plugin_competing_publishers() {
 struct NativeFork {
     adapter: String,
     source: String,
+    source_native: String,
     fork: String,
     native: String,
     calls: String,
@@ -299,10 +345,13 @@ struct NativeFork {
 
 #[test]
 fn recorded_integration_native_fork() {
-    use super::replication::{browser, WorkerCleanup};
-    use super::{await_state, gateway_db, seed_mesh_owner, serve, sql};
+    use super::replication::WorkerCleanup;
+    use super::{db_value, gateway_db, seed_mesh_owner, sql};
+    use crate::http::announce;
     use serde_json::json;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{MetadataExt, symlink};
+    use std::time::Duration;
+
     let name = "TestRustNativeForkGoParity";
     let mut replay = Replay::new();
     let Some(root) = frozen_inputs(&mut replay, name) else {
@@ -314,102 +363,63 @@ fn recorded_integration_native_fork() {
     let Some(_) = pin_home(&replay.home, "harness_opencode") else {
         return;
     };
-    let mut db = gateway_db(&replay, &library);
-    seed_mesh_owner(&mut db);
-    sql(
-        &mut db,
-        r#"INSERT INTO node_settings(node_id,key,value) VALUES ('rust-node','sharing','{"enabled":false}')"#,
-    );
     let test = recording::<NativeFork>(name, "go/fork.json").pop().unwrap();
+    let project = root.join("project");
     let fake = root.join("opencode");
     fs::write(&fake, &test.adapter).unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
-    let tools = root.join("bin");
-    fs::create_dir(&tools).unwrap();
-    symlink("/usr/bin/sed", tools.join("sed")).unwrap();
-    let mut command = replay.command();
-    command.env("OPENCODE_PATH", fake).env("PATH", tools).args([
-        "gateway",
-        "serve",
-        "--listen",
-        "127.0.0.1:0",
-    ]);
-    let (server, address) = serve(command);
-    let project = root.join("project");
-    let launch = json!({"id":test.source,"directory":project,"harness":"opencode","mode":"default","transport":"acp","tools":false});
-    let reply: Value = serde_json::from_slice(&browser(
-        "POST",
-        "/api/sessions",
-        &launch.to_string(),
-        address,
-        200,
-    ))
-    .unwrap();
-    assert_eq!(reply["id"], test.source);
-    let cleanup = |id: &str| {
-        WorkerCleanup(
-            replay
-                .home
-                .join("network/sessions")
-                .join(id)
-                .join("worker.json"),
-        )
-    };
-    let source = cleanup(&test.source);
-    let wait = |db: &mut _, id: &str| {
-        await_state(
-            db,
-            &format!(
-                "SELECT json_array(conversation_state,ended_at) FROM sessions WHERE id='{id}'"
-            ),
-            &json!(["idle", 0]),
-        )
-    };
-    wait(&mut db, &test.source);
-    let body = json!({"id":test.fork});
-    let reply: Value = serde_json::from_slice(&browser(
-        "POST",
-        &format!("/api/sessions/{}/fork", test.source),
-        &body.to_string(),
-        address,
-        200,
-    ))
-    .unwrap();
-    assert_eq!(reply["id"], test.fork);
-    let fork = cleanup(&test.fork);
-    wait(&mut db, &test.fork);
-    assert_eq!(
-        super::db_value(
-            &mut db,
-            &format!(
-                "SELECT json_quote(agent_session_id) FROM sessions WHERE id='{}'",
-                test.fork
-            )
+    symlink("/usr/bin/sed", root.join("sed")).unwrap();
+
+    // Replay the worker launch from the gateway's claimed child row. The Go/Rust
+    // comparison also exercises the HTTP route that claims the child.
+    let mut db = gateway_db(&replay, &library);
+    seed_mesh_owner(&mut db);
+    let owner = json!({"kind":"browser","node":"rust-node","user":"owner@example.com","incarnation":"mesh-owner"});
+    let folder = format!("{:x}", fs::metadata(&project).unwrap().ino());
+    let directory = project.to_str().unwrap().replace('\'', "''");
+    let source = test.source.replace('\'', "''");
+    let native = test.source_native.replace('\'', "''");
+    let id = test.fork.replace('\'', "''");
+    sql(
+        &mut db,
+        &format!(
+            "INSERT INTO sessions(id,node_id,directory,folder_id,harness,mode,transport,started_by,agent_session_id,conversation_state,ended_at,state)
+             VALUES ('{source}','rust-node','{directory}','{folder}','opencode','default','acp','{owner}','{native}','idle',1,'{{}}'),
+                    ('{id}','rust-node','{directory}','{folder}','opencode','default','acp','{owner}','','starting',0,'{{}}')",
         ),
-        test.native
+    );
+    let launch = json!({
+        "transport":"acp","directory":project,"program":fake,"fork_session_id":test.source_native,
+        "session":{"id":test.fork,"harness":"opencode","mode":"default","transport":"acp",
+            "directory":project,"folder_id":folder,"started_by":owner,"conversation_state":"starting"}
+    });
+    let mut command = replay.command();
+    command
+        .arg("session-worker")
+        .env("OPENCODE_PATH", &fake)
+        .env("PATH", &root);
+    let (mut worker, announced) = announce(command, Some(launch.to_string().as_bytes()));
+    let record = replay
+        .home
+        .join("network/sessions")
+        .join(&test.fork)
+        .join("worker.json");
+    let stop = WorkerCleanup(record.clone());
+    assert_eq!(announced.trim(), test.fork);
+    assert_eq!(
+        db_value(
+            &mut db,
+            &format!("SELECT json_array(agent_session_id,conversation_state,ended_at) FROM sessions WHERE id='{id}'"),
+        ),
+        json!([test.native, "idle", 0])
     );
     assert_eq!(
         fs::read_to_string(project.join("fork-calls")).unwrap(),
-        test.calls
+        test.calls,
     );
-    for (record, id) in [(&fork.0, &test.fork), (&source.0, &test.source)] {
-        browser(
-            "POST",
-            &format!("/api/sessions/{id}/stop"),
-            "",
-            address,
-            200,
-        );
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
-        while record.exists() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "worker record survived stop"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-    }
-    drop((source, fork, server));
+    drop(stop);
+    assert!(worker.wait_for_exit(Duration::from_secs(1)).success());
+    assert!(!record.exists());
     replay.check_budget(name);
 }
 
@@ -427,12 +437,14 @@ struct SelectedLaunch {
     selection: Selection,
     adapter: String,
     empty_lock: String,
+    mcp_index: Value,
+    mcp_logins: Value,
 }
 
 fn selected_environment(target: &str, change_pack: bool) {
     use super::super::{http::announce, Duration, Instant};
     use super::integration_service::Node;
-    use super::{gateway_db, peer_http, serve, sql};
+    use super::{gateway_db, peer_http, sql};
     use serde_json::json;
     use std::{net::SocketAddr, os::unix::fs::symlink};
 
@@ -486,10 +498,24 @@ fn selected_environment(target: &str, change_pack: bool) {
         }
         command
     };
-    let mut gateway = command();
-    gateway.args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
-    let _gateway = serve(gateway).0;
     let project = root.join("project");
+    use sha2::{Digest, Sha256};
+    let project_key: String = Sha256::digest(project.as_os_str().as_encoded_bytes())[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let state = replay.home.join("projects").join(project_key);
+    fs::create_dir_all(&state).unwrap();
+    fs::write(
+        replay.home.join("mcp-credentials.json"),
+        fixture.mcp_index.to_string(),
+    )
+    .unwrap();
+    fs::write(
+        state.join("mcp-plugin-logins.json"),
+        fixture.mcp_logins.to_string(),
+    )
+    .unwrap();
     let launch = json!({
         "program": if change_pack { program.clone() } else { project.join("fixture") },
         "directory": project, "transport": "acp", "stage_in_worker": change_pack,

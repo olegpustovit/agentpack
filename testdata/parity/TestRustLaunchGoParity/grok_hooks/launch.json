@@ -1,0 +1,55 @@
+[
+  {
+    "args": [
+      "--debug",
+      "grok",
+      "--workspace",
+      "$ROOT/project",
+      "--mode",
+      "default",
+      "--yolo",
+      "fixture",
+      "--",
+      "--mode=child"
+    ],
+    "argv": [
+      "$ROOT/project",
+      "$NATIVE_STAGE",
+      "--always-approve",
+      "--cwd",
+      "$ROOT/project",
+      "fixture",
+      "--",
+      "--mode=child",
+      ""
+    ],
+    "binary_key": "GROK_PATH",
+    "digest": "sha256-tree-v2:0671b3369a0c954b7fa7846f0c298240d4ccf365050d2aaaf93704718575e225",
+    "fake": "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$GROK_HOME\" \"$@\"\n",
+    "flags": {
+      "direct_mcp": false,
+      "hooks": false
+    },
+    "inventory": {
+      "grok": {
+        "hooks/check.sh": {
+          "digest": "c19cdd514865708fc7fff525af6655631b52d32c7b07ec7f8efd049ee457a1ed",
+          "kind": "x",
+          "size": 149
+        },
+        "hooks/hooks.json": {
+          "digest": "301f5fbf3e7a1180bb5e71752fda527d3c09a233602b97841c63d38d7cd77b23",
+          "kind": "f",
+          "size": 241
+        },
+        "skills/fixture/SKILL.md": {
+          "digest": "242275f04b88b0ebdca8d0f213ca9cbd270d2f189f5d6a5c4eb26d9efb05e43a",
+          "kind": "f",
+          "size": 58
+        }
+      }
+    },
+    "mode": "default",
+    "target": "grok"
+  }
+]

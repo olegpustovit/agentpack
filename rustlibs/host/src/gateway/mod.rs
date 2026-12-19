@@ -27,7 +27,7 @@ pub(crate) mod service;
 #[path = "scheduler.rs"]
 pub(crate) mod service;
 mod service_process;
-mod sessions;
+pub(crate) mod sessions;
 #[path = "../worker/mod.rs"]
 pub(crate) mod worker;
 mod worker_conversation;
@@ -199,7 +199,13 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         let stop = lc.stop_signal();
         projects::checkout::refresh_origins(&mut gateway, stop.clone());
         push::spawn(home.clone(), gateway.logs.hook.logs(), stop.clone());
-        worktrees::clean::spawn(home.clone(), gateway.mesh.sender.clone(), gateway.logs.hook.logs(), stop.clone());
+        worktrees::clean::spawn(
+            home.clone(),
+            gateway.mesh.sender.clone(),
+            gateway.logs.hook.logs(),
+            stop.clone(),
+            gateway.replication.moves.clone(),
+        );
         usage::after_turns(home.clone(), gateway.usage_limits.clone(), stop.clone(), gateway.logs.hook.logs());
         gateway.credentials.agents.wake = credentials::agent_sync::spawn_agent_credentials_loop(
             home.clone(),
@@ -335,11 +341,7 @@ fn logout(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, 
 }
 
 fn sessions(g: &mut Gateway, _: &mut Request, call: &Call) -> Result<Reply, Failure> {
-    let sessions = g.sessions.clone();
-    saved_sessions::read(g.db, call, call.params.get("id"), &call.query, &|id| {
-        sessions.resume_pending(id)
-    })
-    .map(json_response)
+    saved_sessions::read(g, call).map(json_response)
 }
 
 fn conversation_page(g: &mut Gateway, request: Request, call: &Call) {

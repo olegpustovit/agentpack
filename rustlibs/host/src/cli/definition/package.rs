@@ -7,8 +7,8 @@ use super::{
 use ap_abi::{ERR_OK, OP_PM_CACHE_VERIFY, OP_PM_DIGEST, OP_PM_PREPARE_PROJECT_TREE};
 use sha2::Digest;
 use std::{
-    collections::{BTreeMap, VecDeque},
-    io::{Read, Write},
+    collections::{BTreeMap, BTreeSet},
+    io::{self, Read, Write},
     path::Component,
 };
 
@@ -88,6 +88,7 @@ pub(super) fn run(
     let quiet = inv.global("quiet") == "true";
     ensure_home(home)?;
     let mut previous = previous.unwrap_or_default();
+    let original_pins = previous.packages.clone();
     let mut project = project.unwrap_or(Value::Null);
     let mut proposed = None;
     let mut changed_key = String::new();
@@ -208,6 +209,7 @@ pub(super) fn run(
         progress,
         refresh,
         false,
+        true,
         &selected,
         &mut remote,
     )?;
@@ -244,6 +246,9 @@ pub(super) fn run(
         }
     } else {
         lock.save(root)?;
+    }
+    for change in lock_changes(&original_pins, &lock.packages, false) {
+        eprintln!("warning: pack.lock: {change}");
     }
     if matches!(action, "lock" | "add") {
         super::mcp::report_unpinned(&lock);
@@ -408,6 +413,138 @@ fn relative_path(root: &Path, path: &Path) -> Result<String, String> {
     })
 }
 
+#[derive(Default)]
+struct Constraints {
+    commit: String,
+    tag: String,
+    branch: String,
+    versions: Vec<String>,
+}
+
+impl Constraints {
+    fn parse(name: &str, value: &Value, source: Option<&github::Source>) -> Result<Self, String> {
+        let table = &value["table"];
+        if source.is_none() {
+            if name.contains('@') || !table.is_object() || ["path", "tag", "branch", "version"].iter().any(|field| !table[*field].is_null()) {
+                return Err("Library dependencies require an empty table or an exact commit".into());
+            }
+            let commit = table["commit"].as_str().unwrap_or_default();
+            if table.get("commit").is_some() && !valid_cache_key(commit) {
+                return Err("Library dependencies require a 64-digit lowercase commit".into());
+            }
+            return Ok(Self { commit: commit.into(), ..Self::default() });
+        }
+        if table["path"].is_string() {
+            return Err("path dependencies should be resolved before constraint parsing".into());
+        }
+        let mut fields = ["commit", "branch", "tag", "version"].into_iter()
+            .filter_map(|field| table[field].as_str().map(|value| (field, value)));
+        let field = fields.next();
+        if fields.next().is_some() {
+            return Err("dependency table may only specify one of commit, tag, branch, version".into());
+        }
+        let mut pins = Self::default();
+        match field {
+            Some(("commit", commit)) => pins.commit = commit.to_ascii_lowercase(),
+            Some(("tag", tag)) => pins.tag = tag.into(),
+            Some(("branch", branch)) => pins.branch = branch.into(),
+            Some(("version", version)) => {
+                github::version_requirements(version)?;
+                pins.versions.push(version.trim().into());
+            }
+            Some(_) => unreachable!(),
+            None => {
+                let reference = value["short"].as_str().map(str::trim).filter(|s| !s.is_empty())
+                    .unwrap_or(&source.unwrap().reference);
+                if github::full_sha(reference) {
+                    pins.commit = reference.to_ascii_lowercase();
+                } else if github::version_requirements(reference).is_ok() {
+                    pins.versions.push(reference.into());
+                } else if reference != "HEAD" {
+                    pins.tag = reference.into();
+                }
+            }
+        }
+        Ok(pins)
+    }
+
+    fn merge(&mut self, incoming: Self) -> Result<(), String> {
+        for (old, new, kind) in [
+            (&mut self.commit, incoming.commit, "commit pins"),
+            (&mut self.tag, incoming.tag, "tags"),
+            (&mut self.branch, incoming.branch, "branches"),
+        ] {
+            if new.is_empty() {
+                continue;
+            }
+            if !old.is_empty() && *old != new {
+                return Err(format!("conflicting {kind} for the same module: {old} vs {new}"));
+            }
+            *old = new;
+        }
+        self.versions.extend(incoming.versions);
+        Ok(())
+    }
+}
+
+struct Dependency {
+    source: Option<github::Source>,
+    pins: Constraints,
+    direct: bool,
+}
+
+fn nested(pm: &mut Handle, home: &Path, package: &Package) -> Result<Value, String> {
+    let cache = home.join("cache").join(&package.cache_key);
+    let Some(text) = read(&cache.join(MANIFEST))? else {
+        return Ok(Value::Null);
+    };
+    Ok(decode_manifest(pm, &text, base(&cache))?["dependencies"].take())
+}
+
+fn enqueue(
+    name: &str,
+    value: &Value,
+    parent: Option<&str>,
+    graph: &mut BTreeMap<String, Dependency>,
+    queue: &mut Vec<String>,
+    packages: &mut BTreeMap<String, Package>,
+    progress: bool,
+) -> Result<(), String> {
+    let source = if name.starts_with("library/") { None } else {
+        if !name.starts_with("github.com/") {
+            return Err(format!("module id must start with github.com/<owner>/<repo>[/…], got {name:?}"));
+        }
+        Some(github::Source::from_spec(name)?)
+    };
+    let module = source.as_ref().map_or_else(|| name.into(), github::Source::module);
+    let pins = Constraints::parse(name, value, source.as_ref())?;
+    if let Some(dependency) = graph.get_mut(&module) {
+        let was_exact = !dependency.pins.commit.is_empty();
+        dependency.pins.merge(pins).map_err(|error| match parent {
+            Some(parent) if !parent.is_empty() => format!("{module} (required by {parent}): {error}"),
+            _ => error,
+        })?;
+        dependency.direct |= parent.is_none();
+        let commit = &dependency.pins.commit;
+        if let Some(previous) = packages.get(&module).filter(|p| !commit.is_empty() && p.commit != *commit) {
+            let parent = parent.unwrap_or_default();
+            if was_exact {
+                return Err(format!("transitive dependency {module:?} must be at commit {commit} (required by {parent}), but is already pinned at {}", previous.commit));
+            }
+            if progress {
+                let short: String = commit.chars().take(12).collect();
+                eprintln!("Pinning {module} at {short} required by {parent}");
+            }
+            packages.remove(&module);
+            queue.push(module);
+        }
+    } else {
+        graph.insert(module.clone(), Dependency { source, pins, direct: parent.is_none() });
+        queue.push(module);
+    }
+    Ok(())
+}
+
 pub(super) fn resolve(
     pm: &mut Handle,
     home: &Path,
@@ -417,129 +554,96 @@ pub(super) fn resolve(
     progress: bool,
     refresh: bool,
     repair: bool,
+    record_hashes: bool,
     selected: &[String],
     remote: &mut github::Client<'_>,
 ) -> Result<Vec<Package>, String> {
-    let mut packages: BTreeMap<String, Package> = BTreeMap::new();
-    let mut pending = VecDeque::new();
+    let mut packages = BTreeMap::new();
+    let mut graph = BTreeMap::new();
+    let mut queue = Vec::new();
+    let mut from_paths = Vec::new();
     for (name, value) in document::table(&project["dependencies"]) {
-        pending.push_back((name.to_owned(), value.clone(), true));
+        let path = value["table"]["path"].as_str().filter(|_| !name.starts_with("library/"));
+        let Some(relative) = path else {
+            continue;
+        };
+        if progress {
+            eprintln!("Copying {name}");
+        }
+        let source = super::canonical(&root.join(relative)).map_err(|_| {
+            format!("path dependency {name:?} points to {relative:?} which does not exist")
+        })?;
+        if !source.is_dir() {
+            return Err(format!("path dependency {name:?} at {:?} is not a directory", source.display().to_string()));
+        }
+        let package = install_path(pm, home, &source, name, previous, repair)?;
+        for (key, dependency) in document::table(&nested(pm, home, &package)?) {
+            if dependency["table"]["path"].is_string() && !key.starts_with("library/") {
+                return Err(format!("transitive path dependencies are not supported (found in path dep {name:?})"));
+            }
+            from_paths.push((key.to_owned(), dependency.clone()));
+        }
+        packages.insert(name.to_owned(), package);
     }
-    while let Some((name, value, direct)) = pending.pop_front() {
-        let package = if name.starts_with("library/") {
-            let pin = value["table"]["commit"]
-                .as_str()
-                .or_else(|| value["short"].as_str())
-                .filter(|value| !value.is_empty())
-                .or_else(|| {
-                    previous
-                        .packages
-                        .iter()
-                        .find(|pin| pin.module == name)
-                        .map(|pin| pin.commit.as_str())
-                });
-            let spec = match pin {
-                Some(commit) => format!("{name}@{commit}"),
-                None => name.clone(),
-            };
-            if let Some(cached) = packages.get_mut(&name) {
-                if pin.is_some_and(|pin| pin != cached.commit) {
-                    return Err("conflicting pins for a Library package".into());
-                }
-                cached.direct |= direct;
+    for (name, value) in document::table(&project["dependencies"]) {
+        if packages.contains_key(name) {
+            continue;
+        }
+        enqueue(name, value, None, &mut graph, &mut queue, &mut packages, progress)?;
+    }
+    from_paths.sort_by(|left, right| left.0.cmp(&right.0));
+    for (name, value) in from_paths {
+        enqueue(&name, &value, Some(""), &mut graph, &mut queue, &mut packages, progress)?;
+    }
+    while !queue.is_empty() {
+        let wave = std::mem::take(&mut queue);
+        let mut fetched = Vec::with_capacity(wave.len());
+        for module in wave {
+            if packages.contains_key(&module) {
                 continue;
             }
-            library_pin(pm, home, &spec, false)?
-        } else if let Some(relative) = value["table"]["path"]
-            .as_str()
-            .filter(|_| !name.starts_with("library/"))
-        {
-            if !direct {
-                return Err("transitive path dependencies are not supported".into());
-            }
-            if progress {
-                eprintln!("Copying {name}");
-            }
-            let source = super::canonical(&root.join(relative)).map_err(|_| {
-                format!("path dependency {name:?} points to {relative:?} which does not exist")
-            })?;
-            if !source.is_dir() {
-                return Err(format!(
-                    "path dependency {name:?} at {:?} is not a directory",
-                    source.display().to_string()
-                ));
-            }
-            install_path(pm, home, &source, &name, previous, repair)?
-        } else {
-            let source = github::Source::from_spec(&name)?;
-            let module = source.module();
-            let table = &value["table"];
-            let fields: Vec<_> = ["commit", "branch", "tag", "version"]
-                .into_iter()
-                .filter_map(|field| table[field].as_str().map(|value| (field, value.trim())))
-                .collect();
-            if fields.len() > 1 {
-                return Err(
-                    "dependency table may only specify one of commit, tag, branch, version".into(),
-                );
-            }
-            let (field, reference) = fields.first().copied().unwrap_or((
-                "short",
-                value["short"]
-                    .as_str()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(&source.reference)
-                    .trim(),
-            ));
-            let exact = field == "commit" || github::full_sha(reference);
-            if let Some(existing) = packages.get_mut(&module) {
-                if exact && !existing.commit.eq_ignore_ascii_case(reference) {
-                    return Err(format!(
-                        "conflicting commit pins for the same module: {} vs {reference}",
-                        existing.commit
-                    ));
-                }
-                existing.direct |= direct;
-                continue;
-            }
+            let dependency = &graph[&module];
+            let pins = &dependency.pins;
+            let old = previous.packages.iter().find(|p| p.module == module);
             if progress {
                 eprintln!("Resolving {module}");
             }
-            let old = previous.packages.iter().find(|p| p.module == module);
-            let refresh = !exact && refresh && (selected.is_empty() || selected.contains(&name));
-            let semver = field == "version"
-                || field == "short"
-                    && !reference.starts_with('v')
-                    && semver::VersionReq::parse(reference).is_ok();
-            let selected_ref = if exact {
-                reference.to_owned()
-            } else if let Some(old) = old.filter(|_| !refresh) {
-                old.commit.clone()
-            } else if semver {
-                remote.select(pm, &source, reference, refresh)?
-            } else {
-                reference.into()
-            };
-            remote
-                .package(pm, source, &selected_ref, old, refresh, repair)
-                .map_err(String::from)?
-        };
-        let mut package = package;
-        package.direct = direct;
-        let cache = home.join("cache").join(&package.cache_key);
-        if let Some(text) = read(&cache.join(MANIFEST))? {
-            let nested = decode_manifest(pm, &text, base(&cache))?;
-            for (name, dependency) in document::table(&nested["dependencies"]) {
-                if dependency["table"]["path"].is_string() && !name.starts_with("library/") {
-                    return Err(format!(
-                        "transitive path dependencies are not supported (found in path dep {:?})",
-                        package.module
-                    ));
+            let mut package = if let Some(source) = &dependency.source {
+                let selected = selected.is_empty() || selected.iter().any(|name| {
+                    github::Source::from_spec(name).is_ok_and(|source| source.module() == module)
+                });
+                let refresh = pins.commit.is_empty() && refresh && selected;
+                let reference = remote.resolve_ref(pm, source, &pins.commit, &pins.versions, &pins.tag, &pins.branch, old, refresh)?;
+                if let Some(old) = old.filter(|old| {
+                    !record_hashes && !refresh && old.commit == reference && old.content_hash.is_empty()
+                        && valid_cache_key(&old.cache_key)
+                        && {
+                            let slot = home.join("cache").join(&old.cache_key);
+                            slot.symlink_metadata().is_ok_and(|info| info.is_dir())
+                                && fs::read_dir(slot).is_ok_and(|mut files| files.next().is_some_and(|entry| entry.is_ok()))
+                        }
+                }) {
+                    old.clone()
+                } else {
+                    remote.package(pm, source.clone(), &reference, old, refresh, repair).map_err(String::from)?
                 }
-                pending.push_back((name.to_owned(), dependency.clone(), false));
+            } else {
+                let commit = (!pins.commit.is_empty()).then_some(pins.commit.as_str())
+                    .or_else(|| old.map(|pin| pin.commit.as_str()));
+                let spec = commit.map_or_else(|| module.clone(), |commit| format!("{module}@{commit}"));
+                library_pin(pm, home, &spec, false)?
+            };
+            package.direct = dependency.direct;
+            if dependency.source.is_some() {
+                fetched.push((module.clone(), nested(pm, home, &package)?));
+            }
+            packages.insert(module, package);
+        }
+        for (parent, children) in fetched {
+            for (name, value) in document::table(&children) {
+                enqueue(name, value, Some(&parent), &mut graph, &mut queue, &mut packages, progress)?;
             }
         }
-        packages.insert(package.module.clone(), package);
     }
     Ok(packages.into_values().collect())
 }
@@ -547,6 +651,50 @@ pub(super) fn resolve(
 pub(super) fn library_pin(pm: &mut Handle, home: &Path, spec: &str, live: bool) -> Result<Package, String> {
     let value = crate::gateway::projects::library::saved::cache::pin(pm, home, spec, live)?;
     serde_json::from_value(value).map_err(|_| "invalid Library package pin".into())
+}
+
+pub(crate) fn path_package_files(source: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut files = Vec::new();
+    let mut walk = ignore::WalkBuilder::new(source);
+    walk.hidden(false)
+        .ignore(false)
+        .require_git(false)
+        .git_global(true)
+        .filter_entry(|entry| entry.depth() == 0 || entry.file_name() != ".git");
+    for entry in walk.build() {
+        let entry =
+            entry.map_err(|error| format!("walk source tree {}: {error}", source.display()))?;
+        if entry.file_type().is_some_and(|kind| kind.is_file()) {
+            files.push(entry.into_path());
+        }
+    }
+
+    #[cfg(unix)]
+    files.sort_unstable();
+    #[cfg(windows)]
+    files.sort_unstable_by(|left, right| {
+        left.as_os_str().as_encoded_bytes().cmp(right.as_os_str().as_encoded_bytes())
+    });
+    Ok(files)
+}
+
+pub(crate) fn skill_names(root: &Path, require_marker: bool) -> Result<BTreeSet<String>, String> {
+    let read = || -> io::Result<_> {
+        let entries = match fs::read_dir(root) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+            Err(error) => return Err(error),
+        };
+        let mut names = BTreeSet::new();
+        for entry in entries {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() && (!require_marker || entry.path().join("SKILL.md").is_file()) {
+                names.insert(entry.file_name().to_string_lossy().to_lowercase());
+            }
+        }
+        Ok(names)
+    };
+    read().map_err(|error| format!("open {}: {}", root.display(), io_detail(&error)))
 }
 
 fn install_path(
@@ -562,21 +710,7 @@ fn install_path(
         .prefix(".agentpack-pkg-")
         .tempdir_in(&cache)
         .map_err(|error| format!("create cache staging directory: {error}"))?;
-    let mut files = Vec::new();
-    let mut walk = ignore::WalkBuilder::new(source);
-    walk.hidden(false)
-        .ignore(false)
-        .require_git(false)
-        .git_global(true)
-        .filter_entry(|entry| entry.depth() == 0 || entry.file_name() != ".git");
-    for entry in walk.build() {
-        let entry =
-            entry.map_err(|error| format!("walk source tree {}: {error}", source.display()))?;
-        if entry.file_type().is_some_and(|kind| kind.is_file()) {
-            files.push(entry.into_path());
-        }
-    }
-    files.sort_unstable();
+    let files = path_package_files(source)?;
     let mut content = Sha256::new();
     let mut buffer = [0; 32 * 1024];
     for path in files {
@@ -622,6 +756,14 @@ fn install_path(
                 ))
                 .map_err(|error| format!("set mode {}: {error}", out.display()))?;
         }
+        #[cfg(windows)]
+        {
+            use crate::platform::staging::{executable, set_executable};
+            let execute = executable(&path)
+                .map_err(|error| format!("read mode {}: {error}", path.display()))?;
+            set_executable(&out, execute)
+                .map_err(|error| format!("set mode {}: {error}", out.display()))?;
+        }
     }
     let commit = hex(&content.finalize())[..40].to_owned();
     let canonical = source
@@ -662,7 +804,7 @@ fn install_path(
     };
     let destination = cache.join(&pkg.cache_key);
     if destination.exists() {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if repair && old.is_some() {
             if let Some(previous) = cache_mismatch(pm, home, &pkg)? {
                 github::replace_cache_tree(staged.path(), &destination)?;
@@ -670,7 +812,7 @@ fn install_path(
             }
             return Ok(pkg);
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         let _ = repair;
         verify(pm, home, &pkg)?;
     } else if let Err(error) = fs::rename(staged.path(), &destination) {
@@ -710,7 +852,7 @@ pub(super) fn prepare(
     Ok(data)
 }
 
-pub(super) fn verify(pm: &mut Handle, home: &Path, pkg: &Package) -> Result<(), String> {
+pub(crate) fn verify(pm: &mut Handle, home: &Path, pkg: &Package) -> Result<(), String> {
     let Some(actual) = cache_mismatch(pm, home, pkg)? else {
         return Ok(());
     };
@@ -741,12 +883,10 @@ pub(super) fn cache_mismatch(
         return Err(format!("invalid cache key for {}", pkg.module));
     }
     let path = home.join("cache").join(&pkg.cache_key);
-    if !path.symlink_metadata().is_ok_and(|info| info.is_dir()) {
-        return Err(format!(
-            "verify {}: cache entry {} is not a directory",
-            pkg.module,
-            path.display()
-        ));
+    match path.symlink_metadata() {
+        Ok(info) if info.is_dir() => (),
+        Ok(_) => return Err(format!("verify {}: package tree {} is not a directory", pkg.module, path.display())),
+        Err(error) => return Err(format!("verify {}: inspect package tree {}: lstat {}: {}", pkg.module, path.display(), path.display(), io_detail(&error))),
     }
     let bytes = path.as_os_str().as_encoded_bytes();
     let (status, _) =
@@ -765,6 +905,57 @@ pub(super) fn cache_mismatch(
     Ok(Some(String::from_utf8_lossy(&actual).into_owned()))
 }
 
+pub(super) fn check_cache_integrity(pm: &mut Handle, home: &Path, lock: &Lock) -> Result<(), String> {
+    for package in &lock.packages {
+        if let Some(actual) = cache_mismatch(pm, home, package)? {
+            let path = home.join("cache").join(&package.cache_key);
+            let module = &package.module;
+            let expected = &package.content_hash;
+            let commit = &package.commit;
+            return Err(format!("content hash mismatch for {module}: the cache entry {} is {actual} but pack.lock pins {expected}; nothing was staged from it; inspect the directory, then run \x60agentpack sync --repair\x60 to re-fetch commit {commit} and verify it again", path.display()));
+        }
+    }
+    for package in lock.packages.iter().filter(|package| !package.cache_key.is_empty()) {
+        if !valid_cache_key(&package.cache_key) {
+            return Err(format!("invalid cache key for {}", package.module));
+        }
+        let root = home.join("cache").join(&package.cache_key);
+        let ready = [".claude-plugin", ".cursor-plugin", ".codex-plugin", ".omp-plugin"].into_iter()
+            .any(|vendor| root.join(vendor).join("plugin.json").is_file());
+        let ready = ready || package.kind != "plugin" && ["SKILL.md", "agentpack.toml", ".claude-plugin/marketplace.json", ".cursor-plugin/marketplace.json", ".agents/plugins/marketplace.json", ".omp-plugin/marketplace.json"]
+            .into_iter().any(|marker| root.join(marker).is_file());
+        if !ready {
+            let kind = if package.kind == "plugin" { "plugin" } else { "skill" };
+            return Err(format!("{kind} cache not ready for {}", package.cache_key));
+        }
+    }
+    Ok(())
+}
+
+const REQUIRE_VERIFIED: &str = "AGENTPACK_REQUIRE_VERIFIED";
+
+pub(crate) fn require_verified() -> bool {
+    env::var(REQUIRE_VERIFIED).is_ok_and(|value| matches!(value.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+}
+
+pub(crate) fn check_unverified(lock: &Lock, root: &Path) -> Result<(), String> {
+    let mut unverified: Vec<_> = lock.packages.iter().filter(|package| !package.cache_key.is_empty() && package.content_hash.is_empty())
+        .map(|package| package.module.as_str()).collect();
+    if unverified.is_empty() {
+        return Ok(());
+    }
+    unverified.sort_unstable();
+    if require_verified() {
+        return Err(format!("{} has {} package(s) without a content hash ({}) and {REQUIRE_VERIFIED} is set; run \x60agentpack lock\x60 to record them", root.join(LOCK).display(), unverified.len(), unverified.join(", ")));
+    }
+    if lock.legacy_content_hashes != 0 {
+        eprintln!("warning: pack.lock has v1 content hashes; run \x60agentpack lock\x60 to record v2 ({} package(s) are not verified)", unverified.len());
+    } else {
+        eprintln!("warning: {} package(s) in pack.lock have no content hash and are not verified; run \x60agentpack lock\x60 to record them", unverified.len());
+    }
+    Ok(())
+}
+
 pub(super) fn sync(
     inv: &Invocation,
     pm: &mut Handle,
@@ -779,17 +970,20 @@ pub(super) fn sync(
         "" => "default",
         mode => mode,
     };
-    if mode != "default"
-        && project
-            .as_ref()
-            .and_then(|project| project["modes"].get(mode))
-            .is_none()
-    {
+    let selected = project.as_ref().and_then(|project| project["modes"].get(mode));
+    let dry_run = inv.flag("dry-run") == "true";
+    if dry_run && lock.is_none() {
+        return Err(missing_lock(root).into());
+    }
+    if mode != "default" && selected.is_none() {
         return Err(format!("unknown mode: {mode}").into());
     }
     let quiet = inv.global("quiet") == "true";
-    if inv.flag("dry-run") == "true" {
+    if dry_run {
         let lock = lock.as_ref().ok_or_else(|| missing_lock(root))?;
+        if let Some(project) = &project {
+            super::mode::validate_selectors(project, Some(lock), &roots.workspace, home, mode)?;
+        }
         if !quiet {
             let skills = lock.packages.iter().filter(|p| p.kind == "skill").count();
             let plugins = lock.packages.iter().filter(|p| p.kind == "plugin").count();
@@ -801,11 +995,36 @@ pub(super) fn sync(
         return Ok(());
     }
     if inv.flag("verify-only") == "true" {
-        let lock = lock.as_ref().ok_or_else(|| missing_lock(root))?;
+        #[cfg(unix)]
+        let guard = project.as_ref().is_some_and(|p| document::table(&p["dependencies"]).next().is_some())
+            .then(|| super::mutation(home, root)).transpose()?;
+        #[cfg(unix)]
+        let refreshed = if guard.is_some() {
+            let manifest = read(&root.join(MANIFEST))?.ok_or("agentpack.toml required")?;
+            super::resolve_staging_dependencies(pm, home, root, &roots.workspace, manifest.as_bytes(), inv.flag("update-lock") == "true", inv.flag("repair") == "true")?;
+            lock::load(pm, root).map_err(lock::Error::command_message)?
+        } else {
+            None
+        };
+        #[cfg(not(unix))]
+        let refreshed: Option<Lock> = None;
+        let lock = refreshed.as_ref().or(lock.as_ref()).ok_or_else(|| missing_lock(root))?;
+        if let Some(project) = &project {
+            super::mode::validate_selectors(project, Some(lock), &roots.workspace, home, mode)?;
+        }
+        check_unverified(lock, root)?;
+        #[cfg(unix)]
+        if !lock.packages.is_empty() {
+            crate::pm::frozen::restore_locked_cache(pm, home, lock.encode().as_bytes(), inv.flag("repair") == "true")?;
+        }
         for pkg in &lock.packages {
             verify(pm, home, pkg)?;
         }
-        verify_staging(pm, home, root, &roots.workspace, mode)?;
+        let state = super::state_dir(home, root);
+        let staging = Staging::read(&state, &super::mode_component(mode))?;
+        verify_staging(pm, &staging, &state, root, mode)?;
+        #[cfg(unix)]
+        crate::pm::frozen::verify_selected_skills(pm, home, &state, &roots.workspace, mode, &staging, selected, lock.encode().as_bytes())?;
         if !quiet {
             println!("Staging checks passed");
         }
@@ -818,6 +1037,8 @@ pub(super) fn sync(
         strict_external: inv.global("strict-external") == "true",
         refresh: inv.flag("update-lock") == "true",
         repair: inv.flag("repair") == "true",
+        reuse: true,
+        allow_unverified: true,
         ..Default::default()
     };
     let (skills, plugins) = crate::pm::frozen::synchronize(pm, root, &roots.workspace, mode, options)?;
@@ -877,14 +1098,12 @@ pub(super) fn shadowed(pm: &mut Handle, lock: &Lock) -> Result<usize, String> {
 
 fn verify_staging(
     pm: &mut Handle,
-    home: &Path,
-    root: &Path,
-    workspace: &Path,
+    staging: &Staging,
+    state: &Path,
+    definition: &Path,
     mode: &str,
 ) -> Result<(), String> {
-    let state = super::state_dir(home, root);
-    let staging = Staging::read(&state, &super::mode_component(mode))?;
-    let changes = staged_drift(pm, &staging, &state, workspace, mode, "")?.ok_or_else(|| format!("cannot verify staging: no sync by this version of agentpack has recorded what it staged for mode {mode:?}; run \x60agentpack sync\x60 once"))?;
+    let changes = staged_drift(pm, staging, state, definition, mode, "", true)?.ok_or_else(|| format!("cannot verify staging: no sync by this version of agentpack has recorded what it staged for mode {mode:?}; run \x60agentpack sync\x60 once"))?;
     if changes.is_empty() {
         return Ok(());
     }
@@ -908,15 +1127,15 @@ const STAGED_ROOTS: [(&str, &str); 7] = [
     ("opencode", "opencode"),
 ];
 
-pub(super) struct Staging {
-    pub(super) generation: PathBuf,
+pub(crate) struct Staging {
+    pub(crate) generation: PathBuf,
     record: PathBuf,
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     _lease: Option<crate::launch::files::LockedFile>,
 }
 
 impl Staging {
-    pub(super) fn harness_root(
+    pub(crate) fn harness_root(
         &self,
         state: &Path,
         component: &str,
@@ -958,16 +1177,16 @@ impl Staging {
         read(&self.record)
     }
 
-    pub(super) fn read(state: &Path, component: &str) -> Result<Self, String> {
+    pub(crate) fn read(state: &Path, component: &str) -> Result<Self, String> {
         let hash = state.file_name().unwrap().to_string_lossy();
         let stage = env::var_os("AGENTPACK_STAGING_ROOT").map_or_else(
             || env::temp_dir().join(format!("agentpack-{hash}")),
             |path| PathBuf::from(path).join("projects").join(hash.as_ref()),
         );
         let modes = stage.join("modes");
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         let published = crate::pm::frozen::lease_published(&modes, state, component)?;
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         let published: Option<(PathBuf, ())> = None;
         let (generation, record) = match &published {
             Some((root, _)) => (root.clone(), root.join(".staged.json")),
@@ -979,26 +1198,28 @@ impl Staging {
         Ok(Self {
             generation,
             record,
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             _lease: published.map(|(_, lease)| lease),
         })
     }
 }
 
-pub(super) fn staged_drift(
+pub(crate) fn staged_drift(
     pm: &mut Handle,
     staging: &Staging,
     state: &Path,
-    workspace: &Path,
+    definition: &Path,
     mode: &str,
     selected_target: &str,
+    full: bool,
 ) -> Result<Option<Vec<String>>, String> {
     let component = super::mode_component(mode);
     let Some(staged) = staging.manifest()? else {
         return Ok(None);
     };
-    let expected: Value = serde_json::from_str(&staged)
-        .map_err(|error| format!("read staged manifest {}: {error}", staging.record.display()))?;
+    let Ok(expected @ Value::Object(_)) = serde_json::from_str(&staged) else {
+        return Ok(None);
+    };
     let mut roots = Vec::new();
     let mut paths = Vec::new();
     let mut changes = Vec::new();
@@ -1010,7 +1231,7 @@ pub(super) fn staged_drift(
         }
         let path = staging.harness_root(state, &component, target)?;
         if !path.is_dir() {
-            if expected[target]
+            if full && expected[target]
                 .as_object()
                 .is_some_and(|files| !files.is_empty())
             {
@@ -1024,10 +1245,14 @@ pub(super) fn staged_drift(
         roots.push(0);
         paths.push((target, path));
     }
-    let agents = workspace.join(".agents");
+    let agents = definition.join(".agents");
+    let mut inputs = vec![agents.as_os_str().as_encoded_bytes(), &roots];
+    if !full {
+        inputs.push(b"metadata");
+    }
     let (status, [actual]) = pm.invoke(
         ap_abi::OP_PM_STAGED_MANIFEST,
-        &[agents.as_os_str().as_encoded_bytes(), &roots],
+        &inputs,
         32 << 20,
     )?;
     if status != ERR_OK {
@@ -1042,7 +1267,7 @@ pub(super) fn staged_drift(
             if after.is_null() {
                 changes.push(format!("missing   {}", file.display()));
             } else if !(before["project"] == true && after["project"] == true)
-                && ["kind", "size", "digest"]
+                && ["kind", "size", if full { "digest" } else { "mtime" }]
                     .iter()
                     .any(|key| before[*key] != after[*key])
             {

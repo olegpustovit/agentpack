@@ -22,17 +22,58 @@
       ""
     ],
     "binary_key": "CODEX_PATH",
-    "digest": "sha256-tree-v2:98811b7bdfb75f2d84f8d9bb0739f5952d3da134044f6a477617efd79026342f",
+    "digest": "sha256-tree-v2:7de2a98227d5d5bacdee6ee01b34de104a2f48f32c0ccdec00068a780140cd7a",
     "fake": "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$CODEX_HOME\" \"$@\"\n",
     "flags": {
       "direct_mcp": true
     },
     "inventory": {
       "codex": {
+        "AGENTS.md": {
+          "digest": "09b09a47a83627af0f494f131658779790740a172440871e3a55d727ede8ca16",
+          "kind": "f",
+          "project": true,
+          "size": 23
+        },
+        "agents/reviewer.toml": {
+          "digest": "77872ff3c782d8b8b0657b69385a8eb6cd93df61376d254b3ef2ad15a62baf9a",
+          "kind": "f",
+          "size": 91
+        },
         "skills/fixture/SKILL.md": {
           "digest": "242275f04b88b0ebdca8d0f213ca9cbd270d2f189f5d6a5c4eb26d9efb05e43a",
           "kind": "f",
           "size": 58
+        },
+        "skills/project-check/SKILL.md": {
+          "digest": "6ab79d3f150249c3598389348a93877d81ca2fbe5c0f4a426eef38a4fed6d7e6",
+          "kind": "f",
+          "size": 114
+        },
+        "skills/project-review/SKILL.md": {
+          "digest": "d26bdae84e9cefe83cd6314326ac26e439a9ab47a9c478a8440d11a8f6173799",
+          "kind": "f",
+          "size": 86
+        },
+        "skills/reviewer-agent-2/SKILL.md": {
+          "digest": "905abd4029cdb7bed5c346b6ae2fc64eabb064277183a25e505f3a0d7fd1eded",
+          "kind": "f",
+          "size": 73
+        },
+        "skills/reviewer-agent/SKILL.md": {
+          "digest": "9d8657280b57834ab2fac135185f9b0160ae96623dc544f5e1effc9568d490c0",
+          "kind": "f",
+          "size": 73
+        },
+        "skills/reviewer-command/SKILL.md": {
+          "digest": "82e93151c164b8ed37d121734d2a69048d6973a6158811e7b01321ae150d885f",
+          "kind": "f",
+          "size": 107
+        },
+        "skills/reviewer/SKILL.md": {
+          "digest": "ff1cc560542927c508e13ffb8d475cf016e8e3a0e82f923188cb8f263f4507ca",
+          "kind": "f",
+          "size": 85
         }
       }
     },

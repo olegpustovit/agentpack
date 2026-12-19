@@ -1,4 +1,5 @@
-use super::{finding, TARGETS};
+use super::{finding, remedy};
+use crate::launch::registry::by_target;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
@@ -99,12 +100,12 @@ impl Contract {
         Ok(contract)
     }
 
-    pub(super) fn apply(&self, report: &mut Value) {
+    pub(super) fn apply(&self, report: &mut Value, complete: bool) {
         let unknown_mode = self.unknown_required.trim().to_ascii_lowercase();
         let mut outcomes = Vec::new();
         let mut findings = Vec::new();
         for requirement in self.requirements.iter().flatten() {
-            let mut outcome = requirement.evaluate(report);
+            let mut outcome = requirement.evaluate(report, complete);
             let violation = match requirement.severity.as_str() {
                 "info" | "warning" => &requirement.severity,
                 _ => "violation",
@@ -120,7 +121,7 @@ impl Contract {
                 outcome.finding_code = "ALLOWED";
                 outcome.message.insert_str(0, "scoped allowance accepted: ");
             }
-            let (severity, evidence, remedy) = match outcome.result {
+            let (severity, evidence, correction) = match outcome.result {
                 "violated" => (
                     violation,
                     "generated",
@@ -141,16 +142,9 @@ impl Contract {
                 }
             };
             let mut item = finding(outcome.finding_code, severity, &outcome.message, evidence);
-            item["remedy"] = json!(remedy);
+            remedy(&mut item, correction);
             findings.push(item);
             outcomes.push(outcome);
-        }
-        for added in &mut findings {
-            added["related_refs"] = json!(outcomes
-                .iter()
-                .filter(|outcome| added["code"] == outcome.finding_code)
-                .map(|outcome| format!("contract:{}", outcome.requirement_id))
-                .collect::<Vec<_>>());
         }
         report["findings"]
             .as_array_mut()
@@ -159,6 +153,15 @@ impl Contract {
         if !outcomes.is_empty() {
             report["contract_results"] = json!(outcomes);
         }
+    }
+
+    #[cfg(any(unix, windows))]
+    pub(super) fn needs_observation(&self, target: &str) -> bool {
+        self.requirements.iter().flatten().any(|requirement| {
+            (matches!(requirement.target.as_str(), "" | "*") || requirement.target == target)
+                && (requirement.minimum_evidence == "observed"
+                    || matches!(requirement.predicate.as_str(), "native_property" | "coverage_complete"))
+        })
     }
 }
 
@@ -174,7 +177,7 @@ impl Requirement {
     fn validate(&self) -> Result<(), String> {
         let error = |message: &str| format!("requirement {:?}: {message}", self.id);
         if !matches!(self.target.as_str(), "" | "*")
-            && !TARGETS.iter().any(|target| target.name == self.target)
+            && by_target(&self.target).is_none()
         {
             return Err(error(&format!("unknown target {:?}", self.target)));
         }
@@ -295,7 +298,7 @@ impl Requirement {
         Ok(())
     }
 
-    fn evaluate(&self, report: &Value) -> Outcome<'_> {
+    fn evaluate(&self, report: &Value, complete: bool) -> Outcome<'_> {
         let result = |result, finding_code, message| Outcome {
             requirement_id: &self.id,
             result,
@@ -400,11 +403,11 @@ impl Requirement {
         {
             return self.compare(&predicate, &json!(true));
         }
-        let Some(artifacts) = report["artifacts"].as_array() else {
+        if !complete {
             return unknown();
-        };
+        }
         let mut insufficient = false;
-        for artifact in artifacts.iter().filter(|item| {
+        for artifact in values(report, "artifacts").filter(|item| {
             item["omitted"] != true
                 && item["kind"] == category
                 && (name.is_empty() || item["name"] == name || item["id"] == name)

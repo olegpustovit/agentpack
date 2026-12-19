@@ -10,17 +10,24 @@ use std::{
     process::{Command, ExitCode},
     time::Duration,
 };
-#[cfg(unix)]
 use std::collections::BTreeMap;
 
-#[cfg(unix)]
+pub(crate) const NATIVE_INPUT: &str = ".agentpack-native-mcp.json";
+
+pub(crate) fn take_native_config(root: &Path) -> Result<Option<serde_json::Value>, String> {
+    let path = root.join(NATIVE_INPUT);
+    let Some(bytes) = super::files::read_regular(&path)? else { return Ok(None) };
+    let config = serde_json::from_slice(&bytes).map_err(|_| "invalid prepared native MCP configuration")?;
+    fs::remove_file(&path).map_err(|error| format!("remove prepared native MCP configuration: {error}"))?;
+    Ok(Some(config))
+}
+
 pub(crate) mod bindings;
 
 const COMPLETE: &str = ".agentpack-tree-complete";
 const PREFIX: &str = "sha256-npm-tree-v1:";
 const MAX_TARBALL: u64 = 512 << 20;
 
-#[cfg(unix)]
 #[derive(Deserialize, serde::Serialize)]
 pub(super) struct LocalServer {
     pub(super) command: String,
@@ -32,20 +39,14 @@ pub(super) struct LocalServer {
     pub(super) cwd: Option<String>,
 }
 
-#[cfg(unix)]
 pub(super) fn disabled(mcp: &serde_json::Value, name: &str, server: &serde_json::Value) -> Option<bool> {
     mcp["enabled"].get(name).and_then(serde_json::Value::as_bool)
         .map(|enabled| !enabled).or_else(|| server["disabled"].as_bool())
 }
 
-#[cfg(unix)]
 pub(super) fn local_server(name: &str, server: &serde_json::Value) -> Result<LocalServer, String> {
-    if server.get("url").is_some()
-        || server.get("oauth").is_some()
-        || server["credential"].as_str().is_some_and(|credential| !credential.is_empty())
-        || server.get("type").is_some_and(|kind| kind != "stdio")
-    {
-        return Err(format!("MCP server {name:?} requires an unsupported connection or transport"));
+    if server["credential"].as_str().is_some_and(|credential| !credential.is_empty()) {
+        return Err(format!("MCP server {name:?} requires an unresolved credential"));
     }
     let config: LocalServer = serde_json::from_value(server.clone())
         .map_err(|_| format!("invalid MCP command configuration for {name:?}"))?;
@@ -55,7 +56,6 @@ pub(super) fn local_server(name: &str, server: &serde_json::Value) -> Result<Loc
     Ok(config)
 }
 
-#[cfg(unix)]
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 pub(crate) struct CodeServer {
@@ -81,7 +81,18 @@ pub(crate) struct CodeServer {
     oauth: bool,
 }
 
-#[cfg(unix)]
+pub(crate) struct JsonProjection<'a> {
+    pub(crate) config: Vec<u8>,
+    pub(super) code: BTreeMap<&'a String, CodeServer>,
+    pub(crate) shadowed: std::collections::BTreeSet<&'a str>,
+}
+
+#[derive(Default)]
+pub(crate) struct TomlProjection<'a> {
+    pub(super) code: BTreeMap<&'a String, CodeServer>,
+    pub(crate) shadowed: std::collections::BTreeSet<&'a str>,
+}
+
 impl From<LocalServer> for CodeServer {
     fn from(server: LocalServer) -> Self {
         Self { command: server.command, args: server.args, env: server.env,
@@ -89,18 +100,20 @@ impl From<LocalServer> for CodeServer {
     }
 }
 
-#[cfg(unix)]
 #[derive(Deserialize)]
 pub(super) struct RemoteServer {
     pub(super) url: String,
     #[serde(rename = "type")]
     pub(super) kind: Option<String>,
     #[serde(default)]
+    pub(super) args: Vec<String>,
+    #[serde(default)]
+    pub(super) env: BTreeMap<String, String>,
+    #[serde(default)]
     pub(super) headers: BTreeMap<String, String>,
     pub(super) oauth: Option<OAuth>,
 }
 
-#[cfg(unix)]
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default, rename_all(serialize = "PascalCase"))]
 pub(crate) struct OAuth {
@@ -115,7 +128,6 @@ pub(crate) struct OAuth {
     pub(super) metadata_url: String,
 }
 
-#[cfg(unix)]
 impl OAuth {
     pub(super) fn json_client(&self) -> serde_json::Map<String, serde_json::Value> {
         let mut client = serde_json::Map::new();
@@ -134,20 +146,22 @@ impl OAuth {
     }
 }
 
-#[cfg(unix)]
 pub(super) fn warn_unsupported(agent: &str, name: &str, settings: &[(bool, &str)]) {
     let missing = settings.iter().filter_map(|(set, field)| set.then_some(*field)).collect::<Vec<_>>();
     if !missing.is_empty() {
-        let pronoun = if missing.len() == 1 { "it" } else { "them" };
-        let fields = missing.join(", ");
-        eprintln!("warning: MCP server {name}: {agent} has no setting for {fields}; the server is staged for it without {pronoun}");
+        eprintln!("warning: {}", omission_warning(agent, name, &missing));
     }
 }
 
-#[cfg(unix)]
+pub(crate) fn omission_warning(agent: &str, name: &str, fields: &[&str]) -> String {
+    let pronoun = if fields.len() == 1 { "it" } else { "them" };
+    let fields = fields.join(", ");
+    format!("MCP server {name}: {agent} has no setting for {fields}; the server is staged for it without {pronoun}")
+}
+
 impl RemoteServer {
     pub(super) fn parse(name: &str, value: &serde_json::Value) -> Result<Option<Self>, String> {
-        if value.get("url").is_none() || value.get("command").is_some() {
+        if value["url"].as_str().is_none() || value["command"].as_str().is_some() {
             return Ok(None);
         }
         if value["credential"].as_str().is_some_and(|id| !id.is_empty()) {
@@ -169,18 +183,17 @@ impl RemoteServer {
     }
 }
 
-#[cfg(unix)]
 pub(super) fn toml_strings(strings: &BTreeMap<String, String>) -> Vec<String> {
     strings.iter().flat_map(|(key, value)| {
         [toml_edit::Key::new(key).display_repr().into_owned(), toml_edit::Value::from(value.as_str()).to_string()]
     }).collect()
 }
 
-#[cfg(unix)]
 pub(super) fn write_code_servers(
     bundle: &Path,
     target: &str,
     servers: BTreeMap<&String, impl Into<CodeServer>>,
+    mcp: &serde_json::Value,
 ) -> Result<(), String> {
     if servers.is_empty() {
         return Ok(());
@@ -193,10 +206,16 @@ pub(super) fn write_code_servers(
         }
         None => BTreeMap::new(),
     };
-    existing.insert(
-        target.to_owned(),
-        servers.into_iter().map(|(name, server)| (name.clone(), server.into())).collect(),
-    );
+    let mut catalogue = BTreeMap::new();
+    for (name, server) in servers {
+        let mut server = match mcp["bridges"].get(name) {
+            Some(bridge) => serde_json::from_value(bridge.clone()).map_err(|_| "invalid code-mode MCP bridge")?,
+            None => server.into(),
+        };
+        server.module = mcp["modules"][name].as_str().map(str::to_owned);
+        catalogue.insert(name.clone(), server);
+    }
+    existing.insert(target.to_owned(), catalogue);
     let contents = serde_json::to_string(&existing)
         .map_err(|_| "encode code-mode MCP config")?;
     fs::create_dir_all(bundle).map_err(|error| format!("create MCP bundle: {error}"))?;
@@ -321,7 +340,6 @@ impl Spec {
         entries
     }
 
-    #[cfg(unix)]
     pub(crate) fn from_record(
         record: &serde_json::Value,
         server: &serde_json::Value,
@@ -349,12 +367,10 @@ impl Spec {
         }))
     }
 
-    #[cfg(unix)]
     pub(crate) fn check_digest(&self) -> Result<(), String> {
         validate_tree(self, &self.sorted_entries()).map(|_| ())
     }
 
-    #[cfg(unix)]
     pub(crate) fn render(&self) -> Result<String, String> {
         let mut bytes = Vec::new();
         let formatter = serde_json::ser::PrettyFormatter::with_indent(b" ");

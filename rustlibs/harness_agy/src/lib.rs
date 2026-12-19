@@ -23,6 +23,7 @@ const OP_STAGE_COMPANION: u32 = 11;
 const OP_STAGE_MCP: u32 = 12;
 const OP_STAGE_REMOTE_MCP: u32 = 13;
 const OP_STAGE_HOOK: u32 = 14;
+const OP_STAGE_RULE: u32 = 15;
 const CAP_LAUNCH: u64 = 1;
 const CAP_PROMPT_STEERING: u64 = 1 << 1;
 const CAP_LOGIN: u64 = 1 << 2;
@@ -52,9 +53,10 @@ pub unsafe extern "C" fn libap_harness_agy_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 6;
+    info.abi_minor = 7;
     info.caps = CAP_LAUNCH | CAP_PROMPT_STEERING | CAP_LOGIN | (1 << (OP_STAGE_COMPANION - OP_LAUNCH)) | (1 << (OP_STAGE_MCP - OP_LAUNCH))
-        | (1 << (OP_STAGE_REMOTE_MCP - OP_LAUNCH)) | (1 << (OP_STAGE_HOOK - OP_LAUNCH)) | (1 << (OP_LIMITS - OP_LAUNCH));
+        | (1 << (OP_STAGE_REMOTE_MCP - OP_LAUNCH)) | (1 << (OP_STAGE_HOOK - OP_LAUNCH))
+        | (1 << (OP_STAGE_RULE - OP_LAUNCH)) | (1 << (OP_LIMITS - OP_LAUNCH));
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -171,12 +173,12 @@ pub unsafe extern "C" fn libap_harness_agy_call(
         unsafe { out.write(plan) };
         return ERR_OK;
     }
-    if matches!(op, OP_STAGE_MCP | OP_STAGE_REMOTE_MCP | OP_STAGE_HOOK) {
+    if matches!(op, OP_STAGE_MCP | OP_STAGE_REMOTE_MCP | OP_STAGE_HOOK | OP_STAGE_RULE) {
         let mut config = PLAN.with(Output::take);
-        let rendered = if op == OP_STAGE_HOOK {
-            staging::hook(input, &mut config)
-        } else {
-            staging::mcp(input, op == OP_STAGE_REMOTE_MCP, &mut config)
+        let rendered = match op {
+            OP_STAGE_HOOK => staging::hook(input, &mut config),
+            OP_STAGE_RULE => staging::rule(input, &mut config),
+            _ => staging::mcp(input, op == OP_STAGE_REMOTE_MCP, &mut config),
         };
         if rendered.is_none() {
             PLAN.with(|slot| slot.recycle(config));
@@ -348,6 +350,10 @@ mod tests {
             ),
             (OP_ACCOUNT_PROBE_STATUS, &[success], b"1".as_slice()),
             (OP_ACCOUNT_PROBE_STATUS, &[empty], b"0".as_slice()),
+            (OP_STAGE_RULE, &[input(b"1"), input(b"Always review"), input(b""), input(b"Always.")], b"plan\0---\ndescription: Always review\ntrigger: always_on\n---\n\nAlways.\n".as_slice()),
+            (OP_STAGE_RULE, &[input(b"0"), input(b"Review Go code"), input(br#""**/*.go""#), input(b"\nCheck the code.\n")], b"plan\0---\ndescription: Review Go code\ntrigger: glob\nglobs: \"**/*.go\"\n---\n\nCheck the code.\n".as_slice()),
+            (OP_STAGE_RULE, &[input(b"0"), input(b"Review changes"), input(b""), input(b"")], b"plan\0---\ndescription: Review changes\ntrigger: model_decision\n---\n\n".as_slice()),
+            (OP_STAGE_RULE, &[input(b"0"), input(b""), input(b""), input(b"")], b"plan\0---\ndescription: \"\"\ntrigger: manual\n---\n\n".as_slice()),
             (OP_STAGE_HOOK, &[input(b"/ap"), input(b"PermissionRequest"), input(b"/a b/#hooks")], b"plan\0PreToolUse\0grouped\0/ap hook-exec dispatch --target agy --event PermissionRequest --specs-dir '/a b/#hooks'".as_slice()),
             (
                 OP_PROMPT_STEERING,

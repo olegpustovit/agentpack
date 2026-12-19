@@ -30,6 +30,9 @@ mod pin;
 #[cfg(windows)]
 #[path = "integration_windows_gateway.rs"]
 mod integration_windows_gateway;
+#[cfg(windows)]
+#[path = "integration_windows_launch.rs"]
+mod integration_windows_launch;
 use pin::pin_home;
 #[cfg(unix)]
 #[path = "gateway_mesh_cases.rs"]
@@ -118,6 +121,36 @@ mod replication;
 #[cfg(unix)]
 #[path = "gateway_rolling.rs"]
 mod rolling;
+
+#[cfg(unix)]
+fn restore_gateway_schema(home: &Path) -> std::path::PathBuf {
+    use std::{fs, os::unix::fs::OpenOptionsExt};
+
+    // Regenerate with a pinned host's `state init` in an empty home, then gzip -n state.db.
+    let schema = include_bytes!(
+        "../../../../testdata/parity/TestRustMoveSourceGoParity/fresh-state-v75.db.gz"
+    );
+    let path = home.join("state.db");
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .unwrap();
+    std::io::copy(
+        &mut flate2::read::GzDecoder::new(schema.as_slice()),
+        &mut file,
+    )
+    .unwrap();
+    path
+}
+
+#[cfg(unix)]
+fn snapshot_gateway_db(replay: &Replay, library: &Path) -> libraries::Handle {
+    let mut db = open_db(library, &restore_gateway_schema(&replay.home));
+    sql(&mut db, "PRAGMA synchronous=OFF");
+    db
+}
 
 fn gateway_db(replay: &Replay, library: &Path) -> libraries::Handle {
     #[cfg(windows)]

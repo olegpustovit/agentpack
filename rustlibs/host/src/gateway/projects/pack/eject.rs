@@ -148,7 +148,7 @@ fn git(directory: &Path, args: &[&str]) -> Result<String, Failure> {
 }
 
 fn index_snapshot(directory: &Path) -> Result<String, Failure> {
-    let entries = git(directory, &["ls-files", "--stage", "-z"])?;
+    let entries = git(directory, &["ls-files", "-v", "--stage", "-z"])?;
     let staged = git(
         directory,
         &[
@@ -162,7 +162,11 @@ fn index_snapshot(directory: &Path) -> Result<String, Failure> {
     )?;
     let unstaged = git(directory, &["diff", "--name-only", "--no-renames", "-z"])?;
     let mut indexed = BTreeSet::new();
+    let mut index_entries = String::new();
+    let mut normal_flags = true;
     for line in entries.split_terminator('\0') {
+        let (flag, line) = line.split_once(' ').ok_or(INDEX)?;
+        normal_flags &= flag == "H";
         let (metadata, name) = line.split_once('\t').ok_or(INDEX)?;
         if !metadata.ends_with(" 0") || !NAMES.contains(&name) {
             return Err((422, "Resolve unmerged pack files before ejecting"));
@@ -173,6 +177,8 @@ fn index_snapshot(directory: &Path) -> Result<String, Failure> {
             return Err((422, "Preserve staged-only pack changes before ejecting"));
         }
         indexed.insert(name);
+        index_entries.push_str(line);
+        index_entries.push('\0');
     }
     for name in staged.split_terminator('\0') {
         if !NAMES.contains(&name)
@@ -185,10 +191,7 @@ fn index_snapshot(directory: &Path) -> Result<String, Failure> {
             return Err((422, "Preserve staged-only pack changes before ejecting"));
         }
     }
-    if git(directory, &["ls-files", "-v", "-z"])?
-        .split_terminator('\0')
-        .any(|entry| !entry.starts_with("H "))
-    {
+    if !normal_flags {
         return Err((
             422,
             "Restore normal Git index flags on the pack files before ejecting",
@@ -197,7 +200,7 @@ fn index_snapshot(directory: &Path) -> Result<String, Failure> {
     let format = checkout::git(directory, &["rev-parse", "--show-object-format"]).ok_or(INDEX)?;
     let zeros = "0".repeat(if format.trim() == "sha256" { 64 } else { 40 });
     let empty = |name| format!("0 {zeros}\t{name}\0");
-    Ok(format!("{}{}{entries}", empty(NAMES[0]), empty(NAMES[1])))
+    Ok(format!("{}{}{index_entries}", empty(NAMES[0]), empty(NAMES[1])))
 }
 
 fn restore_index(eject: &Eject) -> Result<(), Failure> {

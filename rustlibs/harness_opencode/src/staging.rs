@@ -15,9 +15,21 @@ pub(super) fn mcp(
 ) -> Option<()> {
     let limit = 1 << 20;
     let (begin, end, prefix, option_key, variables_key) = if remote {
-        (b'"', b'"', b"{\"type\":\"remote\",\"url\":".as_slice(), b",\"oauth\":".as_slice(), b",\"headers\":".as_slice())
+        (
+            b'"',
+            b'"',
+            b"{\"type\":\"remote\",\"url\":".as_slice(),
+            b",\"oauth\":".as_slice(),
+            b",\"headers\":".as_slice(),
+        )
     } else {
-        (b'[', b']', b"{\"type\":\"local\",\"command\":".as_slice(), b",\"cwd\":".as_slice(), b",\"environment\":".as_slice())
+        (
+            b'[',
+            b']',
+            b"{\"type\":\"local\",\"command\":".as_slice(),
+            b",\"cwd\":".as_slice(),
+            b",\"environment\":".as_slice(),
+        )
     };
     if endpoint.first() != Some(&begin)
         || endpoint.last() != Some(&end)
@@ -35,6 +47,38 @@ pub(super) fn mcp(
     output.extend_from_slice(b",\"enabled\":");
     output.extend_from_slice(enabled);
     for (field, value) in [(option_key, options), (variables_key, variables)] {
+        if !value.is_empty() {
+            output.extend_from_slice(field);
+            output.extend_from_slice(value);
+        }
+    }
+    output.push(b'}');
+    Some(())
+}
+
+pub(super) fn lsp(
+    [command, extensions, env, initialization]: [&[u8]; 4],
+    output: &mut Vec<u8>,
+) -> Option<()> {
+    if [command, extensions]
+        .iter()
+        .any(|field| field.first() != Some(&b'[') || field.last() != Some(&b']'))
+        || [command, extensions, env, initialization]
+            .iter()
+            .any(|field| field.len() > 1 << 20 || field.contains(&0))
+        || command.len() + extensions.len() + env.len() + initialization.len() > (1 << 20) - 128
+    {
+        return None;
+    }
+    output.extend_from_slice(super::LSP_TAG);
+    output.extend_from_slice(b"{\"command\":");
+    output.extend_from_slice(command);
+    output.extend_from_slice(b",\"extensions\":");
+    output.extend_from_slice(extensions);
+    for (field, value) in [
+        (b",\"env\":".as_slice(), env),
+        (b",\"initialization\":".as_slice(), initialization),
+    ] {
         if !value.is_empty() {
             output.extend_from_slice(field);
             output.extend_from_slice(value);

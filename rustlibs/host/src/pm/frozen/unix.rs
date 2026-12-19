@@ -1,13 +1,18 @@
 use crate::cli::definition::{lock::Package, mode::{ModeDefinition, Selection, Selector}};
+use crate::launch::registry::{by_target, HARNESSES};
 mod authored;
 mod claude;
+mod fsops;
 mod generation;
+#[cfg(unix)]
+mod leftovers;
 mod hooks;
 pub(crate) use generation::lease_published;
 #[cfg(target_os = "linux")]
-pub(crate) use generation::lock_publication_reader;
+pub(crate) use generation::{lock_preflight_publication, lock_publication_reader};
 pub(super) mod launch;
 mod launch_state;
+mod lsp;
 mod mcp;
 mod mcp_stage;
 pub(crate) mod plugin;
@@ -26,20 +31,17 @@ use ap_abi::{
     OP_PM_DECODE_PROJECT_MANIFEST, OP_PM_DIGEST, OP_PM_LOCK_PINS, OP_PM_PREPARE_PROJECT_TREE,
     OP_PM_STAGE_FILES, OP_PM_STAGE_OVERLAY,
 };
-use rustix::fs::{CWD, Mode, OFlags, RenameFlags, openat, renameat_with};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{self, Read},
-    os::unix::{
-        fs::{OpenOptionsExt, PermissionsExt},
-        io::OwnedFd,
-    },
     path::{Component, Path, PathBuf},
 };
 
 const MAX_WIRE: usize = 16 * 1024 * 1024;
+const PLUGIN_ROOT_VARS: [&str; 3] = ["${CLAUDE_PLUGIN_ROOT}", "${CURSOR_PLUGIN_ROOT}", "${PLUGIN_ROOT}"];
+const PLUGIN_DATA_VARS: [&str; 2] = ["${CLAUDE_PLUGIN_DATA}", "${PLUGIN_DATA}"];
 const PREPARE_MISMATCH: i32 = 3;
 const PREPARE_NEEDS_MANIFEST: i32 = 5;
 
@@ -92,24 +94,18 @@ struct Manifest {
     modes: std::collections::BTreeMap<String, ModeDefinition>,
 }
 
-fn direct_mcp(
-    manifest: Option<&Manifest>,
-    workspace: &Path,
-    mode: &str,
-    records: &[serde_json::Value],
-    mut trees: Option<&mut mcp::Trees>,
-) -> Result<Option<serde_json::Value>, Error> {
-    let selected = Selection::new(manifest.and_then(|manifest| manifest.modes.get(mode))).map_err(rejected)?;
-    let authored = authored::mcp(workspace)?;
-    let entries = mcp_stage::finish(std::collections::BTreeMap::new(), authored.as_ref(), manifest, &selected);
-    let mut servers = serde_json::Map::new();
-    for (name, entry) in entries {
-        if mcp_stage::native_server(&entry) {
-            let server = mcp::pin(&name, &entry.server, records, trees.as_deref_mut())?.unwrap_or(entry.server);
-            servers.insert(name, server);
-        }
-    }
-    Ok((!servers.is_empty()).then(|| serde_json::json!({"servers":servers})))
+fn plugin_data_path(project: &Path, module: &str) -> Result<PathBuf, Error> {
+    let (_, state, _) = generation::locations(project)?;
+    let directory: String = module.chars().map(|ch| {
+        if ch.is_ascii_alphanumeric() { ch.to_ascii_lowercase() } else { '-' }
+    }).collect();
+    Ok(state.join("plugin-data").join(directory.trim_matches('-')))
+}
+
+fn plugin_data_dir(project: &Path, module: &str) -> Result<PathBuf, Error> {
+    let data = plugin_data_path(project, module)?;
+    fs::create_dir_all(&data).map_err(|error| io_error(&data, error))?;
+    Ok(data)
 }
 
 struct Input<'a> {
@@ -150,7 +146,7 @@ pub(crate) fn sync_with_pm(
     output: super::Output<'_>,
     pm: &mut Handle,
 ) -> Result<serde_json::Value, Error> {
-    let project = fs::canonicalize(project).map_err(|error| io_error(project, error))?;
+    let project = fsops::canonical(project).map_err(|error| io_error(project, error))?;
     let lock_path = project.join("pack.lock");
     let manifest_path = project.join("agentpack.toml");
     let launching = matches!(
@@ -168,7 +164,7 @@ pub(crate) fn sync_with_pm(
         Some(required_document(&lock_path)?)
     };
     let raw_manifest = document(&manifest_path)?;
-    render_packages(&project, workspace, mode, output, pm, builder.as_ref(), raw_manifest.as_deref(), raw_lock.as_deref(), None, || {
+    render_packages(&project, workspace, mode, output, pm, builder.as_ref(), raw_manifest.as_deref(), raw_lock.as_deref(), None, None, || {
         if document(&lock_path)? != raw_lock || document(&manifest_path)? != raw_manifest {
             return Err(rejected("project definition changed during frozen sync"));
         }
@@ -186,6 +182,7 @@ fn render_packages(
     raw_manifest: Option<&[u8]>,
     raw_lock: Option<&[u8]>,
     mut plugin_mcp: Option<&mut std::collections::BTreeMap<String, crate::cli::definition::mcp::Entry>>,
+    authored_inputs: Option<(&authored::Authored, &std::collections::BTreeSet<PathBuf>)>,
     validate: impl FnOnce() -> Result<(), Error>,
 ) -> Result<serde_json::Value, Error> {
     use super::Output;
@@ -209,21 +206,22 @@ fn render_packages(
         Output::LaunchOverlay(_, target) => Some(target),
         _ => None,
     };
-    let supports_mcp = target.is_some() || matches!(output, Output::ModeOverlay(..));
+    let publish_mode = matches!(output, Output::ModeOverlay(..));
+    let supports_mcp = target.is_some() || publish_mode;
     let effective = staging_profile(
         workspace,
         manifest.as_ref(),
         &lock,
         mode,
         supports_mcp,
-        matches!(output, Output::ModeOverlay(..)),
+        supports_mcp,
     )?;
     let selections = overlay(pm, &lock)?;
-    let cache = libraries::agentpack_home()
-        .ok_or_else(|| rejected("cannot find the Agentpack home"))?
-        .join("cache");
+    let home = libraries::agentpack_home()
+        .ok_or_else(|| rejected("cannot find the Agentpack home"))?;
+    let cache = home.join("cache");
     validate_selectors(&effective, workspace, &cache, manifest.as_ref(), &lock)?;
-    let inputs = plan_inputs(pm, &cache, &lock.packages, &selections, &effective)?;
+    let inputs = plan_inputs(pm, &home, &lock.packages, &selections, &effective, publish_mode)?;
     let parent = match (destination, builder) {
         (Some(path), _) => path
             .parent()
@@ -271,19 +269,22 @@ fn render_packages(
         let mut staged = 0;
         let mut staged_plugins = 0;
         let mut restored = 0;
+        let mut language_servers = lsp::LanguageServers::default();
+        let lsp_roots = scratch.path().join("lsp-roots");
         let mut guidance = plugin::rules::Guidance::default();
-        use crate::launch::staging::{MODE_HOOKS, TARGETS};
+        use crate::launch::staging::{MODE_ARTIFACTS, MODE_HOOKS};
         let mut hooks = Vec::new();
         match output {
             Output::ModeOverlay(_, root, codex) => {
-                for (target, relative) in TARGETS.into_iter().filter(|(target, _)| *target != "grok") {
-                    let published = if target == "codex" { codex.to_owned() } else { root.join(relative) };
+                for harness in HARNESSES.iter().filter(|harness| harness.renders_hooks()) {
+                    let target = harness.target();
+                    let published = if target == "codex" { codex.to_owned() } else { root.join(harness.bundle) };
                     hooks.push((hooks::Hooks::new(target), stage.join(MODE_HOOKS).join(target), published));
                 }
             }
             Output::CodexLaunch(_, root) => hooks.push((hooks::Hooks::new("codex"), stage.clone(), root.to_owned())),
-            _ => if let Some(target) = target.filter(|target| *target != "grok") {
-                hooks.push((hooks::Hooks::new(target), stage.clone(), destination.clone()));
+            _ => if let Some(harness) = target.and_then(by_target).filter(|harness| harness.renders_hooks()) {
+                hooks.push((hooks::Hooks::new(harness.target()), stage.clone(), destination.clone()));
             },
         }
         let mut servers = std::collections::BTreeMap::new();
@@ -295,39 +296,27 @@ fn render_packages(
             }
             let snapshot = tempfile::tempdir_in(scratch.path())
                 .map_err(|error| io_error(scratch.path(), error))?;
-            // Legacy pins still stage from a coherent private copy of the cache entry.
-            let observed = if !entry.restore && entry.package.content_hash.is_empty() {
-                Some(digest(pm, entry.source.as_os_str().as_encoded_bytes())?)
-            } else {
-                None
-            };
-            copy_input(&entry, snapshot.path())?;
+            prepare_snapshot(pm, &entry, snapshot.path())?;
             if entry.restore {
-                prepare_local(pm, snapshot.path(), entry.package)?;
                 restored += 1;
-            } else {
-                // Verify the exact private bytes the projection will consume.
-                verify(pm, snapshot.path(), observed.as_deref().unwrap_or(&entry.package.content_hash))?;
             }
             if entry.stage {
                 let module = &entry.package.module;
-                for path in list_files(pm, snapshot.path())? {
-                    let relative = path.to_str().unwrap();
-                    if !plugin::MANIFESTS.contains(&relative) && !effective.package(module, relative) {
-                        let path = snapshot.path().join(path);
-                        fs::remove_file(&path).map_err(|error| io_error(&path, error))?;
-                    }
-                }
-                let mut default_hooks = target == Some("grok") || matches!(output, Output::ModeOverlay(..));
-                if !hooks.is_empty() {
-                    let mut sources = hooks::package_sources(snapshot.path(), module)?;
-                    sources.retain(|(relative, _, _)| effective.package(module, relative.split_once('#').map_or(relative, |(path, _)| path)));
-                    let origin = hooks::Origin { module: &entry.package.module, key: &entry.package.cache_key, layer: if entry.package.kind == "skill" { 2 } else { 1 } };
+                let sources = (!hooks.is_empty())
+                    .then(|| hooks::package_sources(snapshot.path(), module, &effective))
+                    .transpose()?;
+                select_package_files(pm, snapshot.path(), entry.package, &effective, true)?;
+                let default_hooks = sources.is_some() || target == Some("grok") || matches!(output, Output::ModeOverlay(..));
+                if let Some(sources) = sources {
+                    let origin = hooks::Origin { module: &entry.package.module, key: &entry.package.cache_key, layer: if entry.package.kind == "skill" { 2 } else { 1 }, root: &entry.source };
                     for (hooks, path, published) in &mut hooks {
-                        default_hooks |= hooks.collect(pm, snapshot.path(), path, published, &origin, &sources)?;
+                        hooks.collect(pm, snapshot.path(), path, published, &origin, &sources)?;
                     }
                 }
                 if entry.package.kind == "plugin" {
+                    if supports_mcp {
+                        language_servers.collect(pm, snapshot.path(), &lsp_roots, entry.package, &effective)?;
+                    }
                     let layout = match output {
                         Output::ModeOverlay(..) => {
                             if let Some(servers) = plugin_mcp.as_deref_mut().filter(|_| effective.package(&entry.package.module, "mcp.json")) {
@@ -345,11 +334,12 @@ fn render_packages(
                     staged += plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, layout, supports_mcp, default_hooks, &mut guidance)?;
                     staged_plugins += 1;
                 } else {
+                    plugin::files::stage_overlay(pm, snapshot.path(), module, false)?;
                     if exists(&snapshot.path().join("SKILL.md"))? {
                         let target = match output {
                             Output::ModeOverlay(..) => None,
                             Output::LaunchOverlay(_, target) => Some(target),
-                            _ => Some("claude"),
+                            _ => target.or(Some("claude")),
                         };
                         stage_skill(snapshot.path(), &stage, entry.package, target)?;
                         staged += 1;
@@ -360,35 +350,97 @@ fn render_packages(
             }
         }
         if !hooks.is_empty() {
-            if let Some((authored, source)) = hooks::authored_snapshot(pm, workspace, scratch.path(), &effective)? {
-                let origin = hooks::Origin { module: "dot-agents", key: "dot-agents-dot-agents", layer: 3 };
-                let sources = [("hooks/hooks.json".into(), source, hooks::Dialect::Claude)];
+            if let Some((authored, source)) = hooks::authored_snapshot(workspace, scratch.path(), &effective)? {
+                let root = workspace.join(".agents");
+                let origin = hooks::Origin { module: "dot-agents", key: "dot-agents-dot-agents", layer: 3, root: &root };
                 for (hooks, path, published) in &mut hooks {
-                    hooks.collect(pm, authored.path(), path, published, &origin, &sources)?;
+                    hooks.collect(pm, authored.path(), path, published, &origin, std::slice::from_ref(&source))?;
                 }
             }
         }
-        if target == Some("codex") {
+        let launch_root = target.map(|target| match target {
+            "claude" | "agy" | "grok" | "cursor" => destination.parent().and_then(Path::parent).unwrap(),
+            _ => destination.parent().unwrap(),
+        });
+        match output {
+            Output::ModeOverlay(_, root, _) => {
+                let targets = HARNESSES.each_ref().map(|harness| {
+                    let target = harness.target();
+                    (target, stage.join(crate::launch::staging::MODE_ARTIFACTS).join(target))
+                });
+                language_servers.write(&lsp_roots, project, root, &targets)?;
+            }
+            _ => if let (Some(target), Some(root)) = (target, launch_root) {
+                language_servers.write(&lsp_roots, project, root, &[(target, stage.clone())])?;
+            },
+        }
+        let codex_hooks = if target == Some("codex") {
             let authored = authored::Authored::read(pm, workspace)?;
-            if let Some(config) = authored.codex_config(&effective, &Default::default())? {
+            let ejected = &Default::default();
+            if let Some(config) = authored.codex_input("config.toml", &effective, ejected)? {
                 crate::launch::files::write_private(&stage.join("config.toml"), &config)?;
             }
+            let hooks = authored.codex_input("hooks.json", &effective, ejected)?;
             authored.validate(pm, workspace)?;
-        }
-        if let Some(target) = target {
+            hooks
+        } else {
+            None
+        };
+        if let Some(root) = launch_root {
             let authored = authored::mcp(workspace)?;
             let mut servers = mcp_stage::finish(servers, authored.as_ref(), manifest.as_ref(), &effective);
-            servers.retain(|_, entry| !mcp_stage::native_server(entry));
-            mcp_stage::stage(&stage, target, servers)?;
+            let mut trees = mcp::Trees::new(root);
+            for (name, entry) in &mut servers {
+                if let Some(server) = mcp::pin(name, &entry.server, &lock.mcp_servers, Some(&mut trees))? {
+                    entry.server = server;
+                }
+            }
+            mcp_stage::resolve_plugin_paths(pm, &mut servers, &lock, &effective, project, root)?;
+            trees.write((target == Some("claude")).then_some(stage.as_path()))?;
+            let (home, state, _) = generation::locations(project)?;
+            mcp_stage::write_native_config(&stage, &home, &state, servers, manifest.as_ref().and_then(|manifest| manifest.mcp.as_ref()))?;
         }
         validate()?;
         for (hooks, path, _) in hooks {
             hooks.write(&path)?;
         }
-        match output {
-            Output::ClaudeLaunch(..) => guidance.write(&stage, &destination)?,
-            Output::ModeOverlay(_, root, _) => guidance.write(&stage.join(MODE_HOOKS).join("claude"), &root.join("plugins/agentpack-bundle"))?,
-            _ => (),
+        if let Some(seed) = codex_hooks {
+            let path = stage.join("hooks.json");
+            let mut codex = libraries::load_pinned("harness_codex")?.allocate()?;
+            crate::launch::codex::merge_seeded_hooks(&mut codex, &path, &seed, path.is_file())?;
+        }
+        if matches!(target, Some("claude" | "codex" | "opencode" | "grok" | "omp")) || matches!(output, Output::ModeOverlay(..)) {
+            let initial;
+            let empty = std::collections::BTreeSet::new();
+            let (authored, ejected) = match authored_inputs {
+                Some(inputs) => inputs,
+                None => {
+                    initial = authored::Authored::read(pm, workspace)?;
+                    (&initial, &empty)
+                }
+            };
+            authored.add_guidance(&mut guidance, &effective, ejected)?;
+            let authored_agents = authored.agents_md().filter(|_| {
+                effective.authored("AGENTS.md") && !ejected.contains(&workspace.join(".agents/AGENTS.md"))
+            });
+            match output {
+                Output::ClaudeLaunch(..) => guidance.write_claude(&stage, &destination)?,
+                Output::ModeOverlay(_, root, _) => {
+                    guidance.write_claude(&stage.join(MODE_HOOKS).join("claude"), &root.join("plugins/agentpack-bundle"))?;
+                    for target in ["codex", "opencode"] {
+                        let source = if target == "codex" { authored_agents } else { None };
+                        guidance.write_markdown(&stage.join(MODE_ARTIFACTS).join(target), source)?;
+                    }
+                    for target in ["grok", "omp"] {
+                        guidance.write_input(&stage.join(MODE_ARTIFACTS).join(target))?;
+                    }
+                }
+                Output::CodexLaunch(..) => guidance.write_markdown(&stage, authored_agents)?,
+                Output::LaunchOverlay(_, "opencode") => guidance.write_markdown(&stage, None)?,
+                Output::LaunchOverlay(_, "grok" | "omp") => guidance.write_input(&stage)?,
+                _ => (),
+            }
+            authored.validate(pm, workspace)?;
         }
         let stage_digest = digest(pm, stage.as_os_str().as_encoded_bytes())?;
         let bundle_digest = if matches!(output, Output::Overlay(_) | Output::LaunchOverlay(_, _) | Output::CodexLaunch(_, _) | Output::ModeOverlay(..)) {
@@ -401,7 +453,7 @@ fn render_packages(
             claude::write_companions(&stage, companions)?;
             Some(digest(pm, stage.as_os_str().as_encoded_bytes())?)
         };
-        renameat_with(CWD, &stage, CWD, &destination, RenameFlags::NOREPLACE)
+        fsops::rename_noreplace(&stage, &destination)
             .map_err(|error| io_error(&destination, error.into()))?;
         let lock_hex: String = Sha256::digest(raw_lock.unwrap_or_default())
             .iter()
@@ -420,7 +472,7 @@ fn render_packages(
         if let Some(reservation) = &reservation {
             crate::pm::inventory::write_and_verify(
                 &reservation.root,
-                rustix::process::geteuid().as_raw(),
+                fsops::owner(),
             )
             .map_err(|(code, error)| {
                 if code == 2 {
@@ -471,9 +523,9 @@ fn required_document(path: &Path) -> Result<Vec<u8>, Error> {
 }
 
 fn document(path: &Path) -> Result<Option<Vec<u8>>, Error> {
-    let file = match openat(CWD, path, input_flags(), Mode::empty()) {
-        Ok(fd) => File::from(fd),
-        Err(rustix::io::Errno::NOENT) => return Ok(None),
+    let file = match fsops::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(io_error(path, error.into())),
     };
     if !file
@@ -603,8 +655,31 @@ fn check_pins(pm: &mut Handle, packages: &[Package]) -> Result<(), Error> {
     }
 }
 
-fn supports_direct_mcp(target: &str) -> bool {
-    matches!(target, "claude" | "agy" | "omp" | "opencode" | "grok" | "codex" | "cursor")
+const REQUIRE_VERIFIED: &str = "AGENTPACK_REQUIRE_VERIFIED";
+
+fn check_unverified(project: &Path, lock: &Lock, warn: bool) -> Result<(), Error> {
+    let unverified = || lock.packages.iter().filter(|entry| {
+        !entry.cache_key.is_empty() && entry.content_hash.is_empty()
+    });
+    let count = unverified().count();
+    if count == 0 {
+        return Ok(());
+    }
+    if launch::enabled(REQUIRE_VERIFIED) {
+        let modules = unverified().map(|entry| entry.module.as_str()).collect::<Vec<_>>().join(", ");
+        return Err(rejected(format!(
+            "{} has {count} package(s) without a content hash ({modules}) and {REQUIRE_VERIFIED} is set; run `agentpack lock` to record them",
+            project.join("pack.lock").display(),
+        )));
+    }
+    if warn {
+        if lock.legacy_content_hashes != 0 {
+            eprintln!("warning: pack.lock has v1 content hashes; run `agentpack lock` to record v2 ({count} package(s) are not verified)");
+        } else {
+            eprintln!("warning: {count} package(s) in pack.lock have no content hash and are not verified; run `agentpack lock` to record them");
+        }
+    }
+    Ok(())
 }
 
 fn staging_profile(
@@ -625,9 +700,7 @@ fn staging_profile(
     {
         return Err(unsupported("MCP staging"));
     }
-    let unverified = lock.packages.iter().filter(|entry| entry.content_hash.is_empty()).count();
-    let require_verified = std::env::var("AGENTPACK_REQUIRE_VERIFIED").is_ok_and(|value| matches!(value.to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
-    if (!allow_legacy || require_verified) && (unverified != 0 || lock.legacy_content_hashes != 0) {
+    if !allow_legacy && lock.packages.iter().any(|entry| entry.content_hash.is_empty()) {
         return Err(unsupported("frozen staging requires content-hashed skill or plugin packages"));
     }
     if lock.packages.iter().any(|entry| {
@@ -679,7 +752,7 @@ fn validate_selectors(
                     crate::cli::definition::mcp::manifest_entries(&mut entries, mcp);
                 }
                 if let Some(mcp) = authored::mcp(workspace)? {
-                    crate::cli::definition::mcp::authored_entries(&mut entries, &mcp);
+                    crate::cli::definition::mcp::authored_entries(&mut entries, &mcp, |_, _| {});
                 }
                 if !entries.contains_key(name) {
                     return Err(rejected(format!("mode: unknown MCP selector target: {name}")));
@@ -704,15 +777,21 @@ fn check_dot_agents(project: &Path) -> Result<(), Error> {
         for entry in fs::read_dir(directory).map_err(|error| io_error(directory, error))? {
             let entry = entry.map_err(|error| io_error(directory, error))?;
             let name = entry.file_name();
-            if directory == &agents && (authored::component(&name) || name.as_encoded_bytes().starts_with(b".agentpack-bundle-"))
-                && entry.file_type().map_err(|error| io_error(&entry.path(), error))?.is_dir()
-            {
-                continue;
-            }
-            if directory == &agents && authored::DOCUMENTS.iter().any(|name| entry.file_name() == *name)
-                && entry.file_type().map_err(|error| io_error(&entry.path(), error))?.is_file()
-            {
-                continue;
+            if directory == &agents && name != allowed {
+                let kind = entry.file_type().map_err(|error| io_error(&entry.path(), error))?;
+                let accepted = if authored::component(&name)
+                    || name.as_encoded_bytes().starts_with(b".agentpack-bundle-")
+                {
+                    kind.is_dir()
+                } else if authored::DOCUMENTS.iter().any(|document| name == *document) {
+                    kind.is_file()
+                } else {
+                    (kind.is_file() || kind.is_dir())
+                        && agents.join("hooks/hooks.json").symlink_metadata().is_ok_and(|info| info.is_file())
+                };
+                if accepted {
+                    continue;
+                }
             }
             if name != allowed {
                 return Err(unsupported("workspace .agents inputs"));
@@ -759,11 +838,13 @@ fn overlay(pm: &mut Handle, lock: &Lock) -> Result<Vec<u8>, Error> {
 
 fn plan_inputs<'a>(
     pm: &mut Handle,
-    cache: &Path,
+    home: &Path,
     packages: &'a [Package],
     selections: &[u8],
     mode: &Selection,
+    report_integrity: bool,
 ) -> Result<Vec<Input<'a>>, Error> {
+    let cache = home.join("cache");
     let mut entries = Vec::new();
     for (entry, flags) in packages.iter().zip(selections) {
         validate_cache_key(entry)?;
@@ -778,7 +859,11 @@ fn plan_inputs<'a>(
                 {
                     (local_source(entry)?, true)
                 } else {
-                    if !entry.content_hash.is_empty() { verify(pm, &cached, &entry.content_hash)?; }
+                    if report_integrity {
+                        crate::cli::definition::package::verify(pm, home, entry)?;
+                    } else if !entry.content_hash.is_empty() {
+                        verify(pm, &cached, &entry.content_hash)?;
+                    }
                     (cached, false)
                 }
             }
@@ -791,12 +876,12 @@ fn plan_inputs<'a>(
             Err(error) if error.kind() == io::ErrorKind::NotFound => (local_source(entry)?, true),
             Err(error) => return Err(io_error(&cached, error)),
         };
-        let files = if restore || stage {
-            let files = list_files(pm, &source)?;
-            if restore {
-                check_local_files(entry, &files)?;
-            }
+        let files = if restore {
+            let files = plugin::files::local_files(pm, &source)?;
+            check_local_files(entry, &files)?;
             files
+        } else if stage {
+            plugin::files::list(pm, &source)?.paths
         } else {
             Vec::new()
         };
@@ -885,7 +970,12 @@ fn local_source(entry: &Package) -> Result<PathBuf, Error> {
         .filter(|path| {
             !path.contains(['%', '\0']) && !path.split('/').any(|part| matches!(part, "." | ".."))
         })
-        .map(|path| PathBuf::from(path.as_ref()))
+        .map(|path| {
+            let path = path.as_ref();
+            #[cfg(windows)]
+            let path = if path.as_bytes().get(2) == Some(&b':') { &path[1..] } else { path };
+            PathBuf::from(path)
+        })
         .ok_or_else(|| {
             unsupported(format!(
                 "{} needs a restore outside the supported local file URL form",
@@ -936,6 +1026,7 @@ fn list_files(pm: &mut Handle, source: &Path) -> Result<Vec<PathBuf>, Error> {
         .split('\0')
         .map(|value| {
             if value.contains('\\') || value.split('/').any(|part| matches!(part, "" | "." | ".."))
+                || (cfg!(windows) && value.contains(':'))
             {
                 Err(unsupported("unsafe package relative path"))
             } else {
@@ -945,61 +1036,79 @@ fn list_files(pm: &mut Handle, source: &Path) -> Result<Vec<PathBuf>, Error> {
         .collect()
 }
 
-fn copy_input(entry: &Input<'_>, output: &Path) -> Result<(), Error> {
-    let root = openat(CWD, &entry.source, directory_flags(), Mode::empty())
-        .map_err(|error| io_error(&entry.source, error.into()))?;
-    for relative in &entry.files {
-        let mut input = open_package_file(&root, relative)
-            .map_err(|error| io_error(&entry.source.join(relative), error))?;
-        let meta = input
-            .metadata()
-            .map_err(|error| io_error(&entry.source.join(relative), error))?;
-        if !meta.is_file() {
-            return Err(unsupported("nonregular package file"));
-        }
-        let mode = 0o644 | meta.permissions().mode() & 0o111;
-        let target = output.join(relative);
-        let parent = target.parent().unwrap();
-        fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
-        let mut file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(mode)
-            .open(&target)
-            .map_err(|error| io_error(&target, error))?;
-        io::copy(&mut input, &mut file).map_err(|error| io_error(&target, error))?;
-        file.set_permissions(fs::Permissions::from_mode(mode))
-            .map_err(|error| io_error(&target, error))?;
+fn prepare_snapshot(pm: &mut Handle, entry: &Input<'_>, output: &Path) -> Result<(), Error> {
+    // Legacy pins still stage from a coherent private copy of the cache entry.
+    let observed = if !entry.restore && entry.package.content_hash.is_empty() {
+        Some(digest(pm, entry.source.as_os_str().as_encoded_bytes())?)
+    } else {
+        None
+    };
+    copy_package_files(&entry.source, &entry.files, output)?;
+    if entry.restore {
+        prepare_local(pm, output, entry.package)?;
+    } else {
+        verify(pm, output, observed.as_deref().unwrap_or(&entry.package.content_hash))?;
     }
     Ok(())
 }
 
-fn open_package_file(root: &OwnedFd, path: &Path) -> io::Result<File> {
-    let mut components = path.components().peekable();
-    let mut directory = None;
-    while let Some(Component::Normal(name)) = components.next() {
-        let parent = directory.as_ref().unwrap_or(root);
-        if components.peek().is_none() {
-            return Ok(File::from(openat(
-                parent,
-                name,
-                input_flags(),
-                Mode::empty(),
-            )?));
+fn copy_package_files(source_root: &Path, files: &[PathBuf], output: &Path) -> Result<(), Error> {
+    let root = open_package_root(source_root)?;
+    for relative in files {
+        let source = source_root.join(relative);
+        let target = output.join(relative);
+        let parent = target.parent().unwrap();
+        fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+        let (directory, name) = package_parent(&root, relative).map_err(|error| io_error(&source, error))?;
+        let directory = directory.as_ref().unwrap_or(&root);
+        let mut input = match fsops::package_member(directory, name).map_err(|error| io_error(&source, error))? {
+            fsops::PackageMember::File(file) => file,
+            fsops::PackageMember::Link(link) => {
+                let mut depth = relative.components().count() - 1;
+                let inside = link.components().all(|component| match component {
+                    Component::Normal(_) => { depth += 1; true }
+                    Component::CurDir => true,
+                    Component::ParentDir if depth > 0 => { depth -= 1; true }
+                    _ => false,
+                });
+                let canonical = source_root.canonicalize().map_err(|error| io_error(source_root, error))?;
+                if !inside || source.canonicalize().is_ok_and(|path| !path.starts_with(&canonical)) {
+                    return Err(rejected(format!("package link {} points outside its package", relative.display())));
+                }
+                fsops::package_link(&source, &link, &target).map_err(|error| io_error(&target, error))?;
+                continue;
+            }
+        };
+        let meta = input.metadata().map_err(|error| io_error(&source, error))?;
+        if !meta.is_file() {
+            return Err(unsupported("nonregular package file"));
         }
-        directory = Some(openat(parent, name, directory_flags(), Mode::empty())?);
+        let mode = fsops::stage_file_mode(&source, &meta).map_err(|error| io_error(&source, error))?;
+        let mut file = fsops::create_file(&target, mode, true).map_err(|error| io_error(&target, error))?;
+        io::copy(&mut input, &mut file).map_err(|error| io_error(&target, error))?;
+        fsops::set_mode(&target, mode).map_err(|error| io_error(&target, error))?;
     }
-    Err(io::Error::new(
-        io::ErrorKind::InvalidInput,
-        "invalid package relative path",
-    ))
+    Ok(())
 }
 
-fn input_flags() -> OFlags {
-    OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC
+fn package_parent<'a>(root: &File, path: &'a Path) -> io::Result<(Option<File>, &'a std::ffi::OsStr)> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "invalid package relative path");
+    let name = path.file_name().ok_or_else(invalid)?;
+    let mut directory = None;
+    for part in path.parent().ok_or_else(invalid)?.components() {
+        let Component::Normal(part) = part else { return Err(invalid()) };
+        directory = Some(fsops::child(directory.as_ref().unwrap_or(root), part, true)?);
+    }
+    Ok((directory, name))
 }
-fn directory_flags() -> OFlags {
-    input_flags() | OFlags::DIRECTORY
+
+fn open_package_root(path: &Path) -> Result<File, Error> {
+    fsops::directory(path).map_err(|error| io_error(path, error))
+}
+
+fn open_package_file(root: &File, path: &Path) -> io::Result<File> {
+    let (parent, name) = package_parent(root, path)?;
+    fsops::child(parent.as_ref().unwrap_or(root), name, false)
 }
 
 fn prepare_local(pm: &mut Handle, root: &Path, package: &Package) -> Result<(), Error> {
@@ -1044,13 +1153,34 @@ fn prepare_local(pm: &mut Handle, root: &Path, package: &Package) -> Result<(), 
     Ok(())
 }
 
+fn select_package_files(pm: &mut Handle, snapshot: &Path, package: &Package, selection: &Selection, preserve_manifest: bool) -> Result<(), Error> {
+    let plugin::files::Listing { paths, links } = plugin::files::list(pm, snapshot)?;
+    let publish_links = (!preserve_manifest && !links.is_empty())
+        .then(|| snapshot.canonicalize().map_err(|error| io_error(snapshot, error)))
+        .transpose()?;
+    for path in paths {
+        let relative = fsops::slash(&path);
+        let link = links.contains(&path);
+        let output = snapshot.join(&path);
+        let keep_for_projection = preserve_manifest && (plugin::MANIFESTS.contains(&relative.as_ref()) || link);
+        let safe_link = !link || publish_links.as_ref().is_some_and(|root| {
+            output.canonicalize().is_ok_and(|target| target.starts_with(root))
+        });
+        if !(keep_for_projection || safe_link && selection.package(&package.module, &relative)) {
+            fs::remove_file(&output).map_err(|error| io_error(&output, error))?;
+        }
+    }
+    Ok(())
+}
+
 fn stage_skill(snapshot: &Path, stage: &Path, entry: &Package, target: Option<&str>) -> Result<(), Error> {
     let folder = skill_folder(entry)?;
     if let Some(target) = target {
         let skill = snapshot.join("SKILL.md");
         render_markdown_file(target, &skill, &skill, &folder)?;
     }
-    fs::set_permissions(snapshot, fs::Permissions::from_mode(0o755))
+    #[cfg(unix)]
+    fsops::set_mode(snapshot, 0o755)
         .map_err(|error| io_error(snapshot, error))?;
     stage_member(snapshot, &stage.join("skills").join(folder))
 }
@@ -1063,16 +1193,16 @@ fn render_markdown_file(target: &str, source: &Path, destination: &Path, folder:
 
 fn write_rendered(target: &Path, rendered: String) -> Result<(), Error> {
     fs::write(target, rendered).map_err(|error| io_error(target, error))?;
-    fs::set_permissions(target, fs::Permissions::from_mode(0o644))
+    fsops::set_mode(target, 0o644)
         .map_err(|error| io_error(target, error))
 }
 
 fn stage_member(source: &Path, target: &Path) -> Result<(), Error> {
     let parent = target.parent().unwrap();
     fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
-    match renameat_with(CWD, source, CWD, target, RenameFlags::NOREPLACE) {
+    match fsops::rename_noreplace(source, target) {
         Ok(()) => Ok(()),
-        Err(rustix::io::Errno::EXIST) => Err(unsupported(format!(
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(unsupported(format!(
             "multiple packages own output {}",
             target.display()
         ))),

@@ -241,6 +241,11 @@ fn dispatch(args: &[OsString]) -> Result<ExitCode, (&'static str, Failure)> {
             ));
         }
         let roots = definition::Roots::resolve(&invoke).map_err(|error| (command.path, error))?;
+        let strict_external = invoke.global("strict-external") == "true";
+        if strict_external && matches!(command.path, "agent" | "agy") {
+            let target = if command.path == "agent" { "cursor" } else { "agy" };
+            return Err((command.path, format!("{target} requires a workspace overlay write; refuse under --strict-external (use claude/opencode, or omit --strict-external)").into()));
+        }
         let launch = crate::launch::Invocation {
             target: command.path,
             definition: roots.definition,
@@ -249,7 +254,7 @@ fn dispatch(args: &[OsString]) -> Result<ExitCode, (&'static str, Failure)> {
             yolo: invoke.global("yolo") == "true",
             debug: invoke.global("debug") == "true",
             proxy: invoke.global("proxy") == "true",
-            strict_external: invoke.global("strict-external") == "true",
+            strict_external,
             arguments: invoke.positionals,
         };
         if let Some(code) = crate::launch::dispatch(launch) {

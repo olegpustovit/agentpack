@@ -1,13 +1,17 @@
 use super::{io_error, libraries, publication, rejected, unsupported, Error};
+#[cfg(unix)]
+use super::leftovers;
 use crate::launch::files::LockedFile;
+use super::fsops;
+#[cfg(unix)]
 use rustix::fs::{openat, Mode, OFlags, CWD};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, DirBuilder, File},
+    fs::{self, File},
     io::{self, Read},
-    os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 // The Go definition lock precedes its per-mode publisher lock.
@@ -48,15 +52,12 @@ impl Builder {
     }
 
     fn open_with(project: &Path, component: &str, create: bool) -> Result<Self, Error> {
-        let owner = rustix::process::geteuid().as_raw();
+        let owner = fsops::owner();
         let (home, state, modes) = locations(project)?;
         let projects = state.parent().unwrap();
         let directory = |path: &Path| {
             if create {
-                DirBuilder::new()
-                    .recursive(true)
-                    .mode(0o700)
-                    .create(path)
+                fsops::create_private_dir(path, true)
                     .map_err(|error| io_error(path, error))?;
             }
             private_dir(path, owner)
@@ -65,7 +66,7 @@ impl Builder {
             if !create {
                 return exclusive(path, owner);
             }
-            let file = open_lock_with(path, owner, OFlags::CREATE)?;
+            let file = open_lock_with(path, owner, true, false)?;
             file.lock().map_err(|error| io_error(path, error))?;
             Ok(file)
         };
@@ -104,7 +105,7 @@ impl Builder {
     ) -> Result<Self, Error> {
         let publisher_path = state.join(format!("staging-{component}.lock"));
         let publisher = if create {
-            let file = open_lock_with(&publisher_path, owner, OFlags::CREATE)?;
+            let file = open_lock_with(&publisher_path, owner, true, false)?;
             file.lock().map_err(|error| io_error(&publisher_path, error))?;
             file
         } else {
@@ -114,7 +115,8 @@ impl Builder {
             open_lock_with(
                 &modes.join(format!("{component}.current.lock")),
                 owner,
-                OFlags::CREATE,
+                true,
+                false,
             )?;
         }
         Ok(Self {
@@ -132,22 +134,37 @@ impl Builder {
         lease_recorded(&self.modes, &self.component, root, self.owner)
     }
 
-    pub(super) fn reclaim_alongside_launch(&self, target: &str) {
-        let command = std::ffi::OsString::from(target);
+    pub(super) fn tidy(&self, command: &str, wait: Duration, published: bool) {
+        let command = std::ffi::OsString::from(command);
         let background_command = command.clone();
         let modes = self.modes.clone();
         let state = self.state.clone();
+        let home = self.home.clone();
         let owner = self.owner;
         let component = self.component.clone();
+        let (completed, receiver) = if wait.is_zero() {
+            (None, None)
+        } else {
+            let (completed, receiver) = std::sync::mpsc::channel();
+            (Some(completed), Some(receiver))
+        };
         let result = std::thread::Builder::new()
             .name("launch-staging-cleanup".into())
             .spawn(move || {
-                if reclaim(&modes, &state, owner, &component).is_err() {
+                let failed = published && reclaim(&modes, &state, &home, owner, &component).is_err();
+                #[cfg(unix)]
+                let failed = leftovers::sweep(&home, owner, wait.is_zero()).is_err() || failed;
+                if failed {
                     crate::state::obs::command_failure(&[background_command]);
+                }
+                if let Some(completed) = completed {
+                    let _ = completed.send(());
                 }
             });
         if result.is_err() {
             crate::state::obs::command_failure(&[command]);
+        } else if let Some(receiver) = receiver {
+            let _ = receiver.recv_timeout(wait);
         }
     }
 
@@ -221,7 +238,7 @@ impl Builder {
                 self.component,
                 u64::from_ne_bytes(random)
             ));
-            match DirBuilder::new().mode(0o700).create(&root) {
+            match fsops::create_private_dir(&root, false) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(io_error(&root, error)),
@@ -319,7 +336,7 @@ fn published(
     if !super::exists(&pointer)? {
         return Ok(None);
     }
-    let owner = rustix::process::geteuid().as_raw();
+    let owner = fsops::owner();
     private_dir(modes, owner)?;
     let guard_path = pointer.with_extension("current.lock");
     let guard = open_lock(&guard_path, owner, false)?;
@@ -369,8 +386,26 @@ pub(crate) fn lock_publication_reader(
         Error::Unsupported(message) | Error::Refused(message) => io::Error::other(message),
     })
 }
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn lock_preflight_publication(state: &Path) -> Result<Option<LockedFile>, String> {
+    let read = || -> Result<Option<LockedFile>, Error> {
+        let path = state.join("mutation.lock");
+        let guard = if super::exists(&path)? {
+            let guard = open_lock(&path, fsops::owner(), false)?;
+            guard.lock_shared().map_err(|error| io_error(&path, error))?;
+            Some(guard)
+        } else {
+            None
+        };
+        if super::exists(&state.join(PUBLICATION_JOURNAL))? {
+            return Err(rejected("staging publication was interrupted; run agentpack sync to recover it"));
+        }
+        Ok(guard)
+    };
+    read().map_err(super::super::launch_error)
+}
 
-fn reclaim(modes: &Path, state: &Path, owner: u32, component: &str) -> Result<(), Error> {
+fn reclaim(modes: &Path, state: &Path, home: &Path, owner: u32, component: &str) -> Result<(), Error> {
     let pointer = modes.join(format!("{component}.current"));
     let guard_path = pointer.with_extension("current.lock");
     for entry in fs::read_dir(modes).map_err(|error| io_error(modes, error))? {
@@ -406,6 +441,8 @@ fn reclaim(modes: &Path, state: &Path, owner: u32, component: &str) -> Result<()
         if !can_reclaim(&root) || named_by_record(state, &root, component)? {
             continue;
         }
+        crate::launch::grok::retire_home(state, home, component, name)
+            .map_err(|error| io_error(&root, error))?;
         fs::remove_dir_all(&root).map_err(|error| io_error(&root, error))?;
         let guard = open_lock(&guard_path, owner, false)?;
         guard.lock().map_err(|error| io_error(&guard_path, error))?;
@@ -425,15 +462,28 @@ fn can_reclaim(root: &Path) -> bool {
     else {
         return false;
     };
-    roots.len() == 1
-        && [
-            "agy", "claude", "codex", "cursor", "grok", "omp", "opencode",
-        ]
-        .iter()
-        .any(|target| roots.contains_key(*target))
+    use crate::launch::registry::{by_target, HARNESSES};
+    if roots.len() != 1 && roots.len() != HARNESSES.len()
+        || roots.keys().any(|target| by_target(target).is_none())
+    {
+        return false;
+    }
+    if roots.contains_key("codex") {
+        // Legacy generations may have run Codex inside the staged bundle.
+        let codex = root.join("codex-home");
+        match codex.symlink_metadata() {
+            Ok(info) if info.is_dir() => {
+                return ["auth.json", "sessions", "archived_sessions", "app-server-control"].iter()
+                    .all(|name| !super::exists(&codex.join(name)).unwrap_or(true));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            _ => return false,
+        }
+    }
+    true
 }
 
-fn named_by_record(state: &Path, root: &Path, component: &str) -> Result<bool, Error> {
+pub(super) fn named_by_record(state: &Path, root: &Path, component: &str) -> Result<bool, Error> {
     #[derive(serde::Deserialize)]
     struct Record {
         root: PathBuf,
@@ -525,7 +575,7 @@ pub(super) fn private_dir(path: &Path, owner: u32) -> Result<(), Error> {
     let info = path
         .symlink_metadata()
         .map_err(|error| io_error(path, error))?;
-    if !info.is_dir() || info.uid() != owner || info.mode() & 0o022 != 0 {
+    if !info.is_dir() || !fsops::owned(path, &info, owner) {
         return Err(rejected(format!(
             "unsafe staging directory {}",
             path.display()
@@ -542,21 +592,21 @@ pub(super) fn exclusive(path: &Path, owner: u32) -> Result<LockedFile, Error> {
 }
 
 pub(super) fn open_lock(path: &Path, owner: u32, create: bool) -> Result<LockedFile, Error> {
-    let flags = if create {
-        OFlags::CREATE | OFlags::EXCL
-    } else {
-        OFlags::empty()
-    };
-    open_lock_with(path, owner, flags)
+    open_lock_with(path, owner, create, create)
 }
 
-fn open_lock_with(path: &Path, owner: u32, flags: OFlags) -> Result<LockedFile, Error> {
-    let flags = flags | OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-    let fd = openat(CWD, path, flags, Mode::RUSR | Mode::WUSR)
-        .map_err(|error| io_error(path, error.into()))?;
-    let file = File::from(fd);
+fn open_lock_with(path: &Path, owner: u32, create: bool, exclusive: bool) -> Result<LockedFile, Error> {
+    #[cfg(unix)]
+    let file = {
+        let mut flags = OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+        flags.set(OFlags::CREATE, create);
+        flags.set(OFlags::EXCL, exclusive);
+        File::from(openat(CWD, path, flags, Mode::RUSR | Mode::WUSR).map_err(|error| io_error(path, error.into()))?)
+    };
+    #[cfg(windows)]
+    let file = crate::platform::open_private(path, create, exclusive).map_err(|error| io_error(path, error))?;
     let info = file.metadata().map_err(|error| io_error(path, error))?;
-    if !info.is_file() || info.uid() != owner || info.mode() & 0o022 != 0 {
+    if !info.is_file() || !fsops::owned(path, &info, owner) {
         return Err(rejected(format!("unsafe staging lock {}", path.display())));
     }
     Ok(LockedFile(file))
@@ -567,10 +617,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn preflight_reader_keeps_a_pending_publication_unchanged() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path();
+        let hash = "0123456789abcdef";
+        let state = home.join("projects").join(hash);
+        fs::create_dir_all(&state).unwrap();
+        let owner = fsops::owner();
+        let lock = open_lock(&state.join("mutation.lock"), owner, true).unwrap();
+        let read = lock_preflight_publication(&state).unwrap().unwrap();
+        assert!(lock.try_lock().is_err());
+        drop(read);
+        let journal = state.join(PUBLICATION_JOURNAL);
+        fs::write(&journal, b"unfinished fixture").unwrap();
+        assert_eq!(lock_preflight_publication(&state).err().unwrap(),
+            "staging publication was interrupted; run agentpack sync to recover it");
+        assert_eq!(fs::read(journal).unwrap(), b"unfinished fixture");
+    }
+
+    #[test]
     fn published_reader_holds_named_mode_lease() {
         let scratch = tempfile::tempdir().unwrap();
         let directory = scratch.path();
-        let owner = rustix::process::geteuid().as_raw();
+        let owner = fsops::owner();
         let root = directory.join("debug-0b8e9e99-g-1");
         fs::create_dir(&root).unwrap();
         fs::write(
@@ -595,7 +664,7 @@ mod tests {
     #[test]
     fn reclaimer_keeps_current_recorded_and_leased_generations() {
         let scratch = tempfile::tempdir().unwrap();
-        let owner = rustix::process::geteuid().as_raw();
+        let owner = fsops::owner();
         let modes = scratch.path().join("modes");
         let state = scratch.path().join("state");
         fs::create_dir(&modes).unwrap();
@@ -612,6 +681,30 @@ mod tests {
         let (recorded, _) = create(2);
         let (live, lease) = create(3);
         let (unused, _) = create(4);
+        let (recovery, _) = create(5);
+        let (full, _) = create(6);
+        let (legacy, _) = create(7);
+        let (incomplete, _) = create(8);
+        let inventory: std::collections::BTreeMap<_, _> = crate::launch::registry::HARNESSES.iter()
+            .map(|harness| (harness.target(), serde_json::json!({}))).collect();
+        for root in [&full, &legacy] {
+            fs::write(root.join(".staged.json"), serde_json::to_vec(&inventory).unwrap()).unwrap();
+        }
+        fs::remove_file(incomplete.join(".staged.json")).unwrap();
+        fs::create_dir(legacy.join("codex-home")).unwrap();
+        fs::write(legacy.join("codex-home/auth.json"), b"unmirrored fixture").unwrap();
+        let shared = scratch.path().join("shared/grok");
+        fs::create_dir_all(&shared).unwrap();
+        fs::write(shared.join("auth.json"), b"mirrored fixture").unwrap();
+        let companion = |root: &Path, contents: &[u8]| {
+            let home = state.join("grok-homes/default").join(root.file_name().unwrap());
+            fs::create_dir_all(&home).unwrap();
+            fs::write(home.join("auth.json"), contents).unwrap();
+            home
+        };
+        let leased_home = companion(&live, b"mirrored fixture");
+        let mirrored_home = companion(&unused, b"mirrored fixture");
+        let recovery_home = companion(&recovery, b"pending fixture");
         fs::write(modes.join("default.current"), b"default-g-1\n").unwrap();
         fs::write(
             state.join("launch-sync-default.claude.state"),
@@ -619,13 +712,18 @@ mod tests {
         )
         .unwrap();
         lease.lock_shared().unwrap();
-        reclaim(&modes, &state, owner, "default").unwrap();
+        reclaim(&modes, &state, scratch.path(), owner, "default").unwrap();
         assert!(current.is_dir() && recorded.is_dir() && live.is_dir());
         assert!(!unused.exists() && !unused.with_extension("lease").exists());
+        assert!(!full.exists() && !full.with_extension("lease").exists());
+        assert!(legacy.is_dir() && incomplete.is_dir());
+        assert!(leased_home.is_dir());
+        assert!(!mirrored_home.exists());
+        assert!(!recovery.exists() && recovery_home.is_dir());
         let inherited_descriptor = lease.try_clone().unwrap();
         drop(lease);
-        reclaim(&modes, &state, owner, "default").unwrap();
-        assert!(!live.exists());
+        reclaim(&modes, &state, scratch.path(), owner, "default").unwrap();
+        assert!(!live.exists() && !leased_home.exists());
         drop(inherited_descriptor);
     }
 }

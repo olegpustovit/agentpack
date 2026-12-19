@@ -13,8 +13,19 @@ const SCOPE: &str = "workspace_session";
 const REMEDY: &str = "install the validated OpenCode version or set OPENCODE_PATH";
 
 pub(super) fn observe(probe: &mut Probe<'_>, config: &Path, plan: &Value) -> Result<(), String> {
+    observe_with(probe, config, plan, |probe, args, timeout| {
+        probe.command(args, timeout)
+    })
+}
+
+fn observe_with(
+    probe: &mut Probe<'_>,
+    config: &Path,
+    plan: &Value,
+    mut command: impl FnMut(&Probe<'_>, &[&str], u64) -> Result<Output, String>,
+) -> Result<(), String> {
     probe.config_home = Some(("OPENCODE_CONFIG_DIR", config.to_owned()));
-    let version = probe.command(&["--version"], 20)?;
+    let version = command(probe, &["--version"], 20)?;
     let evidence = probe.evidence("version", &version)?;
     probe.receipt["termination"]["native_exit_code"] = version.exit_code.into();
     let text = version.stdout.trim();
@@ -62,7 +73,8 @@ pub(super) fn observe(probe: &mut Probe<'_>, config: &Path, plan: &Value) -> Res
         );
         return Ok(());
     }
-    #[derive(Deserialize)]
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
     struct Skill {
         name: String,
         location: PathBuf,
@@ -72,7 +84,7 @@ pub(super) fn observe(probe: &mut Probe<'_>, config: &Path, plan: &Value) -> Res
     let mut summary = String::new();
     let start = Instant::now();
     for run in 0..SAMPLES {
-        let output = probe.command(&["debug", "skill", "--pure"], 60)?;
+        let output = command(probe, &["debug", "skill", "--pure"], 60)?;
         probe.receipt["termination"]["native_exit_code"] = output.exit_code.into();
         if !output.succeeded() {
             stop(probe, "error", "PROBE_FAILED", &output.failure(60));
@@ -177,4 +189,68 @@ fn stop(probe: &mut Probe<'_>, status: &str, code: &str, message: &str) {
         probe.receipt["termination"]["status"] = "failed".into();
     }
     probe.finding(code, "warning", message, "unknown", REMEDY);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::time::Duration;
+
+    #[test]
+    fn recorded_launch_opencode_probe() {
+        let started = Instant::now();
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        let evidence = root.join("evidence");
+        fs::create_dir(&evidence).unwrap();
+        let skill = root.join("skills/fixture/SKILL.md");
+        fs::create_dir_all(skill.parent().unwrap()).unwrap();
+        fs::write(&skill, "Fixture skill").unwrap();
+        let listing = json!([{"name": "fixture", "location": skill}]).to_string();
+        let mut probe = Probe {
+            executable: root,
+            workspace: root,
+            diagnostic_home: root,
+            evidence,
+            config_home: None,
+            receipt: json!({
+                "termination": {}, "target": {}, "properties": [],
+                "coverage": [], "findings": [], "diagnostic_refs": [],
+            }),
+        };
+        let plan =
+            json!({"artifacts": [{"kind": "skill", "module": "local/fixture", "name": "fixture"}]});
+        let mut samples = 0;
+        observe_with(&mut probe, root, &plan, |probe, args, _| {
+            assert_eq!(probe.config_home.as_ref().unwrap().1, root);
+            let stdout = match args {
+                ["--version"] => "1.17.11".into(),
+                ["debug", "skill", "--pure"] => {
+                    samples += 1;
+                    listing.clone()
+                }
+                _ => panic!("unexpected probe command {args:?}"),
+            };
+            Ok(Output {
+                stdout,
+                ..Output::default()
+            })
+        })
+        .unwrap();
+        assert_eq!(samples, SAMPLES);
+        let observed = probe.receipt["properties"].as_array_mut().unwrap();
+        for property in observed.iter_mut() {
+            let fields = property.as_object_mut().unwrap();
+            fields.remove("evidence_digest");
+            fields.remove("evidence_ref");
+        }
+        let want: Vec<Value> = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../testdata/parity/TestRustCLIGoParity/opencode_native_inputs/native_probe/properties.json",
+        )))
+        .unwrap();
+        assert_eq!(*observed, want);
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
 }

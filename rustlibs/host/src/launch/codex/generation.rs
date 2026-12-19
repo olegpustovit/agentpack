@@ -1,15 +1,14 @@
 use std::{
     env,
-    fs::{self, DirBuilder},
+    fs,
     io,
-    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
 };
 
 use sha2::{Digest, Sha256};
 
 use crate::launch::files::{
-    lock_file, private_dir, read_regular, validate_dir, write_private, LockedFile,
+    create_private_directory, lock_file, private_dir, read_regular, validate_dir, write_private, LockedFile,
 };
 
 use crate::gateway::worker::conversation::can_retire_codex;
@@ -29,7 +28,13 @@ pub(crate) fn lease_for_observation(
     if root == generation.join("codex-home") {
         return Ok(None);
     }
-    if root.parent() != Some(&homes(project, mode)?) || !generation_name(root) {
+    #[cfg(windows)]
+    let state = crate::cli::definition::state_dir(
+        &crate::libraries::agentpack_home().ok_or("cannot find the Agentpack home")?, project,
+    );
+    #[cfg(unix)]
+    let state = Path::new("");
+    if root.parent() != Some(&homes(project, mode, &pointer(&state, mode))?) || !generation_name(root) {
         return Err("Codex home pointer points outside its mode".into());
     }
     let lease = lock_file(&root.with_extension(LEASE))?;
@@ -47,11 +52,20 @@ pub(crate) struct Home {
 
 impl Home {
     pub fn reserve(project: &Path, state: &Path, mode: &str) -> Result<Self, String> {
-        let dir = homes(project, mode)?;
         let pointer = pointer(state, mode);
-        for path in [pointer.parent().unwrap(), dir.parent().unwrap(), &dir] {
-            private_dir(path)?;
+        let dir = homes(project, mode, &pointer)?;
+        let parent = dir.parent().unwrap();
+        #[cfg(unix)]
+        private_dir(parent)?;
+        #[cfg(windows)]
+        {
+            // Go and Rust share this container. The mode directory owns the private ACL.
+            fs::create_dir_all(parent)
+                .and_then(|()| crate::platform::staging::open(parent, true))
+                .map_err(|error| format!("open Codex short home parent: {error}"))?;
         }
+        private_dir(pointer.parent().unwrap())?;
+        private_dir(&dir)?;
         let guard = lock_file(&pointer.with_extension("current.lock"))?;
         guard.lock_shared().map_err(|error| error.to_string())?;
         let mut random = [0; 4];
@@ -59,9 +73,9 @@ impl Home {
             getrandom::fill(&mut random).map_err(|error| error.to_string())?;
             let root = dir.join(format!("g-{}", u32::from_ne_bytes(random)));
             if root.as_os_str().len() + SOCKET.len() >= MAX_SOCKET {
-                return Err("Codex home exceeds the Unix socket path limit".into());
+                return Err("Codex home exceeds the local socket path limit".into());
             }
-            match DirBuilder::new().mode(0o700).create(&root) {
+            match create_private_directory(&root) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(format!("reserve Codex home: {error}")),
@@ -100,7 +114,7 @@ impl Home {
         };
         let data = std::str::from_utf8(&data).map_err(|_| "invalid Codex home pointer")?;
         let root = PathBuf::from(data.trim());
-        if root.parent() != Some(&homes(project, mode)?) || !generation_name(&root) {
+        if root.parent() != Some(&homes(project, mode, &pointer)?) || !generation_name(&root) {
             return Err("Codex home pointer points outside its mode".into());
         }
         if !root.exists() {
@@ -239,7 +253,7 @@ fn binding(pointer: &Path) -> PathBuf {
     pointer.with_extension("stage")
 }
 
-fn generation_name(root: &Path) -> bool {
+pub(crate) fn generation_name(root: &Path) -> bool {
     root.file_name()
         .and_then(|name| name.to_str())
         .and_then(|name| name.strip_prefix("g-"))
@@ -248,13 +262,19 @@ fn generation_name(root: &Path) -> bool {
         })
 }
 
-fn homes(project: &Path, mode: &str) -> Result<PathBuf, String> {
+#[cfg(unix)]
+pub(crate) fn can_retire_orphan(root: &Path, state: &Path) -> Result<bool, String> {
+    Ok(super::credentials::orphan_store_is_durable(root, state)? && can_retire_codex(root))
+}
+
+#[cfg(unix)]
+pub(crate) fn homes_base() -> Result<PathBuf, String> {
     let candidate = env::var_os("AGENTPACK_STAGING_ROOT")
         .filter(|root| !root.is_empty())
         .map(PathBuf::from)
         .and_then(|root| root.canonicalize().ok())
         .map(|root| root.join("ap-c"));
-    let base = match candidate {
+    Ok(match candidate {
         Some(base)
             if base.as_os_str().len() + 1 + 16 + 1 + 10 + 1 + 12 + SOCKET.len() < MAX_SOCKET =>
         {
@@ -265,7 +285,12 @@ fn homes(project: &Path, mode: &str) -> Result<PathBuf, String> {
             .or_else(|_| env::temp_dir().canonicalize())
             .map_err(|error| format!("resolve Codex short home parent: {error}"))?
             .join("ap-c"),
-    };
+    })
+}
+
+#[cfg(unix)]
+fn homes(project: &Path, mode: &str, _: &Path) -> Result<PathBuf, String> {
+    let base = homes_base()?;
     if !base.exists() {
         match fs::create_dir(&base) {
             Ok(()) => (),
@@ -283,4 +308,24 @@ fn homes(project: &Path, mode: &str) -> Result<PathBuf, String> {
         component = component.rsplit_once('-').unwrap().1.to_owned();
     }
     Ok(base.join(hash).join(component))
+}
+
+#[cfg(windows)]
+fn homes(project: &Path, mode: &str, pointer: &Path) -> Result<PathBuf, String> {
+    let hash = Sha256::digest(project.as_os_str().as_encoded_bytes());
+    let hash: String = hash[..8].iter().map(|byte| format!("{byte:02x}")).collect();
+    let digest = Sha256::digest(format!("{hash}\0{mode}"));
+    let key: String = digest[..4].iter().map(|byte| format!("{byte:02x}")).collect();
+    if let Some(data) = read_regular(pointer)? {
+        let root = Path::new(std::str::from_utf8(&data).map_err(|_| "invalid Codex home pointer")?.trim());
+        if let Some(parent) = root.parent().filter(|parent| {
+            root.is_absolute() && generation_name(root)
+                && parent.file_name().is_some_and(|name| name == key.as_str())
+                && parent.parent().and_then(Path::file_name).is_some_and(|name| name == "a")
+        }) {
+            validate_dir(parent)?;
+            return Ok(parent.to_owned());
+        }
+    }
+    Ok(env::temp_dir().join("a").join(key))
 }

@@ -7,20 +7,20 @@ The library-tag job runs source parity against the tagged revision on Linux amd6
 Run from the checkout root with the repository's Go and Rust toolchains and jq. Use a fresh report directory for each run. The script's tag argument selects the suite. Check out the tag to test its source revision.
 
 PM qualification takes the built release library and records its SHA-256. It
-requires overlay planning, lock pin validation, cache-tree preparation, TOML-backed
-package preparation, marketplace provider overlays including linked assets, and
-project lock and manifest decoding (ops 16–21, 23 and 24) to dispatch through that library and
-match the forced-Go path. The linked fixture also checks that a link leaving the
-catalog cannot materialize the overlay. For example, on Linux amd64:
+requires the packaged library to handle overlay planning, lock-pin validation,
+cache-tree preparation, linked marketplace providers, and project lock and
+manifest decoding. The linked fixture also checks that a link leaving the
+catalog cannot materialize the overlay. On Linux amd64, build and run the
+current pin from the same revision.
 
     ./scripts/build-release-lib.sh pm linux amd64 .release-assets/native-input
-    ./scripts/qualify-release-lib.sh lib/pm/v0.1.3 .release-assets/reports/pm \
+    ./scripts/qualify-release-lib.sh "lib/pm/v$(cat scripts/release-pm-version)" .release-assets/reports/pm \
       .release-assets/native-input/libap_pm-linux_amd64.so
 
 On Windows amd64, pass the built `libap_pm-windows_amd64.dll` to the same
-script from Git Bash. It requires the op 22 capability, native linked output
-matching forced Go, and rejection of escaping links and NTFS junctions in both
-lanes. The runner must be able to create relative symlinks and junctions.
+script from Git Bash. It exercises op 22 and checks linked output, escaping
+links, and NTFS junctions. The runner must be able to create relative symlinks
+and junctions.
 
     for library in db secrets harness/{agy,claude,codex,cursor,grok,omp,opencode}; do
       report=$(echo "$library" | tr / _)
@@ -478,7 +478,76 @@ bootstrap and transaction checks passed. The ACP deferred-row regression passed
 ## Remaining cutover gates
 
 - Phase 5 supports host-only product tags through a committed UI and source-map pin. Tagged staging and publication use the same verified UI, and both Darwin archives supply the resources before the universal app is signed. Complete the hosted snapshot matrix and qualify the signed external-only snapshot and native installers before adding the first production pin.
-- PM 0.1.8 covers the named staging and archive cuts above. Go remains in the package-link inventory and marketplace paths, additional TOML and normalization cases, Git and resolver decisions that PM defers, and the independent warm-launch pin check. Examples include Library lock snapshots that retain v1 hashes, manifest directory names with non-UTF-8 bytes, and tied semver candidates. The forced Go qualification lanes for the remaining fallbacks remain.
+
+## PM 0.1.9 linked inventory and resolver cutover
+
+`lib/pm/v0.1.9` points to `52d7cdbef3994664f80184cf905f184de2ac12a3`. The first preflight (`50314214492`) caught path-buffer allocations when tree sorting moved links between records. The replacement reuses a separate source path, and preflight `50314700787` passed on all five targets. Release `50316308272` passed all five native builds and zero-allocation checks, Linux and Windows source qualification, and the installed-pin job. All five published SHA-256 values matched the release manifest, and both macOS signatures verified.
+
+The macOS arm64 product built clean at the tag had SHA-256 `c4dea15ccef1fadddb473828529e52391e44e17ab2a3bc2fe85dcbffb564e914`. `scripts/qualify-product-native.sh` loaded the published dylib with SHA-256 `5cf817b2b1ae9770c667a7c3c0e38ce7034a8185b4888e9f551b31a234d3b780`, ABI 1.31 and capabilities `0x47fdfffff`. Installed discovery, product PM parity, and source parity all passed. Clean and warm PM build medians were 6.026 s and 0.189 s. All eleven crates passed `scripts/rust-budgets.sh`.
+
+The release preserves virtual and real paths as bytes when following contained links, including long Unix link chains. It also handles raw Git refs and tag fields, opaque resolver queue entries, Library snapshots with v1 hashes, and directory-derived names with non-UTF-8 bytes. Equal eligible semantic versions use the first tag in the feed. On the Linux ARM64 reference, five paired 40-iteration samples with the 32 MiB fixture measured 0.446 ms materialization, 5.019 ms cold setup and 0.286 ms warm setup. The benchmark library and the published Linux arm64 asset were byte-for-byte identical. Its SHA-256 was `534467bbe62831af36dc6ef86dcc632ee088484dfe185c97e5c22cc34ed0a5f9`.
+
+The Go host now requires ABI 1.31. It uses PM for package-link and declared-component traversal, Git ref and tag selection and cache identities, archive package-root selection and outbound peer links, and resolver queue, edge and version decisions. The retired Go decision paths and their forced lanes were removed.
+
+
+## PM 0.1.10 marketplace and document qualification
+
+`lib/pm/v0.1.10` points to `6328f9a067c21bdafbd84d3dda81803d874addc3`.
+Preflight [50326434346](https://github.com/olegpustovit/agentpack/actions/runs/50326434346)
+and release [50328064450](https://github.com/olegpustovit/agentpack/actions/runs/50328064450)
+passed all five native build and warm-allocation lanes. The release also passed
+Linux and Windows source qualification and installed-pin validation. All five
+SHA-256 digests matched, and both macOS signatures verified.
+
+The clean macOS arm64 product had SHA-256
+`3189967a8f83486913a992efc60a54c8917f411199e6225c34296cb4c33ed12e`.
+`scripts/qualify-product-native.sh` passed discovery, product PM parity and
+source parity with the published dylib, SHA-256
+`4a9fd675a8fcf9b2984a57c03d47173bfb2b4dacbc9b29f9602afeca7c20213b`, ABI 1.32,
+and capabilities `0x47fdfffff`. All eleven crates passed the build-budget
+rerun. PM medians were 6.162 s clean and 0.188 s warm.
+
+The release covers native marketplace provider copying, generated manifests
+and MCP files through contained links, raw project directory names, byte-sized
+pin and overlay records, and structured manifest and lock diagnostics. Linux
+ARM64 medians were 0.509 ms materialization, 5.933 ms cold setup and 0.279 ms
+warm setup. The benchmark library matched the published Linux ARM64 asset
+with SHA-256 `ab93c9877fc6eda27a043411815ee314ffd4c227958ff487703a373e06ccf6ef`.
+
+
+## PM 0.1.11 Windows path parity and Go cutover
+
+`lib/pm/v0.1.11` points to `e5be14afdc19b79752eb680018d2a0616273c375`.
+Preflight [50333561058](https://github.com/olegpustovit/agentpack/actions/runs/50333561058)
+and release [50334985078](https://github.com/olegpustovit/agentpack/actions/runs/50334985078)
+passed all five targets. The Windows warm gate exercised every advertised
+operation with both ordinary paths and paths containing unpaired UTF-16
+surrogates. The Windows Go-to-DLL fixture also verified the package digest
+for a name encoded by Go as WTF-8. Linux and Windows source qualification
+and installed-pin validation passed. The five release hashes matched and
+both macOS signatures verified.
+
+The macOS arm64 product built clean at the tag had SHA-256
+`96b6e6a6d623ba49adb3a7ff134f4a68ea4bcf840b5a626dfa5170c03e1e472b`.
+`scripts/qualify-product-native.sh` passed installed discovery, product PM
+parity, and source parity with SHA-256
+`cf1c277a1c997d71d45144ee835c875dddda50b5d3f273482b3ba064c1ec9141`, ABI 1.33,
+and caps `0x47fdfffff`. The Linux ARM64 benchmark asset matched the
+published SHA-256 `82c580c0ea845327f6a92c7b196025be31936e20121b844d113a5f7092bed3ce`.
+
+The Go cutover at `5d48e58c` requires PM ABI 1.33 for package operations. It
+removes the alternative Go package normalization, marketplace file copying,
+TOML decoding, lock-pin validation, and staging-overlay decisions, including
+the separate launch pin validator and the forced-Go switch and lanes. The Go
+host supplies marketplace provider order and promotes the completed scratch
+directory. Differential test fixtures retain their Go reference implementations.
+
+Hosted cutover qualification [50340506056](https://github.com/olegpustovit/agentpack/actions/runs/50340506056) passed all five targets. The cutover also passed a local Go build, `go vet ./...`, Windows amd64 cross-vet of the affected packages, the cache, resolver, Git, staging, sync, lockfile,
+manifest and harness suites, and the Cargo ABI, packaged archive and installed
+product tests. The Linux ARM64 cutover medians were 0.532 ms materialization,
+7.841 ms cold setup and 0.313 ms warm setup. All eleven crates passed the
+build-budget gate, with PM at 9.139 s clean and 0.193 s warm. Earlier runs
+on the loaded Mac exceeded the clean limit for PM and Secrets.
 
 ## Signed Rust host candidate, December 18, 2026
 
@@ -563,9 +632,14 @@ check passed. The fixture uses synthetic sign-ins and an empty archive.
 
 ## Staged cutover gate
 
-The release gate includes dev2 checkpoint `f34c28c6` and the rolling-upgrade proof
-from `84e3ed14`. The frozen inventory validates 738 entries and has replay
-registrations and recordings for all 118 Go scenarios. The product-tag release gate
-still reports 144 missing or partial rows and independently reports that Windows
-frozen staging and launcher dispatch are unavailable. The Windows gateway dispatch
-runs the recorded suite with Go absent from PATH.
+The release gate includes dev2 checkpoint `b7aa2c51`. The frozen inventory validates
+738 entries and has replay registrations and recordings for all 121 Go scenarios.
+Windows frozen staging and launcher dispatch clear the gate. Both Windows parity
+dispatches run committed recordings with Go absent from PATH.
+
+The product-tag release gate reports four partial WP04 rows:
+
+- Command `ap agent`
+- Package `internal/harness`
+- Package `internal/hooks`
+- Package `internal/sync`

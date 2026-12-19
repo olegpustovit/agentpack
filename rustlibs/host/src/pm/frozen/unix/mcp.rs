@@ -8,7 +8,7 @@ use std::{
 
 pub(super) struct Trees {
     root: PathBuf,
-    files: Vec<(PathBuf, Spec)>,
+    pub(super) files: Vec<(PathBuf, Spec)>,
 }
 
 impl Trees {
@@ -19,13 +19,14 @@ impl Trees {
         }
     }
 
-    pub(super) fn write(self) -> Result<(), Error> {
+    pub(super) fn write(self, staged_bundle: Option<&Path>) -> Result<(), Error> {
         if self.files.is_empty() {
             return Ok(());
         }
-        fs::create_dir_all(&self.root).map_err(|error| io_error(&self.root, error))?;
+        let root = staged_bundle.map_or(self.root, |bundle| bundle.join("mcp-trees"));
+        fs::create_dir_all(&root).map_err(|error| io_error(&root, error))?;
         for (path, spec) in self.files {
-            write_rendered(&path, spec.render()?)?;
+            write_rendered(&root.join(path.file_name().unwrap()), spec.render()?)?;
         }
         Ok(())
     }

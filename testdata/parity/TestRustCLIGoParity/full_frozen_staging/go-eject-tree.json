@@ -5,6 +5,11 @@
     "body": "# AGENTS.md\n\n\u003c!-- agentpack:guidance:begin --\u003e\n# Agentpack-injected guidance\n\n_The following rules were declared with `alwaysApply: true` in one or more pinned plugins. They are injected into every supported harness for consistency._\n\n---\n\n## always\n\n_All files_\n\nAlways here.\n\u003c!-- agentpack:guidance:end --\u003e\n"
   },
   {
+    "path": "full-staging/.agentpack/eject/codex/agents/shared.toml",
+    "mode": 420,
+    "body": "description = 'Check shared resources'\ndeveloper_instructions = \"Review shared resources.\\n\"\nname = 'shared'\n"
+  },
+  {
     "path": "full-staging/.agentpack/eject/codex/config.toml",
     "mode": 420,
     "body": "cli_auth_credentials_store = 'file'\nmcp_oauth_credentials_store = 'file'\nsqlite_home = '$ROOT/HOME/.codex'\n\n[mcp_servers]\n[mcp_servers.fixture]\nargs = ['\u003cvalue\u003e']\ncommand = 'tool'\ncwd = '/fixture'\n\n[mcp_servers.fixture.env]\nEXAMPLE = '\u003cfixture\u003e'\n\n[mcp_servers.pinned]\nargs = ['--yes', '@fixture/server@1.2.3', '--stdio']\ncommand = 'npx'\n"
@@ -35,19 +40,39 @@
     "body": "---\nname: scoped-code\ndescription: Scope by path\n---\n\n## Original rule scope\n- Original Cursor globs: `**/*.go`, `scripts/*.sh`\n\nRun the path checks.\n"
   },
   {
+    "path": "full-staging/.agentpack/eject/codex/skills/shared/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: shared\ndescription: Check shared resources\n---\n\nReview shared resources.\n"
+  },
+  {
+    "path": "full-staging/.agentpack/eject/codex/skills/shared-rule/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: shared-rule\ndescription: Share resources\n---\n\nApply shared guidance.\n"
+  },
+  {
     "path": "full-staging/.agentpack/eject/manifest.json",
     "mode": 420,
-    "body": "{\n  \"version\": 1,\n  \"mode\": \"mcp-review\",\n  \"targets\": [\n    \"claude\",\n    \"cursor\",\n    \"codex\",\n    \"agy\"\n  ],\n  \"files\": [\n    \".agents/plugins/agentpack-bundle/agents/agentpack-code-mode.md\",\n    \".agents/plugins/agentpack-bundle/mcp_config.json\",\n    \".agents/plugins/agentpack-bundle/plugin.json\",\n    \".agents/plugins/agentpack-bundle/rules/agentpack-no-attribution.md\",\n    \".agents/plugins/agentpack-bundle/rules/always.md\",\n    \".agents/plugins/agentpack-bundle/rules/always.mdc\",\n    \".agents/plugins/agentpack-bundle/rules/optional.md\",\n    \".agents/plugins/agentpack-bundle/rules/scoped.md\",\n    \".agents/plugins/agentpack-bundle/rules/scoped.mdc\",\n    \".agents/plugins/agentpack-bundle/skills/fixture-plugin/SKILL.md\",\n    \".agents/plugins/agentpack-bundle/skills/fixture/SKILL.md\",\n    \".agents/skills/always/SKILL.md\",\n    \".agents/skills/fixture-plugin/SKILL.md\",\n    \".agents/skills/fixture/SKILL.md\",\n    \".agents/skills/optional/SKILL.md\",\n    \".agents/skills/scoped/SKILL.md\",\n    \".claude/skills/always/SKILL.md\",\n    \".claude/skills/authored/SKILL.md\",\n    \".claude/skills/fixture-plugin/SKILL.md\",\n    \".claude/skills/fixture/SKILL.md\",\n    \".claude/skills/optional/SKILL.md\",\n    \".claude/skills/scoped/SKILL.md\",\n    \".cursor/rules/always.mdc\",\n    \".cursor/rules/optional.mdc\",\n    \".cursor/rules/scoped.mdc\",\n    \".cursor/skills/fixture-plugin/SKILL.md\",\n    \".cursor/skills/fixture/SKILL.md\",\n    \".claude/rules/always.md\",\n    \".claude/rules/scoped-code.md\"\n  ],\n  \"json_keys\": [\n    {\n      \"file\": \".mcp.json\",\n      \"path\": [\n        \"mcpServers\",\n        \"fixture\"\n      ]\n    },\n    {\n      \"file\": \".mcp.json\",\n      \"path\": [\n        \"mcpServers\",\n        \"pinned\"\n      ]\n    },\n    {\n      \"file\": \".cursor/mcp.json\",\n      \"path\": [\n        \"mcpServers\",\n        \"fixture\"\n      ]\n    },\n    {\n      \"file\": \".cursor/mcp.json\",\n      \"path\": [\n        \"mcpServers\",\n        \"pinned\"\n      ]\n    },\n    {\n      \"file\": \".cursor/hooks.json\",\n      \"path\": [\n        \"version\"\n      ]\n    }\n  ],\n  \"json_entries\": [\n    {\n      \"file\": \".claude/settings.json\",\n      \"path\": [\n        \"enabledMcpjsonServers\"\n      ],\n      \"value\": \"fixture\"\n    },\n    {\n      \"file\": \".claude/settings.json\",\n      \"path\": [\n        \"enabledMcpjsonServers\"\n      ],\n      \"value\": \"pinned\"\n    },\n    {\n      \"file\": \".cursor/hooks.json\",\n      \"path\": [\n        \"hooks\",\n        \"preToolUse\"\n      ],\n      \"value\": {\n        \"command\": \"/private/tmp/agentpack-integration-2387816771/agentpack hook-exec code-mode --target cursor\",\n        \"matcher\": \"^(Write|Delete|Shell|WriteShellStdin|ComputerUse|MCP:(?!(execute|wait_cell|tool_search)$).*)$\",\n        \"type\": \"command\"\n      }\n    }\n  ],\n  \"toml_keys\": [\n    {\n      \"file\": \".codex/config.toml\",\n      \"path\": [\n        \"mcp_servers\",\n        \"fixture\"\n      ]\n    },\n    {\n      \"file\": \".codex/config.toml\",\n      \"path\": [\n        \"mcp_servers\",\n        \"pinned\"\n      ]\n    }\n  ],\n  \"blocks\": [\n    \"AGENTS.md\"\n  ],\n  \"created\": [\n    \".mcp.json\",\n    \".cursor/mcp.json\",\n    \".cursor/hooks.json\",\n    \".claude/settings.json\",\n    \".codex/config.toml\",\n    \"AGENTS.md\"\n  ]\n}\n"
+    "body": "{\n  \"version\": 1,\n  \"mode\": \"mcp-review\",\n  \"targets\": [\n    \"claude\",\n    \"cursor\",\n    \"codex\",\n    \"agy\"\n  ],\n  \"files\": [\n    \".agents/plugins/agentpack-bundle/agents/agentpack-code-mode.md\",\n    \".agents/plugins/agentpack-bundle/agents/shared.md\",\n    \".agents/plugins/agentpack-bundle/agents/team/shared.md\",\n    \".agents/plugins/agentpack-bundle/mcp_config.json\",\n    \".agents/plugins/agentpack-bundle/plugin.json\",\n    \".agents/plugins/agentpack-bundle/rules/agentpack-no-attribution.md\",\n    \".agents/plugins/agentpack-bundle/rules/always.md\",\n    \".agents/plugins/agentpack-bundle/rules/always.mdc\",\n    \".agents/plugins/agentpack-bundle/rules/optional.md\",\n    \".agents/plugins/agentpack-bundle/rules/scoped.md\",\n    \".agents/plugins/agentpack-bundle/rules/scoped.mdc\",\n    \".agents/plugins/agentpack-bundle/rules/shared.md\",\n    \".agents/plugins/agentpack-bundle/rules/shared.mdc\",\n    \".agents/plugins/agentpack-bundle/skills/fixture-plugin/SKILL.md\",\n    \".agents/plugins/agentpack-bundle/skills/fixture/SKILL.md\",\n    \".agents/skills/always/SKILL.md\",\n    \".agents/skills/fixture-plugin/SKILL.md\",\n    \".agents/skills/fixture/SKILL.md\",\n    \".agents/skills/optional/SKILL.md\",\n    \".agents/skills/scoped/SKILL.md\",\n    \".agents/skills/shared-rule/SKILL.md\",\n    \".agents/skills/shared/SKILL.md\",\n    \".claude/agents/shared.md\",\n    \".claude/agents/team/shared.md\",\n    \".claude/skills/always/SKILL.md\",\n    \".claude/skills/authored/SKILL.md\",\n    \".claude/skills/fixture-plugin/SKILL.md\",\n    \".claude/skills/fixture/SKILL.md\",\n    \".claude/skills/optional/SKILL.md\",\n    \".claude/skills/scoped/SKILL.md\",\n    \".claude/skills/shared/SKILL.md\",\n    \".codex/agents/shared.toml\",\n    \".cursor/agents/shared.md\",\n    \".cursor/agents/team/shared.md\",\n    \".cursor/rules/always.mdc\",\n    \".cursor/rules/optional.mdc\",\n    \".cursor/rules/scoped.mdc\",\n    \".cursor/rules/shared.mdc\",\n    \".cursor/skills/fixture-plugin/SKILL.md\",\n    \".cursor/skills/fixture/SKILL.md\",\n    \".claude/rules/always.md\",\n    \".claude/rules/scoped-code.md\"\n  ],\n  \"json_keys\": [\n    {\n      \"file\": \".mcp.json\",\n      \"path\": [\n        \"mcpServers\",\n        \"fixture\"\n      ]\n    },\n    {\n      \"file\": \".mcp.json\",\n      \"path\": [\n        \"mcpServers\",\n        \"pinned\"\n      ]\n    },\n    {\n      \"file\": \".cursor/mcp.json\",\n      \"path\": [\n        \"mcpServers\",\n        \"fixture\"\n      ]\n    },\n    {\n      \"file\": \".cursor/mcp.json\",\n      \"path\": [\n        \"mcpServers\",\n        \"pinned\"\n      ]\n    },\n    {\n      \"file\": \".cursor/hooks.json\",\n      \"path\": [\n        \"version\"\n      ]\n    }\n  ],\n  \"json_entries\": [\n    {\n      \"file\": \".claude/settings.json\",\n      \"path\": [\n        \"enabledMcpjsonServers\"\n      ],\n      \"value\": \"fixture\"\n    },\n    {\n      \"file\": \".claude/settings.json\",\n      \"path\": [\n        \"enabledMcpjsonServers\"\n      ],\n      \"value\": \"pinned\"\n    },\n    {\n      \"file\": \".cursor/hooks.json\",\n      \"path\": [\n        \"hooks\",\n        \"preToolUse\"\n      ],\n      \"value\": {\n        \"command\": \"/private/var/folders/8q/7xmv0zpd5359pbvz2xj72zv00000gn/T/agentpack-integration-3760881915/agentpack hook-exec code-mode --target cursor\",\n        \"matcher\": \"^(Write|Delete|Shell|WriteShellStdin|ComputerUse|MCP:(?!(execute|wait_cell|tool_search)$).*)$\",\n        \"type\": \"command\"\n      }\n    }\n  ],\n  \"toml_keys\": [\n    {\n      \"file\": \".codex/config.toml\",\n      \"path\": [\n        \"mcp_servers\",\n        \"fixture\"\n      ]\n    },\n    {\n      \"file\": \".codex/config.toml\",\n      \"path\": [\n        \"mcp_servers\",\n        \"pinned\"\n      ]\n    }\n  ],\n  \"blocks\": [\n    \"AGENTS.md\"\n  ],\n  \"created\": [\n    \".mcp.json\",\n    \".cursor/mcp.json\",\n    \".cursor/hooks.json\",\n    \".claude/settings.json\",\n    \".codex/config.toml\",\n    \"AGENTS.md\"\n  ]\n}\n"
   },
   {
     "path": "full-staging/.agentpack/eject/stage/.staged.json",
     "mode": 420,
-    "body": "{\"agy\":{\"agents/agentpack-code-mode.md\":{\"kind\":\"f\",\"digest\":\"d6fdf9da1bec3441d83d65e5ba485242fea555bbee034af104260e4e4094e2fe\",\"size\":243,\"mtime\":1797604530013924836},\"mcp_config.json\":{\"kind\":\"f\",\"digest\":\"7952ab81325400a49d38700bc11bd11c0f6165b8d4e201c1caa9f3d133510721\",\"size\":354,\"mtime\":1797604530082802319},\"rules/agentpack-no-attribution.md\":{\"kind\":\"f\",\"digest\":\"b9feaa65a63710003d28eff01f95a4bc6897b6ab58920b98e263ed4dd5345fbd\",\"size\":494,\"mtime\":1797604530014067923},\"rules/always.md\":{\"kind\":\"f\",\"digest\":\"8d7a7b74207ec349269bc7d1f27a912a1dbdd01397e1b7a330041b0f85ce7f18\",\"size\":66,\"mtime\":1797604530027649372},\"rules/always.mdc\":{\"kind\":\"f\",\"digest\":\"72ccf2a67be405810059682b03d7c516391fecce884c770e89a58892cee2baab\",\"size\":64,\"mtime\":1797604530021830906},\"rules/optional.md\":{\"kind\":\"f\",\"digest\":\"3a6f576443a83470a16d22821828e4716e00b08e55bf74a52c526d787da105a0\",\"size\":82,\"mtime\":1797604530026307832},\"rules/scoped.md\":{\"kind\":\"f\",\"digest\":\"3ce3c28dfc496ff8bbb3b9b5b835b13ae02201cc5e71aa6eb1710e816adbd1cf\",\"size\":101,\"mtime\":1797604530028819116},\"rules/scoped.mdc\":{\"kind\":\"f\",\"digest\":\"1e75ebb72f1a7c7930940e71ad527581becddc68714c8e58a548b79f0c000fde\",\"size\":114,\"mtime\":1797604530023616418},\"skills/fixture-plugin/SKILL.md\":{\"kind\":\"f\",\"digest\":\"402a10e1b07e6767fa65de8a2297cfa9d2b1b402a9db0f1048d14a7ced89b069\",\"size\":75,\"mtime\":1797604530019871847},\"skills/fixture/SKILL.md\":{\"kind\":\"f\",\"digest\":\"ebc04bb871468e802bf25b714819583fb10a58e50d10f53abef42264963b77c1\",\"size\":64,\"mtime\":1797604530030392871}},\"claude\":{\".claude-plugin/plugin.json\":{\"kind\":\"f\",\"digest\":\"0818c4642defea346713f56dfea4819acaec428e7a543d1347902a30d84da0c2\",\"size\":139,\"mtime\":1797604529927878129},\".mcp.json\":{\"kind\":\"f\",\"digest\":\"4cc14d61dd13cce00ec2cf357dbe74607fd444681c70fe23ff9c54576e89943e\",\"size\":329,\"mtime\":1797604530035476190},\"hooks/hooks.json\":{\"kind\":\"f\",\"digest\":\"0143448305989cace2d7cf02e5e11e2d283c9660e2b0e24264268ec61446c342\",\"size\":475,\"mtime\":1797604530098187197},\"mcp-code-servers.json\":{\"kind\":\"f\",\"digest\":\"c03ffc6290a8e0c9d86fd449cd88f62979c1ce366709176a837f0d91056edf05\",\"size\":1422,\"mtime\":1797604530083135829},\"rules/always.mdc\":{\"kind\":\"f\",\"digest\":\"72ccf2a67be405810059682b03d7c516391fecce884c770e89a58892cee2baab\",\"size\":64,\"mtime\":1797604530021830906},\"rules/scoped.mdc\":{\"kind\":\"f\",\"digest\":\"1e75ebb72f1a7c7930940e71ad527581becddc68714c8e58a548b79f0c000fde\",\"size\":114,\"mtime\":1797604530023616418},\"skills/always/SKILL.md\":{\"kind\":\"f\",\"digest\":\"592a4f6aa52fce4505647af0b5256935f41913d03841468fa1934b2cda14b2c2\",\"size\":112,\"mtime\":1797604530026653426},\"skills/authored/SKILL.md\":{\"kind\":\"f\",\"digest\":\"5ec082fba5e842681a98123e911ffb65b3b2cf6cbca2638cbf2d07d8204635cc\",\"size\":70,\"mtime\":1797604527190973231,\"project\":true},\"skills/fixture-plugin/SKILL.md\":{\"kind\":\"f\",\"digest\":\"402a10e1b07e6767fa65de8a2297cfa9d2b1b402a9db0f1048d14a7ced89b069\",\"size\":75,\"mtime\":1797604530018816357},\"skills/fixture/SKILL.md\":{\"kind\":\"f\",\"digest\":\"ebc04bb871468e802bf25b714819583fb10a58e50d10f53abef42264963b77c1\",\"size\":64,\"mtime\":1797604530029503136},\"skills/optional/SKILL.md\":{\"kind\":\"f\",\"digest\":\"9d46803cc5a9a578808351757ba9602aa18a1b77d2334213e7570c7700f6b65d\",\"size\":73,\"mtime\":1797604530025316386},\"skills/scoped/SKILL.md\":{\"kind\":\"f\",\"digest\":\"8d03e36b1403fba2182d128a533bf845f750a742a224585d7e8a182573dd1ad1\",\"size\":150,\"mtime\":1797604530027985508}},\"codex\":{\"AGENTS.md\":{\"kind\":\"f\",\"digest\":\"6addbbbc5e1ec989eb77dc5ce6827db398dfacc34c51507af9425226b6b8534f\",\"size\":309,\"mtime\":1797604530098290283},\"skills/always/SKILL.md\":{\"kind\":\"f\",\"digest\":\"592a4f6aa52fce4505647af0b5256935f41913d03841468fa1934b2cda14b2c2\",\"size\":112,\"mtime\":1797604530027093064},\"skills/fixture-plugin/SKILL.md\":{\"kind\":\"f\",\"digest\":\"402a10e1b07e6767fa65de8a2297cfa9d2b1b402a9db0f1048d14a7ced89b069\",\"size\":75,\"mtime\":1797604530019320497},\"skills/fixture/SKILL.md\":{\"kind\":\"f\",\"digest\":\"ebc04bb871468e802bf25b714819583fb10a58e50d10f53abef42264963b77c1\",\"size\":64,\"mtime\":1797604530029888689},\"skills/optional/SKILL.md\":{\"kind\":\"f\",\"digest\":\"9d46803cc5a9a578808351757ba9602aa18a1b77d2334213e7570c7700f6b65d\",\"size\":73,\"mtime\":1797604530025692897},\"skills/scoped/SKILL.md\":{\"kind\":\"f\",\"digest\":\"8d03e36b1403fba2182d128a533bf845f750a742a224585d7e8a182573dd1ad1\",\"size\":150,\"mtime\":1797604530028319643}},\"cursor\":{\"mcp.json\":{\"kind\":\"f\",\"digest\":\"4cc14d61dd13cce00ec2cf357dbe74607fd444681c70fe23ff9c54576e89943e\",\"size\":329,\"mtime\":1797604530035738490},\"rules/always.mdc\":{\"kind\":\"f\",\"digest\":\"0f6777449500dd236ee36c509e7937ea39175871dfc051df8eb97dda9edabfd8\",\"size\":65,\"mtime\":1797604530026899058},\"rules/optional.mdc\":{\"kind\":\"f\",\"digest\":\"28fd33cc4a25f153dcdf4cfa6e9aabf6c570cd86df0c93abb7bcca2e407b9544\",\"size\":58,\"mtime\":1797604530025461682},\"rules/scoped.mdc\":{\"kind\":\"f\",\"digest\":\"8e53ee079c457f532737c7db3f084645b12916352a4af5e47e731c72abd86f72\",\"size\":91,\"mtime\":1797604530028130054},\"skills/fixture-plugin/SKILL.md\":{\"kind\":\"f\",\"digest\":\"402a10e1b07e6767fa65de8a2297cfa9d2b1b402a9db0f1048d14a7ced89b069\",\"size\":75,\"mtime\":1797604530019004988},\"skills/fixture/SKILL.md\":{\"kind\":\"f\",\"digest\":\"ebc04bb871468e802bf25b714819583fb10a58e50d10f53abef42264963b77c1\",\"size\":64,\"mtime\":1797604530029697934}},\"grok\":{\"rules/always.mdc\":{\"kind\":\"f\",\"digest\":\"72ccf2a67be405810059682b03d7c516391fecce884c770e89a58892cee2baab\",\"size\":64,\"mtime\":1797604530021830906},\"rules/scoped.mdc\":{\"kind\":\"f\",\"digest\":\"1e75ebb72f1a7c7930940e71ad527581becddc68714c8e58a548b79f0c000fde\",\"size\":114,\"mtime\":1797604530023616418},\"skills/always/SKILL.md\":{\"kind\":\"f\",\"digest\":\"592a4f6aa52fce4505647af0b5256935f41913d03841468fa1934b2cda14b2c2\",\"size\":112,\"mtime\":1797604530027522535},\"skills/fixture-plugin/SKILL.md\":{\"kind\":\"f\",\"digest\":\"402a10e1b07e6767fa65de8a2297cfa9d2b1b402a9db0f1048d14a7ced89b069\",\"size\":75,\"mtime\":1797604530019713718},\"skills/fixture/SKILL.md\":{\"kind\":\"f\",\"digest\":\"ebc04bb871468e802bf25b714819583fb10a58e50d10f53abef42264963b77c1\",\"size\":64,\"mtime\":1797604530030242534},\"skills/optional/SKILL.md\":{\"kind\":\"f\",\"digest\":\"9d46803cc5a9a578808351757ba9602aa18a1b77d2334213e7570c7700f6b65d\",\"size\":73,\"mtime\":1797604530026158078},\"skills/scoped/SKILL.md\":{\"kind\":\"f\",\"digest\":\"8d03e36b1403fba2182d128a533bf845f750a742a224585d7e8a182573dd1ad1\",\"size\":150,\"mtime\":1797604530028706279}},\"omp\":{\".claude-plugin/plugin.json\":{\"kind\":\"f\",\"digest\":\"d059984d2687b8a0b752be747830709affbb4486aac775dc90315adeec3de10a\",\"size\":27,\"mtime\":1797604530014288472},\".mcp.json\":{\"kind\":\"f\",\"digest\":\"7952ab81325400a49d38700bc11bd11c0f6165b8d4e201c1caa9f3d133510721\",\"size\":354,\"mtime\":1797604530082945156},\".omp-plugin/plugin.json\":{\"kind\":\"f\",\"digest\":\"d059984d2687b8a0b752be747830709affbb4486aac775dc90315adeec3de10a\",\"size\":27,\"mtime\":1797604530014420684},\"rules/agentpack-guidance.md\":{\"kind\":\"f\",\"digest\":\"f7ada41b2a161a964a3e476924735114dec761de2a3bcba9450cac89870b8077\",\"size\":746,\"mtime\":1797604530098685628},\"rules/always.mdc\":{\"kind\":\"f\",\"digest\":\"0f6777449500dd236ee36c509e7937ea39175871dfc051df8eb97dda9edabfd8\",\"size\":65,\"mtime\":1797604530027809377},\"rules/optional.mdc\":{\"kind\":\"f\",\"digest\":\"28fd33cc4a25f153dcdf4cfa6e9aabf6c570cd86df0c93abb7bcca2e407b9544\",\"size\":58,\"mtime\":1797604530026440128},\"rules/scoped.mdc\":{\"kind\":\"f\",\"digest\":\"8e53ee079c457f532737c7db3f084645b12916352a4af5e47e731c72abd86f72\",\"size\":91,\"mtime\":1797604530028977579},\"skills/fixture-plugin/SKILL.md\":{\"kind\":\"f\",\"digest\":\"402a10e1b07e6767fa65de8a2297cfa9d2b1b402a9db0f1048d14a7ced89b069\",\"size\":75,\"mtime\":1797604530020072812},\"skills/fixture/SKILL.md\":{\"kind\":\"f\",\"digest\":\"ebc04bb871468e802bf25b714819583fb10a58e50d10f53abef42264963b77c1\",\"size\":64,\"mtime\":1797604530030550085}},\"opencode\":{\"AGENTS.md\":{\"kind\":\"f\",\"digest\":\"6addbbbc5e1ec989eb77dc5ce6827db398dfacc34c51507af9425226b6b8534f\",\"size\":309,\"mtime\":1797604530098411204},\"agentpack-no-attribution.md\":{\"kind\":\"f\",\"digest\":\"96b029dd56fd5032347123ca3aaf5b95905a3ebd1c55b9de3aff658d99cc403a\",\"size\":422,\"mtime\":1797604530002620788},\"opencode.json\":{\"kind\":\"f\",\"digest\":\"2e3bccf71668b6913a3532366f61fdb0a9c4c437312cd4803d1224c5c26c3f81\",\"size\":483,\"mtime\":1797604530081889750},\"skills/always/SKILL.md\":{\"kind\":\"f\",\"digest\":\"592a4f6aa52fce4505647af0b5256935f41913d03841468fa1934b2cda14b2c2\",\"size\":112,\"mtime\":1797604530027317071},\"skills/fixture-plugin/SKILL.md\":{\"kind\":\"f\",\"digest\":\"402a10e1b07e6767fa65de8a2297cfa9d2b1b402a9db0f1048d14a7ced89b069\",\"size\":75,\"mtime\":1797604530019566463},\"skills/fixture/SKILL.md\":{\"kind\":\"f\",\"digest\":\"ebc04bb871468e802bf25b714819583fb10a58e50d10f53abef42264963b77c1\",\"size\":64,\"mtime\":1797604530030062695},\"skills/optional/SKILL.md\":{\"kind\":\"f\",\"digest\":\"9d46803cc5a9a578808351757ba9602aa18a1b77d2334213e7570c7700f6b65d\",\"size\":73,\"mtime\":1797604530025882194},\"skills/scoped/SKILL.md\":{\"kind\":\"f\",\"digest\":\"8d03e36b1403fba2182d128a533bf845f750a742a224585d7e8a182573dd1ad1\",\"size\":150,\"mtime\":1797604530028505190}}}"
+    "body": "{\"agy\":{\"agents/agentpack-code-mode.md\":{\"kind\":\"f\",\"digest\":\"d6fdf9da1bec3441d83d65e5ba485242fea555bbee034af104260e4e4094e2fe\",\"size\":243,\"mtime\":1797636445661223837},\"agents/shared.md\":{\"kind\":\"f\",\"digest\":\"9bb41b979d1b8182228d618181508c66384963c892bd0ffb74270601b180146b\",\"size\":83,\"mtime\":1797636445688678243},\"agents/team/shared.md\":{\"kind\":\"f\",\"digest\":\"dc7abac29d137b9fe10db29fac3d6bd8ed262746145fe81ba2c506bb6968ae5b\",\"size\":69,\"mtime\":1797636445680963887},\"mcp_config.json\":{\"kind\":\"f\",\"digest\":\"7952ab81325400a49d38700bc11bd11c0f6165b8d4e201c1caa9f3d133510721\",\"size\":354,\"mtime\":1797636445768456303},\"rules/agentpack-no-attribution.md\":{\"kind\":\"f\",\"digest\":\"b9feaa65a63710003d28eff01f95a4bc6897b6ab58920b98e263ed4dd5345fbd\",\"size\":494,\"mtime\":1797636445661382841},\"rules/always.md\":{\"kind\":\"f\",\"digest\":\"8d7a7b74207ec349269bc7d1f27a912a1dbdd01397e1b7a330041b0f85ce7f18\",\"size\":66,\"mtime\":1797636445678051925},\"rules/always.mdc\":{\"kind\":\"f\",\"digest\":\"72ccf2a67be405810059682b03d7c516391fecce884c770e89a58892cee2baab\",\"size\":64,\"mtime\":1797636445671024714},\"rules/optional.md\":{\"kind\":\"f\",\"digest\":\"3a6f576443a83470a16d22821828e4716e00b08e55bf74a52c526d787da105a0\",\"size\":82,\"mtime\":1797636445676528921},\"rules/scoped.md\":{\"kind\":\"f\",\"digest\":\"3ce3c28dfc496ff8bbb3b9b5b835b13ae02201cc5e71aa6eb1710e816adbd1cf\",\"size\":101,\"mtime\":1797636445679303671},\"rules/scoped.mdc\":{\"kind\":\"f\",\"digest\":\"1e75ebb72f1a7c7930940e71ad527581becddc68714c8e58a548b79f0c000fde\",\"size\":114,\"mtime\":1797636445673276740},\"rules/shared.md\":{\"kind\":\"f\",\"digest\":\"6ba0bacd8c89b6e4623cbd1201396dc601c1cf13ef2aa96f60b4b43a59e5742f\",\"size\":85,\"mtime\":1797636445690040118},\"rules/shared.mdc\":{\"kind\":\"f\",\"digest\":\"50670681f5950419e242a73b4c0c4ef0bb7b0b964cb2b33ab95b35447c5a1b35\",\"size\":60,\"mtime\":1797636445683273290},\"skills/fixture-plugin/SKILL.md\":{\"kind\":\"f\",\"digest\":\"402a10e1b07e6767fa65de8a2297cfa9d2b1b402a9db0f1048d14a7ced89b069\",\"size\":75,\"mtime\":1797636445691250529},\"skills/fixture/SKILL.md\":{\"kind\":\"f\",\"digest\":\"ebc04bb871468e802bf25b714819583fb10a58e50d10f53abef42264963b77c1\",\"size\":64,\"mtime\":1797636445693296424}},\"claude\":{\".claude-plugin/plugin.json\":{\"kind\":\"f\",\"digest\":\"0818c4642defea346713f56dfea4819acaec428e7a543d1347902a30d84da0c2\",\"size\":139,\"mtime\":1797636445607576102},\".mcp.json\":{\"kind\":\"f\",\"digest\":\"4cc14d61dd13cce00ec2cf357dbe74607fd444681c70fe23ff9c54576e89943e\",\"size\":329,\"mtime\":1797636445697702806},\"agents/shared.md\":{\"kind\":\"f\",\"digest\":\"9bb41b979d1b8182228d618181508c66384963c892bd0ffb74270601b180146b\",\"size\":83,\"mtime\":1797636445687686380},\"agents/team/shared.md\":{\"kind\":\"f\",\"digest\":\"dc7abac29d137b9fe10db29fac3d6bd8ed262746145fe81ba2c506bb6968ae5b\",\"size\":69,\"mtime\":1797636445680963887},\"hooks/hooks.json\":{\"kind\":\"f\",\"digest\":\"a25a5879798499154350528af56d2dff5c409216b77d6dd674827b63c72dac36\",\"size\":562,\"mtime\":1797636445787992973},\"mcp-code-servers.json\":{\"kind\":\"f\",\"digest\":\"c03ffc6290a8e0c9d86fd449cd88f62979c1ce366709176a837f0d91056edf05\",\"size\":1422,\"mtime\":1797636445780429704},\"rules/always.mdc\":{\"kind\":\"f\",\"digest\":\"72ccf2a67be405810059682b03d7c516391fecce884c770e89a58892cee2baab\",\"size\":64,\"mtime\":1797636445671024714},\"rules/scoped.mdc\":{\"kind\":\"f\",\"digest\":\"1e75ebb72f1a7c7930940e71ad527581becddc68714c8e58a548b79f0c000fde\",\"size\":114,\"mtime\":1797636445673276740},\"rules/shared.mdc\":{\"kind\":\"f\",\"digest\":\"50670681f5950419e242a73b4c0c4ef0bb7b0b964cb2b33ab95b35447c5a1b35\",\"size\":60,\"mtime\":1797636445683273290},\"skills/always/SKILL.md\":{\"kind\":\"f\",\"digest\":\"592a4f6aa52fce4505647af0b5256935f41913d03841468fa1934b2cda14b2c2\",\"size\":112,\"mtime\":1797636445676905432},\"skills/authored/SKILL.md\":{\"kind\":\"f\",\"digest\":\"5ec082fba5e842681a98123e911ffb65b3b2cf6cbca2638cbf2d07d8204635cc\",\"size\":70,\"mtime\":1797636440905386169,\"project\":true},\"skills/fixture-plugin/SKILL.md\":{\"kind\":\"f\",\"digest\":\"402a10e1b07e6767fa65de8a2297cfa9d2b1b402a9db0f1048d14a7ced89b069\",\"size\":75,\"mtime\":1797636445690364877},\"skills/fixture/SKILL.md\":{\"kind\":\"f\",\"digest\":\"ebc04bb871468e802bf25b714819583fb10a58e50d10f53abef42264963b77c1\",\"size\":64,\"mtime\":1797636445692121139},\"skills/optional/SKILL.md\":{\"kind\":\"f\",\"digest\":\"9d46803cc5a9a578808351757ba9602aa18a1b77d2334213e7570c7700f6b65d\",\"size\":73,\"mtime\":1797636445675422429},\"skills/scoped/SKILL.md\":{\"kind\":\"f\",\"digest\":\"8d03e36b1403fba2182d128a533bf845f750a742a224585d7e8a182573dd1ad1\",\"size\":150,\"mtime\":1797636445678407352},\"skills/shared/SKILL.md\":{\"kind\":\"f\",\"digest\":\"a01c29db157685eb6e071285e01aae05c2bfb2c62ac87fe117d29c59655bf765\",\"size\":74,\"mtime\":1797636445689001837}},\"codex\":{\"AGENTS.md\":{\"kind\":\"f\",\"digest\":\"6addbbbc5e1ec989eb77dc5ce6827db398dfacc34c51507af9425226b6b8534f\",\"size\":309,\"mtime\":1797636445788123435},\"agents/shared.toml\":{\"kind\":\"f\",\"digest\":\"da261e336e92336f93e789e63a3097495602d4fec986f92176b862f17eb26143\",\"size\":109,\"mtime\":1797636445688188479},\"skills/always/SKILL.md\":{\"kind\":\"f\",\"digest\":\"592a4f6aa52fce4505647af0b5256935f41913d03841468fa1934b2cda14b2c2\",\"size\":112,\"mtime\":1797636445677388613},\"skills/fixture-plugin/SKILL.md\":{\"kind\":\"f\",\"digest\":\"402a10e1b07e6767fa65de8a2297cfa9d2b1b402a9db0f1048d14a7ced89b069\",\"size\":75,\"mtime\":1797636445690720597},\"skills/fixture/SKILL.md\":{\"kind\":\"f\",\"digest\":\"ebc04bb871468e802bf25b714819583fb10a58e50d10f53abef42264963b77c1\",\"size\":64,\"mtime\":1797636445692625320},\"skills/optional/SKILL.md\":{\"kind\":\"f\",\"digest\":\"9d46803cc5a9a578808351757ba9602aa18a1b77d2334213e7570c7700f6b65d\",\"size\":73,\"mtime\":1797636445675822233},\"skills/scoped/SKILL.md\":{\"kind\":\"f\",\"digest\":\"8d03e36b1403fba2182d128a533bf845f750a742a224585d7e8a182573dd1ad1\",\"size\":150,\"mtime\":1797636445678739737},\"skills/shared-rule/SKILL.md\":{\"kind\":\"f\",\"digest\":\"0cb814f05afca5aed714487e81f12e43f5fd0b325d89f652a2e5bb62c62ba873\",\"size\":79,\"mtime\":1797636445689369639},\"skills/shared/SKILL.md\":{\"kind\":\"f\",\"digest\":\"9bb41b979d1b8182228d618181508c66384963c892bd0ffb74270601b180146b\",\"size\":83,\"mtime\":1797636445688021515}},\"cursor\":{\"agents/shared.md\":{\"kind\":\"f\",\"digest\":\"9bb41b979d1b8182228d618181508c66384963c892bd0ffb74270601b180146b\",\"size\":83,\"mtime\":1797636445687832426},\"agents/team/shared.md\":{\"kind\":\"f\",\"digest\":\"dc7abac29d137b9fe10db29fac3d6bd8ed262746145fe81ba2c506bb6968ae5b\",\"size\":69,\"mtime\":1797636445680963887},\"mcp.json\":{\"kind\":\"f\",\"digest\":\"4cc14d61dd13cce00ec2cf357dbe74607fd444681c70fe23ff9c54576e89943e\",\"size\":329,\"mtime\":1797636445706466319},\"rules/always.mdc\":{\"kind\":\"f\",\"digest\":\"0f6777449500dd236ee36c509e7937ea39175871dfc051df8eb97dda9edabfd8\",\"size\":65,\"mtime\":1797636445677188649},\"rules/optional.mdc\":{\"kind\":\"f\",\"digest\":\"28fd33cc4a25f153dcdf4cfa6e9aabf6c570cd86df0c93abb7bcca2e407b9544\",\"size\":58,\"mtime\":1797636445675554850},\"rules/scoped.mdc\":{\"kind\":\"f\",\"digest\":\"8e53ee079c457f532737c7db3f084645b12916352a4af5e47e731c72abd86f72\",\"size\":91,\"mtime\":1797636445678566107},\"rules/shared.mdc\":{\"kind\":\"f\",\"digest\":\"42f64ec978f8cf6370796ca3880675260d9bab7f8c71f5d5e7373de13c0dfa66\",\"size\":61,\"mtime\":1797636445689171550},\"skills/fixture-plugin/SKILL.md\":{\"kind\":\"f\",\"digest\":\"402a10e1b07e6767fa65de8a2297cfa9d2b1b402a9db0f1048d14a7ced89b069\",\"size\":75,\"mtime\":1797636445690543591},\"skills/fixture/SKILL.md\":{\"kind\":\"f\",\"digest\":\"ebc04bb871468e802bf25b714819583fb10a58e50d10f53abef42264963b77c1\",\"size\":64,\"mtime\":1797636445692449107}},\"grok\":{\"agents/shared.md\":{\"kind\":\"f\",\"digest\":\"9bb41b979d1b8182228d618181508c66384963c892bd0ffb74270601b180146b\",\"size\":83,\"mtime\":1797636445688541114},\"agents/team/shared.md\":{\"kind\":\"f\",\"digest\":\"dc7abac29d137b9fe10db29fac3d6bd8ed262746145fe81ba2c506bb6968ae5b\",\"size\":69,\"mtime\":1797636445680963887},\"rules/always.mdc\":{\"kind\":\"f\",\"digest\":\"72ccf2a67be405810059682b03d7c516391fecce884c770e89a58892cee2baab\",\"size\":64,\"mtime\":1797636445671024714},\"rules/scoped.mdc\":{\"kind\":\"f\",\"digest\":\"1e75ebb72f1a7c7930940e71ad527581becddc68714c8e58a548b79f0c000fde\",\"size\":114,\"mtime\":1797636445673276740},\"rules/shared.mdc\":{\"kind\":\"f\",\"digest\":\"50670681f5950419e242a73b4c0c4ef0bb7b0b964cb2b33ab95b35447c5a1b35\",\"size\":60,\"mtime\":1797636445683273290},\"skills/always/SKILL.md\":{\"kind\":\"f\",\"digest\":\"592a4f6aa52fce4505647af0b5256935f41913d03841468fa1934b2cda14b2c2\",\"size\":112,\"mtime\":1797636445677913129},\"skills/fixture-plugin/SKILL.md\":{\"kind\":\"f\",\"digest\":\"402a10e1b07e6767fa65de8a2297cfa9d2b1b402a9db0f1048d14a7ced89b069\",\"size\":75,\"mtime\":1797636445691079107},\"skills/fixture/SKILL.md\":{\"kind\":\"f\",\"digest\":\"ebc04bb871468e802bf25b714819583fb10a58e50d10f53abef42264963b77c1\",\"size\":64,\"mtime\":1797636445693039958},\"skills/optional/SKILL.md\":{\"kind\":\"f\",\"digest\":\"9d46803cc5a9a578808351757ba9602aa18a1b77d2334213e7570c7700f6b65d\",\"size\":73,\"mtime\":1797636445676386917},\"skills/scoped/SKILL.md\":{\"kind\":\"f\",\"digest\":\"8d03e36b1403fba2182d128a533bf845f750a742a224585d7e8a182573dd1ad1\",\"size\":150,\"mtime\":1797636445679155083},\"skills/shared/SKILL.md\":{\"kind\":\"f\",\"digest\":\"a01c29db157685eb6e071285e01aae05c2bfb2c62ac87fe117d29c59655bf765\",\"size\":74,\"mtime\":1797636445689770860}},\"omp\":{\".claude-plugin/plugin.json\":{\"kind\":\"f\",\"digest\":\"d059984d2687b8a0b752be747830709affbb4486aac775dc90315adeec3de10a\",\"size\":27,\"mtime\":1797636445661613057},\".mcp.json\":{\"kind\":\"f\",\"digest\":\"7952ab81325400a49d38700bc11bd11c0f6165b8d4e201c1caa9f3d133510721\",\"size\":354,\"mtime\":1797636445773608625},\".omp-plugin/plugin.json\":{\"kind\":\"f\",\"digest\":\"d059984d2687b8a0b752be747830709affbb4486aac775dc90315adeec3de10a\",\"size\":27,\"mtime\":1797636445661764186},\"agents/shared.md\":{\"kind\":\"f\",\"digest\":\"9bb41b979d1b8182228d618181508c66384963c892bd0ffb74270601b180146b\",\"size\":83,\"mtime\":1797636445688804164},\"agents/team/shared.md\":{\"kind\":\"f\",\"digest\":\"dc7abac29d137b9fe10db29fac3d6bd8ed262746145fe81ba2c506bb6968ae5b\",\"size\":69,\"mtime\":1797636445680963887},\"rules/agentpack-guidance.md\":{\"kind\":\"f\",\"digest\":\"f7ada41b2a161a964a3e476924735114dec761de2a3bcba9450cac89870b8077\",\"size\":746,\"mtime\":1797636445816645624},\"rules/always.mdc\":{\"kind\":\"f\",\"digest\":\"0f6777449500dd236ee36c509e7937ea39175871dfc051df8eb97dda9edabfd8\",\"size\":65,\"mtime\":1797636445678217763},\"rules/optional.mdc\":{\"kind\":\"f\",\"digest\":\"28fd33cc4a25f153dcdf4cfa6e9aabf6c570cd86df0c93abb7bcca2e407b9544\",\"size\":58,\"mtime\":1797636445676705884},\"rules/scoped.mdc\":{\"kind\":\"f\",\"digest\":\"8e53ee079c457f532737c7db3f084645b12916352a4af5e47e731c72abd86f72\",\"size\":91,\"mtime\":1797636445679457175},\"rules/shared.mdc\":{\"kind\":\"f\",\"digest\":\"42f64ec978f8cf6370796ca3880675260d9bab7f8c71f5d5e7373de13c0dfa66\",\"size\":61,\"mtime\":1797636445690209123},\"skills/fixture-plugin/SKILL.md\":{\"kind\":\"f\",\"digest\":\"402a10e1b07e6767fa65de8a2297cfa9d2b1b402a9db0f1048d14a7ced89b069\",\"size\":75,\"mtime\":1797636445691585414},\"skills/fixture/SKILL.md\":{\"kind\":\"f\",\"digest\":\"ebc04bb871468e802bf25b714819583fb10a58e50d10f53abef42264963b77c1\",\"size\":64,\"mtime\":1797636445693517097}},\"opencode\":{\"AGENTS.md\":{\"kind\":\"f\",\"digest\":\"6addbbbc5e1ec989eb77dc5ce6827db398dfacc34c51507af9425226b6b8534f\",\"size\":309,\"mtime\":1797636445794965515},\"agentpack-no-attribution.md\":{\"kind\":\"f\",\"digest\":\"96b029dd56fd5032347123ca3aaf5b95905a3ebd1c55b9de3aff658d99cc403a\",\"size\":422,\"mtime\":1797636445653155595},\"agents/team/shared.md\":{\"kind\":\"f\",\"digest\":\"9bb41b979d1b8182228d618181508c66384963c892bd0ffb74270601b180146b\",\"size\":83,\"mtime\":1797636445688428861},\"opencode.json\":{\"kind\":\"f\",\"digest\":\"2e3bccf71668b6913a3532366f61fdb0a9c4c437312cd4803d1224c5c26c3f81\",\"size\":483,\"mtime\":1797636445752761874},\"skills/always/SKILL.md\":{\"kind\":\"f\",\"digest\":\"592a4f6aa52fce4505647af0b5256935f41913d03841468fa1934b2cda14b2c2\",\"size\":112,\"mtime\":1797636445677712165},\"skills/fixture-plugin/SKILL.md\":{\"kind\":\"f\",\"digest\":\"402a10e1b07e6767fa65de8a2297cfa9d2b1b402a9db0f1048d14a7ced89b069\",\"size\":75,\"mtime\":1797636445690907894},\"skills/fixture/SKILL.md\":{\"kind\":\"f\",\"digest\":\"ebc04bb871468e802bf25b714819583fb10a58e50d10f53abef42264963b77c1\",\"size\":64,\"mtime\":1797636445692822701},\"skills/optional/SKILL.md\":{\"kind\":\"f\",\"digest\":\"9d46803cc5a9a578808351757ba9602aa18a1b77d2334213e7570c7700f6b65d\",\"size\":73,\"mtime\":1797636445676113950},\"skills/scoped/SKILL.md\":{\"kind\":\"f\",\"digest\":\"8d03e36b1403fba2182d128a533bf845f750a742a224585d7e8a182573dd1ad1\",\"size\":150,\"mtime\":1797636445678938493},\"skills/shared/SKILL.md\":{\"kind\":\"f\",\"digest\":\"a01c29db157685eb6e071285e01aae05c2bfb2c62ac87fe117d29c59655bf765\",\"size\":74,\"mtime\":1797636445689560520}}}"
   },
   {
     "path": "full-staging/.agentpack/eject/stage/agy/agentpack-bundle/agents/agentpack-code-mode.md",
     "mode": 420,
     "body": "---\nname: agentpack-code-mode\ndescription: Acts only through agentpack's execute scripts.\ntools: [read_file, search_web, ask_question, update_steps, manage_task]\nmcpServers: [{name: agentpack}]\nmainAgent: true\nsubagent: false\nhidden: true\n---\n"
+  },
+  {
+    "path": "full-staging/.agentpack/eject/stage/agy/agentpack-bundle/agents/shared.md",
+    "mode": 420,
+    "body": "---\nname: shared\ndescription: Check shared resources\n---\n\nReview shared resources.\n"
+  },
+  {
+    "path": "full-staging/.agentpack/eject/stage/agy/agentpack-bundle/agents/team/shared.md",
+    "mode": 420,
+    "body": "---\ndescription: Check shared resources\n---\nReview shared resources.\n"
   },
   {
     "path": "full-staging/.agentpack/eject/stage/agy/agentpack-bundle/mcp_config.json",
@@ -90,6 +115,16 @@
     "body": "---\nname: scoped-code\ndescription: Scope by path\nglobs:\n  - '**/*.go'\n  - 'scripts/*.sh'\n---\nRun the path checks.\n"
   },
   {
+    "path": "full-staging/.agentpack/eject/stage/agy/agentpack-bundle/rules/shared.md",
+    "mode": 420,
+    "body": "---\ndescription: Share resources\ntrigger: model_decision\n---\n\nApply shared guidance.\n"
+  },
+  {
+    "path": "full-staging/.agentpack/eject/stage/agy/agentpack-bundle/rules/shared.mdc",
+    "mode": 420,
+    "body": "---\ndescription: Share resources\n---\nApply shared guidance.\n"
+  },
+  {
     "path": "full-staging/.agentpack/eject/stage/agy/agentpack-bundle/skills/fixture/SKILL.md",
     "mode": 420,
     "body": "---\nname: Fixture\ndescription: Tests explicit staging\n---\n\nBody\n"
@@ -115,6 +150,16 @@
     "body": "# agentpack bundle\n\nThis directory is generated by **agentpack** from `pack.lock` under `$STAGING/cursor` when you run `sync`.\nIt mirrors the [Cursor plugin layout](https://cursor.com/docs/reference/plugins) (`plugin_spec.md` in the agentpack repo).\n\nDo not commit this tree — it is a local staging copy; `agentpack agent` points **`CURSOR_CONFIG_DIR`** at **`$STAGING/cursor`** and defaults **`--workspace`** to the canonical project root.\n"
   },
   {
+    "path": "full-staging/.agentpack/eject/stage/cursor/agentpack-bundle/agents/shared.md",
+    "mode": 420,
+    "body": "---\nname: shared\ndescription: Check shared resources\n---\n\nReview shared resources.\n"
+  },
+  {
+    "path": "full-staging/.agentpack/eject/stage/cursor/agentpack-bundle/agents/team/shared.md",
+    "mode": 420,
+    "body": "---\ndescription: Check shared resources\n---\nReview shared resources.\n"
+  },
+  {
     "path": "full-staging/.agentpack/eject/stage/cursor/agentpack-bundle/mcp.json",
     "mode": 420,
     "body": "{\n  \"mcpServers\": {\n    \"fixture\": {\n      \"args\": [\n        \"\\u003cvalue\\u003e\"\n      ],\n      \"command\": \"tool\",\n      \"env\": {\n        \"EXAMPLE\": \"\\u003cfixture\\u003e\"\n      }\n    },\n    \"pinned\": {\n      \"args\": [\n        \"--yes\",\n        \"@fixture/server@1.2.3\",\n        \"--stdio\"\n      ],\n      \"command\": \"npx\"\n    }\n  }\n}"
@@ -135,6 +180,11 @@
     "body": "---\ndescription: Scope by path\nglobs:\n- \"**/*.go\"\n- scripts/*.sh\n---\n\nRun the path checks.\n"
   },
   {
+    "path": "full-staging/.agentpack/eject/stage/cursor/agentpack-bundle/rules/shared.mdc",
+    "mode": 420,
+    "body": "---\ndescription: Share resources\n---\n\nApply shared guidance.\n"
+  },
+  {
     "path": "full-staging/.agentpack/eject/stage/cursor/agentpack-bundle/skills/fixture/SKILL.md",
     "mode": 420,
     "body": "---\nname: Fixture\ndescription: Tests explicit staging\n---\n\nBody\n"
@@ -145,9 +195,19 @@
     "body": "---\nname: Fixture plugin\ndescription: Tests plugin skills\n---\n\nPlugin body\n"
   },
   {
+    "path": "full-staging/.agentpack/eject/stage/cursor-home/.cursor/agents/shared.md",
+    "mode": 420,
+    "body": "---\nname: shared\ndescription: Check shared resources\n---\n\nReview shared resources.\n"
+  },
+  {
+    "path": "full-staging/.agentpack/eject/stage/cursor-home/.cursor/agents/team/shared.md",
+    "mode": 420,
+    "body": "---\ndescription: Check shared resources\n---\nReview shared resources.\n"
+  },
+  {
     "path": "full-staging/.agentpack/eject/stage/cursor-home/.cursor/hooks.json",
     "mode": 420,
-    "body": "{\n  \"hooks\": {\n    \"preToolUse\": [\n      {\n        \"command\": \"/private/tmp/agentpack-integration-2387816771/agentpack hook-exec code-mode --target cursor\",\n        \"matcher\": \"^(Write|Delete|Shell|WriteShellStdin|ComputerUse|MCP:(?!(execute|wait_cell|tool_search)$).*)$\",\n        \"type\": \"command\"\n      }\n    ]\n  },\n  \"version\": 1\n}"
+    "body": "{\n  \"hooks\": {\n    \"preToolUse\": [\n      {\n        \"command\": \"/private/var/folders/8q/7xmv0zpd5359pbvz2xj72zv00000gn/T/agentpack-integration-3760881915/agentpack hook-exec code-mode --target cursor\",\n        \"matcher\": \"^(Write|Delete|Shell|WriteShellStdin|ComputerUse|MCP:(?!(execute|wait_cell|tool_search)$).*)$\",\n        \"type\": \"command\"\n      }\n    ]\n  },\n  \"version\": 1\n}"
   },
   {
     "path": "full-staging/.agentpack/eject/stage/cursor-home/.cursor/mcp.json",
@@ -170,6 +230,11 @@
     "body": "---\ndescription: Scope by path\nglobs:\n- \"**/*.go\"\n- scripts/*.sh\n---\n\nRun the path checks.\n"
   },
   {
+    "path": "full-staging/.agentpack/eject/stage/cursor-home/.cursor/rules/shared.mdc",
+    "mode": 420,
+    "body": "---\ndescription: Share resources\n---\n\nApply shared guidance.\n"
+  },
+  {
     "path": "full-staging/.agentpack/eject/stage/cursor-home/.cursor/skills/fixture/SKILL.md",
     "mode": 420,
     "body": "---\nname: Fixture\ndescription: Tests explicit staging\n---\n\nBody\n"
@@ -178,6 +243,16 @@
     "path": "full-staging/.agentpack/eject/stage/cursor-home/.cursor/skills/fixture-plugin/SKILL.md",
     "mode": 420,
     "body": "---\nname: Fixture plugin\ndescription: Tests plugin skills\n---\n\nPlugin body\n"
+  },
+  {
+    "path": "full-staging/.agentpack/eject/stage/grok/agentpack-bundle/agents/shared.md",
+    "mode": 420,
+    "body": "---\nname: shared\ndescription: Check shared resources\n---\n\nReview shared resources.\n"
+  },
+  {
+    "path": "full-staging/.agentpack/eject/stage/grok/agentpack-bundle/agents/team/shared.md",
+    "mode": 420,
+    "body": "---\ndescription: Check shared resources\n---\nReview shared resources.\n"
   },
   {
     "path": "full-staging/.agentpack/eject/stage/grok/agentpack-bundle/plugin.json",
@@ -193,6 +268,11 @@
     "path": "full-staging/.agentpack/eject/stage/grok/agentpack-bundle/rules/scoped.mdc",
     "mode": 420,
     "body": "---\nname: scoped-code\ndescription: Scope by path\nglobs:\n  - '**/*.go'\n  - 'scripts/*.sh'\n---\nRun the path checks.\n"
+  },
+  {
+    "path": "full-staging/.agentpack/eject/stage/grok/agentpack-bundle/rules/shared.mdc",
+    "mode": 420,
+    "body": "---\ndescription: Share resources\n---\nApply shared guidance.\n"
   },
   {
     "path": "full-staging/.agentpack/eject/stage/grok/agentpack-bundle/skills/always/SKILL.md",
@@ -220,6 +300,11 @@
     "body": "---\nname: scoped-code\ndescription: Scope by path\n---\n\n## Original rule scope\n- Original Cursor globs: `**/*.go`, `scripts/*.sh`\n\nRun the path checks.\n"
   },
   {
+    "path": "full-staging/.agentpack/eject/stage/grok/agentpack-bundle/skills/shared/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: shared\ndescription: Share resources\n---\n\nApply shared guidance.\n"
+  },
+  {
     "path": "full-staging/.agentpack/eject/stage/omp/.claude-plugin/plugin.json",
     "mode": 420,
     "body": "{\"name\":\"agentpack-bundle\"}"
@@ -233,6 +318,16 @@
     "path": "full-staging/.agentpack/eject/stage/omp/.omp-plugin/plugin.json",
     "mode": 420,
     "body": "{\"name\":\"agentpack-bundle\"}"
+  },
+  {
+    "path": "full-staging/.agentpack/eject/stage/omp/agents/shared.md",
+    "mode": 420,
+    "body": "---\nname: shared\ndescription: Check shared resources\n---\n\nReview shared resources.\n"
+  },
+  {
+    "path": "full-staging/.agentpack/eject/stage/omp/agents/team/shared.md",
+    "mode": 420,
+    "body": "---\ndescription: Check shared resources\n---\nReview shared resources.\n"
   },
   {
     "path": "full-staging/.agentpack/eject/stage/omp/rules/agentpack-guidance.md",
@@ -255,6 +350,11 @@
     "body": "---\ndescription: Scope by path\nglobs:\n- \"**/*.go\"\n- scripts/*.sh\n---\n\nRun the path checks.\n"
   },
   {
+    "path": "full-staging/.agentpack/eject/stage/omp/rules/shared.mdc",
+    "mode": 420,
+    "body": "---\ndescription: Share resources\n---\n\nApply shared guidance.\n"
+  },
+  {
     "path": "full-staging/.agentpack/eject/stage/omp/skills/fixture/SKILL.md",
     "mode": 420,
     "body": "---\nname: Fixture\ndescription: Tests explicit staging\n---\n\nBody\n"
@@ -273,6 +373,11 @@
     "path": "full-staging/.agentpack/eject/stage/opencode/agentpack-no-attribution.md",
     "mode": 420,
     "body": "# Attribution policy\n\nDo not add any AI-attribution lines to git commits, pull requests, or other artifacts you author.\nSpecifically, do not include:\n\n- `Co-Authored-By: \u003cmodel\u003e \u003cnoreply@...\u003e` trailers.\n- `Generated with [agent name]` footers, banners, or similar credit lines.\n- Tool/agent name signatures in commit messages or PR descriptions.\n\nWrite commit messages and PR descriptions as if a human author wrote them.\n"
+  },
+  {
+    "path": "full-staging/.agentpack/eject/stage/opencode/agents/team/shared.md",
+    "mode": 420,
+    "body": "---\nname: shared\ndescription: Check shared resources\n---\n\nReview shared resources.\n"
   },
   {
     "path": "full-staging/.agentpack/eject/stage/opencode/opencode.json",
@@ -305,6 +410,11 @@
     "body": "---\nname: scoped-code\ndescription: Scope by path\n---\n\n## Original rule scope\n- Original Cursor globs: `**/*.go`, `scripts/*.sh`\n\nRun the path checks.\n"
   },
   {
+    "path": "full-staging/.agentpack/eject/stage/opencode/skills/shared/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: shared\ndescription: Share resources\n---\n\nApply shared guidance.\n"
+  },
+  {
     "path": "full-staging/.agentpack/eject/stage/plugins/agentpack-bundle/.claude-plugin/plugin.json",
     "mode": 420,
     "body": "{\"name\":\"agentpack-bundle\",\"version\":\"1.0.0\",\"description\":\"Merged pack.lock plugins/skills; optional user settings.json and .claude.json\"}"
@@ -325,9 +435,19 @@
     "body": "{\n  \"attribution\": {\n    \"commit\": \"\",\n    \"pr\": \"\"\n  },\n  \"enabledMcpjsonServers\": [\n    \"fixture\",\n    \"pinned\"\n  ],\n  \"includeCoAuthoredBy\": false\n}"
   },
   {
+    "path": "full-staging/.agentpack/eject/stage/plugins/agentpack-bundle/agents/shared.md",
+    "mode": 420,
+    "body": "---\nname: shared\ndescription: Check shared resources\n---\n\nReview shared resources.\n"
+  },
+  {
+    "path": "full-staging/.agentpack/eject/stage/plugins/agentpack-bundle/agents/team/shared.md",
+    "mode": 420,
+    "body": "---\ndescription: Check shared resources\n---\nReview shared resources.\n"
+  },
+  {
     "path": "full-staging/.agentpack/eject/stage/plugins/agentpack-bundle/hooks/hooks.json",
     "mode": 420,
-    "body": "{\n  \"hooks\": {\n    \"SessionStart\": [\n      {\n        \"hooks\": [\n          {\n            \"command\": \"/private/tmp/agentpack-integration-2387816771/agentpack hook-exec inject-guidance --target claude --event SessionStart --file $ROOT/full-staging/.agentpack/eject/stage/plugins/agentpack-bundle/_agentpack/guidance.md\",\n            \"type\": \"command\"\n          }\n        ]\n      }\n    ]\n  }\n}"
+    "body": "{\n  \"hooks\": {\n    \"SessionStart\": [\n      {\n        \"hooks\": [\n          {\n            \"command\": \"/private/var/folders/8q/7xmv0zpd5359pbvz2xj72zv00000gn/T/agentpack-integration-3760881915/agentpack hook-exec inject-guidance --target claude --event SessionStart --file $ROOT/full-staging/.agentpack/eject/stage/plugins/agentpack-bundle/_agentpack/guidance.md\",\n            \"type\": \"command\"\n          }\n        ]\n      }\n    ]\n  }\n}"
   },
   {
     "path": "full-staging/.agentpack/eject/stage/plugins/agentpack-bundle/mcp-code-servers.json",
@@ -343,6 +463,11 @@
     "path": "full-staging/.agentpack/eject/stage/plugins/agentpack-bundle/rules/scoped.mdc",
     "mode": 420,
     "body": "---\nname: scoped-code\ndescription: Scope by path\nglobs:\n  - '**/*.go'\n  - 'scripts/*.sh'\n---\nRun the path checks.\n"
+  },
+  {
+    "path": "full-staging/.agentpack/eject/stage/plugins/agentpack-bundle/rules/shared.mdc",
+    "mode": 420,
+    "body": "---\ndescription: Share resources\n---\nApply shared guidance.\n"
   },
   {
     "path": "full-staging/.agentpack/eject/stage/plugins/agentpack-bundle/skills/always/SKILL.md",
@@ -375,9 +500,24 @@
     "body": "---\nname: scoped-code\ndescription: Scope by path\n---\n\n## Original rule scope\n- Original Cursor globs: `**/*.go`, `scripts/*.sh`\n\nRun the path checks.\n"
   },
   {
+    "path": "full-staging/.agentpack/eject/stage/plugins/agentpack-bundle/skills/shared/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: shared\ndescription: Share resources\n---\n\nApply shared guidance.\n"
+  },
+  {
     "path": "full-staging/.agents/plugins/agentpack-bundle/agents/agentpack-code-mode.md",
     "mode": 420,
     "body": "---\nname: agentpack-code-mode\ndescription: Acts only through agentpack's execute scripts.\ntools: [read_file, search_web, ask_question, update_steps, manage_task]\nmcpServers: [{name: agentpack}]\nmainAgent: true\nsubagent: false\nhidden: true\n---\n"
+  },
+  {
+    "path": "full-staging/.agents/plugins/agentpack-bundle/agents/shared.md",
+    "mode": 420,
+    "body": "---\nname: shared\ndescription: Check shared resources\n---\n\nReview shared resources.\n"
+  },
+  {
+    "path": "full-staging/.agents/plugins/agentpack-bundle/agents/team/shared.md",
+    "mode": 420,
+    "body": "---\ndescription: Check shared resources\n---\nReview shared resources.\n"
   },
   {
     "path": "full-staging/.agents/plugins/agentpack-bundle/mcp_config.json",
@@ -420,6 +560,16 @@
     "body": "---\nname: scoped-code\ndescription: Scope by path\nglobs:\n  - '**/*.go'\n  - 'scripts/*.sh'\n---\nRun the path checks.\n"
   },
   {
+    "path": "full-staging/.agents/plugins/agentpack-bundle/rules/shared.md",
+    "mode": 420,
+    "body": "---\ndescription: Share resources\ntrigger: model_decision\n---\n\nApply shared guidance.\n"
+  },
+  {
+    "path": "full-staging/.agents/plugins/agentpack-bundle/rules/shared.mdc",
+    "mode": 420,
+    "body": "---\ndescription: Share resources\n---\nApply shared guidance.\n"
+  },
+  {
     "path": "full-staging/.agents/plugins/agentpack-bundle/skills/fixture/SKILL.md",
     "mode": 420,
     "body": "---\nname: Fixture\ndescription: Tests explicit staging\n---\n\nBody\n"
@@ -458,6 +608,26 @@
     "path": "full-staging/.agents/skills/scoped/SKILL.md",
     "mode": 420,
     "body": "---\nname: scoped-code\ndescription: Scope by path\n---\n\n## Original rule scope\n- Original Cursor globs: `**/*.go`, `scripts/*.sh`\n\nRun the path checks.\n"
+  },
+  {
+    "path": "full-staging/.agents/skills/shared/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: shared\ndescription: Check shared resources\n---\n\nReview shared resources.\n"
+  },
+  {
+    "path": "full-staging/.agents/skills/shared-rule/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: shared-rule\ndescription: Share resources\n---\n\nApply shared guidance.\n"
+  },
+  {
+    "path": "full-staging/.claude/agents/shared.md",
+    "mode": 420,
+    "body": "---\nname: shared\ndescription: Check shared resources\n---\n\nReview shared resources.\n"
+  },
+  {
+    "path": "full-staging/.claude/agents/team/shared.md",
+    "mode": 420,
+    "body": "---\ndescription: Check shared resources\n---\nReview shared resources.\n"
   },
   {
     "path": "full-staging/.claude/rules/always.md",
@@ -505,14 +675,34 @@
     "body": "---\nname: scoped-code\ndescription: Scope by path\n---\n\n## Original rule scope\n- Original Cursor globs: `**/*.go`, `scripts/*.sh`\n\nRun the path checks.\n"
   },
   {
+    "path": "full-staging/.claude/skills/shared/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: shared\ndescription: Share resources\n---\n\nApply shared guidance.\n"
+  },
+  {
+    "path": "full-staging/.codex/agents/shared.toml",
+    "mode": 420,
+    "body": "description = 'Check shared resources'\ndeveloper_instructions = \"Review shared resources.\\n\"\nname = 'shared'\n"
+  },
+  {
     "path": "full-staging/.codex/config.toml",
     "mode": 420,
     "body": "[mcp_servers]\n[mcp_servers.fixture]\nargs = ['\u003cvalue\u003e']\ncommand = 'tool'\ncwd = '/fixture'\n\n[mcp_servers.fixture.env]\nEXAMPLE = '\u003cfixture\u003e'\n\n[mcp_servers.pinned]\nargs = ['--yes', '@fixture/server@1.2.3', '--stdio']\ncommand = 'npx'\n"
   },
   {
+    "path": "full-staging/.cursor/agents/shared.md",
+    "mode": 420,
+    "body": "---\nname: shared\ndescription: Check shared resources\n---\n\nReview shared resources.\n"
+  },
+  {
+    "path": "full-staging/.cursor/agents/team/shared.md",
+    "mode": 420,
+    "body": "---\ndescription: Check shared resources\n---\nReview shared resources.\n"
+  },
+  {
     "path": "full-staging/.cursor/hooks.json",
     "mode": 420,
-    "body": "{\n  \"version\": 1,\n  \"hooks\": {\n    \"preToolUse\": [\n      {\n        \"command\": \"/private/tmp/agentpack-integration-2387816771/agentpack hook-exec code-mode --target cursor\",\n        \"matcher\": \"^(Write|Delete|Shell|WriteShellStdin|ComputerUse|MCP:(?!(execute|wait_cell|tool_search)$).*)$\",\n        \"type\": \"command\"\n      }\n    ]\n  }\n}\n\n\n\n"
+    "body": "{\n  \"version\": 1,\n  \"hooks\": {\n    \"preToolUse\": [\n      {\n        \"command\": \"/private/var/folders/8q/7xmv0zpd5359pbvz2xj72zv00000gn/T/agentpack-integration-3760881915/agentpack hook-exec code-mode --target cursor\",\n        \"matcher\": \"^(Write|Delete|Shell|WriteShellStdin|ComputerUse|MCP:(?!(execute|wait_cell|tool_search)$).*)$\",\n        \"type\": \"command\"\n      }\n    ]\n  }\n}\n\n\n\n"
   },
   {
     "path": "full-staging/.cursor/mcp.json",
@@ -533,6 +723,11 @@
     "path": "full-staging/.cursor/rules/scoped.mdc",
     "mode": 420,
     "body": "---\ndescription: Scope by path\nglobs:\n- \"**/*.go\"\n- scripts/*.sh\n---\n\nRun the path checks.\n"
+  },
+  {
+    "path": "full-staging/.cursor/rules/shared.mdc",
+    "mode": 420,
+    "body": "---\ndescription: Share resources\n---\n\nApply shared guidance.\n"
   },
   {
     "path": "full-staging/.cursor/skills/fixture/SKILL.md",
@@ -557,7 +752,7 @@
   {
     "path": "full-staging/agentpack.toml",
     "mode": 448,
-    "body": "name = \"staging\"\n[modes.review]\nbase = \"all\"\n[modes.include-skill]\nbase = 'none'\nenable = ['package:local/fixture']\n[modes.exclude-skill]\nbase = 'all'\ndisable = ['package:local/fixture']\n[modes.include-authored]\nbase = 'none'\nenable = ['.agents: ./skills//authored/SKILL.md']\n[modes.exclude-authored]\nbase = 'all'\ndisable = ['.agents:skills/authored/SKILL.md']\n\n[modes.mcp-review]\nbase = 'all'\nenable = ['mcp:ignored']\ndisable = ['mcp:ignored']\n[mcp.servers.fixture]\ncommand = 'tool'\nargs = ['\u003cvalue\u003e']\nenv = { EXAMPLE = '\u003cfixture\u003e' }\ncwd = '/fixture'\n[mcp.servers.pinned]\ncommand = 'npx'\nargs = ['--yes', '@fixture/server@latest', '--stdio']\n[mcp.servers.ignored]\ncommand = 'unselected-tool'\n"
+    "body": "name = \"staging\"\n[modes.review]\nbase = \"all\"\n[modes.legacy-content]\nbase = 'all'\n[modes.include-skill]\nbase = 'none'\nenable = ['package:local/fixture']\n[modes.exclude-skill]\nbase = 'all'\ndisable = ['package:local/fixture']\n[modes.package-path-enable]\nbase = 'none'\nenable = ['package-path:local/fixture:SKILL.md']\ndisable = ['package:local/fixture']\n[modes.package-path-tied]\nbase = 'all'\nenable = ['package-path:local/fixture:SKILL.md']\ndisable = ['package-path:local/fixture:SKILL.md']\n[modes.include-authored]\nbase = 'none'\nenable = ['.agents: ./skills//authored/SKILL.md']\n[modes.exclude-authored]\nbase = 'all'\ndisable = ['.agents:skills/authored/SKILL.md']\n[modes.missing-input]\nbase = 'none'\nenable = ['.agents:skills/missing/SKILL.md']\n\n[modes.mcp-review]\nbase = 'all'\nenable = ['mcp:ignored']\ndisable = ['mcp:ignored']\n[mcp.servers.fixture]\ncommand = 'tool'\nargs = ['\u003cvalue\u003e']\nenv = { EXAMPLE = '\u003cfixture\u003e' }\ncwd = '/fixture'\n[mcp.servers.pinned]\ncommand = 'npx'\nargs = ['--yes', '@fixture/server@latest', '--stdio']\n[mcp.servers.ignored]\ncommand = 'unselected-tool'\n"
   },
   {
     "path": "full-staging/opencode-stub",
@@ -567,6 +762,6 @@
   {
     "path": "full-staging/pack.lock",
     "mode": 420,
-    "body": "lockfile_version = 3\n\n[meta]\nname = 'full-staging'\nversion = '0.0.1'\n\n[[packages]]\nmodule = 'local/fixture'\nkind = 'skill'\nurl = 'file://$ROOT/source'\nowner = 'path'\nrepo = 'fixture'\ncommit = '590a7e7246b69b6043cdeec81c7fb11279b4691e'\ncache_key = '5bba90b054f15fcbc52e84811b046856c83a84153cbdd929fb12501a23c53611'\ncontent_hash = 'sha256-tree-v2:029ffe5891798ca9fe5baf44dc6eb52f0cea16e04e8cbf1182ab161a5172bd1b'\n\n[[packages]]\nmodule = 'local/plugin'\nkind = 'plugin'\nurl = 'file://$ROOT/plugin-source'\nowner = 'path'\nrepo = 'plugin'\ncommit = 'c08d0ec6fbc2ac68ecbcfa539d361e321ce43403'\ncache_key = '40ab293fb170823d4347e78f9d3754e87f919c0ca7a1f97990d9b9a53f4b0502'\ncontent_hash = 'sha256-tree-v2:dd2bd0a452a8bd87bee0fb1699628c7eab1a0535003413f027944f7dd76be68b'\n\n[[packages]]\nmodule = 'local/rules'\nkind = 'plugin'\nurl = 'file://$ROOT/rule-source'\nowner = 'path'\nrepo = 'rules'\ncommit = 'e19e07ae9df87250443be88587c3f5004f4e3193'\ncache_key = 'acc442549139471a9aaa229a30eac9c59d7ca81a6a41aca3125d3fd1bec94a22'\ncontent_hash = 'sha256-tree-v2:43773735a5649909b57e3576a0a7bbb35c73fef0d77e3d5027ebd92b8403d515'\n\n[[mcp_servers]]\nname = 'fixture'\nsource = 'manifest'\nlauncher = 'command'\nstatus = 'unpinnable'\ndefinition = 'sha256:9a1cc98717c6b00b1ae60295b9b24115f6bc33469667e19f2a95b962f11ce496'\ncommand = 'tool'\nreason = 'local command: agentpack does not manage what it runs'\n\n[[mcp_servers]]\nname = 'pinned'\nsource = 'manifest'\nlauncher = 'npm'\nstatus = 'pinned'\ndefinition = 'sha256:425ce749043f65e113f3e7fab2dfb08cc7a95149a395fbe9541a4f5f3f59ae92'\nrequested = '@fixture/server@latest'\npackage = '@fixture/server'\nversion = '1.2.3'\n"
+    "body": "lockfile_version = 3\n\n[meta]\nname = 'full-staging'\nversion = '0.0.1'\n\n[[packages]]\nmodule = 'local/fixture'\nkind = 'skill'\nurl = 'file://$ROOT/source'\nowner = 'path'\nrepo = 'fixture'\ncommit = '590a7e7246b69b6043cdeec81c7fb11279b4691e'\ncache_key = '5bba90b054f15fcbc52e84811b046856c83a84153cbdd929fb12501a23c53611'\ncontent_hash = 'sha256-tree-v2:029ffe5891798ca9fe5baf44dc6eb52f0cea16e04e8cbf1182ab161a5172bd1b'\n\n[[packages]]\nmodule = 'local/plugin'\nkind = 'plugin'\nurl = 'file://$ROOT/plugin-source'\nowner = 'path'\nrepo = 'plugin'\ncommit = '4de0b0b4f2b5de6b392efdc6ee70dcfaf2c8eec7'\ncache_key = 'bbfeebf5ca73da815f695eaa335f8c217591a4a09a2713ac995ca3290aa44abe'\ncontent_hash = 'sha256-tree-v2:c695bd2d27c162155d3d07d962309eed3a13b85b221d4dc66c192880b24ce513'\n\n[[packages]]\nmodule = 'local/rules'\nkind = 'plugin'\nurl = 'file://$ROOT/rule-source'\nowner = 'path'\nrepo = 'rules'\ncommit = 'e19e07ae9df87250443be88587c3f5004f4e3193'\ncache_key = 'acc442549139471a9aaa229a30eac9c59d7ca81a6a41aca3125d3fd1bec94a22'\ncontent_hash = 'sha256-tree-v2:43773735a5649909b57e3576a0a7bbb35c73fef0d77e3d5027ebd92b8403d515'\n\n[[mcp_servers]]\nname = 'fixture'\nsource = 'manifest'\nlauncher = 'command'\nstatus = 'unpinnable'\ndefinition = 'sha256:9a1cc98717c6b00b1ae60295b9b24115f6bc33469667e19f2a95b962f11ce496'\ncommand = 'tool'\nreason = 'local command: agentpack does not manage what it runs'\n\n[[mcp_servers]]\nname = 'pinned'\nsource = 'manifest'\nlauncher = 'npm'\nstatus = 'pinned'\ndefinition = 'sha256:425ce749043f65e113f3e7fab2dfb08cc7a95149a395fbe9541a4f5f3f59ae92'\nrequested = '@fixture/server@latest'\npackage = '@fixture/server'\nversion = '1.2.3'\n"
   }
 ]

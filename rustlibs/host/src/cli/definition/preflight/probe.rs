@@ -57,7 +57,7 @@ pub(super) fn observe(
     {
         return Err(operational("native executable identity is unavailable"));
     }
-    let (verified, plan_ready) = inspect(inv, roots, options)?;
+    let (verified, plan_ready) = inspect(roots, options)?;
     if !plan_ready
         || !same_inputs(report, &verified)
         || config
@@ -104,12 +104,12 @@ pub(super) fn observe(
     };
     match options.target {
         "claude" => claude::observe(&mut probe, &config, report),
-        "codex" => codex::observe(&mut probe, &config),
+        "codex" => codex::observe(&mut probe, &config, report),
         "opencode" => opencode::observe(&mut probe, &config, report),
         _ => unreachable!("unregistered native probe"),
     }
     .map_err(operational)?;
-    let (after, plan_ready) = inspect(inv, roots, options)?;
+    let (after, plan_ready) = inspect(roots, options)?;
     if !plan_ready
         || !same_inputs(report, &after)
         || after["findings"]
@@ -218,6 +218,26 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+fn packaged_names(plan: &Value) -> [Vec<String>; 3] {
+    let mut names = std::array::from_fn(|_| Vec::new());
+    for artifact in plan["artifacts"].as_array().into_iter().flatten() {
+        if matches!(artifact["module"].as_str(), Some("user" | "project")) {
+            continue;
+        }
+        let Some(name) = artifact["name"].as_str() else {
+            continue;
+        };
+        for (index, kind) in ["skill", "command", "agent"].into_iter().enumerate() {
+            if artifact["kind"] == kind
+                || artifact["kind"] == "skill" && artifact["properties"]["source_kind"] == kind
+            {
+                names[index].push(name.to_owned());
+            }
+        }
+    }
+    names
+}
+
 fn push(receipt: &mut Value, key: &str, value: Value) {
     receipt[key].as_array_mut().unwrap().push(value);
 }
@@ -275,6 +295,10 @@ impl Probe<'_> {
     fn finding(&mut self, code: &str, severity: &str, message: &str, evidence: &str, fix: &str) {
         let mut item = finding(code, severity, message, evidence);
         item["target"] = self.receipt["target"]["adapter"].clone();
+        if code == "OBSERVATION_UNAVAILABLE" {
+            item["consequence"] = "The required native evidence is unavailable or changed.".into();
+            item["property"] = "evidence".into();
+        }
         if !fix.is_empty() {
             remedy(&mut item, fix);
         }

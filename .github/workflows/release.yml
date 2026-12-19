@@ -8,7 +8,7 @@ on:
         description: Release work to run
         required: true
         type: choice
-        options: [ui-only, host-snapshot, native-qualification, rust-host-qualification, rust-release, windows-gateway-parity]
+        options: [ui-only, host-snapshot, native-qualification, rust-host-qualification, rust-release, windows-gateway-parity, windows-launch-parity]
       native_tag:
         description: Candidate tag for native-qualification or published DB tag for rust-host-qualification
         type: string
@@ -276,6 +276,77 @@ jobs:
           path: .release-assets/rust-release/
           if-no-files-found: error
 
+  windows-launch-parity:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' &&
+      github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+      inputs.mode == 'windows-launch-parity'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Replay Windows launches, frozen sync and process cleanup
+        shell: pwsh
+        run: |
+          $env:CARGO_HOME = Join-Path $env:USERPROFILE '.cargo'
+          $env:RUSTUP_HOME = Join-Path $env:USERPROFILE '.rustup'
+          $env:AGENTPACK_TEST_HOME = Join-Path $env:RUNNER_TEMP 'ap-launch-parity'
+          foreach ($name in 'HOME','USERPROFILE','APPDATA','LOCALAPPDATA','XDG_CONFIG_HOME','XDG_DATA_HOME',
+              'XDG_CACHE_HOME','XDG_STATE_HOME','XDG_RUNTIME_DIR','CODEX_HOME','CLAUDE_CONFIG_DIR',
+              'GROK_HOME','OPENCODE_DATA_DIR','AGENTPACK_HOME','AGENTPACK_STAGING_ROOT','TEMP','TMP') {
+            $path = Join-Path $env:AGENTPACK_TEST_HOME $name
+            New-Item -ItemType Directory -Force $path | Out-Null
+            Set-Item "Env:$name" $path
+          }
+          $env:AGENTPACK_ACTIVE_PROBES = '0'
+          $env:TS_SOCKET = Join-Path $env:AGENTPACK_TEST_HOME 'no-tailscale'
+          $env:GIT_CONFIG_GLOBAL = 'NUL'
+          $env:GIT_CONFIG_NOSYSTEM = '1'
+          Remove-Item Env:GH_TOKEN,Env:GITHUB_TOKEN,Env:OPENAI_API_KEY,Env:ANTHROPIC_API_KEY -ErrorAction SilentlyContinue
+          $env:AGENTPACK_RUST_WINDOWS_LAUNCH_SHIM = Join-Path $env:AGENTPACK_TEST_HOME 'launcher.exe'
+          $compiler = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+          $source = Join-Path $env:GITHUB_WORKSPACE 'rustlibs\host\tests\parity_replay\windows_launch_shim.cs'
+          & $compiler /nologo /optimize+ /r:System.Web.Extensions.dll ('/out:' + $env:AGENTPACK_RUST_WINDOWS_LAUNCH_SHIM) $source
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $target = Join-Path $env:GITHUB_WORKSPACE 'rustlibs/target/debug'
+          $env:AGENTPACK_RUST_HOST = Join-Path $target 'ap-host.exe'
+          $env:AGENTPACK_RUST_PM = Join-Path $target 'ap_pm.dll'
+          $harnesses = @('agy', 'claude', 'codex', 'cursor', 'grok', 'omp', 'opencode')
+          $env:AGENTPACK_RUST_DB = Join-Path $target 'ap_db.dll'
+          $packages = @('-p', 'ap-host', '-p', 'ap_pm', '-p', 'ap_db')
+          foreach ($harness in $harnesses) {
+            Set-Item ('Env:AGENTPACK_RUST_' + $harness.ToUpperInvariant()) (Join-Path $target "ap_harness_$harness.dll")
+            $packages += @('-p', "ap_harness_$harness")
+          }
+          Push-Location rustlibs
+          try {
+            cargo build --locked @packages
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cargo test --locked -p ap_pm --test warm_caps -- --test-threads=1
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cargo test --locked -p ap-host --bin ap-host confined_walk_and_durable_rename_preserve_execute_stream
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cargo test --locked -p ap-host --bin ap-host replaces_and_removes_only_the_overlay_link
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $build = cargo test --locked -p ap-host --test parity_replay --no-run --message-format=json
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $replay = ($build | ConvertFrom-Json | Where-Object { $_.target.name -eq 'parity_replay' -and $_.executable }).executable
+            if (!$replay) { throw 'missing parity replay executable' }
+          } finally { Pop-Location }
+          $env:AGENTPACK_REQUIRE_PARITY_REPLAY = '1'
+          $env:PATH = $env:AGENTPACK_TEST_HOME
+          if (Get-Command go.exe -ErrorAction SilentlyContinue) { throw 'Go is on the replay PATH' }
+          $cases = & $replay 'gateway::integration_windows_launch::' --list | ForEach-Object {
+            if ($_ -match '^(.+): test$') { $Matches[1] }
+          }
+          if ($cases.Count -ne 5) { throw 'expected five Windows launcher, sync and process replay cases' }
+          foreach ($case in $cases) {
+            & $replay $case --exact --nocapture
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
   windows-gateway-parity:
     if: >-
       github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' &&
@@ -313,14 +384,10 @@ jobs:
           try {
             cargo build --locked -p ap_db
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $build = cargo test --locked -p ap-host --test parity_replay --no-run --message-format=json
+            $build = cargo test --locked -p ap-host --features windows-scheduler-replay --test parity_replay --no-run --message-format=json
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $replay = ($build | ConvertFrom-Json | Where-Object { $_.target.name -eq 'parity_replay' -and $_.executable }).executable
             if (!$replay) { throw 'missing parity replay executable' }
-            $env:AGENTPACK_RUST_WINDOWS_SCHEDULER_SHIM = Join-Path $env:AGENTPACK_TEST_HOME 'powershell.exe'
-            $compiler = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-            & $compiler /nologo /optimize+ ('/out:' + $env:AGENTPACK_RUST_WINDOWS_SCHEDULER_SHIM) host/tests/parity_replay/windows_scheduler_shim.cs
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally { Pop-Location }
           $env:AGENTPACK_REQUIRE_PARITY_REPLAY = '1'
           $env:PATH = $env:AGENTPACK_TEST_HOME

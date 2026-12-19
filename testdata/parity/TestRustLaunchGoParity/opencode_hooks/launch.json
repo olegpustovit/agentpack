@@ -1,0 +1,122 @@
+[
+  {
+    "args": [
+      "--debug",
+      "opencode",
+      "--workspace",
+      "$ROOT/project",
+      "--mode",
+      "default",
+      "--yolo",
+      "fixture",
+      "--",
+      "--mode=child"
+    ],
+    "argv": [
+      "$ROOT/project",
+      "$BUNDLE",
+      "{\"permission\":\"allow\"}",
+      "fixture",
+      "--",
+      "--mode=child",
+      ""
+    ],
+    "binary_key": "OPENCODE_PATH",
+    "digest": "sha256-tree-v2:9d2ec052b02462dde1869d13425c31db70f38514c5ef5ab0d4e78840e09b9854",
+    "fake": "#!/bin/sh\nif [ \"$1\" = --version ]; then exit 1; fi\nprintf '%s\\0' \"$PWD\" \"$OPENCODE_CONFIG_DIR\" \"$OPENCODE_CONFIG_CONTENT\" \"$@\"\n",
+    "flags": {
+      "direct_mcp": false,
+      "hooks": true
+    },
+    "inventory": {
+      "opencode": {
+        "agentpack-hooks/assets/b465470bf4d754a577e5737e9fe0e32e01fee88c19a5668e676362c055a583cf/package/.claude-plugin/plugin.json": {
+          "digest": "c04ab18e6ea42f6580a0a9f8da5d560d5e5a5ee13c45d27263e242befa64671d",
+          "kind": "f",
+          "size": 18
+        },
+        "agentpack-hooks/assets/b465470bf4d754a577e5737e9fe0e32e01fee88c19a5668e676362c055a583cf/package/.codex-plugin/plugin.json": {
+          "digest": "38d6f1ddd2cf54465d4da2281046f5e98453d596daf0d738b105b1c84f5a5c36",
+          "kind": "f",
+          "size": 66
+        },
+        "agentpack-hooks/assets/b465470bf4d754a577e5737e9fe0e32e01fee88c19a5668e676362c055a583cf/package/.cursor-plugin/plugin.json": {
+          "digest": "7c1ae42d9ce14d8f6fe1f12a3a30429aed78c36ddb829f7ba6e393748f4eb486",
+          "kind": "f",
+          "size": 94
+        },
+        "agentpack-hooks/assets/b465470bf4d754a577e5737e9fe0e32e01fee88c19a5668e676362c055a583cf/package/.lsp.json": {
+          "digest": "82d07e20cd428c029797c983c9b9ce7aacee15bbde130185cacbb0f7dc91ed74",
+          "kind": "f",
+          "size": 72
+        },
+        "agentpack-hooks/assets/b465470bf4d754a577e5737e9fe0e32e01fee88c19a5668e676362c055a583cf/package/agents/fixture-review.md": {
+          "digest": "4eeb3022db723ab794074cc4d476e15e737b4fb3041966b65d932b0db0e2eff2",
+          "kind": "f",
+          "size": 127
+        },
+        "agentpack-hooks/assets/b465470bf4d754a577e5737e9fe0e32e01fee88c19a5668e676362c055a583cf/package/commands/fixture-check.md": {
+          "digest": "29222462ba8f563f47f9b5489c21d0d0498bab978526d9e9c0c62410c484f57c",
+          "kind": "f",
+          "size": 115
+        },
+        "agentpack-hooks/assets/b465470bf4d754a577e5737e9fe0e32e01fee88c19a5668e676362c055a583cf/package/hooks/check.sh": {
+          "digest": "c19cdd514865708fc7fff525af6655631b52d32c7b07ec7f8efd049ee457a1ed",
+          "kind": "x",
+          "size": 149
+        },
+        "agentpack-hooks/assets/b465470bf4d754a577e5737e9fe0e32e01fee88c19a5668e676362c055a583cf/package/hooks/hooks.json": {
+          "digest": "301f5fbf3e7a1180bb5e71752fda527d3c09a233602b97841c63d38d7cd77b23",
+          "kind": "f",
+          "size": 241
+        },
+        "agentpack-hooks/assets/b465470bf4d754a577e5737e9fe0e32e01fee88c19a5668e676362c055a583cf/package/skills/fixture/SKILL.md": {
+          "digest": "1d9cad76cb44473cf828190a6cd38ce9cb545c4cc3fa7a7c7bca63852b4b26b2",
+          "kind": "f",
+          "size": 57
+        },
+        "agentpack-hooks/assets/b465470bf4d754a577e5737e9fe0e32e01fee88c19a5668e676362c055a583cf/specs/000-000-000.json": {
+          "kind": "f"
+        },
+        "agentpack-hooks/assets/b465470bf4d754a577e5737e9fe0e32e01fee88c19a5668e676362c055a583cf/specs/001-000-000.json": {
+          "kind": "f"
+        },
+        "agentpack-hooks/config.json": {
+          "kind": "f"
+        },
+        "agentpack-hooks/index.js": {
+          "digest": "9a6b744325df6bd5ec3539b29a6f0e039b2c7fa4cd8e333c3bc9b985bef9aaad",
+          "kind": "f",
+          "size": 7180
+        },
+        "agentpack-no-attribution.md": {
+          "digest": "96b029dd56fd5032347123ca3aaf5b95905a3ebd1c55b9de3aff658d99cc403a",
+          "kind": "f",
+          "size": 422
+        },
+        "agents/fixture-review.md": {
+          "digest": "fca29faebb2c612eb863d1413f3a41757b99936ca33f3952bc9eba21a7d98f9d",
+          "kind": "f",
+          "size": 282
+        },
+        "commands/fixture-check.md": {
+          "digest": "b91aea9194bc554fbf3897aa02b553ae19f303217626aa9a7aabb15af0739c13",
+          "kind": "f",
+          "size": 96
+        },
+        "opencode.json": {
+          "digest": "ab5b179c6207400b31dbf9fd16cbd36ec1441c59ca8beaa97a15e78e37c6886b",
+          "kind": "f",
+          "size": 295
+        },
+        "skills/fixture/SKILL.md": {
+          "digest": "242275f04b88b0ebdca8d0f213ca9cbd270d2f189f5d6a5c4eb26d9efb05e43a",
+          "kind": "f",
+          "size": 58
+        }
+      }
+    },
+    "mode": "default",
+    "target": "opencode"
+  }
+]

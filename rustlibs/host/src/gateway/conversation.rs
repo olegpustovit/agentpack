@@ -407,7 +407,7 @@ fn writable(g: &mut Gateway, call: &Call, id: &str) -> Result<bool, Failure> {
         .map_err(|_| HISTORY_ERROR)?
             == Some(1))
 }
-fn session_dir(home: &Path, id: &str) -> Result<PathBuf, Failure> {
+pub(super) fn session_dir(home: &Path, id: &str) -> Result<PathBuf, Failure> {
     let mut path = lifecycle::private_network(home).map_err(|_| MISSING)?;
     for part in ["sessions", id] {
         path.push(part);

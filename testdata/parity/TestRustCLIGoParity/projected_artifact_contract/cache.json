@@ -1,32 +1,62 @@
 [
   {
-    "path": "cache/cb2edf7ab09ad00a94f8b6cf0dc9ec11a9f8f527d046c1c3240b1847cb51ecc9/.claude-plugin/plugin.json",
+    "path": "cache/5b269adacb21f56e179488549c28b339a6d2994dc3fdd909319d6878bc266921/.claude/skills/native-skill/SKILL.md",
     "mode": 420,
-    "body": "{\"name\":\"fixture\"}"
+    "body": "---\nname: Native skill\ndescription: Native-prefixed package skill\nlicense: MIT\nfixture-only: ignored\n---\nUse native guidance.\n"
   },
   {
-    "path": "cache/cb2edf7ab09ad00a94f8b6cf0dc9ec11a9f8f527d046c1c3240b1847cb51ecc9/.codex-plugin/plugin.json",
+    "path": "cache/5b269adacb21f56e179488549c28b339a6d2994dc3fdd909319d6878bc266921/.claude-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\"name\":\"fixture\",\"commands\":\"command-variants/*.md\"}"
+  },
+  {
+    "path": "cache/5b269adacb21f56e179488549c28b339a6d2994dc3fdd909319d6878bc266921/.codex-plugin/plugin.json",
     "mode": 420,
     "body": "{\n  \"description\": \"\",\n  \"name\": \"fixture\",\n  \"version\": \"1.0.0\"\n}"
   },
   {
-    "path": "cache/cb2edf7ab09ad00a94f8b6cf0dc9ec11a9f8f527d046c1c3240b1847cb51ecc9/.cursor-plugin/plugin.json",
+    "path": "cache/5b269adacb21f56e179488549c28b339a6d2994dc3fdd909319d6878bc266921/.cursor/rules/review.mdc",
+    "mode": 420,
+    "body": "---\ndescription: Review rule before the agent\n---\nApply the review rule.\n"
+  },
+  {
+    "path": "cache/5b269adacb21f56e179488549c28b339a6d2994dc3fdd909319d6878bc266921/.cursor-plugin/plugin.json",
     "mode": 420,
     "body": "{\n  \"description\": \"\",\n  \"displayName\": \"fixture\",\n  \"name\": \"fixture\",\n  \"version\": \"1.0.0\"\n}"
   },
   {
-    "path": "cache/cb2edf7ab09ad00a94f8b6cf0dc9ec11a9f8f527d046c1c3240b1847cb51ecc9/agents/team/review.md",
+    "path": "cache/5b269adacb21f56e179488549c28b339a6d2994dc3fdd909319d6878bc266921/.lsp.json",
+    "mode": 420,
+    "body": "{\"fixture\":{\"command\":\"node\",\"args\":[\"${CLAUDE_PLUGIN_ROOT}/lsp.js\"],\"extensionToLanguage\":{\".go\":\"go\"},\"restartOnCrash\":true},\"incomplete\":{\"command\":\"node\"}}"
+  },
+  {
+    "path": "cache/5b269adacb21f56e179488549c28b339a6d2994dc3fdd909319d6878bc266921/.mcp.json",
+    "mode": 420,
+    "body": "{\"service\":{\"command\":\"fixture-tool\",\"cwd\":\"/fixture\"}}"
+  },
+  {
+    "path": "cache/5b269adacb21f56e179488549c28b339a6d2994dc3fdd909319d6878bc266921/.opencode/agents/team/review.md",
     "mode": 420,
     "body": "---\nname: Review\ndescription: Review changes\n---\nReview the changes.\n"
   },
   {
-    "path": "cache/cb2edf7ab09ad00a94f8b6cf0dc9ec11a9f8f527d046c1c3240b1847cb51ecc9/commands/inspect.md",
+    "path": "cache/5b269adacb21f56e179488549c28b339a6d2994dc3fdd909319d6878bc266921/command-variants/inspect.md",
     "mode": 420,
-    "body": "---\nname: Inspect\ndescription: Inspect changes\n---\nInspect the changes.\n"
+    "body": "---\nname: Inspect\ndescription: Inspect changes\nallowed-tools: [Read, Grep]\nargument-hint: [revision] [path]\n# Comment outside the malformed field.\narguments:\n  revision: HEAD\n---\nInspect the changes.\n"
   },
   {
-    "path": "cache/cb2edf7ab09ad00a94f8b6cf0dc9ec11a9f8f527d046c1c3240b1847cb51ecc9/rules/scoped.mdc",
+    "path": "cache/5b269adacb21f56e179488549c28b339a6d2994dc3fdd909319d6878bc266921/lsp.js",
     "mode": 420,
-    "body": "---\ndescription: Review Go code\nglobs: ['**/*.go']\n---\nCheck the changed code.\n"
+    "body": "fixture server input"
+  },
+  {
+    "path": "cache/5b269adacb21f56e179488549c28b339a6d2994dc3fdd909319d6878bc266921/mcp.json",
+    "mode": 420,
+    "body": "{\"service\":{\"command\":\"fixture-tool\",\"cwd\":\"/fixture\"}}"
+  },
+  {
+    "path": "cache/5b269adacb21f56e179488549c28b339a6d2994dc3fdd909319d6878bc266921/rules/scoped.mdc",
+    "mode": 420,
+    "body": "---\ndescription: Review Go code\nglobs: ['**/*.go']\nlicense: MIT\nfixture-only: ignored\n---\nCheck the changed code.\n"
   }
 ]

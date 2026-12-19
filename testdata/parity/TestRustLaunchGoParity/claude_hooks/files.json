@@ -7,125 +7,135 @@
   {
     "path": "project/pack.lock",
     "mode": 420,
-    "body": "lockfile_version = 3\n\n[meta]\nname = '003'\nversion = '0.0.1'\n\n[[packages]]\nmodule = 'local/bare'\nkind = 'skill'\nurl = 'file://$ROOT/sources/faa2bdd7ca4a95305e82ad8bf02ef575c55157a88f6635ed3866c53851917552'\nowner = 'path'\nrepo = 'bare'\ncommit = '8089061be9f5aa9e84556227c7b5ea15f7be3f4a'\ncache_key = 'faa2bdd7ca4a95305e82ad8bf02ef575c55157a88f6635ed3866c53851917552'\ncontent_hash = 'sha256-tree-v2:a308216eb75617e75d07541d172a824073efae14c1c31916159dc3085362a413'\n\n[[packages]]\nmodule = 'local/fixture'\nkind = 'plugin'\nurl = 'file://$ROOT/sources/2b2e7a568eac4e5229cd3bb72e646595293df00aa2a50bd061aae694e81a5ae8'\nowner = 'path'\nrepo = 'fixture'\ncommit = '8b609a2d478218544d718dd01c9782ced0bd2988'\ncache_key = '2b2e7a568eac4e5229cd3bb72e646595293df00aa2a50bd061aae694e81a5ae8'\ncontent_hash = 'sha256-tree-v2:6e00ff2e91c90a7fe7934091bfc17353d2a347d4ef7fc1072c6f5c30a7d838a4'\n"
+    "body": "lockfile_version = 3\n\n[meta]\nname = '003'\nversion = '0.0.1'\n\n[[packages]]\nmodule = 'local/bare'\nkind = 'skill'\nurl = 'file://$ROOT/sources/360bca130cef08a4030d8c71a0dde0ec175f072a671bdc0309eb6e7e657b8d14'\nowner = 'path'\nrepo = 'bare'\ncommit = 'a9c9c976bac2b2eb5b1b8fc4b143045ca4f917a9'\ncache_key = '360bca130cef08a4030d8c71a0dde0ec175f072a671bdc0309eb6e7e657b8d14'\ncontent_hash = 'sha256-tree-v2:112024741430f9111e28f1f6d0eab27d286fddb044cd6f7ba87f01a4b6cda2eb'\n\n[[packages]]\nmodule = 'local/fixture'\nkind = 'plugin'\nurl = 'file://$ROOT/sources/9653069e53d4b4ddb404ba0c57573d4513eba3dbdb72b84326b5166410999e16'\nowner = 'path'\nrepo = 'fixture'\ncommit = '73d50faf68db779cd5a130a8f90f6d3653f7139f'\ncache_key = '9653069e53d4b4ddb404ba0c57573d4513eba3dbdb72b84326b5166410999e16'\ncontent_hash = 'sha256-tree-v2:e4f1e5e19e4d40072708c7b31c24e473fd2feff6484a75653a5cad8d25a3f9ea'\n"
   },
   {
-    "path": "sources/faa2bdd7ca4a95305e82ad8bf02ef575c55157a88f6635ed3866c53851917552/SKILL.md",
+    "path": "sources/360bca130cef08a4030d8c71a0dde0ec175f072a671bdc0309eb6e7e657b8d14/SKILL.md",
     "mode": 420,
     "body": "---\nname: Bare\ndescription: Tests hook layering\n---\nBody\n"
   },
   {
-    "path": "sources/faa2bdd7ca4a95305e82ad8bf02ef575c55157a88f6635ed3866c53851917552/hooks/check.sh",
+    "path": "sources/360bca130cef08a4030d8c71a0dde0ec175f072a671bdc0309eb6e7e657b8d14/hooks/check.sh",
     "mode": 493,
     "body": "#!/bin/sh\ntest -f \"$PLUGIN_ROOT/SKILL.md\"\n"
   },
   {
-    "path": "sources/faa2bdd7ca4a95305e82ad8bf02ef575c55157a88f6635ed3866c53851917552/hooks/hooks.json",
+    "path": "sources/360bca130cef08a4030d8c71a0dde0ec175f072a671bdc0309eb6e7e657b8d14/hooks/hooks.json",
     "mode": 420,
-    "body": "{\"hooks\":{\"SessionStart\":[{\"matcher\":\"bare\",\"hooks\":[{\"type\":\"command\",\"command\":\"sh\",\"args\":[\"${PLUGIN_ROOT}/hooks/check.sh\"]}]}]}}"
+    "body": "{\"version\":1,\"hooks\":{\"sessionStart\":[{\"matcher\":\"bare\",\"command\":\"sh\",\"args\":[\"${PLUGIN_ROOT}/hooks/check.sh\"],\"failClosed\":true}]}}"
   },
   {
-    "path": "home/cache/faa2bdd7ca4a95305e82ad8bf02ef575c55157a88f6635ed3866c53851917552/SKILL.md",
+    "path": "home/cache/360bca130cef08a4030d8c71a0dde0ec175f072a671bdc0309eb6e7e657b8d14/SKILL.md",
     "mode": 420,
     "body": "---\nname: Bare\ndescription: Tests hook layering\n---\nBody\n"
   },
   {
-    "path": "home/cache/faa2bdd7ca4a95305e82ad8bf02ef575c55157a88f6635ed3866c53851917552/hooks/check.sh",
+    "path": "home/cache/360bca130cef08a4030d8c71a0dde0ec175f072a671bdc0309eb6e7e657b8d14/hooks/check.sh",
     "mode": 493,
     "body": "#!/bin/sh\ntest -f \"$PLUGIN_ROOT/SKILL.md\"\n"
   },
   {
-    "path": "home/cache/faa2bdd7ca4a95305e82ad8bf02ef575c55157a88f6635ed3866c53851917552/hooks/hooks.json",
+    "path": "home/cache/360bca130cef08a4030d8c71a0dde0ec175f072a671bdc0309eb6e7e657b8d14/hooks/hooks.json",
     "mode": 420,
-    "body": "{\"hooks\":{\"SessionStart\":[{\"matcher\":\"bare\",\"hooks\":[{\"type\":\"command\",\"command\":\"sh\",\"args\":[\"${PLUGIN_ROOT}/hooks/check.sh\"]}]}]}}"
+    "body": "{\"version\":1,\"hooks\":{\"sessionStart\":[{\"matcher\":\"bare\",\"command\":\"sh\",\"args\":[\"${PLUGIN_ROOT}/hooks/check.sh\"],\"failClosed\":true}]}}"
   },
   {
-    "path": "sources/2b2e7a568eac4e5229cd3bb72e646595293df00aa2a50bd061aae694e81a5ae8/.claude-plugin/plugin.json",
+    "path": "sources/9653069e53d4b4ddb404ba0c57573d4513eba3dbdb72b84326b5166410999e16/.claude-plugin/plugin.json",
     "mode": 420,
-    "body": "{\"name\":\"fixture\",\"hooks\":[\"./hooks/hooks.json\",\"./hooks/other.json\",\"./hooks/other.json\",{\"SessionStart\":[{\"matcher\":\"inline\",\"hooks\":[{\"type\":\"command\",\"command\":\"sh\",\"args\":[\"${PLUGIN_ROOT}/hooks/check.sh\"]}]}]}]}"
+    "body": "{\n\t\t\t// Package manifests accept comments and trailing commas.\n\t\t\t\"name\": \"fixture\",\n\t\t\t\"hooks\": [\"./hooks/hooks.json\",\"./hooks/other.json\",\"./hooks/other.json\",\"./hooks/malformed.json\",{\"SessionStart\":[{\"matcher\":\"inline\",\"hooks\":[{\"type\":\"command\",\"command\":\"sh\",\"args\":[\"${PLUGIN_ROOT}/hooks/check.sh\"]}]}]},],\n\t\t}"
   },
   {
-    "path": "sources/2b2e7a568eac4e5229cd3bb72e646595293df00aa2a50bd061aae694e81a5ae8/.codex-plugin/plugin.json",
+    "path": "sources/9653069e53d4b4ddb404ba0c57573d4513eba3dbdb72b84326b5166410999e16/.codex-plugin/plugin.json",
     "mode": 420,
     "body": "{\"name\":\"fixture\"}"
   },
   {
-    "path": "sources/2b2e7a568eac4e5229cd3bb72e646595293df00aa2a50bd061aae694e81a5ae8/.cursor-plugin/plugin.json",
+    "path": "sources/9653069e53d4b4ddb404ba0c57573d4513eba3dbdb72b84326b5166410999e16/.cursor-plugin/plugin.json",
     "mode": 420,
     "body": "{\"name\":\"fixture\",\"hooks\":\"hooks/flat.json\"}"
   },
   {
-    "path": "sources/2b2e7a568eac4e5229cd3bb72e646595293df00aa2a50bd061aae694e81a5ae8/hooks/check.sh",
+    "path": "sources/9653069e53d4b4ddb404ba0c57573d4513eba3dbdb72b84326b5166410999e16/hooks/check.sh",
     "mode": 493,
     "body": "#!/bin/sh\ntest -f \"$PLUGIN_ROOT/.claude-plugin/plugin.json\"\n"
   },
   {
-    "path": "sources/2b2e7a568eac4e5229cd3bb72e646595293df00aa2a50bd061aae694e81a5ae8/hooks/flat.json",
+    "path": "sources/9653069e53d4b4ddb404ba0c57573d4513eba3dbdb72b84326b5166410999e16/hooks/flat.json",
     "mode": 420,
     "body": "{\"version\":1,\"hooks\":{\"afterShellExecution\":[{\"command\":\"fixture-must-not-run\"}],\"sessionStart\":[{\"matcher\":\"cursor\",\"command\":\"sh\",\"args\":[\"${PLUGIN_ROOT}/hooks/check.sh\"],\"failClosed\":true}]}}"
   },
   {
-    "path": "sources/2b2e7a568eac4e5229cd3bb72e646595293df00aa2a50bd061aae694e81a5ae8/hooks/hooks.json",
+    "path": "sources/9653069e53d4b4ddb404ba0c57573d4513eba3dbdb72b84326b5166410999e16/hooks/hooks.json",
     "mode": 420,
-    "body": "{\"hooks\":{\"SessionStart\":[{\"matcher\":\"startup\",\"hooks\":[{\"type\":\"command\",\"command\":\"sh\",\"args\":[\"${PLUGIN_ROOT}/hooks/check.sh\"],\"timeout\":5,\"statusMessage\":\"Checking fixture\"},{\"type\":\"prompt\",\"prompt\":\"Check the fixture\"}]}]}}"
+    "body": "{\"hooks\":{\"SessionStart\":[{\"matcher\":\"startup\",\"hooks\":[{\"type\":\"command\",\"command\":\"sh\",\"args\":[\"${PLUGIN_ROOT}/hooks/check.sh\"],\"timeout\":5.0,\"statusMessage\":\"Checking fixture\"},{\"type\":\"prompt\",\"prompt\":\"Check the fixture\",\"model\":\"\"},{\"type\":\"http\",\"url\":\"http://127.0.0.1:1/hook\",\"method\":\"\",\"headers\":{\"X-Fixture\":\"fixture\",\"Ignored\":42},\"body\":{\"fixture\":true}},{\"type\":\"agent\",\"instruction\":\"Review the fixture\",\"agent\":\"\",\"model\":false,\"statusMessage\":\"Working\"}]}]}}"
   },
   {
-    "path": "sources/2b2e7a568eac4e5229cd3bb72e646595293df00aa2a50bd061aae694e81a5ae8/hooks/other.json",
+    "path": "sources/9653069e53d4b4ddb404ba0c57573d4513eba3dbdb72b84326b5166410999e16/hooks/malformed.json",
+    "mode": 420,
+    "body": "{\"hooks\":{\"SessionStart\":[{\"matcher\":\"omit-invalid-source\",\"hooks\":[{\"type\":\"command\",\"command\":\"true\"}]}],\"Stop\":null}}"
+  },
+  {
+    "path": "sources/9653069e53d4b4ddb404ba0c57573d4513eba3dbdb72b84326b5166410999e16/hooks/other.json",
     "mode": 420,
     "body": "{\"hooks\":{\"SessionStart\":[{\"matcher\":\"declared\",\"hooks\":[{\"type\":\"command\",\"command\":\"sh\",\"args\":[\"${PLUGIN_ROOT}/hooks/check.sh\"]}]}]}}"
   },
   {
-    "path": "sources/2b2e7a568eac4e5229cd3bb72e646595293df00aa2a50bd061aae694e81a5ae8/hooks.json",
+    "path": "sources/9653069e53d4b4ddb404ba0c57573d4513eba3dbdb72b84326b5166410999e16/hooks.json",
     "mode": 420,
     "body": "{\"hooks\":{\"SessionStart\":[{\"matcher\":\"codex\",\"hooks\":[{\"type\":\"command\",\"command\":\"sh\",\"args\":[\"${PLUGIN_ROOT}/hooks/check.sh\"],\"async\":true}]}]}}"
   },
   {
-    "path": "sources/2b2e7a568eac4e5229cd3bb72e646595293df00aa2a50bd061aae694e81a5ae8/skills/fixture/SKILL.md",
+    "path": "sources/9653069e53d4b4ddb404ba0c57573d4513eba3dbdb72b84326b5166410999e16/skills/fixture/SKILL.md",
     "mode": 420,
     "body": "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n"
   },
   {
-    "path": "home/cache/2b2e7a568eac4e5229cd3bb72e646595293df00aa2a50bd061aae694e81a5ae8/.claude-plugin/plugin.json",
+    "path": "home/cache/9653069e53d4b4ddb404ba0c57573d4513eba3dbdb72b84326b5166410999e16/.claude-plugin/plugin.json",
     "mode": 420,
-    "body": "{\"name\":\"fixture\",\"hooks\":[\"./hooks/hooks.json\",\"./hooks/other.json\",\"./hooks/other.json\",{\"SessionStart\":[{\"matcher\":\"inline\",\"hooks\":[{\"type\":\"command\",\"command\":\"sh\",\"args\":[\"${PLUGIN_ROOT}/hooks/check.sh\"]}]}]}]}"
+    "body": "{\n\t\t\t// Package manifests accept comments and trailing commas.\n\t\t\t\"name\": \"fixture\",\n\t\t\t\"hooks\": [\"./hooks/hooks.json\",\"./hooks/other.json\",\"./hooks/other.json\",\"./hooks/malformed.json\",{\"SessionStart\":[{\"matcher\":\"inline\",\"hooks\":[{\"type\":\"command\",\"command\":\"sh\",\"args\":[\"${PLUGIN_ROOT}/hooks/check.sh\"]}]}]},],\n\t\t}"
   },
   {
-    "path": "home/cache/2b2e7a568eac4e5229cd3bb72e646595293df00aa2a50bd061aae694e81a5ae8/.codex-plugin/plugin.json",
+    "path": "home/cache/9653069e53d4b4ddb404ba0c57573d4513eba3dbdb72b84326b5166410999e16/.codex-plugin/plugin.json",
     "mode": 420,
     "body": "{\"name\":\"fixture\"}"
   },
   {
-    "path": "home/cache/2b2e7a568eac4e5229cd3bb72e646595293df00aa2a50bd061aae694e81a5ae8/.cursor-plugin/plugin.json",
+    "path": "home/cache/9653069e53d4b4ddb404ba0c57573d4513eba3dbdb72b84326b5166410999e16/.cursor-plugin/plugin.json",
     "mode": 420,
     "body": "{\"name\":\"fixture\",\"hooks\":\"hooks/flat.json\"}"
   },
   {
-    "path": "home/cache/2b2e7a568eac4e5229cd3bb72e646595293df00aa2a50bd061aae694e81a5ae8/hooks/check.sh",
+    "path": "home/cache/9653069e53d4b4ddb404ba0c57573d4513eba3dbdb72b84326b5166410999e16/hooks/check.sh",
     "mode": 493,
     "body": "#!/bin/sh\ntest -f \"$PLUGIN_ROOT/.claude-plugin/plugin.json\"\n"
   },
   {
-    "path": "home/cache/2b2e7a568eac4e5229cd3bb72e646595293df00aa2a50bd061aae694e81a5ae8/hooks/flat.json",
+    "path": "home/cache/9653069e53d4b4ddb404ba0c57573d4513eba3dbdb72b84326b5166410999e16/hooks/flat.json",
     "mode": 420,
     "body": "{\"version\":1,\"hooks\":{\"afterShellExecution\":[{\"command\":\"fixture-must-not-run\"}],\"sessionStart\":[{\"matcher\":\"cursor\",\"command\":\"sh\",\"args\":[\"${PLUGIN_ROOT}/hooks/check.sh\"],\"failClosed\":true}]}}"
   },
   {
-    "path": "home/cache/2b2e7a568eac4e5229cd3bb72e646595293df00aa2a50bd061aae694e81a5ae8/hooks/hooks.json",
+    "path": "home/cache/9653069e53d4b4ddb404ba0c57573d4513eba3dbdb72b84326b5166410999e16/hooks/hooks.json",
     "mode": 420,
-    "body": "{\"hooks\":{\"SessionStart\":[{\"matcher\":\"startup\",\"hooks\":[{\"type\":\"command\",\"command\":\"sh\",\"args\":[\"${PLUGIN_ROOT}/hooks/check.sh\"],\"timeout\":5,\"statusMessage\":\"Checking fixture\"},{\"type\":\"prompt\",\"prompt\":\"Check the fixture\"}]}]}}"
+    "body": "{\"hooks\":{\"SessionStart\":[{\"matcher\":\"startup\",\"hooks\":[{\"type\":\"command\",\"command\":\"sh\",\"args\":[\"${PLUGIN_ROOT}/hooks/check.sh\"],\"timeout\":5.0,\"statusMessage\":\"Checking fixture\"},{\"type\":\"prompt\",\"prompt\":\"Check the fixture\",\"model\":\"\"},{\"type\":\"http\",\"url\":\"http://127.0.0.1:1/hook\",\"method\":\"\",\"headers\":{\"X-Fixture\":\"fixture\",\"Ignored\":42},\"body\":{\"fixture\":true}},{\"type\":\"agent\",\"instruction\":\"Review the fixture\",\"agent\":\"\",\"model\":false,\"statusMessage\":\"Working\"}]}]}}"
   },
   {
-    "path": "home/cache/2b2e7a568eac4e5229cd3bb72e646595293df00aa2a50bd061aae694e81a5ae8/hooks/other.json",
+    "path": "home/cache/9653069e53d4b4ddb404ba0c57573d4513eba3dbdb72b84326b5166410999e16/hooks/malformed.json",
+    "mode": 420,
+    "body": "{\"hooks\":{\"SessionStart\":[{\"matcher\":\"omit-invalid-source\",\"hooks\":[{\"type\":\"command\",\"command\":\"true\"}]}],\"Stop\":null}}"
+  },
+  {
+    "path": "home/cache/9653069e53d4b4ddb404ba0c57573d4513eba3dbdb72b84326b5166410999e16/hooks/other.json",
     "mode": 420,
     "body": "{\"hooks\":{\"SessionStart\":[{\"matcher\":\"declared\",\"hooks\":[{\"type\":\"command\",\"command\":\"sh\",\"args\":[\"${PLUGIN_ROOT}/hooks/check.sh\"]}]}]}}"
   },
   {
-    "path": "home/cache/2b2e7a568eac4e5229cd3bb72e646595293df00aa2a50bd061aae694e81a5ae8/hooks.json",
+    "path": "home/cache/9653069e53d4b4ddb404ba0c57573d4513eba3dbdb72b84326b5166410999e16/hooks.json",
     "mode": 420,
     "body": "{\"hooks\":{\"SessionStart\":[{\"matcher\":\"codex\",\"hooks\":[{\"type\":\"command\",\"command\":\"sh\",\"args\":[\"${PLUGIN_ROOT}/hooks/check.sh\"],\"async\":true}]}]}}"
   },
   {
-    "path": "home/cache/2b2e7a568eac4e5229cd3bb72e646595293df00aa2a50bd061aae694e81a5ae8/skills/fixture/SKILL.md",
+    "path": "home/cache/9653069e53d4b4ddb404ba0c57573d4513eba3dbdb72b84326b5166410999e16/skills/fixture/SKILL.md",
     "mode": 420,
     "body": "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n"
   }

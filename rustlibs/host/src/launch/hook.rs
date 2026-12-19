@@ -1,7 +1,7 @@
 mod dispatch;
 mod spec;
 
-use serde_json::{Value, json};
+use serde_json::{json, Map, Value};
 use spec::Spec;
 use std::{
     collections::BTreeMap,
@@ -54,9 +54,16 @@ fn execute(args: &[OsString]) -> Result<u8, (u8, String)> {
             no_args(extra)?;
             let event = parse_event(event)?;
             has_renderer(target)?;
-            let (value, code) = dispatch::run(directory, target, event, &input);
-            status = code;
-            value
+            match dispatch::run(directory, event, &input, None) {
+                Some(result) => {
+                    if result.decision == "deny" && target != "agy" {
+                        status = 2;
+                    }
+                    dispatch::render(target, event, result)
+                }
+                None if target == "agy" => dispatch::render(target, event, Default::default()),
+                None => json!({}),
+            }
         }
         "code-mode" if target == "cursor" => {
             if env::var_os("AGENTPACK_CODE_MODE").is_some_and(|value| !value.is_empty()) {
@@ -93,7 +100,7 @@ fn execute(args: &[OsString]) -> Result<u8, (u8, String)> {
             no_args(extra)?;
             let spec = Spec::load(path).map_err(failure)?;
             if kind == "command" {
-                let output = spec.command(&input).map_err(failure)?;
+                let output = spec.command(&input, None).map_err(failure)?;
                 io::stdout().write_all(&output.stdout).map_err(failure)?;
                 io::stderr().write_all(&output.stderr).map_err(failure)?;
                 return Ok(spec::exit_code(&output));
@@ -104,7 +111,7 @@ fn execute(args: &[OsString]) -> Result<u8, (u8, String)> {
             if kind != spec.handler.kind() {
                 return Err(failure(format!("{kind} executor received non-{kind} hook")));
             }
-            let result = spec.result(&input).map_err(failure)?;
+            let result = spec.result(&input, None).map_err(failure)?;
             has_renderer(target)?;
             dispatch::render(target, &spec.event, result)
         }
@@ -166,7 +173,71 @@ fn has_renderer(target: &str) -> Result<(), (u8, String)> {
     }
 }
 
-fn parse_event(event: &str) -> Result<&str, (u8, String)> {
+pub(crate) fn payload_timeout(handler: &Map<String, Value>) -> Option<u64> {
+    handler
+        .get("type")
+        .and_then(Value::as_str)
+        .filter(|kind| *kind == "command")?;
+    let timeout = handler.get("timeout")?;
+    timeout.as_u64().or_else(|| {
+        let seconds = timeout.as_f64()?;
+        (seconds >= 0.0 && seconds < u64::MAX as f64 && seconds.fract() == 0.0)
+            .then_some(seconds as u64)
+    })
+}
+
+pub(crate) fn execution_handler(handler: &Map<String, Value>) -> Option<Value> {
+    let text = |name| handler.get(name).and_then(Value::as_str);
+    let (tag, mut fields, keys): (_, _, &[_]) = match text("type")? {
+        "command" => ("Command", json!({"command":text("command")?}), &[]),
+        "http" => ("Http", json!({"url":text("url")?}), &["method"]),
+        "prompt" => ("Prompt", json!({"prompt":text("prompt")?}), &["model"]),
+        "agent" => (
+            "Agent",
+            json!({"prompt":text("prompt").or_else(|| text("instruction"))?}),
+            &["agent", "model"],
+        ),
+        _ => return None,
+    };
+    for &key in keys {
+        if let Some(value) = text(key).filter(|value| !value.is_empty()) {
+            fields[key] = value.into();
+        }
+    }
+    if tag == "Command" {
+        if let Some(args) = handler
+            .get("args")
+            .and_then(Value::as_array)
+            .filter(|args| !args.is_empty())
+        {
+            if !args.iter().all(Value::is_string) {
+                return None;
+            }
+            fields["args"] = args.clone().into();
+        }
+        if let Some(timeout) = payload_timeout(handler) {
+            fields["timeout_secs"] = timeout.into();
+        }
+    } else if tag == "Http" {
+        if let Some(body) = handler.get("body").filter(|value| !value.is_null()) {
+            fields["body"] = body.clone();
+        }
+        if let Some(headers) = handler.get("headers").and_then(Value::as_object) {
+            let headers = Map::from_iter(
+                headers
+                    .iter()
+                    .filter(|(_, value)| value.is_string())
+                    .map(|(key, value)| (key.clone(), value.clone())),
+            );
+            if !headers.is_empty() {
+                fields["headers"] = headers.into();
+            }
+        }
+    }
+    Some(Value::Object(Map::from_iter([(tag.to_owned(), fields)])))
+}
+
+pub(super) fn parse_event(event: &str) -> Result<&str, (u8, String)> {
     dispatch::event_name(event).ok_or_else(|| usage(format!("unknown hook event {event:?}")))
 }
 
@@ -285,21 +356,14 @@ pub(crate) fn code_command(
     if let Some(response) = response {
         input["tool_response"] = response.clone();
     }
-    let (result, status) = dispatch::run(specs, target, event, input.to_string().as_bytes());
-    if status == 2 || result["decision"] == "deny" {
-        let reason = [
-            &result["hookSpecificOutput"]["permissionDecisionReason"],
-            &result["permissionDecisionReason"],
-            &result["user_message"],
-            &result["reason"],
-            &result["systemMessage"],
-        ];
-        return Err(reason
-            .into_iter()
-            .filter_map(Value::as_str)
-            .find(|s| !s.is_empty())
-            .unwrap_or("blocked by a hook")
-            .into());
+    if let Some(result) = dispatch::run(specs, event, input.to_string().as_bytes(), Some(cwd))
+        .filter(|result| result.decision == "deny")
+    {
+        return Err(if result.message.is_empty() {
+            "blocked by a hook".into()
+        } else {
+            result.message
+        });
     }
     Ok(())
 }

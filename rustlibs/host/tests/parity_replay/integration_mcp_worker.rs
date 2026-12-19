@@ -18,12 +18,15 @@ const PING: &str = r#"{"jsonrpc":"2.0","method":"ping","id":1}"#;
 #[derive(Deserialize)]
 struct RecordedWorker {
     adapter: String,
+    hook: Value,
+    hook_directory: String,
     pings: Vec<RecordedResponse>,
     commands: Vec<RecordedCommand>,
     history: Vec<String>,
     stream: RecordedStream,
     blob: RecordedBlob,
-    invalid: InvalidScript,
+    invalid: RecordedError,
+    blocked: RecordedError,
 }
 
 #[derive(Clone, Deserialize)]
@@ -42,7 +45,7 @@ struct RecordedBlob {
 }
 
 #[derive(Deserialize)]
-struct InvalidScript {
+struct RecordedError {
     input: String,
     status: u16,
     body: String,
@@ -199,7 +202,11 @@ fn replay_worker(steps: Option<(std::ops::Range<usize>, &[usize])>) {
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
     symlink("/usr/bin/sed", root.join("sed")).unwrap();
     let workspace = root.join("work");
-    fs::create_dir(&workspace).unwrap();
+    fs::create_dir_all(workspace.join(".agents/hooks")).unwrap();
+    fs::write(workspace.join(".agents/hooks/hooks.json"), test.hook.to_string()).unwrap();
+    let hook_dir = workspace.join(&test.hook_directory);
+    fs::create_dir(&hook_dir).unwrap();
+    fs::write(hook_dir.join(".fixture-hook-root"), "").unwrap();
     let first = upstream(&replay.home, &test.pings[0].body, None);
     let launch = json!({"program":fake,"directory":workspace,"transport":"acp","stage_in_worker":true,
         "session":{"harness":"claude","transport":"acp","directory":workspace,"tools":true,
@@ -230,11 +237,18 @@ fn replay_worker(steps: Option<(std::ops::Range<usize>, &[usize])>) {
         ),
         Some((commands, history)) => {
             let script = commands.start == 0;
+            let runs_hook = commands.contains(&5);
             replay_exec(
                 &test.commands[commands],
                 history.iter().map(|&index| test.history[index].as_str()),
                 call,
             );
+            if runs_hook {
+                assert!(hook_dir.join(".fixture-hook-ran").is_file());
+                let blocked = call("POST", "/exec", &test.blocked.input);
+                assert_eq!(blocked.status, test.blocked.status);
+                assert_eq!(std::str::from_utf8(&blocked.body).unwrap().trim(), test.blocked.body);
+            }
             if script {
                 let blob = call("GET", &test.blob.path, "");
                 assert_eq!(blob.status, test.blob.status);

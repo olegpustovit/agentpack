@@ -75,7 +75,7 @@ struct FirstImage {
 }
 
 mod base64_bytes {
-    use base64::{engine::general_purpose::STANDARD, Engine};
+    use base64::{Engine, engine::general_purpose::STANDARD};
     use serde::{Deserialize, Deserializer, Serializer};
     pub(super) fn serialize<S: Serializer>(data: &[u8], s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(&STANDARD.encode(data))
@@ -762,22 +762,25 @@ fn claim_chat(
             .ok_or(START_CLAIMED);
     }
     let mut row = saved_sessions::lookup(g.db, &id, false, "")?.ok_or(UNAVAILABLE)?;
+    if let Err(cause) = store_first_images(g, &id, &input.first_images) {
+        let trace = {
+            let event = g.logs.hook.current.borrow();
+            let mut event = event.lock().unwrap();
+            event.session_id.clone_from(&id);
+            event.fail(&cause);
+            event.trace_id.clone()
+        };
+        let message = "The attached files could not be saved. Start the chat again.";
+        if let Err(error) = reaper::record_start_failure(g.db, &row, message, None, &trace) {
+            g.logs.hook.fail_msg(&error);
+        }
+        let ended = saved_sessions::lookup(g.db, &id, false, "")?.ok_or(UNAVAILABLE)?;
+        return Ok(Some((saved_sessions::render(&ended)?, Launch::none())));
+    }
     // The reply is the start as Go holds it in memory: no title or event stamp from the first message.
     row.title.clear();
     row.last_event_at = None;
     let reply = public(row)?;
-    if !input.first_images.is_empty() {
-        let dir = home.join("network").join("sessions").join(&id);
-        for image in &input.first_images {
-            if blobs::save(g.db, &dir, &image.data).is_err() {
-                // shortcut: a failed image save ends the start; Go also records a start failure notice.
-                return Err((
-                    500,
-                    "The attached files could not be saved. Start the chat again.",
-                ));
-            }
-        }
-    }
     // noteNamedSecrets: only a person's own message (a browser, directly or forwarded) shares them.
     let person = call.caller == Caller::Browser
         || call
@@ -794,6 +797,20 @@ fn claim_chat(
     );
     launch.workspace = pending;
     Ok(Some((reply, launch)))
+}
+
+fn store_first_images(g: &mut Gateway, id: &str, images: &[FirstImage]) -> Result<(), String> {
+    if images.is_empty() {
+        return Ok(());
+    }
+    let dir = conversation::session_dir(g.archive.home, id).map_err(|(_, message)| message)?;
+    for image in images {
+        let sha = blobs::store(&dir, &image.data).map_err(|error| error.to_string())?;
+        if let Err((_, message)) = blobs::advertise(g.db, id, &sha, image.data.len()) {
+            g.logs.hook.fail_msg(message);
+        }
+    }
+    Ok(())
 }
 
 // session.InsertSessionSQL for a chat that starts now.
@@ -1008,7 +1025,10 @@ impl Launch {
 
     // startInBackground: launch the worker; a failure ends the chat with its notice.
     pub(in crate::gateway) fn spawn(self, g: &mut Gateway) {
-        self.spawn_with(g.logs.hook.logs(), g.sessions.clone());
+        let event = Arc::clone(&g.logs.hook.current.borrow());
+        let event = event.lock().unwrap();
+        let parent = format!("00-{}-{}-01", event.trace_id, event.span_id);
+        self.spawn_traced(g.logs.hook.logs(), g.sessions.clone(), parent);
     }
 
     pub(in crate::gateway) fn spawn_with(
@@ -1016,38 +1036,51 @@ impl Launch {
         logs: Arc<obs::runtime::Runtime>,
         sessions: Sessions,
     ) {
+        self.spawn_traced(logs, sessions, String::new());
+    }
+
+    fn spawn_traced(self, logs: Arc<obs::runtime::Runtime>, sessions: Sessions, parent: String) {
         if !self.worker {
             return;
         }
         let guard = Starting::new(&sessions, &self.id);
+        let spawn_failure_id = self.id.clone();
         let logs_for_thread = Arc::clone(&logs);
         let spawned = std::thread::Builder::new()
             .name("start-session".into())
             .spawn(move || {
-                let _guard = guard;
                 let logs = logs_for_thread;
-                let mut event =
-                    obs::Event::new(&logs.node, "gateway", "background", "start_session", "");
+                let mut event = obs::Event::new(
+                    &logs.node,
+                    "gateway",
+                    "background",
+                    "start_session",
+                    &parent,
+                );
                 event.session_id.clone_from(&self.id);
                 let result = connection().and_then(|mut db| {
                     let row = saved_sessions::lookup(&mut db, &self.id, false, "")
                         .map_err(|(_, m)| m.to_owned())?
                         .ok_or("session not found")?;
+                    if guard.cancelled() {
+                        return reaper::end_session(&mut db, &row.id, &Default::default());
+                    }
                     let row = if let Some(plan) = self.workspace {
-                        let prepared = plan
-                            .materialize(&mut db)
-                            .map_err(|failure| failure.cause)
-                            .and_then(|selected| selected.publish(&mut db, &self.id));
-                        if let Err(message) = prepared {
-                            let _ = reaper::fail_start(
+                        let prepared = plan.materialize(&mut db).map_err(|failure| failure.cause);
+                        if guard.cancelled() {
+                            return reaper::end_session(&mut db, &row.id, &Default::default());
+                        }
+                        if let Err(message) =
+                            prepared.and_then(|selected| selected.publish(&mut db, &self.id))
+                        {
+                            let notice = reaper::record_start_failure(
                                 &mut db,
-                                &logs,
                                 &row,
                                 &message,
-                                "start_preparation_failed",
-                                "prepare_chat_start",
+                                Some("start_preparation_failed"),
+                                &event.trace_id,
                             );
-                            return Err(message);
+                            return notice.and(Err(message));
                         }
                         saved_sessions::lookup(&mut db, &self.id, false, "")
                             .map_err(|(_, message)| message.to_owned())?
@@ -1055,17 +1088,28 @@ impl Launch {
                     } else {
                         row
                     };
-                    start_worker(&self.home, &row, self.fork.as_deref()).map_err(|e| {
-                        let _ = reaper::fail_start(
+                    if guard.cancelled() {
+                        return reaper::end_session(&mut db, &row.id, &Default::default());
+                    }
+                    let started = start_worker(&self.home, &row, self.fork.as_deref(), &guard.2);
+                    if guard.finish() {
+                        return if started.is_ok() {
+                            stop_worker(&self.home, &row.id, None)
+                        } else {
+                            reaper::end_session(&mut db, &row.id, &Default::default())
+                        };
+                    }
+                    if let Err(message) = started {
+                        reaper::record_start_failure(
                             &mut db,
-                            &logs,
                             &row,
-                            &e,
-                            "start_failed",
-                            "start_session",
-                        );
-                        e
-                    })
+                            &message,
+                            Some("start_failed"),
+                            &event.trace_id,
+                        )?;
+                        return Err(message);
+                    }
+                    Ok(())
                 });
                 if let Err(message) = result {
                     event.fail(&message);
@@ -1075,49 +1119,81 @@ impl Launch {
         if let Err(error) = spawned {
             let mut event =
                 obs::Event::new(&logs.node, "gateway", "background", "start_session", "");
+            event.session_id.clone_from(&spawn_failure_id);
             event.fail(&error.to_string());
+            if let Ok(mut db) = connection() {
+                if let Ok(Some(row)) = saved_sessions::lookup(&mut db, &spawn_failure_id, false, "")
+                {
+                    let _ = reaper::record_start_failure(
+                        &mut db,
+                        &row,
+                        "Could not start the session worker.",
+                        Some("start_failed"),
+                        &event.trace_id,
+                    );
+                }
+            }
             logs.record(event);
         }
     }
 }
 
 // A retry can launch while the previous attempt finishes recording its failure.
-struct Starting(Sessions, String);
+struct Starting(Sessions, String, Arc<std::sync::atomic::AtomicBool>);
 
 impl Starting {
     fn new(sessions: &Sessions, id: &str) -> Self {
-        *sessions
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        sessions
             .starting
             .lock()
             .unwrap()
-            .entry(id.to_owned())
-            .or_default() += 1;
-        Self(sessions.clone(), id.to_owned())
+            .insert(id.to_owned(), flag.clone());
+        Self(sessions.clone(), id.to_owned(), flag)
+    }
+
+    fn cancelled(&self) -> bool {
+        self.2.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn finish(&self) -> bool {
+        let mut starting = self.0.starting.lock().unwrap();
+        if starting
+            .get(&self.1)
+            .is_some_and(|flag| Arc::ptr_eq(flag, &self.2))
+        {
+            starting.remove(&self.1);
+        }
+        self.cancelled()
     }
 }
 
 impl Drop for Starting {
     fn drop(&mut self) {
-        let mut starting = self.0.starting.lock().unwrap();
-        if let Some(count) = starting.get_mut(&self.1) {
-            *count -= 1;
-            if *count == 0 {
-                starting.remove(&self.1);
-            }
-        }
+        self.finish();
     }
 }
 
 // network.StartWorker for a chat: session-worker reads its launch on stdin and announces itself on stdout.
-fn start_worker(home: &Path, row: &SessionRow, fork: Option<&str>) -> Result<(), String> {
+fn start_worker(
+    home: &Path,
+    row: &SessionRow,
+    fork: Option<&str>,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<(), String> {
     let info = serde_json::to_value(row).map_err(|e| e.to_string())?;
-    if launch_harness(home, &info, fork)? != row.id {
+    if launch_harness(home, &info, fork, Some(cancel))? != row.id {
         return Err("worker did not use its claimed session ID".into());
     }
     Ok(())
 }
 
-fn launch_harness(home: &Path, info: &Value, fork: Option<&str>) -> Result<String, String> {
+fn launch_harness(
+    home: &Path,
+    info: &Value,
+    fork: Option<&str>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let field = |key: &str| info[key].as_str().unwrap_or_default();
     let mut arguments = vec!["--workspace".to_owned(), field("directory").to_owned()];
@@ -1146,7 +1222,7 @@ fn launch_harness(home: &Path, info: &Value, fork: Option<&str>) -> Result<Strin
         "columns": 80,
         "session": info,
     });
-    spawn_worker(home, &exe, launch)
+    spawn_worker(home, &exe, launch, cancel)
 }
 
 fn interactive_start_slot(g: &mut Gateway) -> Result<worker_conversation::DispatchSlot, Failure> {
@@ -1184,8 +1260,23 @@ fn respond_after_launch(
     }
 }
 
-fn spawn_worker(home: &Path, exe: &Path, launch: Value) -> Result<String, String> {
+fn spawn_worker(
+    home: &Path,
+    exe: &Path,
+    mut launch: Value,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<String, String> {
+    use std::sync::atomic::Ordering;
+    use std::time::Instant;
+
     let root = lifecycle::private_network(home).map_err(|e| e.to_string())?;
+    let mut marker = cancel
+        .map(|_| tempfile::NamedTempFile::new_in(&root))
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    if let Some(marker) = &marker {
+        launch["startup_cancel"] = serde_json::json!(marker.path());
+    }
     let log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -1213,11 +1304,29 @@ fn spawn_worker(home: &Path, exe: &Path, launch: Value) -> Result<String, String
         let _ = BufReader::new(output.take(1 << 20)).read_line(&mut line);
         let _ = send.send(line.trim_end().to_owned());
     });
-    let announced = receive.recv_timeout(STARTUP).map_err(|_| {
-        let _ = child.kill();
-        let _ = child.wait();
-        "worker startup timed out".to_owned()
-    })?;
+    let deadline = Instant::now() + STARTUP;
+    let mut notified = false;
+    let announced = loop {
+        if !notified && cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            drop(marker.take());
+            notified = true;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let interval = if cancel.is_some() && !notified {
+            remaining.min(Duration::from_millis(50))
+        } else {
+            remaining
+        };
+        match receive.recv_timeout(interval) {
+            Ok(announcement) => break announcement,
+            Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < deadline => continue,
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("worker startup timed out".into());
+            }
+        }
+    };
     std::thread::spawn(move || {
         let _ = child.wait();
     });

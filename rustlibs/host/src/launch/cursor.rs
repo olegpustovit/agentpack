@@ -1,16 +1,19 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env,
     ffi::OsString,
     fs, io,
-    os::unix::fs::symlink,
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
 use serde_json::{json, Map, Value};
 
-use super::files::read_regular;
+use super::files::{directory_link, read_regular, same_file};
+#[cfg(unix)]
+use std::os::unix::fs::symlink as file_link;
+#[cfg(windows)]
+use std::os::windows::fs::symlink_file as file_link;
 use crate::libraries::{self, Handle};
 
 const OP_LAUNCH: u32 = 6;
@@ -119,7 +122,16 @@ pub(super) fn environment(fake: &Path, home: &Path) -> BTreeMap<OsString, OsStri
             fake.join(".cursor").into_os_string(),
         ),
     ]);
-    if cfg!(target_os = "linux") {
+    if cfg!(windows) {
+        let roaming = fake.join("AppData/Roaming");
+        let login = app_data(home).join("Cursor/auth.json");
+        let native_login = read_regular(&login).ok().flatten().is_some_and(|bytes|
+            crate::gateway::credentials::harnesses::HarnessKind::Cursor.valid_credential(&bytes));
+        let roaming = if native_login { app_data(home) } else { roaming };
+        variables.insert("USERPROFILE".into(), fake.as_os_str().to_owned());
+        variables.insert("APPDATA".into(), roaming.into_os_string());
+        variables.insert("LOCALAPPDATA".into(), fake.join("AppData/Local").into_os_string());
+    } else if cfg!(target_os = "linux") {
         variables.insert(
             "XDG_CONFIG_HOME".into(),
             fake.join(".config").into_os_string(),
@@ -221,16 +233,26 @@ pub(super) fn stage(
             write_json(&config, &value.into(), false)?;
         }
     }
-    let bytes = read_regular(&native.join("hooks.json"))?;
-    let mut events = match bytes {
-        Some(bytes) => serde_json::from_slice::<Value>(&bytes)
-            .map_err(|_| "invalid Cursor hooks configuration")?
-            .get("hooks")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default(),
-        None => Map::new(),
-    };
+    let mut events = BTreeMap::<String, Option<Vec<Value>>>::new();
+    for path in [native.join("hooks.json"), bundle.join("hooks/hooks.json")] {
+        let error = || format!("invalid Cursor hooks configuration at {}", path.display());
+        let Some(bytes) = read_regular(&path)? else { continue };
+        let text = std::str::from_utf8(&bytes).map_err(|_| error())?;
+        let value = jsonc_parser::cst::CstRootNode::parse(text, &Default::default())
+            .map_err(|_| error())?
+            .to_serde_value()
+            .filter(|value| value.is_object() || value.is_null())
+            .ok_or_else(error)?;
+        let Some(hooks) = value.get("hooks").filter(|value| !value.is_null()) else { continue };
+        let hooks: BTreeMap<String, Option<Vec<Value>>> =
+            serde_json::from_value(hooks.clone()).map_err(|_| error())?;
+        for (event, commands) in hooks {
+            let merged = events.entry(event).or_default();
+            if let Some(commands) = commands.filter(|commands| !commands.is_empty()) {
+                merged.get_or_insert_with(Vec::new).extend(commands);
+            }
+        }
+    }
     let executable = env::current_exe()
         .and_then(fs::canonicalize)
         .map_err(|error| format!("resolve Agentpack host executable: {error}"))?;
@@ -246,10 +268,9 @@ pub(super) fn stage(
         format!("'{}'", executable.replace('\'', "'\\''"))
     };
     let matcher = std::str::from_utf8(matcher).map_err(|_| "invalid Cursor hook matcher")?;
-    let pre = events
-        .entry("preToolUse")
-        .or_insert_with(|| Value::Array(Vec::new()));
-    pre.as_array_mut().ok_or("invalid Cursor preToolUse hooks")?.push(json!({"type":"command", "matcher":matcher, "command":format!("{word} hook-exec code-mode --target cursor")}));
+    events.entry("preToolUse".into()).or_default()
+        .get_or_insert_with(Vec::new)
+        .push(json!({"type":"command", "matcher":matcher, "command":format!("{word} hook-exec code-mode --target cursor")}));
     write_json(
         &cursor.join("hooks.json"),
         &json!({"hooks":events,"version":1}),
@@ -257,7 +278,10 @@ pub(super) fn stage(
     )?;
     fs::create_dir_all(native).map_err(|error| error.to_string())?;
     for name in MUTABLE_FILES {
-        dir_link(&native.join(name), &cursor.join(name))?;
+        let source = native.join(name);
+        if cfg!(unix) || source.is_file() {
+            link(&source, &cursor.join(name), false)?;
+        }
     }
     link_present(&home.join(".artifacts"), &fake.join(".artifacts"))?;
     storage(home, &fake, native, &cursor)
@@ -271,7 +295,35 @@ fn stage_mcp(
     mcp: Option<&Value>,
 ) -> Result<(), String> {
     let user = read_regular(&native.join("mcp.json"))?;
-    let user_servers = if let Some(data) = user.as_deref().filter(|data| !data.is_empty()) {
+    let projection = project_mcp(library, user.as_deref(), mcp, |name, fields| {
+        eprintln!("warning: {}", super::mcp::omission_warning("Cursor", name, fields));
+    })?;
+    if let Some((pack, mcp)) = projection.pack.zip(mcp) {
+        write(&bundle.join("mcp.json"), &pack.config)?;
+        let stage = bundle
+            .parent()
+            .and_then(Path::parent)
+            .ok_or("missing Cursor staging generation")?;
+        super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "cursor", pack.code, mcp)?;
+    }
+    if let Some(merged) = projection.merged {
+        write(&cursor.join("mcp.json"), merged.as_bytes())?;
+    }
+    Ok(())
+}
+
+pub(crate) struct McpProjection<'a> {
+    pub(crate) pack: Option<super::mcp::JsonProjection<'a>>,
+    pub(crate) merged: Option<String>,
+}
+
+pub(crate) fn project_mcp<'a>(
+    library: &mut Handle,
+    user: Option<&[u8]>,
+    mcp: Option<&'a Value>,
+    mut omit: impl FnMut(&'a str, &[&'static str]),
+) -> Result<McpProjection<'a>, String> {
+    let user_servers = if let Some(data) = user.filter(|data| !data.is_empty()) {
         let text = std::str::from_utf8(data).map_err(|_| "invalid Cursor MCP configuration")?;
         let value = jsonc_parser::cst::CstRootNode::parse(text, &Default::default())
             .map_err(|_| "invalid Cursor MCP configuration")?
@@ -287,7 +339,8 @@ fn stage_mcp(
         Map::new()
     };
     let mut servers = Map::new();
-    if let Some((mcp, entries)) = mcp
+    let mut shadowed = BTreeSet::new();
+    let pack = if let Some((mcp, entries)) = mcp
         .and_then(|mcp| Some((mcp, mcp.get("servers")?.as_object()?)))
         .filter(|(_, entries)| !entries.is_empty())
     {
@@ -303,6 +356,8 @@ fn stage_mcp(
                 None, server.get("type").cloned(), None];
             let [args, auth, command, _, env, headers, _, url] = &mut fields;
             let code_server = if let Some(remote) = super::mcp::RemoteServer::parse(name, server)? {
+                *args = (!remote.args.is_empty()).then(|| json!(remote.args));
+                *env = (!remote.env.is_empty()).then(|| json!(remote.env));
                 *headers = (!remote.headers.is_empty()).then(|| json!(remote.headers));
                 if let Some(oauth) = &remote.oauth {
                     let scopes = oauth.scopes.as_ref().filter(|scopes| !scopes.is_empty());
@@ -316,26 +371,34 @@ fn stage_mcp(
                         }
                         *auth = Some(client);
                     }
-                    super::mcp::warn_unsupported("Cursor", name, &[
+                    let fields: Vec<_> = [
                         (oauth.client_id.is_empty() && scopes.is_some(), "OAuth scopes without a client id"),
                         (oauth.callback_port != 0, "an OAuth callback port"),
                         (!oauth.metadata_url.is_empty(), "an OAuth metadata URL"),
-                    ]);
+                    ].into_iter().filter_map(|(set, field)| set.then_some(field)).collect();
+                    if !fields.is_empty() {
+                        omit(name, &fields);
+                    }
                 }
                 *url = Some(json!(remote.url));
                 remote.code()
             } else {
                 let local = super::mcp::local_server(name, server)?;
-                super::mcp::warn_unsupported("Cursor", name, &[(local.cwd.is_some(), "a working directory (cwd)")]);
+                if local.cwd.is_some() {
+                    omit(name, &["a working directory (cwd)"]);
+                }
                 *args = (!local.args.is_empty()).then(|| json!(local.args));
                 *command = Some(json!(local.command));
                 *env = (!local.env.is_empty()).then(|| json!(local.env));
+                *url = server["url"].as_str().map(|url| json!(url));
                 Some(local.into())
             };
             tokens.push(encode(&json!(name)));
             let fields = fields.iter().enumerate().filter(|(index, _)| any_remote || !matches!(index, 1 | 5 | 7));
             tokens.extend(fields.map(|(_, value)| value.as_ref().map(encode).unwrap_or_default()));
-            if disabled != Some(true) && !user_servers.contains_key(name) {
+            if user_servers.contains_key(name) {
+                shadowed.insert(name.as_str());
+            } else if disabled != Some(true) {
                 code.extend(code_server.map(|server| (name, server)));
             }
         }
@@ -353,22 +416,18 @@ fn stage_mcp(
             .and_then(Value::as_object)
             .ok_or("missing Cursor MCP servers")?
             .clone();
-        write(&bundle.join("mcp.json"), data)?;
-        let stage = bundle
-            .parent()
-            .and_then(Path::parent)
-            .ok_or("missing Cursor staging generation")?;
-        super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "cursor", code)?;
-    }
-    if !servers.is_empty() || user.is_some_and(|data| !data.is_empty()) {
+        Some(super::mcp::JsonProjection { config: data.to_vec(), code, shadowed })
+    } else {
+        None
+    };
+    let merged = if !servers.is_empty() || user.is_some_and(|data| !data.is_empty()) {
         servers.extend(user_servers);
-        write_json(
-            &cursor.join("mcp.json"),
-            &json!({"mcpServers": servers}),
-            true,
-        )?;
-    }
-    Ok(())
+        let text = serde_json::to_string_pretty(&json!({"mcpServers": servers})).map_err(|error| error.to_string())?;
+        Some(crate::pm::go_json_escapes(&text) + "\n")
+    } else {
+        None
+    };
+    Ok(McpProjection { pack, merged })
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -386,22 +445,30 @@ fn write_json(path: &Path, value: &Value, newline: bool) -> Result<(), String> {
     write(path, text.as_bytes())
 }
 
-fn dir_link(source: &Path, dest: &Path) -> Result<(), String> {
+fn link(source: &Path, dest: &Path, directory: bool) -> Result<(), String> {
     fs::create_dir_all(dest.parent().unwrap())
-        .and_then(|()| symlink(source, dest))
-        .or_else(|error| match fs::read_link(dest) {
-            Ok(current) if current == source => Ok(()),
-            _ => Err(error),
+        .and_then(|()| if directory { directory_link(source, dest) } else { file_link(source, dest) })
+        .or_else(|error| {
+            if same_file(source, dest) || fs::read_link(dest).is_ok_and(|current| current == source) {
+                Ok(())
+            } else {
+                Err(error)
+            }
         })
         .map_err(|error| format!("link {}: {error}", dest.display()))
 }
 
 fn link_present(source: &Path, dest: &Path) -> Result<(), String> {
     match source.metadata() {
-        Ok(_) => dir_link(source, dest),
+        Ok(info) => link(source, dest, info.is_dir()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(format!("read {}: {error}", source.display())),
     }
+}
+
+fn app_data(home: &Path) -> PathBuf {
+    env::var_os("APPDATA").filter(|root| !root.is_empty())
+        .map_or_else(|| home.join("AppData/Roaming"), PathBuf::from)
 }
 
 fn storage(home: &Path, fake: &Path, native: &Path, cursor: &Path) -> Result<(), String> {
@@ -417,6 +484,9 @@ fn storage(home: &Path, fake: &Path, native: &Path, cursor: &Path) -> Result<(),
                 ),
             ],
         )
+    } else if cfg!(windows) {
+        let app = home.join("AppData/Roaming/Cursor");
+        (app.join("User"), vec![(app, fake.join("AppData/Roaming/Cursor"))])
     } else {
         let xdg = |name, default| {
             env::var_os(name)
@@ -444,12 +514,12 @@ fn storage(home: &Path, fake: &Path, native: &Path, cursor: &Path) -> Result<(),
         };
         fs::create_dir_all(&source)
             .map_err(|error| format!("create Cursor user storage: {error}"))?;
-        dir_link(&source, &cursor.join("User").join(name))?;
+        link(&source, &cursor.join("User").join(name), true)?;
     }
     for (source, dest) in paths {
         fs::create_dir_all(&source)
             .map_err(|error| format!("create Cursor platform storage: {error}"))?;
-        dir_link(&source, &dest)?;
+        link(&source, &dest, true)?;
     }
     Ok(())
 }
@@ -472,7 +542,7 @@ pub(super) fn prepare_sign_in(
     }
     let dest = fake.join(".cursor/auth.json");
     if !dest.symlink_metadata().is_ok_and(|info| info.is_file()) {
-        dir_link(&source, &dest)?;
+        link(&source, &dest, false)?;
     }
     Ok(true)
 }
@@ -537,7 +607,7 @@ fn verify(bundle: &Path, state: &Path, workspace: &Path) -> Result<bool, String>
         let source = bundle.join(name);
         let dest = workspace.join(".cursor").join(name);
         if owned.contains(&dest) {
-            if fs::read_link(&dest).as_deref().ok() != Some(source.as_path()) {
+            if !same_file(&dest, &source) {
                 return Ok(false);
             }
         } else if has_overlay(&source)?
@@ -585,7 +655,7 @@ impl Overlay {
                 _ => None,
             };
             let old = match destination.symlink_metadata() {
-                Ok(info) if previous.contains(&destination) && info.is_symlink() =>
+                Ok(_) if previous.contains(&destination) && fs::read_link(&destination).is_ok() =>
                     Some(fs::read_link(&destination).map_err(|error| error.to_string())?),
                 Ok(_) => continue,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -624,7 +694,8 @@ impl Drop for Overlay {
         }
         for change in self.changes.iter().rev() {
             let same = match fs::read_link(&change.destination) {
-                Ok(path) => change.installed.as_ref() == Some(&path),
+                Ok(path) => change.installed.as_ref().is_some_and(|source|
+                    source == &path || same_file(&change.destination, source)),
                 Err(error) => change.installed.is_none() && error.kind() == io::ErrorKind::NotFound,
             };
             if same && replace_link(&change.destination, change.installed.is_some(), change.previous.as_deref()).is_err() {
@@ -636,12 +707,56 @@ impl Drop for Overlay {
 
 fn replace_link(destination: &Path, replace: bool, source: Option<&Path>) -> Result<(), String> {
     let Some(source) = source else {
-        return fs::remove_file(destination).map_err(|error| error.to_string());
+        return remove_directory_link(destination).map_err(|error| error.to_string());
     };
     if !replace {
-        return dir_link(source, destination);
+        return link(source, destination, true);
     }
     let scratch = tempfile::tempdir_in(destination.parent().unwrap()).map_err(|error| error.to_string())?;
     let link = scratch.path().join("overlay");
-    symlink(source, &link).and_then(|()| fs::rename(link, destination)).map_err(|error| error.to_string())
+    directory_link(source, &link).map_err(|error| error.to_string())?;
+    #[cfg(unix)]
+    return fs::rename(link, destination).map_err(|error| error.to_string());
+    #[cfg(windows)]
+    {
+        use crate::platform::staging::rename;
+        let old = scratch.path().join("previous");
+        rename(destination, &old, false).map_err(|error| error.to_string())?;
+        if let Err(error) = rename(&link, destination, false) {
+            if rename(&old, destination, false).is_err() {
+                let _ = scratch.keep();
+                return Err(format!("replace Cursor overlay: {error}; previous overlay retained at {}", old.display()));
+            }
+            return Err(error.to_string());
+        }
+        Ok(())
+    }
+}
+
+fn remove_directory_link(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    return fs::remove_file(path);
+    #[cfg(windows)]
+    fs::remove_dir(path)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn replaces_and_removes_only_the_overlay_link() {
+    let fixture = tempfile::tempdir().unwrap();
+    let first = fixture.path().join("first");
+    let second = fixture.path().join("second");
+    let overlay = fixture.path().join("overlay");
+    for source in [&first, &second] {
+        fs::create_dir(source).unwrap();
+        fs::write(source.join("rule.md"), b"fixture").unwrap();
+    }
+    replace_link(&overlay, false, Some(&first)).unwrap();
+    assert!(same_file(&overlay, &first));
+    replace_link(&overlay, true, Some(&second)).unwrap();
+    assert!(same_file(&overlay, &second));
+    replace_link(&overlay, true, None).unwrap();
+    assert!(overlay.symlink_metadata().is_err());
+    assert!(first.join("rule.md").is_file());
+    assert!(second.join("rule.md").is_file());
 }

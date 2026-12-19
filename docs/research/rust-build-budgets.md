@@ -20,6 +20,13 @@ Each entry is the median of three trials. Each trial builds a single crate with 
 
 A focused three-trial rerun of PM after the final scratch changes measured 4.461 seconds clean and 0.193 seconds warm. The shared machine was running other builds during that rerun.
 
+On December 18, 2026, all eleven crates passed `scripts/rust-budgets.sh` with Rust 1.99.1 on the same Mac mini. The CI checkout was based on `dev2` at `b6172ca4`. The 1-, 5-, and 15-minute load averages were 8.37, 15.28, and 21.40 before the run, then 10.78, 14.62, and 20.58 at completion.
+
+| Crate | Clean debug (s) | Warm check (s) |
+| --- | ---: | ---: |
+| ap_secrets | 5.129 | 0.170 |
+| ap_codemode | 0.388 | 0.131 |
+
 Before the change, a cold `cargo check --offline -p ap_db` took 17.64 seconds, including compilation of the vendored SQLite amalgamation. The debug C build now uses optimization level 0. Release builds retain the profile's SQLite optimization setting.
 
 `scripts/rust-budgets.sh --deps-only` checks the resolved Cargo trees for all targets and features. It rejects dependencies among product libraries, a library pulling in the host, and host path dependencies outside `ap_abi` and the existing vendored third-party `tiny_http` fork. Cargo still resolves Secrets' existing pinned RustCrypto dependency under its separate dependency policy.

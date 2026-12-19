@@ -1,0 +1,3 @@
+[
+  "#!/bin/sh\nif [ \"$1\" = --version ]; then printf '%s\\n' '2.1.296'; exit 0; fi\ncase \"$HOME\" in */probe-diagnostics/*) ;; *) exit 127 ;; esac\n[ -z \"$ANTHROPIC_API_KEY\" ] || exit 127\ncase \"$*\" in\n  *'plugin list --json') printf '%s\\n' '[]' ;;\n  *'plugin details agentpack-bundle@fixture') printf '%s\\n' ''; exit 0 ;;\n  '-p '*'--strict-mcp-config --settings '*disableAllHooks*) printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"skills\":[\"zeta\",\"agentpack-bundle:zeta\"],\"slash_commands\":[\"agentpack-bundle:ship\"],\"agents\":[\"agentpack-bundle:helper\"],\"apiKeySource\":\"none\"}'; exit 1 ;;\n  *) exit 127 ;;\nesac\n"
+]

@@ -6,6 +6,16 @@
         "kind": "f",
         "size": 243
       },
+      "agents/shared.md": {
+        "digest": "9bb41b979d1b8182228d618181508c66384963c892bd0ffb74270601b180146b",
+        "kind": "f",
+        "size": 83
+      },
+      "agents/team/shared.md": {
+        "digest": "dc7abac29d137b9fe10db29fac3d6bd8ed262746145fe81ba2c506bb6968ae5b",
+        "kind": "f",
+        "size": 69
+      },
       "mcp_config.json": {
         "digest": "07bcb427eeb9be10c210a0ea7fcd46dad7f0087f0e651af1888089c65bb80ded",
         "kind": "f",
@@ -15,6 +25,16 @@
         "digest": "b9feaa65a63710003d28eff01f95a4bc6897b6ab58920b98e263ed4dd5345fbd",
         "kind": "f",
         "size": 494
+      },
+      "rules/shared.md": {
+        "digest": "6ba0bacd8c89b6e4623cbd1201396dc601c1cf13ef2aa96f60b4b43a59e5742f",
+        "kind": "f",
+        "size": 85
+      },
+      "rules/shared.mdc": {
+        "digest": "50670681f5950419e242a73b4c0c4ef0bb7b0b964cb2b33ab95b35447c5a1b35",
+        "kind": "f",
+        "size": 60
       },
       "skills/fixture-plugin/SKILL.md": {
         "digest": "402a10e1b07e6767fa65de8a2297cfa9d2b1b402a9db0f1048d14a7ced89b069",
@@ -38,10 +58,25 @@
         "kind": "f",
         "size": 689
       },
+      "agents/shared.md": {
+        "digest": "9bb41b979d1b8182228d618181508c66384963c892bd0ffb74270601b180146b",
+        "kind": "f",
+        "size": 83
+      },
+      "agents/team/shared.md": {
+        "digest": "dc7abac29d137b9fe10db29fac3d6bd8ed262746145fe81ba2c506bb6968ae5b",
+        "kind": "f",
+        "size": 69
+      },
       "mcp-code-servers.json": {
         "digest": "7f5a66fcb65db3be2768a3ebe99c7a41601cfcab44289a38ebbbabe4bb6ab5bf",
         "kind": "f",
         "size": 2115
+      },
+      "rules/shared.mdc": {
+        "digest": "50670681f5950419e242a73b4c0c4ef0bb7b0b964cb2b33ab95b35447c5a1b35",
+        "kind": "f",
+        "size": 60
       },
       "skills/authored/SKILL.md": {
         "digest": "5ec082fba5e842681a98123e911ffb65b3b2cf6cbca2638cbf2d07d8204635cc",
@@ -58,9 +93,19 @@
         "digest": "ebc04bb871468e802bf25b714819583fb10a58e50d10f53abef42264963b77c1",
         "kind": "f",
         "size": 64
+      },
+      "skills/shared/SKILL.md": {
+        "digest": "a01c29db157685eb6e071285e01aae05c2bfb2c62ac87fe117d29c59655bf765",
+        "kind": "f",
+        "size": 74
       }
     },
     "codex": {
+      "agents/shared.toml": {
+        "digest": "da261e336e92336f93e789e63a3097495602d4fec986f92176b862f17eb26143",
+        "kind": "f",
+        "size": 109
+      },
       "skills/fixture-plugin/SKILL.md": {
         "digest": "402a10e1b07e6767fa65de8a2297cfa9d2b1b402a9db0f1048d14a7ced89b069",
         "kind": "f",
@@ -70,13 +115,38 @@
         "digest": "ebc04bb871468e802bf25b714819583fb10a58e50d10f53abef42264963b77c1",
         "kind": "f",
         "size": 64
+      },
+      "skills/shared-rule/SKILL.md": {
+        "digest": "0cb814f05afca5aed714487e81f12e43f5fd0b325d89f652a2e5bb62c62ba873",
+        "kind": "f",
+        "size": 79
+      },
+      "skills/shared/SKILL.md": {
+        "digest": "9bb41b979d1b8182228d618181508c66384963c892bd0ffb74270601b180146b",
+        "kind": "f",
+        "size": 83
       }
     },
     "cursor": {
+      "agents/shared.md": {
+        "digest": "9bb41b979d1b8182228d618181508c66384963c892bd0ffb74270601b180146b",
+        "kind": "f",
+        "size": 83
+      },
+      "agents/team/shared.md": {
+        "digest": "dc7abac29d137b9fe10db29fac3d6bd8ed262746145fe81ba2c506bb6968ae5b",
+        "kind": "f",
+        "size": 69
+      },
       "mcp.json": {
         "digest": "fb45cc332c1ec5ad39d2d810ed008b87bee3fa463ac2609b0f601e3b5d0eb045",
         "kind": "f",
         "size": 672
+      },
+      "rules/shared.mdc": {
+        "digest": "42f64ec978f8cf6370796ca3880675260d9bab7f8c71f5d5e7373de13c0dfa66",
+        "kind": "f",
+        "size": 61
       },
       "skills/fixture-plugin/SKILL.md": {
         "digest": "402a10e1b07e6767fa65de8a2297cfa9d2b1b402a9db0f1048d14a7ced89b069",
@@ -90,6 +160,21 @@
       }
     },
     "grok": {
+      "agents/shared.md": {
+        "digest": "9bb41b979d1b8182228d618181508c66384963c892bd0ffb74270601b180146b",
+        "kind": "f",
+        "size": 83
+      },
+      "agents/team/shared.md": {
+        "digest": "dc7abac29d137b9fe10db29fac3d6bd8ed262746145fe81ba2c506bb6968ae5b",
+        "kind": "f",
+        "size": 69
+      },
+      "rules/shared.mdc": {
+        "digest": "50670681f5950419e242a73b4c0c4ef0bb7b0b964cb2b33ab95b35447c5a1b35",
+        "kind": "f",
+        "size": 60
+      },
       "skills/fixture-plugin/SKILL.md": {
         "digest": "402a10e1b07e6767fa65de8a2297cfa9d2b1b402a9db0f1048d14a7ced89b069",
         "kind": "f",
@@ -99,6 +184,11 @@
         "digest": "ebc04bb871468e802bf25b714819583fb10a58e50d10f53abef42264963b77c1",
         "kind": "f",
         "size": 64
+      },
+      "skills/shared/SKILL.md": {
+        "digest": "a01c29db157685eb6e071285e01aae05c2bfb2c62ac87fe117d29c59655bf765",
+        "kind": "f",
+        "size": 74
       }
     },
     "omp": {
@@ -117,10 +207,25 @@
         "kind": "f",
         "size": 27
       },
+      "agents/shared.md": {
+        "digest": "9bb41b979d1b8182228d618181508c66384963c892bd0ffb74270601b180146b",
+        "kind": "f",
+        "size": 83
+      },
+      "agents/team/shared.md": {
+        "digest": "dc7abac29d137b9fe10db29fac3d6bd8ed262746145fe81ba2c506bb6968ae5b",
+        "kind": "f",
+        "size": 69
+      },
       "rules/agentpack-guidance.md": {
         "digest": "eb969a17d78cf8b78cb36d419f0cc7418410bc5a5b1a40546f864596aa0bcc78",
         "kind": "f",
         "size": 515
+      },
+      "rules/shared.mdc": {
+        "digest": "42f64ec978f8cf6370796ca3880675260d9bab7f8c71f5d5e7373de13c0dfa66",
+        "kind": "f",
+        "size": 61
       },
       "skills/fixture-plugin/SKILL.md": {
         "digest": "402a10e1b07e6767fa65de8a2297cfa9d2b1b402a9db0f1048d14a7ced89b069",
@@ -139,6 +244,11 @@
         "kind": "f",
         "size": 422
       },
+      "agents/team/shared.md": {
+        "digest": "9bb41b979d1b8182228d618181508c66384963c892bd0ffb74270601b180146b",
+        "kind": "f",
+        "size": 83
+      },
       "opencode.json": {
         "digest": "1075d4fd33b36c5421f0c8af48ef5d797c1134dfba7b79d616d948953fdde64b",
         "kind": "f",
@@ -153,6 +263,11 @@
         "digest": "ebc04bb871468e802bf25b714819583fb10a58e50d10f53abef42264963b77c1",
         "kind": "f",
         "size": 64
+      },
+      "skills/shared/SKILL.md": {
+        "digest": "a01c29db157685eb6e071285e01aae05c2bfb2c62ac87fe117d29c59655bf765",
+        "kind": "f",
+        "size": 74
       }
     }
   }

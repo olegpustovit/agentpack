@@ -41,6 +41,18 @@ pub(crate) fn private_file(path: &Path, create: bool) -> Result<(), String> {
         .map_err(|error| format!("protect private file {}: {error}", path.display()))
 }
 
+pub(crate) fn validate_private(file: &File, directory: bool) -> io::Result<()> {
+    let metadata = file.metadata()?;
+    if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || metadata.is_dir() != directory
+        || unsafe { GetFileType(file.as_raw_handle()) } != FILE_TYPE_DISK
+        || !has_private_permissions(file, User::current()?.sid(), directory, false)?
+    {
+        return Err(io::Error::other("expected a private regular file or directory"));
+    }
+    Ok(())
+}
+
 struct Allocation(*mut c_void);
 
 impl Drop for Allocation {
@@ -119,7 +131,11 @@ fn protect(path: &Path, directory: bool, create: bool) -> io::Result<()> {
     let file = match open() {
         Ok(file) => file,
         Err(error) if create && error.kind() == io::ErrorKind::NotFound => {
-            create_private(path, directory, &user)?;
+            match create_private(path, directory, &user) {
+                Ok(()) => (),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+                Err(error) => return Err(error),
+            }
             open()?
         }
         Err(error) => return Err(error),
@@ -133,7 +149,7 @@ fn protect(path: &Path, directory: bool, create: bool) -> io::Result<()> {
             "expected a regular file or directory without a reparse point",
         ));
     }
-    if has_private_permissions(&file, user.sid(), directory)? {
+    if has_private_permissions(&file, user.sid(), directory, directory)? {
         return Ok(());
     }
     let security = user.descriptor(directory)?;
@@ -157,7 +173,7 @@ fn protect(path: &Path, directory: bool, create: bool) -> io::Result<()> {
             null(),
         )
     })?;
-    if !has_private_permissions(&file, user.sid(), directory)? {
+    if !has_private_permissions(&file, user.sid(), directory, directory)? {
         return Err(io::Error::other(
             "filesystem did not retain the private DACL",
         ));
@@ -165,7 +181,7 @@ fn protect(path: &Path, directory: bool, create: bool) -> io::Result<()> {
     Ok(())
 }
 
-fn has_private_permissions(file: &File, user: PSID, directory: bool) -> io::Result<bool> {
+fn has_private_permissions(file: &File, user: PSID, directory: bool, protected: bool) -> io::Result<bool> {
     let mut owner = null_mut();
     let mut dacl = null_mut();
     let mut security = null_mut();
@@ -185,7 +201,7 @@ fn has_private_permissions(file: &File, user: PSID, directory: bool) -> io::Resu
     if owner.is_null() || unsafe { EqualSid(owner, user) } == 0 {
         return Err(io::Error::other("path must be owned by the current user"));
     }
-    if directory {
+    if protected {
         let mut control = 0;
         let mut revision = 0;
         check(unsafe { GetSecurityDescriptorControl(security, &mut control, &mut revision) })?;
@@ -245,7 +261,7 @@ fn create_private(path: &Path, directory: bool, user: &User) -> io::Result<()> {
         lpSecurityDescriptor: descriptor.0,
         bInheritHandle: 0,
     };
-    let result = if directory {
+    if directory {
         check(unsafe { CreateDirectoryW(path.as_ptr(), &attributes) })
     } else {
         let handle = unsafe {
@@ -265,11 +281,28 @@ fn create_private(path: &Path, directory: bool, user: &User) -> io::Result<()> {
             drop(unsafe { File::from_raw_handle(handle) });
             Ok(())
         }
-    };
-    match result {
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-        result => result,
     }
+}
+
+pub(crate) fn create_directory_exclusive(path: &Path) -> io::Result<()> {
+    create_private(path, true, &User::current()?)
+}
+
+pub(crate) fn open_private(path: &Path, create: bool, exclusive: bool) -> io::Result<File> {
+    if create {
+        match create_private(path, false, &User::current()?) {
+            Ok(()) => (),
+            Err(error) if !exclusive && error.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(error) => return Err(error),
+        }
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    validate_private(&file, false)?;
+    Ok(file)
 }
 
 fn check(result: i32) -> io::Result<()> {

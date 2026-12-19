@@ -49,16 +49,19 @@ pub(super) struct Projects {
 
 impl Projects {
     fn new() -> Option<Self> {
-        Self::setup(true)
+        Self::setup(true, gateway_db)
     }
 
-    pub(super) fn setup(repository: bool) -> Option<Self> {
+    pub(super) fn setup(
+        repository: bool,
+        create_db: fn(&Replay, &Path) -> libraries::Handle,
+    ) -> Option<Self> {
         let mut replay = Replay::new();
         let root = replay.root().canonicalize().unwrap();
         replay.home = root.join("projects");
         let db_path = pin_home(&replay.home, "db")?;
         pin_home(&replay.home, "pm")?;
-        let mut db = gateway_db(&replay, &db_path);
+        let mut db = create_db(&replay, &db_path);
         sql(
             &mut db,
             "UPDATE local_node SET node_id='projects-node',account_email='owner@example.com' WHERE id=1; INSERT INTO mesh_settings(key,value) VALUES ('main_node','projects-node');",
@@ -579,7 +582,7 @@ fn recorded_integration_project_checkout_removal() {
 }
 
 fn checkout_removal(force: bool) {
-    let Some(mut test) = Projects::setup(false) else {
+    let Some(mut test) = Projects::setup(false, gateway_db) else {
         return;
     };
     let main = test.root.join("removal-main");
@@ -664,7 +667,7 @@ fn checkout_removal(force: bool) {
 
 #[test]
 fn recorded_integration_project_app_only_pack() {
-    let Some(mut test) = Projects::setup(false) else {
+    let Some(mut test) = Projects::setup(false, gateway_db) else {
         return;
     };
     let path = test.root.join("app-only");
@@ -751,7 +754,7 @@ fn private_write(path: &Path, data: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
 }
 
-fn project_hash(path: &Path) -> String {
+pub(super) fn project_hash(path: &Path) -> String {
     Sha256::digest(path.as_os_str().as_encoded_bytes())[..8]
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -770,7 +773,7 @@ pub(super) fn all_harnesses(home: &Path) -> Option<()> {
 #[test]
 fn recorded_integration_project_package_edits() {
     use tiny_http::Response;
-    let Some(mut test) = Projects::setup(false) else {
+    let Some(mut test) = Projects::setup(false, gateway_db) else {
         return;
     };
     if all_harnesses(&test.replay.home).is_none() {
@@ -826,7 +829,7 @@ fn recorded_integration_project_package_edits() {
 
 #[test]
 fn recorded_integration_project_mcp_settings() {
-    let Some(mut test) = Projects::setup(false) else {
+    let Some(mut test) = Projects::setup(false, gateway_db) else {
         return;
     };
     let work = test.packages();
@@ -864,7 +867,7 @@ fn login_credentials(test: &mut Projects, upstream: SocketAddr) {
 
 #[test]
 fn recorded_integration_project_mcp_login_bindings() {
-    let Some(mut test) = Projects::setup(false) else {
+    let Some(mut test) = Projects::setup(false, gateway_db) else {
         return;
     };
     let work = test.packages();
@@ -888,7 +891,7 @@ fn recorded_integration_project_mcp_login_bindings() {
 #[test]
 fn recorded_integration_project_staged_mcp_login_bridge() {
     use tiny_http::{Header, Response};
-    let Some(mut test) = Projects::setup(false) else {
+    let Some(mut test) = Projects::setup(false, gateway_db) else {
         return;
     };
     if all_harnesses(&test.replay.home).is_none()
@@ -1130,6 +1133,15 @@ fn recorded_integration_project_sealed_app_delivery() {
     }
     let run = "session-appparity-vault";
     const KEY: &str = "aabbccddaabbccddaabbccddaabbccddaabbccddaabbccddaabbccddaabbccdd";
+    let (_worker, worker_address) = FakeServer::tcp(|request| {
+        let authorized = request.url() == "/state"
+            && request.headers().iter().any(|header| {
+                header.field.equiv("Authorization")
+                    && header.value.as_str().strip_prefix("Bearer ") == Some(KEY)
+            });
+        let status = if authorized { 204 } else { 404 };
+        request.respond(tiny_http::Response::empty(status)).unwrap();
+    });
     let mesh_key = test.replay.home.join("vault-keys/mesh.key");
     private_write(&mesh_key, "");
     fs::write(mesh_key, Sha256::digest(b"project parity fixture")).unwrap();
@@ -1140,7 +1152,7 @@ fn recorded_integration_project_sealed_app_delivery() {
             .join("network/apps")
             .join(run)
             .join("worker.json"),
-        &json!({"id":run,"secret":KEY,"address":"127.0.0.1:41234"}).to_string(),
+        &json!({"id":run,"secret":KEY,"address":worker_address}).to_string(),
     );
     std::os::unix::fs::symlink("/bin/sleep", test.bin.join("sleep")).unwrap();
     let mut command = test.command();

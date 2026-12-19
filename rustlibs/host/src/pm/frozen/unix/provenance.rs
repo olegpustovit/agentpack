@@ -1,10 +1,13 @@
-use super::{document, input_flags, Manifest, ModeDefinition};
+use super::{document, fsops, Manifest, ModeDefinition};
+#[cfg(unix)]
 use rustix::fs::{openat, Mode, OFlags, CWD};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::fs::{self, File, FileType, Metadata};
 use std::io::{self, Read};
-use std::os::unix::fs::{FileTypeExt, MetadataExt};
+#[cfg(unix)]
+use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 
 const MISSING: &str = "__missing__";
@@ -37,15 +40,15 @@ pub(crate) fn verify_claude(
     };
     for directory in [&projects, &state] {
         match directory.symlink_metadata() {
-            Ok(info) if info.is_dir() && owned(&info, owner) => {}
+            Ok(info) if info.is_dir() && fsops::owned(directory, &info, owner) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => return legacy(),
             _ => return Err("unsafe project state directory"),
         }
     }
     let path = state.join(format!("materialized-{mode_slug}-claude.json"));
-    let mut file = match openat(CWD, &path, input_flags(), Mode::empty()) {
-        Ok(fd) => File::from(fd),
-        Err(rustix::io::Errno::NOENT) => {
+    let mut file = match fsops::open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
             // Go records full sync, target sync, and launch state separately.
             for name in [
                 format!("materialized-{mode_slug}.json"),
@@ -63,7 +66,7 @@ pub(crate) fn verify_claude(
     };
     if !file
         .metadata()
-        .is_ok_and(|info| info.is_file() && owned(&info, owner) && info.len() <= 1024)
+        .is_ok_and(|info| info.is_file() && fsops::file_owned(&file, &info, owner) && info.len() <= 1024)
     {
         return Err("unsafe Claude materialization record");
     }
@@ -84,19 +87,15 @@ pub(crate) fn verify_claude(
     {
         return Err("invalid Claude materialization digest");
     }
-    let (_, actual) = fingerprints(home, &state, definition, workspace, stage, mode)?;
+    let (_, actual) = go_claude_fingerprints(home, &state, definition, workspace, stage, mode)?;
     if recorded.digest != actual {
         return Err("Claude materialization inputs or generation changed");
     }
     Ok(true)
 }
 
-fn owned(info: &Metadata, owner: u32) -> bool {
-    info.uid() == owner && info.mode() & 0o022 == 0
-}
-
-// Mirrors Go sync.Inputs.staged and materialized for a Claude-target build.
-pub(super) fn fingerprints(
+// Go consumes these records when a verified Go generation is republished.
+pub(super) fn go_claude_fingerprints(
     home: &Path,
     state: &Path,
     definition: &Path,
@@ -104,16 +103,12 @@ pub(super) fn fingerprints(
     stage: &Path,
     mode: &str,
 ) -> Result<(String, String), &'static str> {
-    fingerprints_for(
-        home,
-        state,
-        definition,
-        workspace,
-        stage,
-        mode,
-        "claude",
-        &[],
-    )
+    let staged = staged_base(home, state, definition, workspace, stage, mode, "claude")?;
+    let staged = hex(&staged.finalize());
+    let ambient = ambient(workspace, "claude", &[])
+        .map_err(|_| "cannot fingerprint workspace configuration")?;
+    let materialized = materialization_digest(&staged, &ambient)?;
+    Ok((staged, materialized))
 }
 
 pub(crate) fn fingerprints_for(
@@ -149,6 +144,7 @@ pub(crate) fn fingerprints_for(
     let ambient = ambient(workspace, target, inherited)
         .map_err(|_| "cannot fingerprint workspace configuration")?;
     let materialized = materialization_digest(&portable_staged, &ambient)?;
+    let staged = launch_collision_digest(staged, workspace, target)?;
     Ok((launch_overlay_digest(staged), materialized))
 }
 
@@ -208,7 +204,25 @@ pub(super) fn staged_for(
             .map_err(|_| "cannot fingerprint OpenCode configuration")?;
         return Ok(launch_overlay_digest(hex(&with_target_input(base, target, &native).finalize())));
     }
-    launch_digest(base, target, inherited).map(launch_overlay_digest)
+    let staged = launch_digest(base, target, inherited)?;
+    launch_collision_digest(staged, workspace, target).map(launch_overlay_digest)
+}
+
+fn launch_collision_digest(staged: String, workspace: &Path, target: &str) -> Result<String, &'static str> {
+    use crate::launch::staging::collisions::{Collisions, user_roots};
+    if user_roots(target).is_empty() {
+        return Ok(staged);
+    }
+    let native = Collisions::read(workspace, target, &BTreeSet::new())
+        .map_err(|_| "cannot fingerprint native artifacts")?;
+    if native == Collisions::default() {
+        return Ok(staged);
+    }
+    let mut hash = Sha256::new();
+    hash.update(staged);
+    hash.update([0]);
+    native.update_stamp(&mut hash);
+    Ok(hex(&hash.finalize()))
 }
 
 fn launch_overlay_digest(staged: String) -> String {
@@ -343,7 +357,7 @@ pub(crate) fn mode_input(
     ))
 }
 
-pub(super) fn dot_agents(root: &Path) -> io::Result<String> {
+pub(super) fn dot_agents_files(root: &Path) -> io::Result<Vec<(PathBuf, u64)>> {
     fn collect(root: &Path, path: &Path, files: &mut Vec<(PathBuf, u64)>) -> io::Result<()> {
         for entry in fs::read_dir(path)? {
             let entry = entry?;
@@ -374,11 +388,19 @@ pub(super) fn dot_agents(root: &Path) -> io::Result<String> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
+    // Go sorts complete native path strings, rather than walking component order.
+    files.sort_unstable_by(|(left, _), (right, _)| left.as_os_str().cmp(right.as_os_str()));
+    Ok(files)
+}
+
+pub(super) fn dot_agents(root: &Path) -> io::Result<String> {
+    dot_agents_digest(root, &dot_agents_files(root)?)
+}
+
+pub(super) fn dot_agents_digest(root: &Path, files: &[(PathBuf, u64)]) -> io::Result<String> {
     if files.is_empty() {
         return Ok(hex(b"__dot_agents_absent__"));
     }
-    // Go sorts complete native path strings, rather than walking component order.
-    files.sort_unstable_by(|(left, _), (right, _)| left.as_os_str().cmp(right.as_os_str()));
     let mut hash = Sha256::new();
     for (path, size) in files {
         hash.update(
@@ -389,7 +411,7 @@ pub(super) fn dot_agents(root: &Path) -> io::Result<String> {
         );
         hash.update(b"\0");
         hash.update(size.to_le_bytes());
-        hash_file(&mut regular(&path, true)?, &mut hash)?;
+        hash_file(&mut regular(path, true)?, &mut hash)?;
     }
     Ok(hex(&hash.finalize()))
 }
@@ -406,11 +428,12 @@ fn ambient(workspace: &Path, target: &str, inherited: &[PathBuf]) -> io::Result<
     fingerprint_files(&roots)
 }
 
-pub(crate) fn preflight_workspace(workspace: &Path, target: &str) -> Result<String, String> {
-    let (home, mut roots) = workspace_config(workspace).map_err(|error| error.to_string())?;
-    roots.extend([workspace.join(".codex/skills"), workspace.join(".opencode/skills")]);
-    let inherited = match target {
-        "claude" => vec![home.join(".claude.json"), home.join(".claude/settings.json")],
+pub(crate) fn preflight_inherited(workspace: &Path, target: &str) -> Result<Vec<PathBuf>, String> {
+    Ok(match target {
+        "claude" => {
+            let home = crate::launch::user_home()?;
+            vec![home.join(".claude.json"), home.join(".claude/settings.json")]
+        }
         "opencode" => crate::launch::opencode::inputs::fingerprint(workspace)?.1,
         _ => {
             let mut paths = crate::launch::config_inputs(workspace, target)?;
@@ -421,24 +444,31 @@ pub(crate) fn preflight_workspace(workspace: &Path, target: &str) -> Result<Stri
             }
             paths
         }
-    };
-    roots.extend(inherited);
+    })
+}
+
+pub(crate) fn preflight_workspace(workspace: &Path, inherited: &[PathBuf]) -> Result<String, String> {
+    let (_, mut roots) = workspace_config(workspace).map_err(|error| error.to_string())?;
+    roots.extend([workspace.join(".codex/skills"), workspace.join(".opencode/skills")]);
+    roots.extend_from_slice(inherited);
     fingerprint_files(&roots).map_err(|error| error.to_string())
 }
 
 fn workspace_config(workspace: &Path) -> io::Result<(PathBuf, Vec<PathBuf>)> {
     let home = PathBuf::from(
-        std::env::var_os("HOME")
+        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
             .filter(|value| !value.is_empty())
             .ok_or_else(unsupported_path)?,
     );
     let mut roots = vec![
-        workspace.join(".agents"),
         workspace.join("AGENTS.md"),
         workspace.join("CLAUDE.md"),
         home.join(".claude/skills"),
         home.join(".grok/skills"),
     ];
+    roots.extend([
+        "agents", "claude", "codex", "commands", "hooks", "rules", "skills", "mcp.json", "AGENTS.md", "CLAUDE.md",
+    ].map(|name| workspace.join(".agents").join(name)));
     for directory in [".claude", ".cursor"] {
         for name in [
             "settings.json",
@@ -479,7 +509,7 @@ fn visit(
     if depth >= 128 {
         return Err(unsupported_path());
     }
-    let quoted = go_quote(relative)?;
+    let quoted = go_quote(fsops::slash(Path::new(relative)).as_ref().as_ref())?;
     let info = match path.symlink_metadata() {
         Ok(info) => info,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -530,19 +560,26 @@ fn visit(
 }
 
 pub(crate) fn go_file_kind(kind: FileType) -> &'static str {
-    if kind.is_dir() { "d" }
-    else if kind.is_symlink() { "L" }
-    else if kind.is_fifo() { "p" }
-    else if kind.is_socket() { "S" }
-    else if kind.is_char_device() { "Dc" }
-    else if kind.is_block_device() { "D" }
-    else { "" }
+    if kind.is_dir() { return "d"; }
+    if kind.is_symlink() { return "L"; }
+    #[cfg(unix)]
+    {
+        if kind.is_fifo() { return "p"; }
+        if kind.is_socket() { return "S"; }
+        if kind.is_char_device() { return "Dc"; }
+        if kind.is_block_device() { return "D"; }
+    }
+    ""
 }
 
 pub(crate) fn go_mode(info: &Metadata) -> String {
+    mode_string(info, fsops::permissions(info))
+}
+
+pub(super) fn mode_string(info: &Metadata, permissions: u32) -> String {
     let mut mode = go_file_kind(info.file_type()).to_owned();
     for (bit, flag) in [(0o4000, 'u'), (0o2000, 'g'), (0o1000, 't')] {
-        if info.mode() & bit != 0 {
+        if permissions & bit != 0 {
             mode.push(flag);
         }
     }
@@ -550,7 +587,7 @@ pub(crate) fn go_mode(info: &Metadata) -> String {
         mode.push('-');
     }
     for (index, flag) in "rwxrwxrwx".chars().enumerate() {
-        mode.push(if info.mode() & (1 << (8 - index)) != 0 {
+        mode.push(if permissions & (1 << (8 - index)) != 0 {
             flag
         } else {
             '-'
@@ -560,12 +597,8 @@ pub(crate) fn go_mode(info: &Metadata) -> String {
 }
 
 fn go_quote(value: &std::ffi::OsStr) -> io::Result<String> {
-    // shortcut: printable ASCII quotes match Go %q, extend when Unicode file names need native provenance.
-    let value = value
-        .to_str()
-        .filter(|value| value.bytes().all(|byte| matches!(byte, b' '..=b'~')))
-        .ok_or_else(unsupported_path)?;
-    Ok(serde_json::to_string(value).expect("encode string"))
+    let value = value.to_str().ok_or_else(unsupported_path)?;
+    Ok(crate::pm::go_quote(value))
 }
 
 fn unsupported_path() -> io::Error {
@@ -573,19 +606,22 @@ fn unsupported_path() -> io::Error {
 }
 
 pub(crate) fn regular(path: &Path, nofollow: bool) -> io::Result<File> {
-    let flags = if nofollow {
-        input_flags()
+    let file = if nofollow {
+        fsops::open(path)?
     } else {
-        input_flags() - OFlags::NOFOLLOW
+        #[cfg(unix)]
+        let file = File::from(openat(CWD, path, OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())?);
+        #[cfg(windows)]
+        let file = File::open(path)?;
+        file
     };
-    let file = File::from(openat(CWD, path, flags, Mode::empty())?);
     if !file.metadata()?.is_file() {
         return Err(unsupported_path());
     }
     Ok(file)
 }
 
-fn hash_file(file: &mut File, hash: &mut Sha256) -> io::Result<()> {
+pub(super) fn hash_file(file: &mut File, hash: &mut Sha256) -> io::Result<()> {
     let mut buffer = [0; 8192];
     loop {
         let count = file.read(&mut buffer)?;

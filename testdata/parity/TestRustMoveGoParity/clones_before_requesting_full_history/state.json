@@ -1,0 +1,12 @@
+[
+  {
+    "agent_session_id": "",
+    "files": {
+      ".env": "included",
+      "pending": "uncommitted"
+    },
+    "moved": true,
+    "node": "rust-node",
+    "notices": null
+  }
+]

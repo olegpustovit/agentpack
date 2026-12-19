@@ -1,22 +1,47 @@
 [
   {
-    "path": "source/.claude-plugin/plugin.json",
+    "path": "source/.claude/skills/native-skill/SKILL.md",
     "mode": 384,
-    "body": "{\"name\":\"fixture\"}"
+    "body": "---\nname: Native skill\ndescription: Native-prefixed package skill\nlicense: MIT\nfixture-only: ignored\n---\nUse native guidance.\n"
   },
   {
-    "path": "source/agents/team/review.md",
+    "path": "source/.claude-plugin/plugin.json",
+    "mode": 384,
+    "body": "{\"name\":\"fixture\",\"commands\":\"command-variants/*.md\"}"
+  },
+  {
+    "path": "source/.cursor/rules/review.mdc",
+    "mode": 384,
+    "body": "---\ndescription: Review rule before the agent\n---\nApply the review rule.\n"
+  },
+  {
+    "path": "source/.lsp.json",
+    "mode": 384,
+    "body": "{\"fixture\":{\"command\":\"node\",\"args\":[\"${CLAUDE_PLUGIN_ROOT}/lsp.js\"],\"extensionToLanguage\":{\".go\":\"go\"},\"restartOnCrash\":true},\"incomplete\":{\"command\":\"node\"}}"
+  },
+  {
+    "path": "source/.mcp.json",
+    "mode": 384,
+    "body": "{\"service\":{\"command\":\"fixture-tool\",\"cwd\":\"/fixture\"}}"
+  },
+  {
+    "path": "source/.opencode/agents/team/review.md",
     "mode": 384,
     "body": "---\nname: Review\ndescription: Review changes\n---\nReview the changes.\n"
   },
   {
-    "path": "source/commands/inspect.md",
+    "path": "source/command-variants/inspect.md",
     "mode": 384,
-    "body": "---\nname: Inspect\ndescription: Inspect changes\n---\nInspect the changes.\n"
+    "body": "---\nname: Inspect\ndescription: Inspect changes\nallowed-tools: [Read, Grep]\nargument-hint: [revision] [path]\n# Comment outside the malformed field.\narguments:\n  revision: HEAD\n---\nInspect the changes.\n"
+  },
+  {
+    "path": "source/lsp.js",
+    "mode": 384,
+    "body": "fixture server input"
   },
   {
     "path": "source/rules/scoped.mdc",
     "mode": 384,
-    "body": "---\ndescription: Review Go code\nglobs: ['**/*.go']\n---\nCheck the changed code.\n"
+    "body": "---\ndescription: Review Go code\nglobs: ['**/*.go']\nlicense: MIT\nfixture-only: ignored\n---\nCheck the changed code.\n"
   }
 ]

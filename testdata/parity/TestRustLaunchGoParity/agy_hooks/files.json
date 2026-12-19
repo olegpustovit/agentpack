@@ -1,0 +1,62 @@
+[
+  {
+    "path": "project/agentpack.toml",
+    "mode": 420,
+    "body": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.0.0\"\n\n[dependencies]\n# \"github.com/owner/repo/path\" = {}\n"
+  },
+  {
+    "path": "project/pack.lock",
+    "mode": 420,
+    "body": "lockfile_version = 3\n\n[meta]\nname = '003'\nversion = '0.0.1'\n\n[[packages]]\nmodule = 'local/fixture'\nkind = 'plugin'\nurl = 'file://$ROOT/sources/1ad3d9d0f4b267f21a823e517d2dc7ff7ab0d4ec8743a31fd19d7618ff51a4ef'\nowner = 'path'\nrepo = 'fixture'\ncommit = '2aeb85143a5bbd0a94deab8fcfd729f220e49e95'\ncache_key = '1ad3d9d0f4b267f21a823e517d2dc7ff7ab0d4ec8743a31fd19d7618ff51a4ef'\ncontent_hash = 'sha256-tree-v2:f01025d345bca9b1473d0ee25c25ee660e881f035b81f782140a52eebfa8963a'\n"
+  },
+  {
+    "path": "sources/1ad3d9d0f4b267f21a823e517d2dc7ff7ab0d4ec8743a31fd19d7618ff51a4ef/.claude-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\"name\":\"fixture\"}"
+  },
+  {
+    "path": "sources/1ad3d9d0f4b267f21a823e517d2dc7ff7ab0d4ec8743a31fd19d7618ff51a4ef/hooks/check.sh",
+    "mode": 493,
+    "body": "#!/bin/sh\ntest -f \"$PLUGIN_ROOT/.claude-plugin/plugin.json\" || exit 1\necho '{\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"fixture rule\"}'\n"
+  },
+  {
+    "path": "sources/1ad3d9d0f4b267f21a823e517d2dc7ff7ab0d4ec8743a31fd19d7618ff51a4ef/hooks/hooks.json",
+    "mode": 420,
+    "body": "{\"hooks\":{\n\t\t\t\t\"PreToolUse\":[{\"matcher\":\"Bash\",\"hooks\":[{\"type\":\"command\",\"command\":\"sh\",\"args\":[\"${PLUGIN_ROOT}/hooks/check.sh\"],\"timeout\":3}]}],\n\t\t\t\t\"PermissionRequest\":[{\"matcher\":\"Edit\",\"hooks\":[{\"type\":\"command\",\"command\":\"true\",\"timeout\":5}]}],\n\t\t\t\t\"SessionStart\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"printf '%s' '{\\\"additionalContext\\\":\\\"fixture setup\\\"}'\"}]}],\n\t\t\t\t\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"printf '%s' '{\\\"additionalContext\\\":\\\"fixture invocation\\\"}'\"}]}],\n\t\t\t\t\"PostToolUse\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"true\"}]}],\n\t\t\t\t\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"printf '%s' '{\\\"decision\\\":\\\"deny\\\",\\\"message\\\":\\\"fixture continue\\\"}'\"}]}],\n\t\t\t\t\"PreCompact\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"fixture-must-not-run\"}]}]\n\t\t\t}}"
+  },
+  {
+    "path": "sources/1ad3d9d0f4b267f21a823e517d2dc7ff7ab0d4ec8743a31fd19d7618ff51a4ef/skills/fixture/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n"
+  },
+  {
+    "path": "home/cache/1ad3d9d0f4b267f21a823e517d2dc7ff7ab0d4ec8743a31fd19d7618ff51a4ef/.claude-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\"name\":\"fixture\"}"
+  },
+  {
+    "path": "home/cache/1ad3d9d0f4b267f21a823e517d2dc7ff7ab0d4ec8743a31fd19d7618ff51a4ef/.codex-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"name\": \"fixture\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "home/cache/1ad3d9d0f4b267f21a823e517d2dc7ff7ab0d4ec8743a31fd19d7618ff51a4ef/.cursor-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"displayName\": \"fixture\",\n  \"name\": \"fixture\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "home/cache/1ad3d9d0f4b267f21a823e517d2dc7ff7ab0d4ec8743a31fd19d7618ff51a4ef/hooks/check.sh",
+    "mode": 493,
+    "body": "#!/bin/sh\ntest -f \"$PLUGIN_ROOT/.claude-plugin/plugin.json\" || exit 1\necho '{\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"fixture rule\"}'\n"
+  },
+  {
+    "path": "home/cache/1ad3d9d0f4b267f21a823e517d2dc7ff7ab0d4ec8743a31fd19d7618ff51a4ef/hooks/hooks.json",
+    "mode": 420,
+    "body": "{\"hooks\":{\n\t\t\t\t\"PreToolUse\":[{\"matcher\":\"Bash\",\"hooks\":[{\"type\":\"command\",\"command\":\"sh\",\"args\":[\"${PLUGIN_ROOT}/hooks/check.sh\"],\"timeout\":3}]}],\n\t\t\t\t\"PermissionRequest\":[{\"matcher\":\"Edit\",\"hooks\":[{\"type\":\"command\",\"command\":\"true\",\"timeout\":5}]}],\n\t\t\t\t\"SessionStart\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"printf '%s' '{\\\"additionalContext\\\":\\\"fixture setup\\\"}'\"}]}],\n\t\t\t\t\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"printf '%s' '{\\\"additionalContext\\\":\\\"fixture invocation\\\"}'\"}]}],\n\t\t\t\t\"PostToolUse\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"true\"}]}],\n\t\t\t\t\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"printf '%s' '{\\\"decision\\\":\\\"deny\\\",\\\"message\\\":\\\"fixture continue\\\"}'\"}]}],\n\t\t\t\t\"PreCompact\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"fixture-must-not-run\"}]}]\n\t\t\t}}"
+  },
+  {
+    "path": "home/cache/1ad3d9d0f4b267f21a823e517d2dc7ff7ab0d4ec8743a31fd19d7618ff51a4ef/skills/fixture/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n"
+  }
+]

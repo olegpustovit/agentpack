@@ -1,11 +1,9 @@
 use super::generation::{self, Builder, LeasedPair, PUBLICATION_JOURNAL};
-use super::{document, input_flags, io_error, launch_state, records, rejected, unsupported, Error};
-use rustix::fs::{openat, Mode, CWD};
+use super::{document, fsops, io_error, launch_state, records, rejected, unsupported, Error};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{self, File, Permissions},
+    fs,
     io::Write,
-    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Component, Path, PathBuf},
 };
 
@@ -373,10 +371,7 @@ fn valid_digest(digest: &str) -> bool {
 pub(super) fn private_record(path: &Path, owner: u32) -> Result<Option<String>, Error> {
     match path.symlink_metadata() {
         Ok(info)
-            if info.is_file()
-                && info.uid() == owner
-                && info.nlink() == 1
-                && info.mode() & 0o7777 == 0o600
+            if fsops::private_record(path, &info, owner).map_err(|error| io_error(path, error))?
                 && (1..=1 << 20).contains(&info.len()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(io_error(path, error)),
@@ -416,16 +411,19 @@ impl PublicationFs for Disk {
     type Temp = tempfile::NamedTempFile;
 
     fn write_temp(&mut self, path: &Path, bytes: &[u8]) -> Result<Self::Temp, Error> {
-        let mut temporary = tempfile::NamedTempFile::new_in(path.parent().unwrap())
-            .map_err(|error| io_error(path, error))?;
-        temporary
-            .write_all(bytes)
-            .and_then(|()| {
-                temporary
-                    .as_file()
-                    .set_permissions(Permissions::from_mode(self.0))
-            })
-            .map_err(|error| io_error(path, error))?;
+        let parent = path.parent().unwrap();
+        #[cfg(unix)]
+        let temporary = tempfile::NamedTempFile::new_in(parent);
+        #[cfg(windows)]
+        let temporary = if self.0 == 0o600 {
+            crate::platform::staging::private_temp(parent)
+        } else {
+            tempfile::NamedTempFile::new_in(parent)
+        };
+        let mut temporary = temporary.map_err(|error| io_error(path, error))?;
+        #[cfg(unix)]
+        fsops::set_mode(temporary.path(), self.0).map_err(|error| io_error(path, error))?;
+        temporary.write_all(bytes).map_err(|error| io_error(path, error))?;
         Ok(temporary)
     }
 
@@ -437,17 +435,12 @@ impl PublicationFs for Disk {
 
     fn rename(&mut self, file: Self::Temp, path: &Path, no_replace: bool) -> Result<(), Error> {
         if no_replace {
-            rustix::fs::renameat_with(
-                CWD,
-                file.path(),
-                CWD,
-                path,
-                rustix::fs::RenameFlags::NOREPLACE,
-            )
-            .map_err(|error| io_error(path, error.into()))?;
+            fsops::rename_noreplace(file.path(), path).map_err(|error| io_error(path, error))?;
         } else {
-            file.persist(path)
-                .map_err(|error| io_error(path, error.error))?;
+            #[cfg(unix)]
+            file.persist(path).map_err(|error| io_error(path, error.error))?;
+            #[cfg(windows)]
+            fsops::rename_replace(file.path(), path).map_err(|error| io_error(path, error))?;
         }
         Ok(())
     }
@@ -509,10 +502,7 @@ pub(super) fn sync_tree(path: &Path) -> Result<(), Error> {
         if kind.is_dir() {
             sync_tree(&path)?;
         } else if kind.is_file() {
-            let file = openat(CWD, &path, input_flags(), Mode::empty())
-                .map(File::from)
-                .map_err(|error| io_error(&path, error.into()))?;
-            file.sync_all().map_err(|error| io_error(&path, error))?;
+            fsops::sync_file(&path).map_err(|error| io_error(&path, error))?;
         } else if !kind.is_symlink() {
             return Err(rejected("generation changed before publication"));
         }
@@ -521,9 +511,7 @@ pub(super) fn sync_tree(path: &Path) -> Result<(), Error> {
 }
 
 pub(super) fn sync_directory(path: &Path) -> Result<(), Error> {
-    File::open(path)
-        .and_then(|directory| directory.sync_all())
-        .map_err(|error| io_error(path, error))
+    fsops::sync_dir(path).map_err(|error| io_error(path, error))
 }
 
 #[cfg(not(test))]
@@ -542,7 +530,7 @@ fn checkpoint(point: &str, suffix: &str) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::{collections::BTreeMap, ffi::OsStr};

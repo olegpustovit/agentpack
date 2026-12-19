@@ -33,6 +33,9 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
             prepared.warm,
         );
     }
+    if let Some(code) = launch.strict_refusal(mode) {
+        return Ok(code);
+    }
     let overlay = libraries::agentpack_home()
         .map(|home| home.join("omp/settings.yml"))
         .filter(|file| file.metadata().is_ok())
@@ -86,11 +89,26 @@ pub(super) fn prepare(
 }
 
 pub(super) fn write_mcp(library: &mut Handle, root: &Path, mcp: &Value) -> Result<(), String> {
-    let Some(entries) = mcp.get("servers").and_then(Value::as_object) else {
+    let Some(projection) = project_mcp(library, mcp, |name, fields| {
+        eprintln!("warning: {}", super::mcp::omission_warning("OMP", name, fields));
+    })? else {
         return Ok(());
     };
+    super::files::write_private(&root.join(".mcp.json"), &projection.config)?;
+    let stage = root.parent().ok_or("missing OMP staging generation")?;
+    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "omp", projection.code, mcp)
+}
+
+pub(crate) fn project_mcp<'a>(
+    library: &mut Handle,
+    mcp: &'a Value,
+    mut omit: impl FnMut(&'a str, &[&'static str]),
+) -> Result<Option<super::mcp::JsonProjection<'a>>, String> {
+    let Some(entries) = mcp.get("servers").and_then(Value::as_object) else {
+        return Ok(None);
+    };
     if entries.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let any_remote = entries.values().any(|server| server["url"].is_string());
     let mut tokens = Vec::new();
@@ -100,6 +118,8 @@ pub(super) fn write_mcp(library: &mut Handle, root: &Path, mcp: &Value) -> Resul
         let mut fields = [None, None, None, enabled.map(|enabled| json!(enabled)), None,
             None, None, server.get("type").cloned(), None];
         let code_server = if let Some(remote) = super::mcp::RemoteServer::parse(name, server)? {
+            fields[0] = (!remote.args.is_empty()).then(|| json!(remote.args));
+            fields[4] = (!remote.env.is_empty()).then(|| json!(remote.env));
             fields[5] = (!remote.headers.is_empty()).then(|| json!(remote.headers));
             if let Some(oauth) = &remote.oauth {
                 let mut client = oauth.json_client();
@@ -108,7 +128,7 @@ pub(super) fn write_mcp(library: &mut Handle, root: &Path, mcp: &Value) -> Resul
                 }
                 fields[6] = (!client.is_empty()).then(|| client.into());
                 if !oauth.metadata_url.is_empty() {
-                    eprintln!("warning: MCP server {name}: OMP has no setting for an OAuth metadata URL; the server is staged for it without it");
+                    omit(name, &["an OAuth metadata URL"]);
                 }
             }
             fields[7].get_or_insert_with(|| json!("http"));
@@ -120,6 +140,7 @@ pub(super) fn write_mcp(library: &mut Handle, root: &Path, mcp: &Value) -> Resul
             fields[1] = Some(json!(local.command));
             fields[2] = local.cwd.as_ref().map(|cwd| json!(cwd));
             fields[4] = (!local.env.is_empty()).then(|| json!(local.env));
+            fields[8] = server["url"].as_str().map(|url| json!(url));
             Some(local.into())
         };
         tokens.push(crate::pm::go_json_escapes(&json!(name).to_string()));
@@ -138,27 +159,43 @@ pub(super) fn write_mcp(library: &mut Handle, root: &Path, mcp: &Value) -> Resul
     let (status, [data]) = library.invoke(op, &tokens, 1 << 20)?;
     let data = data.strip_prefix(b"plan\0").filter(|_| status == ap_abi::ERR_OK)
         .ok_or("invalid OMP MCP staging response")?;
-    super::files::write_private(&root.join(".mcp.json"), data)?;
-    let stage = root.parent().ok_or("missing OMP staging generation")?;
-    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "omp", code)
+    Ok(Some(super::mcp::JsonProjection { config: data.to_vec(), code, shadowed: Default::default() }))
 }
 
 pub(super) fn write_companions(library: &mut Handle, root: &Path) -> Result<(), String> {
-    let mut files = vec![
+    let files = [
         (".claude-plugin/plugin.json", b"manifest".as_slice(), 0o644),
         (".omp-plugin/plugin.json", b"manifest".as_slice(), 0o644),
     ];
-    if !super::keep_attribution() {
-        files.push(("rules/agentpack-guidance.md", b"attribution", 0o644));
+    super::write_companions(library, OP_STAGE_COMPANION, root, &files)?;
+    let guidance = super::staging::take_guidance(root)?;
+    let keep_attribution = super::keep_attribution();
+    let Some(mut guidance) = guidance else {
+        return if keep_attribution {
+            Ok(())
+        } else {
+            super::write_companions(library, OP_STAGE_COMPANION, root, &[
+                ("rules/agentpack-guidance.md", b"attribution", 0o644),
+            ])
+        };
+    };
+    if !keep_attribution {
+        let (status, [data]) = library.invoke(OP_STAGE_COMPANION, &[b"attribution"], 16 << 10)?;
+        let (_, attribution, _) = std::str::from_utf8(&data).ok()
+            .filter(|_| status == ap_abi::ERR_OK)
+            .and_then(super::staging::guidance_parts)
+            .ok_or("invalid OMP attribution guide")?;
+        guidance = format!("{}\n\n{guidance}", attribution.trim());
     }
-    super::write_companions(library, OP_STAGE_COMPANION, root, &files)
+    let output = root.join("rules/agentpack-guidance.md");
+    let existing = super::files::read_regular(&output)?;
+    let existing = existing.as_deref().unwrap_or(b"---\nalwaysApply: true\n---\n");
+    let base = std::str::from_utf8(existing).map_err(|_| "invalid OMP guidance")?;
+    super::staging::write_guidance(&output, base, &guidance)
 }
 
 pub(super) fn config_inputs(workspace: &Path) -> Result<Vec<PathBuf>, String> {
-    let home = env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .ok_or("cannot find the user home")?;
+    let home = super::user_home()?;
     let config = env::var_os("PI_CONFIG_DIR")
         .filter(|dir| !dir.is_empty())
         .unwrap_or_else(|| ".omp".into());

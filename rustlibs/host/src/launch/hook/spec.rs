@@ -73,7 +73,7 @@ impl Spec {
         serde_json::from_slice(&data).map_err(|error| format!("parse hook execution spec: {error}"))
     }
 
-    pub fn command(&self, input: &[u8]) -> Result<Output, String> {
+    pub fn command(&self, input: &[u8], cwd: Option<&Path>) -> Result<Output, String> {
         let Handler::Command { command, args } = &self.handler else {
             return Err("command executor received non-command hook".into());
         };
@@ -117,6 +117,9 @@ impl Spec {
         ] {
             process.env(name, &self.working_dir);
         }
+        if let Some(cwd) = cwd {
+            process.current_dir(cwd);
+        }
         let mut child = process
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -132,11 +135,11 @@ impl Spec {
         })
     }
 
-    pub fn result(&self, input: &[u8]) -> Result<HookResult, String> {
+    pub fn result(&self, input: &[u8], cwd: Option<&Path>) -> Result<HookResult, String> {
         match &self.handler {
             Handler::Missing => Err("unknown handler kind \"\"".into()),
             Handler::Command { .. } => {
-                let output = self.command(input)?;
+                let output = self.command(input, cwd)?;
                 let mut result = dispatch::extract(&output.stdout)
                     .map(HookResult::normalize)
                     .unwrap_or_default();
