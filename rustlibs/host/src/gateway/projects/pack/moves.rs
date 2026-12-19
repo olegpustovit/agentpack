@@ -137,10 +137,7 @@ pub(super) fn apply(
     let (Some(checkout), _) = checkout::definition(directory) else {
         return Err((422, "Needs a Git repository"));
     };
-    if checkout::key(checkout, node).as_deref() != Some(key) {
-        return Err(CHANGED);
-    }
-    super::promote::origin(db, home, checkout, node, key)?;
+    super::promote::resolve(db, home, checkout, node, Some(key))?;
     let root = checkout::folded_root(home, key);
     let _folded_lock = checkout::mutation_lock(home, &root).map_err(|_| BUSY)?;
     let _checkout_lock = checkout::lock_definition(home, checkout, true).map_err(|_| BUSY)?;

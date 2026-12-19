@@ -407,6 +407,7 @@ fn prepare_target<T>(
             raw_manifest.as_deref().unwrap(),
             false,
             false,
+            &mut crate::cli::definition::github::Client::new(&builder.home),
         )?;
         raw_lock = document(&project.join("pack.lock"))?;
         lock = super::read_lock(&mut pm, raw_lock.as_deref())?;

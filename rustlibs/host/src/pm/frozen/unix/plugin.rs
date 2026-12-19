@@ -7,6 +7,7 @@ use super::{
     fsops, io_error, list_files, render_markdown_file, required_document, stage_member, unsupported,
     Error, Handle,
 };
+use crate::launch::staging::HarnessLibraries;
 use std::{
     collections::BTreeSet,
     fs,
@@ -36,6 +37,7 @@ pub(super) fn stage(
     code_mcp: bool,
     default_hooks: bool,
     guidance: &mut rules::Guidance,
+    harnesses: &mut HarnessLibraries,
 ) -> Result<usize, Error> {
     let (files, raw_rules) = files::stage_overlay(pm, snapshot, module, true)?;
     let mut members = BTreeSet::new();
@@ -130,7 +132,7 @@ pub(super) fn stage(
         let projected = tempfile::tempdir_in(snapshot.parent().unwrap())
             .map_err(|error| io_error(snapshot, error))?;
         let converted = project_artifacts(
-            snapshot, projected.path(), module, target, &projected_files, &raw_rules, skills.clone(), guidance,
+            snapshot, projected.path(), module, target, &projected_files, &raw_rules, skills.clone(), guidance, harnesses,
         )?;
         let members: BTreeSet<PathBuf> = list_files(pm, projected.path())?
             .into_iter()
@@ -200,11 +202,10 @@ fn project_artifacts(
     raw_rules: &BTreeSet<PathBuf>,
     mut reserved_skills: BTreeSet<String>,
     mut guidance: Option<&mut rules::Guidance>,
+    harnesses: &mut HarnessLibraries,
 ) -> Result<usize, Error> {
     let mut flattened = BTreeSet::new();
     let mut written = BTreeSet::new();
-    let mut agy = None;
-    let mut codex = None;
     let mut rule_skills = 0;
     for &path in paths {
         let relative = files::component_path(path);
@@ -213,16 +214,15 @@ fn project_artifacts(
         let input = source.join(path);
         if component == "rules" {
             let before = reserved_skills.len();
-            rules::stage(source, output, module, target, path, raw_rules.contains(path), &mut reserved_skills, guidance.as_deref_mut(), &mut agy)?;
+            rules::stage(source, output, module, target, path, raw_rules.contains(path), &mut reserved_skills, guidance.as_deref_mut(), harnesses)?;
             rule_skills += reserved_skills.len() - before;
         } else if named_artifact(filename) {
             let metadata = input.symlink_metadata().map_err(|error| io_error(&input, error))?;
             let executable = fsops::executable(&input, &metadata).map_err(|error| io_error(&input, error))?;
             let bytes = required_document(&input)?;
-            if target == "codex" && component == "agents" && codex.is_none() {
-                codex = Some(crate::libraries::load_pinned("harness_codex")?.allocate()?);
-            }
-            let artifacts = named::render(target, relative, &bytes, executable, true, codex.as_mut(), Some(&mut reserved_skills))
+            let codex = (target == "codex" && component == "agents")
+                .then(|| harnesses.load("codex")).transpose()?;
+            let artifacts = named::render(target, relative, &bytes, executable, true, codex, Some(&mut reserved_skills))
                 .map_err(unsupported)?;
             for mut file in artifacts.files {
                 let kind = if component == "agents" { "agent" } else { "command" };

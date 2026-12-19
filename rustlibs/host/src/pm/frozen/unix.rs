@@ -164,7 +164,7 @@ pub(crate) fn sync_with_pm(
         Some(required_document(&lock_path)?)
     };
     let raw_manifest = document(&manifest_path)?;
-    render_packages(&project, workspace, mode, output, pm, builder.as_ref(), raw_manifest.as_deref(), raw_lock.as_deref(), None, None, || {
+    render_packages(&project, workspace, mode, output, pm, builder.as_ref(), raw_manifest.as_deref(), raw_lock.as_deref(), None, None, &mut Default::default(), || {
         if document(&lock_path)? != raw_lock || document(&manifest_path)? != raw_manifest {
             return Err(rejected("project definition changed during frozen sync"));
         }
@@ -183,6 +183,7 @@ fn render_packages(
     raw_lock: Option<&[u8]>,
     mut plugin_mcp: Option<&mut std::collections::BTreeMap<String, crate::cli::definition::mcp::Entry>>,
     authored_inputs: Option<(&authored::Authored, &std::collections::BTreeSet<PathBuf>)>,
+    harnesses: &mut crate::launch::staging::HarnessLibraries,
     validate: impl FnOnce() -> Result<(), Error>,
 ) -> Result<serde_json::Value, Error> {
     use super::Output;
@@ -331,7 +332,7 @@ fn render_packages(
                     if target.is_some() && effective.package(&entry.package.module, "mcp.json") {
                         crate::cli::definition::mcp::plugin_entries(&mut servers, snapshot.path(), &entry.package.module);
                     }
-                    staged += plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, layout, supports_mcp, default_hooks, &mut guidance)?;
+                    staged += plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, layout, supports_mcp, default_hooks, &mut guidance, harnesses)?;
                     staged_plugins += 1;
                 } else {
                     plugin::files::stage_overlay(pm, snapshot.path(), module, false)?;
@@ -406,8 +407,7 @@ fn render_packages(
         }
         if let Some(seed) = codex_hooks {
             let path = stage.join("hooks.json");
-            let mut codex = libraries::load_pinned("harness_codex")?.allocate()?;
-            crate::launch::codex::merge_seeded_hooks(&mut codex, &path, &seed, path.is_file())?;
+            crate::launch::codex::merge_seeded_hooks(harnesses.load("codex")?, &path, &seed, path.is_file())?;
         }
         if matches!(target, Some("claude" | "codex" | "opencode" | "grok" | "omp")) || matches!(output, Output::ModeOverlay(..)) {
             let initial;
@@ -424,9 +424,9 @@ fn render_packages(
                 effective.authored("AGENTS.md") && !ejected.contains(&workspace.join(".agents/AGENTS.md"))
             });
             match output {
-                Output::ClaudeLaunch(..) => guidance.write_claude(&stage, &destination)?,
+                Output::ClaudeLaunch(..) => guidance.write_claude(&stage, &destination, harnesses)?,
                 Output::ModeOverlay(_, root, _) => {
-                    guidance.write_claude(&stage.join(MODE_HOOKS).join("claude"), &root.join("plugins/agentpack-bundle"))?;
+                    guidance.write_claude(&stage.join(MODE_HOOKS).join("claude"), &root.join("plugins/agentpack-bundle"), harnesses)?;
                     for target in ["codex", "opencode"] {
                         let source = if target == "codex" { authored_agents } else { None };
                         guidance.write_markdown(&stage.join(MODE_ARTIFACTS).join(target), source)?;

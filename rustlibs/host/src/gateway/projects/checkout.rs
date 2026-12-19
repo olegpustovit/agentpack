@@ -318,9 +318,10 @@ pub(super) fn origin(directory: &Path) -> Option<String> {
 }
 
 pub(in crate::gateway) fn key(directory: &Path, node: &str) -> Option<String> {
-    if let Some(origin) = origin(directory) {
-        return Some(origin);
-    }
+    origin(directory).or_else(|| local_key(directory, node))
+}
+
+pub(super) fn local_key(directory: &Path, node: &str) -> Option<String> {
     if let Some(common) = common_dir(directory) {
         return Some(format!("local:{node}:{}", common.display()));
     }

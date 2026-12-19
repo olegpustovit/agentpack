@@ -418,8 +418,9 @@ fn handle(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, 
     if restricted && !known_app_checkout(g, call, &project.checkout, &input.directory)? {
         return Err((404, "Checkout is not known on this machine"));
     }
-    pack::promote::origin(g.db, g.archive.home, &project.checkout, &node, &project.key)
-        .map_err(|_| (409, "Cannot update project identity"))?;
+    pack::promote::origin(g.db, g.archive.home, &project.checkout, &node, &project.key, || {
+        checkout::raw_origin(&project.checkout)
+    }).map_err(|_| (409, "Cannot update project identity"))?;
     if name.is_empty() {
         return list(g, request, call, &project, &node, &actor, false);
     }

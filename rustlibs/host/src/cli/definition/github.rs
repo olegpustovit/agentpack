@@ -200,57 +200,6 @@ impl From<FetchError> for String {
     }
 }
 
-#[cfg(any(unix, windows))]
-pub(crate) fn restore_pinned(
-    pm: &mut Handle,
-    home: &Path,
-    pin: &Package,
-    replace: bool,
-) -> Result<(), String> {
-    if pin.owner.is_empty() || pin.repo.is_empty() || !full_sha(&pin.commit) {
-        return Err(format!("cache missing and source unavailable for {}", pin.module));
-    }
-    let slug = if pin.path.is_empty() {
-        format!("{}/{}", pin.owner, pin.repo)
-    } else {
-        format!("{}/{}/{}", pin.owner, pin.repo, pin.path)
-    };
-    let source = Source::from_spec(&slug)?;
-    if source.owner != pin.owner || source.repo != pin.repo || source.path != pin.path {
-        return Err(format!("invalid locked source for {}", pin.module));
-    }
-    let resolved = Client::new(home).package(pm, source, &pin.commit, Some(pin), false, replace).map_err(String::from)?;
-    if resolved.cache_key != pin.cache_key || !pin.content_hash.is_empty() && resolved.content_hash != pin.content_hash {
-        return Err(format!("restored package disagrees with the lock for {}", pin.module));
-    }
-    Ok(())
-}
-
-#[cfg(any(unix, windows))]
-pub(crate) fn record_restored(home: &Path, pin: &Package) -> Result<(), String> {
-    let encoded = serde_json::to_vec(&json!({
-        "kind": pin.kind, "source_url": pin.url, "owner": pin.owner, "repo": pin.repo,
-        "path": pin.path, "commit": pin.commit, "fetched_at_unix": now_ms()? / 1000,
-    })).map_err(|error| error.to_string())?;
-    bound_rows(
-        Client::new(home).index(true)?, DB_PREPARE,
-        b"INSERT INTO cache_entries(cache_key,body) VALUES(?,?) ON CONFLICT(cache_key) DO UPDATE SET body=excluded.body",
-        &[&crate::state::text_param(&pin.cache_key), &blob(&encoded)], 0,
-        |_| Err("unexpected cache index row".into()),
-    )
-}
-
-#[cfg(any(unix, windows))]
-pub(crate) fn record_repair(home: &Path, package: &Package, previous: &str) -> Result<(), String> {
-    record_restored(home, package)?;
-    let slot = home.join("cache").join(&package.cache_key);
-    eprintln!(
-        "repaired {}: re-fetched commit {} into {} and verified {} (the entry was {previous})",
-        package.module, package.commit, slot.display(), package.content_hash
-    );
-    Ok(())
-}
-
 #[cfg(unix)]
 pub(crate) fn replace_cache_tree(staged: &Path, destination: &Path) -> Result<(), String> {
     use rustix::fs::{CWD, RenameFlags, renameat_with};
@@ -350,7 +299,58 @@ impl<'a> Client<'a> {
         Ok(value)
     }
 
-    pub(super) fn entry_count(&mut self) -> Result<usize, String> {
+    #[cfg(any(unix, windows))]
+    pub(crate) fn restore_pinned(
+        &mut self,
+        pm: &mut Handle,
+        pin: &Package,
+        replace: bool,
+    ) -> Result<(), String> {
+        if pin.owner.is_empty() || pin.repo.is_empty() || !full_sha(&pin.commit) {
+            return Err(format!("cache missing and source unavailable for {}", pin.module));
+        }
+        let slug = if pin.path.is_empty() {
+            format!("{}/{}", pin.owner, pin.repo)
+        } else {
+            format!("{}/{}/{}", pin.owner, pin.repo, pin.path)
+        };
+        let source = Source::from_spec(&slug)?;
+        if source.owner != pin.owner || source.repo != pin.repo || source.path != pin.path {
+            return Err(format!("invalid locked source for {}", pin.module));
+        }
+        let resolved = self.package(pm, source, &pin.commit, Some(pin), false, replace).map_err(String::from)?;
+        if resolved.cache_key != pin.cache_key || !pin.content_hash.is_empty() && resolved.content_hash != pin.content_hash {
+            return Err(format!("restored package disagrees with the lock for {}", pin.module));
+        }
+        Ok(())
+    }
+
+    #[cfg(any(unix, windows))]
+    pub(crate) fn record_restored(&mut self, pin: &Package) -> Result<(), String> {
+        let encoded = serde_json::to_vec(&json!({
+            "kind": pin.kind, "source_url": pin.url, "owner": pin.owner, "repo": pin.repo,
+            "path": pin.path, "commit": pin.commit, "fetched_at_unix": now_ms()? / 1000,
+        })).map_err(|error| error.to_string())?;
+        bound_rows(
+            self.index(true)?, DB_PREPARE,
+            b"INSERT INTO cache_entries(cache_key,body) VALUES(?,?) ON CONFLICT(cache_key) DO UPDATE SET body=excluded.body",
+            &[&crate::state::text_param(&pin.cache_key), &blob(&encoded)], 0,
+            |_| Err("unexpected cache index row".into()),
+        )
+    }
+
+    #[cfg(any(unix, windows))]
+    pub(crate) fn record_repair(&mut self, package: &Package, previous: &str) -> Result<(), String> {
+        self.record_restored(package)?;
+        let slot = self.home.join("cache").join(&package.cache_key);
+        eprintln!(
+            "repaired {}: re-fetched commit {} into {} and verified {} (the entry was {previous})",
+            package.module, package.commit, slot.display(), package.content_hash
+        );
+        Ok(())
+    }
+
+    pub(crate) fn entry_count(&mut self) -> Result<usize, String> {
         if self.index.is_none() && !self.home.join("cache/index.db").exists() {
             return Ok(0);
         }
@@ -1012,7 +1012,7 @@ impl<'a> Client<'a> {
         if let Some(previous_digest) = previous_digest {
             replace_cache_tree(staged.path(), &destination)?;
             let pin = existing.expect("the mismatched cache entry has a verified pin");
-            record_repair(self.home, pin, &previous_digest)?;
+            self.record_repair(pin, &previous_digest)?;
             return Ok(pin.clone());
         }
         #[cfg(not(any(unix, windows)))]

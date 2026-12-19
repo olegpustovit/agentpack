@@ -1,4 +1,5 @@
 use std::{
+    collections::{BTreeMap, btree_map::Entry},
     fs, io,
     path::{Path, PathBuf},
 };
@@ -52,6 +53,18 @@ pub(super) fn write_guidance(path: &Path, base: &str, body: &str) -> Result<(), 
     Ok(())
 }
 
+#[derive(Default)]
+pub(crate) struct HarnessLibraries(BTreeMap<&'static str, Handle>);
+
+impl HarnessLibraries {
+    pub(crate) fn load(&mut self, target: &'static str) -> Result<&mut Handle, String> {
+        Ok(match self.0.entry(target) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(libraries::load_pinned(&format!("harness_{target}"))?.allocate()?),
+        })
+    }
+}
+
 pub(crate) struct ModeStage<'a> {
     pub(crate) definition: &'a Path,
     pub(crate) workspace: &'a Path,
@@ -85,6 +98,7 @@ impl ModeStage<'_> {
         mcp: Option<&serde_json::Value>,
         skills: &[PathBuf],
         codex: super::codex::LaunchHome,
+        libraries: &mut HarnessLibraries,
         mut claude: impl FnMut(&Path, &[u8]) -> Result<(), String>,
     ) -> Result<StagedHarnesses, String> {
         let home = super::user_home()?;
@@ -123,20 +137,20 @@ impl ModeStage<'_> {
                 }
                 super::copy_staged_packages(pm, &rules, &root, &overlay_entries(&rules)?)?;
             }
-            let mut library = libraries::load_pinned(&format!("harness_{target}"))?.allocate()?;
+            let library = libraries.load(target)?;
             crate::pm::frozen::stage_mode_skills(overlay, &root, skills, target)?;
             let inventory = match target {
                 "claude" => {
-                    let (attribution, companions) = super::claude::companions(&mut library)?;
+                    let (attribution, companions) = super::claude::companions(library)?;
                     claude(&root, &companions)?;
                     if let Some(mcp) = mcp {
-                        super::claude::stage_direct_mcp(&mut library, &root, attribution, mcp)?;
+                        super::claude::stage_direct_mcp(library, &root, attribution, mcp)?;
                     }
                     root
                 }
                 "cursor" => {
                     super::cursor::stage(
-                        &mut library,
+                        library,
                         pm,
                         &root,
                         &home,
@@ -149,7 +163,7 @@ impl ModeStage<'_> {
                     codex.stage(
                         &home.join(".codex"),
                         &root,
-                        &mut library,
+                        library,
                         pm,
                         mcp,
                     )?;
@@ -167,12 +181,13 @@ impl ModeStage<'_> {
                         }
                         Err(_) => 0,
                     };
-                    super::opencode::Profile::read(version)?.setup(&mut library, &root, self.workspace, mcp)?;
+                    super::opencode::Profile::read(version)?.setup(library, &root, self.workspace, mcp)?;
                     root
                 }
                 "grok" => {
                     grok = Some(super::grok::stage(
-                        &mut library,
+                        library,
+                        pm,
                         &root,
                         &home.join(".grok"),
                         self.state,
@@ -182,16 +197,16 @@ impl ModeStage<'_> {
                     root
                 }
                 "agy" => {
-                    super::agy::write_companions(&mut library, &root)?;
+                    super::agy::write_companions(library, &root)?;
                     if let Some(mcp) = mcp {
-                        super::agy::stage_mcp(&mut library, &root, mcp)?;
+                        super::agy::stage_mcp(library, &root, mcp)?;
                     }
                     root
                 }
                 "omp" => {
-                    super::omp::write_companions(&mut library, &root)?;
+                    super::omp::write_companions(library, &root)?;
                     if let Some(mcp) = mcp {
-                        super::omp::write_mcp(&mut library, &root, mcp)?;
+                        super::omp::write_mcp(library, &root, mcp)?;
                     }
                     root
                 }

@@ -232,7 +232,8 @@ fn prepare(
         super::staging_profile(&workspace, Some(&manifest), &lock, mode, true, true)?;
     }
     super::check_unverified(&definition, &lock, false)?;
-    sync::restore_packages(pm, &first_builder.home, &lock.packages, false)?;
+    let mut client = crate::cli::definition::github::Client::new(&first_builder.home);
+    sync::restore_packages(pm, &first_builder.home, &lock.packages, false, &mut client)?;
     let others = ordered
         .keys()
         .skip(1)
