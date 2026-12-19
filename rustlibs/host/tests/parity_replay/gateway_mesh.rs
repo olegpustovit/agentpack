@@ -67,7 +67,7 @@ impl Mesh {
         let socket = tempfile::tempdir_in("/tmp").unwrap();
         let status = json!({
             "BackendState":"Running",
-            "Self":{"ID":local,"HostName":"rust","UserID":7,"TailscaleIPs":["100.64.0.2"]},
+            "Self":{"ID":local,"HostName":"rust","DNSName":"rust-tail.example.test.","UserID":7,"TailscaleIPs":["100.64.0.2"]},
             "Peer":{
                 "go":{"ID":remote,"HostName":"go","UserID":7,"Online":true,"TailscaleIPs":["100.64.0.1"]},
                 "blocked":{"ID":"blocked","HostName":"blocked","UserID":8,"Online":true}

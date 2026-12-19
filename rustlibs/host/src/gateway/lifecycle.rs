@@ -138,28 +138,20 @@ impl Lifecycle {
         )
         .map_err(|_| UNAVAILABLE)?
             == Some(1);
-        let name = hostname::get()
-            .map_err(|_| UNAVAILABLE)?
-            .to_string_lossy()
-            .into_owned();
         let (name, user) = mesh
             .snapshot()
             .ok()
             .filter(|s| s.me.id == id)
             .map(|s| {
                 (
-                    if s.me.host_name.is_empty() {
-                        name.clone()
-                    } else {
-                        s.me.host_name.clone()
-                    },
+                    mesh::tailnet_name(&s.me),
                     s.user[s.me.user.to_string()]["LoginName"]
                         .as_str()
                         .unwrap_or_default()
                         .to_owned(),
                 )
             })
-            .unwrap_or((name, String::new()));
+            .unwrap_or_else(|| (mesh::local_hostname(), String::new()));
         let identity = Identity {
             saved_packages: true,
             node: Node {

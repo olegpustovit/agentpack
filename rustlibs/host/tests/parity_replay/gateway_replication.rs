@@ -159,8 +159,24 @@ fn recorded_gateway_replication() {
     assert_eq!(first, expected[0]);
     drop(stream);
 
-    let listing = browser("GET", peers, "", address, 200);
-    assert!(String::from_utf8(listing).unwrap().contains("go-node"));
+    sql(
+        &mut db,
+        "INSERT INTO registry_peers(node_id,mesh) SELECT node_id,1 FROM local_node WHERE id=1",
+    );
+    let listing: Value =
+        serde_json::from_slice(&browser("GET", peers, "", address, 200)).unwrap();
+    assert_eq!(listing["peers"], json!([{"node":"go-node","mesh":true}]));
+    assert!(listing["contacts"].get("rust-node").is_none());
+    let identity: Value =
+        serde_json::from_slice(&browser("GET", "/api/identity", "", address, 200)).unwrap();
+    assert_eq!(identity["node"]["name"], "rust-tail");
+    let nodes: Value =
+        serde_json::from_slice(&browser("GET", "/api/nodes", "", address, 200)).unwrap();
+    assert!(nodes
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|node| node["id"] != "rust-node"));
     browser("DELETE", &format!("{peers}/go-node"), "", address, 200);
     browser("POST", sync_path, sync, address, 400);
     browser("POST", peers, sync, address, 200);

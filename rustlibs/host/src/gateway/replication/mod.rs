@@ -273,7 +273,7 @@ fn background(
         moves.expire(&mut db, &logs);
         let peers = strings(
             &mut db,
-            "SELECT node_id FROM registry_peers WHERE removed=0 AND mesh=1",
+            "SELECT node_id FROM registry_peers WHERE removed=0 AND mesh=1 AND node_id<>(SELECT node_id FROM local_node WHERE id=1)",
             &[],
             1,
         );
@@ -520,7 +520,7 @@ impl Replication {
             if now - since >= LIMIT {
                 return true;
             }
-            let Ok(peers) = strings(db, "SELECT node_id FROM registry_peers WHERE removed=0 AND mesh=1", &[], 1) else {
+            let Ok(peers) = strings(db, "SELECT node_id FROM registry_peers WHERE removed=0 AND mesh=1 AND node_id<>(SELECT node_id FROM local_node WHERE id=1)", &[], 1) else {
                 return false;
             };
             if peers.is_empty() {
@@ -601,7 +601,7 @@ pub(super) fn peers(g: &mut Gateway, req: &mut Request, call: &Call) -> Result<R
         bound_rows(
             g.db,
             DB_PREPARE,
-            b"SELECT node_id,mesh FROM registry_peers WHERE removed=0 ORDER BY node_id",
+            b"SELECT node_id,mesh FROM registry_peers WHERE removed=0 AND node_id<>(SELECT node_id FROM local_node WHERE id=1) ORDER BY node_id",
             &[],
             2,
             |row| {

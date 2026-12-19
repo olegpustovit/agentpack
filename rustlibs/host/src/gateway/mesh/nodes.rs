@@ -46,7 +46,7 @@ fn probe_one(peer: &Peer, deadline: Instant) -> Option<Node> {
     if node.id != peer.id {
         return None;
     }
-    node.name = peer.host_name.clone();
+    node.name = peer.display_name().to_owned();
     node.online = true;
     node.rtt = start.elapsed().as_millis();
     Some(node)
@@ -122,7 +122,7 @@ fn known(
     bound_rows(
         db,
         DB_PREPARE,
-        b"SELECT node_id,mesh FROM registry_peers WHERE removed=0",
+        b"SELECT node_id,mesh FROM registry_peers WHERE removed=0 AND node_id<>(SELECT node_id FROM local_node WHERE id=1)",
         &[],
         2,
         |r| {
@@ -151,9 +151,9 @@ fn known(
             node.name = status
                 .and_then(|s| {
                     s.peers()
-                        .find(|p| p.id == node.id && !p.host_name.is_empty())
+                        .find(|p| p.id == node.id && !p.display_name().is_empty())
                 })
-                .map_or_else(|| node.id.clone(), |p| p.host_name.clone());
+                .map_or_else(|| node.id.clone(), |p| p.display_name().to_owned());
         }
     }
     nodes.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));

@@ -171,6 +171,19 @@ pub(in crate::gateway) struct Peer {
     pub last_seen: Option<String>,
 }
 impl Peer {
+    pub(super) fn short_dns_name(&self) -> &str {
+        self.dns_name.split('.').next().unwrap_or_default()
+    }
+
+    pub(super) fn display_name(&self) -> &str {
+        let dns = self.short_dns_name();
+        if dns.is_empty() {
+            &self.host_name
+        } else {
+            dns
+        }
+    }
+
     pub(super) fn allows(&self, peer: &Peer, sharing: &Sharing) -> bool {
         let tags = peer.tags.as_deref().unwrap_or_default();
         sharing.enabled

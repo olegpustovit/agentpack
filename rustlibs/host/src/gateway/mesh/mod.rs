@@ -10,33 +10,28 @@ use super::*;
 use crate::state::obs;
 pub(super) use local::{Peer, Status};
 
-/// This machine's name and short Tailscale DNS name (Go's selfIdentity): the host name while
-/// Tailscale is down.
+/// This machine's display name and short Tailscale DNS name.
+/// The OS hostname is the fallback while Tailscale is down.
 pub(super) fn self_names() -> (String, String) {
     match local::snapshot() {
-        Ok(status) => {
-            let dns = status
-                .me
-                .dns_name
-                .split('.')
-                .next()
-                .unwrap_or_default()
-                .to_owned();
-            let name = status.me.host_name;
-            (
-                if name.is_empty() {
-                    local_hostname()
-                } else {
-                    name
-                },
-                dns,
-            )
-        }
+        Ok(status) => (
+            tailnet_name(&status.me),
+            status.me.short_dns_name().to_owned(),
+        ),
         Err(_) => (local_hostname(), String::new()),
     }
 }
 
-fn local_hostname() -> String {
+pub(super) fn tailnet_name(peer: &Peer) -> String {
+    let name = peer.display_name();
+    if name.is_empty() {
+        local_hostname()
+    } else {
+        name.to_owned()
+    }
+}
+
+pub(super) fn local_hostname() -> String {
     hostname::get()
         .map(|h| h.to_string_lossy().into_owned())
         .unwrap_or_default()
@@ -382,7 +377,7 @@ pub(super) fn hello(db: &mut Handle, me: &Peer, method: &Method) -> Result<Reply
     if method != &Method::Get {
         return Err((405, "method not allowed"));
     }
-    let mut result = json!({"id":me.id,"main":false,"name":me.host_name,"online":true,"version":crate::VERSION,"schema_version":lifecycle::REPLICATION_VERSION});
+    let mut result = json!({"id":me.id,"main":false,"name":tailnet_name(me),"online":true,"version":crate::VERSION,"schema_version":lifecycle::REPLICATION_VERSION});
     if has_accounts(db)? {
         result["claimed"] = true.into()
     }
