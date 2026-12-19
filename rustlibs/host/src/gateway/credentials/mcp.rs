@@ -1267,11 +1267,10 @@ pub(crate) fn refresh_one_mcp_credential(
     {
         return Ok(false);
     }
-    let agent = ureq::Agent::new_with_config(
+    let agent = crate::launch::native_http_agent(
         ureq::Agent::config_builder()
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(30)))
-            .tls_config(crate::launch::native_tls_config())
             .build(),
     );
     let mut ser = url::form_urlencoded::Serializer::new(String::new());

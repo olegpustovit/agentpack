@@ -775,11 +775,10 @@ fn resolve_npm(registry: &str, name: &str, spec: &str) -> Result<(String, String
     let spec =
         percent_encoding::utf8_percent_encode(spec, percent_encoding::NON_ALPHANUMERIC).to_string();
     let endpoint = format!("{registry}/{}/{}", name.replace('/', "%2F"), spec);
-    let agent = ureq::Agent::new_with_config(
+    let agent = crate::launch::native_http_agent(
         ureq::Agent::config_builder()
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(30)))
-            .tls_config(crate::launch::native_tls_config())
             .build(),
     );
     let mut response = agent

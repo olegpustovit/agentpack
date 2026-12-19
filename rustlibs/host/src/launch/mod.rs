@@ -423,6 +423,10 @@ fn http_agent(timeout: Option<std::time::Duration>) -> ureq::Agent {
         .http_status_as_error(false)
         .timeout_global(timeout)
         .build();
+    native_http_agent(config)
+}
+
+pub(crate) fn native_http_agent(config: ureq::config::Config) -> ureq::Agent {
     ureq::Agent::with_parts(
         config,
         NativeRootsConnector::default(),
