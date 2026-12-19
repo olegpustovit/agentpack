@@ -1,10 +1,13 @@
 import { availableParallelism } from "node:os"
+import { fileURLToPath } from "node:url"
 import { defineConfig, devices } from "@playwright/test"
 
 // Parallel checkouts each pick a port, since an existing preview server is reused. WebKit refuses
 // some ports (4190, for one); 42xx works.
 const port = process.env.E2E_PORT ?? "4173"
 const origin = `http://127.0.0.1:${port}`
+const rust = process.env.AGENTPACK_UI_E2E_RUST === "1"
+const executable = process.platform === "win32" ? "ap-host.exe" : "ap-host"
 // Screenshots for design review, not assertions: `bun run capture`.
 const captures = "review-captures.spec.ts"
 
@@ -36,9 +39,11 @@ export default defineConfig({
     { name: "webkit", testMatch: ["terminal.spec.ts", "visual.spec.ts", "conversation.spec.ts", "sessions.spec.ts"], grep: /kit styling|drag|click with app mouse|wheel|long conversation starts|offline cache writes|a failed permission answer|close hides|fork opens|stopped chat resumes|chat stream stays responsive/, use: { ...devices["Desktop Safari"] } },
   ],
   webServer: {
-    command: `vite preview --host 127.0.0.1 --port ${port} --strictPort`,
+    command: rust
+      ? `../rustlibs/target/debug/${executable} serve-ui 127.0.0.1:${port}`
+      : `vite preview --host 127.0.0.1 --port ${port} --strictPort`,
+    env: { AGENTPACK_UI: fileURLToPath(new URL("./dist", import.meta.url)) },
     url: origin,
-    // Reuse a preview server that is already up, so parallel runs share one dist and CI=true does not block them.
-    reuseExistingServer: true,
+    reuseExistingServer: !rust,
   },
 })

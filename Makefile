@@ -98,7 +98,7 @@ ui-stage: ui-bundle
 
 ui-e2e: ui-build
 	cd rustlibs && $(CARGO) build --locked --target-dir target -p ap-host -p ap_db
-	cd ui && bun run e2e
+	cd ui && AGENTPACK_UI_E2E_RUST=1 bun run e2e
 
 artifact: release-check
 

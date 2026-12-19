@@ -106,10 +106,5 @@ Hook bridge tests check blocking, input/output changes, context and continuation
 The compiled CLI integration fixture uses a local model stub and real MCP/LSP
 protocol peers; it verifies named-profile native skills, settings preservation,
 headless input denial, hook execution, server calls and session resume after a
-staging rebuild. It makes no external inference calls:
-
-```sh
-AGENTPACK_TEST_OMP=/absolute/path/to/omp go test ./integration -run '^TestOMPRealRuntimeWithPackHooksMCPAndLSP$'
-```
-
-The CI `OMP native runtime` job runs both fixtures against pinned OMP and Bun releases.
+staging rebuild. That recorded qualification used synthetic model responses and
+made no external inference calls.
