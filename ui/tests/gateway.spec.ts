@@ -584,10 +584,14 @@ test("terminal renders a large replay promptly and accepts live output afterward
 })
 
 test("failed session reads stay distinct from an empty session list", async ({ page }) => {
+  await page.clock.install()
   await mockAPI(page)
   await page.route((url) => url.pathname === "/api/sessions", (route) => route.fulfill({ status: 502, body: "Session service unavailable" }))
   await page.goto("/sessions")
-  await expect(page.getByRole("alert")).toContainText("Couldn't load sessions from Gateway machine: Session service unavailable")
+  await expect(gwSessions(page)).toBeVisible()
+  // Drive the retry backoff while the chat list is mounted.
+  await page.clock.runFor(3_100)
+  await expect(gwSessions(page).getByRole("alert")).toContainText("Couldn't load sessions from Gateway machine: Session service unavailable")
   await expect(gwSessions(page)).not.toContainText("No chats yet.")
 })
 test("New Session blocks Chat when the peer lacks ACP endpoints and keeps Terminal available", async ({ page }) => {
