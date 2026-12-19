@@ -79,16 +79,21 @@ impl<'a> Files<'a> {
                     .map_err(|_| STALE)?;
                 file.write_all(&edit.bytes)
                     .and_then(|_| file.set_permissions(fs::Permissions::from_mode(edit.mode)))
-                    .and_then(|_| file.sync_all())
                     .map_err(|_| STALE)?;
             } else {
                 let (parent, name) =
                     tree::parent(self.root, Path::new(&edit.path), false).map_err(|_| STALE)?;
                 linkat(&parent, name, CWD, &source, AtFlags::empty()).map_err(|_| STALE)?;
-                tree::open(self.root, Path::new(&edit.path))
-                    .and_then(|file| file.sync_all())
-                    .map_err(|_| STALE)?;
             }
+        }
+        Ok(())
+    }
+
+    pub(super) fn flush_backup(&self) -> Result<(), Failure> {
+        for index in 0..self.edits.len() {
+            tree::open(&self.scratch, Path::new(&index.to_string()))
+                .and_then(|file| file.sync_all())
+                .map_err(|_| STALE)?;
         }
         sync_directory(&self.scratch)?;
         sync_directory(self.scratch.parent().ok_or(STALE)?)

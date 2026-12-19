@@ -130,6 +130,7 @@ fn interrupted_artifact_move_recovers_index_and_publication() {
         let files =
             worktree::Files::for_operation(&root, OPERATION, &record.worktree, false).unwrap();
         files.prepare().unwrap();
+        files.flush_backup().unwrap();
         record.write(&home).unwrap();
         record.guard(&home, true).unwrap();
         let test_name = "gateway::projects::artifacts::transaction::tests::interrupted_artifact_move_recovers_index_and_publication";
