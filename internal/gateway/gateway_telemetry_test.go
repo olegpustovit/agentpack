@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 )
 
@@ -138,60 +136,6 @@ func TestPublicUIConfiguration(t *testing.T) {
 	g.Handler().ServeHTTP(w, r)
 	if w.Code != 200 || w.Header().Get("ETag") != "" || w.Header().Get("Cache-Control") != "no-store" || strings.TrimSpace(w.Body.String()) != `{"conversation_config_log":true,"conversation_events":true,"ui_build_id":"EntryHash"}` {
 		t.Fatalf("public config %d %s %s", w.Code, w.Header(), w.Body.String())
-	}
-}
-
-// This subprocess fixture gives Playwright a real day store, without a production test endpoint.
-func TestTelemetryBrowserFixture(t *testing.T) {
-	if os.Getenv("AGENTPACK_TELEMETRY_FIXTURE") != "1" {
-		return
-	}
-	g, _ := identityGateway(t, t.TempDir(), nil)
-	logs, err := obs.Open(g.options.Home, obs.StoreOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer logs.Close()
-	g.logs = logs
-	testBrowserSession(t, g.auth, testBrowserEmail, "telemetry-browser")
-	g.options.Assets = http.FileServer(http.Dir("../../ui/dist"))
-	g.options.UIBuildID = uiBuildID(os.DirFS("../../ui/dist"))
-	server := httptest.NewUnstartedServer(nil)
-	defer server.Close()
-	g.origin, _ = url.Parse("http://" + server.Listener.Addr().String())
-	mux := http.NewServeMux()
-	stop := make(chan struct{}, 1)
-	mux.HandleFunc("GET /api/", func(w http.ResponseWriter, r *http.Request) {
-		var data any = []any{}
-		switch r.URL.Path {
-		case "/api/config":
-			data = map[string]string{"ui_build_id": g.options.UIBuildID}
-		case "/api/status":
-			data = map[string]any{"authenticated": true, "claimed": true, "legacy": false, "email": testBrowserEmail}
-		case "/api/identity":
-			data = map[string]any{"node": map[string]any{"id": "gateway", "name": "Gateway", "os": "linux", "version": "test"}, "auth": testBrowserEmail}
-		case "/api/settings":
-			data = map[string]any{"running": true, "platform": "linux", "sharing_enabled": false, "allowed_peers": []any{}}
-		case "/api/limits":
-			data = map[string]any{"limits": []any{}}
-		case "/api/crew/agents":
-			data = map[string]any{"agents": []any{}}
-		case "/api/sessions":
-			// A malformed directory passes the list query and throws when the sidebar groups rows.
-			data = []any{map[string]any{"id": "broken", "directory": 0, "state": map[string]bool{"running": true}}}
-		}
-		network.WriteJSON(w, data)
-	})
-	mux.HandleFunc("GET /__test_events", func(w http.ResponseWriter, r *http.Request) { network.WriteJSON(w, storedBrowserErrors(t, g)) })
-	mux.HandleFunc("POST /__test_stop", func(w http.ResponseWriter, r *http.Request) { stop <- struct{}{}; w.WriteHeader(204) })
-	mux.Handle("/", g.Handler())
-	server.Config.Handler = mux
-	server.Start()
-	fmt.Println("TELEMETRY", server.URL)
-	select {
-	case <-stop:
-	case <-time.After(15 * time.Second):
-		t.Error("browser fixture timed out")
 	}
 }
 

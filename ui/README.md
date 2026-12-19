@@ -17,7 +17,7 @@ Run `make ui-bundle` to build a standalone payload in `.build/ui-payload`. Set
 copy the complete `ui/<hash>/` directory beside the executable, then atomically replace
 `ui.current` with the payload pointer and restart the gateway to select the bundle.
 `make ui-stage` stages the Vite build for embedding.
-Install browsers with `bunx playwright install chromium webkit`, then run `make ui-e2e` from the repository root. This also prepares the Go test fixture that verifies browser errors reach SQLite. Direct `bun run e2e` skips that integration case unless `AGENTPACK_TELEMETRY_TEST_BINARY` points to the compiled fixture. The test budgets are in the repository `AGENTS.md`.
+Install browsers with `bunx playwright install chromium webkit`, then run `make ui-e2e` from the repository root. This also builds `ap-host` and `ap_db` for the tests that verify browser errors reach SQLite. Direct `bun run e2e` uses those binaries from `rustlibs/target/debug`. To use an existing build, set `AGENTPACK_RUST_HOST` and `AGENTPACK_RUST_DB` to its absolute paths. The test budgets are in the repository `AGENTS.md`.
 The gateway should set a same-origin CSP (scripts/styles from self, WebSocket connect
 from self; xterm dynamically sets style attributes) and disable HTTP caching for APIs.
 

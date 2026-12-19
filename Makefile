@@ -127,8 +127,8 @@ ui-stage: ui-build
 endif
 
 ui-e2e: ui-build
-	$(GO) test -c -o .build/telemetry-e2e ./internal/gateway
-	cd ui && AGENTPACK_TELEMETRY_TEST_BINARY="$(CURDIR)/.build/telemetry-e2e" bun run e2e
+	cd rustlibs && cargo build --locked --target-dir target -p ap-host -p ap_db
+	cd ui && bun run e2e
 
 artifact: ui-stage build
 	./scripts/ui-smoke.sh
