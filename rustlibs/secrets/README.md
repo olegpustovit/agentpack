@@ -528,17 +528,19 @@ write transaction.
 The 222 default rules are from gitleaks v8.30.1 under its MIT license
 (gitleaks/LICENSE). The TOML SHA-256 is
 e163e53b9e7e8a8511e77271e2b323ed057759542a6d988258afe3a1fa329caf.
-The checked-in Rust tables preserve the results of the pinned generator. Run
-`cargo t -p ap_secrets` to validate them. Rebuild the synthetic corpus with
-`python3 rustlibs/secrets/gitleaks/corpus.py`. The corpus
-contains the upstream generator's examples and supplemental cases for the two
-Dropbox rules without upstream samples.
+Run `python3 rustlibs/secrets/gitleaks/generate.py` from the repository root to
+regenerate the Rust tables. Use `--check` to verify the checked-in bytes. The
+pinned normalization data preserves the original regex spelling and the order
+of deduplicated stopwords. The generated header records the original generator.
+Run `cargo t -p ap_secrets` to validate the tables against the synthetic corpus.
+The corpus contains upstream examples and supplemental cases for the two
+Dropbox rules. Its original capture script remains in checkout `cd114a0b`.
 
 The dependency gate permits regex-automata 0.4.19 solely in ap_secrets with
 std, syntax, hybrid and nfa-pikevm. Each handle builds its matchers and primes
 bounded DFA and PikeVM scratch once. The allocation test exercises repeated
 calls and changed inputs through direct, encoded, and rejected matches. The
-release qualification compares the library with Go on all 6,789 corpus and
+pre-cutover qualification compared the library with Go on all 6,789 corpus and
 codec fragments.
 
 Run scripts/rust-budgets.sh ap_secrets to enforce the existing 10 s clean

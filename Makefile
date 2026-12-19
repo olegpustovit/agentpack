@@ -67,6 +67,7 @@ ci: lint host-smoke
 	python3 -B scripts/test_rust_release.py
 	python3 -B scripts/test_host_parity.py
 	python3 -B scripts/host-parity.py
+	python3 -B rustlibs/secrets/gitleaks/generate.py --check
 
 ci-full: ci test
 	python3 -B scripts/host-parity.py --cutover
