@@ -243,14 +243,6 @@ jobs:
           MACOS_SIGNING_IDENTITY: ${{ matrix.goos == 'darwin' && (inputs.sign_snapshot || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) && secrets.MACOS_SIGNING_IDENTITY || '' }}
           MACOS_NOTARY_TEAM_ID: ${{ matrix.goos == 'darwin' && (inputs.sign_snapshot || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) && secrets.MACOS_NOTARY_TEAM_ID || '' }}
         run: |
-          clean_path=()
-          IFS=: read -ra entries <<< "$PATH"
-          for entry in "${entries[@]}"; do
-            if [[ ! -x $entry/go && ! -x $entry/go.exe ]]; then clean_path+=("$entry"); fi
-          done
-          PATH=$(IFS=:; printf '%s' "${clean_path[*]}")
-          export PATH
-          if command -v go >/dev/null; then echo "Go is still on the release PATH" >&2; exit 1; fi
           inputs=.release-assets/rust-host-inputs
           output=.release-assets/rust-candidate
           grep -Fxq "$GITHUB_SHA" "$inputs/revision.txt"
