@@ -144,7 +144,7 @@
           "application/json"
         ],
         "body": [
-          "{\"path\":\"$ROOT/browse\",\"parent\":\"$ROOT\",\"row\":{\"key\":\"\",\"pack\":{\"location\":\"none\",\"state\":\"none\",\"added\":0,\"changed\":0,\"removed\":0},\"checkouts\":[{\"directory\":\"$ROOT/browse\",\"kind\":\"main\",\"agentpack_worktree\":false,\"branch\":\"\",\"dirty\":0,\"sessions\":0,\"main\":\"$ROOT/browse\",\"node\":\"fixture-cancel-node\"}],\"directory\":\"$ROOT/browse\",\"name\":\"browse\",\"folder_id\":\"$BROWSE_ID\",\"available\":true,\"unavailable_reason\":\"\",\"last_used\":\"0001-01-01T00:00:00Z\",\"launches\":[],\"packages\":[],\"mcp\":[],\"modes\":[],\"error\":\"\"},\"entries\":[{\"name\":\".hidden\",\"pack\":false,\"hidden\":true},{\"name\":\"link\",\"pack\":false,\"hidden\":false},{\"name\":\"pack\",\"pack\":true,\"hidden\":false},{\"name\":\"plain\",\"pack\":false,\"hidden\":false},{\"name\":\"repo\",\"git\":\"trunk\",\"pack\":false,\"hidden\":false}],\"truncated\":false}\n"
+          "{\"path\":\"$ROOT/browse\",\"parent\":\"$ROOT\",\"row\":{\"key\":\"\",\"pack\":{\"location\":\"none\",\"state\":\"none\",\"added\":0,\"changed\":0,\"removed\":0},\"checkouts\":[{\"directory\":\"$ROOT/browse\",\"kind\":\"main\",\"agentpack_worktree\":false,\"branch\":\"\",\"dirty\":0,\"sessions\":0,\"main\":\"$ROOT/browse\",\"node\":\"fixture-cancel-node\"}],\"directory\":\"$ROOT/browse\",\"name\":\"browse\",\"folder_id\":\"$BROWSE_ID\",\"available\":true,\"unavailable_reason\":\"\",\"last_used\":\"0001-01-01T00:00:00Z\",\"launches\":[],\"packages\":[],\"mcp\":[],\"modes\":[{\"name\":\"default\",\"off_packages\":[],\"partial_packages\":[],\"off_mcp\":[]}],\"error\":\"\"},\"entries\":[{\"name\":\".hidden\",\"pack\":false,\"hidden\":true},{\"name\":\"link\",\"pack\":false,\"hidden\":false},{\"name\":\"pack\",\"pack\":true,\"hidden\":false},{\"name\":\"plain\",\"pack\":false,\"hidden\":false},{\"name\":\"repo\",\"git\":\"trunk\",\"pack\":false,\"hidden\":false}],\"truncated\":false}\n"
         ]
       },
       {
@@ -159,7 +159,7 @@
           "application/json"
         ],
         "body": [
-          "{\"path\":\"$ROOT/projects/app\",\"parent\":\"$ROOT/projects\",\"row\":{\"key\":\"\",\"pack\":{\"location\":\"none\",\"state\":\"none\",\"added\":0,\"changed\":0,\"removed\":0},\"checkouts\":[{\"directory\":\"$ROOT/projects/app\",\"kind\":\"main\",\"agentpack_worktree\":false,\"branch\":\"\",\"dirty\":0,\"sessions\":0,\"main\":\"$ROOT/projects/app\",\"node\":\"fixture-cancel-node\"}],\"directory\":\"$ROOT/projects/app\",\"name\":\"app\",\"folder_id\":\"$FOLDER_ID\",\"available\":true,\"unavailable_reason\":\"\",\"last_used\":\"2023-11-14T22:13:22Z\",\"launches\":[{\"harness\":\"claude\",\"mode\":\"default\",\"last_used\":\"2023-11-14T22:13:22Z\"}],\"packages\":[],\"mcp\":[],\"modes\":[],\"error\":\"\"},\"entries\":[],\"truncated\":false}\n"
+          "{\"path\":\"$ROOT/projects/app\",\"parent\":\"$ROOT/projects\",\"row\":{\"key\":\"\",\"pack\":{\"location\":\"none\",\"state\":\"none\",\"added\":0,\"changed\":0,\"removed\":0},\"checkouts\":[{\"directory\":\"$ROOT/projects/app\",\"kind\":\"main\",\"agentpack_worktree\":false,\"branch\":\"\",\"dirty\":0,\"sessions\":0,\"main\":\"$ROOT/projects/app\",\"node\":\"fixture-cancel-node\"}],\"directory\":\"$ROOT/projects/app\",\"name\":\"app\",\"folder_id\":\"$FOLDER_ID\",\"available\":true,\"unavailable_reason\":\"\",\"last_used\":\"2023-11-14T22:13:22Z\",\"launches\":[{\"harness\":\"claude\",\"mode\":\"default\",\"last_used\":\"2023-11-14T22:13:22Z\"}],\"packages\":[],\"mcp\":[],\"modes\":[{\"name\":\"default\",\"off_packages\":[],\"partial_packages\":[],\"off_mcp\":[]}],\"error\":\"\"},\"entries\":[],\"truncated\":false}\n"
         ]
       },
       {
@@ -219,7 +219,7 @@
           "application/json"
         ],
         "body": [
-          "[{\"key\":\"local:fixture-cancel-node:$ROOT/user/projects/a-discovered-project/.git\",\"pack\":{\"location\":\"none\",\"state\":\"none\",\"added\":0,\"changed\":0,\"removed\":0},\"checkouts\":[{\"directory\":\"$ROOT/user/projects/a-discovered-project\",\"kind\":\"main\",\"agentpack_worktree\":false,\"branch\":\"trunk\",\"dirty\":0,\"sessions\":0,\"main\":\"$ROOT/user/projects/a-discovered-project\",\"node\":\"fixture-cancel-node\"}],\"directory\":\"$ROOT/user/projects/a-discovered-project\",\"name\":\"a-discovered-project\",\"folder_id\":\"$DISCOVERED_ID\",\"available\":true,\"unavailable_reason\":\"\",\"last_used\":\"0001-01-01T00:00:00Z\",\"launches\":[],\"packages\":[],\"mcp\":[],\"modes\":[],\"error\":\"\"}]\n"
+          "[{\"key\":\"local:fixture-cancel-node:$ROOT/user/projects/a-discovered-project/.git\",\"pack\":{\"location\":\"none\",\"state\":\"none\",\"added\":0,\"changed\":0,\"removed\":0},\"checkouts\":[{\"directory\":\"$ROOT/user/projects/a-discovered-project\",\"kind\":\"main\",\"agentpack_worktree\":false,\"branch\":\"trunk\",\"dirty\":0,\"sessions\":0,\"main\":\"$ROOT/user/projects/a-discovered-project\",\"node\":\"fixture-cancel-node\"}],\"directory\":\"$ROOT/user/projects/a-discovered-project\",\"name\":\"a-discovered-project\",\"folder_id\":\"$DISCOVERED_ID\",\"available\":true,\"unavailable_reason\":\"\",\"last_used\":\"0001-01-01T00:00:00Z\",\"launches\":[],\"packages\":[],\"mcp\":[],\"modes\":[{\"name\":\"default\",\"off_packages\":[],\"partial_packages\":[],\"off_mcp\":[]}],\"error\":\"\"}]\n"
         ]
       },
       {
@@ -234,7 +234,7 @@
           "application/json"
         ],
         "body": [
-          "[{\"key\":\"local:fixture-cancel-node:$ROOT/user/projects/a-discovered-project/.git\",\"pack\":{\"location\":\"none\",\"state\":\"none\",\"added\":0,\"changed\":0,\"removed\":0},\"checkouts\":[{\"directory\":\"$ROOT/user/projects/a-discovered-project\",\"kind\":\"main\",\"agentpack_worktree\":false,\"branch\":\"trunk\",\"dirty\":0,\"sessions\":0,\"main\":\"$ROOT/user/projects/a-discovered-project\",\"node\":\"fixture-cancel-node\"}],\"directory\":\"$ROOT/user/projects/a-discovered-project\",\"name\":\"a-discovered-project\",\"folder_id\":\"$DISCOVERED_ID\",\"available\":true,\"unavailable_reason\":\"\",\"last_used\":\"0001-01-01T00:00:00Z\",\"launches\":[],\"packages\":[],\"mcp\":[],\"modes\":[],\"error\":\"\"}]\n"
+          "[{\"key\":\"local:fixture-cancel-node:$ROOT/user/projects/a-discovered-project/.git\",\"pack\":{\"location\":\"none\",\"state\":\"none\",\"added\":0,\"changed\":0,\"removed\":0},\"checkouts\":[{\"directory\":\"$ROOT/user/projects/a-discovered-project\",\"kind\":\"main\",\"agentpack_worktree\":false,\"branch\":\"trunk\",\"dirty\":0,\"sessions\":0,\"main\":\"$ROOT/user/projects/a-discovered-project\",\"node\":\"fixture-cancel-node\"}],\"directory\":\"$ROOT/user/projects/a-discovered-project\",\"name\":\"a-discovered-project\",\"folder_id\":\"$DISCOVERED_ID\",\"available\":true,\"unavailable_reason\":\"\",\"last_used\":\"0001-01-01T00:00:00Z\",\"launches\":[],\"packages\":[],\"mcp\":[],\"modes\":[{\"name\":\"default\",\"off_packages\":[],\"partial_packages\":[],\"off_mcp\":[]}],\"error\":\"\"}]\n"
         ]
       }
     ],

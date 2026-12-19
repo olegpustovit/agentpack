@@ -243,13 +243,15 @@ fn recorded_integration_launch_agent_installed_stop() {
 fn recorded_integration_launch_agent_uninstall() {
     let Some(test) = Fixture::new() else { return };
     test.save_plist();
-    test.run("start", "");
+    fs::write(test.user.join("legacy"), "").unwrap();
+    let (server, _node) = managed(&test.replay);
     test.disabled(false);
     test.run("uninstall", "");
+    assert!(server.finish().status.success());
     assert!(!test.plist.exists());
     assert!(!test.user.join("legacy").exists());
     test.disabled(true);
-    test.calls(5..8);
+    test.calls(7..8);
     test.replay.check_budget(NAME);
 }
 

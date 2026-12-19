@@ -55,7 +55,7 @@ fn replay_lifecycle(group: &str) {
     fs::write(&fixture_path, &recorded.events).unwrap();
     let bin = root.join("bin");
     fs::create_dir(&bin).unwrap();
-    let git = if matches!(group, "browse" | "worktree") {
+    let git = if matches!(group, "browse" | "discovery" | "worktree") {
         let git = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
             .map(|dir| dir.join("git"))
             .find(|path| path.is_file())
@@ -82,11 +82,11 @@ fn replay_lifecycle(group: &str) {
             String::from_utf8_lossy(&output.stderr)
         );
     };
-    if git.is_some() {
+    if matches!(group, "discovery" | "worktree") {
         run_git(&discovered, &["init", "-q", "-b", "trunk"]);
-        if group == "browse" {
-            run_git(&browse.join("repo"), &["init", "-q", "-b", "trunk"]);
-        }
+    }
+    if group == "browse" {
+        run_git(&browse.join("repo"), &["init", "-q", "-b", "trunk"]);
     }
     let identity = |path| format!("{:x}", fs::metadata(path).unwrap().ino());
     let (app_id, browse_id, discovered_id) =
@@ -126,7 +126,7 @@ fn replay_lifecycle(group: &str) {
         .env("GIT_CONFIG_NOSYSTEM", "1");
     let (gateway, address) = serve(command);
     let stop_workers = crate::worker::StopWorkers(&replay.home);
-    if matches!(group, "browse" | "snapshots") {
+    if matches!(group, "browse" | "discovery" | "snapshots") {
         let step = &mut recorded.http.get_mut("navigation").unwrap()[7];
         step.input = resolve(&step.input);
         assert_eq!(step.method, "DELETE");
@@ -166,12 +166,13 @@ fn replay_lifecycle(group: &str) {
     let mut closed_at = Value::Null;
     let (steps, start) = match group {
         "folders" => (&mut recorded.http.get_mut("folders").unwrap()[..7], 0),
-        "browse" => (&mut recorded.http.get_mut("folders").unwrap()[7..], 7),
+        "browse" => (&mut recorded.http.get_mut("folders").unwrap()[7..12], 7),
+        "discovery" => (&mut recorded.http.get_mut("folders").unwrap()[12..], 12),
         _ => (recorded.http.get_mut(group).unwrap().as_mut_slice(), 0),
     };
     for (index, step) in steps.iter_mut().enumerate() {
         match (group, index + start) {
-            ("browse", 13) => {
+            ("discovery", 13) => {
                 let later = user.join("projects/a-later-project");
                 fs::create_dir(&later).unwrap();
                 fs::write(later.join("agentpack.toml"), b"").unwrap();
@@ -266,6 +267,11 @@ fn recorded_session_lifecycle_folders() {
 #[test]
 fn recorded_session_lifecycle_browse() {
     replay_lifecycle("browse");
+}
+
+#[test]
+fn recorded_session_lifecycle_discovery() {
+    replay_lifecycle("discovery");
 }
 #[test]
 fn recorded_session_lifecycle_snapshots() {
