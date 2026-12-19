@@ -995,10 +995,10 @@ pub(super) fn sync(
         return Ok(());
     }
     if inv.flag("verify-only") == "true" {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         let guard = project.as_ref().is_some_and(|p| document::table(&p["dependencies"]).next().is_some())
             .then(|| super::mutation(home, root)).transpose()?;
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         let refreshed = if guard.is_some() {
             let manifest = read(&root.join(MANIFEST))?.ok_or("agentpack.toml required")?;
             super::resolve_staging_dependencies(pm, home, root, &roots.workspace, manifest.as_bytes(), inv.flag("update-lock") == "true", inv.flag("repair") == "true")?;
@@ -1006,14 +1006,14 @@ pub(super) fn sync(
         } else {
             None
         };
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         let refreshed: Option<Lock> = None;
         let lock = refreshed.as_ref().or(lock.as_ref()).ok_or_else(|| missing_lock(root))?;
         if let Some(project) = &project {
             super::mode::validate_selectors(project, Some(lock), &roots.workspace, home, mode)?;
         }
         check_unverified(lock, root)?;
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if !lock.packages.is_empty() {
             crate::pm::frozen::restore_locked_cache(pm, home, lock.encode().as_bytes(), inv.flag("repair") == "true")?;
         }
@@ -1023,7 +1023,7 @@ pub(super) fn sync(
         let state = super::state_dir(home, root);
         let staging = Staging::read(&state, &super::mode_component(mode))?;
         verify_staging(pm, &staging, &state, root, mode)?;
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         crate::pm::frozen::verify_selected_skills(pm, home, &state, &roots.workspace, mode, &staging, selected, lock.encode().as_bytes())?;
         if !quiet {
             println!("Staging checks passed");

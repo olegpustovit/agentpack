@@ -222,7 +222,8 @@ fn recorded_integration_windows_frozen_sync() {
     run(&["--quiet", "sync"]);
     run(&["sync", "--verify-only"]);
     let stage = replay.root().join("AGENTPACK_STAGING_ROOT");
-    let skill = current(&stage, &project).join("plugins/agentpack-bundle/skills/fixture");
+    let generation = current(&stage, &project);
+    let skill = generation.join("plugins/agentpack-bundle/skills/fixture");
     assert_eq!(
         fs::read_to_string(skill.join("SKILL.md")).unwrap(),
         want.skill
@@ -231,7 +232,25 @@ fn recorded_integration_windows_frozen_sync() {
         crate::platform::staging::executable(&skill.join("bin/fixture.cmd")).unwrap(),
         want.execute
     );
-    assert_eq!(fs::read_to_string(project.join("pack.lock")).unwrap(), lock);
+    let path = project.join("pack.lock");
+    assert_eq!(fs::read_to_string(&path).unwrap(), lock);
+    fs::create_dir(project.join("source")).unwrap();
+    fs::write(project.join("source/SKILL.md"), SKILL).unwrap();
+    fs::write(
+        project.join("agentpack.toml"),
+        "name = 'fixture'\n[dependencies]\nfixture = { path = 'source' }\n",
+    )
+    .unwrap();
+    fs::remove_file(&path).unwrap();
+    run(&["sync", "--verify-only"]);
+    let rebuilt = fs::read_to_string(&path).unwrap();
+    let rebuilt: serde_json::Value = toml_edit::de::from_str(&rebuilt).unwrap();
+    assert_eq!(rebuilt["packages"][0]["module"], "fixture");
+    assert!(rebuilt["packages"][0]["content_hash"]
+        .as_str()
+        .unwrap()
+        .starts_with("sha256-tree-v2:"));
+    assert_eq!(current(&stage, &project), generation);
     fs::write(skill.join("SKILL.md"), "modified fixture\n").unwrap();
     let output = replay
         .command()

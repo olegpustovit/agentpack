@@ -271,6 +271,20 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 			if err != nil || !bytes.Equal(original, after) {
 				t.Fatalf("%s changed a frozen pin: %v", binary, err)
 			}
+			windowsPut(t, filepath.Join(project, "source", "SKILL.md"), windowsLaunchSkill)
+			windowsPut(t, paths.ManifestPath(project), "name = 'fixture'\n[dependencies]\nfixture = { path = 'source' }\n")
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if got := windowsRun(t, binary, project, "sync", "--verify-only"); got != "Staging checks passed\n" {
+				t.Fatalf("%s verify-only with a missing lock: %q", binary, got)
+			}
+			if rebuilt, err := lockfile.Load(project); err != nil || len(rebuilt.Packages) != 1 || rebuilt.Packages[0].Module != "fixture" || rebuilt.Packages[0].ContentHash == "" {
+				t.Fatalf("%s verify-only did not recreate the pinned lock: %+v (%v)", binary, rebuilt, err)
+			}
+			if got := windowsCurrentGeneration(t, project); got != generation {
+				t.Fatalf("%s verify-only published new staging: %q -> %q", binary, generation, got)
+			}
 			windowsPut(t, filepath.Join(stage, "SKILL.md"), "modified fixture\n")
 			drift := windowsCommand(t, binary, project, "sync", "--verify-only")
 			diagnostics, err := drift.CombinedOutput()
