@@ -448,6 +448,14 @@ direct = true
 	})
 	t.Run("repository_app_configuration", func(t *testing.T) {
 		manifest := filepath.Join(project, "agentpack.toml")
+		if _, err := os.Lstat(manifest); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected the shared checkout to start without a manifest: %v", err)
+		}
+		t.Cleanup(func() {
+			if err := os.Remove(manifest); err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("remove repository app manifest: %v", err)
+			}
+		})
 		const authored = "# Authored settings\n[dependencies]\n[mcp.servers.fixture]\ncommand = 'tool-fixture'\nargs = ['--test']\ncwd = './fixture'\n[mcp.servers.fixture.env]\nTOKEN = 'hidden-fixture'\n"
 		recordGoParity(t, "authored-manifest.json", []string{authored})
 		define := appBody(map[string]any{"app": map[string]any{"run": "echo repo", "url_path": "/health"}})
