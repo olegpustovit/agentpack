@@ -58,6 +58,11 @@ fn interrupted_artifact_move_recovers_index_and_publication() {
         fs::write(root.join("unrelated"), "staged").unwrap();
         git(&["add", "unrelated"]);
         let unrelated = git(&["ls-files", "--stage", "--", "unrelated"]);
+        assert_eq!(git::head(&root).unwrap(), git(&["rev-parse", "--verify", "HEAD"]));
+        assert_eq!(
+            git::selected_index(&root, &[SKILL.into()]).unwrap(),
+            git(&["ls-files", "--stage", "-z", "--", SKILL]),
+        );
         let state = checkout::state_dir(&home, &root);
         let modes = staging
             .join("projects")

@@ -61,8 +61,50 @@ pub(super) fn clean_index(directory: &Path, paths: &[String]) -> Result<String, 
     Ok(index)
 }
 
+pub(super) fn head(directory: &Path) -> Option<String> {
+    let read = || {
+        let repo = gix::open_opts(directory, gix::open::Options::isolated()).ok()?;
+        Some(format!("{}\n", repo.head().ok()?.id()?))
+    };
+    read().or_else(|| checkout::git(directory, &["rev-parse", "--verify", "HEAD"]))
+}
+
 pub(super) fn selected_index(directory: &Path, paths: &[String]) -> Result<String, Failure> {
+    if let Some(selected) = read_selected_index(directory, paths) {
+        return Ok(selected);
+    }
     git_paths(directory, &["ls-files", "--stage", "-z"], paths)
+}
+
+fn read_selected_index(directory: &Path, paths: &[String]) -> Option<String> {
+    use gix::bstr::BStr;
+    use std::fmt::Write as _;
+
+    let repo = gix::open_opts(directory, gix::open::Options::isolated()).ok()?;
+    let index = repo.open_index().ok()?;
+    if index.is_sparse() || paths.iter().any(|path| !path.is_ascii()) {
+        return None;
+    }
+    let mut selected = String::new();
+    for path in paths {
+        match index.entry_index_by_path(BStr::new(path)) {
+            Ok(slot) => {
+                let entry = &index.entries()[slot];
+                let mode = entry.mode.bits();
+                if entry.stage_raw() != 0 || !matches!(mode, 0o100644 | 0o100755) {
+                    return None;
+                }
+                write!(selected, "{mode:o} {} 0\t{path}\0", entry.id).ok()?;
+            }
+            Err(_) => {
+                // Git pathspecs also select descendants when the path is a directory.
+                if index.prefixed_entries(BStr::new(&format!("{path}/"))).is_some() {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(selected)
 }
 
 pub(super) fn head_index(directory: &Path, paths: &[String]) -> Result<String, Failure> {

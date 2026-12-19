@@ -114,7 +114,7 @@ impl Record {
 
     fn check_checkout(&self) -> Result<(), Failure> {
         if folder_key(&self.directory.checkout)? != self.directory.identity
-            || checkout::git(&self.directory.checkout, &["rev-parse", "--verify", "HEAD"])
+            || git::head(&self.directory.checkout)
                 .is_none_or(|head| head.trim() != self.head)
         {
             return Err(STALE);

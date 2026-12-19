@@ -189,7 +189,7 @@ fn preview(g: &mut Gateway, input: Extract) -> Result<Value, Failure> {
     files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     let paths: Vec<_> = files.iter().map(|file| file.path.clone()).collect();
     let index = git::clean_index(&directory, &paths)?;
-    let head = checkout::git(&directory, &["rev-parse", "--verify", "HEAD"]).ok_or(GIT)?;
+    let head = git::head(&directory).ok_or(GIT)?;
     let before = definition(&root, Snapshot::read(&root)?)?;
     if let Some(lock) = before[1].bytes.as_deref() {
         if !inventory::providers(&mut pm()?, home, lock, chosen.iter().map(|item| item.id.as_str()), None).map_err(|_| CONFLICT)? {
@@ -404,7 +404,7 @@ fn preview_put_back(
     let index_after = git::head_index(directory, &paths)?;
     if !index_after.is_empty() && record["IndexBefore"].as_str() != Some(index_after.as_str()) { return Err(STALE); }
     let modes = with_default(declared_modes(snapshot.manifest.as_deref())?);
-    let head = checkout::git(directory, &["rev-parse", "--verify", "HEAD"]).ok_or(GIT)?;
+    let head = git::head(directory).ok_or(GIT)?;
     let selection = serde_json::json!({"receipt":record,"operation":operation,"head":head,"snapshot":snapshot.digest(&root,receipt)});
     let digest = snapshot::sha256(json_string(selection)?.as_bytes());
     let folded = root != directory;
