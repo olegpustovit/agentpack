@@ -238,7 +238,6 @@ fn prepare(
         .skip(1)
         .map(|name| first_builder.for_mode(name))
         .collect::<Result<Vec<_>, _>>()?;
-    let builders = std::iter::once(first_builder).chain(others);
     let mut publication = PreparedPublication {
         definition: vec![
             PublicationFile::capture(
@@ -251,48 +250,73 @@ fn prepare(
         definition_root: definition.clone(),
         workspace: workspace.clone(),
         future: None,
-        modes: Vec::with_capacity(modes.len()),
+        modes: Vec::new(),
     };
-    for ((_, mode), builder) in ordered.into_iter().zip(builders) {
-        let reservation = builder.reserve()?;
-        let mut candidate = PreparedMode {
-            mode: mode.clone(),
-            root: reservation.root.clone(),
-            inventory: Vec::new(),
-            digest: String::new(),
-            builder,
-            reservation: Some(reservation),
-            harnesses: None,
-        };
-        if publication.modes.is_empty() {
-            publication.future = FutureAuthored::prepare(pm, &workspace, &candidate.root, authored)?;
+    let mut candidates = ordered
+        .into_values()
+        .zip(std::iter::once(first_builder).chain(others))
+        .map(|(mode, builder)| {
+            let reservation = builder.reserve()?;
+            Ok(PreparedMode {
+                mode: mode.clone(),
+                root: reservation.root.clone(),
+                inventory: Vec::new(),
+                digest: String::new(),
+                builder,
+                reservation: Some(reservation),
+                harnesses: None,
+            })
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    publication.future = FutureAuthored::prepare(pm, &workspace, &candidates[0].root, authored)?;
+    let authored_workspace = publication
+        .future
+        .as_ref()
+        .map_or(workspace.as_path(), FutureAuthored::workspace);
+    let stage_modes = |pm: &mut Handle, candidates: &mut [PreparedMode]| {
+        for candidate in candidates {
+            let stage = ModeStage {
+                definition: &definition,
+                workspace: &workspace,
+                mode: &candidate.mode,
+                state: &candidate.builder.state,
+                root: &candidate.root,
+                agentpack: &candidate.builder.home,
+            };
+            candidate.harnesses = Some(sync::stage_mode(
+                pm,
+                &stage,
+                authored_workspace,
+                Some(proposed.manifest),
+                proposed.lock,
+                &BTreeSet::new(),
+            )?);
+            candidate.inventory = super::required_document(&candidate.root.join(".staged.json"))?;
+            candidate.digest = format!(
+                "sha256:{}",
+                provenance::hex(&Sha256::digest(&candidate.inventory))
+            );
         }
-        let stage = ModeStage {
-            definition: &definition,
-            workspace: &workspace,
-            mode: &candidate.mode,
-            state: &candidate.builder.state,
-            root: &candidate.root,
-            agentpack: &candidate.builder.home,
-        };
-        candidate.harnesses = Some(sync::stage_mode(
-            pm,
-            &stage,
-            publication
-                .future
-                .as_ref()
-                .map_or(workspace.as_path(), FutureAuthored::workspace),
-            Some(proposed.manifest),
-            proposed.lock,
-            &BTreeSet::new(),
-        )?);
-        candidate.inventory = super::required_document(&candidate.root.join(".staged.json"))?;
-        candidate.digest = format!(
-            "sha256:{}",
-            provenance::hex(&Sha256::digest(&candidate.inventory))
-        );
-        publication.modes.push(candidate);
+        Ok::<_, Error>(())
+    };
+    if candidates.len() == 1 {
+        stage_modes(pm, &mut candidates)?;
+    } else {
+        // Retain every reservation until both workers finish reading the authored snapshot.
+        let midpoint = candidates.len().div_ceil(2);
+        let (first, rest) = candidates.split_at_mut(midpoint);
+        std::thread::scope(|scope| {
+            let worker = std::thread::Builder::new()
+                .spawn_scoped(scope, || stage_modes(&mut staging_pm()?, rest))
+                .map_err(|error| io_error(&definition, error))?;
+            let first = stage_modes(pm, first);
+            let rest = worker
+                .join()
+                .map_err(|_| rejected("staging mode preparation failed"))?;
+            first.and(rest)
+        })?;
     }
+    publication.modes = candidates;
     for file in &publication.definition {
         file.ensure_unchanged()?;
     }
@@ -362,6 +386,21 @@ impl PreparedPublication {
         result.map_err(launch_error)
     }
 
+    fn sync_candidates(&self) -> Result<(), Error> {
+        let roots = self.modes.iter().flat_map(|mode| {
+            [
+                mode.root.as_path(),
+                mode.harnesses.as_ref().unwrap().codex.root(),
+            ]
+        });
+        publication::sync_trees(roots.clone())?;
+        let parents = roots.map(|path| path.parent().unwrap()).collect::<BTreeSet<_>>();
+        for parent in parents {
+            publication::sync_directory(parent)?;
+        }
+        Ok(())
+    }
+
     fn commit_locked(
         &mut self,
         apply_checkout: impl FnOnce(&[PublicationFile]) -> Result<(), String>,
@@ -391,11 +430,8 @@ impl PreparedPublication {
                 0o600,
             )?);
             candidate.verify(&mut pm, &candidate_agents)?;
-            publication::sync_tree(&candidate.root)?;
-            publication::sync_directory(&candidate.builder.modes)?;
-            publication::sync_tree(home.root())?;
-            publication::sync_directory(home.root().parent().unwrap())?;
         }
+        self.sync_candidates()?;
         if let Some(future) = &self.future {
             future.verify_before(&mut pm, &self.workspace)?;
         }
@@ -417,8 +453,15 @@ impl PreparedPublication {
                 file.ensure_unchanged()?;
                 if file.before.as_deref() != Some(&file.after) {
                     attempted.push(file);
-                    publication::write_document(&file.path, Some(&file.after), file.mode)?;
+                    publication::write_pending_document(&file.path, &file.after, file.mode)?;
                 }
+            }
+            let parents = attempted
+                .iter()
+                .map(|file| file.path.parent().unwrap())
+                .collect::<BTreeSet<_>>();
+            for parent in parents {
+                publication::sync_directory(parent)?;
             }
             Ok(())
         })();

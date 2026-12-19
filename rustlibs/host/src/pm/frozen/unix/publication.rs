@@ -464,6 +464,20 @@ fn replace(
     bytes: &[u8],
     point: Option<&str>,
 ) -> Result<(), Error> {
+    replace_file(fs, path, bytes, point)?;
+    fs.sync_dir(path.parent().unwrap())?;
+    if let Some(point) = point {
+        checkpoint(point, "");
+    }
+    Ok(())
+}
+
+fn replace_file(
+    fs: &mut impl PublicationFs,
+    path: &Path,
+    bytes: &[u8],
+    point: Option<&str>,
+) -> Result<(), Error> {
     let mut file = fs.write_temp(path, bytes)?;
     fs.sync_file(&mut file, path)?;
     if let Some(point) = point {
@@ -473,11 +487,12 @@ fn replace(
     if let Some(point) = point {
         checkpoint(point, "-renamed");
     }
-    fs.sync_dir(path.parent().unwrap())?;
-    if let Some(point) = point {
-        checkpoint(point, "");
-    }
     Ok(())
+}
+
+// The caller holds publication guards and flushes every changed parent before releasing them.
+pub(super) fn write_pending_document(path: &Path, bytes: &[u8], mode: u32) -> Result<(), Error> {
+    replace_file(&mut Disk(mode), path, bytes, None)
 }
 
 pub(super) fn write_document(path: &Path, bytes: Option<&[u8]>, mode: u32) -> Result<(), Error> {
@@ -494,20 +509,73 @@ pub(super) fn write_document(path: &Path, bytes: Option<&[u8]>, mode: u32) -> Re
     sync_directory(parent)
 }
 
-pub(super) fn sync_tree(path: &Path) -> Result<(), Error> {
+fn visit_tree(
+    path: &Path,
+    sync_file: &mut impl FnMut(&Path) -> Result<(), Error>,
+    sync_dir: &mut impl FnMut(&Path) -> Result<(), Error>,
+) -> Result<(), Error> {
     for entry in fs::read_dir(path).map_err(|error| io_error(path, error))? {
         let entry = entry.map_err(|error| io_error(path, error))?;
         let path = entry.path();
         let kind = entry.file_type().map_err(|error| io_error(&path, error))?;
         if kind.is_dir() {
-            sync_tree(&path)?;
+            visit_tree(&path, sync_file, sync_dir)?;
         } else if kind.is_file() {
-            fsops::sync_file(&path).map_err(|error| io_error(&path, error))?;
+            sync_file(&path)?;
         } else if !kind.is_symlink() {
             return Err(rejected("generation changed before publication"));
         }
     }
-    sync_directory(path)
+    sync_dir(path)
+}
+
+fn sync_file(path: &Path) -> Result<(), Error> {
+    fsops::sync_file(path).map_err(|error| io_error(path, error))
+}
+
+pub(super) fn sync_tree(path: &Path) -> Result<(), Error> {
+    visit_tree(path, &mut sync_file, &mut sync_directory)
+}
+
+pub(super) fn sync_trees<'a>(roots: impl Iterator<Item = &'a Path>) -> Result<(), Error> {
+    let mut files = Vec::new();
+    let mut directories = Vec::new();
+    for root in roots {
+        visit_tree(
+            root,
+            &mut |path| {
+                files.push(path.to_owned());
+                Ok(())
+            },
+            &mut |path| {
+                directories.push(path.to_owned());
+                Ok(())
+            },
+        )?;
+    }
+    // Candidate pointers stay locked until every file and directory has been flushed.
+    let chunk_size = files.len().div_ceil(4).max(1);
+    let flush = |files: &[PathBuf]| files.iter().try_for_each(|path| sync_file(path));
+    std::thread::scope(|scope| {
+        let mut chunks = files.chunks(chunk_size);
+        let Some(first) = chunks.next() else {
+            return Ok(());
+        };
+        let workers = chunks
+            .map(|chunk| {
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, || flush(chunk))
+                    .map_err(|error| rejected(format!("start generation flush: {error}")))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut result = flush(first);
+        for worker in workers {
+            let flushed = worker.join().map_err(|_| rejected("generation flush failed"))?;
+            result = result.and(flushed);
+        }
+        result
+    })?;
+    directories.iter().try_for_each(|path| sync_directory(path))
 }
 
 pub(super) fn sync_directory(path: &Path) -> Result<(), Error> {
