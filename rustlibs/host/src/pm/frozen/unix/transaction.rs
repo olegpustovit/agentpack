@@ -437,8 +437,8 @@ impl PreparedPublication {
                 0o600,
             )?);
         }
-        // Both readers finish under the publication guards before checkout can change.
-        std::thread::scope(|scope| {
+        // Flush the candidate trees while verifying inputs and preparing private pointer files.
+        let pending = std::thread::scope(|scope| {
             let flush = std::thread::Builder::new()
                 .spawn_scoped(scope, || self.sync_candidates())
                 .map_err(|error| io_error(&self.definition_root, error))?;
@@ -451,9 +451,20 @@ impl PreparedPublication {
                 }
                 Ok(())
             })();
+            let pending = verified.and_then(|()| {
+                pointers.iter().map(|file| {
+                    if file.before.as_deref() == Some(&file.after) {
+                        Ok(None)
+                    } else {
+                        publication::prepare_pointer(&file.path, &file.after, file.mode).map(Some)
+                    }
+                }).collect::<Result<Vec<_>, _>>()
+            });
             let flushed = flush.join().map_err(|_| rejected("generation flush failed"))?;
-            verified.and(flushed)
+            pending.and_then(|pending| flushed.map(|()| pending))
         })?;
+        let pending = self.definition.iter().map(|_| None).chain(pending);
+        let pending = pending.collect::<Vec<_>>();
         self.definition.extend(pointers);
         let files = &self.definition;
         for file in files {
@@ -468,11 +479,15 @@ impl PreparedPublication {
             for candidate in &self.modes {
                 candidate.verify(&mut pm, &actual_agents)?;
             }
-            for file in files {
+            for (file, pending) in files.iter().zip(pending) {
                 file.ensure_unchanged()?;
                 if file.before.as_deref() != Some(&file.after) {
                     attempted.push(file);
-                    publication::write_pending_document(&file.path, &file.after, file.mode)?;
+                    if let Some(pending) = pending {
+                        publication::install_pointer(&file.path, pending)?;
+                    } else {
+                        publication::write_pending_document(&file.path, &file.after, file.mode)?;
+                    }
                 }
             }
             let parents = attempted
