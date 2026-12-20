@@ -242,11 +242,35 @@ fn verify(id: &str, body: &str) -> Result<(), Failure> {
     Ok(())
 }
 
+// Every Library read asked for one agentpack's revisions with a json_extract scan of the whole
+// table, on the gateway thread: 532 packs made one listing ~780k scans and stalled every peer.
+// Registry objects are content-addressed and only appended or removed, so a row count and the
+// highest rowid identify the table's contents; regroup all revisions once when they change.
+type Grouped = std::collections::HashMap<String, Vec<(String, String)>>;
+static REVISIONS: std::sync::Mutex<Option<((i64, i64), std::sync::Arc<Grouped>)>> = std::sync::Mutex::new(None);
+
 fn revisions(db: &mut Handle, pack: &[u8]) -> Result<Vec<(String, String)>, Failure> {
-    let mut objects = Vec::new();
-    bound_rows(db, DB_PREPARE, b"SELECT digest,body FROM registry_objects WHERE json_extract(body,'$.agentpack_id')=? AND json_type(body,'$.manifest') IS NOT NULL ORDER BY digest", &[pack], 2, |row| {
-        objects.push((db_string(row)?, db_string(row)?));
+    let mut stamp = (0, 0);
+    bound_rows(db, DB_PREPARE, b"SELECT count(*),coalesce(max(rowid),0) FROM registry_objects", &[], 2, |row| {
+        stamp = (take_integer(row)?, take_integer(row)?);
         Ok(())
     }).map_err(|_| UNAVAILABLE)?;
-    Ok(objects)
+    let cached = REVISIONS.lock().unwrap().as_ref().filter(|(at, _)| *at == stamp).map(|(_, g)| g.clone());
+    let grouped = match cached {
+        Some(grouped) => grouped,
+        None => {
+            let mut grouped = Grouped::new();
+            bound_rows(db, DB_PREPARE, b"SELECT json_extract(body,'$.agentpack_id'),digest,body FROM registry_objects WHERE json_type(body,'$.manifest') IS NOT NULL AND json_type(body,'$.agentpack_id')='text' ORDER BY digest", &[], 3, |row| {
+                let pack = db_string(row)?;
+                grouped.entry(pack).or_default().push((db_string(row)?, db_string(row)?));
+                Ok(())
+            }).map_err(|_| UNAVAILABLE)?;
+            let grouped = std::sync::Arc::new(grouped);
+            *REVISIONS.lock().unwrap() = Some((stamp, grouped.clone()));
+            grouped
+        }
+    };
+    // pack is a bound text parameter: a type tag byte, then the ID.
+    let id = pack.strip_prefix(&[3]).and_then(|id| std::str::from_utf8(id).ok());
+    Ok(id.and_then(|id| grouped.get(id)).cloned().unwrap_or_default())
 }
