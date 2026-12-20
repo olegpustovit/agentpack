@@ -16,7 +16,7 @@ verify() {
 }
 
 # The macOS job emits these digests after checking the signatures and notarization ticket.
-verify ".release-assets/macos/agentpack_${2}_darwin_universal.dmg" "${AGENTPACK_MACOS_DMG_SHA256:?Missing SHA-256 from the macOS DMG verification job}"
+verify ".release-assets/macos/agentpack_${2}_darwin_arm64.dmg" "${AGENTPACK_MACOS_DMG_SHA256:?Missing SHA-256 from the macOS DMG verification job}"
 if [[ $3 =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
     verify .release-assets/macos/appcast.xml "${AGENTPACK_MACOS_APPCAST_SHA256:?Missing SHA-256 from the Sparkle appcast verification job}"
 fi

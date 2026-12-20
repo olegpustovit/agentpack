@@ -19,7 +19,6 @@ cd "$(dirname "$0")/../rustlibs"
 case "$os/$arch" in
     linux/amd64) target=x86_64-unknown-linux-gnu; extension=so ;;
     linux/arm64) target=aarch64-unknown-linux-gnu; extension=so ;;
-    darwin/amd64) target=x86_64-apple-darwin; extension=dylib ;;
     darwin/arm64) target=aarch64-apple-darwin; extension=dylib ;;
     windows/amd64) target=x86_64-pc-windows-msvc; extension=dll ;;
     *) echo "unsupported native library target $os/$arch" >&2; exit 2 ;;

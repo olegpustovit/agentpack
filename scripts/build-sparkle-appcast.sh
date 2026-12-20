@@ -17,13 +17,13 @@ fi
 if $snapshot; then
     [[ $1 =~ ^0[.]0[.]0-dev[.][0-9a-f]{40}$ ]] || usage
     version=0.0.0
-    name=agentpack_${1}_darwin_universal_signed_snapshot.dmg
+    name=agentpack_${1}_darwin_arm64_signed_snapshot.dmg
     link=https://snapshot.invalid/agentpack
     download=$link/$1
 else
     [[ $1 =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]] || usage
     version=${1#v}
-    name=agentpack_${version}_darwin_universal.dmg
+    name=agentpack_${version}_darwin_arm64.dmg
     release=https://github.com/olegpustovit/agentpack/releases
     link=$release/tag/$1
     download=$release/download/$1

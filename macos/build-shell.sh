@@ -14,12 +14,5 @@ if [[ $# == 2 ]]; then
     swift_flags+=(-D SPARKLE_UPDATES -F "$2" -framework Sparkle -Xlinker -rpath -Xlinker '@executable_path/../Frameworks')
 fi
 source_dir=$(cd "$(dirname "$0")" && pwd)
-build_dir=$(mktemp -d)
-trap 'rm -rf "$build_dir"' EXIT
-
-for arch in arm64 x86_64; do
-    xcrun swiftc -target "$arch-apple-macosx13.0" "${swift_flags[@]}" \
-        "$source_dir/AgentpackApp.swift" "$source_dir/GatewayOrigin.swift" \
-        -o "$build_dir/Agentpack-$arch"
-done
-xcrun lipo -create "$build_dir/Agentpack-arm64" "$build_dir/Agentpack-x86_64" -output "$1"
+xcrun swiftc -target arm64-apple-macosx13.0 "${swift_flags[@]}" \
+    "$source_dir/AgentpackApp.swift" "$source_dir/GatewayOrigin.swift" -o "$1"

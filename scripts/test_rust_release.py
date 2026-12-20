@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 import runpy
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -63,13 +62,14 @@ class RustReleaseTest(unittest.TestCase):
                 archive.replace(output / archive.name)
         builder['write_release_assets'](output, '1.2.3', release['TARGETS'])
         cask = builder['homebrew_cask'](output, '1.2.3', 'example/agentpack')
-        for target in ('darwin/amd64', 'darwin/arm64', 'linux/amd64', 'linux/arm64'):
+        for target in ('darwin/arm64', 'linux/amd64', 'linux/arm64'):
             archive = qualifier['archive_path'](output, target, '1.2.3')
             self.assertIn(release['digest'](archive), cask)
             self.assertIn(archive.name.replace('1.2.3', '#{version}'), cask)
+        self.assertIn('    depends_on arch: :arm64', cask)
         self.assertIn('  binary "ap"', cask)
         lines = (output / 'checksums.txt').read_text(encoding='ascii').splitlines()
-        self.assertEqual(len(lines), 5)
+        self.assertEqual(len(lines), 4)
         for target in release['TARGETS']:
             archive = qualifier['archive_path'](output, target, '1.2.3')
             self.assertIn(f"{release['digest'](archive)}  {archive.name}", lines)
@@ -82,33 +82,54 @@ class RustReleaseTest(unittest.TestCase):
     def test_macos_bundle_keeps_data_out_of_executable_directories(self):
         output = self.root / 'qualified'
         output.mkdir()
-        for target in ('darwin/amd64', 'darwin/arm64'):
-            archive = self.package(target)
-            archive.replace(output / archive.name)
+        archive = self.package('darwin/arm64')
+        archive.replace(output / archive.name)
         contents = self.root.resolve() / 'Agentpack.app/Contents'
-
-        def lipo(args, *, check):
-            self.assertTrue(check)
-            if args[2] == '-create':
-                shutil.copyfile(args[3], args[-1])
-
-        with patch.object(subprocess, 'run', side_effect=lipo):
-            builder['bundle_macos'](output, contents, '1.2.3', signed=False)
+        builder['bundle_macos'](output, contents, '1.2.3', signed=False)
         self.assertEqual(list((contents / 'MacOS').iterdir()), [contents / 'MacOS/ap'])
+        self.assertEqual((contents / 'MacOS/ap').read_bytes(), self.host.read_bytes())
         resources = contents / 'Resources'
         self.assertEqual((contents / 'ui').resolve(), resources / 'ui')
         pins = qualifier['read_pins'](resources, release['LIBRARIES'])
         for name, pin in pins.items():
             library = contents / 'Frameworks' / f'libap_{name}.dylib'
             self.assertEqual(qualifier['installed_library'](contents, 'darwin/arm64', pin).resolve(), library)
-            self.assertEqual(release['digest'](library), pin['sha256']['darwin/arm64'])
+            self.assertEqual(release['digest'](library), self.pins[name]['sha256']['darwin/arm64'])
+
+    @unittest.skipIf(os.name == 'nt', 'shell installer runs on macOS and Linux')
+    def test_shell_installer_rejects_intel_macos_before_downloading(self):
+        shims = self.root / 'bin'
+        shims.mkdir()
+        uname = shims / 'uname'
+        uname.write_text('#!/bin/sh\ncase "$1" in -s) echo Darwin;; -m) echo x86_64;; esac\n', encoding='ascii')
+        marker = self.root / 'download-attempted'
+        curl = shims / 'curl'
+        curl.write_text('#!/bin/sh\ntouch "$DOWNLOAD_MARKER"\nexit 1\n', encoding='ascii')
+        for shim in (uname, curl):
+            shim.chmod(0o755)
+        env = dict(os.environ, PATH=f'{shims}{os.pathsep}{os.environ["PATH"]}', DOWNLOAD_MARKER=str(marker))
+        result = subprocess.run(['/bin/sh', SCRIPTS / 'agentpack-installer.sh'], env=env,
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('Intel Macs are not supported; agentpack requires Apple Silicon', result.stderr)
+        self.assertFalse(marker.exists())
+
+    def test_published_pins_project_onto_supported_targets(self):
+        root = self.libraries / 'db'
+        manifest_path = root / 'release-manifest.json'
+        manifest = json.loads(manifest_path.read_bytes())
+        manifest['libraries'][0]['sha256']['retired/platform'] = '0' * 64
+        manifest_path.write_text(json.dumps(manifest), encoding='utf-8')
+        self.assertEqual(qualifier['independent_pin'](root, 'db'), self.pins['db'])
+        with self.assertRaisesRegex(ValueError, 'incomplete or invalid SHA-256 pins'):
+            qualifier['read_pins'](root, {'db'})
 
     def test_release_notes_use_version_pinned_installers(self):
         notes = builder['release_notes']('1.2.3', 'example/agentpack')
         prefix = 'https://github.com/example/agentpack/releases/download/v1.2.3/'
         self.assertIn(prefix + 'agentpack-installer.sh | sh', notes)
         self.assertIn(prefix + 'agentpack-installer.ps1 | iex', notes)
-        self.assertIn(prefix + 'agentpack_1.2.3_darwin_universal.dmg', notes)
+        self.assertIn(prefix + 'agentpack_1.2.3_darwin_arm64.dmg', notes)
 
     def test_rejects_go_build_info(self):
         target = 'linux/amd64'

@@ -65,7 +65,7 @@ cp "$root/macos/$launch_agent" "$app/Contents/Library/LaunchAgents/"
 plutil -lint "$plist" "$app/Contents/Library/LaunchAgents/$launch_agent"
 sips -s format icns "$root/ui/public/icon-512.png" --out "$app/Contents/Resources/Agentpack.icns" >/dev/null
 framework=$app/Contents/Frameworks/Sparkle.framework
-ditto "$sparkle/Sparkle.framework" "$framework"
+ditto --arch arm64 "$sparkle/Sparkle.framework" "$framework"
 cp "$sparkle/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
 "$root/macos/build-shell.sh" "$app/Contents/MacOS/Agentpack" "$sparkle"
 bundle=(--version "$version" "$dist" "$app/Contents")
@@ -87,7 +87,7 @@ if [[ $mode != --unsigned ]]; then
     codesign --verify --deep --strict --all-architectures -R "$developer_id" "$app"
 fi
 
-dmg=$work/agentpack_${version}_darwin_universal.dmg
+dmg=$work/agentpack_${version}_darwin_arm64.dmg
 if [[ $mode == --unsigned ]]; then
     dmg=${dmg%.dmg}_unsigned.dmg
 elif [[ $mode == --signed-snapshot ]]; then
@@ -121,16 +121,14 @@ app=$mount/Agentpack.app
 [[ -s $app/Contents/Resources/licenses/codemode/THIRD_PARTY_NOTICES.txt ]]
 framework=$app/Contents/Frameworks/Sparkle.framework
 [[ -L $framework/Versions/Current && -x $framework/Versions/B/Autoupdate ]]
-for arch in x86_64 arm64; do
-    xcrun lipo "$app/Contents/MacOS/Agentpack" -verify_arch "$arch"
-    xcrun lipo "$app/Contents/MacOS/ap" -verify_arch "$arch"
-    for library in "$app/Contents/Frameworks/"libap_*.dylib; do
-        xcrun lipo "$library" -verify_arch "$arch"
-    done
-    xcrun lipo "$framework/Versions/B/Sparkle" -verify_arch "$arch"
-    linkage=$(xcrun otool -arch "$arch" -L "$app/Contents/MacOS/Agentpack")
-    [[ $linkage == *'@rpath/Sparkle.framework/Versions/B/Sparkle'* ]]
+for binary in "$app/Contents/MacOS/"* "$app/Contents/Frameworks/"libap_*.dylib \
+    "$framework/Versions/B/Sparkle" "$framework/Versions/B/Autoupdate" \
+    "$framework/Versions/B/Updater.app/Contents/MacOS/"* \
+    "$framework/Versions/B/XPCServices/"*.xpc/Contents/MacOS/*; do
+    [[ $(file -b "$binary") == 'Mach-O 64-bit '*arm64* ]] || fail "Expected an ARM64 Mach-O: $binary"
 done
+linkage=$(xcrun otool -L "$app/Contents/MacOS/Agentpack")
+[[ $linkage == *'@rpath/Sparkle.framework/Versions/B/Sparkle'* ]]
 if [[ $mode != --unsigned ]]; then
     codesign --verify --strict --all-architectures -R "$developer_id" "$app/Contents/MacOS/ap"
     for library in "$app/Contents/Frameworks/"libap_*.dylib; do

@@ -29,7 +29,7 @@ on:
   pull_request:
     paths:
       - Makefile
-      - .github/workflows/release.yml
+      - .github/**
       - macos/**
       - scripts/**
       - rustlibs/**
@@ -47,13 +47,23 @@ permissions:
   contents: read
 
 env:
+  RUST_CACHE_SAVE: ${{ (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/dev2') && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner) }}
   NATIVE_RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || (github.event_name == 'workflow_dispatch' && inputs.mode == 'native-qualification' && inputs.native_tag) || '' }}
 
 jobs:
+  release-target-policy:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check supported release targets
+        run: bash scripts/check-release-targets.sh
+
   rust-host-inputs:
-    needs: [native-build]
+    needs: [release-target-policy, native-build]
     if: >-
-      !cancelled() &&
+      !cancelled() && needs.release-target-policy.result == 'success' &&
       ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
        (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' &&
         github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
@@ -122,7 +132,7 @@ jobs:
           gh release view "$pm_tag" --json isDraft,publishedAt --jq 'select(.isDraft == false and .publishedAt != null) | .isDraft' | grep -Fx false
           gh release download "$pm_tag" --pattern 'libap_pm-*' --pattern release-manifest.json --dir .release-assets/pm-input
           gh release download "$DB_TAG" --pattern 'libap_db-*' --pattern release-manifest.json --dir "$root/db"
-          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+          for target in linux/amd64 linux/arm64 darwin/arm64 windows/amd64; do
             python3 scripts/release-native.py independent-asset "$root/db" "$target" "$DB_TAG"
           done
           python3 scripts/release-native.py stage .release-assets/pm-input "$root/payload"
@@ -177,12 +187,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { goos: linux, goarch: amd64, runner: ubuntu-24.04 }
-          - { goos: linux, goarch: arm64, runner: ubuntu-24.04-arm }
-          - { goos: darwin, goarch: amd64, runner: macos-26-intel }
-          - { goos: darwin, goarch: arm64, runner: macos-26 }
-          - { goos: windows, goarch: amd64, runner: windows-latest }
+        include: &release-targets
+          - { goos: linux, goarch: amd64, triple: x86_64-unknown-linux-gnu, runner: ubuntu-24.04 }
+          - { goos: linux, goarch: arm64, triple: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm }
+          - { goos: darwin, goarch: arm64, triple: aarch64-apple-darwin, runner: macos-26 }
+          - { goos: windows, goarch: amd64, triple: x86_64-pc-windows-msvc, runner: windows-latest }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     permissions:
@@ -201,6 +210,15 @@ jobs:
         with:
           name: rust-host-inputs
           path: .release-assets/rust-host-inputs
+      - name: Select the pinned Rust toolchain
+        working-directory: rustlibs
+        run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rustlibs -> target
+          shared-key: agentpack-${{ matrix.triple }}-release
+          cache-bin: false
+          save-if: ${{ env.RUST_CACHE_SAVE == 'true' }}
       - name: Install Linux cross-linker
         if: matrix.goos == 'linux'
         run: |
@@ -319,7 +337,7 @@ jobs:
         with:
           pattern: rust-candidate-*
           path: .release-assets/rust-candidates
-      - name: Assemble the five qualified platform archives
+      - name: Assemble the four qualified platform archives
         env:
           VERSION: ${{ needs.rust-host-inputs.outputs.version }}
         run: |
@@ -334,6 +352,7 @@ jobs:
           if-no-files-found: error
 
   windows-launch-parity:
+    needs: [release-target-policy]
     if: >-
       github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' &&
       github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
@@ -344,6 +363,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Select the pinned Rust toolchain
+        working-directory: rustlibs
+        run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rustlibs -> target
+          shared-key: agentpack-x86_64-pc-windows-msvc-dev
+          cache-bin: false
+          save-if: ${{ env.RUST_CACHE_SAVE == 'true' }}
       - name: Replay Windows launches, frozen sync and process cleanup
         shell: pwsh
         run: |
@@ -405,6 +433,7 @@ jobs:
           }
 
   windows-gateway-parity:
+    needs: [release-target-policy]
     if: >-
       github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' &&
       github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
@@ -418,6 +447,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
+      - name: Select the pinned Rust toolchain
+        working-directory: rustlibs
+        run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rustlibs -> target
+          shared-key: agentpack-x86_64-pc-windows-msvc-dev
+          cache-bin: false
+          save-if: ${{ env.RUST_CACHE_SAVE == 'true' }}
       - name: Replay the recorded Windows gateway cases
         shell: pwsh
         run: |
@@ -463,6 +501,7 @@ jobs:
           if ($failed) { exit 1 }
 
   ui-only:
+    needs: [release-target-policy]
     if: github.event_name == 'workflow_dispatch' && inputs.mode == 'ui-only'
     runs-on: ubuntu-24.04
     outputs:
@@ -518,6 +557,19 @@ jobs:
         run: |
           python3 scripts/release-native.py ui-copy .release-assets/ui-input "$UI_SHA256" .release-assets/browser
           mv ".release-assets/browser/ui/$UI_SHA256" ui/dist
+      - name: Select the pinned Rust toolchain
+        if: matrix.part != 'timing'
+        working-directory: rustlibs
+        run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+        if: matrix.part != 'timing'
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        with:
+          workspaces: rustlibs -> target
+          shared-key: agentpack-x86_64-unknown-linux-gnu-dev
+          cache-bin: false
+          save-if: ${{ env.RUST_CACHE_SAVE == 'true' }}
       - name: Build the Rust telemetry test fixtures
         if: matrix.part != 'timing'
         working-directory: rustlibs
@@ -539,6 +591,7 @@ jobs:
           fi
 
   native-selection:
+    needs: [release-target-policy]
     if: >-
       github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/lib/')) ||
       (github.event_name == 'workflow_dispatch' && inputs.mode == 'native-qualification')
@@ -559,9 +612,9 @@ jobs:
           python3 scripts/release-native.py select "$NATIVE_RELEASE_TAG" >> "$GITHUB_OUTPUT"
 
   native-build:
-    needs: [native-selection]
+    needs: [release-target-policy, native-selection]
     if: >-
-      !cancelled() && (needs.native-selection.result == 'success' ||
+      !cancelled() && needs.release-target-policy.result == 'success' && (needs.native-selection.result == 'success' ||
         (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' &&
          github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
          inputs.mode == 'host-snapshot' && inputs.build_snapshot_libraries && inputs.rust_candidate_run_id == ''))
@@ -570,12 +623,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { goos: linux, goarch: amd64, runner: ubuntu-24.04 }
-          - { goos: linux, goarch: arm64, runner: ubuntu-24.04-arm }
-          - { goos: darwin, goarch: amd64, runner: macos-26-intel }
-          - { goos: darwin, goarch: arm64, runner: macos-26 }
-          - { goos: windows, goarch: amd64, runner: windows-latest }
+        include: *release-targets
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -587,6 +635,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
+      - name: Select the pinned Rust toolchain
+        working-directory: rustlibs
+        run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rustlibs -> target
+          shared-key: agentpack-${{ matrix.triple }}-release
+          cache-bin: false
+          save-if: ${{ env.RUST_CACHE_SAVE == 'true' }}
       - name: Install Linux cross-linker
         if: matrix.goos == 'linux'
         run: |
@@ -635,16 +692,9 @@ jobs:
         run: |
           rustup component add rust-docs
           target='${{ matrix.goos }}_${{ matrix.goarch }}'
-          case "$target" in
-            linux_amd64) triple=x86_64-unknown-linux-gnu ;;
-            linux_arm64) triple=aarch64-unknown-linux-gnu ;;
-            darwin_amd64) triple=x86_64-apple-darwin ;;
-            darwin_arm64) triple=aarch64-apple-darwin ;;
-            windows_amd64) triple=x86_64-pc-windows-msvc ;;
-          esac
           output=../.release-assets/native-input
           if [[ $BUILD_SNAPSHOT_LIBRARIES == true ]]; then output="$output/codemode"; fi
-          python3 -B codemode/bench/notices.py "$triple" "$output"/libap_codemode-"$target".* "$output/codemode-notices-$target" --zip
+          python3 -B codemode/bench/notices.py '${{ matrix.triple }}' "$output"/libap_codemode-"$target".* "$output/codemode-notices-$target" --zip
       - name: Smoke the native ABI
         if: env.BUILD_SNAPSHOT_LIBRARIES != 'true'
         env:
@@ -692,15 +742,15 @@ jobs:
         run: gh release create "$GITHUB_REF_NAME" .release-assets/native-input/* --verify-tag --latest=false --title "$GITHUB_REF_NAME"
 
   macos-dmg:
-    needs: [rust-host-inputs, rust-release-assemble]
+    needs: [release-target-policy, rust-host-inputs, rust-release-assemble]
     if: >-
-      !cancelled() &&
+      !cancelled() && needs.release-target-policy.result == 'success' &&
       (needs.rust-release-assemble.result == 'success' ||
        (github.event_name == 'workflow_dispatch' && inputs.mode == 'host-snapshot' && inputs.rust_candidate_run_id != '' &&
         github.ref_type == 'branch' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner))
     env:
       VERSION: ${{ needs.rust-host-inputs.outputs.version }}
-    runs-on: ${{ inputs.rust_candidate_run_id != '' && 'macos-26-intel' || 'macos-26' }}
+    runs-on: macos-26
     timeout-minutes: 45
     permissions:
       contents: read
@@ -787,7 +837,7 @@ jobs:
             exit 0
           fi
           ./scripts/build-macos-dmg.sh --release "$GITHUB_REF_NAME" dist .release-assets/macos
-          hash=$(shasum -a 256 ".release-assets/macos/agentpack_${VERSION}_darwin_universal.dmg")
+          hash=$(shasum -a 256 ".release-assets/macos/agentpack_${VERSION}_darwin_arm64.dmg")
           printf 'sha256=%s\n' "${hash%% *}" >> "$GITHUB_OUTPUT"
           if [[ $GITHUB_REF_NAME =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
             echo 'stable=true' >> "$GITHUB_OUTPUT"
@@ -803,9 +853,9 @@ jobs:
         run: |
           : "${MACOS_SPARKLE_PRIVATE_KEY:?Missing MACOS_SPARKLE_PRIVATE_KEY secret}"
           if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
-            args=(--snapshot "$VERSION" ".release-assets/macos/agentpack_${VERSION}_darwin_universal_signed_snapshot.dmg")
+            args=(--snapshot "$VERSION" ".release-assets/macos/agentpack_${VERSION}_darwin_arm64_signed_snapshot.dmg")
           else
-            args=("$GITHUB_REF_NAME" ".release-assets/macos/agentpack_${VERSION}_darwin_universal.dmg")
+            args=("$GITHUB_REF_NAME" ".release-assets/macos/agentpack_${VERSION}_darwin_arm64.dmg")
           fi
           printf '%s\n' "$MACOS_SPARKLE_PRIVATE_KEY" | env -u MACOS_SPARKLE_PRIVATE_KEY \
             ./scripts/build-sparkle-appcast.sh "${args[@]}"
@@ -860,7 +910,7 @@ jobs:
           scripts/verify-release-dmg.sh false "$VERSION" "$GITHUB_REF_NAME"
           (cd dist && sha256sum --strict -c checksums.txt)
           assets=(dist/agentpack_*.tar.gz dist/agentpack_*.zip dist/checksums.txt dist/agentpack-installer.{sh,ps1})
-          assets+=(.release-assets/macos/agentpack_"$VERSION"_darwin_universal.dmg)
+          assets+=(.release-assets/macos/agentpack_"$VERSION"_darwin_arm64.dmg)
           options=(--prerelease --latest=false)
           if [[ $VERSION =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
             options=(--latest)

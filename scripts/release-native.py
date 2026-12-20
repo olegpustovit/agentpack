@@ -22,7 +22,6 @@ import zipfile
 TARGETS = {
     "linux/amd64": ".so",
     "linux/arm64": ".so",
-    "darwin/amd64": ".dylib",
     "darwin/arm64": ".dylib",
     "windows/amd64": ".dll",
 }
@@ -92,7 +91,10 @@ def stage(root, output):
         destination = library_path(output / target.replace("/", "_"), target)
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, destination)
-    shutil.copyfile(root / MANIFEST, output / MANIFEST)
+    manifest = {"abi_major": ABI_MAJOR, "libraries": [{
+        "name": "pm", "version": PM_VERSION, "sha256": {target: hashes[target] for target in TARGETS},
+    }]}
+    (output / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
 
 def verified_library(root, target):

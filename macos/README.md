@@ -1,6 +1,6 @@
 # Agentpack for macOS
 
-The desktop shell targets macOS 13 or later. Run `macos/build-shell.sh OUTPUT` with an Xcode toolchain that provides Swift 6 to build the universal native executable. Package it with the universal Rust host, pinned libraries, and standalone UI.
+The desktop shell targets Apple Silicon Macs running macOS 13 or later. Run `macos/build-shell.sh OUTPUT` with an Xcode toolchain that provides Swift 6 to build the ARM64 executable. Package it with the matching Rust host, pinned libraries, and standalone UI.
 
 ```text
 Agentpack.app/Contents/

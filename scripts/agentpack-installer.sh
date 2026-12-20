@@ -59,6 +59,9 @@ case "$(uname -m)" in
     arm64|aarch64) arch=arm64 ;;
     *) fail "unsupported architecture: $(uname -m)" ;;
 esac
+if [ "$os" = darwin ] && [ "$arch" = amd64 ]; then
+    fail 'Intel Macs are not supported; agentpack requires Apple Silicon'
+fi
 if [ "$os" = windows ]; then
     arch=amd64
     archive="${APP_NAME}_${APP_VERSION}_${os}_${arch}.zip"

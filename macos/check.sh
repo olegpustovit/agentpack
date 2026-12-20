@@ -25,15 +25,13 @@ plutil -lint "$source_dir/Info.plist" "$agent_plist"
 xcrun swiftc -swift-version 6 "$source_dir/GatewayOrigin.swift" "$source_dir/GatewayOriginChecks.swift" -o "$build_dir/origin-checks"
 "$build_dir/origin-checks"
 "$source_dir/build-shell.sh" "$build_dir/Agentpack"
-archs=$(xcrun lipo -archs "$build_dir/Agentpack")
-[[ " $archs " == *" arm64 "* && " $archs " == *" x86_64 "* ]]
+[[ $(file -b "$build_dir/Agentpack") == 'Mach-O 64-bit executable arm64'* ]]
 if [[ $# == 1 ]]; then
     "$source_dir/build-shell.sh" "$build_dir/Agentpack-Sparkle" "$1"
-    for arch in arm64 x86_64; do
-        linkage=$(xcrun otool -arch "$arch" -L "$build_dir/Agentpack-Sparkle")
-        [[ $linkage == *'@rpath/Sparkle.framework/'* ]]
-        load_commands=$(xcrun otool -arch "$arch" -l "$build_dir/Agentpack-Sparkle")
-        [[ $load_commands == *'path @executable_path/../Frameworks '* ]]
-    done
+    [[ $(file -b "$build_dir/Agentpack-Sparkle") == 'Mach-O 64-bit executable arm64'* ]]
+    linkage=$(xcrun otool -L "$build_dir/Agentpack-Sparkle")
+    [[ $linkage == *'@rpath/Sparkle.framework/'* ]]
+    load_commands=$(xcrun otool -l "$build_dir/Agentpack-Sparkle")
+    [[ $load_commands == *'path @executable_path/../Frameworks '* ]]
 fi
 echo "Desktop shell checks passed"

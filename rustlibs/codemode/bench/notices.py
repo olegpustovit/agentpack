@@ -18,7 +18,6 @@ WINDOWS = "x86_64-pc-windows-msvc"
 TARGETS = {
     "x86_64-unknown-linux-gnu": ("ELF", "shared object", "x86-64"),
     "aarch64-unknown-linux-gnu": ("ELF", "shared object", "aarch64"),
-    "x86_64-apple-darwin": ("Mach-O", "shared library", "x86_64"),
     "aarch64-apple-darwin": ("Mach-O", "shared library", "arm64"),
     WINDOWS: (),
 }

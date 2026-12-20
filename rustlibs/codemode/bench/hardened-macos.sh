@@ -7,14 +7,14 @@ if [[ $# != 3 || $(uname -s) != Darwin ]]; then
 fi
 [[ $MACOS_NOTARY_TEAM_ID =~ ^[A-Z0-9]{10}$ ]]
 arch=$(uname -m)
-if [[ $(sysctl -in sysctl.proc_translated) == 1 ]]; then
-    echo 'Run qualification on a native macOS runner.' >&2
+if [[ $arch != arm64 ]]; then
+    echo 'Run qualification on an Apple Silicon runner.' >&2
     exit 1
 fi
 requirement="=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$MACOS_NOTARY_TEAM_ID\""
 
 for asset in "$@"; do
-    [[ $(xcrun lipo -archs "$asset") == "$arch" ]]
+    [[ $(file -b "$asset") == 'Mach-O 64-bit '*arm64* ]]
     codesign --verify --strict --all-architectures -R "$requirement" "$asset"
     signature=$(codesign --display --verbose=4 "$asset" 2>&1)
     grep -Eq 'flags=0x[[:xdigit:]]+[(][^)]*runtime[^)]*[)]' <<< "$signature"

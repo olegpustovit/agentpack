@@ -38,7 +38,6 @@ Download an archive for your platform from the [latest release](https://github.c
 | Platform | Target |
 | --- | --- |
 | macOS (Apple Silicon) | `darwin_arm64` |
-| macOS (Intel) | `darwin_amd64` |
 | Linux (x86-64) | `linux_amd64` |
 | Linux (ARM64) | `linux_arm64` |
 | Windows (x86-64) | `windows_amd64` |
@@ -141,7 +140,7 @@ Redirected harness homes do not make resume history temporary: Codex history is 
 ## Releasing (maintainers)
 
 Releases are automated by [GoReleaser](https://goreleaser.com): pushing a `v*` tag triggers
-`.github/workflows/release.yml`, which builds per-platform binaries (macOS arm64/x86_64, Linux
+`.github/workflows/release.yml`, which builds per-platform binaries (macOS arm64, Linux
 x86_64/arm64, Windows x86_64), creates archives and checksums, publishes the GitHub Release, and
 pushes the generated Homebrew cask to [olegpustovit/homebrew-tap](https://github.com/olegpustovit/homebrew-tap).
 

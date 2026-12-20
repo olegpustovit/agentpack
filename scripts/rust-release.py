@@ -31,10 +31,12 @@ def fetch_libraries(tags, destination):
             ['gh', 'release', 'view', tag, '--json', 'isDraft,publishedAt'], text=True))
         if published['isDraft'] or not published['publishedAt']:
             raise ValueError(f'{tag} is not a published release')
-        download = ['gh', 'release', 'download', tag, '--pattern', f'libap_{name}-*', '--pattern',
-                    'release-manifest.json', '--dir', destination / name]
-        if name == 'codemode':
-            download.extend(['--pattern', 'codemode-notices-*.zip'])
+        download = ['gh', 'release', 'download', tag, '--pattern', 'release-manifest.json',
+                    '--dir', destination / name]
+        for target in TARGETS:
+            download.extend(['--pattern', release['asset'](Path(), target, name).name])
+            if name == 'codemode':
+                download.extend(['--pattern', f"codemode-notices-{target.replace('/', '_')}.zip"])
         subprocess.run(download, check=True)
         pin = qualifier['independent_pin'](destination / name, name)
         if release['release_selection'](tag)[1] != pin['version']:
@@ -54,45 +56,27 @@ def write_release_assets(output, version, targets):
 
 def bundle_macos(dist, contents, version, signed):
     with tempfile.TemporaryDirectory() as directory:
-        roots = {}
-        for arch in ('amd64', 'arm64'):
-            target = f'darwin/{arch}'
-            root = Path(directory) / arch
-            qualifier['extract_candidate'](qualifier['archive_path'](dist, target, version), target, root)
-            roots[arch] = root
-        intel, arm = roots.values()
-        pins, ui = qualifier['validate_tree'](arm, 'darwin/arm64', signed=signed)
-        qualifier['validate_tree'](intel, 'darwin/amd64', inputs=pins, signed=signed)
-        release['verify_ui'](intel, ui.name)
+        target = 'darwin/arm64'
+        root = Path(directory)
+        qualifier['extract_candidate'](qualifier['archive_path'](dist, target, version), target, root)
+        pins, ui = qualifier['validate_tree'](root, target, signed=signed)
         programs = contents / 'MacOS'
         resources = contents / 'Resources'
         frameworks = contents / 'Frameworks'
 
-        def combine(source, destination):
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            for arch, native in [('amd64', 'x86_64'), ('arm64', 'arm64')]:
-                subprocess.run(['xcrun', 'lipo', roots[arch] / source, '-verify_arch', native], check=True)
-            subprocess.run(['xcrun', 'lipo', '-create', intel / source, arm / source, '-output', destination], check=True)
-            if signed:
-                subprocess.run(['bash', SCRIPTS / 'sign-macos-library.sh', destination], check=True)
-                qualifier['verify_macos_signature'](destination)
-
-        combine(Path('ap'), programs / 'ap')
-        (programs / 'ap').chmod(0o755)
+        programs.mkdir(parents=True, exist_ok=True)
+        frameworks.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(root / 'ap', programs / 'ap').chmod(0o755)
         for pin in pins.values():
-            source = qualifier['installed_library'](Path(), 'darwin/arm64', pin)
+            source = qualifier['installed_library'](Path(), target, pin)
             destination = frameworks / source.name
-            combine(source, destination)
+            shutil.copy2(root / source, destination)
             link = resources / source
             link.parent.mkdir(parents=True, exist_ok=True)
             link.symlink_to(os.path.relpath(destination, link.parent))
-            for arch in roots:
-                pin['sha256'][f'darwin/{arch}'] = release['digest'](destination)
-        (resources / 'release-manifest.json').write_text(
-            json.dumps({'abi_major': release['ABI_MAJOR'], 'libraries': list(pins.values())}, indent=2) + '\n',
-            encoding='utf-8', newline='\n')
-        release['copy_pinned_ui'](arm, ui.name, resources)
-        shutil.copytree(arm / 'licenses/codemode', resources / 'licenses/codemode')
+        shutil.copyfile(root / 'release-manifest.json', resources / 'release-manifest.json')
+        release['copy_pinned_ui'](root, ui.name, resources)
+        shutil.copytree(root / 'licenses/codemode', resources / 'licenses/codemode')
         # The host searches Contents after MacOS. Keep data and code in their signed bundle locations.
         for name in ('agentpack-libs', 'release-manifest.json', 'ui.current', 'ui'):
             (contents / name).symlink_to(Path('Resources') / name)
@@ -141,7 +125,7 @@ powershell -ExecutionPolicy ByPass -c "irm {base}/agentpack-installer.ps1 | iex"
 
 The installers verify the archive checksum and install in `$HOME/.local/bin` by default.
 
-[Download Agentpack for macOS (Intel and Apple silicon)]({base}/agentpack_{version}_darwin_universal.dmg)
+[Download Agentpack for macOS (Apple Silicon)]({base}/agentpack_{version}_darwin_arm64.dmg)
 '''
 
 
@@ -150,9 +134,15 @@ def homebrew_cask(output, version, repository):
             f'  version "{version}"', '']
     for system, platform_name in [('darwin', 'macos'), ('linux', 'linux')]:
         body.append(f'  on_{platform_name} do')
-        for arch, brew_arch in [('arm64', 'arm'), ('amd64', 'intel')]:
-            archive = qualifier['archive_path'](output, f'{system}/{arch}', version)
-            url = f'https://github.com/{repository}/releases/download/v#{{version}}/agentpack_#{{version}}_{system}_{arch}.tar.gz'
+        if system == 'darwin':
+            body.append('    depends_on arch: :arm64')
+        for target in TARGETS:
+            os_name, arch = target.split('/')
+            if os_name != system:
+                continue
+            brew_arch = {'arm64': 'arm', 'amd64': 'intel'}[arch]
+            archive = qualifier['archive_path'](output, target, version)
+            url = f'https://github.com/{repository}/releases/download/v#{{version}}/{archive.name.replace(version, "#{version}", 1)}'
             body.extend([f'    on_{brew_arch} do', f'      sha256 "{release["digest"](archive)}"',
                          f'      url "{url}"', '    end'])
         body.append('  end')

@@ -3,12 +3,11 @@ AGENTPACK_INSTALL_DIR ?= $(HOME)/.local/bin
 RUST_RELEASE_OUTPUT ?= dist/local
 RELEASE_BRANCH ?= dev
 VERSION := $(shell sh scripts/build-version.sh)
-NATIVE_TARGET := $(shell python3 -c 'import platform; print(platform.system().lower() + "/" + ({"x86_64":"amd64","AMD64":"amd64","aarch64":"arm64","arm64":"arm64"}[platform.machine()]))')
 ifeq ($(OS),Windows_NT)
 EXE := .exe
 endif
 
-.PHONY: help all build release install uninstall check-clean fmt fmt-check lint test ci ci-full hooks release-check ui-install ui-lint ui-typecheck ui-test ui-build ui-bundle ui-stage ui-e2e ui-smoke artifact dev-deploy local-release public-smoke host-smoke rust-release ship-minor ship-patch ship-dev
+.PHONY: help all build release install uninstall check-clean fmt fmt-check lint test ci ci-full check-release-targets hooks release-check ui-install ui-lint ui-typecheck ui-test ui-build ui-bundle ui-stage ui-e2e ui-smoke artifact dev-deploy local-release public-smoke host-smoke rust-release ship-minor ship-patch ship-dev
 .DEFAULT_GOAL := help
 
 help:
@@ -30,7 +29,8 @@ build:
 	cp rustlibs/target/debug/ap-host$(EXE) bin/ap$(EXE)
 
 release:
-	$(MAKE) rust-release RUST_RELEASE_ARGS='--target $(NATIVE_TARGET) --ui "$(RUST_RELEASE_UI)" --libraries "$(RUST_RELEASE_LIBRARIES)" --output "$(RUST_RELEASE_OUTPUT)"'
+	target=$$(python3 -B -c 'import runpy; print(runpy.run_path("scripts/qualify-rust-host.py")["native_target"]())') && \
+	    $(MAKE) rust-release RUST_RELEASE_ARGS="--target $$target --ui \"$(RUST_RELEASE_UI)\" --libraries \"$(RUST_RELEASE_LIBRARIES)\" --output \"$(RUST_RELEASE_OUTPUT)\""
 
 rust-release:
 	python3 scripts/rust-release.py build --version "$(VERSION)" $(RUST_RELEASE_ARGS)
@@ -64,7 +64,10 @@ test:
 host-smoke:
 	cd rustlibs && $(CARGO) test --locked -p ap-host route_table_covers_mux
 
-ci: lint host-smoke
+check-release-targets:
+	bash scripts/check-release-targets.sh
+
+ci: check-release-targets lint host-smoke
 	python3 -B scripts/test_rust_release.py
 	python3 -B scripts/test_host_parity.py
 	python3 -B scripts/host-parity.py

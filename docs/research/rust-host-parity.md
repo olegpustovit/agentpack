@@ -586,13 +586,13 @@ installer download failure. The detached restart is exercised by `TestRustGatewa
 
 ### WP15 Release cutover
 
-Build the five targets from Cargo (cargo-zigbuild for Linux glibc 2.17) and drop Go from
+Build the four release targets from Cargo (cargo-zigbuild for Linux glibc 2.17) and drop Go from
 GoReleaser, the installers, `scripts/local-release.sh`, the DMG and Sparkle scripts and the release
 workflow (WAL and state-exchange checks run against the Rust host). Keep the install layout,
 manifest and `libs.lock` unchanged; `verify-installed` already reads them. Convert every
 `TestRust…GoParity` into Rust tests over recorded Go fixtures before deleting `cmd/agentpack`,
 `internal/`, `integration/` Go parity harnesses and `gateway deploy` (replaced by a script).
-Accept: the release workflow green on all five targets with no Go toolchain, installed
+Accept: the release workflow green on all four release targets with no Go toolchain, installed
 `ap --version` and a state exchange on each, `scripts/host-parity.py` shows no `missing` rows.
 
 #### Candidate builds and fixture replay
@@ -706,7 +706,7 @@ the product release on closed inventory rows and complete replay coverage. It al
 that the Windows launcher dispatch no longer reports frozen staging as unavailable. For the
 notarized snapshot, dispatch `host-snapshot` with `sign_snapshot=true` and the successful
 Rust candidate run ID in `rust_candidate_run_id`. The snapshot reuses the already qualified
-archives and starts the universal bundled host in a temporary home.
+archives and starts the ARM64 bundled host in a temporary home.
 
 1. Close every `missing` and `partial` command, route, side-listener, task, tool, harness and
    package row. Keep proof for all `done` rows. Review every `drop` row and confirm its replacement
@@ -717,7 +717,7 @@ archives and starts the universal bundled host in a temporary home.
    While the inventory can still run against Go, regenerate both route goldens and save the reviewed
    final inventory with its proof links. Switch the
    checker to the frozen inventory and recorded coverage before deleting their Go sources.
-3. Qualify the Go-free candidate on all five target runners. Verify the signed macOS app and DMG,
+3. Qualify the Go-free candidate on all four target runners. Verify the signed macOS app and DMG,
    Sparkle feed and local deployment path with the same library and UI pins. Switch shipping to
    the Rust archives and a Cargo-based macOS bundle. Verify install, upgrade, WAL, state exchange,
    and a rolling release against supported running peers while the Go reference is available.

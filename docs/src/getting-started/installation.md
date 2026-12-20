@@ -4,7 +4,7 @@ Install the native app on macOS or use the standalone CLI on macOS, Linux and Wi
 
 ## macOS desktop app
 
-1. Download the universal macOS DMG from [GitHub Releases](https://github.com/olegpustovit/agentpack/releases). It supports Apple silicon and Intel Macs running macOS 13 or later.
+1. Download the Apple Silicon macOS DMG from [GitHub Releases](https://github.com/olegpustovit/agentpack/releases). It requires macOS 13 or later.
 2. Open the DMG, drag **Agentpack** to **Applications**, eject the image, and open the installed app.
 3. Click **Start Gateway** if the app asks. If prompted, allow Agentpack to run in the background in System Settings. Claim the gateway with your email and a password, or sign in to your existing account.
 
@@ -12,7 +12,7 @@ The app bundles the same gateway and uses the same default state directory as th
 
 ## Installer scripts
 
-On macOS or Linux, download, checksum-verify, and install the latest binary with:
+On Apple Silicon Macs or Linux, download, checksum-verify, and install the latest binary with:
 
 ```sh
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/olegpustovit/agentpack/releases/latest/download/agentpack-installer.sh | sh
@@ -75,7 +75,7 @@ brew upgrade --cask agentpack
 
 ## Prebuilt binaries
 
-Each release publishes the macOS universal DMG, CLI archives for macOS (arm64, x86_64), Linux (x86_64, arm64), and Windows (x86_64), and a SHA-256 `checksums.txt` file.
+Each release publishes an Apple Silicon DMG and four CLI archives for Linux amd64, Linux arm64, macOS arm64, and Windows amd64. SHA-256 digests are in `checksums.txt`.
 
 Pick a specific version from the [releases page](https://github.com/olegpustovit/agentpack/releases) if you don't want `latest`.
 
@@ -135,12 +135,12 @@ the app's resource seal, so the standalone updater rejects destinations inside
 an app bundle.
 
 To qualify a hosted snapshot, dispatch the Release workflow in `rust-release` mode on the
-intended branch. The workflow qualifies all five native archives, installers, library
-pins, WAL exchange and gateway UI. Enable `sign_snapshot` to verify signatures on both
-macOS archives.
+intended branch. The workflow qualifies all four native archives, installers, library
+pins, WAL exchange and gateway UI. Enable `sign_snapshot` to verify signatures on the
+macOS archive.
 
 Dispatch `host-snapshot` with the successful candidate run ID in `rust_candidate_run_id` and
-`sign_snapshot` enabled to sign, notarize and smoke-test a universal DMG from those archives.
+`sign_snapshot` enabled to sign, notarize and smoke-test an Apple Silicon DMG from the macOS archive.
 Download it from the `signed-macos-snapshot` artifact. Snapshot dispatches leave the production
 Sparkle update feed untouched. See [macOS release signing](../../../macos/RELEASING.md).
 
@@ -164,28 +164,24 @@ loading and guest initialization failures also select wazero and emit a
 For the first independent release, use `lib/pm/v0.1.0`, `lib/db/v0.1.0`,
 `lib/secrets/v0.1.0`, `lib/codemode/v0.1.0`, and `lib/harness/<agent>/v0.1.0` for each of `agy`,
 `claude`, `codex`, `cursor`, `grok`, `omp`, and `opencode`. Each tag runs the
-selected crate's tests on the five targets and its scoped Go qualification on
-Linux. The Darwin jobs sign and verify each library before CI records its hash.
+selected crate's tests and ABI smokes on all four targets. The macOS job signs
+and verifies the library before CI records its hash.
 
 Each independent release contains a `release-manifest.json` and one `libap_<library>-<os>_<arch>` file per target with the platform's shared-library extension. The product archives continue to select the independently pinned PM release.
 
-For unpublished builds, use the library name in `scripts/build-release-lib.sh LIBRARY OS ARCH OUTPUT`. Collect the five files in `OUTPUT` and run `python3 scripts/release-native.py pin OUTPUT TAG` with the intended tag.
+For unpublished builds, use the library name in `scripts/build-release-lib.sh LIBRARY OS ARCH OUTPUT`. Collect the four files in `OUTPUT` and run `python3 scripts/release-native.py pin OUTPUT TAG` with the intended tag.
 
 For hosted qualification before tagging, dispatch Release with
 `mode=native-qualification` and the intended `native_tag`, such as
 `lib/db/v0.1.1` or `lib/harness/opencode/v0.1.0`. The workflow builds the
-selected library and requires Rust tests and ABI smoke on all five targets.
-Linux amd64 and Intel macOS compare native and Go behavior using each job's
-built library. Code Mode runs the broker fixtures on every target. PM also runs parity on Apple Silicon and linked marketplace
-parity on Windows. Each target uploads its evidence independently. Download the unsigned
-libraries from `native-*` and the Go reports from `qualification-evidence-*`.
+selected library and requires Rust tests and ABI smoke on all four targets. Each
+target uploads its evidence independently. Download the unsigned libraries from `native-*`.
 The dispatch uses read-only repository access. Signing and release publication
 require a native-library tag push.
 
-Before tagging the product, verify that the PM release exists with its five target
-assets and manifest. The product tag builds the five CLI archives and source-map
-archive, runs the platform smoke and Windows suite, and builds the notarized
-universal macOS DMG. Stable tags also need the signed Sparkle appcast. Confirm
+Before tagging the product, verify that each pinned library release has assets for
+all four targets and its manifest. The product tag builds and qualifies the four CLI
+archives, then builds the notarized Apple Silicon DMG. Stable tags also need the signed Sparkle appcast. Confirm
 that every gate passed and the release has both version-pinned installers and
 `checksums.txt`. Repository Actions needs the Developer ID, Apple notarization,
 Sparkle signing, and Homebrew tap credentials.

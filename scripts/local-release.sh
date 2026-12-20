@@ -70,7 +70,7 @@ install_host() {
     case $platform in
         'Linux x86_64') target=linux_amd64 ;;
         'Linux aarch64') target=linux_arm64 ;;
-        'Darwin x86_64') target=darwin_amd64 ;;
+        'Darwin x86_64') echo "$host: Intel Macs are not supported; agentpack requires Apple Silicon" >&2; return 1 ;;
         'Darwin arm64') target=darwin_arm64 ;;
         Windows|MINGW*|MSYS*|CYGWIN*) target=windows_amd64 ;;
         *) echo "$host: no archive for $platform" >&2; return 1 ;;

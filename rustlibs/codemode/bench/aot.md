@@ -321,7 +321,7 @@ notices. The system and Visual C++ libraries resolve from the Windows installati
 
 ## Hosted Hardened Runtime qualification
 
-The local macOS wrapper supports both Intel and Apple Silicon.
+The local macOS wrapper checks the Apple Silicon binary.
 
 The original hosted script built the dylib and existing fixtures
 natively with the pinned toolchains and records the unsigned hashes. It signs
@@ -534,7 +534,7 @@ release.py verify on the combined bundle against the same checkout. Any
 re-sign requires another qualification run and regenerated notices and pins.
 Verify library validation with the actual product host before selection.
 
-Production still requires all five native lanes for this runtime lock and
+At the time, production still required all native lanes for this runtime lock and
 exact release bytes, a supported host loader and production ABI capability,
 a separately approved dependency exception scoped to the four pinned normal
 specifications above, and the production host's exact version and SHA-256

@@ -14,20 +14,20 @@ Set these repository Actions secrets before tagging a release. The macOS job imp
 | `MACOS_NOTARY_TEAM_ID` | Apple Developer Team ID |
 | `MACOS_SPARKLE_PRIVATE_KEY` | Sparkle EdDSA private key export as base64 text |
 
-The tag workflow uses the two CLI archives already built for that release. It signs the nested gateway and app with hardened runtime, signs the DMG, submits the DMG to Apple, and staples and verifies the returned ticket. Publishing waits for that job and the existing platform smoke jobs. A stable release also publishes the signed Sparkle appcast pointing to that exact DMG. Pre-releases leave the stable update feed in place. The DMG, CLI archives, installers, and checksums are published in one release.
+The tag workflow uses the Apple Silicon CLI archive already built for that release. It preserves the gateway’s Developer ID signature and signs the app with hardened runtime, signs the DMG, submits the DMG to Apple, and staples and verifies the returned ticket. Publishing waits for that job and the existing platform smoke jobs. A stable release also publishes the signed Sparkle appcast pointing to that exact DMG. Pre-releases leave the stable update feed in place. The DMG, CLI archives, installers, and checksums are published in one release.
 
 Sparkle's signing key is backed by the local Keychain account `space.microapps.agentpack`. The release job uses the matching GitHub secret. The public verification key is in [Info.plist](Info.plist).
 
 ## Build and verify locally
 
-On a Mac with Xcode, put the two qualified Rust macOS archives for one version in `dist/`. Build and smoke-test the disk image with their version.
+On a Mac with Xcode, put the qualified Apple Silicon Rust archive for one version in `dist/`. Build and smoke-test the disk image with its version.
 
 ```sh
 version=VERSION
 ./scripts/build-macos-dmg.sh --unsigned "$version" dist .release-assets/macos
 ```
 
-The script mounts the DMG, verifies both architectures, and runs the bundled CLI's state self-check. For a first-install test, use a fresh macOS account and follow the [desktop smoke test](README.md).
+The script mounts the DMG, verifies the ARM64 binaries, and runs the bundled CLI's state self-check. For a first-install test, use a fresh macOS account and follow the [desktop smoke test](README.md).
 
 For a local signed build, import the Developer ID Application identity and store Apple notarization credentials with `xcrun notarytool store-credentials agentpack`.
 

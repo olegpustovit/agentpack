@@ -26,8 +26,12 @@ release = runpy.run_path(str(SCRIPTS / 'release-native.py'))
 
 def native_target():
     system = platform.system().lower()
-    arch = {'amd64': 'amd64', 'x86_64': 'amd64', 'arm64': 'arm64', 'aarch64': 'arm64'}[platform.machine().lower()]
-    return system + '/' + arch
+    machine = platform.machine().lower()
+    arch = {'amd64': 'amd64', 'x86_64': 'amd64', 'arm64': 'arm64', 'aarch64': 'arm64'}.get(machine)
+    target = f'{system}/{arch}'
+    if target not in release['TARGETS']:
+        raise ValueError(f'Unsupported release platform: {system} {machine}. macOS requires Apple Silicon.')
+    return target
 
 
 def isolated_env(root):
@@ -64,7 +68,7 @@ def archive_path(output, target, version):
     return output / f"agentpack_{version}_{target.replace('/', '_')}{suffix}"
 
 
-def read_pins(root, expected_names):
+def read_pins(root, expected_names, *, published=False):
     path = root / 'release-manifest.json'
     if path.is_symlink() or not path.is_file():
         raise ValueError(f'missing regular manifest in {root}')
@@ -79,16 +83,19 @@ def read_pins(root, expected_names):
         component = name.replace('harness_', 'harness/') if name.startswith('harness_') else name
         if version.endswith('.') or release['release_selection'](f'lib/{component}/v{version}') != (name, version):
             raise ValueError(f'invalid library version for {name}')
-        if hashes.keys() != release['TARGETS'].keys() or any(not re.fullmatch(r'[0-9a-f]{64}', value) for value in hashes.values()):
+        targets = release['TARGETS'].keys()
+        if (not targets <= hashes.keys() or (not published and hashes.keys() != targets)
+                or any(not re.fullmatch(r'[0-9a-f]{64}', hashes[target]) for target in targets)):
             raise ValueError(f'incomplete or invalid SHA-256 pins for {name}')
-        pins[name] = entry
+        pins[name] = {**entry, 'sha256': {target: hashes[target] for target in targets}}
     if pins.keys() != expected_names:
         raise ValueError(f'missing library pins: {sorted(expected_names - pins.keys())}')
     return pins
 
 
 def independent_pin(root, name):
-    pin = read_pins(root, {name})[name]
+    # Older immutable releases may have additional hashes. Ship only supported pins.
+    pin = read_pins(root, {name}, published=True)[name]
     for target, expected in pin['sha256'].items():
         path = release['asset'](root, target, name)
         if path.is_symlink() or not path.is_file() or release['digest'](path) != expected:
@@ -259,6 +266,8 @@ def qualify_candidate(output, version, signed=False):
 
 
 def build_host(target, version):
+    if target not in release['TARGETS']:
+        raise ValueError(f'Unsupported release target: {target}')
     system, arch = target.split('/')
     triple = {'arm64': 'aarch64', 'amd64': 'x86_64'}[arch] + {
         'linux': '-unknown-linux-gnu', 'darwin': '-apple-darwin', 'windows': '-pc-windows-msvc',
