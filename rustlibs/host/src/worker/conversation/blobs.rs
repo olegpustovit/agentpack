@@ -4,7 +4,6 @@ use std::fs::File;
 use tiny_http::Header;
 
 pub(in crate::gateway) const LIMIT: usize = 20 << 20;
-const QUOTA: &str = "session attachment storage limit reached";
 const INVALID: &str = "could not store blob";
 static UPLOAD: Mutex<()> = Mutex::new(());
 
@@ -98,17 +97,7 @@ pub(in crate::gateway) fn store(dir: &Path, data: &[u8]) -> Result<String> {
         load(dir, &id)?;
         return Ok(id);
     }
-    let mut total = data.len() as u64;
-    for (count, file) in fs::read_dir(&root)?.enumerate() {
-        let meta = file?.metadata()?;
-        if !meta.is_file() {
-            return Err(INVALID.into());
-        }
-        total = total.saturating_add(meta.len());
-        if count >= 127 || total > 100 << 20 {
-            return Err(QUOTA.into());
-        }
-    }
+    // No per-chat attachment quota (owner requirement); each upload is still capped at LIMIT.
     let mut tmp = tempfile::NamedTempFile::new_in(&root)?;
     tmp.write_all(data)?;
     tmp.as_file().sync_all()?;
@@ -119,13 +108,7 @@ pub(in crate::gateway) fn store(dir: &Path, data: &[u8]) -> Result<String> {
 }
 
 fn stored(dir: &Path, data: &[u8]) -> Result<String, (u16, &'static str)> {
-    store(dir, data).map_err(|e| {
-        if e.to_string() == QUOTA {
-            (507, QUOTA)
-        } else {
-            (400, INVALID)
-        }
-    })
+    store(dir, data).map_err(|_| (400, INVALID))
 }
 
 // Crew thread attachments are not advertised: only the thread's owner serves them.
@@ -200,22 +183,19 @@ pub(in crate::gateway) fn receive(req: &mut Request) -> Result<Vec<u8>, (u16, &'
 }
 
 #[test]
-fn quotas_and_integrity() -> Result<()> {
+fn no_quota_and_integrity() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let dir = dir.path();
     let data = b"\x89PNG\r\n\x1a\n";
     let hash = store(dir, data)?;
     assert_eq!(mime(&load(dir, &hash)?), "image/png");
     assert!(sha("../malformed").is_none());
-    let huge = dir.join("blobs/huge");
-    File::create(&huge)?.set_len(100 << 20)?;
-    assert_eq!(store(dir, b"x").unwrap_err().to_string(), QUOTA);
-    fs::remove_file(huge)?;
-    for i in 1..128 {
+    File::create(dir.join("blobs/huge"))?.set_len(100 << 20)?;
+    for i in 1..200 {
         File::create(dir.join(format!("blobs/{i}")))?;
     }
     assert_eq!(store(dir, data)?, hash);
-    assert_eq!(store(dir, b"x").unwrap_err().to_string(), QUOTA);
+    store(dir, b"x")?;
     fs::write(dir.join("blobs").join(&hash), b"broken")?;
     assert!(load(dir, &hash).is_err());
     assert!(store(dir, data).is_err());
