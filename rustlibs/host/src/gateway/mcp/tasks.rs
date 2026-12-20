@@ -169,6 +169,28 @@ impl Ctx<'_> {
         params: Vec<Vec<u8>>,
         columns: u32,
     ) -> Result<Vec<Vec<Value>>, String> {
+        // Reads run on this thread's own connection: the 2 s task pass scans conversation_events
+        // per open task, and on the gateway thread that stalled every request, peer pulls included.
+        let head = sql.trim_start();
+        if head.starts_with("SELECT") || head.starts_with("WITH ") {
+            thread_local! {
+                static READER: std::cell::RefCell<Option<crate::libraries::Handle>> = const { std::cell::RefCell::new(None) };
+            }
+            let read = READER.with(|reader| {
+                let mut reader = reader.borrow_mut();
+                if reader.is_none() {
+                    *reader = crate::gateway::sessions::connection().ok();
+                }
+                let result = reader.as_mut().map(|db| rows(db, sql, &params, columns));
+                if matches!(result, Some(Err(_))) {
+                    *reader = None;
+                }
+                result
+            });
+            if let Some(Ok(found)) = read {
+                return Ok(found);
+            }
+        }
         self.gateway(move |g| {
             rows(g.db, sql, &params, columns).inspect_err(|e| g.logs.hook.fail_msg(e))
         })?
