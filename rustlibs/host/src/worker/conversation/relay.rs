@@ -243,9 +243,20 @@ impl State {
         } else {
             String::new()
         };
+        // A gateway restart must reach the agent as a JSON-RPC error it can retry; plain text
+        // makes MCP clients drop the agentpack tools for the rest of the chat.
+        let rpc_id = serde_json::from_slice::<Value>(&data).ok().and_then(|v| v.get("id").cloned()).unwrap_or(Value::Null);
+        let unavailable = |req: Request, id: &Value| {
+            let body = if id.is_null() {
+                json!({"error":"agentpack gateway is restarting; retry"})
+            } else {
+                json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":"agentpack gateway is restarting; retry the call"}})
+            };
+            respond(req, if id.is_null() { 503 } else { 200 }, "application/json", body.to_string())
+        };
         let Some(address) = self.gateway() else {
             failure("worker.chat_tools_relay", 502, header(&req, "traceparent"));
-            return fail(req, 502, "gateway unavailable");
+            return unavailable(req, &rpc_id);
         };
         let endpoint = format!("http://{address}/mcp");
         let client = crate::gateway::lifecycle::local_client(Duration::from_secs(120));
@@ -281,7 +292,7 @@ impl State {
         let result = client.run(request);
         let Ok(response) = result else {
             failure("worker.chat_tools_relay", 502, header(&req, "traceparent"));
-            return fail(req, 502, "gateway unavailable");
+            return unavailable(req, &rpc_id);
         };
         let (parts, body) = response.into_parts();
         let headers = parts

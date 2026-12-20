@@ -635,7 +635,16 @@ fn claim_chat(
             &directory,
             fork.map(|f| f.definition_root.clone()).unwrap_or_default(),
         )?;
-        (directory, details, String::new(), String::new())
+        // network.ProjectKey at start, so the chat groups with the folder's earlier chats.
+        let node = mesh::node_id(g.db)?;
+        let main = Path::new(&directory);
+        let origin = projects::checkout::origin(main).unwrap_or_default();
+        let key = if origin.is_empty() {
+            projects::checkout::local_key(main, &node).unwrap_or_default()
+        } else {
+            origin.clone()
+        };
+        (directory, details, origin, key)
     };
     let Workspace {
         folder_id,
