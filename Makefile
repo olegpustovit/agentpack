@@ -57,8 +57,9 @@ fmt-check:
 lint:
 	cd rustlibs && $(CARGO) check --locked -p ap-host --tests
 
+# Plain cargo test would run against the developer's real HOME and agent sign-ins.
 test:
-	cd rustlibs && $(CARGO) test --locked -p ap-host
+	cd rustlibs && bash ../scripts/test-host.sh
 
 host-smoke:
 	cd rustlibs && $(CARGO) test --locked -p ap-host route_table_covers_mux
