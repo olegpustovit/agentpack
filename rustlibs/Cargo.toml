@@ -46,4 +46,6 @@ opt-level = 3
 codegen-units = 16
 lto = "thin"
 debug = "line-tables-only"
+# Linux and Windows embed the line tables (190 MB binaries); panics keep file:line without them.
+strip = "debuginfo"
 panic = "abort"
