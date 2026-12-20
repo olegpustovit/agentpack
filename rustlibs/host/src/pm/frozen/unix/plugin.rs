@@ -289,18 +289,9 @@ pub(super) fn check_manifest_fields(path: &Path, relative: &str, module: &str, m
         {
             continue;
         }
-        if !matches!(
-            field.as_str(),
-            "name"
-                | "description"
-                | "displayName"
-                | "version"
-                | "author"
-                | "homepage"
-                | "repository"
-                | "license"
-                | "keywords"
-        ) {
+        // Go decoded manifests into known fields and ignored the rest (Codex "interface", icons,
+        // categories); only fields that change staging are refused here.
+        if matches!(field.as_str(), "hooks" | "mcpServers" | "lspServers") {
             return Err(unsupported(format!(
                 "plugin manifest field {field} in {module}"
             )));
