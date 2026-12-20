@@ -1,10 +1,11 @@
 use super::attempt::{Attempt, NO_ATTEMPT};
 use super::*;
+use crate::gateway::crew_tool_auth::Delivery;
 use crate::gateway::credentials::secrets::hex_encode;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::sync::atomic::Ordering;
-use worker_conversation::{crew_attempt_id, WorkerRecord};
+use worker_conversation::crew_attempt_id;
 use write::{Draft, Transfer};
 
 enum Effect {
@@ -15,13 +16,11 @@ enum Effect {
     Wait,
 }
 
-// The MCP transport has already authenticated the chat bearer. The worker's separate
-// proof binds the call to the specific attempt, even if a later one reuses this chat.
+// Every call stays bound to the attempt captured when the MCP request arrived.
 pub(in crate::gateway) fn mcp_tool(
     g: &mut Gateway,
     chat: &str,
-    token: &str,
-    proof: &str,
+    delivery: &Delivery,
     name: &str,
     input: Value,
 ) -> Result<Value, String> {
@@ -29,8 +28,7 @@ pub(in crate::gateway) fn mcp_tool(
     with_attempt(
         g,
         chat,
-        token,
-        proof,
+        delivery,
         |db, attempt, trigger, slot| match name {
             "report_progress" => {
                 let Text { text } = serde_json::from_value(input).map_err(|_| INVALID)?;
@@ -93,11 +91,10 @@ pub(in crate::gateway) fn mcp_tool(
 pub(in crate::gateway) fn mcp_build(
     g: &mut Gateway,
     chat: &str,
-    token: &str,
-    proof: &str,
+    delivery: &Delivery,
     input: Value,
 ) -> Result<builds::CrewBuildJob, String> {
-    let (account, reservation) = with_attempt(g, chat, token, proof, |db, attempt, _, _| {
+    let (account, reservation) = with_attempt(g, chat, delivery, |db, attempt, _, _| {
         Ok((
             (
                 attempt.account.to_owned(),
@@ -112,12 +109,10 @@ pub(in crate::gateway) fn mcp_build(
 fn with_attempt<T>(
     g: &mut Gateway,
     chat: &str,
-    token: &str,
-    proof: &str,
+    delivery: &Delivery,
     call: impl FnOnce(&mut Handle, &Attempt<'_>, i64, &turns::Slot) -> Result<(T, Effect), Failure>,
 ) -> Result<T, String> {
     let run = || {
-        let worker = WorkerRecord::load(g.archive.home, chat).map_err(|_| NO_ATTEMPT)?;
         let mut slots = g.turns.slots.lock().map_err(|_| crew_failure())?;
         let (result, thread, effect) = transaction(g.db, true, |db| {
             let mut matching = rows(db, "SELECT account,thread_id,agent_id,id,
@@ -135,7 +130,7 @@ fn with_attempt<T>(
                 })
                 .ok_or(NO_ATTEMPT)?;
             let op = crew_attempt_id(&turn, number);
-            if number <= 0 || !worker.proves_crew_delivery(g.archive.home, token, &op, proof)
+            if number <= 0 || !delivery.valid_for(db, g.archive.home, chat, &op)
                 || integer_query(db, b"SELECT EXISTS(SELECT 1 FROM conversation_events WHERE session_id=? AND kind='crew_attempt_end'
                     AND json_extract(body,'$.payload.queueId')=?)", &[&text_param(chat), &text_param(&op)]).map_err(|_| crew_failure())? == Some(1)
             {

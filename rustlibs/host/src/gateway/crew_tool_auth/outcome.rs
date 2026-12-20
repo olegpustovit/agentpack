@@ -13,6 +13,7 @@ pub(super) struct Outcome {
     pub(super) status: &'static str,
     usage: Usage,
     text: Vec<u8>,
+    notice: bool,
 }
 
 impl Default for Outcome {
@@ -21,6 +22,16 @@ impl Default for Outcome {
             status: "failed",
             usage: Usage::default(),
             text: Vec::new(),
+            notice: false,
+        }
+    }
+}
+
+impl Outcome {
+    fn failed_notice() -> Self {
+        Self {
+            notice: true,
+            ..Self::default()
         }
     }
 }
@@ -32,7 +43,7 @@ pub(super) fn read(
 ) -> Result<Option<Outcome>, Failure> {
     let id = text_param(session);
     let mut end = None;
-    bound_rows(
+    let marker = bound_rows(
         db,
         DB_PREPARE,
         br#"
@@ -50,20 +61,22 @@ pub(super) fn read(
             end = Some((seq, after, failed));
             Ok(())
         },
-    )
-    .map_err(|_| UNAVAILABLE)?;
-    let Some((end, start, failed)) = end else {
-        // A dead local worker cannot drain the active attempt or publish a reply.
-        let ended = integer_query(db, b"SELECT ended_at FROM sessions WHERE id=?", &[&id])
-            .map_err(|_| UNAVAILABLE)?
-            .is_some_and(|at| at > 0);
-        return Ok(ended.then(Outcome::default));
+    );
+    let end = marker.ok().and(end);
+    let marked = end.is_some();
+    let (end, start, failed) = match end {
+        Some(marker) => marker,
+        None => match unmarked(db, &id, operation)? {
+            Boundary::Pending => return Ok(None),
+            Boundary::Missing => return Ok(Some(Outcome::failed_notice())),
+            Boundary::Ended { prompt, end } => (end, prompt - 1, false),
+        },
     };
     let mut result = Outcome::default();
     let (mut started, mut ended, mut between, mut bytes) = (false, false, false, 0usize);
-    scan_bound_rows(db, DB_PREPARE, br#"
+    let transcript = scan_bound_rows(db, DB_PREPARE, br#"
         SELECT kind,length(CAST(body AS BLOB)), CASE WHEN length(CAST(body AS BLOB))<=?1 THEN body ELSE '' END
-        FROM conversation_events WHERE session_id=?2 AND seq>?3 AND seq<?4 AND kind IN
+        FROM conversation_events WHERE session_id=?2 AND seq>?3 AND seq<=?4 AND kind IN
         ('prompt','dequeued_prompt','turn_end','agent_exit','usage_update','agent_message_chunk',
          'agent_thought_chunk','tool_call','tool_call_update') ORDER BY seq
         "#, &[&integer(MAX_EVENT_BYTES as i64), &id, &integer(start), &integer(end)], 3,
@@ -123,11 +136,59 @@ pub(super) fn read(
             _ => {}
         }
         Ok(true)
-    }).map_err(|_| UNAVAILABLE)?;
-    if !ended && !failed {
-        return Err(UNAVAILABLE);
+    });
+    if transcript.is_err() || !ended && !failed {
+        return Ok(Some(Outcome::failed_notice()));
     }
+    result.notice = result.status == "failed" && !marked;
     Ok(Some(result))
+}
+
+enum Boundary {
+    Pending,
+    Missing,
+    Ended { prompt: i64, end: i64 },
+}
+
+// Go workers persist ordinary ACP events and have no Crew-specific terminal marker.
+fn unmarked(db: &mut Handle, session: &[u8], operation: &str) -> Result<Boundary, Failure> {
+    let state = integer_query(
+        db,
+        b"SELECT CASE WHEN ended_at<>0 THEN 2
+        WHEN conversation_state='idle' THEN 1 ELSE 0 END FROM sessions WHERE id=?",
+        &[session],
+    )
+    .map_err(|_| UNAVAILABLE)?;
+    if state == Some(0) {
+        return Ok(Boundary::Pending);
+    }
+    let latest = rows(
+        db,
+        "SELECT seq,kind FROM conversation_events WHERE session_id=? AND kind IN
+        ('queued_prompt','prompt','dequeued_prompt') AND json_extract(body,'$.payload.queueId')=?
+        ORDER BY seq DESC LIMIT 1",
+        &[session, &text_param(operation)],
+        2,
+        |r| Ok((take_integer(r)?, db_string(r)?)),
+    )?
+    .pop();
+    match latest {
+        Some((prompt, kind)) if kind == "prompt" => {
+            let end = rows(db, "SELECT seq,kind FROM conversation_events WHERE session_id=? AND seq>?
+                AND kind IN ('turn_end','agent_exit','prompt') AND coalesce(json_extract(body,'$.payload._subagent'),'')=''
+                AND (kind<>'prompt' OR json_extract(body,'$.payload.steered') IS NOT 1)
+                ORDER BY seq LIMIT 1", &[session, &integer(prompt)], 2,
+                |r| Ok((take_integer(r)?, db_string(r)?)))?.pop();
+            match end {
+                Some((end, kind)) if kind == "turn_end" || kind == "agent_exit" => {
+                    Ok(Boundary::Ended { prompt, end })
+                }
+                _ => Ok(Boundary::Missing),
+            }
+        }
+        Some((_, kind)) if kind == "queued_prompt" && state == Some(1) => Ok(Boundary::Pending),
+        _ => Ok(Boundary::Missing),
+    }
 }
 
 fn usage_update(usage: &mut Usage, payload: &Value) {
@@ -207,7 +268,11 @@ pub(super) fn commit(
             &text_param(&format!("final:{}", attempt.turn))])?;
         memory::record(db, attempt, seq, &reply_id, &at)?;
     }
-    let visible = reply || attempt.visible(db)?;
+    let notice = result.notice && result.status == "failed";
+    if notice {
+        crew_threads::turn_failed_notice(db, attempt, trigger)?;
+    }
+    let visible = reply || notice || attempt.visible(db)?;
     let usage = serde_json::to_string(&result.usage).map_err(|_| UNAVAILABLE)?;
     exec(db, &[br#"
         UPDATE crew_turns SET execution=json_set(

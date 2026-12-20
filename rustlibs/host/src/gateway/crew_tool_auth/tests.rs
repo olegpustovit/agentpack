@@ -100,6 +100,128 @@ fn fixture() -> (tempfile::TempDir, Handle) {
 }
 
 #[test]
+fn reconciles_an_idle_crew_chat_without_a_worker_marker() {
+    if std::env::var_os("AGENTPACK_RUST_DB").is_none() {
+        return;
+    }
+    let (_fixture, mut db) = fixture();
+    let chat = "session-tools-fixture";
+    let turn = "fixture-turn";
+    let op = worker_conversation::crew_attempt_id(turn, 1);
+    let attempt = |number| {
+        Attempt::new(
+            chat,
+            "fixture-account",
+            "fixture-thread",
+            "fixture-agent",
+            turn,
+            number,
+        )
+    };
+    sql(
+        &mut db,
+        &format!(
+            r#"
+        UPDATE sessions SET conversation_state='working';
+        INSERT INTO conversation_events(session_id,seq,body) VALUES
+          ('{chat}',1,'{{"kind":"prompt","payload":{{"queueId":"{op}"}}}}'),
+          ('{chat}',2,'{{"kind":"turn_end","payload":{{"_subagent":"helper","stopReason":"end_turn"}}}}'),
+          ('{chat}',3,'{{"kind":"agent_message_chunk","payload":{{"text":{{"text":"Crew reply"}}}}}}');
+    "#
+        ),
+    );
+    Dispatch::reconcile(&mut db, &attempt(1)).unwrap();
+    assert_eq!(
+        integer_query(
+            &mut db,
+            b"SELECT json_extract(execution,'$.status')='running' FROM crew_turns",
+            &[]
+        )
+        .unwrap(),
+        Some(1)
+    );
+    sql(
+        &mut db,
+        &format!(
+            r#"
+        UPDATE sessions SET conversation_state='idle';
+        INSERT INTO conversation_events(session_id,seq,body) VALUES
+          ('{chat}',4,'{{"kind":"turn_end","payload":{{"stopReason":"end_turn"}}}}'),
+          ('{chat}',5,'{{"kind":"prompt","payload":{{"queueId":"other"}}}}'),
+          ('{chat}',6,'{{"kind":"agent_message_chunk","payload":{{"text":{{"text":"Other reply"}}}}}}'),
+          ('{chat}',7,'{{"kind":"turn_end","payload":{{"stopReason":"end_turn"}}}}');
+    "#
+        ),
+    );
+    Dispatch::reconcile(&mut db, &attempt(1)).unwrap();
+    assert_eq!(Dispatch::reconcile(&mut db, &attempt(1)), Err(NO_ATTEMPT));
+    assert_eq!(integer_query(&mut db, b"SELECT count(*) FROM crew_turns t JOIN crew_items i ON i.op_id='final:'||t.id
+        WHERE json_extract(t.execution,'$.status')='completed' AND json_extract(i.body,'$.text')='Crew reply' AND i.reply_to=7", &[]).unwrap(), Some(1));
+
+    sql(
+        &mut db,
+        "UPDATE crew_turns SET execution=json_set(execution,'$.status','running','$.attempt',2)",
+    );
+    Dispatch::reconcile(&mut db, &attempt(2)).unwrap();
+    assert_eq!(
+        integer_query(
+            &mut db,
+            b"SELECT count(*) FROM crew_turns t JOIN crew_items i ON i.op_id='failed:'||t.id
+        WHERE json_extract(t.execution,'$.status')='failed' AND i.kind='notice' AND i.reply_to=7",
+            &[]
+        )
+        .unwrap(),
+        Some(1)
+    );
+}
+
+#[test]
+fn crew_execute_without_origin_metadata_binds_to_the_active_prompt() {
+    if std::env::var_os("AGENTPACK_RUST_DB").is_none() {
+        return;
+    }
+    let (fixture, mut db) = fixture();
+    let chat = "session-tools-fixture";
+    let home = fixture.path();
+    let (token, bearer) = publish_token(home, chat);
+    let worker_path = token.with_file_name("worker.json");
+    let mut worker =
+        serde_json::json!({"id": chat, "address": "127.0.0.1:1234", "secret": "c".repeat(64)});
+    lifecycle::publish_private(&worker_path, worker.to_string().as_bytes()).unwrap();
+    let first = worker_conversation::crew_attempt_id("fixture-turn", 1);
+    let next = worker_conversation::crew_attempt_id("fixture-turn", 2);
+    let capture = |db: &mut Handle| Delivery::capture(db, chat, &bearer, None).unwrap();
+    assert!(!capture(&mut db).valid_for(&mut db, home, chat, &first));
+    sql(
+        &mut db,
+        &format!(
+            r#"INSERT INTO conversation_events(session_id,seq,body) VALUES
+        ('{chat}',1,'{{"kind":"prompt","payload":{{"queueId":"{first}"}}}}'),
+        ('{chat}',2,'{{"kind":"turn_end","payload":{{"_subagent":"helper"}}}}')"#
+        ),
+    );
+    let delivery = capture(&mut db);
+    assert!(delivery.valid_for(&mut db, home, chat, &first));
+    let invalid =
+        Delivery::capture(&mut db, chat, &bearer, Some(&format!("{first}.invalid"))).unwrap();
+    assert!(!invalid.valid_for(&mut db, home, chat, &first));
+    sql(
+        &mut db,
+        &format!(
+            r#"INSERT INTO conversation_events(session_id,seq,body) VALUES
+        ('{chat}',3,'{{"kind":"turn_end"}}'),
+        ('{chat}',4,'{{"kind":"prompt","payload":{{"queueId":"{next}"}}}}')"#
+        ),
+    );
+    assert!(!delivery.valid_for(&mut db, home, chat, &first));
+    assert!(!delivery.valid_for(&mut db, home, chat, &next));
+    assert!(capture(&mut db).valid_for(&mut db, home, chat, &next));
+    worker["crew_delivery"] = true.into();
+    lifecycle::publish_private(&worker_path, worker.to_string().as_bytes()).unwrap();
+    assert!(!capture(&mut db).valid_for(&mut db, home, chat, &next));
+}
+
+#[test]
 #[ignore = "requires AGENTPACK_RUST_DB pointing to a locally built libap_db"]
 fn local_read_is_bound_to_the_exact_crew_attempt() {
     let (fixture, mut db) = fixture();

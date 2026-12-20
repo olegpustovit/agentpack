@@ -367,7 +367,7 @@ impl State {
         #[derive(serde::Serialize, Deserialize)]
         struct Meta {
             #[serde(rename = "space.agentpack/crew-delivery", skip_serializing, default)]
-            capability: String,
+            capability: Option<String>,
             #[serde(flatten)]
             fields: BTreeMap<String, Value>,
         }
@@ -385,15 +385,20 @@ impl State {
                 return Err(bad());
             }
             let attempt = self.attempt.lock().unwrap();
-            let Some(meta) = &params.meta else {
-                return Err((403, id));
-            };
+            let capability = params
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.capability.as_ref());
+            // Standard MCP clients can omit ACP extension metadata. The authenticated
+            // relay still binds delivery to the Crew prompt it is currently serving.
             if attempt.is_empty()
-                || !bool::from(
-                    self.tag("origin", &attempt)
-                        .as_bytes()
-                        .ct_eq(meta.capability.as_bytes()),
-                )
+                || capability.is_some_and(|capability| {
+                    !bool::from(
+                        self.tag("origin", &attempt)
+                            .as_bytes()
+                            .ct_eq(capability.as_bytes()),
+                    )
+                })
             {
                 return Err((403, id));
             }
@@ -482,6 +487,8 @@ mod tests {
             proof,
             format!("crew-first.{}", state.tag("delivery", "crew-first"))
         );
+        let standard = br#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"execute","arguments":{"code":"text(1)"}}}"#;
+        assert_eq!(state.verify_origin(standard).unwrap().1, proof);
         let duplicate = request.replace(
             r#""progressToken":"#,
             r#""space.agentpack/crew-delivery":"spoofed","progressToken":"#,
@@ -495,5 +502,7 @@ mod tests {
             state.verify_origin(request.as_bytes()).unwrap_err(),
             (403, json!(1))
         );
+        state.attempt.lock().unwrap().clear();
+        assert_eq!(state.verify_origin(standard).unwrap_err(), (403, json!(2)));
     }
 }

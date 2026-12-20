@@ -234,11 +234,15 @@ impl Turns<'_> {
                 let attempt = Attempt::new(
                     &p.session, &p.account, &p.thread, &p.agent, &p.id, p.attempt,
                 );
-                match attempt.abandon(db, "interrupted", None) {
+                let result = match Dispatch::reconcile(db, &attempt) {
+                    Err(NO_ATTEMPT) => attempt.abandon(db, "interrupted", None),
+                    result => result,
+                };
+                match result {
                     Ok(()) | Err(NO_ATTEMPT | write::CONFLICT) => {}
                     Err(_) => replication::failure(
                         self.logs,
-                        "crew.interrupt_orphan",
+                        "crew.reconcile_turn",
                         "crew operation failed",
                     ),
                 }

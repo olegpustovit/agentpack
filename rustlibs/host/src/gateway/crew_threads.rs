@@ -24,6 +24,28 @@ pub(super) use wakes::{
     spawn_scheduler as spawn_wakes, Signal as WakeSignal,
 };
 
+pub(super) fn turn_failed_notice(
+    db: &mut Handle,
+    attempt: &attempt::Attempt<'_>,
+    trigger: i64,
+) -> Result<(), Failure> {
+    write::append(
+        db,
+        &text_param(attempt.account),
+        &text_param(attempt.thread),
+        write::Draft {
+            author_kind: "system",
+            author_id: "",
+            kind: "notice",
+            body: r#"{"text":"The Crew chat did not record a completed reply. Send again to retry."}"#,
+            to: &[],
+            reply_to: trigger,
+            op: &format!("failed:{}", attempt.turn),
+        },
+    )?;
+    Ok(())
+}
+
 use super::*;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};

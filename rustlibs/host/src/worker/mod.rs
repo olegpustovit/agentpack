@@ -290,7 +290,8 @@ impl Endpoint {
     fn publish(&self) -> Result<()> {
         let record = json!({
             "id": self.id, "address": self.server.server_addr().to_string(),
-            "pid": std::process::id(), "secret": self.secret
+            "pid": std::process::id(), "secret": self.secret,
+            "crew_delivery": true
         });
         publish_private(&self.dir.join("worker.json"), record.to_string().as_bytes())?;
         Ok(())

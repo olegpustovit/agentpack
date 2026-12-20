@@ -1,7 +1,6 @@
 use super::*;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(all(test, unix))]
 use {subtle::ConstantTimeEq, zeroize::Zeroizing};
 
 mod dispatch;
@@ -13,6 +12,69 @@ pub(in crate::gateway) use dispatch::Dispatch;
 #[cfg(all(test, unix))]
 const INVALID_TOKEN: Failure = (401, "invalid_token");
 use super::crew_threads::attempt::{Attempt, NO_ATTEMPT};
+
+#[derive(Clone)]
+pub(super) struct Delivery {
+    bearer: Zeroizing<String>,
+    proof: Option<Zeroizing<String>>,
+    pub(super) operation: String,
+}
+
+impl Delivery {
+    pub(super) fn capture(
+        db: &mut Handle,
+        chat: &str,
+        bearer: &str,
+        proof: Option<&str>,
+    ) -> Result<Self, Failure> {
+        let operation = match proof {
+            Some(proof) => proof.split_once('.').map(|(op, _)| op.to_owned()),
+            // Go workers forward only the authenticated chat bearer.
+            None => active_prompt(db, chat)?,
+        };
+        Ok(Self {
+            bearer: Zeroizing::new(bearer.to_owned()),
+            proof: proof.map(|p| Zeroizing::new(p.to_owned())),
+            operation: operation.unwrap_or_default(),
+        })
+    }
+
+    pub(super) fn valid_for(
+        &self,
+        db: &mut Handle,
+        home: &Path,
+        chat: &str,
+        operation: &str,
+    ) -> bool {
+        if self.operation.is_empty() || self.operation != operation {
+            return false;
+        }
+        let Ok(worker) = worker_conversation::WorkerRecord::load(home, chat) else {
+            return false;
+        };
+        if let Some(proof) = &self.proof {
+            return worker.proves_crew_delivery(home, &self.bearer, operation, proof);
+        }
+        if worker.crew_delivery {
+            return false;
+        }
+        let current = Zeroizing::new(
+            worker_conversation::read_private_session_file(home, chat, "tools.token")
+                .unwrap_or_default(),
+        );
+        bool::from(current.as_slice().ct_eq(self.bearer.as_bytes()))
+            && active_prompt(db, chat).is_ok_and(|active| active.as_deref() == Some(operation))
+    }
+}
+
+fn active_prompt(db: &mut Handle, chat: &str) -> Result<Option<String>, Failure> {
+    // Capture once, before a tool or script can outlive its originating prompt.
+    Ok(crew_threads::rows(db, "SELECT CASE WHEN kind='prompt' THEN coalesce(json_extract(body,'$.payload.queueId'),'') ELSE '' END
+        FROM conversation_events WHERE session_id=? AND kind IN ('prompt','turn_end','agent_exit','crew_attempt_end')
+        AND coalesce(json_extract(body,'$.payload._subagent'),'')=''
+        AND (kind<>'prompt' OR json_extract(body,'$.payload.steered') IS NOT 1)
+        ORDER BY seq DESC LIMIT 1", &[&text_param(chat)], 1, db_string)?.pop().filter(|id| !id.is_empty()))
+}
 
 impl Attempt<'_> {
     /// Ends a turn without a reply (Go's FinishCrewTurn for a failed or interrupted attempt). A

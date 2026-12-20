@@ -54,7 +54,7 @@ pub(super) struct Actor {
     pub chat: String,
     // A person's client on this machine's loopback origin may attach images by absolute path.
     pub local_paths: bool,
-    pub crew_delivery: Option<(zeroize::Zeroizing<String>, zeroize::Zeroizing<String>)>,
+    pub crew_delivery: Option<crew_tool_auth::Delivery>,
 }
 
 fn owner(db: &mut Handle, email: &str, incarnation: &str) -> Result<bool, Failure> {
@@ -241,16 +241,17 @@ fn chat_caller(
         owner,
         chat: id.to_owned(),
         local_paths: false,
-        crew_delivery: row.turn_chat().then(|| {
-            let proof = unique_header(request, "Agentpack-Crew-Delivery")
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            (
-                zeroize::Zeroizing::new(token.to_owned()),
-                zeroize::Zeroizing::new(proof.to_owned()),
-            )
-        }),
+        crew_delivery: if row.turn_chat() {
+            Some(crew_tool_auth::Delivery::capture(
+                g.db,
+                id,
+                token,
+                unique_header(request, "Agentpack-Crew-Delivery")
+                    .map_err(|_| (400, "duplicate Crew delivery header"))?,
+            )?)
+        } else {
+            None
+        },
     };
     let flavour = match (row.crew(), row.code_mode()) {
         (true, true) => "crew_code",
@@ -412,18 +413,18 @@ impl Ctx<'_> {
     }
 
     fn crew_delivery(&self) -> Result<(), String> {
-        let Some((bearer, proof)) = self.actor.crew_delivery.clone() else {
+        let Some(delivery) = self.actor.crew_delivery.clone() else {
             return Ok(());
         };
         let denied = "crew tool call denied";
-        if proof.is_empty() || !self.actor.owner {
+        if delivery.operation.is_empty() || !self.actor.owner {
             return Err(denied.into());
         }
         let chat = self.actor.chat.clone();
         let account = self.actor.incarnation.clone();
         let authorized = self.gateway(move |g| {
-            let Some((operation, _)) = proof.split_once('.') else { return false; };
-            if !worker_conversation::WorkerRecord::load(g.archive.home,&chat).is_ok_and(|rec|rec.proves_crew_delivery(g.archive.home,&bearer,operation,&proof)) {
+            let operation = &delivery.operation;
+            if !delivery.valid_for(g.db, g.archive.home, &chat, operation) {
                 return false;
             }
             let mut active = false;
@@ -446,7 +447,7 @@ impl Ctx<'_> {
             "#,&[&text_param(&chat),&text_param(&account)],2,|row| {
                 let turn = db_string(row)?;
                 let attempt = take_integer(row)?;
-                if attempt > 0 && worker_conversation::crew_attempt_id(&turn,attempt) == operation { active = true; }
+                if attempt > 0 && worker_conversation::crew_attempt_id(&turn,attempt) == *operation { active = true; }
                 Ok(())
             });
             if result.is_err() { g.logs.hook.fail_msg("read Crew tool delivery failed"); }

@@ -383,6 +383,8 @@ pub(super) struct WorkerRecord {
     pub(super) pid: u32,
     pub(super) address: SocketAddr,
     pub(super) secret: String,
+    #[serde(default)]
+    pub(super) crew_delivery: bool,
     #[serde(skip)]
     mentions: Option<String>,
 }

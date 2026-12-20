@@ -147,15 +147,14 @@ impl<'a> Dispatch<'a> {
         if *stopped || !self.submitted.load(Ordering::Acquire) {
             return Err(NO_ATTEMPT);
         }
-        transaction(db, true, |db| {
-            let trigger = self.attempt.trigger(db, false)?;
-            let Some(result) = outcome::read(db, self.attempt.session, &self.operation)? else {
-                return Ok(false);
-            };
-            self.revoke();
-            outcome::commit(db, &self.attempt, trigger, result)?;
-            Ok(true)
-        })
+        finish_attempt(db, &self.attempt, &self.operation)
+    }
+
+    pub(in crate::gateway) fn reconcile(
+        db: &mut Handle,
+        attempt: &Attempt<'_>,
+    ) -> Result<(), Failure> {
+        finish_attempt(db, attempt, &crew_attempt_id(attempt.turn, attempt.attempt)).map(|_| ())
     }
 
     pub(in crate::gateway) fn stop(&self) -> Result<(), Failure> {
@@ -183,6 +182,22 @@ impl<'a> Dispatch<'a> {
     fn revoke(&self) {
         self.attempt.revoked.store(true, Ordering::Release);
     }
+}
+
+fn finish_attempt(
+    db: &mut Handle,
+    attempt: &Attempt<'_>,
+    operation: &str,
+) -> Result<bool, Failure> {
+    transaction(db, true, |db| {
+        let trigger = attempt.trigger(db, false)?;
+        let Some(result) = outcome::read(db, attempt.session, operation)? else {
+            return Ok(false);
+        };
+        attempt.revoked.store(true, Ordering::Release);
+        outcome::commit(db, attempt, trigger, result)?;
+        Ok(true)
+    })
 }
 
 impl Drop for Dispatch<'_> {
