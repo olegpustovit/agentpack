@@ -26,7 +26,9 @@ pub(crate) fn inherit_harness_path() {
     let mut paths: Vec<_> = env::split_paths(&inherited).collect();
     let user_paths = [".local/bin", ".bun/bin", ".cargo/bin", ".npm-global/bin", ".nix-profile/bin"];
     let system_paths = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+    let nix_profile = home.file_name().map(|user| Path::new("/etc/profiles/per-user").join(user).join("bin"));
     for path in user_paths.into_iter().map(|directory| home.join(directory))
+        .chain(nix_profile)
         .chain(system_paths.into_iter().map(PathBuf::from))
     {
         if !paths.contains(&path) && env::join_paths([&path]).is_ok() {

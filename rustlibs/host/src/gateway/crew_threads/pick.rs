@@ -79,7 +79,7 @@ fn automatic(
         let target = kind.target_name();
         let installed = mesh::machine::AGENTS.iter().any(|&(name, env, program)| {
             name == target && mesh::machine::executable(env, program).is_some()
-        });
+        }) || cfg!(windows) && kind == HarnessKind::Cursor && kind.resolve_executable().is_some();
         if !installed || !signed_in.iter().any(|name| name == target) && !credential(home, kind) {
             continue;
         }

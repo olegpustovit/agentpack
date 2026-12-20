@@ -189,6 +189,17 @@ impl Agent {
         let mut harness = libraries::load_pinned(&format!("harness_{target}"))?.allocate()?;
         let mut child_updates = None;
         let mut cmd = Command::new(binary);
+        #[cfg(windows)]
+        if target == "cursor" {
+            let executable = if env.contains_key(&key) {
+                crate::launch::resolve_binary("", binary)?
+            } else {
+                crate::gateway::credentials::harnesses::HarnessKind::Cursor
+                    .resolve_executable()
+                    .ok_or("Cursor is not installed")?
+            };
+            cmd = Command::new(executable);
+        }
         let mut auth = None;
         let mut lease = None;
         let mut steering = false;
