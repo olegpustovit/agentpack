@@ -4,6 +4,8 @@ use serde::Deserialize;
 use std::{collections::BTreeSet, path::PathBuf, sync::Mutex, time::SystemTime};
 
 pub(super) fn run(db: &mut Handle, home: &Path) -> Result<(), Failure> {
+    static BOOTSTRAP: Mutex<()> = Mutex::new(());
+    let _guard = BOOTSTRAP.lock().unwrap();
     capture_recent(db, home)?;
     cache_import(db, home)
 }

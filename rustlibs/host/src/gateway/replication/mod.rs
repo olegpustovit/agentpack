@@ -167,7 +167,7 @@ impl Change {
 
 #[derive(Default)]
 pub(super) struct Replication {
-    snapshots: log::Snapshots,
+    log: Option<mpsc::SyncSender<log::Job>>,
     pub(super) moves: moves::Moves,
     contacts: Contacts,
     started_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -211,6 +211,7 @@ pub(super) fn start(
     if !managed {
         return Ok(replication);
     }
+    replication.log = Some(log::start(home.to_owned())?);
     let name = hostname::get().map_err(|e| e.to_string())?;
     execute(
         db,
@@ -588,11 +589,13 @@ fn peer<'a>(db: &mut Handle, call: &'a Call) -> Result<&'a str, Failure> {
     Ok(&identity.node)
 }
 pub(super) fn sync(g: &mut Gateway, req: &mut Request, call: &Call) -> Result<Reply, Failure> {
-    let id = peer(g.db, call)?;
-    if req.method() == &Method::Post {
-        main::release(g.db, req)
-    } else {
-        log::serve(g, id, call)
+    peer(g.db, call)?;
+    main::release(g.db, req)
+}
+pub(super) fn sync_log(g: &mut Gateway, request: Request, call: &Call) {
+    match peer(g.db, call) {
+        Ok(id) => log::dispatch(g, request, call, id.to_owned()),
+        Err(failure) => call.finish(request, Err(failure)),
     }
 }
 pub(super) fn peers(g: &mut Gateway, req: &mut Request, call: &Call) -> Result<Reply, Failure> {

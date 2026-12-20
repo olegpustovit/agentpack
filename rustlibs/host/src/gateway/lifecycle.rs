@@ -108,12 +108,7 @@ impl Lifecycle {
             .is_some_and(|auth| bool::from(auth.as_bytes().ct_eq(self.authorization.as_bytes())))
     }
 
-    fn identity(
-        &self,
-        db: &mut Handle,
-        auth: String,
-        mesh: &mut mesh::Mesh,
-    ) -> Result<String, Failure> {
+    fn identity(db: &mut Handle, auth: String) -> Result<String, Failure> {
         #[derive(Serialize)]
         struct Identity<'a> {
             saved_packages: bool,
@@ -142,8 +137,7 @@ impl Lifecycle {
             .map_err(|_| UNAVAILABLE)?
             .to_string_lossy()
             .into_owned();
-        let (name, user) = mesh
-            .snapshot()
+        let (name, user) = mesh::local::snapshot()
             .ok()
             .filter(|s| s.me.id == id)
             .map(|s| {
@@ -194,19 +188,19 @@ impl Drop for Lifecycle {
     }
 }
 
-pub(super) fn identity(g: &mut Gateway, _: &mut Request, call: &Call) -> Result<Reply, Failure> {
-    let lifecycle = g.lifecycle.ok_or((404, "not found"))?;
-    transaction(g.db, false, |db| {
-        let account = account(db, call)?;
-        let email = if call.caller == Caller::Browser {
-            account.email
-        } else {
-            String::new()
-        };
-        lifecycle
-            .identity(db, email, &mut g.mesh)
-            .map(json_response)
-    })
+pub(super) fn identity(g: &mut Gateway, request: Request, call: &Call) {
+    if g.lifecycle.is_none() {
+        return call.finish(request, Err((404, "not found")));
+    }
+    let actor = match account(g.db, call) {
+        Ok(actor) => actor,
+        Err(failure) => return call.finish(request, Err(failure)),
+    };
+    let email = if call.caller == Caller::Browser { actor.email } else { String::new() };
+    call.background(g, request, move |_, _| {
+        let mut db = sessions::connection().map_err(|_| UNAVAILABLE)?;
+        transaction(&mut db, false, |db| Lifecycle::identity(db, email)).map(json_response)
+    });
 }
 
 pub(super) fn stop_node(g: &mut Gateway, _: &mut Request, _: &Call) -> Result<Reply, Failure> {

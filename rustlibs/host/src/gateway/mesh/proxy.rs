@@ -105,7 +105,7 @@ pub(in crate::gateway) fn route(
 pub(in crate::gateway) fn target(g: &mut Gateway, id: &str) -> Result<SocketAddr, Failure> {
     let config = Sharing::read(g.db)?;
     if config.enabled {
-        if let Ok(status) = g.mesh.snapshot() {
+        if let Some(status) = g.mesh.snapshot() {
             if let Some(address) = status.target(&config, id) {
                 return Ok(address);
             }

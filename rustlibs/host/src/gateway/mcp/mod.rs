@@ -571,6 +571,7 @@ fn dispatch(
     let Some((route, params)) = ROUTER.lookup(method.as_str(), &path) else {
         return Some((404, "404 page not found".into()));
     };
+    let _step = diagnostics::Step::new(&g.logs.hook, route.pattern);
     if route.mesh_only {
         return Some((403, "mesh access only".into()));
     }

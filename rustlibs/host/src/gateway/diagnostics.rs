@@ -55,6 +55,38 @@ impl Hook {
         self.logs.clone()
     }
 }
+pub(super) struct Step {
+    logs: Arc<Runtime>,
+    name: &'static str,
+    started: Instant,
+}
+
+impl Step {
+    pub(super) fn new(hook: &Hook, name: &'static str) -> Self {
+        Self { logs: hook.logs(), name, started: Instant::now() }
+    }
+}
+
+fn slow_step(node: &str, name: &str, elapsed: Duration) -> Option<Event> {
+    if elapsed <= Duration::from_millis(500) {
+        return None;
+    }
+    let name = if name.is_empty() { "unmatched" } else { name };
+    let mut event = Event::new(node, "gateway", "gateway.thread", name, "");
+    event.duration_us = elapsed.as_micros() as i64;
+    event.attrs["route"] = json!(name);
+    event.fail(&format!("Gateway thread step exceeded 500 ms: {name}"));
+    Some(event)
+}
+
+impl Drop for Step {
+    fn drop(&mut self) {
+        if let Some(event) = slow_step(&self.logs.node, self.name, self.started.elapsed()) {
+            self.logs.record(event);
+        }
+    }
+}
+
 impl http::Diagnostics for Rc<Hook> {
     fn start(
         &self,
@@ -150,10 +182,14 @@ fn read<T: serde::de::DeserializeOwned>(request: &mut Request, limit: u64) -> Re
     serde_json::from_slice(&bytes).map_err(|_| (400, "invalid request"))
 }
 fn result<T: Serialize>(hook: &Hook, value: Result<T, String>) -> Result<Reply, Failure> {
+    issue_result(|message| hook.fail(message), value)
+}
+
+fn issue_result<T: Serialize>(fail: impl FnOnce(&str), value: Result<T, String>) -> Result<Reply, Failure> {
     match value {
         Ok(v) => reply(&v),
         Err(msg) => {
-            hook.fail(&msg);
+            fail(&msg);
             let status = if msg == "diagnostic issue not found" {
                 404
             } else {
@@ -169,22 +205,28 @@ struct Resolution {
     version: String,
     note: String,
 }
+pub(super) fn read_issues(g: &mut Gateway, request: Request, call: &Call) {
+    let fp = match call.params.get("fingerprint").map(|_| call.param("fingerprint")).transpose() {
+        Ok(fp) => fp,
+        Err(failure) => return call.finish(request, Err(failure)),
+    };
+    let status = call.arg("status").unwrap_or("open").to_owned();
+    call.background(g, request, move |home, event| {
+        let fail = |message: &str| event.lock().unwrap().fail(message);
+        match fp {
+            Some(fp) => issue_result(fail, obs::issues::get(home, &fp)),
+            None => issue_result(fail, obs::issues::list(home, &status, "")),
+        }
+    });
+}
+
 pub(super) fn issues(
     g: &mut Gateway,
     request: &mut Request,
     call: &Call,
 ) -> Result<Reply, Failure> {
     let home = g.archive.home;
-    if call.params.get("fingerprint").is_none() {
-        return result(
-            &g.logs.hook,
-            obs::issues::list(home, call.arg("status").unwrap_or("open"), ""),
-        );
-    }
     let fp = call.param("fingerprint")?;
-    if request.method() != &Method::Post {
-        return result(&g.logs.hook, obs::issues::get(home, &fp));
-    }
     let action = call.route.pattern.rsplit('/').next().unwrap();
     let input = if action == "resolve" {
         read(request, BODY_LIMIT)?
@@ -520,4 +562,19 @@ pub(super) fn timings(
 }
 pub(super) fn profile(g: &mut Gateway, _: &mut Request, _: &Call) -> Result<Reply, Failure> {
     reply(&json!({"runtime":"rust","routes":*g.logs.hook.metrics.lock().unwrap()}))
+}
+
+#[cfg(test)]
+mod slow_step_tests {
+    use super::*;
+
+    #[test]
+    fn slow_step_records_only_the_route_and_elapsed_time() {
+        let route = "GET /api/library/packages";
+        assert!(slow_step("node", route, Duration::from_millis(500)).is_none());
+        let event = slow_step("node", route, Duration::from_millis(501)).unwrap();
+        assert_eq!((event.name.as_str(), event.level.as_str(), event.duration_us), (route, "error", 501_000));
+        assert_eq!(event.attrs["route"], route);
+        assert!(event.session_id.is_empty() && event.user.is_empty());
+    }
 }

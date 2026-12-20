@@ -2,7 +2,8 @@
 // prompt with a header naming its sender and task (the receiving side is conversation::message);
 // the answer is queued in the asking chat, which wakes it. Mirrors internal/gateway/mcp/tasks.go.
 use super::*;
-use crate::state::take;
+use crate::state::{scan_bound_rows, take};
+use std::cell::RefCell;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -13,6 +14,9 @@ const TEXT_MAX: usize = 64 << 10;
 pub(super) const WAIT_MAX: Duration = Duration::from_secs(25);
 const WAIT_POLL: Duration = Duration::from_millis(500);
 const INTERVAL: Duration = Duration::from_secs(2);
+const RETENTION_INTERVAL: Duration = Duration::from_secs(60);
+// Stored task images and transcript events can exceed the default 64 KiB typed row.
+const TASK_FRAME: usize = 16 << 20;
 const RETENTION_NS: i64 = 7 * 24 * 3600 * 1_000_000_000;
 const RETRY_DELAY: Duration = Duration::from_secs(30);
 const DELIVERY_WINDOW_NS: i64 = 24 * 3600 * 1_000_000_000;
@@ -140,13 +144,13 @@ fn rows(
 ) -> Result<Vec<Vec<Value>>, String> {
     let params: Vec<&[u8]> = params.iter().map(Vec::as_slice).collect();
     let mut out = Vec::new();
-    bound_rows(db, DB_PREPARE, sql.as_bytes(), &params, columns, |row| {
+    scan_bound_rows(db, DB_PREPARE, sql.as_bytes(), &params, columns, TASK_FRAME, |row| {
         out.push(
             (0..columns)
                 .map(|_| cell(row))
                 .collect::<Result<Vec<_>, _>>()?,
         );
-        Ok(())
+        Ok(true)
     })?;
     Ok(out)
 }
@@ -161,62 +165,50 @@ fn n(value: i64) -> Vec<u8> {
 
 const NULL: [u8; 1] = [5];
 
+// MCP requests and the delivery pass already run on workers. Keep the SQLite connection on
+// that worker, including across delivery passes. Only live gateway state needs the event queue.
+thread_local! {
+    static TASK_DB: RefCell<Option<Handle>> = const { RefCell::new(None) };
+}
+
+fn with_db<T>(work: impl FnOnce(&mut Handle) -> Result<T, String>) -> Result<T, String> {
+    TASK_DB.with(|db| {
+        let mut db = db.borrow_mut();
+        if db.is_none() {
+            *db = Some(sessions::connection()?);
+        }
+        work(db.as_mut().unwrap())
+    })
+}
+
 impl Ctx<'_> {
-    // One query in one gateway step.
     fn query(
         &self,
         sql: &'static str,
         params: Vec<Vec<u8>>,
         columns: u32,
     ) -> Result<Vec<Vec<Value>>, String> {
-        // Reads run on this thread's own connection: the 2 s task pass scans conversation_events
-        // per open task, and on the gateway thread that stalled every request, peer pulls included.
-        let head = sql.trim_start();
-        if head.starts_with("SELECT") || head.starts_with("WITH ") {
-            thread_local! {
-                static READER: std::cell::RefCell<Option<crate::libraries::Handle>> = const { std::cell::RefCell::new(None) };
-            }
-            let read = READER.with(|reader| {
-                let mut reader = reader.borrow_mut();
-                if reader.is_none() {
-                    *reader = crate::gateway::sessions::connection().ok();
-                }
-                let result = reader.as_mut().map(|db| rows(db, sql, &params, columns));
-                if matches!(result, Some(Err(_))) {
-                    *reader = None;
-                }
-                result
-            });
-            if let Some(Ok(found)) = read {
-                return Ok(found);
-            }
-        }
-        self.gateway(move |g| {
-            rows(g.db, sql, &params, columns).inspect_err(|e| g.logs.hook.fail_msg(e))
-        })?
+        with_db(|db| rows(db, sql, &params, columns))
+            .inspect_err(|e| self.sender.event.lock().unwrap().fail(e))
     }
 
-    // One statement in one gateway step; the rows it changed.
     fn exec(&self, sql: &'static str, params: Vec<Vec<u8>>) -> Result<i64, String> {
-        self.gateway(move |g| {
-            let params: Vec<&[u8]> = std::iter::once(sql.as_bytes())
-                .chain(params.iter().map(Vec::as_slice))
-                .collect();
-            execute(g.db, DB_EXEC, &params)
-                .and_then(|_| {
-                    integer_query(g.db, b"SELECT changes()", &[]).map(Option::unwrap_or_default)
-                })
-                .inspect(|changed| {
-                    if *changed != 0 {
-                        g.events.emit(events::Message::topic("agent-tasks"));
-                    }
-                })
-                .inspect_err(|e| g.logs.hook.fail_msg(e))
-        })?
+        let params: Vec<&[u8]> = std::iter::once(sql.as_bytes())
+            .chain(params.iter().map(Vec::as_slice))
+            .collect();
+        let changed = with_db(|db| {
+            execute(db, DB_EXEC, &params)?;
+            integer_query(db, b"SELECT changes()", &[]).map(Option::unwrap_or_default)
+        })
+        .inspect_err(|e| self.sender.event.lock().unwrap().fail(e))?;
+        if changed != 0 {
+            self.sender.sender.post(Box::new(|g, _| g.events.emit(events::Message::topic("agent-tasks"))));
+        }
+        Ok(changed)
     }
 
     fn local(&self) -> Result<String, String> {
-        self.gateway(|g| mesh::node_id(g.db).map_err(|_| "gateway operation failed".to_owned()))?
+        with_db(|db| mesh::node_id(db).map_err(|(_, message)| message.to_owned()))
     }
 }
 
@@ -916,6 +908,7 @@ fn send_from_answerer(
 struct Pass {
     seen: HashMap<String, i64>,
     retry: Option<std::time::Instant>,
+    retention: Option<std::time::Instant>,
 }
 
 // TaskPass marks asked tasks working once their turn starts, answers those whose turn ended
@@ -945,6 +938,7 @@ fn task_pass(ctx: &Ctx, pass: &mut Pass) -> Result<(), String> {
         let turn = match turn_answer(ctx, &id, &session, since) {
             Ok(turn) => turn,
             Err(e) => {
+                seen.remove(&id);
                 failures.push(e);
                 continue;
             }
@@ -1034,11 +1028,14 @@ fn task_pass(ctx: &Ctx, pass: &mut Pass) -> Result<(), String> {
             }
         }
     }
-    if let Err(e) = ctx.exec(
-        "DELETE FROM agent_tasks WHERE updated_at<?",
-        vec![n(now_ns() - RETENTION_NS)],
-    ) {
-        failures.push(e);
+    if pass.retention.is_none_or(|at| now >= at) {
+        pass.retention = Some(now + RETENTION_INTERVAL);
+        if let Err(e) = ctx.exec(
+            "DELETE FROM agent_tasks WHERE updated_at<?",
+            vec![n(now_ns() - RETENTION_NS)],
+        ) {
+            failures.push(e);
+        }
     }
     if failures.is_empty() {
         Ok(())
@@ -1170,7 +1167,7 @@ pub(super) fn helper_reply(entries: &[Value]) -> (bool, String) {
         }
     }
     if reply.len() > HELPER_REPLY_MAX {
-        let mut cut = reply.len() - HELPER_REPLY_MAX;
+        let mut cut = reply.len() - (HELPER_REPLY_MAX - '…'.len_utf8());
         while !reply.is_char_boundary(cut) {
             cut += 1;
         }
@@ -1242,6 +1239,9 @@ mod tests {
             json!({"seq": 7, "kind": "agent_message_chunk", "payload": {"text": {"text": "late"}}}),
         ];
         assert_eq!(helper_reply(&entries), (true, "ab\n\nd".into()));
+        let long = [json!({"kind": "agent_message_chunk", "payload": {"text": {"text": "é".repeat(HELPER_REPLY_MAX)}}})];
+        let (_, reply) = helper_reply(&long);
+        assert!(reply.starts_with('…') && reply.len() <= HELPER_REPLY_MAX);
         assert!(valid_task_id("t_0123456789abcdef") && !valid_task_id("x_0123456789abcdef"));
         assert_eq!(clip(" a  b\nc ", 10), "a b c");
         assert_eq!(clip("abcdef", 4), "abc…");

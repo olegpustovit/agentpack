@@ -20,15 +20,21 @@ fn details(db: &mut Handle, agentpack: rename::Agentpack) -> Result<Details, Fai
 
 pub(in crate::gateway) fn agentpack(
     g: &mut Gateway,
-    _: &mut Request,
+    request: Request,
     call: &Call,
-) -> Result<Reply, Failure> {
-    let id = call.param("id")?;
-    let data = transaction(g.db, false, |db| {
-        let pack = rename::agentpack(db, &id)?;
-        details(db, pack)
-    })?;
-    super::super::json(data)
+) {
+    let id = match call.param("id") {
+        Ok(id) => id,
+        Err(failure) => return call.finish(request, Err(failure)),
+    };
+    call.background(g, request, move |_, _| {
+        let mut db = sessions::connection().map_err(|_| UNAVAILABLE)?;
+        let data = transaction(&mut db, false, |db| {
+            let pack = rename::agentpack(db, &id)?;
+            details(db, pack)
+        })?;
+        super::super::json(data)
+    });
 }
 
 pub(super) fn ids(db: &mut Handle) -> Result<Vec<String>, Failure> {
@@ -46,23 +52,27 @@ pub(super) fn ids(db: &mut Handle) -> Result<Vec<String>, Failure> {
 
 pub(in crate::gateway) fn agentpacks(
     g: &mut Gateway,
-    _: &mut Request,
+    request: Request,
     call: &Call,
-) -> Result<Reply, Failure> {
-    bootstrap::run(g.db, g.archive.home)?;
-    transaction(g.db, false, |db| {
-        let mut packs = ids(db)?
-            .iter()
-            .map(|id| rename::agentpack(db, id))
-            .collect::<Result<Vec<_>, _>>()?;
-        packs.sort_by(|a, b| a.name.cmp(&b.name));
-        if call.arg("include") != Some("revisions") {
-            return super::super::json(packs);
-        }
-        let data = packs
-            .into_iter()
-            .map(|pack| details(db, pack))
-            .collect::<Result<Vec<_>, _>>()?;
-        super::super::json(data)
-    })
+) {
+    let include_revisions = call.arg("include") == Some("revisions");
+    call.background(g, request, move |home, _| {
+        let mut db = sessions::connection().map_err(|_| UNAVAILABLE)?;
+        bootstrap::run(&mut db, home)?;
+        transaction(&mut db, false, |db| {
+            let mut packs = ids(db)?
+                .iter()
+                .map(|id| rename::agentpack(db, id))
+                .collect::<Result<Vec<_>, _>>()?;
+            packs.sort_by(|a, b| a.name.cmp(&b.name));
+            if !include_revisions {
+                return super::super::json(packs);
+            }
+            let data = packs
+                .into_iter()
+                .map(|pack| details(db, pack))
+                .collect::<Result<Vec<_>, _>>()?;
+            super::super::json(data)
+        })
+    });
 }

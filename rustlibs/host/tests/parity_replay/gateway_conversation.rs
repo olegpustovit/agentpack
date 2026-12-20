@@ -199,3 +199,57 @@ fn recorded_gateway_conversation_live_controls() {
 fn recorded_gateway_conversation_starting_and_closed() {
     replay_conversation("starting");
 }
+
+#[test]
+fn helper_reply_survives_large_tool_events() {
+    let mut replay = Replay::new();
+    let Some((library, _)) = replay.pin("db") else {
+        return;
+    };
+    let mut db = gateway_state(&replay, &library, "helper-node");
+    let task = "t_large_tool_result";
+    sql(&mut db, &format!(r#"
+        INSERT INTO sessions(id,node_id,transport,harness,conversation_state,last_seq,last_used,started_by)
+        VALUES ('session-asker','helper-node','acp','codex','idle',0,unixepoch()*1000000000,
+            '{{"kind":"browser","user":"owner@example.com","incarnation":"owner-fixture"}}'),
+            ('session-helper','helper-node','acp','codex','idle',5,unixepoch()*1000000000,
+            '{{"kind":"browser","user":"owner@example.com","incarnation":"owner-fixture"}}');
+        INSERT INTO conversation_events(session_id,seq,body) VALUES
+            ('session-helper',1,'{{"seq":1,"kind":"prompt","payload":{{"from":{{"kind":"ask","task":"{task}"}}}}}}'),
+            ('session-helper',2,'{{"seq":2,"kind":"agent_message_chunk","payload":{{"text":{{"text":"first"}}}}}}'),
+            ('session-helper',3,json_object('seq',3,'kind','tool_call_update','payload',json_object('toolCallId','fixture','content',printf('%096000d',1)))),
+            ('session-helper',4,'{{"seq":4,"kind":"agent_message_chunk","payload":{{"text":{{"text":"last"}}}}}}'),
+            ('session-helper',5,'{{"seq":5,"kind":"turn_end","payload":{{"stopReason":"end_turn"}}}}');
+    "#));
+    let mut command = replay.command();
+    command.args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
+    let (_gateway, address) = serve(command);
+    assert_eq!(HttpObservation {
+        method: "GET".into(),
+        path: "/healthz".into(),
+        ..Default::default()
+    }.request(address).status, 200);
+    sql(&mut db, &format!(r#"
+        UPDATE sessions SET conversation_state='starting' WHERE id='session-asker';
+        INSERT INTO agent_tasks(id,role,from_session,from_node,to_session,state,created_at,updated_at,delivered)
+        SELECT '{task}',role,'session-asker','helper-node','session-helper','working',
+            unixepoch()*1000000000,unixepoch()*1000000000,1
+        FROM (SELECT 'in' AS role UNION ALL SELECT 'out');
+    "#));
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    loop {
+        let proof = db_value(&mut db, &format!(r#"
+            SELECT json_array(
+                (SELECT result FROM agent_tasks WHERE id='{task}' AND role='out' AND state='completed'),
+                (SELECT delivered FROM agent_tasks WHERE id='{task}' AND role='in'),
+                (SELECT count(*) FROM conversation_events WHERE session_id='session-asker'
+                 AND json_extract(body,'$.payload.from.task')='{task}')
+            )
+        "#));
+        if proof == json!(["first\n\nlast", 1, 1]) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "helper reply proof: {proof}");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}

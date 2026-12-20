@@ -287,6 +287,33 @@ impl Call<'_> {
         self.responder()(request, result);
     }
 
+    pub(super) fn background(
+        &self,
+        g: &Gateway,
+        request: Request,
+        work: impl FnOnce(&std::path::Path, &std::sync::Mutex<crate::state::obs::Event>) -> Result<Reply, Failure>
+            + Send
+            + 'static,
+    ) {
+        let Some(slot) = worker_conversation::DispatchSlot::take(&g.background, 32) else {
+            return self.finish(request, Err((503, "gateway busy")));
+        };
+        let home = g.archive.home.to_owned();
+        let event = Arc::clone(&g.logs.hook.current.borrow());
+        let respond = self.responder();
+        if std::thread::Builder::new()
+            .name("gateway.request".into())
+            .spawn(move || {
+                let _slot = slot;
+                let reply = work(&home, &event);
+                respond(request, reply);
+            })
+            .is_err()
+        {
+            g.logs.hook.fail_msg("start gateway request worker failed");
+        }
+    }
+
     pub(super) fn responder(&self) -> impl FnOnce(Request, Result<Reply, Failure>) + use<> {
         let etag = self.route.etag() && self.arg("stream") != Some("1");
         move |request, result| {
@@ -400,7 +427,7 @@ impl Gateway<'_> {
         &mut self,
         router: &Router,
         raw: tiny_http::Request,
-        listener: Option<(&mesh::Peer, SocketAddr)>,
+        listener: Option<(&mesh::Peer, SocketAddr, Result<mesh::Peer, Failure>)>,
     ) {
         let path = route_path(raw.url()).map(Cow::into_owned);
         let matched = path
@@ -412,12 +439,13 @@ impl Gateway<'_> {
         } else {
             matched.as_ref().map_or("", |(row, _)| row.pattern)
         };
+        let _step = diagnostics::Step::new(&self.logs.hook, pattern);
         let mut request = Request::start(raw, pattern, self.diagnostics.as_deref());
         let (Ok(path), Some((route, params))) = (&path, matched) else {
             return respond(request, error(400, "bad request"));
         };
-        let peer = if let Some((me, address)) = listener {
-            match mesh::admit(self, &request, route, path, me, address) {
+        let peer = if let Some((me, address, peer)) = listener {
+            match mesh::admit(self, &request, route, path, me, address, peer) {
                 Ok(_) if path == "/peer" => {
                     let reply = mesh::hello(self.db, me, request.method())
                         .unwrap_or_else(|(s, m)| error(s, m));

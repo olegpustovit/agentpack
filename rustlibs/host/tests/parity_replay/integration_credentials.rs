@@ -574,3 +574,54 @@ fn recorded_integration_credentials_peer_renewal() {
 fn recorded_integration_credentials_main_renewal() {
     renew(false);
 }
+
+#[test]
+fn slow_git_identity_lookup_leaves_the_gateway_responsive() {
+    let Some((test, _db)) = Gateway::new("slow-git-node") else {
+        return;
+    };
+    let started = test.bin.join("git-started");
+    let release = test.bin.join("git-release");
+    let git = test.bin.join("git");
+    fs::write(&git, r#"#!/bin/sh
+case "$*" in
+  *remote.origin.url*)
+    : > "$AP_TEST_GIT_STARTED"
+    i=0
+    while [ ! -f "$AP_TEST_GIT_RELEASE" ] && [ "$i" -lt 600 ]; do
+        /bin/sleep .01
+        i=$((i + 1))
+    done
+    ;;
+esac
+"#).unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    let (_server, address, secret) = test.serve(&[
+        ("AP_TEST_GIT_STARTED", started.to_str().unwrap()),
+        ("AP_TEST_GIT_RELEASE", release.to_str().unwrap()),
+    ]);
+    std::thread::scope(|scope| {
+        let env = scope.spawn(|| {
+            let agent = ureq::Agent::new_with_config(ureq::Agent::config_builder()
+                .proxy(None)
+                .timeout_global(Some(Duration::from_secs(8)))
+                .build());
+            let mut reply = agent.get(format!("http://{address}/api/sessions/sess-cred-1/agent-env?git=1"))
+                .header("Authorization", format!("Bearer {secret}"))
+                .call().unwrap();
+            assert_eq!(reply.status(), 200);
+            reply.body_mut().read_to_string().unwrap()
+        });
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while !started.is_file() {
+            assert!(Instant::now() < deadline, "Git lookup did not start");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let health = peer_http("GET", "/healthz", json!({}), "").request(address);
+        assert_eq!(health.status, 200);
+        assert!(!env.is_finished(), "the Git request should still be waiting");
+        fs::write(&release, []).unwrap();
+        let env = env.join().unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&env).unwrap(), json!({"env":{},"masked":[]}));
+    });
+}

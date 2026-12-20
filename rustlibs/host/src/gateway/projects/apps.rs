@@ -142,7 +142,6 @@ fn app_host(g: &mut Gateway, request: &Request, call: &Call) -> String {
     let Some(ip) = g
         .mesh
         .snapshot()
-        .ok()
         .and_then(|status| status.me.address())
     else {
         return String::new();

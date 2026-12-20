@@ -168,6 +168,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         credentials: credentials::Credentials::default(),
         mcp: mcp::oauth::Limits::default(),
         worker_slots: worker_conversation::DispatchSlots::default(),
+        background: Default::default(),
         sessions: sessions::Sessions::default(),
         events: hub,
         wakes: Default::default(),
@@ -252,7 +253,8 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
             Ok(request) => request,
             Err(_) if stopping() => break,
             Err(err) if err.kind() == std::io::ErrorKind::Other => {
-                if let Ok(event) = events.try_recv() {
+                if let Ok((name, event)) = events.try_recv() {
+                    let _step = name.map(|name| diagnostics::Step::new(&gateway.logs.hook, name));
                     event(&mut gateway, &routes::ROUTER);
                     continue;
                 }
@@ -285,6 +287,7 @@ struct Gateway<'a> {
     credentials: credentials::Credentials,
     mcp: mcp::oauth::Limits,
     worker_slots: worker_conversation::DispatchSlots,
+    background: Arc<std::sync::atomic::AtomicUsize>,
     sessions: sessions::Sessions,
     events: events::Hub,
     wakes: crew_threads::WakeSignal,

@@ -27,6 +27,7 @@ type Hits = HashMap<String, Node>;
 pub(super) struct Probe {
     started: Instant,
     sharing: Sharing,
+    status: Status,
     hits: Hits,
 }
 
@@ -278,7 +279,7 @@ fn discover(g: &mut Gateway, request: Request, call: &Call, topology: bool) {
                 && probe.started.elapsed() < Duration::from_secs(5)
         }) {
             let hits = probe.hits.clone();
-            let result = known(g.db, g.mesh.snapshot().ok(), hits, false).and_then(nodes_reply);
+            let result = known(g.db, Some(&probe.status), hits, false).and_then(nodes_reply);
             return call.finish(request, result);
         }
     }
@@ -287,6 +288,7 @@ fn discover(g: &mut Gateway, request: Request, call: &Call, topology: bool) {
         Err(e) => return call.finish(request, Err(e)),
     };
     let sender = g.mesh.sender.clone();
+    let route = call.route.pattern;
     std::thread::spawn(move || {
         let _slot = slot;
         let started = Instant::now();
@@ -295,7 +297,7 @@ fn discover(g: &mut Gateway, request: Request, call: &Call, topology: bool) {
             .as_ref()
             .map(|s| probe(s, &sharing))
             .unwrap_or_default();
-        sender.post(Box::new(move |g, _| {
+        sender.post_step(route, Box::new(move |g, _| {
             let result = if topology {
                 status
                     .map_err(|_| UNAVAILABLE)
@@ -306,20 +308,14 @@ fn discover(g: &mut Gateway, request: Request, call: &Call, topology: bool) {
                         return known(g.db, None, Hits::new(), false).and_then(nodes_reply);
                     }
                     pair(g.db, &sharing, &hits)?;
-                    if status.is_ok()
-                        && g.mesh
-                            .node_probe
-                            .as_ref()
-                            .is_none_or(|probe| probe.started < started)
-                    {
-                        g.mesh.node_probe = Some(Probe {
-                            started,
-                            sharing,
-                            hits: hits.clone(),
-                        });
+                    let reply = known(g.db, status.as_ref().ok(), hits.clone(), explicit && status.is_err())
+                        .and_then(nodes_reply);
+                    if let Ok(status) = status {
+                        if g.mesh.node_probe.as_ref().is_none_or(|probe| probe.started < started) {
+                            g.mesh.node_probe = Some(Probe { started, sharing, status, hits });
+                        }
                     }
-                    known(g.db, status.as_ref().ok(), hits, explicit && status.is_err())
-                        .and_then(nodes_reply)
+                    reply
                 })()
             };
             let response = result

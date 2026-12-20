@@ -216,7 +216,7 @@ impl Status {
     }
 }
 
-pub(super) fn snapshot() -> Result<Status, Failure> {
+pub(in crate::gateway) fn snapshot() -> Result<Status, Failure> {
     snapshot_reporting(|_| {})
 }
 

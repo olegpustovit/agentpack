@@ -20,8 +20,40 @@ struct Snapshot {
     origin: String,
     bytes: Vec<u8>,
 }
-#[derive(Default)]
-pub(super) struct Snapshots(HashMap<String, Snapshot>);
+type Responder = Box<dyn FnOnce(Request, Result<Reply, Failure>) + Send>;
+
+pub(super) struct Job {
+    request: Request,
+    respond: Responder,
+    query: Vec<(String, String)>,
+    peer: String,
+}
+
+pub(super) fn start(home: std::path::PathBuf) -> Result<mpsc::SyncSender<Job>, String> {
+    let (send, receive) = mpsc::sync_channel::<Job>(64);
+    // Own the connection and transfer state here. The watermark must be published monotonically,
+    // and a contended SQLite writer or disk flush must never stop the receiver.
+    std::thread::Builder::new()
+        .name("gateway.sync_log".into())
+        .spawn(move || {
+            let mut snapshots = HashMap::new();
+            let mut db = None;
+            while let Ok(Job { request, respond, query, peer }) = receive.recv() {
+                if db.is_none() {
+                    db = connection().ok();
+                }
+                let reply = db.as_mut().ok_or(UNAVAILABLE).and_then(|db| {
+                    if !mesh::enrolled(db, &peer)? {
+                        return Err((403, "replication requires enrollment on both machines"));
+                    }
+                    serve(db, &mut snapshots, &home, &peer, &query)
+                });
+                respond(request, reply);
+            }
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(send)
+}
 #[derive(Deserialize)]
 struct Page {
     schema: i64,
@@ -174,26 +206,44 @@ pub(in crate::gateway) fn restore(db: &mut Handle, home: &Path) -> Result<(), St
 fn reply(v: Value) -> Reply {
     json_response(v.to_string())
 }
-pub(super) fn serve(g: &mut Gateway, peer: &str, call: &Call) -> Result<Reply, Failure> {
-    let schema = call
-        .arg("schema")
+pub(super) fn dispatch(g: &mut Gateway, request: Request, call: &Call, peer: String) {
+    let Some(sender) = g.replication.log.as_ref() else {
+        return call.finish(request, Err(UNAVAILABLE));
+    };
+    let job = Job { request, respond: Box::new(call.responder()), query: call.query.clone(), peer };
+    if let Err(failure) = sender.try_send(job) {
+        let (job, status) = match failure {
+            mpsc::TrySendError::Full(job) => (job, (503, "sync log busy")),
+            mpsc::TrySendError::Disconnected(job) => (job, UNAVAILABLE),
+        };
+        g.logs.hook.fail_msg(status.1);
+        call.finish(job.request, Err(status));
+    }
+}
+
+fn serve(
+    db: &mut Handle,
+    transfers: &mut HashMap<String, Snapshot>,
+    home: &Path,
+    peer: &str,
+    query: &[(String, String)],
+) -> Result<Reply, Failure> {
+    let arg = |name| query.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str());
+    let schema = arg("schema")
         .and_then(|s| s.parse::<i64>().ok())
         .ok_or((400, "invalid schema version"))?;
     if schema != SCHEMA {
         return Ok(reply(json!({"schema":SCHEMA,"site_id":null,"next":0})).with_status_code(409));
     }
-    let db = &mut *g.db;
     let local = site(db).map_err(|_| UNAVAILABLE)?;
     let mut envelope = json!({"schema":SCHEMA,"site_id":local,"next":0});
-    let transfers = &mut g.replication.snapshots.0;
     transfers.retain(|_, s| s.expires > Instant::now());
-    if let Some(id) = call.arg("transfer") {
+    if let Some(id) = arg("transfer") {
         let item = transfers
             .get(peer)
             .filter(|s| s.transfer.id == id)
             .ok_or((404, "Not Found"))?;
-        let offset = call
-            .arg("offset")
+        let offset = arg("offset")
             .and_then(|s| s.parse::<usize>().ok())
             .filter(|v| *v < item.bytes.len())
             .ok_or((400, "Bad Request"))?;
@@ -202,8 +252,8 @@ pub(super) fn serve(g: &mut Gateway, peer: &str, call: &Call) -> Result<Reply, F
             json!({"schema":SCHEMA,"site_id":local,"origin":item.origin,"next":item.transfer.version,"transfer":item.transfer,"data":B64.encode(&item.bytes[offset..end]),"offset":end}),
         ));
     }
-    let Some(raw) = call.arg("origin") else {
-        if call.arg("after").is_some() || call.arg("max_bytes").is_some() {
+    let Some(raw) = arg("origin") else {
+        if arg("after").is_some() || arg("max_bytes").is_some() {
             return Err((400, "origin required"));
         }
         envelope["positions"] = json!(positions(db).map_err(|_| UNAVAILABLE)?);
@@ -214,13 +264,11 @@ pub(super) fn serve(g: &mut Gateway, peer: &str, call: &Call) -> Result<Reply, F
     if origin.len() != 16 {
         return Err(invalid);
     }
-    let after = call
-        .arg("after")
+    let after = arg("after")
         .and_then(|s| s.parse::<i64>().ok())
         .filter(|n| *n >= 0)
         .ok_or(invalid)?;
-    let budget = call
-        .arg("max_bytes")
+    let budget = arg("max_bytes")
         .map(str::parse::<usize>)
         .transpose()
         .map_err(|_| (400, "invalid sync page limit"))?
@@ -231,8 +279,11 @@ pub(super) fn serve(g: &mut Gateway, peer: &str, call: &Call) -> Result<Reply, F
     let source = B64.encode(&origin);
     let param = blob(&origin);
     envelope["origin"] = json!(source);
-    let result = atomic(db, |db| {
-        let rows = page(db, &param, after, budget)?;
+    let result = (|| {
+        execute(db, DB_EXEC, &[b"BEGIN"])?;
+        let rows = page(db, &param, after, budget);
+        execute(db, DB_EXEC, &[b"ROLLBACK"])?;
+        let rows = rows?;
         if rows.is_some()
             && after > 0
             && scalar(
@@ -241,10 +292,10 @@ pub(super) fn serve(g: &mut Gateway, peer: &str, call: &Call) -> Result<Reply, F
                 &[&text_param(peer), &param],
             )? < after
         {
-            execute(db, 46, &[b"", &text_param(peer), &param, &integer(after)])?;
+            atomic(db, |db| execute(db, 46, &[b"", &text_param(peer), &param, &integer(after)]))?;
         }
-        Ok(rows)
-    })
+        Ok::<_, String>(rows)
+    })()
     .map_err(|e| {
         if e.starts_with("sealed") {
             (403, "peer has no matching sealed history reader")
@@ -257,9 +308,9 @@ pub(super) fn serve(g: &mut Gateway, peer: &str, call: &Call) -> Result<Reply, F
         envelope["next"] = json!(after);
         return Ok(reply(envelope).with_status_code(409));
     };
-    if local == source && rows.next > watermark(g.archive.home).map_err(|_| UNAVAILABLE)? {
+    if local == source && rows.next > watermark(home).map_err(|_| UNAVAILABLE)? {
         lifecycle::publish_private(
-            &g.archive.home.join("state.log.served"),
+            &home.join("state.log.served"),
             rows.next.to_string().as_bytes(),
         )
         .map_err(|_| UNAVAILABLE)?;

@@ -2045,13 +2045,35 @@ pub(in crate::gateway) fn note_named_secrets(
 /// The session owner's agent approvals and masked chat grants for startup and commands.
 pub(in crate::gateway) fn serve_session_agent_env(
     g: &mut Gateway,
-    _request: &mut Request,
+    request: Request,
     call: &Call,
-) -> Result<Reply, Failure> {
-    let session_id = call.param("id")?;
+) {
+    let session_id = match call.param("id") {
+        Ok(id) => id,
+        Err(failure) => return call.finish(request, Err(failure)),
+    };
     let git_only = call.arg("git") == Some("1");
     let masks_only = call.arg("masks") == Some("1");
-    let info = gateway::saved_sessions::lookup(g.db, &session_id, false, "")?
+    let grants = if call.arg("masked") == Some("1") {
+        g.credentials.mcp.chat_secrets.get(&session_id).cloned()
+    } else {
+        None
+    };
+    call.background(g, request, move |home, _| {
+        let mut db = gateway::sessions::connection().map_err(|_| gateway::UNAVAILABLE)?;
+        session_agent_env(&mut db, home, &session_id, git_only, masks_only, grants.as_ref())
+    });
+}
+
+fn session_agent_env(
+    db: &mut Handle,
+    home: &Path,
+    session_id: &str,
+    git_only: bool,
+    masks_only: bool,
+    grants: Option<&BTreeSet<String>>,
+) -> Result<Reply, Failure> {
+    let info = gateway::saved_sessions::lookup(db, session_id, false, "")?
         .ok_or((404, "session not found"))?;
     let mut account = String::new();
     let mut incarnation = String::new();
@@ -2059,7 +2081,7 @@ pub(in crate::gateway) fn serve_session_agent_env(
         info.transport != "shell" && info.writable_by_account(&o.user, &o.incarnation, true)
     }) {
         bound_rows(
-            g.db,
+            db,
             DB_PREPARE,
             b"SELECT email, incarnation FROM users WHERE email=? AND disabled=0",
             &[&text_param(&owner.user)],
@@ -2072,25 +2094,20 @@ pub(in crate::gateway) fn serve_session_agent_env(
         )
         .map_err(|_| gateway::UNAVAILABLE)?;
     }
-    let named = if call.arg("masked") == Some("1")
-        && info.transport == "acp"
-        && info.writable_by_account(&account, &incarnation, true)
-    {
-        g.credentials.mcp.chat_secrets.get(&session_id)
-    } else {
-        None
-    };
+    let named = grants.filter(|_| {
+        info.transport == "acp" && info.writable_by_account(&account, &incarnation, true)
+    });
     let has_grants = named.is_some();
     let ids = serde_json::to_string(&named).map_err(|_| gateway::UNAVAILABLE)?;
     let mut env: BTreeMap<String, String> = BTreeMap::new();
     let mut credentials = Vec::new();
     let mut masked: BTreeSet<String> = BTreeSet::new();
-    let mut codec = g.credentials.codec().ok();
+    let mut codec = SecretsCodec::load_pinned().ok();
 
     if (!git_only || has_grants) && !account.is_empty() {
         let mut rows = Vec::new();
         bound_rows(
-            g.db,
+            db,
             DB_PREPARE,
             b"SELECT m.id, m.match, m.kind, m.label, m.account, m.client, m.state, m.created_node, m.created_at
               FROM mcp_credentials m
@@ -2122,7 +2139,7 @@ pub(in crate::gateway) fn serve_session_agent_env(
                 let cell: McpSealedCell =
                     serde_json::from_str(&row.state_raw).map_err(|_| gateway::UNAVAILABLE)?;
                 let mesh_key =
-                    load_mesh_secret_key(g.archive.home).map_err(|_| gateway::UNAVAILABLE)?;
+                    load_mesh_secret_key(home).map_err(|_| gateway::UNAVAILABLE)?;
                 let rec = mcp_seal_record(&row.account, &row.id, cell.envelope.seal_revision);
                 codec
                     .as_mut()
@@ -2137,7 +2154,7 @@ pub(in crate::gateway) fn serve_session_agent_env(
                     .ok_or(gateway::UNAVAILABLE)?
                     .env
             } else {
-                let (record, _) = open_mcp_record(g.archive.home, &mut codec, row)
+                let (record, _) = open_mcp_record(home, &mut codec, row)
                     .map_err(|_| gateway::UNAVAILABLE)?;
                 record
                     .state
@@ -2164,7 +2181,7 @@ pub(in crate::gateway) fn serve_session_agent_env(
 
     if !account.is_empty() {
         if let Ok((git_env, git_masked)) =
-            session_git_env(g.db, g.archive.home, &mut codec, &session_id, &account)
+            session_git_env(db, home, &mut codec, session_id, &account)
         {
             for m in git_masked {
                 masked.insert(m);

@@ -119,7 +119,12 @@ fn recorded_gateway_replication() {
         "/api/sync/log?schema={schema}&origin={}&after=0&max_bytes=2",
         origin.as_str().unwrap()
     );
+    // A read with no acknowledgement must finish even while another connection holds the writer.
+    sql(&mut db, "BEGIN IMMEDIATE");
+    let started = std::time::Instant::now();
     let envelope = peer_http("GET", &path, json!({}), "").request(primary);
+    eprintln!("sync page during writer lock: {:?}", started.elapsed());
+    sql(&mut db, "ROLLBACK");
     assert_eq!(envelope.status, 200);
     let envelope: Value = serde_json::from_slice(&envelope.body).unwrap();
     let transfer = &envelope["transfer"];

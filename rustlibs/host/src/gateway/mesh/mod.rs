@@ -1,5 +1,5 @@
 pub(crate) mod cli;
-mod local;
+pub(super) mod local;
 pub(super) mod machine;
 mod nodes;
 mod proxy;
@@ -54,7 +54,8 @@ use std::net::IpAddr;
 use std::sync::{atomic::AtomicUsize, mpsc, Weak};
 use std::time::{Duration, Instant};
 
-pub(super) type Event = Box<dyn FnOnce(&mut Gateway, &routes::Router) + Send>;
+type Work = Box<dyn FnOnce(&mut Gateway, &routes::Router) + Send>;
+pub(super) type Event = (Option<&'static str>, Work);
 #[derive(Clone)]
 pub(super) struct Sender {
     tx: mpsc::SyncSender<Event>,
@@ -72,7 +73,16 @@ impl Sender {
     pub(super) fn alive(&self) -> bool {
         self.server.strong_count() > 0
     }
-    pub(super) fn post(&self, event: Event) {
+    #[track_caller]
+    pub(super) fn post(&self, work: Work) {
+        self.post_step(std::panic::Location::caller().file(), work);
+    }
+
+    fn post_step(&self, name: &'static str, work: Work) {
+        self.enqueue((Some(name), work));
+    }
+
+    fn enqueue(&self, event: Event) {
         if self.tx.send(event).is_ok() {
             if let Some(server) = self.server.upgrade() {
                 server.unblock()
@@ -81,13 +91,14 @@ impl Sender {
     }
 }
 
+type Snapshot = Arc<std::sync::Mutex<Option<(Instant, Arc<Status>)>>>;
+
 pub(super) struct Mesh {
     pub(super) sender: Sender,
     pub public: Public,
     active: Arc<AtomicUsize>,
-    status: Option<(Instant, Status)>,
+    status: Snapshot,
     node_probe: Option<nodes::Probe>,
-    identities: HashMap<IpAddr, (Instant, Peer)>,
 }
 impl Mesh {
     pub fn new(
@@ -103,12 +114,14 @@ impl Mesh {
             server: Arc::downgrade(server),
             logs: Arc::downgrade(&logs.hook.logs),
         };
+        let status: Snapshot = Arc::default();
         if managed {
             let listener = sender.clone();
+            let snapshot = status.clone();
             std::thread::Builder::new()
                 .name("gateway.tailnet_sharing".into())
                 .spawn(move || {
-                    if listen(&listener).is_err() {
+                    if listen(&listener, &snapshot).is_err() {
                         listener.failure("gateway.tailnet_sharing", "open gateway state")
                     }
                 })
@@ -119,35 +132,16 @@ impl Mesh {
                 sender,
                 public,
                 active: Arc::default(),
-                status: None,
+                status,
                 node_probe: None,
-                identities: HashMap::new(),
             },
             rx,
         ))
     }
-    pub(super) fn snapshot(&mut self) -> Result<&Status, Failure> {
-        if self
-            .status
-            .as_ref()
-            .is_none_or(|(time, _)| time.elapsed() >= Duration::from_secs(5))
-        {
-            self.status = Some((Instant::now(), local::snapshot()?));
-        }
-        Ok(&self.status.as_ref().unwrap().1)
-    }
-    fn whois(&mut self, ip: IpAddr) -> Result<Peer, Failure> {
-        if let Some((time, peer)) = self.identities.get(&ip) {
-            if time.elapsed() < Duration::from_secs(5) {
-                return Ok(peer.clone());
-            }
-        }
-        let peer = local::whois(ip)?;
-        if self.identities.len() >= 256 {
-            self.identities.clear()
-        }
-        self.identities.insert(ip, (Instant::now(), peer.clone()));
-        Ok(peer)
+    pub(super) fn snapshot(&self) -> Option<Arc<Status>> {
+        let snapshot = self.status.lock().unwrap();
+        let (at, status) = snapshot.as_ref()?;
+        (at.elapsed() < Duration::from_secs(8)).then(|| status.clone())
     }
     fn slot(&self) -> Result<worker_conversation::DispatchSlot, Failure> {
         worker_conversation::DispatchSlot::take(&self.active, 64).ok_or((503, "gateway busy"))
@@ -174,12 +168,14 @@ fn endpoint(address: SocketAddr) -> SocketAddr {
     address
 }
 
-fn listen(sender: &Sender) -> Result<(), String> {
+fn listen(sender: &Sender, snapshot: &Snapshot) -> Result<(), String> {
     let library = libraries::load_pinned("db")?;
     let mut db = crate::state::bootstrap::open(&lifecycle::home()?, &library)?;
     let mut listener: Option<(SocketAddr, Server)> = None;
     let mut last_error = None;
     let mut discovery = Instant::now();
+    let identities = Arc::new(std::sync::Mutex::new(HashMap::new()));
+    let lookups = Arc::new(AtomicUsize::new(0));
     while sender.server.strong_count() > 0 {
         let next = Instant::now() + Duration::from_secs(5);
         let mut local_error = None;
@@ -188,7 +184,7 @@ fn listen(sender: &Sender) -> Result<(), String> {
             if !sharing.enabled {
                 return Ok(None);
             }
-            let status = local::snapshot_reporting(|error| local_error = Some(error.to_string()))?;
+            let status = Arc::new(local::snapshot_reporting(|error| local_error = Some(error.to_string()))?);
             bind(&mut db, &status.me.id)?;
             let address = endpoint(
                 status
@@ -205,16 +201,20 @@ fn listen(sender: &Sender) -> Result<(), String> {
                 ));
             }
             let me = status.me.clone();
+            *snapshot.lock().unwrap() = Some((Instant::now(), status.clone()));
             if discovery <= Instant::now() {
                 discovery = Instant::now() + Duration::from_secs(30);
                 let sender = sender.clone();
                 std::thread::spawn(move || {
                     let hits = nodes::probe(&status, &sharing);
-                    sender.post(Box::new(move |g, _| {
-                        if let Err(e) = nodes::pair(g.db, &sharing, &hits) {
-                            g.mesh.sender.failure("mesh.auto_enroll", e.1)
+                    if !hits.is_empty() {
+                        let result = sessions::connection()
+                            .map_err(|_| UNAVAILABLE)
+                            .and_then(|mut db| nodes::pair(&mut db, &sharing, &hits));
+                        if let Err((_, message)) = result {
+                            sender.failure("mesh.auto_enroll", message);
                         }
-                    }));
+                    }
                 });
             }
             Ok(Some(me))
@@ -229,6 +229,7 @@ fn listen(sender: &Sender) -> Result<(), String> {
         }
         last_error = error;
         let Ok(Some(me)) = result else {
+            *snapshot.lock().unwrap() = None;
             listener = None;
             std::thread::sleep(next.saturating_duration_since(Instant::now()));
             continue;
@@ -238,10 +239,7 @@ fn listen(sender: &Sender) -> Result<(), String> {
         while Instant::now() < next {
             match server.recv_timeout(next.saturating_duration_since(Instant::now())) {
                 Ok(Some(request)) => {
-                    let me = me.clone();
-                    sender.post(Box::new(move |g, router| {
-                        g.dispatch(router, request, Some((&me, address)))
-                    }));
+                    dispatch_peer(sender, request, me.clone(), address, &identities, &lookups);
                 }
                 Ok(None) => break,
                 Err(_) => {
@@ -252,6 +250,56 @@ fn listen(sender: &Sender) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+type Identities = Arc<std::sync::Mutex<HashMap<IpAddr, (Instant, Peer)>>>;
+
+fn dispatch_peer(
+    sender: &Sender,
+    request: tiny_http::Request,
+    me: Peer,
+    address: SocketAddr,
+    identities: &Identities,
+    lookups: &Arc<AtomicUsize>,
+) {
+    let ip = request.remote_addr().map(SocketAddr::ip);
+    let cached = ip.and_then(|ip| {
+        let cache = identities.lock().unwrap();
+        let (at, peer) = cache.get(&ip)?;
+        (at.elapsed() < Duration::from_secs(5)).then(|| peer.clone())
+    });
+    let sender = sender.clone();
+    let dispatch = move |peer| {
+        sender.enqueue((None, Box::new(move |g, router| {
+            g.dispatch(router, request, Some((&me, address, peer)))
+        })));
+    };
+    if let Some(peer) = cached {
+        return dispatch(Ok(peer));
+    }
+    let Some(ip) = ip else {
+        return dispatch(Err((403, "peer identity required")));
+    };
+    let Some(slot) = worker_conversation::DispatchSlot::take(lookups, 16) else {
+        return dispatch(Err((503, "gateway busy")));
+    };
+    let identities = identities.clone();
+    std::thread::spawn(move || {
+        let _slot = slot;
+        let peer = local::whois(ip);
+        if let Ok(peer) = &peer {
+            let mut cache = identities.lock().unwrap();
+            // Evict old entries outside the receiver, even during peer discovery bursts.
+            if cache.len() >= 256 {
+                cache.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(5));
+                if cache.len() >= 256 {
+                    cache.clear();
+                }
+            }
+            cache.insert(ip, (Instant::now(), peer.clone()));
+        }
+        dispatch(peer);
+    });
 }
 
 pub(super) fn bind_initial(db: &mut Handle) -> Result<(), String> {
@@ -317,6 +365,7 @@ pub(super) fn admit(
     path: &str,
     me: &Peer,
     address: SocketAddr,
+    peer: Result<Peer, Failure>,
 ) -> Result<Identity, Failure> {
     let invalid = (403, "invalid peer request");
     let header = |name| {
@@ -335,15 +384,11 @@ pub(super) fn admit(
     if path != "/peer" && !proxy::allowed(route, request.method(), path) {
         return Err((404, "404 page not found"));
     }
-    let ip = request
-        .remote_addr()
-        .ok_or((403, "peer identity required"))?
-        .ip();
     let config = Sharing::read(g.db)?;
     if !config.enabled {
         return Err((403, "sharing disabled"));
     }
-    let peer = g.mesh.whois(ip)?;
+    let peer = peer?;
     if !me.allows(&peer, &config) {
         return Err((403, "peer is not allowed"));
     }

@@ -84,11 +84,14 @@ impl PackageRecord {
 
 pub(in crate::gateway) fn library_packages(
     g: &mut Gateway,
-    _: &mut Request,
-    _: &Call,
-) -> Result<Reply, Failure> {
-    bootstrap::run(g.db, g.archive.home)?;
-    super::super::json(list(g.db)?)
+    request: Request,
+    call: &Call,
+) {
+    call.background(g, request, |home, _| {
+        let mut db = sessions::connection().map_err(|_| UNAVAILABLE)?;
+        bootstrap::run(&mut db, home)?;
+        super::super::json(list(&mut db)?)
+    });
 }
 
 pub(super) fn list(db: &mut Handle) -> Result<Vec<PackageRecord>, Failure> {

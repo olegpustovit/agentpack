@@ -845,51 +845,69 @@ pub(crate) fn resolve_git_identity_for_path(
     account: &str,
     path: &str,
 ) -> Result<ResolvedGitIdentity, Failure> {
-    let node = super::node_id(db)?;
-    let clean_path = git_identity_folder(path);
-    let origin = Command::new("git")
-        .args([
-            "-C",
-            &clean_path,
-            "config",
-            "--local",
-            "--get",
-            "remote.origin.url",
-        ])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-        .unwrap_or_default();
-    let remote = git_remote_key(&origin);
-    let bindings = load_bindings(db, account)?;
-    if let Some(b) = binding_for(&bindings, &clean_path, &node, &remote) {
-        return Ok(ResolvedGitIdentity {
-            identity: b.identity_id.clone(),
-            via: if b.identity_id.is_empty() {
-                "machine".into()
-            } else {
-                b.scope.clone()
-            },
-            target: b.target.clone(),
+    GitSelection::read(db, account)?.resolve(path)
+}
+
+struct GitSelection {
+    node: String,
+    bindings: Vec<GitIdentityBinding>,
+    default: Result<String, Failure>,
+}
+
+impl GitSelection {
+    fn read(db: &mut Handle, account: &str) -> Result<Self, Failure> {
+        Ok(Self {
+            node: super::node_id(db)?,
+            bindings: load_bindings(db, account)?,
+            default: load_default_id(db, account),
+        })
+    }
+
+    fn resolve(self, path: &str) -> Result<ResolvedGitIdentity, Failure> {
+        let clean_path = git_identity_folder(path);
+        let origin = Command::new("git")
+            .args([
+                "-C",
+                &clean_path,
+                "config",
+                "--local",
+                "--get",
+                "remote.origin.url",
+            ])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+            .unwrap_or_default();
+        let remote = git_remote_key(&origin);
+        if let Some(b) = binding_for(&self.bindings, &clean_path, &self.node, &remote) {
+            return Ok(ResolvedGitIdentity {
+                identity: b.identity_id.clone(),
+                via: if b.identity_id.is_empty() {
+                    "machine".into()
+                } else {
+                    b.scope.clone()
+                },
+                target: b.target.clone(),
+                remote,
+                ..Default::default()
+            });
+        }
+        let default_id = self.default?;
+        if !default_id.is_empty() {
+            return Ok(ResolvedGitIdentity {
+                identity: default_id,
+                via: "default".into(),
+                remote,
+                ..Default::default()
+            });
+        }
+        Ok(ResolvedGitIdentity {
+            via: "machine".into(),
             remote,
             ..Default::default()
-        });
+        })
     }
-    let default_id = load_default_id(db, account)?;
-    if !default_id.is_empty() {
-        return Ok(ResolvedGitIdentity {
-            identity: default_id,
-            via: "default".into(),
-            remote,
-            ..Default::default()
-        });
-    }
-    Ok(ResolvedGitIdentity {
-        via: "machine".into(),
-        remote,
-        ..Default::default()
-    })
 }
 
 /// Build Git identity environment variables for a session owned by account.
@@ -1356,60 +1374,64 @@ pub(in crate::gateway) fn serve_replace_git_identity_key(
 
 pub(in crate::gateway) fn serve_git_identity_resolve(
     g: &mut Gateway,
-    _request: &mut Request,
+    request: Request,
     call: &Call,
-) -> Result<Reply, Failure> {
-    let account = require_git_owner(g.db, call)?;
-    let path = call.arg("path").unwrap_or_default();
-    if path.is_empty() || !Path::new(path).is_absolute() {
-        return Err((400, "absolute path required"));
+) {
+    let account = match require_git_owner(g.db, call) {
+        Ok(account) => account,
+        Err(failure) => return call.finish(request, Err(failure)),
+    };
+    let path = call.arg("path").unwrap_or_default().to_owned();
+    if !Path::new(&path).is_absolute() {
+        return call.finish(request, Err((400, "absolute path required")));
     }
-    let resolved = resolve_git_identity_for_path(g.db, &account, path)?;
-    Ok(gateway::json_response(format!(
-        "{}\n",
-        serde_json::to_string(&resolved).map_err(|_| gateway::UNAVAILABLE)?
-    )))
+    resolve_off_handler(g, request, call, &account, path);
 }
 
 pub(in crate::gateway) fn serve_session_git_identity(
     g: &mut Gateway,
-    _request: &mut Request,
+    request: Request,
     call: &Call,
-) -> Result<Reply, Failure> {
-    let account = require_git_owner(g.db, call)?;
-    let session_id = call.param("id")?;
-    let mut dir = String::new();
-    let mut override_id = String::new();
-    let mut found = false;
-    bound_rows(
+) {
+    let params = require_git_owner(g.db, call).and_then(|account| Ok((account, call.param("id")?)));
+    let (account, session_id) = match params {
+        Ok(params) => params,
+        Err(failure) => return call.finish(request, Err(failure)),
+    };
+    let mut session = None;
+    if bound_rows(
         g.db,
         DB_PREPARE,
         b"SELECT directory, coalesce(git_identity,'') FROM sessions WHERE id=?",
         &[&text_param(&session_id)],
         2,
         |row| {
-            dir = db_string(row)?;
-            override_id = db_string(row)?;
-            found = true;
+            session = Some((db_string(row)?, db_string(row)?));
             Ok(())
         },
-    )
-    .map_err(|_| gateway::UNAVAILABLE)?;
-    if !found {
-        return Ok(gateway::json_response(format!(
-            "{}\n",
-            json!({"via": "machine"})
-        )));
+    ).is_err() {
+        return call.finish(request, Err(gateway::UNAVAILABLE));
     }
-    let resolved = if !override_id.is_empty() {
-        ResolvedGitIdentity {
-            identity: override_id,
+    match session {
+        None => call.finish(request, Ok(gateway::json_response("{\"via\":\"machine\"}\n".into()))),
+        Some((dir, identity)) if identity.is_empty() => resolve_off_handler(g, request, call, &account, dir),
+        Some((_, identity)) => call.finish(request, identity_reply(ResolvedGitIdentity {
+            identity,
             via: "session".into(),
             ..Default::default()
-        }
-    } else {
-        resolve_git_identity_for_path(g.db, &account, &dir)?
+        })),
+    }
+}
+
+fn resolve_off_handler(g: &mut Gateway, request: Request, call: &Call, account: &str, path: String) {
+    let selection = match GitSelection::read(g.db, account) {
+        Ok(selection) => selection,
+        Err(failure) => return call.finish(request, Err(failure)),
     };
+    call.background(g, request, move |_, _| identity_reply(selection.resolve(&path)?));
+}
+
+fn identity_reply(resolved: ResolvedGitIdentity) -> Result<Reply, Failure> {
     Ok(gateway::json_response(format!(
         "{}\n",
         serde_json::to_string(&resolved).map_err(|_| gateway::UNAVAILABLE)?
