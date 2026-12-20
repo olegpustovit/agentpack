@@ -18,6 +18,27 @@ const GUI_UNAVAILABLE: &str = "launchd GUI session unavailable; log in to macOS 
 const PROBE: Duration = Duration::from_secs(3);
 const HEALTH: Duration = Duration::from_secs(1);
 
+// launchd supplies a system-only PATH even when the executable lives in ~/.local/bin.
+// The same search path is inherited by session workers and their adapters.
+pub(crate) fn inherit_harness_path() {
+    let Some(home) = env::home_dir() else { return };
+    let inherited = env::var_os("PATH").unwrap_or_default();
+    let mut paths: Vec<_> = env::split_paths(&inherited).collect();
+    let user_paths = [".local/bin", ".bun/bin", ".cargo/bin", ".npm-global/bin", ".nix-profile/bin"];
+    let system_paths = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+    for path in user_paths.into_iter().map(|directory| home.join(directory))
+        .chain(system_paths.into_iter().map(PathBuf::from))
+    {
+        if !paths.contains(&path) && env::join_paths([&path]).is_ok() {
+            paths.push(path);
+        }
+    }
+    if let Ok(path) = env::join_paths(paths) {
+        // Called only by main before the gateway starts any threads.
+        unsafe { env::set_var("PATH", path) };
+    }
+}
+
 pub(crate) fn install() -> Result<(), String> {
     let origin = register(&lifecycle::home()?, true)?.ok_or(GUI_UNAVAILABLE)?;
     entrypoint::print_claim(&origin)

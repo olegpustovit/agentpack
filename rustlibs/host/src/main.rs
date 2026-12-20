@@ -12,10 +12,17 @@ diagnostics: ap <dylib-directory> | verify-upgrade <home> | serve-ui [loopback-a
 
 #[cfg(any(unix, windows))]
 fn main() -> ExitCode {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    #[cfg(target_os = "macos")]
+    if matches!(args.as_slice(), [command, action, ..]
+        if (command == "service" && action == "run") || (command == "gateway" && action == "serve"))
+    {
+        gateway::service::inherit_harness_path();
+    }
     // ureq and reqwest use the same Rustls provider in every entry point.
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
-    cli::run(&std::env::args_os().skip(1).collect::<Vec<_>>())
+    cli::run(&args)
 }
 
 #[cfg(any(unix, windows))]

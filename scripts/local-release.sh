@@ -63,10 +63,6 @@ fi
 check_cutover "$@"
 install_host() {
     out=$1 host=$2
-    set -- "$out"/agentpack_*_linux_amd64.tar.gz
-    [ "$#" -eq 1 ] && [ -f "$1" ] || { echo 'Expected one complete Rust archive set.' >&2; return 1; }
-    version=${1##*/agentpack_}
-    version=${version%_linux_amd64.tar.gz}
     platform=$(ssh "$host" uname -sm 2>/dev/null) || {
         [ "$?" -ne 255 ] || return 1
         platform=Windows
@@ -79,12 +75,17 @@ install_host() {
         Windows|MINGW*|MSYS*|CYGWIN*) target=windows_amd64 ;;
         *) echo "$host: no archive for $platform" >&2; return 1 ;;
     esac
+    extension=tar.gz
+    [ "$target" != windows_amd64 ] || extension=zip
+    set -- "$out"/agentpack_*_"$target"."$extension"
+    [ "$#" -eq 1 ] && [ -f "$1" ] || { echo "$host: expected one $target archive" >&2; return 1; }
+    archive=$1
     stage=$(mktemp -d "${TMPDIR:-/tmp}/ap-local-release.XXXXXXXX") || return
     remote=.${stage##*/}
     rmdir "$stage"
     if [ "$target" = windows_amd64 ]; then
         ssh "$host" "mkdir $remote" || return
-        scp -q "$out/agentpack_${version}_$target.zip" "$out/checksums.txt" \
+        scp -q "$archive" "$out/checksums.txt" \
             "$out/agentpack-installer.ps1" "$host:$remote/" || return
         script=$(cat <<'EOF'
 $ErrorActionPreference = 'Stop'
@@ -100,7 +101,7 @@ EOF
         ssh "$host" "powershell -NoProfile -NonInteractive -EncodedCommand $command"
     else
         ssh "$host" "umask 077; mkdir $remote" || return
-        scp -q "$out/agentpack_${version}_$target.tar.gz" "$out/checksums.txt" \
+        scp -q "$archive" "$out/checksums.txt" \
             "$out/agentpack-installer.sh" "$host:$remote/" || return
         ssh "$host" /bin/sh -s "$remote" <<'EOF'
 set -eu
@@ -112,10 +113,30 @@ EOF
 }
 
 result=0
+pids=""
+hosts=""
+wait_for_batch() {
+    set -- $hosts
+    for pid in $pids; do
+        if ! wait "$pid"; then
+            echo "$1: installation failed" >&2
+            result=1
+        fi
+        shift
+    done
+    pids=""
+    hosts=""
+}
+pending=0
 for host in "$@"; do
-    if ! install_host "$out" "$host"; then
-        echo "$host: installation failed" >&2
-        result=1
+    install_host "$out" "$host" &
+    pids="$pids $!"
+    hosts="$hosts $host"
+    pending=$((pending + 1))
+    if [ "$pending" -eq 4 ]; then
+        wait_for_batch
+        pending=0
     fi
 done
+wait_for_batch
 exit "$result"

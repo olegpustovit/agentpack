@@ -25,6 +25,8 @@ const MESSAGE_LIMIT: u64 = 12 << 20;
 const RESULT_LIMIT: usize = 1 << 20;
 // MCP requests in flight; each holds a thread, not the receiver.
 const MAX_ACTIVE: usize = 32;
+// Watchers are usually idle and must not occupy the slots used by tool calls.
+const MAX_SUBSCRIPTIONS: usize = 128;
 const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const SUPPORTED: &str = "2026-07-28,2025-11-25,2025-06-18,2025-03-26,2024-11-05";
 const APP_TOOLS: [&str; 6] = [
@@ -116,21 +118,33 @@ fn start(
     respond: fn(Request, Reply),
 ) {
     let Some(slot) = worker_conversation::DispatchSlot::take(&g.mcp.active, MAX_ACTIVE) else {
-        return respond(request, text(503, "too many MCP requests"));
+        g.logs.hook.fail_msg("MCP request concurrency limit reached");
+        return respond(request, add(text(503, "too many MCP requests"), "Retry-After", "1"));
     };
     // The request's own obs event: obs.From(ctx) of the Go handler.
     let link = Link {
         sender: g.mesh.sender.clone(),
         event: g.logs.hook.current.borrow().clone(),
     };
+    let subscriptions = Arc::clone(&g.mcp.subscriptions);
     let spawned = std::thread::Builder::new()
         .name("mcp".into())
         .spawn(move || {
-            let _slot = slot;
             match transport(&link, &mut request, &actor, flavour) {
                 transport::Exchange::Buffered(reply) => respond(request, reply),
-                transport::Exchange::Listen { id, tools } => {
-                    transport::listen(&link, request, id, tools, !actor.chat.is_empty());
+                transport::Exchange::Listen { id, tools: false } => {
+                    transport::listen(&link, request, id, false, !actor.chat.is_empty());
+                }
+                transport::Exchange::Listen { id, tools: true } => {
+                    let subscription = worker_conversation::DispatchSlot::take(
+                        &subscriptions, MAX_SUBSCRIPTIONS,
+                    );
+                    drop(slot);
+                    if let Some(_subscription) = subscription {
+                        transport::listen(&link, request, id, true, !actor.chat.is_empty());
+                    } else {
+                        respond(request, add(text(503, "too many MCP subscriptions"), "Retry-After", "5"));
+                    }
                 }
             }
         });
