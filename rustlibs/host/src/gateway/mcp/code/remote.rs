@@ -233,8 +233,8 @@ fn hooks(
             .join(format!("launch-sync-{mode}.{target_component}.state"))
             .exists()
     {
-        // shortcut: refuse when another harness owns the published generation until recorded hooks can be leased.
-        return Err("could not lease staged hooks for this harness".into());
+        // Another harness owns the published generation: run the command without staged hooks rather than refuse it.
+        return Ok((None, lease));
     }
     let path = stage.join(if target == "opencode" {
         "agentpack-hooks/assets"

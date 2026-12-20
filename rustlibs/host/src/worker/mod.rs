@@ -195,12 +195,13 @@ pub(crate) fn run(command: &OsStr, args: &[std::ffi::OsString]) -> ExitCode {
     };
     match start(launch, &mut announced) {
         Ok(code) => ExitCode::from(code as u8),
-        Err(_) => {
+        Err(e) => {
             failure("session-worker", 1, "");
             if !announced {
-                let _ = writeln!(std::io::stdout().lock(), "error \"worker startup failed\"");
+                let reason = serde_json::Value::String(format!("worker startup failed: {e}"));
+                let _ = writeln!(std::io::stdout().lock(), "error {reason}");
             }
-            let _ = writeln!(std::io::stderr().lock(), "session worker failed");
+            let _ = writeln!(std::io::stderr().lock(), "session worker failed: {e}");
             ExitCode::FAILURE
         }
     }

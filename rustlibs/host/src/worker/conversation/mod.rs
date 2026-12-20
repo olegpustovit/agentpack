@@ -108,12 +108,16 @@ pub(super) fn run(
     }
     if resume {
         let mut allowed = false;
+        let mut seen = String::from("no matching session row");
         bound_rows(db,DB_PREPARE,b"SELECT started_by FROM sessions WHERE id=? AND transport='acp' AND archived_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1) AND directory=? AND (CASE harness WHEN 'agent' THEN 'cursor' ELSE harness END)=?",&[&text_param(&endpoint.id),&text_param(field(&launch.session,"directory")),&text_param(field(&launch.session,"harness"))],1,|r|{
             let stored:Value=serde_json::from_str(&state::db_string(r)?).map_err(|_|"invalid session owner")?;
-            allowed=same_actor(&stored,&launch.session["started_by"]);Ok(())
+            let actor=&launch.session["started_by"];
+            allowed=same_actor(&stored,actor);
+            seen=format!("stored {}/{} launch {}/{} same user {} same incarnation {}",field(&stored,"kind"),stored["account"],field(actor,"kind"),actor["account"],stored["user"]==actor["user"],stored["incarnation"]==actor["incarnation"]);
+            Ok(())
         })?;
         if !allowed {
-            return Err("invalid session owner".into());
+            return Err(format!("invalid session owner ({seen})").into());
         }
     }
     let result = (|| -> Result<()> {

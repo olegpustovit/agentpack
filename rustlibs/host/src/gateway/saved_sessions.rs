@@ -159,6 +159,12 @@ fn decorate(
     local: &str,
     row: &mut SessionRow,
 ) {
+    // publicSession: hide a peer's verified identity from browsers only; launches need it.
+    if let Some(actor) = &mut row.started_by {
+        if actor.kind == "peer" {
+            actor.stable_node_id.clear();
+        }
+    }
     row.resume_pending = sessions.resume_pending(&row.id);
     let (reachable, sync) = replication.contact(&row.node_id, local);
     row.reachable = reachable;
@@ -291,11 +297,6 @@ pub(super) fn query_rows(
             if value.ended_at.is_some() {
                 value.state.running = false;
                 value.state.restarting = false;
-            }
-            if let Some(actor) = &mut value.started_by {
-                if actor.kind == "peer" {
-                    actor.stable_node_id.clear();
-                }
             }
             emit(value, stamp);
             Ok(())

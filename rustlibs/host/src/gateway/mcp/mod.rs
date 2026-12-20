@@ -24,7 +24,8 @@ const MESSAGE_LIMIT: u64 = 12 << 20;
 // Every tool result stays inside codemode's 1 MB limit.
 const RESULT_LIMIT: usize = 1 << 20;
 // MCP requests in flight; each holds a thread, not the receiver.
-const MAX_ACTIVE: usize = 32;
+// Go had no cap; this only bounds runaway thread growth, never normal multi-session use.
+const MAX_ACTIVE: usize = 256;
 // Watchers are usually idle and must not occupy the slots used by tool calls.
 const MAX_SUBSCRIPTIONS: usize = 128;
 const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -133,6 +134,8 @@ fn start(
             match transport(&link, &mut request, &actor, flavour) {
                 transport::Exchange::Buffered(reply) => respond(request, reply),
                 transport::Exchange::Listen { id, tools: false } => {
+                    // A stream lives as long as its client; only calls count against MAX_ACTIVE.
+                    drop(slot);
                     transport::listen(&link, request, id, false, !actor.chat.is_empty());
                 }
                 transport::Exchange::Listen { id, tools: true } => {
