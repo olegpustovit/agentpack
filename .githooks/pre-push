@@ -29,13 +29,19 @@ git_local_env=$(git rev-parse --local-env-vars) || exit 1
 unset $git_local_env
 
 # Gate the commit being pushed, not the working tree: uncommitted edits (a helper's work in
-# progress) must neither fail nor pass a push. The shared target dir keeps dependencies warm.
+# progress) must neither fail nor pass a push. The checkout keeps one fixed path between pushes,
+# because Cargo's incremental cache is keyed by path; with the shared target dir only changed
+# code recompiles.
 root=$(pwd)
-tree=$(mktemp -d "${TMPDIR:-/tmp}/ap-pre-push.XXXXXX")
-git worktree add --detach -q "$tree/src" "$pushed" || exit 1
-trap 'git -C "$root" worktree remove --force "$tree/src"; rm -rf "$tree"' EXIT
+tree="$(git rev-parse --path-format=absolute --git-common-dir)/ap-pre-push"
+if [ -d "$tree/.git" ] || [ -f "$tree/.git" ]; then
+    git -C "$tree" checkout -q --detach --force "$pushed" && git -C "$tree" clean -fdq || exit 1
+else
+    git worktree prune
+    git worktree add --detach -q "$tree" "$pushed" || exit 1
+fi
 echo "pre-push: make ci-full at $(git rev-parse --short "$pushed")"
-if ! CARGO_TARGET_DIR="$root/rustlibs/target" make -C "$tree/src" ci-full; then
+if ! CARGO_TARGET_DIR="$root/rustlibs/target" make -C "$tree" ci-full; then
     echo "pre-push: Rust CI gate failed for the pushed commit — fix the errors above." >&2
     exit 1
 fi
