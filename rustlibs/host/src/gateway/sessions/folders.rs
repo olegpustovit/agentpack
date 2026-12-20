@@ -120,7 +120,6 @@ pub(in crate::gateway) fn read_off_handler(
     let home = g.archive.home.to_owned();
     let logs = g.logs.hook.logs();
     let trace = g.logs.hook.current.borrow().lock().unwrap().trace_id.clone();
-    let operation = call.route.pattern;
     let (send, receive) = std::sync::mpsc::sync_channel(1);
     let spawned = std::thread::Builder::new()
         .name("folders".into())
@@ -130,7 +129,7 @@ pub(in crate::gateway) fn read_off_handler(
                 &logs.node,
                 "gateway",
                 "background",
-                operation,
+                "gateway.folders",
                 "",
             );
             event.trace_id = trace;
