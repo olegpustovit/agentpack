@@ -79,7 +79,7 @@ fn create_folder(request: &mut Request, call: &Call) -> Result<Reply, Failure> {
 }
 
 const READ_TIMEOUT: Duration = Duration::from_secs(2);
-const SCAN_TIMEOUT: Duration = Duration::from_secs(30);
+pub(in crate::gateway) const SCAN_TIMEOUT: Duration = Duration::from_secs(30);
 const CHECKOUT_TIMEOUT: Duration = Duration::from_secs(4);
 const DISCOVERY_TTL: Duration = Duration::from_secs(600);
 const MAX_ENTRIES: usize = 1000;
@@ -102,7 +102,7 @@ struct Entry {
 
 // readFolders: the read runs off the handler, bounded by a timeout and a few slots, because the
 // OS cannot cancel a directory read on a slow mount.
-fn read_off_handler(
+pub(in crate::gateway) fn read_off_handler(
     g: &mut Gateway,
     request: Request,
     call: &Call,
@@ -119,6 +119,8 @@ fn read_off_handler(
     };
     let home = g.archive.home.to_owned();
     let logs = g.logs.hook.logs();
+    let trace = g.logs.hook.current.borrow().lock().unwrap().trace_id.clone();
+    let operation = call.route.pattern;
     let (send, receive) = std::sync::mpsc::sync_channel(1);
     let spawned = std::thread::Builder::new()
         .name("folders".into())
@@ -128,9 +130,10 @@ fn read_off_handler(
                 &logs.node,
                 "gateway",
                 "background",
-                "gateway.folders",
+                operation,
                 "",
             );
+            event.trace_id = trace;
             let result = connection()
                 .map_err(|_| UNAVAILABLE)
                 .and_then(|mut db| read(&mut db, &home, &mut event));
@@ -309,7 +312,7 @@ fn marker(dir: &Path, name: &str) -> bool {
 }
 
 // The node's latest launch per folder, harness and mode (network.RecentIn), as project-row inputs.
-fn recent_launches(
+pub(in crate::gateway) fn recent_launches(
     db: &mut Handle,
     node: &str,
     directory: Option<&str>,
@@ -372,14 +375,11 @@ pub(in crate::gateway) fn found(g: &mut Gateway, request: Request, call: &Call) 
             };
             drop(found);
             let recent = recent_launches(db, &node, None)?;
-            let used =
-                projects::rows::rows_for(db, home, &node, &recent, &forgotten, None, false, event)?;
+            let used_dirs: BTreeSet<_> = recent.iter().map(|folder| folder.directory()).collect();
+            let used_keys = projects::rows::recent_project_keys(&recent, &node);
             let taken = |row: &Value| {
-                used.iter().any(|u| {
-                    u["directory"] == row["directory"]
-                        || (!u["key"].as_str().unwrap_or_default().is_empty()
-                            && u["key"] == row["key"])
-                })
+                used_dirs.contains(Path::new(row["directory"].as_str().unwrap_or_default()))
+                    || used_keys.contains(row["key"].as_str().unwrap_or_default())
             };
             let mut rows: Vec<Value> = rows.into_iter().filter(|row| !taken(row)).collect();
             rows.sort_by(|a, b| {

@@ -1,10 +1,17 @@
-use super::{checkout, packages, protected::background_read_blocked, *};
+use super::{
+    checkout::{self, listing_cached, ListingCache},
+    packages,
+    protected::background_read_blocked,
+    *,
+};
 use chrono::DateTime;
 use serde::Deserialize;
 use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
+    sync::{atomic::AtomicUsize, LazyLock, Mutex},
+    time::SystemTime,
 };
 
 // A launch folder a row is built from: a recent launch, or a browsed or discovered folder.
@@ -55,6 +62,23 @@ impl Recent {
             Some(_) => (false, false, "Folder changed since its last local launch"),
             None => (false, false, "Folder is missing or inaccessible"),
         }
+    }
+
+    fn project(&self, explicit: bool, node: &str) -> (Option<PathBuf>, String, bool, bool) {
+        let (deferred, available, _) = self.identity(explicit);
+        let (common, key) = if available && !deferred {
+            let (common, key) = checkout::listing_identity(
+                &self.directory,
+                node,
+                (!explicit).then_some(self.folder_id.as_str()),
+            );
+            (common, key.unwrap_or_default())
+        } else if self.project_key.is_empty() {
+            (None, self.project_origin.clone())
+        } else {
+            (None, self.project_key.clone())
+        };
+        (common, key, deferred, available)
     }
 }
 
@@ -109,8 +133,28 @@ fn child_of<'a, T>(path: &Path, roots: &'a BTreeMap<PathBuf, T>) -> Option<&'a P
         .find_map(|dir| roots.get_key_value(dir).map(|(key, _)| key))
 }
 
-fn worktrees(group: &mut Group, directory: &Path, node: &str) {
-    let Some(entries) = checkout::git(directory, &["worktree", "list", "--porcelain", "-z"]) else {
+fn worktrees(
+    group: &mut Group,
+    directory: &Path,
+    node: &str,
+    common: &Path,
+    cache_id: Option<&str>,
+) {
+    type WorktreeCacheKey = (PathBuf, String, Option<SystemTime>);
+    static WORKTREES: ListingCache<WorktreeCacheKey, Option<String>> = Mutex::new(BTreeMap::new());
+    let read = || checkout::git(directory, &["worktree", "list", "--porcelain", "-z"]);
+    let entries = match cache_id {
+        Some(id) => {
+            let modified = common
+                .join("worktrees")
+                .symlink_metadata()
+                .and_then(|m| m.modified())
+                .ok();
+            listing_cached(&WORKTREES, (directory.into(), id.into(), modified), read)
+        }
+        None => read(),
+    };
+    let Some(entries) = entries else {
         return;
     };
     let mut entries = checkout::worktrees(&entries).peekable();
@@ -137,10 +181,9 @@ fn worktrees(group: &mut Group, directory: &Path, node: &str) {
     }
 }
 
-fn checkout_status(directory: &Path) -> Option<(String, String, usize, usize)> {
-    if background_read_blocked(directory) {
-        return None;
-    }
+type Status = (String, String, usize, usize);
+
+fn checkout_status(directory: &Path) -> Option<Status> {
     let head = checkout::git(directory, &["rev-parse", "--verify", "HEAD"])?;
     let branch = checkout::git(directory, &["symbolic-ref", "--quiet", "--short", "HEAD"])
         .unwrap_or_default();
@@ -170,8 +213,6 @@ fn checkout_status(directory: &Path) -> Option<(String, String, usize, usize)> {
 }
 
 pub(in crate::gateway) fn projects(g: &mut Gateway, request: Request, call: &Call) {
-    use std::sync::{atomic::AtomicUsize, LazyLock};
-
     static READERS: LazyLock<Arc<AtomicUsize>> = LazyLock::new(Default::default);
     let selected = call
         .arg("directory")
@@ -180,53 +221,15 @@ pub(in crate::gateway) fn projects(g: &mut Gateway, request: Request, call: &Cal
     if selected.as_ref().is_some_and(|p| !p.is_absolute()) {
         return call.finish(request, Err((400, "folder path must be absolute")));
     }
-    let Some(slot) = worker_conversation::DispatchSlot::take(&READERS, 4) else {
-        record_failure(g, "Too many active project reads");
-        return call.finish(request, Err((503, "Too many active project reads")));
-    };
-    let home = g.archive.home.to_owned();
-    let logs = g.logs.hook.logs();
-    let trace = g
-        .logs
-        .hook
-        .current
-        .borrow()
-        .lock()
-        .unwrap()
-        .trace_id
-        .clone();
-    if std::thread::Builder::new()
-        .name("project-reads".into())
-        .spawn(move || {
-            let _slot = slot;
-            let mut event = crate::state::obs::Event::new(
-                &logs.node,
-                "gateway",
-                "background",
-                "project-reads",
-                "",
-            );
-            event.trace_id = trace;
-            let result = libraries::load_pinned("db")
-                .and_then(|lib| crate::state::bootstrap::open(&home, &lib))
-                .map_err(|_| UNAVAILABLE)
-                .and_then(|mut db| project_rows(&mut db, &home, selected, &mut event));
-            let reply = match result {
-                Ok(reply) => http::conditional(&request, reply),
-                Err((status, error_message)) => {
-                    event.fail(error_message);
-                    error(status, error_message)
-                }
-            };
-            if event.level == "error" {
-                logs.record(event);
-            }
-            http::respond(request, reply);
-        })
-        .is_err()
-    {
-        record_failure(g, "Cannot start project read");
-    }
+    sessions::folders::read_off_handler(
+        g,
+        request,
+        call,
+        sessions::folders::SCAN_TIMEOUT,
+        &READERS,
+        4,
+        move |db, home, event| project_rows(db, home, selected, event),
+    );
 }
 
 fn project_rows(
@@ -234,25 +237,24 @@ fn project_rows(
     home: &Path,
     selected: Option<PathBuf>,
     event: &mut crate::state::obs::Event,
-) -> Result<Reply, Failure> {
+) -> Result<Value, Failure> {
     let node = mesh::node_id(db)?;
-    let mut recent = Vec::new();
-    let sql = b"SELECT json_object('directory',directory,'harness',harness,'mode',mode,'last_used',last_used,'folder_id',folder_id,'project_key',project_key,'project_origin',project_origin,'worktree_of',worktree_of) FROM (SELECT *,row_number() OVER (PARTITION BY directory,harness,mode ORDER BY last_used DESC,id DESC) AS rank FROM sessions WHERE node_id=? AND hidden=0 AND transport<>'shell' AND directory<>'' AND coalesce(json_extract(nullif(crew_link,''),'$.turn_chat'),0)=0) WHERE rank=1 ORDER BY last_used DESC,id DESC LIMIT 100";
-    bound_rows(db, DB_PREPARE, sql, &[&text_param(&node)], 1, |row| {
-        recent.push(
-            serde_json::from_str::<Recent>(&db_string(row)?)
-                .map_err(|_| "invalid recent folder")?,
-        );
-        Ok(())
-    })
-    .map_err(|_| UNAVAILABLE)?;
+    let recent = sessions::folders::recent_launches(db, &node, None)?;
     let forgotten = forgotten(db, &node)?;
     let mut result = rows_for(db, home, &node, &recent, &forgotten, selected, true, event)?;
     result.sort_by(|a, b| {
         (a["name"].as_str(), a["directory"].as_str())
             .cmp(&(b["name"].as_str(), b["directory"].as_str()))
     });
-    super::json(result)
+    Ok(Value::Array(result))
+}
+
+pub(in crate::gateway) fn recent_project_keys(recent: &[Recent], node: &str) -> BTreeSet<String> {
+    recent
+        .iter()
+        .map(|folder| folder.project(false, node).1)
+        .filter(|key| !key.is_empty())
+        .collect()
 }
 
 pub(in crate::gateway) fn forgotten(
@@ -285,13 +287,8 @@ pub(in crate::gateway) fn rows_for(
     let mut selected_group = None;
     for (index, folder) in recent.iter().enumerate() {
         let explicit = selected.as_ref() == Some(&folder.directory);
-        let (deferred, available, _) = folder.identity(explicit);
+        let (common, key, deferred, available) = folder.project(explicit, &node);
         // Like Go, a plain folder keeps the path it was opened by unless forgetting needs it resolved.
-        let common = if available && !deferred {
-            checkout::common_dir(&folder.directory)
-        } else {
-            None
-        };
         let real = if common.is_some() || available && !deferred && !forgotten.is_empty() {
             checkout::canonical(&folder.directory).unwrap_or_else(|_| folder.directory.clone())
         } else {
@@ -300,13 +297,6 @@ pub(in crate::gateway) fn rows_for(
         if !explicit && forgotten.contains(&real) {
             continue;
         }
-        let key = if available && !deferred {
-            checkout::key(&real, &node).unwrap_or_default()
-        } else if folder.project_key.is_empty() {
-            folder.project_origin.clone()
-        } else {
-            folder.project_key.clone()
-        };
         if !explicit && !deferred && (key.is_empty() || !available && !key.starts_with("dir:")) {
             continue;
         }
@@ -336,8 +326,14 @@ pub(in crate::gateway) fn rows_for(
             });
         }
         if let Some(common) = common {
-            if group.repos.insert(common) {
-                worktrees(group, &real, &node);
+            if group.repos.insert(common.clone()) {
+                worktrees(
+                    group,
+                    &real,
+                    &node,
+                    &common,
+                    (!explicit).then_some(folder.folder_id.as_str()),
+                );
             }
         }
         let root = child_of(&real, &group.checkouts).cloned().unwrap_or(real);
@@ -464,7 +460,19 @@ pub(in crate::gateway) fn rows_for(
             if checkout.branch.is_empty() && checkout.directory != directory {
                 continue;
             }
-            if let Some((head, branch, dirty, untracked)) = checkout_status(&checkout.directory) {
+            if background_read_blocked(&checkout.directory) {
+                continue;
+            }
+            static STATUS: ListingCache<(PathBuf, String), Option<Status>> =
+                Mutex::new(BTreeMap::new());
+            let read = || checkout_status(&checkout.directory);
+            let status = if selected.is_none() {
+                folder_identity(&checkout.directory)
+                    .and_then(|id| listing_cached(&STATUS, (checkout.directory.clone(), id), read))
+            } else {
+                read()
+            };
+            if let Some((head, branch, dirty, untracked)) = status {
                 if checkout.directory == directory {
                     let mut view = json!({"head":head,"dirty":dirty});
                     if !branch.is_empty() {
@@ -484,7 +492,7 @@ pub(in crate::gateway) fn rows_for(
                 Ok(state) => pack = state,
                 Err((_, message)) => event.fail(message),
             }
-            match packages::contents(home, &directory, &node) {
+            match packages::contents(home, &directory, &node, selected.is_none()) {
                 Ok(value) => contents = value,
                 Err((_, message)) => {
                     load_error = message;

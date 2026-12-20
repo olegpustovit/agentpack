@@ -123,7 +123,7 @@ static ROUTES: &[Route] = &[
     route!("GET /api/topology", Stream(mesh::topology)),
     route!("GET /api/settings", Serve(mesh::settings)),
     route!("DELETE /api/projects/checkouts", Serve(projects::remove_checkouts), policy: Owner, peer: Write, timeout: Long),
-    route!("GET /api/projects", Stream(projects::projects), peer: Read),
+    route!("GET /api/projects", Stream(projects::projects), peer: Read, timeout: Timeout::Probe),
     route!("POST /api/projects/pack", Serve(projects::move_pack), policy: Owner, peer: Write, timeout: Long),
     route!("GET /api/projects/files", Stream(projects::tracked_files), peer: Read),
     route!("GET /api/projects/artifacts", Serve(projects::artifacts::list), peer: Write, timeout: Timeout::Slow),

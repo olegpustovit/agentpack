@@ -288,6 +288,10 @@ pub(in crate::gateway) fn forward(g: &mut Gateway, mut request: Request, call: &
     let logs = g.logs.hook.logs();
     let stream = call.route.stream_socket;
     let read = request.method() == &Method::Get;
+    let project_listing = matches!(
+        call.route.pattern,
+        "GET /api/projects" | "GET /api/folders/found"
+    );
     let node = app_list.then(|| id.to_owned());
     let seconds = match call.route.timeout {
         Timeout::Probe => 60,
@@ -364,6 +368,12 @@ pub(in crate::gateway) fn forward(g: &mut Gateway, mut request: Request, call: &
             }
             Ok(v) => v,
             Err(_) if crew => return http::respond(request, thread_offline()),
+            Err(ureq::Error::Timeout(ureq::Timeout::RecvResponse)) if project_listing => {
+                return http::respond(
+                    request,
+                    error(504, "The machine took too long to list projects. Try again in a moment."),
+                );
+            }
             Err(e) => {
                 let (status, message) = proxy_failure(&e, read);
                 return http::respond(request, error(status, message));

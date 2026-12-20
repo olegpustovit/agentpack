@@ -4,11 +4,12 @@ use super::{
 };
 use crate::state;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs, io,
     path::PathBuf,
     process::Command,
     sync::{LazyLock, Mutex},
+    time::{Duration, Instant},
 };
 
 pub(super) fn git(directory: &Path, args: &[&str]) -> Option<String> {
@@ -296,7 +297,10 @@ pub(in crate::gateway) fn refresh_origins(g: &mut Gateway, stop: Arc<std::sync::
                 }
             }
             match crate::gateway::sessions::connection().map_err(|_| UNAVAILABLE).and_then(|mut db| rekey_cached_origins(&mut db, &home)) {
-                Ok(changed) if changed || updated => sessions::folders::invalidate_discovery(),
+                Ok(changed) if changed || updated => {
+                    LISTING_IDENTITIES.lock().unwrap().clear();
+                    sessions::folders::invalidate_discovery();
+                }
                 Ok(_) => {},
                 Err((_, reason)) => fail(reason),
             }
@@ -325,7 +329,11 @@ pub(in crate::gateway) fn key(directory: &Path, node: &str) -> Option<String> {
 }
 
 pub(in crate::gateway) fn local_key(directory: &Path, node: &str) -> Option<String> {
-    if let Some(common) = common_dir(directory) {
+    local_or_standalone_key(directory, node, common_dir(directory).as_deref())
+}
+
+fn local_or_standalone_key(directory: &Path, node: &str, common: Option<&Path>) -> Option<String> {
+    if let Some(common) = common {
         return Some(format!("local:{node}:{}", common.display()));
     }
     if directory
@@ -339,6 +347,49 @@ pub(in crate::gateway) fn local_key(directory: &Path, node: &str) -> Option<Stri
         ));
     }
     None
+}
+
+// Only listing reads use the short-lived cache. Mutations and explicit folder reads probe Git.
+pub(super) type ListingCache<K, V> = Mutex<BTreeMap<K, (Instant, V)>>;
+
+pub(super) fn listing_cached<K: Ord, V: Clone>(
+    cache: &ListingCache<K, V>,
+    key: K,
+    read: impl FnOnce() -> V,
+) -> V {
+    const TTL: Duration = Duration::from_secs(30);
+    if let Some((at, value)) = cache.lock().unwrap().get(&key) {
+        if at.elapsed() < TTL {
+            return value.clone();
+        }
+    }
+    let value = read();
+    let mut cache = cache.lock().unwrap();
+    cache.retain(|_, (at, _)| at.elapsed() < TTL);
+    cache.insert(key, (Instant::now(), value.clone()));
+    value
+}
+
+type ListingIdentity = (Option<PathBuf>, Option<String>);
+static LISTING_IDENTITIES: ListingCache<(PathBuf, String, String), ListingIdentity> =
+    Mutex::new(BTreeMap::new());
+
+pub(super) fn listing_identity(
+    directory: &Path,
+    node: &str,
+    folder_id: Option<&str>,
+) -> ListingIdentity {
+    let read = || {
+        let common = common_dir(directory);
+        let real = common.as_ref().and_then(|_| canonical(directory).ok());
+        let real = real.as_deref().unwrap_or(directory);
+        let key = origin(real).or_else(|| local_or_standalone_key(real, node, common.as_deref()));
+        (common, key)
+    };
+    match folder_id {
+        Some(id) => listing_cached(&LISTING_IDENTITIES, (directory.into(), id.into(), node.into()), read),
+        None => read(),
+    }
 }
 
 pub(in crate::gateway) fn state_dir(home: &Path, directory: &Path) -> std::path::PathBuf {

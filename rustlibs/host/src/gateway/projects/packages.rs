@@ -73,6 +73,14 @@ fn pack_exists(root: &Path) -> bool {
 }
 
 pub(super) fn definition(home: &Path, directory: &Path, node: &str) -> Result<PathBuf, Failure> {
+    definition_using(home, directory, |root| checkout::key(root, node))
+}
+
+fn definition_using(
+    home: &Path,
+    directory: &Path,
+    read_key: impl FnOnce(&Path) -> Option<String>,
+) -> Result<PathBuf, Failure> {
     let (checkout_root, repo) = checkout::definition(directory);
     if let (Some(_), Some(repo)) = (checkout_root, repo) {
         return Ok(repo.to_owned());
@@ -104,7 +112,7 @@ pub(super) fn definition(home: &Path, directory: &Path, node: &str) -> Result<Pa
             };
         }
     }
-    if let Some(key) = checkout_root.and_then(|checkout| checkout::key(checkout, node)) {
+    if let Some(key) = checkout_root.and_then(read_key) {
         if !key.starts_with("local:") && !key.starts_with("dir:") {
             let root = checkout::folded_root(home, &key);
             if root
@@ -203,20 +211,15 @@ pub(super) fn read_packages(
     directory: &Path,
     node: &str,
 ) -> Result<Vec<Package>, Failure> {
-    let (_, lock, _) = project_files(home, directory, node)?;
+    let (lock, _) = project_files(&definition(home, directory, node)?)?;
     Ok(lock.packages.into_iter().map(Package::from).collect())
 }
 
-fn project_files(
-    home: &Path,
-    directory: &Path,
-    node: &str,
-) -> Result<(PathBuf, lock::Lock, Value), Failure> {
-    let definition = definition(home, directory, node)?;
+fn project_files(definition: &Path) -> Result<(lock::Lock, Value), Failure> {
     let lock = read_optional(&definition.join("pack.lock"))?;
     let source = read_optional(&definition.join("agentpack.toml"))?;
     if lock.is_none() && source.is_none() {
-        return Ok((definition, lock::Lock::default(), Value::Null));
+        return Ok((lock::Lock::default(), Value::Null));
     }
     let mut pm = libraries::load_pinned("pm")
         .and_then(|lib| lib.allocate())
@@ -234,14 +237,32 @@ fn project_files(
     };
     let project = source
         .as_deref()
-        .map(|data| manifest(&mut pm, &definition, data))
+        .map(|data| manifest(&mut pm, definition, data))
         .transpose()?
         .unwrap_or(Value::Null);
-    Ok((definition, lock, project))
+    Ok((lock, project))
 }
 
-pub(super) fn contents(home: &Path, directory: &Path, node: &str) -> Result<Contents, Failure> {
-    let (definition, lock, project) = project_files(home, directory, node)?;
+pub(super) fn contents(
+    home: &Path,
+    directory: &Path,
+    node: &str,
+    use_cached_git: bool,
+) -> Result<Contents, Failure> {
+    let definition = definition_using(home, directory, |root| {
+        if use_cached_git {
+            let id = folder_identity(root);
+            let key = checkout::listing_identity(root, node, id.as_deref()).1?;
+            // A folded pack can bind this checkout, so verify its key before that write.
+            if pack_exists(&checkout::folded_root(home, &key)) {
+                return checkout::key(root, node);
+            }
+            Some(key)
+        } else {
+            checkout::key(root, node)
+        }
+    })?;
+    let (lock, project) = project_files(&definition)?;
     let entries = mcp::entries(home, directory, &lock, &project);
     let bindings = checkout::state_dir(home, &definition);
     let urls = mcp_bindings::read::<String>(&bindings.join("mcp-logins.json"))

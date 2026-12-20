@@ -19,6 +19,83 @@ struct Lifecycle {
     http: BTreeMap<String, Vec<HttpObservation>>,
 }
 
+#[test]
+fn warm_project_listing_reuses_git_reads() {
+    const RECENTS: usize = 3;
+    let mut replay = Replay::new();
+    let Some((library, _)) = replay.pin("db") else {
+        return;
+    };
+    let mut db = gateway_state(&replay, &library, "project-node");
+    sql(
+        &mut db,
+        r#"INSERT INTO node_settings(node_id,key,value) VALUES ('project-node','sharing','{"enabled":false}')"#,
+    );
+    let root = replay.root().canonicalize().unwrap();
+    let bin = root.join("bin");
+    let log = root.join("git.log");
+    fs::create_dir(&bin).unwrap();
+    let git = bin.join("git");
+    fs::write(
+        &git,
+        r#"#!/bin/sh
+printf '%s\n' "$3" >> "$GIT_READ_LOG"
+case "$3 $4" in
+  'rev-parse --path-format=absolute') printf '%s/.git\n' "$PWD" ;;
+  'rev-parse --verify') printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n' ;;
+  'symbolic-ref --quiet') printf 'trunk\n' ;;
+  'remote get-url') printf 'https://github.com/example/%s.git\n' "${PWD##*/}" ;;
+  'worktree list') printf 'worktree %s\0branch refs/heads/trunk\0\0' "$PWD" ;;
+  'status --porcelain=v1') printf '?? fixture\0' ;;
+  *) exit 1 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o700)).unwrap();
+    let user = root.join("user");
+    for i in 0..=RECENTS {
+        let dir = user.join(format!("projects/repo-{i}"));
+        fs::create_dir_all(dir.join(".git")).unwrap();
+    }
+    let mut command = replay.command();
+    command
+        .args(["gateway", "serve", "--listen", "127.0.0.1:0"])
+        .env("HOME", &user)
+        .env("PATH", &bin)
+        .env("GIT_READ_LOG", &log)
+        .env("TS_SOCKET", root.join("offline.sock"));
+    let (_gateway, address) = serve(command);
+    for i in 0..RECENTS {
+        let dir = user.join(format!("projects/repo-{i}"));
+        let folder_id = format!("{:x}", fs::metadata(&dir).unwrap().ino());
+        sql(&mut db, &format!("INSERT INTO sessions(id,node_id,directory,harness,transport,folder_id) VALUES('session-{i}','project-node','{}','codex','acp','{folder_id}')", dir.display()));
+    }
+    let get = |path: &str| {
+        let start = std::time::Instant::now();
+        let reply = HttpObservation {
+            method: "GET".into(),
+            path: path.into(),
+            request: BTreeMap::from([("Cookie".into(), "agentpack_session=owner".into())]),
+            ..Default::default()
+        }
+        .request_with_timeout(address, Duration::from_secs(3));
+        eprintln!("{path}: {:?}", start.elapsed());
+        assert_eq!(reply.status, 200);
+        serde_json::from_slice::<Value>(&reply.body).unwrap()
+    };
+    let projects = get("/api/projects");
+    assert_eq!(projects.as_array().unwrap().len(), RECENTS);
+    assert_eq!(projects[0]["checkouts"][0]["dirty"], 1);
+    let found = get("/api/folders/found");
+    assert_eq!(found.as_array().unwrap().len(), 1);
+    assert_eq!(found[0]["name"], format!("repo-{RECENTS}"));
+    let cold_reads = fs::read(&log).unwrap().len();
+    assert_eq!(get("/api/projects"), projects);
+    assert_eq!(get("/api/folders/found"), found);
+    assert_eq!(fs::read(&log).unwrap().len(), cold_reads);
+}
+
 fn replay_lifecycle(group: &str) {
     let name = "TestRustSessionLifecycleGoParity";
     let mut replay = Replay::new();
