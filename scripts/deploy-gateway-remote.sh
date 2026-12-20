@@ -50,6 +50,7 @@ After=network-online.target
 Type=simple
 WorkingDirectory=%h/.local/share/agentpack-gateway
 Environment="AGENTPACK_HOME=%h/.local/share/agentpack-gateway"
+Environment="PATH=%h/.local/bin:%h/.bun/bin:%h/.cargo/bin:%h/.npm-global/bin:%h/.nix-profile/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 Environment=AGENTPACK_PUBLIC_URL=https://agentpack.microapps.space
 ExecStart=%h/.local/lib/agentpack/current/ap gateway serve --listen 127.0.0.1:7420
 Restart=on-failure
