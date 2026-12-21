@@ -130,6 +130,10 @@ pub struct SessionRow {
     pub transport: Box<str>,
     pub conversation_state: Box<str>,
     pub running: bool,
+    pub interactive: Option<bool>,
+    pub restarting: bool,
+    pub tools: bool,
+    pub can_fork: bool,
     pub reachable: bool,
     pub parent_id: Box<str>,
     pub ended_at: Option<Box<str>>,
@@ -146,7 +150,18 @@ pub struct AgentCapabilities {
     pub steering: bool,
     #[serde(rename = "promptCapabilities")]
     pub prompt: Option<PromptCapabilities>,
+    #[serde(rename = "sessionCapabilities")]
+    pub(crate) session: Option<SessionCapabilities>,
 }
+
+#[derive(Clone, Default, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub(crate) struct SessionCapabilities {
+    pub(crate) fork: Option<ForkCapability>,
+}
+
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+pub(crate) struct ForkCapability {}
 
 #[derive(Clone, Default, serde::Deserialize, serde::Serialize)]
 #[serde(default)]
@@ -180,6 +195,10 @@ impl Default for SessionRow {
             transport: "".into(),
             conversation_state: "".into(),
             running: false,
+            interactive: None,
+            restarting: false,
+            tools: false,
+            can_fork: false,
             reachable: true,
             parent_id: "".into(),
             ended_at: None,

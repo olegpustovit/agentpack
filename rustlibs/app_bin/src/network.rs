@@ -32,6 +32,7 @@ impl ChatKey {
     }
 }
 
+use app_core::readers::session_actions::{ActionResult, SessionCommand};
 use app_core::readers::session_git::{AppLink, GitAction, GitResult, GitStatus};
 use app_ui::shell::session_tools::Target as Checkout;
 
@@ -53,6 +54,7 @@ pub(super) enum Command {
     Checkout(Checkout, bool),
     GitChange(Checkout, GitAction),
     Visibility(app_ui::shell::visibility::Change),
+    SessionAction(SessionCommand),
     Terminal(u64, crate::terminal_live::Request, Wake),
     CrewPost {
         tag: u64,
@@ -85,6 +87,7 @@ pub(super) enum Message {
     GitChanged(Checkout, GitAction, Result<GitResult, Error>),
     CheckoutDirty,
     Visibility(app_ui::shell::visibility::Change, Result<(), Error>),
+    SessionChanged(SessionCommand, Result<ActionResult, Error>),
     Terminal(u64, Result<crate::terminal_live::Reply, Error>),
     CrewOpened(u64, Box<str>),
     CrewPosted(u64, Option<Id>, Result<(), Error>),
@@ -160,6 +163,7 @@ impl NetWorker {
                     notifications: Notifications::default(),
                     notice_at: None,
                     system_page: None,
+                    moving: None,
                 };
                 network.bootstrap(&publish);
                 let mut revision = 0;
@@ -198,7 +202,7 @@ impl NetWorker {
                         );
                     }
                     network.process(&publish);
-                    let due = [network.snapshot_at, network.notice_at]
+                    let due = [network.snapshot_at, network.notice_at, network.moving.as_ref().map(|moving| moving.next)]
                         .into_iter()
                         .flatten()
                         .min();
@@ -261,6 +265,14 @@ impl Drop for NetWorker {
     }
 }
 
+struct Moving {
+    command: SessionCommand,
+    to: Box<str>,
+    since: Option<u64>,
+    next: Instant,
+    until: Instant,
+}
+
 struct Network {
     client: Client,
     events: Option<EventsWorker>,
@@ -275,6 +287,7 @@ struct Network {
     notifications: Notifications,
     notice_at: Option<Instant>,
     system_page: Option<SystemPage>,
+    moving: Option<Moving>,
 }
 
 impl Network {
@@ -351,6 +364,15 @@ impl Network {
 
     fn command(&mut self, command: Command, publish: &dyn Fn(Message)) {
         match command {
+            Command::SessionAction(command) => {
+                let result = self.client.session_action(&command);
+                if let Ok(ActionResult::Moving { to, since }) = result {
+                    let now = Instant::now();
+                    self.moving = Some(Moving { command, to, since, next: now, until: now + Duration::from_secs(30 * 60) });
+                } else {
+                    self.finish_session_action(command, result, publish);
+                }
+            }
             Command::Visibility(change) => {
                 let mut result = self.client.set_session_closed(&change.node, &change.session, change.closed);
                 if matches!(&result, Err(error) if error.kind == ErrorKind::Unreachable) {
@@ -547,6 +569,34 @@ impl Network {
         }
     }
 
+    fn finish_session_action(&mut self, command: SessionCommand, result: Result<ActionResult, Error>, publish: &dyn Fn(Message)) {
+        let changed = result.is_ok();
+        publish(Message::SessionChanged(command, result));
+        if changed { publish(Message::Refresh(Update::Sessions(self.client.sessions()))); }
+    }
+
+    fn check_move(&mut self, now: Instant, publish: &dyn Fn(Message)) {
+        let Some(moving) = self.moving.as_mut().filter(|moving| moving.next <= now) else { return; };
+        moving.next = now + Duration::from_secs(3);
+        let result = match self.client.sessions() {
+            Ok(rows) => rows.into_iter().find(|row| row.id == moving.command.id && row.node_id == moving.to)
+                .map(|row| Ok(ActionResult::Updated(Some(row)))),
+            Err(error) if error.kind == ErrorKind::SignedOut => Some(Err(error)),
+            Err(_) => None,
+        };
+        let result = result.or_else(|| {
+            if moving.since.is_some_and(|since| self.client.session_move_failed(&moving.command.node, &moving.command.id, since).unwrap_or(false)) {
+                Some(Err(ErrorKind::Status(502).into()))
+            } else if now >= moving.until {
+                Some(Err(ErrorKind::Unreachable.into()))
+            } else { None }
+        });
+        if let Some(result) = result {
+            let command = self.moving.take().expect("checked move").command;
+            self.finish_session_action(command, result, publish);
+        }
+    }
+
     fn signed_out(&mut self) {
         self.events = None;
         self.account = Box::default();
@@ -557,6 +607,7 @@ impl Network {
         self.notice_at = None;
         self.notifications = Notifications::default();
         self.system_page = None;
+        self.moving = None;
     }
 
     fn process(&mut self, publish: &dyn Fn(Message)) {
@@ -609,6 +660,7 @@ impl Network {
             }
         }
         let now = Instant::now();
+        self.check_move(now, publish);
         if self.snapshot_at.is_some_and(|due| due <= now) {
             self.snapshot_at = None;
             if let Some(sessions) = &self.sessions {
@@ -700,6 +752,46 @@ mod tests {
         ] {
             answer(incoming(server, path).0, "200 OK", body);
         }
+    }
+
+    #[test]
+    fn lifecycle_contract_routes_body_and_reuses_restart_operation() {
+        use app_core::readers::session_actions::SessionChange;
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let row = SessionRow { node_id: "peer".into(), id: "chat".into(), ..SessionRow::default() };
+        let mut restart = SessionCommand::new(&row, SessionChange::Restart);
+        restart.prepare().unwrap();
+        let operation = restart.operation.clone();
+        let server = thread::spawn(move || {
+            for status in ["503 Fixture retry", "200 OK"] {
+                let (wire, key, body) = incoming(&server, "/api/sessions/chat/restart?node=peer");
+                assert_eq!(key.as_deref(), Some(operation.as_ref()));
+                assert_eq!(body, format!(r#"{{"operation_id":"{operation}"}}"#));
+                answer(wire, status, "{}");
+            }
+            let (wire, _, body) = incoming(&server, "/api/sessions/chat?node=peer");
+            assert_eq!(body, r#"{"name":"New chat"}"#);
+            answer(wire, "200 OK", r#"{"id":"chat","node_id":"peer","name":"New chat"}"#);
+            let (wire, _, body) = incoming(&server, "/api/sessions/chat/fork?node=peer");
+            let fork = body.strip_prefix(r#"{"id":""#).and_then(|value| value.strip_suffix(r#""}"#)).unwrap();
+            assert!(fork.starts_with("session-") && fork.len() == 40);
+            answer(wire, "200 OK", &format!(r#"{{"id":"{fork}","node_id":"peer"}}"#));
+        });
+        let mut client = Client::new(gateway, TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        let error = match client.session_action(&restart) { Err(error) => error, _ => panic!("expected restart failure") };
+        assert_eq!(error.trace.as_deref(), Some(TRACE));
+        restart.retry(&error);
+        assert!(matches!(client.session_action(&restart), Ok(ActionResult::Updated(None))));
+        let mut rename = SessionCommand::new(&row, SessionChange::Rename("New chat".into()));
+        rename.prepare().unwrap();
+        assert!(matches!(client.session_action(&rename), Ok(ActionResult::Updated(Some(row))) if row.name.as_ref() == "New chat"));
+        let mut fork = SessionCommand::new(&row, SessionChange::Fork);
+        fork.prepare().unwrap();
+        assert!(matches!(client.session_action(&fork), Ok(ActionResult::Forked(row)) if row.node_id.as_ref() == "peer"));
+        server.join().unwrap();
     }
 
     #[test]

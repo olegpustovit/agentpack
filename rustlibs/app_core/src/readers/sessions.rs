@@ -7,6 +7,8 @@ use serde::Deserialize;
 #[serde(default)]
 struct Terminal {
     running: bool,
+    interactive: Option<bool>,
+    restarting: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -15,12 +17,17 @@ pub(super) struct Session {
     #[serde(flatten)]
     row: SessionRow,
     state: Terminal,
+    agent_session_id: Option<Box<str>>,
 }
 
 impl From<Session> for SessionRow {
     fn from(session: Session) -> Self {
         Self {
             running: session.state.running,
+            interactive: session.state.interactive,
+            restarting: session.state.restarting,
+            can_fork: session.agent_session_id.is_some_and(|id| !id.is_empty())
+                && session.row.agent_capabilities.as_ref().and_then(|caps| caps.session.as_ref()).is_some_and(|caps| caps.fork.is_some()),
             ..session.row
         }
     }
@@ -81,21 +88,6 @@ pub struct Checkout {
     pub kind: Box<str>,
     pub branch: Option<Box<str>>,
     pub dirty: Option<i64>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SessionChange {
-    Rename(Box<str>),
-    Close(bool),
-    Stop,
-    Restart,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SessionCommand {
-    pub node: Box<str>,
-    pub id: Box<str>,
-    pub change: SessionChange,
 }
 
 impl Client {
@@ -187,4 +179,15 @@ fn readers_history_filters_helpers_and_detects_legacy_list() {
         assert_eq!(error.kind, ErrorKind::NeedsUpdate);
         assert_eq!(error.trace.as_deref(), Some("fixture-trace"));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn lifecycle_capabilities_keep_s2_steering_and_images_with_fork() {
+    let input = br#"{"id":"chat","agent_session_id":"native","agent_capabilities":{"steering":true,"promptCapabilities":{"image":true},"sessionCapabilities":{"fork":{}}}}"#;
+    let row = SessionRow::from(serde_json::from_slice::<Session>(input).unwrap());
+    assert!(row.can_fork);
+    let caps = row.agent_capabilities.unwrap();
+    assert!(caps.steering);
+    assert_eq!(caps.prompt.unwrap().image, Some(true));
 }

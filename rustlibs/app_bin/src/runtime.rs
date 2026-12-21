@@ -15,6 +15,7 @@ use app_core::gateway::Gateway;
 use app_core::intents::Id;
 use app_core::notify::Kind;
 use app_core::snapshot::CachedChat;
+use app_core::readers::session_actions::{ActionResult, SessionChange, SessionCommand};
 use app_core::store::Store;
 use app_ui::shell::Shell;
 use app_ui::{crew, settings, Route};
@@ -268,6 +269,7 @@ pub(super) struct Runtime {
     net: NetWorker,
     starting: Option<crate::launch::Starting>,
     visibility: Vec<crate::session_visibility::Pending>,
+    session_action: Option<crate::session_actions::Pending>,
     images: Images,
     pub terminal: LiveTerminal,
     chat_text: Option<ChatText>,
@@ -310,6 +312,7 @@ impl Runtime {
             )?,
             starting: None,
             visibility: Vec::new(),
+            session_action: None,
             images: Images::start(gateway, storage, wake.clone())?,
             terminal: LiveTerminal::new(wake),
             chat_text,
@@ -330,6 +333,75 @@ impl Runtime {
             notifications_enabled: !notification_preference.exists(),
             notification_preference,
         })
+    }
+
+    pub fn session_write_pending(&self, row: &app_core::store::SessionRow) -> bool {
+        self.session_action.as_ref().is_some_and(|pending| pending.command.matches(row)
+            && matches!(pending.command.change, SessionChange::Stop | SessionChange::Restart | SessionChange::Resume | SessionChange::Move(_)))
+    }
+
+    pub fn session_actions(&mut self, shell: &mut Shell, store: &mut Store) -> bool {
+        if store.auth != Auth::SignedIn || self.session_action.is_some() { return false; }
+        let Some(mut command) = shell.take_session_action() else { return false; };
+        if !store.session(&command.node, &command.id).is_some_and(|row| command.change.allowed(row)) {
+            return false;
+        }
+        if let Err(error) = command.prepare() {
+            shell.finish_session_action(command.clone(), Err(&error));
+            self.show_error(error, command.change.failure());
+            return true;
+        }
+        if self.net.command(Command::SessionAction(command.clone())) {
+            self.session_action = crate::session_actions::Pending::begin(command, store);
+            shell.begin_session_action();
+            shell.sessions_changed();
+        } else {
+            let error = ErrorKind::Unreachable.into();
+            shell.finish_session_action(command.clone(), Err(&error));
+            self.show_error(error, command.change.failure());
+        }
+        true
+    }
+
+    fn finish_session_action(&mut self, command: SessionCommand, result: Result<ActionResult, Error>, store: &mut Store, shell: &mut Shell) {
+        if !self.session_action.as_ref().is_some_and(|pending| pending.command == command) { return; }
+        let pending = self.session_action.take().expect("matched session action");
+        shell.finish_session_action(command.clone(), result.as_ref().map(|_| ()));
+        match result {
+            Err(error) if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
+            Err(error) => {
+                pending.rollback(store);
+                self.show_error(error, command.change.failure());
+            }
+            Ok(ActionResult::Updated(Some(row))) if matches!(command.change, SessionChange::Move(_)) => {
+                store.sessions.retain(|original| !command.matches(original));
+                store.history.retain(|original| !command.matches(original));
+                if store.session(&row.node_id, &row.id).is_none() { store.sessions.push(row.clone()); }
+                if let Route::Session { machine, id, filters } = &shell.route {
+                    if *machine == command.node && *id == command.id {
+                        shell.navigate(Route::Session { machine: row.node_id, id: row.id, filters: filters.clone() });
+                    }
+                }
+            }
+            Ok(ActionResult::Forked(row)) => {
+                let filters = match &shell.route {
+                    Route::Sessions { filters } | Route::Session { filters, .. } => filters.clone(),
+                    _ => Default::default(),
+                };
+                shell.navigate(Route::Session { machine: row.node_id.clone(), id: row.id.clone(), filters });
+                if store.session(&row.node_id, &row.id).is_none() { store.sessions.push(row); }
+            }
+            Ok(ActionResult::Updated(Some(row))) => {
+                if let Some(original) = store.sessions.iter_mut().chain(&mut store.history).find(|original| command.matches(original)) {
+                    if matches!(command.change, SessionChange::Rename(_)) { original.name = row.name; } else { *original = row; }
+                }
+            }
+            Ok(ActionResult::Updated(None)) => {
+                if matches!(command.change, SessionChange::Restart) { pending.rollback(store); }
+            }
+            Ok(ActionResult::Moving { .. }) => unreachable!("worker confirms move before publishing"),
+        }
+        shell.sessions_changed();
     }
 
     pub fn visibility_actions(&mut self, shell: &mut Shell, store: &mut Store) {
@@ -933,6 +1005,9 @@ impl Runtime {
                     let was_signed_in = store.auth == Auth::SignedIn;
                     if let Update::Sessions(Ok(rows)) = &mut update {
                         self.visibility.retain_mut(|pending| pending.overlay(rows));
+                        if let Some(pending) = &mut self.session_action {
+                            pending.overlay(rows);
+                        }
                         if self
                             .starting
                             .as_ref()
@@ -996,6 +1071,7 @@ impl Runtime {
                     }
                 }
                 Message::Error(error) => self.show_error(error, "Couldn't connect to the gateway"),
+                Message::SessionChanged(command, result) => self.finish_session_action(command, result, store, shell),
                 Message::Visibility(change, result) => {
                     if let Some(index) = self
                         .visibility
@@ -1188,6 +1264,8 @@ impl Runtime {
         self.chat = None;
         self.starting = None;
         self.visibility.clear();
+        self.session_action = None;
+        shell.reset_session_actions();
         shell.visibility = Default::default();
         shell.new_sheet.reset();
         shell.session_tools.select(None);

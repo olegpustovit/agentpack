@@ -21,6 +21,7 @@ mod perf;
 mod runtime;
 #[cfg(target_os = "macos")]
 mod session_visibility;
+mod session_actions;
 #[cfg(target_os = "macos")]
 mod startup;
 #[cfg(target_os = "macos")]
@@ -56,6 +57,7 @@ fn run() -> Result<(), String> {
                         "--performance-session-visibility" => perf::Scenario::Visibility,
                         "--performance-palette" => perf::Scenario::Palette,
                         "--performance-session-menu" => perf::Scenario::SessionMenu,
+                        "--performance-session-move" => perf::Scenario::SessionMove,
                         "--performance-memory" => perf::Scenario::Memory,
                         "--performance-terminal" => perf::Scenario::Terminal,
                         "--performance-cold-start" => perf::Scenario::ColdStart,

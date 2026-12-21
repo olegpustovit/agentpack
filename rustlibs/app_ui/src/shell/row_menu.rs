@@ -1,4 +1,6 @@
-use app_core::readers::sessions::{SessionChange, SessionCommand};
+use super::{Alerts, visibility};
+use app_core::client::Error;
+use app_core::readers::session_actions::{SessionChange, SessionCommand};
 use app_core::store::{SessionRow, Store};
 use pxui::ui::{Menu, MenuContext, MenuItem};
 use pxui::{Button, KeyCode, Mods, Overlay, Point, TextField, Ui};
@@ -20,10 +22,7 @@ impl Target {
     }
 
     fn row<'a>(&self, store: &'a Store) -> Option<&'a SessionRow> {
-        store
-            .sessions
-            .iter()
-            .find(|row| row.id == self.id && row.node_id == self.node)
+        store.session(&self.node, &self.id)
     }
 }
 
@@ -32,11 +31,18 @@ pub(super) struct RowMenu {
     open: Option<(Target, Point)>,
     rename: Option<(Target, String)>,
     pub command: Option<SessionCommand>,
+    pending: bool,
+    retry: Option<SessionCommand>,
+    confirmation: Option<SessionCommand>,
+    alerts: Alerts,
+    move_target: Option<Target>,
+    destination: Option<Box<str>>,
 }
 
 pub(super) enum Local {
     Route(Route),
     Terminal(Route),
+    Visibility(visibility::Change),
 }
 
 impl RowMenu {
@@ -44,8 +50,16 @@ impl RowMenu {
         self.open = Some((Target::new(row), point));
     }
 
+    pub fn move_sheet(&mut self, row: &SessionRow) {
+        self.move_target = Some(Target::new(row));
+        self.destination = None;
+    }
+
     pub fn rename(&mut self, row: &SessionRow) {
-        if row.archived_at.is_none() {
+        if !self.pending
+            && row.archived_at.is_none()
+            && row.conversation_state.as_ref() != "starting"
+        {
             let mut text = String::with_capacity(320);
             text.push_str(&row.name);
             self.rename = Some((Target::new(row), text));
@@ -53,6 +67,28 @@ impl RowMenu {
     }
 
     pub fn draw(&mut self, ui: &mut Ui, store: &Store) -> (bool, Option<Local>) {
+        let mut dirty = self.alerts.draw(ui);
+        if let Some(confirmed) = self.alerts.take_confirmation() {
+            let command = self.confirmation.take();
+            if confirmed {
+                self.command = command;
+            }
+            dirty = true;
+        }
+        if self.pending {
+            ui.label("Updating session", pxui::Label::CAPTION);
+        } else if self.retry.is_some()
+            && ui
+                .button(
+                    "retry-session-action",
+                    "Retry session action",
+                    &Button::DEFAULT,
+                )
+                .clicked
+        {
+            self.command = self.retry.take();
+            dirty = true;
+        }
         if let Some((target, point)) = &self.open {
             let Some(row) = target.row(store) else {
                 self.open = None;
@@ -60,14 +96,16 @@ impl RowMenu {
             };
             let live = row.reachable && row.archived_at.is_none();
             let is_chat = row.transport.as_ref() == "acp";
+            let busy = self.pending;
             let closed = row.closed_at.is_some();
             let chosen = ui.menu(
                 "session-context",
                 *point,
                 &[
-                    MenuItem::new("Rename…")
-                        .shortcut("F2")
-                        .disabled(row.archived_at.is_some()),
+                    MenuItem::new("Rename…").shortcut("F2").disabled(
+                        busy || row.archived_at.is_some()
+                            || row.conversation_state.as_ref() == "starting",
+                    ),
                     MenuItem::new("Copy session ID").disabled(true),
                     MenuItem::new("Copy link").disabled(true),
                     MenuItem::new("Copy path").disabled(true),
@@ -75,11 +113,36 @@ impl RowMenu {
                     MenuItem::new("Open in terminal").disabled(!live),
                     MenuItem::new("Install package…").disabled(!row.reachable),
                     MenuItem::new("Project settings…").disabled(!row.reachable),
-                    MenuItem::new("Restart…").disabled(!live || (is_chat && !row.running)),
+                    MenuItem::new(if is_chat && !row.running {
+                        "Resume"
+                    } else {
+                        "Restart…"
+                    })
+                    .disabled(
+                        busy || !if is_chat && !row.running {
+                            SessionChange::Resume.allowed(row)
+                        } else {
+                            SessionChange::Restart.allowed(row)
+                        },
+                    ),
                     MenuItem::new("Stop agent…")
-                        .disabled(!live || !row.running || row.ended_at.is_some()),
+                        .disabled(busy || !SessionChange::Stop.allowed(row)),
                     MenuItem::new(if closed { "Reopen" } else { "Close" })
-                        .disabled(row.archived_at.is_some()),
+                        .disabled(busy || !row.reachable || row.archived_at.is_some()),
+                    MenuItem::new("Fork chat").disabled(busy || !SessionChange::Fork.allowed(row)),
+                    MenuItem::new(if row.tools {
+                        "Turn off agentpack tools"
+                    } else {
+                        "Turn on agentpack tools"
+                    })
+                    .disabled(busy || !SessionChange::Tools(!row.tools).allowed(row)),
+                    MenuItem::new("Move to…").disabled(
+                        busy || !SessionChange::can_move(row)
+                            || !store
+                                .gateways
+                                .iter()
+                                .any(|peer| peer.online && peer.id != row.node_id),
+                    ),
                 ],
                 &Menu::DEFAULT
                     .name("Session actions")
@@ -100,20 +163,99 @@ impl RowMenu {
                         find: None,
                     })),
                     Some(8) => {
-                        self.submit(row, SessionChange::Restart);
+                        self.submit(
+                            row,
+                            if is_chat && !row.running {
+                                SessionChange::Resume
+                            } else {
+                                SessionChange::Restart
+                            },
+                        );
                         None
                     }
                     Some(9) => {
                         self.submit(row, SessionChange::Stop);
                         None
                     }
-                    Some(10) => {
-                        self.submit(row, SessionChange::Close(!closed));
+                    Some(10) => Some(Local::Visibility(visibility::Change::from_row(
+                        row, !closed,
+                    ))),
+                    Some(11) => {
+                        self.submit(row, SessionChange::Fork);
+                        None
+                    }
+                    Some(12) => {
+                        self.submit(row, SessionChange::Tools(!row.tools));
+                        None
+                    }
+                    Some(13) => {
+                        self.move_sheet(row);
                         None
                     }
                     _ => None,
                 };
                 return (true, local);
+            }
+        }
+        if let Some(target) = &self.move_target {
+            let Some(row) = target.row(store).filter(|row| SessionChange::can_move(row)) else {
+                self.move_target = None;
+                return (true, None);
+            };
+            let mut action = None;
+            let mut cancelled = false;
+            let modal = ui.modal(
+                "move-session",
+                &Overlay::DEFAULT.name("Move chat to another machine"),
+                |ui| {
+                    ui.label(&row.name, pxui::Label::TITLE);
+                    ui.label(
+                        "Moves the chat and its checkout. Running agents in this chat stop first.",
+                        pxui::Label::BODY,
+                    );
+                    for (i, peer) in store
+                        .gateways
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, peer)| peer.id != row.node_id)
+                    {
+                        let choice = ui.button(
+                            i as i64,
+                            &peer.name,
+                            &Button::DEFAULT.disabled(!peer.online),
+                        );
+                        if choice.clicked {
+                            self.destination = Some(peer.id.clone());
+                        }
+                    }
+                    let selected = store
+                        .gateways
+                        .iter()
+                        .find(|peer| peer.online && self.destination.as_ref() == Some(&peer.id));
+                    if let Some(peer) = selected {
+                        ui.label(&peer.name, pxui::Label::CAPTION);
+                    }
+                    if ui
+                        .button(
+                            "confirm-move",
+                            "Move",
+                            &Button::DEFAULT.disabled(selected.is_none()),
+                        )
+                        .clicked
+                    {
+                        action = selected.map(|peer| SessionChange::Move(peer.id.clone()));
+                    }
+                    cancelled = ui.button("cancel-move", "Cancel", &Button::DEFAULT).clicked;
+                },
+            );
+            if let Some(change) = action {
+                self.submit(row, change);
+                self.move_target = None;
+                return (true, None);
+            }
+            if cancelled || !modal.open {
+                self.move_target = None;
+                return (true, None);
             }
         }
         if let Some((target, text)) = &mut self.rename {
@@ -142,7 +284,8 @@ impl RowMenu {
                     let enter =
                         field_response.focused && ui.key_pressed(KeyCode::Enter, Mods::NONE);
                     ui.focus_default(&field_response.handle);
-                    let valid = text.trim().chars().count() <= 80
+                    let valid = !text.trim().is_empty()
+                        && text.trim().chars().count() <= 80
                         && !text.trim().chars().any(char::is_control);
                     save = (ui
                         .button("rename-save", "Save", &Button::DEFAULT.disabled(!valid))
@@ -155,22 +298,54 @@ impl RowMenu {
                 },
             );
             if save {
-                let name = text.trim().into();
-                self.submit(row, SessionChange::Rename(name));
+                let name = text.trim();
+                if name != row.name.as_ref() {
+                    self.command =
+                        Some(SessionCommand::new(row, SessionChange::Rename(name.into())));
+                }
             }
             if save || cancel || !response.open {
                 self.rename = None;
                 return (true, None);
             }
         }
-        (false, None)
+        (dirty, None)
+    }
+
+    pub fn begin(&mut self) {
+        self.pending = true;
+        self.retry = None;
+    }
+
+    pub fn finish(&mut self, mut command: SessionCommand, result: Result<(), &Error>) {
+        self.pending = false;
+        if let Err(error) = result {
+            command.retry(error);
+            self.retry = Some(command);
+        }
     }
 
     fn submit(&mut self, row: &SessionRow, change: SessionChange) {
-        self.command = Some(SessionCommand {
-            node: row.node_id.clone(),
-            id: row.id.clone(),
-            change,
-        });
+        if self.pending || !change.allowed(row) {
+            return;
+        }
+        let prompt = match change {
+            SessionChange::Stop => Some((
+                "Stop agent?",
+                "The agent stops. Its session history stays available.",
+            )),
+            SessionChange::Restart if row.running => Some((
+                "Restart agent?",
+                "The running agent stops and restarts in this session.",
+            )),
+            _ => None,
+        };
+        let command = SessionCommand::new(row, change);
+        if let Some((title, body)) = prompt {
+            self.confirmation = Some(command);
+            self.alerts.confirm_irreversible(title, body);
+        } else {
+            self.command = Some(command);
+        }
     }
 }

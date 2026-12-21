@@ -159,6 +159,9 @@ impl Shell {
         if let Some(local) = local {
             match local {
                 row_menu::Local::Route(route) => self.navigate(route),
+                row_menu::Local::Visibility(change) => {
+                    if !self.visibility.pending() { self.build.pending_visibility = Some(change); }
+                }
                 row_menu::Local::Terminal(route) => {
                     let chat = matches!(&route, Route::Session { machine, id, .. } if store.session(machine, id).is_some_and(|row| row.transport.as_ref() == "acp"));
                     self.navigate(route);
@@ -437,11 +440,20 @@ impl Shell {
                         return true;
                     }
                 }
+                let mut dirty = false;
+                if let Some(row) = session {
+                    let actions = ui.button("session-actions", "Session actions", &pxui::Button::DEFAULT);
+                    if actions.clicked {
+                        let (x, y) = ui.signal(&actions.handle).press_point;
+                        self.row_menu.open(row, pxui::Point::new(x as f32, y as f32));
+                        dirty = true;
+                    }
+                }
                 if full {
                     ui.label("Terminal", pxui::Label::TITLE);
-                    return self.terminal.draw(ui, true);
+                    return self.terminal.draw(ui, true) | dirty;
                 }
-                let dirty = self.session_tools.draw(ui);
+                dirty |= self.session_tools.draw(ui);
                 if let Some(draw) = chat.as_mut() {
                     draw(ui, &self.route);
                     return self.terminal.draw(ui, false) | dirty;
@@ -511,6 +523,18 @@ impl Shell {
         }
     }
 
+    pub fn take_session_action(&mut self) -> Option<app_core::readers::session_actions::SessionCommand> {
+        self.row_menu.command.take()
+    }
+
+    pub fn begin_session_action(&mut self) { self.row_menu.begin(); }
+
+    pub fn finish_session_action(&mut self, command: app_core::readers::session_actions::SessionCommand, result: Result<(), &app_core::client::Error>) {
+        self.row_menu.finish(command, result);
+    }
+
+    pub fn reset_session_actions(&mut self) { self.row_menu = Default::default(); }
+
     pub fn take_visibility_action(&mut self) -> Option<visibility::Change> {
         self.visibility
             .take_action()
@@ -528,6 +552,10 @@ impl Shell {
 
     pub fn open_session_menu(&mut self, row: &app_core::store::SessionRow, at: pxui::Point) {
         self.row_menu.open(row, at);
+    }
+
+    pub fn open_session_move(&mut self, row: &app_core::store::SessionRow) {
+        self.row_menu.move_sheet(row);
     }
 
     pub fn warm_build_list(&mut self, ui: &mut Ui, store: &Store) {
@@ -591,6 +619,47 @@ mod frame_tests {
         testing::key(&mut ui, KeyCode::Enter, &mut build);
         assert!(!shell.palette.open);
         assert_eq!(shell.route, palette::session_route(&store.sessions[0]));
+    }
+
+    #[test]
+    fn lifecycle_frame_confirms_stop_and_routes_move_to_the_selected_peer() {
+        use app_core::readers::session_actions::SessionChange;
+        let mut store = fixtures::store();
+        store.sessions.truncate(1);
+        let row = &mut store.sessions[0];
+        row.directory = "/fixture/project".into();
+        row.transport = "acp".into();
+        row.running = true;
+        store.gateways.push(app_core::store::Gateway { id: "destination".into(), name: "Destination".into(), online: true, ..Default::default() });
+        let row = &store.sessions[0];
+        let mut shell = Shell::new(palette::session_route(row));
+        shell.open_session_menu(row, pxui::Point::new(30.0, 100.0));
+        let frame = |ui: &mut Ui, shell: &mut Shell, events: &[Event]| {
+            let time = ui.now() + 0.1;
+            ui.frame(&pxui::FrameIn::new(960.0, 720.0).time(time).events(events), &mut |ui| { shell.frame(ui, &store); }).unwrap();
+        };
+        let click = |ui: &mut Ui, shell: &mut Shell, role, name| {
+            let id = ui.a11y_nodes().iter().find(|row| row.is_role(role) && ui.a11y_name_of(row) == name)
+                .unwrap_or_else(|| panic!("{name} missing")).id;
+            ui.inject_a11y(&[pxui::A11yAction { id, action_code: 1, ..Default::default() }]);
+            frame(ui, shell, &[]);
+        };
+        let mut ui = doc::frames(1, &mut |_| {});
+        frame(&mut ui, &mut shell, &[]);
+        frame(&mut ui, &mut shell, &[]);
+        click(&mut ui, &mut shell, Role::MenuItem, "Stop agent…");
+        assert!(shell.take_session_action().is_none());
+        frame(&mut ui, &mut shell, &[]);
+        click(&mut ui, &mut shell, Role::Button, "Confirm");
+        assert_eq!(shell.take_session_action().unwrap().change, SessionChange::Stop);
+        shell.open_session_move(row);
+        frame(&mut ui, &mut shell, &[]);
+        click(&mut ui, &mut shell, Role::Button, "Destination");
+        assert!(shell.take_session_action().is_none());
+        click(&mut ui, &mut shell, Role::Button, "Move");
+        let command = shell.take_session_action().unwrap();
+        assert_eq!(command.change, SessionChange::Move("destination".into()));
+        assert_eq!(command.node, row.node_id);
     }
 
     #[test]

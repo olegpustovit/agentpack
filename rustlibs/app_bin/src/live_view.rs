@@ -428,7 +428,10 @@ fn session<'a>(store: &'a Store, live: &Runtime) -> Option<&'a SessionRow> {
 fn writable(store: &Store, live: &Runtime) -> bool {
     store.auth == Auth::SignedIn
         && session(store, live).is_some_and(|row| {
-            row.transport.as_ref() == "acp" && row.archived_at.is_none() && row.closed_at.is_none()
+            row.transport.as_ref() == "acp"
+                && row.archived_at.is_none()
+                && row.closed_at.is_none()
+                && !live.session_write_pending(row)
         })
 }
 

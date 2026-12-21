@@ -11,6 +11,7 @@ pub mod machines;
 pub mod project;
 pub mod session_git;
 pub mod session_visibility;
+pub mod session_actions;
 pub mod sessions;
 pub mod settings;
 pub mod start_packages;

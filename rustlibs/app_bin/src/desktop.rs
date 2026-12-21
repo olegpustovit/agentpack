@@ -242,6 +242,12 @@ impl App {
     }
 
     #[cfg(feature = "counting")]
+    pub(super) fn perf_open_session_move(&mut self) {
+        let row = self.store.sessions.iter().find(|row| row.transport.as_ref() == "acp" && !row.directory.is_empty()).unwrap();
+        self.app.shell_mut().open_session_move(row);
+    }
+
+    #[cfg(feature = "counting")]
     pub(super) fn perf_show_usage(&mut self) {
         let shell = self.app.shell_mut();
         shell.system.set_usage(app_ui::system::usage_fixture());
@@ -820,6 +826,7 @@ impl App {
                 }
                 self.redraw = true;
             }
+            self.redraw |= runtime.session_actions(self.app.shell_mut(), &mut self.store);
             runtime.visibility_actions(self.app.shell_mut(), &mut self.store);
             runtime.checkout_actions(self.app.shell_mut(), &self.platform);
             runtime.launch_actions(self.app.shell_mut(), &mut self.store, &self.platform);

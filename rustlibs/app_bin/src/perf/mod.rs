@@ -32,6 +32,7 @@ pub(super) enum Scenario {
     Visibility,
     Palette,
     SessionMenu,
+    SessionMove,
     ColdStart,
     Memory,
     Terminal,
@@ -96,6 +97,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
             | Scenario::Visibility
             | Scenario::Palette
             | Scenario::SessionMenu
+            | Scenario::SessionMove
             | Scenario::Project(_)
     ) {
         app.open_first_chat()?;
@@ -108,6 +110,9 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     }
     if scenario == Scenario::SessionMenu {
         app.perf_open_session_menu();
+    }
+    if scenario == Scenario::SessionMove {
+        app.perf_open_session_move();
     }
     let mut usage_chart: Option<pxui::geom::Rect> = None;
     if let Some(panel) = match scenario {
@@ -445,6 +450,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::Visibility => ("session-visibility", MEASURED_FRAMES),
         Scenario::Palette => ("palette", MEASURED_FRAMES),
         Scenario::SessionMenu => ("session-menu", MEASURED_FRAMES),
+        Scenario::SessionMove => ("session-move", MEASURED_FRAMES),
         Scenario::Memory => ("memory", 0),
         Scenario::Terminal => ("terminal", MEASURED_FRAMES),
         Scenario::ColdStart | Scenario::ChatStream => unreachable!(),
@@ -567,7 +573,7 @@ impl Scenario {
         }
         if matches!(
             self,
-            Self::Terminal | Self::ChatGit | Self::ChatGitConflict | Self::CrewDispatch | Self::Palette | Self::SessionMenu
+            Self::Terminal | Self::ChatGit | Self::ChatGitConflict | Self::CrewDispatch | Self::Palette | Self::SessionMenu | Self::SessionMove
         ) {
             return app_core::fixtures::store();
         }

@@ -81,11 +81,12 @@ impl Alerts {
         }
         if self.confirm.open {
             let mut result = None;
-            ui.modal("shell-confirm", &Overlay::DEFAULT.name(self.confirm.title).present(Presentation::Centered), |ui| {
+            let response = ui.modal("shell-confirm", &Overlay::DEFAULT.name(self.confirm.title).present(Presentation::Centered), |ui| {
                 ui.label(self.confirm.body, pxui::Label::BODY);
                 if ui.button("confirm-yes", "Confirm", &pxui::Button::DEFAULT).clicked { result = Some(true); }
                 if ui.button("confirm-no", "Cancel", &pxui::Button::DEFAULT).clicked { result = Some(false); }
             });
+            if !response.open && result.is_none() { result = Some(false); }
             if result.is_some() {
                 self.confirm.open = false;
                 self.confirm.result = result;
