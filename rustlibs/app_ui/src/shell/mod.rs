@@ -226,7 +226,13 @@ impl Shell {
                 ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
                     dirty |= self.main_view(ui, store, &mut session);
                 });
-                dirty |= self.compact_tabs(ui);
+                #[cfg(target_os = "ios")]
+                let show_tabs = !matches!(self.route, Route::Login { .. });
+                #[cfg(not(target_os = "ios"))]
+                let show_tabs = true;
+                if show_tabs {
+                    dirty |= self.compact_tabs(ui);
+                }
             });
         } else {
             let height = ui.view_size().height;
@@ -582,6 +588,8 @@ impl Shell {
             }
             Route::Login { .. } => {
                 ui.label("Sign in", pxui::Label::TITLE);
+                #[cfg(target_os = "ios")]
+                ui.label("Secure gateway sign-in is unavailable in this build.", pxui::Label::BODY);
                 false
             }
         }

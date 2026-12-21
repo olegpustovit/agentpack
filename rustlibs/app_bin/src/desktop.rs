@@ -518,6 +518,9 @@ impl App {
         if !open {
             return Ok(false);
         }
+        // UIKit supplies the authoritative pause/resume state on the iOS callback.
+        #[cfg(target_os = "ios")]
+        self.events.retain(|event| !matches!(event, input::Event::VisibilityChanged(_)));
         self.handle_host_events(window)
     }
 
@@ -777,6 +780,14 @@ impl App {
                 self.live_view.clear();
                 self.crew_view.clear();
                 self.live_view.select(runtime.selected.as_ref());
+                #[cfg(target_os = "ios")]
+                self.app.shell_mut().navigate(Route::Login { return_to: None });
+            }
+            #[cfg(target_os = "ios")]
+            if !was_signed_in && self.store.auth == Auth::SignedIn
+                && matches!(self.app.shell_mut().route, Route::Login { .. })
+            {
+                self.app.shell_mut().navigate(Route::Sessions { filters: Default::default() });
             }
             runtime.sync_terminal(&self.store, self.app.shell_mut());
             self.redraw |= runtime
@@ -1202,7 +1213,11 @@ pub(super) fn run(
         if signal == Signal::Initialize {
             let mut instance = App::open(window, store.take().unwrap_or_default())?;
             if !fixtures {
-                instance.app.shell_mut().project.connect();
+                let shell = instance.app.shell_mut();
+                shell.project.connect();
+                if setup.is_none() {
+                    shell.navigate(Route::Login { return_to: None });
+                }
             }
             app = Some(instance);
             return Ok(Schedule::NextFrame);
