@@ -89,6 +89,19 @@ impl Client {
         }
         super::decode(self.read(&path, None, Timeout::Default)?)
     }
+
+    pub(crate) fn crew_turns(&mut self, thread: &str) -> Result<Vec<Turn>, Error> {
+        if !valid_id(thread) {
+            return Err(ErrorKind::InvalidResponse.into());
+        }
+        // The gateway includes all turn headers independently of the timeline item limit.
+        let items: Items = super::decode(self.read(
+            &format!("/api/crew/threads/{thread}/items?limit=1"),
+            None,
+            Timeout::Default,
+        )?)?;
+        Ok(items.turns.unwrap_or_default())
+    }
 }
 
 #[cfg(test)]
