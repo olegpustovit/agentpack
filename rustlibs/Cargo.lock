@@ -3454,6 +3454,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ogpu_vulkan"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "native_layer_token_sys",
+ "ogpu_core",
+ "vulkan_sys",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3781,8 +3791,10 @@ dependencies = [
  "metal_sys",
  "ogpu_core",
  "ogpu_metal",
+ "ogpu_vulkan",
  "pxui",
  "pxui_sdl",
+ "pxui_wayland",
 ]
 
 [[package]]
@@ -3797,6 +3809,15 @@ dependencies = [
 [[package]]
 name = "pxui_types"
 version = "0.1.0"
+
+[[package]]
+name = "pxui_wayland"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "input",
+ "native_layer_token_sys",
+]
 
 [[package]]
 name = "quote"
@@ -5026,6 +5047,14 @@ checksum = "a5924018406ce0063cd67f8e008104968b74b563ee1b85dde3ed1f7cb87d3dbd"
 dependencies = [
  "arrayvec",
  "memchr",
+]
+
+[[package]]
+name = "vulkan_sys"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "ogpu_core",
 ]
 
 [[package]]
