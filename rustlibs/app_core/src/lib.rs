@@ -5,6 +5,7 @@ pub mod client;
 mod context;
 pub mod conversation;
 mod disk;
+pub mod drafts;
 pub mod events;
 pub mod gateway;
 pub mod images;

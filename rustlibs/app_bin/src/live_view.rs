@@ -68,16 +68,37 @@ impl LiveView {
         self.earlier_cursor = None;
     }
 
-    pub fn crew_target(&mut self, target: Option<&str>) {
-        let current = self.draft.map(|i| self.drafts[i].0.session.as_ref());
+    pub fn crew_target(&mut self, route: &Route) -> bool {
+        let target = match route {
+            Route::Thread { id, .. } => Some(("", id.as_ref())),
+            Route::NewThread { with } => Some((with.as_deref().unwrap_or_default(), "new")),
+            _ => None,
+        };
+        let current = self.draft.map(|i| {
+            let key = &self.drafts[i].0;
+            (key.node.as_ref(), key.session.as_ref())
+        });
         if current == target {
-            return;
+            return false;
         }
-        let key = target.map(|id| ChatKey {
-            node: Box::default(),
+        let key = target.map(|(agent, id)| ChatKey {
+            node: agent.into(),
             session: id.into(),
         });
         self.select(key.as_ref());
+        true
+    }
+
+    #[cfg(target_os = "ios")]
+    pub fn draft(&self) -> &str {
+        self.draft.map_or("", |index| self.drafts[index].1.draft())
+    }
+
+    #[cfg(target_os = "ios")]
+    pub fn restore_draft(&mut self, text: &str) {
+        if let Some(index) = self.draft {
+            self.drafts[index].1.restore_draft(text);
+        }
     }
 
     pub fn draw_crew(

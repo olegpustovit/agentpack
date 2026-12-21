@@ -40,6 +40,8 @@ pub(super) struct App {
     attachment_dialog: Option<(i64, crate::network::ChatKey)>,
     clipboard_chat: Option<crate::network::ChatKey>,
     crew_view: LiveView,
+    #[cfg(target_os = "ios")]
+    drafts: Option<app_core::drafts::Drafts>,
     #[cfg(all(target_os = "macos", feature = "counting"))]
     crew_fixture_rows: Vec<app_core::conversation::Row>,
     #[cfg(all(target_os = "macos", feature = "counting"))]
@@ -94,6 +96,8 @@ impl App {
             attachment_dialog: None,
             clipboard_chat: None,
             crew_view: LiveView::default(),
+            #[cfg(target_os = "ios")]
+            drafts: None,
             #[cfg(all(target_os = "macos", feature = "counting"))]
             crew_fixture_rows: Vec::new(),
             #[cfg(all(target_os = "macos", feature = "counting"))]
@@ -346,11 +350,7 @@ impl App {
         let shell = self.app.shell_mut();
         shell.crew = app_ui::crew::crew_fixture();
         shell.navigate(app_ui::parse(path).expect("valid Crew fixture route"));
-        self.crew_view.crew_target(match &shell.route {
-            Route::Thread { id, .. } => Some(id.as_ref()),
-            Route::NewThread { .. } => Some("new"),
-            _ => None,
-        });
+        self.crew_view.crew_target(&shell.route);
         if matches!(shell.route, Route::Thread { .. }) {
             self.crew_fixture_rows = vec![app_core::conversation::Row {
                 id: 1,
@@ -707,12 +707,7 @@ impl App {
         let Some(runtime) = &mut self.runtime else {
             return;
         };
-        self.crew_view
-            .crew_target(match &self.app.shell_mut().route {
-                Route::Thread { id, .. } => Some(id.as_ref()),
-                Route::NewThread { .. } => Some("new"),
-                _ => None,
-            });
+        let _crew_changed = self.crew_view.crew_target(&self.app.shell().route);
         let selected = match &self.app.shell_mut().route {
             Route::Session { machine, id, .. }
                 if !self
@@ -724,8 +719,51 @@ impl App {
             }
             _ => None,
         };
-        if runtime.select(selected) {
+        let session_changed = runtime.select(selected);
+        if session_changed {
             self.live_view.select(runtime.selected.as_ref());
+            self.redraw = true;
+        }
+        #[cfg(target_os = "ios")]
+        if session_changed || _crew_changed {
+            self.restore_draft();
+        }
+    }
+
+    #[cfg(target_os = "ios")]
+    fn update_draft(&mut self) {
+        let (Some(drafts), Some(status), Some((target, crew))) = (
+            self.drafts.as_mut(),
+            self.store.status.as_ref().filter(|status| status.authenticated),
+            draft_target(&self.app.shell_mut().route),
+        ) else {
+            return;
+        };
+        let view = if crew { &self.crew_view } else { &self.live_view };
+        drafts.update(&status.email, target, view.draft());
+    }
+
+    #[cfg(target_os = "ios")]
+    fn flush_drafts(&mut self) {
+        if let Some(drafts) = &mut self.drafts {
+            if let Err(error) = drafts.flush() {
+                eprintln!("Agentpack: could not save the composer drafts: {error}");
+            }
+        }
+    }
+
+    #[cfg(target_os = "ios")]
+    fn restore_draft(&mut self) {
+        let (Some(drafts), Some(status), Some((target, crew))) = (
+            self.drafts.as_ref(),
+            self.store.status.as_ref().filter(|status| status.authenticated),
+            draft_target(&self.app.shell_mut().route),
+        ) else {
+            return;
+        };
+        if let Some(text) = drafts.get(&status.email, &target) {
+            let view = if crew { &mut self.crew_view } else { &mut self.live_view };
+            view.restore_draft(text);
             self.redraw = true;
         }
     }
@@ -979,12 +1017,23 @@ impl App {
         #[cfg(all(target_os = "macos", feature = "counting"))]
         let finish_ns = thread_cpu_time_ns()? - finish_started;
         self.redraw = redraw;
+        #[cfg(target_os = "ios")]
+        let mut draft_changed = false;
+        #[cfg(target_os = "ios")]
+        let mut submitted = false;
         if let Some(runtime) = &mut self.runtime {
             self.redraw |= self.live_view.rows.finish(&self.ui);
             if let Some(width) = self.live_view.rows.text_width(&self.ui) {
                 runtime.set_chat_width(width);
             }
             if let Some(action) = action {
+                #[cfg(target_os = "ios")]
+                let compose = matches!(&action, live_view::Action::Compose(_));
+                #[cfg(target_os = "ios")]
+                let send = matches!(
+                    &action,
+                    live_view::Action::Compose(app_ui::chat::ComposerAction::Submit(_))
+                );
                 match action {
                     live_view::Action::Navigate(route) => self.app.shell_mut().navigate(route),
                     live_view::Action::Compose(app_ui::chat::ComposerAction::Attach) => {
@@ -1006,12 +1055,24 @@ impl App {
                             .apply(action, runtime, &self.store, self.app.shell_mut())
                     }
                 }
+                #[cfg(target_os = "ios")]
+                {
+                    draft_changed = compose;
+                    submitted = send && self.live_view.draft().is_empty();
+                }
                 self.redraw = true;
             }
             if let Some(live_view::Action::Navigate(route)) = crew_action {
                 self.app.shell_mut().navigate(route);
                 self.redraw = true;
             } else if let Some(action) = crew_action {
+                #[cfg(target_os = "ios")]
+                let compose = matches!(&action, live_view::Action::Compose(_));
+                #[cfg(target_os = "ios")]
+                let send = matches!(
+                    &action,
+                    live_view::Action::Compose(app_ui::chat::ComposerAction::Submit(_))
+                );
                 let shell = self.app.shell_mut();
                 match &shell.route {
                     Route::Thread { id, .. } => {
@@ -1024,6 +1085,11 @@ impl App {
                         shell.crew.selected_agent(with.as_deref()),
                     ),
                     _ => {}
+                }
+                #[cfg(target_os = "ios")]
+                {
+                    draft_changed = compose;
+                    submitted = send && self.crew_view.draft().is_empty();
                 }
                 self.redraw = true;
             }
@@ -1042,6 +1108,13 @@ impl App {
         }
         if crew_route {
             self.redraw |= self.crew_view.rows.finish(&self.ui);
+        }
+        #[cfg(target_os = "ios")]
+        if draft_changed {
+            self.update_draft();
+            if submitted {
+                self.flush_drafts();
+            }
         }
         self.sync_session();
         Ok(Some(Frame {
@@ -1078,6 +1151,11 @@ impl App {
         setup: Option<crate::startup::Setup>,
     ) -> Result<(), String> {
         if let Some(setup) = setup {
+            #[cfg(target_os = "ios")]
+            match app_core::drafts::Drafts::open(&setup.data, setup.gateway.origin()) {
+                Ok(drafts) => self.drafts = Some(drafts),
+                Err(error) => eprintln!("Agentpack: could not read saved composer drafts: {error}"),
+            }
             let mut runtime = Runtime::start(
                 window,
                 &mut self.ui,
@@ -1191,6 +1269,23 @@ pub(super) fn run(
 }
 
 #[cfg(target_os = "ios")]
+fn draft_target(route: &Route) -> Option<(app_core::drafts::Target, bool)> {
+    use app_core::drafts::Target;
+    Some(match route {
+        Route::Session { machine, id, .. } => (
+            Target::Session { node: machine.clone(), session: id.clone() },
+            false,
+        ),
+        Route::Thread { id, .. } => (
+            Target::Crew { thread: Some(id.clone()), agent: None },
+            true,
+        ),
+        Route::NewThread { with } => (Target::Crew { thread: None, agent: with.clone() }, true),
+        _ => return None,
+    })
+}
+
+#[cfg(target_os = "ios")]
 fn warn_platform_once(error: &dyn std::fmt::Display) {
     static WARNING: std::sync::Once = std::sync::Once::new();
     WARNING.call_once(|| eprintln!("Agentpack: platform request failed: {error}"));
@@ -1233,7 +1328,11 @@ pub(super) fn run(
             if let Some(runtime) = &mut app.runtime {
                 runtime.events(&[input::Event::VisibilityChanged(active)], &app.platform);
             }
-            return Ok(if active { Schedule::NextFrame } else { Schedule::WaitUntil(None) });
+            if active {
+                return Ok(Schedule::NextFrame);
+            }
+            app.flush_drafts();
+            return Ok(Schedule::WaitUntil(None));
         }
         if !app.pump(window)? {
             return Ok(Schedule::Exit);

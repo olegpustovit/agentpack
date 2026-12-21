@@ -74,6 +74,18 @@ impl Composer {
         (self.draft.trim(), &self.files)
     }
 
+    #[cfg(target_os = "ios")]
+    pub fn draft(&self) -> &str {
+        &self.draft
+    }
+
+    #[cfg(target_os = "ios")]
+    pub fn restore_draft(&mut self, text: &str) {
+        if self.draft.is_empty() {
+            self.draft.push_str(text);
+        }
+    }
+
     pub fn sent_live(&mut self) {
         self.draft.clear();
         self.files.clear();
