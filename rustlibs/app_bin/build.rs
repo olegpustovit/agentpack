@@ -19,6 +19,20 @@ fn find_sparkle_dir(products: &std::path::Path) -> Option<PathBuf> {
     None
 }
 
+fn compile_keychain(flag: &str) {
+    println!("cargo:rerun-if-changed=src/apple/keychain.m");
+    cc::Build::new()
+        .file("src/apple/keychain.m")
+        .flag("-fobjc-arc")
+        .flag(flag)
+        .warnings(true)
+        .flag("-Wextra")
+        .flag("-Werror")
+        .compile("ap_apple_keychain");
+    println!("cargo:rustc-link-lib=framework=Security");
+    println!("cargo:rustc-link-lib=framework=Foundation");
+}
+
 fn main() {
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     #[cfg(target_vendor = "apple")]
@@ -34,10 +48,14 @@ fn main() {
     let (library, abi, rpath) = match target_os.as_str() {
         "macos" => ("libpxui.dylib", "libpxui.2.dylib", "@executable_path"),
         "linux" => ("libpxui.so", "libpxui.so.2", "$ORIGIN"),
-        _ => return,
+        _ => {
+            if target_os == "ios" {
+                compile_keychain("-miphoneos-version-min=13.0");
+            }
+            return;
+        }
     };
     println!("cargo:rustc-link-arg-bin=agentpack-app=-Wl,-rpath,{rpath}");
-    // Unit-test executables live in <profile>/deps; let them find libpxui one level up (development profiles only).
     if env::var("PROFILE").as_deref() == Ok("debug") {
         println!("cargo:rustc-link-arg=-Wl,-rpath,{rpath}/..");
     }
@@ -47,10 +65,7 @@ fn main() {
     let local_library = products.join(library);
     let local_abi = products.join(abi);
     let installed_library = env::var_os("PXUI_LIB_DIR").map(|dir| PathBuf::from(dir).join(library));
-    for path in [&local_library, &local_abi]
-        .into_iter()
-        .chain(installed_library.as_ref())
-    {
+    for path in [&local_library, &local_abi].into_iter().chain(installed_library.as_ref()) {
         println!("cargo:rerun-if-changed={}", path.display());
     }
     if !(local_library.is_file() && local_abi.is_file())
@@ -58,9 +73,8 @@ fn main() {
     {
         println!("cargo::error=libpxui is missing for this profile: run make app-lib (with the matching APP_PROFILE)");
     }
-
-    #[cfg(target_os = "macos")]
     if target_os == "macos" {
+        compile_keychain("-mmacosx-version-min=13.0");
         compile_macos_shims(products);
     }
 }
@@ -85,7 +99,6 @@ fn compile_macos_shims(products: &std::path::Path) {
     println!("cargo:rustc-link-lib=framework=ServiceManagement");
     println!("cargo:rustc-link-lib=framework=Foundation");
     println!("cargo:rustc-link-lib=framework=AppKit");
-
     println!("cargo:rerun-if-env-changed=SPARKLE_DIR");
     if env::var_os("CARGO_FEATURE_SPARKLE").is_some() {
         println!("cargo:rerun-if-changed=src/apple/sparkle.m");
