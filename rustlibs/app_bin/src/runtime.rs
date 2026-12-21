@@ -124,7 +124,10 @@ impl Notices {
         request: impl FnOnce() -> bool,
         post: impl FnOnce(Notice),
     ) {
-        if suppress_notice(&notice.key, focused, selected) {
+        if !app_core::conversation::valid_id(&notice.key.node)
+            || !app_core::conversation::valid_id(&notice.key.session)
+            || suppress_notice(&notice.key, focused, selected)
+        {
             return;
         }
         match self.permission {
@@ -851,6 +854,29 @@ fn runtime_defers_permission_and_rechecks_focus_before_posting() {
         posted.push(notice.key.session)
     });
     assert_eq!(posted, [Box::<str>::from("other")]);
+}
+
+#[cfg(test)]
+#[test]
+fn runtime_notification_with_an_invalid_session_link_never_requests_permission() {
+    let mut notices = Notices::default();
+    for (node, session) in [("", "chat"), ("desk", "chat?review=1")] {
+        notices.enqueue(
+            Notice {
+                key: ChatKey {
+                    node: node.into(),
+                    session: session.into(),
+                },
+                title: "Fixture chat".into(),
+                kind: Kind::NeedsYou,
+            },
+            false,
+            None,
+            || panic!("a notification without a valid target requested permission"),
+            |_| panic!("posted a notification without a valid target"),
+        );
+    }
+    assert!(notices.pending.is_empty());
 }
 
 #[cfg(test)]
