@@ -1,7 +1,9 @@
+mod artifacts;
 mod env;
 mod snapshots;
 
 use app_core::client::{Error, ErrorKind};
+use app_core::readers::project::artifacts::{ArtifactAction, ArtifactReply};
 use app_core::readers::project::snapshots::{SnapshotAction, SnapshotReply};
 use app_core::readers::{
     project::{Apps, EnvChange, Target, Variable},
@@ -15,13 +17,16 @@ pub enum Section {
     #[default]
     Environment,
     Snapshots,
+    LocalItems,
 }
 
 impl Section {
+    const ALL: [Self; 3] = [Self::Environment, Self::Snapshots, Self::LocalItems];
     pub fn scenario(self) -> &'static str {
         match self {
             Self::Environment => "project-environment",
             Self::Snapshots => "project-snapshots",
+            Self::LocalItems => "project-local-items",
         }
     }
 }
@@ -29,11 +34,13 @@ impl Section {
 pub enum Action {
     Env(EnvChange),
     Snapshot(SnapshotAction),
+    Artifact(ArtifactAction),
 }
 
 pub enum Reply {
     Details(Details, bool),
     Snapshot(SnapshotReply),
+    Artifact(ArtifactReply),
 }
 
 pub struct Details {
@@ -75,6 +82,7 @@ pub struct ProjectPage {
     env: env::Env,
     section: Section,
     snapshots: snapshots::Snapshots,
+    artifacts: artifacts::LocalItems,
     busy: bool,
 }
 
@@ -93,6 +101,7 @@ impl ProjectPage {
             env: env::Env::default(),
             section: Section::default(),
             snapshots: snapshots::Snapshots::default(),
+            artifacts: artifacts::LocalItems::default(),
             busy: false,
         }
     }
@@ -114,6 +123,7 @@ impl ProjectPage {
                 self.env = env::Env::default();
                 self.section = Section::default();
                 self.snapshots = snapshots::Snapshots::default();
+                self.artifacts = artifacts::LocalItems::default();
                 self.busy = false;
                 self.target = Some(Target {
                     machine: machine.clone(),
@@ -133,6 +143,7 @@ impl ProjectPage {
 
     pub fn connect(&mut self) {
         self.connected = true;
+        self.artifacts = artifacts::LocalItems::default();
         self.snapshots = snapshots::Snapshots::default();
         self.details = None;
         self.env = env::Env::default();
@@ -149,6 +160,7 @@ impl ProjectPage {
                     }
                 }
                 Reply::Snapshot(reply) => self.snapshots.replace(reply),
+                Reply::Artifact(reply) => self.artifacts.replace(reply),
             }
             self.busy = false;
         }
@@ -173,6 +185,7 @@ impl ProjectPage {
                 Action::Env(self.env.take(details.apps.as_ref().ok()?, &details.vault)?)
             }
             Section::Snapshots => Action::Snapshot(self.snapshots.take()?),
+            Section::LocalItems => Action::Artifact(self.artifacts.take()?),
         };
         self.busy = true;
         Some((self.target.as_ref()?.clone(), action))
@@ -182,6 +195,23 @@ impl ProjectPage {
     pub fn perf_fixture(&mut self, section: Section) {
         self.connect();
         self.section = section;
+        if section == Section::LocalItems {
+            use app_core::readers::project::artifacts::{Artifacts, Item, Receipt};
+            self.artifacts.replace(ArtifactReply::List(Artifacts {
+                items: vec![Item {
+                    id: "skill:fixture".into(),
+                    name: "Fixture skill".into(),
+                    kind: "skill".into(),
+                    content_hash: Some("fixture-hash".into()),
+                    ..Default::default()
+                }],
+                extracted: vec![Receipt {
+                    name: "Moved fixture".into(),
+                    id: "receipt".into(),
+                }],
+                ..Default::default()
+            }));
+        }
         if section == Section::Snapshots {
             use app_core::readers::project::snapshots::{History, Revision, Snapshot};
             self.snapshots.replace(SnapshotReply::History(History {
@@ -240,7 +270,11 @@ impl ProjectPage {
         if self.busy {
             ui.label("Saving change", Label::CAPTION);
         }
-        let choices = [Segment::new("Environment"), Segment::new("Snapshots")];
+        let choices = [
+            Segment::new("Environment"),
+            Segment::new("Snapshots"),
+            Segment::new("In this repo"),
+        ];
         let selection = ui.segmented(
             "project-section",
             &choices,
@@ -248,12 +282,11 @@ impl ProjectPage {
             &Segmented::DEFAULT,
         );
         if let Some(selected) = selection.chosen.filter(|_| selection.response.changed) {
-            self.section = if selected == 0 {
-                Section::Environment
-            } else {
-                Section::Snapshots
-            };
+            self.section = Section::ALL[selected];
             return true;
+        }
+        if self.section == Section::LocalItems {
+            return self.artifacts.draw(ui, row.available, self.busy);
         }
         if self.section == Section::Snapshots {
             return self.snapshots.draw(ui, row.available, self.busy);

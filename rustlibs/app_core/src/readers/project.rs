@@ -1,3 +1,4 @@
+pub mod artifacts;
 pub mod snapshots;
 
 use super::{decode, sessions::Project, system_panes::Connection};

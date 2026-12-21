@@ -85,6 +85,10 @@ impl Request {
                         .and_then(|_| project(client, &target)).map(|details| ProjectReply::Details(details, true));
                     vec![Data::Project(target, details, "Couldn't save project variable")]
                 }
+                ProjectAction::Artifact(action) => {
+                    let reply = client.project_artifacts(&target, action).map(ProjectReply::Artifact);
+                    vec![Data::Project(target, reply, "Couldn't update local items")]
+                }
                 ProjectAction::Snapshot(action) => {
                     let reply = client.project_snapshots(&target, action);
                     let restored = matches!(reply, Ok(SnapshotReply::Restored));

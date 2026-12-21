@@ -1,0 +1,204 @@
+use super::{Target, decode};
+use crate::client::{Client, Error, ErrorKind, Timeout};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use ureq::http::Method;
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Artifacts {
+    pub items: Vec<Item>,
+    pub extracted: Vec<Receipt>,
+    pub extraction: Extraction,
+    pub duplicate_check: Option<Box<str>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Extraction {
+    pub allowed: bool,
+    pub reason: Option<Box<str>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Item {
+    pub id: Box<str>,
+    pub kind: Box<str>,
+    pub name: Box<str>,
+    pub content_hash: Option<Box<str>>,
+    pub blockers: Vec<Blocker>,
+    pub duplicates: Vec<Duplicate>,
+    pub saved: Vec<Saved>,
+}
+
+#[derive(Deserialize)]
+pub struct Blocker {
+    pub path: Box<str>,
+    pub target: Option<Box<str>>,
+}
+
+#[derive(Deserialize)]
+pub struct Duplicate {
+    pub module: Box<str>,
+    #[serde(rename = "match")]
+    pub kind: Box<str>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct Saved {
+    pub id: Box<str>,
+    pub name: Box<str>,
+    pub revision: Box<str>,
+    pub state: Box<str>,
+}
+
+#[derive(Deserialize)]
+pub struct Receipt {
+    pub id: Box<str>,
+    pub name: Box<str>,
+}
+
+pub struct Selection {
+    pub items: Vec<(Box<str>, Box<str>)>,
+    pub name: Box<str>,
+    pub saved: Option<Saved>,
+    pub operation: Option<Box<str>>,
+}
+
+pub enum ArtifactAction {
+    List,
+    Save(Selection),
+    ReviewMove(Selection),
+    Move {
+        selection: Selection,
+        digest: Box<str>,
+    },
+    PutBack(Box<str>),
+}
+
+pub enum ArtifactReply {
+    List(Artifacts),
+    Review {
+        selection: Selection,
+        digest: Box<str>,
+        paths: Vec<Box<str>>,
+    },
+}
+
+impl Client {
+    pub fn project_artifacts(
+        &mut self,
+        place: &Target,
+        action: ArtifactAction,
+    ) -> Result<ArtifactReply, Error> {
+        #[derive(Deserialize)]
+        struct Preview {
+            preview_digest: Box<str>,
+            paths: Vec<Box<str>>,
+        }
+        let extract = "/api/projects/artifacts/extract";
+        match action {
+            ArtifactAction::List => {}
+            ArtifactAction::Save(mut selection) => {
+                let body = edit(place, &mut selection)?;
+                self.project_write(place, Method::POST, "/api/library/packages", body)?;
+            }
+            ArtifactAction::ReviewMove(mut selection) => {
+                let body = edit(place, &mut selection)?;
+                let preview: Preview =
+                    decode(self.project_request(place, Method::POST, extract, body)?)?;
+                if preview.preview_digest.is_empty() {
+                    return Err(ErrorKind::InvalidResponse.into());
+                }
+                return Ok(ArtifactReply::Review {
+                    selection,
+                    digest: preview.preview_digest,
+                    paths: preview.paths,
+                });
+            }
+            ArtifactAction::Move {
+                mut selection,
+                digest,
+            } => {
+                if digest.is_empty() || selection.operation.is_none() {
+                    return Err(ErrorKind::InvalidResponse.into());
+                }
+                let mut body = edit(place, &mut selection)?;
+                body["preview_digest"] = json!(digest);
+                self.project_write(place, Method::POST, extract, body)?;
+            }
+            ArtifactAction::PutBack(receipt) => {
+                let path = "/api/projects/artifacts/put-back";
+                let operation = crate::intents::new_id().map_err(|_| ErrorKind::Storage)?;
+                let mut body = json!({"directory":place.directory,"receipt":receipt,"operation_id":crate::intents::id_hex(operation)});
+                let preview: Preview =
+                    decode(self.project_request(place, Method::POST, path, body.clone())?)?;
+                if preview.preview_digest.is_empty() {
+                    return Err(ErrorKind::InvalidResponse.into());
+                }
+                body["preview_digest"] = json!(preview.preview_digest);
+                self.project_write(place, Method::POST, path, body)?;
+            }
+        }
+        Ok(ArtifactReply::List(decode(self.read(
+            &place.path("/api/projects/artifacts"),
+            Some(&place.machine),
+            Timeout::Minute,
+        )?)?))
+    }
+}
+
+fn edit(place: &Target, selection: &mut Selection) -> Result<Value, Error> {
+    if selection.items.is_empty()
+        || selection
+            .items
+            .iter()
+            .any(|(id, hash)| id.is_empty() || hash.is_empty())
+    {
+        return Err(ErrorKind::InvalidResponse.into());
+    }
+    if selection.operation.is_none() {
+        let id = crate::intents::new_id().map_err(|_| ErrorKind::Storage)?;
+        selection.operation = Some(crate::intents::id_hex(id).into());
+    }
+    let items = selection
+        .items
+        .iter()
+        .map(|(id, hash)| json!({"id":id,"content_hash":hash}))
+        .collect::<Vec<_>>();
+    let mut body =
+        json!({"directory":place.directory,"operation_id":selection.operation,"items":items});
+    if let Some(saved) = &selection.saved {
+        body["package_id"] = json!(saved.id);
+        body["expected_revision"] = json!(saved.revision);
+    } else {
+        body["name"] = json!(selection.name);
+    }
+    Ok(body)
+}
+
+#[test]
+fn local_item_move_reuses_revision_precondition_and_operation() {
+    let target = Target {
+        machine: "fixture".into(),
+        directory: "/repos/fixture".into(),
+    };
+    let mut selection = Selection {
+        items: vec![("skill:example".into(), "expected-hash".into())],
+        name: "".into(),
+        operation: None,
+        saved: Some(Saved {
+            id: "pkg".into(),
+            name: "Example".into(),
+            revision: "previous".into(),
+            state: "changed".into(),
+        }),
+    };
+    let first = edit(&target, &mut selection).unwrap();
+    let second = edit(&target, &mut selection).unwrap();
+    assert_eq!(first, second);
+    assert_eq!(first["items"][0]["content_hash"], "expected-hash");
+    assert_eq!(first["expected_revision"], "previous");
+    assert_eq!(first["operation_id"].as_str().unwrap().len(), 32);
+}

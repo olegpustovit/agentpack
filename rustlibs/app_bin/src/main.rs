@@ -58,6 +58,7 @@ fn run() -> Result<(), String> {
                         "--performance-chat-stream" => perf::Scenario::ChatStream,
                         "--performance-project-environment" => perf::Scenario::Project(app_ui::shell::project::Section::Environment),
                         "--performance-project-snapshots" => perf::Scenario::Project(app_ui::shell::project::Section::Snapshots),
+                        "--performance-project-local-items" => perf::Scenario::Project(app_ui::shell::project::Section::LocalItems),
                         "--performance-usage" => perf::Scenario::Usage,
                         "--performance-machines" => perf::Scenario::Machines,
                         "--performance-machine" => perf::Scenario::Machine,
