@@ -1,7 +1,6 @@
 //! Warm-path allocation checks for the native shell.
 pub(super) mod chat_stream;
 mod cold_start;
-mod stream;
 mod terminal;
 
 use crate::desktop::App;
@@ -101,6 +100,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
             | Scenario::SessionMove
             | Scenario::Loading
             | Scenario::Project(_)
+            | Scenario::FixtureChatStream
     ) {
         app.open_first_chat()?;
     }
@@ -147,7 +147,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         filters.file = Some("review.txt".into());
     }
     let mut stream = if scenario == Scenario::FixtureChatStream {
-        Some(stream::Stream::new(&mut app.ui)?)
+        Some(chat_stream::Fixture::start(&mut app)?)
     } else {
         None
     };
@@ -157,6 +157,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     let mut frame = [0; MEASURED_FRAMES];
     let mut frames = 0;
     let mut allocs = 0;
+    let mut ui_layouts = 0;
     let mut pxui_edit_allocs = 0;
     let mut app_allocs = 0;
     let mut typed = 0;
@@ -278,19 +279,10 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
             }
             continue;
         }
-        let delivery = if let Some(stream) = &mut stream {
-            let width = app
-                .app
-                .shell()
-                .chat
-                .as_ref()
-                .and_then(|chat| chat.scroll_handle())
-                .map_or(window.size().0 as f32, |list| app.ui.rect(&list).w);
+        if let Some(stream) = &mut stream {
             let target = (index + 1) * 6000 / (WARMUP_FRAMES + MEASURED_FRAMES);
-            Some(stream.prepare(target, (width - 32.0).max(0.0))?)
-        } else {
-            None
-        };
+            stream.advance(index + 1, target)?;
+        }
         let terminal_damage = terminal
             .as_mut()
             .map(|burst| burst.frame(index))
@@ -301,19 +293,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         let wall_start = std::time::Instant::now();
         mem_sys::local_reset();
         let start = thread_cpu_time_ns().map_err(|error| error.to_string())?;
-        if let Some(delivery) = delivery {
-            let chat = &mut app.store.chats[0];
-            stream
-                .as_mut()
-                .expect("stream worker")
-                .install(&mut app.ui, chat, delivery)?;
-            app.app
-                .shell_mut()
-                .chat
-                .as_mut()
-                .expect("fixture chat")
-                .refresh(chat);
-        }
+        let before_layouts = app.ui.text_layout_count();
         if let Some(damage) = terminal_damage {
             app.update_terminal(damage)?;
         }
@@ -445,6 +425,9 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
             app_allocs += mem_sys::own(mem_sys::COUNT_LOCAL_ALLOCS);
             allocs += allocations - editor_allocations;
             pxui_edit_allocs += editor_allocations;
+            if stream.is_some() {
+                ui_layouts += app.ui.text_layout_count() - before_layouts;
+            }
         }
     }
 
@@ -554,9 +537,24 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
             ));
         }
     }
-    if frames != expected || allocs != 0 {
+    let allocation_limit = if let Some(stream) = stream {
+        println!("PERF {name} ui_layouts={ui_layouts}");
+        if !stream.finished(&app, WARMUP_FRAMES + MEASURED_FRAMES)
+            || ui_layouts != 0
+            || app_allocs != 0
+        {
+            return Err(
+                "Fixture stream requires every update, zero UI layouts and zero app allocations"
+                    .into(),
+            );
+        }
+        chat_stream::STREAM_GROWTH_ALLOCS
+    } else {
+        0
+    };
+    if frames != expected || allocs > allocation_limit {
         return Err(format!(
-            "Performance workload {name} expected {expected} frames and zero allocations"
+            "Performance workload {name} expected {expected} frames and at most {allocation_limit} allocations"
         ));
     }
     if matches!(

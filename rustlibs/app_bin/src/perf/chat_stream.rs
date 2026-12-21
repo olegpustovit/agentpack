@@ -1,7 +1,7 @@
 use crate::chat_text::{ChatText, Layout};
 use crate::desktop::App;
 use crate::runtime::{wake_window, ChatInbox};
-use app_core::conversation::{row_channel, Row, RowReceiver};
+use app_core::conversation::{row_channel, Conversation, Row, RowReceiver, RowSender};
 use app_core::store::Store;
 use pxui::images::Images;
 use pxui::ui::Size;
@@ -10,7 +10,7 @@ use pxui_host::Window;
 use std::io::Write;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
-    Arc,
+    mpsc, Arc,
 };
 use std::time::{Duration, Instant};
 
@@ -19,7 +19,7 @@ const DELTAS: usize = 200;
 const FRAMES: usize = 30 * HZ;
 const TOTAL: usize = 30 * DELTAS;
 // Growing the fixture from 1,024 to 12,000 bytes grows the retained text and draw buffers.
-const STREAM_GROWTH_ALLOCS: u64 = 96;
+pub(super) const STREAM_GROWTH_ALLOCS: u64 = 96;
 
 pub(crate) struct Stream {
     inbox: ChatInbox,
@@ -63,6 +63,69 @@ impl Stream {
             text.set_width(width);
         }
         self.view.finish(ui)
+    }
+}
+
+pub(super) struct Fixture {
+    decoder: Conversation,
+    sender: RowSender,
+    ready: mpsc::Receiver<()>,
+    length: usize,
+    line: Vec<u8>,
+}
+
+impl Fixture {
+    pub fn start(app: &mut App) -> Result<Self, String> {
+        let text = ChatText::new(&mut app.ui).map_err(|error| error.to_string())?;
+        let worker_text = text.clone();
+        let (done, ready) = mpsc::channel();
+        let (decoder, sender, rows) = row_channel(
+            Arc::new(move || {
+                let _ = done.send(());
+            }),
+            move |row| row.and_then(|row| worker_text.prepare(row)),
+        )
+        .map_err(|error| error.to_string())?;
+        app.stream = Some(Stream::new(rows, Some(text)));
+        app.performance_session();
+        Ok(Self {
+            decoder,
+            sender,
+            ready,
+            length: 0,
+            line: Vec::new(),
+        })
+    }
+
+    pub fn advance(&mut self, seq: usize, length: usize) -> Result<(), String> {
+        self.line.clear();
+        let chunk = "a".repeat(length - self.length);
+        write!(self.line, r#"{{"seq":{seq},"kind":"agent_message_chunk","payload":{{"text":{{"text":"{chunk}"}}}}}}"#)
+            .expect("writing to a Vec");
+        let change = self
+            .decoder
+            .ingest(&self.line)
+            .map_err(|error| format!("fixture stream: {error:?}"))?
+            .ok_or("Fixture stream did not update the row")?;
+        let row = self.decoder.rows().get(change.first);
+        if !self.sender.publish(change, row) {
+            return Err("Fixture stream worker stopped".into());
+        }
+        self.ready
+            .recv_timeout(Duration::from_secs(1))
+            .map_err(|_| "Fixture stream did not prepare a row")?;
+        self.length = length;
+        Ok(())
+    }
+
+    pub fn finished(&self, app: &App, frames: usize) -> bool {
+        app.stream.as_ref().is_some_and(|stream| {
+            stream.seen == frames
+                && stream
+                    .rows
+                    .last()
+                    .is_some_and(|row| row.text.len() == TOTAL)
+        })
     }
 }
 
