@@ -125,7 +125,7 @@ impl NetWorker {
                     publish(Message::Error(ErrorKind::Storage.into()));
                     return;
                 };
-                let cached = client.read_snapshot().unwrap_or_default();
+                let chats = client.read_snapshot().unwrap_or_default().chats;
                 let mut network = Network {
                     client,
                     events: None,
@@ -134,7 +134,7 @@ impl NetWorker {
                     account: Box::default(),
                     queue: Queue::open(&data).ok(),
                     sessions: None,
-                    chats: cached.chats,
+                    chats,
                     snapshot_at: None,
                     notice_rows: Vec::new(),
                     notifications: Notifications::default(),

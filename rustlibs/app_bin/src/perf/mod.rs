@@ -221,6 +221,9 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     let footprint = mem_sys::phys_footprint().ok_or("Physical footprint is unavailable")?;
     let footprint_mib = footprint as f64 / MIB as f64;
     let rss_mib = mem_sys::resident_size().ok_or("RSS is unavailable")? as f64 / MIB as f64;
+    // Sample before formatting the report, which can initialize stdout's buffer.
+    let app_live_bytes = mem_sys::own(mem_sys::COUNT_LIVE);
+    let pxui_live_bytes = pxui::library_counter(mem_sys::COUNT_LIVE);
     println!(
         "PERF {name} sessions={sessions} frames={frames} allocs={allocs} build_p99_ms={:.3} frame_p99_ms={:.3} frame_wall_p99_ms={:.3} work_wall_p99_ms={:.3} footprint_mib={footprint_mib:.1} rss_mib={rss_mib:.1}",
         build[98] as f64 / 1_000_000.0,
@@ -229,14 +232,22 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         work[98] as f64 / 1_000_000.0,
     );
     if scenario == Scenario::Memory {
+        let extent = window.extent();
+        let (width, height) = extent.logical;
+        let (drawable_width, drawable_height) = extent.drawable;
         let bytes = app.ui.bytes();
         println!(
-            "MEMORY pxui_atlas_bytes={} pxui_glyph_list_bytes={} pxui_text_undo_bytes={} budget_mib={}",
+            "MEMORY logical={width}x{height} drawable={drawable_width}x{drawable_height} app_live_bytes={app_live_bytes} pxui_live_bytes={pxui_live_bytes} pxui_atlas_bytes={} pxui_glyph_list_bytes={} pxui_text_undo_bytes={} budget_mib={}",
             bytes.atlas,
             bytes.glyph_lists,
             bytes.text_undo,
             IDLE_FOOTPRINT_LIMIT / MIB,
         );
+        // Keep the settled window alive while a profiler reads the process map.
+        if std::env::var_os("AGENTPACK_APP_MEMORY_PROBE_WAIT").is_some() {
+            use std::io::Read;
+            let _ = std::io::stdin().read(&mut [0]);
+        }
         if footprint > IDLE_FOOTPRINT_LIMIT {
             return Err(format!(
                 "Physical footprint {footprint_mib:.1} MiB exceeds the {} MiB idle budget",
