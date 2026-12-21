@@ -27,6 +27,7 @@ A fix to `ap-host` alone (no migration, no library change) reaches this machine 
 
 0. **Unblock first.** When a chat is stuck because its old `session-worker` predates a fix, `scripts/restart-worker-when-idle.sh SESSION` restarts that worker on the current binary as soon as its turn is idle, often with no code change at all.
 1. **Test only what you touched:** `cd rustlibs && cargo t -p ap-host NAME...`. `cargo t` builds the replay libraries from this workspace and sets every missing `AGENTPACK_RUST_*`, so a replay runs instead of passing early (`AP_T_ALLOW_SKIP=1` restores skipping). Its 60 s limit counts test time, not compilation. `make test` keeps replays optional until the 31 that fail when all run are fixed (run them with `AP_T_ALLOW_SKIP= make test`).
+Once per machine (and after a toolchain change), `sh scripts/hotfix.sh prime` builds every target so later hotfixes rebuild incrementally.
 2. **`make hotfix TEST="NAME..."`** runs those tests, builds this host with the `hotfix` profile (release without LTO, incremental), swaps `~/.local/bin/ap` and restarts the gateway. It rolls back to `ap.prev` unless the gateway is healthy within 90 s.
 3. Commit, then **`make hotfix-rollout`**. It runs `make gate` alongside one build per target, each in its own target directory. Then it tags the next free patch version, pushes `dev`, `dev2` and the current branch atomically, and swaps every `HOTFIX_HOSTS` machine (macOS, Linux and Windows swap scripts in `scripts/hotfix/`) as its build lands, each with the same health check and rollback.
 

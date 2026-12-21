@@ -3,6 +3,7 @@
 # on anything that does not need to happen in sequence. See AGENTS.md, "Hotfix lane".
 #   scripts/hotfix.sh local [TEST...]   run the named ap-host tests, build this host's ap with the
 #                                       hotfix profile, swap ~/.local/bin/ap and restart the gateway
+#   scripts/hotfix.sh prime             build every target once, so later hotfixes rebuild incrementally
 #   scripts/hotfix.sh rollout [HOST:TARGET...]
 #                                       on a clean HEAD: ci-full and one build per target in parallel,
 #                                       then tag and push, then swap each machine as its build lands
@@ -141,11 +142,27 @@ rollout_lane() {
     log "done: $tag on this machine and $(echo "$hosts" | wc -w | tr -d ' ') hosts"
 }
 
+prime() {
+    version=$(sh scripts/build-version.sh)
+    wanted=$native
+    for entry in $hosts; do
+        case " $wanted " in *" ${entry#*:} "*) ;; *) wanted="$wanted ${entry#*:}" ;; esac
+    done
+    for target in $wanted; do
+        (build "$target" "$version" && log "built ${target%.2.17} in $(cat "$run/built-${target%.2.17}")s" ||
+            log "build ${target%.2.17} failed: $run/build-${target%.2.17}.log") &
+    done
+    wait
+    for target in $wanted; do [ -f "$run/built-${target%.2.17}" ] || die "not every target built"; done
+    log "primed: $wanted"
+}
+
 case ${1:-} in
+prime) prime ;;
 local) shift; local_lane "$@" ;;
 rollout) shift; rollout_lane "$@" ;;
 *)
-    echo "usage: scripts/hotfix.sh local [TEST...] | rollout [HOST:TARGET...]" >&2
+    echo "usage: scripts/hotfix.sh prime | local [TEST...] | rollout [HOST:TARGET...]" >&2
     exit 2
     ;;
 esac
