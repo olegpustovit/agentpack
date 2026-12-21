@@ -74,6 +74,7 @@ check-release-targets:
 	bash scripts/check-release-targets.sh
 
 ci: check-release-targets lint host-smoke
+	sh scripts/check-pxui-remote.sh
 	$(PYTHON) -B scripts/test_rust_release.py
 	$(PYTHON) -B scripts/test_host_parity.py
 	$(PYTHON) -B scripts/host-parity.py
