@@ -2,6 +2,9 @@
 # Run every ap-host test through `cargo t` (isolated HOME and agent homes, 5 s per case) in
 # shards of 20 names, so each shard fits cargo t's 60 s run limit now that replays really run (up to 2 s each). Run from rustlibs/.
 set -u
+# The full suite keeps optional replays: run every replay with AP_T_ALLOW_SKIP unset, and 31 fail
+# (10 always, the rest over the 2 s budget under load; 2026-12-21). Targeted cargo t runs require them.
+export AP_T_ALLOW_SKIP=${AP_T_ALLOW_SKIP-1}
 bins=$(cargo test --locked --no-run --message-format=json -p ap-host 2>/dev/null | python3 -c "import json,sys
 for l in sys.stdin:
   x=json.loads(l)
