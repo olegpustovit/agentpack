@@ -148,6 +148,9 @@ pushes the generated Homebrew cask to [olegpustovit/homebrew-tap](https://github
 |---|---|
 | Bump minor + tag + push (→ CI release) | `make ship-minor` |
 | Bump patch + tag + push (→ CI release) | `make ship-patch` |
+| Hotfix `ap-host` on this machine (test, build, swap) | `make hotfix TEST="name ..."` |
+| Gate, tag, push and swap every machine | `make hotfix-rollout` |
+| `ci-full`, skipped for a tree that already passed | `make gate` |
 | Bump version only (no release) | `make minor` / `make patch` |
 
 Requires a repo secret **`HOMEBREW_TAP_TOKEN`** (a PAT with write access to `olegpustovit/homebrew-tap`) so
