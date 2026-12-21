@@ -77,6 +77,13 @@ impl App {
     }
 
     #[cfg(feature = "counting")]
+    pub(super) fn perf_show_usage(&mut self) {
+        let shell = self.app.shell_mut();
+        shell.system.set_usage(app_ui::system::usage_fixture());
+        shell.navigate(Route::System { query: Default::default(), anchor: None });
+    }
+
+    #[cfg(feature = "counting")]
     pub(super) fn frame_warm_build_list(
         &mut self,
         window: &mut Window,

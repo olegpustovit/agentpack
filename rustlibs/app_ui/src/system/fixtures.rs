@@ -1,0 +1,130 @@
+use super::{AgentLimit, Hour, Period, UsageReport, Window};
+
+pub fn usage_fixture() -> UsageReport {
+    let hours = [
+        Hour {
+            start: 0,
+            agent: "Codex",
+            output_tokens: 1200,
+            cost_micros: 300_000,
+        },
+        Hour {
+            start: 7200,
+            agent: "Claude Code",
+            output_tokens: 400,
+            cost_micros: -1,
+        },
+        Hour {
+            start: 14_400,
+            agent: "Codex",
+            output_tokens: 800,
+            cost_micros: 200_000,
+        },
+        Hour {
+            start: 86_400,
+            agent: "Claude Code",
+            output_tokens: 2100,
+            cost_micros: -1,
+        },
+        Hour {
+            start: 259_200,
+            agent: "Codex",
+            output_tokens: 650,
+            cost_micros: 100_000,
+        },
+        Hour {
+            start: 1_209_600,
+            agent: "Codex",
+            output_tokens: 1700,
+            cost_micros: 400_000,
+        },
+    ];
+    let make = |step, labels: &[&str]| {
+        let starts: Vec<_> = (0..labels.len() as i64).map(|index| step * index).collect();
+        Period::prepare(
+            Window {
+                starts: &starts,
+                labels,
+                end: step * labels.len() as i64,
+            },
+            &hours,
+        )
+    };
+    UsageReport {
+        day: make(
+            3600,
+            &["00:00", "01:00", "02:00", "03:00", "04:00", "05:00"],
+        ),
+        week: make(
+            86_400,
+            &[
+                "Monday",
+                "Tuesday",
+                "Wednesday",
+                "Thursday",
+                "Friday",
+                "Saturday",
+                "Sunday",
+            ],
+        ),
+        month: make(604_800, &["Week 1", "Week 2", "Week 3", "Week 4", "Week 5"]),
+        limits: vec![AgentLimit {
+            agent: "Codex".into(),
+            window: "5 hours".into(),
+            usage: "30%".into(),
+            reset: "18:30".into(),
+        }],
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn usage_route_shows_fixture_totals_limits_and_hover() {
+    use crate::{AppUi, Route, SystemQuery};
+    use app_core::store::Store;
+    use pxui::ui::Role;
+    use pxui::{testing, Event, FrameIn, Ui};
+
+    let mut app = AppUi::new(Route::System {
+        query: SystemQuery::default(),
+        anchor: None,
+    });
+    app.shell_mut().system.set_usage(usage_fixture());
+    let store = Store::default();
+    let mut frame = |ui: &mut Ui| {
+        app.frame(ui, &store);
+    };
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    ui.frame(&FrameIn::new(1200.0, 800.0), &mut frame).unwrap();
+    assert!(
+        testing::find(&ui, Role::Label, "5,150").is_some(),
+        "{:?}",
+        ui.a11y_nodes()
+            .iter()
+            .map(|node| (ui.a11y_name_of(node), node.rect))
+            .collect::<Vec<_>>()
+    );
+    assert!(testing::find(&ui, Role::Label, "Limits").is_some());
+    assert!(testing::find(&ui, Role::Label, "$0.60 reported").is_some());
+    let chart = testing::find(&ui, Role::Slider, "Output tokens over time").unwrap();
+    let move_to_tuesday = Event::pointer(
+        Event::POINTER_MOVED,
+        0,
+        f64::from(chart.x + chart.w / 6.0),
+        f64::from(chart.y + 8.0),
+    );
+    ui.frame(
+        &FrameIn::new(1200.0, 800.0).events(&[move_to_tuesday]),
+        &mut frame,
+    )
+    .unwrap();
+    assert!(
+        testing::find(&ui, Role::Label, "Tuesday · 2,100 output tokens").is_some(),
+        "chart: {chart:?}, labels: {:?}",
+        ui.a11y_nodes()
+            .iter()
+            .map(|node| (ui.a11y_name_of(node), node.rect))
+            .collect::<Vec<_>>()
+    );
+}

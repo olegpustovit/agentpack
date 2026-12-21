@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod route;
+pub mod system;
 mod theme;
 pub mod shell;
 pub mod terminal;

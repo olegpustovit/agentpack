@@ -26,6 +26,7 @@ pub(super) enum Scenario {
     Memory,
     Terminal,
     ChatStream,
+    Usage,
 }
 
 pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
@@ -55,6 +56,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     let mut frames = 0;
     let mut allocs = 0;
     let mut point = (600.0, 400.0);
+    let mut usage_chart: Option<pxui::geom::Rect> = None;
     let search_needle: &[u8] = b"Conversation";
     let mut terminal = (scenario == Scenario::Terminal)
         .then(terminal::Burst::start)
@@ -63,6 +65,10 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     if scenario == Scenario::SessionList {
         app.settle_redraw();
         app.perf_set_build_search(search_needle);
+    }
+    if scenario == Scenario::Usage {
+        app.perf_show_usage();
+        app.ui.set_a11y(true);
     }
     for index in 0..WARMUP_FRAMES + MEASURED_FRAMES {
         if index == WARMUP_FRAMES && scenario == Scenario::Check {
@@ -141,9 +147,18 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
                 _ => {}
             }
         }
+        if let Some(chart) = usage_chart {
+            let fraction = (index % 7) as f64 / 6.0;
+            let x = f64::from(chart.x + 2.0) + f64::from(chart.w - 4.0) * fraction;
+            app.events.push(input::Event::PointerMoved((x, f64::from(chart.y + 8.0))));
+        }
         let outcome = app.frame(&mut window, time, true)?.expect("forced frame");
         let end = thread_cpu_time_ns().map_err(|error| error.to_string())?;
         let allocations = mem_sys::local_alloc_count();
+        if scenario == Scenario::Usage && index == 0 {
+            usage_chart = Some(pxui::testing::find(&app.ui, Role::Slider, "Output tokens over time")
+                .ok_or("Usage chart is missing from the performance frame")?);
+        }
         if scenario == Scenario::Check && index == 0 {
             if let Some(anchor) = pxui::testing::find(&app.ui, Role::Button, "Crew")
                 .or_else(|| pxui::testing::find(&app.ui, Role::Label, "Build list"))
@@ -175,6 +190,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::Memory => ("memory", 0),
         Scenario::Terminal => ("terminal", MEASURED_FRAMES),
         Scenario::ColdStart | Scenario::ChatStream => unreachable!(),
+        Scenario::Usage => ("usage", MEASURED_FRAMES),
     };
     build.sort_unstable();
     frame.sort_unstable();

@@ -68,8 +68,10 @@ fn main() {
 #[cfg(target_os = "macos")]
 fn compile_macos_shims(products: &std::path::Path) {
     println!("cargo:rerun-if-changed=src/apple/service.m");
+    println!("cargo:rerun-if-changed=src/apple/usage_calendar.m");
     cc::Build::new()
         .file("src/apple/service.m")
+        .file("src/apple/usage_calendar.m")
         .flag("-fobjc-arc")
         .flag("-mmacosx-version-min=13.0")
         .warnings(true)

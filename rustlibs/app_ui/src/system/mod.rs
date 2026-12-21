@@ -1,0 +1,102 @@
+#[cfg(any(test, feature = "fixtures"))]
+mod fixtures;
+mod usage;
+
+#[cfg(any(test, feature = "fixtures"))]
+pub use fixtures::usage_fixture;
+
+pub use usage::{AgentLimit, Hour, Period, UsageReport, Window};
+
+use crate::{Route, SystemQuery};
+use pxui::ui::{Node, Segment, Size};
+use pxui::{Label, Segmented, Ui};
+use usage::{Range, Usage};
+
+#[derive(Default)]
+pub struct System {
+    usage: Usage,
+    pub memory_available: bool,
+}
+
+impl System {
+    pub fn set_usage(&mut self, report: UsageReport) {
+        self.usage = Usage::new(report);
+    }
+
+    pub(crate) fn draw(
+        &mut self,
+        ui: &mut Ui,
+        query: &SystemQuery,
+        anchor: Option<&str>,
+    ) -> Option<Route> {
+        let (sections, anchors): (&[Segment], &[&str]) = if self.memory_available {
+            (
+                &[
+                    Segment::new("Usage"),
+                    Segment::new("Machines"),
+                    Segment::new("Memory"),
+                    Segment::new("Settings"),
+                ],
+                &["usage", "machines", "memory", "settings"],
+            )
+        } else {
+            (
+                &[
+                    Segment::new("Usage"),
+                    Segment::new("Machines"),
+                    Segment::new("Settings"),
+                ],
+                &["usage", "machines", "settings"],
+            )
+        };
+        let selected = match anchor {
+            None | Some("usage") => 0,
+            Some("machines") => 1,
+            Some("memory") if self.memory_available => 2,
+            _ => sections.len() - 1,
+        };
+        let mut next = None;
+        ui.column(
+            Node::column()
+                .w(Size::Grow)
+                .h(Size::Grow)
+                .pad(24.0)
+                .gap(16.0),
+            |ui| {
+                let choice = ui.segmented(
+                    "system-section",
+                    sections,
+                    Some(selected),
+                    &Segmented::DEFAULT.name("System"),
+                );
+                if let Some(chosen) = choice.chosen.filter(|chosen| *chosen != selected) {
+                    let anchor = anchors[chosen];
+                    next = Some(Route::System {
+                        query: query.clone(),
+                        anchor: Some(anchor.into()),
+                    });
+                }
+                ui.scroll_view(
+                    "system-content",
+                    Node::column().w(Size::Grow).h(Size::Grow).gap(12.0),
+                    |ui| {
+                        if selected == 0 {
+                            let range = Range::from_query(query.range.as_deref());
+                            if let Some(chosen) = self.usage.draw(ui, range) {
+                                let mut query = query.clone();
+                                query.range = Some(chosen.parameter().into());
+                                next = Some(Route::System {
+                                    query,
+                                    anchor: Some("usage".into()),
+                                });
+                            }
+                        } else {
+                            ui.label(sections[selected].text, Label::TITLE);
+                        }
+                    },
+                );
+            },
+        );
+        next
+    }
+}

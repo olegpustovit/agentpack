@@ -11,7 +11,7 @@ name = "agentpack-app"
 path = "src/main.rs"
 
 [features]
-counting = ["mem_sys/counting"]
+counting = ["mem_sys/counting", "app_ui/fixtures"]
 sparkle = []
 
 [dependencies]

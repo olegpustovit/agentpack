@@ -7,6 +7,9 @@ publish.workspace = true
 rust-version.workspace = true
 build = "build.rs"
 
+[features]
+fixtures = []
+
 [dependencies]
 app_core = { path = "../app_core" }
 input = { path = "../../pxui/crates/open/input" }

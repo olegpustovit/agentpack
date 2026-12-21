@@ -11,6 +11,7 @@ use pxui::{KeyCode, Mods, Ui};
 
 use crate::route::{Route, SessionQuery};
 use crate::terminal::TerminalPane;
+use crate::system::System;
 use build_list::BuildList;
 use new_session::NewSheet;
 use project::ProjectPage;
@@ -30,6 +31,7 @@ pub struct Shell {
     pub project: ProjectPage,
     pub alerts: Alerts,
     pub terminal: TerminalPane,
+    pub system: System,
 }
 
 impl Shell {
@@ -50,6 +52,7 @@ impl Shell {
             project: ProjectPage::fixture(),
             alerts: Alerts::default(),
             terminal: TerminalPane::default(),
+            system: System::default(),
         };
         shell.sync_route_bits();
         shell
@@ -157,7 +160,14 @@ impl Shell {
                 self.terminal.draw(ui, full)
             }
             Route::Project { .. } => self.project.draw(ui),
-            Route::System { anchor, .. } => { ui.label(anchor.as_deref().unwrap_or("usage"), pxui::Label::TITLE); false }
+            Route::System { query, anchor } => {
+                if let Some(route) = self.system.draw(ui, query, anchor.as_deref()) {
+                    self.navigate(route);
+                    true
+                } else {
+                    false
+                }
+            }
             Route::Agents | Route::Crew | Route::CrewEdit { .. } | Route::NewThread { .. } | Route::Thread { .. } => { ui.label("Agents", pxui::Label::TITLE); false }
             Route::Machine { id } => { ui.label(id.as_ref(), pxui::Label::TITLE); false }
             Route::Login { .. } => { ui.label("Sign in", pxui::Label::TITLE); false }
