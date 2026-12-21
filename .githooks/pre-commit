@@ -1,3 +1,6 @@
 #!/bin/sh
-# Validate the staged patch. Run make fmt-check for a workspace format audit.
+# Fix trailing whitespace and blank lines at the end of fully staged files (scripts/fix-whitespace.py),
+# then validate the staged patch. Run make fmt-check for a workspace format audit.
+git diff --cached --check >/dev/null 2>&1 && exit 0
+python3 -B "$(git rev-parse --show-toplevel)/scripts/fix-whitespace.py"
 exec git diff --cached --check

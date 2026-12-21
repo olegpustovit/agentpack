@@ -6,7 +6,23 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const CASE_LIMIT: Duration = Duration::from_secs(5);
+// The run limit covers the tests only; compiling after an edit can take minutes on a busy host.
 const RUN_LIMIT: Duration = Duration::from_secs(60);
+const BUILD_LIMIT: Duration = Duration::from_secs(30 * 60);
+// Native libraries the ap-host replays pin, by their AGENTPACK_RUST_* suffix.
+const REPLAY_LIBRARIES: [(&str, &str); 11] = [
+    ("DB", "ap_db"),
+    ("PM", "ap_pm"),
+    ("SECRETS", "ap_secrets"),
+    ("CODEMODE", "ap_codemode"),
+    ("AGY", "ap_harness_agy"),
+    ("CLAUDE", "ap_harness_claude"),
+    ("CODEX", "ap_harness_codex"),
+    ("CURSOR", "ap_harness_cursor"),
+    ("GROK", "ap_harness_grok"),
+    ("OMP", "ap_harness_omp"),
+    ("OPENCODE", "ap_harness_opencode"),
+];
 
 fn run_child(
     command: &mut Command,
@@ -60,11 +76,31 @@ fn artifact_path(line: &str, key: &str) -> Result<String, String> {
     let (_, value) = line
         .split_once(&format!("\"{key}\":\""))
         .ok_or_else(malformed)?;
+    json_string(&mut value.chars()).ok_or_else(malformed)
+}
+
+// Every path in an artifact record's "filenames" array.
+fn artifact_files(line: &str) -> Result<Vec<String>, String> {
+    let malformed = || "invalid Cargo artifact filenames".to_owned();
+    let (_, value) = line.split_once("\"filenames\":[").ok_or_else(malformed)?;
     let mut chars = value.chars();
+    let mut files = Vec::new();
+    loop {
+        match chars.next() {
+            Some('"') => files.push(json_string(&mut chars).ok_or_else(malformed)?),
+            Some(',') => {}
+            Some(']') => return Ok(files),
+            _ => return Err(malformed()),
+        }
+    }
+}
+
+// Decode a JSON string body after its opening quote, consuming the closing quote.
+fn json_string(chars: &mut std::str::Chars) -> Option<String> {
     let mut path = String::new();
     while let Some(ch) = chars.next() {
         path.push(match ch {
-            '"' => return Ok(path),
+            '"' => return Some(path),
             '\\' => match chars.next() {
                 Some(ch @ ('"' | '\\' | '/')) => ch,
                 Some('b') => '\x08',
@@ -74,15 +110,81 @@ fn artifact_path(line: &str, key: &str) -> Result<String, String> {
                 Some('t') => '\t',
                 Some('u') => {
                     let hex: String = chars.by_ref().take(4).collect();
-                    let code = u32::from_str_radix(&hex, 16).map_err(|_| malformed())?;
-                    char::from_u32(code).ok_or_else(malformed)?
+                    char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?
                 }
-                _ => return Err(malformed()),
+                _ => return None,
             },
             ch => ch,
         });
     }
-    Err(malformed())
+    None
+}
+
+// Build the replay libraries from this workspace and point every unset AGENTPACK_RUST_* at them,
+// so a replay runs instead of passing early; AP_T_ALLOW_SKIP=1 keeps the old opt-in behavior.
+fn replay_environment(deadline: Instant) -> Result<Vec<(OsString, OsString)>, String> {
+    if std::env::var_os("AP_T_ALLOW_SKIP").is_some() {
+        return Ok(Vec::new());
+    }
+    let mut env = vec![("AGENTPACK_REQUIRE_PARITY_REPLAY".into(), "1".into())];
+    let missing: Vec<_> = REPLAY_LIBRARIES
+        .iter()
+        .filter(|(suffix, _)| std::env::var_os(format!("AGENTPACK_RUST_{suffix}")).is_none())
+        .collect();
+    if missing.is_empty() {
+        return Ok(env);
+    }
+    let mut command = cargo_command();
+    command.args([
+        "build",
+        "--locked",
+        "--message-format=json-render-diagnostics",
+    ]);
+    for (_, krate) in &missing {
+        command.args(["-p", krate]);
+    }
+    let (status, artifacts) = run_child(&mut command, deadline, true)
+        .map_err(|error| format!("building replay libraries: {error}"))?;
+    if !status.success() {
+        return Err(format!("building replay libraries failed ({status})"));
+    }
+    for (suffix, krate) in missing {
+        let file = format!(
+            "{}{krate}{}",
+            std::env::consts::DLL_PREFIX,
+            std::env::consts::DLL_SUFFIX
+        );
+        let mut path = None;
+        for line in artifacts
+            .lines()
+            .filter(|line| line.starts_with("{\"reason\":\"compiler-artifact\","))
+        {
+            path = path.or(artifact_files(line)?
+                .into_iter()
+                .find(|candidate| Path::new(candidate).file_name() == Some(file.as_ref())));
+        }
+        let path = path.ok_or_else(|| format!("cargo built no {file}"))?;
+        env.push((format!("AGENTPACK_RUST_{suffix}").into(), path.into()));
+    }
+    Ok(env)
+}
+
+fn cargo_command() -> Command {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let mut command = Command::new(cargo);
+    // Build scripts track the package metadata that cargo run sets for this runner.
+    for (key, _) in std::env::vars_os() {
+        let name = key.to_string_lossy();
+        if name.starts_with("CARGO_PKG_")
+            || matches!(
+                name.as_ref(),
+                "CARGO_MANIFEST_DIR" | "CARGO_MANIFEST_PATH" | "OUT_DIR"
+            )
+        {
+            command.env_remove(key);
+        }
+    }
+    command
 }
 
 // Variables that relocate an agent's sign-in or configuration away from the user's home.
@@ -188,7 +290,7 @@ impl TestHome {
 }
 
 fn run() -> Result<bool, String> {
-    let deadline = Instant::now() + RUN_LIMIT;
+    let build_deadline = Instant::now() + BUILD_LIMIT;
     let args: Vec<_> = std::env::args().skip(1).collect();
     if !matches!(args.as_slice(), [flag, package, ..]
         if flag == "-p" && !package.starts_with('-') && !package.contains(['*', '?', '[', ']'])
@@ -196,20 +298,7 @@ fn run() -> Result<bool, String> {
     {
         return Err("usage: cargo t -p PACKAGE [FILTER ...]".into());
     }
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let mut command = Command::new(cargo);
-    // Build scripts track the package metadata that cargo run sets for this runner.
-    for (key, _) in std::env::vars_os() {
-        let name = key.to_string_lossy();
-        if name.starts_with("CARGO_PKG_")
-            || matches!(
-                name.as_ref(),
-                "CARGO_MANIFEST_DIR" | "CARGO_MANIFEST_PATH" | "OUT_DIR"
-            )
-        {
-            command.env_remove(key);
-        }
-    }
+    let mut command = cargo_command();
     // shortcut: --no-run discovers libtest binaries; doctests need separate rustdoc support.
     let (status, artifacts) = run_child(
         command.args([
@@ -220,13 +309,19 @@ fn run() -> Result<bool, String> {
             "-p",
             &args[1],
         ]),
-        deadline,
+        build_deadline,
         true,
     )
     .map_err(|error| format!("building tests: {error}"))?;
     if !status.success() {
         return Err(format!("building tests failed ({status})"));
     }
+    let replay = if args[1] == "ap-host" {
+        replay_environment(build_deadline)?
+    } else {
+        Vec::new()
+    };
+    let deadline = Instant::now() + RUN_LIMIT;
 
     let home = TestHome::new().map_err(|error| format!("creating the test home: {error}"))?;
     let mut slowest = Vec::new();
@@ -264,6 +359,7 @@ fn run() -> Result<bool, String> {
             let case_deadline = start + CASE_LIMIT;
             let result = run_child(
                 home.isolate(&mut Command::new(&executable))
+                    .envs(replay.iter().map(|(key, value)| (key, value)))
                     .current_dir(directory)
                     .args(["--exact", "--", name]),
                 deadline.min(case_deadline),
@@ -317,6 +413,16 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_every_artifact_filename() {
+        let line = r#"{"reason":"compiler-artifact","target":{"name":"ap_db"},"filenames":["/t/debug/libap_db.dylib","C:\\t\\ap_db.dll","/t/\u00e9.rlib"],"executable":null}"#;
+        assert_eq!(
+            artifact_files(line).unwrap(),
+            ["/t/debug/libap_db.dylib", "C:\\t\\ap_db.dll", "/t/é.rlib"]
+        );
+        assert!(artifact_files(r#"{"filenames":["/t/x"#).is_err());
+    }
 
     #[test]
     fn kills_and_reaps_timed_out_child() {

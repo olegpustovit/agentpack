@@ -12,7 +12,7 @@ All downloaded trees, the metadata index, and your **`local/`** mirror live unde
 
 ### Release requirements
 
-A state migration or a wire-format change can break mesh compatibility. Publish it as a stable release or a development release with `make ship-dev` before deploying it to another machine. The pre-push hook warns about migrations pushed without a new product tag. Use `make ship-patch` for hotfixes.
+A state migration or a wire-format change can break mesh compatibility. Publish it as a stable release or a development release with `make ship-dev` before deploying it to another machine. The pre-push hook warns about migrations pushed without a new product tag. A change to `ap-host` only goes through the hotfix lane below.
 
 **Ship to machines locally, not through GitHub.** Updating the owner's machines never waits for GitHub Actions or a published release:
 
@@ -20,6 +20,17 @@ A state migration or a wire-format change can break mesh compatibility. Publish 
 2. `make dev-deploy` updates this machine and the public gateway on oracle-vm.
 3. `make local-release HOSTS="olegs-mac-mini olegs-macbook-air kyiv-win-1"` cross-builds Rust archives for all four targets locally (Linux amd64 and arm64, macOS arm64, Windows amd64). It replaces `ap` on each SSH host and restarts its gateway. Windows hosts are updated through PowerShell over OpenSSH.
 4. Confirm in System → Machines that no peer is named as offline or behind and none shows a `schema` mismatch (the list is silent when healthy). For a scripted check, `GET /api/library/replication/peers` shows each contact with a `schema_version` and no error. Pairing is implicit: allowed tailnet gateways pair within 30 seconds of discovery or on first contact. Only a peer removed in Machines needs **Add**; the scripted equivalent is `POST /api/library/replication/peers {"peer": NODE_ID}` with the local gateway secret from `network/node.json`.
+
+### Hotfix lane
+
+A fix to `ap-host` alone (no migration, no library change) reaches this machine in minutes and the mesh right after. Work in the live checkout: `dev` and `dev2` are the Rust product.
+
+0. **Unblock first.** When a chat is stuck because its old `session-worker` predates a fix, `scripts/restart-worker-when-idle.sh SESSION` restarts that worker on the current binary as soon as its turn is idle, often with no code change at all.
+1. **Test only what you touched:** `cd rustlibs && cargo t -p ap-host NAME...`. `cargo t` builds the replay libraries from this workspace and sets every missing `AGENTPACK_RUST_*`, so a replay runs instead of passing early (`AP_T_ALLOW_SKIP=1` restores skipping). Its 60 s limit counts test time, not compilation.
+2. **`make hotfix TEST="NAME..."`** runs those tests, builds this host with the `hotfix` profile (release without LTO, incremental), swaps `~/.local/bin/ap` and restarts the gateway. It rolls back to `ap.prev` unless the gateway is healthy within 90 s.
+3. Commit, then **`make hotfix-rollout`**. It runs `make gate` alongside one build per target, each in its own target directory. Then it tags the next free patch version, pushes `dev`, `dev2` and the current branch atomically, and swaps every `HOTFIX_HOSTS` machine (macOS, Linux and Windows swap scripts in `scripts/hotfix/`) as its build lands, each with the same health check and rollback.
+
+Run these in the foreground and wait for the command; each step prints one timed line, so nothing needs polling. `make gate` is `ci-full` recorded by Git tree (`scripts/gate.sh`): a clean tree that already passed is not gated again, and the pre-push hook skips such a commit too. `scripts/ship.sh` (behind `make ship-patch`) stops at the first failure and never leaves a tag on the wrong commit. Heavy targets take one of `AP_BUILD_SLOTS` (default 2) machine-wide build slots. The pre-commit hook fixes trailing whitespace in fully staged files instead of rejecting the commit. GitHub is reached over HTTPS with `gh auth git-credential`; SSH to GitHub is refused on the Mac mini.
 
 Product GitHub releases (tags `v*`), when published, must begin with copyable, version-pinned install commands for every supported operating-system family: the shell installer for macOS/Linux and the PowerShell installer for Windows. Generate these commands in `scripts/rust-release.py` from the product tag so each release installs its own archives. Both installer scripts and `checksums.txt` must be attached to the same release, and release validation must fail if any command or asset declaration is removed.
 
@@ -268,7 +279,7 @@ A slow test is a defect, and a test that repeats another costs every future run.
 | One browser test | under 2 s; fails at 8 s | `ui/playwright.config.ts` `timeout`, `reportSlowTests` |
 | Whole browser suite | under 60 s on a 4-core host; fails at 90 s, or 150 s on CI, which retries once and reports flakes | `globalTimeout`, `retries` |
 | One Rust host test | fails at 5 s; parity replay under 2 s | `cargo t` and the replay harness |
-| One Rust test run | fails at 60 s | `cargo t` |
+| One Rust test run | fails at 60 s of test time (compilation excluded) | `cargo t` |
 | Vitest | under 10 s | review |
 
 Rules:

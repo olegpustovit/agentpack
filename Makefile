@@ -1,13 +1,14 @@
 CARGO ?= cargo
 AGENTPACK_INSTALL_DIR ?= $(HOME)/.local/bin
 RUST_RELEASE_OUTPUT ?= dist/local
-RELEASE_BRANCH ?= dev
+# Heavy targets take one of AP_BUILD_SLOTS machine-wide build slots (scripts/build-slot.py).
+SLOT := python3 -B scripts/build-slot.py
 VERSION := $(shell sh scripts/build-version.sh)
 ifeq ($(OS),Windows_NT)
 EXE := .exe
 endif
 
-.PHONY: help all build release install uninstall check-clean fmt fmt-check lint test ci ci-full check-release-targets hooks release-check ui-install ui-lint ui-typecheck ui-test ui-build ui-bundle ui-stage ui-e2e ui-smoke artifact dev-deploy local-release public-smoke host-smoke rust-release ship-minor ship-patch ship-dev
+.PHONY: help all build release install uninstall check-clean fmt fmt-check lint test ci ci-full ci-full-run gate hotfix hotfix-rollout check-release-targets hooks release-check ui-install ui-lint ui-typecheck ui-test ui-build ui-bundle ui-stage ui-e2e ui-smoke artifact dev-deploy local-release public-smoke host-smoke rust-release ship-minor ship-patch ship-dev
 .DEFAULT_GOAL := help
 
 help:
@@ -19,6 +20,9 @@ help:
 	@echo "local-release    build archives and install on HOSTS"
 	@echo "dev-deploy       install a qualified archive set using RUST_RELEASE_OUTPUT"
 	@echo "ci, ci-full      run the Rust host and release checks"
+	@echo "gate             ci-full, skipped when this clean tree already passed it"
+	@echo "hotfix           TEST=\"name ...\": test, build and swap this machine's ap"
+	@echo "hotfix-rollout   gate, tag, push and swap every machine (HOTFIX_HOSTS)"
 	@echo "ui-bundle        build the standalone UI in UI_BUNDLE_DIR"
 
 all: release
@@ -73,8 +77,22 @@ ci: check-release-targets lint host-smoke
 	python3 -B scripts/host-parity.py
 	python3 -B rustlibs/secrets/gitleaks/generate.py --check
 
-ci-full: ci test
+ci-full:
+	$(SLOT) $(MAKE) --no-print-directory ci-full-run
+
+ci-full-run: ci test
 	python3 -B scripts/host-parity.py --cutover
+	sh scripts/gate.sh stamp
+
+# A clean tree that already passed ci-full (here or in the pre-push hook) is not gated again.
+gate:
+	@sh scripts/gate.sh check || $(MAKE) --no-print-directory ci-full
+
+hotfix:
+	$(SLOT) sh scripts/hotfix.sh local $(TEST)
+
+hotfix-rollout:
+	$(SLOT) sh scripts/hotfix.sh rollout
 
 hooks:
 	git config core.hooksPath .githooks
@@ -126,14 +144,10 @@ public-smoke:
 check-clean:
 	@git diff-index --quiet HEAD -- || (echo "error: dirty working tree (commit or stash first)"; exit 1)
 
-ship-minor ship-patch: check-clean ci-full
-	@set -e; \
-	base=$$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-*'); \
-	tag=$$(printf '%s\n' "$$base" | awk -F. -v target='$@' '{ if (target=="ship-minor") { $$2++; $$3=0 } else { $$3++ } print $$1 "." $$2 "." $$3 }'); \
-	git tag -a "$$tag" -m "$$tag"; \
-	git push --atomic origin "$(RELEASE_BRANCH)" "refs/tags/$$tag"
+ship-minor ship-patch: check-clean gate
+	sh scripts/ship.sh push $(subst ship-,,$@)
 
-ship-dev: check-clean ci-full
+ship-dev: check-clean gate
 	@set -e; \
 	version='$(VERSION)'; tag=v$${version%%+*}; \
 	case "$$tag" in *-dev.*) ;; *) echo 'HEAD is already a stable release'; exit 1;; esac; \

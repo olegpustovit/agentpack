@@ -49,3 +49,11 @@ debug = "line-tables-only"
 # Linux and Windows embed the line tables (190 MB binaries); panics keep file:line without them.
 strip = "debuginfo"
 panic = "abort"
+
+# The hotfix lane (scripts/hotfix.sh): release code without LTO, incremental, so a one-file
+# change rebuilds in about a minute. The next regular release replaces these binaries.
+[profile.hotfix]
+inherits = "release"
+lto = false
+incremental = true
+codegen-units = 256

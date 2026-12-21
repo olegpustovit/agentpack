@@ -24,6 +24,11 @@ if ! "$tag_pushed" &&
     echo "pre-push: state migrations changed since $base; ship a release before deploying to the mesh." >&2
 fi
 
+# A commit whose tree already passed ci-full (scripts/gate.sh) is not gated again.
+if sh "$(git rev-parse --show-toplevel)/scripts/gate.sh" check "$pushed"; then
+    exit 0
+fi
+
 # Git exports checkout-local settings to hooks. CI opens its own repositories.
 git_local_env=$(git rev-parse --local-env-vars) || exit 1
 unset $git_local_env
