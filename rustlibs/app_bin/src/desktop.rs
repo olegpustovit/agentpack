@@ -107,16 +107,22 @@ impl App {
     }
 
     #[cfg(feature = "counting")]
-    pub(super) fn perf_show_history(&mut self) {
-        self.store.append_history(vec![app_core::store::SessionRow {
+    pub(super) fn perf_show_history(&mut self, visibility: bool) {
+        let earlier = app_core::store::SessionRow {
             id: "history-fixture".into(),
             name: "Earlier conversation".into(),
-            archived_at: Some("fixture".into()),
+            archived_at: (!visibility).then(|| "fixture".into()),
+            closed_at: visibility.then(|| "fixture".into()),
             ..Default::default()
-        }]);
+        };
         let shell = self.app.shell_mut();
         shell.navigate(app_ui::parse("/sessions?view=history&find=conversation").unwrap());
         shell.build.finish_history(Ok("next-page".into()));
+        if visibility {
+            let change = app_ui::shell::visibility::Change::from_row(&earlier, false);
+            shell.visibility.finish(change, Err(app_core::client::ErrorKind::Unreachable.into()));
+        }
+        self.store.append_history(vec![earlier]);
     }
 
     #[cfg(feature = "counting")]
@@ -610,6 +616,7 @@ impl App {
                 }
                 self.redraw = true;
             }
+            runtime.visibility_actions(self.app.shell_mut(), &mut self.store);
             runtime.checkout_actions(self.app.shell_mut(), &self.platform);
             runtime.launch_actions(self.app.shell_mut(), &mut self.store, &self.platform);
             runtime.system_actions(self.app.shell_mut(), &self.platform);

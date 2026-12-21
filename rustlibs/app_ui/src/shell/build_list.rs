@@ -1,8 +1,8 @@
 use app_core::store::{SessionRow, Store};
-use pxui::ui::{Node, SectionList, SectionPart, int_key};
+use pxui::ui::{int_key, Node, SectionList, SectionPart};
 use pxui::{SearchField, Ui};
 
-use super::history::Paging;
+use super::{history::Paging, visibility::Change};
 use crate::route::{Route, SessionQuery};
 
 pub const MAX_VISIBLE: usize = 1024;
@@ -18,13 +18,13 @@ pub struct BuildList {
     pub group_by: GroupBy,
     search: [u8; 96],
     search_len: usize,
-    closed: [bool; 128],
     visible_len: usize,
     visible_idx: [usize; MAX_VISIBLE],
     dirty: bool,
     history: Paging,
     history_changed: bool,
-    pub pending_close: Option<usize>,
+    pub(super) pending_visibility: Option<Change>,
+    pub(super) changing_visibility: bool,
     pub(super) pending_open: Option<usize>,
 }
 
@@ -35,13 +35,13 @@ impl BuildList {
             group_by: GroupBy::Project,
             search: [0; 96],
             search_len: 0,
-            closed: [false; 128],
             visible_len: 0,
             visible_idx: [0; MAX_VISIBLE],
             dirty: true,
             history: Paging::default(),
             history_changed: false,
-            pending_close: None,
+            pending_visibility: None,
+            changing_visibility: false,
             pending_open: None,
         };
         list.sync_search();
@@ -110,18 +110,7 @@ impl BuildList {
     }
 
     pub fn invalidate(&mut self) {
-        self.closed.fill(false);
-        self.pending_close = None;
         self.dirty = true;
-    }
-
-    pub fn apply_pending(&mut self) {
-        if let Some(index) = self.pending_close.take() {
-            if index < self.closed.len() {
-                self.closed[index] = true;
-                self.dirty = true;
-            }
-        }
     }
 
     fn rebuild(&mut self, store: &Store) {
@@ -132,9 +121,7 @@ impl BuildList {
         let needle = &self.search[..self.search_len];
         let needle = std::str::from_utf8(needle).unwrap_or_default().trim();
         for (index, row) in store.sessions.iter().chain(&store.history).enumerate() {
-            let closed = row.closed_at.is_some()
-                || row.archived_at.is_some()
-                || self.closed.get(index).copied().unwrap_or(false);
+            let closed = row.closed_at.is_some() || row.archived_at.is_some();
             if (self.query.view_history && (!closed || !row.parent_id.is_empty()))
                 || (!self.query.view_history && needle.is_empty() && closed)
             {
@@ -203,7 +190,7 @@ impl BuildList {
         let list = SectionList::new(visible_len)
             .row_h(40.0)
             .overlay_scrollbar();
-        let mut click_close = None;
+        let mut visibility = None;
         let mut click_open = None;
         ui.section_list(
             "build-sessions",
@@ -215,16 +202,18 @@ impl BuildList {
                     let Some(row) = store.session_at(index) else {
                         return;
                     };
-                    match draw_row(ui, row, i as i64) {
+                    match draw_row(ui, row, i as i64, self.changing_visibility) {
                         Some(RowAction::Open) => click_open = Some(index),
-                        Some(RowAction::Close) => click_close = Some(index),
+                        Some(RowAction::Visibility(closed)) => visibility = Some((index, closed)),
                         None => {}
                     }
                 }
             },
         );
-        if click_close.is_some() {
-            self.pending_close = click_close;
+        if let Some((index, closed)) = visibility {
+            self.pending_visibility = store
+                .session_at(index)
+                .map(|row| Change::from_row(row, closed));
             dirty = true;
         }
         self.pending_open = click_open;
@@ -245,7 +234,7 @@ impl BuildList {
                 if let SectionPart::Row(i) = part {
                     let index = self.visible_idx[i];
                     if let Some(row) = store.session_at(index) {
-                        let _ = draw_row(ui, row, i as i64);
+                        let _ = draw_row(ui, row, i as i64, self.changing_visibility);
                     }
                 }
             },
@@ -291,10 +280,10 @@ fn matches_find(store: &Store, row: &SessionRow, find: &str) -> bool {
 
 enum RowAction {
     Open,
-    Close,
+    Visibility(bool),
 }
 
-fn draw_row(ui: &mut Ui, row: &SessionRow, row_key: i64) -> Option<RowAction> {
+fn draw_row(ui: &mut Ui, row: &SessionRow, row_key: i64, changing: bool) -> Option<RowAction> {
     let mut action = None;
     ui.row(Node::row().gap(6.0), |ui| {
         if row.conversation_state.as_ref() == "needs_you" {
@@ -311,13 +300,18 @@ fn draw_row(ui: &mut Ui, row: &SessionRow, row_key: i64) -> Option<RowAction> {
             action = Some(RowAction::Open);
         }
         ui.label(row.harness.as_ref(), pxui::Label::CAPTION);
-        if row.archived_at.is_none()
-            && row.closed_at.is_none()
-            && ui
-                .button(int_key(row_key, 4), "Close", &pxui::Button::DEFAULT)
+        if row.archived_at.is_none() {
+            let closed = row.closed_at.is_some();
+            if ui
+                .button(
+                    int_key(row_key, 4),
+                    if closed { "Reopen" } else { "Close" },
+                    &pxui::Button::DEFAULT.disabled(changing || !row.reachable),
+                )
                 .clicked
-        {
-            action = Some(RowAction::Close);
+            {
+                action = Some(RowAction::Visibility(!closed));
+            }
         }
     });
     action
@@ -352,4 +346,50 @@ fn build_history_renders_archived_matches_and_find_older() {
     assert!(testing::find(&ui, Role::Button, "Find older").is_some());
     assert!(testing::find(&ui, Role::Button, "Close").is_none());
     assert_eq!(list.visible_len, 1);
+}
+
+#[cfg(test)]
+#[test]
+fn session_reopen_frame_emits_the_owning_node_and_saved_id() {
+    use pxui::{testing, ui::Role, FrameIn};
+    let mut store = Store::default();
+    store.history.push(SessionRow {
+        id: "earlier".into(),
+        node_id: "peer".into(),
+        name: "Closed chat".into(),
+        closed_at: Some("fixture".into()),
+        ..Default::default()
+    });
+    let mut list = BuildList::new(SessionQuery {
+        view_history: true,
+        ..SessionQuery::default()
+    });
+    list.finish_history(Ok("".into()));
+    let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
+    ui.set_a11y(true);
+    let mut build = |ui: &mut Ui| {
+        list.draw(ui, &store);
+    };
+    for _ in 0..3 {
+        ui.frame(&FrameIn::new(1200.0, 800.0), &mut build).unwrap();
+    }
+    let reopen = testing::find(&ui, Role::Button, "Reopen").unwrap();
+    for kind in [pxui::Event::POINTER_PRESSED, pxui::Event::POINTER_RELEASED] {
+        let event = pxui::Event {
+            kind,
+            x: (reopen.x + reopen.w / 2.) as f64,
+            y: (reopen.y + reopen.h / 2.) as f64,
+            ..Default::default()
+        };
+        ui.frame(&FrameIn::new(1200.0, 800.0).events(&[event]), &mut build)
+            .unwrap();
+    }
+    assert_eq!(
+        list.pending_visibility,
+        Some(Change {
+            node: "peer".into(),
+            session: "earlier".into(),
+            closed: false
+        })
+    );
 }

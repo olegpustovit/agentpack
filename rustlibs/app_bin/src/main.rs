@@ -18,6 +18,8 @@ mod perf;
 #[cfg(target_os = "macos")]
 mod runtime;
 #[cfg(target_os = "macos")]
+mod session_visibility;
+#[cfg(target_os = "macos")]
 mod startup;
 #[cfg(target_os = "macos")]
 mod system_data;
@@ -45,6 +47,7 @@ fn run() -> Result<(), String> {
                         "--performance-start-packages" => perf::Scenario::StartPackages,
                         "--performance-chat-git" => perf::Scenario::ChatGit,
                         "--performance-crew-dispatch" => perf::Scenario::CrewDispatch,
+                        "--performance-session-visibility" => perf::Scenario::Visibility,
                         "--performance-memory" => perf::Scenario::Memory,
                         "--performance-terminal" => perf::Scenario::Terminal,
                         "--performance-cold-start" => perf::Scenario::ColdStart,

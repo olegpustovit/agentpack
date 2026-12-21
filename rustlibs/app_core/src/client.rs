@@ -28,6 +28,7 @@ pub(crate) struct Options<'a> {
     pub(crate) node: Option<&'a str>,
     pub(crate) timeout: Option<Duration>,
     pub(crate) stream: bool,
+    pub(crate) allow_conflict: bool,
     pub(crate) idempotency_key: Option<&'a str>,
     pub(crate) mime: Option<&'a str>,
 }
@@ -54,6 +55,7 @@ pub enum ErrorKind {
     Unreachable,
     Storage,
     Status(u16),
+    StopBeforeClose,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -258,7 +260,7 @@ impl Client {
                 trace,
             });
         }
-        if !status.is_success() {
+        if !status.is_success() && !(options.allow_conflict && status == StatusCode::CONFLICT) {
             let kind = if status == StatusCode::NOT_FOUND {
                 ErrorKind::NeedsUpdate
             } else {
@@ -298,7 +300,7 @@ fn route(origin: &str, path: &str, node: Option<&str>) -> Result<String, ErrorKi
     Ok(url)
 }
 
-fn trace(response: &Response<ureq::Body>) -> Option<Box<str>> {
+pub(crate) fn trace(response: &Response<ureq::Body>) -> Option<Box<str>> {
     let value = response.headers().get("X-Agentpack-Trace")?.to_str().ok()?;
     (value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit())).then(|| value.into())
 }

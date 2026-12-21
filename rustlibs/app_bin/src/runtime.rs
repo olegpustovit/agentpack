@@ -221,6 +221,7 @@ impl Sending {
 pub(super) struct Runtime {
     net: NetWorker,
     starting: Option<crate::launch::Starting>,
+    visibility: Vec<crate::session_visibility::Pending>,
     images: Images,
     pub selected: Option<ChatKey>,
     generation: u64,
@@ -252,6 +253,7 @@ impl Runtime {
         Ok(Self {
             net: NetWorker::start(gateway.clone(), storage, data, wake.clone())?,
             starting: None,
+            visibility: Vec::new(),
             images: Images::start(gateway, storage, wake)?,
             selected: None,
             generation: 0,
@@ -270,6 +272,22 @@ impl Runtime {
             notifications_enabled: !notification_preference.exists(),
             notification_preference,
         })
+    }
+
+    pub fn visibility_actions(&mut self, shell: &mut Shell, store: &mut Store) {
+        if store.auth != Auth::SignedIn || shell.visibility.pending() { return; }
+        let Some(change) = shell.take_visibility_action() else { return; };
+        let Some(pending) = crate::session_visibility::Pending::for_change(change, store) else { return; };
+        shell.build.invalidate();
+        if self.net.command(Command::Visibility(pending.change.clone())) {
+            self.visibility.retain(|prior| prior.change.node != pending.change.node || prior.change.session != pending.change.session);
+            self.visibility.push(pending);
+            shell.visibility.begin();
+        } else {
+            let failed = pending.change.clone();
+            pending.rollback(store);
+            shell.visibility.finish(failed, Err(ErrorKind::Unreachable.into()));
+        }
     }
 
     pub fn checkout_actions(&mut self, shell: &mut Shell, platform: &Platform) {
@@ -721,6 +739,7 @@ impl Runtime {
                 Message::Refresh(mut update) => {
                     let was_signed_in = store.auth == Auth::SignedIn;
                     if let Update::Sessions(Ok(rows)) = &mut update {
+                        self.visibility.retain_mut(|pending| pending.overlay(rows));
                         if self.starting.as_ref().is_some_and(|start| start.preserve(rows)) {
                             self.starting = None;
                         }
@@ -761,6 +780,20 @@ impl Runtime {
                     }
                 }
                 Message::Error(error) => self.show_error(error, "Couldn't connect to the gateway"),
+                Message::Visibility(change, result) => {
+                    if let Some(index) = self.visibility.iter().position(|pending| pending.change == change) {
+                        if result.is_ok() {
+                            self.visibility[index].accepted = true;
+                            if change.closed && matches!(&shell.route, Route::Session { machine, id, .. } if *machine == change.node && *id == change.session) {
+                                shell.navigate(Route::Sessions { filters: Default::default() });
+                            }
+                        } else {
+                            self.visibility.remove(index).rollback(store);
+                        }
+                        shell.visibility.finish(change, result);
+                        shell.build.invalidate();
+                    }
+                }
                 Message::CheckoutDirty => shell.session_tools.refresh(),
                 Message::Checkout(target, git, links) => shell.session_tools.loaded(&target, git, links),
                 Message::GitChanged(target, action, result) => {
@@ -902,6 +935,8 @@ impl Runtime {
         self.net.invalidate();
         self.chat = None;
         self.starting = None;
+        self.visibility.clear();
+        shell.visibility = Default::default();
         shell.new_sheet.reset();
         shell.session_tools.select(None);
         self.sends.clear();

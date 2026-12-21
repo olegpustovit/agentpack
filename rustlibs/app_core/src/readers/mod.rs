@@ -8,6 +8,7 @@ pub mod launch;
 pub mod limits;
 pub mod machines;
 pub mod session_git;
+pub mod session_visibility;
 pub mod sessions;
 pub mod settings;
 pub mod start_packages;

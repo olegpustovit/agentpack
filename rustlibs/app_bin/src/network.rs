@@ -51,6 +51,7 @@ pub(super) enum Command {
     StartSession(Box<str>, app_core::readers::launch::Start),
     Checkout(Checkout, bool),
     GitChange(Checkout, GitAction),
+    Visibility(app_ui::shell::visibility::Change),
     CrewPost {
         tag: u64,
         thread: Option<Box<str>>,
@@ -81,6 +82,7 @@ pub(super) enum Message {
     Checkout(Checkout, Result<GitStatus, Error>, Vec<AppLink>),
     GitChanged(Checkout, GitAction, Result<GitResult, Error>),
     CheckoutDirty,
+    Visibility(app_ui::shell::visibility::Change, Result<(), Error>),
     CrewOpened(u64, Box<str>),
     CrewPosted(u64, Option<Id>, Result<(), Error>),
 }
@@ -336,6 +338,19 @@ impl Network {
 
     fn command(&mut self, command: Command, publish: &dyn Fn(Message)) {
         match command {
+            Command::Visibility(change) => {
+                let mut result = self.client.set_session_closed(&change.node, &change.session, change.closed);
+                if matches!(&result, Err(error) if error.kind == ErrorKind::Unreachable) {
+                    if self.client.session_row(Some(&change.node), &change.session).is_ok_and(|row| row.is_some_and(|row| row.archived_at.is_none() && row.closed_at.is_some() == change.closed)) {
+                        result = Ok(());
+                    }
+                }
+                let changed = result.is_ok();
+                publish(Message::Visibility(change, result));
+                if changed {
+                    publish(Message::Refresh(Update::Sessions(self.client.sessions())));
+                }
+            }
             Command::Checkout(target, inspect) => {
                 let git = self.client.session_git(&target.node, &target.session, inspect);
                 let links = self.client.checkout_app_links(&target.node, &target.directory).unwrap_or_default();

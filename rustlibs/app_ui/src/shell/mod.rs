@@ -4,6 +4,7 @@ mod history;
 pub mod new_session;
 mod project;
 pub mod session_tools;
+pub mod visibility;
 
 pub use alerts::Alerts;
 
@@ -32,6 +33,7 @@ pub struct Shell {
     pub build: BuildList,
     pub new_sheet: NewSheet,
     pub session_tools: session_tools::SessionTools,
+    pub visibility: visibility::Visibility,
     pub project: ProjectPage,
     pub alerts: Alerts,
     pub terminal: TerminalPane,
@@ -55,6 +57,7 @@ impl Shell {
             build,
             new_sheet: NewSheet::default(),
             session_tools: session_tools::SessionTools::default(),
+            visibility: visibility::Visibility::default(),
             project: ProjectPage::fixture(),
             alerts: Alerts::default(),
             terminal: TerminalPane::default(),
@@ -115,7 +118,7 @@ impl Shell {
         store: &Store,
         mut session: Option<&mut dyn FnMut(&mut Ui)>,
     ) -> bool {
-        self.build.apply_pending();
+        self.build.changing_visibility = self.visibility.pending();
         let mut dirty = self.shortcuts(ui);
         if self.crew.denied() && matches!(self.route, Route::Agents | Route::Crew | Route::CrewEdit { .. } | Route::NewThread { .. } | Route::Thread { .. }) {
             self.navigate(Route::Sessions { filters: SessionQuery::default() });
@@ -131,6 +134,7 @@ impl Shell {
             });
             ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
                 dirty |= self.alerts.draw(ui);
+                dirty |= self.visibility.draw(ui);
                 dirty |= self.new_sheet.draw_progress(ui, &self.route);
                 dirty |= self.main_view(ui, store, &mut session);
             });
@@ -268,6 +272,10 @@ impl Shell {
             }
             Route::Login { .. } => { ui.label("Sign in", pxui::Label::TITLE); false }
         }
+    }
+
+    pub fn take_visibility_action(&mut self) -> Option<visibility::Change> {
+        self.visibility.take_action().or_else(|| self.build.pending_visibility.take())
     }
 
     pub fn warm_build_list(&mut self, ui: &mut Ui, store: &Store) { self.build.warm_scroll_frame(ui, store); }

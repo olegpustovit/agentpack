@@ -28,6 +28,7 @@ pub(super) enum Scenario {
     StartPackages,
     ChatGit,
     CrewDispatch,
+    Visibility,
     ColdStart,
     Memory,
     Terminal,
@@ -88,8 +89,8 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     if scenario == Scenario::ChatGit {
         app.perf_show_chat_git();
     }
-    if scenario == Scenario::History {
-        app.perf_show_history();
+    if matches!(scenario, Scenario::History | Scenario::Visibility) {
+        app.perf_show_history(scenario == Scenario::Visibility);
     }
     if scenario == Scenario::SessionList {
         app.settle_redraw();
@@ -234,6 +235,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::StartPackages => ("start-packages", MEASURED_FRAMES),
         Scenario::ChatGit => ("chat-git", MEASURED_FRAMES),
         Scenario::CrewDispatch => ("crew-dispatch", MEASURED_FRAMES),
+        Scenario::Visibility => ("session-visibility", MEASURED_FRAMES),
         Scenario::Memory => ("memory", 0),
         Scenario::Terminal => ("terminal", MEASURED_FRAMES),
         Scenario::ColdStart | Scenario::ChatStream => unreachable!(),

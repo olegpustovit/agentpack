@@ -422,3 +422,23 @@ fn native_checkout_git_contract_reads_the_branch_of_the_selected_chat() {
     assert!(!git.writable_worktree());
     assert!(client.checkout_app_links("local", &session.directory).unwrap().is_empty());
 }
+
+#[test]
+fn native_session_close_and_reopen_round_trips_the_gateway_flag() {
+    use app_core::readers::launch::Start;
+    let Some((_process, gateway)) = serve() else {
+        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
+        return;
+    };
+    let mut client = Client::new(gateway, STORAGE).unwrap();
+    client.claim(EMAIL, PASSWORD, PASSWORD, None).unwrap();
+    client.sign_in(EMAIL, PASSWORD).unwrap();
+    let mut input = Start { directory: std::env::var("HOME").unwrap().into(), harness: "codex".into(),
+        mode: "default".into(), transport: "acp", ..Start::default() };
+    input.assign_id().unwrap();
+    let session = client.start_session("local", &input).unwrap();
+    client.set_session_closed("local", &session.id, true).unwrap();
+    assert!(client.session_row(None, &session.id).unwrap().unwrap().closed_at.is_some());
+    client.set_session_closed("local", &session.id, false).unwrap();
+    assert!(client.session_row(None, &session.id).unwrap().unwrap().closed_at.is_none());
+}
