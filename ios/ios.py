@@ -140,7 +140,7 @@ def resolve_device(requested):
         return "iphoneos", choose_phone(json.loads(output.read_text()), requested)
 
 
-def rust_executable(sdk, profile):
+def rust_executable(sdk, profile, aps_environment="development"):
     if not (ROOT / "pxui/Cargo.toml").is_file():
         subprocess.check_call(["git", "submodule", "update", "--init", "pxui"])
     target = TARGETS[sdk]
@@ -156,7 +156,9 @@ def rust_executable(sdk, profile):
     print(f"Building full Rust Agentpack ({profile}, {sdk})", flush=True)
     subprocess.check_call(["cargo", "build", "--locked", "--manifest-path", str(ROOT / "rustlibs/Cargo.toml"), "-p", "app_bin", "--bin", "agentpack-app", "--features", "pxui/static",
                            "--target", target] + (["--release"] if profile == "release" else []),
-                          env=dict(os.environ, SDL3_DIR=str(sdl), IPHONEOS_DEPLOYMENT_TARGET="18.0", CARGO_TARGET_DIR=str(build_root), RUSTUP_TOOLCHAIN="1.99.1"))
+                          env=dict(os.environ, SDL3_DIR=str(sdl), IPHONEOS_DEPLOYMENT_TARGET="18.0", CARGO_TARGET_DIR=str(build_root),
+                                   AGENTPACK_APS_ENVIRONMENT=aps_environment if sdk == "iphoneos" else "",
+                                   RUSTUP_TOOLCHAIN="1.99.1"))
     return build_root / target / profile / "agentpack-app"
 
 
@@ -181,6 +183,8 @@ def build(sdk, profile, bundle_id, device=None, team=None):
     subprocess.check_call(command + ["build"])
     bundle = products / "Agentpack.app"
     verify_bundle(bundle, binary, sdk, bundle_id, signed=sdk == "iphonesimulator" or team is not None)
+    if sdk == "iphoneos" and team:
+        verify_push_environment(bundle, "development")
     print(f"{'Signed' if sdk == 'iphonesimulator' or team else 'Unsigned'} full Rust app: {bundle}", flush=True)
     return bundle
 
@@ -204,15 +208,16 @@ def archive(bundle_id, version, build_number, upload):
     if not configured:
         raise ValueError("ios/Agentpack.xcconfig has no DEVELOPMENT_TEAM.")
     team, auth = configured[1], api_key_flags()
-    binary = rust_executable("iphoneos", "release")
+    binary = rust_executable("iphoneos", "release", "production")
     path = target_root() / "ios" / f"Agentpack-{version}-{build_number}.xcarchive"
     subprocess.check_call(["xcodebuild", "-project", str(PROJECT), "-scheme", "Agentpack", "-configuration", "Release",
                            "-sdk", "iphoneos", "-destination", "generic/platform=iOS", "-derivedDataPath", str(target_root() / "ios"),
                            "-archivePath", str(path), f"AGENTPACK_RUST_EXECUTABLE={binary}", f"PRODUCT_BUNDLE_IDENTIFIER={bundle_id}",
-                           f"DEVELOPMENT_TEAM={team}", "CODE_SIGN_STYLE=Automatic", f"MARKETING_VERSION={version}",
+                           f"DEVELOPMENT_TEAM={team}", "CODE_SIGN_STYLE=Automatic", "AGENTPACK_APS_ENVIRONMENT=production", f"MARKETING_VERSION={version}",
                            f"CURRENT_PROJECT_VERSION={build_number}", "-allowProvisioningUpdates"] + auth + ["archive"])
     app = path / "Products/Applications/Agentpack.app"
     verify_bundle(app, binary, "iphoneos", bundle_id, signed=True)
+    verify_push_environment(app, "production")
     with (app / "Info.plist").open("rb") as stream:
         info = plistlib.load(stream)
     if (info["CFBundleShortVersionString"], info["CFBundleVersion"]) != (version, build_number):
@@ -229,6 +234,13 @@ def archive(bundle_id, version, build_number, upload):
                                "-exportOptionsPlist", str(options), "-allowProvisioningUpdates"] + auth,
                               env=dict(os.environ, PATH=system_first))
     print(f"{'Uploaded' if upload else 'Exported'} {bundle_id} {version} ({build_number}): {export}", flush=True)
+
+
+def verify_push_environment(bundle, expected):
+    signature = plistlib.loads(subprocess.check_output(["codesign", "-d", "--entitlements", "-", str(bundle)]))
+    profile = plistlib.loads(subprocess.check_output(["security", "cms", "-D", "-i", str(bundle / "embedded.mobileprovision")]))
+    if signature.get("aps-environment") != expected or profile["Entitlements"].get("aps-environment") != expected:
+        raise ValueError(f"The signed app and embedded profile must enable {expected} APNs.")
 
 
 def verify_bundle(bundle, binary, sdk, bundle_id, signed):

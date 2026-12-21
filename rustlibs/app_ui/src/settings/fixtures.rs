@@ -93,6 +93,7 @@ pub fn settings_fixture() -> Settings {
             sign_out: true,
         }]),
         notifications: Some(Notifications {
+            status: None,
             kind: NotificationKind::Local,
             enabled: true,
             can_test: true,

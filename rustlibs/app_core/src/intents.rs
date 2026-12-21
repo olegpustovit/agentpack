@@ -46,6 +46,9 @@ pub enum Kind {
     CrewMessage {
         thread: Box<str>,
     },
+    SubscribePush,
+    UnsubscribePush,
+    TestPush,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -114,6 +117,9 @@ impl Kind {
                 format!("/api/crew/threads/{thread}/items"),
                 seconds(120),
             ),
+            Self::SubscribePush => (Method::POST, "/api/push/subscription".into(), seconds(15)),
+            Self::UnsubscribePush => (Method::DELETE, "/api/push/subscription".into(), seconds(15)),
+            Self::TestPush => (Method::POST, "/api/push/test".into(), seconds(15)),
             _ => return Err(ErrorKind::InvalidResponse),
         })
     }

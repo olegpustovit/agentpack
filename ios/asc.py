@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""App Store Connect API helper for TestFlight releases of com.olegpustovit.localwave.
+"""App Store Connect API helper for TestFlight releases of space.microapps.agentpack.
 
 Reads ASC_KEY_ID, ASC_ISSUER_ID and the key (ASC_KEY_PATH or ~/.appstoreconnect/private_keys/AuthKey_<id>.p8).
 Signs the ES256 token with openssl, so it needs no third-party modules. Never prints the key or token.
@@ -7,6 +7,7 @@ Signs the ES256 token with openssl, so it needs no third-party modules. Never pr
   asc.py versions                       (app ASC_APP_ID env, no default) latest App Store versions and TestFlight builds per platform
   asc.py certificates                   list signing certificates (type, name, expiry)
   asc.py create-certificate TYPE        DISTRIBUTION or MAC_INSTALLER_DISTRIBUTION: CSR from a new login-keychain key
+  asc.py enable-push                    enable push notifications for the Agentpack bundle ID
   asc.py mac-profile                    create and download a MAC_APP_STORE profile for the bundle ID
   asc.py wait PLATFORM BUILD            wait until the build has processed (IOS or MAC_OS)
   asc.py testflight PLATFORM BUILD FILE set What to Test from FILE and add the build to the internal groups
@@ -81,6 +82,23 @@ def app_id():
     if bundle != BUNDLE_ID:
         sys.exit(f"App {app} has bundle ID {bundle}, not {BUNDLE_ID}; refusing to release into it.")
     return app
+
+
+def enable_push():
+    bundles = call("GET", "bundleIds", query={"filter[identifier]": BUNDLE_ID})["data"]
+    matches = [record["id"] for record in bundles if record["attributes"]["identifier"] == BUNDLE_ID]
+    if len(matches) != 1:
+        sys.exit(f"Expected one bundle ID record for {BUNDLE_ID}")
+    bundle = matches[0]
+    capability = "PUSH_NOTIFICATIONS"
+    capabilities = call("GET", f"bundleIds/{bundle}/bundleIdCapabilities", query={"limit": "200"})["data"]
+    if not any(record["attributes"]["capabilityType"] == capability for record in capabilities):
+        call("POST", "bundleIdCapabilities", body={"data": {
+            "type": "bundleIdCapabilities",
+            "attributes": {"capabilityType": capability},
+            "relationships": {"bundleId": {"data": {"type": "bundleIds", "id": bundle}}},
+        }})
+    print(f"Push notifications enabled for {BUNDLE_ID}")
 
 
 def builds(app, platform, version=None):
@@ -200,7 +218,7 @@ def self_test():
 def main():
     args = sys.argv[1:]
     commands = {"versions": versions, "certificates": certificates, "create-certificate": create_certificate,
-                "mac-profile": mac_profile, "wait": wait, "testflight": testflight, "--self-test": self_test}
+                "enable-push": enable_push, "mac-profile": mac_profile, "wait": wait, "testflight": testflight, "--self-test": self_test}
     if not args or args[0] not in commands:
         sys.exit(__doc__)
     commands[args[0]](*args[1:])

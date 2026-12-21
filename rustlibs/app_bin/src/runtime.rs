@@ -345,6 +345,12 @@ pub(super) struct Runtime {
     login_due: Option<Instant>,
     notifications_enabled: bool,
     notification_preference: PathBuf,
+    #[cfg(target_os = "ios")]
+    push_endpoint: Option<Box<str>>,
+    #[cfg(target_os = "ios")]
+    push_registered: bool,
+    #[cfg(target_os = "ios")]
+    push_key: String,
 }
 
 impl Runtime {
@@ -356,8 +362,15 @@ impl Runtime {
         data: PathBuf,
     ) -> std::io::Result<Self> {
         let wake = wake_window(window);
+        #[cfg(not(target_os = "ios"))]
         let notification_preference = data.join("mute-notifications");
         let chat_text = ChatText::new(ui).ok();
+        #[cfg(target_os = "ios")]
+        let notification_preference = data.join("enable-ios-push");
+        #[cfg(target_os = "ios")]
+        let push_key = format!("push:{}", gateway.origin());
+        #[cfg(target_os = "ios")]
+        let push_endpoint = (storage.load)(&push_key)?.map(String::into_boxed_str);
         Ok(Self {
             net: NetWorker::start(
                 gateway.clone(),
@@ -389,8 +402,14 @@ impl Runtime {
             crew_requested: false,
             crew_items: None,
             login_due: None,
-            notifications_enabled: !notification_preference.exists(),
+            notifications_enabled: notification_preference.exists() == cfg!(target_os = "ios"),
             notification_preference,
+            #[cfg(target_os = "ios")]
+            push_endpoint,
+            #[cfg(target_os = "ios")]
+            push_key,
+            #[cfg(target_os = "ios")]
+            push_registered: false,
         })
     }
 
@@ -633,6 +652,33 @@ impl Runtime {
                         );
                     }
                 }
+                #[cfg(target_os = "ios")]
+                Action::Notifications(enabled) => {
+                    let saved = if enabled {
+                        std::fs::write(&self.notification_preference, [])
+                    } else {
+                        std::fs::remove_file(&self.notification_preference)
+                            .or_else(|error| if error.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(error) })
+                    };
+                    if saved.is_ok() {
+                        self.notifications_enabled = enabled;
+                        if enabled {
+                            self.request_push_permission(platform);
+                        } else {
+                            self.push_registered = false;
+                            self.push_action(app_core::intents::Kind::UnsubscribePush, None);
+                        }
+                    } else {
+                        self.show_error(ErrorKind::Storage.into(), "Couldn't save notification settings");
+                    }
+                }
+                #[cfg(target_os = "ios")]
+                Action::TestNotification => self.push_action(app_core::intents::Kind::TestPush, None),
+                #[cfg(target_os = "ios")]
+                action @ (Action::SignOut | Action::SignOutEverywhere) if self.push_endpoint.is_some() => {
+                    self.push_action(app_core::intents::Kind::UnsubscribePush, Some(action));
+                }
+                #[cfg(not(target_os = "ios"))]
                 Action::Notifications(enabled) => {
                     let result = if enabled {
                         std::fs::remove_file(&self.notification_preference).or_else(|error| {
@@ -663,6 +709,7 @@ impl Runtime {
                         );
                     }
                 }
+                #[cfg(not(target_os = "ios"))]
                 Action::TestNotification => {
                     if notify::post(
                         platform,
@@ -699,7 +746,7 @@ impl Runtime {
         }
     }
 
-    fn sync_system(&mut self, store: &Store, shell: &mut Shell) {
+    fn sync_system(&mut self, store: &Store, shell: &mut Shell, _platform: &Platform) {
         if !self.visible || store.auth != Auth::SignedIn {
             return;
         }
@@ -709,8 +756,19 @@ impl Runtime {
             }
         }
         let can_test = self.notifications_enabled && self.notices.permission == Permission::Granted;
+        #[cfg(target_os = "ios")]
+        if self.notifications_enabled && self.notices.permission == Permission::Unknown {
+            self.request_push_permission(_platform);
+        }
+        #[cfg(target_os = "ios")]
+        let can_test = can_test && self.push_registered;
         shell.system.settings.notifications = Some(settings::Notifications {
-            kind: settings::NotificationKind::Local,
+            kind: if cfg!(target_os = "ios") { settings::NotificationKind::Push } else { settings::NotificationKind::Local },
+            status: if cfg!(target_os = "ios") { Some(match self.notices.permission {
+                Permission::Unknown | Permission::Requested => "Not asked",
+                Permission::Granted => "Allowed",
+                Permission::Denied => "Off in Settings",
+            }) } else { None },
             enabled: self.notifications_enabled,
             can_test,
         });
@@ -892,6 +950,24 @@ impl Runtime {
         self.net.open_chat(self.generation, key);
     }
 
+    #[cfg(target_os = "ios")]
+    fn request_push_permission(&mut self, platform: &Platform) {
+        self.notices.permission = if platform.request_notification_permission().is_ok() {
+            Permission::Requested
+        } else {
+            Permission::Denied
+        };
+    }
+
+    #[cfg(target_os = "ios")]
+    fn push_action(&mut self, kind: app_core::intents::Kind, after: Option<settings::Action>) {
+        if let Some(endpoint) = &self.push_endpoint {
+            if !self.net.command(Command::Push(kind, endpoint.clone(), after)) {
+                self.show_error(ErrorKind::Unreachable.into(), "Couldn't update push notifications");
+            }
+        }
+    }
+
     pub fn events(&mut self, events: &[input::Event], platform: &Platform) -> bool {
         let mut redraw = false;
         for event in events {
@@ -899,6 +975,30 @@ impl Runtime {
                 input::Event::VisibilityChanged(visible) => redraw |= self.set_visible(*visible),
                 input::Event::FocusGained => self.focused = true,
                 input::Event::FocusLost => self.focused = false,
+                #[cfg(target_os = "ios")]
+                input::Event::RemoteNotificationToken(token) if self.notifications_enabled => {
+                    if let Some(endpoint) = option_env!("AGENTPACK_APS_ENVIRONMENT")
+                        .and_then(app_core::push::Environment::from_entitlement)
+                        .and_then(|environment| app_core::push::endpoint(environment, token))
+                    {
+                        if self.push_endpoint.as_deref().is_some_and(|old| old != &*endpoint) {
+                            self.push_action(app_core::intents::Kind::UnsubscribePush, None);
+                        }
+                        if (crate::apple::keychain::STORAGE.save)(&self.push_key, Some(&endpoint)).is_ok() {
+                            self.push_endpoint = Some(endpoint);
+                            self.push_registered = false;
+                            self.push_action(app_core::intents::Kind::SubscribePush, None);
+                        } else {
+                            self.show_error(ErrorKind::Storage.into(), "Couldn't save this device's push subscription");
+                        }
+                    }
+                    redraw = true;
+                }
+                #[cfg(target_os = "ios")]
+                input::Event::RemoteNotificationError(_) => {
+                    self.show_error(ErrorKind::Unreachable.into(), "Couldn't register this device for push notifications");
+                    redraw = true;
+                }
                 input::Event::NotificationPermission(granted) => {
                     self.notices.permission(
                         *granted,
@@ -906,6 +1006,13 @@ impl Runtime {
                         self.selected.as_ref(),
                         |notice| post(platform, notice),
                     );
+                    #[cfg(target_os = "ios")]
+                    if *granted && self.notifications_enabled && option_env!("AGENTPACK_APS_ENVIRONMENT").and_then(app_core::push::Environment::from_entitlement).is_some() {
+                        if platform.register_remote_notifications().is_err() {
+                            self.show_error(ErrorKind::Unreachable.into(), "Couldn't register this device for push notifications");
+                        }
+                    }
+                    redraw = true;
                 }
                 _ => {}
             }
@@ -1206,7 +1313,15 @@ impl Runtime {
                 }
                 Message::ChatDetails(..) | Message::ChatEarlier(..) => {}
 
-                Message::Notice(key, title, kind) if self.notifications_enabled => {
+                #[cfg(target_os = "ios")]
+                Message::Push(result, subscribe) => {
+                    if let Err(error) = result {
+                        self.show_error(error, "Couldn't update push notifications");
+                    } else if subscribe {
+                        self.push_registered = true;
+                    }
+                }
+                Message::Notice(key, title, kind) if self.notifications_enabled && !cfg!(target_os = "ios") => {
                     self.notices.enqueue(
                         Notice { key, title, kind },
                         self.focused,
@@ -1400,7 +1515,7 @@ impl Runtime {
                 redraw = true;
             }
         }
-        self.sync_system(store, shell);
+        self.sync_system(store, shell, platform);
         let session = match &shell.route {
             Route::Session { machine, id, .. } if store.auth == Auth::SignedIn => {
                 store.session(machine, id)
@@ -1456,6 +1571,15 @@ impl Runtime {
         shell.build.clear_history();
         self.generation = self.generation.wrapping_add(1);
         self.notices.pending.clear();
+        #[cfg(target_os = "ios")]
+        {
+            if (crate::apple::keychain::STORAGE.save)(&self.push_key, None).is_err() {
+                self.show_error(ErrorKind::Storage.into(), "Couldn't clear this device's push subscription");
+            }
+            self.push_endpoint = None;
+            self.push_registered = false;
+            self.notices.permission = Permission::Unknown;
+        }
         self.system_route = None;
         self.crew_requested = false;
         self.crew_items = None;

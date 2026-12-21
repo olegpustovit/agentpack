@@ -63,6 +63,7 @@ pub struct Notifications {
     pub kind: NotificationKind,
     pub enabled: bool,
     pub can_test: bool,
+    pub status: Option<&'static str>,
 }
 
 pub enum NotificationKind {
@@ -256,6 +257,12 @@ impl Settings {
         self.draw_login(ui);
         if let Some(notifications) = &self.notifications {
             ui.label("Notifications", Label::TITLE);
+            if let Some(status) = notifications.status {
+                ui.label(status, Label::CAPTION);
+                if !notifications.enabled {
+                    ui.label("Get notified when a chat needs you or finishes.", Label::BODY);
+                }
+            }
             let label = match notifications.kind {
                 NotificationKind::Local => "Local notifications",
                 NotificationKind::Push => "Push notifications",

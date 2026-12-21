@@ -37,6 +37,8 @@ use app_core::readers::session_git::{AppLink, GitAction, GitResult, GitStatus};
 use app_ui::shell::session_tools::Target as Checkout;
 
 pub(super) enum Command {
+    #[cfg(target_os = "ios")]
+    Push(app_core::intents::Kind, Box<str>, Option<app_ui::settings::Action>),
     Send {
         tag: u64,
         key: ChatKey,
@@ -71,6 +73,8 @@ pub(super) enum Command {
 }
 
 pub(super) enum Message {
+    #[cfg(target_os = "ios")]
+    Push(Result<(), Error>, bool),
     Refresh(Update),
     Chat(u64, ConversationWorker<Option<Layout>>),
     ChatFailed(u64, Error),
@@ -377,6 +381,20 @@ impl Network {
                 } else {
                     self.finish_session_action(command, result, publish);
                 }
+            }
+            #[cfg(target_os = "ios")]
+            Command::Push(kind, endpoint, after) => {
+                let subscribe = matches!(kind, app_core::intents::Kind::SubscribePush);
+                let result = (|| {
+                    let queue = self.queue.as_mut().ok_or(ErrorKind::Storage)?;
+                    let id = app_core::push::enqueue(queue, &self.client, &self.account, kind, &endpoint)
+                        .map_err(|_| ErrorKind::Storage)?;
+                    queue.dispatch(&mut self.client, &self.account, id)
+                })();
+                if let (Ok(()), Some(action)) = (&result, after) {
+                    self.command(Command::System(SystemRequest::Settings(action)), publish);
+                }
+                publish(Message::Push(result, subscribe));
             }
             Command::Visibility(change) => {
                 let mut result = self.client.set_session_closed(&change.node, &change.session, change.closed);

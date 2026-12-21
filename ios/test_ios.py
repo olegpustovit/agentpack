@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import asc
 import ios
 
 
@@ -105,8 +106,11 @@ class IOSCommandTests(unittest.TestCase):
                     path = root / name
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.touch()
-                with patch.object(ios, "ROOT", root), patch.object(ios, "target_root", return_value=shared.resolve()), patch.object(ios.subprocess, "check_call") as call, patch.object(ios.subprocess, "check_output", return_value="\n".join(ios.TARGETS.values())), patch.object(ios, "verify_bundle"), contextlib.redirect_stdout(io.StringIO()):
+                with patch.object(ios, "ROOT", root), patch.object(ios, "target_root", return_value=shared.resolve()), patch.object(ios.subprocess, "check_call") as call, patch.object(ios.subprocess, "check_output", return_value="\n".join(ios.TARGETS.values())), patch.object(ios, "verify_bundle"), patch.object(ios, "verify_push_environment") as push, contextlib.redirect_stdout(io.StringIO()):
                     bundle = ios.build(sdk, profile, ios.BUNDLE_ID, "phone-1" if team else None, team)
+                self.assertEqual(push.call_count, int(team is not None))
+                if team:
+                    push.assert_called_once_with(bundle, "development")
                 cargo, xcode = [entry.args[0] for entry in call.call_args_list]
                 self.assertIn("app_bin", cargo)
                 self.assertEqual(cargo[cargo.index("--bin") + 1], "agentpack-app")
@@ -193,7 +197,7 @@ class IOSCommandTests(unittest.TestCase):
                     app.mkdir(parents=True)
                     (app / "Info.plist").write_bytes(plistlib.dumps(dict(CFBundleShortVersionString="1.2.3", CFBundleVersion="7")))
             env = {"ASC_KEY_ID": "TESTKEY123", "ASC_ISSUER_ID": "issuer-uuid", "ASC_KEY_PATH": str(key)}
-            with patch.dict(ios.os.environ, env), patch.object(ios, "ROOT", root), patch.object(ios, "PROJECT", root / "ios/Agentpack.xcodeproj"), patch.object(ios, "target_root", return_value=root), patch.object(ios, "rust_executable", return_value=root / "agentpack-app"), patch.object(ios, "verify_bundle") as verify, patch.object(ios.subprocess, "check_call", side_effect=call) as calls, contextlib.redirect_stdout(io.StringIO()):
+            with patch.dict(ios.os.environ, env), patch.object(ios, "ROOT", root), patch.object(ios, "PROJECT", root / "ios/Agentpack.xcodeproj"), patch.object(ios, "target_root", return_value=root), patch.object(ios, "rust_executable", return_value=root / "agentpack-app"), patch.object(ios, "verify_bundle") as verify, patch.object(ios, "verify_push_environment") as push, patch.object(ios.subprocess, "check_call", side_effect=call) as calls, contextlib.redirect_stdout(io.StringIO()):
                 ios.archive(ios.BUNDLE_ID, "1.2.3", "7", upload=True)
             archive, export = [entry.args[0] for entry in calls.call_args_list]
             for command in (archive, export):
@@ -205,6 +209,8 @@ class IOSCommandTests(unittest.TestCase):
             self.assertIn("CURRENT_PROJECT_VERSION=7", archive)
             self.assertIn("DEVELOPMENT_TEAM=ABCDEFGHIJ", archive)
             self.assertTrue(verify.call_args.kwargs["signed"])
+            self.assertIn("AGENTPACK_APS_ENVIRONMENT=production", archive)
+            self.assertEqual(push.call_args.args[1], "production")
             self.assertEqual((options[0]["method"], options[0]["destination"], options[0]["teamID"]), ("app-store-connect", "upload", "ABCDEFGHIJ"))
             self.assertTrue(calls.call_args_list[1].kwargs["env"]["PATH"].startswith("/usr/bin:/bin:"))
             with patch.dict(ios.os.environ, {"ASC_KEY_ID": "", "ASC_ISSUER_ID": ""}), self.assertRaisesRegex(ValueError, "ASC_KEY_ID"):
@@ -227,6 +233,28 @@ class IOSCommandTests(unittest.TestCase):
             self.assertIn("launch", commands[1])
             self.assertEqual(commands[1][-2:], ["--smoke-test", "literal$(value)"])
             self.assertIn(ios.BUNDLE_ID, commands[1])
+
+
+class PushCapabilityTests(unittest.TestCase):
+    def test_signing_checks_both_the_profile_and_signature(self):
+        signature = plistlib.dumps({"aps-environment": "production"})
+        profile = plistlib.dumps({"Entitlements": {"aps-environment": "development"}})
+        with patch.object(ios.subprocess, "check_output", side_effect=[signature, profile]):
+            with self.assertRaisesRegex(ValueError, "must enable production APNs"):
+                ios.verify_push_environment(Path("Agentpack.app"), "production")
+
+    def test_enable_push_upserts_the_exact_bundle(self):
+        bundle = {"id": "bundle", "attributes": {"identifier": asc.BUNDLE_ID}}
+        capability = {"attributes": {"capabilityType": "PUSH_NOTIFICATIONS"}}
+        with contextlib.redirect_stdout(io.StringIO()), patch.object(asc, "call") as call:
+            call.side_effect = [{"data": [bundle]}, {"data": []}, {}, {"data": [bundle]}, {"data": [capability]}]
+            asc.enable_push()
+            asc.enable_push()
+        writes = [entry for entry in call.call_args_list if entry.args[0] == "POST"]
+        self.assertEqual(len(writes), 1)
+        data = writes[0].kwargs["body"]["data"]
+        self.assertEqual(data["attributes"]["capabilityType"], "PUSH_NOTIFICATIONS")
+        self.assertEqual(data["relationships"]["bundleId"]["data"]["id"], "bundle")
 
 
 if __name__ == "__main__":
