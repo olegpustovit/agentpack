@@ -1,0 +1,290 @@
+use crate::client::{Client, Error, ErrorKind, Options, Timeout};
+use crate::conversation::valid_id;
+use serde::Deserialize;
+use std::collections::VecDeque;
+use std::io::{self, Cursor, Read};
+use std::path::Path;
+use std::time::Duration;
+use ureq::http::Method;
+use zune_jpeg::zune_core::{colorspace::ColorSpace, options::DecoderOptions};
+use zune_jpeg::JpegDecoder;
+
+const MAX_FILE: u64 = 20 * 1024 * 1024;
+const MAX_RGBA: usize = 64 * 1024 * 1024;
+const TOO_LARGE: &str = "Attach up to 32 files, 20 MiB in total.";
+
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+pub enum Preview<'a> {
+    Image(&'a Image),
+    File { name: &'a str, size: u64 },
+}
+
+#[derive(Default)]
+pub struct ImageWorker {
+    entries: VecDeque<(Key, Image)>,
+    bytes: usize,
+    token: Option<crate::auth::Token>,
+}
+
+#[derive(Eq, PartialEq)]
+struct Key {
+    gateway: Box<str>,
+    node: Box<str>,
+    session: Box<str>,
+    sha: Box<str>,
+    requested: usize,
+}
+
+impl ImageWorker {
+    /// Call on the image worker. Only bounded RGBA and metadata return to the window.
+    pub fn preview<'a>(
+        &'a mut self,
+        client: &mut Client,
+        node: &str,
+        session: &str,
+        sha: &str,
+        file: (&'a str, u64),
+        max_pixels: usize,
+    ) -> Result<Preview<'a>, Error> {
+        if self.token.as_ref() != client.token.as_ref() {
+            self.entries.clear();
+            self.bytes = 0;
+            self.token = client.token.clone();
+        }
+        if client.token.is_none() {
+            return Err(ErrorKind::SignedOut.into());
+        }
+        if !valid_id(session) || !valid_sha(sha) {
+            return Err(ErrorKind::InvalidResponse.into());
+        }
+        let requested = max_pixels.min(MAX_RGBA / 4);
+        let key = Key {
+            gateway: client.gateway.origin().into(),
+            node: node.into(),
+            session: session.into(),
+            sha: sha.into(),
+            requested,
+        };
+        let image = if let Some(index) = self
+            .entries
+            .iter()
+            .position(|(existing, _)| existing == &key)
+        {
+            self.entries.remove(index).unwrap().1
+        } else {
+            let path = format!("/api/sessions/{session}/blobs/{sha}");
+            let response = client.read(&path, Some(node), Timeout::Long)?;
+            let Some(image) = decode(response.bytes, requested) else {
+                return Ok(Preview::File {
+                    name: file.0,
+                    size: file.1,
+                });
+            };
+            while self.bytes + image.rgba.len() > MAX_RGBA {
+                let (_, old) = self.entries.pop_back().expect("cache accounts its bytes");
+                self.bytes -= old.rgba.len();
+            }
+            self.bytes += image.rgba.len();
+            image
+        };
+        self.entries.push_front((key, image));
+        Ok(Preview::Image(&self.entries.front().unwrap().1))
+    }
+}
+
+pub fn decode(bytes: &[u8], max_pixels: usize) -> Option<Image> {
+    let (width, height, samples, channels) = if bytes.starts_with(b"\xff\xd8") {
+        let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
+        let mut decoder = JpegDecoder::new_with_options(Cursor::new(bytes), options);
+        decoder.decode_headers().ok()?;
+        let (width, height) = decoder.dimensions()?;
+        let expected = checked_pixels(width, height)? * 4;
+        let samples = decoder.decode().ok()?;
+        if samples.len() != expected {
+            return None;
+        }
+        (width, height, samples, png::ColorType::Rgba)
+    } else {
+        let mut decoder = png::Decoder::new(Cursor::new(bytes));
+        decoder.set_transformations(png::Transformations::normalize_to_color8());
+        decoder.set_limits(png::Limits { bytes: MAX_RGBA });
+        let mut reader = decoder.read_info().ok()?;
+        checked_pixels(reader.info().width as usize, reader.info().height as usize)?;
+        let mut bytes = vec![0; reader.output_buffer_size()?];
+        let frame = reader.next_frame(&mut bytes).ok()?;
+        if frame.bit_depth != png::BitDepth::Eight || frame.color_type == png::ColorType::Indexed {
+            return None;
+        }
+        (
+            frame.width as usize,
+            frame.height as usize,
+            bytes,
+            frame.color_type,
+        )
+    };
+    let maximum = max_pixels.min(MAX_RGBA / 4);
+    if maximum == 0 {
+        return None;
+    }
+    let scale = (maximum as f64 / (width * height) as f64).sqrt().min(1.0);
+    let w = ((width as f64 * scale) as usize).max(1).min(maximum);
+    let h = ((height as f64 * scale) as usize).max(1).min(maximum / w);
+    if w == width && h == height && channels == png::ColorType::Rgba {
+        return Some(Image {
+            width: w as u32,
+            height: h as u32,
+            rgba: samples,
+        });
+    }
+    let mut rgba = Vec::with_capacity(w * h * 4);
+    let stride = channels.samples();
+    for y in 0..h {
+        for x in 0..w {
+            let at = ((y * height / h) * width + x * width / w) * stride;
+            let pixel = samples.get(at..at + stride)?;
+            match pixel {
+                [gray] => rgba.extend_from_slice(&[*gray, *gray, *gray, 255]),
+                [gray, a] => rgba.extend_from_slice(&[*gray, *gray, *gray, *a]),
+                [r, g, b] => rgba.extend_from_slice(&[*r, *g, *b, 255]),
+                _ => rgba.extend_from_slice(pixel),
+            }
+        }
+    }
+    Some(Image {
+        width: w as u32,
+        height: h as u32,
+        rgba,
+    })
+}
+
+fn checked_pixels(width: usize, height: usize) -> Option<usize> {
+    let pixels = width.checked_mul(height)?;
+    (pixels > 0 && pixels <= MAX_RGBA / 4).then_some(pixels)
+}
+
+fn valid_sha(sha: &str) -> bool {
+    sha.len() == 64 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+#[derive(Debug)]
+pub enum UploadError {
+    File(io::Error),
+    TooLarge(&'static str),
+    Gateway(Error),
+}
+
+#[derive(Deserialize)]
+pub struct Uploaded {
+    pub sha: Box<str>,
+    pub mime: Box<str>,
+}
+
+impl Client {
+    /// Call serially from one worker. The gateway expects the file itself as the request body.
+    pub fn upload_image(
+        &mut self,
+        node: &str,
+        session: &str,
+        file: &Path,
+    ) -> Result<Uploaded, UploadError> {
+        if self.token.is_none() {
+            return Err(UploadError::Gateway(ErrorKind::SignedOut.into()));
+        }
+        if !valid_id(session) {
+            return Err(UploadError::Gateway(ErrorKind::InvalidResponse.into()));
+        }
+        let file = std::fs::File::open(file).map_err(UploadError::File)?;
+        let metadata = file.metadata().map_err(UploadError::File)?;
+        if !metadata.is_file() {
+            return Err(UploadError::File(io::ErrorKind::InvalidInput.into()));
+        }
+        if metadata.len() > MAX_FILE {
+            return Err(UploadError::TooLarge(TOO_LARGE));
+        }
+        let mut bytes = Vec::new();
+        file.take(MAX_FILE + 1)
+            .read_to_end(&mut bytes)
+            .map_err(UploadError::File)?;
+        if bytes.len() as u64 > MAX_FILE {
+            return Err(UploadError::TooLarge(TOO_LARGE));
+        }
+        let path = format!("/api/sessions/{session}/conversation/blobs");
+        let body = self
+            .request(
+                Method::POST,
+                &path,
+                Some(&bytes),
+                Options {
+                    node: Some(node),
+                    timeout: Some(Duration::from_secs(30)),
+                    mime: Some("application/octet-stream"),
+                    ..Options::default()
+                },
+            )
+            .map_err(UploadError::Gateway)?;
+        let upload: Uploaded = crate::readers::decode(body).map_err(UploadError::Gateway)?;
+        if !valid_sha(&upload.sha) {
+            return Err(UploadError::Gateway(ErrorKind::InvalidResponse.into()));
+        }
+        Ok(upload)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn images_large_jpeg_respects_requested_pixels() {
+        let bytes = include_bytes!("../tests/fixtures/4000x3000.jpg");
+        let mut decoder = JpegDecoder::new(Cursor::new(bytes));
+        decoder.decode_headers().unwrap();
+        assert_eq!(decoder.dimensions(), Some((4000, 3000)));
+        let image = decode(bytes, 100_000).unwrap();
+        assert!(image.width * image.height <= 100_000);
+        assert_eq!(image.rgba.len(), (image.width * image.height * 4) as usize);
+        assert!(image.rgba.chunks_exact(4).all(|pixel| pixel[3] == 255));
+    }
+
+    #[test]
+    fn images_refuse_twenty_one_mib_before_request() {
+        let path = std::env::temp_dir().join(format!("ap-image-{}", std::process::id()));
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(21 * 1024 * 1024).unwrap();
+        let mut client = Client::new(
+            crate::gateway::Gateway::new("http://127.0.0.1:1", "", "fixture").unwrap(),
+            crate::auth::TokenStorage {
+                save: |_, _| Ok(()),
+                load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            client.upload_image("local", "session-fixture", &path),
+            Err(UploadError::TooLarge(
+                "Attach up to 32 files, 20 MiB in total."
+            ))
+        ));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn images_decode_png_alpha_and_reject_non_images() {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, 2, 1);
+        encoder.set_color(png::ColorType::GrayscaleAlpha);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&[13, 42, 0, 255])
+            .unwrap();
+        let result = decode(&bytes, 1).unwrap();
+        assert_eq!(result.rgba, [13, 13, 13, 42]);
+        assert!(decode(b"not an image", 1).is_none());
+    }
+}

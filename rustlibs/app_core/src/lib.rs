@@ -4,6 +4,7 @@ pub mod conversation;
 mod disk;
 pub mod events;
 pub mod gateway;
+pub mod images;
 pub mod intents;
 pub mod markdown;
 pub mod notify;

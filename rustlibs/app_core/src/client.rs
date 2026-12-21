@@ -29,6 +29,7 @@ pub(crate) struct Options<'a> {
     pub(crate) timeout: Option<Duration>,
     pub(crate) stream: bool,
     pub(crate) idempotency_key: Option<&'a str>,
+    pub(crate) mime: Option<&'a str>,
 }
 
 pub(crate) struct Body<'a> {
@@ -201,7 +202,7 @@ impl Client {
             builder = builder.header("Origin", self.gateway.origin());
         }
         if body.is_some() {
-            builder = builder.header("Content-Type", "application/json");
+            builder = builder.header("Content-Type", options.mime.unwrap_or("application/json"));
         }
         let request = builder
             .body(body.unwrap_or_default())
