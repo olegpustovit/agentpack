@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run every ap-host test through `cargo t` (isolated HOME and agent homes, 5 s per case) in
-# shards of 60 names, so each shard fits cargo t's 60 s run limit. Run from rustlibs/.
+# shards of 20 names, so each shard fits cargo t's 60 s run limit now that replays really run (up to 2 s each). Run from rustlibs/.
 set -u
 bins=$(cargo test --locked --no-run --message-format=json -p ap-host 2>/dev/null | python3 -c "import json,sys
 for l in sys.stdin:
@@ -25,6 +25,6 @@ while read -r chunk; do
   echo "$out" | grep -E 'FAILED|panicked' | head -5
   set -- $(echo "$out" | awk '/test result/{p+=$4;f+=$6} END{print p+0, f+0}')
   p=$((p+$1)); f=$((f+$2))
-done < <(echo "$names" | xargs -n 60 echo)
+done < <(echo "$names" | xargs -n 20 echo)
 echo "host cargo t: $p passed, $f failed (of $total listed)"
 if [ $bad != 0 ] || [ $f != 0 ] || [ $p = 0 ]; then echo "FAILED: host tests" >&2; exit 1; fi
