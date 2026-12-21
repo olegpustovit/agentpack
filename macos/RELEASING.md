@@ -49,4 +49,10 @@ MACOS_NOTARY_PROFILE=agentpack \
 
 Use `make dmg VERSION="$version" MACOS_DMG_MODE=--unsigned` to run the disk image checks without signing credentials.
 
+## Verify a Sparkle update in isolation
+
+Use a fresh macOS account or an isolated test bundle identifier and keep both versions outside `/Applications`. Sign both with the same Developer ID identity, keep the same Sparkle public key in both bundles, notarize both images, and confirm `spctl -a -vv` accepts each mounted app.
+
+Generate the test appcast with the pinned Sparkle tooling and the loopback download URL in the enclosure before signing the feed. Use the matching EdDSA key through Keychain or standard input. Set `SUFeedURL` only in the isolated account or test bundle's defaults domain, preserving its old value. Check that the update installs and relaunches the newer bundle, that its gateway reports the newer version, and that chat state, drafts, and queued actions survive. Restore the prior feed preference when the test ends.
+
 Apple documents the [bundled LaunchAgent layout](https://developer.apple.com/documentation/servicemanagement/updating-helper-executables-from-earlier-versions-of-macos) and [disk image signing and notarization](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution).
