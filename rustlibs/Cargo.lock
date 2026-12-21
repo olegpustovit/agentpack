@@ -381,6 +381,7 @@ version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "ap_thread",
+ "pulldown-cmark",
  "rustls",
  "rustls-native-certs",
  "serde",

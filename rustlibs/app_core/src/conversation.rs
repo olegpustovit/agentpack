@@ -32,11 +32,29 @@ pub struct Row {
     pub status: String,
     pub subagent: String,
     pub diffs: Vec<Box<str>>,
+    pub markdown: Option<crate::markdown::Markdown>,
+}
+
+impl Row {
+    fn prepare(&mut self, streaming: bool) {
+        if matches!(self.kind, Kind::Agent | Kind::Rich)
+            && self
+                .text
+                .contains(['*', '_', '~', '#', '[', '>', '|', '<', char::from(96)])
+        {
+            self.markdown = Some(crate::markdown::Markdown::parse(
+                &self.text, streaming, true,
+            ));
+        }
+    }
 }
 
 pub enum Patch {
     Insert(Row),
-    Append(String),
+    Append {
+        text: String,
+        markdown: Option<crate::markdown::Markdown>,
+    },
     Update(Row),
 }
 
@@ -55,11 +73,13 @@ impl RowsChanged {
                 rows.push(row);
                 None
             }
-            Patch::Append(text) => {
+            Patch::Append { text, markdown } => {
                 rows[self.first].text.push_str(&text);
+                let markdown = std::mem::replace(&mut rows[self.first].markdown, markdown);
                 // The caller can send this storage back with other retired row allocations.
                 Some(Row {
                     text,
+                    markdown,
                     ..Row::default()
                 })
             }
@@ -117,8 +137,16 @@ impl Conversation {
             "subagent_update" => Kind::Subagent,
             "rich_block" => Kind::Rich,
             "turn_end" | "agent_exit" => {
-                self.current = None;
-                return Ok(None);
+                return Ok(self.current.take().and_then(|first| {
+                    let row = &mut self.rows[first];
+                    row.markdown.as_ref()?;
+                    row.prepare(false);
+                    Some(RowsChanged {
+                        first,
+                        count: 1,
+                        patch: Patch::Update(row.clone()),
+                    })
+                }));
             }
             _ => return Ok(None),
         };
@@ -131,7 +159,10 @@ impl Conversation {
                 let row = &self.rows[*index];
                 row.kind == kind && row.subagent == subagent
             }) {
-                self.rows[first].text.push_str(text);
+                let row = &mut self.rows[first];
+                row.text.push_str(text);
+                row.prepare(true);
+                let markdown = row.markdown.clone();
                 let mut delta = self
                     .returned
                     .as_ref()
@@ -142,7 +173,10 @@ impl Conversation {
                 return Ok(Some(RowsChanged {
                     first,
                     count: 1,
-                    patch: Patch::Append(delta),
+                    patch: Patch::Append {
+                        text: delta,
+                        markdown,
+                    },
                 }));
             }
         }
@@ -169,6 +203,7 @@ impl Conversation {
             ..Row::default()
         };
         update_row(&mut row, payload, text);
+        row.prepare(chunk);
         if kind == Kind::Tool && !tool.is_empty() {
             self.tools.insert(tool.into(), first);
         }
@@ -408,7 +443,7 @@ mod tests {
         ));
         let change = conversation.ingest(b).unwrap().unwrap();
         assert_eq!((change.first, change.count), (0, 1));
-        assert!(matches!(change.patch, Patch::Append(_)));
+        assert!(matches!(change.patch, Patch::Append { .. }));
         assert!(conversation.ingest(a).unwrap().is_none());
         assert_eq!(conversation.rows()[0].text, "hello world");
         assert_eq!(conversation.rows()[0].id, 1);

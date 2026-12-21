@@ -18,3 +18,4 @@ serde_json = "1"
 tungstenite = { version = "0.28", features = ["rustls-tls-native-roots"] }
 ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider"] }
 rustls-native-certs = "0.8"
+pulldown-cmark = { version = "0.13", default-features = false }

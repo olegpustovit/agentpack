@@ -1,0 +1,479 @@
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use serde::{Deserialize, Serialize};
+use std::{collections::HashSet, ops::Range};
+
+pub const BOLD: u8 = 1;
+pub const ITALIC: u8 = 2;
+pub const CODE: u8 = 4;
+pub const STRIKE: u8 = 8;
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum Link {
+    Web(Box<str>),
+    Session { node: Box<str>, id: Box<str> },
+    TextFile(Box<str>),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Span {
+    pub range: Range<usize>,
+    pub flags: u8,
+    pub link: Option<Link>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum Block {
+    Paragraph(Vec<Span>),
+    Heading(u8, Vec<Span>),
+    List(Option<u64>, Vec<Vec<Block>>),
+    Code {
+        language: Box<str>,
+        range: Range<usize>,
+    },
+    Quote(Vec<Block>),
+    Rule,
+    Table(Vec<Vec<Vec<Span>>>),
+    Image {
+        url: Box<str>,
+        alt: Vec<Span>,
+    },
+    SessionCard {
+        node: Box<str>,
+        id: Box<str>,
+        name: Box<str>,
+    },
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Markdown {
+    pub text: String,
+    pub blocks: Vec<Block>,
+}
+
+impl Markdown {
+    pub fn parse(source: &str, streaming: bool, files: bool) -> Self {
+        let repaired;
+        let tail = source.rsplit("\n\n").next().unwrap_or_default();
+        // shortcut: mend partial strong spans, extend when other partial markers need display treatment.
+        let source = if streaming
+            && !tail.contains(char::from(96))
+            && tail.matches("**").count() % 2 == 1
+            && !tail.ends_with("**")
+        {
+            repaired = format!("{source}**");
+            &repaired
+        } else {
+            source
+        };
+        let parser = Parser::new_ext(
+            source,
+            Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS,
+        );
+        let mut reader = Reader {
+            text: String::new(),
+            source,
+            events: parser.into_offset_iter().peekable(),
+            cards: HashSet::new(),
+            files,
+        };
+        let blocks = reader.blocks(None);
+        Self {
+            text: reader.text,
+            blocks,
+        }
+    }
+}
+
+struct Reader<'a> {
+    text: String,
+    source: &'a str,
+    events: std::iter::Peekable<pulldown_cmark::OffsetIter<'a>>,
+    cards: HashSet<(&'a str, &'a str)>,
+    files: bool,
+}
+
+impl Reader<'_> {
+    fn blocks(&mut self, end: Option<TagEnd>) -> Vec<Block> {
+        let mut blocks = Vec::new();
+        while let Some((event, range)) = self.events.next() {
+            let block = match event {
+                Event::End(tag) if Some(tag) == end => break,
+                Event::Start(Tag::Paragraph) => {
+                    let raw = self.source[range].trim();
+                    if !raw.is_empty() && raw.lines().all(|line| session_line(line).is_some()) {
+                        while !matches!(
+                            self.events.next(),
+                            None | Some((Event::End(TagEnd::Paragraph), _))
+                        ) {}
+                        for (name, node, id) in raw.lines().filter_map(session_line) {
+                            if self.cards.insert((node, id)) {
+                                blocks.push(Block::SessionCard {
+                                    node: node.into(),
+                                    id: id.into(),
+                                    name: name.into(),
+                                });
+                            }
+                        }
+                        continue;
+                    }
+                    Block::Paragraph(self.spans(TagEnd::Paragraph))
+                }
+                Event::Start(Tag::Heading { level, .. }) => {
+                    Block::Heading(level as u8, self.spans(TagEnd::Heading(level)))
+                }
+                Event::Start(Tag::BlockQuote(kind)) => {
+                    Block::Quote(self.blocks(Some(TagEnd::BlockQuote(kind))))
+                }
+                Event::Start(Tag::List(order)) => {
+                    let mut items = Vec::new();
+                    while let Some((event, _)) = self.events.next() {
+                        match event {
+                            Event::Start(Tag::Item) => items.push(self.blocks(Some(TagEnd::Item))),
+                            Event::End(TagEnd::List(_)) => break,
+                            _ => {}
+                        }
+                    }
+                    Block::List(order, items)
+                }
+                Event::Start(Tag::CodeBlock(kind)) => {
+                    let start = self.text.len();
+                    self.spans(TagEnd::CodeBlock);
+                    let language = match kind {
+                        CodeBlockKind::Fenced(language) => language
+                            .split_whitespace()
+                            .next()
+                            .unwrap_or_default()
+                            .into(),
+                        CodeBlockKind::Indented => "".into(),
+                    };
+                    Block::Code {
+                        language,
+                        range: start..self.text.len(),
+                    }
+                }
+                Event::Start(Tag::HtmlBlock) => Block::Paragraph(self.spans(TagEnd::HtmlBlock)),
+                Event::Start(Tag::Table(_)) => Block::Table(self.table()),
+                Event::Rule => Block::Rule,
+                // Tight lists emit inline text directly inside the item.
+                event => {
+                    let mut spans = Vec::new();
+                    self.inline(event, 0, None, &mut spans);
+                    if !spans.is_empty() {
+                        if let Some(Block::Paragraph(existing)) = blocks.last_mut() {
+                            existing.extend(spans);
+                        } else {
+                            blocks.push(Block::Paragraph(spans));
+                        }
+                    }
+                    continue;
+                }
+            };
+            blocks.push(block);
+        }
+        blocks
+    }
+
+    fn table(&mut self) -> Vec<Vec<Vec<Span>>> {
+        let mut rows = Vec::new();
+        let mut cells = Vec::new();
+        while let Some((event, _)) = self.events.next() {
+            match event {
+                Event::Start(Tag::TableCell) => cells.push(self.spans(TagEnd::TableCell)),
+                Event::End(TagEnd::TableHead | TagEnd::TableRow) => {
+                    rows.push(std::mem::take(&mut cells))
+                }
+                Event::End(TagEnd::Table) => break,
+                _ => {}
+            }
+        }
+        rows
+    }
+
+    fn spans(&mut self, end: TagEnd) -> Vec<Span> {
+        let mut spans = Vec::new();
+        self.inline_until(end, 0, None, &mut spans);
+        spans
+    }
+
+    fn inline_until(&mut self, end: TagEnd, flags: u8, link: Option<&Link>, spans: &mut Vec<Span>) {
+        while let Some((event, _)) = self.events.next() {
+            if matches!(event, Event::End(tag) if tag == end) {
+                break;
+            }
+            self.inline(event, flags, link, spans);
+        }
+    }
+
+    fn inline(&mut self, event: Event<'_>, flags: u8, link: Option<&Link>, spans: &mut Vec<Span>) {
+        match event {
+            Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => {
+                self.emit(&text, flags, link, spans)
+            }
+            Event::Code(text) => self.emit(&text, flags | CODE, link, spans),
+            Event::SoftBreak | Event::HardBreak => self.emit("\n", flags, link, spans),
+            Event::TaskListMarker(true) => self.emit("[x] ", flags, link, spans),
+            Event::TaskListMarker(false) => self.emit("[ ] ", flags, link, spans),
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                let resolved = resolve_link(&dest_url, self.files);
+                self.inline_until(TagEnd::Link, flags, resolved.as_ref(), spans);
+            }
+            // Agent-authored image syntax displays its alt text. Authenticated attachments use the image worker.
+            Event::Start(Tag::Image { .. }) => self.inline_until(TagEnd::Image, flags, link, spans),
+            Event::Start(tag) => {
+                let add = match tag {
+                    Tag::Strong => BOLD,
+                    Tag::Emphasis => ITALIC,
+                    Tag::Strikethrough => STRIKE,
+                    _ => 0,
+                };
+                self.inline_until(tag.to_end(), flags | add, link, spans);
+            }
+            _ => {}
+        }
+    }
+
+    fn emit(&mut self, text: &str, flags: u8, link: Option<&Link>, spans: &mut Vec<Span>) {
+        if text.is_empty() {
+            return;
+        }
+        let start = self.text.len();
+        self.text.push_str(text);
+        let end = self.text.len();
+        if let Some(last) = spans.last_mut().filter(|last| {
+            last.range.end == start && last.flags == flags && last.link.as_ref() == link
+        }) {
+            last.range.end = end;
+        } else {
+            spans.push(Span {
+                range: start..end,
+                flags,
+                link: link.cloned(),
+            });
+        }
+    }
+}
+
+fn session_path(path: &str) -> Option<(&str, &str)> {
+    let (node, id) = path.strip_prefix("/sessions/")?.split_once('/')?;
+    if !crate::conversation::valid_id(node) {
+        return None;
+    }
+    let suffix = id.strip_prefix("session-")?;
+    (!suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+        .then_some((node, id))
+}
+
+fn session_line(line: &str) -> Option<(&str, &str, &str)> {
+    let (name, path) = line
+        .trim()
+        .strip_prefix('[')?
+        .strip_suffix(')')?
+        .split_once("](")?;
+    if name.is_empty() || name.contains(']') {
+        return None;
+    }
+    let (node, id) = session_path(path)?;
+    Some((name, node, id))
+}
+
+fn resolve_link(destination: &str, files: bool) -> Option<Link> {
+    if let Some((node, id)) = session_path(destination) {
+        return Some(Link::Session {
+            node: node.into(),
+            id: id.into(),
+        });
+    }
+    if let Ok(uri) = destination.parse::<ureq::http::Uri>() {
+        if matches!(uri.scheme_str(), Some("http" | "https"))
+            && uri.host().is_some()
+            && uri
+                .authority()
+                .is_some_and(|authority| !authority.as_str().contains('@'))
+        {
+            return Some(Link::Web(destination.into()));
+        }
+    }
+    if !files {
+        return None;
+    }
+    let path = destination.split('#').next()?;
+    let path = path
+        .strip_prefix("file://")
+        .filter(|file| file.starts_with('/'))
+        .unwrap_or(path);
+    let decoded = decoded_path(path).unwrap_or_else(|| path.into());
+    let path = decoded
+        .strip_prefix('/')
+        .filter(|path| drive_path(path))
+        .unwrap_or(&decoded);
+    let absolute = (path.starts_with('/') && !path.starts_with("//")) || drive_path(path);
+    let extension = path.rsplit_once('.')?.1;
+    (absolute
+        && (extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("txt"))
+        && !path.contains('\0'))
+    .then(|| Link::TextFile(path.into()))
+}
+
+fn drive_path(path: &str) -> bool {
+    matches!(path.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic())
+}
+
+fn decoded_path(path: &str) -> Option<String> {
+    let mut parts = path.split('%');
+    let mut bytes = parts.next()?.as_bytes().to_vec();
+    for part in parts {
+        bytes.push(u8::from_str_radix(part.get(..2)?, 16).ok()?);
+        bytes.extend_from_slice(part.get(2..)?.as_bytes());
+    }
+    String::from_utf8(bytes).ok()
+}
+
+pub fn strip_agent_text(source: &str) -> String {
+    let mut text = String::new();
+    let mut chars = source.chars().peekable();
+    while let Some(char) = chars.next() {
+        match (char, chars.peek().copied()) {
+            ('\u{1b}', Some(']')) => {
+                chars.next();
+                while let Some(next) = chars.next() {
+                    if next == '\u{07}' || (next == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
+                        break;
+                    }
+                }
+            }
+            ('\u{1b}', Some('[')) => {
+                chars.next();
+                for part in chars.by_ref() {
+                    if ('@'..='~').contains(&part) {
+                        break;
+                    }
+                }
+            }
+            ('<', _) if chars.clone().any(|next| next == '>') => {
+                for part in chars.by_ref() {
+                    if part == '>' {
+                        break;
+                    }
+                }
+            }
+            _ => text.push(char),
+        }
+    }
+    text.truncate(text.trim_end().len());
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn markdown_fenced_code_reference_and_raw_html_use_native_data() {
+        let code = Markdown::parse("\x60\x60\x60go\nfunc main() {}\n\x60\x60\x60", false, false);
+        assert!(
+            matches!(&code.blocks[0], Block::Code { language, range } if language.as_ref() == "go" && &code.text[range.clone()] == "func main() {}\n")
+        );
+        let doc = Markdown::parse("<span>raw</span>\n\n![image](https://evil.test/a.png)\n\n[mail](mailto:hi@example.test) [web](https://example.test)", false, false);
+        assert!(doc.text.contains("<span>raw</span>"));
+        assert!(!doc
+            .blocks
+            .iter()
+            .any(|block| matches!(block, Block::Image { .. })));
+        let Block::Paragraph(spans) = doc.blocks.last().unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            spans
+                .iter()
+                .filter_map(|span| span.link.clone())
+                .collect::<Vec<_>>(),
+            [Link::Web("https://example.test".into())]
+        );
+        let ref_link = Markdown::parse(
+            "\x60\x60\x60sh\nls\n\x60\x60\x60\n\nsee [docs][d]\n\n[d]: https://example.test",
+            false,
+            false,
+        );
+        assert!(
+            matches!(&ref_link.blocks[0], Block::Code { language, .. } if language.as_ref() == "sh")
+        );
+        assert!(
+            matches!(&ref_link.blocks[1], Block::Paragraph(spans) if spans.last().unwrap().link == Some(Link::Web("https://example.test".into())))
+        );
+    }
+
+    #[test]
+    fn markdown_text_file_requires_chat_scope_and_safe_path() {
+        let raw = "[Full results](/tmp/full%20report.md) [Unsafe](file://host/report.md) [HTML](/tmp/report.html)";
+        let doc = Markdown::parse(raw, false, true);
+        let Block::Paragraph(spans) = &doc.blocks[0] else {
+            panic!()
+        };
+        assert_eq!(
+            spans
+                .iter()
+                .filter_map(|span| span.link.clone())
+                .collect::<Vec<_>>(),
+            [Link::TextFile("/tmp/full report.md".into())]
+        );
+        assert!(doc.text.contains("Unsafe HTML"));
+        let doc = Markdown::parse(raw, false, false);
+        assert!(
+            matches!(&doc.blocks[0], Block::Paragraph(spans) if spans.iter().all(|span| span.link.is_none()))
+        );
+    }
+
+    #[test]
+    fn markdown_streaming_keeps_finished_blocks_stable() {
+        let doc = Markdown::parse("Some **bold", true, false);
+        assert_eq!(doc.text, "Some bold");
+        assert!(
+            matches!(&doc.blocks[0], Block::Paragraph(spans) if spans.last().unwrap().flags & BOLD != 0)
+        );
+        let open_fence = Markdown::parse("Run:\n\n\x60\x60\x60go\nfunc main() {", true, false);
+        assert!(
+            matches!(&open_fence.blocks[1], Block::Code { language, .. } if language.as_ref() == "go")
+        );
+        assert!(!open_fence.text.contains("\x60\x60\x60"));
+        let table = Markdown::parse("| a | b |\n| - | - |\n| 1 | 2 |", true, false);
+        assert!(matches!(&table.blocks[0], Block::Table(rows) if rows.len() == 2));
+        let first = Markdown::parse("# Title\n\nFirst paragraph.\n\nSecond par", true, false);
+        let next = Markdown::parse(
+            "# Title\n\nFirst paragraph.\n\nSecond paragraph grows",
+            true,
+            false,
+        );
+        assert_eq!(&first.blocks[..2], &next.blocks[..2]);
+        assert_eq!(next.blocks.len(), 3);
+        let first = Markdown::parse(
+            "Intro paragraph.\n\n\x60\x60\x60\nlet x = 1\n\x60\x60\x60\n\nTail",
+            true,
+            false,
+        );
+        let next = Markdown::parse(
+            "Intro paragraph.\n\n\x60\x60\x60\nlet x = 1\n\x60\x60\x60\n\nTail grows",
+            true,
+            false,
+        );
+        assert_eq!(&first.blocks[..2], &next.blocks[..2]);
+        assert!(matches!(&next.blocks[1], Block::Code { language, .. } if language.is_empty()));
+        assert!(next.text.ends_with("Tail grows"));
+    }
+
+    #[test]
+    fn markdown_strips_terminal_controls_and_identifies_session_cards() {
+        assert_eq!(
+            strip_agent_text("\u{1b}]52;c;evil\u{07}injected"),
+            "injected"
+        );
+        assert_eq!(strip_agent_text("\u{1b}[1m<b>text</b>\u{1b}[0m "), "text");
+        let document = Markdown::parse("[Chat](/sessions/desk/session-123)\n[Again](/sessions/desk/session-123)\n\nOpen [Chat](/sessions/desk/session-123)", false, false);
+        assert_eq!(document.blocks.len(), 2);
+        assert!(
+            matches!(&document.blocks[0], Block::SessionCard { node, id, name } if node.as_ref() == "desk" && id.as_ref() == "session-123" && name.as_ref() == "Chat")
+        );
+        assert!(
+            matches!(&document.blocks[1], Block::Paragraph(spans) if matches!(spans.last().unwrap().link, Some(Link::Session { .. })))
+        );
+    }
+}
