@@ -51,7 +51,7 @@ The private key is written by the gateway of the node that starts the session to
 
 ## HTTP API
 
-All `/api/git-identities*` and `/api/git-identity*` routes require an owner browser account or the local CLI (same policy as the Vault's MCP credential routes), honour `?node=` proxying, and record failures through `rustlibs/host/src/obs`. The `/api/github/*` routes use regular session authentication (same as `/api/sessions`), and each account can use only its own identities. JSON field names below are exact; the web UI in `ui/src/features/git-identities/model.ts` reads them.
+All `/api/git-identities*` and `/api/git-identity*` routes require an authenticated owner or the local CLI (same policy as the Vault's MCP credential routes), honour `?node=` proxying, and record failures through `rustlibs/host/src/obs`. The `/api/github/*` routes use regular session authentication (same as `/api/sessions`), and each account can use only its own identities. JSON field names below are exact.
 
 | Route | Body / query | Response |
 |---|---|---|

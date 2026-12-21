@@ -1,6 +1,6 @@
 # UI state registry
 
-[AGENTS.md](../AGENTS.md) defines when to show these states.
+[AGENTS.md](../../AGENTS.md#agentpack-app) defines when to show these states.
 
 | State | Surface and visible labels |
 |---|---|

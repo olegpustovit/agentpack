@@ -20,7 +20,7 @@ A failed probe prints `abi_major=-` and the error. The probe checks all five lib
 ## Qualify an unsigned Rust archive
 
 Run the following from a clean checkout on the target machine. Supply a staged
-product payload with the pinned PM and UI and the downloaded DB release
+product payload with the pinned PM library and the downloaded DB release
 directory containing its manifest and target library. Linux uses cargo-zigbuild
 with the glibc 2.17 target.
 
@@ -28,10 +28,9 @@ with the glibc 2.17 target.
 
 The script packages the Cargo-built host as `ap` or `ap.exe`. It extracts the
 archive, compares the executable bytes and revision, checks PM verification,
-runs a state exchange with a scratch DB pin, and serves the pinned UI through
-the standalone listener. With a DB pin supporting bootstrap op 39, add
-`--require-bootstrap` to serve the UI through a fresh managed gateway and
-reopen its state read-only after shutdown. Signing requires a separate check.
+and runs a state exchange with a scratch DB pin. With a DB pin supporting
+bootstrap op 39, add `--require-bootstrap` to start a fresh managed gateway,
+verify its plain-text root response and reopen its state after shutdown. Signing requires a separate check.
 
 ## Install and verify native libraries
 
@@ -68,37 +67,6 @@ selection rules on each redirect. The 45-second per-asset deadline includes
 redirects and the response body. The 64 KiB manifest and 32 MiB library caps
 apply to the decoded bytes. Release requests require HTTPS and reject redirect
 URLs containing user information.
-
-## Serve a standalone UI build locally
-
-From the repository root, build `ui/dist` with `bun run build` in `ui/` and run:
-
-```sh
-cd rustlibs
-AGENTPACK_UI=../ui/dist cargo run -q -p ap-host -- serve-ui
-```
-
-Open the printed loopback URL. To choose the port, pass an explicit loopback
-address such as `serve-ui 127.0.0.1:8080`. Without an override, the host selects
-`ui/<digest>/` via `ui.current` next to the executable or in its parent. Without a
-pointer, it uses an unambiguous single build. An invalid override or an absent
-build shows the placeholder. Restart the preview to pick up a newly activated
-build. Use immutable bundle directories while the preview is running.
-
-The preview serves GET and HEAD, SPA routes, compressed siblings, cache headers,
-and the selected build's `/api/config`. `tiny_http` is a host-only dependency.
-This listener is for local static verification. Gateway RPC, session and worker
-lifecycle, ACP, authentication, mesh and replication, package mutation, hooks,
-diagnostics, and library-operation orchestration still use the Go host. Byte ranges and conditional
-requests use the same representation rules as the Go static handler. The broader
-gateway HTTP middleware is outside this preview. The
-five-target product build and release smokes still use the Go shipping entrypoint.
-
-Linux amd64, Rust 1.99.1, clean offline debug build in a fresh target directory:
-0.58 s for the original probe, 2.26 s with pin verification, and 2.60 s with
-the static server. Warm `cargo check -p ap-host` was 0.02 s. On the staged
-Vite bundle, 50 sequential loopback `/api/config` requests took 7.3 ms total
-in one smoke run.
 
 ## Verify package integrity locally
 
@@ -299,12 +267,12 @@ The Linux x64 release smoke builds the Rust candidate and DB library from
 source and runs `TestRustStateSelfcheckGoParity` alongside the shipped Go
 binary’s existing smoke.
 
-## Start the loopback browser host
+## Start the loopback API preview
 
 Run `ap-host serve-browser [loopback-address]` with a verified DB pin. The
 original `serve-agent-defaults` command starts the same listener. After opening
-current state, the host serves the installed UI and `GET /api/config` on the
-same origin as browser authentication. `GET /healthz` checks the listener.
+current state, it serves the API and gateway OAuth pages. `GET /healthz` checks
+the listener. Other non-API GET requests return a plain-text 404.
 
 `ap-host state init` opens and validates current state without starting HTTP.
 On an empty home both entrypoints require the fresh-bootstrap capability
@@ -330,15 +298,14 @@ DACLs and verifies ownership and permissions before opening the database.
 
 The listener requires the exact bound Host and same-origin writes. It refreshes
 eligible cookie sessions and enforces expiry, account disablement, and epoch
-revocation on authenticated requests. The Go gateway owns live mesh join
-progress, auth event streaming, public TLS, CLI bearer authentication, and
-peer forwarding.
+revocation on authenticated requests. Use the managed gateway for mesh
+enrollment, public access and peer forwarding.
 
 ## Run a managed loopback gateway
 
 Run the installed `ap` executable on a terminal to start the gateway, print its
-loopback URL, and open the web UI. Without a terminal, bare `ap` prints usage.
-`ap gateway start` starts the gateway without opening a browser. It uses Linux
+loopback URL, and open the Agentpack app if installed. Without a terminal, bare `ap` prints usage.
+`ap gateway start` starts the gateway without opening the app. It uses Linux
 systemd when the user manager shares its network namespace, macOS launchd when
 a GUI session is available, and Windows Task Scheduler when it is running.
 The detached path launches the same executable
@@ -374,7 +341,7 @@ gateway for the standard home or remove a separate CLI LaunchAgent for the
 selected home. Native registration leaves deployed public units under the
 shipping host's control.
 
-`serve-browser` remains the preview command for the same UI and browser APIs.
+`serve-browser` starts the loopback-only API preview without installing a service.
 Tailnet identity binding and public access remain with the Go host.
 
 ## Manage local gateway users

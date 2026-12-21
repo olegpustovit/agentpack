@@ -12,9 +12,8 @@ status, session ID when relevant, and the app version, commit, OS, architecture
 and state-schema version. Failures include a redacted error chain and stack.
 Gateway requests record the matched route, status and response size. Workers
 record starts, stops, restarts and unexpected exits. ACP turns record timings,
-sequence ranges and counts of tools and permission requests. Browser errors
-include the loaded UI build ID, route, viewport, and bounded navigation/action/API
-breadcrumbs.
+sequence ranges and counts of tools and permission requests. Older retained
+client errors include the route, build ID and bounded breadcrumbs.
 
 Successful foreground launches open no diagnostic files or state database. A CLI
 failure writes a spool event; harness arguments are omitted. The gateway ingests
@@ -30,8 +29,8 @@ the same five-day retention. See [Main gateway](../concepts/state.md#main-gatewa
 ## What is excluded
 
 Diagnostics exclude prompt/reply text, tool arguments/results, HTTP bodies,
-passwords, tokens, cookies, credential headers and raw environment values. Browser
-breadcrumbs omit form values and conversation text. Values, stacks and event size
+passwords, tokens, cookies, credential headers and raw environment values.
+Values, stacks and event size
 are bounded, and credential-shaped text is redacted at recording and ingestion.
 
 ACP diagnostic stderr has a small redacted tail. Terminal sessions merge stderr
@@ -99,10 +98,5 @@ A bundle creates a new private directory containing `issue.json`,
 `traces.ndjson`, `rows.json` and `versions.json`; existing destinations are refused.
 It includes the complete retained traces involved in the issue. Session and
 mesh-node records are included when their state tables exist; unavailable tables
-are explicitly identified. Public UI asset filenames and build IDs are preserved.
-
-`ap logs show` prints the UI build ID and asset names for a browser error. Match
-them to `ui-sourcemaps_<version>.tar.gz` attached to that app release. Source maps
-are separate release assets: they are neither embedded in the executable nor
-served to browsers. A tab left open during deployment retains the ID of the UI
-it actually loaded.
+are explicitly identified. Historical client records retain their original release metadata. Use the request
+trace shown by the app to follow a failure through the gateway and worker.

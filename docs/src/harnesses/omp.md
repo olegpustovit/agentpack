@@ -82,8 +82,7 @@ Native OMP usage caches may be updated by this command.
 
 ## Network-wide settings
 
-**System → Settings → New chats → Oh My Pi → Models** in the web UI edits one OMP configuration shared by every
-machine in the mesh. Each change is checked with `omp config set` in a
+**System → Settings → Oh My Pi** in the Agentpack app edits OMP settings shared across the mesh. Each change is checked with `omp config set` in a
 throwaway agent directory, then stored in the replicated `omp_settings` table
 of state.db. Only changed keys are stored. Every gateway renders the table into
 `$AGENTPACK_HOME/omp/settings.yml`, and every OMP launch (terminal and chat)
@@ -92,8 +91,7 @@ passes that file to `omp --config` ahead of your own arguments. Your own
 machine's own `~/.omp` value or OMP's default applies again. Agentpack never
 writes `~/.omp`.
 
-The page offers the rows of OMP's own `/settings` panel except Appearance and
-credentials, plus the model roles, presets and cycle order. The pinned schema is
+The pane shows the gateway's schema, local values and replicated overrides. The pinned schema is
 in `rustlibs/harness_omp/settings-ui.json`.
 
 ## Validation

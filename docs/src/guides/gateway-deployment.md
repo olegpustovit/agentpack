@@ -1,9 +1,9 @@
 # Deploy the public gateway
 
-Use the Linux ARM64 Rust release archive, `checksums.txt`, and `agentpack-installer.sh`. Keep all three in the same directory. To build the archive from a checkout, use Cargo, cargo-zigbuild, Python 3, and the pinned UI and library inputs.
+Use the Linux ARM64 Rust release archive, `checksums.txt`, and `agentpack-installer.sh`. Keep all three in the same directory. To build the archive from a checkout, use Cargo, cargo-zigbuild, Python 3, and the pinned library inputs.
 
 ```sh
-make rust-release RUST_RELEASE_ARGS='--target linux/arm64 --ui /path/to/ui --libraries /path/to/libraries --output dist/local'
+make rust-release RUST_RELEASE_ARGS='--target linux/arm64 --libraries /path/to/libraries --output dist/local'
 ```
 
 Run the installer over SSH from the checkout with Bash and OpenSSH available.
@@ -17,11 +17,11 @@ Run the installer over SSH from the checkout with Bash and OpenSSH available.
 
 The SSH alias `oracle-vm` must connect with an SSH key. The server needs Bash, systemd user services, curl, coreutils, and util-linux (`flock`). Enable persistent user services once with `sudo loginctl enable-linger "$USER"` on the VM. Caddy and DNS must already serve `agentpack.microapps.space`, forwarding to `127.0.0.1:7420`; deployment preserves your Caddy configuration.
 
-The service sets `AGENTPACK_PUBLIC_URL=https://agentpack.microapps.space`, which pins **Public access** on with that origin (see below). The installer verifies the uploaded SHA-256, installs the host, native libraries and UI under `~/.local/lib/agentpack/current`, and runs `agentpack-gateway.service` as the SSH user. Application data stays in `~/.local/share/agentpack-gateway` with private permissions. Subsequent deployments require no sudo.
+The service sets `AGENTPACK_PUBLIC_URL=https://agentpack.microapps.space`, which pins **Public access** on with that origin (see below). The installer verifies the uploaded SHA-256, installs the host and native libraries under `~/.local/lib/agentpack/current`, and runs `agentpack-gateway.service` as the SSH user. Application data stays in `~/.local/share/agentpack-gateway` with private permissions. Subsequent deployments require no sudo.
 
-Keep a new gateway behind private tailnet access or an access-controlled proxy until its owner is claimed. Run `ap gateway claim EMAIL` or choose **Claim gateway** in the Agentpack app, then enter and confirm a password of 12–72 bytes. An unclaimed gateway exposes only its claim/status endpoints, health check and static UI to browsers. `gateway start`, `gateway status`, and bare `ap` print `UNCLAIMED: run ap gateway claim EMAIL or open the Agentpack app` until an owner exists.
+Keep a new gateway behind private tailnet access or an access-controlled proxy until its owner is claimed. Run `ap gateway claim EMAIL` or choose **Claim gateway** in the Agentpack app, then enter and confirm a password of 12–72 bytes. An unclaimed gateway exposes its claim/status endpoints and health check to clients. The root returns a plain-text 404 with directions to the app. `gateway start`, `gateway status`, and bare `ap` print `UNCLAIMED: run ap gateway claim EMAIL or open the Agentpack app` until an owner exists.
 
-When upgrading a legacy gateway, claiming also requires its current password and preserves the existing password hash. The retained password is the login password; use `gateway passwd EMAIL` to change it later. Account and login state live in `state.db`. Browser logins survive restarts, last thirty days with sliding expiry, and use HttpOnly, SameSite=Strict cookies (Secure with the `__Host-` name on HTTPS).
+When upgrading a legacy gateway, claiming also requires its current password and preserves the existing password hash. The retained password is the login password; use `gateway passwd EMAIL` to change it later. Account and login state live in `state.db`. App bearer and browser OAuth sessions survive restarts with a thirty-day sliding expiry. OAuth cookies are HttpOnly and SameSite=Strict, with Secure and the `__Host-` name on HTTPS.
 
 ## Public access
 
@@ -68,7 +68,7 @@ On the deployed host, `ap gateway install|start|restart` (and `ap service instal
 
 Stopping this gateway closes remote access. The unit uses `KillMode=process` so independent session workers survive service stops and restarts. Use the application's separate stop-agents action to end sessions.
 
-Closing the terminal or tmux pane that launched an interactive agent stops that session and lets its cleanup finish. Closing a browser tab or temporarily losing its connection leaves the agent running. Detaching a tmux client keeps the pane and its agent running.
+Closing the terminal or tmux pane that launched an interactive agent stops that session and lets its cleanup finish. Closing the app window or temporarily losing its connection leaves the agent running. Detaching a tmux client keeps the pane and its agent running.
 
 Package changes automatically restart interactive sessions whose selected mode inputs changed. Restarting launches a fresh conversation unless the original agent command explicitly requested resume. Headless commands retain their pipes and continue running; they are not restarted because replaying a batch operation could duplicate work.
 
@@ -101,10 +101,8 @@ a confirmation; reconnect never installs automatically. If exact local-only
 package bytes are unavailable, the draft names their recorded holder. Registry
 replication carries records, not cache file trees.
 
-The browser app can be installed as a PWA. Its API responses are never cached.
-Fit and zoom scale an agent's host terminal grid. A chat shell fits its grid
-to the panel when the browser controls that PTY. Terminal colors use the labeled fallback palette. Reconnect replays
-retained terminal bytes, which may be truncated; it is not a server screen snapshot.
+The app fits its terminal grid to the available space when it controls the PTY.
+Reconnect replays the retained terminal bytes, which may omit older output.
 
 In a chat, **⌘J** (**Ctrl+J** on Windows and Linux) or **Ctrl+Backquote**
 toggles the terminal panel. The first shell opens in the chat's folder or
@@ -145,15 +143,14 @@ messages (`send_message`), answer permission requests and questions, `cancel` a 
 or one subagent, `fork_session`, read `get_usage` and `get_limits`, list secrets
 by name (`list_secrets`, never values), and install packages. See [MCP Servers](../concepts/mcp.md#the-gateways-own-tools) for result
 types and paging. Local terminal,
-browser, and MCP input share the same PTY. Each write is serialized; typing in two
+app, and MCP input share the same PTY. Each write is serialized; typing in two
 places at once can mix keystrokes. The local terminal controls the grid size.
 
 Existing session workers keep the behavior of the executable that launched them.
 After upgrading, launch a new session to enable shared input. Updating the gateway
-does not interrupt existing conversations; older workers remain view-only in the browser.
+does not interrupt existing conversations; older workers remain view-only in the app.
 
-OAuth credentials persist privately across gateway restarts. Browser login sessions
-expire and require signing in again after a gateway restart. OAuth clients can revoke
+OAuth credentials persist privately across gateway restarts. App sessions keep their configured expiry across restarts. OAuth clients can revoke
 tokens through the advertised revocation endpoint.
 
-REST restart requests and the MCP `restart_session` tool require an `operation_id`: a unique string of 16–128 letters, digits, hyphens, or underscores. Reuse it when retrying a request whose response was lost. The browser manages these IDs automatically. Each live session worker retains the last 128 operation results, including failures, so concurrent or repeated requests with the same retained ID do not restart an agent twice. Use a new ID for a new restart intent.
+REST restart requests and the MCP `restart_session` tool require an `operation_id`: a unique string of 16–128 letters, digits, hyphens, or underscores. Reuse it when retrying a request whose response was lost. The app sends durable mutation IDs for retries. Each live session worker retains the last 128 operation results, including failures, so concurrent or repeated requests with the same retained ID do not restart an agent twice. Use a new ID for a new restart intent.

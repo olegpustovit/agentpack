@@ -1,6 +1,6 @@
 # Installation
 
-Install the native app on macOS or use the standalone CLI on macOS, Linux and Windows.
+Use the native app on macOS, iOS or Linux. The CLI and gateway are available on macOS, Linux and Windows.
 
 ## macOS desktop app
 
@@ -9,6 +9,17 @@ Install the native app on macOS or use the standalone CLI on macOS, Linux and Wi
 3. Click **Start Gateway** if the app asks. If prompted, allow Agentpack to run in the background in System Settings. Claim the gateway with your email and a password, or sign in to your existing account.
 
 The app bundles the same gateway and uses the same default state directory as the CLI. The gateway runs in your macOS user session and stays available after you quit the window. The desktop app checks for stable updates while it runs. You can also use **Agentpack → Check for Updates** to check immediately. Installing an update replaces the signed app and its bundled gateway together and relaunches the app. See [Gateway user services](../guides/gateway-services.md) for background service controls.
+
+## iOS and Linux apps
+
+On iOS, use the internal TestFlight build and sign in to a gateway over its
+verified HTTPS origin or your tailnet. The gateway delivers Needs you and
+Finished notifications over APNs when you enable them.
+
+On Linux Wayland, place `agentpack-app-linux-<arch>` and its release's
+`libpxui.so.2-linux-<arch>` in one directory. Name the library
+`libpxui.so.2`, make the app executable, and run it. Linux uses a standalone
+`ap` gateway.
 
 ## Installer scripts
 
@@ -24,13 +35,13 @@ On Windows PowerShell:
 irm https://github.com/olegpustovit/agentpack/releases/latest/download/agentpack-installer.ps1 | iex
 ```
 
-Both installers write the executable, pinned libraries, and UI to `$HOME/.local/bin` by default and
+Both installers write the executable and pinned libraries to `$HOME/.local/bin` by default and
 accept `AGENTPACK_INSTALL_DIR` to choose another userspace destination. They do
 not edit shell profiles or the user `PATH`. Downloads are verified against the
 release's `checksums.txt` before installation.
 The release command is `ap`. Use it in place of `agentpack` in examples if you installed from a release.
 
-For a persistent gateway after installing the CLI, run `~/.local/bin/ap gateway install` on macOS or Linux. Open the URL printed for the initial claim. On Windows, use `& "$HOME/.local/bin/ap.exe" gateway install`. See [Gateway user services](../guides/gateway-services.md) for boot behavior and removal.
+For a persistent gateway after installing the CLI, run `~/.local/bin/ap gateway install` on macOS or Linux. Claim the gateway from the Agentpack app or run `ap gateway claim EMAIL` on that machine. On Windows, use `& "$HOME/.local/bin/ap.exe" gateway install`. See [Gateway user services](../guides/gateway-services.md) for boot behavior and removal.
 
 If this machine already runs an Agentpack gateway from that same install
 directory, you can also update its existing `agentpack` executable and restart
@@ -90,53 +101,24 @@ cd agentpack
 make build
 ```
 
-This builds the host in `bin/`. To install it with the published library pins and UI, stage the
+This builds the host in `bin/`. To install it with the published library pins, stage the
 release inputs below, then run `make install` with the same input paths. On Windows, run Make in Git Bash.
 
 ## Local release snapshot
 
-The release workflow pins eleven independent libraries in `scripts/release-library-tags.txt`
-and the standalone UI and source maps in `scripts/release-ui-pin.json`. Use GitHub CLI to
-stage those assets locally, then build and test your native archive.
+The release workflow pins eleven independent libraries in
+`scripts/release-library-tags.txt`. Stage those assets with GitHub CLI, then build
+and test the native archive.
 
 ```sh
 export RUST_LIBRARY_TAGS="$(cat scripts/release-library-tags.txt)"
 python3 scripts/rust-release.py fetch-libraries .release-assets/libraries
-read -r run_id ui_sha256 maps_sha256 <<EOF
-$(python3 scripts/release-native.py ui-release-pin scripts/release-ui-pin.json)
-EOF
-gh run download "$run_id" -n standalone-ui -D .release-assets/ui-input
-gh run download "$run_id" -n standalone-ui-maps -D .release-assets/ui-maps
-python3 scripts/release-native.py ui-stage .release-assets/ui-input .release-assets/ui-maps "$ui_sha256" "$maps_sha256"
-make release-check RUST_RELEASE_UI=.release-assets/ui-input RUST_RELEASE_LIBRARIES=.release-assets/libraries
+make release-check RUST_RELEASE_LIBRARIES=.release-assets/libraries
 ```
-
-To build the UI alone, run `make ui-bundle UI_BUNDLE_DIR=OUTPUT` or download the
-`standalone-ui` artifact from a successful UI-only workflow run. Use a UI
-bundle qualified for the installed host. Record the current hash from
-`INSTALL_DIR/ui.current` before upgrading. With Python 3.12 or later, run
-these commands from the Agentpack checkout with the verified artifact hash
-and the previously recorded hash.
-
-```sh
-python3 scripts/release-native.py ui-install INSTALL_DIR OUTPUT NEW_UI_SHA256
-python3 scripts/release-native.py ui-rollback INSTALL_DIR PRIOR_UI_SHA256
-```
-
-The updater verifies the complete tree, stores it under `ui/<hash>/` and
-atomically replaces `ui.current`. Rollback re-verifies the retained prior
-bundle and changes the same pointer. Restart the gateway after either command
-to select the active hash. The running process continues to serve the bundle
-it selected at startup.
-
-The macOS DMG seals the UI under `Agentpack.app/Contents/Resources`. Use the
-signed app update path for that installation. In-place changes would invalidate
-the app's resource seal, so the standalone updater rejects destinations inside
-an app bundle.
 
 To qualify a hosted snapshot, dispatch the Release workflow in `rust-release` mode on the
 intended branch. The workflow qualifies all four native archives, installers, library
-pins, WAL exchange and gateway UI. Enable `sign_snapshot` to verify signatures on the
+pins, WAL exchange and managed gateway startup. Enable `sign_snapshot` to verify signatures on the
 macOS archive.
 
 Dispatch `host-snapshot` with the successful candidate run ID in `rust_candidate_run_id` and

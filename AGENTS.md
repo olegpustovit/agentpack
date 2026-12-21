@@ -42,15 +42,15 @@ Before a Rust host release, run `python3 -u scripts/soak-rust-host.py --binary /
 
 Installer scripts must default to the user-owned `$HOME/.local/bin` directory on every platform. They may create that directory and replace the `agentpack` executable inside it, but must never edit shell startup files, change the current process environment, or persistently modify the user's `PATH`. `AGENTPACK_INSTALL_DIR` is the only supported destination override.
 
-Headless model prompts and exact-response launch checks are optional local checks; account quotas or expired credentials must not block a release. The release workflow is the required validation for the package, installers, snapshot configuration, and published assets, and it is the only GitHub workflow: everything else runs locally (`make ci`, the `.githooks` gates, the `ui/` checks). Docs are not auto-published.
+Headless model prompts and exact-response launch checks are optional local checks; account quotas or expired credentials must not block a release. The release workflow is the required validation for the package, installers, snapshot configuration and published assets. Everything else runs locally through `make ci` and the Git hooks. Docs are not auto-published.
 
-The gateway web UI is the only interactive interface; there is no terminal UI. Modes are edited with `ap mode list|show|create|delete|enable|disable|base`.
+The Agentpack app is the interactive client for the gateway. Modes are edited with `ap mode list|show|create|delete|enable|disable|base`.
 
 ### Startup performance is a release requirement
 
 Benchmark cold setup and verified warm launches before and after changing launch, staging, or fingerprint code. Keep reproducible benchmarks and measured results in the repository. On the Linux ARM64 reference host, `BenchmarkMaterializationHome` must stay below 1 ms, `BenchmarkCodexSetup/cold` below 20 ms, and `BenchmarkCodexSetup/warm` below 1 ms (medians of five repeated runs; 32 MiB history fixture). Investigate regressions before release; these are setup budgets, excluding harness startup and downloads.
 
-Fingerprint only configuration and authored resources. Never recursively scan global chat histories, sessions, project runtime state, sockets, or logs merely because the launch workspace is the user's home. Preserve cache integrity checks, symlink validation, nonregular configuration rejection, and concurrent-launch validation when optimizing. See `docs/research/startup-performance.md` for the baseline and reproduction commands. Gateway idle cost (< 1% CPU, < 1 MB/s reads with no browser) and streaming latency budgets are in `docs/research/web-performance.md`; profile with the local-only `/api/debug/pprof/` route before changing event, registry or persistence loops.
+Fingerprint only configuration and authored resources. Never recursively scan global chat histories, sessions, project runtime state, sockets, or logs merely because the launch workspace is the user's home. Preserve cache integrity checks, symlink validation, nonregular configuration rejection, and concurrent-launch validation when optimizing. See `docs/research/startup-performance.md` for the baseline and reproduction commands. Gateway idle cost (< 1% CPU, < 1 MB/s reads with no connected client) and streaming latency budgets are in `docs/research/web-performance.md`; profile with the local-only `/api/debug/pprof/` route before changing event, registry or persistence loops.
 
 A launch stages only its own harness, so each harness returns to the generation its last launch built (`selectLaunchGeneration`); switching agents must not rebuild. Overlay harnesses (Cursor, Antigravity) keep the published path; so do launches after Cursor, whose workspace links the rebuild maintains. Registry objects are content-addressed: `registry.memoized` validates each once per process while its replicated conflict position holds, because index reads run on every Library request and a peer's proxied read must finish well inside the gateway's limits.
 
@@ -85,7 +85,7 @@ State sync shares password hashes and chat history with mesh peers. Every
 gateway on the tailnet sharing allow list pairs automatically, with no approval:
 each gateway probes allowed peers every 30 seconds and pairs a verified, allowed
 peer on its first request, so starting `ap` is enough. A peer the owner removed
-stays removed. An unclaimed gateway joins only a peer that has accounts. Session and limits UI reads use local replicated rows; live actions
+stays removed. An unclaimed gateway joins only a peer that has accounts. Session and limits reads use local replicated rows; live actions
 route to their owning node. Keep offline history readable and all live controls
 disabled. Replicated tables use plain SQLite migrations and the field policies
 in `rustlibs/db`. The same SQLite transaction records writes in the
@@ -117,11 +117,12 @@ variables, in sessions started by its owning account. A person's own message
 that names an env connection gives it to that one chat's code mode commands
 (`noteNamedSecrets`); messages from agents never do, and output redacts it.
 
-Web Push and APNs keys and subscriptions (`push_keys`, `push_subscriptions`) also
-replicate their secrets: Main notifies every device, and without a Main each
-node notifies the subscriptions it created. The oldest Web Push key pair is current.
-Each Web Push subscription keeps its signing key until its browser renews. APNs
-uses the current signing key for every iOS subscription. Only top-level chats notify (needs you, finished), including Builds a Crew agent starts and Crew turn chats; helpers (`parent_id` set) never do. A turn that ends with background work or a wake-up pending counts as waiting, not finished.
+APNs keys and subscriptions use the replicated push tables. Main notifies every
+device, and without a Main each node notifies its own subscriptions. The current
+APNs signing key serves every iOS subscription. Only top-level ACP chats notify
+for Needs you and Finished, including Builds and Crew turn chats. Helpers with
+`parent_id` never notify. A turn ending with background work or a wake-up pending
+counts as Waiting. The macOS app posts local notifications while running.
 
 `gateway main set` selects the Main gateway and raises the replicated Main epoch; once committed it asks the old Main over the mesh to release its epoch, so that machine stops MCP refreshes and push before the switch replicates (unreachable: a warning, and the old Main stops when the row arrives). Switching machines requires typing
 `switch`, cleanly stopping the old gateway and copying its `archive.db` and
@@ -185,18 +186,87 @@ Crew agents, threads, memory, builds and wakes follow `docs/src/concepts/persona
 
 To point at an existing chat, an agent looks it up with `list_sessions` (only chats its account may open) and writes `[name](/sessions/<node_id>/<id>)` on a line of its own. Agent replies draw that line as the chat's card (`SessionCard`, the same card as a Crew Build) and an inline reference as a link; both open the chat in the app and never message it. One card per session per message; a Build's start and state items share one card. The guidance lives in `codeInstructions` and the Crew charter.
 
-Workers can run **`transport: "acp"`** agents (Claude, Codex, OpenCode, Cursor, Grok, OMP, Antigravity) with the same restart and detach semantics as terminal sessions. Session metadata adds **`conversation_state`** (`working` / **`needs_you`** / **`idle`**), optional **`agent_session_id`**, and **`waiting`**: the background work an idle chat will wake for, from AIR `async_task_*` updates, `ScheduleWakeup` and `send_message` (`testdata/acp/background-*.jsonl`). It holds no command text. The `code_mode` agent default is snapshotted on `sessions` at chat start (with `replace_shell`, which records that the agent's own shell and file tools are hidden), like `keep_native_subagents`; `remote_commands` is read on every call. Only harnesses that set `Harness.CodeMode` get code mode (all of them; Cursor by refusing permission requests plus a `preToolUse` deny hook). The worker persists conversation events in state.db and keeps a byte-bounded replay tail; the gateway can read saved history without a live worker and proxies **`/api/sessions/{id}/conversation/*`**, **`GET /api/agent-sessions`**, and image **`/blobs/{sha}`** with the same auth and **`?node=`** routing as other session APIs. Shared reducers and fixtures: **`testdata/acp/full.jsonl`**, **`rustlibs/host/src/worker/conversation/`**, **`ui/src/features/conversation/`**. Bare **`agentpack`** and the installed **`ap`** binary print the gateway URL and open the native app on a TTY when installed. Claude/Codex adapter specs and verified trees live under **`$AGENTPACK_HOME/adapters/`**; intact warm caches avoid registry lookups. See **`docs/src/guides/acp-sessions.md`** and **`ui/README.md`**.
-The New session sheet browses a machine with `GET /api/folders?path=` and lists discovered projects with `GET /api/folders/found`. Both require gateway session auth and use the same `?node=` proxy as projects. Listing is bounded to two seconds and 1,000 directories. Discovery runs on demand, is cached for ten minutes, and omits recents and agentpack worktrees. Browser accounts can start chat or terminal sessions in an existing absolute directory, including folders with no launch history. MCP starts still require a recent folder or a worktree the gateway already recognizes.
+Workers can run **`transport: "acp"`** agents (Claude, Codex, OpenCode, Cursor, Grok, OMP, Antigravity) with the same restart and detach semantics as terminal sessions. Session metadata adds **`conversation_state`** (`working` / **`needs_you`** / **`idle`**), optional **`agent_session_id`**, and **`waiting`**: the background work an idle chat will wake for, from AIR `async_task_*` updates, `ScheduleWakeup` and `send_message` (`testdata/acp/background-*.jsonl`). It holds no command text. The `code_mode` agent default is snapshotted on `sessions` at chat start (with `replace_shell`, which records that the agent's own shell and file tools are hidden), like `keep_native_subagents`; `remote_commands` is read on every call. Only harnesses that set `Harness.CodeMode` get code mode (all of them; Cursor by refusing permission requests plus a `preToolUse` deny hook). The worker persists conversation events in state.db and keeps a byte-bounded replay tail; the gateway can read saved history without a live worker and proxies **`/api/sessions/{id}/conversation/*`**, **`GET /api/agent-sessions`**, and image **`/blobs/{sha}`** with the same auth and **`?node=`** routing as other session APIs. Shared reducers and fixtures: **`testdata/acp/full.jsonl`**, **`rustlibs/host/src/worker/conversation/`**, **`rustlibs/ap_thread/`**. Bare **`agentpack`** and the installed **`ap`** binary print the gateway URL and open the native app on a TTY when installed. Claude/Codex adapter specs and verified trees live under **`$AGENTPACK_HOME/adapters/`**; intact warm caches avoid registry lookups. See **`docs/src/guides/acp-sessions.md`**.
+The New session sheet browses a machine with `GET /api/folders?path=` and lists discovered projects with `GET /api/folders/found`. Both require gateway session auth and use the same `?node=` proxy as projects. Listing is bounded to two seconds and 1,000 directories. Discovery runs on demand, is cached for ten minutes, and omits recents and agentpack worktrees. Signed-in accounts can start chat or terminal sessions in an existing absolute directory, including folders with no launch history. MCP starts still require a recent folder or a worktree the gateway already recognizes.
 
-Agents sign in from the web UI: the gateway runs each agent's own login command in a hidden terminal on its machine, shows the link and code, and types back what the person pastes (owner-only `/api/agents` routes). A chat whose agent was not signed in records an `auth_required` notice and starts after the sign-in. Renewing a rotating sign-in revokes the access token every other machine's agents still hold until the renewal replicates, so a turn cut off by that refusal continues by itself on the agent reloaded for the newer sign-in (`continueAfterSignIn`). Sign out exists where the agent has a non-interactive logout. A chat cut off mid-turn by a dead worker resumes by itself once per ten minutes, after waiting at most 75 s for state to sync (`resume_pending` on the session row, never stored); a turn that ends on a network-drop error is retried after 30 s, 2 min and 8 min (the conversation retry loop). Never log login links, codes or pasted text. Sign-in files (Claude, Codex, Cursor, Grok, OpenCode, Antigravity) replicate through `agent_credentials`, secrets included; the latest revision wins, never a cross-machine file time (`rustlibs/host/src/gateway/credentials/`); a changed local file whose token age is older than the shared one is replaced instead of published (age only vetoes, never promotes), and a file `ValidCredential` rejects is never shared; a web UI sign-out writes a newer empty row that stops sharing without deleting peers' files, until the next web UI sign-in; on first sight the shared row wins and the local file is kept as `.bak`. Codex and Grok lend their access tokens (never refresh tokens) to OpenCode and OMP after each round (`LoginSpec.Lend`/`Borrow`); a borrower keeps its own working sign-in. A rotating sign-in (Claude, Codex, Grok) is renewed by Main when a Main exists, otherwise by the gateway that published it, ahead of the agent's own refresh, so no two gateways spend one refresh token; when that renewer is late, every other holder takes over in node order, one 5-minute step apart (`renewalTurn`), and the machine that renews becomes the renewer, so an offline or failing machine never leaves the token to the agents' own simultaneous refreshes. No gateway renews it, or an MCP token in the background, before catching up after a start or wake (`caughtUp`: a successful state pull, from Main when another machine is Main, or 3 minutes). A renewal already sent finishes through shutdown and reaches the file before the table. The gateway and background loops never read another program's macOS keychain item: macOS asks for the login password again after every agentpack update. The one exception reads attributes only, never the secret: before a macOS Claude chat uses the synced-file fallback (`CLAUDE_SECURESTORAGE_CONFIG_DIR=~/.claude/.`), the Keychain entry Claude keeps for that directory is deleted when it is older than the synced file, because a cleared sign-in written there by a failed refresh hides every later renewal. Account probes run each CLI's own status command; OMP's (`omp models`) refreshes its own model cache in `~/.omp`, and nothing else there is written.
+Agents sign in from Settings in the app: the gateway runs each agent's own login command in a hidden terminal on its machine, shows the link and code, and types back what the person pastes (owner-only `/api/agents` routes). A chat whose agent was not signed in records an `auth_required` notice and starts after the sign-in. Renewing a rotating sign-in revokes the access token every other machine's agents still hold until the renewal replicates, so a turn cut off by that refusal continues by itself on the agent reloaded for the newer sign-in (`continueAfterSignIn`). Sign out exists where the agent has a non-interactive logout. A chat cut off mid-turn by a dead worker resumes by itself once per ten minutes, after waiting at most 75 s for state to sync (`resume_pending` on the session row, never stored); a turn that ends on a network-drop error is retried after 30 s, 2 min and 8 min (the conversation retry loop). Never log login links, codes or pasted text. Sign-in files (Claude, Codex, Cursor, Grok, OpenCode, Antigravity) replicate through `agent_credentials`, secrets included; the latest revision wins, never a cross-machine file time (`rustlibs/host/src/gateway/credentials/`); a changed local file whose token age is older than the shared one is replaced instead of published (age only vetoes, never promotes), and a file `ValidCredential` rejects is never shared; a sign-out in Settings writes a newer empty row that stops sharing without deleting peers' files, until the next sign-in in Settings; on first sight the shared row wins and the local file is kept as `.bak`. Codex and Grok lend their access tokens (never refresh tokens) to OpenCode and OMP after each round (`LoginSpec.Lend`/`Borrow`); a borrower keeps its own working sign-in. A rotating sign-in (Claude, Codex, Grok) is renewed by Main when a Main exists, otherwise by the gateway that published it, ahead of the agent's own refresh, so no two gateways spend one refresh token; when that renewer is late, every other holder takes over in node order, one 5-minute step apart (`renewalTurn`), and the machine that renews becomes the renewer, so an offline or failing machine never leaves the token to the agents' own simultaneous refreshes. No gateway renews it, or an MCP token in the background, before catching up after a start or wake (`caughtUp`: a successful state pull, from Main when another machine is Main, or 3 minutes). A renewal already sent finishes through shutdown and reaches the file before the table. The gateway and background loops never read another program's macOS keychain item: macOS asks for the login password again after every agentpack update. The one exception reads attributes only, never the secret: before a macOS Claude chat uses the synced-file fallback (`CLAUDE_SECURESTORAGE_CONFIG_DIR=~/.claude/.`), the Keychain entry Claude keeps for that directory is deleted when it is older than the synced file, because a cleared sign-in written there by a failed refresh hides every later renewal. Account probes run each CLI's own status command; OMP's (`omp models`) refreshes its own model cache in `~/.omp`, and nothing else there is written.
 ACP limits: all writes to an existing ACP session require the recorded user and stable peer node identity (or the same local user/host); other actors may read logs and blobs but cannot mutate the session. Client MIME is ignored in favor of stored image bytes; storage is capped at 20 MiB per image, with no per-session total (owner requirement), with serialized uploads and a 30-second body-read deadline. ACP terminal output is capped at 4 MiB, nested terminal process groups are force-killed on release and worker shutdown, and an oversized unterminated frame closes its stream after 10 seconds.
 
-## Gateway UI
+## Agentpack app
 
-Gateway authentication uses email accounts. The first browser owner claims an
-unclaimed gateway; a legacy gateway requires its current password and preserves
-that hash. Unclaimed browsers may access only health/status, the claim endpoint
-and static UI. Start/status and bare `ap` show `UNCLAIMED: run ap gateway claim EMAIL or open the Agentpack app` until claimed. Keep first-time public access restricted until the owner is claimed.
+The native app uses the gateway's HTTP APIs and authenticated event streams. The
+browser handles the gateway's OAuth sign-in, consent and MCP connection result
+pages. The gateway root returns a plain-text 404. Removing browser builds and the
+Web Push transport requires a product release after the owner signs off the Mac
+and iOS parity checklist. The owner can mark a parity item CLI-only.
+
+### Crates and reuse
+
+- **`ap_thread`** shares the conversation reducer between the host and app. Keep the fixtures in `testdata/acp/`.
+- **`app_core`** owns gateway clients, typed reads, events, the store, snapshots, durable intents, Markdown, attachments and terminal emulation. It has no pxui or host dependency.
+- **`app_ui`** renders those models through public pxui. It has no filesystem or network I/O, JSON parsing, unsafe Rust or private pxui dependency.
+- **`app_bin`** owns the window loop, worker startup, platform integration and wake signals. It must not depend on host, DB, gitoxide, reqwest, codemode, age, or private rendering crates. Run `scripts/check-app-deps.sh`.
+
+Reuse pxui widgets, layout, drawing, accessibility, input, and platform APIs.
+When something reusable is missing, record its evidence and blocked task in
+[pxui gaps](docs/app/pxui-gaps.md) for SX. Keep additions to the public ABI
+additive. macOS and Linux share the pxui dynamic library; iOS links pxui statically.
+
+### Performance contract
+
+Run `make app-perf` with the counting allocator in the app and pxui. Warm input,
+build and draw frames allocate zero on both sides of the ABI. Idle has zero
+frames and allocations and uses under 0.2% CPU over 600 seconds. An idle window
+waits for a host wake. Workers own I/O,
+parsing, formatting and image decode. Prepare and cache data on change, use
+virtual lists and prewarm text. Each new screen extends an allocation scenario.
+Keep the measured worker allocation ceiling per 1,000 chat deltas and the
+stripped binary size limits from rising.
+
+| Budget on the reference Apple Silicon Mac mini | Limit |
+|---|---|
+| 10,000-item chat frame p99 | Build CPU < 1.5 ms, frame CPU < 2.5 ms, frame wall < 8 ms |
+| Cold start | First snapshot frame ≤ 120 ms, live loopback data ≤ 300 ms |
+| Memory | Idle ≤ 45 MiB, 10,000-item chat ≤ 80 MiB, decoded images ≤ 64 MiB |
+| Terminal | 10,000 lines of scrollback, ≥ 50 MB/s worker parsing for a 10 MB burst, no tiny-chunk loss |
+| Stripped executable | Platform limit in `scripts/app-size-budget.txt`, including fonts and excluding shared pxui |
+
+### Packaging and links
+
+The macOS DMG contains the app, gateway, and pinned libraries. Sparkle updates
+the entire signed bundle and the LaunchAgent uses its bundled gateway. The iOS
+client ships to internal TestFlight and uses APNs through the gateway. Linux
+ships the app executable and `libpxui.so.2` as two files per architecture for
+Wayland/Vulkan. Windows ships the gateway and CLI.
+
+`rustlibs/app_ui/src/route.rs` owns route parsing. App links include
+`agentpack://sessions/<node>/<id>`, `agentpack://agents/t/<thread>` and
+`agentpack://system/vault`. Preserve existing in-chat relative session links.
+Keep `node` reserved for gateway API proxying. Opening a link opens the screen
+without sending a message. The list switches among Agents, Build, and System.
+System contains Usage with limits, Machines, Memory when agents exist, and
+Settings. A Crew 404 hides Agents and opens Build. A missing route on an older
+peer reads “Needs update” and offline history remains readable.
+
+### State, composer and alerts
+
+Use the [Galley kit](docs/app/DESIGN.md) and [state registry](docs/app/STATES.md).
+Register new visible states, labels and indicators in the same change. The seven
+states are Ready, Pending, Working, Loading, Needs you, Failed and Unavailable.
+Keep lime for Needs you. Navigation and input take effect in the same frame.
+Refetch impacted readers from `/api/events` while connected. Opening a view never
+waits for its request.
+
+- **Composer.** Enter on an empty composer sends the oldest queued message now. Keep one composer through launch, sign-in, running and stopped. Keep drafts and attachments across chat switches, and retry persisted sends with the original idempotency key. A missing sign-in is a Needs you card and the message waits behind it. Enter resumes a stopped chat. Queue or steer within the active turn as supported, with ⌘↵ to interrupt and send.
+- **Loading.** A new chat opens immediately. Its first message, images and sidebar row look final where they will stay. Pending and the single Working line cover clone, setup, startup, sign-in sync and reconnect. Keep controls available unless the action is Unavailable. Use a Loading skeleton only for missing first data or history.
+- **Alerts.** Use one surface. Skip confirmation of a result already on screen. Show offscreen success in a four-second Hud. Show offscreen failure in a sticky Hud with Retry and a request trace. Copy feedback is the word Copied on the control. Use Banner for ongoing pane state, Confirm for irreversible actions, and inline feedback for form rejection. Keep the failure at its item when visible.
+- **Optimistic actions.** A chosen close, dismiss, archive or remove takes effect immediately and finishes its prerequisites in the background. Close stops a running agent itself and keeps the chat in History; reopening clears `closed_at`. An archived chat is Read-only. Roll back a failed update and preserve the original Retry operation.
+- **Terminal.** ⌘J (Ctrl+J on Linux) toggles the chat panel. Child shells share the PTY worker and stay out of the session list until opened as a session.
+
+### Gateway accounts and origins
+
+Gateway authentication uses email accounts. The first owner claims an unclaimed gateway; a legacy gateway requires its current password and preserves
+that hash. Before claim, only the health/status and claim endpoints are available to the app. Start/status and bare `ap` show `UNCLAIMED: run ap gateway claim EMAIL or open the Agentpack app` until claimed. Keep first-time public access restricted until the owner is claimed.
 The loopback origin is always served; Public access (node_settings `public`,
 owner-only, enabled only after a nonce self-probe over verified TLS, or pinned by
 `AGENTPACK_PUBLIC_URL`) adds one HTTPS origin. Origin, cookie name and limiter key
@@ -205,8 +275,7 @@ Browser cookies survive restarts and slide for thirty days; HTTPS uses
 `__Host-agentpack_session`, Secure, HttpOnly and SameSite=Strict. Disabling an
 account, changing its password or signing out everywhere revokes its logins and
 OAuth grants. The native app uses the same session rows and sends its token in an
-Authorization header without cookies. Browser ACP writes require the owning account email; a shared node
-name alone never grants write access.
+Authorization header without cookies. ACP writes require the owning account email or verified peer actor.
 
 Use `ap gateway claim EMAIL` to set up the first owner from the terminal.
 Offline account administration is `gateway user add EMAIL`, `gateway user list`,
@@ -219,58 +288,8 @@ Owner reset must preserve the replicated account epoch; browser and OAuth logins
 must not revive when an email is recreated on another node.
 Password commands read hidden terminal input twice and accept no password flags.
 Owner reset requires typing `reset`, then removes accounts and revokes logins.
-The Account group in General shows the email and sign-out actions, without user/password
+The Account group in Settings shows the email and sign-out actions, without user/password
 administration forms. See `docs/src/guides/gateway-deployment.md`.
-
-The gateway browser app lives in `ui/`. `make ui-bundle` builds a standalone payload with `ui/<hash>/` and `ui.current` for the Rust gateway to serve at `/`.
-
-- **Stack:** React 19, TanStack Router (file routes in `ui/src/routes/`) and TanStack Query, Tailwind CSS v4, shadcn components on `@base-ui/react` (`ui/src/components/ui/`), and xterm.js 6 for the terminal, loaded lazily. Tokens live in `ui/src/index.css`. React Compiler handles memoization: never hand-write `useMemo`, `useCallback` or `memo`.
-- **Kit:** Galley, specified in `ui/DESIGN.md`: square, flat, Source Sans 3, a rule-only composer, lime only for needs-you, three button levels. Shared parts live in `ui/src/components/kit/`; components use only kit tokens.
-- **Composer:** Enter on an empty composer sends the oldest queued message now. Owner requirement; UX audits must not remove it.
-- **CSS traps:** base rules stay inside `@layer base`, because an unlayered rule beats every Tailwind utility. Font-size utilities must name their type (`text-(length:--fs-sm)`); plain `text-(--fs-sm)` is a color. The `data-selected:` variant needs `data-selected="true"`, and Base UI toggles expose `aria-pressed`, not `data-state`. `ui/tests/visual.spec.ts` asserts computed styles, because role-based tests cannot see any of this.
-- **Routes** (`ui/src/routes/`):
-
-| Path | Search params |
-|---|---|
-| `/` | none (redirects to `/agents` with agents, else `/sessions`) |
-| `/login` | `return_to` |
-| `/agents` | none (opens the first thread; a gateway without `/api/crew` redirects to `/sessions`) |
-| `/agents/t/$threadId` | `context` (agent, or `agent@seq`, open in the context inspector) |
-| `/agents/new-thread` | `with` (agent ID) |
-| `/agents/crew` | `saved` |
-| `/agents/crew/$id` | `edit` (`$id` = `new` builds an agent) |
-| `/sessions` (Build) | `q`, `group`, `new`, `view` (`history`), `find` (text), `project` (folder name), `on` (node ID), `by` (agent) |
-| `/sessions/$machine/$sessionId` | same, plus `sub` (the subagent open in the main view), `review` (`1`, opens the changes review overlay), `file` (focused file path in review) |
-| `/sessions/project/$machine/$folder` | `install` (focuses project search), `find` (prefills it) |
-| `/system` | `range`, `issue`, `status`, `callback`, `oauth_login`, `connection`. The hash picks the section: `#usage` (default), `#machines`, `#memory`, `#settings`; any other anchor (`#vault`, `#problems`, `#notifications`, `#sharing`, `#agents`, `#omp`) is a place inside Settings |
-| `/machines/$machine` | none (machine details, under Machines) |
-| `/usage`, `/usage/limits`, `/limits` | redirect to `/system#usage` |
-| `/machines`, `/machines/topology` | redirect to `/system#machines` |
-| `/settings`, `/settings/$pane` | redirect to `/system#settings` or the pane's anchor, keeping the search |
-| `/library`, `/library/*` | redirect to `/sessions` (packages are managed on the project page) |
-
-The list column is headed by the Agents / Build switch and footed by Crew and System (⌘1–3 or ⌥⌘1–3 for Agents, Build, System, since Safari keeps ⌘1–9, with Ctrl off Mac); there is no toolbar, tab bar or rail. System (`ui/src/features/system/`) is one page with the words Usage, Machines, Memory (only with agents) and Settings. Usage includes agent limits. Open machine details by selecting its name in Machines. Package install, remove and MCP sign-in live on the project page (`/sessions/project/…`).
-
-- **Session lifecycle:** Close records `closed_at` and keeps the chat in History. Reopen clears it. Chats moved to cold storage show Read-only.
-- **Peers update on their own schedule.** The gateway routinely talks to older peers, so API reads tolerate them: a 404 means `Needs update`, never a raw error, and a response shape that changed is normalized in its query. This is runtime interoperability and is not covered by the pre-release rule. Test new endpoints against a peer without them.
-- **Never use `node` as a search param.** The Rust gateway treats `?node=` as a proxy instruction on `/api/` paths, and this rule stays in force anyway.
-- Validate search params with `search()` / `looseSearch()` from `ui/src/lib/search.ts` (a string or absent; `"flag"` keys accept the parser's numbers). Never default them to `""`, which makes the param required on every `<Link>`. Apply defaults where the value is read. Response shapes are checked with the small readers in `ui/src/lib/validate.ts`; zod is not a dependency.
-- `bun run lint` fails when React Compiler skips any function (`scripts/check-compiler.ts`); rewrite the code rather than opt out.
-- The query cache persists to IndexedDB per UI build (`src/lib/persist.ts`); sign-out and any 401 must call `forgetQueries()`. `public/sw.js` caches only the shell and hashed assets, never `/api/`.
-- Live data is pushed: with `/api/events` connected, queries do not poll. A `state` event names the replicated tables it changed (`tables`) and the UI refetches only their readers.
-- Linkable overlays open from a search param (`new`, `install`, `restore`, `add`). Confirmations are local state.
-- **Alert model:** one surface per situation. Action finished with its result on screen: nothing more. Action finished out of sight: `Hud` (top right), 4 s. Copy: the button shows `Copied` (`useCopied`), never a Hud. Action failed with nothing open: `Hud` with `Retry`, until dismissed. Ongoing pane or terminal state: `Banner`. Irreversible action: `ConfirmAlert`. Form or server rejection: inline under the field. Do not use `notice()`, `*-status` lines or `window.confirm`.
-- **Optimistic actions:** a gesture whose outcome the person already chose (close, dismiss, archive, remove) takes effect in the UI immediately and finishes its prerequisites in the background. Close stops a running agent itself and never asks the person to stop it first; the server accepts close on a live session, records `closed_at`, and stops the worker. Report only a real failure that leaves the result undone, as a `Hud` with `Retry`, and roll the row back. Never reject a gesture because of state the action could resolve on its own.
-- **UI state model (owner requirement).** Read [the seven states](ui/STATES.md) before changing any screen. Each feature uses only registered states and wording. Register any new visible state, label, banner or indicator in the same change. The state lint allowlist only shrinks.
-  - Every click, submit and keystroke takes effect in the same frame through `useIntent` where it changes server data. Preload view code after startup (`preloadViews`). Route loaders never block navigation. Inputs stay enabled unless Unavailable, and text and attachments queue until they can go out.
-  - One chat and one composer through startup, sign-in, running and stopped. Enter sends text and attachments and resumes a stopped chat. Missing sign-in is a Needs you card and the message waits behind it. Steer the active turn by default where supported, queue otherwise, and use ⌘↵ to interrupt and send.
-  - **Loading states stay simple (owner requirement).** A sent message, a new chat and its sidebar row look final the moment they appear: never dimmed, greyed or transparent, and never shown in a temporary group or place that later moves or merges. Copy what the final row will carry (project, folder) from what the UI already knows. Progress shows only as the Working line; don't add new in-between looks.
-  - Every start opens the chat immediately. Its first message and images appear as Pending, followed by Working. Clone, worktree setup, install, startup, ACP handshake, resume, adapter download, sign-in sync, reconnect and provisional claims only affect Pending or the Working step text. They get no separate controls, banners, placeholders or spinners.
-  - Drafts, attachments and pending sends survive chat switches, reloads and failed requests. Replay each send with its original idempotency ID until recorded. Keep the failed message and images in place for Retry.
-  - Give waits a deadline. Report failure at the item or through Hud for offscreen actions. Include Retry and the request trace (`ap logs trace <id>`). Pass the cause to every `hud.error(message, retry, error)`.
-- **Size budgets** (`ui/scripts/check-size.ts`, run by every `bun run build`): main JS 170 KB gzip, initial CSS 30 KB, every lazy JS chunk 100 KB (the terminal included). Never raise a budget. The root route imports only `Button`, `Input`, `Tooltip` and `DropdownMenu`; dialogs, selects, the command palette and context menus load inside routes or through `React.lazy`.
-- **Chat terminal:** ⌘J (Ctrl+J off Mac) or Ctrl+Backquote toggles the panel. Ctrl+Shift+Backquote opens a shell in the chat folder or worktree. ⌘⇧J (Ctrl+Shift+J off Mac) jumps to the next session that needs you. Child shells use the same PTY worker and stay out of the session list until opened as a session.
-- **Checks:** in `ui/`, `bun run lint && bun run test && bun run build && bun run e2e`. `make ui-e2e` serves the suite through the Rust host. `make artifact` also qualifies the native archive and smoke-tests its managed gateway. `bun run capture` writes design-review screenshots; it is not part of the suite.
 
 ## Test budgets
 
@@ -278,21 +297,15 @@ A slow test is a defect, and a test that repeats another costs every future run.
 
 | Suite | Budget | Enforced by |
 |---|---|---|
-| One browser test | under 2 s; fails at 8 s | `ui/playwright.config.ts` `timeout`, `reportSlowTests` |
-| Whole browser suite | under 60 s on a 4-core host; fails at 90 s, or 150 s on CI, which retries once and reports flakes | `globalTimeout`, `retries` |
 | One Rust host test | fails at 5 s; parity replay under 2 s | `cargo t` and the replay harness |
 | One Rust test run | fails at 60 s of test time (compilation excluded) | `cargo t` |
-| Vitest | under 10 s | review |
+| One app frame test | under 1 s | `cargo t` and review |
+| Native app performance suite | under 60 s | `make app-perf` and review |
 
-Rules:
-
-- **Test each behaviour once, at the cheapest level that can see it.** Pure logic goes in Vitest or Rust. A browser test is for what needs a browser: CSS, focus, routing, terminals, sockets. Do not add one that restates a unit test or a sibling spec.
-- **Never wait in real time.** Use `page.clock` in the browser and an injectable interval in Rust. `test.setTimeout` and `test.slow` are banned, and `bun run lint` rejects them: rewrite the test instead. A test with a 60 s window fast-forwards 60 s.
-- **No real network.** Point registries and upstreams at a local fake.
-- **Never the developer's sign-ins.** Run each gateway, worker and harness test with a temporary home, XDG directories, harness homes and Agentpack home. Use synthetic sign-ins and isolated loopback fixtures.
-- **Engines are not a multiplier.** Every behaviour runs on Chromium. The `phone` and `webkit` projects hold only what can differ there: touch layout, and CSS, selection and mouse handling. Use a viewport override on Chromium for layout breakpoints. Do not parametrize over viewports or routes unless the behaviour differs between them.
-- **Assert what users see.** Role queries cannot see a broken cascade, so kit styling needs computed-style assertions in `ui/tests/visual.spec.ts`.
-- `navigator.webdriver` zeroes query retry backoff and skips the WebGL renderer. Keep those two switches and do not add behavior differences under it beyond what makes tests fast.
+- **Test each behaviour once at the cheapest level that can see it.** Use Rust tests for logic and pxui frames for rendering, input and accessibility.
+- **Use injectable time.** Advance the test clock for long waits. Point registries and upstreams at local fakes.
+- **Use synthetic sign-ins.** Run each gateway, worker and harness test with a temporary home, XDG directories, harness homes and Agentpack home.
+- **Shard host tests.** Run `cd rustlibs && bash ../scripts/test-host.sh` or target a changed behavior with `cargo t -p ap-host NAME`.
 
 ## Reference
 

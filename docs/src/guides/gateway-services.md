@@ -1,6 +1,6 @@
 # Gateway user services
 
-Run `ap` in an interactive terminal to start the gateway and open its browser UI.
+Run `ap` in an interactive terminal to start the gateway and open the Agentpack app if installed.
 Use the gateway commands to install and manage a user service from a terminal or script.
 
 ```text
@@ -85,7 +85,7 @@ Use stable node IDs from `tailscale status --json`; hostnames and arbitrary IP a
 are not accepted as remote targets. A tagged public gateway must explicitly allow its
 personal machines, and those machines must allow that gateway's node ID or tag.
 
-Sharing off closes tailnet access and browser attachments within five seconds while
+Sharing off closes tailnet access and app connections within five seconds while
 local CLI sessions continue. The public gateway's machine selector shows actual allowed,
 reachable Agentpack nodes. Folder paths and package installs apply to the selected
-machine. The public browser never receives private node credentials.
+machine. The public client never receives private node credentials.

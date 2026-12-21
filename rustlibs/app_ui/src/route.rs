@@ -1,4 +1,4 @@
-//! Gateway and deep-link routes (AGENTS.md route table).
+//! Deep-link routes for the Agentpack app.
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionQuery {

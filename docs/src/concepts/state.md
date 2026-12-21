@@ -7,9 +7,9 @@ Main acknowledges late edits only after its archive commits them, including when
 they arrive through an intermediate machine during a handover.
 Reads use this local copy, so a sleeping
 machine's sessions and saved conversation history remain available after a
-browser reload. The last successful sync time describes freshness.
+client restart. The last successful sync time describes freshness.
 
-Browser login tokens, OAuth clients and tokens, synchronization cursors and local
+App bearer sessions, browser OAuth sessions, OAuth clients and tokens, synchronization cursors and local
 node identity stay local. Password hashes are shared; login cookies are not.
 Agent sign-in records and MCP connections replicate so one login serves the mesh.
 Package trees, terminal output and machine process secrets stay outside state sync. Public Library objects, name history, heads, deletion records and pending drafts
