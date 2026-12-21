@@ -31,6 +31,9 @@ if [[ $mode != --unsigned ]]; then
 fi
 
 root=$(cd "$(dirname "$0")/.." && pwd)
+python=${PYTHON:-python3}
+target_dir=${CARGO_TARGET_DIR:-$root/rustlibs/target}
+target_dir=$(mkdir -p "$target_dir" && cd "$target_dir" && pwd)
 mkdir -p "$output"
 output=$(cd "$output" && pwd)
 work=$(mktemp -d "$output/.agentpack-dmg.XXXXXX")
@@ -44,8 +47,22 @@ cleanup() {
 }
 trap cleanup EXIT
 
-sparkle=$work/sparkle
-"$root/scripts/fetch-sparkle.sh" "$sparkle"
+sparkle=${SPARKLE_DIR:-$work/sparkle}
+if [[ -z ${SPARKLE_DIR:-} ]]; then
+    "$root/scripts/fetch-sparkle.sh" "$sparkle"
+fi
+sparkle=$(cd "$sparkle" && pwd)
+
+rpaths() {
+    xcrun otool -l "$1" | awk '$1 == "cmd" && $2 == "LC_RPATH" { found = 1 }
+        found && $1 == "path" { sub(/^[[:space:]]*path /, ""); sub(/ [(]offset [0-9]+[)]$/, ""); print; found = 0 }'
+}
+
+sparkle_binaries() {
+    local code=$1/Versions/B
+    printf '%s\n' "$code/Sparkle" "$code/Autoupdate" "$code/Updater.app/Contents/MacOS/"* \
+        "$code/XPCServices/"*.xpc/Contents/MacOS/*
+}
 
 app=$work/image/Agentpack.app
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Library/LaunchAgents" "$app/Contents/Resources" \
@@ -65,14 +82,35 @@ cp "$root/macos/$launch_agent" "$app/Contents/Library/LaunchAgents/"
 plutil -lint "$plist" "$app/Contents/Library/LaunchAgents/$launch_agent"
 sips -s format icns "$root/ui/public/icon-512.png" --out "$app/Contents/Resources/Agentpack.icns" >/dev/null
 framework=$app/Contents/Frameworks/Sparkle.framework
-ditto --arch arm64 "$sparkle/Sparkle.framework" "$framework"
+ditto "$sparkle/Sparkle.framework" "$framework"
+while IFS= read -r binary; do
+    if [[ $(xcrun lipo -archs "$binary") != arm64 ]]; then
+        xcrun lipo "$binary" -thin arm64 -output "$binary.arm64"
+        chmod +x "$binary.arm64"
+        mv "$binary.arm64" "$binary"
+    fi
+done < <(sparkle_binaries "$framework")
 cp "$sparkle/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
-"$root/macos/build-shell.sh" "$app/Contents/MacOS/Agentpack" "$sparkle"
+minimum=$(plutil -extract LSMinimumSystemVersion raw -o - "$plist")
+MACOSX_DEPLOYMENT_TARGET="$minimum" SPARKLE_DIR="$sparkle" make -C "$root" app-build \
+    CARGO_TARGET_DIR="$target_dir" APP_PROFILE=app APP_FEATURES=sparkle COUNTING=0
+app_binary=$app/Contents/MacOS/Agentpack
+pxui=$app/Contents/Frameworks/libpxui.2.dylib
+cp "$target_dir/app/agentpack-app" "$app_binary"
+cp -L "$target_dir/app/libpxui.2.dylib" "$pxui"
+for binary in "$app_binary" "$pxui"; do
+    codesign --remove-signature "$binary" 2>/dev/null || true
+    while IFS= read -r path; do
+        xcrun install_name_tool -delete_rpath "$path" "$binary"
+    done < <(rpaths "$binary")
+done
+xcrun install_name_tool -id @rpath/libpxui.2.dylib "$pxui"
+xcrun install_name_tool -add_rpath @executable_path/../Frameworks "$app_binary"
 bundle=(--version "$version" "$dist" "$app/Contents")
 if [[ $mode != --unsigned ]]; then
     bundle+=(--signed)
 fi
-python3 "$root/scripts/rust-release.py" bundle-macos "${bundle[@]}"
+"$python" "$root/scripts/rust-release.py" bundle-macos "${bundle[@]}"
 ln -s /Applications "$work/image/Applications"
 
 if [[ $mode != --unsigned ]]; then
@@ -83,8 +121,17 @@ if [[ $mode != --unsigned ]]; then
     codesign "${signing[@]}" --force --options runtime "$sparkle_code/Autoupdate"
     codesign "${signing[@]}" --force --options runtime "$sparkle_code/Updater.app"
     codesign "${signing[@]}" --force --options runtime "$framework"
+    codesign "${signing[@]}" --force --options runtime "$pxui"
+    # Keep the qualified host and library signatures, which are sealed by the archive pins.
+    for binary in "$app/Contents/Frameworks/"libap_*.dylib "$app/Contents/MacOS/ap"; do
+        codesign --verify --strict --all-architectures -R "$developer_id" "$binary"
+    done
+    codesign "${signing[@]}" --force --options runtime "$app_binary"
     codesign "${signing[@]}" --force --options runtime "$app"
     codesign --verify --deep --strict --all-architectures -R "$developer_id" "$app"
+else
+    codesign --force --sign - "$pxui"
+    codesign --force --sign - "$app"
 fi
 
 dmg=$work/agentpack_${version}_darwin_arm64.dmg
@@ -121,22 +168,37 @@ app=$mount/Agentpack.app
 [[ -s $app/Contents/Resources/licenses/codemode/THIRD_PARTY_NOTICES.txt ]]
 framework=$app/Contents/Frameworks/Sparkle.framework
 [[ -L $framework/Versions/Current && -x $framework/Versions/B/Autoupdate ]]
-for binary in "$app/Contents/MacOS/"* "$app/Contents/Frameworks/"libap_*.dylib \
-    "$framework/Versions/B/Sparkle" "$framework/Versions/B/Autoupdate" \
-    "$framework/Versions/B/Updater.app/Contents/MacOS/"* \
-    "$framework/Versions/B/XPCServices/"*.xpc/Contents/MacOS/*; do
-    [[ $(file -b "$binary") == 'Mach-O 64-bit '*arm64* ]] || fail "Expected an ARM64 Mach-O: $binary"
+app_binary=$app/Contents/MacOS/Agentpack
+pxui=$app/Contents/Frameworks/libpxui.2.dylib
+[[ ! -e $app/Contents/Resources/ui.current && ! -e $app/Contents/Resources/ui ]]
+while IFS= read -r binary; do
+    [[ $(xcrun lipo -archs "$binary") == arm64 ]] || fail "Expected an ARM64 Mach-O: $binary"
+done < <(printf '%s\n' "$app/Contents/MacOS/"* "$pxui" "$app/Contents/Frameworks/"libap_*.dylib
+    sparkle_binaries "$framework")
+for binary in "$app_binary" "$pxui"; do
+    linkage=$(xcrun otool -L "$binary")
+    while IFS= read -r dependency; do
+        case "$dependency" in
+            /usr/lib/*|/System/*|@rpath/Sparkle.framework/Versions/B/Sparkle|@rpath/libpxui.2.dylib) ;;
+            *) fail "Unbundled dependency: $dependency in $binary" ;;
+        esac
+    done < <(printf '%s\n' "$linkage" | awk 'NR > 1 {print $1}')
+    codesign --verify --strict "$binary"
 done
-linkage=$(xcrun otool -L "$app/Contents/MacOS/Agentpack")
-[[ $linkage == *'@rpath/Sparkle.framework/Versions/B/Sparkle'* ]]
+linkage=$(xcrun otool -L "$app_binary")
+[[ $linkage == *'@rpath/Sparkle.framework/Versions/B/Sparkle'* && $linkage == *'@rpath/libpxui.2.dylib'* ]]
+[[ $(rpaths "$app_binary") == @executable_path/../Frameworks && -z $(rpaths "$pxui") ]]
 if [[ $mode != --unsigned ]]; then
     codesign --verify --strict --all-architectures -R "$developer_id" "$app/Contents/MacOS/ap"
     for library in "$app/Contents/Frameworks/"libap_*.dylib; do
         codesign --verify --strict --all-architectures -R "$developer_id" "$library"
     done
     codesign --verify --deep --strict --all-architectures -R "$developer_id" "$app"
+    spctl --assess --type execute --verbose=2 "$app"
+else
+    codesign --verify --deep --strict "$app"
 fi
-python3 "$root/scripts/rust-release.py" smoke-macos-bundle --version "$version" "$app/Contents"
+"$python" "$root/scripts/rust-release.py" smoke-macos-bundle --version "$version" "$app/Contents"
 # The read-only volume can still be busy briefly after the gateway exits.
 hdiutil detach "$mount" || hdiutil detach -force "$mount"
 mounted=false

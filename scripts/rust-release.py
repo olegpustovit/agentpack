@@ -59,7 +59,7 @@ def bundle_macos(dist, contents, version, signed):
         target = 'darwin/arm64'
         root = Path(directory)
         qualifier['extract_candidate'](qualifier['archive_path'](dist, target, version), target, root)
-        pins, ui = qualifier['validate_tree'](root, target, signed=signed)
+        pins, _ = qualifier['validate_tree'](root, target, signed=signed)
         programs = contents / 'MacOS'
         resources = contents / 'Resources'
         frameworks = contents / 'Frameworks'
@@ -75,10 +75,9 @@ def bundle_macos(dist, contents, version, signed):
             link.parent.mkdir(parents=True, exist_ok=True)
             link.symlink_to(os.path.relpath(destination, link.parent))
         shutil.copyfile(root / 'release-manifest.json', resources / 'release-manifest.json')
-        release['copy_pinned_ui'](root, ui.name, resources)
         shutil.copytree(root / 'licenses/codemode', resources / 'licenses/codemode')
         # The host searches Contents after MacOS. Keep data and code in their signed bundle locations.
-        for name in ('agentpack-libs', 'release-manifest.json', 'ui.current', 'ui'):
+        for name in ('agentpack-libs', 'release-manifest.json'):
             (contents / name).symlink_to(Path('Resources') / name)
 
 
@@ -86,7 +85,6 @@ def smoke_macos_bundle(contents, version):
     install = contents / 'MacOS'
     target = qualifier['native_target']()
     resources = contents / 'Resources'
-    bundle = release['verify_ui'](resources)
     pins = qualifier['read_pins'](resources, LIBRARIES)
     with tempfile.TemporaryDirectory() as directory:
         env = qualifier['isolated_env'](Path(directory) / 'env')
@@ -104,7 +102,10 @@ def smoke_macos_bundle(contents, version):
             raise ValueError('bundled Rust host could not verify each library')
         run('gateway', 'sharing', 'off')
         with tempfile.TemporaryFile() as log:
-            release['smoke_gateway_ui'](binary, home, env, bundle, log)
+            with release['running_gateway'](binary, home, env, log) as base:
+                if run('gateway', 'desktop-url') != base:
+                    raise ValueError('bundled gateway discovery returned an unexpected origin')
+        print(f'{target} bundled host version, state, libraries, and loopback gateway verified')
 
 
 def release_notes(version, repository):

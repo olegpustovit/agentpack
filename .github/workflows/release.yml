@@ -783,6 +783,7 @@ jobs:
           echo 'enabled=true' >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
+          submodules: true
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -814,7 +815,7 @@ jobs:
         with:
           name: rust-release-candidate
           path: dist
-      - name: Check native shell and loopback origin policy
+      - name: Check native app and bundle metadata
         run: ./macos/check.sh
       - name: Smoke-test an unsigned macOS disk image
         if: github.event_name != 'push' && steps.snapshot-signing.outputs.enabled != 'true'

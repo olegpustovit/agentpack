@@ -14,20 +14,20 @@ Set these repository Actions secrets before tagging a release. The macOS job imp
 | `MACOS_NOTARY_TEAM_ID` | Apple Developer Team ID |
 | `MACOS_SPARKLE_PRIVATE_KEY` | Sparkle EdDSA private key export as base64 text |
 
-The tag workflow uses the Apple Silicon CLI archive already built for that release. It preserves the gateway’s Developer ID signature and signs the app with hardened runtime, signs the DMG, submits the DMG to Apple, and staples and verifies the returned ticket. Publishing waits for that job and the existing platform smoke jobs. A stable release also publishes the signed Sparkle appcast pointing to that exact DMG. Pre-releases leave the stable update feed in place. The DMG, CLI archives, installers, and checksums are published in one release.
+The tag workflow uses the qualified Apple Silicon CLI archive and builds the native app with the Rust `app` profile and Sparkle. It preserves the signatures and SHA-256 pins of the archived host and its libraries. It signs Sparkle, the shared pxui library, the app executable and the bundle, then signs and notarizes the DMG and staples the ticket. Publishing waits for that job and the platform smoke jobs. A stable release also publishes a signed Sparkle appcast pointing to that exact DMG. The DMG, CLI archives, installers, and checksums ship in one release.
 
 Sparkle's signing key is backed by the local Keychain account `space.microapps.agentpack`. The release job uses the matching GitHub secret. The public verification key is in [Info.plist](Info.plist).
 
 ## Build and verify locally
 
-On a Mac with Xcode, put the qualified Apple Silicon Rust archive for one version in `dist/`. Build and smoke-test the disk image with its version.
+On an Apple Silicon Mac with Xcode, CMake, the pinned Rust toolchain, and Python 3.10 or later, put the qualified Apple Silicon Rust archive for one version in `dist/`. Run the disk image build with that version. Set `PYTHON` if the required interpreter is available under a different name. The script uses the pinned Sparkle download, or a verified local extraction supplied through `SPARKLE_DIR`.
 
 ```sh
 version=VERSION
 ./scripts/build-macos-dmg.sh --unsigned "$version" dist .release-assets/macos
 ```
 
-The script mounts the DMG, verifies the ARM64 binaries, and runs the bundled CLI's state self-check. For a first-install test, use a fresh macOS account and follow the [desktop smoke test](README.md).
+The script mounts the DMG, verifies ARM64 binaries, shared-library dependencies and signatures, and runs the bundled CLI's state and loopback gateway checks in an isolated home. For a window and first-install test, use a fresh macOS account and follow the [desktop smoke test](README.md).
 
 For a local signed build, import the Developer ID Application identity and store Apple notarization credentials with `xcrun notarytool store-credentials agentpack`.
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Pin native libraries, stage the PM product payload, and smoke the packaged ABI."""
 import ctypes
+from contextlib import contextmanager
 import errno
 import hashlib
 import json
@@ -388,7 +389,8 @@ def smoke_external_ui(root, target):
     print(f'{target} external UI {bundle.name} verified through the packaged host')
 
 
-def smoke_gateway_ui(binary, home, env, bundle, log):
+@contextmanager
+def running_gateway(binary, home, env, log):
     record = home / 'network' / 'node.json'
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with subprocess.Popen([binary, 'gateway', 'serve', '--listen', '127.0.0.1:0'],
@@ -413,7 +415,7 @@ def smoke_gateway_ui(binary, home, env, bundle, log):
             else:
                 log.seek(0)
                 raise ValueError(f'packaged gateway failed to start: {log.read(4096)!r}')
-            check_served_ui(base, bundle)
+            yield base
         finally:
             if gateway.poll() is None:
                 gateway.terminate()
@@ -421,6 +423,11 @@ def smoke_gateway_ui(binary, home, env, bundle, log):
                     gateway.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     gateway.kill()
+
+
+def smoke_gateway_ui(binary, home, env, bundle, log):
+    with running_gateway(binary, home, env, log) as base:
+        check_served_ui(base, bundle)
 
 
 def verify_source_maps(root, bundle, pin=None):
