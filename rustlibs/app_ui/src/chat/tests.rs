@@ -1,6 +1,6 @@
 use super::*;
 use app_core::store::ChatItem;
-use pxui::{FrameIn, Role, testing};
+use pxui::{testing, FrameIn, Role};
 
 fn item(seq: u64, kind: &str, text: &str) -> ChatItem {
     ChatItem {
@@ -156,6 +156,34 @@ fn enter_on_an_empty_message_field_sends_the_oldest_fixture_queue_item() {
     testing::key(&mut ui, pxui::KeyCode::Enter, &mut build);
     assert!(view.composers[0].queue.is_empty());
     assert_eq!(view.composers[0].sent[0].files, ["report.pdf"]);
+}
+
+#[test]
+fn composer_marks_permission_modes_that_skip_approvals() {
+    use app_core::store::{ConfigChoice, ConfigKind, ConfigRole, ConfigSetting};
+
+    let mut store = app_core::fixtures::store();
+    store.chats[0].config = vec![ConfigSetting {
+        id: "mode".into(),
+        name: "Permissions".into(),
+        role: ConfigRole::Permissions,
+        kind: ConfigKind::Choice {
+            selected: 0,
+            choices: vec![ConfigChoice {
+                id: "full-access".into(),
+                name: "Full access".into(),
+                group: "".into(),
+                unavailable: false,
+                dangerous: true,
+            }],
+        },
+    }];
+    let mut view = ChatView::new(&store).unwrap();
+    let ui = pxui::doc::frames(2, &mut |ui| {
+        view.frame(ui, &store);
+    });
+    assert!(testing::find(&ui, Role::Button, "Full access").is_some());
+    assert!(testing::find(&ui, Role::Label, "Skips approvals").is_some());
 }
 
 #[test]

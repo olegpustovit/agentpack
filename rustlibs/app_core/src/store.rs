@@ -258,7 +258,9 @@ pub enum ConfigKind {
 pub struct ConfigChoice {
     pub id: Box<str>,
     pub name: Box<str>,
+    pub group: Box<str>,
     pub unavailable: bool,
+    pub dangerous: bool,
 }
 
 pub struct ChatItem {

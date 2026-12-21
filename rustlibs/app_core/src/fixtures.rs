@@ -1,7 +1,6 @@
+use crate::chat_config::resolve_config_options;
 use crate::review::{self, DiffBlock};
-use crate::store::{
-    Chat, ChatItem, ConfigChoice, ConfigKind, ConfigRole, ConfigSetting, Gateway, SessionRow, Store,
-};
+use crate::store::{Chat, ChatItem, Gateway, SessionRow, Store};
 use crate::store::{Request, RequestField, RequestFieldKind, RequestKind, RequestOption};
 use ap_thread::Thread;
 use serde_json::Value;
@@ -89,7 +88,8 @@ pub fn store() -> Store {
             let mut diffs = Vec::new();
             let mut turn = 0;
             let mut move_step = None;
-            let mut config = Vec::new();
+            let mut agent_config = serde_json::Map::new();
+            let mut agent_mode = None;
             let mut context = None;
             let mut context_fraction = None;
             let mut used_tokens = None;
@@ -157,9 +157,19 @@ pub fn store() -> Store {
                                 .map(|name| format!("/{name}").into_boxed_str())
                                 .collect()
                         }
-                        "config_option_update" => {
-                            config = config_settings(&payload["configOptions"])
+                        "agent_configuration" => {
+                            agent_config = payload.as_object().cloned().unwrap_or_default();
+                            agent_mode = None;
                         }
+                        "config_option_update" => {
+                            if let Some(options) = payload.get("configOptions") {
+                                agent_config.insert("configOptions".into(), options.clone());
+                            } else {
+                                agent_config.remove("configOptions");
+                            }
+                            agent_mode = None;
+                        }
+                        "current_mode_update" => agent_mode = payload["currentModeId"].as_str(),
                         "usage_update"
                             if let (Some(used), Some(limit)) =
                                 (payload["used"].as_f64(), payload["size"].as_f64())
@@ -266,7 +276,7 @@ pub fn store() -> Store {
                 steering: session.harness.as_ref() == "codex",
                 commands,
                 file_hints: diffs.iter().map(|file| file.path.clone()).collect(),
-                config,
+                config: resolve_config_options(&Value::Object(agent_config), &Value::Null, agent_mode),
                 context,
                 context_fraction,
                 context_detail: used_tokens.map(|used| {
@@ -527,108 +537,9 @@ fn request(item: &Value) -> Option<Request> {
     })
 }
 
-fn config_settings(value: &Value) -> Vec<ConfigSetting> {
-    value
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|setting| {
-            let id = setting["id"].as_str().filter(|id| !id.is_empty())?;
-            let role = match setting["category"]
-                .as_str()
-                .unwrap_or(id)
-                .to_ascii_lowercase()
-                .replace(['-', '_', ' '], "")
-                .as_str()
-            {
-                "mode" => ConfigRole::Permissions,
-                "model" => ConfigRole::Model,
-                "thoughtlevel" | "reasoningeffort" | "effort" => ConfigRole::Effort,
-                _ => ConfigRole::Other,
-            };
-            let kind = match setting["type"].as_str()? {
-                "boolean" => ConfigKind::Toggle(setting["currentValue"].as_bool()?),
-                "select" => {
-                    let mut choices = Vec::new();
-                    for option in setting["options"].as_array()? {
-                        if let Some(group) = option["options"].as_array() {
-                            choices.extend(group.iter().filter_map(config_choice));
-                        } else {
-                            choices.extend(config_choice(option));
-                        }
-                    }
-                    if choices.is_empty() {
-                        return None;
-                    }
-                    let selected = choices
-                        .iter()
-                        .position(|choice| setting["currentValue"].as_str() == Some(&choice.id))
-                        .unwrap_or_default();
-                    ConfigKind::Choice { selected, choices }
-                }
-                _ => return None,
-            };
-            Some(ConfigSetting {
-                name: setting["name"].as_str().unwrap_or(id).into(),
-                id: id.into(),
-                role,
-                kind,
-            })
-        })
-        .collect()
-}
-
-fn config_choice(option: &Value) -> Option<ConfigChoice> {
-    let id = option["value"]
-        .as_str()
-        .or(option["id"].as_str())
-        .filter(|id| !id.is_empty())?;
-    Some(ConfigChoice {
-        id: id.into(),
-        name: option["name"]
-            .as_str()
-            .or(option["label"].as_str())
-            .unwrap_or(id)
-            .into(),
-        unavailable: option["disabled"] == true
-            || option["available"] == false
-            || option["disabledReason"]
-                .as_str()
-                .is_some_and(|s| !s.is_empty()),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
-
-    #[test]
-    fn fixtures_prepare_config_roles_and_grouped_choices() {
-        use super::{ConfigKind, ConfigRole};
-        let rows = super::config_settings(&serde_json::json!([
-            { "id": "mode", "type": "select", "currentValue": "plan", "options": [{ "value": "default" }, { "value": "plan" }] },
-            { "id": "model", "type": "select", "currentValue": "sol", "options": [{ "name": "OpenAI", "options": [{ "value": "sol", "name": "Sol" }] }] },
-            { "id": "reasoning", "category": "thought_level", "type": "select", "options": [{ "value": "high" }] },
-            { "id": "verbose", "type": "boolean", "currentValue": false },
-        ]));
-        assert_eq!(
-            rows.iter().map(|row| row.role).collect::<Vec<_>>(),
-            [
-                ConfigRole::Permissions,
-                ConfigRole::Model,
-                ConfigRole::Effort,
-                ConfigRole::Other
-            ]
-        );
-        assert!(matches!(
-            rows[0].kind,
-            ConfigKind::Choice { selected: 1, .. }
-        ));
-        assert!(
-            matches!(&rows[1].kind, ConfigKind::Choice { choices, .. } if choices[0].name.as_ref() == "Sol")
-        );
-        assert!(matches!(rows[3].kind, ConfigKind::Toggle(false)));
-    }
 
     #[test]
     fn fixtures_cover_sessions_and_populate_recorded_chats() {

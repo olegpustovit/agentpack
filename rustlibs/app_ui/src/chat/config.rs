@@ -39,8 +39,10 @@ impl Config {
                     }
                     ConfigKind::Choice { selected, choices } => {
                         let selection = self.choices[i].unwrap_or(*selected);
-                        let all_available = choices.iter().all(|choice| !choice.unavailable);
-                        if option.role == ConfigRole::Effort && choices.len() > 1 && all_available {
+                        let simple = choices.iter().all(|choice| {
+                            !choice.unavailable && !choice.dangerous && choice.group.is_empty()
+                        });
+                        if option.role == ConfigRole::Effort && choices.len() > 1 && simple {
                             let response = ui.slider(
                                 "effort",
                                 level_label(&choices[selection].name),
@@ -54,7 +56,7 @@ impl Config {
                             }
                         } else if option.role == ConfigRole::Permissions
                             && choices.len() == 2
-                            && all_available
+                            && simple
                         {
                             let options = [
                                 Segment::new(short_mode(&choices[0].name)),
@@ -77,6 +79,9 @@ impl Config {
                             {
                                 action = Some(ConfigAction::Menu(Some(i)));
                             }
+                            if choices[selection].dangerous {
+                                ui.label("Skips approvals", pxui::Label::CAPTION);
+                            }
                             if self.menu == Some(i) {
                                 let overlay = ui.modal(
                                     "config-menu",
@@ -89,8 +94,17 @@ impl Config {
                                             "",
                                             &Picker::DEFAULT.off(&off),
                                             &mut |_, rows| {
+                                                let mut group = "";
                                                 for choice in choices {
-                                                    rows.push(PickRow::new(&choice.name));
+                                                    let mut row = PickRow::new(&choice.name);
+                                                    if choice.group.as_ref() != group {
+                                                        group = &choice.group;
+                                                        row = row.heading(group);
+                                                    }
+                                                    if choice.dangerous {
+                                                        row = row.detail("Skips approvals");
+                                                    }
+                                                    rows.push(row);
                                                 }
                                             },
                                         );

@@ -10,8 +10,10 @@ pub mod markdown;
 pub mod notify;
 pub mod readers;
 pub mod snapshot;
+pub mod chat_config;
 #[cfg(any(feature = "fixtures", test))]
 mod context;
+pub mod prompt;
 pub mod review;
 pub mod store;
 pub mod terminal;
