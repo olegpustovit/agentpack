@@ -1,35 +1,32 @@
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
 mod apple;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
 mod chat_text;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
 mod desktop;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
 mod image_worker;
-#[cfg(target_os = "ios")]
-#[path = "apple/keychain.rs"]
-pub mod keychain;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
 mod launch;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
 mod live_view;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
 mod network;
 #[cfg(all(target_os = "macos", feature = "counting"))]
 mod perf;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
 mod runtime;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
 mod session_visibility;
 mod session_actions;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
 mod startup;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
 mod terminal_live;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
 mod system_data;
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
 fn run() -> Result<(), String> {
     let mut smoke = false;
     #[cfg(feature = "fixtures")]
@@ -128,10 +125,10 @@ fn run() -> Result<(), String> {
 }
 
 fn main() -> std::process::ExitCode {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
     let result = run();
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    let result: Result<(), &str> = Err("the native host is available on macOS and Linux");
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))]
+    let result: Result<(), &str> = Err("the native host is available on macOS, iOS and Linux");
 
     match result {
         Ok(()) => std::process::ExitCode::SUCCESS,

@@ -16,11 +16,14 @@ use app_ui::{AppUi, Route, Theme};
 use pxui::{FrameIn, Ui};
 #[cfg(target_os = "macos")]
 use pxui_host::MetalWarmup;
-use pxui_host::{Accessibility, ClipboardMedia, DialogKind, Events, Graphics, Platform, Window};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use pxui_host::Accessibility;
+use pxui_host::{ClipboardMedia, DialogKind, Events, Graphics, Platform, Window};
 
 pub(super) struct App {
     graphics: Graphics,
     pub(super) ui: Ui,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(super) accessibility: Accessibility,
     platform: Platform,
     #[cfg(target_os = "macos")]
@@ -53,11 +56,11 @@ pub(super) struct Frame {
     pub(super) acquire_ns: u64,
     #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) build_ns: u64,
-    #[cfg(feature = "counting")]
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) build_passes: usize,
-    #[cfg(feature = "counting")]
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) prepare_ns: u64,
-    #[cfg(feature = "counting")]
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) finish_ns: u64,
 }
 
@@ -67,13 +70,14 @@ impl App {
         let mut ui = Ui::new(&Theme::ui_desc()).map_err(|error| error.to_string())?;
         theme.apply(&mut ui).map_err(|e| e)?;
         let graphics = Graphics::open(window, &mut ui).map_err(|error| error.to_string())?;
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         let accessibility = Accessibility::open(window).map_err(|error| error.to_string())?;
-        let app = AppUi::new(Route::Sessions {
-            filters: Default::default(),
-        });
+        let route = Route::Sessions { filters: Default::default() };
+        let app = AppUi::new(route);
         Ok(Self {
             graphics,
             ui,
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             accessibility,
             platform: Platform::default(),
             #[cfg(target_os = "macos")]
@@ -372,6 +376,7 @@ impl App {
             .environment(self.platform.environment())
             .keyboard(self.platform.keyboard())
             .events(events);
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         self.accessibility.frame(&mut self.ui, input.wire.surface);
         if !(force
             || self.redraw
@@ -396,9 +401,12 @@ impl App {
             self.graphics.draw(window, &self.ui, None)
         }
         .map_err(|error| error.to_string())?;
-        self.platform
-            .apply(window, &self.ui)
-            .map_err(|error| error.to_string())?;
+        if let Err(error) = self.platform.apply(window, &self.ui) {
+            #[cfg(not(target_os = "ios"))]
+            return Err(error.to_string());
+            #[cfg(target_os = "ios")]
+            warn_platform_once(&error);
+        }
         self.redraw = redraw;
         Ok(Some(Frame {
             presented,
@@ -500,9 +508,12 @@ impl App {
             .platform
             .pump(window, &mut self.events)
             .map_err(|error| error.to_string())?;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         if let Some(error) = window.take_failure() {
+            #[cfg(target_os = "macos")]
             return Err(error);
+            #[cfg(target_os = "ios")]
+            warn_platform_once(&error);
         }
         if !open {
             return Ok(false);
@@ -731,7 +742,7 @@ impl App {
         now: f64,
         force: bool,
     ) -> Result<Option<Frame>, String> {
-        #[cfg(feature = "counting")]
+        #[cfg(all(target_os = "macos", feature = "counting"))]
         let prepare_started = thread_cpu_time_ns()?;
         if let Some(runtime) = &mut self.runtime {
             runtime.sync_terminal(&self.store, self.app.shell_mut());
@@ -791,6 +802,7 @@ impl App {
             .environment(self.platform.environment())
             .keyboard(self.platform.keyboard())
             .events(events);
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         self.accessibility.frame(&mut self.ui, input.wire.surface);
         if !(force
             || self.redraw
@@ -805,7 +817,7 @@ impl App {
         let build_started = thread_cpu_time_ns()?;
         let mut redraw = false;
         let mut action = None;
-        #[cfg(feature = "counting")]
+        #[cfg(all(target_os = "macos", feature = "counting"))]
         let mut build_passes = 0;
         #[cfg(feature = "fixtures")]
         if let Some(chat) = &mut self.app.shell_mut().chat {
@@ -849,7 +861,7 @@ impl App {
                 .map(|send| send.key.session.as_ref());
         self.ui
             .frame(&input, &mut |ui| {
-                #[cfg(feature = "counting")]
+                #[cfg(all(target_os = "macos", feature = "counting"))]
                 {
                     build_passes += 1;
                 }
@@ -920,9 +932,12 @@ impl App {
             self.graphics.draw(window, &self.ui, None)
         }
         .map_err(|error| error.to_string())?;
-        self.platform
-            .apply(window, &self.ui)
-            .map_err(|error| error.to_string())?;
+        if let Err(error) = self.platform.apply(window, &self.ui) {
+            #[cfg(not(target_os = "ios"))]
+            return Err(error.to_string());
+            #[cfg(target_os = "ios")]
+            warn_platform_once(&error);
+        }
         if self.ui.media_paste_requested() {
             self.clipboard_chat = self
                 .runtime
@@ -944,13 +959,13 @@ impl App {
                 }
             }
         }
-        #[cfg(feature = "counting")]
+        #[cfg(all(target_os = "macos", feature = "counting"))]
         let finish_started = thread_cpu_time_ns()?;
         #[cfg(feature = "fixtures")]
         {
             redraw |= self.app.finish_frame(&mut self.ui, &self.store);
         }
-        #[cfg(feature = "counting")]
+        #[cfg(all(target_os = "macos", feature = "counting"))]
         let finish_ns = thread_cpu_time_ns()? - finish_started;
         self.redraw = redraw;
         if let Some(runtime) = &mut self.runtime {
@@ -1024,15 +1039,16 @@ impl App {
             acquire_ns: self.graphics.acquire_wall().as_nanos() as u64,
             #[cfg(all(target_os = "macos", feature = "counting"))]
             build_ns,
-            #[cfg(feature = "counting")]
+            #[cfg(all(target_os = "macos", feature = "counting"))]
             build_passes,
-            #[cfg(feature = "counting")]
+            #[cfg(all(target_os = "macos", feature = "counting"))]
             prepare_ns: build_started - prepare_started,
-            #[cfg(feature = "counting")]
+            #[cfg(all(target_os = "macos", feature = "counting"))]
             finish_ns,
         }))
     }
 
+    #[cfg(not(target_os = "ios"))]
     pub(super) fn wait_for_work(&self, window: &mut Window, deadline: Option<f64>) {
         if self.redraw || self.graphics.surface_changed(window) {
             return;
@@ -1055,7 +1071,7 @@ impl App {
                 window,
                 &mut self.ui,
                 setup.gateway,
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "ios"))]
                 crate::apple::keychain::STORAGE,
                 #[cfg(target_os = "linux")]
                 app_core::auth::linux::STORAGE,
@@ -1119,6 +1135,7 @@ fn thread_cpu_time_ns() -> Result<u64, String> {
     mem_sys::profile::thread_cpu_time_ns().map_err(|error| error.to_string())
 }
 
+#[cfg(not(target_os = "ios"))]
 pub(super) fn run(
     smoke: bool,
     store: Store,
@@ -1160,4 +1177,72 @@ pub(super) fn run(
         return Err("window closed before first presentation".into());
     }
     Ok(())
+}
+
+#[cfg(target_os = "ios")]
+fn warn_platform_once(error: &dyn std::fmt::Display) {
+    static WARNING: std::sync::Once = std::sync::Once::new();
+    WARNING.call_once(|| eprintln!("Agentpack: platform request failed: {error}"));
+}
+
+#[cfg(target_os = "ios")]
+pub(super) fn run(
+    smoke: bool,
+    store: Store,
+    setup: Option<crate::startup::Setup>,
+    fixtures: bool,
+) -> Result<(), String> {
+    use pxui_sdl::ios::{Schedule, Signal};
+
+    let (mut store, mut setup) = (Some(store), setup);
+    let mut app = None;
+    let mut active = true;
+    let mut started = false;
+    pxui_sdl::ios::run("Agentpack", 1200, 800, Box::new(move |window, signal| {
+        if signal == Signal::Initialize {
+            let mut instance = App::open(window, store.take().unwrap_or_default())?;
+            if !fixtures {
+                instance.app.shell_mut().project.connect();
+            }
+            app = Some(instance);
+            return Ok(Schedule::NextFrame);
+        }
+        if signal == Signal::Finish {
+            app = None;
+            return Ok(Schedule::Exit);
+        }
+        let Some(app) = &mut app else { return Ok(Schedule::Exit) };
+        if matches!(signal, Signal::Paused | Signal::Resumed) {
+            active = signal == Signal::Resumed;
+            app.startup_visible = active;
+            if let Some(runtime) = &mut app.runtime {
+                runtime.events(&[input::Event::VisibilityChanged(active)], &app.platform);
+            }
+            return Ok(if active { Schedule::NextFrame } else { Schedule::WaitUntil(None) });
+        }
+        if !app.pump(window)? {
+            return Ok(Schedule::Exit);
+        }
+        if !active {
+            return Ok(Schedule::WaitUntil(None));
+        }
+        if signal != Signal::Frame {
+            return Ok(Schedule::NextFrame);
+        }
+        let presented = app.frame(window, window.time(), false)?.is_some_and(|frame| frame.presented);
+        app.handle_terminal_intent(fixtures)?;
+        if presented && smoke {
+            println!("APP_SMOKE_OK");
+            return Ok(Schedule::Exit);
+        }
+        if presented && !started {
+            started = true;
+            app.finish_startup(window, setup.take())?;
+        }
+        Ok(if app.redraw || app.graphics.needs_present() {
+            Schedule::NextFrame
+        } else {
+            Schedule::WaitUntil(app.ui.repaint_at())
+        })
+    }))
 }

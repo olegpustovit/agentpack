@@ -26,5 +26,8 @@ pxui_host = { path = "../../pxui/crates/host/pxui_host" }
 [target.'cfg(target_os = "linux")'.dependencies]
 jiff = { version = "1", default-features = false, features = ["std", "tzdb-zoneinfo"] }
 
+[target.'cfg(target_os = "ios")'.dependencies]
+pxui_sdl = { path = "../../pxui/crates/open/pxui_sdl" }
+
 [build-dependencies]
 cc = "1.2.60"

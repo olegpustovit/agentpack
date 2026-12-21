@@ -209,23 +209,44 @@ impl Shell {
             });
             dirty = true;
         }
-        let height = ui.view_size().height;
-        ui.column(Node::column().h_px(height), |ui| {
-            ui.row(Node::row().w(Size::Grow).h(Size::Grow), |ui| {
-                ui.column(Node::column().w_px(288.0).h(Size::Grow), |ui| {
-                    dirty |= self.list_column(ui, store);
-                    if matches!(self.route, Route::Session { .. }) {
-                        dirty |= self.build.draw(ui, store);
-                    }
-                });
+        let content = ui.content_rect();
+        if content.w < 700.0 {
+            let view = ui.view_size();
+            let [safe_top, safe_right, safe_bottom, safe_left] = ui.environment().safe_area;
+            let padding = pxui::geom::Edges::new(
+                content.x.max(safe_left),
+                content.y.max(safe_top),
+                (view.width - content.x - content.w).max(safe_right),
+                (view.height - content.y - content.h).max(safe_bottom),
+            );
+            ui.column(Node::column().w(Size::Grow).h(Size::Grow).padding(padding), |ui| {
+                dirty |= self.alerts.draw(ui);
+                dirty |= self.visibility.draw(ui);
+                dirty |= self.new_sheet.draw_progress(ui, &self.route);
                 ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
-                    dirty |= self.alerts.draw(ui);
-                    dirty |= self.visibility.draw(ui);
-                    dirty |= self.new_sheet.draw_progress(ui, &self.route);
                     dirty |= self.main_view(ui, store, &mut session);
                 });
+                dirty |= self.compact_tabs(ui);
             });
-        });
+        } else {
+            let height = ui.view_size().height;
+            ui.column(Node::column().h_px(height), |ui| {
+                ui.row(Node::row().w(Size::Grow).h(Size::Grow), |ui| {
+                    ui.column(Node::column().w_px(288.0).h(Size::Grow), |ui| {
+                        dirty |= self.list_column(ui, store);
+                        if matches!(self.route, Route::Session { .. }) {
+                            dirty |= self.build.draw(ui, store);
+                        }
+                    });
+                    ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
+                        dirty |= self.alerts.draw(ui);
+                        dirty |= self.visibility.draw(ui);
+                        dirty |= self.new_sheet.draw_progress(ui, &self.route);
+                        dirty |= self.main_view(ui, store, &mut session);
+                    });
+                });
+            });
+        }
         if let Some(session) = self
             .build
             .pending_open
@@ -342,6 +363,30 @@ impl Shell {
             return true;
         }
         false
+    }
+
+    fn compact_tabs(&mut self, ui: &mut Ui) -> bool {
+        const TABS: [Segment; 3] = [Segment::new("Agents"), Segment::new("Build"), Segment::new("System")];
+        let selected: usize = match self.route {
+            Route::System { .. } | Route::Machine { .. } => 2,
+            _ if self.list == ListSwitch::Agents => 0,
+            _ => 1,
+        };
+        let tabs = if self.crew.available() { &TABS[..] } else { &TABS[1..] };
+        let offset = usize::from(tabs.len() == 2);
+        let pick = ui.segmented("compact-tabs", tabs, selected.checked_sub(offset), &pxui::Segmented::DEFAULT.name("Main tabs"));
+        let Some(chosen) = pick.chosen.map(|index| index + offset) else { return false };
+        let at_root = matches!(self.route, Route::Agents | Route::Sessions { .. } | Route::System { .. });
+        if chosen == selected && at_root {
+            return false;
+        }
+        self.navigate(match chosen {
+            0 => Route::Agents,
+            1 => Route::Sessions { filters: self.build.query.clone() },
+            2 => Route::System { query: Default::default(), anchor: Some("usage".into()) },
+            _ => return false,
+        });
+        true
     }
 
     fn list_column(&mut self, ui: &mut Ui, _store: &Store) -> bool {

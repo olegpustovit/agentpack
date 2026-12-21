@@ -1,4 +1,4 @@
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 use crate::apple::usage_calendar;
 #[cfg(target_os = "linux")]
 #[path = "usage_calendar_linux.rs"]

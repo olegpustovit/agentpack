@@ -19,20 +19,6 @@ fn find_sparkle_dir(products: &std::path::Path) -> Option<PathBuf> {
     None
 }
 
-fn compile_keychain(flag: &str) {
-    println!("cargo:rerun-if-changed=src/apple/keychain.m");
-    cc::Build::new()
-        .file("src/apple/keychain.m")
-        .flag("-fobjc-arc")
-        .flag(flag)
-        .warnings(true)
-        .flag("-Wextra")
-        .flag("-Werror")
-        .compile("ap_apple_keychain");
-    println!("cargo:rustc-link-lib=framework=Security");
-    println!("cargo:rustc-link-lib=framework=Foundation");
-}
-
 fn main() {
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     #[cfg(target_vendor = "apple")]
@@ -45,15 +31,17 @@ fn main() {
             .file("src/apple/keychain.m")
             .compile("agentpack_keychain");
     }
+    if target_os == "ios" {
+        println!("cargo:rerun-if-changed=src/apple/usage_calendar.m");
+        cc::Build::new()
+            .file("src/apple/usage_calendar.m")
+            .flag("-fobjc-arc")
+            .compile("ap_usage_calendar");
+    }
     let (library, abi, rpath) = match target_os.as_str() {
         "macos" => ("libpxui.dylib", "libpxui.2.dylib", "@executable_path"),
         "linux" => ("libpxui.so", "libpxui.so.2", "$ORIGIN"),
-        _ => {
-            if target_os == "ios" {
-                compile_keychain("-miphoneos-version-min=13.0");
-            }
-            return;
-        }
+        _ => return,
     };
     println!("cargo:rustc-link-arg-bin=agentpack-app=-Wl,-rpath,{rpath}");
     if env::var("PROFILE").as_deref() == Ok("debug") {
@@ -73,8 +61,8 @@ fn main() {
     {
         println!("cargo::error=libpxui is missing for this profile: run make app-lib (with the matching APP_PROFILE)");
     }
+    #[cfg(target_os = "macos")]
     if target_os == "macos" {
-        compile_keychain("-mmacosx-version-min=13.0");
         compile_macos_shims(products);
     }
 }
