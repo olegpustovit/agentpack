@@ -84,6 +84,17 @@ impl App {
     }
 
     #[cfg(feature = "counting")]
+    pub(super) fn perf_show_machines(&mut self, detail: bool) {
+        let shell = self.app.shell_mut();
+        shell.system.machines.replace(app_ui::system::machines_fixture());
+        shell.navigate(if detail {
+            Route::Machine { id: "fixture-build".into() }
+        } else {
+            Route::System { query: Default::default(), anchor: Some("machines".into()) }
+        });
+    }
+
+    #[cfg(feature = "counting")]
     pub(super) fn frame_warm_build_list(
         &mut self,
         window: &mut Window,

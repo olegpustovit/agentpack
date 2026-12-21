@@ -27,6 +27,8 @@ pub(super) enum Scenario {
     Terminal,
     ChatStream,
     Usage,
+    Machines,
+    Machine,
 }
 
 pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
@@ -69,6 +71,9 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     if scenario == Scenario::Usage {
         app.perf_show_usage();
         app.ui.set_a11y(true);
+    }
+    if matches!(scenario, Scenario::Machines | Scenario::Machine) {
+        app.perf_show_machines(scenario == Scenario::Machine);
     }
     for index in 0..WARMUP_FRAMES + MEASURED_FRAMES {
         if index == WARMUP_FRAMES && scenario == Scenario::Check {
@@ -191,6 +196,8 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::Terminal => ("terminal", MEASURED_FRAMES),
         Scenario::ColdStart | Scenario::ChatStream => unreachable!(),
         Scenario::Usage => ("usage", MEASURED_FRAMES),
+        Scenario::Machines => ("machines", MEASURED_FRAMES),
+        Scenario::Machine => ("machine", MEASURED_FRAMES),
     };
     build.sort_unstable();
     frame.sort_unstable();

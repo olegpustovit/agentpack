@@ -117,6 +117,7 @@ static ROUTES: &[Route] = &[
     route!("GET /api/sync/events", Stream(replication::events), peer: Read, no_etag: true, stream_socket: true),
     route!("POST /api/sync/main/release", Serve(replication::sync), policy: Policy::Machine, peer: Read),
     route!("GET /api/library/replication/peers", Serve(replication::peers), timeout: Timeout::Slow),
+    route!("GET /api/library/replication/removed-peers", Serve(replication::removed_peers), policy: Owner),
     route!("POST /api/library/replication/peers", Serve(replication::peers), policy: Owner, timeout: Timeout::Slow),
     route!("DELETE /api/library/replication/peers/{peer}", Serve(replication::peers), policy: Owner, timeout: Timeout::Slow),
     route!("POST /api/library/replication/sync", Serve(replication::peers), policy: Owner, timeout: Timeout::Slow),

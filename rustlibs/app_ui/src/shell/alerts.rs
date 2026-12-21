@@ -19,6 +19,7 @@ pub struct Confirm {
     pub title: &'static str,
     pub body: &'static str,
     pub open: bool,
+    result: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -46,7 +47,11 @@ impl Alerts {
     }
 
     pub fn confirm_irreversible(&mut self, title: &'static str, body: &'static str) {
-        self.confirm = Confirm { title, body, open: true };
+        self.confirm = Confirm { title, body, open: true, result: None };
+    }
+
+    pub fn take_confirmation(&mut self) -> Option<bool> {
+        self.confirm.result.take()
     }
 
     pub fn draw(&mut self, ui: &mut Ui) -> bool {
@@ -75,14 +80,15 @@ impl Alerts {
             }
         }
         if self.confirm.open {
-            let mut closed = false;
+            let mut result = None;
             ui.modal("shell-confirm", &Overlay::DEFAULT.name(self.confirm.title).present(Presentation::Centered), |ui| {
                 ui.label(self.confirm.body, pxui::Label::BODY);
-                closed |= ui.button("confirm-yes", "Confirm", &pxui::Button::DEFAULT).clicked;
-                closed |= ui.button("confirm-no", "Cancel", &pxui::Button::DEFAULT).clicked;
+                if ui.button("confirm-yes", "Confirm", &pxui::Button::DEFAULT).clicked { result = Some(true); }
+                if ui.button("confirm-no", "Cancel", &pxui::Button::DEFAULT).clicked { result = Some(false); }
             });
-            if closed {
+            if result.is_some() {
                 self.confirm.open = false;
+                self.confirm.result = result;
                 dirty = true;
             }
         }

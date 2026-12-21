@@ -1,13 +1,16 @@
 #[cfg(any(test, feature = "fixtures"))]
 mod fixtures;
+mod machines;
 mod usage;
 
 #[cfg(any(test, feature = "fixtures"))]
-pub use fixtures::usage_fixture;
+pub use fixtures::{machines_fixture, usage_fixture};
 
+pub use machines::{Machine, Machines};
 pub use usage::{AgentLimit, Hour, Period, UsageReport, Window};
 
 use crate::{Route, SystemQuery};
+use app_core::store::Store;
 use pxui::ui::{Node, Segment, Size};
 use pxui::{Label, Segmented, Ui};
 use usage::{Range, Usage};
@@ -15,6 +18,7 @@ use usage::{Range, Usage};
 #[derive(Default)]
 pub struct System {
     usage: Usage,
+    pub machines: Machines,
     pub memory_available: bool,
 }
 
@@ -26,6 +30,7 @@ impl System {
     pub(crate) fn draw(
         &mut self,
         ui: &mut Ui,
+        store: &Store,
         query: &SystemQuery,
         anchor: Option<&str>,
     ) -> Option<Route> {
@@ -90,6 +95,8 @@ impl System {
                                     anchor: Some("usage".into()),
                                 });
                             }
+                        } else if selected == 1 {
+                            next = self.machines.draw(ui, store).or(next.take());
                         } else {
                             ui.label(sections[selected].text, Label::TITLE);
                         }

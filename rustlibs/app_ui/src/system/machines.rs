@@ -1,0 +1,283 @@
+use app_core::store::{Gateway, Store};
+use pxui::ui::{Node, Size};
+use pxui::{Button, Label, Ui};
+
+use crate::{Route, SystemQuery};
+
+#[derive(Default)]
+pub struct Machines {
+    rows: Vec<Machine>,
+    loaded: bool,
+    requested_add: Option<Box<str>>,
+    add: Option<Box<str>>,
+}
+
+/// The gateway's mesh status and already formatted details from its owning machine.
+pub struct Machine {
+    pub gateway: Gateway,
+    pub behind: Option<Box<str>>,
+    pub schema_mismatch: Option<Box<str>>,
+    pub removed: bool,
+    pub details: Vec<(Box<str>, Box<str>)>,
+}
+
+impl Machine {
+    fn healthy(&self) -> bool {
+        !self.removed
+            && self.gateway.online
+            && self.behind.is_none()
+            && self.schema_mismatch.is_none()
+    }
+}
+
+impl Machines {
+    pub fn replace(&mut self, rows: Vec<Machine>) {
+        self.rows = rows;
+        self.loaded = true;
+    }
+
+    pub fn take_add(&mut self) -> Option<Box<str>> {
+        self.add.take()
+    }
+
+    pub(crate) fn pending_add(&self) -> bool {
+        self.requested_add.is_some()
+    }
+
+    pub(crate) fn confirm_add(&mut self, confirmed: bool) {
+        let requested = self.requested_add.take();
+        if confirmed {
+            self.add = requested.filter(|id| {
+                self.rows
+                    .iter()
+                    .any(|row| row.gateway.id == *id && row.removed && row.gateway.online)
+            });
+        }
+    }
+
+    pub(super) fn draw(&self, ui: &mut Ui, store: &Store) -> Option<Route> {
+        ui.label("Machines", Label::TITLE);
+        if !self.loaded && store.gateways.is_empty() {
+            ui.label("Machines are unavailable.", Label::BODY);
+            return None;
+        }
+        let count = if self.loaded {
+            self.rows.iter().filter(|row| row.healthy()).count()
+        } else {
+            store.gateways.iter().filter(|row| row.online).count()
+        };
+        ui.label_fmt(format_args!("{count} healthy"), Label::CAPTION);
+        let mut next = None;
+        if self.loaded {
+            for (index, row) in self
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| !row.healthy() && !row.removed)
+            {
+                next = machine_row(
+                    ui,
+                    index,
+                    &row.gateway,
+                    row.behind.as_deref(),
+                    row.schema_mismatch.as_deref(),
+                )
+                .or(next);
+            }
+            if self.rows.iter().any(|row| row.removed) {
+                ui.label("Removed from mesh", Label::CAPTION);
+                for (index, row) in self.rows.iter().enumerate().filter(|(_, row)| row.removed) {
+                    next = machine_row(ui, index, &row.gateway, None, None).or(next);
+                }
+            }
+        } else {
+            for (index, row) in store
+                .gateways
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| !row.online)
+            {
+                next = machine_row(ui, index, row, None, None).or(next);
+            }
+        }
+        next
+    }
+
+    pub(crate) fn draw_detail(&mut self, ui: &mut Ui, store: &Store, id: &str) -> Option<Route> {
+        let mut next = None;
+        ui.scroll_view(
+            "machine-detail",
+            Node::column()
+                .w(Size::Grow)
+                .h(Size::Grow)
+                .pad(24.0)
+                .gap(12.0),
+            |ui| {
+                if ui
+                    .button("back-to-machines", "Machines", &Button::DEFAULT)
+                    .clicked
+                {
+                    next = Some(Route::System {
+                        query: SystemQuery::default(),
+                        anchor: Some("machines".into()),
+                    });
+                }
+                let detail = self.rows.iter().find(|row| row.gateway.id.as_ref() == id);
+                let gateway = detail
+                    .map(|row| &row.gateway)
+                    .or_else(|| store.gateways.iter().find(|row| row.id.as_ref() == id));
+                let Some(gateway) = gateway else {
+                    ui.label("Not on this mesh", Label::TITLE);
+                    return;
+                };
+                ui.label(&gateway.name, Label::TITLE);
+                ui.label(
+                    if gateway.online { "Online" } else { "Offline" },
+                    Label::BODY,
+                );
+                if gateway.main {
+                    ui.label("Main gateway", Label::CAPTION);
+                }
+                if let Some(detail) = detail {
+                    if detail.removed {
+                        ui.label("Removed from mesh", Label::CAPTION);
+                        if gateway.online && ui.button("add-peer", "Add", &Button::DEFAULT).clicked
+                        {
+                            self.requested_add = Some(gateway.id.clone());
+                        }
+                    }
+                    for note in [&detail.behind, &detail.schema_mismatch]
+                        .into_iter()
+                        .flatten()
+                    {
+                        ui.label(note, Label::BODY);
+                    }
+                    for (name, value) in &detail.details {
+                        ui.row(Node::row().gap(12.0), |ui| {
+                            ui.label(name, Label::BODY);
+                            ui.label(value, Label::BODY);
+                        });
+                    }
+                }
+            },
+        );
+        next
+    }
+}
+
+fn machine_row(
+    ui: &mut Ui,
+    index: usize,
+    gateway: &Gateway,
+    behind: Option<&str>,
+    schema: Option<&str>,
+) -> Option<Route> {
+    let mut next = None;
+    ui.row(Node::row().gap(12.0), |ui| {
+        if ui
+            .button(index as u64, &gateway.name, &Button::DEFAULT)
+            .clicked
+        {
+            next = Some(Route::Machine {
+                id: gateway.id.clone(),
+            });
+        }
+        if !gateway.online {
+            ui.label("Offline", Label::CAPTION);
+        }
+        for note in [behind, schema].into_iter().flatten() {
+            ui.label(note, Label::CAPTION);
+        }
+    });
+    next
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pxui::ui::Role;
+    use pxui::{testing, FrameIn};
+
+    #[test]
+    fn machines_keeps_the_healthy_list_silent() {
+        let mut store = app_core::fixtures::store();
+        store.gateways.retain(|gateway| gateway.online);
+        let machines = Machines::default();
+        let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+        ui.set_a11y(true);
+        ui.frame(&FrameIn::new(900.0, 620.0), &mut |ui| {
+            machines.draw(ui, &store);
+        })
+        .unwrap();
+        assert!(testing::find(&ui, Role::Label, "2 healthy").is_some());
+        assert!(testing::find(&ui, Role::Button, "Desk Mac").is_none());
+        assert!(testing::find(&ui, Role::Button, "Build Mac").is_none());
+    }
+
+    #[test]
+    fn machines_shows_the_behind_peer_and_its_details() {
+        let mut app = crate::AppUi::new(Route::System {
+            query: SystemQuery::default(),
+            anchor: Some("machines".into()),
+        });
+        app.shell_mut()
+            .system
+            .machines
+            .replace(crate::system::machines_fixture());
+        let store = Store::default();
+        let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+        ui.set_a11y(true);
+        ui.frame(&FrameIn::new(900.0, 620.0), &mut |ui| {
+            app.frame(ui, &store);
+        })
+        .unwrap();
+        assert!(testing::find(&ui, Role::Label, "1 healthy").is_some());
+        assert!(testing::find(&ui, Role::Label, "2 batches behind").is_some());
+        assert!(testing::find(&ui, Role::Button, "Build Mac").is_some());
+        let peer = testing::find(&ui, Role::Button, "Build Mac").unwrap();
+        let x = f64::from(peer.x + peer.w / 2.0);
+        let y = f64::from(peer.y + peer.h / 2.0);
+        for kind in [pxui::Event::POINTER_PRESSED, pxui::Event::POINTER_RELEASED] {
+            let event = pxui::Event::pointer(kind, 0, x, y);
+            ui.frame(&FrameIn::new(900.0, 620.0).events(&[event]), &mut |ui| {
+                app.frame(ui, &store);
+            })
+            .unwrap();
+        }
+        ui.frame(&FrameIn::new(900.0, 620.0), &mut |ui| {
+            app.frame(ui, &store);
+        })
+        .unwrap();
+        assert!(testing::find(&ui, Role::Label, "0.15.0").is_some());
+        assert!(testing::find(&ui, Role::Button, "Add").is_none());
+    }
+
+    #[test]
+    fn machines_add_is_available_only_for_a_removed_reachable_peer() {
+        let mut machines = Machines::default();
+        let mut rows = crate::system::machines_fixture();
+        rows[1].removed = true;
+        machines.replace(rows);
+        let store = Store::default();
+        let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+        ui.set_a11y(true);
+        ui.frame(&FrameIn::new(900.0, 620.0), &mut |ui| {
+            machines.draw_detail(ui, &store, "fixture-build");
+        })
+        .unwrap();
+        assert!(testing::find(&ui, Role::Button, "Add").is_some());
+        machines.requested_add = Some("fixture-build".into());
+        machines.confirm_add(true);
+        assert_eq!(machines.take_add().as_deref(), Some("fixture-build"));
+
+        machines.rows[1].gateway.online = false;
+        ui.frame(&FrameIn::new(900.0, 620.0), &mut |ui| {
+            machines.draw_detail(ui, &store, "fixture-build");
+        })
+        .unwrap();
+        assert!(testing::find(&ui, Role::Button, "Add").is_none());
+        machines.requested_add = Some("fixture-build".into());
+        machines.confirm_add(true);
+        assert!(machines.take_add().is_none());
+    }
+}

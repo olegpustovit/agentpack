@@ -161,7 +161,7 @@ impl Shell {
             }
             Route::Project { .. } => self.project.draw(ui),
             Route::System { query, anchor } => {
-                if let Some(route) = self.system.draw(ui, query, anchor.as_deref()) {
+                if let Some(route) = self.system.draw(ui, store, query, anchor.as_deref()) {
                     self.navigate(route);
                     true
                 } else {
@@ -169,7 +169,14 @@ impl Shell {
                 }
             }
             Route::Agents | Route::Crew | Route::CrewEdit { .. } | Route::NewThread { .. } | Route::Thread { .. } => { ui.label("Agents", pxui::Label::TITLE); false }
-            Route::Machine { id } => { ui.label(id.as_ref(), pxui::Label::TITLE); false }
+            Route::Machine { id } => {
+                if let Some(route) = self.system.machines.draw_detail(ui, store, id) {
+                    self.navigate(route);
+                    true
+                } else {
+                    false
+                }
+            }
             Route::Login { .. } => { ui.label("Sign in", pxui::Label::TITLE); false }
         }
     }

@@ -69,6 +69,24 @@ pub(super) fn browser(
 }
 
 #[test]
+fn native_machines_lists_only_removed_peers() {
+    let replay = Replay::new();
+    let Some(library) = pin_home(&replay.home, "db") else {
+        return;
+    };
+    let mut db = gateway_db(&replay, &library);
+    seed_mesh_owner(&mut db);
+    sql(&mut db, "INSERT INTO registry_peers(node_id,mesh,removed) VALUES ('removed',0,1),('current',1,0)");
+    let mut command = replay.command();
+    command.args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
+    let (_server, address) = serve(command);
+    let listing = browser("GET", "/api/library/replication/removed-peers", "", address, 200);
+    assert_eq!(serde_json::from_slice::<Value>(&listing).unwrap(), json!([{
+        "id":"removed", "name":"removed", "online":false,
+    }]));
+}
+
+#[test]
 fn recorded_gateway_replication() {
     let name = "TestRustReplicationGoParity";
     let replay = Replay::new();

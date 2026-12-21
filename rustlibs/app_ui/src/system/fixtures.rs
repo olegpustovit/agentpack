@@ -1,4 +1,23 @@
-use super::{AgentLimit, Hour, Period, UsageReport, Window};
+use super::{AgentLimit, Hour, Machine, Period, UsageReport, Window};
+
+pub fn machines_fixture() -> Vec<Machine> {
+    app_core::fixtures::store()
+        .gateways
+        .into_iter()
+        .take(2)
+        .map(|gateway| {
+            let behind =
+                (gateway.id.as_ref() == "fixture-build").then(|| "2 batches behind".into());
+            Machine {
+                gateway,
+                behind,
+                schema_mismatch: None,
+                removed: false,
+                details: vec![("Version".into(), "0.15.0".into())],
+            }
+        })
+        .collect()
+}
 
 pub fn usage_fixture() -> UsageReport {
     let hours = [

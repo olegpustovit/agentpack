@@ -40,6 +40,8 @@ fn run() -> Result<(), String> {
                         "--performance-cold-start" => perf::Scenario::ColdStart,
                         "--performance-chat-stream" => perf::Scenario::ChatStream,
                         "--performance-usage" => perf::Scenario::Usage,
+                        "--performance-machines" => perf::Scenario::Machines,
+                        "--performance-machine" => perf::Scenario::Machine,
                         _ => return Err(format!("Unknown performance option: {flag}")),
                     });
                 }

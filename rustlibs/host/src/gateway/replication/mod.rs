@@ -598,6 +598,21 @@ pub(super) fn sync_log(g: &mut Gateway, request: Request, call: &Call) {
         Err(failure) => call.finish(request, Err(failure)),
     }
 }
+pub(super) fn removed_peers(g: &mut Gateway, _: &mut Request, _: &Call) -> Result<Reply, Failure> {
+    let rows = strings(
+        g.db,
+        "SELECT p.node_id,coalesce(nullif(n.name,''),p.node_id) FROM registry_peers p
+         LEFT JOIN mesh_nodes n ON n.node_id=p.node_id WHERE p.removed=1 ORDER BY 2,p.node_id",
+        &[],
+        2,
+    ).map_err(|_| UNAVAILABLE)?;
+    let resolve = mesh::resolve(g.db);
+    let removed = rows.iter().map(|row| json!({
+        "id":row[0], "name":row[1], "online":resolve(&row[0]).is_some(),
+    })).collect::<Vec<_>>();
+    Ok(json_response(json!(removed).to_string()))
+}
+
 pub(super) fn peers(g: &mut Gateway, req: &mut Request, call: &Call) -> Result<Reply, Failure> {
     if req.method() == &Method::Get {
         let mut peers = Vec::new();
