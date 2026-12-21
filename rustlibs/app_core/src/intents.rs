@@ -14,6 +14,7 @@ pub type Id = [u8; 16];
 pub enum Kind {
     Start,
     Message { session: Box<str> },
+    Prompt { session: Box<str> },
     Close { session: Box<str> },
 }
 
@@ -25,6 +26,11 @@ impl Kind {
             Self::Message { session } if valid_id(session) => (
                 Method::POST,
                 format!("/api/sessions/{session}/conversation/message"),
+                seconds(120),
+            ),
+            Self::Prompt { session } if valid_id(session) => (
+                Method::POST,
+                format!("/api/sessions/{session}/conversation/prompt"),
                 seconds(120),
             ),
             Self::Close { session } if valid_id(session) => (
@@ -119,6 +125,27 @@ impl Queue {
 
     pub fn pending(&self) -> &[Intent] {
         &self.pending
+    }
+
+    pub fn enqueue_prompt(
+        &mut self,
+        client: &Client,
+        account: &str,
+        node: &str,
+        session: &str,
+        text: &str,
+        steer: bool,
+    ) -> io::Result<Id> {
+        let body = serde_json::json!({"text": text, "steer": steer}).to_string();
+        self.enqueue(
+            client.gateway.origin(),
+            account,
+            Some(node),
+            Kind::Prompt {
+                session: session.into(),
+            },
+            &body,
+        )
     }
 
     pub fn enqueue(
@@ -227,6 +254,17 @@ fn id_hex(id: Id) -> String {
         write!(hex, "{byte:02x}").unwrap();
     }
     hex
+}
+
+pub(crate) fn parse_id(text: &str) -> Option<Id> {
+    if text.len() != 32 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut id = [0; 16];
+    for (i, byte) in id.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(id)
 }
 
 #[derive(Default, Deserialize, Serialize)]

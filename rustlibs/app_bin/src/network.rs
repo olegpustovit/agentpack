@@ -1,0 +1,608 @@
+use app_core::auth::{Auth, TokenStorage};
+use app_core::client::{Client, Error, ErrorKind};
+use app_core::conversation::{ConversationWorker, Wake};
+use app_core::events::{self, EventStop, EventsWorker, Queries, Update, Updates};
+use app_core::gateway::Gateway;
+use app_core::intents::{Id, Queue};
+use app_core::notify::{Kind, Notifications, notification_rows};
+use app_core::snapshot::CachedChat;
+use app_core::store::SessionRow;
+use std::io;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread::{self, Thread};
+use std::time::{Duration, Instant, SystemTime};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct ChatKey {
+    pub node: Box<str>,
+    pub session: Box<str>,
+}
+
+impl ChatKey {
+    pub fn from_row(row: &SessionRow) -> Self {
+        Self {
+            node: row.node_id.clone(),
+            session: row.id.clone(),
+        }
+    }
+}
+
+pub(super) enum Command {
+    Send {
+        tag: u64,
+        key: ChatKey,
+        text: Box<str>,
+        steer: bool,
+    },
+    Retry {
+        tag: u64,
+        id: Id,
+    },
+    Checkpoint(CachedChat),
+}
+
+pub(super) enum Message {
+    Refresh(Update),
+    Chat(u64, ConversationWorker),
+    Notice(ChatKey, Box<str>, Kind),
+    IntentRecorded(u64, Id),
+    Intent {
+        tag: u64,
+        id: Option<Id>,
+        result: Result<(), Error>,
+    },
+    Error(Error),
+}
+
+pub(super) struct NetWorker {
+    commands: mpsc::SyncSender<Command>,
+    pub messages: mpsc::Receiver<Message>,
+    worker: Thread,
+    activity: Arc<Activity>,
+    stop: Arc<AtomicBool>,
+}
+
+struct Activity {
+    revision: AtomicU64,
+    events: Mutex<Option<EventStop>>,
+    chat: Mutex<Option<(u64, ChatKey)>>,
+    signed_out: AtomicBool,
+}
+
+impl Activity {
+    fn close_events(&self) {
+        if let Some(active) = self.events.lock().unwrap().take() {
+            active.close();
+        }
+    }
+}
+
+impl NetWorker {
+    pub fn start(
+        gateway: Gateway,
+        storage: TokenStorage,
+        data: PathBuf,
+        wake: Wake,
+    ) -> io::Result<Self> {
+        let (commands, inbox) = mpsc::sync_channel(24);
+        let (out, messages) = mpsc::sync_channel(24);
+        let callbacks = commands.clone();
+        let activity = Arc::new(Activity {
+            revision: AtomicU64::new(1),
+            events: Mutex::new(None),
+            chat: Mutex::new(None),
+            signed_out: AtomicBool::new(false),
+        });
+        let stop = Arc::new(AtomicBool::new(false));
+        let window = activity.clone();
+        let stopping = stop.clone();
+        let worker = thread::Builder::new()
+            .name("gateway-net".into())
+            .spawn(move || {
+                let publish = |message| {
+                    if out.send(message).is_ok() {
+                        wake();
+                    }
+                };
+                let Ok(client) = Client::new(gateway, storage) else {
+                    publish(Message::Error(ErrorKind::Storage.into()));
+                    return;
+                };
+                let cached = client.read_snapshot().unwrap_or_default();
+                let mut network = Network {
+                    client,
+                    events: None,
+                    dirty: Updates::for_worker(),
+                    visible: false,
+                    account: Box::default(),
+                    queue: Queue::open(&data).ok(),
+                    sessions: None,
+                    chats: cached.chats,
+                    snapshot_at: None,
+                    notice_rows: Vec::new(),
+                    notifications: Notifications::default(),
+                    notice_at: None,
+                };
+                network.bootstrap(&publish);
+                let mut revision = 0;
+                while !stopping.load(Ordering::Acquire) {
+                    if window.signed_out.swap(false, Ordering::AcqRel) {
+                        if let Err(error) = network.client.clear_token() {
+                            publish(Message::Error(error.into()));
+                        }
+                        network.signed_out();
+                    }
+                    let current = window.revision.load(Ordering::Acquire);
+                    if current != revision {
+                        revision = current;
+                        network.set_visible(current & 1 != 0, &publish);
+                        if let Some(events) = &network.events {
+                            let mut active = window.events.lock().unwrap();
+                            if window.revision.load(Ordering::Acquire) == current {
+                                *active = Some(events.stop_handle());
+                            } else {
+                                events.stop_handle().close();
+                            }
+                        }
+                    }
+                    while let Ok(command) = inbox.try_recv() {
+                        network.command(command, &publish);
+                    }
+                    let selected = window.chat.lock().unwrap().take();
+                    if let Some((generation, key)) = selected {
+                        network.open_chat(generation, key, &publish, &callbacks, &wake);
+                    }
+                    network.process(&publish);
+                    let due = [network.snapshot_at, network.notice_at]
+                        .into_iter()
+                        .flatten()
+                        .min();
+                    if let Some(due) = due {
+                        thread::park_timeout(due.saturating_duration_since(Instant::now()));
+                    } else {
+                        thread::park();
+                    }
+                }
+            })?
+            .thread()
+            .clone();
+        Ok(Self {
+            commands,
+            messages,
+            worker,
+            activity,
+            stop,
+        })
+    }
+
+    pub fn command(&self, command: Command) -> bool {
+        if self.commands.try_send(command).is_ok() {
+            self.worker.unpark();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn open_chat(&self, generation: u64, key: Option<&ChatKey>) {
+        *self.activity.chat.lock().unwrap() = key.cloned().map(|key| (generation, key));
+        self.worker.unpark();
+    }
+
+    pub fn foreground(&self, active: bool) {
+        let revision = self.activity.revision.load(Ordering::Relaxed);
+        self.activity.revision.store(
+            (revision & !1).wrapping_add(2) | u64::from(active),
+            Ordering::Release,
+        );
+        if !active {
+            self.activity.close_events();
+        }
+        self.worker.unpark();
+    }
+
+    pub fn invalidate(&self) {
+        self.activity.signed_out.store(true, Ordering::Release);
+        self.activity.close_events();
+        self.worker.unpark();
+    }
+}
+
+impl Drop for NetWorker {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        self.activity.close_events();
+        self.worker.unpark();
+    }
+}
+
+struct Network {
+    client: Client,
+    events: Option<EventsWorker>,
+    dirty: Updates,
+    visible: bool,
+    account: Box<str>,
+    queue: Option<Queue>,
+    sessions: Option<Vec<SessionRow>>,
+    chats: Vec<CachedChat>,
+    snapshot_at: Option<Instant>,
+    notice_rows: Vec<SessionRow>,
+    notifications: Notifications,
+    notice_at: Option<Instant>,
+}
+
+impl Network {
+    fn bootstrap(&mut self, publish: &dyn Fn(Message)) {
+        match self.client.status() {
+            Ok(status) => {
+                self.account = status.email.clone();
+                publish(Message::Refresh(Update::Status(Ok(status))));
+            }
+            Err(error) => publish(Message::Error(error)),
+        }
+        if self.client.auth() == Auth::SignedOut {
+            publish(Message::Refresh(Update::SignedOut));
+        }
+        if !self.account.is_empty() {
+            if let Some(queue) = &mut self.queue {
+                queue.replay(&mut self.client, &self.account, &mut |_, result| {
+                    if let Err(error) = result {
+                        publish(Message::Error(error));
+                    }
+                });
+            }
+        }
+    }
+
+    fn set_visible(&mut self, visible: bool, publish: &dyn Fn(Message)) {
+        self.visible = visible;
+        self.events = None;
+        self.dirty.take();
+        if visible && self.client.auth() == Auth::SignedIn {
+            match EventsWorker::start(&self.client, self.dirty.clone()) {
+                Ok(events) => self.events = Some(events),
+                Err(_) => publish(Message::Error(ErrorKind::Unreachable.into())),
+            }
+        }
+    }
+
+    fn open_chat(
+        &self,
+        generation: u64,
+        key: ChatKey,
+        publish: &dyn Fn(Message),
+        callbacks: &mpsc::SyncSender<Command>,
+        wake: &Wake,
+    ) {
+        if !self.visible || self.client.auth() != Auth::SignedIn {
+            return;
+        }
+        let tx = callbacks.clone();
+        let pump = thread::current();
+        let save = key.clone();
+        match ConversationWorker::start(
+            &self.client,
+            &key.node,
+            &key.session,
+            wake.clone(),
+            move |conversation| {
+                let chat = CachedChat {
+                    node: save.node.clone(),
+                    session: save.session.clone(),
+                    rows: conversation.rows().to_vec(),
+                };
+                if tx.try_send(Command::Checkpoint(chat)).is_ok() {
+                    pump.unpark();
+                }
+            },
+        ) {
+            Ok(worker) => publish(Message::Chat(generation, worker)),
+            Err(_) => publish(Message::Error(ErrorKind::Unreachable.into())),
+        }
+    }
+
+    fn command(&mut self, command: Command, publish: &dyn Fn(Message)) {
+        match command {
+            Command::Send {
+                tag,
+                key,
+                text,
+                steer,
+            } => {
+                let id = self
+                    .queue
+                    .as_mut()
+                    .filter(|_| !self.account.is_empty())
+                    .and_then(|queue| {
+                        queue
+                            .enqueue_prompt(
+                                &self.client,
+                                &self.account,
+                                &key.node,
+                                &key.session,
+                                &text,
+                                steer,
+                            )
+                            .ok()
+                    });
+                if let Some(id) = id {
+                    publish(Message::IntentRecorded(tag, id));
+                }
+                self.dispatch(tag, id, publish);
+            }
+            Command::Retry { tag, id } => self.dispatch(tag, Some(id), publish),
+            Command::Checkpoint(chat) if self.client.auth() == Auth::SignedIn => {
+                self.chats
+                    .retain(|prior| prior.session != chat.session || prior.node != chat.node);
+                self.chats.insert(0, chat);
+                self.chats.truncate(5);
+                self.snapshot_at.get_or_insert_with(Instant::now);
+            }
+            Command::Checkpoint(_) => {}
+        }
+    }
+
+    fn dispatch(&mut self, tag: u64, id: Option<Id>, publish: &dyn Fn(Message)) {
+        let result = match (&mut self.queue, id) {
+            (Some(queue), Some(id)) => queue.dispatch(&mut self.client, &self.account, id),
+            _ => Err(ErrorKind::Storage.into()),
+        };
+        publish(Message::Intent { tag, id, result });
+        if self.client.auth() == Auth::SignedOut {
+            self.signed_out();
+            publish(Message::Refresh(Update::SignedOut));
+        }
+    }
+
+    fn signed_out(&mut self) {
+        self.events = None;
+        self.account = Box::default();
+        self.sessions = None;
+        self.chats.clear();
+        self.snapshot_at = None;
+        self.notice_rows.clear();
+        self.notice_at = None;
+        self.notifications = Notifications::default();
+    }
+
+    fn process(&mut self, publish: &dyn Fn(Message)) {
+        let topics = self.dirty.take();
+        if self.visible && topics != Queries::default() {
+            let mut signed_out = false;
+            events::refetch(&mut self.client, topics, &mut |update| {
+                match &update {
+                    Update::Sessions(Ok(sessions)) => {
+                        self.sessions = Some(sessions.clone());
+                        self.snapshot_at.get_or_insert_with(Instant::now);
+                    }
+                    Update::Status(Ok(status)) if status.authenticated => {
+                        self.account.clone_from(&status.email)
+                    }
+                    Update::SignedOut => signed_out = true,
+                    _ => {}
+                }
+                publish(Message::Refresh(update));
+            });
+            if signed_out {
+                self.signed_out();
+            } else if topics.contains(Queries::SESSIONS) {
+                if let Some(sessions) = &self.sessions {
+                    match notification_rows(&mut self.client, sessions.clone()) {
+                        Ok(rows) => {
+                            self.notice_rows = rows;
+                            self.notice_at = Some(Instant::now());
+                        }
+                        Err(error) if error.kind == ErrorKind::SignedOut => {
+                            self.signed_out();
+                            publish(Message::Refresh(Update::SignedOut));
+                        }
+                        Err(_) => {}
+                    }
+                }
+            }
+        }
+        let now = Instant::now();
+        if self.snapshot_at.is_some_and(|due| due <= now) {
+            self.snapshot_at = None;
+            if let Some(sessions) = &self.sessions {
+                match self.client.write_snapshot(now, sessions, &self.chats) {
+                    Ok(next) => self.snapshot_at = next,
+                    Err(_) => publish(Message::Error(ErrorKind::Storage.into())),
+                }
+            }
+        }
+        if self.notice_at.is_some_and(|due| due <= now) {
+            let ms = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as i64;
+            self.notice_at = self
+                .notifications
+                .observe(&self.notice_rows, ms, &mut |row, kind| {
+                    publish(Message::Notice(
+                        ChatKey::from_row(row),
+                        row.name.clone(),
+                        kind,
+                    ));
+                })
+                .map(|next| now + Duration::from_millis(next.saturating_sub(ms) as u64));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{TcpListener, TcpStream};
+
+    const TRACE: &str = "0123456789abcdef0123456789abcdef";
+
+    fn incoming(server: &TcpListener, path: &str) -> (TcpStream, Option<String>, String) {
+        let (mut wire, _) = server.accept().unwrap();
+        wire.set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut reader = BufReader::new(&mut wire);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert_eq!(line.split_whitespace().nth(1), Some(path));
+        let mut length = 0;
+        let mut key = None;
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':') {
+                if name.eq_ignore_ascii_case("content-length") {
+                    length = value.trim().parse().unwrap();
+                }
+                if name.eq_ignore_ascii_case("idempotency-key") {
+                    key = Some(value.trim().to_owned());
+                }
+            }
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        (wire, key, String::from_utf8(body).unwrap())
+    }
+
+    fn answer(mut wire: TcpStream, status: &str, body: &str) {
+        write!(wire, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nX-Agentpack-Trace: {TRACE}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    }
+
+    fn stream(server: &TcpListener) -> TcpStream {
+        let (mut wire, _, _) = incoming(server, "/api/events");
+        wire.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: ready\n\n").unwrap();
+        wire
+    }
+
+    fn readers(server: &TcpListener, name: &str) {
+        let sessions =
+            format!(r#"[{{"id":"chat","node_id":"desk","transport":"acp","name":"{name}"}}]"#);
+        for (path, body) in [
+            ("/api/sessions", sessions.as_str()),
+            ("/api/projects", "[]"),
+            ("/api/nodes", "[]"),
+            (
+                "/api/status",
+                r#"{"authenticated":true,"email":"native-fixture@example.com"}"#,
+            ),
+            ("/api/limits", r#"{"limits":[]}"#),
+            ("/api/crew/threads", r#"{"threads":[]}"#),
+        ] {
+            answer(incoming(server, path).0, "200 OK", body);
+        }
+    }
+
+    #[test]
+    fn runtime_worker_closes_hidden_stream_refetches_and_retries_with_the_original_key() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(
+            &format!("http://{}", server.local_addr().unwrap()),
+            "",
+            "test",
+        )
+        .unwrap();
+        let snapshot = app_core::snapshot::Cache::system(gateway.origin()).unwrap();
+        let (closed, hidden) = mpsc::sync_channel(1);
+        let server = thread::spawn(move || {
+            answer(
+                incoming(&server, "/api/status").0,
+                "200 OK",
+                r#"{"authenticated":true,"email":"native-fixture@example.com"}"#,
+            );
+            let mut first = stream(&server);
+            readers(&server, "previous");
+            assert_eq!(first.read(&mut [0]).unwrap(), 0);
+            closed.send(()).unwrap();
+            let mut resumed = stream(&server);
+            readers(&server, "resumed");
+            let path = "/api/sessions/chat/conversation/prompt?node=desk";
+            let (wire, key, body) = incoming(&server, path);
+            assert!(key.as_ref().is_some_and(|id| id.len() == 32));
+            assert!(body.contains("fixture prompt"));
+            answer(wire, "500 Fixture error", "");
+            let (wire, retried_key, retried_body) = incoming(&server, path);
+            assert_eq!(retried_key, key);
+            assert_eq!(retried_body, body);
+            answer(wire, "200 OK", "{}");
+            assert_eq!(resumed.read(&mut [0]).unwrap(), 0);
+        });
+        let data =
+            PathBuf::from(std::env::var_os("AGENTPACK_TEST_HOME").expect("run with cargo t"))
+                .join("s1.10");
+        let net = NetWorker::start(
+            gateway,
+            TokenStorage {
+                save: |_, _| Ok(()),
+                load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+            },
+            data,
+            Arc::new(|| {}),
+        )
+        .unwrap();
+        let next = || net.messages.recv_timeout(Duration::from_secs(5)).unwrap();
+        let sessions = |name| loop {
+            if let Message::Refresh(Update::Sessions(Ok(rows))) = next() {
+                assert_eq!(&*rows[0].id, "chat");
+                assert_eq!(&*rows[0].name, name);
+                return;
+            }
+        };
+        sessions("previous");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let data = snapshot.load().unwrap();
+            if data
+                .sessions
+                .first()
+                .is_some_and(|row| row.name.as_ref() == "previous")
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "live snapshot wasn't written");
+            thread::sleep(Duration::from_millis(10));
+        }
+        net.foreground(false);
+        hidden.recv_timeout(Duration::from_secs(5)).unwrap();
+        net.foreground(true);
+        sessions("resumed");
+        assert!(net.command(Command::Send {
+            tag: 1,
+            key: ChatKey {
+                node: "desk".into(),
+                session: "chat".into()
+            },
+            text: "fixture prompt".into(),
+            steer: false
+        }));
+        let id = loop {
+            if let Message::Intent {
+                tag: 1,
+                id: Some(id),
+                result: Err(error),
+            } = next()
+            {
+                assert_eq!(error.kind, ErrorKind::Status(500));
+                assert_eq!(error.trace.as_deref(), Some(TRACE));
+                break id;
+            }
+        };
+        assert!(net.command(Command::Retry { tag: 1, id }));
+        loop {
+            if let Message::Intent {
+                tag: 1,
+                result: Ok(()),
+                ..
+            } = next()
+            {
+                break;
+            }
+        }
+        drop(net);
+        server.join().unwrap();
+    }
+}

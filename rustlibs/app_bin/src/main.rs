@@ -1,12 +1,20 @@
 #[cfg(target_os = "macos")]
+mod apple;
+#[cfg(target_os = "macos")]
 mod desktop;
-#[cfg(target_vendor = "apple")]
+#[cfg(target_os = "macos")]
+mod image_worker;
+#[cfg(target_os = "ios")]
 #[path = "apple/keychain.rs"]
 pub mod keychain;
 #[cfg(target_os = "macos")]
-mod apple;
+mod live_view;
+#[cfg(target_os = "macos")]
+mod network;
 #[cfg(all(target_os = "macos", feature = "counting"))]
 mod perf;
+#[cfg(target_os = "macos")]
+mod runtime;
 #[cfg(target_os = "macos")]
 mod startup;
 
@@ -30,6 +38,7 @@ fn run() -> Result<(), String> {
                         "--performance-memory" => perf::Scenario::Memory,
                         "--performance-terminal" => perf::Scenario::Terminal,
                         "--performance-cold-start" => perf::Scenario::ColdStart,
+                        "--performance-chat-stream" => perf::Scenario::ChatStream,
                         _ => return Err(format!("Unknown performance option: {flag}")),
                     });
                 }
@@ -41,8 +50,8 @@ fn run() -> Result<(), String> {
             _ => {}
         }
     }
-    let store = if fixtures {
-        app_core::fixtures::store()
+    let (store, setup) = if fixtures {
+        (app_core::fixtures::store(), None)
     } else {
         startup::restore()
     };
@@ -50,7 +59,7 @@ fn run() -> Result<(), String> {
     if let Some(scenario) = performance {
         return perf::run(scenario, store);
     }
-    desktop::run(smoke, store, fixtures)
+    desktop::run(smoke, store, setup, fixtures)
 }
 
 fn main() -> std::process::ExitCode {

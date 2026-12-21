@@ -1,3 +1,4 @@
+pub(crate) mod keychain;
 pub(crate) mod menu;
 pub(crate) mod notify;
 pub(crate) mod service;

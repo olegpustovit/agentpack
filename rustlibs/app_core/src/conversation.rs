@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
@@ -33,6 +33,17 @@ pub struct Row {
     pub subagent: String,
     pub diffs: Vec<Box<str>>,
     pub markdown: Option<crate::markdown::Markdown>,
+    #[serde(default)]
+    pub queue_id: Option<crate::intents::Id>,
+    #[serde(default)]
+    pub image: Option<Attachment>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    pub sha: Box<str>,
+    pub name: Box<str>,
+    pub size: Option<u64>,
 }
 
 impl Row {
@@ -96,6 +107,7 @@ pub struct Conversation {
     tools: HashMap<String, usize>,
     after_prompt: bool,
     current: Option<usize>,
+    current_capacity: usize,
     returned: Option<mpsc::Receiver<Row>>,
 }
 
@@ -157,11 +169,21 @@ impl Conversation {
         if chunk {
             if let Some(first) = self.current.filter(|index| {
                 let row = &self.rows[*index];
-                row.kind == kind && row.subagent == subagent
+                row.kind == kind && row.subagent == subagent && payload["image"].is_null()
             }) {
                 let row = &mut self.rows[first];
                 row.text.push_str(text);
                 row.prepare(true);
+                if row.text.len() > self.current_capacity {
+                    let mut replacement = row.clone();
+                    replacement.text.reserve(row.text.len());
+                    self.current_capacity = replacement.text.capacity();
+                    return Ok(Some(RowsChanged {
+                        first,
+                        count: 1,
+                        patch: Patch::Update(replacement),
+                    }));
+                }
                 let markdown = row.markdown.clone();
                 let mut delta = self
                     .returned
@@ -200,6 +222,9 @@ impl Conversation {
             ts: event["ts"].as_i64().unwrap_or_default(),
             kind,
             subagent: subagent.into(),
+            queue_id: payload["queueId"]
+                .as_str()
+                .and_then(crate::intents::parse_id),
             ..Row::default()
         };
         update_row(&mut row, payload, text);
@@ -209,6 +234,8 @@ impl Conversation {
         }
         if chunk {
             self.current = Some(first);
+            row.text.reserve(1024);
+            self.current_capacity = row.text.capacity();
         }
         self.rows.push(row.clone());
         Ok(Some(RowsChanged {
@@ -226,6 +253,18 @@ impl Conversation {
         chat: &str,
         publish: &mut dyn FnMut(RowsChanged),
     ) -> Result<(), Error> {
+        self.follow_with_checkpoint(client, node, chat, publish, &mut |_| {})
+    }
+
+    fn follow_with_checkpoint(
+        &mut self,
+        client: &mut Client,
+        node: &str,
+        chat: &str,
+        publish: &mut dyn FnMut(RowsChanged),
+        checkpoint: &mut dyn FnMut(&Self),
+    ) -> Result<(), Error> {
+        use std::time::{Duration, Instant};
         if !valid_id(chat) || (!node.is_empty() && !valid_id(node)) {
             return Err(ErrorKind::InvalidResponse.into());
         }
@@ -233,6 +272,8 @@ impl Conversation {
         if self.through == 0 {
             self.fetch(client, &history, node, publish)?;
         }
+        checkpoint(self);
+        let mut next = Instant::now() + Duration::from_secs(5);
         let path = format!(
             "/api/events?session={chat}&owner={node}&since={}",
             self.through
@@ -257,6 +298,11 @@ impl Conversation {
                     }
                 }
                 _ => {}
+            }
+            let now = Instant::now();
+            if now >= next {
+                checkpoint(self);
+                next = now + Duration::from_secs(5);
             }
         }
         Ok(())
@@ -289,41 +335,47 @@ impl Conversation {
 pub struct ConversationWorker {
     pub chat: Box<str>,
     agent: ureq::Agent,
+    pub rows: RowReceiver,
+}
+
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
+pub struct RowReceiver {
     receive: mpsc::Receiver<Result<RowsChanged, Error>>,
     recycle: mpsc::SyncSender<Row>,
 }
 
-impl ConversationWorker {
-    pub fn start(client: &Client, node: &str, chat: &str) -> io::Result<Self> {
-        let mut client = client.for_stream();
-        let agent = client.agent.clone();
-        let (send, receive) = mpsc::sync_channel(16);
-        let (recycle, returned) = mpsc::sync_channel(16);
-        let owner = node.to_owned();
-        let session = chat.to_owned();
-        std::thread::Builder::new()
-            .name("chat-events".into())
-            .spawn(move || {
-                let mut conversation = Conversation {
-                    returned: Some(returned),
-                    ..Conversation::default()
-                };
-                if let Err(error) =
-                    conversation.follow(&mut client, &owner, &session, &mut |change| {
-                        let _ = send.send(Ok(change));
-                    })
-                {
-                    let _ = send.send(Err(error));
-                }
-            })?;
-        Ok(Self {
-            chat: chat.into(),
-            agent,
-            receive,
-            recycle,
-        })
-    }
+pub struct RowSender {
+    send: mpsc::SyncSender<Result<RowsChanged, Error>>,
+    wake: Wake,
+}
 
+pub const ROW_BATCH: usize = 16;
+
+pub fn row_channel(wake: Wake) -> (Conversation, RowSender, RowReceiver) {
+    let (send, receive) = mpsc::sync_channel(ROW_BATCH);
+    let (recycle, returned) = mpsc::sync_channel(ROW_BATCH);
+    (
+        Conversation {
+            returned: Some(returned),
+            ..Conversation::default()
+        },
+        RowSender { send, wake },
+        RowReceiver { receive, recycle },
+    )
+}
+
+impl RowSender {
+    pub fn publish(&self, change: Result<RowsChanged, Error>) -> bool {
+        let sent = self.send.send(change).is_ok();
+        if sent {
+            (self.wake)();
+        }
+        sent
+    }
+}
+
+impl RowReceiver {
     pub fn try_recv(&self) -> Result<Result<RowsChanged, Error>, mpsc::TryRecvError> {
         self.receive.try_recv()
     }
@@ -333,13 +385,52 @@ impl ConversationWorker {
     }
 }
 
+impl ConversationWorker {
+    pub fn start(
+        client: &Client,
+        node: &str,
+        chat: &str,
+        wake: Wake,
+        checkpoint: impl FnMut(&Conversation) + Send + 'static,
+    ) -> io::Result<Self> {
+        let mut client = client.for_stream();
+        let agent = client.agent.clone();
+        let (mut conversation, send, rows) = row_channel(wake);
+        let owner = node.to_owned();
+        let session = chat.to_owned();
+        std::thread::Builder::new()
+            .name("chat-events".into())
+            .spawn(move || {
+                let mut checkpoint = checkpoint;
+                let result = conversation.follow_with_checkpoint(
+                    &mut client,
+                    &owner,
+                    &session,
+                    &mut |change| {
+                        send.publish(Ok(change));
+                    },
+                    &mut checkpoint,
+                );
+                checkpoint(&conversation);
+                if let Err(error) = result {
+                    send.publish(Err(error));
+                }
+            })?;
+        Ok(Self {
+            chat: chat.into(),
+            agent,
+            rows,
+        })
+    }
+}
+
 impl Drop for ConversationWorker {
     fn drop(&mut self) {
         self.agent.clone().shutdown();
     }
 }
 
-pub(crate) fn valid_id(id: &str) -> bool {
+pub fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
         && id
@@ -378,6 +469,21 @@ fn text_of(payload: &Value) -> &str {
 }
 
 fn update_row(row: &mut Row, payload: &Value, text: &str) {
+    let image = &payload["image"];
+    if let Some(sha) = field(image, "blob").strip_prefix("sha256:") {
+        if sha.len() == 64 && sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            let name = field(image, "name");
+            row.image = Some(Attachment {
+                sha: sha.into(),
+                name: if name.is_empty() {
+                    "Image".into()
+                } else {
+                    name.into()
+                },
+                size: image["size"].as_u64(),
+            });
+        }
+    }
     for (field_name, target) in [("title", &mut row.title), ("status", &mut row.status)] {
         if let Some(text) = payload[field_name].as_str() {
             target.clear();
@@ -554,5 +660,31 @@ mod tests {
         assert!(conversation.ingest(a).unwrap().is_none());
         assert_eq!(conversation.rows()[0].text, "hello world");
         assert_eq!(conversation.rows()[0].id, 1);
+    }
+
+    #[test]
+    fn conversation_grows_streaming_text_before_sending_the_patch() {
+        let mut conversation = Conversation::default();
+        let first = br#"{"seq":1,"kind":"agent_message_chunk","payload":{"text":"hi"}}"#;
+        let mut rows = Vec::new();
+        conversation
+            .ingest(first)
+            .unwrap()
+            .unwrap()
+            .apply(&mut rows);
+        let chunk = "x".repeat(4096);
+        let event =
+            serde_json::json!({"seq":2,"kind":"agent_message_chunk","payload":{"text":chunk}});
+        let patch = conversation
+            .ingest(event.to_string().as_bytes())
+            .unwrap()
+            .unwrap();
+        assert!(matches!(patch.patch, Patch::Update(_)));
+        patch.apply(&mut rows);
+        let capacity = rows[0].text.capacity();
+        let tail = br#"{"seq":3,"kind":"agent_message_chunk","payload":{"text":" world"}}"#;
+        conversation.ingest(tail).unwrap().unwrap().apply(&mut rows);
+        assert_eq!(rows[0].text.capacity(), capacity);
+        assert_eq!(&rows, conversation.rows());
     }
 }

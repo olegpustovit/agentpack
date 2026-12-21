@@ -1,6 +1,7 @@
 //! Warm-path allocation checks for the native shell.
-mod terminal;
+pub(super) mod chat_stream;
 mod cold_start;
+mod terminal;
 
 use crate::desktop::App;
 use app_core::fixtures;
@@ -24,11 +25,15 @@ pub(super) enum Scenario {
     ColdStart,
     Memory,
     Terminal,
+    ChatStream,
 }
 
 pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     if scenario == Scenario::ColdStart {
         return cold_start::run();
+    }
+    if scenario == Scenario::ChatStream {
+        return chat_stream::run();
     }
     mem_sys::set_peer(pxui::library_counter);
     let mut window = Window::open("Agentpack", 1200, 800)?;
@@ -169,7 +174,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::SessionList => ("session-list", MEASURED_FRAMES),
         Scenario::Memory => ("memory", 0),
         Scenario::Terminal => ("terminal", MEASURED_FRAMES),
-        Scenario::ColdStart => unreachable!(),
+        Scenario::ColdStart | Scenario::ChatStream => unreachable!(),
     };
     build.sort_unstable();
     frame.sort_unstable();
@@ -208,6 +213,9 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     }
     if scenario == Scenario::Terminal && work[98] >= 8_000_000 {
         return Err("Terminal frame work wall p99 exceeded 8 ms".into());
+    }
+    if scenario == Scenario::Idle600 {
+        chat_stream::check_idle_wake(&mut app, &mut window)?;
     }
     Ok(())
 }

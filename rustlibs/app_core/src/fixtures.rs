@@ -123,6 +123,7 @@ pub fn push_started_session(store: &mut crate::store::Store, directory: &str) {
         conversation_state: "idle".into(),
         running: true,
         reachable: true,
+        ..SessionRow::default()
     });
 }
 
@@ -134,16 +135,7 @@ pub fn store_with_session_rows(target: usize) -> crate::store::Store {
         let seed = &template[index % template.len()];
         store.sessions.push(SessionRow {
             id: format!("session-bulk-{index:04}").into_boxed_str(),
-            name: seed.name.clone(),
-            node_id: seed.node_id.clone(),
-            directory: seed.directory.clone(),
-            project_key: seed.project_key.clone(),
-            harness: seed.harness.clone(),
-            mode: seed.mode.clone(),
-            transport: seed.transport.clone(),
-            conversation_state: seed.conversation_state.clone(),
-            running: seed.running,
-            reachable: seed.reachable,
+            ..seed.clone()
         });
     }
     store

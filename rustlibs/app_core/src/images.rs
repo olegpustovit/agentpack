@@ -4,10 +4,11 @@ use serde::Deserialize;
 use std::collections::VecDeque;
 use std::io::{self, Cursor, Read};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 use ureq::http::Method;
-use zune_jpeg::zune_core::{colorspace::ColorSpace, options::DecoderOptions};
 use zune_jpeg::JpegDecoder;
+use zune_jpeg::zune_core::{colorspace::ColorSpace, options::DecoderOptions};
 
 const MAX_FILE: u64 = 20 * 1024 * 1024;
 const MAX_RGBA: usize = 64 * 1024 * 1024;
@@ -20,13 +21,13 @@ pub struct Image {
 }
 
 pub enum Preview<'a> {
-    Image(&'a Image),
+    Image(Arc<Image>),
     File { name: &'a str, size: u64 },
 }
 
 #[derive(Default)]
 pub struct ImageWorker {
-    entries: VecDeque<(Key, Image)>,
+    entries: VecDeque<(Key, Arc<Image>)>,
     bytes: usize,
     token: Option<crate::auth::Token>,
 }
@@ -43,13 +44,13 @@ struct Key {
 impl ImageWorker {
     /// Call on the image worker. Only bounded RGBA and metadata return to the window.
     pub fn preview<'a>(
-        &'a mut self,
+        &mut self,
         client: &mut Client,
         node: &str,
         session: &str,
         sha: &str,
         file: (&'a str, u64),
-        max_pixels: usize,
+        max_side: usize,
     ) -> Result<Preview<'a>, Error> {
         if self.token.as_ref() != client.token.as_ref() {
             self.entries.clear();
@@ -62,7 +63,7 @@ impl ImageWorker {
         if !valid_id(session) || !valid_sha(sha) {
             return Err(ErrorKind::InvalidResponse.into());
         }
-        let requested = max_pixels.min(MAX_RGBA / 4);
+        let requested = max_side.min(1024);
         let key = Key {
             gateway: client.gateway.origin().into(),
             node: node.into(),
@@ -79,7 +80,8 @@ impl ImageWorker {
         } else {
             let path = format!("/api/sessions/{session}/blobs/{sha}");
             let response = client.read(&path, Some(node), Timeout::Long)?;
-            let Some(image) = decode(response.bytes, requested) else {
+            let Some(image) = decode_bounded(response.bytes, requested * requested, requested)
+            else {
                 return Ok(Preview::File {
                     name: file.0,
                     size: file.1,
@@ -90,14 +92,19 @@ impl ImageWorker {
                 self.bytes -= old.rgba.len();
             }
             self.bytes += image.rgba.len();
-            image
+            Arc::new(image)
         };
+        let output = Arc::clone(&image);
         self.entries.push_front((key, image));
-        Ok(Preview::Image(&self.entries.front().unwrap().1))
+        Ok(Preview::Image(output))
     }
 }
 
 pub fn decode(bytes: &[u8], max_pixels: usize) -> Option<Image> {
+    decode_bounded(bytes, max_pixels, usize::MAX)
+}
+
+fn decode_bounded(bytes: &[u8], max_pixels: usize, max_side: usize) -> Option<Image> {
     let (width, height, samples, channels) = if bytes.starts_with(b"\xff\xd8") {
         let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
         let mut decoder = JpegDecoder::new_with_options(Cursor::new(bytes), options);
@@ -131,7 +138,10 @@ pub fn decode(bytes: &[u8], max_pixels: usize) -> Option<Image> {
     if maximum == 0 {
         return None;
     }
-    let scale = (maximum as f64 / (width * height) as f64).sqrt().min(1.0);
+    let scale = (maximum as f64 / (width * height) as f64)
+        .sqrt()
+        .min(max_side as f64 / width.max(height) as f64)
+        .min(1.0);
     let w = ((width as f64 * scale) as usize).max(1).min(maximum);
     let h = ((height as f64 * scale) as usize).max(1).min(maximum / w);
     if w == width && h == height && channels == png::ColorType::Rgba {
@@ -242,6 +252,8 @@ mod tests {
     #[test]
     fn images_large_jpeg_respects_requested_pixels() {
         let bytes = include_bytes!("../tests/fixtures/4000x3000.jpg");
+        let preview = decode_bounded(bytes, 126 * 126, 126).unwrap();
+        assert!(preview.width.max(preview.height) <= 126);
         let mut decoder = JpegDecoder::new(Cursor::new(bytes));
         decoder.decode_headers().unwrap();
         assert_eq!(decoder.dimensions(), Some((4000, 3000)));

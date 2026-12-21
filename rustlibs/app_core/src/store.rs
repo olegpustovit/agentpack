@@ -3,6 +3,9 @@ pub struct Store {
     pub title: &'static str,
     pub gateways: Vec<Gateway>,
     pub sessions: Vec<SessionRow>,
+    pub projects: Vec<crate::readers::sessions::Project>,
+    pub limits: Vec<crate::readers::limits::Limit>,
+    pub status: Option<crate::readers::status::Status>,
     pub chats: Vec<Chat>,
     pub cached_chats: Vec<crate::snapshot::CachedChat>,
 }
@@ -14,6 +17,9 @@ impl Default for Store {
             title: "Agentpack",
             gateways: Vec::new(),
             sessions: Vec::new(),
+            projects: Vec::new(),
+            limits: Vec::new(),
+            status: None,
             chats: Vec::new(),
             cached_chats: Vec::new(),
         }
@@ -33,14 +39,26 @@ impl Store {
         match update {
             crate::events::Update::Sessions(Ok(sessions)) => self.sessions = sessions,
             crate::events::Update::Nodes(Ok(nodes)) => self.gateways = nodes,
-            crate::events::Update::Status(Ok(status)) if status.authenticated => {
-                self.auth = crate::auth::Auth::SignedIn;
+            crate::events::Update::Projects(Ok(projects)) => self.projects = projects,
+            crate::events::Update::Limits(Ok(limits)) => self.limits = limits,
+            crate::events::Update::Status(Ok(status)) => {
+                if status.authenticated {
+                    self.auth = crate::auth::Auth::SignedIn;
+                }
+                self.status = Some(status);
             }
             crate::events::Update::SignedOut => {
                 self.auth = crate::auth::Auth::SignedOut;
                 self.sessions.clear();
                 self.chats.clear();
                 self.cached_chats.clear();
+                self.projects.clear();
+                self.limits.clear();
+                self.gateways.clear();
+                if let Some(status) = &mut self.status {
+                    status.authenticated = false;
+                    status.email = Box::default();
+                }
             }
             _ => {}
         }

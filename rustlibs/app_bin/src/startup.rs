@@ -1,14 +1,22 @@
 use app_core::gateway;
 use app_core::snapshot::Cache;
 use app_core::store::Store;
+use std::path::PathBuf;
 
-pub(super) fn restore() -> Store {
+pub(super) struct Setup {
+    pub gateway: gateway::Gateway,
+    pub data: PathBuf,
+}
+
+pub(super) fn restore() -> (Store, Option<Setup>) {
     std::thread::spawn(|| {
-        let config = gateway::config_dir().ok()?;
-        let gateways = gateway::load(&config).ok()?;
-        let gateway = gateways.first()?;
-        let saved = Cache::system(gateway.origin()).ok()?.load().ok()?;
-        Some(Store::from_snapshot(saved))
+        let data = gateway::config_dir().ok()?;
+        let gateway = gateway::load(&data).ok()?.into_iter().next()?;
+        let store = Cache::system(gateway.origin())
+            .and_then(|cache| cache.load())
+            .map(Store::from_snapshot)
+            .unwrap_or_default();
+        Some((store, Some(Setup { gateway, data })))
     })
     .join()
     .ok()

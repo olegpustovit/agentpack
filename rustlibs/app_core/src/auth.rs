@@ -145,7 +145,7 @@ impl Client {
         Ok(())
     }
 
-    pub(crate) fn clear_token(&mut self) -> Result<(), ErrorKind> {
+    pub fn clear_token(&mut self) -> Result<(), ErrorKind> {
         self.token = None;
         let token = (self.storage.save)(self.gateway.origin(), None);
         let snapshot = self.forget_snapshot();

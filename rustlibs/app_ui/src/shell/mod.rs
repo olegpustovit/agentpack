@@ -3,13 +3,14 @@ mod build_list;
 mod new_session;
 mod project;
 
+pub use alerts::Alerts;
+
 use app_core::store::Store;
 use pxui::ui::Segment;
 use pxui::{KeyCode, Mods, Ui};
 
 use crate::route::{Route, SessionQuery};
 use crate::terminal::TerminalPane;
-use alerts::Alerts;
 use build_list::BuildList;
 use new_session::NewSheet;
 use project::ProjectPage;
@@ -95,15 +96,28 @@ impl Shell {
     }
 
     pub fn frame(&mut self, ui: &mut Ui, store: &Store) -> bool {
+        self.frame_with_session(ui, store, None)
+    }
+
+    pub(crate) fn frame_with_session(
+        &mut self,
+        ui: &mut Ui,
+        store: &Store,
+        mut session: Option<&mut dyn FnMut(&mut Ui)>,
+    ) -> bool {
         self.build.apply_pending();
         let mut dirty = self.shortcuts(ui);
         use pxui::ui::{Node, Size};
         ui.row(Node::row().w(Size::Grow).h(Size::Grow), |ui| {
             ui.column(Node::column().w(Size::Px(288.0)), |ui| {
                 dirty |= self.list_column(ui, store);
+                if matches!(self.route, Route::Session { .. }) {
+                    dirty |= self.build.draw(ui, store);
+                }
             });
             ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
-                dirty |= self.main_view(ui, store);
+                dirty |= self.alerts.draw(ui);
+                dirty |= self.main_view(ui, store, &mut session);
             });
         });
         if let Some(session) = self.build.pending_open.take().and_then(|index| store.sessions.get(index)) {
@@ -114,7 +128,6 @@ impl Shell {
             });
             dirty = true;
         }
-        dirty |= self.alerts.draw(ui);
         dirty |= self.new_sheet.draw(ui, store);
         dirty
     }
@@ -130,14 +143,17 @@ impl Shell {
         dirty
     }
 
-    fn main_view(&mut self, ui: &mut Ui, store: &Store) -> bool {
+    fn main_view(&mut self, ui: &mut Ui, store: &Store, chat: &mut Option<&mut dyn FnMut(&mut Ui)>) -> bool {
         match &self.route {
             Route::Sessions { .. } => self.build.draw(ui, store),
             Route::Session { machine, id, .. } => {
                 let full = store.sessions.iter().any(|session| {
                     session.id == *id && session.node_id == *machine && session.transport.as_ref() != "acp"
                 });
-                ui.label(if full { "Terminal" } else { id.as_ref() }, pxui::Label::TITLE);
+                match (full, chat.as_mut()) {
+                    (false, Some(draw)) => draw(ui),
+                    _ => { ui.label(if full { "Terminal" } else { id.as_ref() }, pxui::Label::TITLE); }
+                }
                 self.terminal.draw(ui, full)
             }
             Route::Project { .. } => self.project.draw(ui),
@@ -178,12 +194,48 @@ mod frame_tests {
     }
 
     #[test]
+    fn opening_build_row_renders_the_session_in_the_shell() {
+        let store = fixtures::store_with_session_rows(3);
+        let row = &store.sessions[0];
+        let mut shell = Shell::new(Route::Sessions { filters: SessionQuery::default() });
+        let mut build = |ui: &mut Ui| {
+            shell.frame_with_session(ui, &store, Some(&mut |ui| {
+                ui.label("Live conversation", pxui::Label::TITLE);
+            }));
+        };
+        let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
+        ui.set_a11y(true);
+        let mut frame = |ui: &mut Ui, events: &[Event]| {
+            let input = pxui::FrameIn::new(1200.0, 800.0).events(events);
+            ui.frame(&input, &mut build).unwrap();
+        };
+        for _ in 0..3 {
+            frame(&mut ui, &[]);
+        }
+        let target = testing::find(&ui, Role::Button, &row.name).expect("session row");
+        for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
+            frame(&mut ui, &[Event {
+                kind,
+                x: (target.x + target.w / 2.0) as f64,
+                y: (target.y + target.h / 2.0) as f64,
+                ..Event::default()
+            }]);
+        }
+        frame(&mut ui, &[]);
+        assert!(matches!(shell.route, Route::Session { machine, id, .. } if machine == row.node_id && id == row.id));
+        assert!(testing::find(&ui, Role::Label, "Live conversation").is_some());
+    }
+
+    #[test]
     fn failure_hud_shows_retry_and_trace() {
         let store = fixtures::store();
         let mut shell = Shell::new(Route::Sessions { filters: SessionQuery::default() });
-        shell.alerts.hud_error("Save failed", "t-fail-1", 1);
+        let trace = String::from("t-fail-1");
+        shell.alerts.hud_error("Save failed", trace, 1);
         let mut build = |ui: &mut pxui::Ui| { let _ = shell.frame(ui, &store); };
-        let ui = doc::frames(1, &mut build);
+        let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
+        ui.set_a11y(true);
+        ui.frame(&pxui::FrameIn::new(1200.0, 800.0), &mut build).unwrap();
         assert!(testing::find(&ui, Role::Label, "t-fail-1").is_some());
         assert!(testing::find(&ui, Role::StatusBar, "Failed. Retry").is_some());
     }

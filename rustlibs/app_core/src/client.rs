@@ -129,6 +129,13 @@ impl Client {
         Ok(None)
     }
 
+    pub fn read_snapshot(&self) -> io::Result<crate::snapshot::Snapshot> {
+        match (&self.token, &self.snapshot) {
+            (Some(_), Some(snapshot)) => snapshot.load(),
+            _ => Ok(crate::snapshot::Snapshot::default()),
+        }
+    }
+
     pub fn auth(&self) -> Auth {
         if self.token.is_some() {
             Auth::SignedIn

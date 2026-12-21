@@ -58,6 +58,12 @@ impl BuildList {
         self.dirty = true;
     }
 
+    pub fn invalidate(&mut self) {
+        self.closed.fill(false);
+        self.pending_close = None;
+        self.dirty = true;
+    }
+
     pub fn apply_pending(&mut self) {
         if let Some(index) = self.pending_close.take() {
             if index < self.closed.len() {
@@ -74,14 +80,8 @@ impl BuildList {
         self.visible_len = 0;
         let needle = &self.search[..self.search_len];
         for (index, row) in store.sessions.iter().enumerate() {
-            if index >= self.closed.len() {
-                break;
-            }
-            let history = self.query.view_history;
-            if !history && self.closed[index] {
-                continue;
-            }
-            if history && !self.closed[index] {
+            let closed = row.closed_at.is_some() || self.closed.get(index).copied().unwrap_or(false);
+            if self.query.view_history != closed {
                 continue;
             }
             if let Some(node) = self.query.on.as_deref() {

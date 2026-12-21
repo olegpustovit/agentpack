@@ -1,11 +1,11 @@
 use pxui::{Overlay, Toast, Ui};
-use pxui::ui::Presentation;
+use pxui::ui::{Node, Presentation, Role};
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Hud {
     pub sticky: bool,
     pub message: &'static str,
-    pub trace: &'static str,
+    pub trace: Option<Box<str>>,
     pub id: i64,
 }
 
@@ -29,12 +29,16 @@ pub struct Alerts {
 }
 
 impl Alerts {
-    pub fn hud_error(&mut self, message: &'static str, trace: &'static str, id: i64) {
+    pub fn hud_error(&mut self, message: &'static str, trace: impl Into<Box<str>>, id: i64) {
+        self.hud_failure(message, Some(trace.into()), id);
+    }
+
+    pub fn hud_failure(&mut self, message: &'static str, trace: Option<Box<str>>, id: i64) {
         self.hud = Some(Hud { sticky: true, message, trace, id });
     }
 
     pub fn hud_success(&mut self, message: &'static str, id: i64) {
-        self.hud = Some(Hud { sticky: false, message, trace: "", id });
+        self.hud = Some(Hud { sticky: false, message, trace: None, id });
     }
 
     pub fn banner_info(&mut self, text: &'static str) {
@@ -50,13 +54,23 @@ impl Alerts {
         if let Some(banner) = self.banner {
             ui.label(banner.text, pxui::Label::BODY);
         }
-        if let Some(hud) = self.hud {
-            let text = if hud.sticky { "Failed. Retry" } else { hud.message };
-            let toast = [Toast::new(hud.id, text)];
-            let _chosen = ui.toasts("shell-hud", &toast, if hud.sticky { 0.0 } else { 4.0 });
+        if let Some(hud) = &self.hud {
             if hud.sticky {
-                ui.label(hud.trace, pxui::Label::CAPTION);
+                let mut dismissed = false;
+                let bar = ui.row(Node::row().gap(8.0).role(Role::StatusBar), |ui| {
+                    ui.label(hud.message, pxui::Label::CAPTION);
+                    if let Some(trace) = &hud.trace {
+                        ui.label(trace, pxui::Label::CAPTION);
+                    }
+                    dismissed = ui.button("dismiss-hud", "Dismiss", &pxui::Button::DEFAULT).clicked;
+                });
+                ui.a11y_name(&bar, "Failed. Retry");
+                if dismissed {
+                    self.hud = None;
+                    dirty = true;
+                }
             } else {
+                ui.toasts("shell-hud", &[Toast::new(hud.id, hud.message)], 4.0);
                 self.hud = None;
             }
         }

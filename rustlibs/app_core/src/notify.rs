@@ -33,37 +33,46 @@ impl Notifications {
     pub fn refresh(
         &mut self,
         client: &mut Client,
-        mut rows: Vec<SessionRow>,
+        rows: Vec<SessionRow>,
         now_ms: i64,
         publish: &mut dyn FnMut(&SessionRow, Kind),
     ) -> Result<Option<i64>, Error> {
-        let threads = match client.crew_threads() {
-            Ok(result) => result.threads.unwrap_or_default(),
-            Err(error) if error.kind == ErrorKind::NeedsUpdate => Vec::new(),
+        Ok(self.observe(&notification_rows(client, rows)?, now_ms, publish))
+    }
+}
+
+pub fn notification_rows(
+    client: &mut Client,
+    mut rows: Vec<SessionRow>,
+) -> Result<Vec<SessionRow>, Error> {
+    let threads = match client.crew_threads() {
+        Ok(result) => result.threads.unwrap_or_default(),
+        Err(error) if error.kind == ErrorKind::NeedsUpdate => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    let mut ids: HashSet<_> = rows.iter().map(|row| row.id.clone()).collect();
+    for thread in threads {
+        let turns = match client.crew_turns(&thread.id) {
+            Ok(turns) => turns,
+            Err(error) if error.kind == ErrorKind::NeedsUpdate => continue,
             Err(error) => return Err(error),
         };
-        let mut ids: HashSet<_> = rows.iter().map(|row| row.id.clone()).collect();
-        for thread in threads {
-            let turns = match client.crew_turns(&thread.id) {
-                Ok(turns) => turns,
-                Err(error) if error.kind == ErrorKind::NeedsUpdate => continue,
+        for id in turns.into_iter().filter_map(|turn| turn.session_id) {
+            if id.is_empty() || !ids.insert(id.clone()) {
+                continue;
+            }
+            match client.session_row(None, &id) {
+                Ok(Some(row)) => rows.push(row),
+                Ok(None) => {}
+                Err(error) if error.kind == ErrorKind::NeedsUpdate => {}
                 Err(error) => return Err(error),
-            };
-            for id in turns.into_iter().filter_map(|turn| turn.session_id) {
-                if id.is_empty() || !ids.insert(id.clone()) {
-                    continue;
-                }
-                match client.session_row(None, &id) {
-                    Ok(Some(row)) => rows.push(row),
-                    Ok(None) => {}
-                    Err(error) if error.kind == ErrorKind::NeedsUpdate => {}
-                    Err(error) => return Err(error),
-                }
             }
         }
-        Ok(self.observe(&rows, now_ms, publish))
     }
+    Ok(rows)
+}
 
+impl Notifications {
     // Feed the ordinary session snapshot together with Crew turn-chat rows.
     pub fn observe(
         &mut self,

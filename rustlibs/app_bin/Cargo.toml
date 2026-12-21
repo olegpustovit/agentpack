@@ -22,5 +22,5 @@ mem_sys = { path = "../../pxui/crates/open/mem_sys", optional = true }
 pxui = { path = "../../pxui/crates/public/pxui" }
 pxui_host = { path = "../../pxui/crates/host/pxui_host" }
 
-[target.'cfg(any(target_os = "macos", target_os = "ios"))'.build-dependencies]
+[build-dependencies]
 cc = "1.2.60"

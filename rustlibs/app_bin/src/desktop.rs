@@ -2,6 +2,9 @@ use crate::apple::{
     menu::{MenuAction, MenuBar},
     notify, service, sparkle,
 };
+use crate::live_view::LiveView;
+use crate::runtime::Runtime;
+use app_core::auth::Auth;
 use app_core::store::Store;
 use app_core::terminal::{GridSize, TermDamage, Terminal};
 use app_ui::terminal::PanelIntent;
@@ -19,14 +22,16 @@ pub(super) struct App {
     wire: Events,
     store: Store,
     app: AppUi,
-    theme: Theme,
+    _theme: Theme,
+    runtime: Option<Runtime>,
+    live_view: LiveView,
+    #[cfg(feature = "counting")]
+    pub(super) stream: Option<crate::perf::chat_stream::Stream>,
     redraw: bool,
 }
 
 pub(super) struct Frame {
     pub(super) presented: bool,
-    #[cfg(feature = "counting")]
-    pub(super) toggled: bool,
     #[cfg(feature = "counting")]
     pub(super) build_ns: u64,
     #[cfg(feature = "counting")]
@@ -57,7 +62,11 @@ impl App {
             wire: Events::default(),
             store,
             app,
-            theme,
+            _theme: theme,
+            runtime: None,
+            live_view: LiveView::default(),
+            #[cfg(feature = "counting")]
+            stream: None,
             redraw: true,
         })
     }
@@ -67,6 +76,7 @@ impl App {
         self.app.shell_mut().build.set_search_bytes(bytes);
     }
 
+    #[cfg(feature = "counting")]
     pub(super) fn frame_warm_build_list(
         &mut self,
         window: &mut Window,
@@ -112,14 +122,13 @@ impl App {
         Ok(Some(Frame {
             presented,
             #[cfg(feature = "counting")]
-            toggled: false,
-            #[cfg(feature = "counting")]
             build_ns,
             #[cfg(feature = "counting")]
             acquire_ns: self.graphics.acquire_wall().as_nanos(),
         }))
     }
 
+    #[cfg(feature = "counting")]
     pub(super) fn settle_redraw(&mut self) {
         self.redraw = false;
     }
@@ -191,16 +200,14 @@ impl App {
         if !open {
             return Ok(false);
         }
-        if !self.handle_host_events()? {
-            return Ok(false);
-        }
-        Ok(true)
+        self.handle_host_events(window)
     }
 
-    fn handle_host_events(&mut self) -> Result<bool, String> {
+    fn handle_host_events(&mut self, window: &mut Window) -> Result<bool, String> {
         let mut quit = false;
         let mut refresh_service = false;
         let mut pending_action: Option<MenuAction> = None;
+        let mut open_route = None;
         for event in &self.events {
             match event {
                 input::Event::MenuAction(id) => {
@@ -214,8 +221,7 @@ impl App {
                 }
                 input::Event::FocusGained => refresh_service = true,
                 input::Event::OpenUrl(url) => {
-                    // Route hook for S3.1 deep links; never logs query tokens.
-                    let _ = notify::parse_deep_link(url);
+                    open_route = deep_link(url).or(open_route);
                 }
                 _ => {}
             }
@@ -229,6 +235,21 @@ impl App {
         }
         if refresh_service {
             self.menu.set_service_status(service::status());
+        }
+        let show = open_route.is_some();
+        if let Some(route) = open_route {
+            self.app.shell_mut().navigate(route);
+            self.sync_session();
+            self.redraw = true;
+        }
+        if let Some(runtime) = &mut self.runtime {
+            self.redraw |= runtime.events(&self.events, &self.platform);
+            if show {
+                runtime.show();
+            }
+        }
+        if show {
+            window.show()?;
         }
         self.menu.sync(&mut self.platform)?;
         Ok(true)
@@ -244,7 +265,9 @@ impl App {
             }
             MenuAction::Quit => {}
             MenuAction::Reconnect => {
-                // Reconnect hook for S1 gateway client; refreshes LaunchAgent status now.
+                if let Some(runtime) = &mut self.runtime {
+                    runtime.reconnect();
+                }
                 self.menu.set_service_status(service::status());
             }
             MenuAction::StartGateway => {
@@ -273,12 +296,57 @@ impl App {
         }
     }
 
+    fn sync_session(&mut self) {
+        let Some(runtime) = &mut self.runtime else {
+            return;
+        };
+        let selected = match &self.app.shell_mut().route {
+            Route::Session { machine, id, .. }
+                if !self.store.sessions.iter().any(|row| {
+                    row.node_id == *machine && row.id == *id && row.transport.as_ref() != "acp"
+                }) =>
+            {
+                Some((machine.as_ref(), id.as_ref()))
+            }
+            _ => None,
+        };
+        if runtime.select(selected) {
+            self.live_view.clear();
+            self.redraw = true;
+        }
+    }
+
+    #[cfg(feature = "counting")]
+    pub(super) fn performance_session(&mut self) {
+        self.app.shell_mut().navigate(Route::Session {
+            machine: "fixture".into(),
+            id: "chat-stream".into(),
+            filters: Default::default(),
+        });
+    }
+
     pub(super) fn frame(
         &mut self,
         window: &mut Window,
         now: f64,
         force: bool,
     ) -> Result<Option<Frame>, String> {
+        if let Some(runtime) = &mut self.runtime {
+            let was_signed_in = self.store.auth == Auth::SignedIn;
+            self.redraw |= runtime.drain(
+                &mut self.store,
+                &mut self.graphics,
+                &self.platform,
+                self.app.shell_mut(),
+            );
+            if was_signed_in && self.store.auth == Auth::SignedOut {
+                self.live_view.clear();
+            }
+        }
+        #[cfg(feature = "counting")]
+        if let Some(stream) = &mut self.stream {
+            self.redraw |= stream.drain()?;
+        }
         let (width, height) = window.size();
         let events = self.wire.encode(&self.events);
         let input = FrameIn::new(width as f32, height as f32)
@@ -299,9 +367,25 @@ impl App {
         #[cfg(feature = "counting")]
         let build_started = thread_cpu_time_ns()?;
         let mut redraw = false;
+        let mut action = None;
         self.ui
             .frame(&input, &mut |ui| {
-                redraw = self.app.frame(ui, &self.store);
+                #[cfg(feature = "counting")]
+                if let Some(stream) = &self.stream {
+                    redraw = self.app.frame_with_session(ui, &self.store, &mut |ui| {
+                        stream.draw(ui, self.graphics.images());
+                    });
+                    return;
+                }
+                redraw = if let Some(runtime) = &self.runtime {
+                    self.app.frame_with_session(ui, &self.store, &mut |ui| {
+                        action =
+                            self.live_view
+                                .draw(ui, &self.store, runtime, self.graphics.images());
+                    })
+                } else {
+                    self.app.frame(ui, &self.store)
+                };
             })
             .map_err(|error| error.to_string())?;
         #[cfg(feature = "counting")]
@@ -316,10 +400,17 @@ impl App {
             .apply(window, &self.ui)
             .map_err(|error| error.to_string())?;
         self.redraw = redraw;
+        if let Some(runtime) = &mut self.runtime {
+            if let Some(action) = action {
+                self.live_view.apply(action, runtime);
+                self.redraw = true;
+            }
+            self.redraw |= runtime.show_failure(self.app.shell_mut());
+            runtime.request_images(&self.graphics, &self.ui);
+        }
+        self.sync_session();
         Ok(Some(Frame {
             presented,
-            #[cfg(feature = "counting")]
-            toggled: redraw,
             #[cfg(feature = "counting")]
             build_ns,
             #[cfg(feature = "counting")]
@@ -328,16 +419,61 @@ impl App {
     }
 }
 
+fn deep_link(url: &str) -> Option<Route> {
+    let path = url.strip_prefix("agentpack://")?.split(['?', '#']).next()?;
+    if path.trim_matches('/').is_empty() {
+        return None;
+    }
+    match app_ui::parse(url).ok()? {
+        Route::Session {
+            ref machine,
+            ref id,
+            ..
+        } if !app_core::conversation::valid_id(machine)
+            || !app_core::conversation::valid_id(id) =>
+        {
+            None
+        }
+        route => Some(route),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn notification_deep_link_selects_a_valid_session() {
+    assert!(
+        matches!(deep_link("agentpack://sessions/desk/one"), Some(Route::Session { machine, id, .. }) if &*machine == "desk" && &*id == "one")
+    );
+    assert_eq!(deep_link("agentpack://sessions/desk/.."), None);
+    assert_eq!(deep_link("agentpack:///"), None);
+    assert_eq!(deep_link("https://example.com/sessions/desk/one"), None);
+}
+
 #[cfg(feature = "counting")]
 fn thread_cpu_time_ns() -> Result<u64, String> {
     mem_sys::profile::thread_cpu_time_ns().map_err(|error| error.to_string())
 }
 
-pub(super) fn run(smoke: bool, store: Store, fixtures: bool) -> Result<(), String> {
+pub(super) fn run(
+    smoke: bool,
+    store: Store,
+    setup: Option<crate::startup::Setup>,
+    fixtures: bool,
+) -> Result<(), String> {
     let mut window = Window::open("Agentpack", 1200, 800)?;
     let mut app = App::open(&mut window, store)?;
     if fixtures {
         app.show_fixture_terminal(false)?;
+    }
+    if let Some(setup) = setup {
+        let runtime = Runtime::start(
+            &window,
+            setup.gateway,
+            crate::apple::keychain::STORAGE,
+            setup.data,
+        )
+        .map_err(|error| error.to_string())?;
+        app.runtime = Some(runtime);
     }
     while app.pump(&mut window)? {
         let now = window.time();

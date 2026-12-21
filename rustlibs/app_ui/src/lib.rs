@@ -29,6 +29,15 @@ impl AppUi {
         self.shell.frame(ui, store)
     }
 
+    pub fn frame_with_session(
+        &mut self,
+        ui: &mut Ui,
+        store: &Store,
+        session: &mut dyn FnMut(&mut Ui),
+    ) -> bool {
+        self.shell.frame_with_session(ui, store, Some(session))
+    }
+
     pub fn warm_build_list(&mut self, ui: &mut Ui, store: &Store) {
         self.shell.warm_build_list(ui, store);
     }

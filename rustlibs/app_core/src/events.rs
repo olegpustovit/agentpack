@@ -198,27 +198,65 @@ impl Backoff {
 }
 
 pub struct EventsWorker {
-    agent: ureq::Agent,
-    stop: mpsc::Sender<()>,
+    stop: EventStop,
     done: Option<JoinHandle<()>>,
 }
 
 #[derive(Clone)]
-pub struct Updates(Arc<(AtomicU8, mpsc::SyncSender<()>)>);
+pub struct EventStop {
+    agent: ureq::Agent,
+    stop: mpsc::SyncSender<()>,
+}
+
+impl EventStop {
+    pub fn close(&self) {
+        let _ = self.stop.try_send(());
+        self.agent.clone().shutdown();
+    }
+}
+
+#[derive(Clone)]
+pub struct Updates(Arc<Pending>);
+
+struct Pending {
+    flags: AtomicU8,
+    signal: Option<mpsc::SyncSender<()>>,
+    worker: Option<thread::Thread>,
+}
 
 impl Updates {
     pub fn channel() -> (Self, mpsc::Receiver<()>) {
         let (send, receive) = mpsc::sync_channel(1);
-        (Self(Arc::new((AtomicU8::new(0), send))), receive)
+        (
+            Self(Arc::new(Pending {
+                flags: AtomicU8::new(0),
+                signal: Some(send),
+                worker: None,
+            })),
+            receive,
+        )
+    }
+
+    pub fn for_worker() -> Self {
+        Self(Arc::new(Pending {
+            flags: AtomicU8::new(0),
+            signal: None,
+            worker: Some(thread::current()),
+        }))
     }
 
     pub fn take(&self) -> Queries {
-        Queries(self.0.0.swap(0, Ordering::AcqRel))
+        Queries(self.0.flags.swap(0, Ordering::AcqRel))
     }
 
     fn send(&self, queries: Queries) {
-        self.0.0.fetch_or(queries.0, Ordering::Release);
-        let _ = self.0.1.try_send(());
+        self.0.flags.fetch_or(queries.0, Ordering::Release);
+        if let Some(signal) = &self.0.signal {
+            let _ = signal.try_send(());
+        }
+        if let Some(worker) = &self.0.worker {
+            worker.unpark();
+        }
     }
 }
 
@@ -227,7 +265,7 @@ impl EventsWorker {
     pub fn start(client: &Client, updates: Updates) -> io::Result<Self> {
         let mut client = client.for_stream();
         let agent = client.agent.clone();
-        let (stop, requested) = mpsc::channel();
+        let (stop, requested) = mpsc::sync_channel(1);
         let done = thread::Builder::new()
             .name("gateway-events".into())
             .spawn(move || {
@@ -257,17 +295,19 @@ impl EventsWorker {
                 }
             })?;
         Ok(Self {
-            agent,
-            stop,
+            stop: EventStop { agent, stop },
             done: Some(done),
         })
+    }
+
+    pub fn stop_handle(&self) -> EventStop {
+        self.stop.clone()
     }
 }
 
 impl Drop for EventsWorker {
     fn drop(&mut self) {
-        let _ = self.stop.send(());
-        self.agent.clone().shutdown();
+        self.stop.close();
         if let Some(done) = self.done.take() {
             let _ = done.join();
         }
