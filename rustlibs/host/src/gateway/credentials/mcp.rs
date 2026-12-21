@@ -27,6 +27,7 @@ use zeroize::Zeroizing;
 pub(crate) const MCP_STATUS_CONNECTED: &str = "connected";
 pub(crate) const MCP_STATUS_EXPIRED: &str = "expired";
 pub(crate) const AGENT_SHARED_MODULE: &str = "agentpack:agents";
+const VAULT_LINK: &str = "agentpack://system/vault";
 const MCP_LOGIN_LIFETIME: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -1147,7 +1148,6 @@ pub(in crate::gateway) fn serve_mcp_credential_secret(
         headers: headers_map,
         env: env_map,
     } = delivery(g, &row, &mut codec)?;
-    let connect_url = format!("{}/system#vault", g.origin);
 
     let headers_json_val: Value = if let Some(c) = codec.as_mut() {
         let raw = c
@@ -1179,7 +1179,7 @@ pub(in crate::gateway) fn serve_mcp_credential_secret(
     if let Some(exp) = expires_at {
         obj.insert("expires_at".into(), json!(exp));
     }
-    obj.insert("connect_url".into(), json!(connect_url));
+    obj.insert("connect_url".into(), json!(VAULT_LINK));
     Ok(gateway::json_response(format!("{}\n", Value::Object(obj))))
 }
 
@@ -1406,7 +1406,10 @@ pub(in crate::gateway) fn serve_start_mcp_login(
     } else {
         input.label.trim().to_owned()
     };
-    let redirect_uri = format!("{}/mcp-oauth/callback", g.origin);
+    let redirect_uri = format!(
+        "{}/mcp-oauth/callback",
+        gateway::mcp::oauth::base_url(g, request)
+    );
     let (auth_url, token_url, issuer, revocation_url, reg_endpoint) =
         discover_mcp_oauth(&match_url).map_err(|e| {
             g.logs.hook.fail_msg(&e);
@@ -1571,11 +1574,11 @@ fn finish_mcp_oauth_login(
             .header("Content-Type", "application/x-www-form-urlencoded")
             .header("Accept", "application/json")
             .send(body.as_bytes())
-            .map_err(|e| format!("token exchange failed: {e}"))?;
+            .map_err(|_| "token exchange failed")?;
         if resp.status().as_u16() != 200 {
             return Err(format!("token exchange answered {}", resp.status().as_u16()));
         }
-        let raw = resp.body_mut().read_to_vec().map_err(|e| e.to_string())?;
+        let raw = resp.body_mut().read_to_vec().map_err(|_| "could not read token response")?;
         let parsed: Value = serde_json::from_slice(&raw).map_err(|_| "invalid token response")?;
         let access = parsed
             .get("access_token")
@@ -1697,6 +1700,8 @@ fn finish_mcp_oauth_login(
             }
         }
     }
+    drop(map);
+    cond.notify_all();
 }
 
 fn discover_mcp_oauth(
@@ -1837,46 +1842,71 @@ pub(in crate::gateway) fn serve_get_mcp_login(
     Ok(gateway::json_response(format!("{}\n", Value::Object(obj))))
 }
 
-pub(in crate::gateway) fn serve_mcp_oauth_callback(
-    g: &mut Gateway,
-    _request: &mut Request,
-    call: &Call,
-) -> Result<Reply, Failure> {
+pub(in crate::gateway) fn serve_mcp_oauth_callback(g: &mut Gateway, request: Request, call: &Call) {
     let state = call.arg("state").unwrap_or_default();
     let code = call.arg("code").unwrap_or_default();
     let oauth_err = call.arg("error").unwrap_or_default();
-    let mut matched = false;
-    {
-        let mut map = g.credentials.mcp.logins.lock().unwrap();
-        for entry in map.values_mut() {
-            if entry.state_nonce == state && !state.is_empty() {
-                if !oauth_err.is_empty() {
-                    entry.callback_error = Some(format!("OAuth provider returned {oauth_err}"));
-                } else if !code.is_empty() {
-                    entry.code = Some(code.to_owned());
-                } else {
-                    entry.callback_error = Some("missing authorization code".into());
-                }
-                matched = true;
-                break;
+    let logins = g.credentials.mcp.logins.clone();
+    let cond = g.credentials.mcp.login_cond.clone();
+    let id = {
+        let mut map = logins.lock().unwrap();
+        let Some(entry) = map
+            .values_mut()
+            .find(|entry| !state.is_empty() && entry.state_nonce == state)
+        else {
+            return call.finish(
+                request,
+                Ok(mcp_result(400, "Sign-in could not be completed.", None)),
+            );
+        };
+        if entry.status == "pending" && entry.code.is_none() && entry.callback_error.is_none() {
+            if !oauth_err.is_empty() {
+                entry.callback_error = Some("OAuth provider declined sign-in".into());
+            } else if code.is_empty() {
+                entry.callback_error = Some("missing authorization code".into());
+            } else {
+                entry.code = Some(code.to_owned());
             }
         }
-    }
-    if matched {
-        g.credentials.mcp.login_cond.notify_all();
-    }
-    let body = if matched && oauth_err.is_empty() {
-        "<!doctype html><html><body><p>Sign-in received. You may close this window.</p></body></html>\n"
-    } else {
-        "<!doctype html><html><body><p>Sign-in could not be completed.</p></body></html>\n"
+        entry.id.clone()
     };
-    let status = if matched { 200 } else { 400 };
-    let res = tiny_http::Response::from_data(body.as_bytes().to_vec()).with_status_code(status);
-    Ok(gateway::add(
-        res,
-        "Content-Type",
-        "text/html; charset=utf-8",
-    ))
+    cond.notify_all();
+    call.background(g, request, move |_, _| {
+        let (map, _) = cond
+            .wait_timeout_while(logins.lock().unwrap(), Duration::from_secs(30), |map| {
+                map.get(&id).is_some_and(|entry| entry.status == "pending")
+            })
+            .unwrap();
+        Ok(match map.get(&id) {
+            Some(entry) if entry.status == MCP_STATUS_CONNECTED => {
+                mcp_result(200, "", Some(&entry.label))
+            }
+            Some(entry) if entry.status == "pending" => mcp_result(
+                200,
+                "Sign-in is still in progress. You can close this tab.",
+                None,
+            ),
+            _ => mcp_result(200, "Sign-in could not be completed.", None),
+        })
+    });
+}
+
+fn mcp_result(status: u16, message: &str, server: Option<&str>) -> Reply {
+    use gateway::mcp::oauth::{html, html_page};
+    let body = if let Some(server) = server {
+        format!(
+            r#"<p>Signed in to {}. You can close this tab.</p><p><a href="{VAULT_LINK}">Open Agentpack</a></p>"#,
+            html(server)
+        )
+    } else {
+        format!("<p>{}</p>", html(message))
+    };
+    html_page(
+        status,
+        "MCP sign-in",
+        &body,
+        "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+    )
 }
 
 pub(in crate::gateway) fn serve_add_mcp_server(

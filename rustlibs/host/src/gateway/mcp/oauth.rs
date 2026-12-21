@@ -257,7 +257,7 @@ fn grant_tx<T>(
 }
 
 // The origin the request addressed: loopback, or the public origin while it is on.
-pub(super) fn base_url(g: &Gateway, request: &Request) -> String {
+pub(in crate::gateway) fn base_url(g: &Gateway, request: &Request) -> String {
     if request.secure {
         g.mesh.public.origin.clone()
     } else {
@@ -613,7 +613,7 @@ struct Consent<'a> {
 }
 
 // html/template's escaping of text and attribute values.
-fn html(text: &str) -> String {
+pub(in crate::gateway) fn html(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -681,7 +681,7 @@ fn render_consent(status: u16, page: Consent) -> Reply {
     <li>Start and stop sessions on connected machines.</li>
     <li>Install packages on connected machines and restart affected agents.</li>
   </ul>
-  <p>In <a href=\"/settings/general\">Settings › General</a>, choose <strong>Sign out everywhere</strong> to revoke access for all connected assistants and sign out all browsers for this account.</p>
+  <p>In <a href=\"agentpack://system/settings\">Settings › General</a>, choose <strong>Sign out everywhere</strong> to revoke access for all connected assistants and sign out all browsers for this account.</p>
   <form method=\"post\" action=\"{action}\">
     <input type=\"hidden\" name=\"consent\" value=\"{token}\">
     <button type=\"submit\" name=\"decision\" value=\"deny\">Cancel</button>

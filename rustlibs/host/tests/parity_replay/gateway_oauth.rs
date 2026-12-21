@@ -337,3 +337,64 @@ fn oauth_authorize_signs_in_without_ui_bundle() {
     let payload: Value = serde_json::from_slice(&reply.body).unwrap();
     assert!(payload["access_token"].is_string());
 }
+
+#[test]
+fn mcp_oauth_callback_returns_app_link_without_ui_bundle() {
+    let mut replay = Replay::new();
+    let Some((library, _)) = replay.pin("db") else {
+        return;
+    };
+    let mut db = super::super::db::init_db(&replay, &library);
+    seed_mesh_owner(&mut db);
+    drop(db);
+    let (provider, upstream) = mesh::FakeServer::tcp(|mut request| {
+        let origin = format!(
+            "http://{}",
+            request
+                .headers()
+                .iter()
+                .find(|h| h.field.equiv("Host"))
+                .unwrap()
+                .value
+                .as_str()
+        );
+        let body = match request.url() {
+            "/.well-known/oauth-protected-resource" => json!({"authorization_servers":[origin]}),
+            "/.well-known/oauth-authorization-server" => json!({
+                "authorization_endpoint": format!("{origin}/authorize"), "token_endpoint": format!("{origin}/token"),
+            }),
+            "/token" => {
+                let mut form = String::new();
+                request.as_reader().read_to_string(&mut form).unwrap();
+                assert!(form.contains("code=fixture-code"));
+                json!({"access_token":"fixture-access"})
+            }
+            _ => panic!("unexpected fixture route"),
+        };
+        request
+            .respond(Response::from_string(body.to_string()))
+            .unwrap();
+    });
+    let mut command = replay.command();
+    command
+        .arg("serve-browser")
+        .env("AGENTPACK_UI", replay.root().join("no-ui"));
+    let (_server, address) = serve(command);
+    let response = peer_http("POST", "/api/mcp/logins", json!({"Cookie":"agentpack_session=viewer","Origin":"$ORIGIN","Content-Type":"application/json"}), &json!({"url":format!("http://{upstream}/mcp"),"label":"Fixture <server>","client_id":"fixture"}).to_string()).request(address);
+    assert_eq!(response.status, 200);
+    let response: Value = serde_json::from_slice(&response.body).unwrap();
+    let upstream = url::Url::parse(response["authorize_url"].as_str().unwrap()).unwrap();
+    let state = upstream
+        .query_pairs()
+        .find(|(k, _)| k == "state")
+        .unwrap()
+        .1;
+    let callback = format!("/mcp-oauth/callback?state={state}&code=fixture-code");
+    let response = peer_http("GET", &callback, json!({}), "").request(address);
+    assert_eq!(response.status, 200);
+    assert!(response.header("Content-Type").starts_with("text/html"));
+    let html = String::from_utf8(response.body).unwrap();
+    assert!(html.contains("Signed in to Fixture &lt;server&gt;. You can close this tab."));
+    assert!(html.contains("href=\"agentpack://system/vault\""));
+    drop(provider);
+}

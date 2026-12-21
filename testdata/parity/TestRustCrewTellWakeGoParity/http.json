@@ -11,7 +11,7 @@
     "status": 200,
     "headers": [],
     "body": [
-      "{\"error\":false,\"text\":{\"agent\":\"Remote\",\"link\":\"/agents/t/remote-thread\",\"message\":\"The thread's gateway is unavailable. The message will be delivered when it reconnects.\",\"status\":\"queued\",\"thread_id\":\"remote-thread\"}}"
+      "{\"error\":false,\"text\":{\"agent\":\"Remote\",\"link\":\"agentpack://agents/t/remote-thread\",\"message\":\"The thread's gateway is unavailable. The message will be delivered when it reconnects.\",\"status\":\"queued\",\"thread_id\":\"remote-thread\"}}"
     ]
   },
   {

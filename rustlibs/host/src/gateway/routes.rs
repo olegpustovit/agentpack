@@ -204,7 +204,7 @@ static ROUTES: &[Route] = &[
     route!("GET /api/identity", Stream(lifecycle::identity), peer: Read),
     route!("POST /api/node/stop", Serve(lifecycle::stop_node), policy: Owner, timeout: Long),
     route!("POST /api/node/stop-agents", Stream(sessions::stop_agents)),
-    route!("GET /mcp-oauth/callback", Serve(credentials::mcp::serve_mcp_oauth_callback), policy: Public),
+    route!("GET /mcp-oauth/callback", Stream(credentials::mcp::serve_mcp_oauth_callback), policy: Public),
     route!("GET /api/agents", Serve(credentials::agent_login::serve_agents), peer: Read, timeout: Timeout::Probe),
     route!("GET /api/agents/shared", Serve(credentials::agent_login::serve_agents_shared), policy: Owner),
     route!("POST /api/agents/{harness}/login", Serve(credentials::agent_login::serve_agent_login_start), policy: Owner, peer: Write),

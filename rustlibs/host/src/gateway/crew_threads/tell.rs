@@ -214,7 +214,7 @@ impl TellJob {
         let post = post(&mut db, &self.op)
             .map_err(|e| e.1)?
             .ok_or("Crew post unavailable")?;
-        let mut out = json!({"agent":self.name,"thread_id":post.thread,"link":format!("/agents/t/{}",post.thread),"status":"posted"});
+        let mut out = json!({"agent":self.name,"thread_id":post.thread,"link":format!("agentpack://agents/t/{}",post.thread),"status":"posted"});
         match deliver(&mut db, &self.home, &self.turns, &self.op, &post) {
             Ok(seq) => out["seq"] = json!(seq),
             Err((502..=504, _)) => {

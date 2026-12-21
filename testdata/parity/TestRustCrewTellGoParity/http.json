@@ -44,7 +44,7 @@
     "status": 200,
     "headers": [],
     "body": [
-      "{\"error\":false,\"text\":{\"agent\":\"Σketch\",\"link\":\"/agents/t/tell\",\"seq\":1,\"status\":\"posted\",\"thread_id\":\"tell\"}}"
+      "{\"error\":false,\"text\":{\"agent\":\"Σketch\",\"link\":\"agentpack://agents/t/tell\",\"seq\":1,\"status\":\"posted\",\"thread_id\":\"tell\"}}"
     ]
   },
   {
@@ -59,7 +59,7 @@
     "status": 200,
     "headers": [],
     "body": [
-      "{\"error\":false,\"text\":{\"agent\":\"Σketch\",\"link\":\"/agents/t/tell\",\"seq\":1,\"status\":\"posted\",\"thread_id\":\"tell\"}}"
+      "{\"error\":false,\"text\":{\"agent\":\"Σketch\",\"link\":\"agentpack://agents/t/tell\",\"seq\":1,\"status\":\"posted\",\"thread_id\":\"tell\"}}"
     ]
   }
 ]
