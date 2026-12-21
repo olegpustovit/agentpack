@@ -1,0 +1,439 @@
+use crate::client::{Client, Error, ErrorKind, Options};
+use crate::conversation::valid_id;
+use serde::{Deserialize, Serialize};
+use std::fmt::Write as _;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use ureq::http::Method;
+
+pub type Id = [u8; 16];
+
+#[derive(Clone, Serialize, Deserialize)]
+pub enum Kind {
+    Start,
+    Message { session: Box<str> },
+    Close { session: Box<str> },
+}
+
+impl Kind {
+    fn request(&self) -> Result<(Method, String, Duration), ErrorKind> {
+        let seconds = Duration::from_secs;
+        Ok(match self {
+            Self::Start => (Method::POST, "/api/sessions".into(), seconds(120)),
+            Self::Message { session } if valid_id(session) => (
+                Method::POST,
+                format!("/api/sessions/{session}/conversation/message"),
+                seconds(120),
+            ),
+            Self::Close { session } if valid_id(session) => (
+                Method::PATCH,
+                format!("/api/sessions/{session}"),
+                seconds(60),
+            ),
+            _ => return Err(ErrorKind::InvalidResponse),
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Intent {
+    pub id: Id,
+    pub gateway: Box<str>,
+    pub account: Box<str>,
+    pub node: Option<Box<str>>,
+    pub kind: Kind,
+    pub body: Box<str>,
+    pub attempts: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Record {
+    Pending(Intent),
+    Recorded(Id),
+}
+
+pub struct Queue {
+    path: PathBuf,
+    pending: Vec<Intent>,
+    _lock: File,
+}
+
+impl Queue {
+    pub fn open(data: &Path) -> io::Result<Self> {
+        std::fs::create_dir_all(data)?;
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(data.join("intents.lock"))?;
+        lock.try_lock().map_err(io::Error::from)?;
+        let path = data.join("intents.jsonl");
+        let mut pending = Vec::new();
+        match File::open(&path) {
+            Ok(mut file) => {
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes)?;
+                // A crash before fsync can leave a partial final append. All prior lines are durable.
+                let end = bytes
+                    .iter()
+                    .rposition(|byte| *byte == b'\n')
+                    .map_or(0, |index| index + 1);
+                for line in bytes[..end]
+                    .split(|byte| *byte == b'\n')
+                    .filter(|line| !line.is_empty())
+                {
+                    match serde_json::from_slice(line)? {
+                        Record::Pending(intent) => {
+                            if let Some(old) = pending
+                                .iter_mut()
+                                .find(|old: &&mut Intent| old.id == intent.id)
+                            {
+                                *old = intent;
+                            } else {
+                                pending.push(intent);
+                            }
+                        }
+                        Record::Recorded(id) => pending.retain(|intent| intent.id != id),
+                    }
+                }
+                let mut compact = Vec::new();
+                for intent in &pending {
+                    serde_json::to_writer(&mut compact, &serde_json::json!({"pending":intent}))?;
+                    compact.push(b'\n');
+                }
+                crate::disk::replace(&path, &compact)?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        Ok(Self {
+            path,
+            pending,
+            _lock: lock,
+        })
+    }
+
+    pub fn pending(&self) -> &[Intent] {
+        &self.pending
+    }
+
+    pub fn enqueue(
+        &mut self,
+        gateway: &str,
+        account: &str,
+        node: Option<&str>,
+        kind: Kind,
+        body: &str,
+    ) -> io::Result<Id> {
+        let mut id = [0; 16];
+        #[allow(deprecated)]
+        rustls::crypto::ring::default_provider()
+            .secure_random
+            .fill(&mut id)
+            .map_err(|_| io::Error::other("Could not generate an intent ID"))?;
+        let intent = Intent {
+            id,
+            gateway: gateway.into(),
+            account: account.into(),
+            node: node.map(Box::from),
+            kind,
+            body: body.into(),
+            attempts: 0,
+        };
+        self.append(&serde_json::json!({"pending": &intent}))?;
+        self.pending.push(intent);
+        Ok(id)
+    }
+
+    fn append(&self, record: &serde_json::Value) -> io::Result<()> {
+        if !self.path.exists() {
+            // Publish the first entry as an atomic replacement so creation is durable too.
+            let mut line = serde_json::to_vec(record)?;
+            line.push(b'\n');
+            return crate::disk::replace(&self.path, &line);
+        }
+        let mut file = OpenOptions::new().append(true).open(&self.path)?;
+        let mut line = serde_json::to_vec(record)?;
+        line.push(b'\n');
+        file.write_all(&line)?;
+        file.sync_all()
+    }
+
+    pub fn dispatch(&mut self, client: &mut Client, account: &str, id: Id) -> Result<(), Error> {
+        let index = self
+            .pending
+            .iter()
+            .position(|intent| intent.id == id)
+            .ok_or(ErrorKind::InvalidResponse)?;
+        let intent = &mut self.pending[index];
+        if client.auth() != crate::auth::Auth::SignedIn
+            || intent.gateway.as_ref() != client.gateway.origin()
+            || intent.account.as_ref() != account
+        {
+            return Err(ErrorKind::SignedOut.into());
+        }
+        let (method, path, deadline) = intent.kind.request()?;
+        intent.attempts = intent.attempts.saturating_add(1);
+        let attempt = serde_json::json!({"pending": &intent});
+        self.append(&attempt).map_err(|_| ErrorKind::Storage)?;
+        let intent = &self.pending[index];
+        let key = id_hex(id);
+        client.request(
+            method,
+            &path,
+            Some(intent.body.as_bytes()),
+            Options {
+                node: intent.node.as_deref(),
+                timeout: Some(deadline),
+                idempotency_key: Some(&key),
+                ..Options::default()
+            },
+        )?;
+        self.append(&serde_json::to_value(Record::Recorded(id)).map_err(|_| ErrorKind::Storage)?)
+            .map_err(|_| ErrorKind::Storage)?;
+        self.pending.remove(index);
+        Ok(())
+    }
+
+    /// Replay actions owned by this account and gateway. A failed action remains available for Retry.
+    pub fn replay(
+        &mut self,
+        client: &mut Client,
+        account: &str,
+        report: &mut dyn FnMut(Id, Result<(), Error>),
+    ) {
+        let ids: Vec<_> = self
+            .pending
+            .iter()
+            .filter(|intent| {
+                intent.account.as_ref() == account
+                    && intent.gateway.as_ref() == client.gateway.origin()
+            })
+            .map(|intent| intent.id)
+            .collect();
+        for id in ids {
+            report(id, self.dispatch(client, account, id));
+        }
+    }
+}
+
+fn id_hex(id: Id) -> String {
+    let mut hex = String::with_capacity(32);
+    for byte in id {
+        write!(hex, "{byte:02x}").unwrap();
+    }
+    hex
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Draft {
+    pub text: String,
+    pub attachments: Vec<Attachment>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Attachment {
+    pub path: PathBuf,
+    pub name: Box<str>,
+}
+
+pub struct DraftWrite {
+    path: PathBuf,
+    next: Option<(Instant, Draft)>,
+}
+
+impl DraftWrite {
+    pub fn open(data: &Path, gateway_id: &str, session_id: &str) -> io::Result<Self> {
+        if !valid_id(gateway_id)
+            || !valid_id(session_id)
+            || gateway_id.len() + session_id.len() > 235
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let path = data
+            .join("drafts")
+            .join(format!("{gateway_id}-{session_id}.json"));
+        Ok(Self { path, next: None })
+    }
+
+    pub fn load(&self) -> io::Result<Draft> {
+        match std::fs::read(&self.path) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Draft::default()),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn edit(&mut self, draft: Draft, now: Instant) -> Instant {
+        let deadline = now + Duration::from_millis(300);
+        self.next = Some((deadline, draft));
+        deadline
+    }
+
+    pub fn write_due(&mut self, now: Instant) -> io::Result<bool> {
+        let Some((deadline, draft)) = self.next.as_ref() else {
+            return Ok(false);
+        };
+        if now < *deadline {
+            return Ok(false);
+        }
+        crate::disk::replace(&self.path, &serde_json::to_vec(draft)?)?;
+        self.next = None;
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        collections::HashSet,
+        io::{BufRead, BufReader},
+        net::TcpListener,
+    };
+
+    fn receiver(first_status: u16) -> (Client, std::thread::JoinHandle<Vec<String>>) {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Client::new(
+            crate::gateway::Gateway::new(
+                &format!("http://{}", server.local_addr().unwrap()),
+                "",
+                "fixture",
+            )
+            .unwrap(),
+            crate::auth::TokenStorage {
+                save: |_, _| Ok(()),
+                load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+            },
+        )
+        .unwrap();
+        let thread = std::thread::spawn(move || {
+            let mut keys = Vec::new();
+            let mut recorded = HashSet::new();
+            for status in [first_status, 200] {
+                let (mut wire, _) = server.accept().unwrap();
+                wire.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut key = String::new();
+                let mut length = 0;
+                let mut reader = BufReader::new(&mut wire);
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some((header, value)) = line.split_once(':') {
+                        if header.eq_ignore_ascii_case("Idempotency-Key") {
+                            key = value.trim().into();
+                        }
+                        if header.eq_ignore_ascii_case("Content-Length") {
+                            length = value.trim().parse().unwrap();
+                        }
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                assert!(!key.is_empty() && body == br#"{"text":"fixture"}"#);
+                if status != 500 {
+                    recorded.insert(key.clone());
+                }
+                keys.push(key);
+                // A zero status commits the operation and drops the socket before acknowledgement.
+                if status != 0 {
+                    write!(wire, "HTTP/1.1 {status} Fixture\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                }
+            }
+            assert_eq!(recorded.len(), 1);
+            keys
+        });
+        (client, thread)
+    }
+
+    fn queue_fixture(status: u16, expected: ErrorKind) {
+        let directory = std::env::temp_dir().join(format!("ap-intents-{}", std::process::id()));
+        let (mut client, server) = receiver(status);
+        let mut queue = Queue::open(&directory).unwrap();
+        let id = queue
+            .enqueue(
+                client.gateway.origin(),
+                "fixture-account",
+                None,
+                Kind::Message {
+                    session: "session-fixture".into(),
+                },
+                r#"{"text":"fixture"}"#,
+            )
+            .unwrap();
+        assert_eq!(
+            queue
+                .dispatch(&mut client, "fixture-account", id)
+                .unwrap_err()
+                .kind,
+            expected
+        );
+        assert!(queue.pending()[0].body.as_ref() == r#"{"text":"fixture"}"#);
+        if status == 0 {
+            drop(queue);
+            OpenOptions::new()
+                .append(true)
+                .open(directory.join("intents.jsonl"))
+                .unwrap()
+                .write_all(b"{partial")
+                .unwrap();
+            queue = Queue::open(&directory).unwrap();
+            assert_eq!(queue.pending()[0].id, id);
+            queue.replay(&mut client, "fixture-account", &mut |sent, result| {
+                assert_eq!(sent, id);
+                result.unwrap();
+            });
+        } else {
+            queue.dispatch(&mut client, "fixture-account", id).unwrap();
+        }
+        assert!(queue.pending().is_empty());
+        drop(queue);
+        assert!(Queue::open(&directory).unwrap().pending().is_empty());
+        assert_eq!(server.join().unwrap(), [id_hex(id), id_hex(id)]);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn intents_replay_after_restart_uses_original_key() {
+        queue_fixture(0, ErrorKind::Unreachable);
+    }
+
+    #[test]
+    fn intents_retry_preserves_original_text_and_key() {
+        queue_fixture(500, ErrorKind::Status(500));
+    }
+
+    #[test]
+    fn intents_draft_debounces_and_restores_attachments() {
+        let directory = std::env::temp_dir().join(format!("ap-draft-{}", std::process::id()));
+        let mut write = DraftWrite::open(&directory, "desk", "chat").unwrap();
+        let now = Instant::now();
+        let deadline = write.edit(
+            Draft {
+                text: "fixture".into(),
+                attachments: vec![Attachment {
+                    path: "cached.png".into(),
+                    name: "shot.png".into(),
+                }],
+            },
+            now,
+        );
+        assert!(!write.write_due(now).unwrap());
+        assert!(write.write_due(deadline).unwrap());
+        let restored = DraftWrite::open(&directory, "desk", "chat")
+            .unwrap()
+            .load()
+            .unwrap();
+        assert_eq!(restored.text, "fixture");
+        assert_eq!(restored.attachments[0].name.as_ref(), "shot.png");
+        assert!(DraftWrite::open(&directory, "../escape", "chat").is_err());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}

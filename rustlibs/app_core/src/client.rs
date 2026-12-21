@@ -28,6 +28,7 @@ pub(crate) struct Options<'a> {
     pub(crate) node: Option<&'a str>,
     pub(crate) timeout: Option<Duration>,
     pub(crate) stream: bool,
+    pub(crate) idempotency_key: Option<&'a str>,
 }
 
 pub(crate) struct Body<'a> {
@@ -189,6 +190,9 @@ impl Client {
             if let Some(token) = self.token.as_ref() {
                 builder = builder.header("Authorization", token.authorization());
             }
+        }
+        if let Some(key) = options.idempotency_key {
+            builder = builder.header("Idempotency-Key", key);
         }
         if options.stream {
             builder = builder.header("Accept", "text/event-stream");
