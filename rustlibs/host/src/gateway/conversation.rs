@@ -1304,7 +1304,7 @@ impl Message {
             .post(format!("http://{}/conversation/{path}", record.address))
             .header("Authorization", format!("Bearer {}", record.secret))
             .header("Idempotency-Key", &self.operation)
-            .header("X-Agentpack-From", from.to_string())
+            .header("X-Agentpack-From", ascii_json(&from))
             .header("Content-Type", "application/json")
             .send(data.to_string().as_bytes())
             .map_err(|_| FORWARD)?;
@@ -1462,4 +1462,31 @@ pub(super) fn message(g: &mut Gateway, req: &mut Request, call: &Call) -> Result
     }
     g.events.emit(events::Message::topic("agent-tasks"));
     accepted()
+}
+
+// Header values must be ASCII: a reply from an agent named "codex → review" was a 502.
+// JSON's \u escapes carry any character, and the worker parses them back.
+fn ascii_json(value: &serde_json::Value) -> String {
+    let mut out = String::new();
+    for ch in value.to_string().chars() {
+        if ch.is_ascii() {
+            out.push(ch);
+        } else {
+            for unit in ch.encode_utf16(&mut [0; 2]) {
+                out.push_str(&format!("\\u{unit:04x}"));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn from_header_is_ascii_and_round_trips() {
+        let from = serde_json::json!({"task": "t1", "name": "codex → review 🚀"});
+        let header = super::ascii_json(&from);
+        assert!(header.is_ascii(), "{header}");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&header).unwrap(), from);
+    }
 }
