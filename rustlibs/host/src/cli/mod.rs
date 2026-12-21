@@ -168,7 +168,6 @@ pub(crate) fn run(args: &[OsString]) -> ExitCode {
                     | "verify-upgrade"
                     | "serve-browser"
                     | "serve-agent-defaults"
-                    | "serve-ui"
                     | "state"
                     | "pm"
                     | "claude-acp"

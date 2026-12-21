@@ -792,7 +792,7 @@ pub(in crate::gateway) fn login(
                 200,
                 "Sign in to continue to authorization.",
             )),
-            None => assets(g, request, call),
+            None => web_unavailable(g, request, call),
         };
     }
     let form = post_form(request).ok_or((400, "invalid request"))?;

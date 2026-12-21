@@ -59,7 +59,7 @@ row; WP15 decides which of them ship.
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | commands | 209 | 206 | 0 | 0 | 3 |
-| routes | 237 | 236 | 0 | 0 | 1 |
+| routes | 237 | 235 | 0 | 0 | 2 |
 | side-routes | 46 | 46 | 0 | 0 | 0 |
 | tasks | 63 | 63 | 0 | 0 | 0 |
 | tools | 52 | 52 | 0 | 0 | 0 |
@@ -676,7 +676,7 @@ for the recorded older-peer 404. The Crew Tools recorder and replay need Python 
 pinned DB, PM, Secrets, Claude and executable Code Mode libraries. Record them with
 `scripts/record-host-parity.sh '^TestRustCrewToolsGoParity$'`, then run `recorded_crew_tools_`.
 
-The recorded suites cover static HTTP, gateway headers and account reset, worker signaling and
+The recorded suites cover gateway startup, gateway headers and account reset, worker signaling and
 state hooks, hook dispatch, Main and archive readiness, mesh commands, PM digests and pin
 precedence, staged inventory, state inspection and cutover status across SQLite transactions, WAL
 self-check, the version-58 state upgrade, Crew agent edits, answers, thread reads, memories, wake
@@ -954,7 +954,7 @@ archives and starts the ARM64 bundled host in a temporary home.
 <!-- inventory:routes -->
 | Go item | Rust | Rust ref | Proof | WP |
 | --- | --- | --- | --- | --- |
-| `/` | done | `rustlibs/host/src/ui.rs` | `integration/rust_host_test.go#TestRustStaticGoParity` | — |
+| `/` | done | `rustlibs/host/src/gateway/mod.rs#fn web_unavailable` | `rustlibs/host/tests/parity_replay/browser_startup.rs#fn recorded_browser_startup_without_ui` | — |
 | `/api/` | done | `rustlibs/host/src/gateway/routes.rs#/api/` | `integration/rust_host_gateway_test.go#TestRustGatewayHeadersGoParity` | — |
 | `/api/library/` | drop | — | — | WP12 |
 | `DELETE /api/agents/{harness}/login/{id}` | done | `rustlibs/host/src/gateway/credentials/agent_login.rs#serve_agent_login_cancel` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/tests/parity_replay/integration_credentials.rs`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
@@ -976,7 +976,7 @@ archives and starts the ARM64 bundled host in a temporary home.
 | `DELETE /api/omp/settings/{key}` | done | `rustlibs/host/src/gateway/routes.rs#DELETE /api/omp/settings/{key}`; `rustlibs/host/src/gateway/projects/omp.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | — |
 | `DELETE /api/packages` | done | `rustlibs/host/src/gateway/projects/package_edit.rs#fn remove` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | — |
 | `DELETE /api/projects/checkouts` | done | `rustlibs/host/src/gateway/projects/remove.rs#fn remove_checkouts` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | — |
-| `DELETE /api/push/subscription` | done | `rustlibs/host/src/gateway/push.rs#fn subscribe` | `integration/rust_host_usage_push_test.go#TestRustPushGoParity`; `rustlibs/host/tests/parity_replay/integration_push.rs#fn recorded_integration_push` | — |
+| `DELETE /api/push/subscription` | done | `rustlibs/host/src/gateway/push.rs#fn subscribe` | `integration/rust_host_usage_push_test.go#TestRustPushGoParity`; `rustlibs/host/tests/parity_replay/integration_push.rs#fn apns_subscription_and_key_use_existing_tables` | — |
 | `DELETE /api/recent` | done | `rustlibs/host/src/gateway/sessions/recent.rs#fn forget` | `integration/rust_host_sessions_test.go#TestRustSessionLifecycleGoParity` | — |
 | `DELETE /api/sessions/{id}/conversation/goal` | done | `rustlibs/host/src/gateway/routes.rs#DELETE /api/sessions/{id}/conversation/goal` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | — |
 | `DELETE /api/sessions/{id}/conversation/queue/{queueId}` | done | `rustlibs/host/src/gateway/worker_conversation.rs#Action::Dequeue` | `integration/rust_host_worker_cancel_test.go#TestRustWorkerCancellationGoParity` | — |
@@ -1046,7 +1046,7 @@ archives and starts the ARM64 bundled host in a temporary home.
 | `GET /api/projects/artifacts` | done | `rustlibs/host/src/gateway/projects/artifacts/mod.rs#fn list` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | — |
 | `GET /api/projects/files` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/projects/files`; `rustlibs/host/src/gateway/projects/files.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | — |
 | `GET /api/projects/mcp-command` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/projects/mcp-command`; `rustlibs/host/src/gateway/projects/packages.rs#mcp_command` | `integration/rust_host_project_contents_test.go#TestRustProjectContentsGoParity`; `integration/rust_host_projects_test.go#TestRustProjectsGoParity`; `rustlibs/host/tests/parity_replay/integration_project_cutover.rs#fn recorded_integration_project_contents_linked_worktree` | — |
-| `GET /api/push/key` | done | `rustlibs/host/src/gateway/push.rs#fn key` | `integration/rust_host_usage_push_test.go#TestRustPushGoParity`; `rustlibs/host/tests/parity_replay/integration_push.rs#fn recorded_integration_push` | — |
+| `GET /api/push/key` | drop | — | `rustlibs/host/tests/parity_replay/integration_push.rs#fn apns_subscription_and_key_use_existing_tables` | WP14 |
 | `GET /api/recent` | done | `rustlibs/host/src/gateway/sessions/recent.rs#fn read` | `integration/rust_host_sessions_test.go#TestRustSessionLifecycleGoParity` | — |
 | `GET /api/sessions` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/sessions` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity`; `integration/rust_host_shell_start_test.go#TestRustShellStartGoParity` | — |
 | `GET /api/sessions/{id}` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/sessions/{id}` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity` | — |
@@ -1144,8 +1144,8 @@ archives and starts the ARM64 bundled host in a temporary home.
 | `POST /api/projects/artifacts/extract` | done | `rustlibs/host/src/gateway/projects/artifacts/moves.rs#fn extract` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | WP12 |
 | `POST /api/projects/artifacts/put-back` | done | `rustlibs/host/src/gateway/projects/artifacts/moves.rs#fn put_back` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | WP12 |
 | `POST /api/projects/pack` | done | `rustlibs/host/src/gateway/projects/pack/moves.rs#fn serve` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity`; `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
-| `POST /api/push/subscription` | done | `rustlibs/host/src/gateway/push.rs#fn subscribe` | `integration/rust_host_usage_push_test.go#TestRustPushGoParity`; `rustlibs/host/tests/parity_replay/integration_push.rs#fn recorded_integration_push` | — |
-| `POST /api/push/test` | done | `rustlibs/host/src/gateway/push.rs#fn test` | `integration/rust_host_usage_push_test.go#TestRustPushGoParity`; `rustlibs/host/tests/parity_replay/integration_push.rs#fn recorded_integration_push` | — |
+| `POST /api/push/subscription` | done | `rustlibs/host/src/gateway/push.rs#fn subscribe` | `integration/rust_host_usage_push_test.go#TestRustPushGoParity`; `rustlibs/host/tests/parity_replay/integration_push.rs#fn apns_subscription_and_key_use_existing_tables` | — |
+| `POST /api/push/test` | done | `rustlibs/host/src/gateway/push.rs#fn test` | `integration/rust_host_usage_push_test.go#TestRustPushGoParity`; `rustlibs/host/tests/parity_replay/integration_push.rs#fn apns_subscription_and_key_use_existing_tables` | — |
 | `POST /api/sessions` | done | `rustlibs/host/src/gateway/sessions/start.rs#fn start` | `integration/rust_host_start_test.go#TestRustSessionStartGoParity`; `integration/rust_host_shell_start_test.go#TestRustShellStartGoParity`; `integration/rust_host_terminal_start_unix_test.go#TestRustTerminalStartGoParity`; `integration/rust_host_worktree_start_test.go#TestRustWorktreeStartGoParity`; `integration/rust_host_github_start_test.go#TestRustGitHubStartGoParity` | — |
 | `POST /api/sessions/{id}/conversation/blobs` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/blobs` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | — |
 | `POST /api/sessions/{id}/conversation/cancel` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/cancel` | `integration/rust_host_worker_cancel_test.go#TestRustWorkerCancellationGoParity` | — |
@@ -1292,7 +1292,7 @@ archives and starts the ARM64 bundled host in a temporary home.
 | `gateway.peer_listener` | done | `rustlibs/host/src/gateway/mesh/mod.rs#fn admit` | `internal/gateway/rust_mesh_test.go#TestRustMeshGoParity`; `rustlibs/host/tests/parity_replay/gateway_mesh_cases.rs#fn recorded_gateway_mesh` | — |
 | `gateway.project_origins` | done | `rustlibs/host/src/gateway/projects/rows.rs` | `integration/rust_host_project_contents_test.go#TestRustProjectContentsGoParity`; `integration/rust_host_projects_test.go#TestRustProjectsGoParity`; `rustlibs/host/tests/parity_replay/integration_project_cutover.rs#fn recorded_integration_project_contents_and_cached_origin` | — |
 | `gateway.project_packs` | done | `rustlibs/host/src/gateway/replication/mod.rs#fn reconcile_projects` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity`; `internal/gateway/rust_library_parity_test.go#TestRustLibrarySavedPackageGoParity` | — |
-| `gateway.push` | done | `rustlibs/host/src/gateway/push.rs#fn spawn` | `integration/rust_host_usage_push_test.go#TestRustPushGoParity`; `rustlibs/host/tests/parity_replay/integration_push.rs#fn recorded_integration_push`; `rustlibs/host/src/gateway/push.rs#push_watch_matches_go_transition_and_main_fixtures` | — |
+| `gateway.push` | done | `rustlibs/host/src/gateway/push.rs#fn spawn` | `integration/rust_host_usage_push_test.go#TestRustPushGoParity`; `rustlibs/host/tests/parity_replay/integration_push.rs#fn apns_subscription_and_key_use_existing_tables`; `rustlibs/host/src/gateway/push.rs#push_watch_matches_go_transition_and_main_fixtures` | — |
 | `gateway.reaper` | done | `rustlibs/host/src/gateway/sessions/reaper.rs#fn reap` | `integration/rust_host_reaper_test.go#TestRustReaperGoParity`; `integration/rust_host_reaper_test.go#TestRustAutoResumeGoParity` | — |
 | `gateway.reload_sessions` | done | `rustlibs/host/src/gateway/credentials/agent_sync.rs#reload_sessions_for_credential` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/tests/parity_replay/integration_credentials.rs`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `gateway.reload_signed_out_chats` | done | `rustlibs/host/src/gateway/credentials/agent_sync.rs#reload_signed_out_chats` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/tests/parity_replay/integration_credentials.rs`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |

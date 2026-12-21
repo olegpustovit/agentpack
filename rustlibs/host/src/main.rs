@@ -8,7 +8,7 @@ const VERSION: &str = match option_env!("AGENTPACK_VERSION") {
 
 #[cfg(any(unix, windows))]
 const USAGE: &str = "usage: ap [--help|--version] | gateway <start|stop|serve|status|restart|sharing|join|claim|push|user|passwd|whoami|reset-owner|install|uninstall> | state <init|inspect> | lib upgrade <library> <version> | pm <digest|verify|frozen-sync|stage-inventory|stage-materialization|stage-launch-state|publish-claude> | verify-installed [root]
-diagnostics: ap <dylib-directory> | verify-upgrade <home> | serve-ui [loopback-address] | serve-browser [loopback-address] | state-selfcheck | state-cutover-status | claude-acp <claude-executable> <staged-plugins> [--code-mode] [--replace-subagents]";
+diagnostics: ap <dylib-directory> | verify-upgrade <home> | serve-browser [loopback-address] | state-selfcheck | state-cutover-status | claude-acp <claude-executable> <staged-plugins> [--code-mode] [--replace-subagents]";
 
 #[cfg(any(unix, windows))]
 fn main() -> ExitCode {
@@ -131,8 +131,6 @@ fn legacy(args: &[std::ffi::OsString]) -> ExitCode {
         }
         [command] if command == "serve-browser" || command == "serve-agent-defaults" => gateway::serve(None),
         [command, address] if command == "serve-browser" || command == "serve-agent-defaults" => address.to_str().ok_or_else(|| "invalid listen address".to_owned()).and_then(|address| gateway::serve(Some(address))),
-        [command] if command == "serve-ui" => ui::serve(None),
-        [command, address] if command == "serve-ui" => address.to_str().ok_or_else(|| "invalid listen address".to_owned()).and_then(|address| ui::serve(Some(address))),
         [command, operation, directory] if command == "pm" && operation == "digest" => pm::run(Path::new(directory), None),
         [command, operation, directory, expected] if command == "pm" && operation == "verify" => pm::run(Path::new(directory), Some(expected)),
         [command, operation, flag, project] if command == "pm" && operation == "frozen-sync" && flag == "--check-generation" => return pm::frozen::run(Path::new(project), pm::frozen::Output::CheckGeneration),
@@ -216,9 +214,6 @@ fn install_roots() -> std::io::Result<Vec<std::path::PathBuf>> {
         .map(ToOwned::to_owned)
         .collect())
 }
-
-#[cfg(any(unix, windows))]
-mod ui;
 
 #[cfg(any(unix, windows))]
 mod pm;

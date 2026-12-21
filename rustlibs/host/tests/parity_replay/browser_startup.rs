@@ -10,10 +10,8 @@ const NAME: &str = "TestRustBrowserStartupGoParity";
 
 #[derive(Deserialize)]
 struct Startup {
-    page: String,
     claim: String,
     http: Vec<HttpObservation>,
-    config_build: String,
     schema_sha256: String,
     schema_version: u32,
 }
@@ -33,7 +31,7 @@ fn state(replay: &Replay, action: &str) -> Vec<u8> {
 }
 
 #[test]
-fn recorded_browser_startup_ui() {
+fn recorded_browser_startup_without_ui() {
     let mut replay = Replay::new();
     let Some((library, _)) = replay.pin("db") else {
         return;
@@ -45,15 +43,9 @@ fn recorded_browser_startup_ui() {
         "UPDATE local_node SET node_id='parity-node' WHERE id=1",
     );
     drop(db);
-    let ui = replay.root().join("ui");
-    fs::create_dir(&ui).unwrap();
-    fs::write(ui.join("index.html"), fixture.page).unwrap();
     let mut command = replay.command();
-    command.arg("serve-browser").env("AGENTPACK_UI", &ui);
+    command.arg("serve-browser");
     let (gateway, address) = serve(command);
-    for step in &fixture.http {
-        step.check_static(address);
-    }
     let claim = HttpObservation {
         method: "POST".into(),
         path: "/api/claim".into(),
@@ -71,11 +63,27 @@ fn recorded_browser_startup_ui() {
         }
         .request(address)
     };
+    for path in ["/", "/sessions", "/assets/index.js", "/login"] {
+        let reply = get(path);
+        assert_eq!(reply.status, 404, "{path}");
+        assert_eq!(
+            reply.header("Content-Type"),
+            "text/plain; charset=utf-8",
+            "{path}"
+        );
+        assert_eq!(
+            reply.body, b"This gateway has no web interface. Use the Agentpack app.\n",
+            "{path}"
+        );
+    }
     let config = get("/api/config");
     assert_eq!(config.status, 200);
     assert_eq!(
-        serde_json::from_slice::<Value>(&config.body).unwrap()["ui_build_id"],
-        fixture.config_build
+        serde_json::from_slice::<Value>(&config.body).unwrap(),
+        serde_json::json!({
+            "ui_build_id": "", "conversation_events": true, "partial_gateway_events": true,
+            "conversation_config_log": true, "debug_chat_timings": true,
+        })
     );
     assert_eq!(get("/api/unknown").status, 401);
     for path in [
@@ -183,7 +191,10 @@ fn recorded_browser_startup_newer_schema() {
         fixture.schema_version + 1,
         fixture.schema_version
     );
-    assert!(!output.status.success() && stderr.contains(&expected), "{stderr}");
+    assert!(
+        !output.status.success() && stderr.contains(&expected),
+        "{stderr}"
+    );
     assert_eq!(Sha256::digest(fs::read(path).unwrap()), before);
     replay.check_budget(NAME);
 }

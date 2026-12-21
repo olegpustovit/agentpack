@@ -261,32 +261,6 @@ fn header_value<'a>(headers: &[httparse::Header<'a>], name: &str) -> &'a str {
 }
 
 #[test]
-fn recorded_static() {
-    let name = "TestRustStaticGoParity";
-    let replay = Replay::new();
-    let build = replay.root().join("ui");
-    fs::create_dir_all(build.join("assets")).unwrap();
-    for (name, body) in [
-        ("index.html", "<html>app</html>"),
-        ("assets/asset.js", "console.log(1)"),
-        ("assets/asset.js.gz", "gzip fixture"),
-        ("assets/empty.js", ""),
-    ] {
-        fs::write(build.join(name), body).unwrap();
-    }
-    let mut command = replay.command();
-    command
-        .env("AGENTPACK_UI", build)
-        .args(["serve-ui", "127.0.0.1:0"]);
-    let (server, address) = serve(command);
-    for observation in recording::<HttpObservation>(name, "http.json") {
-        observation.check_static(address);
-    }
-    drop(server);
-    replay.check_budget(name);
-}
-
-#[test]
 fn recorded_gateway_headers() {
     let name = "TestRustGatewayHeadersGoParity";
     let mut replay = Replay::new();

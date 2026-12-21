@@ -41,10 +41,7 @@ use crate::state::{
     accounts, bound_rows, current_schema, db_string, execute, integer, take, take_integer,
     text_param, DB_EXEC, DB_PREPARE,
 };
-use crate::{
-    libraries::{self, Handle},
-    ui,
-};
+use crate::libraries::{self, Handle};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Read};
@@ -134,7 +131,6 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         event.fail(message);
         runtime.record(event);
     }
-    let build = ui::Build::installed()?;
     let _omp_overlay = projects::Overlay::start(&home, &logs.hook.logs)?;
     let server = Arc::new(
         Server::http_with_streams(address, routes::stream_socket)
@@ -159,7 +155,6 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         project_omp: Default::default(),
         host: &host,
         origin: &origin,
-        build,
         lifecycle: lifecycle.as_ref(),
         archive: conversation::ArchiveSource {
             home: &home,
@@ -281,7 +276,6 @@ struct Gateway<'a> {
     project_omp: projects::Settings,
     host: &'a str,
     origin: &'a str,
-    build: ui::Build,
     lifecycle: Option<&'a lifecycle::Lifecycle>,
     archive: conversation::ArchiveSource<'a>,
     login_limits: browser_auth::LoginLimits,
@@ -311,7 +305,7 @@ fn not_found(_: &mut Gateway, _: &mut Request, _: &Call) -> Result<Reply, Failur
     Ok(json_response("{\"error\":\"not found\"}\n".into()).with_status_code(404))
 }
 
-fn assets(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
+fn web_unavailable(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
     let path = request.url().split('?').next().unwrap_or_default();
     if path.starts_with("/.well-known/oauth-") {
         return mcp::oauth::fallback(g, request, call);
@@ -319,7 +313,27 @@ fn assets(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, 
     if matches!(path, "/api" | "/mcp") || ["/mcp/", "/oauth/"].iter().any(|p| path.starts_with(p)) {
         return Err((404, "not found"));
     }
-    Ok(ui::respond(request, &g.build, g.host))
+    if !matches!(request.method(), Method::Get | Method::Head) {
+        return Ok(add(error(405, "method not allowed"), "Allow", "GET, HEAD"));
+    }
+    Ok(error(404, "This gateway has no web interface. Use the Agentpack app."))
+}
+
+fn config(g: &mut Gateway, request: &mut Request, _: &Call) -> Result<Reply, Failure> {
+    let mut config = serde_json::json!({
+        "ui_build_id": "",
+        "conversation_events": true,
+        "partial_gateway_events": true,
+        "conversation_config_log": true,
+    });
+    let header = |name| request.headers().iter().find(|field| field.field.equiv(name));
+    if header("Host").is_some_and(|field| field.value.as_str().eq_ignore_ascii_case(g.host))
+        && ["Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"]
+            .iter().all(|name| header(*name).is_none_or(|field| field.value.as_str().is_empty()))
+    {
+        config["debug_chat_timings"] = true.into();
+    }
+    Ok(json_response(format!("{config}\n")))
 }
 
 fn status(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {

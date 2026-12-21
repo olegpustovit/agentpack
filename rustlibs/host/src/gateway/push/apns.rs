@@ -1,8 +1,11 @@
 use super::*;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
+use ring::{rand::SystemRandom, signature};
 use rustls::pki_types::{pem::PemObject, PrivatePkcs8KeyDer};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use zeroize::{Zeroize, Zeroizing};
 
+const SIGNING: &signature::EcdsaSigningAlgorithm = &signature::ECDSA_P256_SHA256_FIXED_SIGNING;
 const CACHE_SECONDS: i64 = 40 * 60;
 const KEY_LIMIT: u64 = 8192;
 static JWT: Mutex<Option<CachedJwt>> = Mutex::new(None);

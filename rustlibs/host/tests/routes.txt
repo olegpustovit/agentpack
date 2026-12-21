@@ -99,7 +99,6 @@ GET /api/projects/artifacts
 GET /api/projects/artifacts/put-back
 GET /api/projects/files
 GET /api/projects/mcp-command
-GET /api/push/key
 GET /api/recent
 GET /api/sessions
 GET /api/sessions/{id}

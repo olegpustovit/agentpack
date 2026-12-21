@@ -89,7 +89,7 @@ use Timeout::Long;
 
 #[rustfmt::skip]
 static ROUTES: &[Route] = &[
-    route!("/", Serve(assets), policy: Public),
+    route!("/", Serve(web_unavailable), policy: Public),
     route!("GET /healthz", Serve(health), policy: Public),
     route!("/mcp", Stream(mcp::serve), policy: Public),
     route!("GET /.well-known/oauth-authorization-server", Serve(mcp::oauth::metadata), policy: Public),
@@ -105,7 +105,7 @@ static ROUTES: &[Route] = &[
     route!("POST /oauth/revoke", Serve(mcp::oauth::revoke), policy: Public),
     route!("/oauth/", Serve(mcp::oauth::fallback), policy: Public),
     route!("/api/", Serve(not_found)),
-    route!("GET /api/config", Serve(assets), policy: Public, no_etag: true),
+    route!("GET /api/config", Serve(config), policy: Public, no_etag: true),
     route!("POST /api/exec", Stream(mcp::code::remote::serve), policy: Owner, peer: Write, timeout: Long),
     route!("POST /api/sessions/{id}/move", Stream(replication::moves::start), peer: Write, session: true, timeout: Long),
     route!("POST /api/mesh/moves", Serve(replication::moves::receive), peer: Write, timeout: Long),
@@ -183,7 +183,6 @@ static ROUTES: &[Route] = &[
     route!("GET /api/version/latest", Stream(update::version)),
     route!("GET /api/node/update", Serve(update::status), peer: Read),
     route!("POST /api/node/update", Stream(update::start), policy: Owner, peer: Write),
-    route!("GET /api/push/key", Serve(push::key)),
     route!("POST /api/push/subscription", Serve(push::subscribe)),
     route!("PATCH /api/push/subscription", Serve(push::preferences)),
     route!("DELETE /api/push/subscription", Serve(push::subscribe)),

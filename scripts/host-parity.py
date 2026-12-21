@@ -24,6 +24,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DOC = ROOT / "docs/research/rust-host-parity.md"
 FROZEN = ROOT / "testdata/parity/inventory.json"
+# S10 removes the two transports while preserving their frozen Go recordings.
+RETIRED_REPLAYS = {'TestRustStaticGoParity', 'TestRustPushGoParity'}
 STATUSES = ("done", "partial", "missing", "drop")
 HEADER = "| Go item | Rust | Rust ref | Proof | WP |\n| --- | --- | --- | --- | --- |\n"
 SIDE_LISTENERS = {  # listener name -> files whose literal patterns it serves
@@ -171,8 +173,9 @@ def go_parity_tests(root):
 def replay_coverage(root):
     frozen = root / 'testdata/parity/inventory.json'
     go_tests = set(json.loads(frozen.read_text())['tests']) if frozen.exists() else go_parity_tests(root)
+    go_tests -= RETIRED_REPLAYS
     fixtures = {p.name for p in (root / "testdata/parity").iterdir()
-                if p.is_dir() and any(p.rglob("*.json"))}
+                if p.is_dir() and any(p.rglob("*.json"))} - RETIRED_REPLAYS
     rust_tests = set()
     host = root / "rustlibs/host"
     for glob in ("tests/parity_replay.rs", "tests/parity_replay/**/*.rs", "src/**/tests/*.rs"):

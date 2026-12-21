@@ -228,8 +228,7 @@ fn oauth_authorize_signs_in_without_ui_bundle() {
     drop(db);
     let mut command = replay.command();
     command
-        .arg("serve-browser")
-        .env("AGENTPACK_UI", replay.root().join("no-ui"));
+        .arg("serve-browser");
     let (_server, address) = serve(command);
     let form = |pairs: &[(&str, &str)]| {
         url::form_urlencoded::Serializer::new(String::new())
@@ -377,8 +376,7 @@ fn mcp_oauth_callback_returns_app_link_without_ui_bundle() {
     });
     let mut command = replay.command();
     command
-        .arg("serve-browser")
-        .env("AGENTPACK_UI", replay.root().join("no-ui"));
+        .arg("serve-browser");
     let (_server, address) = serve(command);
     let response = peer_http("POST", "/api/mcp/logins", json!({"Cookie":"agentpack_session=viewer","Origin":"$ORIGIN","Content-Type":"application/json"}), &json!({"url":format!("http://{upstream}/mcp"),"label":"Fixture <server>","client_id":"fixture"}).to_string()).request(address);
     assert_eq!(response.status, 200);

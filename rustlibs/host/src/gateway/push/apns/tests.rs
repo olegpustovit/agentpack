@@ -1,4 +1,5 @@
 use super::*;
+use ring::signature::KeyPair;
 use std::io::Write;
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc;
@@ -19,10 +20,6 @@ fn fixture_key() -> (String, Vec<u8>) {
 fn fixture_subscription(private: String) -> Subscription {
     Subscription {
         endpoint: format!("apns:development:{}", "ab".repeat(32)),
-        keys: Keys {
-            p256dh: String::new(),
-            auth: String::new(),
-        },
         node: "local".into(),
         public: PUBLIC.into(),
         private: Zeroizing::new(private),
@@ -197,9 +194,6 @@ fn apns_http2_unregistered_removes_subscription() {
     )
     .unwrap();
     execute(&mut db, DB_EXEC, &[b"INSERT INTO push_subscriptions(endpoint,email,created_node,created_at) VALUES (?,'owner@example.com',?,1)", &text_param(&sub.endpoint), &text_param(&local)]).unwrap();
-    let vapid = public_key(&mut db).unwrap();
-    assert!(!vapid.starts_with("apns:"));
-    assert_eq!(public_key(&mut db).unwrap(), vapid);
     let mut watch = Watch::default();
     let stop = AtomicBool::new(false);
     watch
