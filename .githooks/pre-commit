@@ -1,6 +1,10 @@
 #!/bin/sh
 # Fix trailing whitespace and blank lines at the end of fully staged files (scripts/fix-whitespace.py),
 # then validate the staged patch. Run make fmt-check for a workspace format audit.
+if git diff --cached | grep -Eq '^\+(<<<<<<<|>>>>>>>|=======)$'; then
+	echo 'Staged diff contains git conflict markers' >&2
+	exit 1
+fi
 git diff --cached --check >/dev/null 2>&1 && exit 0
 python3 -B "$(git rev-parse --show-toplevel)/scripts/fix-whitespace.py"
 exec git diff --cached --check
