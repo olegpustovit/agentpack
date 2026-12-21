@@ -1,8 +1,10 @@
 CARGO ?= cargo
 AGENTPACK_INSTALL_DIR ?= $(HOME)/.local/bin
 RUST_RELEASE_OUTPUT ?= dist/local
+# The release scripts need Python 3.10+; /usr/bin/python3 on macOS is 3.9 and often first on PATH.
+PYTHON ?= $(firstword $(foreach v,3.14 3.13 3.12 3.11 3.10,$(shell command -v python$(v) 2>/dev/null)) python3)
 # Heavy targets take one of AP_BUILD_SLOTS machine-wide build slots (scripts/build-slot.py).
-SLOT := python3 -B scripts/build-slot.py
+SLOT := $(PYTHON) -B scripts/build-slot.py
 VERSION := $(shell sh scripts/build-version.sh)
 ifeq ($(OS),Windows_NT)
 EXE := .exe
@@ -33,11 +35,11 @@ build:
 	cp rustlibs/target/debug/ap-host$(EXE) bin/ap$(EXE)
 
 release:
-	target=$$(python3 -B -c 'import runpy; print(runpy.run_path("scripts/qualify-rust-host.py")["native_target"]())') && \
+	target=$$($(PYTHON) -B -c 'import runpy; print(runpy.run_path("scripts/qualify-rust-host.py")["native_target"]())') && \
 	    $(MAKE) rust-release RUST_RELEASE_ARGS="--target $$target --ui \"$(RUST_RELEASE_UI)\" --libraries \"$(RUST_RELEASE_LIBRARIES)\" --output \"$(RUST_RELEASE_OUTPUT)\""
 
 rust-release:
-	python3 scripts/rust-release.py build --version "$(VERSION)" $(RUST_RELEASE_ARGS)
+	$(PYTHON) scripts/rust-release.py build --version "$(VERSION)" $(RUST_RELEASE_ARGS)
 
 install: release
 	AGENTPACK_INSTALL_ARCHIVES="$(abspath $(RUST_RELEASE_OUTPUT))" \
@@ -47,10 +49,10 @@ uninstall:
 	rm -f "$(AGENTPACK_INSTALL_DIR)/ap$(EXE)"
 
 release-check: ui-smoke
-	python3 -B scripts/test_rust_release.py
+	$(PYTHON) -B scripts/test_rust_release.py
 
 ui-smoke: release
-	python3 -B scripts/qualify-rust-host.py --candidate "$(RUST_RELEASE_OUTPUT)" --version "$(VERSION)"
+	$(PYTHON) -B scripts/qualify-rust-host.py --candidate "$(RUST_RELEASE_OUTPUT)" --version "$(VERSION)"
 
 fmt:
 	cd rustlibs && $(CARGO) fmt --all
@@ -72,16 +74,16 @@ check-release-targets:
 	bash scripts/check-release-targets.sh
 
 ci: check-release-targets lint host-smoke
-	python3 -B scripts/test_rust_release.py
-	python3 -B scripts/test_host_parity.py
-	python3 -B scripts/host-parity.py
-	python3 -B rustlibs/secrets/gitleaks/generate.py --check
+	$(PYTHON) -B scripts/test_rust_release.py
+	$(PYTHON) -B scripts/test_host_parity.py
+	$(PYTHON) -B scripts/host-parity.py
+	$(PYTHON) -B rustlibs/secrets/gitleaks/generate.py --check
 
 ci-full:
 	$(SLOT) $(MAKE) --no-print-directory ci-full-run
 
 ci-full-run: ci test
-	python3 -B scripts/host-parity.py --cutover
+	$(PYTHON) -B scripts/host-parity.py --cutover
 	sh scripts/gate.sh stamp
 
 # A clean tree that already passed ci-full (here or in the pre-push hook) is not gated again.
