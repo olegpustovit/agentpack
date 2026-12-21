@@ -24,6 +24,7 @@ pub(super) enum Scenario {
     SessionList,
     History,
     NewSession,
+    GithubSession,
     ColdStart,
     Memory,
     Terminal,
@@ -69,8 +70,8 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         .then(terminal::Burst::start)
         .transpose()?;
 
-    if scenario == Scenario::NewSession {
-        app.perf_show_new_session();
+    if matches!(scenario, Scenario::NewSession | Scenario::GithubSession) {
+        app.perf_show_new_session(scenario == Scenario::GithubSession);
     }
     if scenario == Scenario::History {
         app.perf_show_history();
@@ -214,6 +215,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::SessionList => ("session-list", MEASURED_FRAMES),
         Scenario::History => ("build-history", MEASURED_FRAMES),
         Scenario::NewSession => ("new-session", MEASURED_FRAMES),
+        Scenario::GithubSession => ("github-session", MEASURED_FRAMES),
         Scenario::Memory => ("memory", 0),
         Scenario::Terminal => ("terminal", MEASURED_FRAMES),
         Scenario::ColdStart | Scenario::ChatStream => unreachable!(),

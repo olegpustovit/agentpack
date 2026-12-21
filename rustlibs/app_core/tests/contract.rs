@@ -380,3 +380,20 @@ fn native_launch_contract_browses_and_replays_the_same_chat_claim() {
     assert_eq!(request.id, ret.id);
     assert_eq!(client.sessions().unwrap().iter().filter(|row| row.id == ret.id).count(), 1);
 }
+
+#[test]
+fn native_github_checkout_contract_previews_the_new_folder_without_contacting_github() {
+    use app_core::readers::github::Repository;
+    let Some((_process, gateway)) = serve() else {
+        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
+        return;
+    };
+    let mut client = Client::new(gateway, STORAGE).unwrap();
+    client.claim(EMAIL, PASSWORD, PASSWORD, None).unwrap();
+    client.sign_in(EMAIL, PASSWORD).unwrap();
+    let preview = client.github_checkout("local", &Repository {
+        owner: "fixture".into(), name: "fixture-native-preview".into(), ..Repository::default()
+    }).unwrap();
+    assert!(!preview.reuse);
+    assert!(preview.path.ends_with("/fixture-native-preview"));
+}

@@ -83,9 +83,9 @@ impl App {
     }
 
     #[cfg(feature = "counting")]
-    pub(super) fn perf_show_new_session(&mut self) {
+    pub(super) fn perf_show_new_session(&mut self, github: bool) {
         let shell = self.app.shell_mut();
-        shell.new_sheet = app_ui::shell::new_session::fixture();
+        shell.new_sheet = if github { app_ui::shell::new_session::github_fixture() } else { app_ui::shell::new_session::fixture() };
         shell.navigate(app_ui::parse("/sessions?new").unwrap());
     }
 

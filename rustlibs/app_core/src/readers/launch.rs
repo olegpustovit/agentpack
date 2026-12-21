@@ -40,6 +40,14 @@ pub struct Start {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub git_identity: Option<Box<str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub github: Option<super::github::Repository>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    pub worktree: Box<str>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    pub worktree_name: Box<str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub carry: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub config: Option<serde_json::Map<String, Value>>,
 }
 

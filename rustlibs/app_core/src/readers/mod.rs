@@ -3,6 +3,7 @@ use serde::de::DeserializeOwned;
 
 pub mod agents;
 pub mod crew;
+pub mod github;
 pub mod launch;
 pub mod limits;
 pub mod machines;

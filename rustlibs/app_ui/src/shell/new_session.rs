@@ -1,8 +1,10 @@
+pub mod github;
+
 use app_core::client::{Error, ErrorKind};
 use app_core::readers::{
     agents::AgentAccount,
     launch::{FolderPage, Start},
-    sessions::Project,
+    sessions::{Checkout, Project},
     system_panes::GitIdentity,
 };
 use app_core::store::Store;
@@ -19,12 +21,14 @@ pub enum Read {
     Recent,
     Browse(Box<str>),
     Found,
+    Github(github::Request),
 }
 
 pub enum Data {
     Recent(Vec<Project>, Vec<AgentAccount>, Vec<GitIdentity>),
     Browse(FolderPage),
     Found(Vec<Project>),
+    Github(github::Data),
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -33,6 +37,7 @@ enum Source {
     Recent,
     Browse,
     Found,
+    Github,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -41,6 +46,7 @@ enum Control {
     Agent,
     Mode,
     Identity,
+    Checkout,
 }
 
 #[derive(Default)]
@@ -64,6 +70,9 @@ pub struct NewSheet {
     agents: Vec<AgentAccount>,
     identities: Vec<GitIdentity>,
     modes: Vec<Box<str>>,
+    github: github::Picker,
+    checkout: Box<str>,
+    carry: bool,
     read: Option<Read>,
     failed_read: Option<(Read, Error)>,
     generation: u64,
@@ -176,6 +185,13 @@ impl NewSheet {
                 self.identities = identities;
                 if let Some(project) = self.recent.iter().find(|project| project.available) {
                     self.pick_project(project.directory.clone());
+                } else {
+                    self.harness = self
+                        .agents
+                        .iter()
+                        .find(|agent| agent.installed)
+                        .map_or_else(|| "claude".into(), |agent| agent.harness.clone());
+                    self.mode = "default".into();
                 }
             }
             Ok(Data::Browse(page)) => {
@@ -186,6 +202,11 @@ impl NewSheet {
             Ok(Data::Found(rows)) => {
                 self.found = rows;
                 self.found_loaded = true;
+            }
+            Ok(Data::Github(data)) => {
+                if let Some(request) = self.github.apply(data) {
+                    self.queue(Read::Github(request));
+                }
             }
             Err(error) => self.failed_read = Some((read, error)),
         }
@@ -210,6 +231,9 @@ impl NewSheet {
         self.directory = "".into();
         self.harness = "".into();
         self.identity = None;
+        self.github = github::Picker::default();
+        self.checkout = "".into();
+        self.carry = true;
         self.mode = "".into();
         self.path.clear();
         self.path.push('~');
@@ -223,6 +247,8 @@ impl NewSheet {
         }
         self.identity = None;
         self.directory = directory;
+        self.checkout = "".into();
+        self.carry = true;
         let project = self
             .recent
             .iter()
@@ -280,12 +306,47 @@ impl NewSheet {
         }
     }
 
+    fn directory(&self) -> &str {
+        if self.source == Source::Github {
+            self.github
+                .start()
+                .map_or("", |(_, checkout)| checkout.path.as_ref())
+        } else {
+            &self.directory
+        }
+    }
+
+    fn checkouts(&self) -> &[Checkout] {
+        self.recent
+            .iter()
+            .chain(&self.found)
+            .chain(self.folder.iter().filter_map(|page| page.row.as_ref()))
+            .find(|row| row.directory.as_ref() == self.directory())
+            .and_then(|row| row.checkouts.as_deref())
+            .unwrap_or_default()
+    }
+
+    fn start_label(&self) -> &'static str {
+        if self.terminal {
+            "Open terminal"
+        } else if self.source == Source::Github
+            && self
+                .github
+                .start()
+                .is_some_and(|(_, checkout)| !checkout.reuse)
+        {
+            "Clone and start chat"
+        } else {
+            "Start chat"
+        }
+    }
+
     fn start_enabled(&self, store: &Store) -> bool {
         self.progress
             .as_ref()
             .is_none_or(|progress| progress.error.is_some())
             && !self.node.is_empty()
-            && !self.directory.is_empty()
+            && !self.directory().is_empty()
             && store
                 .gateways
                 .iter()
@@ -305,10 +366,33 @@ impl NewSheet {
         if !std::mem::take(&mut self.start) {
             return None;
         }
+        let github = if self.source == Source::Github {
+            Some(self.github.start()?.0.clone())
+        } else {
+            None
+        };
+        let worktree = if github.is_none() {
+            self.checkout.clone()
+        } else {
+            "".into()
+        };
         Some((
             self.node.clone(),
             Start {
-                directory: self.directory.clone(),
+                directory: self.directory().into(),
+                git_identity: self.identity.clone(),
+                github,
+                carry: worktree.as_ref() == "new"
+                    && self.carry
+                    && self.checkouts().iter().any(|row| {
+                        row.directory == self.directory && row.dirty.is_some_and(|dirty| dirty > 0)
+                    }),
+                worktree_name: if worktree.as_ref() == "new" && !self.terminal {
+                    self.prompt.trim().into()
+                } else {
+                    "".into()
+                },
+                worktree,
                 harness: self.harness.clone(),
                 mode: self.mode.clone(),
                 transport: if self.terminal { "terminal" } else { "acp" },
@@ -317,7 +401,6 @@ impl NewSheet {
                 } else {
                     self.prompt.trim().into()
                 },
-                git_identity: self.identity.clone(),
                 ..Start::default()
             },
         ))
@@ -375,7 +458,12 @@ impl NewSheet {
                     if matches!(error.kind, ErrorKind::NeedsUpdate) {
                         ui.label("Needs update", Label::CAPTION);
                     } else {
-                        ui.label("Couldn't load folders", Label::CAPTION);
+                        let message = if matches!(retry, Read::Github(_)) {
+                            "Couldn't load GitHub"
+                        } else {
+                            "Couldn't load folders"
+                        };
+                        ui.label(message, Label::CAPTION);
                         if let Some(trace) = &error.trace {
                             ui.label(trace, Label::CAPTION);
                         }
@@ -388,7 +476,7 @@ impl NewSheet {
                         }
                     }
                 }
-                if !self.directory.is_empty() {
+                if self.source != Source::Github && !self.directory.is_empty() {
                     ui.label(&self.directory, Label::CAPTION);
                 }
                 let choices = [Segment::new("Chat"), Segment::new("Terminal")];
@@ -423,11 +511,7 @@ impl NewSheet {
                 if ui
                     .button(
                         "start-session",
-                        if self.terminal {
-                            "Open terminal"
-                        } else {
-                            "Start chat"
-                        },
+                        self.start_label(),
                         &Button::DEFAULT.disabled(!self.start_enabled(store)),
                     )
                     .clicked
@@ -461,11 +545,17 @@ impl NewSheet {
     }
 
     fn draw_source(&mut self, ui: &mut Ui) -> bool {
-        let sources = [Source::Recent, Source::Browse, Source::Found];
+        let sources = [
+            Source::Recent,
+            Source::Browse,
+            Source::Found,
+            Source::Github,
+        ];
         let tabs = [
             Segment::new("Recent"),
             Segment::new("Browse"),
             Segment::new("Discover"),
+            Segment::new("GitHub"),
         ];
         let pick = ui.segmented(
             "folder-source",
@@ -481,19 +571,37 @@ impl NewSheet {
         {
             self.source = *source;
             self.control = None;
+            self.identity = None;
             match self.source {
                 Source::Browse if self.folder.is_none() => {
                     self.queue(Read::Browse(self.path.as_str().into()))
                 }
                 Source::Found if !self.found_loaded => self.queue(Read::Found),
+                Source::Github if !self.github.loaded => {
+                    self.queue(Read::Github(github::Request::Accounts))
+                }
                 _ => {}
             }
             dirty = true;
         }
         if self.reading {
-            ui.label("Loading folders", Label::CAPTION);
+            ui.label(
+                if self.source == Source::Github {
+                    "Loading repositories"
+                } else {
+                    "Loading folders"
+                },
+                Label::CAPTION,
+            );
         }
         match self.source {
+            Source::Github => {
+                if let Some(request) = self.github.draw(ui) {
+                    self.queue(Read::Github(request));
+                    dirty = true;
+                }
+                dirty |= self.github.take_changed();
+            }
             Source::Browse => dirty |= self.draw_folder(ui),
             Source::Recent | Source::Found => {
                 let rows = if self.source == Source::Recent {
@@ -574,6 +682,25 @@ impl NewSheet {
     fn draw_controls(&mut self, ui: &mut Ui) -> bool {
         let mut dirty = false;
         ui.row(Node::row().gap(8.0).wrap(), |ui| {
+            if self.source != Source::Github && !self.checkouts().is_empty() {
+                let branch = self
+                    .checkouts()
+                    .iter()
+                    .find(|row| row.directory == self.checkout)
+                    .and_then(|row| row.branch.as_deref())
+                    .filter(|branch| !branch.is_empty());
+                let title = if self.checkout.as_ref() == "new" {
+                    "New worktree"
+                } else {
+                    branch.unwrap_or("Checkout")
+                };
+                if ui
+                    .button("start-checkout", title, &Button::DEFAULT.name("Checkout"))
+                    .clicked
+                {
+                    dirty |= self.toggle_control(Control::Checkout);
+                }
+            }
             if let Some(agent) = self
                 .agents
                 .iter()
@@ -621,7 +748,63 @@ impl NewSheet {
                 }
             }
         });
+        if self.source != Source::Github
+            && self.checkout.as_ref() == "new"
+            && self.checkouts().iter().any(|row| {
+                row.directory == self.directory && row.dirty.is_some_and(|dirty| dirty > 0)
+            })
+        {
+            if ui
+                .toggle(
+                    "carry-worktree",
+                    "Carry uncommitted changes",
+                    self.carry,
+                    &pxui::Toggle::DEFAULT,
+                )
+                .changed
+            {
+                self.carry = !self.carry;
+                dirty = true;
+            }
+        }
         match self.control {
+            Some(Control::Checkout) => {
+                let rows = self.checkouts();
+                let main = rows.iter().any(|row| {
+                    row.directory == self.directory
+                        && row.kind.as_ref() != "worktree"
+                        && row.branch.as_ref().is_some_and(|branch| !branch.is_empty())
+                });
+                let selected = choose(ui, "checkouts", "Checkout", &|_| false, |out| {
+                    out.push(PickRow::new("Use selected folder").detail(&self.directory));
+                    for row in rows {
+                        out.push(
+                            PickRow::new(
+                                row.branch
+                                    .as_deref()
+                                    .filter(|branch| !branch.is_empty())
+                                    .unwrap_or(&row.directory),
+                            )
+                            .detail(&row.directory),
+                        );
+                    }
+                    if main {
+                        out.push(PickRow::new("New worktree"));
+                    }
+                });
+                if let Some(index) = selected {
+                    self.checkout = match index {
+                        0 => "".into(),
+                        index if index == rows.len() + 1 => "new".into(),
+                        index => rows[index - 1].directory.clone(),
+                    };
+                    if self.checkout == self.directory {
+                        self.checkout = "".into();
+                    }
+                    self.control = None;
+                    dirty = true;
+                }
+            }
             Some(Control::Agent) => {
                 let off = |index: usize| !self.agents[index].installed;
                 if let Some(index) = choose(ui, "agents", "Choose agent", &off, |out| {
@@ -785,4 +968,32 @@ fn new_session_folder_navigation_keeps_the_owning_machine_and_ignores_stale_read
     );
     assert_eq!(join_folder("/", "work").as_ref(), "/work");
     assert_eq!(join_folder("C:\\work", "test").as_ref(), "C:\\work\\test");
+}
+
+#[cfg(any(test, feature = "fixtures"))]
+pub fn github_fixture() -> NewSheet {
+    let mut sheet = fixture();
+    sheet.source = Source::Github;
+    sheet.github = github::fixture();
+    sheet
+}
+
+#[cfg(test)]
+#[test]
+fn new_session_github_preserves_the_branch_and_checkout_preview() {
+    use pxui::{doc, testing, ui::Role};
+    let mut sheet = github_fixture();
+    let store = Store::default();
+    let frame = doc::frames(3, &mut |ui| {
+        sheet.draw(ui, &store);
+    });
+    assert!(testing::find(&frame, Role::Button, "Clone and start chat").is_some());
+    assert!(testing::find(&frame, Role::Button, "Branch").is_some());
+    sheet.start = true;
+    let (machine, start) = sheet.take_start().unwrap();
+    assert_eq!(machine.as_ref(), "local");
+    assert_eq!(start.directory.as_ref(), "/work/fixture-project");
+    let repo = start.github.unwrap();
+    assert_eq!(repo.branch.as_ref(), "feature/native");
+    assert_eq!(repo.account.as_ref(), "fixture-identity");
 }

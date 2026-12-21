@@ -41,6 +41,7 @@ fn run() -> Result<(), String> {
                         "--performance-session-list" => perf::Scenario::SessionList,
                         "--performance-build-history" => perf::Scenario::History,
                         "--performance-new-session" => perf::Scenario::NewSession,
+                        "--performance-github-session" => perf::Scenario::GithubSession,
                         "--performance-memory" => perf::Scenario::Memory,
                         "--performance-terminal" => perf::Scenario::Terminal,
                         "--performance-cold-start" => perf::Scenario::ColdStart,

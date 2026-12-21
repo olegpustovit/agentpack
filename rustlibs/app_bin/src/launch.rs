@@ -21,6 +21,25 @@ pub(super) fn read(client: &mut Client, node: &str, request: &Read) -> Result<Da
         }
         Read::Browse(path) => client.browse_folders(node, path).map(Data::Browse),
         Read::Found => client.found_folders(node).map(Data::Found),
+        Read::Github(request) => {
+            use app_ui::shell::new_session::github::{Data as GithubData, Request};
+            let data = match request {
+                Request::Accounts => GithubData::Accounts(client.github_accounts()?),
+                Request::Repositories {
+                    account,
+                    query,
+                    cursor,
+                } => GithubData::Repositories(
+                    client.github_repos(account, query, cursor)?,
+                    !cursor.is_empty(),
+                ),
+                Request::Checkout(repo) => GithubData::Checkout(
+                    client.github_branches(repo)?,
+                    client.github_checkout(node, repo)?,
+                ),
+            };
+            Ok(Data::Github(data))
+        }
     }
 }
 
