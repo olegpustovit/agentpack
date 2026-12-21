@@ -360,6 +360,14 @@ impl Runtime {
 
     pub fn system_actions(&mut self, shell: &mut Shell, platform: &Platform) {
         use settings::Action;
+        if matches!(shell.route, Route::Project { .. }) {
+            if let Some((target, change)) = shell.project.take_env() {
+                if !self.net.command(Command::System(SystemRequest::ProjectEnv(target.clone(), change))) {
+                    shell.project.failed(&target);
+                    self.show_error(ErrorKind::Unreachable.into(), "Couldn't save project variable");
+                }
+            }
+        }
         if let Some(action) = shell.system.settings.take_action() {
             match action {
                 Action::OpenLogin(url) => {
@@ -489,6 +497,18 @@ impl Runtime {
         platform: &Platform,
     ) {
         match update {
+            SystemData::Project(_, Err(error), _) if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
+            SystemData::Project(target, result, saved)
+                if matches!(&shell.route, Route::Project { machine, folder, .. } if target.matches(machine, folder)) => {
+                match result {
+                    Ok(details) => shell.project.replace(&target, details, saved),
+                    Err(error) => {
+                        shell.project.failed(&target);
+                        self.show_error(error, if saved { "Couldn't save project variable" } else { "Couldn't load project" });
+                    }
+                }
+            }
+            SystemData::Project(..) => {},
             SystemData::Usage(report) => shell.system.set_usage(report),
             SystemData::Machines(rows) => shell.system.machines.replace(rows),
             SystemData::Settings(agents, network) => {
@@ -972,6 +992,7 @@ impl Runtime {
         self.crew_items = None;
         self.login_due = None;
         shell.crew.unavailable();
+        shell.project.connect();
         shell.system = app_ui::system::System::default();
         store.apply_refresh(Update::SignedOut);
     }

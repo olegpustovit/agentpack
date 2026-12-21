@@ -71,7 +71,7 @@ fn parse_segments(path: &[&str], query: &str, anchor: Option<&str>) -> Result<Ro
         ["sessions"] => Ok(Route::Sessions { filters: session_q }),
         ["sessions", "project", machine, folder] => Ok(Route::Project {
             machine: Box::from(*machine),
-            folder: Box::from(*folder),
+            folder: decode(folder).into_boxed_str(),
             install: flag_query(query, "install"),
             find: take_query(query, "find"),
         }),
@@ -127,7 +127,20 @@ fn flag_query(query: &str, key: &str) -> bool {
 }
 
 fn decode(value: &str) -> String {
-    value.replace("%20", " ").replace("%2F", "/")
+    let mut decoded = Vec::with_capacity(value.len());
+    let mut bytes = value.as_bytes();
+    while let Some((&first, rest)) = bytes.split_first() {
+        if let [b'%', a, b, tail @ ..] = bytes {
+            if let (Some(a), Some(b)) = (char::from(*a).to_digit(16), char::from(*b).to_digit(16)) {
+                decoded.push(((a << 4) | b) as u8);
+                bytes = tail;
+                continue;
+            }
+        }
+        decoded.push(first);
+        bytes = rest;
+    }
+    String::from_utf8(decoded).unwrap_or_else(|_| value.to_owned())
 }
 
 #[cfg(test)]

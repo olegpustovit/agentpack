@@ -126,6 +126,15 @@ impl App {
     }
 
     #[cfg(feature = "counting")]
+    pub(super) fn perf_show_project(&mut self) {
+        let shell = self.app.shell_mut();
+        shell.navigate(Route::Project {
+            machine: "fixture-desk".into(), folder: "/fixture/agentpack".into(), install: false, find: None,
+        });
+        shell.project.perf_environment();
+    }
+
+    #[cfg(feature = "counting")]
     pub(super) fn perf_show_usage(&mut self) {
         let shell = self.app.shell_mut();
         shell.system.set_usage(app_ui::system::usage_fixture());
@@ -740,6 +749,7 @@ pub(super) fn run(
     if fixtures {
         app.show_fixture_terminal(false)?;
     }
+    if !fixtures { app.app.shell_mut().project.connect(); }
     let mut setup = setup;
     // Let an occluded launch start its workers even if it cannot present.
     let mut startup_deadline = Some(window.time() + 0.25);

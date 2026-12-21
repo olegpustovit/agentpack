@@ -2,7 +2,7 @@ mod alerts;
 mod build_list;
 mod history;
 pub mod new_session;
-mod project;
+pub mod project;
 pub mod session_tools;
 pub mod visibility;
 
@@ -228,7 +228,14 @@ impl Shell {
                         return true;
                     }
                 }
-                let full = store.session(machine, id).is_some_and(|session| session.transport.as_ref() != "acp");
+                let session = store.session(machine, id);
+                let full = session.is_some_and(|row| row.transport.as_ref() != "acp");
+                if let Some(row) = session.filter(|row| !row.directory.is_empty()) {
+                    if ui.button("session-project", "Project", &pxui::Button::DEFAULT).clicked {
+                        self.navigate(Route::Project { machine: row.node_id.clone(), folder: row.directory.clone(), install: false, find: None });
+                        return true;
+                    }
+                }
                 let mut dirty = false;
                 if !full { dirty |= self.session_tools.draw(ui); }
                 match (full, chat.as_mut()) {

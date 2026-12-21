@@ -56,6 +56,7 @@ fn run() -> Result<(), String> {
                         "--performance-terminal" => perf::Scenario::Terminal,
                         "--performance-cold-start" => perf::Scenario::ColdStart,
                         "--performance-chat-stream" => perf::Scenario::ChatStream,
+                        "--performance-project-environment" => perf::Scenario::Project,
                         "--performance-usage" => perf::Scenario::Usage,
                         "--performance-machines" => perf::Scenario::Machines,
                         "--performance-machine" => perf::Scenario::Machine,

@@ -1,0 +1,252 @@
+use super::{decode, sessions::Project, system_panes::Connection};
+use crate::client::{Client, Error, ErrorKind, Options, Timeout};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::fmt::Write;
+use std::time::Duration;
+use ureq::http::Method;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Target {
+    pub machine: Box<str>,
+    pub directory: Box<str>,
+}
+
+impl Target {
+    pub fn matches(&self, machine: &str, directory: &str) -> bool {
+        self.machine.as_ref() == machine && self.directory.as_ref() == directory
+    }
+
+    fn path(&self, route: &str) -> String {
+        let separator = if route.contains('?') { '&' } else { '?' };
+        format!("{route}{separator}directory={}", encode(&self.directory))
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Apps {
+    pub source: Box<str>,
+    pub env: Vec<Variable>,
+}
+
+impl Apps {
+    pub fn read_only(&self) -> bool {
+        self.source.as_ref() == "snapshot"
+    }
+}
+
+#[derive(Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Variable {
+    pub name: Box<str>,
+    pub value: Option<Box<str>>,
+    pub secret: bool,
+    pub optional: bool,
+    pub bound: bool,
+}
+
+#[derive(Clone)]
+pub enum EnvChange {
+    Set {
+        name: Box<str>,
+        value: Box<str>,
+    },
+    Declare(Box<str>),
+    Remove(Box<str>),
+    Bind {
+        name: Box<str>,
+        credential: Box<str>,
+    },
+}
+
+pub fn valid_env_name(name: &str) -> bool {
+    name.len() <= 128
+        && name
+            .as_bytes()
+            .first()
+            .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn encode(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            write!(encoded, "%{byte:02X}").unwrap();
+        }
+    }
+    encoded
+}
+
+impl Client {
+    pub fn project(&mut self, target: &Target) -> Result<Option<Project>, Error> {
+        let rows: Option<Vec<Project>> = decode(self.read(
+            &target.path("/api/projects"),
+            Some(&target.machine),
+            Timeout::Minute,
+        )?)?;
+        Ok(rows
+            .unwrap_or_default()
+            .into_iter()
+            .find(|row| row.directory == target.directory))
+    }
+
+    pub fn project_apps(&mut self, target: &Target) -> Result<Apps, Error> {
+        let mut apps: Apps = decode(self.read(
+            &target.path("/api/projects/apps"),
+            Some(&target.machine),
+            Timeout::Default,
+        )?)?;
+        for entry in &mut apps.env {
+            if entry.secret {
+                entry.value = None;
+            }
+        }
+        Ok(apps)
+    }
+
+    pub fn project_vault(&mut self) -> Result<Vec<Connection>, Error> {
+        Ok(self
+            .connections()?
+            .credentials
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|row| row.kind.as_ref() == "env")
+            .collect())
+    }
+
+    pub fn change_project_env(&mut self, target: &Target, change: &EnvChange) -> Result<(), Error> {
+        let (name, suffix, mut body) = match change {
+            EnvChange::Set { name, value } => (name, "", json!({"entry":{"value":value}})),
+            EnvChange::Declare(name) => (name, "", json!({"entry":{"secret":true}})),
+            EnvChange::Remove(name) => (name, "", json!({"entry":null})),
+            EnvChange::Bind { name, credential } => {
+                (name, "/binding", json!({"credential_id":credential}))
+            }
+        };
+        if !valid_env_name(name) {
+            return Err(ErrorKind::InvalidResponse.into());
+        }
+        body["directory"] = json!(target.directory);
+        self.project_write(
+            target,
+            Method::PUT,
+            &format!("/api/projects/app-env/{name}{suffix}"),
+            body,
+        )
+    }
+
+    fn project_write(
+        &mut self,
+        target: &Target,
+        method: Method,
+        path: &str,
+        body: Value,
+    ) -> Result<(), Error> {
+        let body = body.to_string();
+        self.request(
+            method,
+            path,
+            Some(body.as_bytes()),
+            Options {
+                node: Some(&target.machine),
+                timeout: Some(Duration::from_secs(60)),
+                ..Options::default()
+            },
+        )?;
+        Ok(())
+    }
+}
+
+#[test]
+fn project_environment_uses_checkout_and_never_retains_secret_values() {
+    use crate::{auth::TokenStorage, gateway::Gateway};
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let gateway = Gateway::new(
+        &format!("http://{}", server.local_addr().unwrap()),
+        "",
+        "test",
+    )
+    .unwrap();
+    let checkout = "/git/a & b";
+    let net = std::thread::spawn(move || {
+        for (request, reply) in [
+            (
+                "GET /api/projects/apps?directory=%2Fgit%2Fa%20%26%20b&node=desk HTTP/1.1",
+                r#"{"source":"snapshot","env":[{"name":"TOKEN","secret":true,"value":"discard"}]}"#,
+            ),
+            (
+                "PUT /api/projects/app-env/TOKEN/binding?node=desk HTTP/1.1",
+                "{}",
+            ),
+        ] {
+            let (mut socket, _) = server.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut reader = BufReader::new(&mut socket);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line.trim_end(), request);
+            let mut len = 0;
+            loop {
+                line.clear();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some((key, value)) = line.split_once(':') {
+                    if key.eq_ignore_ascii_case("content-length") {
+                        len = value.trim().parse().unwrap();
+                    }
+                }
+            }
+            if request.starts_with("PUT") {
+                let mut body = vec![0; len];
+                reader.read_exact(&mut body).unwrap();
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&body).unwrap(),
+                    json!({"directory":checkout,"credential_id":"vault"})
+                );
+            }
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            )
+            .unwrap();
+        }
+    });
+    let mut client = Client::new(
+        gateway,
+        TokenStorage {
+            save: |_, _| Ok(()),
+            load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        },
+    )
+    .unwrap();
+    let target = Target {
+        machine: "desk".into(),
+        directory: checkout.into(),
+    };
+    let snap = client.project_apps(&target).unwrap();
+    assert!(snap.read_only());
+    assert_eq!(snap.env[0].value, None);
+    client
+        .change_project_env(
+            &target,
+            &EnvChange::Bind {
+                name: "TOKEN".into(),
+                credential: "vault".into(),
+            },
+        )
+        .unwrap();
+    assert!(!valid_env_name("1KEY"));
+    assert!(!valid_env_name("../a"));
+    net.join().unwrap();
+}

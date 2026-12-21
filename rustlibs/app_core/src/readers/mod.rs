@@ -8,6 +8,7 @@ pub mod github;
 pub mod launch;
 pub mod limits;
 pub mod machines;
+pub mod project;
 pub mod session_git;
 pub mod session_visibility;
 pub mod sessions;

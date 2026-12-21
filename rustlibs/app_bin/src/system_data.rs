@@ -3,7 +3,9 @@ use app_core::conversation::{Kind as RowKind, Row};
 use app_core::readers::{
     crew as crew_read, settings as settings_read, system_actions, system_panes, threads,
 };
+use app_core::readers::project::{EnvChange, Target};
 use app_ui::Route;
+use app_ui::shell::project::Details;
 use app_ui::{crew, settings, system};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -14,6 +16,7 @@ pub(super) enum Page {
     Machine(Box<str>),
     Settings,
     Pane(settings::Pane),
+    Project(Target),
     Crew,
     Thread(Box<str>, Option<Box<str>>),
 }
@@ -29,6 +32,7 @@ impl Page {
                 }
             },
             Route::Machine { id } => Self::Machine(id.clone()),
+            Route::Project { machine, folder, .. } => Self::Project(Target { machine: machine.clone(), directory: folder.clone() }),
             Route::Agents | Route::Crew | Route::CrewEdit { .. } | Route::NewThread { .. } => {
                 Self::Crew
             }
@@ -53,6 +57,7 @@ pub(super) enum Data {
     PublicVerified(Box<str>, Box<str>),
     OpenBrowser(Box<str>),
     CrewSaved(Box<str>),
+    Project(Target, Result<Details, Error>, bool),
     SignedOut,
 }
 
@@ -62,6 +67,7 @@ pub(super) enum Request {
     LoginStatus(settings::AgentTarget, Box<str>),
     AddPeer(Box<str>),
     SaveAgent(crew::Draft),
+    ProjectEnv(Target, EnvChange),
 }
 
 impl Request {
@@ -72,6 +78,11 @@ impl Request {
                 return page
                     .as_ref()
                     .map_or_else(|| Ok(Vec::new()), |page| collect(client, page))
+            }
+            Self::ProjectEnv(target, change) => {
+                let details = client.change_project_env(&target, &change)
+                    .and_then(|_| project(client, &target));
+                vec![Data::Project(target, details, true)]
             }
             Self::LoginStatus(target, id) => {
                 let step = client.agent_login(
@@ -232,6 +243,7 @@ impl Request {
 pub(super) fn collect(client: &mut Client, page: &Page) -> Result<Vec<Data>, Error> {
     let rows = match page {
         Page::Usage => vec![Data::Usage(usage(client)?)],
+        Page::Project(target) => vec![Data::Project(target.clone(), project(client, target), false)],
         Page::Machines => vec![Data::Machines(machines(client, None)?)],
         Page::Machine(id) => vec![Data::Machines(machines(client, Some(id))?)],
         Page::Settings => vec![settings(client, false)?],
@@ -252,6 +264,22 @@ pub(super) fn collect(client: &mut Client, page: &Page) -> Result<Vec<Data>, Err
         }
     };
     Ok(rows)
+}
+
+fn project(client: &mut Client, target: &Target) -> Result<Details, Error> {
+    let row = client.project(target)?;
+    let apps = client.project_apps(target);
+    if matches!(&apps, Err(error) if error.kind == ErrorKind::SignedOut) {
+        return Err(apps.err().unwrap());
+    }
+    let vault = if apps.as_ref().is_ok_and(|apps| !apps.read_only()) && row.as_ref().is_some_and(|row| row.available) {
+        match client.project_vault() {
+            Ok(vault) => vault,
+            Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
+            Err(_) => Vec::new(),
+        }
+    } else { Vec::new() };
+    Ok(Details { row, apps, vault })
 }
 
 fn usage(client: &mut Client) -> Result<system::UsageReport, Error> {

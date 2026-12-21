@@ -1,4 +1,14 @@
-use pxui::ui::int_key;
+mod env;
+
+use app_core::client::{Error, ErrorKind};
+use app_core::readers::{project::{Apps, EnvChange, Target, Variable}, sessions::Project, system_panes::Connection};
+use pxui::{Label, ui::int_key};
+
+pub struct Details {
+    pub row: Option<Project>,
+    pub apps: Result<Apps, Error>,
+    pub vault: Vec<Connection>,
+}
 use pxui::{SearchField, Ui};
 
 use crate::route::Route;
@@ -21,6 +31,11 @@ pub struct ProjectPage {
     pub rows: [PackageRow; 2],
     pub mcp_signed_in: bool,
     pub app_running: bool,
+    connected: bool,
+    target: Option<Target>,
+    details: Option<Details>,
+    env: env::Env,
+    busy: bool,
 }
 
 impl ProjectPage {
@@ -32,11 +47,23 @@ impl ProjectPage {
             rows: FIXTURE_PACKAGES,
             mcp_signed_in: false,
             app_running: false,
+            connected: false,
+            target: None,
+            details: None,
+            env: env::Env::default(),
+            busy: false,
         }
     }
 
     pub fn sync(&mut self, route: &Route) {
-        if let Route::Project { install, find, .. } = route {
+        if let Route::Project { machine, folder, install, find } = route {
+            if !self.target.as_ref().is_some_and(|target| target.matches(machine, folder)) {
+                self.details = None;
+                self.env = env::Env::default();
+                self.busy = false;
+                self.target = Some(Target { machine: machine.clone(), directory: folder.clone() });
+            }
+            self.find_len = 0;
             self.install_focus = *install;
             if let Some(find) = find {
                 let bytes = find.as_bytes();
@@ -47,7 +74,73 @@ impl ProjectPage {
         }
     }
 
+    pub fn connect(&mut self) {
+        self.connected = true;
+        self.details = None;
+        self.env = env::Env::default();
+        self.busy = false;
+    }
+
+    pub fn replace(&mut self, target: &Target, details: Details, saved: bool) {
+        if self.target.as_ref() == Some(target) {
+            self.details = Some(details);
+            self.busy = false;
+            if saved { self.env.saved(); }
+        }
+    }
+
+    pub fn failed(&mut self, target: &Target) {
+        if self.target.as_ref() == Some(target) { self.busy = false; }
+    }
+
+    pub fn take_env(&mut self) -> Option<(Target, EnvChange)> {
+        if self.busy { return None; }
+        let details = self.details.as_ref()?;
+        if !details.row.as_ref().is_some_and(|row| row.available) { return None; }
+        let change = self.env.take(details.apps.as_ref().ok()?, &details.vault)?;
+        self.busy = true;
+        Some((self.target.as_ref()?.clone(), change))
+    }
+
+    #[doc(hidden)]
+    pub fn perf_environment(&mut self) {
+        self.connect();
+        self.details = Some(Details {
+            row: Some(Project { name: "Agentpack".into(), available: true, ..Default::default() }),
+            vault: Vec::new(),
+            apps: Ok(Apps {
+                source: "repo".into(),
+                env: vec![
+                    Variable { name: "RUN_MODE".into(), value: Some("fixture".into()), ..Default::default() },
+                    Variable { name: "FIXTURE_TOKEN".into(), secret: true, ..Default::default() },
+                ],
+            }),
+        });
+    }
+
+    fn draw_connected(&mut self, ui: &mut Ui) -> bool {
+        let Some(details) = &self.details else {
+            ui.label("Loading project", Label::BODY);
+            return false;
+        };
+        let Some(row) = &details.row else {
+            ui.label("Project is unavailable", Label::BODY);
+            return false;
+        };
+        ui.label(&row.name, Label::TITLE);
+        if !row.available { ui.label("Offline", Label::CAPTION); }
+        if self.busy { ui.label("Saving change", Label::CAPTION); }
+        match &details.apps {
+            Ok(apps) => self.env.draw(ui, apps, &details.vault, row.available && !self.busy),
+            Err(error) => {
+                ui.label(if error.kind == ErrorKind::NeedsUpdate { "Needs update" } else { "Couldn't load environment" }, Label::BODY);
+                false
+            }
+        }
+    }
+
     pub fn draw(&mut self, ui: &mut Ui) -> bool {
+        if self.connected { return self.draw_connected(ui); }
         let mut dirty = false;
         let title = ui.label("Project", pxui::Label::TITLE);
         ui.a11y_name(&title, "Project page");
