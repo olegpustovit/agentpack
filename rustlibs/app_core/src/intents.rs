@@ -162,12 +162,7 @@ impl Queue {
         kind: Kind,
         body: &str,
     ) -> io::Result<Id> {
-        let mut id = [0; 16];
-        #[allow(deprecated)]
-        rustls::crypto::ring::default_provider()
-            .secure_random
-            .fill(&mut id)
-            .map_err(|_| io::Error::other("Could not generate an intent ID"))?;
+        let id = new_id()?;
         let intent = Intent {
             id,
             gateway: gateway.into(),
@@ -285,7 +280,17 @@ impl Queue {
     }
 }
 
-fn id_hex(id: Id) -> String {
+pub(crate) fn new_id() -> io::Result<Id> {
+    let mut id = [0; 16];
+    #[allow(deprecated)]
+    rustls::crypto::ring::default_provider()
+        .secure_random
+        .fill(&mut id)
+        .map_err(|_| io::Error::other("Could not generate an intent ID"))?;
+    Ok(id)
+}
+
+pub(crate) fn id_hex(id: Id) -> String {
     let mut hex = String::with_capacity(32);
     for byte in id {
         write!(hex, "{byte:02x}").unwrap();

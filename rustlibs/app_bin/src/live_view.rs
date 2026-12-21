@@ -33,6 +33,7 @@ impl LiveView {
         let available = store.auth == Auth::SignedIn
             && session.is_some_and(|row| {
                 row.transport.as_ref() == "acp"
+                    && row.conversation_state.as_ref() != "starting"
                     && row.archived_at.is_none()
                     && row.closed_at.is_none()
                     && row.reachable

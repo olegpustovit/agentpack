@@ -44,6 +44,8 @@ pub(super) enum Command {
     Checkpoint(CachedChat),
     System(SystemRequest),
     History(Option<Box<str>>),
+    LaunchRead(u64, Box<str>, app_ui::shell::new_session::Read),
+    StartSession(Box<str>, app_core::readers::launch::Start),
     CrewPost {
         tag: u64,
         thread: Option<Box<str>>,
@@ -69,6 +71,8 @@ pub(super) enum Message {
     Error(Error),
     System(Result<Vec<SystemData>, Error>),
     History(Result<app_core::readers::sessions::History, Error>),
+    LaunchRead(u64, app_ui::shell::new_session::Read, Result<app_ui::shell::new_session::Data, Error>),
+    Started(Box<str>, Result<SessionRow, Error>),
     CrewOpened(u64, Box<str>),
     CrewPosted(u64, Option<Id>, Result<(), Error>),
 }
@@ -324,6 +328,14 @@ impl Network {
 
     fn command(&mut self, command: Command, publish: &dyn Fn(Message)) {
         match command {
+            Command::LaunchRead(generation, node, request) => {
+                let result = crate::launch::read(&mut self.client, &node, &request);
+                publish(Message::LaunchRead(generation, request, result));
+            }
+            Command::StartSession(node, input) => {
+                let result = self.client.start_session(&node, &input);
+                publish(Message::Started(input.id, result));
+            }
             Command::History(before) => publish(Message::History(self.client.session_history(before.as_deref()))),
             Command::System(SystemRequest::Read(page)) => {
                 self.system_page.clone_from(&page);

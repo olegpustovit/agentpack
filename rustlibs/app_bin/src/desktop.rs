@@ -83,6 +83,13 @@ impl App {
     }
 
     #[cfg(feature = "counting")]
+    pub(super) fn perf_show_new_session(&mut self) {
+        let shell = self.app.shell_mut();
+        shell.new_sheet = app_ui::shell::new_session::fixture();
+        shell.navigate(app_ui::parse("/sessions?new").unwrap());
+    }
+
+    #[cfg(feature = "counting")]
     pub(super) fn perf_show_history(&mut self) {
         self.store.append_history(vec![app_core::store::SessionRow {
             id: "history-fixture".into(),
@@ -578,6 +585,7 @@ impl App {
                 }
                 self.redraw = true;
             }
+            runtime.launch_actions(self.app.shell_mut(), &mut self.store);
             runtime.system_actions(self.app.shell_mut(), &self.platform);
             self.redraw |= runtime.show_failure(self.app.shell_mut());
             runtime.request_images(&self.graphics, &self.ui);

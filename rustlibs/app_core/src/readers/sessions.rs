@@ -11,7 +11,7 @@ struct Terminal {
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-struct Session {
+pub(super) struct Session {
     #[serde(flatten)]
     row: SessionRow,
     state: Terminal,
@@ -47,6 +47,21 @@ pub struct Project {
     pub available: bool,
     pub pack: Option<Pack>,
     pub checkouts: Option<Vec<Checkout>>,
+    pub launches: Option<Vec<ProjectLaunch>>,
+    pub modes: Option<Vec<ProjectMode>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct ProjectLaunch {
+    pub harness: Box<str>,
+    pub mode: Box<str>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct ProjectMode {
+    pub name: Box<str>,
 }
 
 #[derive(Default, Deserialize)]
@@ -96,10 +111,7 @@ impl Client {
         let mut path = String::from("/api/sessions?history=1");
         if let Some(cursor) = before.filter(|cursor| !cursor.is_empty()) {
             path.push_str("&before=");
-            for byte in cursor.bytes() {
-                use std::fmt::Write;
-                write!(path, "%{byte:02X}").unwrap();
-            }
+            path.push_str(&super::query_value(cursor));
         }
         let body = self.read(&path, None, Timeout::Default)?;
         decode_history(body)

@@ -1,21 +1,326 @@
+use app_core::client::{Error, ErrorKind};
+use app_core::readers::{
+    agents::AgentAccount,
+    launch::{FolderPage, Start},
+    sessions::Project,
+    system_panes::GitIdentity,
+};
 use app_core::store::Store;
-use pxui::{Overlay, Ui};
-use pxui::ui::Presentation;
+use pxui::ui::{Node, Presentation, Size};
+use pxui::{
+    AreaCallbacks, Button, Label, Overlay, PickRow, Picker, Segment, Segmented, TextArea,
+    TextField, Ui,
+};
 
 use crate::route::Route;
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug)]
+pub enum Read {
+    Recent,
+    Browse(Box<str>),
+    Found,
+}
+
+pub enum Data {
+    Recent(Vec<Project>, Vec<AgentAccount>, Vec<GitIdentity>),
+    Browse(FolderPage),
+    Found(Vec<Project>),
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Source {
+    #[default]
+    Recent,
+    Browse,
+    Found,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Control {
+    Machine,
+    Agent,
+    Mode,
+    Identity,
+}
+
+#[derive(Default)]
 pub struct NewSheet {
     pub open: bool,
-    pub machine: usize,
-    pub folder: usize,
-    pub agent: usize,
-    pub terminal: bool,
+    dismissed: bool,
+    node: Box<str>,
+    control: Option<Control>,
+    source: Source,
+    terminal: bool,
+    path: String,
+    prompt: String,
+    directory: Box<str>,
+    harness: Box<str>,
+    mode: Box<str>,
+    identity: Option<Box<str>>,
+    recent: Vec<Project>,
+    found: Vec<Project>,
+    found_loaded: bool,
+    folder: Option<FolderPage>,
+    agents: Vec<AgentAccount>,
+    identities: Vec<GitIdentity>,
+    modes: Vec<Box<str>>,
+    read: Option<Read>,
+    failed_read: Option<(Read, Error)>,
+    generation: u64,
+    reading: bool,
+    start: bool,
+    progress: Option<Progress>,
+}
+
+struct Progress {
+    id: Box<str>,
+    error: Option<Error>,
+    retry: bool,
 }
 
 impl NewSheet {
+    pub fn record_start(&mut self, id: Box<str>) {
+        self.progress = Some(Progress {
+            id,
+            error: None,
+            retry: false,
+        });
+        self.prompt.clear();
+    }
+
+    pub fn finish_start(&mut self, result: Result<(), Error>) {
+        match result {
+            Ok(()) => self.progress = None,
+            Err(error) => {
+                if let Some(progress) = &mut self.progress {
+                    progress.error = Some(error);
+                }
+            }
+        }
+    }
+
+    pub fn take_start_retry(&mut self) -> bool {
+        if let Some(progress) = &mut self.progress {
+            if std::mem::take(&mut progress.retry) {
+                progress.error = None;
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(super) fn draw_progress(&mut self, ui: &mut Ui, route: &Route) -> bool {
+        let Some(progress) = &mut self.progress else {
+            return false;
+        };
+        if !matches!(route, Route::Session { id, .. } if progress.id == *id) {
+            return false;
+        }
+        if let Some(error) = &progress.error {
+            ui.label("Couldn't start session", Label::BODY);
+            if let Some(trace) = &error.trace {
+                ui.label(trace, Label::CAPTION);
+            }
+            progress.retry = ui.button("retry-start", "Retry", &Button::DEFAULT).clicked;
+        } else {
+            ui.label("Pending", Label::CAPTION);
+        }
+        progress.retry
+    }
+
     pub fn sync(&mut self, route: &Route) {
-        self.open = matches!(route, Route::Sessions { filters } if filters.new);
+        self.open = matches!(route, Route::Sessions { filters } | Route::Session { filters, .. } if filters.new);
+        if !self.open {
+            self.control = None;
+        }
+    }
+
+    pub fn reset(&mut self) {
+        let generation = self.generation.wrapping_add(1);
+        *self = Self {
+            generation,
+            ..Self::default()
+        };
+    }
+
+    pub fn take_dismissed(&mut self) -> bool {
+        std::mem::take(&mut self.dismissed)
+    }
+
+    pub fn next_read(&mut self, store: &Store) -> Option<(u64, Box<str>, Read)> {
+        if !self.open {
+            return None;
+        }
+        if self.node.is_empty() {
+            let node = store
+                .gateways
+                .iter()
+                .find(|gateway| gateway.online)
+                .map_or("local", |gateway| &gateway.id);
+            self.choose_machine(node);
+        }
+        self.read
+            .take()
+            .map(|read| (self.generation, self.node.clone(), read))
+    }
+
+    pub fn finish_read(&mut self, generation: u64, read: Read, result: Result<Data, Error>) {
+        if generation != self.generation {
+            return;
+        }
+        self.reading = false;
+        match result {
+            Ok(Data::Recent(projects, agents, identities)) => {
+                self.recent = projects;
+                self.agents = agents;
+                self.identities = identities;
+                if let Some(project) = self.recent.iter().find(|project| project.available) {
+                    self.pick_project(project.directory.clone());
+                }
+            }
+            Ok(Data::Browse(page)) => {
+                self.path.clear();
+                self.path.push_str(&page.path);
+                self.folder = Some(page);
+            }
+            Ok(Data::Found(rows)) => {
+                self.found = rows;
+                self.found_loaded = true;
+            }
+            Err(error) => self.failed_read = Some((read, error)),
+        }
+    }
+
+    fn queue(&mut self, read: Read) {
+        self.generation = self.generation.wrapping_add(1);
+        self.read = Some(read);
+        self.failed_read = None;
+        self.reading = true;
+    }
+
+    fn choose_machine(&mut self, node: &str) {
+        self.node = node.into();
+        self.recent.clear();
+        self.found.clear();
+        self.found_loaded = false;
+        self.failed_read = None;
+        self.agents.clear();
+        self.identities.clear();
+        self.folder = None;
+        self.directory = "".into();
+        self.harness = "".into();
+        self.identity = None;
+        self.mode = "".into();
+        self.path.clear();
+        self.path.push('~');
+        self.source = Source::Recent;
+        self.queue(Read::Recent);
+    }
+
+    fn pick_project(&mut self, directory: Box<str>) {
+        if self.directory == directory {
+            return;
+        }
+        self.identity = None;
+        self.directory = directory;
+        let project = self
+            .recent
+            .iter()
+            .chain(&self.found)
+            .chain(self.folder.iter().filter_map(|page| page.row.as_ref()))
+            .find(|row| row.directory == self.directory);
+        self.modes.clear();
+        self.modes.push("default".into());
+        if let Some(project) = project {
+            let launches = project
+                .launches
+                .iter()
+                .flatten()
+                .map(|item| item.mode.as_ref());
+            for name in project
+                .modes
+                .iter()
+                .flatten()
+                .map(|mode| mode.name.as_ref())
+                .chain(launches)
+            {
+                if !name.is_empty() && !self.modes.iter().any(|mode| &**mode == name) {
+                    self.modes.push(name.into());
+                }
+            }
+        }
+        let launch = project.and_then(|project| {
+            project
+                .launches
+                .as_deref()
+                .and_then(|launches| launches.first())
+        });
+        self.mode = launch
+            .map(|launch| &*launch.mode)
+            .filter(|mode| !mode.is_empty())
+            .unwrap_or("default")
+            .into();
+        if self.harness.is_empty() {
+            self.harness = launch
+                .map(|launch| &*launch.harness)
+                .filter(|id| {
+                    self.agents
+                        .iter()
+                        .find(|item| &*item.harness == *id)
+                        .is_none_or(|item| item.installed)
+                })
+                .or_else(|| {
+                    self.agents
+                        .iter()
+                        .find(|item| item.installed)
+                        .map(|item| &*item.harness)
+                })
+                .unwrap_or("claude")
+                .into();
+        }
+    }
+
+    fn start_enabled(&self, store: &Store) -> bool {
+        self.progress
+            .as_ref()
+            .is_none_or(|progress| progress.error.is_some())
+            && !self.node.is_empty()
+            && !self.directory.is_empty()
+            && store
+                .gateways
+                .iter()
+                .find(|gateway| gateway.id == self.node)
+                .is_none_or(|gateway| gateway.online)
+            && (self.terminal
+                || (!self.prompt.trim().is_empty()
+                    && !self.harness.is_empty()
+                    && self
+                        .agents
+                        .iter()
+                        .find(|item| item.harness == self.harness)
+                        .is_none_or(|item| item.installed)))
+    }
+
+    pub fn take_start(&mut self) -> Option<(Box<str>, Start)> {
+        if !std::mem::take(&mut self.start) {
+            return None;
+        }
+        Some((
+            self.node.clone(),
+            Start {
+                directory: self.directory.clone(),
+                harness: self.harness.clone(),
+                mode: self.mode.clone(),
+                transport: if self.terminal { "terminal" } else { "acp" },
+                first_message: if self.terminal {
+                    "".into()
+                } else {
+                    self.prompt.trim().into()
+                },
+                git_identity: self.identity.clone(),
+                ..Start::default()
+            },
+        ))
     }
 
     pub fn draw(&mut self, ui: &mut Ui, store: &Store) -> bool {
@@ -23,31 +328,461 @@ impl NewSheet {
             return false;
         }
         let mut dirty = false;
-        ui.modal("new-session", &Overlay::DEFAULT.name("New session").present(Presentation::Bottom), |ui| {
-            ui.label("New session", pxui::Label::TITLE);
-            if !store.gateways.is_empty() {
-                let gateway = &store.gateways[self.machine % store.gateways.len()];
-                ui.label(gateway.name.as_ref(), pxui::Label::BODY);
-                if ui.button("machine-next", "Next machine", &pxui::Button::DEFAULT).clicked {
-                    self.machine = self.machine.wrapping_add(1);
+        let sheet = ui.modal(
+            "new-session",
+            &Overlay::DEFAULT
+                .name("New session")
+                .w_px(560.0)
+                .present(Presentation::Bottom),
+            |ui| {
+                ui.label("New session", Label::TITLE);
+                let selected = store.gateways.iter().find(|item| item.id == self.node);
+                let machine = selected.map_or("This machine", |item| &*item.name);
+                if ui
+                    .button(
+                        "start-machine",
+                        machine,
+                        &Button::DEFAULT
+                            .name("Machine")
+                            .disabled(store.gateways.is_empty()),
+                    )
+                    .clicked
+                {
+                    dirty |= self.toggle_control(Control::Machine);
+                }
+                if self.control == Some(Control::Machine) {
+                    let off = |index: usize| !store.gateways[index].online;
+                    if let Some(index) = choose(ui, "machines", "Choose machine", &off, |rows| {
+                        for row in &store.gateways {
+                            rows.push(PickRow::new(&row.name).detail(if row.online {
+                                ""
+                            } else {
+                                "Offline"
+                            }));
+                        }
+                    }) {
+                        self.control = None;
+                        if let Some(row) = store.gateways.get(index) {
+                            if self.node != row.id {
+                                self.choose_machine(&row.id);
+                            }
+                        }
+                        dirty = true;
+                    }
+                }
+                dirty |= self.draw_source(ui);
+                if let Some((retry, error)) = &self.failed_read {
+                    if matches!(error.kind, ErrorKind::NeedsUpdate) {
+                        ui.label("Needs update", Label::CAPTION);
+                    } else {
+                        ui.label("Couldn't load folders", Label::CAPTION);
+                        if let Some(trace) = &error.trace {
+                            ui.label(trace, Label::CAPTION);
+                        }
+                        if ui
+                            .button("retry-folders", "Retry", &Button::DEFAULT)
+                            .clicked
+                        {
+                            self.queue(retry.clone());
+                            dirty = true;
+                        }
+                    }
+                }
+                if !self.directory.is_empty() {
+                    ui.label(&self.directory, Label::CAPTION);
+                }
+                let choices = [Segment::new("Chat"), Segment::new("Terminal")];
+                let pick = ui.segmented(
+                    "start-transport",
+                    &choices,
+                    Some(usize::from(self.terminal)),
+                    &Segmented::DEFAULT.name("Session type"),
+                );
+                if let Some(index) = pick.chosen.filter(|_| pick.response.changed) {
+                    self.terminal = index == 1;
                     dirty = true;
                 }
-            }
-            ui.label("/projects/agentpack", pxui::Label::BODY);
-            if ui.button("folder-next", "Next folder", &pxui::Button::DEFAULT).clicked {
-                self.folder = self.folder.wrapping_add(1);
-                dirty = true;
-            }
-            ui.label("claude", pxui::Label::BODY);
-            if ui.button("start-chat", "Start chat", &pxui::Button::DEFAULT).clicked {
-                self.open = false;
-                dirty = true;
-            }
-        });
+                dirty |= self.draw_controls(ui);
+                if !self.terminal {
+                    let draft = ui.text_area(
+                        "first-message",
+                        &self.prompt,
+                        Node::column().w(Size::Grow).h(Size::Px(74.0)),
+                        &TextArea::DEFAULT.name("First message"),
+                        &AreaCallbacks::DEFAULT,
+                    );
+                    if let Some(value) = draft.changed {
+                        self.prompt.clear();
+                        self.prompt.push_str(value);
+                        dirty = true;
+                    }
+                }
+                if selected.is_some_and(|item| !item.online) {
+                    ui.label("Offline", Label::CAPTION);
+                }
+                if ui
+                    .button(
+                        "start-session",
+                        if self.terminal {
+                            "Open terminal"
+                        } else {
+                            "Start chat"
+                        },
+                        &Button::DEFAULT.disabled(!self.start_enabled(store)),
+                    )
+                    .clicked
+                {
+                    self.start = true;
+                    dirty = true;
+                }
+                if ui
+                    .button("cancel-start", "Cancel", &Button::DEFAULT)
+                    .clicked
+                {
+                    self.dismissed = true;
+                    dirty = true;
+                }
+            },
+        );
+        if !sheet.open {
+            self.dismissed = true;
+            dirty = true;
+        }
         dirty
     }
 
-    pub fn contract_started(&self) -> bool {
-        !self.open && self.folder > 0
+    fn toggle_control(&mut self, next: Control) -> bool {
+        self.control = if self.control == Some(next) {
+            None
+        } else {
+            Some(next)
+        };
+        true
     }
+
+    fn draw_source(&mut self, ui: &mut Ui) -> bool {
+        let sources = [Source::Recent, Source::Browse, Source::Found];
+        let tabs = [
+            Segment::new("Recent"),
+            Segment::new("Browse"),
+            Segment::new("Discover"),
+        ];
+        let pick = ui.segmented(
+            "folder-source",
+            &tabs,
+            Some(self.source as usize),
+            &Segmented::DEFAULT.name("Folder source"),
+        );
+        let mut dirty = false;
+        if let Some(source) = pick
+            .chosen
+            .filter(|_| pick.response.changed)
+            .and_then(|index| sources.get(index))
+        {
+            self.source = *source;
+            self.control = None;
+            match self.source {
+                Source::Browse if self.folder.is_none() => {
+                    self.queue(Read::Browse(self.path.as_str().into()))
+                }
+                Source::Found if !self.found_loaded => self.queue(Read::Found),
+                _ => {}
+            }
+            dirty = true;
+        }
+        if self.reading {
+            ui.label("Loading folders", Label::CAPTION);
+        }
+        match self.source {
+            Source::Browse => dirty |= self.draw_folder(ui),
+            Source::Recent | Source::Found => {
+                let rows = if self.source == Source::Recent {
+                    &self.recent
+                } else {
+                    &self.found
+                };
+                let off = |index: usize| !rows[index].available;
+                let picked = choose(ui, "start-projects", "Choose folder", &off, |out| {
+                    for row in rows {
+                        out.push(PickRow::new(&row.name).detail(&row.directory));
+                    }
+                });
+                if let Some(row) = picked.and_then(|index| rows.get(index)) {
+                    self.pick_project(row.directory.clone());
+                    dirty = true;
+                }
+            }
+        }
+        dirty
+    }
+
+    fn draw_folder(&mut self, ui: &mut Ui) -> bool {
+        let mut dirty = false;
+        let result = ui.text_field(
+            "folder-path",
+            &self.path,
+            &TextField::DEFAULT.name("Folder path"),
+        );
+        if let Some(path) = result.changed {
+            self.path.clear();
+            self.path.push_str(path);
+            dirty = true;
+        }
+        if ui
+            .button("browse-folder", "Go to folder", &Button::DEFAULT)
+            .clicked
+        {
+            self.queue(Read::Browse(self.path.trim().into()));
+            return true;
+        }
+        let Some(page) = &self.folder else {
+            return dirty;
+        };
+        if !page.parent.is_empty()
+            && ui
+                .button("parent-folder", "Parent folder", &Button::DEFAULT)
+                .clicked
+        {
+            self.queue(Read::Browse(page.parent.clone()));
+            return true;
+        }
+        if ui
+            .button("use-folder", "Use this folder", &Button::DEFAULT)
+            .clicked
+        {
+            self.pick_project(page.path.clone());
+            return true;
+        }
+        if page.truncated {
+            ui.label("More folders are available by path", Label::CAPTION);
+        }
+        let pick = choose(ui, "subfolders", "Subfolders", &|_| false, |out| {
+            for row in page.entries.iter().filter(|row| !row.hidden) {
+                out.push(PickRow::new(&row.name));
+            }
+        });
+        if let Some(entry) =
+            pick.and_then(|index| page.entries.iter().filter(|row| !row.hidden).nth(index))
+        {
+            let path = join_folder(&page.path, &entry.name);
+            self.queue(Read::Browse(path));
+            dirty = true;
+        }
+        dirty
+    }
+
+    fn draw_controls(&mut self, ui: &mut Ui) -> bool {
+        let mut dirty = false;
+        ui.row(Node::row().gap(8.0).wrap(), |ui| {
+            if let Some(agent) = self
+                .agents
+                .iter()
+                .find(|agent| agent.harness == self.harness)
+            {
+                if ui
+                    .button(
+                        "start-agent",
+                        agent.label.as_deref().unwrap_or(&self.harness),
+                        &Button::DEFAULT.name("Agent"),
+                    )
+                    .clicked
+                {
+                    dirty |= self.toggle_control(Control::Agent);
+                }
+            } else if !self.agents.is_empty()
+                && ui
+                    .button(
+                        "choose-agent",
+                        "Choose agent",
+                        &Button::DEFAULT.name("Agent"),
+                    )
+                    .clicked
+            {
+                dirty |= self.toggle_control(Control::Agent);
+            }
+            if self.modes.len() > 1
+                && ui
+                    .button("start-mode", &self.mode, &Button::DEFAULT.name("Mode"))
+                    .clicked
+            {
+                dirty |= self.toggle_control(Control::Mode);
+            }
+            if !self.identities.is_empty() {
+                let identity = self
+                    .identity
+                    .as_ref()
+                    .and_then(|id| self.identities.iter().find(|item| item.id == *id));
+                let name = identity.map_or("Project identity", |item| &*item.label);
+                if ui
+                    .button("start-identity", name, &Button::DEFAULT.name("Commits as"))
+                    .clicked
+                {
+                    dirty |= self.toggle_control(Control::Identity);
+                }
+            }
+        });
+        match self.control {
+            Some(Control::Agent) => {
+                let off = |index: usize| !self.agents[index].installed;
+                if let Some(index) = choose(ui, "agents", "Choose agent", &off, |out| {
+                    for agent in &self.agents {
+                        out.push(
+                            PickRow::new(agent.label.as_deref().unwrap_or(&agent.harness))
+                                .detail(if agent.installed { "" } else { "Not installed" }),
+                        );
+                    }
+                }) {
+                    self.harness = self.agents[index].harness.clone();
+                    self.control = None;
+                    dirty = true;
+                }
+            }
+            Some(Control::Mode) => {
+                if let Some(index) = choose(ui, "modes", "Launch mode", &|_| false, |out| {
+                    for mode in &self.modes {
+                        out.push(PickRow::new(mode));
+                    }
+                }) {
+                    self.mode = self.modes[index].clone();
+                    self.control = None;
+                    dirty = true;
+                }
+            }
+            Some(Control::Identity) => {
+                if let Some(index) = choose(ui, "identities", "Commits as", &|_| false, |out| {
+                    out.push(PickRow::new("Project identity"));
+                    for identity in &self.identities {
+                        out.push(PickRow::new(&identity.label).detail(&identity.email));
+                    }
+                }) {
+                    self.identity = index
+                        .checked_sub(1)
+                        .map(|index| self.identities[index].id.clone());
+                    self.control = None;
+                    dirty = true;
+                }
+            }
+            _ => {}
+        }
+        dirty
+    }
+}
+
+fn choose(
+    ui: &mut Ui,
+    key: &'static str,
+    name: &str,
+    off: &dyn Fn(usize) -> bool,
+    mut items: impl FnMut(&mut pxui::PickRows),
+) -> Option<usize> {
+    use pxui::ui::Pick;
+    let result = ui.picker(key, name, "", &Picker::DEFAULT.off(off), &mut |_, rows| {
+        items(rows)
+    });
+    if let Pick::Pick(index) = result.pick {
+        Some(index as usize)
+    } else {
+        None
+    }
+}
+
+fn join_folder(base: &str, name: &str) -> Box<str> {
+    let windows = base.as_bytes().get(1) == Some(&b':') || base.starts_with("\\\\");
+    let separator = if windows { '\\' } else { '/' };
+    format!("{}{separator}{name}", base.trim_end_matches(separator)).into_boxed_str()
+}
+
+#[cfg(any(test, feature = "fixtures"))]
+pub fn fixture() -> NewSheet {
+    let mut sheet = NewSheet::default();
+    sheet.open = true;
+    sheet.choose_machine("local");
+    let _ = sheet.read.take();
+    sheet.finish_read(
+        sheet.generation,
+        Read::Recent,
+        Ok(Data::Recent(
+            vec![Project {
+                directory: "/work/agentpack".into(),
+                name: "Agentpack".into(),
+                available: true,
+                ..Project::default()
+            }],
+            vec![AgentAccount {
+                harness: "codex".into(),
+                label: Some("Codex".into()),
+                installed: true,
+                ..AgentAccount::default()
+            }],
+            Vec::new(),
+        )),
+    );
+    sheet.prompt.push_str("Check the fixture");
+    sheet
+}
+
+#[cfg(test)]
+#[test]
+fn new_session_sheet_submits_the_selected_chat_and_keeps_progress_on_failure() {
+    use pxui::{doc, testing, ui::Role};
+
+    let mut sheet = fixture();
+    let store = Store::default();
+    let mut build = |ui: &mut Ui| {
+        sheet.draw(ui, &store);
+    };
+    let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
+    ui.set_a11y(true);
+    for _ in 0..3 {
+        ui.frame(&pxui::FrameIn::new(1200.0, 800.0), &mut build)
+            .unwrap();
+    }
+    let start = testing::find(&ui, Role::Button, "Start chat").unwrap();
+    for kind in [pxui::Event::POINTER_PRESSED, pxui::Event::POINTER_RELEASED] {
+        let event = pxui::Event {
+            kind,
+            x: (start.x + start.w / 2.) as f64,
+            y: (start.y + start.h / 2.) as f64,
+            ..Default::default()
+        };
+        ui.frame(
+            &pxui::FrameIn::new(1200.0, 800.0).events(&[event]),
+            &mut build,
+        )
+        .unwrap();
+    }
+    let (node, start) = sheet.take_start().expect("start click");
+    assert_eq!(node.as_ref(), "local");
+    assert_eq!(start.directory.as_ref(), "/work/agentpack");
+    assert_eq!(start.harness.as_ref(), "codex");
+    assert_eq!(start.first_message.as_ref(), "Check the fixture");
+    let route = crate::parse("/sessions/local/test-start").unwrap();
+    sheet.record_start("test-start".into());
+    sheet.finish_start(Err(ErrorKind::Unreachable.into()));
+    let ui = doc::frames(2, &mut |ui| {
+        sheet.draw_progress(ui, &route);
+    });
+    assert!(testing::find(&ui, Role::Button, "Retry").is_some());
+}
+
+#[cfg(test)]
+#[test]
+fn new_session_folder_navigation_keeps_the_owning_machine_and_ignores_stale_reads() {
+    let mut sheet = fixture();
+    sheet.queue(Read::Browse("/work".into()));
+    let (generation, node, _) = sheet.next_read(&Store::default()).unwrap();
+    assert_eq!(node.as_ref(), "local");
+    sheet.choose_machine("remote");
+    sheet.finish_read(
+        generation,
+        Read::Browse("/work".into()),
+        Ok(Data::Browse(FolderPage::default())),
+    );
+    assert!(sheet.folder.is_none());
+    assert_eq!(
+        sheet.next_read(&Store::default()).unwrap().1.as_ref(),
+        "remote"
+    );
+    assert_eq!(join_folder("/", "work").as_ref(), "/work");
+    assert_eq!(join_folder("C:\\work", "test").as_ref(), "C:\\work\\test");
 }

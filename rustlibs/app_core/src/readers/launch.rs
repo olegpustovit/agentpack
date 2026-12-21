@@ -1,0 +1,141 @@
+//! Inputs and readers for starting a session on the selected gateway.
+use super::{
+    decode,
+    sessions::{Project, Session},
+    system_panes::GitIdentity,
+};
+use crate::client::{Client, Error, ErrorKind, Options, Timeout};
+use crate::intents::{id_hex, new_id};
+use crate::store::SessionRow;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use ureq::http::Method;
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct FolderPage {
+    pub path: Box<str>,
+    pub parent: Box<str>,
+    pub row: Option<Project>,
+    pub entries: Vec<FolderEntry>,
+    pub truncated: bool,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct FolderEntry {
+    pub name: Box<str>,
+    pub hidden: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Start {
+    pub id: Box<str>,
+    pub directory: Box<str>,
+    pub harness: Box<str>,
+    pub mode: Box<str>,
+    pub transport: &'static str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    pub first_message: Box<str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git_identity: Option<Box<str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config: Option<serde_json::Map<String, Value>>,
+}
+
+impl Start {
+    pub fn assign_id(&mut self) -> Result<(), Error> {
+        if self.id.is_empty() {
+            let id = new_id().map_err(|_| ErrorKind::Storage)?;
+            self.id = format!("session-{}", id_hex(id)).into_boxed_str();
+        }
+        Ok(())
+    }
+
+    pub fn provisional(&self, node: &str) -> SessionRow {
+        SessionRow {
+            id: self.id.clone(),
+            node_id: node.into(),
+            directory: self.directory.clone(),
+            harness: self.harness.clone(),
+            mode: self.mode.clone(),
+            transport: self.transport.into(),
+            name: if self.transport == "terminal" {
+                "New terminal"
+            } else {
+                "New chat"
+            }
+            .into(),
+            conversation_state: "starting".into(),
+            ..SessionRow::default()
+        }
+    }
+}
+
+impl Client {
+    pub fn browse_folders(&mut self, node: &str, path: &str) -> Result<FolderPage, Error> {
+        let path = format!("/api/folders?path={}", super::query_value(path));
+        decode(self.read(&path, Some(node), Timeout::Minute)?)
+    }
+
+    pub fn found_folders(&mut self, node: &str) -> Result<Vec<Project>, Error> {
+        Ok(decode::<Option<Vec<Project>>>(self.read(
+            "/api/folders/found",
+            Some(node),
+            Timeout::Minute,
+        )?)?
+        .unwrap_or_default())
+    }
+
+    pub fn start_identities(&mut self) -> Result<Vec<GitIdentity>, Error> {
+        Ok(self.git_identities()?.identities.unwrap_or_default())
+    }
+
+    pub fn start_session(&mut self, node: &str, input: &Start) -> Result<SessionRow, Error> {
+        if !input
+            .id
+            .strip_prefix("session-")
+            .is_some_and(|id| crate::intents::parse_id(id).is_some())
+        {
+            return Err(ErrorKind::InvalidResponse.into());
+        }
+        let bytes = serde_json::to_vec(input).map_err(|_| ErrorKind::InvalidResponse)?;
+        let result = self.request(
+            Method::POST,
+            "/api/sessions",
+            Some(&bytes),
+            Options {
+                node: Some(node),
+                timeout: Some(Timeout::Long.duration()),
+                ..Options::default()
+            },
+        );
+        match result {
+            Ok(body) => {
+                let mut row = SessionRow::from(decode::<Session>(body)?);
+                if row.id != input.id {
+                    return Err(ErrorKind::InvalidResponse.into());
+                }
+                if row.node_id.is_empty() {
+                    row.node_id = node.into();
+                }
+                Ok(row)
+            }
+            Err(error) if matches!(error.kind, ErrorKind::Unreachable | ErrorKind::Status(409)) => {
+                match self.session_row(Some(node), &input.id) {
+                    Ok(Some(mut row))
+                        if row.transport.as_ref() == input.transport
+                            && (input.transport == "acp" || row.running) =>
+                    {
+                        if row.node_id.is_empty() {
+                            row.node_id = node.into();
+                        }
+                        Ok(row)
+                    }
+                    _ => Err(error),
+                }
+            }
+            Err(error) => Err(error),
+        }
+    }
+}

@@ -1,7 +1,7 @@
 mod alerts;
 mod build_list;
 mod history;
-mod new_session;
+pub mod new_session;
 mod project;
 
 pub use alerts::Alerts;
@@ -128,6 +128,7 @@ impl Shell {
             });
             ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
                 dirty |= self.alerts.draw(ui);
+                dirty |= self.new_sheet.draw_progress(ui, &self.route);
                 dirty |= self.main_view(ui, store, &mut session);
             });
         });
@@ -170,6 +171,12 @@ impl Shell {
             }
         }
         dirty |= self.new_sheet.draw(ui, store);
+        if self.new_sheet.take_dismissed() {
+            if let Route::Sessions { filters } | Route::Session { filters, .. } = &mut self.route {
+                filters.new = false;
+            }
+            self.new_sheet.sync(&self.route);
+        }
         dirty
     }
 
@@ -197,7 +204,16 @@ impl Shell {
 
     fn main_view(&mut self, ui: &mut Ui, store: &Store, chat: &mut Option<&mut dyn FnMut(&mut Ui)>) -> bool {
         match &self.route {
-            Route::Sessions { .. } => self.build.draw(ui, store),
+            Route::Sessions { .. } => {
+                if ui.button("new-session-button", "New session", &pxui::Button::DEFAULT).clicked {
+                    let mut filters = self.build.query.clone();
+                    filters.new = true;
+                    self.navigate(Route::Sessions { filters });
+                    true
+                } else {
+                    self.build.draw(ui, store)
+                }
+            }
             Route::Session { machine, id, .. } => {
                 let full = store.session(machine, id).is_some_and(|session| session.transport.as_ref() != "acp");
                 match (full, chat.as_mut()) {

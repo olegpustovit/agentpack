@@ -109,6 +109,7 @@ app-perf: app-build
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-idle-600 || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-session-list || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-build-history || result=1; \
+	    "$(APP_PRODUCTS)/agentpack-app" --performance-new-session || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-terminal || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-chat-stream || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-usage || result=1; \

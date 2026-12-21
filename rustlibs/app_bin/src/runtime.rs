@@ -219,6 +219,7 @@ impl Sending {
 
 pub(super) struct Runtime {
     net: NetWorker,
+    starting: Option<crate::launch::Starting>,
     images: Images,
     pub selected: Option<ChatKey>,
     generation: u64,
@@ -249,6 +250,7 @@ impl Runtime {
         let notification_preference = data.join("mute-notifications");
         Ok(Self {
             net: NetWorker::start(gateway.clone(), storage, data, wake.clone())?,
+            starting: None,
             images: Images::start(gateway, storage, wake)?,
             selected: None,
             generation: 0,
@@ -267,6 +269,25 @@ impl Runtime {
             notifications_enabled: !notification_preference.exists(),
             notification_preference,
         })
+    }
+
+    pub fn launch_actions(&mut self, shell: &mut Shell, store: &mut Store) {
+        if store.auth != Auth::SignedIn {
+            return;
+        }
+        if let Some((node, input)) = shell.new_sheet.take_start() {
+            match crate::launch::Starting::begin(&self.net, shell, store, node, input) {
+                Ok(starting) => self.starting = Some(starting),
+                Err(error) => self.show_error(error, "Couldn't start session"),
+            }
+        }
+        if shell.new_sheet.take_start_retry() {
+            if let Some(starting) = &self.starting {
+                if let Err(error) = starting.send(&self.net) {
+                    shell.new_sheet.finish_start(Err(error));
+                }
+            }
+        }
     }
 
     pub fn system_actions(&mut self, shell: &mut Shell, platform: &Platform) {
@@ -655,9 +676,12 @@ impl Runtime {
         while let Ok(message) = self.net.messages.try_recv() {
             match message {
                 Message::Refresh(Update::SignedOut) => self.sign_out(store, shell),
-                Message::Refresh(update) => {
+                Message::Refresh(mut update) => {
                     let was_signed_in = store.auth == Auth::SignedIn;
-                    if matches!(update, Update::Sessions(Ok(_))) {
+                    if let Update::Sessions(Ok(rows)) = &mut update {
+                        if self.starting.as_ref().is_some_and(|start| start.preserve(rows)) {
+                            self.starting = None;
+                        }
                         shell.build.invalidate();
                     }
                     store.apply_refresh(update);
@@ -694,6 +718,18 @@ impl Runtime {
                     }
                 }
                 Message::Error(error) => self.show_error(error, "Couldn't connect to the gateway"),
+                Message::LaunchRead(generation, request, result) if store.auth == Auth::SignedIn => {
+                    shell.new_sheet.finish_read(generation, request, result);
+                }
+                Message::LaunchRead(..) => {}
+                Message::Started(id, result) => {
+                    if let Some(starting) = self.starting.as_mut().filter(|item| item.id() == &*id) {
+                        match result {
+                            Ok(row) => starting.accept(row, shell, store),
+                            Err(error) => shell.new_sheet.finish_start(Err(error)),
+                        }
+                    }
+                }
                 Message::History(Ok(history)) if store.auth == Auth::SignedIn => {
                     store.append_history(history.sessions);
                     shell.build.finish_history(Ok(history.next));
@@ -781,6 +817,14 @@ impl Runtime {
             }
         }
         self.sync_system(store, shell);
+        if self.visible && store.auth == Auth::SignedIn {
+            if let Some((generation, node, request)) = shell.new_sheet.next_read(store) {
+                if !self.net.command(Command::LaunchRead(generation, node, request.clone())) {
+                    shell.new_sheet.finish_read(generation, request, Err(ErrorKind::Unreachable.into()));
+                }
+                redraw = true;
+            }
+        }
         if self.visible && store.auth == Auth::SignedIn
             && matches!(shell.route, Route::Sessions { .. } | Route::Session { .. })
         {
@@ -797,6 +841,8 @@ impl Runtime {
     fn sign_out(&mut self, store: &mut Store, shell: &mut Shell) {
         self.net.invalidate();
         self.chat = None;
+        self.starting = None;
+        shell.new_sheet.reset();
         self.sends.clear();
         shell.build.invalidate();
         shell.build.clear_history();

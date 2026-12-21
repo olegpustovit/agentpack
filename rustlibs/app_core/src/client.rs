@@ -14,7 +14,7 @@ pub enum Timeout {
 }
 
 impl Timeout {
-    fn duration(self) -> Duration {
+    pub(crate) fn duration(self) -> Duration {
         Duration::from_secs(match self {
             Self::Default => 2,
             Self::Minute => 60,

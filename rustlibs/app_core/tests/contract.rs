@@ -349,3 +349,34 @@ fn events_contract_session_creation_refetches_only_sessions() {
         .send_empty()
         .ok();
 }
+
+#[test]
+fn native_launch_contract_browses_and_replays_the_same_chat_claim() {
+    use app_core::readers::launch::Start;
+
+    let Some((_process, gateway)) = serve() else {
+        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
+        return;
+    };
+    let mut client = Client::new(gateway, STORAGE).unwrap();
+    client.claim(EMAIL, PASSWORD, PASSWORD, None).unwrap();
+    client.sign_in(EMAIL, PASSWORD).unwrap();
+    let directory = std::env::var("HOME").unwrap();
+    let child = std::path::Path::new(&directory).join("fixture & subfolder");
+    std::fs::create_dir_all(&child).unwrap();
+    let folder = client.browse_folders("local", child.to_str().unwrap()).unwrap();
+    assert_eq!(folder.path.as_ref(), child.to_str().unwrap());
+    let mut request = Start {
+        directory: folder.path,
+        harness: "codex".into(),
+        mode: "default".into(),
+        transport: "acp",
+        ..Start::default()
+    };
+    request.assign_id().unwrap();
+    let first = client.start_session("local", &request).unwrap();
+    let ret = client.start_session("local", &request).unwrap();
+    assert_eq!(first.id, ret.id);
+    assert_eq!(request.id, ret.id);
+    assert_eq!(client.sessions().unwrap().iter().filter(|row| row.id == ret.id).count(), 1);
+}

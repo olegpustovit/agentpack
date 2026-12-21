@@ -8,6 +8,8 @@ mod image_worker;
 #[path = "apple/keychain.rs"]
 pub mod keychain;
 #[cfg(target_os = "macos")]
+mod launch;
+#[cfg(target_os = "macos")]
 mod live_view;
 #[cfg(target_os = "macos")]
 mod network;
@@ -38,6 +40,7 @@ fn run() -> Result<(), String> {
                         "--performance-idle-600" => perf::Scenario::Idle600,
                         "--performance-session-list" => perf::Scenario::SessionList,
                         "--performance-build-history" => perf::Scenario::History,
+                        "--performance-new-session" => perf::Scenario::NewSession,
                         "--performance-memory" => perf::Scenario::Memory,
                         "--performance-terminal" => perf::Scenario::Terminal,
                         "--performance-cold-start" => perf::Scenario::ColdStart,
