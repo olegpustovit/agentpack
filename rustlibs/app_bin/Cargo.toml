@@ -1,0 +1,22 @@
+[package]
+name = "app_bin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "agentpack-app"
+path = "src/main.rs"
+
+[features]
+counting = ["mem_sys/counting"]
+
+[dependencies]
+app_core = { path = "../app_core" }
+app_ui = { path = "../app_ui" }
+input = { path = "../../pxui/crates/open/input" }
+mem_sys = { path = "../../pxui/crates/open/mem_sys", optional = true }
+pxui = { path = "../../pxui/crates/public/pxui" }
+pxui_host = { path = "../../pxui/crates/host/pxui_host" }

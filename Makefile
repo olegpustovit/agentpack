@@ -4,7 +4,7 @@ RUST_RELEASE_OUTPUT ?= dist/local
 # The release scripts need Python 3.10+; /usr/bin/python3 on macOS is 3.9 and often first on PATH.
 PYTHON ?= $(firstword $(foreach v,3.14 3.13 3.12 3.11 3.10,$(shell command -v python$(v) 2>/dev/null)) python3)
 # Heavy targets take one of AP_BUILD_SLOTS machine-wide build slots (scripts/build-slot.py).
-SLOT := $(PYTHON) -B scripts/build-slot.py
+SLOT := $(PYTHON) -B "$(CURDIR)/scripts/build-slot.py"
 CARGO_TARGET_DIR ?= rustlibs/target
 APP_PROFILE ?= debug
 APP_PRODUCTS = $(abspath $(CARGO_TARGET_DIR))/$(APP_PROFILE)
@@ -54,7 +54,7 @@ pxui/Cargo.toml:
 	git submodule update --init pxui
 
 app-lib: pxui/Cargo.toml
-	cd pxui && PXUI_CONSUMER_DEFAULT_STACK=1 $(PYTHON) -B ../scripts/build-slot.py $(CARGO) build --locked -p pxui_dylib $(APP_CARGO_PROFILE) --config 'profile.app.inherits="release"' --target-dir "$(abspath $(CARGO_TARGET_DIR))"
+	cd pxui && PXUI_CONSUMER_DEFAULT_STACK=1 $(SLOT) $(CARGO) build --locked -p pxui_dylib $(APP_CARGO_PROFILE) --config 'profile.app.inherits="release"' --target-dir "$(abspath $(CARGO_TARGET_DIR))"
 	@test "$$(readlink "$(APP_PRODUCTS)/$(APP_PXUI_ABI)")" = "$(APP_PXUI_LIB)" || ln -sfn "$(APP_PXUI_LIB)" "$(APP_PRODUCTS)/$(APP_PXUI_ABI)"
 
 ifneq ($(APP_SDL),)
@@ -66,7 +66,7 @@ $(APP_SDL): scripts/build-sdl-macos.sh pxui/packaging/sdl3.lock
 endif
 
 app-build: app-lib $(APP_SDL)
-	$(SLOT) env PXUI_CONSUMER_DEFAULT_STACK=1 $(APP_SDL_ENV) $(CARGO) build --locked --manifest-path rustlibs/Cargo.toml -p app_bin --bin agentpack-app $(APP_CARGO_PROFILE) --target-dir "$(abspath $(CARGO_TARGET_DIR))"
+	cd rustlibs && $(SLOT) env PXUI_CONSUMER_DEFAULT_STACK=1 $(APP_SDL_ENV) $(CARGO) build --locked -p app_bin --bin agentpack-app $(APP_CARGO_PROFILE) --target-dir "$(abspath $(CARGO_TARGET_DIR))"
 
 app-run: app-build
 	"$(APP_PRODUCTS)/agentpack-app"

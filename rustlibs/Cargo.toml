@@ -5,6 +5,9 @@ members = [
   "ap_abi",
   "ap_mem",
   "ap_thread",
+  "app_core",
+  "app_ui",
+  "app_bin",
   "pm",
   "db",
   "secrets",
@@ -58,3 +61,10 @@ inherits = "release"
 lto = false
 incremental = true
 codegen-units = 256
+
+[profile.app]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
+strip = true
+panic = "abort"

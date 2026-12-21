@@ -202,6 +202,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          submodules: true
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -362,6 +363,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          submodules: true
           persist-credentials: false
       - name: Select the pinned Rust toolchain
         working-directory: rustlibs
@@ -443,6 +445,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          submodules: true
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -544,6 +547,8 @@ jobs:
         part: [1, 2, timing]
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: '1.4.4'
@@ -631,6 +636,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          submodules: true
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:

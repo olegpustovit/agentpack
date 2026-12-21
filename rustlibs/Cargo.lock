@@ -339,6 +339,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "app_bin"
+version = "0.1.0"
+dependencies = [
+ "app_core",
+ "app_ui",
+ "input",
+ "mem_sys",
+ "pxui",
+ "pxui_host",
+]
+
+[[package]]
+name = "app_core"
+version = "0.1.0"
+
+[[package]]
+name = "app_ui"
+version = "0.1.0"
+dependencies = [
+ "app_core",
+ "input",
+ "pxui",
+]
+
+[[package]]
 name = "arc-swap"
 version = "1.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1281,6 +1306,13 @@ name = "fiat-crypto"
 version = "0.2.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d"
+
+[[package]]
+name = "file_access_sys"
+version = "0.1.0"
+dependencies = [
+ "cc",
+]
 
 [[package]]
 name = "filedescriptor"
@@ -2886,6 +2918,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "input"
+version = "0.1.0"
+
+[[package]]
 name = "intl-memoizer"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3167,6 +3203,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 
 [[package]]
+name = "mem_sys"
+version = "0.1.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3188,6 +3231,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "metal_sys"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "native_layer_token_sys",
+ "ogpu_core",
 ]
 
 [[package]]
@@ -3244,6 +3296,10 @@ name = "multiversion_no_op"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
+
+[[package]]
+name = "native_layer_token_sys"
+version = "0.1.0"
 
 [[package]]
 name = "nix"
@@ -3376,6 +3432,22 @@ name = "objc2-encode"
 version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ef25abbcd74fb2609453eb695bd2f860d389e457f67dc17cafc8b8cbc89d0c33"
+
+[[package]]
+name = "ogpu_core"
+version = "0.1.0"
+dependencies = [
+ "native_layer_token_sys",
+]
+
+[[package]]
+name = "ogpu_metal"
+version = "0.1.0"
+dependencies = [
+ "metal_sys",
+ "native_layer_token_sys",
+ "ogpu_core",
+]
 
 [[package]]
 name = "once_cell"
@@ -3688,6 +3760,39 @@ dependencies = [
  "memchr",
  "unicase",
 ]
+
+[[package]]
+name = "pxui"
+version = "0.1.0"
+dependencies = [
+ "pxui_types",
+]
+
+[[package]]
+name = "pxui_host"
+version = "0.1.0"
+dependencies = [
+ "input",
+ "mem_sys",
+ "metal_sys",
+ "ogpu_core",
+ "ogpu_metal",
+ "pxui",
+ "pxui_sdl",
+]
+
+[[package]]
+name = "pxui_sdl"
+version = "0.1.0"
+dependencies = [
+ "input",
+ "native_layer_token_sys",
+ "sdl3",
+]
+
+[[package]]
+name = "pxui_types"
+version = "0.1.0"
 
 [[package]]
 name = "quote"
@@ -4078,6 +4183,23 @@ dependencies = [
  "pbkdf2",
  "salsa20",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "sdl3"
+version = "0.1.0"
+dependencies = [
+ "native_layer_token_sys",
+ "sdl3_sys",
+]
+
+[[package]]
+name = "sdl3_sys"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "file_access_sys",
+ "native_layer_token_sys",
 ]
 
 [[package]]

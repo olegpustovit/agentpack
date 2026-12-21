@@ -1,0 +1,12 @@
+[package]
+name = "app_ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+app_core = { path = "../app_core" }
+input = { path = "../../pxui/crates/open/input" }
+pxui = { path = "../../pxui/crates/public/pxui" }
