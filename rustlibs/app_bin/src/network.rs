@@ -729,6 +729,7 @@ mod tests {
             },
             data,
             Arc::new(|| {}),
+            None,
         )
         .unwrap();
         let next = || net.messages.recv_timeout(Duration::from_secs(5)).unwrap();
