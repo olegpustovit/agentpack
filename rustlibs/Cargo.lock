@@ -374,6 +374,7 @@ dependencies = [
  "mem_sys",
  "pxui",
  "pxui_host",
+ "pxui_sdl",
 ]
 
 [[package]]

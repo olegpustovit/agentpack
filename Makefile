@@ -279,3 +279,16 @@ ship-dev: check-clean gate
 	case "$$tag" in *-dev.*) ;; *) echo 'HEAD is already a stable release'; exit 1;; esac; \
 	git tag -a "$$tag" -m "$$tag"; \
 	git push origin "refs/tags/$$tag"
+
+.PHONY: ios-build ios-run testflight
+IOS_PROFILE ?= release
+IOS_SDK ?= $(if $(filter simulator,$(IOS_DEVICE)),iphonesimulator,iphoneos)
+ios-build:
+	IOS_SDK=$(IOS_SDK) IOS_DEVICE=$(IOS_DEVICE) $(PYTHON) ios/ios.py build --profile $(if $(PROFILE),$(PROFILE),$(IOS_PROFILE)) --sdk $(IOS_SDK)
+ios-run:
+	IOS_DEVICE=$(if $(IOS_DEVICE),$(IOS_DEVICE),simulator) IOS_SDK= $(PYTHON) ios/ios.py run --profile $(if $(PROFILE),$(PROFILE),$(IOS_PROFILE))
+testflight:
+	@test -n "$(VERSION)" && test -n "$(BUILD)" || (echo "VERSION= and BUILD= required" >&2; exit 1)
+	$(PYTHON) ios/ios.py archive --distribution app-store --marketing-version $(VERSION) --build-number $(BUILD) --upload
+	$(PYTHON) ios/asc.py wait IOS $(BUILD)
+	$(PYTHON) ios/asc.py testflight IOS $(BUILD) ios/WhatToTest.txt
