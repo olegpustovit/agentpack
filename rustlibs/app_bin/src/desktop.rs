@@ -237,6 +237,11 @@ impl App {
     }
 
     #[cfg(feature = "counting")]
+    pub(super) fn perf_open_session_menu(&mut self) {
+        self.app.shell_mut().open_session_menu(&self.store.sessions[0], pxui::Point::new(30.0, 100.0));
+    }
+
+    #[cfg(feature = "counting")]
     pub(super) fn perf_show_usage(&mut self) {
         let shell = self.app.shell_mut();
         shell.system.set_usage(app_ui::system::usage_fixture());

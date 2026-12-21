@@ -83,6 +83,21 @@ pub struct Checkout {
     pub dirty: Option<i64>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionChange {
+    Rename(Box<str>),
+    Close(bool),
+    Stop,
+    Restart,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionCommand {
+    pub node: Box<str>,
+    pub id: Box<str>,
+    pub change: SessionChange,
+}
+
 impl Client {
     pub fn sessions(&mut self) -> Result<Vec<SessionRow>, Error> {
         let result: Option<Vec<Session>> =

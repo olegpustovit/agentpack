@@ -1,5 +1,5 @@
 use app_core::store::{SessionRow, Store};
-use pxui::ui::{int_key, Node, SectionList, SectionPart};
+use pxui::ui::{Node, SectionList, SectionPart, int_key};
 use pxui::{SearchField, Ui};
 
 use super::{history::Paging, visibility::Change};
@@ -26,6 +26,7 @@ pub struct BuildList {
     pub(super) pending_visibility: Option<Change>,
     pub(super) changing_visibility: bool,
     pub(super) pending_open: Option<usize>,
+    pub(super) pending_context: Option<(usize, pxui::Point)>,
 }
 
 impl BuildList {
@@ -43,6 +44,7 @@ impl BuildList {
             pending_visibility: None,
             changing_visibility: false,
             pending_open: None,
+            pending_context: None,
         };
         list.sync_search();
         list
@@ -192,6 +194,7 @@ impl BuildList {
             .overlay_scrollbar();
         let mut visibility = None;
         let mut click_open = None;
+        let mut context = None;
         ui.section_list(
             "build-sessions",
             &list,
@@ -205,6 +208,7 @@ impl BuildList {
                     match draw_row(ui, row, i as i64, self.changing_visibility) {
                         Some(RowAction::Open) => click_open = Some(index),
                         Some(RowAction::Visibility(closed)) => visibility = Some((index, closed)),
+                        Some(RowAction::Context(at)) => context = Some((index, at)),
                         None => {}
                     }
                 }
@@ -217,7 +221,8 @@ impl BuildList {
             dirty = true;
         }
         self.pending_open = click_open;
-        dirty
+        self.pending_context = context;
+        dirty || context.is_some()
     }
 
     pub fn warm_scroll_frame(&mut self, ui: &mut Ui, store: &Store) {
@@ -281,6 +286,7 @@ fn matches_find(store: &Store, row: &SessionRow, find: &str) -> bool {
 enum RowAction {
     Open,
     Visibility(bool),
+    Context(pxui::Point),
 }
 
 fn draw_row(ui: &mut Ui, row: &SessionRow, row_key: i64, changing: bool) -> Option<RowAction> {
@@ -289,14 +295,15 @@ fn draw_row(ui: &mut Ui, row: &SessionRow, row_key: i64, changing: bool) -> Opti
         if row.conversation_state.as_ref() == "needs_you" {
             ui.label("Needs you", pxui::Label::CAPTION);
         }
-        if ui
-            .button(
-                int_key(row_key, 3),
-                row.name.as_ref(),
-                &pxui::Button::DEFAULT,
-            )
-            .clicked
-        {
+        let button = ui.button(
+            int_key(row_key, 3),
+            row.name.as_ref(),
+            &pxui::Button::DEFAULT,
+        );
+        if button.secondary {
+            let (x, y) = ui.signal(&button.handle).press_point;
+            action = Some(RowAction::Context(pxui::Point::new(x as f32, y as f32)));
+        } else if button.clicked {
             action = Some(RowAction::Open);
         }
         ui.label(row.harness.as_ref(), pxui::Label::CAPTION);
@@ -351,7 +358,7 @@ fn build_history_renders_archived_matches_and_find_older() {
 #[cfg(test)]
 #[test]
 fn session_reopen_frame_emits_the_owning_node_and_saved_id() {
-    use pxui::{testing, ui::Role, FrameIn};
+    use pxui::{FrameIn, testing, ui::Role};
     let mut store = Store::default();
     store.history.push(SessionRow {
         id: "earlier".into(),

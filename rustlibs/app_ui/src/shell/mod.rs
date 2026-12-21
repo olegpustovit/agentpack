@@ -4,6 +4,7 @@ mod history;
 pub mod new_session;
 mod palette;
 pub mod project;
+mod row_menu;
 pub mod session_tools;
 pub mod visibility;
 
@@ -44,6 +45,7 @@ pub struct Shell {
     chat_drawn: bool,
     chat_action: Option<Action>,
     palette: palette::Palette,
+    row_menu: row_menu::RowMenu,
 }
 
 impl Shell {
@@ -74,6 +76,7 @@ impl Shell {
             chat_drawn: false,
             chat_action: None,
             palette: palette::Palette::default(),
+            row_menu: row_menu::RowMenu::default(),
         };
         shell.sync_route_bits();
         shell
@@ -152,7 +155,20 @@ impl Shell {
         self.chat_drawn = false;
         self.chat_action = None;
         self.build.changing_visibility = self.visibility.pending();
-        let mut dirty = self.palette_frame(ui, store);
+        let (mut dirty, local) = self.row_menu.draw(ui, store);
+        if let Some(local) = local {
+            match local {
+                row_menu::Local::Route(route) => self.navigate(route),
+                row_menu::Local::Terminal(route) => {
+                    let chat = matches!(&route, Route::Session { machine, id, .. } if store.session(machine, id).is_some_and(|row| row.transport.as_ref() == "acp"));
+                    self.navigate(route);
+                    if chat {
+                        self.terminal.command(true);
+                    }
+                }
+            }
+        }
+        dirty |= self.palette_frame(ui, store);
         if !self.palette.open {
             dirty |= self.shortcuts(ui);
             if ui.key_pressed(KeyCode::Char('j'), palette::COMMAND.with(Mods::SHIFT)) {
@@ -214,6 +230,20 @@ impl Shell {
             };
             if let Some(filters) = filters {
                 filters.view_history = self.build.query.view_history;
+            }
+        }
+        if let Some((index, point)) = self.build.pending_context.take() {
+            if let Some(row) = store.session_at(index) {
+                self.row_menu.open(row, point);
+                dirty = true;
+            }
+        }
+        if ui.key_pressed(KeyCode::F2, Mods::NONE) {
+            if let Route::Session { machine, id, .. } = &self.route {
+                if let Some(row) = store.session(machine, id) {
+                    self.row_menu.rename(row);
+                    dirty = true;
+                }
             }
         }
         let add_pending = self.system.machines.pending_add();
@@ -496,6 +526,10 @@ impl Shell {
         self.palette.open(false);
     }
 
+    pub fn open_session_menu(&mut self, row: &app_core::store::SessionRow, at: pxui::Point) {
+        self.row_menu.open(row, at);
+    }
+
     pub fn warm_build_list(&mut self, ui: &mut Ui, store: &Store) {
         self.build.warm_scroll_frame(ui, store);
     }
@@ -520,25 +554,71 @@ mod frame_tests {
         }
         store.sessions[1].reachable = false;
         let mut shell = Shell::new(palette::session_route(&store.sessions[2]));
-        let mut ui = doc::frames(1, &mut |ui| { shell.frame(ui, &store); });
-        let modifier = 0x11_0000 + if palette::COMMAND == Mods::META { 12 } else { 10 };
+        let mut ui = doc::frames(1, &mut |ui| {
+            shell.frame(ui, &store);
+        });
+        let modifier = 0x11_0000
+            + if palette::COMMAND == Mods::META {
+                12
+            } else {
+                10
+            };
         let shift = 0x11_0000 + 9;
-        testing::frame(&mut ui, &[
-            Event::key(Event::KEY_PRESSED, modifier), Event::key(Event::KEY_PRESSED, shift),
-            Event::key(Event::KEY_PRESSED, 'j' as u32), Event::key(Event::KEY_RELEASED, 'j' as u32),
-            Event::key(Event::KEY_RELEASED, shift), Event::key(Event::KEY_RELEASED, modifier),
-        ], &mut |ui| { shell.frame(ui, &store); });
+        testing::frame(
+            &mut ui,
+            &[
+                Event::key(Event::KEY_PRESSED, modifier),
+                Event::key(Event::KEY_PRESSED, shift),
+                Event::key(Event::KEY_PRESSED, 'j' as u32),
+                Event::key(Event::KEY_RELEASED, 'j' as u32),
+                Event::key(Event::KEY_RELEASED, shift),
+                Event::key(Event::KEY_RELEASED, modifier),
+            ],
+            &mut |ui| {
+                shell.frame(ui, &store);
+            },
+        );
         assert_eq!(shell.route, palette::session_route(&store.sessions[0]));
         assert!(!shell.terminal.open());
         shell.open_palette();
         shell.prepare_palette(&store);
-        let mut build = |ui: &mut Ui| { shell.frame(ui, &store); };
+        let mut build = |ui: &mut Ui| {
+            shell.frame(ui, &store);
+        };
         testing::frame(&mut ui, &[], &mut build);
         assert!(testing::find(&ui, Role::Heading, "Needs you").is_some());
         assert!(testing::find(&ui, Role::ListItem, &store.sessions[1].name).is_none());
         testing::key(&mut ui, KeyCode::Enter, &mut build);
         assert!(!shell.palette.open);
         assert_eq!(shell.route, palette::session_route(&store.sessions[0]));
+    }
+
+    #[test]
+    fn build_context_menu_waits_for_the_host_clipboard_api() {
+        let store = fixtures::store_with_session_rows(3);
+        let row = &store.sessions[0];
+        let mut shell = Shell::new(Route::Sessions {
+            filters: SessionQuery::default(),
+        });
+        let mut build = |ui: &mut Ui| {
+            shell.frame(ui, &store);
+        };
+        let mut ui = doc::frames(1, &mut |_| {});
+        let mut frame = |ui: &mut Ui, events: &[Event]| {
+            let time = ui.now() + 0.1;
+            ui.frame(&pxui::FrameIn::new(1200.0, 800.0).time(time).events(events), &mut build).unwrap();
+        };
+        for _ in 0..3 { frame(&mut ui, &[]); }
+        let target = testing::find(&ui, Role::Button, &row.name).expect("session row");
+        let (x, y) = (f64::from(target.x + target.w / 2.0), f64::from(target.y + target.h / 2.0));
+        frame(&mut ui, &[Event::pointer(Event::POINTER_PRESSED, 1, x, y)]);
+        frame(&mut ui, &[Event::pointer(Event::POINTER_RELEASED, 1, x, y)]);
+        frame(&mut ui, &[]);
+        let copy = ui.a11y_nodes().iter().find(|row| {
+            row.is_role(Role::MenuItem) && ui.a11y_name_of(row) == "Copy session ID"
+        }).expect("context menu");
+        assert_eq!(copy.states & pxui::A11yStates::ENABLED.bits(), 0);
+        assert!(testing::find(&ui, Role::MenuItem, "Rename…").is_some());
     }
 
     #[test]

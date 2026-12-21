@@ -55,6 +55,7 @@ fn run() -> Result<(), String> {
                         "--performance-crew-dispatch" => perf::Scenario::CrewDispatch,
                         "--performance-session-visibility" => perf::Scenario::Visibility,
                         "--performance-palette" => perf::Scenario::Palette,
+                        "--performance-session-menu" => perf::Scenario::SessionMenu,
                         "--performance-memory" => perf::Scenario::Memory,
                         "--performance-terminal" => perf::Scenario::Terminal,
                         "--performance-cold-start" => perf::Scenario::ColdStart,
