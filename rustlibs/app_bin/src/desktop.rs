@@ -90,6 +90,14 @@ impl App {
     }
 
     #[cfg(feature = "counting")]
+    pub(super) fn perf_show_crew_dispatch(&mut self) {
+        let session = self.store.sessions.iter().find(|row| row.id.as_ref() == "session-fixture-00").unwrap();
+        let shell = self.app.shell_mut();
+        shell.crew = app_ui::crew::crew_fixture();
+        shell.navigate(Route::Session { machine: session.node_id.clone(), id: session.id.clone(), filters: Default::default() });
+    }
+
+    #[cfg(feature = "counting")]
     pub(super) fn perf_show_chat_git(&mut self) {
         let session = self.store.sessions.iter().find(|row| row.transport.as_ref() == "acp" && !row.directory.is_empty()).unwrap();
         let tools = app_ui::shell::session_tools::fixture(session);
@@ -583,7 +591,7 @@ impl App {
         self.redraw = redraw;
         if let Some(runtime) = &mut self.runtime {
             if let Some(action) = action {
-                self.live_view.apply(action, runtime);
+                self.live_view.apply(action, runtime, &self.store, &self.app.shell_mut().crew);
                 self.redraw = true;
             }
             if let Some(action) = crew_action {

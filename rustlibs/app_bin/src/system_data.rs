@@ -650,13 +650,8 @@ fn crew(client: &mut Client) -> Result<Data, Error> {
         Err(error) => return Err(error),
     };
     let threads = client.crew_threads()?.threads.unwrap_or_default();
-    Ok(Data::Crew(
-        agents
-            .into_iter()
-            .filter(|agent| agent.retired_at.is_none())
-            .map(crew_agent)
-            .collect(),
-        threads
+    let agents: Vec<_> = agents.into_iter().filter(|agent| agent.retired_at.is_none()).map(crew_agent).collect();
+    let threads = threads
             .into_iter()
             .filter(|row| row.archived_at.is_none())
             .map(|row| {
@@ -681,6 +676,10 @@ fn crew(client: &mut Client) -> Result<Data, Error> {
                         }
                     })
                     .collect();
+                let builds = row.builds.unwrap_or_default().into_iter().map(|build| {
+                    let agent = build.agent_id.as_ref().and_then(|id| agents.iter().find(|agent| agent.id == *id));
+                    crew::dispatch::build_origin(build.session_id, agent, &row.title)
+                }).collect();
                 crew::Thread {
                     id: row.id,
                     title: row.title,
@@ -688,10 +687,12 @@ fn crew(client: &mut Client) -> Result<Data, Error> {
                     needs_you,
                     working,
                     context: None,
+                    builds,
+                    updated_at: row.updated_at,
                 }
             })
-            .collect(),
-    ))
+            .collect();
+    Ok(Data::Crew(agents, threads))
 }
 
 fn crew_agent(row: crew_read::Agent) -> crew::Agent {

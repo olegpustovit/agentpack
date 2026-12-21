@@ -218,6 +218,12 @@ impl Shell {
                 }
             }
             Route::Session { machine, id, .. } => {
+                if let Some((thread, origin)) = self.crew.build_origin(id) {
+                    if ui.button("source-crew-thread", &origin.label, &pxui::Button::DEFAULT).clicked {
+                        self.navigate(Route::Thread { id: thread.id.clone(), context: None });
+                        return true;
+                    }
+                }
                 let full = store.session(machine, id).is_some_and(|session| session.transport.as_ref() != "acp");
                 let mut dirty = false;
                 if !full { dirty |= self.session_tools.draw(ui); }

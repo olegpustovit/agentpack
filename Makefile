@@ -113,6 +113,7 @@ app-perf: app-build
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-github-session || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-start-packages || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-chat-git || result=1; \
+	    "$(APP_PRODUCTS)/agentpack-app" --performance-crew-dispatch || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-terminal || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-chat-stream || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-usage || result=1; \

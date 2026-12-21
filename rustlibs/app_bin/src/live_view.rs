@@ -59,12 +59,16 @@ impl LiveView {
                 }
             }
             draw_rows(ui, rows, images);
-            for send in live.sends.iter().filter(|send| Some(&send.key) == selected) {
+            for send in live.sends.iter().filter(|send| Some(&send.key) == selected || (send.source.is_some() && send.source.as_ref() == selected)) {
                 ui.id(send.tag, |ui| {
                     ui.row(Node::row().gap(8.0), |ui| {
                         if send.state == SendState::Pending {
-                            ui.label(&send.text, Label::BODY);
-                            ui.label("Pending", Label::CAPTION);
+                            if send.source.is_some() {
+                                ui.label("Sending to Crew", Label::CAPTION);
+                            } else {
+                                ui.label(&send.text, Label::BODY);
+                                ui.label("Pending", Label::CAPTION);
+                            }
                         } else if ui.button("retry", "Retry", &Button::DEFAULT).clicked {
                             action = Some(Action::Retry(send.tag));
                         }
@@ -173,14 +177,14 @@ impl LiveView {
         self.edited.clear();
     }
 
-    pub fn apply(&mut self, action: Action, runtime: &mut Runtime) {
+    pub fn apply(&mut self, action: Action, runtime: &mut Runtime, store: &Store, crew: &app_ui::crew::Crew) {
         match action {
             Action::Edited => std::mem::swap(&mut self.draft, &mut self.edited),
             Action::Send { steer, edited } => {
                 if edited {
                     std::mem::swap(&mut self.draft, &mut self.edited);
                 }
-                if runtime.send(&self.draft, steer) {
+                if runtime.dispatch_mention(crew, store, &self.draft).unwrap_or_else(|| runtime.send(&self.draft, steer)) {
                     self.draft.clear();
                 }
             }

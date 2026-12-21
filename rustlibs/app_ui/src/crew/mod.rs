@@ -1,3 +1,5 @@
+pub mod dispatch;
+
 use crate::Route;
 use pxui::ui::{Node, Segment, Size};
 use pxui::{AreaCallbacks, Button, Label, Segmented, TextArea, TextField, Ui};
@@ -41,6 +43,8 @@ pub struct Thread {
     pub needs_you: bool,
     pub working: bool,
     pub context: Option<Context>,
+    pub builds: Vec<dispatch::BuildOrigin>,
+    pub updated_at: Box<str>,
 }
 
 pub struct Context {

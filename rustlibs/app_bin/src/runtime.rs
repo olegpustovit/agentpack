@@ -204,6 +204,7 @@ pub(super) struct Sending {
     id: Option<Id>,
     steer: bool,
     pub crew: bool,
+    pub source: Option<ChatKey>,
     agent: Option<Box<str>>,
     pub state: SendState,
 }
@@ -605,6 +606,7 @@ impl Runtime {
             id: None,
             steer,
             crew: false,
+            source: None,
             agent: None,
             state: SendState::Pending,
         });
@@ -612,6 +614,18 @@ impl Runtime {
     }
 
     pub fn send_crew(&mut self, thread: Option<&str>, agent: Option<&str>, text: &str) -> bool {
+        self.send_crew_from(thread, agent, text, None)
+    }
+
+    pub fn dispatch_mention(&mut self, crew: &app_ui::crew::Crew, store: &Store, text: &str) -> Option<bool> {
+        let source = self.selected.as_ref()?;
+        let dispatch = crew.composer_dispatch(text, &source.session)?;
+        let session = store.session(&source.node, &source.session)?;
+        let message = app_ui::crew::dispatch::with_session_source(text.trim(), session);
+        Some(self.send_crew_from(Some(dispatch.thread), Some(dispatch.agent), &message, Some(source.clone())))
+    }
+
+    fn send_crew_from(&mut self, thread: Option<&str>, agent: Option<&str>, text: &str, source: Option<ChatKey>) -> bool {
         let text = text.trim();
         if text.is_empty() || (thread.is_none() && agent.is_none()) {
             return false;
@@ -642,6 +656,7 @@ impl Runtime {
             id: None,
             steer: false,
             crew: true,
+            source,
             agent,
             state: SendState::Pending,
         });
@@ -801,7 +816,11 @@ impl Runtime {
                     if let Some(error) = self.sends[index].finish(id, result) {
                         self.show_error(error, "Couldn't send a Crew message");
                     } else {
-                        self.sends.remove(index);
+                        let send = self.sends.remove(index);
+                        if send.source.is_some() && send.source.as_ref() == self.selected.as_ref() {
+                            self.next_hud = self.next_hud.wrapping_add(1);
+                            shell.alerts.hud_success("Sent to Crew", self.next_hud);
+                        }
                     }
                 }
             }
@@ -996,6 +1015,7 @@ fn runtime_real_failure_rolls_pending_send_back_to_retry() {
         },
         text: "fixture prompt".into(),
         crew: false,
+        source: None,
         agent: None,
         id: None,
         steer: false,

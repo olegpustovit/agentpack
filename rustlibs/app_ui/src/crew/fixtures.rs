@@ -17,6 +17,8 @@ pub fn crew_fixture() -> Crew {
             members: vec!["fixture-agent".into()],
             needs_you: true,
             working: false,
+            builds: vec![dispatch::build_origin("session-fixture-00".into(), None, "Build review")],
+            updated_at: "2026-12-01T10:00:00Z".into(),
             context: Some(Context {
                 key: "fixture-agent".into(),
                 instructions: Some("Read the latest checks".into()),
