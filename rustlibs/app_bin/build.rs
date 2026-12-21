@@ -27,6 +27,10 @@ fn main() {
         _ => return,
     };
     println!("cargo:rustc-link-arg-bin=agentpack-app=-Wl,-rpath,{rpath}");
+    // Unit-test executables live in <profile>/deps; let them find libpxui one level up (development profiles only).
+    if env::var("PROFILE").as_deref() == Ok("debug") {
+        println!("cargo:rustc-link-arg=-Wl,-rpath,{rpath}/..");
+    }
     println!("cargo:rerun-if-env-changed=PXUI_LIB_DIR");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
     let products = out.ancestors().nth(3).expect("Cargo profile directory");
