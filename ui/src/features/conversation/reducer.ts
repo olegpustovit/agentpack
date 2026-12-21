@@ -291,9 +291,6 @@ class ThreadReducer {
       case "persistence":
         state.unsaved = (entry.payload as { failing?: unknown })?.failing === true
         break
-      case "rich_block":
-        state.items.push({ kind: "rich_block", data: entry.payload })
-        break
       case "compaction_update": {
         const update = entry.payload as {
           compactionId?: unknown

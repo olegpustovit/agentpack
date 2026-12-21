@@ -162,14 +162,6 @@ pub(super) fn item(entry: &Value) -> Option<Item> {
                     .to_owned(),
             )
         }
-        "rich_block" => {
-            (item.kind, item.text) = (
-                "card",
-                format!("{}\n{}", text(body, "title"), text(body, "markdown"))
-                    .trim()
-                    .to_owned(),
-            )
-        }
         "agent_exit" => item.kind = "exit",
         _ => return None,
     }

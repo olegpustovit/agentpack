@@ -15,7 +15,6 @@ const agentpack: Record<string, string> = {
   run_helper: "Started a helper",
   get_usage: "Read usage",
   get_limits: "Read plan limits",
-  show: "Showed a card",
   ask: "Asked",
   reply: "Replied",
   cancel_task: "Cancelled a task",
@@ -77,7 +76,6 @@ export function mcpLabel(call: McpCall, input: unknown, sessionName: (id: string
     call.tool === "get_trace" && text("trace_id"),
     (call.tool === "cancel_task" || call.tool === "cancel") && text("task_id"),
     call.tool === "list_issues" && text("status"),
-    call.tool === "show" && text("title"),
     text("node") && `on ${machineName(text("node"))}`,
   ].filter(Boolean).join(" ")
   const quote = text("text") || text("prompt") || text("answer") || text("task")

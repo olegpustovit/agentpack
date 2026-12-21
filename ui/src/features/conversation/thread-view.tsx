@@ -16,7 +16,7 @@ import { cn } from "@/lib/utils"
 import type { GoalState } from "@/lib/api-types"
 import { clock, goalStateWords } from "@/lib/goal"
 import { useNow } from "@/lib/use-now"
-import { promptSender, promptText, type CellResult, type CompactionPayload, type NoticePayload, type PromptFrom, type RetryStatus, type Subagent, type TextChunkPayload, type ThreadItem, type ThreadState, type RichBlockPayload, type ToolDiffBlock, type ToolPayload, type UserAttachmentPayload, type UserMessagePayload } from "./model"
+import { promptSender, promptText, type CellResult, type CompactionPayload, type NoticePayload, type PromptFrom, type RetryStatus, type Subagent, type TextChunkPayload, type ThreadItem, type ThreadState, type ToolDiffBlock, type ToolPayload, type UserAttachmentPayload, type UserMessagePayload } from "./model"
 import { compactCount, SubagentCard, subagentRunning } from "./subagent-card"
 import { AgentMessageBody } from "./agent-message"
 import { JsonTables, jsonSections, ToolOutput } from "./tool-output"
@@ -24,7 +24,6 @@ import { scriptSource, scriptTool } from "./script-cells"
 import { chunkAttachments, isOpenRequest } from "./reducer"
 import { ElicitationCard, PermissionCard } from "./request-cards"
 import { QuickLook } from "./quick-look"
-import { HtmlFrame } from "./html-frame"
 import { activityCounts, explores, scriptCalls, thoughtGist, thoughtSteps, toolOutput, toolPath, unwrapShell } from "./activity"
 import { failureReason } from "./tool-title"
 import { McpTitle } from "./mcp-title"
@@ -38,12 +37,11 @@ function chunkText(data: unknown): string {
   return (data as TextChunkPayload).text?.text ?? ""
 }
 
-export function userImageSrc(machine: string, sessionId: string, blob?: string, view?: "html") {
+export function userImageSrc(machine: string, sessionId: string, blob?: string) {
   if (!blob) return ""
   const sha = blob.replace(/^sha256:/i, "")
   const url = new URL(`/api/sessions/${encodeURIComponent(sessionId)}/blobs/${sha}`, location.origin)
   if (machine && machine !== LOCAL) url.searchParams.set("node", machine)
-  if (view) url.searchParams.set("view", view)
   return url.pathname + url.search
 }
 
@@ -173,36 +171,6 @@ function Attachments({ slot, items, machine, sessionId }: { slot: string; items:
         )
       })}
       {open?.blob && <QuickLook src={open.src ?? userImageSrc(machine, sessionId, open.blob)} label={open.name || "Attached image"} onClose={() => setQuickLook(null)} />}
-    </div>
-  )
-}
-
-/** A card an agent showed with the show tool. */
-function RichCard({ data, machine, sessionId }: { data: unknown; machine: string; sessionId: string }) {
-  const card = data as RichBlockPayload
-  const columns = card.table?.columns ?? []
-  const html = card.html && /^sha256:[a-f0-9]{64}$/.test(card.html.blob) ? card.html : null
-  return (
-    <div data-slot="rich-card" className="flex w-full flex-col overflow-hidden bg-(--surface)">
-      {html ? <HtmlFrame src={userImageSrc(machine, sessionId, html.blob, "html")} title={html.title} heightHint={html.height}>
-        <p className="min-w-0 break-words text-(length:--fs-sm) font-semibold text-(--fg)">{card.title}</p>
-      </HtmlFrame> : <p className="border-b-[0.5px] border-(--sep-soft) px-(--s4) py-(--s3) text-(length:--fs-sm) font-semibold text-(--fg)">{card.title}</p>}
-      {card.markdown && <div className="px-(--s4) py-(--s3)"><AgentMessageBody text={card.markdown} /></div>}
-      {columns.length > 0 && (
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-(length:--fs-sm)">
-            <thead>
-              <tr>{columns.map((column, index) => <th key={index} scope="col" className="border-b-[0.5px] border-(--sep-soft) px-(--s4) py-(--s2) text-left font-medium text-(--fg2)">{column}</th>)}</tr>
-            </thead>
-            <tbody>
-              {(card.table?.rows ?? []).map((row, rowIndex) => (
-                <tr key={rowIndex}>{columns.map((_, index) => <td key={index} className="border-b-[0.5px] border-(--sep-soft) px-(--s4) py-(--s2) tabular-nums text-(--fg)">{row[index] ?? ""}</td>)}</tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-      {card.image && <div className="p-(--s4)"><Attachments slot="rich-card-image" items={[card.image]} machine={machine} sessionId={sessionId} /></div>}
     </div>
   )
 }
@@ -660,8 +628,6 @@ function ThreadItemView({
         </div>
       )
     }
-    case "rich_block":
-      return <RichCard data={item.data} machine={machine} sessionId={sessionId} />
     case "agent_thought_chunk":
       return <ThoughtBlock text={chunkText(item.data)} />
     case "tool":

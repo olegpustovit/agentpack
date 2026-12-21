@@ -229,12 +229,14 @@ describe("script cells", () => {
 
 describe("reduceLog", () => {
   // Shared with TestReduceRichFixture in internal/acp/content_blobs_test.go.
-  it("folds agent images, tool images and shown cards like the Go reducer", () => {
+  it("folds agent and tool images and skips retired cards", () => {
     const lines = readFileSync(join(dirname(fixture), "rich.jsonl"), "utf8").split("\n").filter(Boolean)
-    const state = reduceLog(lines.map((line) => JSON.parse(line) as LogEntry))
-    expect(state.items.map((item) => item.kind)).toEqual(["agent_message_chunk", "tool", "rich_block"])
+    const events = lines.map((line) => JSON.parse(line) as LogEntry)
+    events.splice(4, 0, { seq: 5, ts: 2004, kind: "rich_block", payload: { title: "Retired card" } })
+    const state = reduceLog(events)
+    expect(state.items.map((item) => item.kind)).toEqual(["agent_message_chunk", "tool"])
     expect(state.items[0]?.data).toMatchObject({ text: { text: "Here is the failing page:" }, images: [{ blob: expect.stringMatching(/^sha256:5e/) }] })
-    expect(state.items[2]?.data).toMatchObject({ title: "Nightly e2e", table: { columns: ["Project", "Passed", "Failed"] } })
+    expect(state.items[1]?.data).toMatchObject({ content: expect.arrayContaining([{ type: "content", content: { type: "image", blob: expect.stringMatching(/^sha256:5e/), mimeType: "image/png" } }]) })
   })
   it("shows a prompt once even when the agent echoes it", () => {
     const state = reduceLog([

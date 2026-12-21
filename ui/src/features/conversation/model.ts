@@ -85,15 +85,6 @@ export type UserAttachmentPayload = {
   uri?: string
 }
 
-/** A card an agent showed with the agentpack show tool (internal/network/conversation_show.go). */
-export type RichBlockPayload = {
-  title?: string
-  markdown?: string
-  table?: { columns?: string[]; rows?: string[][] }
-  image?: UserAttachmentPayload
-  html?: { blob: string; title: string; height: number }
-}
-
 /** The chat whose agent sent the prompt. */
 export type PromptFrom = { session: string; node?: string; name?: string; agent?: string; task?: string; kind: "ask" | "reply" | "start"; state?: string }
 

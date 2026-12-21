@@ -312,8 +312,7 @@ fn answer(sender: &Link, actor: &Actor, flavour: &str, method: &str, params: &Va
             if let Some(tools) = list["tools"].as_array_mut() {
                 tools.retain(|tool| {
                     let name = tool["name"].as_str().unwrap_or("");
-                    !(name == "show" && actor.kind == "mcp" && actor.chat.is_empty()
-                        || APP_TOOLS.contains(&name) && !actor.owner)
+                    actor.owner || !APP_TOOLS.contains(&name)
                 });
                 if let Some(execute) = tools.iter_mut().find(|t| t["name"] == "execute") {
                     let ctx = Ctx { sender, actor };

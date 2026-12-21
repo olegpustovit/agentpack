@@ -954,7 +954,6 @@ impl Agent {
                     | "agent_configuration"
                     | "elicitation"
                     | "elicitation_result"
-                    | "show"
                     | "revert"
                     | "permission_request"
                     | "permission_result"

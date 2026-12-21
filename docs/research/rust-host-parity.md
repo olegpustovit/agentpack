@@ -59,10 +59,10 @@ row; WP15 decides which of them ship.
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | commands | 209 | 206 | 0 | 0 | 3 |
-| routes | 238 | 237 | 0 | 0 | 1 |
-| side-routes | 47 | 47 | 0 | 0 | 0 |
+| routes | 237 | 236 | 0 | 0 | 1 |
+| side-routes | 46 | 46 | 0 | 0 | 0 |
 | tasks | 63 | 63 | 0 | 0 | 0 |
-| tools | 53 | 53 | 0 | 0 | 0 |
+| tools | 52 | 52 | 0 | 0 | 0 |
 | harness | 83 | 83 | 0 | 0 | 0 |
 | packages | 45 | 41 | 0 | 0 | 4 |
 <!-- /inventory:summary -->
@@ -451,7 +451,7 @@ Accept: `TestRustSessionLifecycleGoParity` and `TestRustEventsGoParity` (new),
 `/mcp` with chat bearers and OAuth clients, the OAuth authorization server and metadata, every tool
 in the tools table (consider the official `rmcp` crate), code mode on `ap_codemode` (`execute`,
 `wait_cell`, `tool_search`, `POST /api/exec` and the worker `/exec*` protocol), agent tasks
-(`run_helper`, `send_message`, `reply`, `tasks`, `wait`), the worker chat tools relay and `show`.
+(`run_helper`, `send_message`, `reply`, `tasks`, `wait`), the worker chat tools relay.
 Owns `rustlibs/host/src/gateway/mcp/`; promotes `gateway/crew_tool_auth` from test-only.
 Accept: `TestRustMCPGoParity` (new; tool list, schemas and results for a scripted session),
 `TestToolInventory` names served by Rust, OAuth conformance fixture.
@@ -1158,7 +1158,6 @@ archives and starts the ARM64 bundled host in a temporary home.
 | `POST /api/sessions/{id}/conversation/prompt/images` | done | `rustlibs/host/src/gateway/worker_conversation.rs#Action::PromptImages` | `integration/rust_host_worker_prompt_test.go#TestRustWorkerPromptGoParity`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity`; `rustlibs/host/tests/parity_replay/integration_harness_controls.rs#recorded_integration_harness_controls_agy`; `integration/rust_host_conversation_test.go#TestRustGatewayConversationSecretsGoParity`; `integration/rust_host_conversation_test.go#TestRustGatewayConversationResumeGoParity` | — |
 | `POST /api/sessions/{id}/conversation/queue/{queueId}/steer` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/queue/{queueId}/steer` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | — |
 | `POST /api/sessions/{id}/conversation/revert` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/revert` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | — |
-| `POST /api/sessions/{id}/conversation/show` | done | `rustlibs/host/src/gateway/routes.rs#conversation/show` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity`; `rustlibs/host/tests/parity_replay/integration_mcp.rs#recorded_integration_mcp_cards` | — |
 | `POST /api/sessions/{id}/detach-shell` | done | `rustlibs/host/src/worker/routes.rs` | `integration/rust_host_worker_terminal_test.go#TestRustWorkerTerminalGoParity` | — |
 | `POST /api/sessions/{id}/fork` | done | `rustlibs/host/src/gateway/sessions/resume.rs#fn fork` | `integration/rust_host_start_test.go#TestRustSessionStartGoParity`; `integration/rust_host_native_fork_unix_test.go#TestRustNativeForkGoParity`; `rustlibs/host/tests/parity_replay/integration_staging.rs#fn recorded_integration_native_fork` | — |
 | `POST /api/sessions/{id}/git/commit` | done | `rustlibs/host/src/gateway/worktrees/session.rs#fn commit` | `integration/rust_host_worktrees_test.go#TestRustWorktreesGoParity`; `rustlibs/host/tests/parity_replay/integration_worktrees.rs` | — |
@@ -1237,7 +1236,6 @@ archives and starts the ARM64 bundled host in a temporary home.
 | `worker: POST /conversation/prompt/images` | done | `rustlibs/host/src/worker/conversation/prompt.rs#fn submit` | `integration/rust_host_conversation_test.go#TestRustWorkerConversationGoParity`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity`; `rustlibs/host/tests/parity_replay/integration_harness_controls.rs#recorded_integration_harness_controls_agy` | — |
 | `worker: POST /conversation/queue/{queueId}/steer` | done | `rustlibs/host/src/worker/conversation/prompt.rs#fn queue` | `integration/rust_host_conversation_test.go#TestRustWorkerConversationGoParity`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity`; `rustlibs/host/tests/parity_replay/integration_harness_controls.rs#recorded_integration_harness_controls_claude` | — |
 | `worker: POST /conversation/revert` | done | `rustlibs/host/src/worker/conversation/controls.rs#fn revert` | `integration/rust_host_conversation_test.go#TestRustWorkerConversationGoParity`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity`; `rustlibs/host/tests/parity_replay/integration_harness_controls.rs#recorded_integration_harness_controls_agy` | — |
-| `worker: POST /conversation/show` | done | `rustlibs/host/src/worker/conversation/controls.rs#fn show` | `integration/rust_host_conversation_test.go#TestRustWorkerConversationGoParity` | — |
 | `worker: POST /exec` | done | `rustlibs/host/src/worker/conversation/exec.rs#fn exec_command` | `integration/rust_host_mcp_test.go#TestRustMCPWorkerExecGoParity`; `rustlibs/host/tests/parity_replay/integration_mcp_worker.rs`; `rustlibs/host/src/worker/conversation/exec/tests/shell_replay.rs#fn recorded_integration_mcp_worker_bounds` | — |
 | `worker: POST /exec/ask` | done | `rustlibs/host/src/worker/conversation/exec.rs#fn exec_command` | `integration/rust_host_mcp_test.go#TestRustMCPWorkerExecGoParity`; `rustlibs/host/tests/parity_replay/integration_mcp_worker.rs#fn recorded_integration_mcp_worker_exec` | WP08 |
 | `worker: POST /exec/done` | done | `rustlibs/host/src/worker/conversation/exec.rs#fn exec_log` | `integration/rust_host_mcp_test.go#TestRustMCPWorkerExecGoParity`; `rustlibs/host/tests/parity_replay/integration_mcp_worker.rs#fn recorded_integration_mcp_worker_exec` | WP08 |
@@ -1363,7 +1361,6 @@ archives and starts the ARM64 bundled host in a temporary home.
 | `save_skill` | done | `rustlibs/host/src/gateway/crew_threads/tools.rs#"save_skill"` | `integration/rust_host_crew_tools_test.go#TestRustCrewToolsGoParity`; `rustlibs/host/tests/parity_replay/crew_tools.rs#fn recorded_crew_tools_save_skill` | — |
 | `send_message` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"send_message" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `set_project_env` | done | `rustlibs/host/src/gateway/mcp/apps.rs#"set_project_env"` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
-| `show` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"show" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `start_app` | done | `rustlibs/host/src/gateway/mcp/apps.rs#"start_app"` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `start_build` | done | `rustlibs/host/src/gateway/crew_threads/tools.rs#fn mcp_build` | `integration/rust_host_crew_tools_test.go#TestRustCrewToolsGoParity`; `integration/rust_host_crew_build_test.go#TestRustCrewBuildGoParity`; `internal/gateway/rust_crew_build_test.go#TestRustCrewBuildMeshGoParity`; `rustlibs/host/tests/parity_replay/gateway_build.rs#fn recorded_gateway_crew_build_claim`; `rustlibs/host/tests/parity_replay/gateway_build.rs#fn recorded_gateway_crew_build_approval`; `rustlibs/host/tests/parity_replay/crew_tools.rs#fn recorded_crew_tools_build_approval` | — |
 | `start_session` | done | `rustlibs/host/src/gateway/mcp/chats.rs#fn start_session` | `integration/rust_host_mcp_test.go#TestRustMCPSessionStartGoParity`; `rustlibs/host/tests/parity_replay/integration_mcp_start.rs#fn replay`; `integration/rust_host_terminal_start_unix_test.go#TestRustTerminalStartGoParity` | — |

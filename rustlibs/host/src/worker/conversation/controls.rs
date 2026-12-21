@@ -284,11 +284,6 @@ impl Chat<'_> {
                 self.answer(kind, p)?
             }
             ("POST" | "PATCH" | "DELETE", ["conversation", "goal"]) => self.goal(method, p)?,
-            ("POST", ["conversation", "show"]) => {
-                let block = show(&self.endpoint.dir, p)?;
-                self.log.append("rich_block", block).map_err(|_| FAILED)?;
-                return Ok(json!({"seq":self.log.seq}));
-            }
             ("POST", ["conversation", "revert"]) => return self.revert(p),
             _ => return Err((404, "404 page not found")),
         }
@@ -398,97 +393,4 @@ impl Chat<'_> {
         }
         Ok(json!({"reverted":changes.len()}))
     }
-}
-// validBlock: the card's fields and limits (RichBlock.Valid), before its attachments are checked.
-// The gateway's show tool checks a card with it before uploading anything.
-pub(in crate::gateway) fn valid_block(p: &Value) -> Api<Value> {
-    fields(p, &["title", "markdown", "table", "image", "html"])?;
-    let mut block = p.clone();
-    let title = field(p, "title").trim();
-    if !(1..=200).contains(&title.chars().count()) {
-        return Err((400, "a title of 1 to 200 characters is required"));
-    }
-    block["title"] = json!(title);
-    let md = field(p, "markdown");
-    if md.len() > 32 << 10 {
-        return Err((400, "markdown holds at most 32 KiB"));
-    }
-    if md.is_empty() && p["table"].is_null() && p["image"].is_null() && p["html"].is_null() {
-        return Err((400, "show needs markdown, a table, an image or HTML"));
-    }
-    if !p["html"].is_null() {
-        let html = &p["html"];
-        fields(html, &["blob", "title", "height"])?;
-        if field(html, "title").trim() != title {
-            return Err((400, "HTML title must match the card title"));
-        }
-        if !(80..=2000).contains(&html["height"].as_i64().unwrap_or_default()) {
-            return Err((400, "HTML height must be 80 to 2000 CSS pixels"));
-        }
-        block["html"]["title"] = json!(title);
-    }
-    if !p["table"].is_null() {
-        let table = &p["table"];
-        fields(table, &["columns", "rows"])?;
-        let cols = table["columns"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        let rows = table["rows"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        if !(1..=12).contains(&cols.len()) || rows.len() > 100 {
-            return Err((400, "a table has 1 to 12 columns and at most 100 rows"));
-        }
-        for row in std::iter::once(&table["columns"]).chain(rows) {
-            let cells = row.as_array().ok_or(BAD)?;
-            if cells.len() > cols.len() {
-                return Err((400, "a row has more cells than the table has columns"));
-            }
-            if cells
-                .iter()
-                .any(|c| c.as_str().is_none_or(|v| v.len() > 500))
-            {
-                return Err((400, "a cell holds at most 500 bytes"));
-            }
-        }
-    }
-    Ok(block)
-}
-
-fn show(dir: &Path, p: &Value) -> Api<Value> {
-    let mut block = valid_block(p)?;
-    for key in ["image", "html"] {
-        if p[key].is_null() {
-            continue;
-        }
-        let reference = field(&p[key], "blob");
-        if key == "image" {
-            fields(&p[key], &["blob", "mime"])?;
-        }
-        let invalid = if key == "html" {
-            (400, "invalid HTML blob reference")
-        } else {
-            (400, "image not found in this chat")
-        };
-        let hash = match reference.strip_prefix("sha256:") {
-            Some(v) => v,
-            None if key == "image" => reference,
-            None => return Err(invalid),
-        };
-        let sha = blobs::sha(hash).ok_or(invalid)?;
-        let data = blobs::load(dir, &sha);
-        if key == "html" {
-            if !data.is_ok_and(|v| {
-                !v.is_empty() && v.len() <= 512 << 10 && std::str::from_utf8(&v).is_ok()
-            }) {
-                return Err((400, "invalid HTML blob in this chat"));
-            }
-        } else {
-            data.map_err(|_| invalid)?;
-        }
-        block[key]["blob"] = json!(format!("sha256:{sha}"));
-    }
-    Ok(block)
 }

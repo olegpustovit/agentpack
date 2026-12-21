@@ -39,42 +39,13 @@ struct Reply {
     body: String,
 }
 
-#[derive(Deserialize)]
-struct WorkerEndpoint {
-    address: SocketAddr,
-    secret: String,
-}
-
-struct Worker {
-    _process: Server,
-    endpoint: WorkerEndpoint,
-}
-
-impl Worker {
-    fn history(&self) -> Vec<Value> {
-        let response = peer_http(
-            "GET",
-            "/conversation",
-            json!({"Authorization":format!("Bearer {}", self.endpoint.secret)}),
-            "",
-        )
-        .request(self.endpoint.address);
-        assert_eq!(response.status, 200);
-        String::from_utf8(response.body)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect()
-    }
-}
-
 struct McpReplay {
     replay: Replay,
     _server: Server,
     db: libraries::Handle,
     address: SocketAddr,
     names: BTreeMap<String, String>,
-    worker: Option<Worker>,
+    worker: Option<Server>,
     stall: Option<TcpStream>,
 }
 
@@ -204,7 +175,7 @@ impl McpReplay {
         )
     }
 
-    fn worker(&mut self, phase: &str) {
+    fn worker(&mut self) {
         if self.worker.is_some() {
             return;
         }
@@ -215,10 +186,7 @@ impl McpReplay {
         let mut child = command(&self.replay);
         child
             .arg("session-worker")
-            .env(
-                "AGENTPACK_TEST_ACP",
-                if phase == "cards" { "1" } else { "2" },
-            )
+            .env("AGENTPACK_TEST_ACP", "2")
             .env("AGENTPACK_TEST_ACP_FIXTURE", fixture);
         let launch = json!({"program":directory.join("fixture"),"directory":directory,"transport":"acp","session":{
             "harness":"opencode", "transport":"acp", "directory":directory,
@@ -227,10 +195,8 @@ impl McpReplay {
         let (process, id) = announce(child, Some(launch.to_string().as_bytes()));
         let id = id.trim();
         let session = self.replay.home.join("network/sessions").join(id);
-        let endpoint = until("worker did not publish its endpoint", || {
-            fs::read(session.join("worker.json"))
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<WorkerEndpoint>(&bytes).ok())
+        until("worker did not publish its endpoint", || {
+            session.join("worker.json").is_file().then_some(())
         });
         sql(
             &mut self.db,
@@ -240,10 +206,7 @@ impl McpReplay {
         self.names.insert("$WORKER".into(), id.to_owned());
         self.names
             .insert("$WORKDIR".into(), directory.to_str().unwrap().to_owned());
-        self.worker = Some(Worker {
-            _process: process,
-            endpoint,
-        });
+        self.worker = Some(process);
     }
 
     fn app(&mut self) {
@@ -358,8 +321,8 @@ impl McpReplay {
     }
 
     fn phase(&mut self, phase: &str) {
-        if phase == "cards" || phase == "tasks" {
-            self.worker(phase);
+        if phase == "tasks" {
+            self.worker();
         }
         if phase == "apps" {
             self.app();
@@ -413,15 +376,6 @@ impl McpReplay {
                     assert_eq!(has_error(&reply).to_string(), step.reply.body);
                     continue;
                 }
-                _ if step.path.contains("/conversation?since=4") => {
-                    until("rich blocks did not reach gateway state", || {
-                        let reply = peer_http(&step.method, &path, headers.clone(), &input)
-                            .request(address);
-                        String::from_utf8_lossy(&reply.body)
-                            .contains("\"seq\":5")
-                            .then_some(reply)
-                    })
-                }
                 _ => peer_http(&step.method, &path, headers, &input).request(address),
             };
             self.compare(step, response);
@@ -431,22 +385,6 @@ impl McpReplay {
             if let Some((step, result)) = wait {
                 self.compare(step, result.join().unwrap());
             }
-        }
-        if phase == "cards" {
-            let actual: Vec<Value> = self
-                .worker
-                .as_ref()
-                .unwrap()
-                .history()
-                .into_iter()
-                .filter(|event| event["kind"] == "rich_block")
-                .map(|event| event["payload"].clone())
-                .collect();
-            let expected: Vec<Value> = recording::<String>(NAME, "rich-blocks.json")
-                .iter()
-                .map(|line| serde_json::from_str(line).unwrap())
-                .collect();
-            assert_eq!(actual, expected);
         }
     }
 }
@@ -628,10 +566,6 @@ fn recorded_integration_mcp_versions() {
 #[test]
 fn recorded_integration_mcp_chat_scoping() {
     replay(&["oauth", "chat"]);
-}
-#[test]
-fn recorded_integration_mcp_cards() {
-    replay(&["cards"]);
 }
 #[test]
 fn recorded_integration_mcp_apps() {

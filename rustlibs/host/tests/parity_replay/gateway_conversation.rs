@@ -189,7 +189,7 @@ fn recorded_gateway_conversation_file_and_stream() {
     replay_conversation("live-file");
 }
 #[test]
-fn recorded_gateway_conversation_blobs_and_html() {
+fn recorded_gateway_conversation_blobs() {
     replay_conversation("live-blobs");
 }
 #[test]

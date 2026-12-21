@@ -542,51 +542,6 @@ fn fetch_blob(
     Err(last)
 }
 
-// Insert before any agent script. Quoted '>' characters do not end a start tag.
-fn html_offset(html: &str) -> usize {
-    static PREFIX: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r#"(?is)^(?:[ \t\r\n\x0c]+|<!--.*?-->|<(!doctype|html|head)(?:[ \t\r\n\x0c/](?:[^>"']|"[^"]*"|'[^']*')*)?>)"#).unwrap()
-    });
-    let mut offset = if html.starts_with('\u{feff}') { 3 } else { 0 };
-    let mut fallback = offset;
-    while let Some(c) = PREFIX.captures(&html[offset..]) {
-        offset += c[0].len();
-        if let Some(tag) = c.get(1) {
-            if tag.as_str().eq_ignore_ascii_case("head") {
-                return offset;
-            }
-            fallback = offset;
-        }
-    }
-    if offset == html.len() {
-        fallback
-    } else {
-        offset
-    }
-}
-fn rich_html(data: Vec<u8>) -> Result<Reply, Failure> {
-    let bad = (415, "invalid HTML blob");
-    if !(1..=512 << 10).contains(&data.len()) {
-        return Err(bad);
-    }
-    let mut html = String::from_utf8(data).map_err(|_| bad)?;
-    html.insert_str(
-        html_offset(&html),
-        concat!(
-            "<script>",
-            include_str!("rich_html.js"),
-            "</script>"
-        ),
-    );
-    let reply = add(
-        Response::from_data(html.into_bytes()),
-        "Content-Type",
-        "text/html; charset=utf-8",
-    );
-    let reply = add(reply, "Content-Disposition", "inline");
-    Ok(add(reply,"Content-Security-Policy","sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"))
-}
-
 pub(super) fn blob(g: &mut Gateway, req: Request, call: &Call) {
     use std::sync::{atomic::AtomicUsize, LazyLock};
     static READS: LazyLock<Arc<AtomicUsize>> = LazyLock::new(Default::default);
@@ -602,19 +557,13 @@ pub(super) fn blob(g: &mut Gateway, req: Request, call: &Call) {
         Ok(v) => v,
         Err(e) => return call.finish(req, Err(e)),
     };
-    let html = call.caller == Caller::Browser && call.arg("view") == Some("html");
     let peer = call.peer.is_some();
     let home = g.archive.home.to_owned();
     std::thread::spawn(move || {
         let _slot = slot;
         let result = (|| {
             let mut db = sessions::connection().map_err(|_| UNAVAILABLE_BLOB)?;
-            let bytes = fetch_blob(&mut db, &home, &id, &sha, &viewer, peer)?;
-            if html {
-                rich_html(bytes)
-            } else {
-                Ok(blobs::response(bytes))
-            }
+            fetch_blob(&mut db, &home, &id, &sha, &viewer, peer).map(blobs::response)
         })();
         match result {
             Ok(reply) => {

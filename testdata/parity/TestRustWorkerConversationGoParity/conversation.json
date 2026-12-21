@@ -813,16 +813,6 @@
     ]
   },
   {
-    "method": "POST",
-    "path": "/conversation/show",
-    "input": "{}",
-    "status": 400,
-    "headers": [],
-    "body": [
-      "a title of 1 to 200 characters is required\n"
-    ]
-  },
-  {
     "method": "DELETE",
     "path": "/conversation/queue/unknown",
     "status": 404,
@@ -894,36 +884,6 @@
     "headers": [],
     "body": [
       "no goal is set\n"
-    ]
-  },
-  {
-    "method": "POST",
-    "path": "/conversation/show",
-    "input": "{\"title\":\"Note\",\"markdown\":\"body\"}",
-    "status": 200,
-    "headers": [],
-    "body": [
-      "{\"seq\":35}\n"
-    ]
-  },
-  {
-    "method": "POST",
-    "path": "/conversation/show",
-    "input": "{\"title\":\"Note\",\"html\":{\"title\":\"Note\",\"height\":100,\"blob\":\"bad\"}}",
-    "status": 400,
-    "headers": [],
-    "body": [
-      "invalid HTML blob reference\n"
-    ]
-  },
-  {
-    "method": "POST",
-    "path": "/conversation/show",
-    "input": "{\"title\":\"Note\",\"image\":{\"blob\":\"bd54b02fae14b6b9ed73887ded339b8ef846fbcba0d4e5f9d95470ac23ade242\"}}",
-    "status": 200,
-    "headers": [],
-    "body": [
-      "{\"seq\":36}\n"
     ]
   },
   {
