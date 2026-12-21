@@ -9,11 +9,15 @@ for l in sys.stdin:
 names=$(for b in $bins; do "$b" --list 2>/dev/null | grep ': test$' | sed 's/: test$//'; done | sort -u)
 total=$(echo "$names" | grep -c .)
 p=0; f=0; bad=0
+shard_log=$(mktemp)
+trap 'rm -f "$shard_log"' EXIT
 while read -r chunk; do
   [ -n "$chunk" ] || continue
   ok=
   for i in 1 2 3; do
-    out=$(cargo t -p ap-host $chunk 2>&1)
+    # A file, not a pipe: a process a test leaks cannot hold it open and stall the run.
+    cargo t -p ap-host $chunk >"$shard_log" 2>&1
+    out=$(cat "$shard_log")
     if echo "$out" | grep -q 'deadline exceeded'; then echo "shard retry $i: deadline"; continue; fi
     ok=1; break
   done

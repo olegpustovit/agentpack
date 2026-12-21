@@ -24,10 +24,25 @@ const REPLAY_LIBRARIES: [(&str, &str); 11] = [
     ("OPENCODE", "ap_harness_opencode"),
 ];
 
+// Kill everything a test started. A gateway or worker it leaves behind keeps this runner's
+// output pipes open, so the caller (scripts/test-host.sh) would wait for it forever.
+fn kill_group(pid: u32) {
+    #[cfg(unix)]
+    let _ = Command::new("kill")
+        .args(["-KILL", &format!("-{pid}")])
+        .stderr(Stdio::null())
+        .status();
+    #[cfg(not(unix))]
+    let _ = pid;
+}
+
+// reap: also kill what the child left in its process group after it exits (tests, not builds,
+// whose sccache server must outlive them).
 fn run_child(
     command: &mut Command,
     deadline: Instant,
     capture: bool,
+    reap: bool,
 ) -> io::Result<(ExitStatus, String)> {
     let timed_out = || io::Error::new(io::ErrorKind::TimedOut, "deadline exceeded");
     if Instant::now() >= deadline {
@@ -36,6 +51,8 @@ fn run_child(
     if capture {
         command.stdout(Stdio::piped());
     }
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
     let mut child = command.spawn()?;
     let output = child.stdout.take().map(|mut stdout| {
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -49,11 +66,15 @@ fn run_child(
     let status = loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
+            kill_group(child.id());
             let _ = child.kill();
             child.wait()?;
             return Err(timed_out());
         }
         if let Some(status) = child.try_wait()? {
+            if reap {
+                kill_group(child.id());
+            }
             break status;
         }
         thread::sleep(remaining.min(Duration::from_millis(5)));
@@ -143,7 +164,7 @@ fn replay_environment(deadline: Instant) -> Result<Vec<(OsString, OsString)>, St
     for (_, krate) in &missing {
         command.args(["-p", krate]);
     }
-    let (status, artifacts) = run_child(&mut command, deadline, true)
+    let (status, artifacts) = run_child(&mut command, deadline, true, false)
         .map_err(|error| format!("building replay libraries: {error}"))?;
     if !status.success() {
         return Err(format!("building replay libraries failed ({status})"));
@@ -311,6 +332,7 @@ fn run() -> Result<bool, String> {
         ]),
         build_deadline,
         true,
+        false,
     )
     .map_err(|error| format!("building tests: {error}"))?;
     if !status.success() {
@@ -344,7 +366,7 @@ fn run() -> Result<bool, String> {
             .current_dir(directory)
             .args(["--list", "--test", "--"]);
         command.args(&args[2..]);
-        let (status, cases) = run_child(&mut command, deadline, true)
+        let (status, cases) = run_child(&mut command, deadline, true, true)
             .map_err(|error| format!("listing {executable}: {error}"))?;
         if !status.success() {
             return Err(format!("listing {executable} failed ({status})"));
@@ -364,6 +386,7 @@ fn run() -> Result<bool, String> {
                     .args(["--exact", "--", name]),
                 deadline.min(case_deadline),
                 false,
+                true,
             );
             slowest.push((start.elapsed(), name.to_owned()));
             match result {
@@ -441,8 +464,44 @@ mod tests {
             &mut child,
             Instant::now() + Duration::from_millis(25),
             false,
+            true,
         );
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kills_what_a_finished_case_left_behind() {
+        let scratch = std::env::temp_dir().join(format!("ap-t-leftover-{}", std::process::id()));
+        let mut child = Command::new("sh");
+        child.args([
+            "-c",
+            "sleep 30 & echo $! > \"$0\"",
+            scratch.to_str().unwrap(),
+        ]);
+        let (status, _) = run_child(
+            &mut child,
+            Instant::now() + Duration::from_secs(5),
+            false,
+            true,
+        )
+        .unwrap();
+        assert!(status.success());
+        let pid = std::fs::read_to_string(&scratch).unwrap();
+        std::fs::remove_file(&scratch).unwrap();
+        let alive = || {
+            Command::new("kill")
+                .args(["-0", pid.trim()])
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+        let until = Instant::now() + Duration::from_secs(2);
+        while alive() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!alive(), "the case's background sleep {pid} survived");
     }
 
     #[test]
