@@ -278,6 +278,7 @@ requires its current password, which claiming preserves.
 | Command | Action |
 |---|---|
 | `ap gateway claim EMAIL` | Claim the gateway, reading the owner password twice from the terminal |
+| `ap gateway push apns-key KEY_ID TEAM_ID BUNDLE_ID < AuthKey_KEYID.p8` | Replace the APNs signing key from stdin |
 | `agentpack gateway user add EMAIL` | Add a member, reading its password twice from the terminal |
 | `agentpack gateway user list` | List emails, roles and disabled state |
 | `agentpack gateway user disable EMAIL` | Disable an account and revoke its logins |

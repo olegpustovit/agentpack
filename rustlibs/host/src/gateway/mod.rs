@@ -33,7 +33,7 @@ pub(crate) mod worker;
 mod worker_conversation;
 mod worktrees;
 mod usage;
-mod push;
+pub(crate) mod push;
 mod update;
 
 use crate::state::{

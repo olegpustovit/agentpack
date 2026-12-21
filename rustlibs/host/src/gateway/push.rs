@@ -1,3 +1,5 @@
+pub(crate) mod apns;
+
 use super::*;
 use crate::state::{self, obs::runtime::Runtime};
 use base64::{
@@ -28,18 +30,18 @@ const REFUSED: Failure = (
     502,
     "The push service refused the notification. Turn push off and on again on this device.",
 );
-const CURRENT: &str = "SELECT public_key FROM push_keys ORDER BY created_at,public_key LIMIT 1";
+const CURRENT: &str = "SELECT public_key FROM push_keys WHERE public_key NOT LIKE 'apns:%' ORDER BY created_at,public_key LIMIT 1";
 const SIGNING: &signature::EcdsaSigningAlgorithm = &signature::ECDSA_P256_SHA256_FIXED_SIGNING;
 static CLIENT: LazyLock<ureq::Agent> = LazyLock::new(|| update::https(Duration::from_secs(10), 0));
 
 #[derive(Deserialize)]
 struct Subscribe {
     endpoint: String,
-    keys: Keys,
+    keys: Option<Keys>,
     #[serde(rename = "expirationTime")]
     _expiration_time: Option<i64>,
 }
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Keys {
     p256dh: String,
     auth: String,
@@ -112,7 +114,7 @@ fn public_key(db: &mut Handle) -> Result<String, Failure> {
         DB_EXEC,
         &[
             b"INSERT INTO push_keys(public_key,private_key,created_at)
-        SELECT ?,?,? WHERE NOT EXISTS(SELECT 1 FROM push_keys)",
+        SELECT ?,?,? WHERE NOT EXISTS(SELECT 1 FROM push_keys WHERE public_key NOT LIKE 'apns:%')",
             &text_param(&B64.encode(public)),
             &text_param(&B64.encode(private)),
             &integer(now_ms()?),
@@ -131,7 +133,7 @@ pub(super) fn key(g: &mut Gateway, _: &mut Request, _: &Call) -> Result<Reply, F
 
 fn email(g: &mut Gateway, call: &Call) -> Result<String, Failure> {
     if call.caller != Caller::Browser {
-        return Err((403, "push notifications need a signed-in browser"));
+        return Err((403, "push notifications need a signed-in account"));
     }
     Ok(account(g.db, call)?.email)
 }
@@ -152,19 +154,25 @@ pub(super) fn subscribe(
         return Ok(empty());
     }
     let input: Subscribe = read_input(request)?;
-    if provider(&input.endpoint).is_none()
-        || [&input.keys.p256dh, &input.keys.auth]
-            .into_iter()
-            .any(|v| v.is_empty() || v.len() > 256)
-    {
-        return Err((400, "invalid push subscription"));
-    }
-    let public = public_key(g.db)?;
+    const INVALID: Failure = (400, "invalid push subscription");
+    let (keys, public) = if apns::endpoint(&input.endpoint).is_some() {
+        (Keys::default(), String::new())
+    } else {
+        let keys = input.keys.ok_or(INVALID)?;
+        if provider(&input.endpoint).is_none()
+            || [&keys.p256dh, &keys.auth]
+                .into_iter()
+                .any(|v| v.is_empty() || v.len() > 256)
+        {
+            return Err(INVALID);
+        }
+        (keys, public_key(g.db)?)
+    };
     let node = usage::local(g.db).map_err(|_| SUBSCRIPTIONS)?;
     execute(g.db, DB_EXEC, &[b"INSERT INTO push_subscriptions(endpoint,email,p256dh,auth,public_key,created_node,created_at)
         VALUES (?,?,?,?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET email=excluded.email,p256dh=excluded.p256dh,
         auth=excluded.auth,public_key=excluded.public_key,created_node=excluded.created_node,created_at=excluded.created_at",
-        &text_param(&input.endpoint), &text_param(&email), &text_param(&input.keys.p256dh), &text_param(&input.keys.auth),
+        &text_param(&input.endpoint), &text_param(&email), &text_param(&keys.p256dh), &text_param(&keys.auth),
         &text_param(&public), &text_param(&node), &integer(now_ms()?)])
         .map_err(|_| SUBSCRIPTIONS)?;
     Ok(empty())
@@ -197,9 +205,11 @@ fn subscribers(
     scope: &str,
     owner: Option<&str>,
 ) -> Result<Vec<Subscription>, String> {
-    usage::rows(db, "SELECT s.endpoint,s.p256dh,s.auth,s.created_node,k.public_key,k.private_key,s.created_at FROM push_subscriptions s
-        JOIN users u ON u.email=s.email JOIN push_keys k ON k.public_key=s.public_key
-        WHERE u.disabled=0 AND s.created_at>=u.sessions_valid_after
+    usage::rows(db, "SELECT s.endpoint,s.p256dh,s.auth,s.created_node,coalesce(k.public_key,''),coalesce(k.private_key,''),s.created_at FROM push_subscriptions s
+        JOIN users u ON u.email=s.email LEFT JOIN push_keys k ON k.public_key=CASE WHEN s.endpoint LIKE 'apns:%'
+            THEN (SELECT public_key FROM push_keys WHERE public_key LIKE 'apns:%' ORDER BY created_at DESC,public_key LIMIT 1)
+            ELSE s.public_key END
+        WHERE (k.public_key IS NOT NULL OR s.endpoint LIKE 'apns:%') AND u.disabled=0 AND s.created_at>=u.sessions_valid_after
         AND (?1='' OR s.endpoint=?1) AND (?2='' OR s.email=?2) AND (?3='' OR s.created_node=?3)
         AND (?4 OR s.email=?5 OR (?5='' AND u.role='owner'))",
         &[&text_param(endpoint), &text_param(email), &text_param(scope), &integer(i64::from(owner.is_none())), &text_param(owner.unwrap_or_default())],
@@ -256,11 +266,19 @@ fn base64(s: &str) -> Result<Vec<u8>, &'static str> {
 
 impl Subscription {
     fn forget(&self, db: &mut Handle) -> Result<(), String> {
+        let public = if self.endpoint.starts_with("apns:") {
+            ""
+        } else {
+            &self.public
+        };
         execute(db, DB_EXEC, &[b"DELETE FROM push_subscriptions WHERE endpoint=? AND created_at=? AND public_key=? AND p256dh=? AND auth=?",
-            &text_param(&self.endpoint), &integer(self.created_at), &text_param(&self.public), &text_param(&self.keys.p256dh), &text_param(&self.keys.auth)])
+            &text_param(&self.endpoint), &integer(self.created_at), &text_param(public), &text_param(&self.keys.p256dh), &text_param(&self.keys.auth)])
     }
 
     fn send(&self, message: &Value) -> Result<bool, String> {
+        if self.endpoint.starts_with("apns:") {
+            return apns::send(self, message);
+        }
         let url = provider(&self.endpoint).ok_or("invalid push provider")?;
         let rng = SystemRandom::new();
         let body = encrypt(
@@ -666,12 +684,19 @@ fn push_watch_matches_go_transition_and_main_fixtures() {
     write(&mut db,b"INSERT INTO users(email,password_hash,role,incarnation) VALUES ('owner@example.com','fixture','owner','fixture')",&[]);
     write(
         &mut db,
-        b"INSERT INTO push_keys(public_key,private_key,created_at) VALUES ('key','secret',1),('newer','new-secret',2)",
+        b"INSERT INTO push_keys(public_key,private_key,created_at) VALUES ('apns:KEY1234567:TEAM123456:space.microapps.agentpack','fixture',0),('key','secret',1),('newer','new-secret',2)",
         &[],
     );
     assert_eq!(public_key(&mut db).unwrap(), "key");
     write(&mut db,b"INSERT INTO push_subscriptions(endpoint,email,p256dh,auth,public_key,created_node,created_at)
         VALUES ('local','owner@example.com','ecdh','auth','key',?1,10),('other','owner@example.com','ecdh','auth','key','peer',11)",&[&text_param(&local)]);
+    let device = format!("apns:development:{}", "ab".repeat(32));
+    write(
+        &mut db,
+        b"INSERT INTO push_subscriptions(endpoint,email,created_node,created_at)
+        VALUES (?,'owner@example.com','peer',12)",
+        &[&text_param(&device)],
+    );
     write(&mut db,b"INSERT INTO sessions(id,directory,harness,transport,conversation_state,node_id,parent_id)
         VALUES ('session-a','/work/api','claude','acp','working',?1,''),('helper','/work/api','claude','acp','working',?1,'session-a')",&[&text_param(&local)]);
     let mut watch = Watch::default();
@@ -735,8 +760,9 @@ fn push_watch_matches_go_transition_and_main_fixtures() {
         &[],
     );
     let messages = pass(&mut watch, &mut db);
-    assert_eq!(messages.len(), 2);
+    assert_eq!(messages.len(), 3);
     assert!(messages.iter().any(|(endpoint, _)| endpoint == "other"));
+    assert!(messages.iter().any(|(endpoint, _)| endpoint == &device));
     write(&mut db, b"INSERT INTO main_release(epoch) VALUES (1)", &[]);
     assert!(delivery_scope(&mut db).unwrap().is_none());
     write(

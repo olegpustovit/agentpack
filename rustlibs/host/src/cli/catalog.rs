@@ -171,6 +171,8 @@ pub(super) static COMMANDS: &[Command] = &[
     ]),
     command!("gateway main set", "set", "Make this machine the main gateway", run = true),
     command!("gateway passwd", "passwd EMAIL", "Gateway passwd EMAIL", run = true),
+    command!("gateway push", "push", "Manage gateway push delivery"),
+    command!("gateway push apns-key", "apns-key KEY_ID TEAM_ID BUNDLE_ID", "Read an APNs signing key from stdin", run = true),
     command!("gateway reset-owner", "reset-owner", "Gateway reset-owner", run = true),
     command!("gateway restart", "restart", "Gateway restart", run = true),
     command!("gateway restart-after-update", "restart-after-update", "Restart the gateway after installing an update", hidden = true, run = true),

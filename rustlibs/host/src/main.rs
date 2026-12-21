@@ -7,7 +7,7 @@ const VERSION: &str = match option_env!("AGENTPACK_VERSION") {
 };
 
 #[cfg(any(unix, windows))]
-const USAGE: &str = "usage: ap [--help|--version] | gateway <start|stop|serve|status|restart|sharing|join|claim|user|passwd|whoami|reset-owner|install|uninstall> | state <init|inspect> | lib upgrade <library> <version> | pm <digest|verify|frozen-sync|stage-inventory|stage-materialization|stage-launch-state|publish-claude> | verify-installed [root]
+const USAGE: &str = "usage: ap [--help|--version] | gateway <start|stop|serve|status|restart|sharing|join|claim|push|user|passwd|whoami|reset-owner|install|uninstall> | state <init|inspect> | lib upgrade <library> <version> | pm <digest|verify|frozen-sync|stage-inventory|stage-materialization|stage-launch-state|publish-claude> | verify-installed [root]
 diagnostics: ap <dylib-directory> | verify-upgrade <home> | serve-ui [loopback-address] | serve-browser [loopback-address] | state-selfcheck | state-cutover-status | claude-acp <claude-executable> <staged-plugins> [--code-mode] [--replace-subagents]";
 
 #[cfg(any(unix, windows))]
@@ -89,6 +89,12 @@ fn legacy(args: &[std::ffi::OsString]) -> ExitCode {
         [command, group, flags @ ..] if command == "gateway" && group == "user" && (flags.is_empty() || flags.len() == 1 && (flags[0] == "--help" || flags[0] == "-h")) => {
             let _ = write!(io::stdout().lock(), "{}", state::accounts::USER_HELP);
             Ok(())
+        }
+        [command, group, action, id, team, bundle] if command == "gateway" && group == "push" && action == "apns-key" => {
+            match (id.to_str(), team.to_str(), bundle.to_str()) {
+                (Some(id), Some(team), Some(bundle)) => gateway::push::apns::install(id, team, bundle),
+                _ => Err("invalid APNs key arguments".into()),
+            }
         }
         [command, action, email] if command == "gateway" && action == "claim" => email.to_str()
             .ok_or_else(|| "invalid email encoding".to_owned()).and_then(gateway::browser_auth::claim::command),

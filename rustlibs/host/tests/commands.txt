@@ -59,6 +59,8 @@ ap gateway main archive-ready
 ap gateway main archive-ready --empty
 ap gateway main set
 ap gateway passwd
+ap gateway push
+ap gateway push apns-key
 ap gateway reset-owner
 ap gateway restart
 ap gateway restart-after-update (hidden)

@@ -331,6 +331,7 @@ fn dispatch(args: &[OsString]) -> Result<ExitCode, (&'static str, Failure)> {
         command.path,
         "gateway start"
             | "gateway claim"
+            | "gateway push apns-key"
             | "gateway join"
             | "gateway main"
             | "gateway main set"
