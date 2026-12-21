@@ -363,7 +363,9 @@ fn native_launch_contract_browses_and_replays_the_same_chat_claim() {
     client.sign_in(EMAIL, PASSWORD).unwrap();
     let directory = std::env::var("HOME").unwrap();
     let child = std::path::Path::new(&directory).join("fixture & subfolder");
-    let folder = client.create_start_folder("local", &directory, "fixture & subfolder").unwrap();
+    let folder = client
+        .create_start_folder("local", &directory, "fixture & subfolder")
+        .unwrap();
     assert_eq!(folder.path.as_ref(), child.to_str().unwrap());
     let mut request = Start {
         directory: folder.path,
@@ -373,11 +375,22 @@ fn native_launch_contract_browses_and_replays_the_same_chat_claim() {
         ..Start::default()
     };
     request.assign_id().unwrap();
-    let first = client.start_session("local", &request).unwrap();
-    let ret = client.start_session("local", &request).unwrap();
+    let first = client.start_session("local", &request);
+    let ret = client.start_session("local", &request);
+    let sessions = client.sessions();
+    let _ = client.stop_session("local", &request.id);
+    let first = first.unwrap();
+    let ret = ret.unwrap();
     assert_eq!(first.id, ret.id);
     assert_eq!(request.id, ret.id);
-    assert_eq!(client.sessions().unwrap().iter().filter(|row| row.id == ret.id).count(), 1);
+    assert_eq!(
+        sessions
+            .unwrap()
+            .iter()
+            .filter(|row| row.id == ret.id)
+            .count(),
+        1
+    );
 }
 
 #[test]
@@ -390,9 +403,16 @@ fn native_github_checkout_contract_previews_the_new_folder_without_contacting_gi
     let mut client = Client::new(gateway, STORAGE).unwrap();
     client.claim(EMAIL, PASSWORD, PASSWORD, None).unwrap();
     client.sign_in(EMAIL, PASSWORD).unwrap();
-    let preview = client.github_checkout("local", &Repository {
-        owner: "fixture".into(), name: "fixture-native-preview".into(), ..Repository::default()
-    }).unwrap();
+    let preview = client
+        .github_checkout(
+            "local",
+            &Repository {
+                owner: "fixture".into(),
+                name: "fixture-native-preview".into(),
+                ..Repository::default()
+            },
+        )
+        .unwrap();
     assert!(!preview.reuse);
     assert!(preview.path.ends_with("/fixture-native-preview"));
 }
@@ -409,17 +429,47 @@ fn native_checkout_git_contract_reads_the_branch_of_the_selected_chat() {
     client.sign_in(EMAIL, PASSWORD).unwrap();
     let dir = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join("chat worktree");
     std::fs::create_dir_all(&dir).unwrap();
-    let git = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&dir).args(args).output().unwrap().status.success());
+    let git = |args: &[&str]| {
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success())
+    };
     git(&["init", "--initial-branch=fixture-branch"]);
-    git(&["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "Fixture"]);
-    let mut start = Start { directory: dir.to_str().unwrap().into(), harness: "codex".into(), mode: "default".into(), transport: "acp", ..Start::default() };
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "Fixture",
+    ]);
+    let mut start = Start {
+        directory: dir.to_str().unwrap().into(),
+        harness: "codex".into(),
+        mode: "default".into(),
+        transport: "acp",
+        ..Start::default()
+    };
     start.assign_id().unwrap();
-    let session = client.start_session("local", &start).unwrap();
-    let git = client.session_git("local", &session.id, true).unwrap();
+    let started = client.start_session("local", &start);
+    let git = client.session_git("local", &start.id, true);
+    let apps = client.checkout_app_links("local", &start.directory);
+    let _ = client.stop_session("local", &start.id);
+    assert_eq!(started.unwrap().directory, start.directory);
+    let git = git.unwrap();
     assert!(git.available);
     assert_eq!(git.branch.as_ref(), "fixture-branch");
     assert!(!git.writable_worktree());
-    assert!(client.checkout_app_links("local", &session.directory).unwrap().is_empty());
+    assert!(apps.unwrap().is_empty());
 }
 
 #[test]
@@ -432,12 +482,23 @@ fn native_session_close_and_reopen_round_trips_the_gateway_flag() {
     let mut client = Client::new(gateway, STORAGE).unwrap();
     client.claim(EMAIL, PASSWORD, PASSWORD, None).unwrap();
     client.sign_in(EMAIL, PASSWORD).unwrap();
-    let mut input = Start { directory: std::env::var("HOME").unwrap().into(), harness: "codex".into(),
-        mode: "default".into(), transport: "acp", ..Start::default() };
+    let mut input = Start {
+        directory: std::env::var("HOME").unwrap().into(),
+        harness: "codex".into(),
+        mode: "default".into(),
+        transport: "acp",
+        ..Start::default()
+    };
     input.assign_id().unwrap();
-    let session = client.start_session("local", &input).unwrap();
-    client.set_session_closed("local", &session.id, true).unwrap();
-    assert!(client.session_row(None, &session.id).unwrap().unwrap().closed_at.is_some());
-    client.set_session_closed("local", &session.id, false).unwrap();
-    assert!(client.session_row(None, &session.id).unwrap().unwrap().closed_at.is_none());
+    let started = client.start_session("local", &input);
+    let closed = client.set_session_closed("local", &input.id, true);
+    let closed_row = client.session_row(None, &input.id);
+    let reopened = client.set_session_closed("local", &input.id, false);
+    let reopened_row = client.session_row(None, &input.id);
+    let _ = client.stop_session("local", &input.id);
+    assert_eq!(started.unwrap().id, input.id);
+    closed.unwrap();
+    assert!(closed_row.unwrap().unwrap().closed_at.is_some());
+    reopened.unwrap();
+    assert!(reopened_row.unwrap().unwrap().closed_at.is_none());
 }

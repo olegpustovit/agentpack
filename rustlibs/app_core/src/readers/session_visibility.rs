@@ -16,16 +16,7 @@ impl Client {
             return result;
         }
         // Peers before close-and-stop expect an explicit stop before applying the close flag.
-        self.request(
-            Method::POST,
-            &format!("{path}/stop"),
-            None,
-            Options {
-                node: Some(node),
-                timeout: Some(Timeout::Long.duration()),
-                ..Options::default()
-            },
-        )?;
+        self.stop_session(node, id)?;
         for delay in [150, 300, 600, 1200] {
             let result = self.patch_session_closed(node, &path, true);
             if !matches!(&result, Err(error) if error.kind == ErrorKind::StopBeforeClose) {
@@ -34,6 +25,23 @@ impl Client {
             std::thread::sleep(Duration::from_millis(delay));
         }
         self.patch_session_closed(node, &path, true)
+    }
+
+    pub fn stop_session(&mut self, node: &str, id: &str) -> Result<(), Error> {
+        if !valid_id(id) {
+            return Err(ErrorKind::InvalidResponse.into());
+        }
+        self.request(
+            Method::POST,
+            &format!("/api/sessions/{id}/stop"),
+            None,
+            Options {
+                node: Some(node),
+                timeout: Some(Timeout::Long.duration()),
+                ..Options::default()
+            },
+        )?;
+        Ok(())
     }
 
     fn patch_session_closed(&mut self, node: &str, path: &str, closed: bool) -> Result<(), Error> {
