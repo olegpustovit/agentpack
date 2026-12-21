@@ -5,6 +5,35 @@ use std::time::Duration;
 use ureq::http::{Method, Response, StatusCode};
 use ureq::tls::{Certificate, RootCerts, TlsConfig};
 
+#[derive(Clone, Copy, Default)]
+pub enum Timeout {
+    #[default]
+    Default,
+    Minute,
+    Long,
+}
+
+impl Timeout {
+    fn duration(self) -> Duration {
+        Duration::from_secs(match self {
+            Self::Default => 2,
+            Self::Minute => 60,
+            Self::Long => 120,
+        })
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Options<'a> {
+    pub(crate) node: Option<&'a str>,
+    pub(crate) timeout: Option<Duration>,
+}
+
+pub(crate) struct Body<'a> {
+    pub(crate) bytes: &'a [u8],
+    pub(crate) trace: Option<Box<str>>,
+}
+
 pub struct Client {
     pub(crate) gateway: Gateway,
     agent: ureq::Agent,
@@ -56,7 +85,6 @@ impl Client {
             .proxy(None)
             .max_redirects(0)
             .timeout_connect(Some(Duration::from_secs(5)))
-            .timeout_global(Some(Duration::from_secs(15)))
             .http_status_as_error(false)
             .build()
             .new_agent();
@@ -78,10 +106,28 @@ impl Client {
     }
 
     pub fn get(&mut self, path: &str) -> Result<&[u8], Error> {
-        if self.token.is_none() {
+        self.read(path, None, Timeout::Default)
+            .map(|body| body.bytes)
+    }
+
+    pub(crate) fn read(
+        &mut self,
+        path: &str,
+        node: Option<&str>,
+        timeout: Timeout,
+    ) -> Result<Body<'_>, Error> {
+        if self.token.is_none() && path != "/api/status" {
             return Err(ErrorKind::SignedOut.into());
         }
-        self.request(Method::GET, path, None)
+        self.request(
+            Method::GET,
+            path,
+            None,
+            Options {
+                node,
+                timeout: Some(timeout.duration()),
+            },
+        )
     }
 
     pub(crate) fn request(
@@ -89,14 +135,43 @@ impl Client {
         method: Method,
         path: &str,
         body: Option<&[u8]>,
-    ) -> Result<&[u8], Error> {
-        if !path.starts_with("/api/") || path.contains(['#', '\\']) {
-            return Err(ErrorKind::InvalidResponse.into());
+        options: Options<'_>,
+    ) -> Result<Body<'_>, Error> {
+        let mut response = self.open(method, path, body, options)?;
+        let trace = trace(&response);
+        self.buffer.clear();
+        const MAX_RESPONSE: u64 = 64 * 1024 * 1024;
+        response
+            .body_mut()
+            .as_reader()
+            .take(MAX_RESPONSE + 1)
+            .read_to_end(&mut self.buffer)
+            .map_err(|_| Error {
+                kind: ErrorKind::Unreachable,
+                trace: trace.clone(),
+            })?;
+        if self.buffer.len() as u64 > MAX_RESPONSE {
+            return Err(Error {
+                kind: ErrorKind::InvalidResponse,
+                trace,
+            });
         }
+        Ok(Body {
+            bytes: &self.buffer,
+            trace,
+        })
+    }
+
+    pub(crate) fn open(
+        &mut self,
+        method: Method,
+        path: &str,
+        body: Option<&[u8]>,
+        options: Options<'_>,
+    ) -> Result<Response<ureq::Body>, Error> {
+        let url = route(self.gateway.origin(), path, options.node)?;
         let signing_in = matches!(path, "/api/claim" | "/api/login");
-        let mut builder = ureq::http::Request::builder()
-            .method(method)
-            .uri(format!("{}{path}", self.gateway.origin()));
+        let mut builder = ureq::http::Request::builder().method(method).uri(url);
         if !signing_in {
             if let Some(token) = self.token.as_ref() {
                 builder = builder.header("Authorization", token.authorization());
@@ -111,7 +186,13 @@ impl Client {
         let request = builder
             .body(body.unwrap_or_default())
             .map_err(|_| ErrorKind::InvalidResponse)?;
-        let mut response = self
+        let request = self
+            .agent
+            .configure_request(request)
+            .timeout_recv_response(options.timeout)
+            .timeout_recv_body(options.timeout)
+            .build();
+        let response = self
             .agent
             .run(request)
             .map_err(|_| ErrorKind::Unreachable)?;
@@ -135,28 +216,102 @@ impl Client {
             };
             return Err(Error { kind, trace });
         }
-        self.buffer.clear();
-        const MAX_RESPONSE: u64 = 64 * 1024 * 1024;
-        response
-            .body_mut()
-            .as_reader()
-            .take(MAX_RESPONSE + 1)
-            .read_to_end(&mut self.buffer)
-            .map_err(|_| Error {
-                kind: ErrorKind::Unreachable,
-                trace: trace.clone(),
-            })?;
-        if self.buffer.len() as u64 > MAX_RESPONSE {
-            return Err(Error {
-                kind: ErrorKind::InvalidResponse,
-                trace,
-            });
-        }
-        Ok(&self.buffer)
+        Ok(response)
     }
+}
+
+fn route(origin: &str, path: &str, node: Option<&str>) -> Result<String, ErrorKind> {
+    if !path.starts_with("/api/")
+        || path.contains(['#', '\\'])
+        || path.split_once('?').is_some_and(|(_, query)| {
+            query.split('&').any(|pair| {
+                let key = pair.split('=').next().unwrap_or_default();
+                // No encoded keys can alias the peer-routing parameter.
+                key == "node" || key.contains('%')
+            })
+        })
+    {
+        return Err(ErrorKind::InvalidResponse);
+    }
+    let mut url = format!("{origin}{path}");
+    if let Some(node) = node.filter(|node| !matches!(*node, "" | "local")) {
+        if !node
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
+        {
+            return Err(ErrorKind::InvalidResponse);
+        }
+        url.push(if path.contains('?') { '&' } else { '?' });
+        url.push_str("node=");
+        url.push_str(node);
+    }
+    Ok(url)
 }
 
 fn trace(response: &Response<ureq::Body>) -> Option<Box<str>> {
     let value = response.headers().get("X-Agentpack-Trace")?.to_str().ok()?;
     (value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit())).then(|| value.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    #[test]
+    fn client_readers_report_needs_update_and_preserve_trace() {
+        const TRACE: &str = "0123456789abcdef0123456789abcdef";
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(
+            &format!("http://{}", server.local_addr().unwrap()),
+            "",
+            "fixture",
+        )
+        .unwrap();
+        let thread = std::thread::spawn(move || {
+            let (mut wire, _) = server.accept().unwrap();
+            wire.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut reader = BufReader::new(&mut wire);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line, "GET /api/projects?node=peer-1 HTTP/1.1\r\n");
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            write!(wire, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nX-Agentpack-Trace: {TRACE}\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        let mut client = Client::new(
+            gateway,
+            TokenStorage {
+                save: |_, _| Ok(()),
+                load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+            },
+        )
+        .unwrap();
+        let error = client.projects(Some("peer-1")).err().unwrap();
+        assert_eq!(
+            error,
+            Error {
+                kind: ErrorKind::NeedsUpdate,
+                trace: Some(TRACE.into())
+            }
+        );
+        thread.join().unwrap();
+        assert_eq!(
+            route("http://localhost", "/api/sessions?node=peer", None),
+            Err(ErrorKind::InvalidResponse)
+        );
+        assert_eq!(
+            route("http://localhost", "/api/sessions", Some("peer&node=other")),
+            Err(ErrorKind::InvalidResponse)
+        );
+        assert_eq!(
+            route("http://localhost", "/api/sessions?history=1", Some("local")).unwrap(),
+            "http://localhost/api/sessions?history=1"
+        );
+    }
 }

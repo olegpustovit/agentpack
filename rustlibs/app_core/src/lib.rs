@@ -2,6 +2,7 @@ pub mod auth;
 pub mod client;
 mod disk;
 pub mod gateway;
+pub mod readers;
 pub mod store;
 pub mod terminal;
 

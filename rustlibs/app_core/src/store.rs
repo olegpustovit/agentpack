@@ -28,7 +28,8 @@ impl Store {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default, serde::Deserialize)]
+#[serde(default)]
 pub struct Gateway {
     pub id: Box<str>,
     pub name: Box<str>,
@@ -36,7 +37,8 @@ pub struct Gateway {
     pub main: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
 pub struct SessionRow {
     pub id: Box<str>,
     pub node_id: Box<str>,
@@ -49,6 +51,42 @@ pub struct SessionRow {
     pub conversation_state: Box<str>,
     pub running: bool,
     pub reachable: bool,
+    pub parent_id: Box<str>,
+    pub ended_at: Option<Box<str>>,
+    pub archived_at: Option<Box<str>>,
+    pub closed_at: Option<Box<str>>,
+    pub last_seq: u64,
+    pub waiting: Vec<WaitItem>,
+}
+
+#[derive(Clone, Default, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct WaitItem {
+    pub until: Option<i64>,
+}
+
+impl Default for SessionRow {
+    fn default() -> Self {
+        Self {
+            id: "".into(),
+            node_id: "".into(),
+            name: "".into(),
+            directory: "".into(),
+            project_key: "".into(),
+            harness: "".into(),
+            mode: "".into(),
+            transport: "".into(),
+            conversation_state: "".into(),
+            running: false,
+            reachable: true,
+            parent_id: "".into(),
+            ended_at: None,
+            archived_at: None,
+            closed_at: None,
+            last_seq: 0,
+            waiting: Vec::new(),
+        }
+    }
 }
 
 pub struct Chat {

@@ -56,6 +56,7 @@ pub fn store() -> Store {
                 conversation_state: ["idle", "working", "needs_you"][index % 3].into(),
                 running: index % 4 != 3,
                 reachable: gateway.online,
+                ..SessionRow::default()
             }
         })
         .collect();

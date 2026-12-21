@@ -1,6 +1,7 @@
-use crate::client::{Client, Error, ErrorKind};
+use crate::client::{Client, Error, ErrorKind, Options};
 use serde::Deserialize;
 use std::io;
+use std::time::Duration;
 use ureq::http::Method;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -76,9 +77,14 @@ impl Client {
         let body = serde_json::json!({"email": address, "password": password, "client": "app"})
             .to_string();
         let response = self
-            .request(Method::POST, "/api/login", Some(body.as_bytes()))
+            .request(
+                Method::POST,
+                "/api/login",
+                Some(body.as_bytes()),
+                auth_options(),
+            )
             .map_err(|error| auth_error(error, false))?;
-        let reply: Login = serde_json::from_slice(response)
+        let reply: Login = serde_json::from_slice(response.bytes)
             .map_err(|_| "Could not read the gateway sign-in response.")?;
         let token = Token::parse(reply.token)
             .map_err(|_| "Could not read the gateway sign-in response.")?;
@@ -114,14 +120,19 @@ impl Client {
             serde_json::json!({"email": address, "password": password})
         }
         .to_string();
-        self.request(Method::POST, "/api/claim", Some(body.as_bytes()))
-            .map_err(|error| auth_error(error, current_password.is_some()))?;
+        self.request(
+            Method::POST,
+            "/api/claim",
+            Some(body.as_bytes()),
+            auth_options(),
+        )
+        .map_err(|error| auth_error(error, current_password.is_some()))?;
         Ok(())
     }
 
     pub fn sign_out(&mut self) -> Result<(), Error> {
         if self.token.is_some() {
-            match self.request(Method::POST, "/api/logout", None) {
+            match self.request(Method::POST, "/api/logout", None, auth_options()) {
                 Ok(_) => {}
                 Err(error) if error.kind == ErrorKind::SignedOut => return Ok(()),
                 Err(error) => return Err(error),
@@ -134,6 +145,13 @@ impl Client {
     pub(crate) fn clear_token(&mut self) -> Result<(), ErrorKind> {
         self.token = None;
         (self.storage.save)(self.gateway.origin(), None).map_err(|_| ErrorKind::Storage)
+    }
+}
+
+fn auth_options() -> Options<'static> {
+    Options {
+        timeout: Some(Duration::from_secs(15)),
+        ..Options::default()
     }
 }
 

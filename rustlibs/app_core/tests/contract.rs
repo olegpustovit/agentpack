@@ -34,6 +34,7 @@ fn serve() -> Option<(GatewayProcess, Gateway)> {
     // cargo t supplies temporary HOME, AGENTPACK_HOME and XDG paths. Refuse a standalone run.
     let root = std::env::var_os("AGENTPACK_TEST_HOME").expect("run with cargo t");
     assert_eq!(std::env::var_os("AGENTPACK_HOME").as_ref(), Some(&root));
+    let root = std::path::PathBuf::from(root).join(format!("contract-{}", std::process::id()));
     let mut command = Command::new(binary);
     command.env_clear().env("AGENTPACK_ACTIVE_PROBES", "0");
     for key in [
@@ -52,6 +53,7 @@ fn serve() -> Option<(GatewayProcess, Gateway)> {
             std::env::var_os(key).expect("isolated cargo t environment"),
         );
     }
+    command.env("AGENTPACK_HOME", root);
     let mut process = GatewayProcess(
         command
             .args(["serve-browser", "127.0.0.1:0"])
@@ -100,4 +102,27 @@ fn auth_contract_claim_sign_in_and_revoke() {
     );
     assert_eq!(prior.auth(), Auth::SignedOut);
     assert!(SAVED.lock().unwrap().is_none());
+}
+
+#[test]
+fn readers_contract_live_gateway() {
+    let Some((_process, gateway)) = serve() else {
+        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
+        return;
+    };
+    let mut client = Client::new(gateway, STORAGE).unwrap();
+    assert!(!client.status().unwrap().claimed);
+    client.claim(EMAIL, PASSWORD, PASSWORD, None).unwrap();
+    client.sign_in(EMAIL, PASSWORD).unwrap();
+    let status = client.status().unwrap();
+    assert!(status.claimed && status.authenticated);
+    assert_eq!(&*status.email, EMAIL);
+    assert!(client.sessions().unwrap().is_empty());
+    assert!(client.projects(None).unwrap().is_empty());
+    assert!(client
+        .nodes()
+        .unwrap()
+        .iter()
+        .all(|node| !node.id.is_empty()));
+    assert!(client.limits(None).unwrap().is_empty());
 }
