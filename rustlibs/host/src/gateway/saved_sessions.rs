@@ -457,7 +457,7 @@ pub(super) struct SessionRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     started_by: Option<Owner>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    goal: Option<Goal>,
+    pub(super) goal: Option<Goal>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) subagents: Vec<Subagent>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -627,7 +627,7 @@ pub(super) struct Goal {
     #[serde(skip_serializing_if = "String::is_empty")]
     checks: String,
     pub(super) state: String,
-    engine: String,
+    pub(super) engine: String,
     started_at: i64,
     active_ms: i64,
     #[serde(skip_serializing_if = "is_zero")]

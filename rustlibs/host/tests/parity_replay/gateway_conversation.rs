@@ -253,3 +253,117 @@ fn helper_reply_survives_large_tool_events() {
         std::thread::sleep(Duration::from_millis(25));
     }
 }
+
+#[test]
+fn clear_goal_reconciles_worker_that_lost_it() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::{Arc, Mutex};
+
+    let mut replay = Replay::new();
+    let Some((library, _)) = replay.pin("db") else {
+        return;
+    };
+    let mut db = gateway_state(&replay, &library, "goal-node");
+    let id = "session-goal-reconcile";
+    let native_goal = r#"{"objective":"ship","state":"active","engine":"native"}"#;
+    sql(
+        &mut db,
+        &format!(
+            r#"INSERT INTO sessions(id,node_id,transport,harness,conversation_state,last_seq,last_used,started_by,goal)
+               VALUES ('{id}','goal-node','acp','claude','idle',1,unixepoch()*1000000000,
+                       '{{"kind":"browser","account":true,"user":"owner@example.com","incarnation":"owner-fixture"}}',
+                       '{native_goal}')"#
+        ),
+    );
+    let worker_server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let worker_addr = worker_server.server_addr().to_ip().unwrap();
+    let secret = "a".repeat(64);
+    let prompts = Arc::new(Mutex::new(Vec::<String>::new()));
+    let prompts_bg = Arc::clone(&prompts);
+    let worker_thread = std::thread::spawn(move || {
+        for mut req in worker_server.incoming_requests() {
+            match (req.method().as_str(), req.url()) {
+                ("DELETE", "/conversation/goal") => {
+                    let _ = req.respond(
+                        tiny_http::Response::from_string("no goal is set\n").with_status_code(404),
+                    );
+                }
+                ("POST", "/conversation/prompt") => {
+                    let mut body = String::new();
+                    req.as_reader().read_to_string(&mut body).unwrap();
+                    let parsed: Value = serde_json::from_str(&body).unwrap();
+                    prompts_bg
+                        .lock()
+                        .unwrap()
+                        .push(parsed["text"].as_str().unwrap_or_default().to_owned());
+                    let _ = req.respond(tiny_http::Response::from_string(r#"{"accepted":true}"#));
+                }
+                _ => {
+                    let _ = req.respond(tiny_http::Response::empty(404));
+                }
+            }
+        }
+    });
+
+    fs::set_permissions(&replay.home, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut dir = replay.home.clone();
+    for part in ["network", "sessions", id] {
+        dir.push(part);
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let worker_file = dir.join("worker.json");
+    fs::write(
+        &worker_file,
+        json!({"id": id, "pid": std::process::id(), "address": worker_addr.to_string(), "secret": secret}).to_string(),
+    )
+    .unwrap();
+    fs::set_permissions(&worker_file, fs::Permissions::from_mode(0o600)).unwrap();
+
+    let mut command = replay.command();
+    command.args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
+    let (_gateway, address) = serve(command);
+    let clear = || {
+        let mut request = BTreeMap::new();
+        request.insert("Cookie".into(), "agentpack_session=owner".into());
+        request.insert("Origin".into(), format!("http://{address}"));
+        HttpObservation {
+            method: "DELETE".into(),
+            path: format!("/api/sessions/{id}/conversation/goal"),
+            request,
+            ..Default::default()
+        }
+        .request(address)
+    };
+
+    // Native goal on row while worker lost it: clears row and prompts /goal clear.
+    let first = clear();
+    assert_eq!(first.status, 200, "{}", String::from_utf8_lossy(&first.body));
+    assert_eq!(
+        db_value(&mut db, &format!("SELECT json_quote(goal) FROM sessions WHERE id='{id}'")),
+        json!("")
+    );
+    assert_eq!(*prompts.lock().unwrap(), vec!["/goal clear".to_owned()]);
+
+    // With no goal on the row either, the worker's 404 stands.
+    let second = clear();
+    assert_eq!(second.status, 404);
+    assert!(String::from_utf8_lossy(&second.body).contains("no goal is set"));
+
+    // Gateway-engine goal clears the row without prompting /goal clear.
+    let gw_goal = r#"{"objective":"ship","state":"active","engine":"gateway"}"#;
+    sql(&mut db, &format!("UPDATE sessions SET goal='{gw_goal}' WHERE id='{id}'"));
+    let third = clear();
+    assert_eq!(third.status, 200, "{}", String::from_utf8_lossy(&third.body));
+    assert_eq!(
+        db_value(&mut db, &format!("SELECT json_quote(goal) FROM sessions WHERE id='{id}'")),
+        json!("")
+    );
+    assert_eq!(*prompts.lock().unwrap(), vec!["/goal clear".to_owned()]);
+
+    drop(worker_thread);
+}

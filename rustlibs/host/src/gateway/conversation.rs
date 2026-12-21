@@ -849,15 +849,51 @@ pub(super) fn control(g: &mut Gateway, req: &mut Request, call: &Call) -> Result
     } else {
         "/goal".to_string()
     };
-    forward(g, &id, req.method(), &path, &data)
+    let (status, body) = forward_raw(g, &id, req.method(), &path, &data)?;
+    // A worker that lost the goal (for example one predating row restore) answers "no goal is set"
+    // while the row still shows it: clear the row and tell a native-goal agent to stop it too.
+    if req.method() == &Method::Delete
+        && path == "/goal"
+        && status == 404
+        && std::str::from_utf8(&body).is_ok_and(|s| s.trim() == "no goal is set")
+    {
+        if let Some(goal) = saved_sessions::lookup(g.db, &id, false, "")?
+            .and_then(|session| session.goal)
+            .filter(|goal| goal.state != "cleared")
+        {
+            if goal.engine == "native" {
+                let (code, _) = forward_raw(
+                    g,
+                    &id,
+                    &Method::Post,
+                    "/prompt",
+                    br#"{"text":"/goal clear"}"#,
+                )?;
+                if code != 200 {
+                    return Err(FORWARD);
+                }
+            }
+            transaction(g.db, true, |db| {
+                exec(
+                    db,
+                    &[
+                        b"UPDATE sessions SET goal='' WHERE id=? AND archived_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1)",
+                        &text_param(&id),
+                    ],
+                )
+            })?;
+            return Ok(json_response("{\"accepted\":true}\n".into()));
+        }
+    }
+    Ok(forward_reply(status, body))
 }
-fn forward(
+fn forward_raw(
     g: &Gateway,
     id: &str,
     method: &Method,
     path: &str,
     data: &[u8],
-) -> Result<Reply, Failure> {
+) -> Result<(u16, Vec<u8>), Failure> {
     let worker = WorkerRecord::load(g.archive.home, id)?;
     let url = format!("http://{}/conversation{path}", worker.address);
     let token = format!("Bearer {}", worker.secret);
@@ -869,7 +905,13 @@ fn forward(
             .header("Authorization", &token)
             .header("Content-Type", "application/json")
             .send(data),
-        _ => client.post(url).header("Authorization", &token).send(data),
+        _ => {
+            let mut request = client.post(url).header("Authorization", &token);
+            if path == "/prompt" {
+                request = request.header("Content-Type", "application/json");
+            }
+            request.send(data)
+        }
     }
     .map_err(|_| FORWARD)?;
     let status = response.status();
@@ -882,15 +924,28 @@ fn forward(
         .limit(BODY_LIMIT)
         .read_to_vec()
         .map_err(|_| FORWARD)?;
-    Ok(add(
-        Response::from_data(body).with_status_code(status.as_u16()),
+    Ok((status.as_u16(), body))
+}
+fn forward_reply(status: u16, body: Vec<u8>) -> Reply {
+    add(
+        Response::from_data(body).with_status_code(status),
         "Content-Type",
-        if status.is_success() {
+        if (200..300).contains(&status) {
             "application/json"
         } else {
             "text/plain; charset=utf-8"
         },
-    ))
+    )
+}
+fn forward(
+    g: &Gateway,
+    id: &str,
+    method: &Method,
+    path: &str,
+    data: &[u8],
+) -> Result<Reply, Failure> {
+    let (status, body) = forward_raw(g, id, method, path, data)?;
+    Ok(forward_reply(status, body))
 }
 
 #[cfg(unix)]
