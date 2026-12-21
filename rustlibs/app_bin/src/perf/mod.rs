@@ -30,6 +30,7 @@ pub(super) enum Scenario {
     ChatGitConflict,
     CrewDispatch,
     Visibility,
+    Palette,
     ColdStart,
     Memory,
     Terminal,
@@ -92,12 +93,16 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
             | Scenario::Terminal
             | Scenario::History
             | Scenario::Visibility
+            | Scenario::Palette
             | Scenario::Project(_)
     ) {
         app.open_first_chat()?;
     }
     if scenario == Scenario::Terminal {
         app.show_fixture_terminal(false)?;
+    }
+    if scenario == Scenario::Palette {
+        app.perf_open_palette();
     }
     let mut usage_chart: Option<pxui::geom::Rect> = None;
     if let Some(panel) = match scenario {
@@ -433,6 +438,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::ChatGitConflict => ("chat-git-conflict", MEASURED_FRAMES),
         Scenario::CrewDispatch => ("crew-dispatch", MEASURED_FRAMES),
         Scenario::Visibility => ("session-visibility", MEASURED_FRAMES),
+        Scenario::Palette => ("palette", MEASURED_FRAMES),
         Scenario::Memory => ("memory", 0),
         Scenario::Terminal => ("terminal", MEASURED_FRAMES),
         Scenario::ColdStart | Scenario::ChatStream => unreachable!(),
@@ -555,7 +561,7 @@ impl Scenario {
         }
         if matches!(
             self,
-            Self::Terminal | Self::ChatGit | Self::ChatGitConflict | Self::CrewDispatch
+            Self::Terminal | Self::ChatGit | Self::ChatGitConflict | Self::CrewDispatch | Self::Palette
         ) {
             return app_core::fixtures::store();
         }

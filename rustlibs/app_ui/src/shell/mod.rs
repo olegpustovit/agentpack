@@ -2,6 +2,7 @@ mod alerts;
 mod build_list;
 mod history;
 pub mod new_session;
+mod palette;
 pub mod project;
 pub mod session_tools;
 pub mod visibility;
@@ -42,6 +43,7 @@ pub struct Shell {
     pub chat: Option<ChatView>,
     chat_drawn: bool,
     chat_action: Option<Action>,
+    palette: palette::Palette,
 }
 
 impl Shell {
@@ -71,6 +73,7 @@ impl Shell {
             chat: None,
             chat_drawn: false,
             chat_action: None,
+            palette: palette::Palette::default(),
         };
         shell.sync_route_bits();
         shell
@@ -91,6 +94,7 @@ impl Shell {
         self.chat_drawn = false;
         self.chat_action = None;
         self.route = route;
+        self.palette.invalidate();
         self.sync_route_bits();
     }
 
@@ -148,7 +152,16 @@ impl Shell {
         self.chat_drawn = false;
         self.chat_action = None;
         self.build.changing_visibility = self.visibility.pending();
-        let mut dirty = self.shortcuts(ui);
+        let mut dirty = self.palette_frame(ui, store);
+        if !self.palette.open {
+            dirty |= self.shortcuts(ui);
+            if ui.key_pressed(KeyCode::Char('j'), palette::COMMAND.with(Mods::SHIFT)) {
+                if let Some(row) = palette::next_needs_you(&self.route, &store.sessions) {
+                    self.navigate(palette::session_route(row));
+                    dirty = true;
+                }
+            }
+        }
         if self.crew.denied()
             && matches!(
                 self.route,
@@ -474,6 +487,15 @@ impl Shell {
             .or_else(|| self.build.pending_visibility.take())
     }
 
+    pub fn sessions_changed(&mut self) {
+        self.build.invalidate();
+        self.palette.invalidate();
+    }
+
+    pub fn open_palette(&mut self) {
+        self.palette.open(false);
+    }
+
     pub fn warm_build_list(&mut self, ui: &mut Ui, store: &Store) {
         self.build.warm_scroll_frame(ui, store);
     }
@@ -486,6 +508,38 @@ mod frame_tests {
     use pxui::testing;
     use pxui::ui::Role;
     use pxui::{doc, Event, FrameIn};
+
+    #[test]
+    fn attention_wraps_and_palette_opens_a_waiting_chat() {
+        let mut store = fixtures::store();
+        store.sessions.truncate(3);
+        for row in &mut store.sessions {
+            row.running = true;
+            row.reachable = true;
+            row.conversation_state = "needs_you".into();
+        }
+        store.sessions[1].reachable = false;
+        let mut shell = Shell::new(palette::session_route(&store.sessions[2]));
+        let mut ui = doc::frames(1, &mut |ui| { shell.frame(ui, &store); });
+        let modifier = 0x11_0000 + if palette::COMMAND == Mods::META { 12 } else { 10 };
+        let shift = 0x11_0000 + 9;
+        testing::frame(&mut ui, &[
+            Event::key(Event::KEY_PRESSED, modifier), Event::key(Event::KEY_PRESSED, shift),
+            Event::key(Event::KEY_PRESSED, 'j' as u32), Event::key(Event::KEY_RELEASED, 'j' as u32),
+            Event::key(Event::KEY_RELEASED, shift), Event::key(Event::KEY_RELEASED, modifier),
+        ], &mut |ui| { shell.frame(ui, &store); });
+        assert_eq!(shell.route, palette::session_route(&store.sessions[0]));
+        assert!(!shell.terminal.open());
+        shell.open_palette();
+        shell.prepare_palette(&store);
+        let mut build = |ui: &mut Ui| { shell.frame(ui, &store); };
+        testing::frame(&mut ui, &[], &mut build);
+        assert!(testing::find(&ui, Role::Heading, "Needs you").is_some());
+        assert!(testing::find(&ui, Role::ListItem, &store.sessions[1].name).is_none());
+        testing::key(&mut ui, KeyCode::Enter, &mut build);
+        assert!(!shell.palette.open);
+        assert_eq!(shell.route, palette::session_route(&store.sessions[0]));
+    }
 
     #[test]
     fn cmd2_shows_build_list() {

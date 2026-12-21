@@ -65,6 +65,16 @@ impl TerminalPane {
         self.root.as_ref().map_or(&[], |root| ui.signal_keys(root))
     }
 
+    pub(crate) fn command(&mut self, child: bool) {
+        if child {
+            self.open = true;
+            self.intent = Some(PanelIntent::OpenChild);
+        } else {
+            self.open = !self.open;
+            self.intent = Some(PanelIntent::Toggle);
+        }
+    }
+
     pub(crate) fn draw(&mut self, ui: &mut Ui, full: bool) -> bool {
         let mut retry = None;
         if full || self.open {
@@ -173,7 +183,8 @@ pub fn chat_panel(
     }
     if ui.key_pressed(KeyCode::Char(BACKQUOTE), Mods::CTRL.with(Mods::SHIFT)) {
         intent = Some(PanelIntent::OpenChild);
-    } else if ui.key_pressed(KeyCode::Char('j'), COMMAND)
+    } else if (ui.key_pressed(KeyCode::Char('j'), COMMAND)
+        && !ui.key_pressed(KeyCode::Char('j'), COMMAND.with(Mods::SHIFT)))
         || ui.key_pressed(KeyCode::Char(BACKQUOTE), Mods::CTRL)
     {
         intent = Some(PanelIntent::Toggle);

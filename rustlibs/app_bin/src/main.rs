@@ -54,6 +54,7 @@ fn run() -> Result<(), String> {
                         "--performance-chat-git-conflict" => perf::Scenario::ChatGitConflict,
                         "--performance-crew-dispatch" => perf::Scenario::CrewDispatch,
                         "--performance-session-visibility" => perf::Scenario::Visibility,
+                        "--performance-palette" => perf::Scenario::Palette,
                         "--performance-memory" => perf::Scenario::Memory,
                         "--performance-terminal" => perf::Scenario::Terminal,
                         "--performance-cold-start" => perf::Scenario::ColdStart,

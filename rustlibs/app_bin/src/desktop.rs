@@ -232,6 +232,11 @@ impl App {
     }
 
     #[cfg(feature = "counting")]
+    pub(super) fn perf_open_palette(&mut self) {
+        self.app.shell_mut().open_palette();
+    }
+
+    #[cfg(feature = "counting")]
     pub(super) fn perf_show_usage(&mut self) {
         let shell = self.app.shell_mut();
         shell.system.set_usage(app_ui::system::usage_fixture());
@@ -664,6 +669,7 @@ impl App {
         }
         let mut crew_action = None;
         let shell = self.app.shell_mut();
+        shell.prepare_palette(&self.store);
         let (crew_route, thread, crew_send) = match &shell.route {
             Route::Thread { id, .. } => (
                 true,

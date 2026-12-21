@@ -940,7 +940,7 @@ impl Runtime {
                         {
                             self.starting = None;
                         }
-                        shell.build.invalidate();
+                        shell.sessions_changed();
                     }
                     if matches!(update, Update::Projects(Ok(_))) {
                         shell.session_tools.refresh();
@@ -1192,7 +1192,7 @@ impl Runtime {
         shell.new_sheet.reset();
         shell.session_tools.select(None);
         self.sends.clear();
-        shell.build.invalidate();
+        shell.sessions_changed();
         shell.build.clear_history();
         self.generation = self.generation.wrapping_add(1);
         self.notices.pending.clear();
