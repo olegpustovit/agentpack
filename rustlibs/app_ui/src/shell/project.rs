@@ -308,7 +308,12 @@ impl ProjectPage {
             apps: Ok(Apps {
                 source: "repo".into(),
                 apps: vec![app_core::readers::project::apps::App {
-                    name: "Fixture app".into(),
+                    name: "fixture-app".into(),
+                    spec: app_core::readers::project::apps::Spec {
+                        run: "bun run dev".into(),
+                        prepare: vec!["bun install".into(), "bun run setup".into()],
+                        ..Default::default()
+                    },
                     instance: Some(app_core::readers::project::apps::Instance {
                         state: "running".into(),
                         url: Some("http://localhost:4321/".into()),
@@ -330,6 +335,9 @@ impl ProjectPage {
                 ],
             }),
         });
+        if section == Section::Apps {
+            self.apps.perf_edit_first(self.details.as_ref().unwrap().apps.as_ref().unwrap());
+        }
     }
 
     fn draw_connected(&mut self, ui: &mut Ui) -> bool {

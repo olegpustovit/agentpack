@@ -2,12 +2,15 @@ use app_core::readers::project::{
     Apps,
     apps::{AppAction, AppReply, Instance, Spec, valid_app_name},
 };
-use pxui::{Button, Dialog, DialogButton, Label, TextField, Ui, ui::Node};
+use pxui::{
+    AreaCallbacks, Button, Dialog, DialogButton, Label, Size, TextArea, TextField, Ui, ui::Node,
+};
 
 #[derive(Default)]
 pub(super) struct AppPane {
     intent: Option<Intent>,
     draft: Option<Draft>,
+    removal: Option<Box<str>>,
     logs: Option<(Box<str>, Vec<Box<str>>, bool)>,
     error: Option<&'static str>,
 }
@@ -16,6 +19,7 @@ pub(super) struct AppPane {
 struct Draft {
     name: String,
     run: String,
+    prepare: String,
     folder: String,
     path: String,
     port: String,
@@ -28,6 +32,8 @@ enum Intent {
     Open(usize, Option<usize>),
     Logs(usize, Option<usize>),
     Edit(Option<usize>),
+    ReviewRemove(usize),
+    Remove,
     Save,
     Cancel,
 }
@@ -55,6 +61,13 @@ impl AppPane {
                     if write && ui.button("edit-app", "Edit", &Button::DEFAULT).clicked {
                         self.intent = Some(Intent::Edit(Some(i)));
                     }
+                    if write
+                        && ui
+                            .button("remove-app", "Remove app", &Button::DEFAULT)
+                            .clicked
+                    {
+                        self.intent = Some(Intent::ReviewRemove(i));
+                    }
                 });
                 for (j, copy) in app.instances.iter().enumerate().filter(|(_, row)| !row.own) {
                     ui.id(j as u64, |ui| {
@@ -77,6 +90,20 @@ impl AppPane {
             if draft.original.is_none() {
                 edit(ui, "app-name", "App name", &mut draft.name);
             }
+            ui.label("Prepare", Label::BODY);
+            if let Some(value) = ui
+                .text_area(
+                    "app-prepare",
+                    &draft.prepare,
+                    Node::DEFAULT.w(Size::Grow).h_px(64.0),
+                    &TextArea::DEFAULT.name("Prepare commands"),
+                    &AreaCallbacks::DEFAULT,
+                )
+                .changed
+            {
+                draft.prepare.clear();
+                draft.prepare.push_str(value);
+            }
             edit(ui, "app-run", "Run", &mut draft.run);
             edit(ui, "app-folder", "Folder", &mut draft.folder);
             edit(ui, "app-path", "Path", &mut draft.path);
@@ -94,6 +121,32 @@ impl AppPane {
             self.intent = Some(Intent::Edit(None));
         }
         let mut redraw = false;
+        if let Some(name) = &self.removal {
+            let response = ui.dialog(
+                "confirm-remove-app",
+                "Remove the app definition?",
+                &[
+                    DialogButton::new("Cancel").cancel(),
+                    DialogButton::new("Remove").danger(),
+                ],
+                &Dialog::DEFAULT,
+                &mut |ui: &mut Ui| {
+                    ui.label(name, Label::BODY);
+                    ui.label(
+                        "This removes the definition from all checkouts of this project.",
+                        Label::CAPTION,
+                    );
+                },
+            );
+            match response.chosen {
+                Some(1) if write => self.intent = Some(Intent::Remove),
+                Some(_) => {
+                    self.removal = None;
+                    redraw = true;
+                }
+                None => {}
+            }
+        }
         if let Some((name, lines, truncated)) = &self.logs {
             let response = ui.dialog(
                 "app-logs",
@@ -206,6 +259,17 @@ impl AppPane {
                     start,
                 }
             }
+            Intent::ReviewRemove(i) => {
+                self.removal = Some(apps.apps.get(i)?.name.clone());
+                return None;
+            }
+            Intent::Remove => {
+                let name = self.removal.take()?;
+                if !apps.apps.iter().any(|app| app.name == name) {
+                    return None;
+                }
+                AppAction::Edit { name, spec: None }
+            }
             Intent::Edit(i) => {
                 self.error = None;
                 self.draft = Some(match i {
@@ -214,6 +278,7 @@ impl AppPane {
                         Draft {
                             name: app.name.to_string(),
                             run: app.spec.run.to_string(),
+                            prepare: app.spec.prepare.join("\n"),
                             folder: app.spec.cwd.to_string(),
                             path: app.spec.url_path.to_string(),
                             port: app
@@ -249,12 +314,25 @@ impl AppPane {
                     };
                     Some(port.get())
                 };
+                let path = draft.path.trim();
+                let url_path = if path.is_empty() || path.starts_with('/') {
+                    path.into()
+                } else {
+                    format!("/{path}").into()
+                };
                 AppAction::Edit {
                     name: name.into(),
                     spec: Some(Spec {
                         run: draft.run.trim().into(),
                         cwd: draft.folder.trim().into(),
-                        url_path: draft.path.trim().into(),
+                        url_path,
+                        prepare: draft
+                            .prepare
+                            .lines()
+                            .map(str::trim)
+                            .filter(|line| !line.is_empty())
+                            .map(Box::from)
+                            .collect(),
                         port,
                         ..draft.original.clone().unwrap_or_default()
                     }),
@@ -266,6 +344,11 @@ impl AppPane {
             }
         };
         Some(AppCommand::Server(action))
+    }
+
+    pub(super) fn perf_edit_first(&mut self, apps: &Apps) {
+        self.intent = Some(Intent::Edit(Some(0)));
+        self.take(apps, "");
     }
 
     pub fn reply(&mut self, reply: AppReply) -> Option<Apps> {
@@ -299,11 +382,15 @@ fn edit(ui: &mut Ui, id: &'static str, label: &'static str, text: &mut String) {
 #[test]
 fn project_apps_separates_checkout_controls_and_read_only_snapshot() {
     use app_core::readers::project::apps::{App, Copy};
-    use pxui::{Role, doc, testing};
+    use pxui::{Event, FrameIn, Role, doc, testing};
     let mut apps = Apps {
         source: "repo".into(),
         apps: vec![App {
-            name: "Fixture".into(),
+            name: "fixture".into(),
+            spec: Spec {
+                run: "bun run dev".into(),
+                ..Default::default()
+            },
             instances: vec![Copy {
                 directory: "/build/feature".into(),
                 branch: "feature".into(),
@@ -318,7 +405,43 @@ fn project_apps_separates_checkout_controls_and_read_only_snapshot() {
         ..Default::default()
     };
     let mut pane = AppPane::default();
-    let ui = doc::frames(2, &mut |ui| {
+    let mut ui = doc::frames(2, &mut |ui| {
+        pane.draw(ui, &apps, true);
+    });
+    let remove = testing::find(&ui, Role::Button, "Remove app").unwrap();
+    testing::click(
+        &mut ui,
+        f64::from(remove.x + remove.w / 2.0),
+        f64::from(remove.y + remove.h / 2.0),
+        &mut |ui| {
+            pane.draw(ui, &apps, true);
+        },
+    );
+    assert!(pane.take(&apps, "/main").is_none());
+    let layout = FrameIn::new(1200.0, 800.0);
+    for _ in 0..2 {
+        ui.frame(&layout, &mut |ui| {
+            pane.draw(ui, &apps, true);
+        })
+        .unwrap();
+    }
+    let confirm = testing::find(&ui, Role::Button, "Remove").unwrap();
+    for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
+        let event = [Event {
+            kind,
+            x: f64::from(confirm.x + confirm.w / 2.0),
+            y: f64::from(confirm.y + confirm.h / 2.0),
+            ..Default::default()
+        }];
+        ui.frame(&FrameIn::new(1200.0, 800.0).events(&event), &mut |ui| {
+            pane.draw(ui, &apps, true);
+        })
+        .unwrap();
+    }
+    assert!(
+        matches!(pane.take(&apps, "/main"), Some(AppCommand::Server(AppAction::Edit { name, spec: None })) if name.as_ref() == "fixture")
+    );
+    testing::frame(&mut ui, &[], &mut |ui| {
         pane.draw(ui, &apps, true);
     });
     assert!(testing::find(&ui, Role::Button, "Off").is_some());
@@ -327,10 +450,31 @@ fn project_apps_separates_checkout_controls_and_read_only_snapshot() {
     assert!(
         matches!(pane.take(&apps, "/main"), Some(AppCommand::Server(AppAction::Run { directory, start: false, .. })) if directory.as_ref() == "/build/feature")
     );
+    pane.perf_edit_first(&apps);
+    let form = doc::frames(2, &mut |ui| {
+        pane.draw(ui, &apps, true);
+    });
+    assert!(testing::find(&form, Role::TextArea, "Prepare commands").is_some());
+    let draft = pane.draft.as_mut().unwrap();
+    draft.prepare = "  bun install\n\nbun run setup  ".into();
+    draft.path = "status".into();
+    pane.intent = Some(Intent::Save);
+    let Some(AppCommand::Server(AppAction::Edit {
+        spec: Some(spec), ..
+    })) = pane.take(&apps, "/main")
+    else {
+        panic!("expected a definition update");
+    };
+    assert_eq!(
+        spec.prepare,
+        [Box::from("bun install"), Box::from("bun run setup")]
+    );
+    assert_eq!(spec.url_path.as_ref(), "/status");
     apps.source = "snapshot".into();
     let ui = doc::frames(2, &mut |ui| {
         pane.draw(ui, &apps, true);
     });
     assert!(testing::find(&ui, Role::Label, "Read-only").is_some());
     assert!(testing::find(&ui, Role::Button, "Off").is_none());
+    assert!(testing::find(&ui, Role::Button, "Remove app").is_none());
 }
