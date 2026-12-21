@@ -67,6 +67,10 @@ fn main() {
 
 #[cfg(target_os = "macos")]
 fn compile_macos_shims(products: &std::path::Path) {
+    println!("cargo:rerun-if-env-changed=AGENTPACK_SDL_ARCHIVE");
+    if let Some(archive) = env::var_os("AGENTPACK_SDL_ARCHIVE") {
+        println!("cargo:rerun-if-changed={}", PathBuf::from(archive).display());
+    }
     println!("cargo:rerun-if-changed=src/apple/service.m");
     println!("cargo:rerun-if-changed=src/apple/usage_calendar.m");
     cc::Build::new()

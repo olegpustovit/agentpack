@@ -25,7 +25,7 @@ ifeq ($(shell uname -s),Darwin)
 APP_PXUI_LIB = libpxui.dylib
 APP_PXUI_ABI = libpxui.2.dylib
 APP_SDL = $(abspath $(CARGO_TARGET_DIR))/sdl/lib/libSDL3.a
-APP_SDL_ENV = PKG_CONFIG="$(CURDIR)/scripts/pkg-config-static.sh" PKG_CONFIG_PATH="$(dir $(APP_SDL))pkgconfig"
+APP_SDL_ENV = AGENTPACK_SDL_ARCHIVE="$(APP_SDL)" PKG_CONFIG="$(CURDIR)/scripts/pkg-config-static.sh" PKG_CONFIG_PATH="$(dir $(APP_SDL))pkgconfig"
 else
 APP_PXUI_LIB = libpxui.so
 APP_PXUI_ABI = libpxui.so.2
