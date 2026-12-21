@@ -2,6 +2,7 @@ mod composer;
 mod config;
 mod requests;
 mod rows;
+mod state;
 #[cfg(test)]
 mod tests;
 
@@ -16,11 +17,13 @@ use pxui::{
 };
 use requests::Dock;
 pub use requests::{Answer, RequestAction, Value};
+use state::State;
 
 pub const REPLY_TEXT: Label = Label::BODY.wrap().grow().line_height(16.8);
 
 const ROW_ESTIMATE: f32 = 44.0;
 const END_LINE: f32 = 1.0;
+const WORKING_LINE: f32 = 28.0;
 const END_TOLERANCE: f32 = 8.0;
 
 #[derive(Clone, Copy)]
@@ -53,6 +56,9 @@ pub struct ChatView {
     composers: Vec<Composer>,
     configurations: Vec<Config>,
     requests: Vec<Dock>,
+    now: f64,
+    working_since: Option<f64>,
+    unavailable: bool,
 }
 
 impl ChatView {
@@ -82,6 +88,9 @@ impl ChatView {
                     dock
                 })
                 .collect(),
+            now: 0.0,
+            working_since: None,
+            unavailable: false,
         };
         view.refresh(chat);
         Some(view)
@@ -102,6 +111,27 @@ impl ChatView {
 
     pub fn frame(&mut self, ui: &mut Ui, store: &Store) -> Option<Action> {
         let chat = &store.chats[self.chat];
+        let held = self.requests[self.chat].open(&chat.requests);
+        let status = store
+            .sessions
+            .iter()
+            .find(|row| row.id == chat.session_id)
+            .map_or("idle", |row| row.conversation_state.as_ref());
+        let state = match status {
+            "archived" => State::ReadOnly,
+            "needs_update" => State::NeedsUpdate,
+            "exited" => State::Exited,
+            "pending" => State::Pending,
+            _ if !held && (chat.working || phase(status).is_some()) => State::Working {
+                since: *self.working_since.get_or_insert(self.now),
+                step: phase(status).unwrap_or("Thinking"),
+            },
+            _ => State::Idle,
+        };
+        if !matches!(state, State::Working { .. }) {
+            self.working_since = None;
+        }
+        self.unavailable = state.unavailable();
         let mut action = None;
         ui.column(Node::column().h_px(ui.view_size().height).gap(8.0), |ui| {
             ui.row(Node::row().gap(8.0).pad_x(16.0), |ui| {
@@ -126,8 +156,12 @@ impl ChatView {
             if self.rows.is_empty() && self.composers[self.chat].sent.is_empty() {
                 ui.label("No messages yet.", Label::CAPTION);
                 self.list = None;
+                state.draw(ui, self.now);
+            } else if matches!(state, State::Working { .. }) {
+                self.thread(ui, chat, state, &mut action);
             } else {
-                self.thread(ui, chat, &mut action);
+                self.thread(ui, chat, State::Idle, &mut action);
+                state.draw(ui, self.now);
             }
             if !self.follow
                 && ui
@@ -136,23 +170,31 @@ impl ChatView {
             {
                 action = Some(Action::Latest);
             }
-            if let Some(answer) = self.requests[self.chat].draw(ui, &chat.requests) {
-                action = Some(Action::Answer(answer));
-            }
-            if let Some(edit) = self.composers[self.chat].draw(ui) {
-                action = Some(Action::Compose(edit));
-            }
-            if let Some(edit) = self.configurations[self.chat].draw(ui, chat) {
-                action = Some(Action::Config(edit));
+            if !state.unavailable() {
+                if let Some(answer) = self.requests[self.chat].draw(ui, &chat.requests) {
+                    action = Some(Action::Answer(answer));
+                }
+                if let Some(edit) = self.composers[self.chat].draw(ui) {
+                    action = Some(Action::Compose(edit));
+                }
+                if let Some(edit) = self.configurations[self.chat].draw(ui, chat) {
+                    action = Some(Action::Config(edit));
+                }
             }
         });
         action
     }
 
-    fn thread(&mut self, ui: &mut Ui, chat: &Chat, action: &mut Option<Action>) {
+    fn thread(
+        &mut self,
+        ui: &mut Ui,
+        chat: &Chat,
+        trailer: State,
+        action: &mut Option<Action>,
+    ) {
         let sent = &self.composers[self.chat].sent;
         let count = self.rows.len() + sent.len();
-        let last = count - 1;
+        let working = matches!(trailer, State::Working { .. });
         self.tail = None;
         self.visible = None;
         let list = ui.section_list(
@@ -161,7 +203,7 @@ impl ChatView {
                 .row_h(ROW_ESTIMATE)
                 .measured()
                 .overlay_scrollbar()
-                .trail(END_LINE),
+                .trail(END_LINE + if working { WORKING_LINE } else { 0.0 }),
             &|i| {
                 self.rows.get(i).map_or_else(
                     || -(sent[i - self.rows.len()].id as i64),
@@ -183,14 +225,15 @@ impl ChatView {
                     }
                 }
                 SectionPart::Trailing => {
-                    self.tail = Some(ui.node("end", Node::DEFAULT.h_px(END_LINE)))
+                    trailer.draw(ui, self.now);
+                    self.tail = Some(ui.node("end", Node::DEFAULT.h_px(END_LINE)));
                 }
                 _ => {}
             },
         );
         self.list = Some(list.handle);
         if self.reveal {
-            ui.reveal(&list.handle, last);
+            ui.set_scroll_offset(&list.handle, f32::MAX);
             self.reveal = false;
         }
     }
@@ -304,6 +347,7 @@ impl ChatView {
         self.follow = true;
         self.reveal = true;
         self.last_offset = 0.0;
+        self.working_since = None;
     }
 
     pub fn scroll_handle(&self) -> Option<Handle> {
@@ -316,10 +360,29 @@ impl ChatView {
     }
 
     pub fn attach_files(&mut self, paths: &[String]) {
-        self.composers[self.chat].attach(paths);
+        if !self.unavailable {
+            self.composers[self.chat].attach(paths);
+        }
     }
 
     pub fn draft_bytes(&self) -> usize {
         self.composers[self.chat].draft_bytes()
     }
+
+    pub fn set_time(&mut self, now: f64) {
+        self.now = now;
+    }
+}
+
+fn phase(status: &str) -> Option<&'static str> {
+    Some(match status {
+        "starting" => "Starting",
+        "cloning" => "Cloning",
+        "installing" => "Installing",
+        "handshake" => "Connecting",
+        "sign_in_sync" => "Checking sign-in",
+        "reconnecting" => "Reconnecting",
+        "working" => "Thinking",
+        _ => return None,
+    })
 }

@@ -219,7 +219,12 @@ pub fn store() -> Store {
                 }
                 items.push(row);
             }
-            session.conversation_state = thread.state.status().into();
+            session.conversation_state = if session.name.as_ref() == "Rich messages" {
+                "archived"
+            } else {
+                thread.state.status()
+            }
+            .into();
             Chat {
                 session_id: session.id.clone(),
                 items,
@@ -313,7 +318,8 @@ fn request(item: &Value) -> Option<Request> {
                     kind,
                     "allow_always" | "allow-always" | "reject_always" | "reject-always"
                 );
-                let primary = matches!(kind, "allow_once" | "allow-once") || matches!(label, "Yes" | "Allow once" | "Allow");
+                let primary = matches!(kind, "allow_once" | "allow-once")
+                    || matches!(label, "Yes" | "Allow once" | "Allow");
                 if label == "Yes" {
                     label = if remembered {
                         "Always allow"

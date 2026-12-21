@@ -190,3 +190,37 @@ fn accepting_fixture_permission_emits_its_recorded_option_id() {
         if request_id == &request.id && option_id == &allow.id)
     );
 }
+
+#[test]
+fn archived_chat_keeps_history_and_replaces_the_composer() {
+    let store = app_core::fixtures::store();
+    let mut view = ChatView::new(&store).unwrap();
+    view.apply(Action::Select(1), &store);
+    let mut draw = |ui: &mut Ui| {
+        view.frame(ui, &store);
+    };
+    let mut ui = pxui::doc::frames(1, &mut draw);
+    ui.frame(&FrameIn::new(1200.0, 900.0), &mut draw).unwrap();
+    assert!(testing::find(&ui, Role::Label, "Read-only").is_some());
+    assert!(testing::find(&ui, Role::TextArea, "Message").is_none());
+    assert!(testing::find(&ui, Role::Label, "Attachment").is_some());
+}
+
+#[test]
+fn working_step_follows_the_last_message_in_the_list() {
+    let mut store = app_core::fixtures::store();
+    let chat = &mut store.chats[0];
+    chat.items = vec![item(1, "agent_message_chunk", "Fixture reply")];
+    chat.requests.clear();
+    chat.working = true;
+    store.sessions[0].conversation_state = "cloning".into();
+    let mut view = ChatView::new(&store).unwrap();
+    let ui = pxui::doc::frames(3, &mut |ui| {
+        view.frame(ui, &store);
+    });
+    let message = testing::find(&ui, Role::Label, "Fixture reply").unwrap();
+    let step = testing::find(&ui, Role::Label, "Cloning").unwrap();
+    let list = ui.rect(&view.scroll_handle().unwrap());
+    assert!(message.y < step.y && step.y < message.y + message.h + 30.0);
+    assert!(step.y < list.y + list.h);
+}
