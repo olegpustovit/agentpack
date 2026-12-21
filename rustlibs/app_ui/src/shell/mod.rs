@@ -791,6 +791,22 @@ mod frame_tests {
     }
 
     #[test]
+    fn compact_tabs_stay_above_the_bottom_safe_area() {
+        let store = fixtures::store();
+        let mut shell = Shell::new(Route::Sessions { filters: SessionQuery::default() });
+        let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
+        ui.set_a11y(true);
+        let input = pxui::FrameIn::new(393.0, 852.0)
+            .environment(pxui::Environment::new([54.0, 0.0, 34.0, 0.0]));
+        for _ in 0..3 {
+            ui.frame(&input, &mut |ui| { shell.frame(ui, &store); }).unwrap();
+        }
+        let tab = testing::find(&ui, Role::Radio, "Build").expect("compact Build tab");
+        assert!(tab.y > 54.0 && tab.y + tab.h <= 852.0 - 34.0);
+        assert!(testing::find(&ui, Role::Radio, "System").is_some());
+    }
+
+    #[test]
     fn cmd2_shows_build_list() {
         const META: u32 = 0x11_0000 + 12;
         let store = fixtures::store();
