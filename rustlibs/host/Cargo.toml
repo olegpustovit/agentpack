@@ -16,6 +16,7 @@ chunked_transfer = "1"
 base64 = "0.23.1"
 regex-lite = "0.1"
 ap_abi = { path = "../ap_abi" }
+ap_thread = { path = "../ap_thread" }
 serde = { version = "1", features = ["derive"] }
 serde_core = "1"
 serde-saphyr = { version = "3.1", default-features = false, features = ["deserialize", "serialize"] }

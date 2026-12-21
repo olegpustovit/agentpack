@@ -606,7 +606,7 @@ fn waiting(ctx: &Ctx, id: &str) -> Vec<Value> {
     let Ok((entries, _)) = conversation(ctx, "", id, 0) else {
         return Vec::new(); // the session item still says it needs you
     };
-    let mut thread = crate::gateway::worker::conversation::reduce::Thread::default();
+    let mut thread = ap_thread::Thread::default();
     for entry in &entries {
         thread.apply(entry);
     }

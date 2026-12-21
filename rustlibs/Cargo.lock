@@ -168,6 +168,7 @@ version = "0.1.0"
 dependencies = [
  "age",
  "ap_abi",
+ "ap_thread",
  "base64 0.23.1",
  "bcrypt",
  "chrono",
@@ -328,6 +329,14 @@ dependencies = [
 [[package]]
 name = "ap_t"
 version = "0.1.0"
+
+[[package]]
+name = "ap_thread"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "arc-swap"

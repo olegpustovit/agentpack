@@ -63,7 +63,7 @@ pub(super) struct Log<'a> {
     pub id: String,
     pub harness: String,
     pub seq: i64,
-    pub fold: reduce::Thread,
+    pub fold: ap_thread::Thread,
     pub queue: VecDeque<Value>,
     pub goal: Value,
     stored: Value,

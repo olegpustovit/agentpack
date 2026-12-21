@@ -4,6 +4,7 @@ exclude = ["host/vendor/tiny_http"]
 members = [
   "ap_abi",
   "ap_mem",
+  "ap_thread",
   "pm",
   "db",
   "secrets",

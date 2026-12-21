@@ -1,12 +1,17 @@
-use super::*;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+fn field<'a>(v: &'a Value, key: &str) -> &'a str {
+    v[key].as_str().unwrap_or_default()
+}
 
 // Keep the checkpoint compatible with ThreadReducer. Only outstanding questions
 // survive a fold, never a copy of the transcript or arguments to background work.
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
-pub(in crate::gateway) struct Thread {
+pub struct Thread {
     pub state: State,
     wait_keys: Vec<String>,
     wait_tools: BTreeMap<String, String>,
@@ -19,7 +24,7 @@ pub(in crate::gateway) struct Thread {
 }
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
-pub(in crate::gateway) struct State {
+pub struct State {
     pub working: bool,
     pub needs_you: bool,
     pub waiting: Vec<Value>,
@@ -42,7 +47,7 @@ impl State {
 }
 // Antigravity can stream a background wake-up with no prompt RPC to end the turn.
 #[derive(Clone, Default)]
-pub(super) struct Settle {
+pub struct Settle {
     delay: Duration,
     last: &'static str,
     awaiting_quiet: bool,
@@ -359,8 +364,10 @@ impl Thread {
 }
 
 #[test]
-fn go_reducer_fixtures() -> Result<()> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/acp");
+fn go_reducer_fixtures() -> Result<(), Box<dyn std::error::Error>> {
+    use std::{ffi::OsStr, fs, path::Path};
+
+    let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/acp"));
     for file in fs::read_dir(root)? {
         let path = file?.path();
         if path.extension() != Some(OsStr::new("jsonl")) {

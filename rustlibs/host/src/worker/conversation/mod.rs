@@ -1,7 +1,6 @@
 use super::*;
 pub(in crate::gateway) mod blobs;
 pub(crate) mod cache;
-pub(in crate::gateway) mod reduce;
 mod store;
 mod terminal;
 mod usage;
