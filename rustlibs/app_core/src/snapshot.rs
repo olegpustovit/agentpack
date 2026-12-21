@@ -129,6 +129,10 @@ impl Cache {
         Ok(None)
     }
 
+    pub(crate) fn git_review_dir(&self) -> PathBuf {
+        self.path.with_file_name("git-reviews")
+    }
+
     pub fn forget(&mut self) -> io::Result<()> {
         self.last_write = None;
         match fs::remove_file(&self.path) {

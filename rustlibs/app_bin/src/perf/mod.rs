@@ -28,6 +28,7 @@ pub(super) enum Scenario {
     GithubSession,
     StartPackages,
     ChatGit,
+    ChatGitConflict,
     CrewDispatch,
     Visibility,
     ColdStart,
@@ -52,7 +53,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     mem_sys::set_peer(pxui::library_counter);
     let mut window = Window::open("Agentpack", 1200, 800)?;
     let store = match scenario {
-        Scenario::Terminal | Scenario::ChatGit | Scenario::CrewDispatch => fixtures::store(),
+        Scenario::Terminal | Scenario::ChatGit | Scenario::ChatGitConflict | Scenario::CrewDispatch => fixtures::store(),
         Scenario::SessionList => fixtures::store_with_session_rows(1000),
         _ => store,
     };
@@ -88,8 +89,8 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     if scenario == Scenario::CrewDispatch {
         app.perf_show_crew_dispatch();
     }
-    if scenario == Scenario::ChatGit {
-        app.perf_show_chat_git();
+    if matches!(scenario, Scenario::ChatGit | Scenario::ChatGitConflict) {
+        app.perf_show_chat_git(scenario == Scenario::ChatGitConflict);
     }
     if matches!(scenario, Scenario::History | Scenario::Visibility) {
         app.perf_show_history(scenario == Scenario::Visibility);
@@ -237,6 +238,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::GithubSession => ("github-session", MEASURED_FRAMES),
         Scenario::StartPackages => ("start-packages", MEASURED_FRAMES),
         Scenario::ChatGit => ("chat-git", MEASURED_FRAMES),
+        Scenario::ChatGitConflict => ("chat-git-conflict", MEASURED_FRAMES),
         Scenario::CrewDispatch => ("crew-dispatch", MEASURED_FRAMES),
         Scenario::Visibility => ("session-visibility", MEASURED_FRAMES),
         Scenario::Memory => ("memory", 0),

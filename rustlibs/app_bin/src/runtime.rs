@@ -303,6 +303,13 @@ impl Runtime {
                     shell.session_tools.changed(&target, change, Err(ErrorKind::Unreachable.into()));
                 }
             }
+            Some(Action::AskRebase(target, prompt)) => {
+                if matches!(&shell.route, Route::Session { machine, id, .. } if *machine == target.node && *id == target.session)
+                    && self.selected.as_ref().is_some_and(|key| key.node == target.node && key.session == target.session)
+                {
+                    self.send(&prompt, false);
+                }
+            }
             Some(Action::Open(address)) => {
                 if notify::open_url(platform, &address).is_err() {
                     self.show_error(ErrorKind::Unreachable.into(), "Couldn't open the link");

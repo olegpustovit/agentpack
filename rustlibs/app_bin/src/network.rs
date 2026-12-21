@@ -352,12 +352,18 @@ impl Network {
                 }
             }
             Command::Checkout(target, inspect) => {
-                let git = self.client.session_git(&target.node, &target.session, inspect);
+                let mut git = self.client.session_git(&target.node, &target.session, inspect);
+                if let Ok(status) = &mut git {
+                    status.saved_review = self.client.saved_git_review(&self.account, &target.node, &target.session, &status.branch);
+                }
                 let links = self.client.checkout_app_links(&target.node, &target.directory).unwrap_or_default();
                 publish(Message::Checkout(target, git, links));
             }
             Command::GitChange(target, action) => {
                 let result = self.client.session_git_action(&target.node, &target.session, &action);
+                if let (GitAction::PullRequest(branch), Ok(review)) = (&action, &result) {
+                    let _ = self.client.remember_git_review(&self.account, &target.node, &target.session, branch, review);
+                }
                 publish(Message::GitChanged(target, action, result));
             }
             Command::LaunchRead(generation, node, request) => {

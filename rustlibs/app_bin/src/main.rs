@@ -47,6 +47,7 @@ fn run() -> Result<(), String> {
                         "--performance-github-session" => perf::Scenario::GithubSession,
                         "--performance-start-packages" => perf::Scenario::StartPackages,
                         "--performance-chat-git" => perf::Scenario::ChatGit,
+                        "--performance-chat-git-conflict" => perf::Scenario::ChatGitConflict,
                         "--performance-crew-dispatch" => perf::Scenario::CrewDispatch,
                         "--performance-session-visibility" => perf::Scenario::Visibility,
                         "--performance-memory" => perf::Scenario::Memory,

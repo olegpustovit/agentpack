@@ -56,6 +56,7 @@ pub enum ErrorKind {
     Storage,
     Status(u16),
     StopBeforeClose,
+    GitMergeConflict,
 }
 
 #[derive(Debug, Eq, PartialEq)]

@@ -98,9 +98,9 @@ impl App {
     }
 
     #[cfg(feature = "counting")]
-    pub(super) fn perf_show_chat_git(&mut self) {
+    pub(super) fn perf_show_chat_git(&mut self, conflict: bool) {
         let session = self.store.sessions.iter().find(|row| row.transport.as_ref() == "acp" && !row.directory.is_empty()).unwrap();
-        let tools = app_ui::shell::session_tools::fixture(session);
+        let tools = if conflict { app_ui::shell::session_tools::conflict_fixture(session) } else { app_ui::shell::session_tools::fixture(session) };
         let shell = self.app.shell_mut();
         shell.navigate(Route::Session { machine: session.node_id.clone(), id: session.id.clone(), filters: Default::default() });
         shell.session_tools = tools;

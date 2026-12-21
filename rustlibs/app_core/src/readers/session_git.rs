@@ -2,8 +2,9 @@
 use super::{decode, query_value};
 use crate::client::{Client, Error, ErrorKind, Options, Timeout};
 use crate::conversation::valid_id;
-use serde::Deserialize;
-use ureq::http::Method;
+use serde::{Deserialize, Serialize};
+use std::io::{self, Read};
+use ureq::http::{Method, StatusCode};
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -23,6 +24,8 @@ pub struct GitStatus {
     pub merged: bool,
     pub gh: bool,
     pub pr: Option<PullRequest>,
+    #[serde(skip)]
+    pub saved_review: Option<GitResult>,
 }
 
 impl GitStatus {
@@ -51,11 +54,11 @@ pub struct Checks {
 #[derive(Clone, Debug)]
 pub enum GitAction {
     Commit(Box<str>),
-    PullRequest,
+    PullRequest(Box<str>),
     Merge,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct GitResult {
     pub created: bool,
@@ -91,25 +94,78 @@ impl Client {
             GitAction::Commit(message) => {
                 ("commit", serde_json::json!({"message": message.trim()}))
             }
-            GitAction::PullRequest => ("pr", serde_json::json!({})),
+            GitAction::PullRequest(_) => ("pr", serde_json::json!({})),
             GitAction::Merge => ("merge", serde_json::json!({})),
         };
         let path = format!("/api/sessions/{id}/git/{endpoint}");
         let json = json.to_string();
-        let mut result: GitResult = decode(self.request(
+        let mut response = self.open(
             Method::POST,
             &path,
             Some(json.as_bytes()),
             Options {
                 node: Some(node),
                 timeout: Some(Timeout::Long.duration()),
+                allow_conflict: matches!(action, GitAction::Merge),
                 ..Options::default()
             },
-        )?)?;
+        )?;
+        let trace = crate::client::trace(&response);
+        let status = response.status();
+        let mut bytes = Vec::new();
+        response
+            .body_mut()
+            .as_reader()
+            .take(16385)
+            .read_to_end(&mut bytes)
+            .map_err(|_| Error {
+                kind: ErrorKind::Unreachable,
+                trace: trace.clone(),
+            })?;
+        let mut result = action_result(status, &bytes).map_err(|kind| Error { kind, trace })?;
         if !web_url(&result.url) {
             result.url = "".into();
         }
         Ok(result)
+    }
+
+    pub fn remember_git_review(
+        &self,
+        account: &str,
+        node: &str,
+        session: &str,
+        branch: &str,
+        review: &GitResult,
+    ) -> io::Result<()> {
+        if let Some(cache) = self
+            .snapshot
+            .as_ref()
+            .filter(|_| !account.is_empty() && !branch.is_empty())
+        {
+            super::git_review::write(
+                &cache.git_review_dir(),
+                [self.gateway.origin(), account, node, session, branch],
+                review,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn saved_git_review(
+        &self,
+        account: &str,
+        node: &str,
+        session: &str,
+        branch: &str,
+    ) -> Option<GitResult> {
+        let cache = self
+            .snapshot
+            .as_ref()
+            .filter(|_| !account.is_empty() && !branch.is_empty())?;
+        super::git_review::read(
+            &cache.git_review_dir(),
+            [self.gateway.origin(), account, node, session, branch],
+        )
     }
 
     pub fn checkout_app_links(
@@ -124,6 +180,26 @@ impl Client {
             Timeout::Default,
         )?)?))
     }
+}
+
+fn action_result(status: StatusCode, bytes: &[u8]) -> Result<GitResult, ErrorKind> {
+    if status == StatusCode::CONFLICT {
+        #[derive(Deserialize)]
+        struct Conflict {
+            conflict: bool,
+        }
+        return Err(
+            if serde_json::from_slice::<Conflict>(bytes).is_ok_and(|reply| reply.conflict) {
+                ErrorKind::GitMergeConflict
+            } else {
+                ErrorKind::Status(409)
+            },
+        );
+    }
+    if bytes.len() > 16384 {
+        return Err(ErrorKind::InvalidResponse);
+    }
+    serde_json::from_slice(bytes).map_err(|_| ErrorKind::InvalidResponse)
 }
 
 #[derive(Default, Deserialize)]
@@ -176,4 +252,20 @@ fn checkout_links_only_open_a_running_copy_in_the_session_worktree() {
     assert_eq!(links.len(), 1);
     assert_eq!(links[0].label.as_ref(), "Open web");
     assert_eq!(links[0].url.as_ref(), "http://localhost:3001/worktree");
+}
+
+#[cfg(test)]
+#[test]
+fn git_merge_conflict_only_requests_rebase_when_the_gateway_reports_a_conflict() {
+    assert!(matches!(
+        action_result(StatusCode::CONFLICT, br#"{"conflict":true}"#),
+        Err(ErrorKind::GitMergeConflict)
+    ));
+    assert!(matches!(
+        action_result(
+            StatusCode::CONFLICT,
+            br#"{"error":"Commit changes before merging."}"#
+        ),
+        Err(ErrorKind::Status(409))
+    ));
 }

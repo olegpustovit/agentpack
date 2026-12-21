@@ -16,6 +16,7 @@ pub enum Action {
     Load(Target, bool),
     Change(Target, GitAction),
     Open(Box<str>),
+    AskRebase(Target, Box<str>),
 }
 
 #[derive(Default)]
@@ -172,6 +173,11 @@ impl SessionTools {
                     };
                     self.review = Some((label.into_boxed_str(), pr.url.clone()));
                 }
+                if self.review.is_none() {
+                    if let Some(saved) = &git.saved_review {
+                        self.review = Some((review_label(saved.created).into(), saved.url.clone()));
+                    }
+                }
                 self.git = Some(git);
             }
             Err(error) => self.error = Some(error),
@@ -194,20 +200,12 @@ impl SessionTools {
                 self.error = None;
                 self.load = true;
                 if !result.url.is_empty() {
-                    self.review = Some((
-                        if result.created {
-                            "Open pull request"
-                        } else {
-                            "Open GitHub compare"
-                        }
-                        .into(),
-                        result.url,
-                    ));
+                    self.review = Some((review_label(result.created).into(), result.url));
                 }
                 Some(match action {
                     GitAction::Commit(_) => "Committed",
-                    GitAction::PullRequest if result.created => "Pull request created",
-                    GitAction::PullRequest => "Branch pushed",
+                    GitAction::PullRequest(_) if result.created => "Pull request created",
+                    GitAction::PullRequest(_) => "Branch pushed",
                     GitAction::Merge => "Merged into the main folder",
                 })
             }
@@ -337,7 +335,7 @@ impl SessionTools {
             } else {
                 match self.previous.as_ref() {
                     Some(GitAction::Commit(_)) => "Couldn't commit",
-                    Some(GitAction::PullRequest) => "Couldn't create pull request",
+                    Some(GitAction::PullRequest(_)) => "Couldn't create pull request",
                     Some(GitAction::Merge) => "Couldn't merge",
                     _ => "Couldn't load Git status",
                 }
@@ -345,6 +343,24 @@ impl SessionTools {
             ui.label(message, Label::CAPTION);
             if let Some(trace) = &error.trace {
                 ui.label(trace, Label::CAPTION);
+            }
+            if error.kind == ErrorKind::GitMergeConflict && !self.read_only {
+                if let Some(git) = &self.git {
+                    if ui
+                        .button("ask-rebase", "Ask the agent to rebase", &Button::DEFAULT)
+                        .clicked
+                    {
+                        let base = if git.base.is_empty() {
+                            "the main folder's branch"
+                        } else {
+                            &git.base
+                        };
+                        let prompt = format!("Rebase this branch ({}) onto {base} and resolve the conflicts, then commit.", git.branch);
+                        self.action =
+                            Some(Action::AskRebase(target.clone(), prompt.into_boxed_str()));
+                        dirty = true;
+                    }
+                }
             }
             if !missing
                 && !self.read_only
@@ -412,7 +428,11 @@ impl SessionTools {
                 if index == 1 {
                     let action = match dialog {
                         Confirmation::Commit => GitAction::Commit(self.message.trim().into()),
-                        Confirmation::PullRequest => GitAction::PullRequest,
+                        Confirmation::PullRequest => GitAction::PullRequest(
+                            self.git
+                                .as_ref()
+                                .map_or_else(Box::<str>::default, |status| status.branch.clone()),
+                        ),
                         Confirmation::Merge => GitAction::Merge,
                     };
                     self.action = Some(Action::Change(target.clone(), action));
@@ -422,6 +442,14 @@ impl SessionTools {
             }
         }
         dirty
+    }
+}
+
+fn review_label(created: bool) -> &'static str {
+    if created {
+        "Open pull request"
+    } else {
+        "Open GitHub compare"
     }
 }
 
@@ -512,4 +540,58 @@ fn chat_git_frame_opens_the_checkout_app_and_confirms_writes() {
     .unwrap();
     assert!(testing::find(&ui, Role::Button, "Create pull request…").is_none());
     assert!(testing::find(&ui, Role::Button, "Open preview").is_none());
+}
+
+#[cfg(any(test, feature = "fixtures"))]
+pub fn conflict_fixture(session: &SessionRow) -> SessionTools {
+    let mut tools = fixture(session);
+    let target = tools.target.clone().expect("fixture chat has a checkout");
+    let git = tools.git.take().unwrap();
+    tools.loaded(
+        &target,
+        Ok(GitStatus {
+            saved_review: Some(GitResult {
+                created: false,
+                url: "https://github.com/fixture/project/compare/native".into(),
+            }),
+            ..git
+        }),
+        Vec::new(),
+    );
+    tools.changed(
+        &target,
+        GitAction::Merge,
+        Err(ErrorKind::GitMergeConflict.into()),
+    );
+    tools
+}
+
+#[cfg(test)]
+#[test]
+fn chat_git_conflict_renders_the_rebase_action_and_saved_review() {
+    use pxui::{doc, testing, ui::Role};
+    let session = SessionRow {
+        id: "chat".into(),
+        node_id: "peer".into(),
+        directory: "/work/fixture".into(),
+        transport: "acp".into(),
+        ..SessionRow::default()
+    };
+    let mut tools = conflict_fixture(&session);
+    let mut build = |ui: &mut Ui| {
+        tools.draw(ui);
+    };
+    let mut ui = doc::frames(3, &mut build);
+    assert!(testing::find(&ui, Role::Button, "Open GitHub compare").is_some());
+    let retry = testing::find(&ui, Role::Button, "Ask the agent to rebase").unwrap();
+    testing::click(
+        &mut ui,
+        (retry.x + retry.w / 2.) as f64,
+        (retry.y + retry.h / 2.) as f64,
+        &mut build,
+    );
+    assert!(
+        matches!(tools.take_action(), Some(Action::AskRebase(target, prompt))
+        if target.session.as_ref() == "chat" && prompt.contains("feature/native") && prompt.contains("onto main"))
+    );
 }
