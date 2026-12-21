@@ -1,7 +1,8 @@
 use super::{
-    wire, GridSize, Key, Modifiers, TermDamage, Terminal, TerminalError, TerminalStatus,
-    FRAME_BYTES,
+    FRAME_BYTES, GridSize, Key, Modifiers, TermDamage, Terminal, TerminalError, TerminalStatus,
+    wire,
 };
+use crate::conversation::Wake;
 use std::{
     io,
     sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
@@ -27,7 +28,7 @@ pub struct TermWorker {
 }
 
 impl TermWorker {
-    pub fn spawn(id: u64, target: wire::TerminalTarget, wake: fn()) -> io::Result<Self> {
+    pub fn spawn(id: u64, target: wire::TerminalTarget, wake: Wake) -> io::Result<Self> {
         let (input, commands) = mpsc::sync_channel(INPUT_MESSAGES);
         let (updates, damage) = mpsc::sync_channel(1);
         let (recycle, returned) = mpsc::sync_channel(1);
@@ -95,7 +96,7 @@ struct Worker {
     buffer: Option<TermDamage>,
     updates: SyncSender<TermDamage>,
     returned: Receiver<TermDamage>,
-    wake: fn(),
+    wake: Wake,
     dirty: bool,
     status: TerminalStatus,
 }
@@ -281,7 +282,7 @@ fn terminal_stalled_viewer_reuses_one_snapshot_and_catches_up() {
         buffer: Some(TermDamage::default()),
         updates,
         returned,
-        wake: || {},
+        wake: std::sync::Arc::new(|| {}),
         dirty: true,
         status: TerminalStatus::Ready,
     };
@@ -302,15 +303,17 @@ fn terminal_stalled_viewer_reuses_one_snapshot_and_catches_up() {
     let latest = receive.try_recv().unwrap();
     assert_eq!(latest.cells.capacity(), cells);
     assert_eq!(latest.rows.capacity(), rows);
-    assert!(latest
-        .rows()
-        .last()
-        .unwrap()
-        .1
-        .iter()
-        .take(4)
-        .map(|c| c.ch)
-        .eq("done".chars()));
+    assert!(
+        latest
+            .rows()
+            .last()
+            .unwrap()
+            .1
+            .iter()
+            .take(4)
+            .map(|c| c.ch)
+            .eq("done".chars())
+    );
 }
 
 #[test]
@@ -337,12 +340,30 @@ fn terminal_loopback_replays_output_before_accepting_input() {
                 serde_json::json!({"type":"replay_complete","state":state}).to_string(),
             ))
             .unwrap();
-        let input = socket.read().unwrap();
-        assert!(input.is_binary() && input.into_data() == b"\r".as_slice());
+        let mut saw_resize = false;
+        let mut saw_input = false;
+        for _ in 0..2 {
+            match socket.read().unwrap() {
+                Message::Text(resize) => {
+                    let resize: serde_json::Value = serde_json::from_str(&resize).unwrap();
+                    assert_eq!(
+                        resize,
+                        serde_json::json!({"action":"resize","rows":30,"columns":100})
+                    );
+                    saw_resize = true;
+                }
+                Message::Binary(bytes) => {
+                    assert_eq!(bytes.as_ref(), b"\r");
+                    saw_input = true;
+                }
+                _ => panic!("expected a terminal input or resize"),
+            }
+        }
+        assert!(saw_resize && saw_input);
         socket.send(Message::text(r#"{"type":"ended"}"#)).unwrap();
     });
     let target = wire::TerminalTarget::new(&origin, "fixture", None, "synthetic").unwrap();
-    let worker = TermWorker::spawn(1, target, || {}).unwrap();
+    let worker = TermWorker::spawn(1, target, std::sync::Arc::new(|| {})).unwrap();
     let mut prompt = false;
     loop {
         let damage = worker.damage.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -357,6 +378,7 @@ fn terminal_loopback_replays_output_before_accepting_input() {
         assert_eq!(status, TerminalStatus::Connecting);
     }
     assert!(prompt);
+    worker.resize(GridSize::new(100, 30).unwrap()).unwrap();
     worker.key(Key::Enter, Modifiers::default()).unwrap();
     let final_damage = worker.damage.recv_timeout(Duration::from_secs(2)).unwrap();
     assert_eq!(final_damage.status, TerminalStatus::Exited);

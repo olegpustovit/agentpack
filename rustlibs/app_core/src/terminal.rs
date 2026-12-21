@@ -1,3 +1,4 @@
+mod client;
 mod keys;
 mod wire;
 mod worker;

@@ -1,11 +1,11 @@
 mod panel;
 
-pub use panel::{chat_panel, PanelFrame, PanelIntent, TerminalPane};
+pub use panel::{PanelFrame, PanelIntent, TerminalPane, chat_panel};
 
 use app_core::terminal::{Cell, GridSize, TermDamage};
 use pxui::{
-    ui::{Flags, Look, Node, Role},
     Event, Handle, Label, Rgba, TextSpan, Ui,
+    ui::{Flags, Look, Node, Role, Size},
 };
 
 const ROW: Label = Label::MONO.size(12.0).line_height(16.0);
@@ -165,12 +165,16 @@ impl TerminalView {
     }
 
     pub fn draw(&self, ui: &mut Ui) -> Handle {
+        self.draw_fit(ui, false)
+    }
+
+    fn draw_fit(&self, ui: &mut Ui, fill: bool) -> Handle {
         let width = self.columns as f32 * self.cell_width;
         let height = self.rows.len() as f32 * ROW_HEIGHT;
         let root = ui.stack(
             Node::DEFAULT
-                .w_px(width)
-                .h_px(height)
+                .w(if fill { Size::Grow } else { Size::Px(width) })
+                .h(if fill { Size::Grow } else { Size::Px(height) })
                 .role(Role::Group)
                 .flags(Flags::CLICKABLE.or(Flags::FOCUSABLE).or(Flags::CLIP)),
             |ui| {

@@ -1,5 +1,6 @@
 use crate::apple::notify;
 use crate::chat_text::{ChatText, Layout};
+use crate::terminal_live::LiveTerminal;
 use crate::image_worker::Images;
 use crate::network::{ChatKey, Command, Message, NetWorker};
 use crate::system_data::{Data as SystemData, Page as SystemPage, Request as SystemRequest};
@@ -231,6 +232,7 @@ pub(super) struct Runtime {
     starting: Option<crate::launch::Starting>,
     visibility: Vec<crate::session_visibility::Pending>,
     images: Images,
+    pub terminal: LiveTerminal,
     pub selected: Option<ChatKey>,
     generation: u64,
     chat: Option<ChatInbox>,
@@ -269,7 +271,8 @@ impl Runtime {
             )?,
             starting: None,
             visibility: Vec::new(),
-            images: Images::start(gateway, storage, wake)?,
+            images: Images::start(gateway, storage, wake.clone())?,
+            terminal: LiveTerminal::new(wake),
             selected: None,
             generation: 0,
             chat: None,
@@ -355,6 +358,22 @@ impl Runtime {
                     shell.new_sheet.finish_start(Err(error));
                 }
             }
+        }
+    }
+
+    pub fn sync_terminal(&mut self, store: &Store, shell: &mut Shell) {
+        self.terminal.sync(store, shell, &self.net);
+    }
+
+    pub fn terminal_intent(&mut self, intent: app_ui::terminal::PanelIntent, store: &Store, shell: &mut Shell) {
+        if let Some(error) = self.terminal.intent(intent, store, &self.net, &mut shell.terminal) {
+            self.show_error(error, "Couldn't update the terminal");
+        }
+    }
+
+    pub fn terminal_input(&mut self, ui: &pxui::Ui, shell: &Shell) {
+        if let Err(app_core::terminal::TerminalError::InputFull) = self.terminal.frame_input(ui, &shell.terminal) {
+            self.show_error(ErrorKind::Unreachable.into(), "Terminal input queue is full");
         }
     }
 
@@ -876,6 +895,15 @@ impl Runtime {
                 }
                 Message::History(Err(error)) if store.auth == Auth::SignedIn => shell.build.finish_history(Err(error)),
                 Message::History(_) => {}
+                Message::Terminal(tag, result) => {
+                    if let Some(error) = self.terminal.accept(tag, result, store, shell) {
+                        if error.kind == ErrorKind::SignedOut {
+                            self.sign_out(store, shell);
+                        } else {
+                            self.show_error(error, "Couldn't update the terminal");
+                        }
+                    }
+                }
                 Message::System(Ok(updates)) => {
                     for update in updates {
                         self.apply_system(update, store, shell, platform);
@@ -1008,6 +1036,8 @@ impl Runtime {
         shell.project.connect();
         shell.system = app_ui::system::System::default();
         store.apply_refresh(Update::SignedOut);
+        shell.terminal = Default::default();
+        self.sync_terminal(store, shell);
     }
 
     pub fn request_images(&mut self, graphics: &Graphics, ui: &pxui::Ui) {

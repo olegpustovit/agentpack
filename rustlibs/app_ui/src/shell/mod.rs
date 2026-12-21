@@ -98,11 +98,11 @@ impl Shell {
         }
         if ui.key_pressed(KeyCode::Char('2'), Mods::META) {
             self.list = ListSwitch::Build;
-            self.route = Route::Sessions { filters: SessionQuery::default() };
+            self.navigate(Route::Sessions { filters: SessionQuery::default() });
             dirty = true;
         }
         if ui.key_pressed(KeyCode::Char('3'), Mods::META) {
-            self.route = Route::System { query: Default::default(), anchor: Some(Box::from("usage")) };
+            self.navigate(Route::System { query: Default::default(), anchor: Some(Box::from("usage")) });
             dirty = true;
         }
         dirty
@@ -199,7 +199,7 @@ impl Shell {
             self.navigate(Route::Sessions { filters: SessionQuery::default() });
             dirty = true;
         }
-        if ui.button("nav-system", "System", &pxui::Button::DEFAULT).clicked { self.route = Route::System { query: Default::default(), anchor: Some(Box::from("usage")) }; dirty = true; }
+        if ui.button("nav-system", "System", &pxui::Button::DEFAULT).clicked { self.navigate(Route::System { query: Default::default(), anchor: Some(Box::from("usage")) }); dirty = true; }
         if self.crew.available() && self.list == ListSwitch::Agents {
             if let Some(route) = self.crew.draw_threads(ui) {
                 self.navigate(route);

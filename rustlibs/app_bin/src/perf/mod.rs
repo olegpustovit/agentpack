@@ -217,6 +217,10 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
             app.events.push(input::Event::PointerMoved((x, f64::from(chart.y + 8.0))));
         }
         let outcome = app.frame(&mut window, time, true)?.expect("forced frame");
+        if scenario == Scenario::Terminal && app.terminal_open() && index % 20 != 8 {
+            app.terminal_grid()
+                .ok_or_else(|| format!("Terminal viewport has no grid on frame {index}"))?;
+        }
         let end = thread_cpu_time_ns().map_err(|error| error.to_string())?;
         let allocations = mem_sys::local_alloc_count();
         if scenario == Scenario::Usage && index == 0 {

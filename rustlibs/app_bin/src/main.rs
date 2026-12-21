@@ -24,6 +24,8 @@ mod session_visibility;
 #[cfg(target_os = "macos")]
 mod startup;
 #[cfg(target_os = "macos")]
+mod terminal_live;
+#[cfg(target_os = "macos")]
 mod system_data;
 
 #[cfg(target_os = "macos")]

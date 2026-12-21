@@ -1,6 +1,6 @@
 use super::TerminalView;
-use app_core::terminal::TermDamage;
-use pxui::{ui::Node, Button, Handle, KeyCode, Mods, Ui};
+use app_core::terminal::{GridSize, TermDamage, TerminalError, TerminalStatus};
+use pxui::{Button, Handle, KeyCode, Mods, Ui, ui::Node};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelIntent {
@@ -9,6 +9,7 @@ pub enum PanelIntent {
     OpenChild,
     /// Detach the active child shell and navigate to its full terminal view.
     OpenAsSession,
+    Retry,
 }
 
 pub struct PanelFrame {
@@ -21,6 +22,9 @@ pub struct TerminalPane {
     open: bool,
     view: Option<TerminalView>,
     intent: Option<PanelIntent>,
+    root: Option<Handle>,
+    live_status: Option<TerminalStatus>,
+    child: bool,
 }
 
 impl TerminalPane {
@@ -43,20 +47,74 @@ impl TerminalPane {
         self.intent.take()
     }
 
+    pub fn set_live_status(&mut self, status: Option<TerminalStatus>) {
+        self.live_status = status;
+    }
+
+    pub fn set_child(&mut self, child: bool) {
+        self.child = child;
+    }
+
+    pub fn grid(&self, ui: &Ui) -> Option<GridSize> {
+        let bounds = ui.rect(self.root.as_ref()?);
+        let view = self.view.as_ref()?;
+        (bounds.w > 0.0 && bounds.h > 0.0).then(|| view.grid_for(bounds.w, bounds.h))
+    }
+
+    pub fn keys<'a>(&self, ui: &'a Ui) -> &'a [pxui::Event] {
+        self.root.as_ref().map_or(&[], |root| ui.signal_keys(root))
+    }
+
     pub(crate) fn draw(&mut self, ui: &mut Ui, full: bool) -> bool {
+        let mut retry = None;
+        if full || self.open {
+            match self.live_status {
+                Some(TerminalStatus::Connecting) => {
+                    ui.label("Connecting terminal", pxui::Label::CAPTION);
+                }
+                Some(TerminalStatus::ReadOnly) => {
+                    ui.label("Read-only", pxui::Label::CAPTION);
+                }
+                Some(TerminalStatus::Exited) => {
+                    ui.label("Exited", pxui::Label::CAPTION);
+                }
+                Some(TerminalStatus::Failed(error)) => {
+                    ui.label(
+                        if error == TerminalError::SignedOut {
+                            "Sign in to use the terminal"
+                        } else {
+                            "Terminal offline"
+                        },
+                        pxui::Label::CAPTION,
+                    );
+                    if error != TerminalError::SignedOut
+                        && ui
+                            .button("terminal-retry", "Retry", &Button::DEFAULT)
+                            .clicked
+                    {
+                        retry = Some(PanelIntent::Retry);
+                    }
+                }
+                _ => {}
+            }
+        }
         let panel = if full {
             PanelFrame {
-                terminal: self.view.as_ref().map(|view| view.draw(ui)),
+                terminal: self.view.as_ref().map(|view| view.draw_fit(ui, true)),
                 intent: None,
             }
         } else {
-            chat_panel(ui, self.open, self.view.as_ref(), self.view.is_some())
+            let child_ready = self.live_status.map_or(self.view.is_some(), |status| {
+                self.child && status == TerminalStatus::Ready
+            });
+            chat_panel(ui, self.open, self.view.as_ref(), child_ready)
         };
         let mut redraw = false;
-        if let Some((view, root)) = self.view.as_mut().zip(panel.terminal) {
-            redraw = view.set_selection(view.pointer_selection(ui, &root));
+        if let Some((view, root)) = self.view.as_mut().zip(panel.terminal.as_ref()) {
+            redraw = view.set_selection(view.pointer_selection(ui, root));
         }
-        match panel.intent {
+        self.root = panel.terminal;
+        match retry.or(panel.intent) {
             Some(PanelIntent::Toggle) => {
                 self.open = !self.open;
                 true
@@ -106,7 +164,9 @@ pub fn chat_panel(
                     }
                 });
                 if let Some(terminal) = terminal {
-                    root = Some(terminal.draw(ui));
+                    ui.column(Node::column().w(pxui::Size::Grow).h_px(304.0), |ui| {
+                        root = Some(terminal.draw_fit(ui, true));
+                    });
                 }
             });
         });
@@ -165,7 +225,7 @@ fn terminal_panel_toggles_and_requests_a_child_shell() {
 
 #[test]
 fn terminal_session_route_draws_a_full_view_and_clears_on_navigation() {
-    use crate::{shell::Shell, Route};
+    use crate::{Route, shell::Shell};
     use app_core::{
         fixtures,
         terminal::{GridSize, Terminal},
@@ -219,6 +279,16 @@ fn terminal_session_route_draws_a_full_view_and_clears_on_navigation() {
             .collect::<Vec<_>>(),
     );
     assert!(pxui::testing::find(&ui, Role::Button, "Hide").is_none());
+    let grid = shell.terminal.grid(&ui).unwrap();
+    assert_ne!(grid, GridSize::DEFAULT);
+    shell
+        .terminal
+        .set_live_status(Some(TerminalStatus::Failed(TerminalError::Connect)));
+    ui.frame(&frame, &mut |ui| {
+        shell.frame(ui, &store);
+    })
+    .unwrap();
+    assert!(pxui::testing::find(&ui, Role::Button, "Retry").is_some());
 
     shell.navigate(route(0));
     shell

@@ -1,0 +1,64 @@
+use super::{TerminalTarget, child_shell_body};
+use crate::client::{Client, Error, ErrorKind, Options};
+use crate::conversation::valid_id;
+use crate::readers::decode;
+use crate::store::SessionRow;
+use std::time::Duration;
+use ureq::http::Method;
+
+impl Client {
+    pub fn terminal_target(&self, node: &str, session: &str) -> Result<TerminalTarget, Error> {
+        let token = self
+            .token
+            .as_ref()
+            .and_then(|token| token.authorization().strip_prefix("Bearer "))
+            .ok_or(ErrorKind::SignedOut)?;
+        let node = (!matches!(node, "" | "local")).then_some(node);
+        TerminalTarget::new(self.gateway.origin(), session, node, token)
+            .map_err(|_| ErrorKind::InvalidResponse.into())
+    }
+
+    pub fn open_child_shell(&mut self, node: &str, parent: &str) -> Result<SessionRow, Error> {
+        if !valid_id(parent) {
+            return Err(ErrorKind::InvalidResponse.into());
+        }
+        let body = child_shell_body(parent).to_string();
+        let mut row: SessionRow = decode(self.request(
+            Method::POST,
+            "/api/sessions",
+            Some(body.as_bytes()),
+            Options {
+                node: Some(node),
+                timeout: Some(Duration::from_secs(90)),
+                ..Options::default()
+            },
+        )?)?;
+        if !valid_id(&row.id)
+            || row.transport.as_ref() != "shell"
+            || row.parent_id.as_ref() != parent
+        {
+            return Err(ErrorKind::InvalidResponse.into());
+        }
+        if row.node_id.is_empty() {
+            row.node_id = node.into();
+        }
+        Ok(row)
+    }
+
+    pub fn promote_child_shell(&mut self, node: &str, session: &str) -> Result<(), Error> {
+        if !valid_id(session) {
+            return Err(ErrorKind::InvalidResponse.into());
+        }
+        self.request(
+            Method::POST,
+            &format!("/api/sessions/{session}/detach-shell"),
+            None,
+            Options {
+                node: Some(node),
+                timeout: Some(Duration::from_secs(10)),
+                ..Options::default()
+            },
+        )?;
+        Ok(())
+    }
+}

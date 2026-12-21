@@ -1,0 +1,316 @@
+use crate::network::{ChatKey, Command, NetWorker};
+use app_core::auth::Auth;
+use app_core::client::{Client, Error, ErrorKind};
+use app_core::conversation::Wake;
+use app_core::store::{SessionRow, Store};
+use app_core::terminal::{GridSize, Key, Modifiers, TermWorker, TerminalError, TerminalStatus};
+use app_ui::{
+    Route,
+    shell::Shell,
+    terminal::{PanelIntent, TerminalPane, committed_text},
+};
+use pxui::{Event, KeyCode, Ui};
+
+pub(super) enum Request {
+    Attach(ChatKey),
+    Child(ChatKey),
+    Promote(SessionRow),
+}
+
+pub(super) enum Reply {
+    Attached(TermWorker, Option<SessionRow>),
+    Promoted(SessionRow),
+}
+
+impl Request {
+    pub fn run(self, client: &mut Client, tag: u64, wake: Wake) -> Result<Reply, Error> {
+        let (key, child) = match self {
+            Self::Attach(key) => (key, None),
+            Self::Child(parent) => {
+                let child = client.open_child_shell(&parent.node, &parent.session)?;
+                (ChatKey::from_row(&child), Some(child))
+            }
+            Self::Promote(mut child) => {
+                client.promote_child_shell(&child.node_id, &child.id)?;
+                child.parent_id = "".into();
+                child.running = true;
+                return Ok(Reply::Promoted(child));
+            }
+        };
+        let target = client.terminal_target(&key.node, &key.session)?;
+        let worker = TermWorker::spawn(tag, target, wake).map_err(|_| ErrorKind::Unreachable)?;
+        Ok(Reply::Attached(worker, child))
+    }
+}
+
+pub(super) struct LiveTerminal {
+    wake: Wake,
+    route: Option<ChatKey>,
+    child: Option<SessionRow>,
+    worker: Option<TermWorker>,
+    grid: Option<GridSize>,
+    tag: u64,
+    in_flight: bool,
+    status: TerminalStatus,
+}
+
+impl LiveTerminal {
+    pub fn new(wake: Wake) -> Self {
+        Self {
+            wake,
+            route: None,
+            child: None,
+            worker: None,
+            grid: None,
+            tag: 0,
+            in_flight: false,
+            status: TerminalStatus::Connecting,
+        }
+    }
+
+    pub fn sync(&mut self, store: &Store, shell: &mut Shell, net: &NetWorker) {
+        let session = match &shell.route {
+            Route::Session { machine, id, .. } if store.auth == Auth::SignedIn => store
+                .sessions
+                .iter()
+                .find(|row| row.id == *id && row.node_id == *machine),
+            _ => None,
+        };
+        if self.route.as_ref().map(|key| (&key.node, &key.session))
+            == session.map(|row| (&row.node_id, &row.id))
+        {
+            return;
+        }
+        self.tag = self.tag.wrapping_add(1);
+        self.in_flight = false;
+        self.worker = None;
+        self.child = None;
+        self.grid = None;
+        self.route = session.map(ChatKey::from_row);
+        self.status = TerminalStatus::Connecting;
+        shell.terminal.set_live_status(None);
+        if let Some(row) = session.filter(|row| row.transport.as_ref() != "acp") {
+            if row.reachable && self.enqueue(net, Request::Attach(ChatKey::from_row(row))) {
+                shell
+                    .terminal
+                    .set_live_status(Some(TerminalStatus::Connecting));
+            } else {
+                self.status = TerminalStatus::Failed(TerminalError::Unavailable);
+                shell.terminal.set_live_status(Some(self.status));
+            }
+        }
+    }
+
+    fn enqueue(&mut self, net: &NetWorker, request: Request) -> bool {
+        if self.in_flight {
+            return false;
+        }
+        let tag = self.tag.wrapping_add(1);
+        if !net.command(Command::Terminal(tag, request, self.wake.clone())) {
+            return false;
+        }
+        self.tag = tag;
+        self.in_flight = true;
+        true
+    }
+
+    pub fn intent(
+        &mut self,
+        intent: PanelIntent,
+        store: &Store,
+        net: &NetWorker,
+        pane: &mut TerminalPane,
+    ) -> Option<Error> {
+        let key = self.route.as_ref()?;
+        let selected = store
+            .sessions
+            .iter()
+            .find(|row| row.id == key.session && row.node_id == key.node)?;
+        let request = match intent {
+            PanelIntent::OpenChild
+                if selected.transport.as_ref() == "acp"
+                    && selected.reachable
+                    && selected.archived_at.is_none()
+                    && selected.closed_at.is_none() =>
+            {
+                Request::Child(key.clone())
+            }
+            PanelIntent::OpenAsSession if self.status == TerminalStatus::Ready => {
+                Request::Promote(self.child.clone()?)
+            }
+            PanelIntent::Retry if selected.reachable => match self.child.as_ref() {
+                Some(child) => Request::Attach(ChatKey::from_row(child)),
+                None if selected.transport.as_ref() == "acp" => Request::Child(key.clone()),
+                None => Request::Attach(key.clone()),
+            },
+            _ => return Some(ErrorKind::Unreachable.into()),
+        };
+        if self.in_flight {
+            return None;
+        }
+        let attaching = !matches!(request, Request::Promote(_));
+        if !self.enqueue(net, request) {
+            return Some(ErrorKind::Unreachable.into());
+        }
+        if attaching {
+            self.worker = None;
+            self.status = TerminalStatus::Connecting;
+            pane.set_live_status(Some(self.status));
+        }
+        None
+    }
+
+    pub fn accept(
+        &mut self,
+        tag: u64,
+        result: Result<Reply, Error>,
+        store: &mut Store,
+        shell: &mut Shell,
+    ) -> Option<Error> {
+        if tag != self.tag {
+            return None;
+        }
+        self.in_flight = false;
+        match result {
+            Ok(Reply::Attached(worker, child)) => {
+                self.worker = Some(worker);
+                if child.is_some() {
+                    self.child = child;
+                }
+                self.grid = None;
+                shell.terminal.set_child(self.child.is_some());
+            }
+            Ok(Reply::Promoted(row)) => {
+                let mut pane = std::mem::take(&mut shell.terminal);
+                pane.set_child(false);
+                let key = ChatKey::from_row(&row);
+                self.child = None;
+                self.grid = None;
+                self.route = Some(key.clone());
+                store
+                    .sessions
+                    .retain(|other| other.id != row.id || other.node_id != row.node_id);
+                store.sessions.insert(0, row);
+                shell.build.invalidate();
+                shell.navigate(Route::Session {
+                    machine: key.node,
+                    id: key.session,
+                    filters: Default::default(),
+                });
+                shell.terminal = pane;
+            }
+            Err(error) => {
+                if self.worker.is_none() || self.status == TerminalStatus::Connecting {
+                    self.status = TerminalStatus::Failed(TerminalError::Connect);
+                    shell.terminal.set_live_status(Some(self.status));
+                }
+                return Some(error);
+            }
+        }
+        None
+    }
+
+    pub fn damage(&mut self, ui: &mut Ui, pane: &mut TerminalPane) -> Result<bool, pxui::Error> {
+        let Some(worker) = &self.worker else {
+            return Ok(false);
+        };
+        let Some(damage) = worker.try_damage() else {
+            return Ok(false);
+        };
+        self.status = damage.status;
+        pane.set_live_status(Some(damage.status));
+        let applied = pane.apply(ui, &damage);
+        worker.recycle(damage);
+        applied.map(|_| true)
+    }
+
+    pub fn frame_input(&mut self, ui: &Ui, pane: &TerminalPane) -> Result<(), TerminalError> {
+        let Some(worker) = &self.worker else {
+            return Ok(());
+        };
+        if let Some(size) = pane.grid(ui).filter(|size| Some(*size) != self.grid) {
+            worker.resize(size)?;
+            self.grid = Some(size);
+        }
+        if self.status != TerminalStatus::Ready || ui.key_down(KeyCode::Meta) {
+            return Ok(());
+        }
+        let mods = Modifiers {
+            ctrl: ui.key_down(KeyCode::Ctrl),
+            shift: ui.key_down(KeyCode::Shift),
+            alt: ui.key_down(KeyCode::Alt),
+        };
+        let keys = pane.keys(ui);
+        let committed = keys.iter().any(|event| committed_text(event).is_some());
+        for event in keys {
+            if let Some((text, paste)) = committed_text(event) {
+                if !text.is_empty() {
+                    worker.text(text, paste)?;
+                }
+            } else if event.kind == Event::KEY_PRESSED {
+                if let Some(key) = terminal_key(event.code, mods, committed) {
+                    worker.key(key, mods)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn terminal_key(code: u32, mods: Modifiers, committed: bool) -> Option<Key> {
+    use input::Key as In;
+    Some(match In::from_code(code)? {
+        In::KeyChar(ch) if ch.is_control() || (ch == char::from(96) && mods.ctrl) => return None,
+        In::KeyChar(ch) if !committed || mods.ctrl || mods.alt => Key::Character(if mods.shift {
+            ch.to_ascii_uppercase()
+        } else {
+            ch
+        }),
+        In::Space if !committed || mods.ctrl || mods.alt => Key::Character(' '),
+        In::ArrowUp => Key::Up,
+        In::ArrowDown => Key::Down,
+        In::ArrowRight => Key::Right,
+        In::ArrowLeft => Key::Left,
+        In::Home => Key::Home,
+        In::End => Key::End,
+        In::PageUp => Key::PageUp,
+        In::PageDown => Key::PageDown,
+        In::Insert => Key::Insert,
+        In::Delete => Key::Delete,
+        In::Enter => Key::Enter,
+        In::Escape => Key::Escape,
+        In::Tab => Key::Tab,
+        In::Backspace => Key::Backspace,
+        key @ (In::F1
+        | In::F2
+        | In::F3
+        | In::F4
+        | In::F5
+        | In::F6
+        | In::F7
+        | In::F8
+        | In::F9
+        | In::F10
+        | In::F11
+        | In::F12) => Key::Function((key.code() - In::F1.code() + 1) as u8),
+        _ => return None,
+    })
+}
+
+#[test]
+fn terminal_input_routes_control_and_avoids_duplicate_commits() {
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        terminal_key('c' as u32, ctrl, false),
+        Some(Key::Character('c'))
+    );
+    assert_eq!(terminal_key('x' as u32, Modifiers::default(), true), None);
+    assert_eq!(terminal_key(96, ctrl, false), None);
+    assert_eq!(
+        terminal_key(input::Key::F12.code(), ctrl, false),
+        Some(Key::Function(12))
+    );
+}

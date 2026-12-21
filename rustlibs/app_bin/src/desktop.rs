@@ -271,6 +271,11 @@ impl App {
         self.app.shell_mut().terminal.open()
     }
 
+    #[cfg(feature = "counting")]
+    pub(super) fn terminal_grid(&mut self) -> Option<GridSize> {
+        self.app.shell_mut().terminal.grid(&self.ui)
+    }
+
     pub(super) fn show_fixture_terminal(&mut self, full: bool) -> Result<(), String> {
         let session = if full {
             "session-fixture-05"
@@ -299,7 +304,13 @@ impl App {
         match self.app.shell_mut().terminal.take_intent() {
             Some(PanelIntent::OpenChild) if fixtures => self.show_fixture_terminal(false),
             Some(PanelIntent::OpenAsSession) if fixtures => self.show_fixture_terminal(true),
-            Some(PanelIntent::OpenChild | PanelIntent::OpenAsSession) => {
+            Some(intent @ (PanelIntent::OpenChild | PanelIntent::OpenAsSession | PanelIntent::Retry)) => {
+                if let Some(runtime) = &mut self.runtime {
+                    runtime.sync_terminal(&self.store, self.app.shell_mut());
+                    runtime.terminal_intent(intent, &self.store, self.app.shell_mut());
+                    self.redraw = true;
+                    return Ok(());
+                }
                 self.app
                     .shell_mut()
                     .alerts
@@ -482,6 +493,7 @@ impl App {
         force: bool,
     ) -> Result<Option<Frame>, String> {
         if let Some(runtime) = &mut self.runtime {
+            runtime.sync_terminal(&self.store, self.app.shell_mut());
             let was_signed_in = self.store.auth == Auth::SignedIn;
             self.redraw |= runtime.drain(
                 &mut self.store,
@@ -494,6 +506,9 @@ impl App {
                 self.live_view.clear();
                 self.crew_view.clear();
             }
+            runtime.sync_terminal(&self.store, self.app.shell_mut());
+            self.redraw |= runtime.terminal.damage(&mut self.ui, &mut self.app.shell_mut().terminal)
+                .map_err(|error| error.to_string())?;
         }
         #[cfg(feature = "counting")]
         if let Some(stream) = &mut self.stream {
@@ -642,6 +657,7 @@ impl App {
             runtime.visibility_actions(self.app.shell_mut(), &mut self.store);
             runtime.checkout_actions(self.app.shell_mut(), &self.platform);
             runtime.launch_actions(self.app.shell_mut(), &mut self.store, &self.platform);
+            runtime.terminal_input(&self.ui, self.app.shell_mut());
             runtime.system_actions(self.app.shell_mut(), &self.platform);
             self.redraw |= runtime.show_failure(self.app.shell_mut());
             runtime.request_images(&self.graphics, &self.ui);

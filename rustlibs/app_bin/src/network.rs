@@ -53,6 +53,7 @@ pub(super) enum Command {
     Checkout(Checkout, bool),
     GitChange(Checkout, GitAction),
     Visibility(app_ui::shell::visibility::Change),
+    Terminal(u64, crate::terminal_live::Request, Wake),
     CrewPost {
         tag: u64,
         thread: Option<Box<str>>,
@@ -84,6 +85,7 @@ pub(super) enum Message {
     GitChanged(Checkout, GitAction, Result<GitResult, Error>),
     CheckoutDirty,
     Visibility(app_ui::shell::visibility::Change, Result<(), Error>),
+    Terminal(u64, Result<crate::terminal_live::Reply, Error>),
     CrewOpened(u64, Box<str>),
     CrewPosted(u64, Option<Id>, Result<(), Error>),
 }
@@ -396,6 +398,9 @@ impl Network {
                 }
             }
             Command::System(request) => publish(Message::System(request.run(&mut self.client))),
+            Command::Terminal(tag, request, wake) => {
+                publish(Message::Terminal(tag, request.run(&mut self.client, tag, wake)))
+            }
             Command::CrewPost {
                 tag,
                 thread,

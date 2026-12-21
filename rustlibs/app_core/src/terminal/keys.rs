@@ -88,7 +88,7 @@ pub(super) fn encode(key: Key, mods: Modifiers, application_cursor: bool, out: &
             control = [byte];
             &control
         }
-        Key::Character(c) if mods.alt => c.encode_utf8(&mut utf8).as_bytes(),
+        Key::Character(c) => c.encode_utf8(&mut utf8).as_bytes(),
         _ => return,
     };
     if mods.alt {
