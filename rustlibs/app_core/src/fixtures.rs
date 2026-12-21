@@ -1,6 +1,7 @@
 use crate::store::{
     Chat, ChatItem, ConfigChoice, ConfigKind, ConfigRole, ConfigSetting, Gateway, SessionRow, Store,
 };
+use crate::store::{Request, RequestField, RequestFieldKind, RequestKind, RequestOption};
 use ap_thread::Thread;
 use serde_json::Value;
 
@@ -89,6 +90,7 @@ pub fn store() -> Store {
             let mut context = None;
             let mut context_fraction = None;
             let mut used_tokens = None;
+            let mut auth_required = None;
             let events: Vec<Value> = log
                 .lines()
                 .map(|line| serde_json::from_str(line).expect("valid embedded ACP fixture"))
@@ -96,6 +98,20 @@ pub fn store() -> Store {
             for event in &events {
                 thread.apply(event);
                 let payload = &event["payload"];
+                match event["kind"].as_str() {
+                    Some("notice") if payload["code"] == "auth_required" => {
+                        auth_required = Some(Request {
+                            id: session.harness.clone(),
+                            kind: RequestKind::SignIn,
+                            title: "Sign in again to continue this chat.".into(),
+                            detail: None,
+                            fields: Vec::new(),
+                            options: Vec::new(),
+                        })
+                    }
+                    Some("agent_message_chunk" | "tool_call") => auth_required = None,
+                    _ => {}
+                }
                 for block in payload["content"].as_array().into_iter().flatten() {
                     if block["type"] == "diff" {
                         file_hints.extend(block["path"].as_str().map(Box::from));
@@ -219,6 +235,10 @@ pub fn store() -> Store {
                     let [messages, tools, unattributed] = crate::context::parts(&events, used);
                     format!("Estimated tokens · {messages} messages · {tools} tool activity · {unattributed} unattributed").into_boxed_str()
                 }),
+                requests: auth_required
+                    .into_iter()
+                    .chain(thread.state.items.iter().filter_map(request))
+                    .collect(),
             }
         })
         .collect();
@@ -266,6 +286,166 @@ pub fn store_with_session_rows(target: usize) -> crate::store::Store {
         });
     }
     store
+}
+
+fn request(item: &Value) -> Option<Request> {
+    let data = &item["data"];
+    let permission = item["kind"] == "permission";
+    let id = data[if permission {
+        "requestId"
+    } else {
+        "elicitationId"
+    }]
+    .as_str()?;
+    let options = if permission {
+        data["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|option| {
+                let id = option["id"].as_str().or(option["optionId"].as_str())?;
+                let mut label = option["label"]
+                    .as_str()
+                    .or(option["name"].as_str())
+                    .unwrap_or(id);
+                let kind = option["kind"].as_str().unwrap_or(id);
+                let remembered = matches!(
+                    kind,
+                    "allow_always" | "allow-always" | "reject_always" | "reject-always"
+                );
+                let primary = matches!(kind, "allow_once" | "allow-once") || matches!(label, "Yes" | "Allow once" | "Allow");
+                if label == "Yes" {
+                    label = if remembered {
+                        "Always allow"
+                    } else {
+                        "Allow once"
+                    };
+                }
+                if label == "No" {
+                    label = "Reject";
+                }
+                Some(RequestOption {
+                    id: id.into(),
+                    label: label.into(),
+                    primary,
+                    remembered,
+                })
+            })
+            .collect()
+    } else {
+        data["choices"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter_map(|(i, label)| {
+                let label = label.as_str()?;
+                Some(RequestOption {
+                    id: data["optionIds"][i].as_str().unwrap_or(label).into(),
+                    label: label.into(),
+                    primary: false,
+                    remembered: false,
+                })
+            })
+            .collect()
+    };
+    let schema = &data["requestedSchema"];
+    let mut fields: Vec<RequestField> = schema["properties"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(id, field)| {
+            let required = schema["required"]
+                .as_array()
+                .is_some_and(|fields| fields.iter().any(|field| field.as_str() == Some(id)));
+            let kind = if let Some(options) = field["enum"].as_array() {
+                RequestFieldKind::Choices(
+                    options
+                        .iter()
+                        .filter_map(|value| {
+                            let label = value.as_str()?;
+                            Some(RequestOption {
+                                id: label.into(),
+                                label: label.into(),
+                                primary: false,
+                                remembered: false,
+                            })
+                        })
+                        .collect(),
+                )
+            } else {
+                match field["type"].as_str() {
+                    Some("boolean") => RequestFieldKind::Boolean,
+                    Some("number" | "integer") => RequestFieldKind::Number,
+                    _ => RequestFieldKind::Text,
+                }
+            };
+            RequestField {
+                id: id.as_str().into(),
+                label: field["title"].as_str().unwrap_or(id).into(),
+                kind,
+                required,
+            }
+        })
+        .collect();
+    if fields.is_empty() {
+        fields.extend(
+            data["fields"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|field| {
+                    let id = field["key"].as_str()?;
+                    let choices = field["options"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|choice| {
+                            let value = choice["value"].as_str()?;
+                            Some(RequestOption {
+                                id: value.into(),
+                                label: choice["label"].as_str().unwrap_or(value).into(),
+                                primary: false,
+                                remembered: false,
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    let kind = if choices.is_empty() {
+                        RequestFieldKind::Text
+                    } else {
+                        RequestFieldKind::Choices(choices)
+                    };
+                    Some(RequestField {
+                        id: id.into(),
+                        label: field["title"].as_str().unwrap_or(id).into(),
+                        kind,
+                        required: false,
+                    })
+                }),
+        );
+    }
+    Some(Request {
+        id: id.into(),
+        kind: if permission {
+            RequestKind::Permission
+        } else {
+            RequestKind::Elicitation
+        },
+        title: data[if permission { "tool" } else { "prompt" }]
+            .as_str()
+            .unwrap_or(if permission {
+                "Permission"
+            } else {
+                "Input needed"
+            })
+            .into(),
+        detail: permission
+            .then(|| data["summary"].as_str())
+            .flatten()
+            .map(Box::from),
+        options,
+        fields,
+    })
 }
 
 fn config_settings(value: &Value) -> Vec<ConfigSetting> {

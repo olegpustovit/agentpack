@@ -136,6 +136,7 @@ fn enter_on_an_empty_message_field_sends_the_oldest_fixture_queue_item() {
     store.chats[0].working = true;
     store.chats[0].steering = false;
     store.chats[0].needs_you = false;
+    store.chats[0].requests.clear();
     let mut view = ChatView::new(&store).unwrap();
     view.attach_files(&["report.pdf".into()]);
     view.apply(Action::Compose(ComposerAction::Submit(false)), &store);
@@ -155,4 +156,37 @@ fn enter_on_an_empty_message_field_sends_the_oldest_fixture_queue_item() {
     testing::key(&mut ui, pxui::KeyCode::Enter, &mut build);
     assert!(view.composers[0].queue.is_empty());
     assert_eq!(view.composers[0].sent[0].files, ["report.pdf"]);
+}
+
+#[test]
+fn accepting_fixture_permission_emits_its_recorded_option_id() {
+    let store = app_core::fixtures::store();
+    let request = &store.chats[0].requests[0];
+    let allow = request
+        .options
+        .iter()
+        .find(|option| option.primary)
+        .unwrap();
+    let mut dock = Dock::default();
+    dock.prepare(&store.chats[0].requests);
+    let mut build = |ui: &mut Ui| {
+        if let Some(action) = dock.draw(ui, &store.chats[0].requests) {
+            dock.apply(action, &store.chats[0].requests);
+        }
+    };
+    let mut ui = pxui::doc::frames(2, &mut build);
+    assert!(testing::find(&ui, Role::Label, "Needs you").is_some());
+    let button = testing::find(&ui, Role::Button, &allow.label).unwrap();
+    testing::click(
+        &mut ui,
+        (button.x + button.w / 2.0) as f64,
+        (button.y + button.h / 2.0) as f64,
+        &mut build,
+    );
+    testing::frame(&mut ui, &[], &mut build);
+    assert!(testing::find(&ui, Role::Button, &allow.label).is_none());
+    assert!(
+        matches!(&dock.answers[..], [Answer::Permission { request_id, option_id }]
+        if request_id == &request.id && option_id == &allow.id)
+    );
 }

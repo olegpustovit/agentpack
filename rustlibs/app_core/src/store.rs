@@ -188,6 +188,44 @@ pub struct Chat {
     pub context: Option<Box<str>>,
     pub context_fraction: Option<f32>,
     pub context_detail: Option<Box<str>>,
+    pub requests: Vec<Request>,
+}
+
+pub struct Request {
+    pub id: Box<str>,
+    pub kind: RequestKind,
+    pub title: Box<str>,
+    pub detail: Option<Box<str>>,
+    pub options: Vec<RequestOption>,
+    pub fields: Vec<RequestField>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RequestKind {
+    Permission,
+    Elicitation,
+    SignIn,
+}
+
+pub struct RequestOption {
+    pub id: Box<str>,
+    pub label: Box<str>,
+    pub primary: bool,
+    pub remembered: bool,
+}
+
+pub struct RequestField {
+    pub id: Box<str>,
+    pub label: Box<str>,
+    pub kind: RequestFieldKind,
+    pub required: bool,
+}
+
+pub enum RequestFieldKind {
+    Text,
+    Number,
+    Boolean,
+    Choices(Vec<RequestOption>),
 }
 
 pub struct ConfigSetting {

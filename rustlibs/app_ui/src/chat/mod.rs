@@ -1,5 +1,6 @@
 mod composer;
 mod config;
+mod requests;
 mod rows;
 #[cfg(test)]
 mod tests;
@@ -13,6 +14,8 @@ use pxui::{
     ui::{Node, SectionList, SectionPart},
     Button, Handle, Label, Ui,
 };
+use requests::Dock;
+pub use requests::{Answer, RequestAction, Value};
 
 pub const REPLY_TEXT: Label = Label::BODY.wrap().grow().line_height(16.8);
 
@@ -30,6 +33,7 @@ pub enum Action {
     Latest,
     Compose(ComposerAction),
     Config(ConfigAction),
+    Answer(RequestAction),
 }
 
 /// The selected chat and its local view state. The desktop applies actions after pxui returns.
@@ -48,6 +52,7 @@ pub struct ChatView {
     visible: Option<(usize, usize)>,
     composers: Vec<Composer>,
     configurations: Vec<Config>,
+    requests: Vec<Dock>,
 }
 
 impl ChatView {
@@ -68,6 +73,15 @@ impl ChatView {
             visible: None,
             composers: store.chats.iter().map(|_| Composer::default()).collect(),
             configurations: store.chats.iter().map(Config::new).collect(),
+            requests: store
+                .chats
+                .iter()
+                .map(|chat| {
+                    let mut dock = Dock::default();
+                    dock.prepare(&chat.requests);
+                    dock
+                })
+                .collect(),
         };
         view.refresh(chat);
         Some(view)
@@ -121,6 +135,9 @@ impl ChatView {
                     .clicked
             {
                 action = Some(Action::Latest);
+            }
+            if let Some(answer) = self.requests[self.chat].draw(ui, &chat.requests) {
+                action = Some(Action::Answer(answer));
             }
             if let Some(edit) = self.composers[self.chat].draw(ui) {
                 action = Some(Action::Compose(edit));
@@ -241,7 +258,7 @@ impl ChatView {
                     edit,
                     chat.working,
                     chat.steering,
-                    chat.needs_you,
+                    self.requests[self.chat].open(&chat.requests),
                     online,
                     &chat.commands,
                     &chat.file_hints,
@@ -253,6 +270,10 @@ impl ChatView {
             }
             Action::Config(edit) => {
                 self.configurations[self.chat].apply(edit);
+                return;
+            }
+            Action::Answer(answer) => {
+                self.requests[self.chat].apply(answer, &store.chats[self.chat].requests);
                 return;
             }
             Action::Select(index) => {
