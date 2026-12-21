@@ -180,14 +180,8 @@ impl Request {
                     vec![settings(client, false)?]
                 }
                 settings::Action::CheckPublic(requested) => {
-                    let host = requested.trim().trim_end_matches('/');
-                    let host = host
-                        .strip_prefix("https://")
-                        .or_else(|| host.strip_prefix("http://"))
-                        .unwrap_or(host);
-                    let address = format!("https://{host}");
                     let PublicResult::Verified(origin) =
-                        client.change_public(PublicChange::Check(&address))?
+                        client.change_public(PublicChange::Check(&requested))?
                     else {
                         return Err(ErrorKind::InvalidResponse.into());
                     };

@@ -120,10 +120,16 @@ impl Client {
     pub fn change_public(&mut self, change: PublicChange<'_>) -> Result<PublicResult, Error> {
         let check = matches!(change, PublicChange::Check(_));
         let body = match change {
-            PublicChange::Check(origin) => {
+            PublicChange::Check(address) => {
+                let origin = public_origin(address).ok_or(ErrorKind::InvalidResponse)?;
                 json!({"enabled":true,"origin":origin,"check_only":true})
             }
-            PublicChange::Enable(origin) => json!({"enabled":true,"origin":origin}),
+            PublicChange::Enable(origin) => {
+                if !https_origin(origin) {
+                    return Err(ErrorKind::InvalidResponse.into());
+                }
+                json!({"enabled":true,"origin":origin})
+            }
             PublicChange::Disable => json!({"enabled":false}),
         }
         .to_string();
@@ -174,9 +180,37 @@ fn component(value: &str) -> Result<&str, ErrorKind> {
 }
 
 pub(crate) fn browser_address(value: &str) -> bool {
-    value
-        .parse::<Uri>()
-        .is_ok_and(|uri| matches!(uri.scheme_str(), Some("https" | "http")) && uri.host().is_some())
+    value.parse::<Uri>().is_ok_and(|uri| {
+        matches!(uri.scheme_str(), Some("https" | "http"))
+            && uri.authority().is_some_and(|authority| {
+                !authority.host().is_empty() && !authority.as_str().contains('@')
+            })
+    })
+}
+
+fn public_origin(address: &str) -> Option<String> {
+    let address = address.trim();
+    let authority = match address.split_once("://") {
+        Some((scheme, host))
+            if scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http") =>
+        {
+            host
+        }
+        Some(_) => return None,
+        None => address,
+    };
+    let authority = authority.trim_end_matches('/');
+    if authority.is_empty() {
+        return None;
+    }
+    let origin = format!("https://{authority}");
+    https_origin(&origin).then_some(origin)
+}
+
+fn https_origin(value: &str) -> bool {
+    value.strip_prefix("https://").is_some_and(|authority| {
+        !authority.contains(['/', '?', '#', '\\']) && browser_address(value)
+    })
 }
 
 fn public_result(bytes: &[u8], check: bool) -> Option<PublicResult> {
@@ -197,10 +231,7 @@ fn public_result(bytes: &[u8], check: bool) -> Option<PublicResult> {
             return None;
         }
         if check {
-            if let Some(origin) = line
-                .verified_origin
-                .filter(|origin| origin.starts_with("https://") && browser_address(origin))
-            {
+            if let Some(origin) = line.verified_origin.filter(|origin| https_origin(origin)) {
                 result = Some(PublicResult::Verified(origin));
             }
         } else if let Some(public) = line.public {
@@ -222,17 +253,57 @@ mod tests {
             Some(PublicResult::Verified(_))
         ));
         assert!(public_result(verified, false).is_none());
-        assert!(public_result(
-            b"{\"verified_origin\":\"https://demo.example.test\"}\n{\"ok\":false}\n",
-            true
-        )
-        .is_none());
-        assert!(public_result(
-            b"{\"verified_origin\":\"https://demo.example.test\"}\n{",
-            true
-        )
-        .is_none());
+        assert!(
+            public_result(
+                b"{\"verified_origin\":\"https://demo.example.test\"}\n{\"ok\":false}\n",
+                true
+            )
+            .is_none()
+        );
+        assert!(
+            public_result(
+                b"{\"verified_origin\":\"https://demo.example.test\"}\n{",
+                true
+            )
+            .is_none()
+        );
         assert!(public_result(br#"{"public":{"enabled":true}}"#, true).is_none());
+        assert!(
+            public_result(
+                br#"{"verified_origin":"https://demo.example.test/path"}"#,
+                true
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn public_probe_normalizes_addresses_and_rejects_non_origins() {
+        for input in [
+            " demo.example.test/ ",
+            "HTTP://demo.example.test///",
+            "https://demo.example.test",
+        ] {
+            assert_eq!(
+                public_origin(input).as_deref(),
+                Some("https://demo.example.test")
+            );
+        }
+        assert_eq!(
+            public_origin("[2001:db8::1]:443").as_deref(),
+            Some("https://[2001:db8::1]:443")
+        );
+        for input in [
+            "",
+            "https://",
+            "file://demo.example.test",
+            "me:pass@demo.example.test",
+            "demo.example.test/path",
+            "demo.example.test?query",
+            "demo.example.test#fragment",
+        ] {
+            assert!(public_origin(input).is_none(), "{input}");
+        }
     }
 
     #[test]
@@ -244,5 +315,8 @@ mod tests {
         ));
         assert!(!browser_address("agentpack://system/vault"));
         assert!(!browser_address("/approve"));
+        assert!(!browser_address(
+            "https://user:pass@demo.example.test/approve"
+        ));
     }
 }
