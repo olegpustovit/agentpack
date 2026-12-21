@@ -16,6 +16,10 @@ use std::{
 const REPO: &str = "https://github.com/olegpustovit/agentpack";
 const LATEST: &str = "https://api.github.com/repos/olegpustovit/agentpack/releases/latest";
 const CHECK_ERROR: Failure = (502, "could not check the latest release");
+const APP_UPDATE: Failure = (
+    409,
+    "Update Agentpack from the app menu (Check for Updates)",
+);
 const METADATA_ERROR: Failure = (502, "GitHub returned invalid release metadata");
 
 #[derive(Default)]
@@ -144,7 +148,21 @@ pub(super) fn version(g: &mut Gateway, request: Request, call: &Call) {
     });
 }
 
+fn app_bundle(executable: &Path) -> bool {
+    executable.ancestors().skip(1).any(|directory| {
+        directory.ends_with("Contents/MacOS")
+            && directory
+                .ancestors()
+                .nth(2)
+                .and_then(Path::extension)
+                .is_some_and(|ext| ext == "app")
+    })
+}
+
 pub(super) fn status(g: &mut Gateway, _: &mut Request, _: &Call) -> Result<Reply, Failure> {
+    if std::env::current_exe().is_ok_and(|executable| app_bundle(&executable)) {
+        return Ok(json_response("{\"state\":\"app\",\"error\":\"\"}\n".into()));
+    }
     Ok(json_response(format!(
         "{}\n",
         serde_json::to_string(&*g.updates.current.lock().unwrap()).unwrap()
@@ -177,6 +195,9 @@ fn newest(
 }
 
 pub(super) fn start(g: &mut Gateway, request: Request, call: &Call) {
+    if std::env::current_exe().is_ok_and(|executable| app_bundle(&executable)) {
+        return call.finish(request, Err(APP_UPDATE));
+    }
     let Some(lifecycle) = g.lifecycle else {
         return call.finish(request, Err((501, "gateway updates are unavailable")));
     };
@@ -351,6 +372,23 @@ fn replace(source: &Path, destination: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bundled_gateway_uses_app_updates() {
+        assert!(app_bundle(Path::new(
+            "/Applications/Agentpack.app/Contents/MacOS/ap"
+        )));
+        assert!(app_bundle(Path::new(
+            "/Applications/Agentpack.app/Contents/MacOS/bin/ap"
+        )));
+        assert!(!app_bundle(Path::new(
+            "/Applications/Agentpack/Contents/MacOS/ap"
+        )));
+        assert!(!app_bundle(Path::new(
+            "/Applications/Agentpack.app/Contents/Resources/ap"
+        )));
+        assert!(!app_bundle(Path::new("/usr/local/bin/ap")));
+    }
+
     #[test]
     fn release_target_uses_semver_and_strips_build_metadata() {
         let release = parse_release(br#"{"tag_name":"v1.2.3","html_url":"https://github.com/olegpustovit/agentpack/releases/tag/v1.2.3"}"#).unwrap();
