@@ -360,6 +360,7 @@ impl Conversation {
             chat,
             &mut |change, _| publish(change),
             &mut |_| {},
+            &mut |_| {},
         )
     }
 
@@ -370,6 +371,7 @@ impl Conversation {
         chat: &str,
         publish: &mut dyn FnMut(RowsChanged, Option<&Row>),
         checkpoint: &mut dyn FnMut(&Self),
+        initial: &mut dyn FnMut(bool),
     ) -> Result<(), Error> {
         if !valid_id(chat) || (!node.is_empty() && !valid_id(node)) {
             return Err(ErrorKind::InvalidResponse.into());
@@ -378,6 +380,7 @@ impl Conversation {
         if self.through == 0 {
             self.fetch(client, &history, node, publish)?;
         }
+        initial(self.rows.is_empty());
         checkpoint(self);
         let mut next = Instant::now() + Duration::from_secs(5);
         let path = format!(
@@ -441,6 +444,7 @@ impl Conversation {
 }
 
 pub struct ConversationWorker<T> {
+    empty_history: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub chat: Box<str>,
     agent: ureq::Agent,
     pub rows: RowReceiver<T>,
@@ -544,6 +548,10 @@ impl<T> RowReceiver<T> {
 }
 
 impl<T: Send + 'static> ConversationWorker<T> {
+    pub fn empty_history_loaded(&self) -> bool {
+        self.empty_history.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     pub fn start(
         client: &Client,
         node: &str,
@@ -554,7 +562,9 @@ impl<T: Send + 'static> ConversationWorker<T> {
     ) -> io::Result<Self> {
         let mut client = client.for_stream();
         let agent = client.agent.clone();
-        let (mut conversation, send, rows) = row_channel(wake, prepare)?;
+        let (mut conversation, send, rows) = row_channel(wake.clone(), prepare)?;
+        let empty_history = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let loaded_empty = empty_history.clone();
         let owner = node.to_owned();
         let session = chat.to_owned();
         std::thread::Builder::new()
@@ -569,6 +579,12 @@ impl<T: Send + 'static> ConversationWorker<T> {
                         send.publish(change, row);
                     },
                     &mut checkpoint,
+                    &mut |empty| {
+                        if empty {
+                            loaded_empty.store(true, std::sync::atomic::Ordering::Release);
+                            wake();
+                        }
+                    },
                 );
                 checkpoint(&conversation);
                 if let Err(error) = result {
@@ -576,6 +592,7 @@ impl<T: Send + 'static> ConversationWorker<T> {
                 }
             })?;
         Ok(Self {
+            empty_history,
             chat: chat.into(),
             agent,
             rows,

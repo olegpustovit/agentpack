@@ -58,6 +58,7 @@ fn run() -> Result<(), String> {
                         "--performance-palette" => perf::Scenario::Palette,
                         "--performance-session-menu" => perf::Scenario::SessionMenu,
                         "--performance-session-move" => perf::Scenario::SessionMove,
+                        "--performance-loading" => perf::Scenario::Loading,
                         "--performance-memory" => perf::Scenario::Memory,
                         "--performance-terminal" => perf::Scenario::Terminal,
                         "--performance-cold-start" => perf::Scenario::ColdStart,

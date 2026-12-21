@@ -33,6 +33,7 @@ pub(super) enum Scenario {
     Palette,
     SessionMenu,
     SessionMove,
+    Loading,
     ColdStart,
     Memory,
     Terminal,
@@ -98,6 +99,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
             | Scenario::Palette
             | Scenario::SessionMenu
             | Scenario::SessionMove
+            | Scenario::Loading
             | Scenario::Project(_)
     ) {
         app.open_first_chat()?;
@@ -161,6 +163,10 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     let mut typing_start = 0;
     let mut point = (600.0, 400.0);
     if scenario == Scenario::TextTyping {
+        app.accessibility.force(true);
+    }
+    if scenario == Scenario::Loading {
+        app.perf_show_loading();
         app.accessibility.force(true);
     }
 
@@ -390,6 +396,13 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         }
         let end = thread_cpu_time_ns().map_err(|error| error.to_string())?;
         let allocations = mem_sys::local_alloc_count();
+        if scenario == Scenario::Loading && index == WARMUP_FRAMES - 1 {
+            for label in ["Loading conversation", "Loading older chats"] {
+                if pxui::testing::find(&app.ui, Role::StatusBar, label).is_none() {
+                    return Err(format!("Missing {label} from the warm loading frame"));
+                }
+            }
+        }
         if scenario == Scenario::Usage && index == 0 {
             usage_chart = Some(
                 pxui::testing::find(&app.ui, Role::Slider, "Output tokens over time")
@@ -451,6 +464,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::Palette => ("palette", MEASURED_FRAMES),
         Scenario::SessionMenu => ("session-menu", MEASURED_FRAMES),
         Scenario::SessionMove => ("session-move", MEASURED_FRAMES),
+        Scenario::Loading => ("loading", MEASURED_FRAMES),
         Scenario::Memory => ("memory", 0),
         Scenario::Terminal => ("terminal", MEASURED_FRAMES),
         Scenario::ColdStart | Scenario::ChatStream => unreachable!(),

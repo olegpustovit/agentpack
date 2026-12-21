@@ -31,6 +31,8 @@ pub(super) struct App {
     #[cfg(feature = "counting")]
     crew_fixture_rows: Vec<app_core::conversation::Row>,
     #[cfg(feature = "counting")]
+    loading_fixture: bool,
+    #[cfg(feature = "counting")]
     pub(super) stream: Option<crate::perf::chat_stream::Stream>,
     text_worker: Option<pxui::TextWorker>,
     redraw: bool,
@@ -72,6 +74,8 @@ impl App {
             crew_view: LiveView::default(),
             #[cfg(feature = "counting")]
             crew_fixture_rows: Vec::new(),
+            #[cfg(feature = "counting")]
+            loading_fixture: false,
             #[cfg(feature = "counting")]
             stream: None,
             text_worker: None,
@@ -217,6 +221,14 @@ impl App {
                 .finish(change, Err(app_core::client::ErrorKind::Unreachable.into()));
         }
         self.store.append_history(vec![earlier]);
+    }
+
+    #[cfg(feature = "counting")]
+    pub(super) fn perf_show_loading(&mut self) {
+        let shell = self.app.shell_mut();
+        shell.navigate(app_ui::parse("/sessions/fixture/slow?view=history").unwrap());
+        assert_eq!(shell.build.take_history_request(), Some(None));
+        self.loading_fixture = true;
     }
 
     #[cfg(feature = "counting")]
@@ -716,6 +728,13 @@ impl App {
                 .map(|send| send.key.session.as_ref());
         self.ui
             .frame(&input, &mut |ui| {
+                #[cfg(feature = "counting")]
+                if self.loading_fixture {
+                    redraw = self.app.frame_with_session(ui, &self.store, &mut |ui, _| {
+                        self.live_view.draw_loading(ui, true);
+                    });
+                    return;
+                }
                 #[cfg(feature = "counting")]
                 if let Some(stream) = &mut self.stream {
                     redraw = self.app.frame_with_session(ui, &self.store, &mut |ui, _| {

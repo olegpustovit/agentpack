@@ -71,6 +71,7 @@ pub(super) enum Command {
 pub(super) enum Message {
     Refresh(Update),
     Chat(u64, ConversationWorker<Option<Layout>>),
+    ChatFailed(u64, Error),
     Notice(ChatKey, Box<str>, Kind),
     IntentRecorded(u64, Id),
     Intent {
@@ -358,7 +359,7 @@ impl Network {
             move |row| text.as_ref()?.prepare(row?),
         ) {
             Ok(worker) => publish(Message::Chat(generation, worker)),
-            Err(_) => publish(Message::Error(ErrorKind::Unreachable.into())),
+            Err(_) => publish(Message::ChatFailed(generation, ErrorKind::Unreachable.into())),
         }
     }
 
@@ -752,6 +753,29 @@ mod tests {
         ] {
             answer(incoming(server, path).0, "200 OK", body);
         }
+    }
+
+    #[test]
+    fn opening_empty_history_wakes_the_window_without_a_row() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let (ready, close) = mpsc::sync_channel(0);
+        let server = thread::spawn(move || {
+            answer(incoming(&server, "/api/sessions/chat/conversation?node=desk").0, "200 OK", "");
+            let (mut wire, _, _) = incoming(&server, "/api/events?session=chat&owner=desk&since=0");
+            wire.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: ready\n\n").unwrap();
+            close.recv_timeout(Duration::from_secs(2)).unwrap();
+        });
+        let client = Client::new(gateway, TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        let (wake, inbox) = mpsc::channel();
+        let worker = ConversationWorker::start(&client, "desk", "chat", Arc::new(move || { let _ = wake.send(()); }), |_| {}, |_| ()).unwrap();
+        inbox.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(worker.empty_history_loaded());
+        assert!(matches!(worker.rows.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        ready.send(()).unwrap();
+        server.join().unwrap();
     }
 
     #[test]

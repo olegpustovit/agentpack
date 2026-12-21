@@ -8,6 +8,7 @@ pub(super) struct Paging {
     more: bool,
     next: Box<str>,
     error: Option<Error>,
+    loading_rows: crate::LoadingRows,
 }
 
 impl Paging {
@@ -24,6 +25,7 @@ impl Paging {
     pub(super) fn finish(&mut self, result: Result<Box<str>, Error>) {
         self.ready = true;
         self.loading = false;
+        self.loading_rows = Default::default();
         match result {
             Ok(next) => self.next = next,
             Err(error) => self.error = Some(error),
@@ -43,8 +45,8 @@ impl Paging {
                     .button("retry-history", "Retry", &Button::DEFAULT)
                     .clicked;
             }
-        } else if self.loading || !self.ready {
-            ui.label("Loading older chats", Label::CAPTION);
+        } else if self.loading {
+            self.loading_rows.draw(ui, true, "Loading older chats");
         } else if !self.next.is_empty() {
             self.more = ui
                 .button("find-older", "Find older", &Button::DEFAULT)

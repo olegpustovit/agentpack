@@ -19,6 +19,7 @@ pub(super) struct LiveView {
     dock: Dock,
     shown_request: Option<Box<str>>,
     pub rows: LiveRows,
+    loading: app_ui::LoadingRows,
 }
 
 pub(super) enum Action {
@@ -42,6 +43,7 @@ impl LiveView {
         });
         self.rows = LiveRows::default();
         self.shown_request = None;
+        self.loading = Default::default();
     }
 
     pub fn crew_target(&mut self, target: Option<&str>) {
@@ -122,6 +124,10 @@ impl LiveView {
             Action::Retry(tag) => runtime.retry(tag),
             _ => {}
         }
+    }
+
+    pub(super) fn draw_loading(&mut self, ui: &mut Ui, pending: bool) -> bool {
+        self.loading.draw(ui, pending, "Loading conversation")
     }
 
     pub fn clear(&mut self) {
@@ -210,8 +216,11 @@ impl LiveView {
                     }));
                 }
             }
-            if let Some(next) = self.rows.draw(ui, rows, images, sub) {
-                action = Some(Action::Navigate(next));
+            let pending = rows.is_empty() && store.auth == Auth::SignedIn && live.loading_chat();
+            if !self.draw_loading(ui, pending) {
+                if let Some(next) = self.rows.draw(ui, rows, images, sub) {
+                    action = Some(Action::Navigate(next));
+                }
             }
             if let Some(session) = session {
                 if session.archived_at.is_some() || session.closed_at.is_some() {

@@ -40,6 +40,7 @@ enum RowSource {
 pub(super) struct ChatInbox {
     source: RowSource,
     reset: bool,
+    history_ready: bool,
     pub controls: Controls,
 }
 
@@ -48,6 +49,7 @@ impl ChatInbox {
         Self {
             source: RowSource::Live(worker),
             reset: true,
+            history_ready: false,
             controls: Controls::default(),
         }
     }
@@ -57,8 +59,30 @@ impl ChatInbox {
         Self {
             source: RowSource::Perf(rows),
             reset: false,
+            history_ready: true,
             controls: Controls::default(),
         }
+    }
+
+    fn settle_empty_history(&mut self, rows: &mut Vec<Row>) -> bool {
+        if self.history_ready { return false; }
+        if !self.reset && !rows.is_empty() {
+            self.history_ready = true;
+            return false;
+        }
+        let loaded_empty = match &self.source {
+            RowSource::Live(worker) => worker.empty_history_loaded(),
+            #[cfg(feature = "counting")]
+            RowSource::Perf(_) => false,
+        };
+        if loaded_empty {
+            if self.reset {
+                rows.clear();
+                self.reset = false;
+            }
+            self.history_ready = true;
+        }
+        loaded_empty
     }
 
     pub fn drain(
@@ -276,6 +300,7 @@ pub(super) struct Runtime {
     pub selected: Option<ChatKey>,
     generation: u64,
     chat: Option<ChatInbox>,
+    opening_chat: bool,
     visible: bool,
     focused: bool,
     notices: Notices,
@@ -319,6 +344,7 @@ impl Runtime {
             selected: None,
             generation: 0,
             chat: None,
+            opening_chat: false,
             visible: true,
             focused: false,
             notices: Notices::default(),
@@ -799,6 +825,10 @@ impl Runtime {
         true
     }
 
+    pub fn loading_chat(&self) -> bool {
+        self.opening_chat || self.chat.as_ref().is_some_and(|chat| !chat.history_ready)
+    }
+
     pub fn reconnect(&mut self) {
         self.net.foreground(self.visible);
         self.reopen();
@@ -824,6 +854,7 @@ impl Runtime {
         self.generation = self.generation.wrapping_add(1);
         self.chat = None;
         let key = self.selected.as_ref().filter(|_| self.visible);
+        self.opening_chat = key.is_some();
         self.net.open_chat(self.generation, key);
     }
 
@@ -1028,9 +1059,14 @@ impl Runtime {
                 Message::Chat(generation, worker)
                     if self.visible && generation == self.generation =>
                 {
+                    self.opening_chat = false;
                     self.chat = Some(ChatInbox::live(worker));
                 }
-                Message::Chat(..) => {}
+                Message::ChatFailed(generation, error) if self.visible && generation == self.generation => {
+                    self.opening_chat = false;
+                    self.show_error(error, "Couldn't load the chat");
+                }
+                Message::Chat(..) | Message::ChatFailed(..) => {}
                 Message::Notice(key, title, kind) if self.notifications_enabled => {
                     self.notices.enqueue(
                         Notice { key, title, kind },
@@ -1197,7 +1233,10 @@ impl Runtime {
             };
             let sends = &mut self.sends;
             match chat.drain(ui, rows, |id| sends.retain(|send| send.id != Some(id))) {
-                Ok(count) => redraw |= count > 0,
+                Ok(count) => {
+                    redraw |= chat.settle_empty_history(rows);
+                    redraw |= count > 0;
+                }
                 Err(error) if error.kind == ErrorKind::SignedOut => {
                     self.sign_out(store, shell);
                     redraw = true;
@@ -1262,6 +1301,7 @@ impl Runtime {
     fn sign_out(&mut self, store: &mut Store, shell: &mut Shell) {
         self.net.invalidate();
         self.chat = None;
+        self.opening_chat = false;
         self.starting = None;
         self.visibility.clear();
         self.session_action = None;

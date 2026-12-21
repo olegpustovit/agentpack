@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod chat;
+mod loading;
 pub mod crew;
 mod route;
 pub mod settings;
@@ -11,6 +12,7 @@ mod theme;
 
 pub use route::{parse, ParseError, Route, SessionQuery, SystemQuery};
 pub use theme::Theme;
+pub use loading::LoadingRows;
 
 use app_core::store::Store;
 use pxui::Ui;
