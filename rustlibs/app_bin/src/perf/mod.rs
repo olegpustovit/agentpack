@@ -43,6 +43,21 @@ pub(super) enum Scenario {
     Crew(&'static str, &'static str),
 }
 
+fn present_fixture(app: &mut App, window: &mut Window) -> Result<(), String> {
+    let deadline = window.time() + 1.0;
+    while app.pump(window)? {
+        let now = window.time();
+        if app.frame(window, now, true)?.is_some_and(|frame| frame.presented) {
+            return Ok(());
+        }
+        if now >= deadline {
+            break;
+        }
+        window.wait(Some((now + 1.0 / 60.0).min(deadline)));
+    }
+    Err("The performance fixture did not present its initial frame".into())
+}
+
 pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     if scenario == Scenario::ColdStart {
         return cold_start::run();
@@ -62,7 +77,6 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     if scenario == Scenario::Terminal {
         app.show_fixture_terminal(false)?;
     }
-    let now = window.time();
     let mut build = [0; MEASURED_FRAMES];
     let mut frame = [0; MEASURED_FRAMES];
     let mut wall = [0; MEASURED_FRAMES];
@@ -72,9 +86,6 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     let mut point = (600.0, 400.0);
     let mut usage_chart: Option<pxui::geom::Rect> = None;
     let search_needle: &[u8] = b"Conversation";
-    let mut terminal = (scenario == Scenario::Terminal)
-        .then(terminal::Burst::start)
-        .transpose()?;
 
     let session_sheet: Option<fn() -> app_ui::shell::new_session::NewSheet> = match scenario {
         Scenario::NewSession => Some(app_ui::shell::new_session::fixture),
@@ -115,6 +126,12 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     if let Scenario::Crew(_, path) = scenario {
         app.perf_show_crew(path);
     }
+    // AppKit can expose a window after a tight loop has already spent its warmup iterations.
+    present_fixture(&mut app, &mut window)?;
+    let now = window.time();
+    let mut terminal = (scenario == Scenario::Terminal)
+        .then(terminal::Burst::start)
+        .transpose()?;
     for index in 0..WARMUP_FRAMES + MEASURED_FRAMES {
         if index == WARMUP_FRAMES && scenario == Scenario::Check {
             app.settle_redraw();
