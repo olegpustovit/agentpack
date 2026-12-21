@@ -3,9 +3,9 @@ use app_core::conversation::{Kind as RowKind, Row};
 use app_core::readers::{
     crew as crew_read, settings as settings_read, system_actions, system_panes, threads,
 };
-use app_core::readers::project::{EnvChange, Target};
+use app_core::readers::project::{Target, snapshots::SnapshotReply};
 use app_ui::Route;
-use app_ui::shell::project::Details;
+use app_ui::shell::project::{Action as ProjectAction, Details, Reply as ProjectReply};
 use app_ui::{crew, settings, system};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -57,7 +57,7 @@ pub(super) enum Data {
     PublicVerified(Box<str>, Box<str>),
     OpenBrowser(Box<str>),
     CrewSaved(Box<str>),
-    Project(Target, Result<Details, Error>, bool),
+    Project(Target, Result<ProjectReply, Error>, &'static str),
     SignedOut,
 }
 
@@ -67,7 +67,7 @@ pub(super) enum Request {
     LoginStatus(settings::AgentTarget, Box<str>),
     AddPeer(Box<str>),
     SaveAgent(crew::Draft),
-    ProjectEnv(Target, EnvChange),
+    Project(Target, ProjectAction),
 }
 
 impl Request {
@@ -79,11 +79,20 @@ impl Request {
                     .as_ref()
                     .map_or_else(|| Ok(Vec::new()), |page| collect(client, page))
             }
-            Self::ProjectEnv(target, change) => {
-                let details = client.change_project_env(&target, &change)
-                    .and_then(|_| project(client, &target));
-                vec![Data::Project(target, details, true)]
-            }
+            Self::Project(target, action) => match action {
+                ProjectAction::Env(change) => {
+                    let details = client.change_project_env(&target, &change)
+                        .and_then(|_| project(client, &target)).map(|details| ProjectReply::Details(details, true));
+                    vec![Data::Project(target, details, "Couldn't save project variable")]
+                }
+                ProjectAction::Snapshot(action) => {
+                    let reply = client.project_snapshots(&target, action);
+                    let restored = matches!(reply, Ok(SnapshotReply::Restored));
+                    let mut data = vec![Data::Project(target.clone(), reply.map(ProjectReply::Snapshot), "Couldn't update snapshots")];
+                    if restored { data.extend(collect(client, &Page::Project(target))?); }
+                    data
+                }
+            },
             Self::LoginStatus(target, id) => {
                 let step = client.agent_login(
                     &target.harness,
@@ -243,7 +252,7 @@ impl Request {
 pub(super) fn collect(client: &mut Client, page: &Page) -> Result<Vec<Data>, Error> {
     let rows = match page {
         Page::Usage => vec![Data::Usage(usage(client)?)],
-        Page::Project(target) => vec![Data::Project(target.clone(), project(client, target), false)],
+        Page::Project(target) => vec![Data::Project(target.clone(), project(client, target).map(|details| ProjectReply::Details(details, false)), "Couldn't load project")],
         Page::Machines => vec![Data::Machines(machines(client, None)?)],
         Page::Machine(id) => vec![Data::Machines(machines(client, Some(id))?)],
         Page::Settings => vec![settings(client, false)?],

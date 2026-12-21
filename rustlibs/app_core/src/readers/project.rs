@@ -1,3 +1,5 @@
+pub mod snapshots;
+
 use super::{decode, sessions::Project, system_panes::Connection};
 use crate::client::{Client, Error, ErrorKind, Options, Timeout};
 use serde::Deserialize;
@@ -146,6 +148,17 @@ impl Client {
         path: &str,
         body: Value,
     ) -> Result<(), Error> {
+        self.project_request(target, method, path, body)?;
+        Ok(())
+    }
+
+    fn project_request(
+        &mut self,
+        target: &Target,
+        method: Method,
+        path: &str,
+        body: Value,
+    ) -> Result<crate::client::Body<'_>, Error> {
         let body = body.to_string();
         self.request(
             method,
@@ -156,8 +169,7 @@ impl Client {
                 timeout: Some(Duration::from_secs(60)),
                 ..Options::default()
             },
-        )?;
-        Ok(())
+        )
     }
 }
 

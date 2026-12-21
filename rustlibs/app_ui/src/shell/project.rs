@@ -1,8 +1,40 @@
 mod env;
+mod snapshots;
 
 use app_core::client::{Error, ErrorKind};
-use app_core::readers::{project::{Apps, EnvChange, Target, Variable}, sessions::Project, system_panes::Connection};
-use pxui::{Label, ui::int_key};
+use app_core::readers::project::snapshots::{SnapshotAction, SnapshotReply};
+use app_core::readers::{
+    project::{Apps, EnvChange, Target, Variable},
+    sessions::Project,
+    system_panes::Connection,
+};
+use pxui::{Label, Segment, Segmented, ui::int_key};
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum Section {
+    #[default]
+    Environment,
+    Snapshots,
+}
+
+impl Section {
+    pub fn scenario(self) -> &'static str {
+        match self {
+            Self::Environment => "project-environment",
+            Self::Snapshots => "project-snapshots",
+        }
+    }
+}
+
+pub enum Action {
+    Env(EnvChange),
+    Snapshot(SnapshotAction),
+}
+
+pub enum Reply {
+    Details(Details, bool),
+    Snapshot(SnapshotReply),
+}
 
 pub struct Details {
     pub row: Option<Project>,
@@ -20,8 +52,14 @@ pub struct PackageRow {
 }
 
 const FIXTURE_PACKAGES: [PackageRow; 2] = [
-    PackageRow { name: "ponytail", installed: true },
-    PackageRow { name: "deploy", installed: false },
+    PackageRow {
+        name: "ponytail",
+        installed: true,
+    },
+    PackageRow {
+        name: "deploy",
+        installed: false,
+    },
 ];
 
 pub struct ProjectPage {
@@ -35,6 +73,8 @@ pub struct ProjectPage {
     target: Option<Target>,
     details: Option<Details>,
     env: env::Env,
+    section: Section,
+    snapshots: snapshots::Snapshots,
     busy: bool,
 }
 
@@ -51,17 +91,34 @@ impl ProjectPage {
             target: None,
             details: None,
             env: env::Env::default(),
+            section: Section::default(),
+            snapshots: snapshots::Snapshots::default(),
             busy: false,
         }
     }
 
     pub fn sync(&mut self, route: &Route) {
-        if let Route::Project { machine, folder, install, find } = route {
-            if !self.target.as_ref().is_some_and(|target| target.matches(machine, folder)) {
+        if let Route::Project {
+            machine,
+            folder,
+            install,
+            find,
+        } = route
+        {
+            if !self
+                .target
+                .as_ref()
+                .is_some_and(|target| target.matches(machine, folder))
+            {
                 self.details = None;
                 self.env = env::Env::default();
+                self.section = Section::default();
+                self.snapshots = snapshots::Snapshots::default();
                 self.busy = false;
-                self.target = Some(Target { machine: machine.clone(), directory: folder.clone() });
+                self.target = Some(Target {
+                    machine: machine.clone(),
+                    directory: folder.clone(),
+                });
             }
             self.find_len = 0;
             self.install_focus = *install;
@@ -76,43 +133,92 @@ impl ProjectPage {
 
     pub fn connect(&mut self) {
         self.connected = true;
+        self.snapshots = snapshots::Snapshots::default();
         self.details = None;
         self.env = env::Env::default();
         self.busy = false;
     }
 
-    pub fn replace(&mut self, target: &Target, details: Details, saved: bool) {
+    pub fn replace(&mut self, target: &Target, reply: Reply) {
         if self.target.as_ref() == Some(target) {
-            self.details = Some(details);
+            match reply {
+                Reply::Details(details, saved) => {
+                    self.details = Some(details);
+                    if saved {
+                        self.env.saved();
+                    }
+                }
+                Reply::Snapshot(reply) => self.snapshots.replace(reply),
+            }
             self.busy = false;
-            if saved { self.env.saved(); }
         }
     }
 
     pub fn failed(&mut self, target: &Target) {
-        if self.target.as_ref() == Some(target) { self.busy = false; }
+        if self.target.as_ref() == Some(target) {
+            self.busy = false;
+        }
     }
 
-    pub fn take_env(&mut self) -> Option<(Target, EnvChange)> {
-        if self.busy { return None; }
+    pub fn take_action(&mut self) -> Option<(Target, Action)> {
+        if self.busy {
+            return None;
+        }
         let details = self.details.as_ref()?;
-        if !details.row.as_ref().is_some_and(|row| row.available) { return None; }
-        let change = self.env.take(details.apps.as_ref().ok()?, &details.vault)?;
+        let action = match self.section {
+            Section::Environment => {
+                if !details.row.as_ref().is_some_and(|row| row.available) {
+                    return None;
+                }
+                Action::Env(self.env.take(details.apps.as_ref().ok()?, &details.vault)?)
+            }
+            Section::Snapshots => Action::Snapshot(self.snapshots.take()?),
+        };
         self.busy = true;
-        Some((self.target.as_ref()?.clone(), change))
+        Some((self.target.as_ref()?.clone(), action))
     }
 
     #[doc(hidden)]
-    pub fn perf_environment(&mut self) {
+    pub fn perf_fixture(&mut self, section: Section) {
         self.connect();
+        self.section = section;
+        if section == Section::Snapshots {
+            use app_core::readers::project::snapshots::{History, Revision, Snapshot};
+            self.snapshots.replace(SnapshotReply::History(History {
+                agentpack: Snapshot {
+                    id: "fixture".into(),
+                    name: "Fixture pack".into(),
+                    heads: vec!["revision".into()],
+                },
+                revisions: vec![Revision {
+                    id: "revision".into(),
+                    label: "At launch".into(),
+                    created_at: "2026-01-01".into(),
+                    manifest: Vec::new(),
+                    lock: Vec::new(),
+                }],
+            }));
+        }
         self.details = Some(Details {
-            row: Some(Project { name: "Agentpack".into(), available: true, ..Default::default() }),
+            row: Some(Project {
+                name: "Agentpack".into(),
+                available: true,
+                ..Default::default()
+            }),
             vault: Vec::new(),
             apps: Ok(Apps {
                 source: "repo".into(),
                 env: vec![
-                    Variable { name: "RUN_MODE".into(), value: Some("fixture".into()), ..Default::default() },
-                    Variable { name: "FIXTURE_TOKEN".into(), secret: true, ..Default::default() },
+                    Variable {
+                        name: "RUN_MODE".into(),
+                        value: Some("fixture".into()),
+                        ..Default::default()
+                    },
+                    Variable {
+                        name: "FIXTURE_TOKEN".into(),
+                        secret: true,
+                        ..Default::default()
+                    },
                 ],
             }),
         });
@@ -128,24 +234,59 @@ impl ProjectPage {
             return false;
         };
         ui.label(&row.name, Label::TITLE);
-        if !row.available { ui.label("Offline", Label::CAPTION); }
-        if self.busy { ui.label("Saving change", Label::CAPTION); }
+        if !row.available {
+            ui.label("Offline", Label::CAPTION);
+        }
+        if self.busy {
+            ui.label("Saving change", Label::CAPTION);
+        }
+        let choices = [Segment::new("Environment"), Segment::new("Snapshots")];
+        let selection = ui.segmented(
+            "project-section",
+            &choices,
+            Some(self.section as usize),
+            &Segmented::DEFAULT,
+        );
+        if let Some(selected) = selection.chosen.filter(|_| selection.response.changed) {
+            self.section = if selected == 0 {
+                Section::Environment
+            } else {
+                Section::Snapshots
+            };
+            return true;
+        }
+        if self.section == Section::Snapshots {
+            return self.snapshots.draw(ui, row.available, self.busy);
+        }
         match &details.apps {
-            Ok(apps) => self.env.draw(ui, apps, &details.vault, row.available && !self.busy),
+            Ok(apps) => self
+                .env
+                .draw(ui, apps, &details.vault, row.available && !self.busy),
             Err(error) => {
-                ui.label(if error.kind == ErrorKind::NeedsUpdate { "Needs update" } else { "Couldn't load environment" }, Label::BODY);
+                ui.label(
+                    if error.kind == ErrorKind::NeedsUpdate {
+                        "Needs update"
+                    } else {
+                        "Couldn't load environment"
+                    },
+                    Label::BODY,
+                );
                 false
             }
         }
     }
 
     pub fn draw(&mut self, ui: &mut Ui) -> bool {
-        if self.connected { return self.draw_connected(ui); }
+        if self.connected {
+            return self.draw_connected(ui);
+        }
         let mut dirty = false;
         let title = ui.label("Project", pxui::Label::TITLE);
         ui.a11y_name(&title, "Project page");
         let find = std::str::from_utf8(&self.find[..self.find_len]).unwrap_or("");
-        let field = SearchField::DEFAULT.name("Install package").placeholder("Search packages");
+        let field = SearchField::DEFAULT
+            .name("Install package")
+            .placeholder("Search packages");
         let search = ui.search_field("project-install", find, &field);
         if let Some(value) = search.changed {
             let bytes = value.as_bytes();
@@ -160,17 +301,34 @@ impl ProjectPage {
         for (index, row) in self.rows.iter().enumerate() {
             ui.label(row.name, pxui::Label::BODY);
             let label = if row.installed { "Remove" } else { "Install" };
-            if ui.button(int_key(index as i64, 11), label, &pxui::Button::DEFAULT).clicked {
+            if ui
+                .button(int_key(index as i64, 11), label, &pxui::Button::DEFAULT)
+                .clicked
+            {
                 dirty = true;
             }
         }
-        let sign = if self.mcp_signed_in { "Signed in" } else { "Sign in" };
-        if ui.button("mcp-sign-in", sign, &pxui::Button::DEFAULT).clicked {
+        let sign = if self.mcp_signed_in {
+            "Signed in"
+        } else {
+            "Sign in"
+        };
+        if ui
+            .button("mcp-sign-in", sign, &pxui::Button::DEFAULT)
+            .clicked
+        {
             self.mcp_signed_in = !self.mcp_signed_in;
             dirty = true;
         }
-        let app = if self.app_running { "Stop app" } else { "Start app" };
-        if ui.button("project-app", app, &pxui::Button::DEFAULT).clicked {
+        let app = if self.app_running {
+            "Stop app"
+        } else {
+            "Start app"
+        };
+        if ui
+            .button("project-app", app, &pxui::Button::DEFAULT)
+            .clicked
+        {
             self.app_running = !self.app_running;
             dirty = true;
         }
@@ -178,13 +336,12 @@ impl ProjectPage {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::route::Route;
-    use pxui::{doc, testing};
     use pxui::ui::Role;
+    use pxui::{doc, testing};
 
     #[test]
     fn install_focus_and_mcp_sign_in_states() {
@@ -195,7 +352,9 @@ mod tests {
             install: true,
             find: None,
         });
-        let mut build = |ui: &mut pxui::Ui| { let _ = page.draw(ui); };
+        let mut build = |ui: &mut pxui::Ui| {
+            let _ = page.draw(ui);
+        };
         let ui = doc::frames(1, &mut build);
         assert!(testing::find(&ui, Role::Label, "Project page").is_some());
         assert!(testing::find(&ui, Role::Label, "Install").is_some());

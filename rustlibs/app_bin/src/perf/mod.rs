@@ -35,7 +35,7 @@ pub(super) enum Scenario {
     Memory,
     Terminal,
     ChatStream,
-    Project,
+    Project(app_ui::shell::project::Section),
     Usage,
     Machines,
     Machine,
@@ -111,7 +111,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         app.settle_redraw();
         app.perf_set_build_search(search_needle);
     }
-    if scenario == Scenario::Project { app.perf_show_project(); }
+    if let Scenario::Project(section) = scenario { app.perf_show_project(section); }
     if scenario == Scenario::Usage {
         app.perf_show_usage();
         app.ui.set_a11y(true);
@@ -263,7 +263,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::Memory => ("memory", 0),
         Scenario::Terminal => ("terminal", MEASURED_FRAMES),
         Scenario::ColdStart | Scenario::ChatStream => unreachable!(),
-        Scenario::Project => ("project-environment", MEASURED_FRAMES),
+        Scenario::Project(section) => (section.scenario(), MEASURED_FRAMES),
         Scenario::Usage => ("usage", MEASURED_FRAMES),
         Scenario::Machines => ("machines", MEASURED_FRAMES),
         Scenario::Machine => ("machine", MEASURED_FRAMES),

@@ -361,10 +361,10 @@ impl Runtime {
     pub fn system_actions(&mut self, shell: &mut Shell, platform: &Platform) {
         use settings::Action;
         if matches!(shell.route, Route::Project { .. }) {
-            if let Some((target, change)) = shell.project.take_env() {
-                if !self.net.command(Command::System(SystemRequest::ProjectEnv(target.clone(), change))) {
+            if let Some((target, change)) = shell.project.take_action() {
+                if !self.net.command(Command::System(SystemRequest::Project(target.clone(), change))) {
                     shell.project.failed(&target);
-                    self.show_error(ErrorKind::Unreachable.into(), "Couldn't save project variable");
+                    self.show_error(ErrorKind::Unreachable.into(), "Couldn't send the project request");
                 }
             }
         }
@@ -498,13 +498,13 @@ impl Runtime {
     ) {
         match update {
             SystemData::Project(_, Err(error), _) if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
-            SystemData::Project(target, result, saved)
+            SystemData::Project(target, result, failure)
                 if matches!(&shell.route, Route::Project { machine, folder, .. } if target.matches(machine, folder)) => {
                 match result {
-                    Ok(details) => shell.project.replace(&target, details, saved),
+                    Ok(reply) => shell.project.replace(&target, reply),
                     Err(error) => {
                         shell.project.failed(&target);
-                        self.show_error(error, if saved { "Couldn't save project variable" } else { "Couldn't load project" });
+                        self.show_error(error, failure);
                     }
                 }
             }

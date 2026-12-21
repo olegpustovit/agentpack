@@ -126,12 +126,12 @@ impl App {
     }
 
     #[cfg(feature = "counting")]
-    pub(super) fn perf_show_project(&mut self) {
+    pub(super) fn perf_show_project(&mut self, section: app_ui::shell::project::Section) {
         let shell = self.app.shell_mut();
         shell.navigate(Route::Project {
             machine: "fixture-desk".into(), folder: "/fixture/agentpack".into(), install: false, find: None,
         });
-        shell.project.perf_environment();
+        shell.project.perf_fixture(section);
     }
 
     #[cfg(feature = "counting")]
