@@ -229,37 +229,57 @@ impl Conversation {
         if !valid_id(chat) || (!node.is_empty() && !valid_id(node)) {
             return Err(ErrorKind::InvalidResponse.into());
         }
+        let history = format!("/api/sessions/{chat}/conversation");
         if self.through == 0 {
-            let path = format!("/api/sessions/{chat}/conversation");
-            let body = client.read(&path, Some(node), Timeout::Long)?;
-            for line in body
-                .bytes
-                .split(|byte| *byte == b'\n')
-                .filter(|line| !line.is_empty())
-            {
-                if let Some(change) = self.ingest(line).map_err(|kind| Error {
-                    kind,
-                    trace: body.trace.clone(),
-                })? {
-                    publish(change);
-                }
-            }
+            self.fetch(client, &history, node, publish)?;
         }
         let path = format!(
             "/api/events?session={chat}&owner={node}&since={}",
             self.through
         );
-        let mut stream = Sse::open(client, &path)?;
+        let mut stream = Sse::open(client, &path, None)?;
+        let mut legacy = false;
         while let Some((kind, data)) = stream.next().map_err(|_| ErrorKind::Unreachable)? {
             match kind {
-                "conversation" => {
+                "conversation_fallback" if !legacy => {
+                    drop(stream);
+                    let path = format!("{history}?stream=1&since={}", self.through);
+                    stream = Sse::open(client, &path, Some(node))?;
+                    legacy = true;
+                }
+                "conversation_gap" | "gap" => {
+                    let path = format!("{history}?since={}", self.through);
+                    self.fetch(client, &path, node, publish)?;
+                }
+                kind if kind == "conversation" || (legacy && kind.is_empty()) => {
                     if let Some(change) = self.ingest(data.as_bytes())? {
                         publish(change);
                     }
                 }
-                "conversation_fallback" => return Err(ErrorKind::NeedsUpdate.into()),
-                "conversation_gap" => return Err(ErrorKind::Unreachable.into()),
                 _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn fetch(
+        &mut self,
+        client: &mut Client,
+        path: &str,
+        node: &str,
+        publish: &mut dyn FnMut(RowsChanged),
+    ) -> Result<(), Error> {
+        let body = client.read(path, Some(node), Timeout::Long)?;
+        for line in body
+            .bytes
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+        {
+            if let Some(change) = self.ingest(line).map_err(|kind| Error {
+                kind,
+                trace: body.trace.clone(),
+            })? {
+                publish(change);
             }
         }
         Ok(())
@@ -382,6 +402,93 @@ fn update_row(row: &mut Row, payload: &Value, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conversation_falls_back_to_peer_stream_and_catches_up_a_gap() {
+        use crate::{auth::TokenStorage, gateway::Gateway};
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+        };
+
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(
+            &format!("http://{}", server.local_addr().unwrap()),
+            "",
+            "test",
+        )
+        .unwrap();
+        let server = std::thread::spawn(move || {
+            let event = |seq, text| {
+                format!(
+                    "{{\"seq\":{seq},\"kind\":\"agent_message_chunk\",\"payload\":{{\"text\":{{\"text\":\"{text}\"}}}}}}\n"
+                )
+            };
+            let initial = event(1, "one");
+            let catch_up = event(2, " two");
+            let delta = format!(
+                "data: {}\n\nevent: gap\ndata: {{}}\n\n",
+                event(3, " three").trim()
+            );
+            let legacy = format!("event: gap\ndata: {{}}\n\n{delta}");
+            for (path, body) in [
+                (
+                    "/api/sessions/chat/conversation?node=peer",
+                    initial.as_str(),
+                ),
+                (
+                    "/api/events?session=chat&owner=peer&since=1",
+                    "event: conversation_fallback\ndata: {}\n\n",
+                ),
+                (
+                    "/api/sessions/chat/conversation?stream=1&since=1&node=peer",
+                    legacy.as_str(),
+                ),
+                (
+                    "/api/sessions/chat/conversation?since=1&node=peer",
+                    catch_up.as_str(),
+                ),
+                ("/api/sessions/chat/conversation?since=3&node=peer", ""),
+            ] {
+                let (mut wire, _) = server.accept().unwrap();
+                wire.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                    .unwrap();
+                let mut reader = BufReader::new(&mut wire);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert_eq!(line, format!("GET {path} HTTP/1.1\r\n"));
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                write!(
+                    wire,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let mut client = Client::new(
+            gateway,
+            TokenStorage {
+                save: |_, _| Ok(()),
+                load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+            },
+        )
+        .unwrap();
+        let mut rows = Vec::new();
+        Conversation::default()
+            .follow(&mut client, "peer", "chat", &mut |change| {
+                change.apply(&mut rows);
+            })
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].text, "one two three");
+        server.join().unwrap();
+    }
 
     #[test]
     fn conversation_goldens_cover_all_thirteen_reducer_fixtures() {

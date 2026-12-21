@@ -4,7 +4,7 @@ use crate::store::{Gateway, SessionRow};
 use serde::Deserialize;
 use std::io::{self, BufRead, BufReader, Read};
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use ureq::http::Method;
@@ -92,7 +92,7 @@ pub(crate) struct Sse {
 }
 
 impl Sse {
-    pub(crate) fn open(client: &mut Client, path: &str) -> Result<Self, Error> {
+    pub(crate) fn open(client: &mut Client, path: &str, node: Option<&str>) -> Result<Self, Error> {
         if client.token.is_none() {
             return Err(ErrorKind::SignedOut.into());
         }
@@ -101,6 +101,7 @@ impl Sse {
             path,
             None,
             Options {
+                node,
                 timeout: Some(Duration::from_secs(5)),
                 stream: true,
                 ..Options::default()
@@ -156,7 +157,7 @@ pub struct EventStream(Sse);
 
 impl EventStream {
     pub fn open(client: &mut Client) -> Result<Self, Error> {
-        Ok(Self(Sse::open(client, "/api/events")?))
+        Ok(Self(Sse::open(client, "/api/events", None)?))
     }
 
     pub fn next_change(&mut self) -> io::Result<Option<Queries>> {
@@ -212,12 +213,12 @@ impl Updates {
     }
 
     pub fn take(&self) -> Queries {
-        Queries(self.0 .0.swap(0, Ordering::AcqRel))
+        Queries(self.0.0.swap(0, Ordering::AcqRel))
     }
 
     fn send(&self, queries: Queries) {
-        self.0 .0.fetch_or(queries.0, Ordering::Release);
-        let _ = self.0 .1.try_send(());
+        self.0.0.fetch_or(queries.0, Ordering::Release);
+        let _ = self.0.1.try_send(());
     }
 }
 
