@@ -3,7 +3,7 @@
 // Mirrors internal/gateway/mcp/oauth.go and oauth_store.go.
 use super::super::*;
 use crate::state::take_cell;
-use base64::{Engine, engine::general_purpose};
+use base64::{engine::general_purpose, Engine};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime};
@@ -689,6 +689,19 @@ fn render_consent(status: u16, page: Consent) -> Reply {
   </form>
 ")
     };
+    let style = general_purpose::STANDARD.encode(Sha256::digest(CONSENT_STYLE.as_bytes()));
+    html_page(
+        status,
+        title,
+        &body,
+        &format!(
+        "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; style-src 'sha256-{style}'"
+    ),
+    )
+}
+
+pub(in crate::gateway) fn html_page(status: u16, title: &str, body: &str, csp: &str) -> Reply {
+    let title = html(title);
     let page = format!(
         "<!doctype html>
 <html lang=\"en\">
@@ -706,7 +719,6 @@ fn render_consent(status: u16, page: Consent) -> Reply {
 </body>
 </html>"
     );
-    let style = general_purpose::STANDARD.encode(Sha256::digest(CONSENT_STYLE.as_bytes()));
     let reply = add(
         Response::from_data(page.into_bytes()).with_status_code(status),
         "Content-Type",
@@ -715,13 +727,109 @@ fn render_consent(status: u16, page: Consent) -> Reply {
     let reply = add(reply, "Cache-Control", "no-store");
     // Browsers send Origin: null for form posts under no-referrer.
     let reply = add(reply, "Referrer-Policy", "same-origin");
-    add(
-        reply,
-        "Content-Security-Policy",
-        &format!(
-            "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; style-src 'sha256-{style}'"
-        ),
-    )
+    add(reply, "Content-Security-Policy", csp)
+}
+
+fn safe_return_to(value: &str) -> Option<String> {
+    let path = value.split(['?', '#']).next()?;
+    if !path.starts_with('/') || path.starts_with("//") || path.contains('\\') {
+        return None;
+    }
+    let lower = path.to_ascii_lowercase();
+    if lower.contains("%2f") || lower.contains("%5c") {
+        return None;
+    }
+    let base = url::Url::parse("http://localhost").ok()?;
+    let parsed = base.join(value).ok()?;
+    if parsed.origin() != base.origin() || parsed.path() != path {
+        return None;
+    }
+    if !matches!(path, "/" | "/oauth/authorize")
+        && !matches!(
+            path.split('/').nth(1),
+            Some("sessions" | "library" | "machines" | "usage" | "limits" | "settings" | "system")
+        )
+    {
+        return None;
+    }
+    Some(parsed[url::Position::BeforePath..].to_owned())
+}
+
+fn oauth_return_to(value: &str) -> Option<String> {
+    let target = safe_return_to(value)?;
+    (target.split(['?', '#']).next() == Some("/oauth/authorize")).then_some(target)
+}
+
+fn render_login(target: &str, status: u16, message: &str) -> Reply {
+    let target = html(target);
+    let message = html(message);
+    let body = format!(
+        r#"
+  <h1>Sign in to Agentpack</h1>
+  <p>{message}</p>
+  <form method="post" action="/login">
+    <input type="hidden" name="return_to" value="{target}">
+    <label>Email <input type="email" name="email" autocomplete="username" required></label>
+    <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
+    <button type="submit">Sign in</button>
+  </form>
+"#
+    );
+    html_page(status, "Sign in to Agentpack", &body,
+        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+}
+
+pub(in crate::gateway) fn login(
+    g: &mut Gateway,
+    request: &mut Request,
+    call: &Call,
+) -> Result<Reply, Failure> {
+    const INVALID_TARGET: Failure = (400, "invalid login return path");
+    if request.method() != &Method::Post {
+        return match call.arg("return_to").and_then(oauth_return_to) {
+            Some(target) => Ok(render_login(
+                &target,
+                200,
+                "Sign in to continue to authorization.",
+            )),
+            None => assets(g, request, call),
+        };
+    }
+    let form = post_form(request).ok_or((400, "invalid request"))?;
+    let target = oauth_return_to(value(&form, "return_to")).ok_or(INVALID_TARGET)?;
+    match browser_auth::login_credentials(
+        g.db,
+        request,
+        &mut g.login_limits,
+        value(&form, "email"),
+        value(&form, "password"),
+        false,
+    ) {
+        Ok(reply) if reply.status_code().0 == 200 => {
+            let cookie = reply
+                .headers()
+                .iter()
+                .find(|h| h.field.equiv("Set-Cookie"))
+                .ok_or(UNAVAILABLE)?;
+            Ok(see_other(request, &target).with_header(cookie.clone()))
+        }
+        Ok(reply) => {
+            let mut page = render_login(
+                &target,
+                reply.status_code().0,
+                "Too many attempts. Try again later.",
+            );
+            if let Some(retry) = reply
+                .headers()
+                .iter()
+                .find(|h| h.field.equiv("Retry-After"))
+            {
+                page = page.with_header(retry.clone());
+            }
+            Ok(page)
+        }
+        Err((status, message)) => Ok(render_login(&target, status, message)),
+    }
 }
 
 // http.Redirect with 303 See Other.
@@ -1192,6 +1300,45 @@ mod client_metadata;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_safe_return_to_matches_browser_paths() {
+        for path in [
+            "/",
+            "/sessions/local/chat?q=limits#reply",
+            "/library/package/github.com/acme/tools?type=skill",
+            "/machines/atlas",
+            "/usage",
+            "/system",
+            "/limits",
+            "/settings/account",
+            "/oauth/authorize?x=1",
+        ] {
+            assert_eq!(safe_return_to(path).as_deref(), Some(path));
+        }
+        for path in [
+            "",
+            "//evil.example/oauth/authorize",
+            "https://evil.example/oauth/authorize",
+            "/\\evil.example/oauth/authorize",
+            "http://localhost/sessions",
+            "/login?return_to=/sessions",
+            "/api/sessions",
+            "/mcp",
+            "/oauth/token",
+            "/oauth/authorize/another",
+            "/sessions-archive",
+            "/sessions/..%2Fapi/status",
+            "/%2f%2fevil.example/sessions",
+            "/\t/evil.example/sessions",
+            "/\t/[invalid-host",
+            "javascript:alert(1)",
+            "/oauth/authorize/../../settings",
+        ] {
+            assert_eq!(safe_return_to(path), None, "{path:?}");
+        }
+        assert_eq!(oauth_return_to("/sessions"), None);
+    }
 
     #[test]
     fn redirects_follow_go() {

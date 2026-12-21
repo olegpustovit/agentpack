@@ -96,6 +96,8 @@ static ROUTES: &[Route] = &[
     route!("GET /.well-known/oauth-authorization-server/mcp", Serve(mcp::oauth::metadata), policy: Public),
     route!("GET /.well-known/oauth-protected-resource", Serve(mcp::oauth::metadata), policy: Public),
     route!("GET /.well-known/oauth-protected-resource/mcp", Serve(mcp::oauth::metadata), policy: Public),
+    route!("GET /login", Serve(mcp::oauth::login), policy: Public),
+    route!("POST /login", Serve(mcp::oauth::login), policy: Public),
     route!("GET /oauth/authorize", Serve(mcp::oauth::authorize), policy: Public),
     route!("POST /oauth/authorize", Serve(mcp::oauth::authorize), policy: Public),
     route!("POST /oauth/register", Serve(mcp::oauth::register), policy: Public),

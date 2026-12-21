@@ -120,6 +120,7 @@ GET /api/version/latest
 GET /api/worktrees
 GET /api/worktrees/settings
 GET /healthz
+GET /login
 GET /mcp-oauth/callback
 GET /oauth/authorize
 PATCH /api/crew/agents/{id}
@@ -228,6 +229,7 @@ POST /api/telemetry
 POST /api/worktrees/clean
 POST /api/worktrees/push
 POST /api/worktrees/remove
+POST /login
 POST /oauth/authorize
 POST /oauth/register
 POST /oauth/revoke

@@ -211,3 +211,129 @@ fn recorded_gateway_mcp_peer_oauth() {
     drop((server, mesh, peer, provider));
     replay.check_budget(name);
 }
+
+#[test]
+fn oauth_authorize_signs_in_without_ui_bundle() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use sha2::{Digest, Sha256};
+
+    let mut replay = Replay::new();
+    let Some((library, _)) = replay.pin("db") else {
+        return;
+    };
+    let mut db = super::super::db::init_db(&replay, &library);
+    let password = "oauth test password";
+    let hash = bcrypt::hash(password, 4).unwrap();
+    sql(&mut db, &format!("INSERT INTO users(email,password_hash,role,incarnation) VALUES ('owner@example.com','{hash}','owner','oauth-owner')"));
+    drop(db);
+    let mut command = replay.command();
+    command
+        .arg("serve-browser")
+        .env("AGENTPACK_UI", replay.root().join("no-ui"));
+    let (_server, address) = serve(command);
+    let form = |pairs: &[(&str, &str)]| {
+        url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(pairs.iter().copied())
+            .finish()
+    };
+    let post_form = |path: &str, body: &str, cookie: &str| {
+        peer_http("POST", path, json!({"Origin":"$ORIGIN", "Content-Type":"application/x-www-form-urlencoded", "Cookie":cookie}), body).request(address)
+    };
+    let redirect = "http://127.0.0.1:12345/callback";
+    let reply = peer_http(
+        "POST",
+        "/oauth/register",
+        json!({"Content-Type":"application/json"}),
+        &json!({"redirect_uris":[redirect]}).to_string(),
+    )
+    .request(address);
+    assert_eq!(reply.status, 201);
+    let registered: Value = serde_json::from_slice(&reply.body).unwrap();
+    let client = registered["client_id"].as_str().unwrap();
+    let verifier = "a".repeat(43);
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    let authorize = format!(
+        "/oauth/authorize?{}",
+        form(&[
+            ("client_id", client),
+            ("redirect_uri", redirect),
+            ("response_type", "code"),
+            ("code_challenge", &challenge),
+            ("code_challenge_method", "S256"),
+            ("state", "fixture"),
+        ])
+    );
+    let reply = peer_http("GET", &authorize, json!({}), "").request(address);
+    assert_eq!(reply.status, 303);
+    let login = reply.header("Location");
+    assert!(login.starts_with("/login?return_to="));
+    let page = peer_http("GET", login, json!({}), "").request(address);
+    assert_eq!(page.status, 200);
+    assert!(page.header("Content-Type").starts_with("text/html"));
+    assert!(page
+        .header("Content-Security-Policy")
+        .contains("form-action 'self'"));
+    assert!(String::from_utf8(page.body)
+        .unwrap()
+        .contains("name=\"password\""));
+    let sign_in = |target, password| {
+        form(&[
+            ("return_to", target),
+            ("email", "owner@example.com"),
+            ("password", password),
+        ])
+    };
+    assert_eq!(
+        post_form("/login", &sign_in("//example.com/", password), "").status,
+        400
+    );
+    assert_eq!(
+        post_form(
+            "/login",
+            &sign_in(&authorize, "incorrect test password"),
+            ""
+        )
+        .status,
+        401
+    );
+    let reply = post_form("/login", &sign_in(&authorize, password), "");
+    assert_eq!(reply.status, 303);
+    assert_eq!(reply.header("Location"), authorize);
+    let cookie = reply.header("Set-Cookie").split(';').next().unwrap();
+    let consent = peer_http("GET", &authorize, json!({"Cookie":cookie}), "").request(address);
+    assert_eq!(consent.status, 200);
+    let html = String::from_utf8(consent.body).unwrap();
+    let token = html
+        .split_once("name=\"consent\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let reply = post_form(
+        &authorize,
+        &form(&[("consent", token), ("decision", "allow")]),
+        cookie,
+    );
+    assert_eq!(reply.status, 303);
+    let redirect_url = url::Url::parse(reply.header("Location")).unwrap();
+    let code = redirect_url
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .unwrap()
+        .1;
+    let reply = post_form(
+        "/oauth/token",
+        &form(&[
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("redirect_uri", redirect),
+            ("client_id", client),
+            ("code_verifier", &verifier),
+        ]),
+        "",
+    );
+    assert_eq!(reply.status, 200);
+    let payload: Value = serde_json::from_slice(&reply.body).unwrap();
+    assert!(payload["access_token"].is_string());
+}

@@ -227,7 +227,18 @@ pub(super) fn login(
     {
         return Err((403, "origin required"));
     }
-    let email = accounts::normalize_email(&input.email).ok();
+    login_credentials(db, request, limits, &input.email, &input.password, app)
+}
+
+pub(super) fn login_credentials(
+    db: &mut Handle,
+    request: &Request,
+    limits: &mut LoginLimits,
+    email: &str,
+    password: &str,
+    app: bool,
+) -> Result<Reply, Failure> {
+    let email = accounts::normalize_email(email).ok();
     let (address, local) = client_address(request);
     if let Some(reply) = limits.refuse(address, local, email.as_deref().unwrap_or("")) {
         return Ok(reply);
@@ -252,7 +263,7 @@ pub(super) fn login(
         .as_ref()
         .map(|(hash, _, _)| hash.as_str())
         .filter(|hash| hash.parse::<bcrypt::HashParts>().is_ok());
-    let password_bytes = input.password.as_bytes();
+    let password_bytes = password.as_bytes();
     // Unknown, malformed and disabled accounts still do a bcrypt comparison.
     let matched = bcrypt::verify(
         &password_bytes[..password_bytes.len().min(72)],
