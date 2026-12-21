@@ -367,10 +367,9 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/rustlibs/target-linux
         run: |
-          make APP_PROFILE=app app-lib
-          cd rustlibs && cargo build --locked --profile app -p app_bin --bin agentpack-app
-          cd "$GITHUB_WORKSPACE"
+          make APP_PROFILE=app app-build
           bash scripts/linux-app-verify.sh
+          if [[ $(uname -m) == aarch64 ]]; then bash scripts/check-app-deps.sh; fi
           strip rustlibs/target-linux/app/agentpack-app
           cp rustlibs/target-linux/app/agentpack-app "agentpack-app-linux-${{ matrix.goarch }}"
           cp -L rustlibs/target-linux/app/libpxui.so.2 "libpxui.so.2-linux-${{ matrix.goarch }}"

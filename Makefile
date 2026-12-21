@@ -29,6 +29,9 @@ APP_SDL_ENV = AGENTPACK_SDL_ARCHIVE="$(APP_SDL)" PKG_CONFIG="$(CURDIR)/scripts/p
 else
 APP_PXUI_LIB = libpxui.so
 APP_PXUI_ABI = libpxui.so.2
+ifeq ($(shell uname -s),Linux)
+APP_BUILD_ENV = $(if $(filter app,$(APP_PROFILE)),CARGO_PROFILE_APP_OPT_LEVEL=z CARGO_PROFILE_APP_LTO=fat CARGO_PROFILE_APP_PANIC=abort)
+endif
 endif
 
 VERSION := $(shell sh scripts/build-version.sh)
@@ -80,7 +83,7 @@ $(APP_SDL): scripts/build-sdl-macos.sh pxui/packaging/sdl3.lock
 endif
 
 app-build: app-lib $(APP_SDL)
-	cd rustlibs && $(SLOT) env PXUI_CONSUMER_DEFAULT_STACK=1 $(APP_SDL_ENV) $(CARGO) build --locked -p app_bin --bin agentpack-app $(APP_CARGO_PROFILE) $(APP_BIN_FEATURES_FLAG) --target-dir "$(abspath $(CARGO_TARGET_DIR))"
+	cd rustlibs && $(SLOT) env PXUI_CONSUMER_DEFAULT_STACK=1 $(APP_SDL_ENV) $(APP_BUILD_ENV) $(CARGO) build --locked -p app_bin --bin agentpack-app $(APP_CARGO_PROFILE) $(APP_BIN_FEATURES_FLAG) --target-dir "$(abspath $(CARGO_TARGET_DIR))"
 
 app-run: app-build
 	"$(APP_PRODUCTS)/agentpack-app"
