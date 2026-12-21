@@ -1,4 +1,5 @@
 pub mod store;
+pub mod terminal;
 
 #[cfg(any(feature = "fixtures", test))]
 pub mod fixtures;

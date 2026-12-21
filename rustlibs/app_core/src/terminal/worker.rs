@@ -1,0 +1,365 @@
+use super::{
+    wire, GridSize, Key, Modifiers, TermDamage, Terminal, TerminalError, TerminalStatus,
+    FRAME_BYTES,
+};
+use std::{
+    io,
+    sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
+    thread,
+    time::{Duration, Instant},
+};
+use tungstenite::Message;
+
+const INPUT_MESSAGES: usize = 8;
+const PASTE_BYTES: usize = FRAME_BYTES - 12;
+
+enum Input {
+    Key(Key, Modifiers),
+    Text(Box<[u8]>, bool),
+    Scroll(i32),
+    Resize(GridSize),
+}
+
+pub struct TermWorker {
+    input: SyncSender<Input>,
+    damage: Receiver<TermDamage>,
+    recycle: SyncSender<TermDamage>,
+}
+
+impl TermWorker {
+    pub fn spawn(id: u64, target: wire::TerminalTarget, wake: fn()) -> io::Result<Self> {
+        let (input, commands) = mpsc::sync_channel(INPUT_MESSAGES);
+        let (updates, damage) = mpsc::sync_channel(1);
+        let (recycle, returned) = mpsc::sync_channel(1);
+        thread::Builder::new()
+            .name("ap-terminal".into())
+            .spawn(move || {
+                let mut worker = Worker {
+                    terminal: Terminal::new(GridSize::DEFAULT),
+                    buffer: Some(TermDamage {
+                        id,
+                        ..TermDamage::default()
+                    }),
+                    updates,
+                    returned,
+                    wake,
+                    status: TerminalStatus::Connecting,
+                    dirty: true,
+                };
+                worker.run(&target, commands);
+            })?;
+        Ok(Self {
+            input,
+            damage,
+            recycle,
+        })
+    }
+
+    pub fn try_damage(&self) -> Option<TermDamage> {
+        self.damage.try_recv().ok()
+    }
+
+    pub fn recycle(&self, damage: TermDamage) {
+        let _ = self.recycle.try_send(damage);
+    }
+
+    pub fn key(&self, key: Key, mods: Modifiers) -> Result<(), TerminalError> {
+        self.send(Input::Key(key, mods))
+    }
+
+    pub fn text(&self, text: &str, paste: bool) -> Result<(), TerminalError> {
+        if text.len() > PASTE_BYTES {
+            return Err(TerminalError::InputFull);
+        }
+        self.send(Input::Text(text.as_bytes().into(), paste))
+    }
+
+    pub fn scroll(&self, lines: i32) -> Result<(), TerminalError> {
+        self.send(Input::Scroll(lines))
+    }
+
+    pub fn resize(&self, size: GridSize) -> Result<(), TerminalError> {
+        self.send(Input::Resize(size))
+    }
+
+    fn send(&self, input: Input) -> Result<(), TerminalError> {
+        self.input.try_send(input).map_err(|error| match error {
+            mpsc::TrySendError::Full(_) => TerminalError::InputFull,
+            mpsc::TrySendError::Disconnected(_) => TerminalError::Unavailable,
+        })
+    }
+}
+
+struct Worker {
+    terminal: Terminal,
+    buffer: Option<TermDamage>,
+    updates: SyncSender<TermDamage>,
+    returned: Receiver<TermDamage>,
+    wake: fn(),
+    dirty: bool,
+    status: TerminalStatus,
+}
+
+impl Worker {
+    fn set_status(&mut self, status: TerminalStatus) {
+        self.dirty |= self.status != status;
+        self.status = status;
+    }
+
+    fn publish(&mut self) {
+        if !self.dirty {
+            return;
+        }
+        let Some(mut damage) = self.buffer.take().or_else(|| self.returned.try_recv().ok()) else {
+            return;
+        };
+        damage.status = self.status;
+        self.terminal.copy_damage(&mut damage);
+        match self.updates.try_send(damage) {
+            Ok(()) => {
+                self.terminal.term.reset_damage();
+                self.dirty = false;
+                (self.wake)();
+            }
+            Err(mpsc::TrySendError::Full(damage)) => self.buffer = Some(damage),
+            Err(mpsc::TrySendError::Disconnected(_)) => (),
+        }
+    }
+
+    fn run(&mut self, target: &wire::TerminalTarget, commands: Receiver<Input>) {
+        self.publish();
+        let mut position = 0;
+        let mut result = self.read(target, &commands, &mut position);
+        if result == Err(TerminalError::Connect) && position > 0 {
+            self.set_status(TerminalStatus::Connecting);
+            self.publish();
+            result = self.read(target, &commands, &mut position);
+        }
+        match result {
+            Ok(false) => return,
+            Ok(true) => self.set_status(TerminalStatus::Exited),
+            Err(error) => self.set_status(TerminalStatus::Failed(error)),
+        }
+        // If the last update is still in use, publish the final state when its buffer comes back.
+        if self.buffer.is_none() {
+            self.buffer = self.returned.recv().ok();
+        }
+        self.publish();
+    }
+
+    fn read(
+        &mut self,
+        target: &wire::TerminalTarget,
+        commands: &Receiver<Input>,
+        position: &mut u64,
+    ) -> Result<bool, TerminalError> {
+        let mut socket = target.connect(*position)?;
+        let replay_deadline = Instant::now() + Duration::from_secs(30);
+        let (mut attached, mut replayed, mut can_resize) = (0, false, false);
+        let mut out = Vec::with_capacity(FRAME_BYTES);
+        let mut desired_size = None;
+        loop {
+            self.publish();
+            if !replayed && Instant::now() >= replay_deadline {
+                return Err(TerminalError::Protocol);
+            }
+            for _ in 0..INPUT_MESSAGES {
+                let command = match commands.try_recv() {
+                    Ok(command) => command,
+                    Err(TryRecvError::Disconnected) => return Ok(false),
+                    Err(TryRecvError::Empty) => break,
+                };
+                out.clear();
+                match command {
+                    Input::Scroll(lines) => {
+                        self.terminal.scroll(lines);
+                        self.dirty = true;
+                    }
+                    Input::Resize(size) => desired_size = Some(size),
+                    Input::Key(key, mods) if self.status == TerminalStatus::Ready => {
+                        self.terminal.encode_key(key, mods, &mut out)
+                    }
+                    Input::Text(text, true) if self.status == TerminalStatus::Ready => {
+                        self.terminal.encode_paste(&text, &mut out)
+                    }
+                    Input::Text(text, false) if self.status == TerminalStatus::Ready => {
+                        out.extend_from_slice(&text)
+                    }
+                    _ => (),
+                }
+                send_bytes(&mut socket, &out)?;
+            }
+            if can_resize && replayed {
+                if let Some(size) = desired_size
+                    .take()
+                    .filter(|size| *size != self.terminal.size)
+                {
+                    socket
+                        .send(wire::resize(size))
+                        .map_err(|_| TerminalError::Connect)?;
+                }
+            }
+            match socket.read() {
+                Ok(Message::Binary(data)) => {
+                    self.terminal.ingest(&data);
+                    *position = position.saturating_add(data.len() as u64);
+                    self.dirty = true;
+                    out.clear();
+                    self.terminal.take_replies(&mut out);
+                    if can_resize && replayed {
+                        send_bytes(&mut socket, &out)?;
+                    }
+                }
+                Ok(Message::Text(data)) => {
+                    let notice: wire::Notice =
+                        serde_json::from_str(&data).map_err(|_| TerminalError::Protocol)?;
+                    if notice.attachment != 0 {
+                        attached = notice.attachment;
+                    }
+                    if notice.kind == "attached" {
+                        if *position != 0 && notice.offset != *position {
+                            self.terminal = Terminal::new(self.terminal.size);
+                            self.dirty = true;
+                        }
+                        *position = notice.offset;
+                    }
+                    replayed |= notice.kind == "replay_complete";
+                    if let Some(state) = notice.state {
+                        if let Some(size) = GridSize::new(state.columns.max(2), state.rows) {
+                            self.dirty |= self.terminal.size != size;
+                            self.terminal.resize(size);
+                        }
+                        can_resize = state.shared_input
+                            && attached != 0
+                            && state.responder == Some(attached);
+                        let status = if !replayed {
+                            TerminalStatus::Connecting
+                        } else if !state.running {
+                            TerminalStatus::Exited
+                        } else if state.shared_input {
+                            TerminalStatus::Ready
+                        } else {
+                            TerminalStatus::ReadOnly
+                        };
+                        self.set_status(status);
+                    }
+                    if notice.error.is_some() {
+                        return Err(TerminalError::Protocol);
+                    }
+                    if notice.kind == "ended" {
+                        return Ok(true);
+                    }
+                }
+                Ok(Message::Ping(_)) => socket.flush().map_err(|_| TerminalError::Connect)?,
+                Ok(Message::Close(_)) if self.status == TerminalStatus::Exited => return Ok(true),
+                Ok(Message::Close(_)) => return Err(TerminalError::Connect),
+                Ok(_) => (),
+                Err(error) if wire::idle(&error) => (),
+                Err(_) => return Err(TerminalError::Connect),
+            }
+        }
+    }
+}
+
+fn send_bytes(socket: &mut wire::Socket, bytes: &[u8]) -> Result<(), TerminalError> {
+    if !bytes.is_empty() {
+        socket
+            .send(Message::binary(bytes.to_vec()))
+            .map_err(|_| TerminalError::Connect)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn terminal_stalled_viewer_reuses_one_snapshot_and_catches_up() {
+    use alacritty_terminal::grid::Dimensions;
+
+    let (updates, receive) = mpsc::sync_channel(1);
+    let (recycle, returned) = mpsc::sync_channel(1);
+    let mut worker = Worker {
+        terminal: Terminal::new(GridSize::DEFAULT),
+        buffer: Some(TermDamage::default()),
+        updates,
+        returned,
+        wake: || {},
+        dirty: true,
+        status: TerminalStatus::Ready,
+    };
+    worker.publish();
+    let original = receive.try_recv().unwrap();
+    let cells = original.cells.capacity();
+    let rows = original.rows.capacity();
+    for _ in 0..12_000 {
+        worker.terminal.ingest(b"redraw\r\n");
+        worker.dirty = true;
+        worker.publish();
+    }
+    assert!(matches!(receive.try_recv(), Err(TryRecvError::Empty)));
+    assert!(worker.terminal.term.history_size() <= super::MAX_SCROLLBACK);
+    worker.terminal.ingest(b"done");
+    recycle.try_send(original).ok().unwrap();
+    worker.publish();
+    let latest = receive.try_recv().unwrap();
+    assert_eq!(latest.cells.capacity(), cells);
+    assert_eq!(latest.rows.capacity(), rows);
+    assert!(latest
+        .rows()
+        .last()
+        .unwrap()
+        .1
+        .iter()
+        .take(4)
+        .map(|c| c.ch)
+        .eq("done".chars()));
+}
+
+#[test]
+fn terminal_loopback_replays_output_before_accepting_input() {
+    use std::net::TcpListener;
+
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", server.local_addr().unwrap());
+    let peer = thread::spawn(move || {
+        let (stream, _) = server.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut socket = tungstenite::accept(stream).unwrap();
+        let state = serde_json::json!({"shared_input":true,"running":true,"responder":1,"rows":24,"columns":80});
+        socket
+            .send(Message::text(
+                serde_json::json!({"type":"attached","attachment":1,"state":state}).to_string(),
+            ))
+            .unwrap();
+        socket.send(Message::binary(b"fixture$ ".to_vec())).unwrap();
+        socket
+            .send(Message::text(
+                serde_json::json!({"type":"replay_complete","state":state}).to_string(),
+            ))
+            .unwrap();
+        let input = socket.read().unwrap();
+        assert!(input.is_binary() && input.into_data() == b"\r".as_slice());
+        socket.send(Message::text(r#"{"type":"ended"}"#)).unwrap();
+    });
+    let target = wire::TerminalTarget::new(&origin, "fixture", None, "synthetic").unwrap();
+    let worker = TermWorker::spawn(1, target, || {}).unwrap();
+    let mut prompt = false;
+    loop {
+        let damage = worker.damage.recv_timeout(Duration::from_secs(2)).unwrap();
+        prompt |= damage
+            .rows()
+            .any(|(_, cells)| cells.iter().take(9).map(|c| c.ch).eq("fixture$ ".chars()));
+        let status = damage.status;
+        worker.recycle(damage);
+        if status == TerminalStatus::Ready {
+            break;
+        }
+        assert_eq!(status, TerminalStatus::Connecting);
+    }
+    assert!(prompt);
+    worker.key(Key::Enter, Modifiers::default()).unwrap();
+    let final_damage = worker.damage.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(final_damage.status, TerminalStatus::Exited);
+    worker.recycle(final_damage);
+    peer.join().unwrap();
+}
