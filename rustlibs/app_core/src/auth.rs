@@ -89,6 +89,8 @@ impl Client {
             .map_err(|_| "Could not read the gateway sign-in response.")?;
         let token = Token::parse(reply.token)
             .map_err(|_| "Could not read the gateway sign-in response.")?;
+        self.forget_snapshot()
+            .map_err(|_| "Could not clear the previous gateway snapshot.")?;
         (self.storage.save)(
             self.gateway.origin(),
             token.authorization().strip_prefix("Bearer "),
@@ -145,7 +147,16 @@ impl Client {
 
     pub(crate) fn clear_token(&mut self) -> Result<(), ErrorKind> {
         self.token = None;
-        (self.storage.save)(self.gateway.origin(), None).map_err(|_| ErrorKind::Storage)
+        let token = (self.storage.save)(self.gateway.origin(), None);
+        let snapshot = self.forget_snapshot();
+        token.and(snapshot).map_err(|_| ErrorKind::Storage)
+    }
+
+    fn forget_snapshot(&mut self) -> io::Result<()> {
+        if let Some(snapshot) = self.snapshot.as_mut() {
+            snapshot.forget()?;
+        }
+        Ok(())
     }
 }
 

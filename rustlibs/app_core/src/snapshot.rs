@@ -1,0 +1,183 @@
+use crate::conversation::Row;
+use crate::store::SessionRow;
+use serde::{Deserialize, Serialize};
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const INTERVAL: Duration = Duration::from_secs(5);
+const MAX_SNAPSHOT: u64 = 16 * 1024 * 1024;
+
+#[derive(Default, Deserialize, Serialize)]
+pub struct Snapshot {
+    build: Box<str>,
+    gateway: Box<str>,
+    pub sessions: Vec<SessionRow>,
+    pub chats: Vec<CachedChat>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct CachedChat {
+    pub node: Box<str>,
+    pub session: Box<str>,
+    pub rows: Vec<Row>,
+}
+
+pub struct Cache {
+    path: PathBuf,
+    build: Box<str>,
+    gateway: Box<str>,
+    last_write: Option<Instant>,
+}
+
+impl Cache {
+    pub fn new(cache: &Path, build: &str, gateway: &str) -> Self {
+        Self {
+            path: cache.join("snapshot.json"),
+            build: build.into(),
+            gateway: gateway.into(),
+            last_write: None,
+        }
+    }
+
+    pub fn system(gateway: &str) -> io::Result<Self> {
+        let cache = if cfg!(target_os = "linux") {
+            match std::env::var_os("XDG_CACHE_HOME")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+            {
+                Some(root) => root.join("agentpack-app"),
+                None => std::env::home_dir()
+                    .ok_or(io::ErrorKind::NotFound)?
+                    .join(".cache/agentpack-app"),
+            }
+        } else {
+            std::env::home_dir()
+                .ok_or(io::ErrorKind::NotFound)?
+                .join("Library/Caches/Agentpack")
+        };
+        // Reinstalling a binary may invalidate a usable snapshot. A rebuilt executable never reuses it.
+        let executable = std::env::current_exe()?.metadata()?;
+        let modified = executable
+            .modified()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(io::Error::other)?;
+        let build = format!("{}-{}", executable.len(), modified.as_nanos());
+        Ok(Self::new(&cache, &build, gateway))
+    }
+
+    pub fn load(&self) -> io::Result<Snapshot> {
+        let file = match File::open(&self.path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Snapshot::default()),
+            Err(error) => return Err(error),
+        };
+        let mut bytes = Vec::new();
+        file.take(MAX_SNAPSHOT + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_SNAPSHOT {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let snapshot: Snapshot = serde_json::from_slice(&bytes)?;
+        if snapshot.build != self.build || snapshot.gateway != self.gateway {
+            return Ok(Snapshot::default());
+        }
+        Ok(snapshot)
+    }
+
+    /// The caller orders opened chats newest first. If throttled, the return value is the next write time.
+    pub fn write(
+        &mut self,
+        now: Instant,
+        sessions: &[SessionRow],
+        chats: &[CachedChat],
+    ) -> io::Result<Option<Instant>> {
+        if let Some(deadline) = self
+            .last_write
+            .map(|last| last + INTERVAL)
+            .filter(|deadline| *deadline > now)
+        {
+            return Ok(Some(deadline));
+        }
+        #[derive(Serialize)]
+        struct Body<'a> {
+            build: &'a str,
+            gateway: &'a str,
+            sessions: &'a [SessionRow],
+            chats: &'a [CachedChat],
+        }
+        let mut bytes = serde_json::to_vec(&Body {
+            build: &self.build,
+            gateway: &self.gateway,
+            sessions,
+            chats: &chats[..chats.len().min(5)],
+        })?;
+        if bytes.len() as u64 > MAX_SNAPSHOT {
+            // Large chat histories must not stop the next launch from restoring its session list.
+            bytes = serde_json::to_vec(&Body {
+                build: &self.build,
+                gateway: &self.gateway,
+                sessions,
+                chats: &[],
+            })?;
+        }
+        if bytes.len() as u64 > MAX_SNAPSHOT {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        crate::disk::replace(&self.path, &bytes)?;
+        self.last_write = Some(now);
+        Ok(None)
+    }
+
+    pub fn forget(&mut self) -> io::Result<()> {
+        self.last_write = None;
+        match fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn snapshot_restores_300_sessions_and_five_chats_and_throttles_writes() {
+    let directory = std::env::temp_dir().join(format!("ap-snapshot-{}", std::process::id()));
+    let mut cache = Cache::new(&directory, "build-1", "fixture-origin");
+    let sessions: Vec<_> = (0..300)
+        .map(|id| SessionRow {
+            id: format!("fixture-{id}").into(),
+            ..SessionRow::default()
+        })
+        .collect();
+    let chats: Vec<_> = sessions[..6]
+        .iter()
+        .map(|session| CachedChat {
+            node: "desk".into(),
+            session: session.id.clone(),
+            rows: Vec::new(),
+        })
+        .collect();
+    let now = Instant::now();
+    assert_eq!(cache.write(now, &sessions, &chats).unwrap(), None);
+    assert_eq!(
+        cache.write(now + Duration::from_secs(1), &[], &[]).unwrap(),
+        Some(now + INTERVAL)
+    );
+    let saved = cache.load().unwrap();
+    assert_eq!(saved.sessions.len(), 300);
+    assert_eq!(saved.chats.len(), 5);
+    assert!(Cache::new(&directory, "build-2", "fixture-origin")
+        .load()
+        .unwrap()
+        .sessions
+        .is_empty());
+    assert!(Cache::new(&directory, "build-1", "other-origin")
+        .load()
+        .unwrap()
+        .sessions
+        .is_empty());
+    cache.forget().unwrap();
+    assert!(cache.load().unwrap().sessions.is_empty());
+    fs::remove_dir_all(directory).unwrap();
+}

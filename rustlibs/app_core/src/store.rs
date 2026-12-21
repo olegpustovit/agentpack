@@ -4,6 +4,7 @@ pub struct Store {
     pub gateways: Vec<Gateway>,
     pub sessions: Vec<SessionRow>,
     pub chats: Vec<Chat>,
+    pub cached_chats: Vec<crate::snapshot::CachedChat>,
 }
 
 impl Default for Store {
@@ -14,11 +15,37 @@ impl Default for Store {
             gateways: Vec::new(),
             sessions: Vec::new(),
             chats: Vec::new(),
+            cached_chats: Vec::new(),
         }
     }
 }
 
 impl Store {
+    pub fn from_snapshot(snapshot: crate::snapshot::Snapshot) -> Self {
+        Self {
+            sessions: snapshot.sessions,
+            cached_chats: snapshot.chats,
+            ..Self::default()
+        }
+    }
+
+    pub fn apply_refresh(&mut self, update: crate::events::Update) {
+        match update {
+            crate::events::Update::Sessions(Ok(sessions)) => self.sessions = sessions,
+            crate::events::Update::Nodes(Ok(nodes)) => self.gateways = nodes,
+            crate::events::Update::Status(Ok(status)) if status.authenticated => {
+                self.auth = crate::auth::Auth::SignedIn;
+            }
+            crate::events::Update::SignedOut => {
+                self.auth = crate::auth::Auth::SignedOut;
+                self.sessions.clear();
+                self.chats.clear();
+                self.cached_chats.clear();
+            }
+            _ => {}
+        }
+    }
+
     pub fn toggle_title(&mut self) {
         self.title = if self.title == "Agentpack" {
             "Ready"

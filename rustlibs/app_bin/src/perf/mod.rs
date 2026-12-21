@@ -1,5 +1,7 @@
 //! Warm-path allocation checks for the native shell.
 mod terminal;
+mod cold_start;
+
 use crate::desktop::App;
 use app_core::fixtures;
 use app_core::store::Store;
@@ -19,11 +21,15 @@ pub(super) enum Scenario {
     Check,
     Idle600,
     SessionList,
+    ColdStart,
     Memory,
     Terminal,
 }
 
 pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
+    if scenario == Scenario::ColdStart {
+        return cold_start::run();
+    }
     mem_sys::set_peer(pxui::library_counter);
     let mut window = Window::open("Agentpack", 1200, 800)?;
     let store = match scenario {
@@ -163,6 +169,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::SessionList => ("session-list", MEASURED_FRAMES),
         Scenario::Memory => ("memory", 0),
         Scenario::Terminal => ("terminal", MEASURED_FRAMES),
+        Scenario::ColdStart => unreachable!(),
     };
     build.sort_unstable();
     frame.sort_unstable();

@@ -95,10 +95,21 @@ fn auth_contract_claim_sign_in_and_revoke() {
     let mut client = Client::new(gateway.clone(), STORAGE).unwrap();
     client.claim(EMAIL, PASSWORD, PASSWORD, None).unwrap();
     client.sign_in(EMAIL, PASSWORD).unwrap();
+    let cache = app_core::snapshot::Cache::system(gateway.origin()).unwrap();
     let mut prior = Client::new(gateway, STORAGE).unwrap();
     assert_eq!(prior.auth(), Auth::SignedIn);
+    let row = [app_core::store::SessionRow::default()];
+    client
+        .write_snapshot(std::time::Instant::now(), &row, &[])
+        .unwrap();
+    assert_eq!(cache.load().unwrap().sessions.len(), 1);
     assert!(client.get("/api/sessions").is_ok());
     client.sign_out().unwrap();
+    assert!(cache.load().unwrap().sessions.is_empty());
+    prior
+        .write_snapshot(std::time::Instant::now(), &row, &[])
+        .unwrap();
+    assert_eq!(cache.load().unwrap().sessions.len(), 1);
     assert_eq!(
         client.get("/api/sessions").unwrap_err().kind,
         ErrorKind::SignedOut
@@ -108,6 +119,7 @@ fn auth_contract_claim_sign_in_and_revoke() {
         ErrorKind::SignedOut
     );
     assert_eq!(prior.auth(), Auth::SignedOut);
+    assert!(cache.load().unwrap().sessions.is_empty());
     assert!(SAVED.lock().unwrap().is_none());
 }
 

@@ -1,12 +1,14 @@
+#[cfg(target_os = "macos")]
+mod desktop;
 #[cfg(target_vendor = "apple")]
 #[path = "apple/keychain.rs"]
 pub mod keychain;
 #[cfg(target_os = "macos")]
 mod apple;
-#[cfg(target_os = "macos")]
-mod desktop;
 #[cfg(all(target_os = "macos", feature = "counting"))]
 mod perf;
+#[cfg(target_os = "macos")]
+mod startup;
 
 #[cfg(target_os = "macos")]
 fn run() -> Result<(), String> {
@@ -27,6 +29,7 @@ fn run() -> Result<(), String> {
                         "--performance-session-list" => perf::Scenario::SessionList,
                         "--performance-memory" => perf::Scenario::Memory,
                         "--performance-terminal" => perf::Scenario::Terminal,
+                        "--performance-cold-start" => perf::Scenario::ColdStart,
                         _ => return Err(format!("Unknown performance option: {flag}")),
                     });
                 }
@@ -41,7 +44,7 @@ fn run() -> Result<(), String> {
     let store = if fixtures {
         app_core::fixtures::store()
     } else {
-        app_core::store::Store::default()
+        startup::restore()
     };
     #[cfg(feature = "counting")]
     if let Some(scenario) = performance {

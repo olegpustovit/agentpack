@@ -43,6 +43,7 @@ pub struct Client {
     buffer: Vec<u8>,
     pub(crate) token: Option<crate::auth::Token>,
     pub(crate) storage: TokenStorage,
+    pub(crate) snapshot: Option<crate::snapshot::Cache>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -91,12 +92,14 @@ impl Client {
             .http_status_as_error(false)
             .build()
             .new_agent();
+        let snapshot = crate::snapshot::Cache::system(gateway.origin()).ok();
         Ok(Self {
             gateway,
             agent,
             buffer: Vec::new(),
             token,
             storage,
+            snapshot,
         })
     }
 
@@ -108,7 +111,22 @@ impl Client {
             buffer: Vec::new(),
             token: self.token.clone(),
             storage: self.storage,
+            snapshot: crate::snapshot::Cache::system(self.gateway.origin()).ok(),
         }
+    }
+
+    pub fn write_snapshot(
+        &mut self,
+        now: std::time::Instant,
+        sessions: &[crate::store::SessionRow],
+        chats: &[crate::snapshot::CachedChat],
+    ) -> io::Result<Option<std::time::Instant>> {
+        if self.token.is_some() {
+            if let Some(snapshot) = self.snapshot.as_mut() {
+                return snapshot.write(now, sessions, chats);
+            }
+        }
+        Ok(None)
     }
 
     pub fn auth(&self) -> Auth {

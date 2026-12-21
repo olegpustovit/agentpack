@@ -9,6 +9,7 @@ pub mod intents;
 pub mod markdown;
 pub mod notify;
 pub mod readers;
+pub mod snapshot;
 pub mod store;
 pub mod terminal;
 
