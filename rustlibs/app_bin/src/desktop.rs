@@ -1,3 +1,4 @@
+#[cfg(target_os = "macos")]
 use crate::apple::{
     menu::{MenuAction, MenuBar},
     notify, service, sparkle,
@@ -13,13 +14,16 @@ use app_ui::chat::ChatView;
 use app_ui::terminal::PanelIntent;
 use app_ui::{AppUi, Route, Theme};
 use pxui::{FrameIn, Ui};
-use pxui_host::{Accessibility, Events, Graphics, MetalWarmup, Platform, Window};
+#[cfg(target_os = "macos")]
+use pxui_host::MetalWarmup;
+use pxui_host::{Accessibility, Events, Graphics, Platform, Window};
 
 pub(super) struct App {
     graphics: Graphics,
     pub(super) ui: Ui,
     pub(super) accessibility: Accessibility,
     platform: Platform,
+    #[cfg(target_os = "macos")]
     menu: Option<MenuBar>,
     pub(super) events: Vec<input::Event>,
     wire: Events,
@@ -31,11 +35,11 @@ pub(super) struct App {
     startup_visible: bool,
     live_view: LiveView,
     crew_view: LiveView,
-    #[cfg(feature = "counting")]
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     crew_fixture_rows: Vec<app_core::conversation::Row>,
-    #[cfg(feature = "counting")]
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     loading_fixture: bool,
-    #[cfg(feature = "counting")]
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) stream: Option<crate::perf::chat_stream::Stream>,
     text_worker: Option<pxui::TextWorker>,
     redraw: bool,
@@ -43,9 +47,9 @@ pub(super) struct App {
 
 pub(super) struct Frame {
     pub(super) presented: bool,
-    #[cfg(feature = "counting")]
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) acquire_ns: u64,
-    #[cfg(feature = "counting")]
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) build_ns: u64,
     #[cfg(feature = "counting")]
     pub(super) build_passes: usize,
@@ -70,6 +74,7 @@ impl App {
             ui,
             accessibility,
             platform: Platform::default(),
+            #[cfg(target_os = "macos")]
             menu: None,
             events: Vec::with_capacity(input::EVENT_RESERVE),
             wire: Events::default(),
@@ -81,18 +86,18 @@ impl App {
             startup_visible: true,
             live_view: LiveView::default(),
             crew_view: LiveView::default(),
-            #[cfg(feature = "counting")]
+            #[cfg(all(target_os = "macos", feature = "counting"))]
             crew_fixture_rows: Vec::new(),
-            #[cfg(feature = "counting")]
+            #[cfg(all(target_os = "macos", feature = "counting"))]
             loading_fixture: false,
-            #[cfg(feature = "counting")]
+            #[cfg(all(target_os = "macos", feature = "counting"))]
             stream: None,
             text_worker: None,
             redraw: true,
         })
     }
 
-    #[cfg(feature = "counting")]
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) fn open_first_chat(&mut self) -> Result<(), String> {
         let first = self.store.chats.first();
         if let Some(row) = first.and_then(|chat| {
@@ -170,19 +175,19 @@ impl App {
         Ok(())
     }
 
-    #[cfg(feature = "counting")]
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) fn perf_set_build_search(&mut self, bytes: &[u8]) {
         self.app.shell_mut().build.set_search_bytes(bytes);
     }
 
-    #[cfg(feature = "counting")]
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) fn perf_show_new_session(&mut self, sheet: app_ui::shell::new_session::NewSheet) {
         let shell = self.app.shell_mut();
         shell.new_sheet = sheet;
         shell.navigate(app_ui::parse("/sessions?new").unwrap());
     }
 
-    #[cfg(feature = "counting")]
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) fn perf_show_crew_dispatch(&mut self) {
         let session = self
             .store
@@ -199,7 +204,7 @@ impl App {
         });
     }
 
-    #[cfg(feature = "counting")]
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) fn perf_show_chat_git(&mut self, conflict: bool) {
         let session = self
             .store
@@ -221,7 +226,7 @@ impl App {
         shell.session_tools = tools;
     }
 
-    #[cfg(feature = "counting")]
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) fn perf_show_history(&mut self, visibility: bool) {
         let earlier = app_core::store::SessionRow {
             id: "history-fixture".into(),
@@ -242,7 +247,7 @@ impl App {
         self.store.append_history(vec![earlier]);
     }
 
-    #[cfg(feature = "counting")]
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) fn perf_show_loading(&mut self) {
         let shell = self.app.shell_mut();
         shell.navigate(app_ui::parse("/sessions/fixture/slow?view=history").unwrap());
@@ -250,7 +255,7 @@ impl App {
         self.loading_fixture = true;
     }
 
-    #[cfg(feature = "counting")]
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) fn perf_show_project(&mut self, section: app_ui::shell::project::Section) {
         let shell = self.app.shell_mut();
         shell.navigate(Route::Project {
@@ -262,23 +267,23 @@ impl App {
         shell.project.perf_fixture(section);
     }
 
-    #[cfg(feature = "counting")]
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) fn perf_open_palette(&mut self) {
         self.app.shell_mut().open_palette();
     }
 
-    #[cfg(feature = "counting")]
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) fn perf_open_session_menu(&mut self) {
         self.app.shell_mut().open_session_menu(&self.store.sessions[0], pxui::Point::new(30.0, 100.0));
     }
 
-    #[cfg(feature = "counting")]
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) fn perf_open_session_move(&mut self) {
         let row = self.store.sessions.iter().find(|row| row.transport.as_ref() == "acp" && !row.directory.is_empty()).unwrap();
         self.app.shell_mut().open_session_move(row);
     }
 
-    #[cfg(feature = "counting")]
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) fn perf_show_usage(&mut self) {
         let shell = self.app.shell_mut();
         shell.system.set_usage(app_ui::system::usage_fixture());
@@ -288,7 +293,7 @@ impl App {
         });
     }
 
-    #[cfg(feature = "counting")]
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) fn perf_show_machines(&mut self, detail: bool) {
         let shell = self.app.shell_mut();
         shell
@@ -307,7 +312,7 @@ impl App {
         });
     }
 
-    #[cfg(feature = "counting")]
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) fn perf_show_settings(&mut self) {
         let shell = self.app.shell_mut();
         shell.system.settings = app_ui::settings::settings_fixture();
@@ -317,7 +322,7 @@ impl App {
         });
     }
 
-    #[cfg(feature = "counting")]
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) fn perf_show_settings_pane(&mut self, pane: app_ui::settings::Pane) {
         let shell = self.app.shell_mut();
         shell.system.settings.panes = app_ui::settings::panes_fixture();
@@ -328,7 +333,7 @@ impl App {
         });
     }
 
-    #[cfg(feature = "counting")]
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) fn perf_show_crew(&mut self, path: &str) {
         let shell = self.app.shell_mut();
         shell.crew = app_ui::crew::crew_fixture();
@@ -348,7 +353,7 @@ impl App {
         }
     }
 
-    #[cfg(feature = "counting")]
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) fn frame_warm_build_list(
         &mut self,
         window: &mut Window,
@@ -371,7 +376,7 @@ impl App {
         {
             return Ok(None);
         }
-        #[cfg(feature = "counting")]
+        #[cfg(all(target_os = "macos", feature = "counting"))]
         let build_started = thread_cpu_time_ns()?;
         let redraw = false;
         self.ui
@@ -379,7 +384,7 @@ impl App {
                 self.app.warm_build_list(ui, &self.store);
             })
             .map_err(|error| error.to_string())?;
-        #[cfg(feature = "counting")]
+        #[cfg(all(target_os = "macos", feature = "counting"))]
         let build_ns = thread_cpu_time_ns()? - build_started;
         let presented = if force {
             self.graphics.draw_forced(window, &self.ui, None)
@@ -393,9 +398,9 @@ impl App {
         self.redraw = redraw;
         Ok(Some(Frame {
             presented,
-            #[cfg(feature = "counting")]
+            #[cfg(all(target_os = "macos", feature = "counting"))]
             acquire_ns: self.graphics.acquire_wall().as_nanos() as u64,
-            #[cfg(feature = "counting")]
+            #[cfg(all(target_os = "macos", feature = "counting"))]
             build_ns,
             build_passes: 0,
             prepare_ns: 0,
@@ -403,7 +408,7 @@ impl App {
         }))
     }
 
-    #[cfg(feature = "counting")]
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) fn settle_redraw(&mut self) {
         self.redraw = false;
     }
@@ -419,12 +424,12 @@ impl App {
         Ok(())
     }
 
-    #[cfg(feature = "counting")]
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) fn terminal_open(&mut self) -> bool {
         self.app.shell_mut().terminal.open()
     }
 
-    #[cfg(feature = "counting")]
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) fn terminal_grid(&mut self) -> Option<GridSize> {
         self.app.shell_mut().terminal.grid(&self.ui)
     }
@@ -486,6 +491,7 @@ impl App {
             .platform
             .pump(window, &mut self.events)
             .map_err(|error| error.to_string())?;
+        #[cfg(target_os = "macos")]
         if let Some(error) = window.take_failure() {
             return Err(error);
         }
@@ -496,12 +502,15 @@ impl App {
     }
 
     fn handle_host_events(&mut self, window: &mut Window) -> Result<bool, String> {
+        #[cfg(target_os = "macos")]
         let mut quit = false;
         let mut refresh_service = false;
+        #[cfg(target_os = "macos")]
         let mut pending_action: Option<MenuAction> = None;
         let mut open_route = None;
         for event in &self.events {
             match event {
+                #[cfg(target_os = "macos")]
                 input::Event::MenuAction(id) => {
                     if let Some(action) = MenuAction::from_id(*id) {
                         if action == MenuAction::Quit {
@@ -524,13 +533,16 @@ impl App {
                 _ => {}
             }
         }
+        #[cfg(target_os = "macos")]
         if quit {
             return Ok(false);
         }
+        #[cfg(target_os = "macos")]
         if let Some(action) = pending_action {
             self.run_menu_action(action);
             refresh_service = false;
         }
+        #[cfg(target_os = "macos")]
         if refresh_service {
             if let Some(menu) = &mut self.menu {
                 menu.set_service_status(service::status());
@@ -564,12 +576,14 @@ impl App {
         if show {
             window.show()?;
         }
+        #[cfg(target_os = "macos")]
         if let Some(menu) = &mut self.menu {
             menu.sync(&mut self.platform)?;
         }
         Ok(true)
     }
 
+    #[cfg(target_os = "macos")]
     fn run_menu_action(&mut self, action: MenuAction) {
         let Some(menu) = &mut self.menu else {
             return;
@@ -641,7 +655,7 @@ impl App {
         }
     }
 
-    #[cfg(feature = "counting")]
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) fn performance_session(&mut self) {
         self.app.shell_mut().navigate(Route::Session {
             machine: "fixture".into(),
@@ -689,7 +703,7 @@ impl App {
                 .live_view
                 .prepare(&self.store, runtime, &self.app.shell().route);
         }
-        #[cfg(feature = "counting")]
+        #[cfg(all(target_os = "macos", feature = "counting"))]
         if let Some(stream) = &mut self.stream {
             self.redraw |= stream.drain(&mut self.ui)?;
         }
@@ -712,7 +726,7 @@ impl App {
             return Ok(None);
         }
 
-        #[cfg(feature = "counting")]
+        #[cfg(all(target_os = "macos", feature = "counting"))]
         let build_started = thread_cpu_time_ns()?;
         let mut redraw = false;
         let mut action = None;
@@ -764,14 +778,14 @@ impl App {
                 {
                     build_passes += 1;
                 }
-                #[cfg(feature = "counting")]
+                #[cfg(all(target_os = "macos", feature = "counting"))]
                 if self.loading_fixture {
                     redraw = self.app.frame_with_session(ui, &self.store, &mut |ui, _| {
                         self.live_view.draw_loading(ui, true);
                     });
                     return;
                 }
-                #[cfg(feature = "counting")]
+                #[cfg(all(target_os = "macos", feature = "counting"))]
                 if let Some(stream) = &mut self.stream {
                     redraw = self.app.frame_with_session(ui, &self.store, &mut |ui, _| {
                         stream.draw(ui, self.graphics.images());
@@ -792,7 +806,7 @@ impl App {
                         });
                         return;
                     }
-                    #[cfg(feature = "counting")]
+                    #[cfg(all(target_os = "macos", feature = "counting"))]
                     {
                         redraw = self.app.frame_with_session(ui, &self.store, &mut |ui, _| {
                             self.crew_view.draw_crew(
@@ -823,7 +837,7 @@ impl App {
                 };
             })
             .map_err(|error| error.to_string())?;
-        #[cfg(feature = "counting")]
+        #[cfg(all(target_os = "macos", feature = "counting"))]
         let build_ns = thread_cpu_time_ns()? - build_started;
         let presented = if force {
             self.graphics.draw_forced(window, &self.ui, None)
@@ -901,7 +915,7 @@ impl App {
             self.redraw |= runtime.show_failure(self.app.shell_mut());
             runtime.request_images(&self.graphics, &self.ui);
         }
-        #[cfg(feature = "counting")]
+        #[cfg(all(target_os = "macos", feature = "counting"))]
         if let Some(stream) = &mut self.stream {
             self.redraw |= stream.finish(&self.ui);
         }
@@ -911,9 +925,9 @@ impl App {
         self.sync_session();
         Ok(Some(Frame {
             presented,
-            #[cfg(feature = "counting")]
+            #[cfg(all(target_os = "macos", feature = "counting"))]
             acquire_ns: self.graphics.acquire_wall().as_nanos() as u64,
-            #[cfg(feature = "counting")]
+            #[cfg(all(target_os = "macos", feature = "counting"))]
             build_ns,
             #[cfg(feature = "counting")]
             build_passes,
@@ -946,7 +960,10 @@ impl App {
                 window,
                 &mut self.ui,
                 setup.gateway,
+                #[cfg(target_os = "macos")]
                 crate::apple::keychain::STORAGE,
+                #[cfg(target_os = "linux")]
+                app_core::auth::linux::STORAGE,
                 setup.data,
             )
             .map_err(|error| error.to_string())?;
@@ -962,9 +979,12 @@ impl App {
             self.runtime = Some(runtime);
             self.sync_session();
         }
-        let mut menu = MenuBar::new(sparkle::start(), service::status());
-        menu.sync(&mut self.platform)?;
-        self.menu = Some(menu);
+        #[cfg(target_os = "macos")]
+        {
+            let mut menu = MenuBar::new(sparkle::start(), service::status());
+            menu.sync(&mut self.platform)?;
+            self.menu = Some(menu);
+        }
         Ok(())
     }
 }
@@ -999,7 +1019,7 @@ fn notification_deep_link_selects_a_valid_session() {
     assert_eq!(deep_link("https://example.com/sessions/desk/one"), None);
 }
 
-#[cfg(feature = "counting")]
+#[cfg(all(target_os = "macos", feature = "counting"))]
 fn thread_cpu_time_ns() -> Result<u64, String> {
     mem_sys::profile::thread_cpu_time_ns().map_err(|error| error.to_string())
 }
@@ -1010,9 +1030,11 @@ pub(super) fn run(
     setup: Option<crate::startup::Setup>,
     fixtures: bool,
 ) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
     let warmup = MetalWarmup::start();
     let mut window = Window::open("Agentpack", 1200, 800)?;
     let mut app = App::open(&mut window, store)?;
+    #[cfg(target_os = "macos")]
     drop(warmup);
     #[cfg(feature = "fixtures")]
     if fixtures {

@@ -1,3 +1,8 @@
+#[cfg(target_os = "macos")]
+use crate::apple::usage_calendar;
+#[cfg(target_os = "linux")]
+#[path = "usage_calendar_linux.rs"]
+mod usage_calendar;
 use app_core::client::{Client, Error, ErrorKind};
 use app_core::conversation::{Kind as RowKind, Row};
 use app_core::readers::{
@@ -303,7 +308,7 @@ fn usage(client: &mut Client) -> Result<system::UsageReport, Error> {
         .duration_since(UNIX_EPOCH)
         .map_err(|_| ErrorKind::InvalidResponse)?
         .as_secs() as i64;
-    let windows = [0, 1, 2].map(|range| crate::apple::usage_calendar::boundaries(range, now, None));
+    let windows = [0, 1, 2].map(|range| usage_calendar::boundaries(range, now, None));
     let [Some(day), Some(week), Some(month)] = windows else {
         return Err(ErrorKind::InvalidResponse.into());
     };
@@ -334,7 +339,7 @@ fn usage(client: &mut Client) -> Result<system::UsageReport, Error> {
         .map(|day| format!("Day {day}"))
         .collect::<Vec<_>>();
     let month_labels = month_labels.iter().map(String::as_str).collect::<Vec<_>>();
-    let period = |bound: crate::apple::usage_calendar::Boundaries, labels| {
+    let period = |bound: usage_calendar::Boundaries, labels| {
         system::Period::prepare(
             system::Window {
                 starts: &bound.starts[..bound.count],

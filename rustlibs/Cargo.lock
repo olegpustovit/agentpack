@@ -370,6 +370,7 @@ dependencies = [
  "app_ui",
  "cc",
  "input",
+ "jiff 1.1.1",
  "mem_sys",
  "pxui",
  "pxui_host",

@@ -18,3 +18,5 @@
 .apple
 
 /rustlibs/target/
+
+/rustlibs/target-linux/

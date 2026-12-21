@@ -1,6 +1,11 @@
+#[cfg(target_os = "macos")]
 pub(crate) mod keychain;
+#[cfg(target_os = "macos")]
 pub(crate) mod menu;
 pub(crate) mod notify;
+#[cfg(target_os = "macos")]
 pub(crate) mod service;
+#[cfg(target_os = "macos")]
 pub(crate) mod usage_calendar;
+#[cfg(target_os = "macos")]
 pub(crate) mod sparkle;

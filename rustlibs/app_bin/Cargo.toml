@@ -23,5 +23,8 @@ mem_sys = { path = "../../pxui/crates/open/mem_sys", optional = true }
 pxui = { path = "../../pxui/crates/public/pxui" }
 pxui_host = { path = "../../pxui/crates/host/pxui_host" }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+jiff = { version = "1", default-features = false, features = ["std", "tzdb-zoneinfo"] }
+
 [build-dependencies]
 cc = "1.2.60"

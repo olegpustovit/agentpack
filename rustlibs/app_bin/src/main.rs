@@ -1,42 +1,42 @@
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod apple;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod chat_text;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod desktop;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod image_worker;
 #[cfg(target_os = "ios")]
 #[path = "apple/keychain.rs"]
 pub mod keychain;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod launch;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod live_view;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod network;
 #[cfg(all(target_os = "macos", feature = "counting"))]
 mod perf;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod runtime;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod session_visibility;
 mod session_actions;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod startup;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod terminal_live;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod system_data;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn run() -> Result<(), String> {
     let mut smoke = false;
     #[cfg(feature = "fixtures")]
     let mut fixtures = false;
     #[cfg(not(feature = "fixtures"))]
     let fixtures = false;
-    #[cfg(feature = "counting")]
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     let mut performance = None;
     for arg in std::env::args_os().skip(1) {
         match arg.to_str() {
@@ -48,7 +48,7 @@ fn run() -> Result<(), String> {
                 return Err("Fixtures require a development build: run make app-build APP_FEATURES=fixtures".into());
             }
             Some(flag) if flag.starts_with("--performance-") => {
-                #[cfg(feature = "counting")]
+                #[cfg(all(target_os = "macos", feature = "counting"))]
                 {
                     performance = Some(match flag {
                         "--performance-check" => perf::Scenario::Check,
@@ -104,7 +104,7 @@ fn run() -> Result<(), String> {
                         _ => return Err(format!("Unknown performance option: {flag}")),
                     });
                 }
-                #[cfg(not(feature = "counting"))]
+                #[cfg(not(all(target_os = "macos", feature = "counting")))]
                 return Err(
                     "Performance checks require a counting build: run make app-perf".into(),
                 );
@@ -120,7 +120,7 @@ fn run() -> Result<(), String> {
     };
     #[cfg(not(feature = "fixtures"))]
     let (store, setup) = startup::restore();
-    #[cfg(feature = "counting")]
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     if let Some(scenario) = performance {
         return perf::run(scenario, store);
     }
@@ -128,10 +128,10 @@ fn run() -> Result<(), String> {
 }
 
 fn main() -> std::process::ExitCode {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let result = run();
-    #[cfg(not(target_os = "macos"))]
-    let result: Result<(), &str> = Err("the native host is currently available on macOS");
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let result: Result<(), &str> = Err("the native host is available on macOS and Linux");
 
     match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
