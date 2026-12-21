@@ -1,8 +1,8 @@
 use std::{cell::Cell, collections::VecDeque};
 
 use pxui::{
-    AreaCallbacks, Button, KeyCode, Label, Mods, TextArea, Ui,
     ui::{Look, Node, Size},
+    AreaCallbacks, Button, KeyCode, Label, Mods, TextArea, Ui,
 };
 
 const FIELD: TextArea = TextArea::DEFAULT.wrap(true).name("Message");
@@ -36,13 +36,13 @@ pub(super) struct Prompt {
     pub files: Vec<String>,
 }
 
-pub(super) struct Composer {
+pub struct Composer {
     draft: String,
     edited: String,
     caret: Cell<usize>,
     files: Vec<String>,
-    pub queue: VecDeque<Prompt>,
-    pub sent: Vec<Prompt>,
+    pub(super) queue: VecDeque<Prompt>,
+    pub(super) sent: Vec<Prompt>,
     failed: Option<(Prompt, SendMode)>,
     next_id: u64,
     hints: Vec<Box<str>>,
@@ -67,6 +67,24 @@ impl Default for Composer {
 }
 
 impl Composer {
+    pub fn input(&self) -> (&str, &[String]) {
+        (self.draft.trim(), &self.files)
+    }
+
+    pub fn sent_live(&mut self) {
+        self.draft.clear();
+        self.files.clear();
+        self.hints.clear();
+    }
+
+    pub fn edit(&mut self, edit: Edit) {
+        debug_assert!(!matches!(
+            edit,
+            Edit::Submit(_) | Edit::Retry | Edit::RemoveMessage(_)
+        ));
+        self.apply(edit, false, false, false, true, &[], &[]);
+    }
+
     pub(super) fn draft_bytes(&self) -> usize {
         self.draft.len()
     }
@@ -75,7 +93,7 @@ impl Composer {
         self.failed.is_some()
     }
 
-    pub(super) fn draw(&mut self, ui: &mut Ui) -> Option<Edit> {
+    pub fn draw(&mut self, ui: &mut Ui) -> Option<Edit> {
         let mut action = None;
         let mut send = None;
         let command = if cfg!(target_os = "macos") {
@@ -262,7 +280,7 @@ impl Composer {
         }
     }
 
-    pub(super) fn attach(&mut self, paths: &[String]) {
+    pub fn attach(&mut self, paths: &[String]) {
         self.files.extend_from_slice(paths);
     }
 
@@ -308,7 +326,7 @@ impl Composer {
     }
 }
 
-pub(super) fn file_name(path: &str) -> &str {
+pub fn file_name(path: &str) -> &str {
     std::path::Path::new(path)
         .file_name()
         .and_then(|name| name.to_str())

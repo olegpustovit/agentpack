@@ -7,8 +7,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use ureq::http::Method;
-use zune_jpeg::JpegDecoder;
 use zune_jpeg::zune_core::{colorspace::ColorSpace, options::DecoderOptions};
+use zune_jpeg::JpegDecoder;
 
 const MAX_FILE: u64 = 20 * 1024 * 1024;
 const MAX_RGBA: usize = 64 * 1024 * 1024;
@@ -192,6 +192,8 @@ pub enum UploadError {
 pub struct Uploaded {
     pub sha: Box<str>,
     pub mime: Box<str>,
+    #[serde(skip)]
+    pub dimensions: Option<(u32, u32)>,
 }
 
 impl Client {
@@ -237,11 +239,30 @@ impl Client {
                 },
             )
             .map_err(UploadError::Gateway)?;
-        let upload: Uploaded = crate::readers::decode(body).map_err(UploadError::Gateway)?;
+        let mut upload: Uploaded = crate::readers::decode(body).map_err(UploadError::Gateway)?;
         if !valid_sha(&upload.sha) {
             return Err(UploadError::Gateway(ErrorKind::InvalidResponse.into()));
         }
+        upload.dimensions = dimensions(&bytes, &upload.mime);
         Ok(upload)
+    }
+}
+
+fn dimensions(bytes: &[u8], mime: &str) -> Option<(u32, u32)> {
+    match mime {
+        "image/png" => {
+            let mut decoder = png::Decoder::new(Cursor::new(bytes));
+            let info = decoder.read_header_info().ok()?;
+            Some(info.size())
+        }
+        "image/jpeg" => {
+            let mut decoder = JpegDecoder::new(Cursor::new(bytes));
+            decoder.decode_headers().ok()?;
+            decoder
+                .dimensions()
+                .map(|(width, height)| (width as u32, height as u32))
+        }
+        _ => None,
     }
 }
 
@@ -252,6 +273,7 @@ mod tests {
     #[test]
     fn images_large_jpeg_respects_requested_pixels() {
         let bytes = include_bytes!("../tests/fixtures/4000x3000.jpg");
+        assert_eq!(dimensions(bytes, "image/jpeg"), Some((4000, 3000)));
         let preview = decode_bounded(bytes, 126 * 126, 126).unwrap();
         assert!(preview.width.max(preview.height) <= 126);
         let mut decoder = JpegDecoder::new(Cursor::new(bytes));

@@ -1,3 +1,4 @@
+use crate::chat_controls::{self, Controls, QueuedPrompt};
 use crate::client::{Client, Error, ErrorKind, Timeout};
 use crate::events::Sse;
 use ap_thread::Thread;
@@ -37,7 +38,13 @@ pub struct Row {
     #[serde(default)]
     pub queue_id: Option<crate::intents::Id>,
     #[serde(default)]
+    pub queue_key: Option<Box<str>>,
+    #[serde(default)]
     pub image: Option<Attachment>,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+    #[serde(default)]
+    pub target: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,7 +55,7 @@ pub struct Attachment {
 }
 
 impl Row {
-    fn prepare(&mut self, streaming: bool) {
+    pub fn prepare_markdown(&mut self, streaming: bool) {
         if matches!(self.kind, Kind::Agent | Kind::Rich)
             && self
                 .text
@@ -68,6 +75,7 @@ pub enum Patch {
         markdown: Option<crate::markdown::Markdown>,
     },
     Update(Row),
+    Controls(Controls, Option<Row>),
 }
 
 pub struct RowsChanged {
@@ -95,6 +103,7 @@ impl RowsChanged {
                     ..Row::default()
                 })
             }
+            Patch::Controls(_, row) => row.map(|row| std::mem::replace(&mut rows[self.first], row)),
             Patch::Update(row) => Some(std::mem::replace(&mut rows[self.first], row)),
         }
     }
@@ -106,6 +115,8 @@ pub struct Conversation {
     through: u64,
     rows: Vec<Row>,
     tools: HashMap<String, usize>,
+    queue: Vec<QueuedPrompt>,
+    requests_open: bool,
     after_prompt: bool,
     current: Option<usize>,
     current_capacity: usize,
@@ -131,10 +142,92 @@ impl Conversation {
         self.reducer.apply(&event);
         let kind = field(&event, "kind");
         let payload = &event["payload"];
+        let controls = match kind {
+            "queued_prompt" => {
+                let id = field(payload, "queueId");
+                if !valid_id(id) {
+                    return Ok(None);
+                }
+                let file = |value: &Value| {
+                    value["name"]
+                        .as_str()
+                        .filter(|name| !name.is_empty())
+                        .map(Box::from)
+                };
+                let mut files: Vec<Box<str>> = payload["images"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(file)
+                    .collect();
+                if files.is_empty() {
+                    files.extend(
+                        file(&payload["resource_link"]).or_else(|| file(&payload["image"])),
+                    );
+                }
+                let item = QueuedPrompt {
+                    id: id.into(),
+                    text: text_of(payload).into(),
+                    files,
+                    steering: payload["steer"] == true || payload["delivered"] == true,
+                };
+                if let Some(old) = self.queue.iter_mut().find(|old| &*old.id == id) {
+                    *old = item;
+                } else {
+                    self.queue.push(item);
+                }
+                true
+            }
+            "dequeued_prompt" => {
+                self.queue
+                    .retain(|entry| &*entry.id != field(payload, "queueId"));
+                true
+            }
+            "permission_request" | "permission_result" | "elicitation" | "elicitation_result" => {
+                true
+            }
+            "turn_end" | "agent_exit"
+                if self.requests_open && self.reducer.state.items.is_empty() =>
+            {
+                true
+            }
+            _ => false,
+        };
+        if controls {
+            self.requests_open = !self.reducer.state.items.is_empty();
+            let finalized = if matches!(kind, "turn_end" | "agent_exit") {
+                self.finalized_row()
+            } else {
+                None
+            };
+            let (first, row) =
+                finalized.map_or((self.rows.len(), None), |(first, row)| (first, Some(row)));
+            return Ok(Some(RowsChanged {
+                first,
+                count: usize::from(row.is_some()),
+                patch: Patch::Controls(
+                    Controls {
+                        requests: self
+                            .reducer
+                            .state
+                            .items
+                            .iter()
+                            .filter_map(chat_controls::request)
+                            .collect(),
+                        queue: self.queue.clone(),
+                    },
+                    row,
+                ),
+            }));
+        }
         let echo = self.after_prompt && kind == "user_message_chunk";
         self.after_prompt = kind == "prompt" || echo;
         if echo {
             return Ok(None);
+        }
+        if kind == "prompt" {
+            self.queue
+                .retain(|entry| &*entry.id != field(payload, "queueId"));
         }
         let text = text_of(payload);
         let subagent = field(payload, "_subagent");
@@ -150,15 +243,10 @@ impl Conversation {
             "subagent_update" => Kind::Subagent,
             "rich_block" => Kind::Rich,
             "turn_end" | "agent_exit" => {
-                return Ok(self.current.take().and_then(|first| {
-                    let row = &mut self.rows[first];
-                    row.markdown.as_ref()?;
-                    row.prepare(false);
-                    Some(RowsChanged {
-                        first,
-                        count: 1,
-                        patch: Patch::Update(row.clone()),
-                    })
+                return Ok(self.finalized_row().map(|(first, row)| RowsChanged {
+                    first,
+                    count: 1,
+                    patch: Patch::Update(row),
                 }));
             }
             _ => return Ok(None),
@@ -174,7 +262,7 @@ impl Conversation {
             }) {
                 let row = &mut self.rows[first];
                 row.text.push_str(text);
-                row.prepare(true);
+                row.prepare_markdown(true);
                 if row.text.len() > self.current_capacity {
                     let mut replacement = row.clone();
                     replacement.text.reserve(row.text.len());
@@ -223,13 +311,17 @@ impl Conversation {
             ts: event["ts"].as_i64().unwrap_or_default(),
             kind,
             subagent: subagent.into(),
+            queue_key: (kind == Kind::User)
+                .then(|| field(payload, "queueId"))
+                .filter(|id| valid_id(id))
+                .map(Box::from),
             queue_id: payload["queueId"]
                 .as_str()
                 .and_then(crate::intents::parse_id),
             ..Row::default()
         };
         update_row(&mut row, payload, text);
-        row.prepare(chunk);
+        row.prepare_markdown(chunk);
         if kind == Kind::Tool && !tool.is_empty() {
             self.tools.insert(tool.into(), first);
         }
@@ -244,6 +336,14 @@ impl Conversation {
             count: 1,
             patch: Patch::Insert(row),
         }))
+    }
+
+    fn finalized_row(&mut self) -> Option<(usize, Row)> {
+        let first = self.current.take()?;
+        let row = &mut self.rows[first];
+        row.markdown.as_ref()?;
+        row.prepare_markdown(false);
+        Some((first, row.clone()))
     }
 
     /// Run on the events worker. The caller cancels an active follow by shutting down its stream agent.
@@ -268,7 +368,7 @@ impl Conversation {
         client: &mut Client,
         node: &str,
         chat: &str,
-        publish: &mut dyn FnMut(RowsChanged, &Row),
+        publish: &mut dyn FnMut(RowsChanged, Option<&Row>),
         checkpoint: &mut dyn FnMut(&Self),
     ) -> Result<(), Error> {
         if !valid_id(chat) || (!node.is_empty() && !valid_id(node)) {
@@ -300,7 +400,7 @@ impl Conversation {
                 }
                 kind if kind == "conversation" || (legacy && kind.is_empty()) => {
                     if let Some(change) = self.ingest(data.as_bytes())? {
-                        let row = &self.rows[change.first];
+                        let row = self.rows.get(change.first);
                         publish(change, row);
                     }
                 }
@@ -320,7 +420,7 @@ impl Conversation {
         client: &mut Client,
         path: &str,
         node: &str,
-        publish: &mut dyn FnMut(RowsChanged, &Row),
+        publish: &mut dyn FnMut(RowsChanged, Option<&Row>),
     ) -> Result<(), Error> {
         let body = client.read(path, Some(node), Timeout::Long)?;
         for line in body
@@ -332,7 +432,7 @@ impl Conversation {
                 kind,
                 trace: body.trace.clone(),
             })? {
-                let row = &self.rows[change.first];
+                let row = self.rows.get(change.first);
                 publish(change, row);
             }
         }
@@ -356,7 +456,7 @@ pub struct RowDelivery<T> {
     pub prepared: T,
 }
 
-type Pending = Result<(RowsChanged, Row), Error>;
+type Pending = Result<(RowsChanged, Option<Row>), Error>;
 
 pub struct RowReceiver<T> {
     receive: mpsc::Receiver<Result<RowDelivery<T>, Error>>,
@@ -371,7 +471,7 @@ pub const ROW_BATCH: usize = 16;
 
 pub fn row_channel<T: Send + 'static>(
     wake: Wake,
-    mut prepare: impl FnMut(&Row) -> T + Send + 'static,
+    mut prepare: impl FnMut(Option<&Row>) -> T + Send + 'static,
 ) -> io::Result<(Conversation, RowSender, RowReceiver<T>)> {
     let (send, incoming) = mpsc::sync_channel::<Pending>(ROW_BATCH);
     let (ready, receive) = mpsc::sync_channel(ROW_BATCH);
@@ -384,7 +484,10 @@ pub fn row_channel<T: Send + 'static>(
                 let delivery = message.map(|(change, mut row)| {
                     let first = change.first;
                     let mut changes = [Some(change), None, None];
-                    if matches!(row.kind, Kind::Agent | Kind::Thought) {
+                    if row
+                        .as_ref()
+                        .is_some_and(|row| matches!(row.kind, Kind::Agent | Kind::Thought))
+                    {
                         // Bound the delay even if the gateway stops sending mid-paragraph.
                         let deadline = Instant::now() + STREAM_WAIT;
                         for slot in &mut changes[1..] {
@@ -405,7 +508,7 @@ pub fn row_channel<T: Send + 'static>(
                     }
                     RowDelivery {
                         changes,
-                        prepared: prepare(&row),
+                        prepared: prepare(row.as_ref()),
                     }
                 });
                 if ready.send(delivery).is_err() {
@@ -425,8 +528,8 @@ pub fn row_channel<T: Send + 'static>(
 }
 
 impl RowSender {
-    pub fn publish(&self, change: RowsChanged, row: &Row) -> bool {
-        self.send.send(Ok((change, row.clone()))).is_ok()
+    pub fn publish(&self, change: RowsChanged, row: Option<&Row>) -> bool {
+        self.send.send(Ok((change, row.cloned()))).is_ok()
     }
 }
 
@@ -447,7 +550,7 @@ impl<T: Send + 'static> ConversationWorker<T> {
         chat: &str,
         wake: Wake,
         checkpoint: impl FnMut(&Conversation) + Send + 'static,
-        prepare: impl FnMut(&Row) -> T + Send + 'static,
+        prepare: impl FnMut(Option<&Row>) -> T + Send + 'static,
     ) -> io::Result<Self> {
         let mut client = client.for_stream();
         let agent = client.agent.clone();
@@ -524,21 +627,33 @@ fn text_of(payload: &Value) -> &str {
     .unwrap_or_default()
 }
 
+fn attachment(value: &Value) -> Option<Attachment> {
+    let sha = field(value, "blob").strip_prefix("sha256:")?;
+    if sha.len() != 64 || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let name = field(value, "name");
+    Some(Attachment {
+        sha: sha.into(),
+        name: if name.is_empty() { "Attachment" } else { name }.into(),
+        size: value["size"].as_u64(),
+    })
+}
+
 fn update_row(row: &mut Row, payload: &Value, text: &str) {
-    let image = &payload["image"];
-    if let Some(sha) = field(image, "blob").strip_prefix("sha256:") {
-        if sha.len() == 64 && sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            let name = field(image, "name");
-            row.image = Some(Attachment {
-                sha: sha.into(),
-                name: if name.is_empty() {
-                    "Image".into()
-                } else {
-                    name.into()
-                },
-                size: image["size"].as_u64(),
-            });
-        }
+    if let Some(images) = payload["images"]
+        .as_array()
+        .filter(|images| !images.is_empty())
+    {
+        row.image = None;
+        row.attachments = images.iter().filter_map(attachment).collect();
+    } else if let Some(file) =
+        attachment(&payload["resource_link"]).or_else(|| attachment(&payload["image"]))
+    {
+        row.image = Some(file);
+    }
+    if row.kind == Kind::Subagent {
+        row.target = field(payload, "sessionId").into();
     }
     for (field_name, target) in [("title", &mut row.title), ("status", &mut row.status)] {
         if let Some(text) = payload[field_name].as_str() {
@@ -572,17 +687,29 @@ mod tests {
             Arc::new(move || {
                 let _ = woke.send(());
             }),
-            |row| row.text.clone(),
+            |row| row.map(|row| row.text.clone()),
         )
         .unwrap();
         let mut visible = Vec::new();
+        let controls = decoder.ingest(br#"{"seq":1,"kind":"queued_prompt","payload":{"queueId":"queue-1","text":"fixture"}}"#).unwrap().unwrap();
+        assert!(send.publish(controls, decoder.rows().first()));
+        wake.recv_timeout(Duration::from_secs(1)).unwrap();
+        let delivery = rows.try_recv().unwrap().unwrap();
+        assert!(delivery.prepared.is_none());
+        assert!(matches!(
+            &delivery.changes[0],
+            Some(RowsChanged {
+                patch: Patch::Controls(_, None),
+                ..
+            })
+        ));
         for (i, text) in ["one", " two", " three"].into_iter().enumerate() {
-            let event = serde_json::json!({"seq": i + 1, "kind": "agent_message_chunk", "payload": {"text": text}});
+            let event = serde_json::json!({"seq": i + 2, "kind": "agent_message_chunk", "payload": {"text": text}});
             let change = decoder
                 .ingest(event.to_string().as_bytes())
                 .unwrap()
                 .unwrap();
-            let row = &decoder.rows()[change.first];
+            let row = decoder.rows().get(change.first);
             assert!(send.publish(change, row));
             wake.recv_timeout(Duration::from_secs(1)).unwrap();
             let delivery = rows.try_recv().unwrap().unwrap();
@@ -591,9 +718,67 @@ mod tests {
                     rows.recycle(recycled);
                 }
             }
-            assert_eq!(visible[0].text, delivery.prepared);
+            assert_eq!(delivery.prepared.as_deref(), Some(visible[0].text.as_str()));
         }
         assert_eq!(visible[0].text, "one two three");
+    }
+
+    #[test]
+    fn conversation_controls_fold_queue_and_resolve_permission() {
+        let mut conversation = Conversation::default();
+        let mut controls = |event: &[u8]| {
+            let change = conversation.ingest(event).unwrap().unwrap();
+            assert_eq!(change.count, 0);
+            let Patch::Controls(controls, _) = change.patch else {
+                panic!("expected a controls patch")
+            };
+            controls
+        };
+        let queued = controls(br#"{"seq":1,"kind":"queued_prompt","payload":{"queueId":"queue-1","text":{"text":"Review"},"images":[{"name":"report.pdf"}]}}"#);
+        assert_eq!(
+            (&*queued.queue[0].id, queued.queue[0].files[0].as_ref()),
+            ("queue-1", "report.pdf")
+        );
+        let permission = controls(br#"{"seq":2,"kind":"permission_request","payload":{"requestId":"req","tool":"Read","options":[{"id":"allow","label":"Allow"}]}}"#);
+        assert_eq!(
+            (
+                &*permission.requests[0].id,
+                &*permission.requests[0].options[0].id
+            ),
+            ("req", "allow")
+        );
+        let removed =
+            controls(br#"{"seq":3,"kind":"dequeued_prompt","payload":{"queueId":"queue-1"}}"#);
+        assert!(removed.queue.is_empty());
+        assert_eq!(removed.requests.len(), 1);
+        let resolved = controls(br#"{"seq":4,"kind":"permission_result","payload":{"requestId":"req","optionId":"allow"}}"#);
+        assert!(resolved.requests.is_empty());
+    }
+
+    #[test]
+    fn conversation_keeps_all_named_blobs_from_a_prompt() {
+        let mut conversation = Conversation::default();
+        let sha = "a".repeat(64);
+        let event = serde_json::json!({"seq":1, "kind":"prompt", "payload": {"images": [
+            {"blob": format!("sha256:{sha}"), "name":"screen.png"},
+            {"blob": format!("sha256:{sha}"), "name":"report.pdf", "size":12},
+            {"blob": "sha256:invalid", "name":"invalid.pdf"},
+        ]}});
+        let mut rows = Vec::new();
+        conversation
+            .ingest(event.to_string().as_bytes())
+            .unwrap()
+            .unwrap()
+            .apply(&mut rows);
+        assert_eq!(
+            rows[0]
+                .attachments
+                .iter()
+                .map(|file| file.name.as_ref())
+                .collect::<Vec<_>>(),
+            ["screen.png", "report.pdf"]
+        );
+        assert_eq!(rows[0].attachments[1].size, Some(12));
     }
 
     #[test]

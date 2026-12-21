@@ -1,0 +1,324 @@
+use crate::client::{Client, Error, ErrorKind};
+use crate::images::UploadError;
+use crate::intents::Kind;
+use crate::store::{Request, RequestField, RequestFieldKind, RequestKind, RequestOption};
+use serde_json::{json, Value};
+use std::path::Path;
+
+#[derive(Default)]
+pub struct Controls {
+    pub requests: Vec<Request>,
+    pub queue: Vec<QueuedPrompt>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueuedPrompt {
+    pub id: Box<str>,
+    pub text: Box<str>,
+    pub files: Vec<Box<str>>,
+    pub steering: bool,
+}
+
+pub(crate) fn request(item: &Value) -> Option<Request> {
+    let data = &item["data"];
+    let permission = item["kind"] == "permission";
+    let id = data[if permission {
+        "requestId"
+    } else {
+        "elicitationId"
+    }]
+    .as_str()?;
+    let options = if permission {
+        data["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|option| {
+                let id = option["id"].as_str().or(option["optionId"].as_str())?;
+                let mut label = option["label"]
+                    .as_str()
+                    .or(option["name"].as_str())
+                    .unwrap_or(id);
+                let kind = option["kind"].as_str().unwrap_or(id);
+                let remembered = matches!(
+                    kind,
+                    "allow_always" | "allow-always" | "reject_always" | "reject-always"
+                );
+                let primary = matches!(kind, "allow_once" | "allow-once")
+                    || matches!(label, "Yes" | "Allow once" | "Allow");
+                if label == "Yes" {
+                    label = if remembered {
+                        "Always allow"
+                    } else {
+                        "Allow once"
+                    };
+                }
+                if label == "No" {
+                    label = "Reject";
+                }
+                Some(RequestOption {
+                    id: id.into(),
+                    label: label.into(),
+                    primary,
+                    remembered,
+                })
+            })
+            .collect()
+    } else {
+        data["choices"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter_map(|(i, label)| {
+                let label = label.as_str()?;
+                Some(RequestOption {
+                    id: data["optionIds"][i].as_str().unwrap_or(label).into(),
+                    label: label.into(),
+                    primary: false,
+                    remembered: false,
+                })
+            })
+            .collect()
+    };
+    let schema = &data["requestedSchema"];
+    let mut fields: Vec<RequestField> = schema["properties"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(id, field)| {
+            let required = schema["required"]
+                .as_array()
+                .is_some_and(|fields| fields.iter().any(|field| field.as_str() == Some(id)));
+            let kind = if let Some(options) = field["enum"].as_array() {
+                RequestFieldKind::Choices(
+                    options
+                        .iter()
+                        .filter_map(|value| {
+                            let label = value.as_str()?;
+                            Some(RequestOption {
+                                id: label.into(),
+                                label: label.into(),
+                                primary: false,
+                                remembered: false,
+                            })
+                        })
+                        .collect(),
+                )
+            } else {
+                match field["type"].as_str() {
+                    Some("boolean") => RequestFieldKind::Boolean,
+                    Some("number" | "integer") => RequestFieldKind::Number,
+                    _ => RequestFieldKind::Text,
+                }
+            };
+            RequestField {
+                id: id.as_str().into(),
+                label: field["title"].as_str().unwrap_or(id).into(),
+                kind,
+                required,
+            }
+        })
+        .collect();
+    if fields.is_empty() {
+        fields.extend(
+            data["fields"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|field| {
+                    let id = field["key"].as_str()?;
+                    let choices = field["options"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|choice| {
+                            let value = choice["value"].as_str()?;
+                            Some(RequestOption {
+                                id: value.into(),
+                                label: choice["label"].as_str().unwrap_or(value).into(),
+                                primary: false,
+                                remembered: false,
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    let kind = if choices.is_empty() {
+                        RequestFieldKind::Text
+                    } else {
+                        RequestFieldKind::Choices(choices)
+                    };
+                    Some(RequestField {
+                        id: id.into(),
+                        label: field["title"].as_str().unwrap_or(id).into(),
+                        kind,
+                        required: false,
+                    })
+                }),
+        );
+    }
+    Some(Request {
+        id: id.into(),
+        kind: if permission {
+            RequestKind::Permission
+        } else {
+            RequestKind::Elicitation
+        },
+        title: data[if permission { "tool" } else { "prompt" }]
+            .as_str()
+            .unwrap_or(if permission {
+                "Permission"
+            } else {
+                "Input needed"
+            })
+            .into(),
+        detail: permission
+            .then(|| data["summary"].as_str())
+            .flatten()
+            .map(Box::from),
+        options,
+        fields,
+    })
+}
+
+#[derive(Clone)]
+pub enum Input {
+    Text(String),
+    Number(f64),
+    Boolean(bool),
+}
+
+#[derive(Clone)]
+pub enum Operation {
+    Prompt {
+        text: Box<str>,
+        files: Vec<String>,
+        steer: bool,
+        image_supported: Option<bool>,
+    },
+    Queue {
+        id: Box<str>,
+        send_now: bool,
+    },
+    Permission {
+        request_id: Box<str>,
+        option_id: Box<str>,
+    },
+    Elicitation {
+        request_id: Box<str>,
+        value: Box<str>,
+    },
+    Form {
+        request_id: Box<str>,
+        values: Vec<(Box<str>, Input)>,
+    },
+}
+
+impl Operation {
+    pub fn request_id(&self) -> Option<&str> {
+        match self {
+            Self::Permission { request_id, .. }
+            | Self::Elicitation { request_id, .. }
+            | Self::Form { request_id, .. } => Some(request_id),
+            _ => None,
+        }
+    }
+
+    pub fn prepare(
+        &self,
+        client: &mut Client,
+        node: &str,
+        session: &str,
+    ) -> Result<(Kind, String), Error> {
+        let session = Box::<str>::from(session);
+        let (kind, body) = match self {
+            Self::Prompt {
+                text,
+                files,
+                steer,
+                image_supported,
+            } => {
+                if files.len() > 32 {
+                    return Err(ErrorKind::InvalidResponse.into());
+                }
+                let mut uploaded = Vec::with_capacity(files.len());
+                for file in files {
+                    uploaded.push(
+                        client
+                            .upload_image(node, &session, Path::new(file))
+                            .map_err(|error| match error {
+                                UploadError::Gateway(error) => error,
+                                UploadError::File(_) | UploadError::TooLarge(_) => {
+                                    ErrorKind::InvalidResponse.into()
+                                }
+                            })?,
+                    );
+                }
+                let attachments: Vec<_> = files
+                    .iter()
+                    .zip(&uploaded)
+                    .map(|(file, uploaded)| crate::prompt::Attachment {
+                        sha: &uploaded.sha,
+                        mime: &uploaded.mime,
+                        name: Path::new(file).file_name().and_then(|name| name.to_str()),
+                        width: uploaded.dimensions.map_or(0, |d| u64::from(d.0)),
+                        height: uploaded.dimensions.map_or(0, |d| u64::from(d.1)),
+                    })
+                    .collect();
+                let (route, mut body) =
+                    crate::prompt::request(text, &attachments, *image_supported, None);
+                if *steer {
+                    body["steer"] = json!(true);
+                }
+                let kind = if route == "prompt/images" {
+                    Kind::PromptImages { session }
+                } else {
+                    Kind::Prompt { session }
+                };
+                (kind, body)
+            }
+            Self::Queue { id, send_now } => (
+                if *send_now {
+                    Kind::QueueSteer {
+                        session,
+                        queue: id.clone(),
+                    }
+                } else {
+                    Kind::QueueRemove {
+                        session,
+                        queue: id.clone(),
+                    }
+                },
+                json!({}),
+            ),
+            Self::Permission {
+                request_id,
+                option_id,
+            } => (
+                Kind::Permission { session },
+                json!({"request_id": request_id, "option_id": option_id}),
+            ),
+            Self::Elicitation { request_id, value } => (
+                Kind::Elicitation { session },
+                json!({"elicitation_id": request_id, "value": value}),
+            ),
+            Self::Form { request_id, values } => {
+                let values: serde_json::Map<String, Value> = values
+                    .iter()
+                    .map(|(key, value)| {
+                        let value = match value {
+                            Input::Text(text) => json!(text),
+                            Input::Number(number) => json!(number),
+                            Input::Boolean(value) => json!(value),
+                        };
+                        (key.to_string(), value)
+                    })
+                    .collect();
+                (
+                    Kind::Elicitation { session },
+                    json!({"elicitation_id": request_id, "value": Value::Object(values).to_string()}),
+                )
+            }
+        };
+        Ok((kind, body.to_string()))
+    }
+}

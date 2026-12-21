@@ -1,0 +1,210 @@
+use app_core::markdown::{Block, Link, Markdown, Span, BOLD};
+use pxui::ui::{Look, Node, Size};
+use pxui::{Button, Label, Role, TextSpan, Ui};
+
+use super::REPLY_TEXT;
+use crate::{Route, SessionQuery};
+
+pub(super) fn draw(ui: &mut Ui, markdown: &Markdown) -> Option<Route> {
+    let mut route = None;
+    blocks(ui, &markdown.text, &markdown.blocks, &mut route);
+    route
+}
+
+fn blocks(ui: &mut Ui, text: &str, blocks: &[Block], route: &mut Option<Route>) {
+    for (i, block) in blocks.iter().enumerate() {
+        ui.id(i as u64, |ui| block_view(ui, text, block, route));
+    }
+}
+
+fn block_view(ui: &mut Ui, text: &str, block: &Block, route: &mut Option<Route>) {
+    match block {
+        Block::Paragraph(spans) => inline(ui, text, spans, REPLY_TEXT, route),
+        Block::Heading(level, spans) => {
+            let style = if *level >= 3 {
+                REPLY_TEXT.bold()
+            } else {
+                Label::TITLE.wrap().grow()
+            };
+            inline(ui, text, spans, style, route);
+        }
+        Block::List(start, items) => {
+            ui.column(Node::column().gap(2.0), |ui| {
+                for (i, item) in items.iter().enumerate() {
+                    ui.id(i as u64, |ui| {
+                        ui.row(Node::row().gap(6.0), |ui| {
+                            if let Some(start) = start {
+                                ui.label_digits(
+                                    format_args!("{}.", start.saturating_add(i as u64)),
+                                    Label::CAPTION,
+                                );
+                            } else {
+                                ui.label("•", Label::CAPTION);
+                            }
+                            ui.column(Node::column().w(Size::Grow), |ui| {
+                                blocks(ui, text, item, route)
+                            });
+                        });
+                    });
+                }
+            });
+        }
+        Block::Code { language, range } => {
+            ui.column(Node::column().gap(2.0), |ui| {
+                if !language.is_empty() {
+                    ui.label(language, Label::CAPTION);
+                }
+                ui.label(
+                    text.get(range.clone()).unwrap_or_default(),
+                    Label::MONO.wrap().grow(),
+                );
+            });
+        }
+        Block::Quote(children) => {
+            ui.column(Node::column().pad_x(12.0), |ui| {
+                blocks(ui, text, children, route);
+            });
+        }
+        Block::Rule => {
+            ui.node(
+                "rule",
+                Node::DEFAULT
+                    .w(Size::Grow)
+                    .h_px(1.0)
+                    .look(Look::NONE.fill(ui.tokens().border())),
+            );
+        }
+        Block::Table(rows) => {
+            ui.column(Node::column().gap(4.0), |ui| {
+                for (i, row) in rows.iter().enumerate() {
+                    ui.id(i as u64, |ui| {
+                        ui.row(Node::row().gap(12.0), |ui| {
+                            for (j, cell) in row.iter().enumerate() {
+                                ui.id(j as u64, |ui| {
+                                    inline(
+                                        ui,
+                                        text,
+                                        cell,
+                                        if i == 0 {
+                                            REPLY_TEXT.bold()
+                                        } else {
+                                            REPLY_TEXT
+                                        },
+                                        route,
+                                    )
+                                });
+                            }
+                        });
+                    });
+                }
+            });
+        }
+        Block::Image { alt, .. } => inline(ui, text, alt, REPLY_TEXT, route),
+        Block::SessionCard { node, id, name } => {
+            if ui.button("session", name, &Button::DEFAULT).clicked {
+                *route = Some(session_route(node, id));
+            }
+        }
+    }
+}
+
+fn inline(ui: &mut Ui, text: &str, spans: &[Span], style: Label, route: &mut Option<Route>) {
+    let mut previous = 0;
+    if spans
+        .iter()
+        .any(|span| matches!(span.link, Some(Link::Session { .. })))
+    {
+        ui.row(Node::row().wrap(), |ui| {
+            for (i, span) in spans.iter().enumerate() {
+                if let Some(Link::Session { node, id }) = &span.link {
+                    ui.id(i as u64, |ui| {
+                        styled(ui, text, &spans[previous..i], style);
+                        if ui
+                            .button(
+                                "open-chat",
+                                text.get(span.range.clone()).unwrap_or_default(),
+                                &Button::DEFAULT,
+                            )
+                            .clicked
+                        {
+                            *route = Some(session_route(node, id));
+                        }
+                    });
+                    previous = i + 1;
+                }
+            }
+            styled(ui, text, &spans[previous..], style);
+        });
+    } else {
+        styled(ui, text, spans, style);
+    }
+}
+
+fn styled(ui: &mut Ui, text: &str, spans: &[Span], style: Label) {
+    let (Some(first), Some(last)) = (spans.first(), spans.last()) else {
+        return;
+    };
+    let Some(value) = text.get(first.range.start..last.range.end) else {
+        return;
+    };
+    let mut styles = [TextSpan::new(0, 0); 256];
+    let mut count = 0;
+    for span in spans
+        .iter()
+        .filter(|span| span.flags & BOLD != 0 && !span.range.is_empty())
+        .take(styles.len())
+    {
+        styles[count] = TextSpan::new(
+            (span.range.start - first.range.start) as u32,
+            (span.range.end - first.range.start) as u32,
+        )
+        .weight(700);
+        count += 1;
+    }
+    if count == 0 {
+        ui.label(value, style);
+    } else {
+        let node = ui.node("text", Node::DEFAULT.w(Size::Grow).role(Role::Label));
+        if ui
+            .text_spans(&node, value, style, &styles[..count])
+            .is_err()
+        {
+            ui.label(value, style);
+        }
+    }
+}
+
+fn session_route(node: &str, id: &str) -> Route {
+    Route::Session {
+        machine: node.into(),
+        id: id.into(),
+        filters: SessionQuery::default(),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn prepared_markdown_renders_and_opens_a_session_card() {
+    use pxui::testing;
+    let content = Markdown::parse(
+        "## **Fixture**\n\n[Related chat](/sessions/desk/session-123)",
+        false,
+        false,
+    );
+    let mut route = None;
+    let mut build = |ui: &mut Ui| {
+        route = draw(ui, &content).or(route.take());
+    };
+    let mut ui = pxui::doc::frames(2, &mut build);
+    assert!(testing::find(&ui, Role::Label, "Fixture").is_some());
+    let card = testing::find(&ui, Role::Button, "Related chat").unwrap();
+    testing::click(
+        &mut ui,
+        f64::from(card.x + card.w / 2.0),
+        f64::from(card.y + card.h / 2.0),
+        &mut build,
+    );
+    assert!(
+        matches!(route, Some(Route::Session { machine, id, .. }) if &*machine == "desk" && &*id == "session-123")
+    );
+}

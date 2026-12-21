@@ -15,6 +15,11 @@ pub enum Kind {
     Start,
     Message { session: Box<str> },
     Prompt { session: Box<str> },
+    PromptImages { session: Box<str> },
+    QueueSteer { session: Box<str>, queue: Box<str> },
+    QueueRemove { session: Box<str>, queue: Box<str> },
+    Permission { session: Box<str> },
+    Elicitation { session: Box<str> },
     Close { session: Box<str> },
     CrewMessage { thread: Box<str> },
 }
@@ -34,6 +39,31 @@ impl Kind {
                 format!("/api/sessions/{session}/conversation/prompt"),
                 seconds(120),
             ),
+            Self::PromptImages { session } if valid_id(session) => (
+                Method::POST,
+                format!("/api/sessions/{session}/conversation/prompt/images"),
+                seconds(120),
+            ),
+            Self::QueueSteer { session, queue } if valid_id(session) && valid_queue(queue) => (
+                Method::POST,
+                format!("/api/sessions/{session}/conversation/queue/{queue}/steer"),
+                seconds(30),
+            ),
+            Self::QueueRemove { session, queue } if valid_id(session) && valid_queue(queue) => (
+                Method::DELETE,
+                format!("/api/sessions/{session}/conversation/queue/{queue}"),
+                seconds(30),
+            ),
+            Self::Permission { session } if valid_id(session) => (
+                Method::POST,
+                format!("/api/sessions/{session}/conversation/permission"),
+                seconds(30),
+            ),
+            Self::Elicitation { session } if valid_id(session) => (
+                Method::POST,
+                format!("/api/sessions/{session}/conversation/elicitation"),
+                seconds(30),
+            ),
             Self::Close { session } if valid_id(session) => (
                 Method::PATCH,
                 format!("/api/sessions/{session}"),
@@ -47,6 +77,14 @@ impl Kind {
             _ => return Err(ErrorKind::InvalidResponse),
         })
     }
+}
+
+fn valid_queue(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -152,6 +190,17 @@ impl Queue {
             },
             &body,
         )
+    }
+
+    pub fn enqueue_for_client(
+        &mut self,
+        client: &Client,
+        account: &str,
+        node: &str,
+        kind: Kind,
+        body: &str,
+    ) -> io::Result<Id> {
+        self.enqueue(client.gateway.origin(), account, Some(node), kind, body)
     }
 
     pub fn enqueue(
@@ -298,7 +347,7 @@ pub(crate) fn id_hex(id: Id) -> String {
     hex
 }
 
-pub(crate) fn parse_id(text: &str) -> Option<Id> {
+pub fn parse_id(text: &str) -> Option<Id> {
     if text.len() != 32 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
@@ -366,6 +415,55 @@ impl DraftWrite {
         self.next = None;
         Ok(true)
     }
+}
+
+#[test]
+fn chat_mutations_use_the_gateway_routes() {
+    let session = || Box::<str>::from("chat");
+    let queue = || Box::<str>::from("queued-1");
+    for (kind, method, suffix) in [
+        (
+            Kind::PromptImages { session: session() },
+            Method::POST,
+            "prompt/images",
+        ),
+        (
+            Kind::QueueSteer {
+                session: session(),
+                queue: queue(),
+            },
+            Method::POST,
+            "queue/queued-1/steer",
+        ),
+        (
+            Kind::QueueRemove {
+                session: session(),
+                queue: queue(),
+            },
+            Method::DELETE,
+            "queue/queued-1",
+        ),
+        (
+            Kind::Permission { session: session() },
+            Method::POST,
+            "permission",
+        ),
+        (
+            Kind::Elicitation { session: session() },
+            Method::POST,
+            "elicitation",
+        ),
+    ] {
+        let (actual_method, path, _) = kind.request().unwrap();
+        assert_eq!(actual_method, method);
+        assert_eq!(path, format!("/api/sessions/chat/conversation/{suffix}"));
+    }
+    assert!(Kind::QueueSteer {
+        session: session(),
+        queue: "../other".into()
+    }
+    .request()
+    .is_err());
 }
 
 #[cfg(test)]

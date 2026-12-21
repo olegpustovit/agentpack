@@ -1,13 +1,13 @@
 #![forbid(unsafe_code)]
 
 pub mod chat;
-mod route;
 pub mod crew;
-pub mod system;
+mod route;
 pub mod settings;
-mod theme;
 pub mod shell;
+pub mod system;
 pub mod terminal;
+mod theme;
 
 pub use route::{parse, ParseError, Route, SessionQuery, SystemQuery};
 pub use theme::Theme;
@@ -22,7 +22,9 @@ pub struct AppUi {
 
 impl AppUi {
     pub fn new(route: Route) -> Self {
-        Self { shell: Shell::new(route) }
+        Self {
+            shell: Shell::new(route),
+        }
     }
 
     pub fn shell_mut(&mut self) -> &mut Shell {
@@ -41,7 +43,7 @@ impl AppUi {
         &mut self,
         ui: &mut Ui,
         store: &Store,
-        session: &mut dyn FnMut(&mut Ui),
+        session: &mut dyn FnMut(&mut Ui, &Route),
     ) -> bool {
         self.shell.frame_with_session(ui, store, Some(session))
     }

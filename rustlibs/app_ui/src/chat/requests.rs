@@ -1,3 +1,4 @@
+pub use app_core::chat_controls::Input as Value;
 use app_core::store::{Request, RequestFieldKind, RequestKind};
 use pxui::{
     ui::{Look, Node, Overlay, Pick},
@@ -25,6 +26,10 @@ pub enum Answer {
         request_id: Box<str>,
         option_id: Box<str>,
     },
+    Choice {
+        request_id: Box<str>,
+        value: Box<str>,
+    },
     Elicitation {
         request_id: Box<str>,
         values: Vec<(Box<str>, Value)>,
@@ -34,14 +39,8 @@ pub enum Answer {
     },
 }
 
-pub enum Value {
-    Text(String),
-    Number(f64),
-    Boolean(bool),
-}
-
 #[derive(Default)]
-pub(super) struct Dock {
+pub struct Dock {
     pub answers: Vec<Answer>,
     cursor: usize,
     more: bool,
@@ -57,7 +56,12 @@ struct FieldInput {
 }
 
 impl Dock {
-    pub(super) fn prepare(&mut self, requests: &[Request]) {
+    pub fn reset(&mut self, requests: &[Request]) {
+        self.cursor = 0;
+        self.prepare(requests);
+    }
+
+    pub fn prepare(&mut self, requests: &[Request]) {
         self.fields.clear();
         self.more = false;
         self.choices = None;
@@ -74,7 +78,7 @@ impl Dock {
         self.cursor < requests.len()
     }
 
-    pub(super) fn draw(&mut self, ui: &mut Ui, requests: &[Request]) -> Option<RequestAction> {
+    pub fn draw(&mut self, ui: &mut Ui, requests: &[Request]) -> Option<RequestAction> {
         let request = requests.get(self.cursor)?;
         let mut action = None;
         ui.column(Node::column().pad_x(16.0).gap(4.0), |ui| {
@@ -216,7 +220,7 @@ impl Dock {
             })
     }
 
-    pub(super) fn apply(&mut self, action: RequestAction, requests: &[Request]) {
+    pub fn apply(&mut self, action: RequestAction, requests: &[Request]) {
         let Some(request) = requests.get(self.cursor) else {
             return;
         };
@@ -227,12 +231,9 @@ impl Dock {
                     option_id: request.options[index].id.clone(),
                 }
             }
-            RequestAction::Choice(index) => Answer::Elicitation {
+            RequestAction::Choice(index) => Answer::Choice {
                 request_id: request.id.clone(),
-                values: vec![(
-                    "value".into(),
-                    Value::Text(request.options[index].id.to_string()),
-                )],
+                value: request.options[index].id.clone(),
             },
             RequestAction::Submit if self.valid(request) => Answer::Elicitation {
                 request_id: request.id.clone(),

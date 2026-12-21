@@ -137,6 +137,21 @@ pub struct SessionRow {
     pub closed_at: Option<Box<str>>,
     pub last_seq: u64,
     pub waiting: Vec<WaitItem>,
+    pub agent_capabilities: Option<AgentCapabilities>,
+}
+
+#[derive(Clone, Default, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct AgentCapabilities {
+    pub steering: bool,
+    #[serde(rename = "promptCapabilities")]
+    pub prompt: Option<PromptCapabilities>,
+}
+
+#[derive(Clone, Default, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct PromptCapabilities {
+    pub image: Option<bool>,
 }
 
 #[derive(Clone, Default, serde::Deserialize, serde::Serialize)]
@@ -172,6 +187,7 @@ impl Default for SessionRow {
             closed_at: None,
             last_seq: 0,
             waiting: Vec::new(),
+            agent_capabilities: None,
         }
     }
 }

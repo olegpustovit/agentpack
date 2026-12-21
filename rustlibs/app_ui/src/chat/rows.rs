@@ -50,7 +50,7 @@ pub(super) fn draw(ui: &mut Ui, item: &ChatItem, expanded: bool) -> Option<Actio
     action
 }
 
-fn user(ui: &mut Ui, text: &str) {
+pub(super) fn user(ui: &mut Ui, text: &str) {
     ui.label("You", HEADER);
     ui.label(text, BODY.bold());
 }
@@ -77,13 +77,17 @@ fn agent(ui: &mut Ui, text: &str) -> Option<Action> {
     }
 }
 
-fn tool(ui: &mut Ui, heading: &str, item: &ChatItem, expanded: bool) -> Option<Action> {
-    let glyph = match item.status.as_deref() {
-        Some("completed") => "✓",
-        Some("failed") => "×",
-        Some("in_progress") => "…",
+pub(super) fn tool_status(status: &str) -> &'static str {
+    match status {
+        "completed" => "✓",
+        "failed" => "×",
+        "in_progress" => "…",
         _ => "○",
-    };
+    }
+}
+
+fn tool(ui: &mut Ui, heading: &str, item: &ChatItem, expanded: bool) -> Option<Action> {
+    let glyph = tool_status(item.status.as_deref().unwrap_or_default());
     let mut action = None;
     ui.row(Node::row().gap(8.0), |ui| {
         ui.label(glyph, HEADER);

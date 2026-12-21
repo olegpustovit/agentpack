@@ -843,13 +843,15 @@ fn thread(
             } else {
                 text
             };
-            Some(Row {
+            let mut row = Row {
                 id: item.seq,
                 kind,
                 title: title.into(),
                 text: text.into(),
                 ..Row::default()
-            })
+            };
+            row.prepare_markdown(false);
+            Some(row)
         })
         .collect();
     Ok(Data::Thread(id.into(), receipt, rows))

@@ -2,7 +2,7 @@ use crate::apple::{
     menu::{MenuAction, MenuBar},
     notify, service, sparkle,
 };
-use crate::live_view::LiveView;
+use crate::live_view::{self, LiveView};
 use crate::runtime::Runtime;
 use app_core::auth::Auth;
 use app_core::store::Store;
@@ -101,8 +101,18 @@ impl App {
         let Route::Session { machine, id, .. } = &self.app.shell().route else {
             return Ok(());
         };
-        if self.text_worker.is_some()
-            || !self.store.chats.iter().any(|chat| chat.session_id == *id)
+        if self.text_worker.is_some() {
+            return Ok(());
+        }
+        if self.runtime.is_some() {
+            let worker = pxui::TextWorker::new().map_err(|error| error.to_string())?;
+            self.ui
+                .set_text_worker(Some(&worker))
+                .map_err(|error| error.to_string())?;
+            self.text_worker = Some(worker);
+            return Ok(());
+        }
+        if !self.store.chats.iter().any(|chat| chat.session_id == *id)
             || !self.store.sessions.iter().any(|row| {
                 row.node_id == *machine && row.id == *id && row.transport.as_ref() == "acp"
             })
@@ -151,18 +161,40 @@ impl App {
 
     #[cfg(feature = "counting")]
     pub(super) fn perf_show_crew_dispatch(&mut self) {
-        let session = self.store.sessions.iter().find(|row| row.id.as_ref() == "session-fixture-00").unwrap();
+        let session = self
+            .store
+            .sessions
+            .iter()
+            .find(|row| row.id.as_ref() == "session-fixture-00")
+            .unwrap();
         let shell = self.app.shell_mut();
         shell.crew = app_ui::crew::crew_fixture();
-        shell.navigate(Route::Session { machine: session.node_id.clone(), id: session.id.clone(), filters: Default::default() });
+        shell.navigate(Route::Session {
+            machine: session.node_id.clone(),
+            id: session.id.clone(),
+            filters: Default::default(),
+        });
     }
 
     #[cfg(feature = "counting")]
     pub(super) fn perf_show_chat_git(&mut self, conflict: bool) {
-        let session = self.store.sessions.iter().find(|row| row.transport.as_ref() == "acp" && !row.directory.is_empty()).unwrap();
-        let tools = if conflict { app_ui::shell::session_tools::conflict_fixture(session) } else { app_ui::shell::session_tools::fixture(session) };
+        let session = self
+            .store
+            .sessions
+            .iter()
+            .find(|row| row.transport.as_ref() == "acp" && !row.directory.is_empty())
+            .unwrap();
+        let tools = if conflict {
+            app_ui::shell::session_tools::conflict_fixture(session)
+        } else {
+            app_ui::shell::session_tools::fixture(session)
+        };
         let shell = self.app.shell_mut();
-        shell.navigate(Route::Session { machine: session.node_id.clone(), id: session.id.clone(), filters: Default::default() });
+        shell.navigate(Route::Session {
+            machine: session.node_id.clone(),
+            id: session.id.clone(),
+            filters: Default::default(),
+        });
         shell.session_tools = tools;
     }
 
@@ -180,7 +212,9 @@ impl App {
         shell.build.finish_history(Ok("next-page".into()));
         if visibility {
             let change = app_ui::shell::visibility::Change::from_row(&earlier, false);
-            shell.visibility.finish(change, Err(app_core::client::ErrorKind::Unreachable.into()));
+            shell
+                .visibility
+                .finish(change, Err(app_core::client::ErrorKind::Unreachable.into()));
         }
         self.store.append_history(vec![earlier]);
     }
@@ -189,7 +223,10 @@ impl App {
     pub(super) fn perf_show_project(&mut self, section: app_ui::shell::project::Section) {
         let shell = self.app.shell_mut();
         shell.navigate(Route::Project {
-            machine: "fixture-desk".into(), folder: "/fixture/agentpack".into(), install: false, find: None,
+            machine: "fixture-desk".into(),
+            folder: "/fixture/agentpack".into(),
+            install: false,
+            find: None,
         });
         shell.project.perf_fixture(section);
     }
@@ -249,6 +286,11 @@ impl App {
         let shell = self.app.shell_mut();
         shell.crew = app_ui::crew::crew_fixture();
         shell.navigate(app_ui::parse(path).expect("valid Crew fixture route"));
+        self.crew_view.crew_target(match &shell.route {
+            Route::Thread { id, .. } => Some(id.as_ref()),
+            Route::NewThread { .. } => Some("new"),
+            _ => None,
+        });
         if matches!(shell.route, Route::Thread { .. }) {
             self.crew_fixture_rows = vec![app_core::conversation::Row {
                 id: 1,
@@ -364,7 +406,9 @@ impl App {
         match self.app.shell_mut().terminal.take_intent() {
             Some(PanelIntent::OpenChild) if fixtures => self.show_fixture_terminal(false),
             Some(PanelIntent::OpenAsSession) if fixtures => self.show_fixture_terminal(true),
-            Some(intent @ (PanelIntent::OpenChild | PanelIntent::OpenAsSession | PanelIntent::Retry)) => {
+            Some(
+                intent @ (PanelIntent::OpenChild | PanelIntent::OpenAsSession | PanelIntent::Retry),
+            ) => {
                 if let Some(runtime) = &mut self.runtime {
                     runtime.sync_terminal(&self.store, self.app.shell_mut());
                     runtime.terminal_intent(intent, &self.store, self.app.shell_mut());
@@ -439,10 +483,12 @@ impl App {
             }
         }
         let show = open_route.is_some();
-        if (refresh_service || matches!(&open_route, Some(Route::System { anchor: Some(anchor), .. }) if anchor.as_ref() == "vault"))
+        if (refresh_service
+            || matches!(&open_route, Some(Route::System { anchor: Some(anchor), .. }) if anchor.as_ref() == "vault"))
             && self.app.shell_mut().new_sheet.check_package_login()
         {
-            if matches!(&open_route, Some(Route::System { anchor: Some(anchor), .. }) if anchor.as_ref() == "vault") {
+            if matches!(&open_route, Some(Route::System { anchor: Some(anchor), .. }) if anchor.as_ref() == "vault")
+            {
                 open_route = None;
             }
             self.redraw = true;
@@ -526,14 +572,17 @@ impl App {
             });
         let selected = match &self.app.shell_mut().route {
             Route::Session { machine, id, .. }
-                if !self.store.session(machine, id).is_some_and(|row| row.transport.as_ref() != "acp") =>
+                if !self
+                    .store
+                    .session(machine, id)
+                    .is_some_and(|row| row.transport.as_ref() != "acp") =>
             {
                 Some((machine.as_ref(), id.as_ref()))
             }
             _ => None,
         };
         if runtime.select(selected) {
-            self.live_view.clear();
+            self.live_view.select(runtime.selected.as_ref());
             self.redraw = true;
         }
     }
@@ -556,20 +605,32 @@ impl App {
         if let Some(runtime) = &mut self.runtime {
             runtime.sync_terminal(&self.store, self.app.shell_mut());
             let was_signed_in = self.store.auth == Auth::SignedIn;
-            self.redraw |= runtime.drain(
+            let changed = runtime.drain(
                 &mut self.store,
                 &mut self.ui,
                 &mut self.graphics,
                 &self.platform,
                 self.app.shell_mut(),
             );
+            if changed {
+                self.live_view.rows.changed();
+                self.crew_view.rows.changed();
+                self.redraw = true;
+            }
             if was_signed_in && self.store.auth == Auth::SignedOut {
                 self.live_view.clear();
                 self.crew_view.clear();
+                self.live_view.select(runtime.selected.as_ref());
             }
             runtime.sync_terminal(&self.store, self.app.shell_mut());
-            self.redraw |= runtime.terminal.damage(&mut self.ui, &mut self.app.shell_mut().terminal)
+            self.redraw |= runtime
+                .terminal
+                .damage(&mut self.ui, &mut self.app.shell_mut().terminal)
                 .map_err(|error| error.to_string())?;
+        }
+        if let Some(runtime) = &self.runtime {
+            self.live_view
+                .prepare(&self.store, runtime, &self.app.shell().route);
         }
         #[cfg(feature = "counting")]
         if let Some(stream) = &mut self.stream {
@@ -627,28 +688,27 @@ impl App {
         };
         let thread = thread.unwrap_or_default();
         // The frame callback only borrows a thread ID when there are pending Crew messages.
-        let pending_crew_thread = self
-            .runtime
-            .as_ref()
-            .and_then(|runtime| {
-                runtime
-                    .sends
-                    .iter()
-                    .find(|send| send.crew && send.key.session.as_ref() == thread)
-            })
-            .map(|send| send.key.session.as_ref());
+        let pending_crew_thread =
+            self.runtime
+                .as_ref()
+                .and_then(|runtime| {
+                    runtime.sends.iter().find(|send| {
+                        send.crew_text().is_some() && send.key.session.as_ref() == thread
+                    })
+                })
+                .map(|send| send.key.session.as_ref());
         self.ui
             .frame(&input, &mut |ui| {
                 #[cfg(feature = "counting")]
-                if let Some(stream) = &self.stream {
-                    redraw = self.app.frame_with_session(ui, &self.store, &mut |ui| {
+                if let Some(stream) = &mut self.stream {
+                    redraw = self.app.frame_with_session(ui, &self.store, &mut |ui, _| {
                         stream.draw(ui, self.graphics.images());
                     });
                     return;
                 }
                 if crew_route {
                     if let Some(runtime) = &self.runtime {
-                        redraw = self.app.frame_with_session(ui, &self.store, &mut |ui| {
+                        redraw = self.app.frame_with_session(ui, &self.store, &mut |ui, _| {
                             crew_action = self.crew_view.draw_crew(
                                 ui,
                                 crew_rows,
@@ -662,7 +722,7 @@ impl App {
                     }
                     #[cfg(feature = "counting")]
                     {
-                        redraw = self.app.frame_with_session(ui, &self.store, &mut |ui| {
+                        redraw = self.app.frame_with_session(ui, &self.store, &mut |ui, _| {
                             self.crew_view.draw_crew(
                                 ui,
                                 &self.crew_fixture_rows,
@@ -676,11 +736,16 @@ impl App {
                     }
                 }
                 redraw = if let Some(runtime) = &self.runtime {
-                    self.app.frame_with_session(ui, &self.store, &mut |ui| {
-                        action =
-                            self.live_view
-                                .draw(ui, &self.store, runtime, self.graphics.images());
-                    })
+                    self.app
+                        .frame_with_session(ui, &self.store, &mut |ui, route| {
+                            action = self.live_view.draw(
+                                ui,
+                                &self.store,
+                                runtime,
+                                self.graphics.images(),
+                                route,
+                            );
+                        })
                 } else {
                     self.app.frame(ui, &self.store)
                 };
@@ -702,16 +767,33 @@ impl App {
                 paths: Ok(paths), ..
             } = event
             {
-                redraw |= self.app.shell_mut().attach_files(paths);
+                redraw |= if let Some(runtime) = &self.runtime {
+                    self.live_view.attach(paths, &self.store, runtime)
+                } else {
+                    self.app.shell_mut().attach_files(paths)
+                };
             }
         }
         self.redraw = redraw | self.app.finish_frame(&mut self.ui, &self.store);
         if let Some(runtime) = &mut self.runtime {
+            self.redraw |= self.live_view.rows.finish(&self.ui);
+            if let Some(width) = self.live_view.rows.text_width(&self.ui) {
+                runtime.set_chat_width(width);
+            }
             if let Some(action) = action {
-                self.live_view.apply(action, runtime, &self.store, &self.app.shell_mut().crew);
+                match action {
+                    live_view::Action::Navigate(route) => self.app.shell_mut().navigate(route),
+                    action => {
+                        self.live_view
+                            .apply(action, runtime, &self.store, &self.app.shell().crew)
+                    }
+                }
                 self.redraw = true;
             }
-            if let Some(action) = crew_action {
+            if let Some(live_view::Action::Navigate(route)) = crew_action {
+                self.app.shell_mut().navigate(route);
+                self.redraw = true;
+            } else if let Some(action) = crew_action {
                 let shell = self.app.shell_mut();
                 match &shell.route {
                     Route::Thread { id, .. } => {
@@ -734,6 +816,13 @@ impl App {
             runtime.system_actions(self.app.shell_mut(), &self.platform);
             self.redraw |= runtime.show_failure(self.app.shell_mut());
             runtime.request_images(&self.graphics, &self.ui);
+        }
+        #[cfg(feature = "counting")]
+        if let Some(stream) = &mut self.stream {
+            self.redraw |= stream.finish(&self.ui);
+        }
+        if crew_route {
+            self.redraw |= self.crew_view.rows.finish(&self.ui);
         }
         self.sync_session();
         Ok(Some(Frame {
@@ -838,7 +927,9 @@ pub(super) fn run(
     if fixtures {
         app.show_fixture_terminal(false)?;
     }
-    if !fixtures { app.app.shell_mut().project.connect(); }
+    if !fixtures {
+        app.app.shell_mut().project.connect();
+    }
     let mut setup = setup;
     // Let an occluded launch start its workers even if it cannot present.
     let mut startup_deadline = Some(window.time() + 0.25);

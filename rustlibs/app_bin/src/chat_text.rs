@@ -1,14 +1,15 @@
-use app_core::conversation::{ROW_BATCH, Row};
-use pxui::{Label, PreparedText, RetiredText, Text, TextStyle, Ui};
-use std::sync::{Arc, Mutex, mpsc};
-
-pub(crate) const REPLY_TEXT: Label = Label::BODY.line_height(14.0 * 1.2);
+use app_core::conversation::{Row, ROW_BATCH};
+use app_ui::chat::REPLY_TEXT;
+use pxui::{PreparedText, RetiredText, Text, TextStyle, Ui};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 
 #[derive(Clone)]
 pub(crate) struct ChatText {
     worker: Arc<Mutex<Worker>>,
     retire: mpsc::SyncSender<Retirement>,
     style: TextStyle,
+    width: Arc<AtomicU32>,
 }
 
 struct Worker {
@@ -35,7 +36,12 @@ impl ChatText {
             worker: Arc::new(Mutex::new(Worker { text, retired })),
             retire,
             style,
+            width: Arc::default(),
         })
+    }
+
+    pub fn set_width(&self, width: f32) {
+        self.width.store(width.to_bits(), Ordering::Relaxed);
     }
 
     pub fn prepare(&self, row: &Row) -> Option<Layout> {
@@ -46,10 +52,14 @@ impl ChatText {
                 Retirement::Rejected(record) => drop(record),
             }
         }
-        if row.text.is_empty() {
+        let width = f32::from_bits(self.width.load(Ordering::Relaxed));
+        if row.text.is_empty() || row.markdown.is_some() || width == 0.0 {
             return None;
         }
-        let prepared = worker.text.prepare(&row.text, &self.style, 0.0, &[]).ok()?;
+        let prepared = worker
+            .text
+            .prepare(&row.text, &self.style, width, &[])
+            .ok()?;
         Some(Layout {
             prepared,
             retire: self.retire.clone(),

@@ -1,0 +1,301 @@
+use app_core::conversation::{Attachment, Kind, Row};
+use pxui::images::Images;
+use pxui::ui::{Node, SectionList, SectionPart};
+use pxui::{Button, Handle, ImageStyle, Label, Ui};
+
+use super::{markdown, panels, END_LINE, END_TOLERANCE, REPLY_TEXT, ROW_ESTIMATE};
+use crate::{Route, SessionQuery};
+
+pub struct LiveRows {
+    list: Option<Handle>,
+    tail: Option<Handle>,
+    text: Option<Handle>,
+    follow: bool,
+    reveal: bool,
+    offset: f32,
+    height: f32,
+    count: usize,
+    indexed_count: Option<usize>,
+    visible_count: usize,
+    subagent: String,
+    indices: Vec<usize>,
+    redraw: bool,
+    expanded: Vec<u64>,
+    preview: Option<(u64, usize)>,
+}
+
+impl Default for LiveRows {
+    fn default() -> Self {
+        Self {
+            list: None,
+            tail: None,
+            text: None,
+            follow: true,
+            reveal: true,
+            offset: 0.0,
+            height: 0.0,
+            count: 0,
+            indexed_count: None,
+            visible_count: 0,
+            subagent: String::new(),
+            indices: Vec::new(),
+            redraw: false,
+            expanded: Vec::new(),
+            preview: None,
+        }
+    }
+}
+
+impl LiveRows {
+    pub fn changed(&mut self) {
+        // A first replay batch can replace a short cached transcript at the same length.
+        if self
+            .indexed_count
+            .is_some_and(|count| count <= app_core::conversation::ROW_BATCH)
+        {
+            self.indexed_count = None;
+        }
+        self.reveal = self.follow;
+    }
+
+    pub fn jump_to_latest(&mut self) {
+        self.follow = true;
+        self.reveal = true;
+    }
+
+    pub fn prepare(&mut self, rows: &[Row], subagent: &str) {
+        let scope_changed = self.subagent != subagent;
+        if scope_changed {
+            self.subagent.clear();
+            self.subagent.push_str(subagent);
+            self.jump_to_latest();
+            self.preview = None;
+        }
+        if scope_changed || self.indexed_count != Some(rows.len()) {
+            self.indexed_count = Some(rows.len());
+            self.indices.clear();
+            self.indices.extend(
+                rows.iter()
+                    .enumerate()
+                    .filter_map(|(i, row)| (row.subagent == subagent).then_some(i)),
+            );
+        }
+    }
+
+    pub fn draw(
+        &mut self,
+        ui: &mut Ui,
+        rows: &[Row],
+        images: &Images,
+        sub: Option<(&str, &str, &SessionQuery)>,
+    ) -> Option<Route> {
+        let filtered = sub.is_some();
+        let indices = std::mem::take(&mut self.indices);
+        let count = if filtered { indices.len() } else { rows.len() };
+        self.visible_count = count;
+        let at = |i| &rows[if filtered { indices[i] } else { i }];
+        self.tail = None;
+        self.text = None;
+        let mut route = None;
+        let list = ui.section_list(
+            "thread",
+            &SectionList::new(count)
+                .row_h(ROW_ESTIMATE)
+                .measured()
+                .overlay_scrollbar()
+                .trail(END_LINE),
+            &|i| at(i).id as i64,
+            &mut |ui, part, _| match part {
+                SectionPart::Row(i) => {
+                    if let Some(next) = self.row(ui, at(i), images, sub) {
+                        route = Some(next);
+                    }
+                }
+                SectionPart::Trailing => {
+                    self.tail = Some(ui.node("end", Node::DEFAULT.h_px(END_LINE)))
+                }
+                _ => {}
+            },
+        );
+        self.indices = indices;
+        self.list = Some(list.handle);
+        if self.reveal {
+            ui.set_scroll_offset(&list.handle, f32::MAX);
+            self.reveal = false;
+        }
+        if !self.follow
+            && ui
+                .button("latest", "Jump to latest", &Button::DEFAULT)
+                .clicked
+        {
+            self.jump_to_latest();
+        }
+        if let Some((id, index)) = self.preview {
+            if let Some(file) = rows
+                .iter()
+                .find(|r| r.id == id)
+                .and_then(|row| row.image.iter().chain(&row.attachments).nth(index))
+            {
+                let pixels = pixels(images, file, ui.view_size().width.max(126.0));
+                if panels::quick_look(ui, pixels.as_ref()) {
+                    self.preview = None;
+                }
+            } else {
+                self.preview = None;
+            }
+        }
+        route
+    }
+
+    pub fn finish(&mut self, ui: &Ui) -> bool {
+        let count = self.visible_count;
+        let Some(list) = self.list else { return false };
+        let rect = ui.rect(&list);
+        if rect.h <= 0.0 {
+            return false;
+        }
+        let offset = ui.scroll(&list).settled;
+        let at_end = self.tail.is_some_and(|tail| {
+            let end = ui.rect(&tail);
+            end.h > 0.0 && end.y + end.h <= rect.y + rect.h + END_TOLERANCE
+        });
+        let previous = self.follow;
+        let changed = self.height != rect.h || self.count != count;
+        if at_end {
+            self.follow = true;
+        } else if offset < self.offset - 0.5 && !changed {
+            self.follow = false;
+        } else if changed && self.follow {
+            self.reveal = true;
+        }
+        self.offset = offset;
+        self.height = rect.h;
+        self.count = count;
+        std::mem::take(&mut self.redraw) || self.reveal || previous != self.follow
+    }
+
+    pub fn text_width(&self, ui: &Ui) -> Option<f32> {
+        let width = ui.rect(&self.text?).w;
+        (width.is_finite() && width > 0.0).then_some(width)
+    }
+
+    fn row(
+        &mut self,
+        ui: &mut Ui,
+        row: &Row,
+        images: &Images,
+        sub: Option<(&str, &str, &SessionQuery)>,
+    ) -> Option<Route> {
+        let mut route = None;
+        ui.column(Node::column().pad_x(16.0).pad_y(5.0).gap(3.0), |ui| {
+            match row.kind {
+                Kind::User => super::rows::user(ui, &row.text),
+                Kind::Tool => {
+                    let expanded = self.expanded.iter().position(|id| *id == row.id);
+                    ui.row(Node::row().gap(8.0), |ui| {
+                        ui.label(super::rows::tool_status(&row.status), Label::CAPTION);
+                        let title = if row.title.is_empty() {
+                            "Tool"
+                        } else {
+                            &row.title
+                        };
+                        if ui.button("tool", title, &Button::DEFAULT).clicked {
+                            self.redraw = true;
+                            if let Some(i) = expanded {
+                                self.expanded.swap_remove(i);
+                            } else {
+                                self.expanded.push(row.id);
+                            }
+                        }
+                    });
+                    if expanded.is_some() {
+                        for path in &row.diffs {
+                            ui.label(path, Label::CAPTION);
+                        }
+                        ui.label(&row.text, Label::MONO.wrap().grow());
+                    }
+                }
+                Kind::Subagent => {
+                    ui.label(&row.title, Label::CAPTION.bold());
+                    ui.label(&row.status, Label::CAPTION);
+                    if let Some((machine, id, filters)) = sub {
+                        if !row.target.is_empty()
+                            && ui.button("open", "Open", &Button::DEFAULT).clicked
+                        {
+                            route = Some(Route::Session {
+                                machine: machine.into(),
+                                id: id.into(),
+                                filters: SessionQuery {
+                                    sub: Some(row.target.as_str().into()),
+                                    review: false,
+                                    file: None,
+                                    ..filters.clone()
+                                },
+                            });
+                        }
+                    }
+                }
+                _ => {
+                    if !row.title.is_empty() {
+                        ui.label(&row.title, Label::CAPTION.bold());
+                    }
+                    if let Some(text) = &row.markdown {
+                        route = markdown::draw(ui, text);
+                    } else if !row.text.is_empty() {
+                        self.text = Some(ui.label(&row.text, REPLY_TEXT));
+                    }
+                }
+            }
+            for (i, file) in row.image.iter().chain(&row.attachments).enumerate() {
+                ui.id(i as u64, |ui| {
+                    if let Some(image) = pixels(images, file, 126.0) {
+                        let _ = ui.image(
+                            "attachment",
+                            &file.name,
+                            &image,
+                            &ImageStyle::DEFAULT.w_px(126.0).h_px(64.0),
+                        );
+                        if ui.button("preview", &file.name, &Button::DEFAULT).clicked {
+                            self.preview = Some((row.id, i));
+                        }
+                    } else if let Some(size) = file.size {
+                        ui.label_fmt(
+                            format_args!("{} · {} bytes", file.name, size),
+                            Label::CAPTION,
+                        );
+                    } else {
+                        ui.label(&file.name, Label::CAPTION);
+                    }
+                });
+            }
+        });
+        route
+    }
+}
+
+fn pixels(images: &Images, file: &Attachment, width: f32) -> Option<pxui::Image> {
+    let id = u64::from_str_radix(file.sha.get(..16)?, 16).ok()?;
+    images.get((id as usize).max(1), &file.sha, width, None)
+}
+
+#[cfg(test)]
+#[test]
+fn subagent_index_refreshes_after_a_cached_replay_and_scope_change() {
+    let mut decoder = app_core::conversation::Conversation::default();
+    for (seq, sub) in [(1, ""), (2, "helper"), (3, "other"), (4, "helper")] {
+        let event = format!(
+            r#"{{"seq":{seq},"kind":"agent_message_chunk","payload":{{"_subagent":"{sub}","text":{{"text":"fixture"}}}}}}"#
+        );
+        decoder.ingest(event.as_bytes()).unwrap();
+    }
+    let mut rows = decoder.rows().to_vec();
+    let mut view = LiveRows::default();
+    view.prepare(&rows, "helper");
+    assert_eq!(view.indices, [1, 3]);
+    rows.swap(0, 1);
+    view.changed();
+    view.prepare(&rows, "helper");
+    assert_eq!(view.indices, [0, 3]);
+    view.prepare(&rows, "");
+    assert_eq!(view.indices, [1]);
+}

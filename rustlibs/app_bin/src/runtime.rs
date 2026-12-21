@@ -1,10 +1,11 @@
 use crate::apple::notify;
 use crate::chat_text::{ChatText, Layout};
-use crate::terminal_live::LiveTerminal;
 use crate::image_worker::Images;
 use crate::network::{ChatKey, Command, Message, NetWorker};
 use crate::system_data::{Data as SystemData, Page as SystemPage, Request as SystemRequest};
+use crate::terminal_live::LiveTerminal;
 use app_core::auth::{Auth, TokenStorage};
+use app_core::chat_controls::{Controls, Operation};
 use app_core::client::{Error, ErrorKind};
 #[cfg(feature = "counting")]
 use app_core::conversation::RowReceiver;
@@ -16,7 +17,7 @@ use app_core::notify::Kind;
 use app_core::snapshot::CachedChat;
 use app_core::store::Store;
 use app_ui::shell::Shell;
-use app_ui::{Route, crew, settings};
+use app_ui::{crew, settings, Route};
 use pxui::Ui;
 use pxui_host::{Graphics, Platform, Window};
 use std::collections::VecDeque;
@@ -38,6 +39,7 @@ enum RowSource {
 pub(super) struct ChatInbox {
     source: RowSource,
     reset: bool,
+    pub controls: Controls,
 }
 
 impl ChatInbox {
@@ -45,6 +47,7 @@ impl ChatInbox {
         Self {
             source: RowSource::Live(worker),
             reset: true,
+            controls: Controls::default(),
         }
     }
 
@@ -53,6 +56,7 @@ impl ChatInbox {
         Self {
             source: RowSource::Perf(rows),
             reset: false,
+            controls: Controls::default(),
         }
     }
 
@@ -80,11 +84,25 @@ impl ChatInbox {
                 self.reset = false;
                 rows.clear();
             }
-            for change in delivery.changes.into_iter().flatten() {
-                if let Patch::Insert(row) = &change.patch {
-                    if let Some(id) = row.queue_id {
-                        acknowledged(id);
+            for mut change in delivery.changes.into_iter().flatten() {
+                match &mut change.patch {
+                    Patch::Insert(row) if row.kind == app_core::conversation::Kind::User => {
+                        if let Some(id) = row.queue_id {
+                            acknowledged(id);
+                        }
+                        if let Some(id) = &row.queue_key {
+                            self.controls.queue.retain(|entry| entry.id != *id);
+                        }
                     }
+                    Patch::Controls(controls, _) => {
+                        self.controls = std::mem::take(controls);
+                        for entry in &self.controls.queue {
+                            if let Some(id) = app_core::intents::parse_id(&entry.id) {
+                                acknowledged(id);
+                            }
+                        }
+                    }
+                    _ => {}
                 }
                 if let Some(recycled) = change.apply(rows) {
                     source.recycle(recycled);
@@ -206,19 +224,38 @@ pub(super) enum SendState {
     Retry,
 }
 
+enum PendingSend {
+    Chat(Operation),
+    Crew {
+        text: Box<str>,
+        agent: Option<Box<str>>,
+    },
+}
+
 pub(super) struct Sending {
     pub tag: u64,
     pub key: ChatKey,
-    pub text: Box<str>,
+    operation: PendingSend,
     id: Option<Id>,
-    steer: bool,
-    pub crew: bool,
     pub source: Option<ChatKey>,
-    agent: Option<Box<str>>,
     pub state: SendState,
 }
 
 impl Sending {
+    pub fn operation(&self) -> Option<&Operation> {
+        match &self.operation {
+            PendingSend::Chat(operation) => Some(operation),
+            _ => None,
+        }
+    }
+
+    pub fn crew_text(&self) -> Option<&str> {
+        match &self.operation {
+            PendingSend::Crew { text, .. } => Some(text),
+            _ => None,
+        }
+    }
+
     fn finish(&mut self, id: Option<Id>, result: Result<(), Error>) -> Option<Error> {
         self.id = id;
         let error = result.err()?;
@@ -233,6 +270,7 @@ pub(super) struct Runtime {
     visibility: Vec<crate::session_visibility::Pending>,
     images: Images,
     pub terminal: LiveTerminal,
+    chat_text: Option<ChatText>,
     pub selected: Option<ChatKey>,
     generation: u64,
     chat: Option<ChatInbox>,
@@ -261,18 +299,20 @@ impl Runtime {
     ) -> std::io::Result<Self> {
         let wake = wake_window(window);
         let notification_preference = data.join("mute-notifications");
+        let chat_text = ChatText::new(ui).ok();
         Ok(Self {
             net: NetWorker::start(
                 gateway.clone(),
                 storage,
                 data,
                 wake.clone(),
-                ChatText::new(ui).ok(),
+                chat_text.clone(),
             )?,
             starting: None,
             visibility: Vec::new(),
             images: Images::start(gateway, storage, wake.clone())?,
             terminal: LiveTerminal::new(wake),
+            chat_text,
             selected: None,
             generation: 0,
             chat: None,
@@ -293,18 +333,32 @@ impl Runtime {
     }
 
     pub fn visibility_actions(&mut self, shell: &mut Shell, store: &mut Store) {
-        if store.auth != Auth::SignedIn || shell.visibility.pending() { return; }
-        let Some(change) = shell.take_visibility_action() else { return; };
-        let Some(pending) = crate::session_visibility::Pending::for_change(change, store) else { return; };
+        if store.auth != Auth::SignedIn || shell.visibility.pending() {
+            return;
+        }
+        let Some(change) = shell.take_visibility_action() else {
+            return;
+        };
+        let Some(pending) = crate::session_visibility::Pending::for_change(change, store) else {
+            return;
+        };
         shell.build.invalidate();
-        if self.net.command(Command::Visibility(pending.change.clone())) {
-            self.visibility.retain(|prior| prior.change.node != pending.change.node || prior.change.session != pending.change.session);
+        if self
+            .net
+            .command(Command::Visibility(pending.change.clone()))
+        {
+            self.visibility.retain(|prior| {
+                prior.change.node != pending.change.node
+                    || prior.change.session != pending.change.session
+            });
             self.visibility.push(pending);
             shell.visibility.begin();
         } else {
             let failed = pending.change.clone();
             pending.rollback(store);
-            shell.visibility.finish(failed, Err(ErrorKind::Unreachable.into()));
+            shell
+                .visibility
+                .finish(failed, Err(ErrorKind::Unreachable.into()));
         }
     }
 
@@ -313,19 +367,38 @@ impl Runtime {
         match shell.session_tools.take_action() {
             Some(Action::Load(target, inspect)) => {
                 if !self.net.command(Command::Checkout(target.clone(), inspect)) {
-                    shell.session_tools.loaded(&target, Err(ErrorKind::Unreachable.into()), Vec::new());
+                    shell.session_tools.loaded(
+                        &target,
+                        Err(ErrorKind::Unreachable.into()),
+                        Vec::new(),
+                    );
                 }
             }
             Some(Action::Change(target, change)) => {
-                if !self.net.command(Command::GitChange(target.clone(), change.clone())) {
-                    shell.session_tools.changed(&target, change, Err(ErrorKind::Unreachable.into()));
+                if !self
+                    .net
+                    .command(Command::GitChange(target.clone(), change.clone()))
+                {
+                    shell.session_tools.changed(
+                        &target,
+                        change,
+                        Err(ErrorKind::Unreachable.into()),
+                    );
                 }
             }
             Some(Action::AskRebase(target, prompt)) => {
                 if matches!(&shell.route, Route::Session { machine, id, .. } if *machine == target.node && *id == target.session)
-                    && self.selected.as_ref().is_some_and(|key| key.node == target.node && key.session == target.session)
+                    && self
+                        .selected
+                        .as_ref()
+                        .is_some_and(|key| key.node == target.node && key.session == target.session)
                 {
-                    self.send(&prompt, false);
+                    self.send(Operation::Prompt {
+                        text: prompt.into(),
+                        files: Vec::new(),
+                        steer: false,
+                        image_supported: None,
+                    });
                 }
             }
             Some(Action::Open(address)) => {
@@ -343,7 +416,10 @@ impl Runtime {
         }
         if let Some(url) = shell.new_sheet.browser_link() {
             if notify::open_url(platform, &url).is_err() {
-                self.show_error(ErrorKind::Unreachable.into(), "Couldn't open the sign-in page");
+                self.show_error(
+                    ErrorKind::Unreachable.into(),
+                    "Couldn't open the sign-in page",
+                );
             }
         }
         if let Some((node, input)) = shell.new_sheet.take_start() {
@@ -365,15 +441,28 @@ impl Runtime {
         self.terminal.sync(store, shell, &self.net);
     }
 
-    pub fn terminal_intent(&mut self, intent: app_ui::terminal::PanelIntent, store: &Store, shell: &mut Shell) {
-        if let Some(error) = self.terminal.intent(intent, store, &self.net, &mut shell.terminal) {
+    pub fn terminal_intent(
+        &mut self,
+        intent: app_ui::terminal::PanelIntent,
+        store: &Store,
+        shell: &mut Shell,
+    ) {
+        if let Some(error) = self
+            .terminal
+            .intent(intent, store, &self.net, &mut shell.terminal)
+        {
             self.show_error(error, "Couldn't update the terminal");
         }
     }
 
     pub fn terminal_input(&mut self, ui: &pxui::Ui, shell: &Shell) {
-        if let Err(app_core::terminal::TerminalError::InputFull) = self.terminal.frame_input(ui, &shell.terminal) {
-            self.show_error(ErrorKind::Unreachable.into(), "Terminal input queue is full");
+        if let Err(app_core::terminal::TerminalError::InputFull) =
+            self.terminal.frame_input(ui, &shell.terminal)
+        {
+            self.show_error(
+                ErrorKind::Unreachable.into(),
+                "Terminal input queue is full",
+            );
         }
     }
 
@@ -384,13 +473,22 @@ impl Runtime {
                 if let app_ui::shell::project::Action::OpenApp(url) = change {
                     shell.project.failed(&target);
                     if platform.open_url(&url).is_err() {
-                        self.show_error(ErrorKind::Unreachable.into(), "Couldn't open the project app");
+                        self.show_error(
+                            ErrorKind::Unreachable.into(),
+                            "Couldn't open the project app",
+                        );
                     }
                     return;
                 }
-                if !self.net.command(Command::System(SystemRequest::Project(target.clone(), change))) {
+                if !self.net.command(Command::System(SystemRequest::Project(
+                    target.clone(),
+                    change,
+                ))) {
                     shell.project.failed(&target);
-                    self.show_error(ErrorKind::Unreachable.into(), "Couldn't send the project request");
+                    self.show_error(
+                        ErrorKind::Unreachable.into(),
+                        "Couldn't send the project request",
+                    );
                 }
             }
         }
@@ -523,14 +621,20 @@ impl Runtime {
         platform: &Platform,
     ) {
         match update {
-            SystemData::Project(_, Err(error), _) if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
-            SystemData::Project(target, result, failure)
-                if matches!(&shell.route, Route::Project { machine, folder, .. } if target.matches(machine, folder)) => {
+            SystemData::Project(_, Err(error), _) if error.kind == ErrorKind::SignedOut => {
+                self.sign_out(store, shell)
+            }
+            SystemData::Project(target, result, failure) if matches!(&shell.route, Route::Project { machine, folder, .. } if target.matches(machine, folder)) => {
                 match result {
-                    Ok(app_ui::shell::project::Reply::Package(app_core::readers::project::packages::PackageReply::OpenBrowser(url))) => {
+                    Ok(app_ui::shell::project::Reply::Package(
+                        app_core::readers::project::packages::PackageReply::OpenBrowser(url),
+                    )) => {
                         shell.project.failed(&target);
                         if platform.open_url(&url).is_err() {
-                            self.show_error(ErrorKind::Unreachable.into(), "Couldn't open the sign-in link");
+                            self.show_error(
+                                ErrorKind::Unreachable.into(),
+                                "Couldn't open the sign-in link",
+                            );
                         }
                     }
                     Ok(reply) => shell.project.replace(&target, reply),
@@ -540,7 +644,7 @@ impl Runtime {
                     }
                 }
             }
-            SystemData::Project(..) => {},
+            SystemData::Project(..) => {}
             SystemData::Usage(report) => shell.system.set_usage(report),
             SystemData::Machines(rows) => shell.system.machines.replace(rows),
             SystemData::Settings(agents, network) => {
@@ -672,11 +776,11 @@ impl Runtime {
         redraw
     }
 
-    pub fn send(&mut self, text: &str, steer: bool) -> bool {
-        let text = text.trim();
-        if text.is_empty() {
-            return false;
-        }
+    pub fn controls(&self) -> Option<&Controls> {
+        self.chat.as_ref().map(|inbox| &inbox.controls)
+    }
+
+    pub fn send(&mut self, operation: Operation) -> bool {
         let Some(key) = self.selected.clone() else {
             return false;
         };
@@ -684,22 +788,18 @@ impl Runtime {
         if !self.net.command(Command::Send {
             tag,
             key: key.clone(),
-            text: text.into(),
-            steer,
+            operation: operation.clone(),
         }) {
-            self.show_error(ErrorKind::Unreachable.into(), "Couldn't send a message");
+            self.show_error(ErrorKind::Unreachable.into(), failure_text(&operation));
             return false;
         }
         self.next_send = tag;
         self.sends.push(Sending {
             tag,
             key,
-            text: text.into(),
+            operation: PendingSend::Chat(operation),
             id: None,
-            steer,
-            crew: false,
             source: None,
-            agent: None,
             state: SendState::Pending,
         });
         true
@@ -709,15 +809,31 @@ impl Runtime {
         self.send_crew_from(thread, agent, text, None)
     }
 
-    pub fn dispatch_mention(&mut self, crew: &app_ui::crew::Crew, store: &Store, text: &str) -> Option<bool> {
+    pub fn dispatch_mention(
+        &mut self,
+        crew: &app_ui::crew::Crew,
+        store: &Store,
+        text: &str,
+    ) -> Option<bool> {
         let source = self.selected.as_ref()?;
         let dispatch = crew.composer_dispatch(text, &source.session)?;
         let session = store.session(&source.node, &source.session)?;
         let message = app_ui::crew::dispatch::with_session_source(text.trim(), session);
-        Some(self.send_crew_from(Some(dispatch.thread), Some(dispatch.agent), &message, Some(source.clone())))
+        Some(self.send_crew_from(
+            Some(dispatch.thread),
+            Some(dispatch.agent),
+            &message,
+            Some(source.clone()),
+        ))
     }
 
-    fn send_crew_from(&mut self, thread: Option<&str>, agent: Option<&str>, text: &str, source: Option<ChatKey>) -> bool {
+    fn send_crew_from(
+        &mut self,
+        thread: Option<&str>,
+        agent: Option<&str>,
+        text: &str,
+        source: Option<ChatKey>,
+    ) -> bool {
         let text = text.trim();
         if text.is_empty() || (thread.is_none() && agent.is_none()) {
             return false;
@@ -744,12 +860,12 @@ impl Runtime {
         self.sends.push(Sending {
             tag,
             key,
-            text: text.into(),
+            operation: PendingSend::Crew {
+                text: text.into(),
+                agent,
+            },
             id: None,
-            steer: false,
-            crew: true,
             source,
-            agent,
             state: SendState::Pending,
         });
         true
@@ -763,26 +879,28 @@ impl Runtime {
         else {
             return;
         };
-        let command = match (send.crew, send.id) {
-            (true, Some(id)) => Command::CrewRetry { tag, id },
-            (true, None) => Command::CrewPost {
+        let command = match (&send.operation, send.id) {
+            (PendingSend::Crew { .. }, Some(id)) => Command::CrewRetry { tag, id },
+            (PendingSend::Crew { text, agent }, None) => Command::CrewPost {
                 tag,
                 thread: (!send.key.session.is_empty()).then(|| send.key.session.clone()),
-                agent: send.agent.clone(),
-                text: send.text.clone(),
+                agent: agent.clone(),
+                text: text.clone(),
             },
-            (false, Some(id)) => Command::Retry { tag, id },
-            (false, None) => Command::Send {
+            (PendingSend::Chat(_), Some(id)) => Command::Retry { tag, id },
+            (PendingSend::Chat(operation), None) => Command::Send {
                 tag,
                 key: send.key.clone(),
-                text: send.text.clone(),
-                steer: send.steer,
+                operation: operation.clone(),
             },
         };
         if self.net.command(command) {
             send.state = SendState::Pending;
         } else {
-            self.show_error(ErrorKind::Unreachable.into(), "Couldn't send a message");
+            let text = send
+                .operation()
+                .map_or("Couldn't send a Crew message", failure_text);
+            self.show_error(ErrorKind::Unreachable.into(), text);
         }
     }
 
@@ -815,12 +933,18 @@ impl Runtime {
                     let was_signed_in = store.auth == Auth::SignedIn;
                     if let Update::Sessions(Ok(rows)) = &mut update {
                         self.visibility.retain_mut(|pending| pending.overlay(rows));
-                        if self.starting.as_ref().is_some_and(|start| start.preserve(rows)) {
+                        if self
+                            .starting
+                            .as_ref()
+                            .is_some_and(|start| start.preserve(rows))
+                        {
                             self.starting = None;
                         }
                         shell.build.invalidate();
                     }
-                    if matches!(update, Update::Projects(Ok(_))) { shell.session_tools.refresh(); }
+                    if matches!(update, Update::Projects(Ok(_))) {
+                        shell.session_tools.refresh();
+                    }
                     store.apply_refresh(update);
                     if !was_signed_in && store.auth == Auth::SignedIn && self.selected.is_some() {
                         self.reopen();
@@ -848,19 +972,44 @@ impl Runtime {
                     }
                 }
                 Message::Intent { tag, id, result } => {
-                    if let Some(send) = self.sends.iter_mut().find(|send| send.tag == tag) {
+                    if let Some(i) = self.sends.iter().position(|send| send.tag == tag) {
+                        let send = &mut self.sends[i];
                         if let Some(error) = send.finish(id, result) {
-                            self.show_error(error, "Couldn't send a message");
+                            let text = send
+                                .operation()
+                                .map_or("Couldn't send a Crew message", failure_text);
+                            self.show_error(error, text);
+                        } else if !matches!(send.operation(), Some(Operation::Prompt { .. })) {
+                            let send = self.sends.remove(i);
+                            if self.selected.as_ref() == Some(&send.key) {
+                                if let Some(chat) = &mut self.chat {
+                                    if let Some(Operation::Queue { id, .. }) = send.operation() {
+                                        chat.controls.queue.retain(|entry| entry.id != *id);
+                                    } else if let Some(id) =
+                                        send.operation().and_then(Operation::request_id)
+                                    {
+                                        chat.controls.requests.retain(|request| &*request.id != id);
+                                    }
+                                }
+                            }
                         }
                     }
                 }
                 Message::Error(error) => self.show_error(error, "Couldn't connect to the gateway"),
                 Message::Visibility(change, result) => {
-                    if let Some(index) = self.visibility.iter().position(|pending| pending.change == change) {
+                    if let Some(index) = self
+                        .visibility
+                        .iter()
+                        .position(|pending| pending.change == change)
+                    {
                         if result.is_ok() {
                             self.visibility[index].accepted = true;
-                            if change.closed && matches!(&shell.route, Route::Session { machine, id, .. } if *machine == change.node && *id == change.session) {
-                                shell.navigate(Route::Sessions { filters: Default::default() });
+                            if change.closed
+                                && matches!(&shell.route, Route::Session { machine, id, .. } if *machine == change.node && *id == change.session)
+                            {
+                                shell.navigate(Route::Sessions {
+                                    filters: Default::default(),
+                                });
                             }
                         } else {
                             self.visibility.remove(index).rollback(store);
@@ -870,19 +1019,24 @@ impl Runtime {
                     }
                 }
                 Message::CheckoutDirty => shell.session_tools.refresh(),
-                Message::Checkout(target, git, links) => shell.session_tools.loaded(&target, git, links),
+                Message::Checkout(target, git, links) => {
+                    shell.session_tools.loaded(&target, git, links)
+                }
                 Message::GitChanged(target, action, result) => {
                     if let Some(message) = shell.session_tools.changed(&target, action, result) {
                         self.next_hud = self.next_hud.wrapping_add(1);
                         shell.alerts.hud_success(message, self.next_hud);
                     }
                 }
-                Message::LaunchRead(generation, request, result) if store.auth == Auth::SignedIn => {
+                Message::LaunchRead(generation, request, result)
+                    if store.auth == Auth::SignedIn =>
+                {
                     shell.new_sheet.finish_read(generation, request, result);
                 }
                 Message::LaunchRead(..) => {}
                 Message::Started(id, result) => {
-                    if let Some(starting) = self.starting.as_mut().filter(|item| item.id() == &*id) {
+                    if let Some(starting) = self.starting.as_mut().filter(|item| item.id() == &*id)
+                    {
                         match result {
                             Ok(row) => starting.accept(row, shell, store),
                             Err(error) => shell.new_sheet.finish_start(Err(error)),
@@ -893,7 +1047,9 @@ impl Runtime {
                     store.append_history(history.sessions);
                     shell.build.finish_history(Ok(history.next));
                 }
-                Message::History(Err(error)) if store.auth == Auth::SignedIn => shell.build.finish_history(Err(error)),
+                Message::History(Err(error)) if store.auth == Auth::SignedIn => {
+                    shell.build.finish_history(Err(error))
+                }
                 Message::History(_) => {}
                 Message::Terminal(tag, result) => {
                     if let Some(error) = self.terminal.accept(tag, result, store, shell) {
@@ -990,24 +1146,36 @@ impl Runtime {
         }
         self.sync_system(store, shell);
         let session = match &shell.route {
-            Route::Session { machine, id, .. } if store.auth == Auth::SignedIn => store.session(machine, id),
+            Route::Session { machine, id, .. } if store.auth == Auth::SignedIn => {
+                store.session(machine, id)
+            }
             _ => None,
         };
         shell.session_tools.select(session);
         if self.visible && store.auth == Auth::SignedIn {
             if let Some((generation, node, request)) = shell.new_sheet.next_read(store) {
-                if !self.net.command(Command::LaunchRead(generation, node, request.clone())) {
-                    shell.new_sheet.finish_read(generation, request, Err(ErrorKind::Unreachable.into()));
+                if !self
+                    .net
+                    .command(Command::LaunchRead(generation, node, request.clone()))
+                {
+                    shell.new_sheet.finish_read(
+                        generation,
+                        request,
+                        Err(ErrorKind::Unreachable.into()),
+                    );
                 }
                 redraw = true;
             }
         }
-        if self.visible && store.auth == Auth::SignedIn
+        if self.visible
+            && store.auth == Auth::SignedIn
             && matches!(shell.route, Route::Sessions { .. } | Route::Session { .. })
         {
             if let Some(before) = shell.build.take_history_request() {
                 if !self.net.command(Command::History(before)) {
-                    shell.build.finish_history(Err(ErrorKind::Unreachable.into()));
+                    shell
+                        .build
+                        .finish_history(Err(ErrorKind::Unreachable.into()));
                 }
                 redraw = true;
             }
@@ -1040,12 +1208,29 @@ impl Runtime {
         self.sync_terminal(store, shell);
     }
 
+    pub fn set_chat_width(&self, width: f32) {
+        if let Some(text) = &self.chat_text {
+            text.set_width(width);
+        }
+    }
+
     pub fn request_images(&mut self, graphics: &Graphics, ui: &pxui::Ui) {
         if let Some(key) = &self.selected {
             if self.visible {
                 self.images.request(self.generation, key, graphics, ui);
             }
         }
+    }
+}
+
+fn failure_text(operation: &Operation) -> &'static str {
+    match operation {
+        Operation::Prompt { .. } => "Couldn't send a message",
+        Operation::Queue { send_now: true, .. } => "Couldn't send the queued message",
+        Operation::Queue {
+            send_now: false, ..
+        } => "Couldn't remove the queued message",
+        _ => "Couldn't send the answer",
     }
 }
 
@@ -1135,12 +1320,14 @@ fn runtime_real_failure_rolls_pending_send_back_to_retry() {
             node: "desk".into(),
             session: "session-1".into(),
         },
-        text: "fixture prompt".into(),
-        crew: false,
+        operation: PendingSend::Chat(Operation::Prompt {
+            text: "fixture prompt".into(),
+            files: vec!["report.pdf".into()],
+            steer: false,
+            image_supported: None,
+        }),
         source: None,
-        agent: None,
         id: None,
-        steer: false,
         state: SendState::Pending,
     };
     let error = Error {
@@ -1151,5 +1338,7 @@ fn runtime_real_failure_rolls_pending_send_back_to_retry() {
     assert_eq!(received.trace.as_deref(), Some("fixture-trace"));
     assert!(send.state == SendState::Retry);
     assert_eq!(send.id, Some(id));
-    assert_eq!(&*send.text, "fixture prompt");
+    assert!(
+        matches!(send.operation(), Some(Operation::Prompt { text, files, .. }) if &**text == "fixture prompt" && files == &["report.pdf"])
+    );
 }

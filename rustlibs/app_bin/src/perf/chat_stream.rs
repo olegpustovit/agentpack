@@ -1,7 +1,7 @@
 use crate::chat_text::{ChatText, Layout};
 use crate::desktop::App;
-use crate::runtime::{ChatInbox, wake_window};
-use app_core::conversation::{Row, RowReceiver, row_channel};
+use crate::runtime::{wake_window, ChatInbox};
+use app_core::conversation::{row_channel, Row, RowReceiver};
 use app_core::store::Store;
 use pxui::images::Images;
 use pxui::ui::Size;
@@ -9,8 +9,8 @@ use pxui::{Node, Ui};
 use pxui_host::Window;
 use std::io::Write;
 use std::sync::{
-    Arc,
     atomic::{AtomicU64, Ordering},
+    Arc,
 };
 use std::time::{Duration, Instant};
 
@@ -25,14 +25,18 @@ pub(crate) struct Stream {
     inbox: ChatInbox,
     rows: Vec<Row>,
     seen: usize,
+    view: app_ui::chat::LiveRows,
+    text: Option<ChatText>,
 }
 
 impl Stream {
-    fn new(rows: RowReceiver<Option<Layout>>) -> Self {
+    fn new(rows: RowReceiver<Option<Layout>>, text: Option<ChatText>) -> Self {
         Self {
             inbox: ChatInbox::performance(rows),
             rows: Vec::with_capacity(256),
             seen: 0,
+            view: Default::default(),
+            text,
         }
     }
 
@@ -42,13 +46,23 @@ impl Stream {
             .drain(ui, &mut self.rows, |_| {})
             .map_err(|error| format!("stream error: {:?}", error.kind))?;
         self.seen += count;
+        if count != 0 {
+            self.view.changed();
+        }
         Ok(count != 0)
     }
 
-    pub fn draw(&self, ui: &mut Ui, images: &Images) {
+    pub fn draw(&mut self, ui: &mut Ui, images: &Images) {
         ui.column(Node::column().h(Size::Grow), |ui| {
-            crate::live_view::draw_rows(ui, &self.rows, images);
+            self.view.draw(ui, &self.rows, images, None);
         });
+    }
+
+    pub fn finish(&mut self, ui: &Ui) -> bool {
+        if let (Some(text), Some(width)) = (&self.text, self.view.text_width(ui)) {
+            text.set_width(width);
+        }
+        self.view.finish(ui)
     }
 }
 
@@ -68,14 +82,15 @@ pub(super) fn run() -> Result<(), String> {
     let text = ChatText::new(&mut app.ui).map_err(|error| error.to_string())?;
     let layout_allocs = Arc::new(AtomicU64::new(0));
     let counter = layout_allocs.clone();
+    let worker_text = text.clone();
     let (mut decoder, send, rows) = row_channel(wake_window(&window), move |row| {
         let before = mem_sys::local_alloc_count();
-        let prepared = text.prepare(row);
+        let prepared = row.and_then(|row| worker_text.prepare(row));
         counter.fetch_add(mem_sys::local_alloc_count() - before, Ordering::Relaxed);
         prepared
     })
     .map_err(|error| error.to_string())?;
-    app.stream = Some(Stream::new(rows));
+    app.stream = Some(Stream::new(rows, Some(text)));
     app.performance_session();
     let started = Instant::now();
     let producer = std::thread::spawn(move || {
@@ -86,7 +101,7 @@ pub(super) fn run() -> Result<(), String> {
             line.clear();
             write!(line, r#"{{"seq":{seq},"kind":"agent_message_chunk","payload":{{"text":{{"text":" a"}}}}}}"#).unwrap();
             let update = decoder.ingest(&line).unwrap().unwrap();
-            let row = &decoder.rows()[update.first];
+            let row = decoder.rows().get(update.first);
             if !send.publish(update, row) {
                 break;
             }
@@ -160,7 +175,7 @@ pub(super) fn check_idle_wake(app: &mut App, window: &mut Window) -> Result<(), 
         )
         .expect("valid wake fixture")
         .expect("wake fixture changes a row");
-    app.stream = Some(Stream::new(rows));
+    app.stream = Some(Stream::new(rows, None));
     app.performance_session();
     if !app.pump(window)? {
         return Err("The wake test window closed".into());
@@ -193,7 +208,7 @@ pub(super) fn check_idle_wake(app: &mut App, window: &mut Window) -> Result<(), 
         let send_at = Instant::now() + Duration::from_millis(25);
         let worker = scope.spawn(move || {
             pace(send_at);
-            send.publish(change, &decoder.rows()[0])
+            send.publish(change, decoder.rows().first())
         });
         loop {
             window.wait(Some(deadline));

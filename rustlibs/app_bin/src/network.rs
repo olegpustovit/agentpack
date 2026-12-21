@@ -1,6 +1,7 @@
 use crate::chat_text::{ChatText, Layout};
 use crate::system_data::{self, Data as SystemData, Page as SystemPage, Request as SystemRequest};
 use app_core::auth::{Auth, TokenStorage};
+use app_core::chat_controls::Operation;
 use app_core::client::{Client, Error, ErrorKind};
 use app_core::conversation::{ConversationWorker, Wake};
 use app_core::events::{self, EventStop, EventsWorker, Queries, Update, Updates};
@@ -38,8 +39,7 @@ pub(super) enum Command {
     Send {
         tag: u64,
         key: ChatKey,
-        text: Box<str>,
-        steer: bool,
+        operation: Operation,
     },
     Retry {
         tag: u64,
@@ -342,7 +342,7 @@ impl Network {
                     pump.unpark();
                 }
             },
-            move |row| text.as_ref().and_then(|text| text.prepare(row)),
+            move |row| text.as_ref()?.prepare(row?),
         ) {
             Ok(worker) => publish(Message::Chat(generation, worker)),
             Err(_) => publish(Message::Error(ErrorKind::Unreachable.into())),
@@ -420,29 +420,42 @@ impl Network {
             Command::Send {
                 tag,
                 key,
-                text,
-                steer,
+                operation,
             } => {
-                let id = self
-                    .queue
-                    .as_mut()
-                    .filter(|_| !self.account.is_empty())
-                    .and_then(|queue| {
-                        queue
-                            .enqueue_prompt(
-                                &self.client,
-                                &self.account,
-                                &key.node,
-                                &key.session,
-                                &text,
-                                steer,
-                            )
-                            .ok()
-                    });
-                if let Some(id) = id {
-                    publish(Message::IntentRecorded(tag, id));
+                let request = match (&mut self.queue, self.account.is_empty()) {
+                    (Some(queue), false) => operation
+                        .prepare(&mut self.client, &key.node, &key.session)
+                        .and_then(|(kind, body)| {
+                            queue
+                                .enqueue_for_client(
+                                    &self.client,
+                                    &self.account,
+                                    &key.node,
+                                    kind,
+                                    &body,
+                                )
+                                .map_err(|_| ErrorKind::Storage.into())
+                        }),
+                    _ => Err(ErrorKind::Storage.into()),
+                };
+                match request {
+                    Ok(id) => {
+                        publish(Message::IntentRecorded(tag, id));
+                        self.dispatch(tag, Some(id), publish);
+                    }
+                    Err(error) => {
+                        let signed_out = error.kind == ErrorKind::SignedOut;
+                        publish(Message::Intent {
+                            tag,
+                            id: None,
+                            result: Err(error),
+                        });
+                        if signed_out {
+                            self.signed_out();
+                            publish(Message::Refresh(Update::SignedOut));
+                        }
+                    }
                 }
-                self.dispatch(tag, id, publish);
             }
             Command::Retry { tag, id } => self.dispatch(tag, Some(id), publish),
             Command::Checkpoint(chat) if self.client.auth() == Auth::SignedIn => {
@@ -712,20 +725,55 @@ mod tests {
             closed.send(()).unwrap();
             let mut resumed = stream(&server);
             readers(&server, "resumed");
-            let path = "/api/sessions/chat/conversation/prompt?node=desk";
+            let (wire, key, file) =
+                incoming(&server, "/api/sessions/chat/conversation/blobs?node=desk");
+            assert!(key.is_none());
+            assert_eq!(file, "%PDF-1.7 fixture");
+            let sha = "b".repeat(64);
+            answer(
+                wire,
+                "200 OK",
+                &format!(r#"{{"sha":"{sha}","mime":"application/pdf"}}"#),
+            );
+            let path = "/api/sessions/chat/conversation/prompt/images?node=desk";
             let (wire, key, body) = incoming(&server, path);
             assert!(key.as_ref().is_some_and(|id| id.len() == 32));
-            assert!(body.contains("fixture prompt"));
+            assert!(body.contains(&sha));
+            assert!(body.contains(r#""name":"report.pdf""#));
+            assert!(body.contains(r#""steer":true"#));
             answer(wire, "500 Fixture error", "");
             let (wire, retried_key, retried_body) = incoming(&server, path);
             assert_eq!(retried_key, key);
             assert_eq!(retried_body, body);
             answer(wire, "200 OK", "{}");
+            for (endpoint, fields) in [
+                ("queue/queue-1/steer", &["{}"][..]),
+                ("queue/queue-1", &["{}"][..]),
+                (
+                    "permission",
+                    &[r#""request_id":"permission-1""#, r#""option_id":"allow-1""#][..],
+                ),
+                (
+                    "elicitation",
+                    &[r#""elicitation_id":"question-1""#, r#""value":"Yes""#][..],
+                ),
+            ] {
+                let (wire, key, body) = incoming(
+                    &server,
+                    &format!("/api/sessions/chat/conversation/{endpoint}?node=desk"),
+                );
+                assert!(key.is_some_and(|id| id.len() == 32));
+                assert!(fields.iter().all(|field| body.contains(field)));
+                answer(wire, "200 OK", "{}");
+            }
             assert_eq!(resumed.read(&mut [0]).unwrap(), 0);
         });
         let data =
             PathBuf::from(std::env::var_os("AGENTPACK_TEST_HOME").expect("run with cargo t"))
                 .join("s1.10");
+        std::fs::create_dir_all(&data).unwrap();
+        let file = data.join("report.pdf");
+        std::fs::write(&file, "%PDF-1.7 fixture").unwrap();
         let net = NetWorker::start(
             gateway,
             TokenStorage {
@@ -769,8 +817,12 @@ mod tests {
                 node: "desk".into(),
                 session: "chat".into()
             },
-            text: "fixture prompt".into(),
-            steer: false
+            operation: Operation::Prompt {
+                text: "".into(),
+                files: vec![file.to_str().unwrap().into()],
+                steer: true,
+                image_supported: Some(true)
+            }
         }));
         let id = loop {
             if let Message::Intent {
@@ -793,6 +845,50 @@ mod tests {
             } = next()
             {
                 break;
+            }
+        }
+        for (i, operation) in [
+            Operation::Queue {
+                id: "queue-1".into(),
+                send_now: true,
+            },
+            Operation::Queue {
+                id: "queue-1".into(),
+                send_now: false,
+            },
+            Operation::Permission {
+                request_id: "permission-1".into(),
+                option_id: "allow-1".into(),
+            },
+            Operation::Elicitation {
+                request_id: "question-1".into(),
+                value: "Yes".into(),
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let tag = i as u64 + 2;
+            assert!(net.command(Command::Send {
+                tag,
+                key: ChatKey {
+                    node: "desk".into(),
+                    session: "chat".into()
+                },
+                operation,
+            }));
+            loop {
+                if let Message::Intent {
+                    tag: received,
+                    id,
+                    result,
+                } = next()
+                {
+                    assert_eq!(received, tag);
+                    assert!(id.is_some());
+                    result.unwrap();
+                    break;
+                }
             }
         }
         drop(net);

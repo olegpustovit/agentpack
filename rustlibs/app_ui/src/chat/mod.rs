@@ -1,5 +1,8 @@
 mod composer;
 mod config;
+mod live_rows;
+mod markdown;
+pub use live_rows::LiveRows;
 mod panels;
 mod requests;
 mod review;
@@ -10,23 +13,21 @@ mod tests;
 
 use crate::{Route, SessionQuery};
 use app_core::store::{Chat, SessionRow, Store};
-use composer::Composer;
-pub use composer::Edit as ComposerAction;
+pub use composer::{file_name, Composer, Edit as ComposerAction};
 use config::Config;
 pub use config::ConfigAction;
 use panels::Goal;
 pub use panels::{GoalAction, Panel};
 use pxui::{
-    Button, Handle, Label, Ui,
     ui::{Node, SectionList, SectionPart, Size},
+    Button, Handle, Label, Ui,
 };
-use requests::Dock;
-pub use requests::{Answer, RequestAction, Value};
+pub use requests::{Answer, Dock, RequestAction, Value};
 use review::Review;
 pub use review::ReviewAction;
 use state::State;
 
-pub const REPLY_TEXT: Label = Label::BODY.wrap().grow().line_height(16.8);
+pub const REPLY_TEXT: Label = Label::BODY.wrap().grow().pad(0.0).line_height(16.8);
 
 const ROW_ESTIMATE: f32 = 44.0;
 const END_LINE: f32 = 1.0;
