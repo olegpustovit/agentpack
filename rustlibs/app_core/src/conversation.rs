@@ -1,0 +1,416 @@
+use crate::client::{Client, Error, ErrorKind, Timeout};
+use crate::events::Sse;
+use ap_thread::Thread;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::io;
+use std::sync::mpsc;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Kind {
+    #[default]
+    Agent,
+    User,
+    Thought,
+    Tool,
+    Plan,
+    Subagent,
+    Notice,
+    Permission,
+    Elicitation,
+    Rich,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Row {
+    pub id: u64,
+    pub ts: i64,
+    pub kind: Kind,
+    pub title: String,
+    pub text: String,
+    pub status: String,
+    pub subagent: String,
+    pub diffs: Vec<Box<str>>,
+}
+
+pub enum Patch {
+    Insert(Row),
+    Append(String),
+    Update(Row),
+}
+
+pub struct RowsChanged {
+    pub first: usize,
+    pub count: usize,
+    pub patch: Patch,
+}
+
+impl RowsChanged {
+    /// A returned row carries the old allocation back to the worker for retirement.
+    pub fn apply(self, rows: &mut Vec<Row>) -> Option<Row> {
+        match self.patch {
+            Patch::Insert(row) => {
+                debug_assert_eq!(self.first, rows.len());
+                rows.push(row);
+                None
+            }
+            Patch::Append(text) => {
+                rows[self.first].text.push_str(&text);
+                // The caller can send this storage back with other retired row allocations.
+                Some(Row {
+                    text,
+                    ..Row::default()
+                })
+            }
+            Patch::Update(row) => Some(std::mem::replace(&mut rows[self.first], row)),
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Conversation {
+    reducer: Thread,
+    through: u64,
+    rows: Vec<Row>,
+    tools: HashMap<String, usize>,
+    after_prompt: bool,
+    current: Option<usize>,
+    returned: Option<mpsc::Receiver<Row>>,
+}
+
+impl Conversation {
+    pub fn state(&self) -> &ap_thread::State {
+        &self.reducer.state
+    }
+
+    pub fn rows(&self) -> &[Row] {
+        &self.rows
+    }
+
+    pub fn ingest(&mut self, line: &[u8]) -> Result<Option<RowsChanged>, ErrorKind> {
+        let event: Value = serde_json::from_slice(line).map_err(|_| ErrorKind::InvalidResponse)?;
+        let seq = event["seq"].as_u64().ok_or(ErrorKind::InvalidResponse)?;
+        if seq <= self.through {
+            return Ok(None);
+        }
+        self.through = seq;
+        self.reducer.apply(&event);
+        let kind = field(&event, "kind");
+        let payload = &event["payload"];
+        let echo = self.after_prompt && kind == "user_message_chunk";
+        self.after_prompt = kind == "prompt" || echo;
+        if echo {
+            return Ok(None);
+        }
+        let text = text_of(payload);
+        let subagent = field(payload, "_subagent");
+        let kind = match kind {
+            "prompt" | "user_message_chunk" => Kind::User,
+            "agent_message_chunk" => Kind::Agent,
+            "agent_thought_chunk" => Kind::Thought,
+            "tool_call" | "tool_call_update" => Kind::Tool,
+            "plan" | "plan_update" | "plan_removed" => Kind::Plan,
+            "notice" | "compaction_update" | "compaction_summary_chunk" => Kind::Notice,
+            "permission_request" => Kind::Permission,
+            "elicitation" => Kind::Elicitation,
+            "subagent_update" => Kind::Subagent,
+            "rich_block" => Kind::Rich,
+            "turn_end" | "agent_exit" => {
+                self.current = None;
+                return Ok(None);
+            }
+            _ => return Ok(None),
+        };
+        let chunk = matches!(
+            field(&event, "kind"),
+            "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk"
+        );
+        if chunk {
+            if let Some(first) = self.current.filter(|index| {
+                let row = &self.rows[*index];
+                row.kind == kind && row.subagent == subagent
+            }) {
+                self.rows[first].text.push_str(text);
+                let mut delta = self
+                    .returned
+                    .as_ref()
+                    .and_then(|pool| pool.try_recv().ok())
+                    .map_or_else(String::new, |row| row.text);
+                delta.clear();
+                delta.push_str(text);
+                return Ok(Some(RowsChanged {
+                    first,
+                    count: 1,
+                    patch: Patch::Append(delta),
+                }));
+            }
+        }
+        self.current = None;
+
+        let tool = field(payload, "toolCallId");
+        if kind == Kind::Tool && !tool.is_empty() {
+            if let Some(&first) = self.tools.get(tool) {
+                let row = &mut self.rows[first];
+                update_row(row, payload, text);
+                return Ok(Some(RowsChanged {
+                    first,
+                    count: 1,
+                    patch: Patch::Update(row.clone()),
+                }));
+            }
+        }
+        let first = self.rows.len();
+        let mut row = Row {
+            id: seq,
+            ts: event["ts"].as_i64().unwrap_or_default(),
+            kind,
+            subagent: subagent.into(),
+            ..Row::default()
+        };
+        update_row(&mut row, payload, text);
+        if kind == Kind::Tool && !tool.is_empty() {
+            self.tools.insert(tool.into(), first);
+        }
+        if chunk {
+            self.current = Some(first);
+        }
+        self.rows.push(row.clone());
+        Ok(Some(RowsChanged {
+            first,
+            count: 1,
+            patch: Patch::Insert(row),
+        }))
+    }
+
+    /// Run on the events worker. The caller cancels an active follow by shutting down its stream agent.
+    pub fn follow(
+        &mut self,
+        client: &mut Client,
+        node: &str,
+        chat: &str,
+        publish: &mut dyn FnMut(RowsChanged),
+    ) -> Result<(), Error> {
+        if !valid_id(chat) || (!node.is_empty() && !valid_id(node)) {
+            return Err(ErrorKind::InvalidResponse.into());
+        }
+        if self.through == 0 {
+            let path = format!("/api/sessions/{chat}/conversation");
+            let body = client.read(&path, Some(node), Timeout::Long)?;
+            for line in body
+                .bytes
+                .split(|byte| *byte == b'\n')
+                .filter(|line| !line.is_empty())
+            {
+                if let Some(change) = self.ingest(line).map_err(|kind| Error {
+                    kind,
+                    trace: body.trace.clone(),
+                })? {
+                    publish(change);
+                }
+            }
+        }
+        let path = format!(
+            "/api/events?session={chat}&owner={node}&since={}",
+            self.through
+        );
+        let mut stream = Sse::open(client, &path)?;
+        while let Some((kind, data)) = stream.next().map_err(|_| ErrorKind::Unreachable)? {
+            match kind {
+                "conversation" => {
+                    if let Some(change) = self.ingest(data.as_bytes())? {
+                        publish(change);
+                    }
+                }
+                "conversation_fallback" => return Err(ErrorKind::NeedsUpdate.into()),
+                "conversation_gap" => return Err(ErrorKind::Unreachable.into()),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+pub struct ConversationWorker {
+    pub chat: Box<str>,
+    agent: ureq::Agent,
+    receive: mpsc::Receiver<Result<RowsChanged, Error>>,
+    recycle: mpsc::SyncSender<Row>,
+}
+
+impl ConversationWorker {
+    pub fn start(client: &Client, node: &str, chat: &str) -> io::Result<Self> {
+        let mut client = client.for_stream();
+        let agent = client.agent.clone();
+        let (send, receive) = mpsc::sync_channel(16);
+        let (recycle, returned) = mpsc::sync_channel(16);
+        let owner = node.to_owned();
+        let session = chat.to_owned();
+        std::thread::Builder::new()
+            .name("chat-events".into())
+            .spawn(move || {
+                let mut conversation = Conversation {
+                    returned: Some(returned),
+                    ..Conversation::default()
+                };
+                if let Err(error) =
+                    conversation.follow(&mut client, &owner, &session, &mut |change| {
+                        let _ = send.send(Ok(change));
+                    })
+                {
+                    let _ = send.send(Err(error));
+                }
+            })?;
+        Ok(Self {
+            chat: chat.into(),
+            agent,
+            receive,
+            recycle,
+        })
+    }
+
+    pub fn try_recv(&self) -> Result<Result<RowsChanged, Error>, mpsc::TryRecvError> {
+        self.receive.try_recv()
+    }
+
+    pub fn recycle(&self, row: Row) {
+        let _ = self.recycle.try_send(row);
+    }
+}
+
+impl Drop for ConversationWorker {
+    fn drop(&mut self) {
+        self.agent.clone().shutdown();
+    }
+}
+
+pub(crate) fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
+        && !matches!(id, "." | "..")
+}
+
+fn field<'a>(value: &'a Value, key: &str) -> &'a str {
+    value[key].as_str().unwrap_or_default()
+}
+
+fn text_of(payload: &Value) -> &str {
+    let body = payload["text"]
+        .as_str()
+        .or_else(|| payload["text"]["text"].as_str());
+    if let Some(body) = body {
+        if !payload["from"].is_null() && payload["from"]["kind"] != "start" {
+            return body
+                .split_once("\n---\n")
+                .map_or(body, |(_, message)| message);
+        }
+        return body;
+    }
+    [
+        "markdown",
+        "description",
+        "output",
+        "summary",
+        "prompt",
+        "content",
+    ]
+    .into_iter()
+    .find_map(|key| payload[key].as_str())
+    .unwrap_or_default()
+}
+
+fn update_row(row: &mut Row, payload: &Value, text: &str) {
+    for (field_name, target) in [("title", &mut row.title), ("status", &mut row.status)] {
+        if let Some(text) = payload[field_name].as_str() {
+            target.clear();
+            target.push_str(text);
+        }
+    }
+    if !text.is_empty() {
+        row.text.clear();
+        row.text.push_str(text);
+    }
+    if let Some(content) = payload["content"].as_array() {
+        for item in content.iter().filter(|item| item["type"] == "diff") {
+            if let Some(path) = item["path"].as_str() {
+                if !row.diffs.iter().any(|other| other.as_ref() == path) {
+                    row.diffs.push(path.into());
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conversation_goldens_cover_all_thirteen_reducer_fixtures() {
+        let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/acp"));
+        let mut pairs = 0;
+        for file in std::fs::read_dir(root).unwrap() {
+            let path = file.unwrap().path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
+                continue;
+            }
+            pairs += 1;
+            let lines = std::fs::read_to_string(&path).unwrap();
+            let expected: Vec<Value> = serde_json::from_slice(
+                &std::fs::read(path.with_extension("reduced.json")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(lines.lines().count(), expected.len());
+            let mut conversation = Conversation::default();
+            let mut rows = Vec::new();
+            for (event, expected) in lines.lines().zip(expected) {
+                if let Some(change) = conversation.ingest(event.as_bytes()).unwrap() {
+                    change.apply(&mut rows);
+                }
+                let state = conversation.state();
+                assert_eq!(
+                    conversation.through,
+                    expected["seq"].as_u64().unwrap(),
+                    "{}",
+                    path.display()
+                );
+                assert_eq!(
+                    state.working,
+                    expected["working"].as_bool().unwrap(),
+                    "{}",
+                    path.display()
+                );
+                assert_eq!(
+                    state.needs_you,
+                    expected["needs_you"].as_bool().unwrap(),
+                    "{}",
+                    path.display()
+                );
+            }
+            // These fixtures record reducer state. Row projection is checked against its worker arena.
+            assert_eq!(&rows, conversation.rows(), "{}", path.display());
+            assert!(!rows.is_empty(), "{}", path.display());
+        }
+        assert_eq!(pairs, 13);
+    }
+
+    #[test]
+    fn conversation_changes_only_the_active_row_for_deltas_and_ignores_replay() {
+        let mut conversation = Conversation::default();
+        let a = br#"{"seq":1,"kind":"agent_message_chunk","payload":{"text":{"text":"hello"}}}"#;
+        let b = br#"{"seq":2,"kind":"agent_message_chunk","payload":{"text":{"text":" world"}}}"#;
+        assert!(matches!(
+            conversation.ingest(a).unwrap().unwrap().patch,
+            Patch::Insert(_)
+        ));
+        let change = conversation.ingest(b).unwrap().unwrap();
+        assert_eq!((change.first, change.count), (0, 1));
+        assert!(matches!(change.patch, Patch::Append(_)));
+        assert!(conversation.ingest(a).unwrap().is_none());
+        assert_eq!(conversation.rows()[0].text, "hello world");
+        assert_eq!(conversation.rows()[0].id, 1);
+    }
+}

@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod client;
+pub mod conversation;
 mod disk;
 pub mod events;
 pub mod gateway;
