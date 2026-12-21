@@ -168,7 +168,7 @@ fn recorded_integration_launch_agent_detached() {
     assert!(!test.plist.exists());
     assert!(test
         .run("start", "")
-        .contains("UNCLAIMED: open http://127.0.0.1:"));
+        .contains("UNCLAIMED: run ap gateway claim EMAIL or open the Agentpack app"));
     assert_eq!(test.run("stop", "").trim(), "{\"stopping\":true}");
     assert!(!test.plist.exists());
     test.disabled(true);
@@ -183,7 +183,7 @@ fn recorded_integration_launch_agent_install() {
     let output = test.run("install", "");
     assert!(
         output.contains("Gateway starts at login")
-            && output.contains("UNCLAIMED: open http://127.0.0.1:")
+            && output.contains("UNCLAIMED: run ap gateway claim EMAIL or open the Agentpack app")
     );
     test.disabled(false);
     let plist = Command::new("/usr/bin/plutil")
@@ -260,7 +260,7 @@ fn recorded_integration_launch_agent_desktop() {
     let Some(test) = Fixture::new() else { return };
     fs::write(test.user.join("desktop"), "").unwrap();
     let cold = test.run("start", "");
-    assert!(cold.contains("UNCLAIMED: open http://127.0.0.1:"));
+    assert!(cold.contains("UNCLAIMED: run ap gateway claim EMAIL or open the Agentpack app"));
     assert_eq!(test.run("start", ""), cold);
     test.calls(8..9);
     test.replay.check_budget(NAME);

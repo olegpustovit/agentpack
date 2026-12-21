@@ -160,6 +160,7 @@ pub(super) static COMMANDS: &[Command] = &[
         ("dry-run", "", Bool, "false", "show what would change", false),
     ]),
     command!("gateway", "gateway", "Manage shared agent terminals and browser access", run = true),
+    command!("gateway claim", "claim EMAIL", "Claim an unclaimed gateway", run = true),
     command!("gateway desktop-enable", "desktop-enable", "Connect Agentpack for macOS to its gateway", hidden = true, run = true),
     command!("gateway desktop-url", "desktop-url", "Connect Agentpack for macOS to its gateway", hidden = true, run = true),
     command!("gateway install", "install", "Install and start the gateway as a login service", run = true),

@@ -21,8 +21,8 @@ pub(crate) fn open() -> Result<(), String> {
     let origin = ensure_gateway(&lifecycle::home()?)?;
     println!("{origin}");
     print_claim(&origin)?;
-    if env::var_os("AGENTPACK_SESSION").is_none_or(|value| value != "1") {
-        open_browser(&origin);
+    if env::var_os("AGENTPACK_SESSION").is_none_or(|value| value != "1") && !open_app() {
+        println!("Install the Agentpack app, or run ap gateway claim EMAIL");
     }
     Ok(())
 }
@@ -185,24 +185,26 @@ pub(super) fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     command
 }
 
-fn open_browser(origin: &str) {
+fn open_app() -> bool {
     #[cfg(target_os = "macos")]
-    let mut browser = command("open");
-    #[cfg(not(any(target_os = "macos", windows)))]
-    let mut browser = command("xdg-open");
-    #[cfg(windows)]
-    let mut browser = {
-        let mut browser = command("rundll32.exe");
-        browser.arg("url.dll,FileProtocolHandler");
-        browser
-    };
-    browser
-        .arg(origin)
+    return command("open")
+        .args(["-b", "space.microapps.agentpack"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    platform::detach(&mut browser);
-    let _ = browser.spawn();
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    #[cfg(target_os = "linux")]
+    {
+        let mut app = command("agentpack-app");
+        app.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        platform::detach(&mut app);
+        app.spawn().is_ok()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    false
 }
 
 pub(super) fn print_claim(origin: &str) -> Result<(), String> {
@@ -230,13 +232,7 @@ pub(super) fn print_claim(origin: &str) -> Result<(), String> {
     if status.joining {
         println!("JOINING: waiting for mesh accounts; approve enrollment on the existing gateway.");
     } else if !status.claimed {
-        let public = env::var("AGENTPACK_PUBLIC_URL").unwrap_or_default();
-        let address = if public.trim().is_empty() {
-            origin
-        } else {
-            public.trim()
-        };
-        println!("UNCLAIMED: open {address} now");
+        println!("UNCLAIMED: run ap gateway claim EMAIL or open the Agentpack app");
     }
     Ok(())
 }

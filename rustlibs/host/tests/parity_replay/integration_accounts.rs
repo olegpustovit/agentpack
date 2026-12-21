@@ -398,3 +398,39 @@ fn native_app_bearer_uses_revocable_account_session() {
         .success());
     assert_eq!(get(&bearer).status, 401);
 }
+
+#[test]
+fn gateway_claim_succeeds_once() {
+    let mut replay = Replay::new();
+    if replay.pin("db").is_none() {
+        return;
+    }
+    let claim = || {
+        let mut command = replay.command();
+        command.args(["gateway", "claim", "owner@example.com"]);
+        command
+    };
+    let output = terminal(claim(), &[INITIAL, INITIAL]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"Claimed gateway for owner@example.com\n");
+    let repeated = claim().output().unwrap();
+    assert!(!repeated.status.success());
+    assert!(String::from_utf8_lossy(&repeated.stderr).contains("gateway already claimed"));
+    let listed = replay
+        .command()
+        .args(["gateway", "user", "list"])
+        .output()
+        .unwrap();
+    assert!(listed.status.success());
+    assert_eq!(listed.stdout, b"owner@example.com\towner\tdisabled=false\n");
+    let help = replay
+        .command()
+        .args(["gateway", "--help"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&help.stdout).contains("claim EMAIL"));
+}

@@ -1,4 +1,4 @@
-mod browser_auth;
+pub(crate) mod browser_auth;
 pub(crate) mod credentials;
 mod diagnostics;
 mod events;

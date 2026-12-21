@@ -279,7 +279,7 @@ pub(crate) fn hash_password(password: &str) -> Result<String, &'static str> {
 
 pub(crate) const PASSWORD_LENGTH_ERROR: &str = "password must contain 12 to 72 bytes";
 
-fn read_password() -> Result<zeroize::Zeroizing<String>, String> {
+pub(crate) fn read_password() -> Result<zeroize::Zeroizing<String>, String> {
     if !io::stdin().is_terminal() {
         return Err("password entry requires an interactive terminal".into());
     }

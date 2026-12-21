@@ -330,6 +330,7 @@ fn dispatch(args: &[OsString]) -> Result<ExitCode, (&'static str, Failure)> {
     let legacy = matches!(
         command.path,
         "gateway start"
+            | "gateway claim"
             | "gateway join"
             | "gateway main"
             | "gateway main set"

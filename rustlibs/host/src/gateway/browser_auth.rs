@@ -1,4 +1,4 @@
-pub(super) mod claim;
+pub(crate) mod claim;
 
 use super::*;
 use std::collections::HashMap;

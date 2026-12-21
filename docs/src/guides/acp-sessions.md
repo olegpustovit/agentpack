@@ -141,7 +141,7 @@ With `node` set, the worker prompts with the destination machine's name; bypass 
 
 ## Opening the web UI
 
-On a TTY, bare `agentpack` and the `ap` symlink (installed beside the binary) print the running gateway's URL and open it in the default browser; inside an agent session they only print it. Chats, permission answers, queued prompts, goals and file attachments all live in the gateway web UI. When no gateway is running, the command says to start one with `ap gateway start`.
+On a TTY, bare `agentpack` and the `ap` symlink (installed beside the binary) print the running gateway's URL and open the Agentpack app when installed. Inside an agent session, the command prints the URL and claim status. Chats, permission answers, queued prompts, goals and file attachments all live in the gateway web UI. The command starts the gateway when needed.
 
 ## Signing agents in
 

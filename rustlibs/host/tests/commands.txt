@@ -49,6 +49,7 @@ ap extra
 ap extra sync-claude
 ap extra sync-claude --dry-run
 ap gateway
+ap gateway claim
 ap gateway desktop-enable (hidden)
 ap gateway desktop-url (hidden)
 ap gateway install

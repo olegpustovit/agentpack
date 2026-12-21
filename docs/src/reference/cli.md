@@ -25,7 +25,7 @@ When `--env`, `--definition-root`, or an `env use`/`env bind` binding is set, lo
 
 Help and errors use the terminal's native foreground and transparent background, with no semantic colors or theme detection. Contextual help is available at every level, for example `agentpack mcp add --help`.
 
-On a TTY, bare `agentpack` and the installed `ap` symlink print the gateway URL and open the web UI. Non-interactive invocations still print help. Chat workers use `transport: "acp"` on the gateway; see [ACP Chat Sessions](../guides/acp-sessions.md).
+On a TTY, bare `agentpack` and the installed `ap` symlink print the gateway URL and open the Agentpack app when installed. Non-interactive invocations still print help. Chat workers use `transport: "acp"` on the gateway; see [ACP Chat Sessions](../guides/acp-sessions.md).
 
 ## Shell completion
 
@@ -271,12 +271,13 @@ agentpack extra sync-claude --dry-run   # show what would change
 `agentpack gateway install|uninstall|start|stop|status|serve` controls the gateway.
 Install registers and starts the login service. Stop disables it and uninstall
 also removes the service definition. Before claiming, install, start and status
-print `UNCLAIMED: open <url> now`. Claim the owner account in
-the browser with an email and password. A legacy gateway also requires its current
-password, which claiming preserves.
+print `UNCLAIMED: run ap gateway claim EMAIL or open the Agentpack app`. Use
+`ap gateway claim EMAIL` or choose Claim gateway in the app. A legacy gateway
+requires its current password, which claiming preserves.
 
 | Command | Action |
 |---|---|
+| `ap gateway claim EMAIL` | Claim the gateway, reading the owner password twice from the terminal |
 | `agentpack gateway user add EMAIL` | Add a member, reading its password twice from the terminal |
 | `agentpack gateway user list` | List emails, roles and disabled state |
 | `agentpack gateway user disable EMAIL` | Disable an account and revoke its logins |

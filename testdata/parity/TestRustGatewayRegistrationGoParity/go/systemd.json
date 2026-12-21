@@ -11,7 +11,7 @@
         "action": "install",
         "code": 0,
         "diagnostic": "",
-        "stdout": "Gateway starts at login (ap gateway stop to turn off)\nUNCLAIMED: open $ORIGIN now\n"
+        "stdout": "Gateway starts at login (ap gateway stop to turn off)\nUNCLAIMED: run ap gateway claim EMAIL or open the Agentpack app\n"
       },
       {
         "action": "stop",
@@ -23,7 +23,7 @@
         "action": "start",
         "code": 0,
         "diagnostic": "",
-        "stdout": "Gateway starts at login (ap gateway stop to turn off)\nUNCLAIMED: open $ORIGIN now\n"
+        "stdout": "Gateway starts at login (ap gateway stop to turn off)\nUNCLAIMED: run ap gateway claim EMAIL or open the Agentpack app\n"
       },
       {
         "action": "uninstall",

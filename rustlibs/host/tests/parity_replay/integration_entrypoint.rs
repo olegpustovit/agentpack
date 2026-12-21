@@ -47,7 +47,7 @@ impl Fixture {
         let opener = if cfg!(target_os = "macos") {
             "open"
         } else {
-            "xdg-open"
+            "agentpack-app"
         };
         for (command, source) in [
             ("systemctl", "#!/bin/sh\nexit 1\n"),
@@ -227,7 +227,7 @@ fn recorded_integration_gateway_entrypoint_concurrent_start() {
 }
 
 #[test]
-fn recorded_integration_gateway_entrypoint_browser() {
+fn recorded_integration_gateway_entrypoint_app() {
     let test = Fixture::new();
     if !test.seed(false) {
         return;
@@ -240,12 +240,16 @@ fn recorded_integration_gateway_entrypoint_browser() {
     );
     let deadline = Instant::now() + Duration::from_millis(450);
     while !test.marker.with_extension("ready").exists() {
-        assert!(Instant::now() < deadline, "browser did not run");
+        assert!(Instant::now() < deadline, "Agentpack app did not run");
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(
         fs::read_to_string(&test.marker).unwrap(),
-        format!("{origin}|\n")
+        if cfg!(target_os = "macos") {
+            "-b space.microapps.agentpack|\n"
+        } else {
+            "|\n"
+        }
     );
     let next = node(&test.replay.home);
     assert_eq!(next.address, first.address);
@@ -256,6 +260,19 @@ fn recorded_integration_gateway_entrypoint_browser() {
         test.want.terminal
     );
     assert!(!test.marker.exists());
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "agentpack-app"
+    };
+    fs::remove_file(test.bin.join(opener)).unwrap();
+    assert_eq!(
+        test.terminal(false).replace(&origin, "$ORIGIN"),
+        format!(
+            "{}Install the Agentpack app, or run ap gateway claim EMAIL\n",
+            test.want.terminal
+        )
+    );
     test.replay.check_budget(NAME);
 }
 

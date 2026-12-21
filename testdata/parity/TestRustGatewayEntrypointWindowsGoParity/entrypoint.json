@@ -1,9 +1,9 @@
 [
   {
     "claimed": false,
-    "cold": "UNCLAIMED: open $ORIGIN now\n",
+    "cold": "UNCLAIMED: run ap gateway claim EMAIL or open the Agentpack app\n",
     "joining": false,
     "pipe_eof": true,
-    "warm": "UNCLAIMED: open $ORIGIN now\n"
+    "warm": "UNCLAIMED: run ap gateway claim EMAIL or open the Agentpack app\n"
   }
 ]
