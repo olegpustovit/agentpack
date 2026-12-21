@@ -19,6 +19,7 @@ impl Queries {
     pub const STATUS: Self = Self(8);
     pub const LIMITS: Self = Self(16);
     pub const CREW: Self = Self(64);
+    pub const CHECKOUT: Self = Self(128);
     pub const ALL: Self = Self(31);
     const SIGNED_OUT: Self = Self(32);
 
@@ -44,6 +45,7 @@ fn state_queries(tables: Option<&[Box<str>]>) -> Queries {
         dirty.0 |= match table.as_ref() {
             "sessions" => Queries::SESSIONS.0,
             "project_packs" => Queries::PROJECTS.0,
+            "app_instances" | "project_app_configs" | "project_app_secret_bindings" => Queries::CHECKOUT.0,
             "node_settings" => Queries::NODES.0 | Queries::STATUS.0,
             "mesh_nodes" | "mesh_settings" => Queries::NODES.0,
             "users" | "auth_sessions" => Queries::STATUS.0,
@@ -64,9 +66,6 @@ fn state_queries(tables: Option<&[Box<str>]>) -> Queries {
             | "git_identity_bindings"
             | "git_identity_defaults"
             | "agent_snapshots"
-            | "app_instances"
-            | "project_app_configs"
-            | "project_app_secret_bindings"
             | "agent_defaults"
             | "agent_credentials"
             | "registry_objects"
@@ -367,6 +366,7 @@ mod tests {
     #[test]
     fn events_only_refresh_impacted_readers_and_coalesce() {
         assert_eq!(state_queries(None), Queries::ALL);
+        assert_eq!(state_queries(Some(&["app_instances".into()])), Queries::CHECKOUT);
         assert_eq!(state_queries(Some(&["crew_agents".into()])), Queries::CREW);
         assert_eq!(state_queries(Some(&["future_table".into()])), Queries::ALL);
         assert_eq!(

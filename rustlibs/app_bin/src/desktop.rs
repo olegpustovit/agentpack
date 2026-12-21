@@ -90,6 +90,15 @@ impl App {
     }
 
     #[cfg(feature = "counting")]
+    pub(super) fn perf_show_chat_git(&mut self) {
+        let session = self.store.sessions.iter().find(|row| row.transport.as_ref() == "acp" && !row.directory.is_empty()).unwrap();
+        let tools = app_ui::shell::session_tools::fixture(session);
+        let shell = self.app.shell_mut();
+        shell.navigate(Route::Session { machine: session.node_id.clone(), id: session.id.clone(), filters: Default::default() });
+        shell.session_tools = tools;
+    }
+
+    #[cfg(feature = "counting")]
     pub(super) fn perf_show_history(&mut self) {
         self.store.append_history(vec![app_core::store::SessionRow {
             id: "history-fixture".into(),
@@ -593,6 +602,7 @@ impl App {
                 }
                 self.redraw = true;
             }
+            runtime.checkout_actions(self.app.shell_mut(), &self.platform);
             runtime.launch_actions(self.app.shell_mut(), &mut self.store, &self.platform);
             runtime.system_actions(self.app.shell_mut(), &self.platform);
             self.redraw |= runtime.show_failure(self.app.shell_mut());

@@ -3,6 +3,7 @@ mod build_list;
 mod history;
 pub mod new_session;
 mod project;
+pub mod session_tools;
 
 pub use alerts::Alerts;
 
@@ -30,6 +31,7 @@ pub struct Shell {
     pub list: ListSwitch,
     pub build: BuildList,
     pub new_sheet: NewSheet,
+    pub session_tools: session_tools::SessionTools,
     pub project: ProjectPage,
     pub alerts: Alerts,
     pub terminal: TerminalPane,
@@ -52,6 +54,7 @@ impl Shell {
             list,
             build,
             new_sheet: NewSheet::default(),
+            session_tools: session_tools::SessionTools::default(),
             project: ProjectPage::fixture(),
             alerts: Alerts::default(),
             terminal: TerminalPane::default(),
@@ -216,11 +219,13 @@ impl Shell {
             }
             Route::Session { machine, id, .. } => {
                 let full = store.session(machine, id).is_some_and(|session| session.transport.as_ref() != "acp");
+                let mut dirty = false;
+                if !full { dirty |= self.session_tools.draw(ui); }
                 match (full, chat.as_mut()) {
                     (false, Some(draw)) => draw(ui),
                     _ => { ui.label(if full { "Terminal" } else { id.as_ref() }, pxui::Label::TITLE); }
                 }
-                self.terminal.draw(ui, full)
+                self.terminal.draw(ui, full) | dirty
             }
             Route::Project { .. } => self.project.draw(ui),
             Route::System { query, anchor } => {

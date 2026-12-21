@@ -26,6 +26,7 @@ pub(super) enum Scenario {
     NewSession,
     GithubSession,
     StartPackages,
+    ChatGit,
     ColdStart,
     Memory,
     Terminal,
@@ -48,7 +49,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     mem_sys::set_peer(pxui::library_counter);
     let mut window = Window::open("Agentpack", 1200, 800)?;
     let store = match scenario {
-        Scenario::Terminal => fixtures::store(),
+        Scenario::Terminal | Scenario::ChatGit => fixtures::store(),
         Scenario::SessionList => fixtures::store_with_session_rows(1000),
         _ => store,
     };
@@ -79,6 +80,9 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     };
     if let Some(fixture) = session_sheet {
         app.perf_show_new_session(fixture());
+    }
+    if scenario == Scenario::ChatGit {
+        app.perf_show_chat_git();
     }
     if scenario == Scenario::History {
         app.perf_show_history();
@@ -224,6 +228,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::NewSession => ("new-session", MEASURED_FRAMES),
         Scenario::GithubSession => ("github-session", MEASURED_FRAMES),
         Scenario::StartPackages => ("start-packages", MEASURED_FRAMES),
+        Scenario::ChatGit => ("chat-git", MEASURED_FRAMES),
         Scenario::Memory => ("memory", 0),
         Scenario::Terminal => ("terminal", MEASURED_FRAMES),
         Scenario::ColdStart | Scenario::ChatStream => unreachable!(),

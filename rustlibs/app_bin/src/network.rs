@@ -30,6 +30,9 @@ impl ChatKey {
     }
 }
 
+use app_core::readers::session_git::{AppLink, GitAction, GitResult, GitStatus};
+use app_ui::shell::session_tools::Target as Checkout;
+
 pub(super) enum Command {
     Send {
         tag: u64,
@@ -46,6 +49,8 @@ pub(super) enum Command {
     History(Option<Box<str>>),
     LaunchRead(u64, Box<str>, app_ui::shell::new_session::Read),
     StartSession(Box<str>, app_core::readers::launch::Start),
+    Checkout(Checkout, bool),
+    GitChange(Checkout, GitAction),
     CrewPost {
         tag: u64,
         thread: Option<Box<str>>,
@@ -73,6 +78,9 @@ pub(super) enum Message {
     History(Result<app_core::readers::sessions::History, Error>),
     LaunchRead(u64, app_ui::shell::new_session::Read, Result<app_ui::shell::new_session::Data, Error>),
     Started(Box<str>, Result<SessionRow, Error>),
+    Checkout(Checkout, Result<GitStatus, Error>, Vec<AppLink>),
+    GitChanged(Checkout, GitAction, Result<GitResult, Error>),
+    CheckoutDirty,
     CrewOpened(u64, Box<str>),
     CrewPosted(u64, Option<Id>, Result<(), Error>),
 }
@@ -328,6 +336,15 @@ impl Network {
 
     fn command(&mut self, command: Command, publish: &dyn Fn(Message)) {
         match command {
+            Command::Checkout(target, inspect) => {
+                let git = self.client.session_git(&target.node, &target.session, inspect);
+                let links = self.client.checkout_app_links(&target.node, &target.directory).unwrap_or_default();
+                publish(Message::Checkout(target, git, links));
+            }
+            Command::GitChange(target, action) => {
+                let result = self.client.session_git_action(&target.node, &target.session, &action);
+                publish(Message::GitChanged(target, action, result));
+            }
             Command::LaunchRead(generation, node, request) => {
                 let result = crate::launch::read(&mut self.client, &node, &request);
                 publish(Message::LaunchRead(generation, request, result));
@@ -527,6 +544,7 @@ impl Network {
                     }
                 }
             }
+            if !signed_out && topics.contains(Queries::CHECKOUT) { publish(Message::CheckoutDirty); }
             let crew_page = self
                 .system_page
                 .as_ref()

@@ -397,3 +397,28 @@ fn native_github_checkout_contract_previews_the_new_folder_without_contacting_gi
     assert!(!preview.reuse);
     assert!(preview.path.ends_with("/fixture-native-preview"));
 }
+
+#[test]
+fn native_checkout_git_contract_reads_the_branch_of_the_selected_chat() {
+    use app_core::readers::launch::Start;
+    let Some((_process, gateway)) = serve_with_agent(true) else {
+        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
+        return;
+    };
+    let mut client = Client::new(gateway, STORAGE).unwrap();
+    client.claim(EMAIL, PASSWORD, PASSWORD, None).unwrap();
+    client.sign_in(EMAIL, PASSWORD).unwrap();
+    let dir = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join("chat worktree");
+    std::fs::create_dir_all(&dir).unwrap();
+    let git = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&dir).args(args).output().unwrap().status.success());
+    git(&["init", "--initial-branch=fixture-branch"]);
+    git(&["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "Fixture"]);
+    let mut start = Start { directory: dir.to_str().unwrap().into(), harness: "codex".into(), mode: "default".into(), transport: "acp", ..Start::default() };
+    start.assign_id().unwrap();
+    let session = client.start_session("local", &start).unwrap();
+    let git = client.session_git("local", &session.id, true).unwrap();
+    assert!(git.available);
+    assert_eq!(git.branch.as_ref(), "fixture-branch");
+    assert!(!git.writable_worktree());
+    assert!(client.checkout_app_links("local", &session.directory).unwrap().is_empty());
+}

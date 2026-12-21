@@ -271,6 +271,28 @@ impl Runtime {
         })
     }
 
+    pub fn checkout_actions(&mut self, shell: &mut Shell, platform: &Platform) {
+        use app_ui::shell::session_tools::Action;
+        match shell.session_tools.take_action() {
+            Some(Action::Load(target, inspect)) => {
+                if !self.net.command(Command::Checkout(target.clone(), inspect)) {
+                    shell.session_tools.loaded(&target, Err(ErrorKind::Unreachable.into()), Vec::new());
+                }
+            }
+            Some(Action::Change(target, change)) => {
+                if !self.net.command(Command::GitChange(target.clone(), change.clone())) {
+                    shell.session_tools.changed(&target, change, Err(ErrorKind::Unreachable.into()));
+                }
+            }
+            Some(Action::Open(address)) => {
+                if notify::open_url(platform, &address).is_err() {
+                    self.show_error(ErrorKind::Unreachable.into(), "Couldn't open the link");
+                }
+            }
+            None => {}
+        }
+    }
+
     pub fn launch_actions(&mut self, shell: &mut Shell, store: &mut Store, platform: &Platform) {
         if store.auth != Auth::SignedIn {
             return;
@@ -689,6 +711,7 @@ impl Runtime {
                         }
                         shell.build.invalidate();
                     }
+                    if matches!(update, Update::Projects(Ok(_))) { shell.session_tools.refresh(); }
                     store.apply_refresh(update);
                     if !was_signed_in && store.auth == Auth::SignedIn && self.selected.is_some() {
                         self.reopen();
@@ -723,6 +746,14 @@ impl Runtime {
                     }
                 }
                 Message::Error(error) => self.show_error(error, "Couldn't connect to the gateway"),
+                Message::CheckoutDirty => shell.session_tools.refresh(),
+                Message::Checkout(target, git, links) => shell.session_tools.loaded(&target, git, links),
+                Message::GitChanged(target, action, result) => {
+                    if let Some(message) = shell.session_tools.changed(&target, action, result) {
+                        self.next_hud = self.next_hud.wrapping_add(1);
+                        shell.alerts.hud_success(message, self.next_hud);
+                    }
+                }
                 Message::LaunchRead(generation, request, result) if store.auth == Auth::SignedIn => {
                     shell.new_sheet.finish_read(generation, request, result);
                 }
@@ -822,6 +853,11 @@ impl Runtime {
             }
         }
         self.sync_system(store, shell);
+        let session = match &shell.route {
+            Route::Session { machine, id, .. } if store.auth == Auth::SignedIn => store.session(machine, id),
+            _ => None,
+        };
+        shell.session_tools.select(session);
         if self.visible && store.auth == Auth::SignedIn {
             if let Some((generation, node, request)) = shell.new_sheet.next_read(store) {
                 if !self.net.command(Command::LaunchRead(generation, node, request.clone())) {
@@ -848,6 +884,7 @@ impl Runtime {
         self.chat = None;
         self.starting = None;
         shell.new_sheet.reset();
+        shell.session_tools.select(None);
         self.sends.clear();
         shell.build.invalidate();
         shell.build.clear_history();
