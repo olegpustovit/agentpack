@@ -21,6 +21,16 @@ fn find_sparkle_dir(products: &std::path::Path) -> Option<PathBuf> {
 
 fn main() {
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    #[cfg(target_vendor = "apple")]
+    if matches!(target_os.as_str(), "macos" | "ios") {
+        println!("cargo::rerun-if-changed=src/apple/keychain.m");
+        println!("cargo::rustc-link-lib=framework=Foundation");
+        println!("cargo::rustc-link-lib=framework=Security");
+        cc::Build::new()
+            .flag("-fobjc-arc")
+            .file("src/apple/keychain.m")
+            .compile("agentpack_keychain");
+    }
     let (library, abi, rpath) = match target_os.as_str() {
         "macos" => ("libpxui.dylib", "libpxui.2.dylib", "@executable_path"),
         "linux" => ("libpxui.so", "libpxui.so.2", "$ORIGIN"),

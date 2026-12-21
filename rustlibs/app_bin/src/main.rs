@@ -1,3 +1,6 @@
+#[cfg(target_vendor = "apple")]
+#[path = "apple/keychain.rs"]
+pub mod keychain;
 #[cfg(target_os = "macos")]
 mod apple;
 #[cfg(target_os = "macos")]

@@ -1,3 +1,5 @@
+pub mod auth;
+pub mod client;
 mod disk;
 pub mod gateway;
 pub mod store;

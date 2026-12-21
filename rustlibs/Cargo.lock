@@ -382,6 +382,7 @@ dependencies = [
  "alacritty_terminal",
  "ap_thread",
  "rustls",
+ "rustls-native-certs",
  "serde",
  "serde_json",
  "tungstenite",

@@ -1,4 +1,5 @@
 pub struct Store {
+    pub auth: crate::auth::Auth,
     pub title: &'static str,
     pub gateways: Vec<Gateway>,
     pub sessions: Vec<SessionRow>,
@@ -8,6 +9,7 @@ pub struct Store {
 impl Default for Store {
     fn default() -> Self {
         Self {
+            auth: crate::auth::Auth::SignedOut,
             title: "Agentpack",
             gateways: Vec::new(),
             sessions: Vec::new(),
