@@ -43,6 +43,7 @@ pub(super) enum Command {
     },
     Checkpoint(CachedChat),
     System(SystemRequest),
+    History(Option<Box<str>>),
     CrewPost {
         tag: u64,
         thread: Option<Box<str>>,
@@ -67,6 +68,7 @@ pub(super) enum Message {
     },
     Error(Error),
     System(Result<Vec<SystemData>, Error>),
+    History(Result<app_core::readers::sessions::History, Error>),
     CrewOpened(u64, Box<str>),
     CrewPosted(u64, Option<Id>, Result<(), Error>),
 }
@@ -322,6 +324,7 @@ impl Network {
 
     fn command(&mut self, command: Command, publish: &dyn Fn(Message)) {
         match command {
+            Command::History(before) => publish(Message::History(self.client.session_history(before.as_deref()))),
             Command::System(SystemRequest::Read(page)) => {
                 self.system_page.clone_from(&page);
                 if let Some(page) = page {

@@ -694,6 +694,12 @@ impl Runtime {
                     }
                 }
                 Message::Error(error) => self.show_error(error, "Couldn't connect to the gateway"),
+                Message::History(Ok(history)) if store.auth == Auth::SignedIn => {
+                    store.append_history(history.sessions);
+                    shell.build.finish_history(Ok(history.next));
+                }
+                Message::History(Err(error)) if store.auth == Auth::SignedIn => shell.build.finish_history(Err(error)),
+                Message::History(_) => {}
                 Message::System(Ok(updates)) => {
                     for update in updates {
                         self.apply_system(update, store, shell, platform);
@@ -775,6 +781,16 @@ impl Runtime {
             }
         }
         self.sync_system(store, shell);
+        if self.visible && store.auth == Auth::SignedIn
+            && matches!(shell.route, Route::Sessions { .. } | Route::Session { .. })
+        {
+            if let Some(before) = shell.build.take_history_request() {
+                if !self.net.command(Command::History(before)) {
+                    shell.build.finish_history(Err(ErrorKind::Unreachable.into()));
+                }
+                redraw = true;
+            }
+        }
         redraw | self.show_failure(shell)
     }
 
@@ -783,6 +799,7 @@ impl Runtime {
         self.chat = None;
         self.sends.clear();
         shell.build.invalidate();
+        shell.build.clear_history();
         self.generation = self.generation.wrapping_add(1);
         self.notices.pending.clear();
         self.system_route = None;

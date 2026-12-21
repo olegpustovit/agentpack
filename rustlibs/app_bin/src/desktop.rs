@@ -83,6 +83,19 @@ impl App {
     }
 
     #[cfg(feature = "counting")]
+    pub(super) fn perf_show_history(&mut self) {
+        self.store.append_history(vec![app_core::store::SessionRow {
+            id: "history-fixture".into(),
+            name: "Earlier conversation".into(),
+            archived_at: Some("fixture".into()),
+            ..Default::default()
+        }]);
+        let shell = self.app.shell_mut();
+        shell.navigate(app_ui::parse("/sessions?view=history&find=conversation").unwrap());
+        shell.build.finish_history(Ok("next-page".into()));
+    }
+
+    #[cfg(feature = "counting")]
     pub(super) fn perf_show_usage(&mut self) {
         let shell = self.app.shell_mut();
         shell.system.set_usage(app_ui::system::usage_fixture());
@@ -382,9 +395,7 @@ impl App {
             });
         let selected = match &self.app.shell_mut().route {
             Route::Session { machine, id, .. }
-                if !self.store.sessions.iter().any(|row| {
-                    row.node_id == *machine && row.id == *id && row.transport.as_ref() != "acp"
-                }) =>
+                if !self.store.session(machine, id).is_some_and(|row| row.transport.as_ref() != "acp") =>
             {
                 Some((machine.as_ref(), id.as_ref()))
             }

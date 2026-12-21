@@ -37,6 +37,7 @@ fn run() -> Result<(), String> {
                         "--performance-check" => perf::Scenario::Check,
                         "--performance-idle-600" => perf::Scenario::Idle600,
                         "--performance-session-list" => perf::Scenario::SessionList,
+                        "--performance-build-history" => perf::Scenario::History,
                         "--performance-memory" => perf::Scenario::Memory,
                         "--performance-terminal" => perf::Scenario::Terminal,
                         "--performance-cold-start" => perf::Scenario::ColdStart,

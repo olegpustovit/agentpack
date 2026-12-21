@@ -29,12 +29,7 @@ impl LiveView {
     ) -> Option<Action> {
         let mut action = None;
         let selected = live.selected.as_ref();
-        let session = selected.and_then(|key| {
-            store
-                .sessions
-                .iter()
-                .find(|row| row.node_id == key.node && row.id == key.session)
-        });
+        let session = selected.and_then(|key| store.session(&key.node, &key.session));
         let available = store.auth == Auth::SignedIn
             && session.is_some_and(|row| {
                 row.transport.as_ref() == "acp"
@@ -58,6 +53,9 @@ impl LiveView {
                     &session.name
                 };
                 ui.label(name, Label::TITLE);
+                if session.archived_at.is_some() {
+                    ui.label("Read-only", Label::CAPTION);
+                }
             }
             draw_rows(ui, rows, images);
             for send in live.sends.iter().filter(|send| Some(&send.key) == selected) {

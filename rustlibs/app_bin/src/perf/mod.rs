@@ -22,6 +22,7 @@ pub(super) enum Scenario {
     Check,
     Idle600,
     SessionList,
+    History,
     ColdStart,
     Memory,
     Terminal,
@@ -67,6 +68,9 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         .then(terminal::Burst::start)
         .transpose()?;
 
+    if scenario == Scenario::History {
+        app.perf_show_history();
+    }
     if scenario == Scenario::SessionList {
         app.settle_redraw();
         app.perf_set_build_search(search_needle);
@@ -204,6 +208,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::Check => ("check", MEASURED_FRAMES),
         Scenario::Idle600 => ("idle-600", 0),
         Scenario::SessionList => ("session-list", MEASURED_FRAMES),
+        Scenario::History => ("build-history", MEASURED_FRAMES),
         Scenario::Memory => ("memory", 0),
         Scenario::Terminal => ("terminal", MEASURED_FRAMES),
         Scenario::ColdStart | Scenario::ChatStream => unreachable!(),

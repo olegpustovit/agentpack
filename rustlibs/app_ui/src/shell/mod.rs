@@ -1,5 +1,6 @@
 mod alerts;
 mod build_list;
+mod history;
 mod new_session;
 mod project;
 
@@ -130,13 +131,22 @@ impl Shell {
                 dirty |= self.main_view(ui, store, &mut session);
             });
         });
-        if let Some(session) = self.build.pending_open.take().and_then(|index| store.sessions.get(index)) {
+        if let Some(session) = self.build.pending_open.take().and_then(|index| store.session_at(index)) {
             self.navigate(Route::Session {
                 machine: session.node_id.clone(),
                 id: session.id.clone(),
                 filters: self.build.query.clone(),
             });
             dirty = true;
+        }
+        if self.build.history_changed() {
+            let filters = match &mut self.route {
+                Route::Sessions { filters } | Route::Session { filters, .. } => Some(filters),
+                _ => None,
+            };
+            if let Some(filters) = filters {
+                filters.view_history = self.build.query.view_history;
+            }
         }
         let add_pending = self.system.machines.pending_add();
         self.system.settings.collect_pane_action();
@@ -189,9 +199,7 @@ impl Shell {
         match &self.route {
             Route::Sessions { .. } => self.build.draw(ui, store),
             Route::Session { machine, id, .. } => {
-                let full = store.sessions.iter().any(|session| {
-                    session.id == *id && session.node_id == *machine && session.transport.as_ref() != "acp"
-                });
+                let full = store.session(machine, id).is_some_and(|session| session.transport.as_ref() != "acp");
                 match (full, chat.as_mut()) {
                     (false, Some(draw)) => draw(ui),
                     _ => { ui.label(if full { "Terminal" } else { id.as_ref() }, pxui::Label::TITLE); }

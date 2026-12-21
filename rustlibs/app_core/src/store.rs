@@ -3,6 +3,7 @@ pub struct Store {
     pub title: &'static str,
     pub gateways: Vec<Gateway>,
     pub sessions: Vec<SessionRow>,
+    pub history: Vec<SessionRow>,
     pub projects: Vec<crate::readers::sessions::Project>,
     pub limits: Vec<crate::readers::limits::Limit>,
     pub status: Option<crate::readers::status::Status>,
@@ -17,6 +18,7 @@ impl Default for Store {
             title: "Agentpack",
             gateways: Vec::new(),
             sessions: Vec::new(),
+            history: Vec::new(),
             projects: Vec::new(),
             limits: Vec::new(),
             status: None,
@@ -37,7 +39,11 @@ impl Store {
 
     pub fn apply_refresh(&mut self, update: crate::events::Update) {
         match update {
-            crate::events::Update::Sessions(Ok(sessions)) => self.sessions = sessions,
+            crate::events::Update::Sessions(Ok(sessions)) => {
+                self.sessions = sessions;
+                self.history
+                    .retain(|row| !self.sessions.iter().any(|live| live.same_session(row)));
+            }
             crate::events::Update::Nodes(Ok(nodes)) => self.gateways = nodes,
             crate::events::Update::Projects(Ok(projects)) => self.projects = projects,
             crate::events::Update::Limits(Ok(limits)) => self.limits = limits,
@@ -50,6 +56,7 @@ impl Store {
             crate::events::Update::SignedOut => {
                 self.auth = crate::auth::Auth::SignedOut;
                 self.sessions.clear();
+                self.history.clear();
                 self.chats.clear();
                 self.cached_chats.clear();
                 self.projects.clear();
@@ -62,6 +69,29 @@ impl Store {
             }
             _ => {}
         }
+    }
+
+    pub fn append_history(&mut self, rows: Vec<SessionRow>) {
+        for row in rows {
+            if self.session(&row.node_id, &row.id).is_none() {
+                self.history.push(row);
+            }
+        }
+    }
+
+    pub fn session_at(&self, index: usize) -> Option<&SessionRow> {
+        if index < self.sessions.len() {
+            self.sessions.get(index)
+        } else {
+            self.history.get(index - self.sessions.len())
+        }
+    }
+
+    pub fn session(&self, node: &str, id: &str) -> Option<&SessionRow> {
+        self.sessions
+            .iter()
+            .chain(&self.history)
+            .find(|row| &*row.node_id == node && &*row.id == id)
     }
 
     pub fn toggle_title(&mut self) {
@@ -92,6 +122,7 @@ pub struct SessionRow {
     pub id: Box<str>,
     pub node_id: Box<str>,
     pub name: Box<str>,
+    pub title: Box<str>,
     pub directory: Box<str>,
     pub project_key: Box<str>,
     pub harness: Box<str>,
@@ -114,12 +145,19 @@ pub struct WaitItem {
     pub until: Option<i64>,
 }
 
+impl SessionRow {
+    fn same_session(&self, other: &Self) -> bool {
+        self.id == other.id && self.node_id == other.node_id
+    }
+}
+
 impl Default for SessionRow {
     fn default() -> Self {
         Self {
             id: "".into(),
             node_id: "".into(),
             name: "".into(),
+            title: "".into(),
             directory: "".into(),
             project_key: "".into(),
             harness: "".into(),
