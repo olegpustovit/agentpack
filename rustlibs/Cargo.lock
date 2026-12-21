@@ -344,6 +344,7 @@ version = "0.1.0"
 dependencies = [
  "app_core",
  "app_ui",
+ "cc",
  "input",
  "mem_sys",
  "pxui",

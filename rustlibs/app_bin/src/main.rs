@@ -1,4 +1,6 @@
 #[cfg(target_os = "macos")]
+mod apple;
+#[cfg(target_os = "macos")]
 mod desktop;
 #[cfg(all(target_os = "macos", feature = "counting"))]
 mod perf;

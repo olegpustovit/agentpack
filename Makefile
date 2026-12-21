@@ -8,9 +8,12 @@ SLOT := $(PYTHON) -B "$(CURDIR)/scripts/build-slot.py"
 CARGO_TARGET_DIR ?= rustlibs/target
 APP_PROFILE ?= debug
 COUNTING ?=
+APP_FEATURES ?=
 APP_PRODUCTS = $(abspath $(CARGO_TARGET_DIR))/$(APP_PROFILE)
 APP_CARGO_PROFILE = $(if $(filter debug,$(APP_PROFILE)),,$(if $(filter release,$(APP_PROFILE)),--release,--profile $(APP_PROFILE)))
 APP_COUNTING = $(if $(filter 1,$(COUNTING)),--features counting)
+APP_BIN_FEATURES = $(strip $(if $(filter 1,$(COUNTING)),counting) $(APP_FEATURES))
+APP_BIN_FEATURES_FLAG = $(if $(APP_BIN_FEATURES),--features "$(APP_BIN_FEATURES)")
 
 ifeq ($(shell uname -s),Darwin)
 APP_PXUI_LIB = libpxui.dylib
@@ -68,7 +71,7 @@ $(APP_SDL): scripts/build-sdl-macos.sh pxui/packaging/sdl3.lock
 endif
 
 app-build: app-lib $(APP_SDL)
-	cd rustlibs && $(SLOT) env PXUI_CONSUMER_DEFAULT_STACK=1 $(APP_SDL_ENV) $(CARGO) build --locked -p app_bin --bin agentpack-app $(APP_CARGO_PROFILE) $(APP_COUNTING) --target-dir "$(abspath $(CARGO_TARGET_DIR))"
+	cd rustlibs && $(SLOT) env PXUI_CONSUMER_DEFAULT_STACK=1 $(APP_SDL_ENV) $(CARGO) build --locked -p app_bin --bin agentpack-app $(APP_CARGO_PROFILE) $(APP_BIN_FEATURES_FLAG) --target-dir "$(abspath $(CARGO_TARGET_DIR))"
 
 app-run: app-build
 	"$(APP_PRODUCTS)/agentpack-app"

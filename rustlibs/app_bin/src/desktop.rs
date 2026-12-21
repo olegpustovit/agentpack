@@ -1,3 +1,7 @@
+use crate::apple::{
+    menu::{MenuAction, MenuBar},
+    notify, service, sparkle,
+};
 use app_core::store::Store;
 use pxui::{FrameIn, Ui, UiDesc};
 use pxui_host::{Accessibility, Events, Graphics, Platform, Window};
@@ -7,6 +11,7 @@ pub(super) struct App {
     pub(super) ui: Ui,
     pub(super) accessibility: Accessibility,
     platform: Platform,
+    menu: MenuBar,
     pub(super) events: Vec<input::Event>,
     wire: Events,
     store: Store,
@@ -26,11 +31,16 @@ impl App {
         let mut ui = Ui::new(&UiDesc::DEFAULT).map_err(|error| error.to_string())?;
         let graphics = Graphics::open(window, &mut ui).map_err(|error| error.to_string())?;
         let accessibility = Accessibility::open(window).map_err(|error| error.to_string())?;
+        let mut platform = Platform::default();
+        let sparkle_available = sparkle::start();
+        let mut menu = MenuBar::new(sparkle_available, service::status());
+        menu.sync(&mut platform)?;
         Ok(Self {
             graphics,
             ui,
             accessibility,
-            platform: Platform::default(),
+            platform,
+            menu,
             events: Vec::with_capacity(input::EVENT_RESERVE),
             wire: Events::default(),
             store,
@@ -47,7 +57,89 @@ impl App {
         if let Some(error) = window.take_failure() {
             return Err(error);
         }
-        Ok(open)
+        if !open {
+            return Ok(false);
+        }
+        if !self.handle_host_events()? {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    fn handle_host_events(&mut self) -> Result<bool, String> {
+        let mut quit = false;
+        let mut refresh_service = false;
+        let mut pending_action: Option<MenuAction> = None;
+        for event in &self.events {
+            match event {
+                input::Event::MenuAction(id) => {
+                    if let Some(action) = MenuAction::from_id(*id) {
+                        if action == MenuAction::Quit {
+                            quit = true;
+                        } else {
+                            pending_action = Some(action);
+                        }
+                    }
+                }
+                input::Event::FocusGained => refresh_service = true,
+                input::Event::OpenUrl(url) => {
+                    // Route hook for S3.1 deep links; never logs query tokens.
+                    let _ = notify::parse_deep_link(url);
+                }
+                _ => {}
+            }
+        }
+        if quit {
+            return Ok(false);
+        }
+        if let Some(action) = pending_action {
+            self.run_menu_action(action);
+            refresh_service = false;
+        }
+        if refresh_service {
+            self.menu.set_service_status(service::status());
+        }
+        self.menu.sync(&mut self.platform)?;
+        Ok(true)
+    }
+
+    fn run_menu_action(&mut self, action: MenuAction) {
+        match action {
+            MenuAction::About => service::show_about_panel(),
+            MenuAction::Updates => {
+                if !sparkle::available() || !sparkle::check_for_updates() {
+                    let _ = notify::open_url(&self.platform, notify::RELEASES_URL);
+                }
+            }
+            MenuAction::Quit => {}
+            MenuAction::Reconnect => {
+                // Reconnect hook for S1 gateway client; refreshes LaunchAgent status now.
+                self.menu.set_service_status(service::status());
+            }
+            MenuAction::StartGateway => {
+                self.menu.set_busy(true);
+                match service::register() {
+                    Ok(status) => self.menu.set_service_status(status),
+                    Err(error) => {
+                        eprintln!("Agentpack: gateway service register failed: {error}");
+                        self.menu.set_service_status(service::status());
+                    }
+                }
+                self.menu.set_busy(false);
+            }
+            MenuAction::RemoveService => {
+                self.menu.set_busy(true);
+                match service::unregister() {
+                    Ok(status) => self.menu.set_service_status(status),
+                    Err(error) => {
+                        eprintln!("Agentpack: gateway service unregister failed: {error}");
+                        self.menu.set_service_status(service::status());
+                    }
+                }
+                self.menu.set_busy(false);
+            }
+            MenuAction::OpenLoginItems => service::open_login_items(),
+        }
     }
 
     pub(super) fn frame(

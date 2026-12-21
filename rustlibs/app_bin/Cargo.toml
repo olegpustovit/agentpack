@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [features]
 counting = ["mem_sys/counting"]
+sparkle = []
 
 [dependencies]
 app_core = { path = "../app_core", features = ["fixtures"] }
@@ -20,3 +21,6 @@ input = { path = "../../pxui/crates/open/input" }
 mem_sys = { path = "../../pxui/crates/open/mem_sys", optional = true }
 pxui = { path = "../../pxui/crates/public/pxui" }
 pxui_host = { path = "../../pxui/crates/host/pxui_host" }
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "1.2.60"

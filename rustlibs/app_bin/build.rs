@@ -1,9 +1,29 @@
 use std::{env, path::PathBuf};
 
+#[cfg(target_os = "macos")]
+fn find_sparkle_dir(products: &std::path::Path) -> Option<PathBuf> {
+    if let Some(dir) = env::var_os("SPARKLE_DIR") {
+        let path = PathBuf::from(dir);
+        if path.join("Sparkle.framework/Sparkle").is_file() {
+            return Some(path);
+        }
+    }
+    if let Some(target_dir) = products.parent() {
+        for name in ["sparkle", "sparkle-2.10.1"] {
+            let candidate = target_dir.join(name);
+            if candidate.join("Sparkle.framework/Sparkle").is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
 fn main() {
-    let (library, abi, rpath) = match env::var("CARGO_CFG_TARGET_OS").as_deref() {
-        Ok("macos") => ("libpxui.dylib", "libpxui.2.dylib", "@executable_path"),
-        Ok("linux") => ("libpxui.so", "libpxui.so.2", "$ORIGIN"),
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let (library, abi, rpath) = match target_os.as_str() {
+        "macos" => ("libpxui.dylib", "libpxui.2.dylib", "@executable_path"),
+        "linux" => ("libpxui.so", "libpxui.so.2", "$ORIGIN"),
         _ => return,
     };
     println!("cargo:rustc-link-arg-bin=agentpack-app=-Wl,-rpath,{rpath}");
@@ -23,5 +43,48 @@ fn main() {
         && !installed_library.is_some_and(|path| path.is_file())
     {
         println!("cargo::error=libpxui is missing for this profile: run make app-lib (with the matching APP_PROFILE)");
+    }
+
+    #[cfg(target_os = "macos")]
+    if target_os == "macos" {
+        compile_macos_shims(products);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn compile_macos_shims(products: &std::path::Path) {
+    println!("cargo:rerun-if-changed=src/apple/service.m");
+    cc::Build::new()
+        .file("src/apple/service.m")
+        .flag("-fobjc-arc")
+        .flag("-mmacosx-version-min=13.0")
+        .warnings(true)
+        .flag("-Wextra")
+        .flag("-Werror")
+        .compile("ap_apple_service");
+    println!("cargo:rustc-link-lib=framework=ServiceManagement");
+    println!("cargo:rustc-link-lib=framework=Foundation");
+    println!("cargo:rustc-link-lib=framework=AppKit");
+
+    println!("cargo:rerun-if-env-changed=SPARKLE_DIR");
+    if env::var_os("CARGO_FEATURE_SPARKLE").is_some() {
+        println!("cargo:rerun-if-changed=src/apple/sparkle.m");
+        let Some(sparkle_dir) = find_sparkle_dir(products) else {
+            println!("cargo::error=Sparkle.framework not found: run scripts/fetch-sparkle.sh DEST and set SPARKLE_DIR=DEST");
+            return;
+        };
+        let framework_flag = format!("-F{}", sparkle_dir.display());
+        cc::Build::new()
+            .file("src/apple/sparkle.m")
+            .flag(&framework_flag)
+            .flag("-fobjc-arc")
+            .flag("-mmacosx-version-min=13.0")
+            .warnings(true)
+            .flag("-Wextra")
+            .flag("-Werror")
+            .compile("ap_apple_sparkle");
+        println!("cargo:rustc-link-search=framework={}", sparkle_dir.display());
+        println!("cargo:rustc-link-lib=framework=Sparkle");
+        println!("cargo:rustc-link-arg-bin=agentpack-app=-Wl,-rpath,@executable_path/../Frameworks");
     }
 }
