@@ -9,7 +9,19 @@ const CHATS: [(&str, &str); 3] = [
     ),
     (
         "Rich messages",
-        include_str!("../../../testdata/acp/rich.jsonl"),
+        concat!(
+            include_str!("../../../testdata/acp/rich.jsonl"),
+            r#"{"seq":7,"ts":2007,"kind":"prompt","payload":{"text":"Fixture prompt"}}
+{"seq":8,"ts":2008,"kind":"tool_call","payload":{"toolCallId":"fixture-diff","title":"Fixture edit","status":"completed","content":[{"type":"diff","path":"fixture.rs","oldText":"before","newText":"after"}]}}
+{"seq":9,"ts":2009,"kind":"plan","payload":{"entries":[{"content":"Fixture step","status":"completed"}]}}
+{"seq":10,"ts":2010,"kind":"subagent_update","payload":{"sessionId":"fixture-helper","title":"Fixture helper","state":{"state":"finished"}}}
+{"seq":11,"ts":2011,"kind":"tool_call","payload":{"toolCallId":"fixture-mcp","title":"mcp.fixture.list","status":"completed"}}
+{"seq":12,"ts":2012,"kind":"tool_call","payload":{"toolCallId":"script-cell-fixture","title":"execute","status":"completed"}}
+{"seq":13,"ts":2013,"kind":"session_card","payload":{"title":"Related chat","sessionId":"session-fixture-00"}}
+{"seq":14,"ts":2014,"kind":"notice","payload":{"title":"Fixture notice"}}
+{"seq":15,"ts":2015,"kind":"turn_end","payload":{"stopReason":"end_turn"}}
+"#,
+        ),
     ),
     (
         "Helper threads",
@@ -67,25 +79,86 @@ pub fn store() -> Store {
         .map(|((_, log), session)| {
             let mut thread = Thread::default();
             // The reducer tracks turn and permission state; the log owns the transcript.
-            let items = log
-                .lines()
-                .map(|line| {
-                    let event: Value =
-                        serde_json::from_str(line).expect("valid embedded ACP fixture");
-                    thread.apply(&event);
-                    let payload = &event["payload"];
-                    ChatItem {
-                        seq: event["seq"].as_u64().expect("fixture sequence"),
-                        ts: event["ts"].as_i64().expect("fixture timestamp"),
-                        kind: event["kind"].as_str().expect("fixture event kind").into(),
-                        text: ["text", "markdown", "title", "summary", "prompt", "content"]
-                            .iter()
-                            .find_map(|key| payload[*key].as_str())
-                            .map(Box::from),
-                        subagent: payload["_subagent"].as_str().map(Box::from),
+            let mut items: Vec<ChatItem> = Vec::new();
+            let mut tools = std::collections::BTreeMap::new();
+            for line in log.lines() {
+                let event: Value = serde_json::from_str(line).expect("valid embedded ACP fixture");
+                thread.apply(&event);
+                let payload = &event["payload"];
+                let mut row = ChatItem {
+                    seq: event["seq"].as_u64().expect("fixture sequence"),
+                    ts: event["ts"].as_i64().expect("fixture timestamp"),
+                    kind: event["kind"].as_str().expect("fixture event kind").into(),
+                    text: ["text", "title", "markdown", "summary", "prompt", "content"]
+                        .iter()
+                        .find_map(|key| payload[*key].as_str().or(payload[*key]["text"].as_str()))
+                        .map(Box::from),
+                    subagent: payload["_subagent"].as_str().map(Box::from),
+                    status: payload["status"].as_str().map(Box::from),
+                    detail: payload["output"]
+                        .as_str()
+                        .or(payload["rawOutput"].as_str())
+                        .or(payload["rawOutput"]["output"].as_str())
+                        .or(payload["description"].as_str())
+                        .map(Box::from),
+                    target: payload["sessionId"].as_str().map(Box::from),
+                };
+                if let Some(id) = payload["toolCallId"]
+                    .as_str()
+                    .filter(|_| matches!(row.kind.as_ref(), "tool_call" | "tool_call_update"))
+                {
+                    if let Some(&index) = tools.get(id) {
+                        let previous: &mut ChatItem = &mut items[index];
+                        if row.status.is_some() {
+                            previous.status = row.status;
+                        }
+                        if previous.text.is_none() {
+                            previous.text = row.text;
+                        }
+                        if row.detail.is_some() {
+                            previous.detail = row.detail;
+                        }
+                        continue;
                     }
-                })
-                .collect();
+                    tools.insert(id.to_owned(), items.len());
+                    row.kind =
+                        if id.starts_with("script-cell-") || row.text.as_deref() == Some("execute")
+                        {
+                            "script"
+                        } else if payload["content"].as_array().is_some_and(|blocks| {
+                            blocks.iter().any(|block| block["type"] == "diff")
+                        }) {
+                            "diff"
+                        } else if row.text.as_deref().is_some_and(|text| {
+                            text.starts_with("mcp.") || text.starts_with("mcp__")
+                        }) {
+                            "mcp"
+                        } else {
+                            "tool_call"
+                        }
+                        .into();
+                }
+                if row.kind.as_ref() == "plan" {
+                    row.text = payload["entries"].as_array().map(|entries| {
+                        entries
+                            .iter()
+                            .filter_map(|entry| entry["content"].as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                            .into_boxed_str()
+                    });
+                }
+                if row.kind.as_ref() == "subagent_update" {
+                    if let Some(previous) = items
+                        .iter_mut()
+                        .find(|item| item.kind == row.kind && item.target == row.target)
+                    {
+                        previous.status = payload["state"]["state"].as_str().map(Box::from);
+                        continue;
+                    }
+                }
+                items.push(row);
+            }
             session.conversation_state = thread.state.status().into();
             Chat {
                 session_id: session.id.clone(),

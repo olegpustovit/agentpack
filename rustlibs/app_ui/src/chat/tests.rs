@@ -1,0 +1,131 @@
+use super::*;
+use app_core::store::ChatItem;
+use pxui::{FrameIn, Role, testing};
+
+fn item(seq: u64, kind: &str, text: &str) -> ChatItem {
+    ChatItem {
+        seq,
+        ts: 0,
+        kind: kind.into(),
+        text: Some(text.into()),
+        subagent: None,
+        status: None,
+        detail: None,
+        target: None,
+    }
+}
+
+#[test]
+fn rich_chat_draws_every_row_kind() {
+    let store = app_core::fixtures::store();
+    let mut view = ChatView::new(&store).unwrap();
+    view.apply(Action::Select(1), &store);
+    let mut draw = |ui: &mut Ui| {
+        view.frame(ui, &store);
+    };
+    let mut ui = pxui::doc::frames(1, &mut draw);
+    ui.frame(&FrameIn::new(1200.0, 900.0), &mut draw).unwrap();
+    for (role, label) in [
+        (Role::Label, "You"),
+        (Role::Label, "Attachment"),
+        (Role::Label, "Changes"),
+        (Role::Label, "Plan"),
+        (Role::Label, "Fixture helper"),
+        (Role::Label, "MCP"),
+        (Role::Label, "Script"),
+        (Role::Button, "Related chat"),
+        (Role::Label, "Fixture notice"),
+    ] {
+        assert!(testing::find(&ui, role, label).is_some(), "missing {label}");
+    }
+    let reply = store.chats[1]
+        .items
+        .iter()
+        .find(|row| row.kind.as_ref() == "agent_message_chunk" && row.text.is_some())
+        .unwrap();
+    assert!(testing::find(&ui, Role::Label, reply.text.as_deref().unwrap()).is_some());
+    let tool = store.chats[1]
+        .items
+        .iter()
+        .find(|row| row.kind.as_ref() == "tool_call")
+        .unwrap();
+    assert!(testing::find(&ui, Role::Button, tool.text.as_deref().unwrap()).is_some());
+}
+
+#[test]
+fn growing_chat_follows_until_reader_leaves_and_jumps_back() {
+    let mut store = app_core::fixtures::store();
+    store.chats[0].items = (1..=50)
+        .map(|id| item(id, "agent_message_chunk", "Fixture reply"))
+        .collect();
+    let mut view = ChatView::new(&store).unwrap();
+    let mut ui = pxui::doc::frames(1, &mut |ui| {
+        view.frame(ui, &store);
+    });
+    let draw = |ui: &mut Ui, view: &mut ChatView, store: &Store| {
+        ui.frame(&FrameIn::new(700.0, 360.0), &mut |ui| {
+            view.frame(ui, store);
+        })
+        .unwrap();
+        view.finish_frame(ui, store);
+    };
+    for _ in 0..3 {
+        draw(&mut ui, &mut view, &store);
+    }
+    let list = view.scroll_handle().unwrap();
+    assert!(
+        ui.scroll(&list).settled > 500.0,
+        "viewport={:?} offset={:?} visible={:?}",
+        ui.rect(&list),
+        ui.scroll(&list),
+        view.visible
+    );
+    ui.set_scroll_offset(&list, 100.0);
+    draw(&mut ui, &mut view, &store);
+    assert!(!view.follow);
+    store.chats[0]
+        .items
+        .push(item(51, "agent_message_chunk", "New reply"));
+    view.refresh(&store.chats[0]);
+    draw(&mut ui, &mut view, &store);
+    assert!((ui.scroll(&list).settled - 100.0).abs() < 1.0);
+    view.apply(Action::Latest, &store);
+    for _ in 0..3 {
+        draw(&mut ui, &mut view, &store);
+    }
+    assert!(view.follow);
+    assert!(testing::find(&ui, Role::Label, "New reply").is_some());
+}
+
+#[test]
+fn every_supported_row_kind_uses_its_recorded_id() {
+    let rows = [
+        ("user_message_chunk", "You", Role::Label, "Fixture prompt"),
+        (
+            "agent_message_chunk",
+            "Fixture reply",
+            Role::Label,
+            "Fixture reply",
+        ),
+        ("tool_call", "Read", Role::Button, "Read"),
+        ("diff", "Changes", Role::Label, "Edit"),
+        ("plan", "Plan", Role::Label, "Fixture step"),
+        ("subagent_update", "Helper", Role::Label, "Helper"),
+        ("mcp", "MCP", Role::Label, "List"),
+        ("script", "Script", Role::Label, "Run"),
+        ("session_card", "Session", Role::Label, "Fixture chat"),
+        ("notice", "Fixture notice", Role::Label, "Fixture notice"),
+    ];
+    for (i, (kind, label, role, text)) in rows.into_iter().enumerate() {
+        let row = item(i as u64 + 500, kind, text);
+        let ui = pxui::doc::frames(2, &mut |ui| {
+            ui.list("rows", 1, 80.0, &|_| row.seq as i64, |ui, _| {
+                super::rows::draw(ui, &row, false);
+            });
+        });
+        assert!(
+            testing::find(&ui, role, label).is_some(),
+            "missing row kind {kind}"
+        );
+    }
+}

@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod chat;
 mod route;
 pub mod crew;
 pub mod system;

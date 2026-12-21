@@ -1,0 +1,243 @@
+mod rows;
+#[cfg(test)]
+mod tests;
+
+use app_core::store::{Chat, Store};
+use pxui::{
+    Button, Handle, Label, Ui,
+    ui::{Node, SectionList, SectionPart},
+};
+
+pub const REPLY_TEXT: Label = Label::BODY.wrap().grow().line_height(16.8);
+
+const ROW_ESTIMATE: f32 = 44.0;
+const END_LINE: f32 = 1.0;
+const END_TOLERANCE: f32 = 8.0;
+
+#[derive(Clone, Copy)]
+pub enum Action {
+    Select(usize),
+    Expand(u64),
+    OpenSubagent(u64),
+    OpenSession(u64),
+    Parent,
+    Latest,
+}
+
+/// The selected chat and its local view state. The desktop applies actions after pxui returns.
+pub struct ChatView {
+    chat: usize,
+    sub: Option<u64>,
+    rows: Vec<usize>,
+    expanded: Vec<u64>,
+    follow: bool,
+    reveal: bool,
+    list: Option<Handle>,
+    tail: Option<Handle>,
+    last_offset: f32,
+    viewport: f32,
+    count: usize,
+    visible: Option<(usize, usize)>,
+}
+
+impl ChatView {
+    pub fn new(store: &Store) -> Option<Self> {
+        let chat = store.chats.first()?;
+        let mut view = Self {
+            chat: 0,
+            sub: None,
+            rows: Vec::new(),
+            expanded: Vec::new(),
+            follow: true,
+            reveal: true,
+            list: None,
+            tail: None,
+            last_offset: 0.0,
+            viewport: 0.0,
+            count: 0,
+            visible: None,
+        };
+        view.refresh(chat);
+        Some(view)
+    }
+
+    pub fn refresh(&mut self, chat: &Chat) {
+        let sub = self
+            .sub
+            .and_then(|seq| chat.items.iter().find(|row| row.seq == seq))
+            .and_then(|row| row.target.as_deref());
+        self.rows.clear();
+        self.rows
+            .extend(chat.items.iter().enumerate().filter_map(|(index, item)| {
+                (item.subagent.as_deref() == sub && rows::visible(&item.kind)).then_some(index)
+            }));
+        self.reveal = self.follow;
+    }
+
+    pub fn frame(&mut self, ui: &mut Ui, store: &Store) -> Option<Action> {
+        let chat = &store.chats[self.chat];
+        let mut action = None;
+        ui.column(Node::column().h_px(ui.view_size().height).gap(8.0), |ui| {
+            ui.row(Node::row().gap(8.0).pad_x(16.0), |ui| {
+                for (index, chat) in store.chats.iter().enumerate() {
+                    let name = store
+                        .sessions
+                        .iter()
+                        .find(|row| row.id == chat.session_id)
+                        .map_or(chat.session_id.as_ref(), |row| row.name.as_ref());
+                    if ui.button(index as u64, name, &Button::DEFAULT).clicked {
+                        action = Some(Action::Select(index));
+                    }
+                }
+                if self.sub.is_some()
+                    && ui
+                        .button("parent", "Back to chat", &Button::DEFAULT)
+                        .clicked
+                {
+                    action = Some(Action::Parent);
+                }
+            });
+            if self.rows.is_empty() {
+                ui.label("No messages yet.", Label::CAPTION);
+                self.list = None;
+            } else {
+                self.thread(ui, chat, &mut action);
+            }
+            if !self.follow
+                && ui
+                    .button("latest", "Jump to latest", &Button::DEFAULT)
+                    .clicked
+            {
+                action = Some(Action::Latest);
+            }
+        });
+        action
+    }
+
+    fn thread(&mut self, ui: &mut Ui, chat: &Chat, action: &mut Option<Action>) {
+        let last = self.rows.len() - 1;
+        self.tail = None;
+        self.visible = None;
+        let list = ui.section_list(
+            "thread",
+            &SectionList::new(self.rows.len())
+                .row_h(ROW_ESTIMATE)
+                .measured()
+                .overlay_scrollbar()
+                .trail(END_LINE),
+            &|i| chat.items[self.rows[i]].seq as i64,
+            &mut |ui, part, _| match part {
+                SectionPart::Row(i) => {
+                    let (first, end) = self.visible.unwrap_or((i, i));
+                    self.visible = Some((first.min(i), end.max(i)));
+                    let row = &chat.items[self.rows[i]];
+                    if let Some(next) = rows::draw(ui, row, self.expanded.contains(&row.seq)) {
+                        *action = Some(next);
+                    }
+                }
+                SectionPart::Trailing => {
+                    self.tail = Some(ui.node("end", Node::DEFAULT.h_px(END_LINE)))
+                }
+                _ => {}
+            },
+        );
+        self.list = Some(list.handle);
+        if self.reveal {
+            ui.reveal(&list.handle, last);
+            self.reveal = false;
+        }
+    }
+
+    /// Read settled geometry after pxui has measured the virtual rows.
+    pub fn finish_frame(&mut self, ui: &mut Ui, store: &Store) -> bool {
+        let Some(list) = self.list else { return false };
+        let rect = ui.rect(&list);
+        if rect.h <= 0.0 {
+            return false;
+        }
+        let offset = ui.scroll(&list).settled;
+        let at_end = self.tail.is_some_and(|tail| {
+            let end = ui.rect(&tail);
+            end.h > 0.0 && end.y + end.h <= rect.y + rect.h + END_TOLERANCE
+        });
+        let was_following = self.follow;
+        let layout_changed = self.viewport != rect.h || self.count != self.rows.len();
+        if at_end {
+            self.follow = true;
+        } else if offset < self.last_offset - 0.5 && !layout_changed {
+            self.follow = false;
+        } else if self.follow && layout_changed {
+            self.reveal = true;
+        }
+        self.last_offset = offset;
+        self.viewport = rect.h;
+        self.count = self.rows.len();
+        if let Some((first, last)) = self.visible {
+            let ahead = (last - first + 1) * 2;
+            let chat = &store.chats[self.chat];
+            let end = (last + ahead + 1).min(self.rows.len());
+            for i in (first.saturating_sub(ahead)..first).chain(last + 1..end) {
+                let item = &chat.items[self.rows[i]];
+                if let Some(text) = &item.text {
+                    let _ = ui.prewarm_text(text, &REPLY_TEXT, (rect.w - 32.0).max(0.0));
+                }
+            }
+        }
+        self.reveal || was_following != self.follow
+    }
+
+    pub fn apply(&mut self, action: Action, store: &Store) {
+        match action {
+            Action::Expand(seq) => {
+                if let Some(i) = self.expanded.iter().position(|id| *id == seq) {
+                    self.expanded.swap_remove(i);
+                } else {
+                    self.expanded.push(seq);
+                }
+                self.reveal = self.follow;
+                return;
+            }
+            Action::Latest => {
+                self.follow = true;
+                self.reveal = true;
+                return;
+            }
+            Action::Select(index) => {
+                self.chat = index;
+                self.sub = None;
+            }
+            Action::OpenSubagent(seq) => self.sub = Some(seq),
+            Action::Parent => self.sub = None,
+            Action::OpenSession(seq) => {
+                let target = store.chats[self.chat]
+                    .items
+                    .iter()
+                    .find(|row| row.seq == seq)
+                    .and_then(|row| row.target.as_deref());
+                let Some(index) = store
+                    .chats
+                    .iter()
+                    .position(|chat| Some(chat.session_id.as_ref()) == target)
+                else {
+                    return;
+                };
+                self.chat = index;
+                self.sub = None;
+            }
+        }
+        self.refresh(&store.chats[self.chat]);
+        self.expanded.clear();
+        self.follow = true;
+        self.reveal = true;
+        self.last_offset = 0.0;
+    }
+
+    pub fn scroll_handle(&self) -> Option<Handle> {
+        self.list
+    }
+
+    pub fn stop_following(&mut self) {
+        self.follow = false;
+        self.reveal = false;
+    }
+}

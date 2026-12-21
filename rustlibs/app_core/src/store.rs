@@ -189,4 +189,7 @@ pub struct ChatItem {
     pub kind: Box<str>,
     pub text: Option<Box<str>>,
     pub subagent: Option<Box<str>>,
+    pub status: Option<Box<str>>,
+    pub detail: Option<Box<str>>,
+    pub target: Option<Box<str>>,
 }
