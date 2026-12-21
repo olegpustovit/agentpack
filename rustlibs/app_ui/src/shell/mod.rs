@@ -8,6 +8,7 @@ use pxui::ui::Segment;
 use pxui::{KeyCode, Mods, Ui};
 
 use crate::route::{Route, SessionQuery};
+use crate::terminal::TerminalPane;
 use alerts::Alerts;
 use build_list::BuildList;
 use new_session::NewSheet;
@@ -27,6 +28,7 @@ pub struct Shell {
     pub new_sheet: NewSheet,
     pub project: ProjectPage,
     pub alerts: Alerts,
+    pub terminal: TerminalPane,
 }
 
 impl Shell {
@@ -46,12 +48,18 @@ impl Shell {
             new_sheet: NewSheet::default(),
             project: ProjectPage::fixture(),
             alerts: Alerts::default(),
+            terminal: TerminalPane::default(),
         };
         shell.sync_route_bits();
         shell
     }
 
     pub fn navigate(&mut self, route: Route) {
+        match (&self.route, &route) {
+            (Route::Session { machine, id, .. }, Route::Session { machine: next_machine, id: next_id, .. })
+                if machine == next_machine && id == next_id => {},
+            _ => self.terminal = TerminalPane::default(),
+        }
         self.route = route;
         self.sync_route_bits();
     }
@@ -90,14 +98,22 @@ impl Shell {
         self.build.apply_pending();
         let mut dirty = self.shortcuts(ui);
         use pxui::ui::{Node, Size};
-        ui.row(Node::DEFAULT, |ui| {
+        ui.row(Node::row().w(Size::Grow).h(Size::Grow), |ui| {
             ui.column(Node::column().w(Size::Px(288.0)), |ui| {
                 dirty |= self.list_column(ui, store);
             });
-            ui.column(Node::column().w(Size::Grow), |ui| {
+            ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
                 dirty |= self.main_view(ui, store);
             });
         });
+        if let Some(session) = self.build.pending_open.take().and_then(|index| store.sessions.get(index)) {
+            self.navigate(Route::Session {
+                machine: session.node_id.clone(),
+                id: session.id.clone(),
+                filters: self.build.query.clone(),
+            });
+            dirty = true;
+        }
         dirty |= self.alerts.draw(ui);
         dirty |= self.new_sheet.draw(ui, store);
         dirty
@@ -107,8 +123,8 @@ impl Shell {
         let mut dirty = false;
         let selected = Some(match self.list { ListSwitch::Agents => 0, ListSwitch::Build => 1 });
         let pick = ui.segmented("list-switch", &[Segment::new("Agents"), Segment::new("Build")], selected, &pxui::Segmented::DEFAULT.name("Agents and Build"));
-        if pick.chosen == Some(0) { self.list = ListSwitch::Agents; self.route = Route::Agents; dirty = true; }
-        if pick.chosen == Some(1) { self.list = ListSwitch::Build; self.route = Route::Sessions { filters: SessionQuery::default() }; dirty = true; }
+        if pick.chosen == Some(0) && selected != Some(0) { self.list = ListSwitch::Agents; self.route = Route::Agents; dirty = true; }
+        if pick.chosen == Some(1) && selected != Some(1) { self.list = ListSwitch::Build; self.route = Route::Sessions { filters: SessionQuery::default() }; dirty = true; }
         if ui.button("nav-crew", "Crew", &pxui::Button::DEFAULT).clicked { self.route = Route::Crew; dirty = true; }
         if ui.button("nav-system", "System", &pxui::Button::DEFAULT).clicked { self.route = Route::System { query: Default::default(), anchor: Some(Box::from("usage")) }; dirty = true; }
         dirty
@@ -117,7 +133,13 @@ impl Shell {
     fn main_view(&mut self, ui: &mut Ui, store: &Store) -> bool {
         match &self.route {
             Route::Sessions { .. } => self.build.draw(ui, store),
-            Route::Session { id, .. } => { ui.label(id.as_ref(), pxui::Label::TITLE); false }
+            Route::Session { machine, id, .. } => {
+                let full = store.sessions.iter().any(|session| {
+                    session.id == *id && session.node_id == *machine && session.transport.as_ref() != "acp"
+                });
+                ui.label(if full { "Terminal" } else { id.as_ref() }, pxui::Label::TITLE);
+                self.terminal.draw(ui, full)
+            }
             Route::Project { .. } => self.project.draw(ui),
             Route::System { anchor, .. } => { ui.label(anchor.as_deref().unwrap_or("usage"), pxui::Label::TITLE); false }
             Route::Agents | Route::Crew | Route::CrewEdit { .. } | Route::NewThread { .. } | Route::Thread { .. } => { ui.label("Agents", pxui::Label::TITLE); false }

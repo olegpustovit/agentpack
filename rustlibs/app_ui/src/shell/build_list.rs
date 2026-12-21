@@ -1,5 +1,5 @@
 use app_core::store::{SessionRow, Store};
-use pxui::ui::{SectionList, SectionPart, int_key};
+use pxui::ui::{SectionList, SectionPart, Node, int_key};
 use pxui::{SearchField, Ui};
 
 use crate::route::{Route, SessionQuery};
@@ -22,6 +22,7 @@ pub struct BuildList {
     visible_idx: [usize; MAX_VISIBLE],
     dirty: bool,
     pub pending_close: Option<usize>,
+    pub(super) pending_open: Option<usize>,
 }
 
 impl BuildList {
@@ -36,6 +37,7 @@ impl BuildList {
             visible_idx: [0; MAX_VISIBLE],
             dirty: true,
             pending_close: None,
+            pending_open: None,
         }
     }
 
@@ -123,12 +125,15 @@ impl BuildList {
         let visible_len = self.visible_len;
         let list = SectionList::new(visible_len).row_h(40.0).overlay_scrollbar();
         let mut click_close = None;
+        let mut click_open = None;
         ui.section_list("build-sessions", &list, &|i| i as i64, &mut |ui, part, _| {
             if let SectionPart::Row(i) = part {
                 let index = self.visible_idx[i];
                 let Some(row) = store.sessions.get(index) else { return };
-                if draw_row(ui, row, i as i64) {
-                    click_close = Some(index);
+                match draw_row(ui, row, i as i64) {
+                    Some(RowAction::Open) => click_open = Some(index),
+                    Some(RowAction::Close) => click_close = Some(index),
+                    None => {}
                 }
             }
         });
@@ -136,6 +141,7 @@ impl BuildList {
             self.pending_close = click_close;
             dirty = true;
         }
+        self.pending_open = click_open;
         dirty
     }
 
@@ -161,11 +167,24 @@ fn contains_insensitive(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w.iter().zip(needle).all(|(a, b)| a.eq_ignore_ascii_case(b)))
 }
 
-fn draw_row(ui: &mut Ui, row: &SessionRow, row_key: i64) -> bool {
-    if row.conversation_state.as_ref() == "needs_you" {
-        ui.label("Needs you", pxui::Label::CAPTION);
-    }
-    ui.label(row.name.as_ref(), pxui::Label::BODY);
-    ui.label(row.harness.as_ref(), pxui::Label::CAPTION);
-    ui.button(int_key(row_key, 4), "Close", &pxui::Button::DEFAULT).clicked
+enum RowAction {
+    Open,
+    Close,
+}
+
+fn draw_row(ui: &mut Ui, row: &SessionRow, row_key: i64) -> Option<RowAction> {
+    let mut action = None;
+    ui.row(Node::row().gap(6.0), |ui| {
+        if row.conversation_state.as_ref() == "needs_you" {
+            ui.label("Needs you", pxui::Label::CAPTION);
+        }
+        if ui.button(int_key(row_key, 3), row.name.as_ref(), &pxui::Button::DEFAULT).clicked {
+            action = Some(RowAction::Open);
+        }
+        ui.label(row.harness.as_ref(), pxui::Label::CAPTION);
+        if ui.button(int_key(row_key, 4), "Close", &pxui::Button::DEFAULT).clicked {
+            action = Some(RowAction::Close);
+        }
+    });
+    action
 }

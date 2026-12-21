@@ -6,6 +6,19 @@ pub use keys::{Key, Modifiers};
 pub use wire::TerminalTarget;
 pub use worker::TermWorker;
 
+/// The request body for POST /api/sessions when opening a shell from a chat.
+pub fn child_shell_body(chat_id: &str) -> serde_json::Value {
+    serde_json::json!({"transport": "shell", "parent_id": chat_id, "place": "chat"})
+}
+
+#[test]
+fn terminal_child_shell_stays_bound_to_the_chat() {
+    let request = child_shell_body("session-fixture");
+    assert_eq!(request["transport"], "shell");
+    assert_eq!(request["parent_id"], "session-fixture");
+    assert_eq!(request["place"], "chat");
+}
+
 use alacritty_terminal::{
     event::{Event, EventListener},
     grid::{Dimensions, Scroll},

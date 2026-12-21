@@ -1,4 +1,3 @@
-use crate::desktop::App;
 use app_core::terminal::{GridSize, TermDamage, Terminal};
 use std::{
     sync::mpsc::{self, Receiver, SyncSender},
@@ -46,7 +45,7 @@ impl Burst {
         })
     }
 
-    pub(super) fn frame(&mut self, app: &mut App, index: usize) -> Result<(), String> {
+    pub(super) fn frame(&mut self, index: usize) -> Result<&TermDamage, String> {
         self.demand
             .send((index, std::mem::take(&mut self.buffer)))
             .map_err(|_| "Terminal performance worker stopped")?;
@@ -54,6 +53,6 @@ impl Burst {
             .ready
             .recv()
             .map_err(|_| "Terminal performance worker stopped")?;
-        app.update_terminal(&self.buffer)
+        Ok(&self.buffer)
     }
 }

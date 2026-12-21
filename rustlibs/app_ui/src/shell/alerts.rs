@@ -49,7 +49,6 @@ impl Alerts {
         let mut dirty = false;
         if let Some(banner) = self.banner {
             ui.label(banner.text, pxui::Label::BODY);
-            dirty = true;
         }
         if let Some(hud) = self.hud {
             let text = if hud.sticky { "Failed. Retry" } else { hud.message };

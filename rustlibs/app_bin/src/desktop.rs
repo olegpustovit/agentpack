@@ -4,7 +4,7 @@ use crate::apple::{
 };
 use app_core::store::Store;
 use app_core::terminal::{GridSize, TermDamage, Terminal};
-use app_ui::terminal::TerminalView;
+use app_ui::terminal::PanelIntent;
 use app_ui::{AppUi, Route, Theme};
 use pxui::{FrameIn, Ui};
 use pxui_host::{Accessibility, Events, Graphics, Platform, Window};
@@ -20,7 +20,6 @@ pub(super) struct App {
     store: Store,
     app: AppUi,
     theme: Theme,
-    terminal: Option<TerminalView>,
     redraw: bool,
 }
 
@@ -30,6 +29,8 @@ pub(super) struct Frame {
     pub(super) toggled: bool,
     #[cfg(feature = "counting")]
     pub(super) build_ns: u64,
+    #[cfg(feature = "counting")]
+    pub(super) acquire_ns: u128,
 }
 
 impl App {
@@ -57,7 +58,6 @@ impl App {
             store,
             app,
             theme,
-            terminal: None,
             redraw: true,
         })
     }
@@ -115,6 +115,8 @@ impl App {
             toggled: false,
             #[cfg(feature = "counting")]
             build_ns,
+            #[cfg(feature = "counting")]
+            acquire_ns: self.graphics.acquire_wall().as_nanos(),
         }))
     }
 
@@ -123,15 +125,58 @@ impl App {
     }
 
     pub(super) fn update_terminal(&mut self, damage: &TermDamage) -> Result<(), String> {
-        if self.terminal.is_none() {
-            self.terminal =
-                Some(TerminalView::new(&mut self.ui).map_err(|error| error.to_string())?);
-        }
-        if let Some(terminal) = &mut self.terminal {
-            terminal.apply(&self.ui, damage);
-        }
+        self.app
+            .shell_mut()
+            .terminal
+            .apply(&mut self.ui, damage)
+            .map_err(|error| error.to_string())?;
         self.redraw = true;
         Ok(())
+    }
+
+    #[cfg(feature = "counting")]
+    pub(super) fn terminal_open(&mut self) -> bool {
+        self.app.shell_mut().terminal.open()
+    }
+
+    pub(super) fn show_fixture_terminal(&mut self, full: bool) -> Result<(), String> {
+        let session = if full {
+            "session-fixture-05"
+        } else {
+            "session-fixture-00"
+        };
+        let row = self
+            .store
+            .sessions
+            .iter()
+            .find(|row| row.id.as_ref() == session)
+            .ok_or("Terminal fixture session is missing")?;
+        self.app.shell_mut().navigate(Route::Session {
+            machine: row.node_id.clone(),
+            id: row.id.clone(),
+            filters: Default::default(),
+        });
+        let mut terminal = Terminal::new(GridSize::DEFAULT);
+        let mut damage = TermDamage::default();
+        terminal.ingest(b"$ echo Agentpack\r\nAgentpack\r\n$ ");
+        terminal.snapshot(&mut damage);
+        self.update_terminal(&damage)
+    }
+
+    fn handle_terminal_intent(&mut self, fixtures: bool) -> Result<(), String> {
+        match self.app.shell_mut().terminal.take_intent() {
+            Some(PanelIntent::OpenChild) if fixtures => self.show_fixture_terminal(false),
+            Some(PanelIntent::OpenAsSession) if fixtures => self.show_fixture_terminal(true),
+            Some(PanelIntent::OpenChild | PanelIntent::OpenAsSession) => {
+                self.app
+                    .shell_mut()
+                    .alerts
+                    .banner_info("Terminal connection is unavailable");
+                self.redraw = true;
+                Ok(())
+            }
+            _ => Ok(()),
+        }
     }
 
     pub(super) fn pump(&mut self, window: &mut Window) -> Result<bool, String> {
@@ -251,17 +296,12 @@ impl App {
             return Ok(None);
         }
 
-        let mut selection = None;
         #[cfg(feature = "counting")]
         let build_started = thread_cpu_time_ns()?;
         let mut redraw = false;
         self.ui
             .frame(&input, &mut |ui| {
                 redraw = self.app.frame(ui, &self.store);
-                if let Some(terminal) = &self.terminal {
-                    let root = terminal.draw(ui);
-                    selection = terminal.pointer_selection(ui, &root);
-                }
             })
             .map_err(|error| error.to_string())?;
         #[cfg(feature = "counting")]
@@ -275,17 +315,15 @@ impl App {
         self.platform
             .apply(window, &self.ui)
             .map_err(|error| error.to_string())?;
-        let selected = self
-            .terminal
-            .as_mut()
-            .is_some_and(|terminal| terminal.set_selection(selection));
-        self.redraw = redraw || selected;
+        self.redraw = redraw;
         Ok(Some(Frame {
             presented,
             #[cfg(feature = "counting")]
             toggled: redraw,
             #[cfg(feature = "counting")]
             build_ns,
+            #[cfg(feature = "counting")]
+            acquire_ns: self.graphics.acquire_wall().as_nanos(),
         }))
     }
 }
@@ -299,15 +337,12 @@ pub(super) fn run(smoke: bool, store: Store, fixtures: bool) -> Result<(), Strin
     let mut window = Window::open("Agentpack", 1200, 800)?;
     let mut app = App::open(&mut window, store)?;
     if fixtures {
-        let mut terminal = Terminal::new(GridSize::DEFAULT);
-        let mut damage = TermDamage::default();
-        terminal.ingest(b"$ printf 'Agentpack\n'\r\nAgentpack\r\n$ ");
-        terminal.snapshot(&mut damage);
-        app.update_terminal(&damage)?;
+        app.show_fixture_terminal(false)?;
     }
     while app.pump(&mut window)? {
         let now = window.time();
         let frame = app.frame(&mut window, now, false)?;
+        app.handle_terminal_intent(fixtures)?;
         if smoke && frame.is_some_and(|frame| frame.presented) {
             println!("APP_SMOKE_OK");
             return Ok(());

@@ -1,3 +1,7 @@
+mod panel;
+
+pub use panel::{chat_panel, PanelFrame, PanelIntent, TerminalPane};
+
 use app_core::terminal::{Cell, GridSize, TermDamage};
 use pxui::{
     ui::{Flags, Look, Node, Role},

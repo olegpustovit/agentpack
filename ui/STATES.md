@@ -13,3 +13,4 @@
 | **Unavailable** | Read-only, Offline, Needs update or Exited. A missing route on an older peer reads Needs update (Apps included). A pack snapshot shows apps and variables read-only. A crew thread write to a machine that is down reads “This thread's machine is offline”. Gateway boot shows “Couldn’t reach the gateway” and Retry after 10 s. A live-events disconnect shows “live updates paused” after 10 s, with Retry and controls still available. |
 
 The native foundation window uses the Ready labels “Agentpack”, “Ready” and “Switch label”.
+The native chat terminal uses “Terminal”, “New”, “Hide” and “Open as session”.
