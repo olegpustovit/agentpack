@@ -155,6 +155,7 @@ pub(in crate::gateway) fn forward(g: &mut Gateway, mut request: Request, call: &
         && call.caller != Caller::Mcp;
     if terminal
         && call.caller == Caller::Browser
+        && !browser_auth::is_app(&request)
         && unique_header(&request, "Origin")
             .ok()
             .flatten()

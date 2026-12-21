@@ -279,3 +279,122 @@ fn account(
     let actual = db_value(db, "SELECT json_group_array(op) FROM (SELECT op FROM sync_log WHERE [table]='users' AND [column]='password_hash' AND pk=CAST(json_array('member@example.com') AS BLOB) ORDER BY id)");
     assert_eq!(actual, json!(operations));
 }
+
+#[test]
+fn native_app_bearer_uses_revocable_account_session() {
+    use super::super::http::{serve, HttpObservation};
+
+    let mut replay = Replay::new();
+    let Some((library, _)) = replay.pin("db") else {
+        return;
+    };
+    let mut db = super::super::db::init_db(&replay, &library);
+    let hash = bcrypt::hash(INITIAL, 4).unwrap();
+    sql(&mut db, &format!("INSERT INTO users(email,password_hash,role,incarnation) VALUES ('owner@example.com','{hash}','owner','0123456789abcdef0123456789abcdef')"));
+    drop(db);
+    let mut command = replay.command();
+    command.arg("serve-browser");
+    let (_server, address) = serve(command);
+    let request = |method: &str, path: &str, input: String, headers: &[(&str, &str)]| {
+        HttpObservation {
+            method: method.into(),
+            path: path.into(),
+            input,
+            request: headers
+                .iter()
+                .map(|(key, value)| ((*key).into(), (*value).into()))
+                .collect(),
+            ..Default::default()
+        }
+        .request(address)
+    };
+    let login = json!({"email":"owner@example.com","password":INITIAL});
+    let browser = request(
+        "POST",
+        "/api/login",
+        login.to_string(),
+        &[("Origin", "$ORIGIN")],
+    );
+    assert_eq!(browser.status, 200);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&browser.body).unwrap(),
+        json!({"authenticated":true,"email":"owner@example.com"})
+    );
+    assert!(browser
+        .header("Set-Cookie")
+        .starts_with("agentpack_session="));
+    assert_eq!(
+        request("POST", "/api/login", login.to_string(), &[]).status,
+        403
+    );
+
+    let mut login = login;
+    login["client"] = json!("app");
+    let sign_in = || {
+        let reply = request("POST", "/api/login", login.to_string(), &[]);
+        assert_eq!(reply.status, 200);
+        assert!(reply.header("Set-Cookie").is_empty());
+        assert_eq!(reply.header("Cache-Control"), "no-store");
+        let body: Value = serde_json::from_slice(&reply.body).unwrap();
+        let token = body["token"].as_str().unwrap();
+        assert!(token.starts_with("app-"));
+        format!("Bearer {token}")
+    };
+    let bearer = sign_in();
+    let get = |value: &str| {
+        request(
+            "GET",
+            "/api/sessions",
+            String::new(),
+            &[("Authorization", value)],
+        )
+    };
+    assert_eq!(get(&bearer).status, 200);
+    let status = request(
+        "GET",
+        "/api/status",
+        String::new(),
+        &[("Authorization", &bearer)],
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&status.body).unwrap()["authenticated"],
+        true
+    );
+    assert_eq!(
+        request(
+            "GET",
+            "/api/sessions",
+            String::new(),
+            &[("Authorization", &bearer), ("Cookie", "other=1")]
+        )
+        .status,
+        403
+    );
+    assert_eq!(
+        request(
+            "GET",
+            "/api/sessions",
+            String::new(),
+            &[("Cookie", &format!("agentpack_session={}", &bearer[7..]))]
+        )
+        .status,
+        401
+    );
+    let logout = request(
+        "POST",
+        "/api/logout",
+        String::new(),
+        &[("Authorization", &bearer)],
+    );
+    assert_eq!(logout.status, 204);
+    assert!(logout.header("Set-Cookie").is_empty());
+    assert_eq!(get(&bearer).status, 401);
+
+    let bearer = sign_in();
+    let mut passwd = replay.command();
+    passwd.args(["gateway", "passwd", "owner@example.com"]);
+    assert!(terminal(passwd, &[REPLACEMENT, REPLACEMENT])
+        .status
+        .success());
+    assert_eq!(get(&bearer).status, 401);
+}

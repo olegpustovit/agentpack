@@ -484,7 +484,12 @@ impl Gateway<'_> {
         }
         let call = match self.authorize(route, params, &request, path, caller, peer) {
             Ok(call) => call,
-            Err((status, msg)) => return respond(request, error(status, msg)),
+            Err((status, msg)) => {
+                if caller == Caller::Browser && browser_auth::is_app(&request) {
+                    self.logs.hook.fail_msg(msg);
+                }
+                return respond(request, error(status, msg));
+            }
         };
         self.run(request, &call, path);
     }
@@ -518,7 +523,12 @@ impl Gateway<'_> {
         let read = matches!(request.method(), Method::Get | Method::Head);
         let api = path.starts_with("/api/");
         // The MCP and OAuth handlers check Origin themselves, as Go serves them before the mux.
-        if caller == Caller::Browser && mcp(path) {
+        let app = caller == Caller::Browser && browser_auth::is_app(request);
+        if app {
+            if !api || !read && route.policy == Policy::Public {
+                return Err(LOGIN);
+            }
+        } else if caller == Caller::Browser && mcp(path) {
             if !browser_auth::claimed(self.db)? {
                 return Err((403, "unclaimed"));
             }
@@ -529,7 +539,9 @@ impl Gateway<'_> {
                 return Err((403, "unclaimed"));
             }
             match unique_header(request, "Origin") {
-                Ok(None | Some("")) if !read => return Err((403, "origin required")),
+                Ok(None | Some("")) if !read && path != "/api/login" => {
+                    return Err((403, "origin required"))
+                }
                 Ok(None | Some("")) => (),
                 Ok(Some(origin))
                     if origin
@@ -568,8 +580,8 @@ impl Gateway<'_> {
             actor: None,
         };
         let owner = if caller == Caller::Browser {
-            if route.policy != Policy::Public {
-                let hash = browser_auth::cookie_hash(request).ok_or(LOGIN)?;
+            if app || route.policy != Policy::Public {
+                let hash = browser_auth::session_hash(request)?;
                 call.hash = Some(hash);
                 browser_auth::browser_session(self.db, &hash)?
                     .ok_or(LOGIN)?

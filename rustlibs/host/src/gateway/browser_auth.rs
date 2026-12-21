@@ -6,6 +6,9 @@ use std::net::{IpAddr, Ipv6Addr};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+const APP_TOKEN: &str = "app-";
+const APP_BEARER: &str = "Bearer app-";
+
 const DUMMY_HASH: &str = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
 const INVALID_LOGIN: Failure = (401, "invalid email or password");
 const SAVE_LOGIN: Failure = (500, "could not save login");
@@ -21,7 +24,47 @@ pub(super) struct BrowserSession {
 }
 
 pub(super) fn cookie_hash(request: &Request) -> Option<[u8; 33]> {
-    cookie(request).map(|token| token_hash(token.as_bytes()))
+    cookie(request)
+        .filter(|token| !token.starts_with(APP_TOKEN))
+        .map(|token| token_hash(token.as_bytes()))
+}
+
+pub(super) fn is_app(request: &Request) -> bool {
+    request.headers().iter().any(|header| {
+        header.field.equiv("Authorization") && header.value.as_str().starts_with(APP_BEARER)
+    })
+}
+
+pub(super) fn session_hash(request: &Request) -> Result<[u8; 33], Failure> {
+    if is_app(request) {
+        app_hash(request)
+    } else {
+        cookie_hash(request).ok_or(LOGIN)
+    }
+}
+
+fn app_hash(request: &Request) -> Result<[u8; 33], Failure> {
+    no_app_cookie(request)?;
+    let bearer = unique_header(request, "Authorization")
+        .ok()
+        .flatten()
+        .ok_or(LOGIN)?;
+    let token = bearer.strip_prefix(APP_BEARER).ok_or(LOGIN)?;
+    if token.len() != 64
+        || !token
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(LOGIN);
+    }
+    Ok(token_hash(&bearer.as_bytes()["Bearer ".len()..]))
+}
+
+fn no_app_cookie(request: &Request) -> Result<(), Failure> {
+    match unique_header(request, "Cookie") {
+        Ok(None) => Ok(()),
+        _ => Err((403, "app bearer cannot be used with cookies")),
+    }
 }
 
 fn token_hash(token: &[u8]) -> [u8; 33] {
@@ -87,7 +130,12 @@ pub(super) fn browser_session(
     Ok(session)
 }
 
-pub(super) fn status(db: &mut Handle, request: &Request, home: &Path) -> Result<Reply, Failure> {
+pub(super) fn status(
+    db: &mut Handle,
+    request: &Request,
+    home: &Path,
+    call: &Call,
+) -> Result<Reply, Failure> {
     let mut state = None;
     bound_rows(
         db,
@@ -104,7 +152,9 @@ pub(super) fn status(db: &mut Handle, request: &Request, home: &Path) -> Result<
     let (accounts, join_peer) = state.ok_or(ACCOUNT_UNAVAILABLE)?;
     let claimed = accounts || !join_peer.is_empty();
     let legacy = !claimed && legacy_hash(home)?.is_some();
-    let email = cookie_hash(request)
+    let email = call
+        .hash
+        .or_else(|| cookie_hash(request))
         .and_then(|hash| browser_session(db, &hash).ok().flatten())
         .map_or_else(String::new, |session| session.email);
     let mut response = serde_json::json!({"claimed":claimed,"legacy":legacy,"authenticated":!email.is_empty(),"email":email});
@@ -166,6 +216,17 @@ pub(super) fn login(
     limits: &mut LoginLimits,
 ) -> Result<Reply, Failure> {
     let input = credentials(request, false)?;
+    let app = match input.client.as_str() {
+        "app" => true,
+        "" => false,
+        _ => return Err((400, "invalid request")),
+    };
+    if app {
+        no_app_cookie(request)?;
+    } else if unique_header(request, "Origin").is_ok_and(|origin| origin.is_none_or(str::is_empty))
+    {
+        return Err((403, "origin required"));
+    }
     let email = accounts::normalize_email(&input.email).ok();
     let (address, local) = client_address(request);
     if let Some(reply) = limits.refuse(address, local, email.as_deref().unwrap_or("")) {
@@ -209,7 +270,7 @@ pub(super) fn login(
     }
     let email = email.ok_or(INVALID_LOGIN)?;
     let (_, _, epoch) = account.ok_or(INVALID_LOGIN)?;
-    issue_session(db, limits, &email, epoch, request.secure)
+    issue_session(db, limits, &email, epoch, request.secure, app)
 }
 
 fn issue_session(
@@ -218,12 +279,18 @@ fn issue_session(
     email: &str,
     epoch: i64,
     secure: bool,
+    app: bool,
 ) -> Result<Reply, Failure> {
     let now = now_ms()?;
     let expires = now + SESSION_LIFETIME_MS;
     let mut random = [0; 32];
     getrandom::fill(&mut random).map_err(|_| SAVE_LOGIN)?;
     let token: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+    let token = if app {
+        format!("{APP_TOKEN}{token}")
+    } else {
+        token
+    };
     let hash = token_hash(token.as_bytes());
     let email_param = text_param(email);
     let saved = transaction(db, true, |db| {
@@ -251,6 +318,13 @@ fn issue_session(
         return Err((429, "too many active logins"));
     }
     limits.failures.remove(&format!("email:{email}"));
+    if app {
+        return Ok(add(
+            json_reply(&serde_json::json!({"authenticated":true,"email":email,"token":token})),
+            "Cache-Control",
+            "no-store",
+        ));
+    }
     let date = httpdate::fmt_http_date(UNIX_EPOCH + Duration::from_millis(expires as u64));
     let cookie =
         format!("agentpack_session={token}; Path=/; Expires={date}; HttpOnly; SameSite=Strict");
@@ -263,8 +337,13 @@ fn issue_session(
     Ok(add(response, "Set-Cookie", &cookie))
 }
 
-pub(super) fn logout(db: &mut Handle, request: &Request, all: bool) -> Result<Reply, Failure> {
-    let hash = cookie_hash(request).ok_or(LOGIN)?;
+pub(super) fn logout(
+    db: &mut Handle,
+    request: &Request,
+    call: &Call,
+    all: bool,
+) -> Result<Reply, Failure> {
+    let hash = call.hash.or_else(|| cookie_hash(request)).ok_or(LOGIN)?;
     browser_session(db, &hash)?.ok_or(LOGIN)?;
     let unavailable = (
         500,
@@ -293,8 +372,12 @@ pub(super) fn logout(db: &mut Handle, request: &Request, all: bool) -> Result<Re
         }
         Ok(())
     })?;
+    let reply = Response::from_data(Vec::new()).with_status_code(204);
+    if is_app(request) {
+        return Ok(reply);
+    }
     Ok(add(
-        Response::from_data(Vec::new()).with_status_code(204),
+        reply,
         "Set-Cookie",
         if request.secure {
             "__Host-agentpack_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict"
@@ -325,7 +408,9 @@ fn credentials(request: &mut Request, claim: bool) -> Result<Credentials, Failur
     }
     let mut input = serde_json::Deserializer::from_slice(&data).into_iter::<Credentials>();
     let credentials = input.next().ok_or(invalid)?.map_err(|_| invalid)?;
-    if !claim && credentials.current_password.is_some() {
+    if (claim && !credentials.client.is_empty())
+        || (!claim && credentials.current_password.is_some())
+    {
         return Err(invalid);
     }
     if input.next().is_some() {
@@ -338,6 +423,7 @@ fn credentials(request: &mut Request, claim: bool) -> Result<Credentials, Failur
 struct Credentials {
     email: String,
     password: String,
+    client: String,
     current_password: Option<String>,
 }
 
@@ -365,6 +451,8 @@ impl<'de> serde_core::Deserialize<'de> for Credentials {
                         &mut credentials.email
                     } else if field.eq_ignore_ascii_case("password") {
                         &mut credentials.password
+                    } else if field.eq_ignore_ascii_case("client") {
+                        &mut credentials.client
                     } else if field.eq_ignore_ascii_case("current_password") {
                         if let Some(value) = fields.next_value::<Option<String>>()? {
                             credentials.current_password = Some(value);

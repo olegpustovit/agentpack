@@ -204,7 +204,8 @@ are resolved per request; X-Forwarded-* counts only from a loopback peer while o
 Browser cookies survive restarts and slide for thirty days; HTTPS uses
 `__Host-agentpack_session`, Secure, HttpOnly and SameSite=Strict. Disabling an
 account, changing its password or signing out everywhere revokes its logins and
-OAuth grants. Browser ACP writes require the owning account email; a shared node
+OAuth grants. The native app uses the same session rows and sends its token in an
+Authorization header without cookies. Browser ACP writes require the owning account email; a shared node
 name alone never grants write access.
 
 Offline account administration is `gateway user add EMAIL`, `gateway user list`,

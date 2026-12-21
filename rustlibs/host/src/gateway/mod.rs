@@ -321,8 +321,8 @@ fn assets(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, 
     Ok(ui::respond(request, &g.build, g.host))
 }
 
-fn status(g: &mut Gateway, request: &mut Request, _: &Call) -> Result<Reply, Failure> {
-    browser_auth::status(g.db, request, g.archive.home)
+fn status(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
+    browser_auth::status(g.db, request, g.archive.home, call)
 }
 
 fn claim(g: &mut Gateway, request: &mut Request, _: &Call) -> Result<Reply, Failure> {
@@ -335,7 +335,7 @@ fn login(g: &mut Gateway, request: &mut Request, _: &Call) -> Result<Reply, Fail
 
 fn logout(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
     let all = call.route.pattern.ends_with("-all");
-    let reply = browser_auth::logout(g.db, request, all)?;
+    let reply = browser_auth::logout(g.db, request, call, all)?;
     if !all {
         // Revoking every login changes users, which the state topic reports.
         g.events.emit(events::Message::topic("auth"));

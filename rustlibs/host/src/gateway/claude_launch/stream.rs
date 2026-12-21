@@ -94,7 +94,7 @@ pub(super) fn respond(
         }
         let browser = id.is_none();
         let mut id = id.unwrap_or_default();
-        let hash = browser_auth::cookie_hash(&request).ok_or(LOGIN)?;
+        let hash = browser_auth::session_hash(&request)?;
         let mut node = None;
         let mut since = None;
         for (key, value) in arguments(&request) {
