@@ -1,10 +1,12 @@
 //! Warm-path allocation checks for the native shell.
+mod terminal;
 use crate::desktop::App;
 use app_core::fixtures;
 use app_core::store::Store;
 use mem_sys::profile::thread_cpu_time_ns;
 use pxui::ui::Role;
 use pxui_host::Window;
+use std::time::Instant;
 
 const WARMUP_FRAMES: usize = 82;
 const MEASURED_FRAMES: usize = 100;
@@ -17,6 +19,7 @@ pub(super) enum Scenario {
     Idle600,
     SessionList,
     Memory,
+    Terminal,
 }
 
 pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
@@ -31,10 +34,14 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     let now = window.time();
     let mut build = [0; MEASURED_FRAMES];
     let mut frame = [0; MEASURED_FRAMES];
+    let mut wall = [0; MEASURED_FRAMES];
     let mut frames = 0;
     let mut allocs = 0;
     let mut point = (600.0, 400.0);
     let search_needle: &[u8] = b"Conversation";
+    let mut terminal = (scenario == Scenario::Terminal)
+        .then(terminal::Burst::start)
+        .transpose()?;
 
     if scenario == Scenario::SessionList {
         app.settle_redraw();
@@ -85,7 +92,11 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
             continue;
         }
 
+        if let Some(terminal) = &mut terminal {
+            terminal.frame(&mut app, index)?;
+        }
         mem_sys::local_reset();
+        let wall_start = Instant::now();
         let start = thread_cpu_time_ns().map_err(|error| error.to_string())?;
         if !app.pump(&mut window)? {
             return Err("Window closed before performance measurement finished".into());
@@ -111,6 +122,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
             frames += usize::from(outcome.presented);
             build[sample] = outcome.build_ns;
             frame[sample] = end - start;
+            wall[sample] = wall_start.elapsed().as_nanos();
             allocs += allocations;
         }
     }
@@ -120,16 +132,19 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::Idle600 => ("idle-600", 0),
         Scenario::SessionList => ("session-list", MEASURED_FRAMES),
         Scenario::Memory => ("memory", 0),
+        Scenario::Terminal => ("terminal", MEASURED_FRAMES),
     };
     build.sort_unstable();
     frame.sort_unstable();
+    wall.sort_unstable();
     let footprint = mem_sys::phys_footprint().ok_or("Physical footprint is unavailable")?;
     let footprint_mib = footprint as f64 / MIB as f64;
     let rss_mib = mem_sys::resident_size().ok_or("RSS is unavailable")? as f64 / MIB as f64;
     println!(
-        "PERF {name} sessions={sessions} frames={frames} allocs={allocs} build_p99_ms={:.3} frame_p99_ms={:.3} footprint_mib={footprint_mib:.1} rss_mib={rss_mib:.1}",
+        "PERF {name} sessions={sessions} frames={frames} allocs={allocs} build_p99_ms={:.3} frame_p99_ms={:.3} frame_wall_p99_ms={:.3} footprint_mib={footprint_mib:.1} rss_mib={rss_mib:.1}",
         build[98] as f64 / 1_000_000.0,
         frame[98] as f64 / 1_000_000.0,
+        wall[98] as f64 / 1_000_000.0,
     );
     if scenario == Scenario::Memory {
         let bytes = app.ui.bytes();
@@ -151,6 +166,9 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         return Err(format!(
             "Performance workload {name} expected {expected} frames and zero allocations, got {frames} frames and {allocs} allocs"
         ));
+    }
+    if scenario == Scenario::Terminal && wall[98] >= 8_000_000 {
+        return Err("Terminal frame wall p99 exceeded 8 ms".into());
     }
     Ok(())
 }

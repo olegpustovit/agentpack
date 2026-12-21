@@ -1,0 +1,276 @@
+use app_core::terminal::{Cell, GridSize, TermDamage};
+use pxui::{
+    ui::{Flags, Look, Node, Role},
+    Event, Handle, Label, Rgba, TextSpan, Ui,
+};
+
+const ROW: Label = Label::MONO.size(12.0).line_height(16.0);
+const ROW_HEIGHT: f32 = 16.0;
+const MAX_ROW_SPANS: usize = 256; // The public text call’s span limit.
+
+pub struct TerminalView {
+    rows: Vec<Row>,
+    columns: usize,
+    cursor: Option<(usize, usize)>,
+    cell_width: f32,
+    selection: Option<(usize, usize)>,
+}
+
+#[derive(Default)]
+struct Row {
+    text: String,
+    spans: Vec<TextSpan>,
+    cell_bytes: Vec<usize>,
+    revision: u64,
+}
+
+impl Row {
+    fn set(&mut self, cells: &[Cell], ink: Rgba, paper: Rgba) {
+        self.text.clear();
+        self.spans.clear();
+        self.cell_bytes.clear();
+        let mut run = (false, false);
+        let mut start = 0;
+        for cell in cells {
+            self.cell_bytes.push(self.text.len());
+            if cell.wide_spacer {
+                continue;
+            }
+            let style = (cell.bold, cell.inverse);
+            let end = self.text.len() as u32;
+            if style != run {
+                self.push_span(start, end, run, ink, paper);
+                (start, run) = (end, style);
+            }
+            self.text.push(cell.ch);
+        }
+        self.cell_bytes.push(self.text.len());
+        self.push_span(start, self.text.len() as u32, run, ink, paper);
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    fn push_span(
+        &mut self,
+        start: u32,
+        end: u32,
+        (bold, inverse): (bool, bool),
+        ink: Rgba,
+        paper: Rgba,
+    ) {
+        if start == end || (!bold && !inverse) || self.spans.len() == MAX_ROW_SPANS {
+            return;
+        }
+        let mut span = TextSpan::new(start, end);
+        if bold {
+            span = span.weight(700);
+        }
+        if inverse {
+            span = span.color(paper).background(ink);
+        }
+        self.spans.push(span);
+    }
+}
+
+impl TerminalView {
+    pub fn new(ui: &mut Ui) -> Result<Self, pxui::Error> {
+        let cell_width = ui.text_service().width("M", ROW, None)?;
+        Ok(Self {
+            rows: Vec::new(),
+            columns: 0,
+            cursor: None,
+            cell_width,
+            selection: None,
+        })
+    }
+
+    pub fn apply(&mut self, ui: &Ui, damage: &TermDamage) {
+        let theme = ui.tokens();
+        if self.rows.len() != damage.screen_rows || self.columns != damage.columns {
+            self.rows.resize_with(damage.screen_rows, Row::default);
+            self.columns = damage.columns;
+            self.selection = None;
+        }
+        for (index, cells) in damage.rows() {
+            self.rows[index].set(cells, theme.foreground, theme.panel);
+        }
+        self.cursor = damage.cursor;
+    }
+
+    pub fn grid_for(&self, width: f32, height: f32) -> GridSize {
+        GridSize::new(
+            ((width / self.cell_width) as u16).clamp(2, 1000),
+            ((height / ROW_HEIGHT) as u16).clamp(1, 1000),
+        )
+        .expect("clamped terminal grid")
+    }
+
+    pub fn pointer_selection(&self, ui: &Ui, root: &Handle) -> Option<(usize, usize)> {
+        let signal = ui.signal(root);
+        if self.columns == 0 || self.rows.is_empty() || signal.button != Some(0) {
+            return self.selection;
+        }
+        let rect = ui.rect(root);
+        let cell = |(x, y): (f32, f32)| {
+            let col = (((x - rect.x) / self.cell_width) as usize).min(self.columns - 1);
+            let row = (((y - rect.y) / ROW_HEIGHT) as usize).min(self.rows.len() - 1);
+            row * self.columns + col
+        };
+        if signal.pressed || signal.dragging || signal.released {
+            let head = if signal.released {
+                signal.release_point
+            } else {
+                signal.pointer
+            };
+            return Some((cell(signal.press_point), cell(head)));
+        }
+        self.selection
+    }
+
+    pub fn set_selection(&mut self, selection: Option<(usize, usize)>) -> bool {
+        let changed = self.selection != selection;
+        self.selection = selection;
+        changed
+    }
+
+    fn selection_in_row(&self, row: usize) -> Option<(usize, usize)> {
+        let (anchor, head) = self.selection?;
+        if anchor == head {
+            return None;
+        }
+        let row_start = row * self.columns;
+        let low = anchor.min(head).max(row_start);
+        let high = anchor
+            .max(head)
+            .saturating_add(1)
+            .min(row_start + self.columns);
+        (low < high).then(|| (low - row_start, high - row_start))
+    }
+
+    pub fn selected_text(&self, out: &mut String) {
+        out.clear();
+        for (index, row) in self.rows.iter().enumerate() {
+            if let Some((start, end)) = self.selection_in_row(index) {
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                out.push_str(
+                    row.text[row.cell_bytes[start]..row.cell_bytes[end]].trim_end_matches(' '),
+                );
+            }
+        }
+    }
+
+    pub fn draw(&self, ui: &mut Ui) -> Handle {
+        let width = self.columns as f32 * self.cell_width;
+        let height = self.rows.len() as f32 * ROW_HEIGHT;
+        let root = ui.stack(
+            Node::DEFAULT
+                .w_px(width)
+                .h_px(height)
+                .role(Role::Group)
+                .flags(Flags::CLICKABLE.or(Flags::FOCUSABLE).or(Flags::CLIP)),
+            |ui| {
+                for (index, row) in self.rows.iter().enumerate() {
+                    ui.view_of(index as u64, &(row.revision, width.to_bits()), |ui| {
+                        let label = ui.node(
+                            "terminal-line",
+                            Node::DEFAULT
+                                .w_px(width)
+                                .h_px(ROW_HEIGHT)
+                                .at(0.0, index as f32 * ROW_HEIGHT)
+                                .role(Role::Label),
+                        );
+                        let text = if row.spans.is_empty() {
+                            row.text.trim_end_matches(' ')
+                        } else {
+                            &row.text
+                        };
+                        let _ = ui.text_line_box(&label, text, ROW, &row.spans);
+                        ui.a11y_name(&label, text.trim_end_matches(' '));
+                    });
+                    if let Some((start, end)) = self.selection_in_row(index) {
+                        let ink = Rgba {
+                            a: 72,
+                            ..ui.tokens().foreground
+                        };
+                        ui.id(index as u64, |ui| {
+                            ui.node(
+                                "terminal-selection",
+                                Node::DEFAULT
+                                    .at(start as f32 * self.cell_width, index as f32 * ROW_HEIGHT)
+                                    .w_px((end - start) as f32 * self.cell_width)
+                                    .h_px(ROW_HEIGHT)
+                                    .look(Look::NONE.fill(ink)),
+                            );
+                        });
+                    }
+                }
+                if let Some((col, row)) = self.cursor {
+                    let ink = ui.tokens().foreground;
+                    ui.node(
+                        "terminal-cursor",
+                        Node::DEFAULT
+                            .w_px(self.cell_width)
+                            .h_px(2.0)
+                            .at(
+                                col as f32 * self.cell_width,
+                                (row + 1) as f32 * ROW_HEIGHT - 2.0,
+                            )
+                            .look(Look::NONE.fill(ink)),
+                    );
+                }
+            },
+        );
+        ui.a11y_name(&root, "Terminal");
+        if ui.signal(&root).pressed {
+            ui.focus_box(&root);
+        }
+        root
+    }
+}
+
+pub fn committed_text(event: &Event) -> Option<(&str, bool)> {
+    match event.kind {
+        Event::TEXT_INPUT => Some((pxui::event_text(event), false)),
+        Event::PASTE => Some((pxui::event_text(event), true)),
+        _ => None,
+    }
+}
+
+#[test]
+fn terminal_frame_shows_prompt_and_monochrome_attributes() {
+    use app_core::terminal::Terminal;
+
+    let mut ui = pxui::doc::frames(1, &mut |_| {});
+    let mut screen = TerminalView::new(&mut ui).unwrap();
+    let mut term = Terminal::new(GridSize::DEFAULT);
+    term.ingest(b"fixture$ \x1b[31;1;7mready\x1b[0m");
+    let mut damage = TermDamage::default();
+    term.snapshot(&mut damage);
+    screen.apply(&ui, &damage);
+    assert_eq!(screen.rows[0].spans.len(), 1);
+    let span = screen.rows[0].spans[0];
+    assert_eq!(span.weight, 700);
+    assert_eq!(span.background, ui.tokens().foreground);
+    assert_eq!(span.color, ui.tokens().panel);
+    pxui::testing::frame(&mut ui, &[], &mut |ui| {
+        screen.draw(ui);
+    });
+    assert!(pxui::testing::find(&ui, Role::Group, "Terminal").is_some());
+    assert!(pxui::testing::find(&ui, Role::Label, "fixture$ ready").is_some());
+    assert!(screen.set_selection(Some((9, 13))));
+    let mut selected = String::new();
+    screen.selected_text(&mut selected);
+    assert_eq!(selected, "ready");
+}
+
+#[test]
+fn terminal_routes_committed_text_and_paste_only() {
+    let mut event = Event::new(Event::TEXT_INPUT);
+    event.text = pxui::Str::from("é");
+    assert_eq!(committed_text(&event), Some(("é", false)));
+    event.kind = Event::PASTE;
+    assert_eq!(committed_text(&event), Some(("é", true)));
+    event.kind = Event::TEXT_EDITING;
+    assert_eq!(committed_text(&event), None);
+}

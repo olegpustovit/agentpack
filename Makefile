@@ -83,6 +83,7 @@ app-perf: app-build
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-check || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-idle-600 || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-session-list || result=1; \
+	    "$(APP_PRODUCTS)/agentpack-app" --performance-terminal || result=1; \
 	    exit $$result
 
 check-app-counting:

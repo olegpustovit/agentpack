@@ -3,6 +3,8 @@ use crate::apple::{
     notify, service, sparkle,
 };
 use app_core::store::Store;
+use app_core::terminal::{GridSize, TermDamage, Terminal};
+use app_ui::terminal::TerminalView;
 use app_ui::{AppUi, Route, Theme};
 use pxui::{FrameIn, Ui};
 use pxui_host::{Accessibility, Events, Graphics, Platform, Window};
@@ -18,6 +20,7 @@ pub(super) struct App {
     store: Store,
     app: AppUi,
     theme: Theme,
+    terminal: Option<TerminalView>,
     redraw: bool,
 }
 
@@ -54,6 +57,7 @@ impl App {
             store,
             app,
             theme,
+            terminal: None,
             redraw: true,
         })
     }
@@ -116,6 +120,18 @@ impl App {
 
     pub(super) fn settle_redraw(&mut self) {
         self.redraw = false;
+    }
+
+    pub(super) fn update_terminal(&mut self, damage: &TermDamage) -> Result<(), String> {
+        if self.terminal.is_none() {
+            self.terminal =
+                Some(TerminalView::new(&mut self.ui).map_err(|error| error.to_string())?);
+        }
+        if let Some(terminal) = &mut self.terminal {
+            terminal.apply(&self.ui, damage);
+        }
+        self.redraw = true;
+        Ok(())
     }
 
     pub(super) fn pump(&mut self, window: &mut Window) -> Result<bool, String> {
@@ -235,12 +251,17 @@ impl App {
             return Ok(None);
         }
 
+        let mut selection = None;
         #[cfg(feature = "counting")]
         let build_started = thread_cpu_time_ns()?;
         let mut redraw = false;
         self.ui
             .frame(&input, &mut |ui| {
                 redraw = self.app.frame(ui, &self.store);
+                if let Some(terminal) = &self.terminal {
+                    let root = terminal.draw(ui);
+                    selection = terminal.pointer_selection(ui, &root);
+                }
             })
             .map_err(|error| error.to_string())?;
         #[cfg(feature = "counting")]
@@ -254,7 +275,11 @@ impl App {
         self.platform
             .apply(window, &self.ui)
             .map_err(|error| error.to_string())?;
-        self.redraw = redraw;
+        let selected = self
+            .terminal
+            .as_mut()
+            .is_some_and(|terminal| terminal.set_selection(selection));
+        self.redraw = redraw || selected;
         Ok(Some(Frame {
             presented,
             #[cfg(feature = "counting")]
@@ -270,9 +295,16 @@ fn thread_cpu_time_ns() -> Result<u64, String> {
     mem_sys::profile::thread_cpu_time_ns().map_err(|error| error.to_string())
 }
 
-pub(super) fn run(smoke: bool, store: Store) -> Result<(), String> {
+pub(super) fn run(smoke: bool, store: Store, fixtures: bool) -> Result<(), String> {
     let mut window = Window::open("Agentpack", 1200, 800)?;
     let mut app = App::open(&mut window, store)?;
+    if fixtures {
+        let mut terminal = Terminal::new(GridSize::DEFAULT);
+        let mut damage = TermDamage::default();
+        terminal.ingest(b"$ printf 'Agentpack\n'\r\nAgentpack\r\n$ ");
+        terminal.snapshot(&mut damage);
+        app.update_terminal(&damage)?;
+    }
     while app.pump(&mut window)? {
         let now = window.time();
         let frame = app.frame(&mut window, now, false)?;

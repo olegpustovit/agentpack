@@ -23,6 +23,7 @@ fn run() -> Result<(), String> {
                         "--performance-idle-600" => perf::Scenario::Idle600,
                         "--performance-session-list" => perf::Scenario::SessionList,
                         "--performance-memory" => perf::Scenario::Memory,
+                        "--performance-terminal" => perf::Scenario::Terminal,
                         _ => return Err(format!("Unknown performance option: {flag}")),
                     });
                 }
@@ -43,7 +44,7 @@ fn run() -> Result<(), String> {
     if let Some(scenario) = performance {
         return perf::run(scenario, store);
     }
-    desktop::run(smoke, store)
+    desktop::run(smoke, store, fixtures)
 }
 
 fn main() -> std::process::ExitCode {

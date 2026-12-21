@@ -3,6 +3,7 @@
 mod route;
 mod theme;
 pub mod shell;
+pub mod terminal;
 
 pub use route::{parse, ParseError, Route, SessionQuery, SystemQuery};
 pub use theme::Theme;
