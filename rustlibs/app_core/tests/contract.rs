@@ -53,7 +53,14 @@ fn serve() -> Option<(GatewayProcess, Gateway)> {
             std::env::var_os(key).expect("isolated cargo t environment"),
         );
     }
-    command.env("AGENTPACK_HOME", root);
+    command
+        .env("AGENTPACK_HOME", root)
+        .env("AGENTPACK_TEST_STATE_POLL", "15ms")
+        .env("AGENTPACK_TEST_ACP", "2")
+        .env(
+            "AGENTPACK_TEST_ACP_FIXTURE",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/acp/full.jsonl"),
+        );
     let mut process = GatewayProcess(
         command
             .args(["serve-browser", "127.0.0.1:0"])
@@ -72,7 +79,7 @@ fn serve() -> Option<(GatewayProcess, Gateway)> {
         let _ = io::copy(&mut reader, &mut io::sink());
     });
     let address = receive
-        .recv_timeout(Duration::from_millis(1500))
+        .recv_timeout(Duration::from_millis(2500))
         .unwrap()
         .unwrap();
     let gateway = Gateway::new(&address, "", "Contract gateway").unwrap();
@@ -125,4 +132,65 @@ fn readers_contract_live_gateway() {
         .iter()
         .all(|node| !node.id.is_empty()));
     assert!(client.limits(None).unwrap().is_empty());
+}
+
+#[test]
+fn events_contract_session_creation_refetches_only_sessions() {
+    use app_core::events::{refetch, EventStream, Queries, Update};
+    let Some((_process, gateway)) = serve() else {
+        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
+        return;
+    };
+    let mut client = Client::new(gateway.clone(), STORAGE).unwrap();
+    client.claim(EMAIL, PASSWORD, PASSWORD, None).unwrap();
+    client.sign_in(EMAIL, PASSWORD).unwrap();
+    let mut stream = EventStream::open(&mut client).unwrap();
+    while stream.next_change().unwrap() != Some(Queries::ALL) {}
+    let directory = std::env::var("HOME").unwrap();
+    let id = "session-0123456789abcdef0123456789abcdef";
+    let body = serde_json::json!({"id": id, "directory": directory, "transport":"acp", "harness":"codex", "tools": false}).to_string();
+    let agent = ureq::Agent::config_builder()
+        .proxy(None)
+        .timeout_global(Some(Duration::from_secs(2)))
+        .build()
+        .new_agent();
+    let authorization = format!("Bearer {}", SAVED.lock().unwrap().as_ref().unwrap());
+    let response = agent
+        .post(format!("{}/api/sessions", gateway.origin()))
+        .header("Content-Type", "application/json")
+        .header("Authorization", &authorization)
+        .send(body.as_bytes())
+        .map_err(|error| match error {
+            ureq::Error::StatusCode(status) => format!("fixture session creation HTTP {status}"),
+            ureq::Error::Timeout(phase) => {
+                format!("fixture session creation timed out during {phase:?}")
+            }
+            _ => "fixture session creation failed".into(),
+        })
+        .unwrap();
+    assert!(response.status().is_success());
+    let dirty = loop {
+        let queries = stream
+            .next_change()
+            .unwrap()
+            .expect("gateway stream closed");
+        if queries.contains(Queries::SESSIONS) {
+            break queries;
+        }
+    };
+    assert_eq!(dirty, Queries::SESSIONS);
+    let mut reads = 0;
+    refetch(&mut client, dirty, &mut |update| {
+        reads += 1;
+        let Update::Sessions(rows) = update else {
+            panic!("refetched another reader")
+        };
+        assert!(rows.unwrap().iter().any(|row| row.id.as_ref() == id));
+    });
+    assert_eq!(reads, 1);
+    agent
+        .post(format!("{}/api/sessions/{id}/stop", gateway.origin()))
+        .header("Authorization", &authorization)
+        .send_empty()
+        .ok();
 }

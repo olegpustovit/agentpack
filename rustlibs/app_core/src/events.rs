@@ -1,0 +1,343 @@
+use crate::client::{Client, Error, ErrorKind, Options};
+use crate::readers::{limits::Limit, sessions::Project, status::Status};
+use crate::store::{Gateway, SessionRow};
+use serde::Deserialize;
+use std::io::{self, BufRead, BufReader, Read};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{mpsc, Arc};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+use ureq::http::Method;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Queries(u8);
+
+impl Queries {
+    pub const SESSIONS: Self = Self(1);
+    pub const PROJECTS: Self = Self(2);
+    pub const NODES: Self = Self(4);
+    pub const STATUS: Self = Self(8);
+    pub const LIMITS: Self = Self(16);
+    pub const ALL: Self = Self(31);
+    const SIGNED_OUT: Self = Self(32);
+
+    pub fn contains(self, kind: Self) -> bool {
+        self.0 & kind.0 != 0
+    }
+}
+
+#[derive(Deserialize)]
+struct Message {
+    topic: Box<str>,
+    #[serde(default)]
+    node: Box<str>,
+    tables: Option<Vec<Box<str>>>,
+}
+
+fn state_queries(tables: Option<&[Box<str>]>) -> Queries {
+    let Some(tables) = tables else {
+        return Queries::ALL;
+    };
+    let mut dirty = Queries::default();
+    for table in tables {
+        dirty.0 |= match table.as_ref() {
+            "sessions" => Queries::SESSIONS.0,
+            "project_packs" => Queries::PROJECTS.0,
+            "node_settings" => Queries::NODES.0 | Queries::STATUS.0,
+            "mesh_nodes" | "mesh_settings" => Queries::NODES.0,
+            "users" | "auth_sessions" => Queries::STATUS.0,
+            "limits" => Queries::LIMITS.0,
+            "conversation_events"
+            | "usage_hourly"
+            | "limit_samples"
+            | "issues"
+            | "issue_counts"
+            | "acp_session_owners"
+            | "archive_blobs"
+            | "archive_edits"
+            | "archive_event_clocks"
+            | "blob_locations"
+            | "mcp_credentials"
+            | "mcp_credential_approvals"
+            | "git_identities"
+            | "git_identity_bindings"
+            | "git_identity_defaults"
+            | "agent_snapshots"
+            | "app_instances"
+            | "project_app_configs"
+            | "project_app_secret_bindings"
+            | "agent_defaults"
+            | "agent_credentials"
+            | "registry_objects"
+            | "registry_names"
+            | "registry_heads"
+            | "registry_tombstones"
+            | "registry_drafts"
+            | "cache_locations"
+            | "omp_settings"
+            | "push_keys"
+            | "push_subscriptions" => 0,
+            value if value.starts_with("crew_") => 0,
+            _ => return Queries::ALL,
+        };
+    }
+    dirty
+}
+
+pub(crate) struct Sse {
+    reader: BufReader<ureq::BodyReader<'static>>,
+    line: String,
+    event: String,
+    data: String,
+}
+
+impl Sse {
+    pub(crate) fn open(client: &mut Client, path: &str) -> Result<Self, Error> {
+        if client.token.is_none() {
+            return Err(ErrorKind::SignedOut.into());
+        }
+        let response = client.open(
+            Method::GET,
+            path,
+            None,
+            Options {
+                timeout: Some(Duration::from_secs(5)),
+                stream: true,
+                ..Options::default()
+            },
+        )?;
+        Ok(Self {
+            reader: BufReader::new(response.into_body().into_reader()),
+            line: String::new(),
+            event: String::new(),
+            data: String::new(),
+        })
+    }
+
+    pub(crate) fn next(&mut self) -> io::Result<Option<(&str, &str)>> {
+        const MAX_EVENT: u64 = 16 * 1024 * 1024;
+        self.event.clear();
+        self.data.clear();
+        loop {
+            self.line.clear();
+            let read = self
+                .reader
+                .by_ref()
+                .take(MAX_EVENT + 1)
+                .read_line(&mut self.line)?;
+            if read == 0 {
+                return Ok(None);
+            }
+            if read as u64 > MAX_EVENT {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let line = self.line.trim_end_matches(['\r', '\n']);
+            if line.is_empty() {
+                if !self.data.is_empty() {
+                    self.data.pop();
+                    return Ok(Some((&self.event, &self.data)));
+                }
+                self.event.clear();
+            } else if let Some(event) = line.strip_prefix("event:") {
+                self.event.clear();
+                self.event.push_str(event.trim_start());
+            } else if let Some(data) = line.strip_prefix("data:") {
+                if self.data.len().saturating_add(data.len()) as u64 >= MAX_EVENT {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                self.data.push_str(data.strip_prefix(' ').unwrap_or(data));
+                self.data.push('\n');
+            }
+        }
+    }
+}
+
+pub struct EventStream(Sse);
+
+impl EventStream {
+    pub fn open(client: &mut Client) -> Result<Self, Error> {
+        Ok(Self(Sse::open(client, "/api/events")?))
+    }
+
+    pub fn next_change(&mut self) -> io::Result<Option<Queries>> {
+        while let Some((kind, data)) = self.0.next()? {
+            if !kind.is_empty() && kind != "state" {
+                continue;
+            }
+            let message: Message = serde_json::from_str(data)?;
+            let queries = match message.topic.as_ref() {
+                "state" => state_queries(message.tables.as_deref()),
+                "nodes" => Queries::NODES,
+                "limits" => Queries::LIMITS,
+                "projects" => Queries::PROJECTS,
+                // The gateway emits local sessions after the corresponding state event.
+                "sessions" if !message.node.is_empty() && message.node.as_ref() != "local" => {
+                    Queries::SESSIONS
+                }
+                _ => continue,
+            };
+            if queries.0 != 0 {
+                return Ok(Some(queries));
+            }
+        }
+        Ok(None)
+    }
+}
+
+#[derive(Default)]
+struct Backoff(usize);
+
+impl Backoff {
+    fn retry_at(&mut self, now: Instant) -> Instant {
+        const STEPS: [u64; 7] = [500, 1000, 2000, 4000, 8000, 16000, 30000];
+        let delay = STEPS[self.0];
+        self.0 = (self.0 + 1).min(STEPS.len() - 1);
+        now + Duration::from_millis(delay)
+    }
+}
+
+pub struct EventsWorker {
+    agent: ureq::Agent,
+    stop: mpsc::Sender<()>,
+    done: Option<JoinHandle<()>>,
+}
+
+#[derive(Clone)]
+pub struct Updates(Arc<(AtomicU8, mpsc::SyncSender<()>)>);
+
+impl Updates {
+    pub fn channel() -> (Self, mpsc::Receiver<()>) {
+        let (send, receive) = mpsc::sync_channel(1);
+        (Self(Arc::new((AtomicU8::new(0), send))), receive)
+    }
+
+    pub fn take(&self) -> Queries {
+        Queries(self.0 .0.swap(0, Ordering::AcqRel))
+    }
+
+    fn send(&self, queries: Queries) {
+        self.0 .0.fetch_or(queries.0, Ordering::Release);
+        let _ = self.0 .1.try_send(());
+    }
+}
+
+impl EventsWorker {
+    /// Call on foreground and drop on background to close the blocked reader.
+    pub fn start(client: &Client, updates: Updates) -> io::Result<Self> {
+        let mut client = client.for_stream();
+        let agent = client.agent.clone();
+        let (stop, requested) = mpsc::channel();
+        let done = thread::Builder::new()
+            .name("gateway-events".into())
+            .spawn(move || {
+                let mut backoff = Backoff::default();
+                loop {
+                    match EventStream::open(&mut client) {
+                        Ok(mut stream) => {
+                            updates.send(Queries::ALL);
+                            backoff = Backoff::default();
+                            while let Ok(Some(queries)) = stream.next_change() {
+                                updates.send(queries);
+                            }
+                        }
+                        Err(error)
+                            if matches!(error.kind, ErrorKind::SignedOut | ErrorKind::Storage) =>
+                        {
+                            updates.send(Queries::SIGNED_OUT);
+                            break;
+                        }
+                        Err(_) => {}
+                    }
+                    let until = backoff.retry_at(Instant::now());
+                    match requested.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                        _ => break,
+                    }
+                }
+            })?;
+        Ok(Self {
+            agent,
+            stop,
+            done: Some(done),
+        })
+    }
+}
+
+impl Drop for EventsWorker {
+    fn drop(&mut self) {
+        let _ = self.stop.send(());
+        self.agent.clone().shutdown();
+        if let Some(done) = self.done.take() {
+            let _ = done.join();
+        }
+    }
+}
+
+pub enum Update {
+    Sessions(Result<Vec<SessionRow>, Error>),
+    Projects(Result<Vec<Project>, Error>),
+    Nodes(Result<Vec<Gateway>, Error>),
+    Status(Result<Status, Error>),
+    Limits(Result<Vec<Limit>, Error>),
+    SignedOut,
+}
+
+/// The network worker consumes coalesced event flags and publishes only affected readers.
+pub fn refetch(client: &mut Client, queries: Queries, publish: &mut dyn FnMut(Update)) {
+    if queries.contains(Queries::SIGNED_OUT) {
+        let _ = client.clear_token();
+    }
+    if queries.contains(Queries::SESSIONS) {
+        publish(Update::Sessions(client.sessions()));
+    }
+    if queries.contains(Queries::PROJECTS) {
+        publish(Update::Projects(client.projects(None)));
+    }
+    if queries.contains(Queries::NODES) {
+        publish(Update::Nodes(client.nodes()));
+    }
+    if queries.contains(Queries::STATUS) {
+        publish(Update::Status(client.status()));
+    }
+    if queries.contains(Queries::LIMITS) {
+        publish(Update::Limits(client.limits(None)));
+    }
+    if client.auth() == crate::auth::Auth::SignedOut {
+        publish(Update::SignedOut);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn events_backoff_with_injected_time() {
+        let mut retry = Backoff::default();
+        let mut now = Instant::now();
+        for ms in [500, 1000, 2000, 4000, 8000, 16000, 30000, 30000] {
+            let deadline = retry.retry_at(now);
+            assert_eq!(deadline - now, Duration::from_millis(ms));
+            now = deadline;
+        }
+    }
+
+    #[test]
+    fn events_only_refresh_impacted_readers_and_coalesce() {
+        assert_eq!(state_queries(None), Queries::ALL);
+        assert_eq!(state_queries(Some(&["future_table".into()])), Queries::ALL);
+        assert_eq!(
+            state_queries(Some(&["sessions".into(), "conversation_events".into()])),
+            Queries::SESSIONS
+        );
+        let (updates, receiver) = Updates::channel();
+        updates.send(Queries::SESSIONS);
+        updates.send(Queries::SESSIONS);
+        updates.send(Queries::LIMITS);
+        receiver.try_recv().unwrap();
+        let queries = updates.take();
+        assert!(queries.contains(Queries::SESSIONS) && queries.contains(Queries::LIMITS));
+        assert!(!queries.contains(Queries::PROJECTS));
+        assert!(receiver.try_recv().is_err());
+    }
+}

@@ -11,6 +11,7 @@ pub enum Auth {
     SignedIn,
 }
 
+#[derive(Clone)]
 pub struct Token(Box<str>);
 
 impl Token {

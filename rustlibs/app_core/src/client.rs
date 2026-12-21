@@ -27,6 +27,7 @@ impl Timeout {
 pub(crate) struct Options<'a> {
     pub(crate) node: Option<&'a str>,
     pub(crate) timeout: Option<Duration>,
+    pub(crate) stream: bool,
 }
 
 pub(crate) struct Body<'a> {
@@ -36,7 +37,7 @@ pub(crate) struct Body<'a> {
 
 pub struct Client {
     pub(crate) gateway: Gateway,
-    agent: ureq::Agent,
+    pub(crate) agent: ureq::Agent,
     buffer: Vec<u8>,
     pub(crate) token: Option<crate::auth::Token>,
     pub(crate) storage: TokenStorage,
@@ -97,6 +98,17 @@ impl Client {
         })
     }
 
+    pub(crate) fn for_stream(&self) -> Self {
+        Self {
+            gateway: self.gateway.clone(),
+            // Pausing closes this pool and interrupts a blocked read without touching NetWorker.
+            agent: ureq::Agent::new_with_config(self.agent.config().clone()),
+            buffer: Vec::new(),
+            token: self.token.clone(),
+            storage: self.storage,
+        }
+    }
+
     pub fn auth(&self) -> Auth {
         if self.token.is_some() {
             Auth::SignedIn
@@ -126,6 +138,7 @@ impl Client {
             Options {
                 node,
                 timeout: Some(timeout.duration()),
+                ..Options::default()
             },
         )
     }
@@ -177,6 +190,9 @@ impl Client {
                 builder = builder.header("Authorization", token.authorization());
             }
         }
+        if options.stream {
+            builder = builder.header("Accept", "text/event-stream");
+        }
         if path == "/api/claim" {
             builder = builder.header("Origin", self.gateway.origin());
         }
@@ -190,7 +206,11 @@ impl Client {
             .agent
             .configure_request(request)
             .timeout_recv_response(options.timeout)
-            .timeout_recv_body(options.timeout)
+            .timeout_recv_body(if options.stream {
+                None
+            } else {
+                options.timeout
+            })
             .build();
         let response = self
             .agent
