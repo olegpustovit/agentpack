@@ -7,8 +7,10 @@ PYTHON ?= $(firstword $(foreach v,3.14 3.13 3.12 3.11 3.10,$(shell command -v py
 SLOT := $(PYTHON) -B "$(CURDIR)/scripts/build-slot.py"
 CARGO_TARGET_DIR ?= rustlibs/target
 APP_PROFILE ?= debug
+COUNTING ?=
 APP_PRODUCTS = $(abspath $(CARGO_TARGET_DIR))/$(APP_PROFILE)
 APP_CARGO_PROFILE = $(if $(filter debug,$(APP_PROFILE)),,$(if $(filter release,$(APP_PROFILE)),--release,--profile $(APP_PROFILE)))
+APP_COUNTING = $(if $(filter 1,$(COUNTING)),--features counting)
 
 ifeq ($(shell uname -s),Darwin)
 APP_PXUI_LIB = libpxui.dylib
@@ -26,7 +28,7 @@ EXE := .exe
 endif
 
 .PHONY: help all build release install uninstall check-clean fmt fmt-check lint test ci ci-full ci-full-run gate hotfix hotfix-rollout check-release-targets hooks release-check ui-install ui-lint ui-typecheck ui-test ui-build ui-bundle ui-stage ui-e2e ui-smoke artifact dev-deploy local-release public-smoke host-smoke rust-release ship-minor ship-patch ship-dev
-.PHONY: app-lib app-build app-run
+.PHONY: app-lib app-build app-run app-perf check-app-counting
 .DEFAULT_GOAL := help
 
 help:
@@ -54,7 +56,7 @@ pxui/Cargo.toml:
 	git submodule update --init pxui
 
 app-lib: pxui/Cargo.toml
-	cd pxui && PXUI_CONSUMER_DEFAULT_STACK=1 $(SLOT) $(CARGO) build --locked -p pxui_dylib $(APP_CARGO_PROFILE) --config 'profile.app.inherits="release"' --target-dir "$(abspath $(CARGO_TARGET_DIR))"
+	cd pxui && PXUI_CONSUMER_DEFAULT_STACK=1 $(SLOT) $(CARGO) build --locked -p pxui_dylib $(APP_CARGO_PROFILE) $(APP_COUNTING) --config 'profile.app.inherits="release"' --target-dir "$(abspath $(CARGO_TARGET_DIR))"
 	@test "$$(readlink "$(APP_PRODUCTS)/$(APP_PXUI_ABI)")" = "$(APP_PXUI_LIB)" || ln -sfn "$(APP_PXUI_LIB)" "$(APP_PRODUCTS)/$(APP_PXUI_ABI)"
 
 ifneq ($(APP_SDL),)
@@ -66,10 +68,24 @@ $(APP_SDL): scripts/build-sdl-macos.sh pxui/packaging/sdl3.lock
 endif
 
 app-build: app-lib $(APP_SDL)
-	cd rustlibs && $(SLOT) env PXUI_CONSUMER_DEFAULT_STACK=1 $(APP_SDL_ENV) $(CARGO) build --locked -p app_bin --bin agentpack-app $(APP_CARGO_PROFILE) --target-dir "$(abspath $(CARGO_TARGET_DIR))"
+	cd rustlibs && $(SLOT) env PXUI_CONSUMER_DEFAULT_STACK=1 $(APP_SDL_ENV) $(CARGO) build --locked -p app_bin --bin agentpack-app $(APP_CARGO_PROFILE) $(APP_COUNTING) --target-dir "$(abspath $(CARGO_TARGET_DIR))"
 
 app-run: app-build
 	"$(APP_PRODUCTS)/agentpack-app"
+
+app-perf: override APP_PROFILE = release
+app-perf: override COUNTING = 1
+app-perf: app-build
+	@result=0; \
+	    "$(APP_PRODUCTS)/agentpack-app" --performance-check || result=1; \
+	    "$(APP_PRODUCTS)/agentpack-app" --performance-idle-600 || result=1; \
+	    exit $$result
+
+check-app-counting:
+	@features=$$(cd rustlibs && $(CARGO) tree --locked -p app_bin --target all -e normal,features -i mem_sys --prefix none) || exit $$?; \
+	    if printf '%s\n' "$$features" | grep -qx 'mem_sys feature "counting"'; then \
+	        echo 'A normal dependency enables mem_sys/counting in the shipping app' >&2; exit 1; \
+	    fi
 
 release:
 	target=$$($(PYTHON) -B -c 'import runpy; print(runpy.run_path("scripts/qualify-rust-host.py")["native_target"]())') && \
@@ -110,7 +126,7 @@ host-smoke:
 check-release-targets:
 	bash scripts/check-release-targets.sh
 
-ci: check-release-targets lint host-smoke
+ci: check-release-targets lint host-smoke check-app-counting
 	sh scripts/check-pxui-remote.sh
 	$(PYTHON) -B scripts/test_rust_release.py
 	$(PYTHON) -B scripts/test_host_parity.py
