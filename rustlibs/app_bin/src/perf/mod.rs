@@ -25,6 +25,7 @@ pub(super) enum Scenario {
     History,
     NewSession,
     GithubSession,
+    StartPackages,
     ColdStart,
     Memory,
     Terminal,
@@ -70,8 +71,14 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         .then(terminal::Burst::start)
         .transpose()?;
 
-    if matches!(scenario, Scenario::NewSession | Scenario::GithubSession) {
-        app.perf_show_new_session(scenario == Scenario::GithubSession);
+    let session_sheet: Option<fn() -> app_ui::shell::new_session::NewSheet> = match scenario {
+        Scenario::NewSession => Some(app_ui::shell::new_session::fixture),
+        Scenario::GithubSession => Some(app_ui::shell::new_session::github_fixture),
+        Scenario::StartPackages => Some(app_ui::shell::new_session::packages_fixture),
+        _ => None,
+    };
+    if let Some(fixture) = session_sheet {
+        app.perf_show_new_session(fixture());
     }
     if scenario == Scenario::History {
         app.perf_show_history();
@@ -216,6 +223,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::History => ("build-history", MEASURED_FRAMES),
         Scenario::NewSession => ("new-session", MEASURED_FRAMES),
         Scenario::GithubSession => ("github-session", MEASURED_FRAMES),
+        Scenario::StartPackages => ("start-packages", MEASURED_FRAMES),
         Scenario::Memory => ("memory", 0),
         Scenario::Terminal => ("terminal", MEASURED_FRAMES),
         Scenario::ColdStart | Scenario::ChatStream => unreachable!(),

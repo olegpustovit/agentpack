@@ -271,9 +271,14 @@ impl Runtime {
         })
     }
 
-    pub fn launch_actions(&mut self, shell: &mut Shell, store: &mut Store) {
+    pub fn launch_actions(&mut self, shell: &mut Shell, store: &mut Store, platform: &Platform) {
         if store.auth != Auth::SignedIn {
             return;
+        }
+        if let Some(url) = shell.new_sheet.browser_link() {
+            if notify::open_url(platform, &url).is_err() {
+                self.show_error(ErrorKind::Unreachable.into(), "Couldn't open the sign-in page");
+            }
         }
         if let Some((node, input)) = shell.new_sheet.take_start() {
             match crate::launch::Starting::begin(&self.net, shell, store, node, input) {

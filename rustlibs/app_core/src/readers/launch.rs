@@ -47,6 +47,10 @@ pub struct Start {
     pub worktree_name: Box<str>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub carry: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub packages: Vec<Box<str>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<super::start_packages::Server>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub config: Option<serde_json::Map<String, Value>>,
 }

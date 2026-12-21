@@ -83,9 +83,9 @@ impl App {
     }
 
     #[cfg(feature = "counting")]
-    pub(super) fn perf_show_new_session(&mut self, github: bool) {
+    pub(super) fn perf_show_new_session(&mut self, sheet: app_ui::shell::new_session::NewSheet) {
         let shell = self.app.shell_mut();
-        shell.new_sheet = if github { app_ui::shell::new_session::github_fixture() } else { app_ui::shell::new_session::fixture() };
+        shell.new_sheet = sheet;
         shell.navigate(app_ui::parse("/sessions?new").unwrap());
     }
 
@@ -328,6 +328,14 @@ impl App {
             self.menu.set_service_status(service::status());
         }
         let show = open_route.is_some();
+        if (refresh_service || matches!(&open_route, Some(Route::System { anchor: Some(anchor), .. }) if anchor.as_ref() == "vault"))
+            && self.app.shell_mut().new_sheet.check_package_login()
+        {
+            if matches!(&open_route, Some(Route::System { anchor: Some(anchor), .. }) if anchor.as_ref() == "vault") {
+                open_route = None;
+            }
+            self.redraw = true;
+        }
         if let Some(route) = open_route {
             self.app.shell_mut().navigate(route);
             if let Some(runtime) = &mut self.runtime {
@@ -585,7 +593,7 @@ impl App {
                 }
                 self.redraw = true;
             }
-            runtime.launch_actions(self.app.shell_mut(), &mut self.store);
+            runtime.launch_actions(self.app.shell_mut(), &mut self.store, &self.platform);
             runtime.system_actions(self.app.shell_mut(), &self.platform);
             self.redraw |= runtime.show_failure(self.app.shell_mut());
             runtime.request_images(&self.graphics, &self.ui);

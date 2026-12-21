@@ -9,6 +9,7 @@ pub mod limits;
 pub mod machines;
 pub mod sessions;
 pub mod settings;
+pub mod start_packages;
 pub mod status;
 pub mod system_actions;
 pub mod system_panes;

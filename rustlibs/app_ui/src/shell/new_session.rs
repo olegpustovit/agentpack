@@ -1,4 +1,5 @@
 pub mod github;
+pub mod packages;
 
 use app_core::client::{Error, ErrorKind};
 use app_core::readers::{
@@ -22,6 +23,7 @@ pub enum Read {
     Browse(Box<str>),
     Found,
     Github(github::Request),
+    Packages(packages::Read),
 }
 
 pub enum Data {
@@ -29,6 +31,7 @@ pub enum Data {
     Browse(FolderPage),
     Found(Vec<Project>),
     Github(github::Data),
+    Packages(packages::Data),
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -71,6 +74,8 @@ pub struct NewSheet {
     identities: Vec<GitIdentity>,
     modes: Vec<Box<str>>,
     github: github::Picker,
+    packages: packages::Packages,
+    include_packages: bool,
     checkout: Box<str>,
     carry: bool,
     read: Option<Read>,
@@ -168,6 +173,11 @@ impl NewSheet {
                 .map_or("local", |gateway| &gateway.id);
             self.choose_machine(node);
         }
+        if self.read.is_none() {
+            if let Some(read) = self.packages.take_read() {
+                self.queue(Read::Packages(read));
+            }
+        }
         self.read
             .take()
             .map(|read| (self.generation, self.node.clone(), read))
@@ -208,6 +218,7 @@ impl NewSheet {
                     self.queue(Read::Github(request));
                 }
             }
+            Ok(Data::Packages(data)) => self.packages.apply(data),
             Err(error) => self.failed_read = Some((read, error)),
         }
     }
@@ -232,6 +243,7 @@ impl NewSheet {
         self.harness = "".into();
         self.identity = None;
         self.github = github::Picker::default();
+        self.packages = packages::Packages::default();
         self.checkout = "".into();
         self.carry = true;
         self.mode = "".into();
@@ -341,10 +353,35 @@ impl NewSheet {
         }
     }
 
+    pub fn browser_link(&mut self) -> Option<Box<str>> {
+        self.open.then(|| self.packages.take_browser()).flatten()
+    }
+
+    pub fn check_package_login(&mut self) -> bool {
+        self.open && !self.reading && self.packages.check()
+    }
+
+    fn show_packages(&self, store: &Store) -> bool {
+        self.source == Source::Github
+            && !self.terminal
+            && self
+                .github
+                .start()
+                .is_some_and(|(_, checkout)| !checkout.reuse)
+            && store
+                .gateways
+                .iter()
+                .find(|row| row.id == self.node)
+                .and_then(|row| row.version.as_deref())
+                .and_then(version_tuple)
+                .is_none_or(|version| version >= (0, 14, 15))
+    }
+
     fn start_enabled(&self, store: &Store) -> bool {
         self.progress
             .as_ref()
             .is_none_or(|progress| progress.error.is_some())
+            && (!self.show_packages(store) || !self.packages.pending())
             && !self.node.is_empty()
             && !self.directory().is_empty()
             && store
@@ -376,34 +413,35 @@ impl NewSheet {
         } else {
             "".into()
         };
-        Some((
-            self.node.clone(),
-            Start {
-                directory: self.directory().into(),
-                git_identity: self.identity.clone(),
-                github,
-                carry: worktree.as_ref() == "new"
-                    && self.carry
-                    && self.checkouts().iter().any(|row| {
-                        row.directory == self.directory && row.dirty.is_some_and(|dirty| dirty > 0)
-                    }),
-                worktree_name: if worktree.as_ref() == "new" && !self.terminal {
-                    self.prompt.trim().into()
-                } else {
-                    "".into()
-                },
-                worktree,
-                harness: self.harness.clone(),
-                mode: self.mode.clone(),
-                transport: if self.terminal { "terminal" } else { "acp" },
-                first_message: if self.terminal {
-                    "".into()
-                } else {
-                    self.prompt.trim().into()
-                },
-                ..Start::default()
+        let mut start = Start {
+            directory: self.directory().into(),
+            git_identity: self.identity.clone(),
+            github,
+            carry: worktree.as_ref() == "new"
+                && self.carry
+                && self.checkouts().iter().any(|row| {
+                    row.directory == self.directory && row.dirty.is_some_and(|dirty| dirty > 0)
+                }),
+            worktree_name: if worktree.as_ref() == "new" && !self.terminal {
+                self.prompt.trim().into()
+            } else {
+                "".into()
             },
-        ))
+            worktree,
+            harness: self.harness.clone(),
+            mode: self.mode.clone(),
+            transport: if self.terminal { "terminal" } else { "acp" },
+            first_message: if self.terminal {
+                "".into()
+            } else {
+                self.prompt.trim().into()
+            },
+            ..Start::default()
+        };
+        if std::mem::take(&mut self.include_packages) {
+            self.packages.attach(&mut start);
+        }
+        Some((self.node.clone(), start))
     }
 
     pub fn draw(&mut self, ui: &mut Ui, store: &Store) -> bool {
@@ -458,10 +496,13 @@ impl NewSheet {
                     if matches!(error.kind, ErrorKind::NeedsUpdate) {
                         ui.label("Needs update", Label::CAPTION);
                     } else {
-                        let message = if matches!(retry, Read::Github(_)) {
-                            "Couldn't load GitHub"
-                        } else {
-                            "Couldn't load folders"
+                        let message = match retry {
+                            Read::Github(_) => "Couldn't load GitHub",
+                            Read::Packages(packages::Read::Catalog(_)) => {
+                                "Couldn't reach the catalog"
+                            }
+                            Read::Packages(_) => "Couldn't check package sign-in",
+                            _ => "Couldn't load folders",
                         };
                         ui.label(message, Label::CAPTION);
                         if let Some(trace) = &error.trace {
@@ -505,6 +546,10 @@ impl NewSheet {
                         dirty = true;
                     }
                 }
+                let packages = self.show_packages(store);
+                if packages {
+                    dirty |= self.packages.draw(ui);
+                }
                 if selected.is_some_and(|item| !item.online) {
                     ui.label("Offline", Label::CAPTION);
                 }
@@ -517,6 +562,7 @@ impl NewSheet {
                     .clicked
                 {
                     self.start = true;
+                    self.include_packages = packages;
                     dirty = true;
                 }
                 if ui
@@ -597,6 +643,9 @@ impl NewSheet {
         match self.source {
             Source::Github => {
                 if let Some(request) = self.github.draw(ui) {
+                    if matches!(request, github::Request::Checkout(_)) {
+                        self.packages = packages::Packages::default();
+                    }
                     self.queue(Read::Github(request));
                     dirty = true;
                 }
@@ -869,6 +918,19 @@ fn choose(
     }
 }
 
+fn version_tuple(version: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = version
+        .trim_start_matches('v')
+        .split(['-', '+'])
+        .next()?
+        .split('.');
+    Some((
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+    ))
+}
+
 fn join_folder(base: &str, name: &str) -> Box<str> {
     let windows = base.as_bytes().get(1) == Some(&b':') || base.starts_with("\\\\");
     let separator = if windows { '\\' } else { '/' };
@@ -996,4 +1058,31 @@ fn new_session_github_preserves_the_branch_and_checkout_preview() {
     let repo = start.github.unwrap();
     assert_eq!(repo.branch.as_ref(), "feature/native");
     assert_eq!(repo.account.as_ref(), "fixture-identity");
+}
+
+#[cfg(any(test, feature = "fixtures"))]
+pub fn packages_fixture() -> NewSheet {
+    let mut sheet = github_fixture();
+    sheet.packages = packages::fixture();
+    sheet
+}
+
+#[cfg(test)]
+#[test]
+fn new_session_packages_separate_pins_and_servers_and_offer_sign_in() {
+    use pxui::{doc, testing, ui::Role};
+    let mut sheet = packages_fixture();
+    let store = Store::default();
+    let frame = doc::frames(3, &mut |ui| {
+        sheet.draw(ui, &store);
+    });
+    assert!(testing::find(&frame, Role::Button, "Sign in").is_some());
+    assert!(testing::find(&frame, Role::Button, "Packages").is_some());
+    sheet.start = true;
+    sheet.include_packages = sheet.show_packages(&store);
+    let (_, start) = sheet.take_start().unwrap();
+    assert_eq!(start.packages, [Box::<str>::from("fixture/tools")]);
+    assert_eq!(start.mcp_servers[0].name.as_ref(), "fixture");
+    sheet.terminal = true;
+    assert!(!sheet.show_packages(&store));
 }

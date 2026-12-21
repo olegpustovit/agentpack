@@ -76,6 +76,17 @@ pub struct Connection {
     pub plugins: Option<Vec<Box<str>>>,
 }
 
+#[derive(Deserialize)]
+pub struct McpLogin {
+    #[serde(default)]
+    pub login: Box<str>,
+    pub authorize_url: Box<str>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpLoginState { Pending, Connected, Failed }
+
 pub fn connection_host(address: &str) -> Option<Box<str>> {
     let uri = address.parse::<Uri>().ok()?;
     uri.host().map(Into::into)
@@ -206,25 +217,30 @@ impl Client {
     }
 
     pub fn start_connection(&mut self, address: &str, label: &str) -> Result<Box<str>, Error> {
-        #[derive(Deserialize)]
-        struct Started {
-            authorize_url: Box<str>,
-        }
-        let body =
-            json!({"url":address,"label":label,"return_to":"/settings/connections"}).to_string();
-        let response: Started = decode(self.request(
+        self.start_mcp_login(address, label, "/settings/connections").map(|login| login.authorize_url)
+    }
+
+    pub fn start_mcp_login(&mut self, address: &str, label: &str, return_to: &str) -> Result<McpLogin, Error> {
+        let body = json!({"url":address,"label":label,"return_to":return_to}).to_string();
+        let response: McpLogin = decode(self.request(
             Method::POST,
             "/api/mcp/logins",
             Some(body.as_bytes()),
-            Options {
-                timeout: Some(Duration::from_secs(30)),
-                ..Options::default()
-            },
+            Options { timeout: Some(Duration::from_secs(30)), ..Options::default() },
         )?)?;
-        if !super::system_actions::browser_address(&response.authorize_url) {
+        if !super::system_actions::browser_address(&response.authorize_url)
+            || response.authorize_url.parse::<Uri>().ok().and_then(|uri| uri.authority().cloned()).is_some_and(|authority| authority.as_str().contains('@'))
+        {
             return Err(ErrorKind::InvalidResponse.into());
         }
-        Ok(response.authorize_url)
+        Ok(response)
+    }
+
+    pub fn mcp_login_state(&mut self, login: &str) -> Result<McpLoginState, Error> {
+        let login = id_component(login)?;
+        #[derive(Deserialize)]
+        struct Status { status: McpLoginState }
+        Ok(decode::<Status>(self.read(&format!("/api/mcp/logins/{login}"), None, Timeout::Default)?)?.status)
     }
 
     pub fn edit_memory(
