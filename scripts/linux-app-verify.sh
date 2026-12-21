@@ -1,33 +1,45 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export XDG_RUNTIME_DIR=/tmp/agentpack-runtime
-export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json
-mkdir -p "$XDG_RUNTIME_DIR"
-chmod 700 "$XDG_RUNTIME_DIR"
-if command -v dbus-daemon >/dev/null; then
-  eval "$(dbus-daemon --session --fork --print-pid --print-address=1 | sed -n '2p' | xargs -I{} echo export DBUS_SESSION_BUS_ADDRESS={})" || true
-  if command -v at-spi-bus-launcher >/dev/null; then
-    at-spi-bus-launcher --launch-immediately >/dev/null 2>&1 || true
+products=$(cd "${CARGO_TARGET_DIR:-rustlibs/target-linux}/app" && pwd)
+work=$(mktemp -d)
+cleanup() {
+  if [[ -n ${weston_pid:-} ]]; then
+    kill "$weston_pid" 2>/dev/null || true
+    wait "$weston_pid" 2>/dev/null || true
   fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
+export XDG_RUNTIME_DIR="$work/runtime"
+export XDG_CONFIG_HOME="$work/config"
+export XDG_CACHE_HOME="$work/cache"
+export WAYLAND_DISPLAY=agentpack
+export VK_ICD_FILENAMES=${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/lvp_icd.json}
+mkdir -m 700 "$XDG_RUNTIME_DIR"
+unset DBUS_SESSION_BUS_ADDRESS
+weston --backend=headless --socket="$WAYLAND_DISPLAY" --idle-time=0 >"$work/weston.log" 2>&1 &
+weston_pid=$!
+for ((i = 0; i < 100; ++i)); do
+  [[ -S $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY ]] && break
+  sleep 0.05
+done
+if [[ ! -S $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY ]]; then
+  cat "$work/weston.log" >&2
+  exit 1
 fi
 
-pkill weston 2>/dev/null || true
-weston --backend=headless --socket=agentpack --idle-time=0 >/tmp/weston.log 2>&1 &
-sleep 2
-export WAYLAND_DISPLAY=agentpack
-APP=rustlibs/target-linux/app
-cd "$APP"
-echo "=== smoke default ==="
-./agentpack-app --smoke
-echo "=== smoke fixtures ==="
-./agentpack-app --fixtures --smoke
-echo "=== system lib ==="
-cp -f libpxui.so.2 /usr/local/lib/libpxui.so.2
-ldconfig
-rm -f libpxui.so.2
-ldd ./agentpack-app | grep pxui
-./agentpack-app --smoke
-echo "=== stripped size ==="
-strip -o /tmp/agentpack-app.stripped ./agentpack-app
-wc -c /tmp/agentpack-app.stripped
+printf '%s\n' '=== smoke default ==='
+timeout 15 "$products/agentpack-app" --smoke
+printf '%s\n' '=== smoke fixtures ==='
+timeout 15 "$products/agentpack-app" --fixtures --smoke
+printf '%s\n' '=== shared library search ==='
+mkdir "$work/bin" "$work/lib"
+cp "$products/agentpack-app" "$work/bin/agentpack-app"
+cp -L "$products/libpxui.so.2" "$work/lib/libpxui.so.2"
+export LD_LIBRARY_PATH="$work/lib"
+ldd "$work/bin/agentpack-app" | grep -F "libpxui.so.2 => $work/lib/libpxui.so.2"
+timeout 15 "$work/bin/agentpack-app" --smoke
+printf '%s\n' '=== stripped size ==='
+strip -o "$work/agentpack-app.stripped" "$products/agentpack-app"
+wc -c "$work/agentpack-app.stripped"

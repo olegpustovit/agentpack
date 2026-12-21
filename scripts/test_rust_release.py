@@ -67,7 +67,7 @@ class RustReleaseTest(unittest.TestCase):
                 qualifier['validate_archive'](archive, target, self.pins)
                 archive.replace(output / archive.name)
         touch_linux_app_assets(output)
-        builder['write_release_assets'](output, '1.2.3', release['TARGETS'])
+        builder['write_release_assets'](output, '1.2.3', release['TARGETS'], include_linux_app=True)
         cask = builder['homebrew_cask'](output, '1.2.3', 'example/agentpack')
         for target in ('darwin/arm64', 'linux/amd64', 'linux/arm64'):
             archive = qualifier['archive_path'](output, target, '1.2.3')
@@ -98,7 +98,9 @@ class RustReleaseTest(unittest.TestCase):
         self.assertEqual(list((contents / 'MacOS').iterdir()), [contents / 'MacOS/ap'])
         self.assertEqual((contents / 'MacOS/ap').read_bytes(), self.host.read_bytes())
         resources = contents / 'Resources'
-        self.assertEqual((contents / 'ui').resolve(), resources / 'ui')
+        self.assertFalse((contents / 'ui').exists())
+        self.assertFalse((resources / 'ui').exists())
+        self.assertEqual((contents / 'release-manifest.json').resolve(), resources / 'release-manifest.json')
         pins = qualifier['read_pins'](resources, release['LIBRARIES'])
         for name, pin in pins.items():
             library = contents / 'Frameworks' / f'libap_{name}.dylib'
@@ -143,6 +145,15 @@ class RustReleaseTest(unittest.TestCase):
         self.assertIn(prefix + 'libpxui.so.2-linux-arm64', notes)
         self.assertIn('d=~/.local/share/agentpack-app', notes)
 
+    def test_cli_build_can_write_checksums_without_desktop_assets(self):
+        output = self.root / 'cli-dist'
+        output.mkdir()
+        target = 'linux/arm64'
+        archive = qualifier['archive_path'](output, target, '1.2.3')
+        archive.write_bytes(b'host archive')
+        builder['write_release_assets'](output, '1.2.3', (target,))
+        self.assertIn(archive.name, (output / 'checksums.txt').read_text(encoding='ascii'))
+
     def test_rejects_missing_linux_app_asset(self):
         output = self.root / 'dist'
         output.mkdir()
@@ -152,7 +163,7 @@ class RustReleaseTest(unittest.TestCase):
         touch_linux_app_assets(output)
         (output / 'agentpack-app-linux-arm64').unlink()
         with self.assertRaisesRegex(ValueError, 'missing linux app asset agentpack-app-linux-arm64'):
-            builder['write_release_assets'](output, '1.2.3', release['TARGETS'])
+            builder['write_release_assets'](output, '1.2.3', release['TARGETS'], include_linux_app=True)
 
     def test_rejects_go_build_info(self):
         target = 'linux/amd64'

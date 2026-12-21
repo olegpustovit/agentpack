@@ -54,12 +54,12 @@ def fetch_libraries(tags, destination):
             raise ValueError(f'library version differs from {tag}')
 
 
-def write_release_assets(output, version, targets):
+def write_release_assets(output, version, targets, *, include_linux_app=False):
     archives = [qualifier['archive_path'](output, target, version) for target in targets]
     if any(not archive.is_file() for archive in archives):
         raise ValueError('release archives are incomplete')
     linux_assets = []
-    if any(target.startswith('linux/') for target in targets):
+    if include_linux_app:
         for path in linux_app_asset_paths(output):
             if not path.is_file():
                 raise ValueError(f'missing linux app asset {path.name}')
@@ -256,7 +256,7 @@ def main():
     if not qualifier['valid_release_version'](args.version):
         parser.error('version must be a release version without the v prefix')
     if args.command == 'assemble':
-        write_release_assets(args.output, args.version, TARGETS)
+        write_release_assets(args.output, args.version, TARGETS, include_linux_app=True)
         if args.repository:
             (args.output / 'release-notes.md').write_text(release_notes(args.version, args.repository),
                                                           encoding='utf-8', newline='\n')
