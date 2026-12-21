@@ -29,6 +29,7 @@ pub fn store() -> Store {
         name: name.into(),
         online,
         main,
+        ..Gateway::default()
     })
     .collect();
     let projects = ["agentpack", "notes", "tools", "site"];

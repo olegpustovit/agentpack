@@ -1,4 +1,5 @@
-use crate::client::{Client, Error, Timeout};
+use crate::client::{Client, Error, ErrorKind, Timeout};
+use crate::conversation::valid_id;
 use crate::store::SessionRow;
 use serde::Deserialize;
 
@@ -14,6 +15,27 @@ struct Session {
     #[serde(flatten)]
     row: SessionRow,
     state: Terminal,
+}
+
+impl From<Session> for SessionRow {
+    fn from(session: Session) -> Self {
+        Self {
+            running: session.state.running,
+            ..session.row
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct HistoryPage {
+    sessions: Option<Vec<Session>>,
+    next: Box<str>,
+}
+
+pub struct History {
+    pub sessions: Vec<SessionRow>,
+    pub next: Box<str>,
 }
 
 #[derive(Default, Deserialize)]
@@ -51,11 +73,36 @@ impl Client {
         Ok(result
             .unwrap_or_default()
             .into_iter()
-            .map(|session| SessionRow {
-                running: session.state.running,
-                ..session.row
-            })
+            .map(SessionRow::from)
             .collect())
+    }
+
+    pub fn session_row(
+        &mut self,
+        node: Option<&str>,
+        id: &str,
+    ) -> Result<Option<SessionRow>, Error> {
+        if !valid_id(id) {
+            return Err(ErrorKind::InvalidResponse.into());
+        }
+        let session: Option<Session> =
+            super::decode(self.read(&format!("/api/sessions/{id}"), node, Timeout::Default)?)?;
+        Ok(session
+            .filter(|value| &*value.row.id == id)
+            .map(SessionRow::from))
+    }
+
+    pub fn session_history(&mut self, before: Option<&str>) -> Result<History, Error> {
+        let mut path = String::from("/api/sessions?history=1");
+        if let Some(cursor) = before.filter(|cursor| !cursor.is_empty()) {
+            path.push_str("&before=");
+            for byte in cursor.bytes() {
+                use std::fmt::Write;
+                write!(path, "%{byte:02X}").unwrap();
+            }
+        }
+        let body = self.read(&path, None, Timeout::Default)?;
+        decode_history(body)
     }
 
     pub fn projects(&mut self, node: Option<&str>) -> Result<Vec<Project>, Error> {
@@ -65,5 +112,50 @@ impl Client {
             Timeout::Default,
         )?)?
         .unwrap_or_default())
+    }
+}
+
+fn decode_history(body: crate::client::Body<'_>) -> Result<History, Error> {
+    let bytes = body.bytes.trim_ascii();
+    if bytes == b"null" || bytes.starts_with(b"[") {
+        return Err(Error {
+            kind: ErrorKind::NeedsUpdate,
+            trace: body.trace,
+        });
+    }
+    let page: HistoryPage = super::decode(body)?;
+    Ok(History {
+        sessions: page
+            .sessions
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|value| value.row.parent_id.is_empty())
+            .map(SessionRow::from)
+            .collect(),
+        next: page.next,
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn readers_history_filters_helpers_and_detects_legacy_list() {
+    use crate::client::Body;
+    let page = decode_history(Body {
+        bytes: br#"{"sessions":[{"id":"root"},{"parent_id":"root"}],"next":"cursor"}"#,
+        trace: None,
+    })
+    .unwrap();
+    assert_eq!(page.sessions.len(), 1);
+    assert_eq!(&*page.sessions[0].id, "root");
+    assert_eq!(&*page.next, "cursor");
+    for bytes in [b" [] ".as_slice(), b"null"] {
+        let Err(error) = decode_history(Body {
+            bytes,
+            trace: Some("fixture-trace".into()),
+        }) else {
+            panic!("legacy history accepted");
+        };
+        assert_eq!(error.kind, ErrorKind::NeedsUpdate);
+        assert_eq!(error.trace.as_deref(), Some("fixture-trace"));
     }
 }

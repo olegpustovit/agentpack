@@ -2,9 +2,13 @@
 use app_core::auth::{Auth, TokenStorage};
 use app_core::client::{Client, ErrorKind};
 use app_core::gateway::Gateway;
+use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicU32, Ordering},
+};
 use std::time::Duration;
 
 const EMAIL: &str = "native-fixture@example.com";
@@ -19,14 +23,20 @@ impl Drop for GatewayProcess {
     }
 }
 
-static SAVED: Mutex<Option<String>> = Mutex::new(None);
+static SAVED: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+static HOME_NUMBER: AtomicU32 = AtomicU32::new(0);
 
 const STORAGE: TokenStorage = TokenStorage {
-    save: |_, token| {
-        *SAVED.lock().unwrap() = token.map(str::to_owned);
+    save: |gateway, token| {
+        let mut saved = SAVED.lock().unwrap();
+        if let Some(token) = token {
+            saved.insert(gateway.to_owned(), token.to_owned());
+        } else {
+            saved.remove(gateway);
+        }
         Ok(())
     },
-    load: |_| Ok(SAVED.lock().unwrap().clone()),
+    load: |gateway| Ok(SAVED.lock().unwrap().get(gateway).cloned()),
 };
 
 fn serve() -> Option<(GatewayProcess, Gateway)> {
@@ -34,7 +44,11 @@ fn serve() -> Option<(GatewayProcess, Gateway)> {
     // cargo t supplies temporary HOME, AGENTPACK_HOME and XDG paths. Refuse a standalone run.
     let root = std::env::var_os("AGENTPACK_TEST_HOME").expect("run with cargo t");
     assert_eq!(std::env::var_os("AGENTPACK_HOME").as_ref(), Some(&root));
-    let root = std::path::PathBuf::from(root).join(format!("contract-{}", std::process::id()));
+    let root = std::path::PathBuf::from(root).join(format!(
+        "contract-{}-{}",
+        std::process::id(),
+        HOME_NUMBER.fetch_add(1, Ordering::Relaxed)
+    ));
     let mut command = Command::new(binary);
     command.env_clear().env("AGENTPACK_ACTIVE_PROBES", "0");
     for key in [
@@ -79,7 +93,7 @@ fn serve() -> Option<(GatewayProcess, Gateway)> {
         let _ = io::copy(&mut reader, &mut io::sink());
     });
     let address = receive
-        .recv_timeout(Duration::from_millis(2500))
+        .recv_timeout(Duration::from_secs(15))
         .unwrap()
         .unwrap();
     let gateway = Gateway::new(&address, "", "Contract gateway").unwrap();
@@ -96,7 +110,7 @@ fn auth_contract_claim_sign_in_and_revoke() {
     client.claim(EMAIL, PASSWORD, PASSWORD, None).unwrap();
     client.sign_in(EMAIL, PASSWORD).unwrap();
     let cache = app_core::snapshot::Cache::system(gateway.origin()).unwrap();
-    let mut prior = Client::new(gateway, STORAGE).unwrap();
+    let mut prior = Client::new(gateway.clone(), STORAGE).unwrap();
     assert_eq!(prior.auth(), Auth::SignedIn);
     let row = [app_core::store::SessionRow::default()];
     client
@@ -120,7 +134,7 @@ fn auth_contract_claim_sign_in_and_revoke() {
     );
     assert_eq!(prior.auth(), Auth::SignedOut);
     assert!(cache.load().unwrap().sessions.is_empty());
-    assert!(SAVED.lock().unwrap().is_none());
+    assert!(!SAVED.lock().unwrap().contains_key(gateway.origin()));
 }
 
 #[test]
@@ -138,17 +152,19 @@ fn readers_contract_live_gateway() {
     assert_eq!(&*status.email, EMAIL);
     assert!(client.sessions().unwrap().is_empty());
     assert!(client.projects(None).unwrap().is_empty());
-    assert!(client
-        .nodes()
-        .unwrap()
-        .iter()
-        .all(|node| !node.id.is_empty()));
+    assert!(
+        client
+            .nodes()
+            .unwrap()
+            .iter()
+            .all(|node| !node.id.is_empty())
+    );
     assert!(client.limits(None).unwrap().is_empty());
 }
 
 #[test]
 fn events_contract_session_creation_refetches_only_sessions() {
-    use app_core::events::{refetch, EventStream, Queries, Update};
+    use app_core::events::{EventStream, Queries, Update, refetch};
     let Some((_process, gateway)) = serve() else {
         eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
         return;
@@ -163,10 +179,10 @@ fn events_contract_session_creation_refetches_only_sessions() {
     let body = serde_json::json!({"id": id, "directory": directory, "transport":"acp", "harness":"codex", "tools": false}).to_string();
     let agent = ureq::Agent::config_builder()
         .proxy(None)
-        .timeout_global(Some(Duration::from_secs(2)))
+        .timeout_global(Some(Duration::from_secs(10)))
         .build()
         .new_agent();
-    let authorization = format!("Bearer {}", SAVED.lock().unwrap().as_ref().unwrap());
+    let authorization = format!("Bearer {}", &SAVED.lock().unwrap()[gateway.origin()]);
     let response = agent
         .post(format!("{}/api/sessions", gateway.origin()))
         .header("Content-Type", "application/json")

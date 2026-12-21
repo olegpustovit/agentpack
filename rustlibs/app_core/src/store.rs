@@ -62,6 +62,10 @@ pub struct Gateway {
     pub name: Box<str>,
     pub online: bool,
     pub main: bool,
+    pub os: Option<Box<str>>,
+    pub version: Option<Box<str>>,
+    pub schema_version: Option<u32>,
+    pub needs_update: bool,
 }
 
 #[derive(Clone, serde::Deserialize, serde::Serialize)]

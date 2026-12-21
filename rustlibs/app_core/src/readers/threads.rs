@@ -1,0 +1,105 @@
+use crate::client::{Client, Error, ErrorKind, Timeout};
+use crate::conversation::valid_id;
+use serde::Deserialize;
+use serde_json::Value;
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Threads {
+    pub threads: Option<Vec<Thread>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Thread {
+    pub id: Box<str>,
+    pub title: Box<str>,
+    pub lead: Box<str>,
+    pub project_key: Box<str>,
+    #[serde(alias = "agents")]
+    pub members: Option<Vec<Member>>,
+    pub builds: Option<Vec<Build>>,
+    pub working: Value,
+    pub asks: Value,
+    pub archived_at: Option<Box<str>>,
+    pub updated_at: Box<str>,
+    pub rev: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum Member {
+    Legacy(Box<str>),
+    Current {
+        agent_id: Box<str>,
+        active: Option<bool>,
+    },
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Build {
+    pub session_id: Box<str>,
+    pub agent_id: Option<Box<str>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Items {
+    pub items: Option<Vec<Item>>,
+    pub high_water: u64,
+    pub turns: Option<Vec<Turn>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Item {
+    pub id: Box<str>,
+    pub seq: u64,
+    pub author_kind: Box<str>,
+    pub author_id: Box<str>,
+    pub at: Box<str>,
+    pub kind: Box<str>,
+    pub body: Value,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Turn {
+    pub id: Box<str>,
+    pub agent_id: Box<str>,
+    pub session_id: Option<Box<str>>,
+    pub status: Option<Box<str>>,
+    pub trigger_seq: Option<u64>,
+}
+
+impl Client {
+    pub fn crew_threads(&mut self) -> Result<Threads, Error> {
+        super::decode(self.read("/api/crew/threads", None, Timeout::Default)?)
+    }
+
+    pub fn crew_items(&mut self, thread: &str, after: Option<u64>) -> Result<Items, Error> {
+        if !valid_id(thread) {
+            return Err(ErrorKind::InvalidResponse.into());
+        }
+        let mut path = format!("/api/crew/threads/{thread}/items?limit=200");
+        if let Some(after) = after {
+            use std::fmt::Write;
+            write!(path, "&after={after}").unwrap();
+        }
+        super::decode(self.read(&path, None, Timeout::Default)?)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn readers_threads_accept_legacy_members_and_omitted_columns() {
+    let rows: Threads = serde_json::from_str(r#"{"threads":[{"id":"thread","agents":["a",{"agent_id":"b"}],"working":{"agent_id":"b"},"future":"field"}]}"#).unwrap();
+    let rows = rows.threads.unwrap();
+    let members = rows[0].members.as_ref().unwrap();
+    assert!(matches!(&members[0], Member::Legacy(id) if id.as_ref() == "a"));
+    assert!(
+        matches!(&members[1], Member::Current { agent_id, active: None } if agent_id.as_ref() == "b")
+    );
+    assert!(rows[0].archived_at.is_none());
+}
