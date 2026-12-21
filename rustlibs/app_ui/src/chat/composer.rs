@@ -1,8 +1,8 @@
 use std::{cell::Cell, collections::VecDeque};
 
 use pxui::{
-    ui::{Look, Node, Size},
     AreaCallbacks, Button, KeyCode, Label, Mods, TextArea, Ui,
+    ui::{Look, Node, Size},
 };
 
 const FIELD: TextArea = TextArea::DEFAULT.wrap(true).name("Message");
@@ -71,6 +71,10 @@ impl Composer {
         self.draft.len()
     }
 
+    pub(super) fn send_failed(&self) -> bool {
+        self.failed.is_some()
+    }
+
     pub(super) fn draw(&mut self, ui: &mut Ui) -> Option<Edit> {
         let mut action = None;
         let mut send = None;
@@ -108,7 +112,6 @@ impl Composer {
             }
             if self.failed.is_some() {
                 ui.row(Node::row().gap(8.0), |ui| {
-                    ui.label("Couldn't send a message", Label::CAPTION);
                     if ui.button("retry", "Retry", &WORD).clicked {
                         action = Some(Edit::Retry);
                     }

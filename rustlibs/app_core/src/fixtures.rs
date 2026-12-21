@@ -1,3 +1,4 @@
+use crate::review::{self, DiffBlock};
 use crate::store::{
     Chat, ChatItem, ConfigChoice, ConfigKind, ConfigRole, ConfigSetting, Gateway, SessionRow, Store,
 };
@@ -85,7 +86,9 @@ pub fn store() -> Store {
             let mut items: Vec<ChatItem> = Vec::new();
             let mut tools = std::collections::BTreeMap::new();
             let mut commands = Vec::new();
-            let mut file_hints = std::collections::BTreeSet::new();
+            let mut diffs = Vec::new();
+            let mut turn = 0;
+            let mut move_step = None;
             let mut config = Vec::new();
             let mut context = None;
             let mut context_fraction = None;
@@ -107,6 +110,10 @@ pub fn store() -> Store {
                     continue;
                 }
                 match kind {
+                    "prompt" if payload["_subagent"].is_null() && payload["steered"] != true => {
+                        turn += 1
+                    }
+                    "notice" if observe_move(&mut move_step, payload) => continue,
                     "notice" if payload["code"] == "auth_required" => {
                         auth_required = Some(Request {
                             id: session.harness.clone(),
@@ -121,8 +128,14 @@ pub fn store() -> Store {
                     _ => {}
                 }
                 for block in payload["content"].as_array().into_iter().flatten() {
-                    if block["type"] == "diff" {
-                        file_hints.extend(block["path"].as_str().map(Box::from));
+                    if block["type"] == "diff" && block["newTextFromInput"] != true {
+                        diffs.push(DiffBlock {
+                            path: block["path"].as_str().unwrap_or_default(),
+                            before: block["oldText"].as_str().unwrap_or_default(),
+                            after: block["newText"].as_str().unwrap_or_default(),
+                            turn,
+                            row: event["seq"].as_u64().expect("fixture sequence"),
+                        });
                     }
                 }
                 if payload["_subagent"].is_null() {
@@ -244,6 +257,7 @@ pub fn store() -> Store {
                 thread.state.status()
             }
             .into();
+            let diffs = review::files(&diffs, &session.directory);
             Chat {
                 session_id: session.id.clone(),
                 items,
@@ -251,7 +265,7 @@ pub fn store() -> Store {
                 needs_you: thread.state.needs_you,
                 steering: session.harness.as_ref() == "codex",
                 commands,
-                file_hints: file_hints.into_iter().collect(),
+                file_hints: diffs.iter().map(|file| file.path.clone()).collect(),
                 config,
                 context,
                 context_fraction,
@@ -265,6 +279,8 @@ pub fn store() -> Store {
                     .into_iter()
                     .chain(thread.state.items.iter().filter_map(request))
                     .collect(),
+                diffs,
+                move_step,
             }
         })
         .collect();
@@ -335,6 +351,19 @@ fn project_goal(items: &mut Vec<ChatItem>, row: &mut ChatItem, payload: &Value) 
         }
         _ => true,
     }
+}
+
+fn observe_move(step: &mut Option<Box<str>>, notice: &Value) -> bool {
+    match notice["code"].as_str() {
+        Some("moving") => {
+            let title = notice["title"].as_str().unwrap_or("Moving");
+            *step = Some(title.trim_end_matches('…').into());
+            return true;
+        }
+        Some("moved" | "move_failed") => *step = None,
+        _ => {}
+    }
+    false
 }
 
 fn request(item: &Value) -> Option<Request> {
@@ -642,6 +671,22 @@ mod tests {
         let before = store.sessions.len();
         super::push_started_session(&mut store, "/tmp/agentpack-contract");
         assert_eq!(store.sessions.len(), before + 1);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn move_lines_show_progress_then_keep_the_completion_or_failure_notice() {
+    use serde_json::json;
+    for code in ["moved", "move_failed"] {
+        let mut step = None;
+        assert!(observe_move(
+            &mut step,
+            &json!({"code":"moving", "title":"Moving to build…"})
+        ));
+        assert_eq!(step.as_deref(), Some("Moving to build"));
+        assert!(!observe_move(&mut step, &json!({"code":code})));
+        assert_eq!(step, None);
     }
 }
 

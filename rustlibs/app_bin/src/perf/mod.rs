@@ -1,16 +1,15 @@
 //! Warm-path allocation checks for the native shell.
 pub(super) mod chat_stream;
 mod cold_start;
+mod stream;
 mod terminal;
 
 use crate::desktop::App;
-use app_core::fixtures;
-use app_core::store::Store;
-use input::{Event, Key};
+use app_core::store::{ChatItem, Store};
+use input::{Event, Key, MouseButton};
 use mem_sys::profile::thread_cpu_time_ns;
 use pxui::ui::Role;
 use pxui_host::Window;
-use std::time::Instant;
 
 const WARMUP_FRAMES: usize = 82;
 const MEASURED_FRAMES: usize = 100;
@@ -42,13 +41,26 @@ pub(super) enum Scenario {
     Settings,
     Pane(app_ui::settings::Pane),
     Crew(&'static str, &'static str),
+    FixtureChatStream,
+    LongChat,
+    Fling,
+    TextTyping,
+    Requests,
+    Working,
+    Inspector,
+    QuickLook,
+    Goal,
+    Review,
 }
 
 fn present_fixture(app: &mut App, window: &mut Window) -> Result<(), String> {
     let deadline = window.time() + 1.0;
     while app.pump(window)? {
         let now = window.time();
-        if app.frame(window, now, true)?.is_some_and(|frame| frame.presented) {
+        if app
+            .frame(window, now, true)?
+            .is_some_and(|frame| frame.presented)
+        {
             return Ok(());
         }
         if now >= deadline {
@@ -68,25 +80,74 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     }
     mem_sys::set_peer(pxui::library_counter);
     let mut window = Window::open("Agentpack", 1200, 800)?;
-    let store = match scenario {
-        Scenario::Terminal | Scenario::ChatGit | Scenario::ChatGitConflict | Scenario::CrewDispatch => fixtures::store(),
-        Scenario::SessionList => fixtures::store_with_session_rows(1000),
-        _ => store,
-    };
+    let store = scenario.store(store);
     let sessions = store.sessions.len();
     let mut app = App::open(&mut window, store)?;
+    if !matches!(
+        scenario,
+        Scenario::Check
+            | Scenario::Idle600
+            | Scenario::SessionList
+            | Scenario::Memory
+            | Scenario::Terminal
+            | Scenario::History
+            | Scenario::Visibility
+            | Scenario::Project(_)
+    ) {
+        app.open_first_chat()?;
+    }
     if scenario == Scenario::Terminal {
         app.show_fixture_terminal(false)?;
     }
+    let mut usage_chart: Option<pxui::geom::Rect> = None;
+    if let Some(panel) = match scenario {
+        Scenario::Inspector => Some(app_ui::chat::Panel::Inspector),
+        Scenario::QuickLook => Some(app_ui::chat::Panel::QuickLook),
+        Scenario::Goal => Some(app_ui::chat::Panel::Goal),
+        _ => None,
+    } {
+        app.app
+            .shell_mut()
+            .chat
+            .as_mut()
+            .expect("fixture chat")
+            .apply(app_ui::chat::Action::OpenPanel(panel), &app.store);
+    }
+    if matches!(scenario, Scenario::LongChat | Scenario::Fling) {
+        app.app
+            .shell_mut()
+            .chat
+            .as_mut()
+            .expect("fixture chat")
+            .stop_following();
+    }
+    if scenario == Scenario::Review {
+        let shell = app.app.shell_mut();
+        let app_ui::Route::Session { filters, .. } = &mut shell.route else {
+            return Err("Missing Review fixture session".into());
+        };
+        filters.review = true;
+        filters.file = Some("review.txt".into());
+    }
+    let mut stream = if scenario == Scenario::FixtureChatStream {
+        Some(stream::Stream::new(&mut app.ui)?)
+    } else {
+        None
+    };
+    let mut wall = [0; MEASURED_FRAMES];
+    let mut present_wall = [0; MEASURED_FRAMES];
     let mut build = [0; MEASURED_FRAMES];
     let mut frame = [0; MEASURED_FRAMES];
-    let mut wall = [0; MEASURED_FRAMES];
-    let mut work = [0; MEASURED_FRAMES];
     let mut frames = 0;
     let mut allocs = 0;
+    let mut pxui_edit_allocs = 0;
+    let mut app_allocs = 0;
+    let mut typed = 0;
+    let mut typing_start = 0;
     let mut point = (600.0, 400.0);
-    let mut usage_chart: Option<pxui::geom::Rect> = None;
-    let search_needle: &[u8] = b"Conversation";
+    if scenario == Scenario::TextTyping {
+        app.accessibility.force(true);
+    }
 
     let session_sheet: Option<fn() -> app_ui::shell::new_session::NewSheet> = match scenario {
         Scenario::NewSession => Some(app_ui::shell::new_session::fixture),
@@ -107,11 +168,14 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     if matches!(scenario, Scenario::History | Scenario::Visibility) {
         app.perf_show_history(scenario == Scenario::Visibility);
     }
+    let search_needle = b"Conversation";
     if scenario == Scenario::SessionList {
         app.settle_redraw();
         app.perf_set_build_search(search_needle);
     }
-    if let Scenario::Project(section) = scenario { app.perf_show_project(section); }
+    if let Scenario::Project(section) = scenario {
+        app.perf_show_project(section);
+    }
     if scenario == Scenario::Usage {
         app.perf_show_usage();
         app.ui.set_a11y(true);
@@ -135,13 +199,28 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         .then(terminal::Burst::start)
         .transpose()?;
     for index in 0..WARMUP_FRAMES + MEASURED_FRAMES {
-        if index == WARMUP_FRAMES && scenario == Scenario::Check {
+        if index == WARMUP_FRAMES
+            && matches!(
+                scenario,
+                Scenario::Check | Scenario::Idle600 | Scenario::Memory
+            )
+        {
             app.settle_redraw();
         }
-        let time = now + index as f64 / 60.0;
+        let time = if scenario == Scenario::FixtureChatStream {
+            now + index as f64 * 30.0 / 181.0
+        } else {
+            now + index as f64 / 60.0
+        };
         let measured = index >= WARMUP_FRAMES;
-        if index == WARMUP_FRAMES && matches!(scenario, Scenario::Idle600 | Scenario::Memory) {
-            app.settle_redraw();
+        if scenario == Scenario::TextTyping && index == WARMUP_FRAMES {
+            typing_start = app
+                .app
+                .shell()
+                .chat
+                .as_ref()
+                .expect("fixture chat")
+                .draft_bytes();
         }
         if measured && matches!(scenario, Scenario::Idle600 | Scenario::Memory) {
             if index == WARMUP_FRAMES && app.ui.repaint_at().is_some() {
@@ -156,48 +235,72 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
             continue;
         }
 
-        if scenario == Scenario::SessionList && index + 20 >= WARMUP_FRAMES && !measured {
-            let time = now + index as f64 / 60.0;
-            app.events.clear();
-            let _ = app.frame_warm_build_list(&mut window, time, true)?;
-            continue;
-        }
-        if measured && scenario == Scenario::SessionList {
+        if scenario == Scenario::SessionList && index + 20 >= WARMUP_FRAMES {
             app.perf_set_build_search(search_needle);
+            app.events.clear();
+            let wall_start = std::time::Instant::now();
             mem_sys::local_reset();
-            let wall_start = Instant::now();
             let start = thread_cpu_time_ns().map_err(|error| error.to_string())?;
             let outcome = app
                 .frame_warm_build_list(&mut window, time, true)?
                 .expect("forced warm build frame");
             let end = thread_cpu_time_ns().map_err(|error| error.to_string())?;
-            let allocations = mem_sys::local_alloc_count();
-            let sample = index - WARMUP_FRAMES;
-            frames += usize::from(outcome.presented);
-            build[sample] = outcome.build_ns;
-            frame[sample] = end - start;
-            wall[sample] = wall_start.elapsed().as_nanos();
-            work[sample] = wall[sample].saturating_sub(outcome.acquire_ns);
-            allocs += allocations;
+            if measured {
+                let sample = index - WARMUP_FRAMES;
+                allocs += mem_sys::local_alloc_count();
+                app_allocs += mem_sys::own(mem_sys::COUNT_LOCAL_ALLOCS);
+                frames += usize::from(outcome.presented);
+                build[sample] = outcome.build_ns;
+                frame[sample] = end - start;
+                present_wall[sample] = wall_start.elapsed().as_nanos() as u64;
+                wall[sample] = present_wall[sample].saturating_sub(outcome.acquire_ns);
+            }
             continue;
         }
-
+        let delivery = if let Some(stream) = &mut stream {
+            let width = app
+                .app
+                .shell()
+                .chat
+                .as_ref()
+                .and_then(|chat| chat.scroll_handle())
+                .map_or(window.size().0 as f32, |list| app.ui.rect(&list).w);
+            let target = (index + 1) * 6000 / (WARMUP_FRAMES + MEASURED_FRAMES);
+            Some(stream.prepare(target, (width - 32.0).max(0.0))?)
+        } else {
+            None
+        };
         let terminal_damage = terminal
             .as_mut()
             .map(|burst| burst.frame(index))
             .transpose()?;
+        let chunk = (scenario == Scenario::TextTyping
+            && (index == 3 || measured && index % 2 == 0))
+            .then(|| "hello rust".to_owned());
+        let wall_start = std::time::Instant::now();
         mem_sys::local_reset();
-        let wall_start = Instant::now();
         let start = thread_cpu_time_ns().map_err(|error| error.to_string())?;
+        if let Some(delivery) = delivery {
+            let chat = &mut app.store.chats[0];
+            stream
+                .as_mut()
+                .expect("stream worker")
+                .install(&mut app.ui, chat, delivery)?;
+            app.app
+                .shell_mut()
+                .chat
+                .as_mut()
+                .expect("fixture chat")
+                .refresh(chat);
+        }
         if let Some(damage) = terminal_damage {
             app.update_terminal(damage)?;
         }
         if !app.pump(&mut window)? {
             return Err("Window closed before performance measurement finished".into());
         }
-        if scenario == Scenario::Check && measured {
-            let _ = point;
-        }
+        // Drive the fixture from synthetic input regardless of other desktop activity.
+        app.events.clear();
         if scenario == Scenario::Terminal {
             match index % 20 {
                 6 | 8 => app.events.extend([
@@ -214,7 +317,56 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         if let Some(chart) = usage_chart {
             let fraction = (index % 7) as f64 / 6.0;
             let x = f64::from(chart.x + 2.0) + f64::from(chart.w - 4.0) * fraction;
-            app.events.push(input::Event::PointerMoved((x, f64::from(chart.y + 8.0))));
+            app.events
+                .push(input::Event::PointerMoved((x, f64::from(chart.y + 8.0))));
+        }
+        if scenario == Scenario::TextTyping {
+            match index {
+                1 => app
+                    .events
+                    .push(Event::PointerPressed(MouseButton::LeftButton, point)),
+                2 => app
+                    .events
+                    .push(Event::PointerReleased(MouseButton::LeftButton, point)),
+                _ => {}
+            }
+        }
+        let editing = chunk.is_some();
+        if let Some(text) = chunk {
+            if measured {
+                typed += text.len();
+            }
+            app.events.push(Event::TextInput(text));
+        }
+        if let Some(list) = app
+            .app
+            .shell()
+            .chat
+            .as_ref()
+            .and_then(|chat| chat.scroll_handle())
+        {
+            match scenario {
+                Scenario::LongChat => app
+                    .ui
+                    .set_scroll_offset(&list, 440_000.0 * index as f32 / 181.0),
+                Scenario::Fling => {
+                    app.events.push(Event::PointerMoved((600.0, 400.0)));
+                    app.events.push(Event::Scrolled((0.0, -180.0)));
+                }
+                _ => {}
+            }
+        }
+        if scenario == Scenario::Review {
+            if let Some(list) = app
+                .app
+                .shell()
+                .chat
+                .as_ref()
+                .and_then(|chat| chat.review_scroll_handle())
+            {
+                app.ui
+                    .set_scroll_offset(&list, 100_000.0 * index as f32 / 181.0);
+            }
         }
         let outcome = app.frame(&mut window, time, true)?.expect("forced frame");
         if scenario == Scenario::Terminal && app.terminal_open() && index % 20 != 8 {
@@ -224,8 +376,10 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         let end = thread_cpu_time_ns().map_err(|error| error.to_string())?;
         let allocations = mem_sys::local_alloc_count();
         if scenario == Scenario::Usage && index == 0 {
-            usage_chart = Some(pxui::testing::find(&app.ui, Role::Slider, "Output tokens over time")
-                .ok_or("Usage chart is missing from the performance frame")?);
+            usage_chart = Some(
+                pxui::testing::find(&app.ui, Role::Slider, "Output tokens over time")
+                    .ok_or("Usage chart is missing from the performance frame")?,
+            );
         }
         if scenario == Scenario::Check && index == 0 {
             if let Some(anchor) = pxui::testing::find(&app.ui, Role::Button, "Crew")
@@ -240,14 +394,29 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         if scenario == Scenario::Terminal && app.terminal_open() == matches!(index % 20, 6 | 7) {
             return Err(format!("Unexpected panel state on terminal frame {index}"));
         }
+        let editor_allocations = if editing {
+            pxui::library_counter(mem_sys::COUNT_LOCAL_ALLOCS)
+        } else {
+            0
+        };
+        if scenario == Scenario::TextTyping && index == 0 {
+            let field = pxui::testing::find(&app.ui, Role::TextArea, "Message")
+                .ok_or("Performance workload could not find the message composer")?;
+            point = (
+                (field.x + field.w / 2.0) as f64,
+                (field.y + field.h / 2.0) as f64,
+            );
+        }
         if measured {
             let sample = index - WARMUP_FRAMES;
             frames += usize::from(outcome.presented);
             build[sample] = outcome.build_ns;
             frame[sample] = end - start;
-            wall[sample] = wall_start.elapsed().as_nanos();
-            work[sample] = wall[sample].saturating_sub(outcome.acquire_ns);
-            allocs += allocations;
+            present_wall[sample] = wall_start.elapsed().as_nanos() as u64;
+            wall[sample] = present_wall[sample].saturating_sub(outcome.acquire_ns);
+            app_allocs += mem_sys::own(mem_sys::COUNT_LOCAL_ALLOCS);
+            allocs += allocations - editor_allocations;
+            pxui_edit_allocs += editor_allocations;
         }
     }
 
@@ -274,11 +443,33 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::Settings => ("settings", MEASURED_FRAMES),
         Scenario::Pane(pane) => (pane.anchor(), MEASURED_FRAMES),
         Scenario::Crew(name, _) => (name, MEASURED_FRAMES),
+        Scenario::FixtureChatStream => ("fixture-chat-stream", MEASURED_FRAMES),
+        Scenario::LongChat => ("long-chat", MEASURED_FRAMES),
+        Scenario::Fling => ("fling", MEASURED_FRAMES),
+        Scenario::TextTyping => ("text-typing", MEASURED_FRAMES),
+        Scenario::Requests => ("requests", MEASURED_FRAMES),
+        Scenario::Working => ("working", MEASURED_FRAMES),
+        Scenario::Inspector => ("inspector", MEASURED_FRAMES),
+        Scenario::QuickLook => ("quick-look", MEASURED_FRAMES),
+        Scenario::Goal => ("goal", MEASURED_FRAMES),
+        Scenario::Review => ("review", MEASURED_FRAMES),
     };
+    if scenario == Scenario::Review {
+        let list = app
+            .app
+            .shell()
+            .chat
+            .as_ref()
+            .and_then(|chat| chat.review_scroll_handle())
+            .ok_or("Missing review diff")?;
+        if app.ui.scroll(&list).settled < 90_000.0 {
+            return Err("The review workload did not scroll through 5,000 lines".into());
+        }
+    }
     build.sort_unstable();
     frame.sort_unstable();
     wall.sort_unstable();
-    work.sort_unstable();
+    present_wall.sort_unstable();
     let footprint = mem_sys::phys_footprint().ok_or("Physical footprint is unavailable")?;
     let footprint_mib = footprint as f64 / MIB as f64;
     let rss_mib = mem_sys::resident_size().ok_or("RSS is unavailable")? as f64 / MIB as f64;
@@ -286,12 +477,27 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     let app_live_bytes = mem_sys::own(mem_sys::COUNT_LIVE);
     let pxui_live_bytes = pxui::library_counter(mem_sys::COUNT_LIVE);
     println!(
-        "PERF {name} sessions={sessions} frames={frames} allocs={allocs} build_p99_ms={:.3} frame_p99_ms={:.3} frame_wall_p99_ms={:.3} work_wall_p99_ms={:.3} footprint_mib={footprint_mib:.1} rss_mib={rss_mib:.1}",
+        "PERF {name} sessions={sessions} frames={frames} allocs={allocs} app_allocs={app_allocs} build_p99_ms={:.3} frame_p99_ms={:.3} work_wall_p99_ms={:.3} frame_wall_p99_ms={:.3} footprint_mib={footprint_mib:.1} rss_mib={rss_mib:.1}",
         build[98] as f64 / 1_000_000.0,
         frame[98] as f64 / 1_000_000.0,
         wall[98] as f64 / 1_000_000.0,
-        work[98] as f64 / 1_000_000.0,
+        present_wall[98] as f64 / 1_000_000.0,
     );
+    if scenario == Scenario::TextTyping {
+        if typing_start != 10
+            || typed != 500
+            || app
+                .app
+                .shell()
+                .chat
+                .as_ref()
+                .map(app_ui::chat::ChatView::draft_bytes)
+                != Some(typing_start + typed)
+        {
+            return Err("Typing workload did not insert 500 bytes".into());
+        }
+        println!("PERF text-typing typed={typed} pxui_edit_allocs={pxui_edit_allocs}");
+    }
     if scenario == Scenario::Memory {
         let extent = window.extent();
         let (width, height) = extent.logical;
@@ -318,14 +524,81 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     }
     if frames != expected || allocs != 0 {
         return Err(format!(
-            "Performance workload {name} expected {expected} frames and zero allocations, got {frames} frames and {allocs} allocs"
+            "Performance workload {name} expected {expected} frames and zero allocations"
         ));
     }
-    if scenario == Scenario::Terminal && work[98] >= 8_000_000 {
+    if matches!(
+        scenario,
+        Scenario::FixtureChatStream | Scenario::LongChat | Scenario::Fling
+    ) && (build[98] >= 1_500_000 || frame[98] >= 2_500_000 || wall[98] >= 8_000_000)
+    {
+        return Err(format!(
+            "Performance workload {name} exceeded its frame budget"
+        ));
+    }
+    if scenario == Scenario::Terminal && wall[98] >= 8_000_000 {
         return Err("Terminal frame work wall p99 exceeded 8 ms".into());
     }
     if scenario == Scenario::Idle600 {
         chat_stream::check_idle_wake(&mut app, &mut window)?;
     }
     Ok(())
+}
+
+impl Scenario {
+    fn store(self, store: Store) -> Store {
+        if matches!(
+            self,
+            Self::Check | Self::Idle600 | Self::Memory | Self::Project(_)
+        ) {
+            return store;
+        }
+        if matches!(
+            self,
+            Self::Terminal | Self::ChatGit | Self::ChatGitConflict | Self::CrewDispatch
+        ) {
+            return app_core::fixtures::store();
+        }
+        if self == Self::SessionList {
+            return app_core::fixtures::store_with_session_rows(1000);
+        }
+        let mut store = app_core::fixtures::store();
+        if matches!(self, Self::Requests | Self::Inspector) {
+            return store;
+        }
+        store.chats[0].requests.clear();
+        if self == Self::Working {
+            store.chats[0].working = true;
+        }
+        if self == Self::Review {
+            store.chats[0].diffs = app_core::review::files(
+                &[app_core::review::DiffBlock {
+                    path: "review.txt",
+                    before: "",
+                    after: &"Fixture diff line\n".repeat(5_000),
+                    turn: 1,
+                    row: 1,
+                }],
+                "",
+            );
+        }
+        let count = if matches!(self, Self::LongChat | Self::Fling) {
+            10_000
+        } else {
+            1
+        };
+        store.chats[0].items = (1..=count)
+            .map(|seq| ChatItem {
+                seq,
+                ts: 0,
+                kind: "agent_message_chunk".into(),
+                text: Some("Fixture message".into()),
+                subagent: None,
+                status: None,
+                detail: None,
+                target: None,
+            })
+            .collect();
+        store
+    }
 }

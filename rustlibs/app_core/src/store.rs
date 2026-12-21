@@ -191,6 +191,8 @@ pub struct Chat {
     pub cost: Option<Box<str>>,
     pub agent_session_id: Option<Box<str>>,
     pub requests: Vec<Request>,
+    pub diffs: Vec<crate::review::DiffFile>,
+    pub move_step: Option<Box<str>>,
 }
 
 pub struct Request {

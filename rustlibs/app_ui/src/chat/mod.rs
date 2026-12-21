@@ -2,12 +2,14 @@ mod composer;
 mod config;
 mod panels;
 mod requests;
+mod review;
 mod rows;
 mod state;
 #[cfg(test)]
 mod tests;
 
-use app_core::store::{Chat, Store};
+use crate::{Route, SessionQuery};
+use app_core::store::{Chat, SessionRow, Store};
 use composer::Composer;
 pub use composer::Edit as ComposerAction;
 use config::Config;
@@ -15,11 +17,13 @@ pub use config::ConfigAction;
 use panels::Goal;
 pub use panels::{GoalAction, Panel};
 use pxui::{
-    ui::{Node, SectionList, SectionPart},
     Button, Handle, Label, Ui,
+    ui::{Node, SectionList, SectionPart, Size},
 };
 use requests::Dock;
 pub use requests::{Answer, RequestAction, Value};
+use review::Review;
+pub use review::ReviewAction;
 use state::State;
 
 pub const REPLY_TEXT: Label = Label::BODY.wrap().grow().line_height(16.8);
@@ -43,6 +47,7 @@ pub enum Action {
     OpenPanel(Panel),
     ClosePanel,
     Goal(GoalAction),
+    Review(ReviewAction),
 }
 
 /// The selected chat and its local view state. The desktop applies actions after pxui returns.
@@ -69,6 +74,7 @@ pub struct ChatView {
     panel: Option<Panel>,
     goals: Vec<Goal>,
     preview: Option<pxui::Image>,
+    review: Review,
 }
 
 impl ChatView {
@@ -105,6 +111,7 @@ impl ChatView {
             panel: None,
             goals: store.chats.iter().map(|_| Goal::default()).collect(),
             preview: None,
+            review: Review::default(),
         };
         view.refresh(chat);
         Some(view)
@@ -127,20 +134,23 @@ impl ChatView {
     pub fn frame(&mut self, ui: &mut Ui, store: &Store) -> Option<Action> {
         let chat = &store.chats[self.chat];
         let held = self.requests[self.chat].open(&chat.requests);
-        let status = store
-            .sessions
-            .iter()
-            .find(|row| row.id == chat.session_id)
-            .map_or("idle", |row| row.conversation_state.as_ref());
+        let session = store.sessions.iter().find(|row| row.id == chat.session_id);
+        let status = session.map_or("idle", |row| row.conversation_state.as_ref());
         let state = match status {
             "archived" => State::ReadOnly,
             "needs_update" => State::NeedsUpdate,
             "exited" => State::Exited,
             "pending" => State::Pending,
-            _ if !held && (chat.working || phase(status).is_some()) => State::Working {
-                since: *self.working_since.get_or_insert(self.now),
-                step: phase(status).unwrap_or("Thinking"),
-            },
+            _ if chat.move_step.is_some() || !held && (chat.working || phase(status).is_some()) => {
+                State::Working {
+                    since: *self.working_since.get_or_insert(self.now),
+                    step: chat
+                        .move_step
+                        .as_deref()
+                        .or_else(|| phase(status))
+                        .unwrap_or("Thinking"),
+                }
+            }
             _ => State::Idle,
         };
         if !matches!(state, State::Working { .. }) {
@@ -148,18 +158,12 @@ impl ChatView {
         }
         self.unavailable = state.unavailable();
         let mut action = None;
-        ui.column(Node::column().h_px(ui.view_size().height).gap(8.0), |ui| {
+        ui.column(Node::column().h(Size::Grow).gap(8.0), |ui| {
             ui.row(Node::row().gap(8.0).pad_x(16.0), |ui| {
-                for (index, chat) in store.chats.iter().enumerate() {
-                    let name = store
-                        .sessions
-                        .iter()
-                        .find(|row| row.id == chat.session_id)
-                        .map_or(chat.session_id.as_ref(), |row| row.name.as_ref());
-                    if ui.button(index as u64, name, &Button::DEFAULT).clicked {
-                        action = Some(Action::Select(index));
-                    }
-                }
+                ui.label(
+                    session.map_or(chat.session_id.as_ref(), |row| row.name.as_ref()),
+                    Label::TITLE.grow(),
+                );
                 if self.sub.is_some()
                     && ui
                         .button("parent", "Back to chat", &Button::DEFAULT)
@@ -169,6 +173,10 @@ impl ChatView {
                 }
                 if ui.button("details", "Details", &Button::DEFAULT).clicked {
                     action = Some(Action::OpenPanel(Panel::Inspector));
+                }
+                if !chat.diffs.is_empty() && ui.button("review", "Review", &Button::DEFAULT).clicked
+                {
+                    action = Some(Action::Review(ReviewAction::Open(0)));
                 }
                 if !state.unavailable() && ui.button("goal", "Goal", &Button::DEFAULT).clicked {
                     action = Some(Action::OpenPanel(Panel::Goal));
@@ -220,6 +228,9 @@ impl ChatView {
             }
             _ => {}
         }
+        if let Some(review) = self.review.draw(ui, &chat.diffs) {
+            action = Some(Action::Review(review));
+        }
         action
     }
 
@@ -227,7 +238,7 @@ impl ChatView {
         &mut self,
         ui: &mut Ui,
         chat: &Chat,
-        trailer: State,
+        trailer: State<'_>,
         action: &mut Option<Action>,
     ) {
         let sent = &self.composers[self.chat].sent;
@@ -359,6 +370,7 @@ impl ChatView {
             }
             Action::OpenPanel(panel) => {
                 self.panel = Some(panel);
+                self.review = Review::default();
                 return;
             }
             Action::ClosePanel => {
@@ -368,6 +380,11 @@ impl ChatView {
             Action::Goal(goal) => {
                 self.goals[self.chat].apply(goal);
                 self.panel = None;
+                return;
+            }
+            Action::Review(action) => {
+                self.panel = None;
+                self.review.apply(action, &store.chats[self.chat].diffs);
                 return;
             }
             Action::Select(index) => {
@@ -400,10 +417,136 @@ impl ChatView {
         self.last_offset = 0.0;
         self.working_since = None;
         self.panel = None;
+        self.review = Review::default();
     }
 
     pub fn scroll_handle(&self) -> Option<Handle> {
         self.list
+    }
+
+    pub fn review_scroll_handle(&self) -> Option<Handle> {
+        self.review.list
+    }
+
+    pub(crate) fn sync_route(&mut self, store: &Store, index: usize, filters: &SessionQuery) {
+        if self.chat != index {
+            self.apply(Action::Select(index), store);
+        }
+        let chat = &store.chats[index];
+        let sub = filters.sub.as_deref().and_then(|target| {
+            chat.items
+                .iter()
+                .find(|row| {
+                    row.kind.as_ref() == "subagent_update" && row.target.as_deref() == Some(target)
+                })
+                .map(|row| row.seq)
+        });
+        if self.sub != sub {
+            self.apply(sub.map_or(Action::Parent, Action::OpenSubagent), store);
+        }
+        let review = filters.review.then(|| {
+            filters
+                .file
+                .as_deref()
+                .and_then(|path| {
+                    chat.diffs
+                        .iter()
+                        .position(|file| file.path.as_ref() == path)
+                })
+                .unwrap_or(0)
+        });
+        if self.review.selected != review {
+            self.apply(
+                Action::Review(review.map_or(ReviewAction::Close, ReviewAction::Open)),
+                store,
+            );
+        }
+    }
+
+    pub(crate) fn action_route(
+        &self,
+        action: Action,
+        route: &Route,
+        store: &Store,
+    ) -> Option<Route> {
+        let Route::Session {
+            machine,
+            id,
+            filters,
+        } = route
+        else {
+            return None;
+        };
+        let chat = &store.chats[self.chat];
+        let mut next = match action {
+            Action::OpenSubagent(seq) | Action::OpenSession(seq) => {
+                let target = chat
+                    .items
+                    .iter()
+                    .find(|row| row.seq == seq)?
+                    .target
+                    .as_deref()?;
+                if matches!(action, Action::OpenSession(_)) {
+                    let row = store
+                        .sessions
+                        .iter()
+                        .find(|row| row.id.as_ref() == target)?;
+                    return Some(Self::session_route(row, filters));
+                }
+                SessionQuery {
+                    sub: Some(target.into()),
+                    ..filters.clone()
+                }
+            }
+            Action::Parent => SessionQuery {
+                sub: None,
+                ..filters.clone()
+            },
+            Action::Review(ReviewAction::Open(i) | ReviewAction::Select(i)) => {
+                let file = chat.diffs.get(i).map(|file| &file.path);
+                if filters.review && filters.file.as_ref() == file {
+                    return None;
+                }
+                SessionQuery {
+                    review: true,
+                    file: file.cloned(),
+                    ..filters.clone()
+                }
+            }
+            Action::Review(ReviewAction::Close) => SessionQuery {
+                review: false,
+                file: None,
+                ..filters.clone()
+            },
+            _ => return None,
+        };
+        if matches!(action, Action::OpenSubagent(_) | Action::Parent) {
+            next.review = false;
+            next.file = None;
+        }
+        Some(Route::Session {
+            machine: machine.clone(),
+            id: id.clone(),
+            filters: next,
+        })
+    }
+
+    pub(crate) fn session_route(row: &SessionRow, filters: &SessionQuery) -> Route {
+        Route::Session {
+            machine: row.node_id.clone(),
+            id: row.id.clone(),
+            filters: SessionQuery {
+                new: false,
+                sub: None,
+                review: false,
+                file: None,
+                ..filters.clone()
+            },
+        }
+    }
+
+    pub(crate) fn send_failed(&self) -> bool {
+        self.composers[self.chat].send_failed()
     }
 
     pub fn stop_following(&mut self) {

@@ -1,20 +1,20 @@
 use pxui::{ui::Node, Label, Spinner, Ui};
 
 #[derive(Clone, Copy, Debug, Default)]
-pub(super) enum State {
+pub(super) enum State<'a> {
     #[default]
     Idle,
     Pending,
     Working {
         since: f64,
-        step: &'static str,
+        step: &'a str,
     },
     ReadOnly,
     NeedsUpdate,
     Exited,
 }
 
-impl State {
+impl State<'_> {
     pub(super) fn unavailable(self) -> bool {
         matches!(self, Self::ReadOnly | Self::NeedsUpdate | Self::Exited)
     }

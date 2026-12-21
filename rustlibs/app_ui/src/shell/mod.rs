@@ -9,10 +9,11 @@ pub mod visibility;
 pub use alerts::Alerts;
 
 use app_core::store::Store;
-use pxui::ui::Segment;
+use pxui::ui::{Node, Segment, Size};
 use pxui::{KeyCode, Mods, Ui};
 
 use crate::crew::Crew;
+use crate::chat::{Action, ChatView};
 use crate::route::{Route, SessionQuery};
 use crate::terminal::TerminalPane;
 use crate::system::System;
@@ -39,6 +40,9 @@ pub struct Shell {
     pub terminal: TerminalPane,
     pub system: System,
     pub crew: Crew,
+    pub chat: Option<ChatView>,
+    chat_drawn: bool,
+    chat_action: Option<Action>,
 }
 
 impl Shell {
@@ -63,6 +67,9 @@ impl Shell {
             terminal: TerminalPane::default(),
             system: System::default(),
             crew: Crew::default(),
+            chat: None,
+            chat_drawn: false,
+            chat_action: None,
         };
         shell.sync_route_bits();
         shell
@@ -74,6 +81,8 @@ impl Shell {
                 if machine == next_machine && id == next_id => {},
             _ => self.terminal = TerminalPane::default(),
         }
+        self.chat_drawn = false;
+        self.chat_action = None;
         self.route = route;
         self.sync_route_bits();
     }
@@ -118,25 +127,29 @@ impl Shell {
         store: &Store,
         mut session: Option<&mut dyn FnMut(&mut Ui)>,
     ) -> bool {
+        self.chat_drawn = false;
+        self.chat_action = None;
         self.build.changing_visibility = self.visibility.pending();
         let mut dirty = self.shortcuts(ui);
         if self.crew.denied() && matches!(self.route, Route::Agents | Route::Crew | Route::CrewEdit { .. } | Route::NewThread { .. } | Route::Thread { .. }) {
             self.navigate(Route::Sessions { filters: SessionQuery::default() });
             dirty = true;
         }
-        use pxui::ui::{Node, Size};
-        ui.row(Node::row().w(Size::Grow).h(Size::Grow), |ui| {
-            ui.column(Node::column().w(Size::Px(288.0)).h(Size::Grow), |ui| {
-                dirty |= self.list_column(ui, store);
-                if matches!(self.route, Route::Session { .. }) {
-                    dirty |= self.build.draw(ui, store);
-                }
-            });
-            ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
-                dirty |= self.alerts.draw(ui);
-                dirty |= self.visibility.draw(ui);
-                dirty |= self.new_sheet.draw_progress(ui, &self.route);
-                dirty |= self.main_view(ui, store, &mut session);
+        let height = ui.view_size().height;
+        ui.column(Node::column().h_px(height), |ui| {
+            ui.row(Node::row().w(Size::Grow).h(Size::Grow), |ui| {
+                ui.column(Node::column().w_px(288.0).h(Size::Grow), |ui| {
+                    dirty |= self.list_column(ui, store);
+                    if matches!(self.route, Route::Session { .. }) {
+                        dirty |= self.build.draw(ui, store);
+                    }
+                });
+                ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
+                    dirty |= self.alerts.draw(ui);
+                    dirty |= self.visibility.draw(ui);
+                    dirty |= self.new_sheet.draw_progress(ui, &self.route);
+                    dirty |= self.main_view(ui, store, &mut session);
+                });
             });
         });
         if let Some(session) = self.build.pending_open.take().and_then(|index| store.session_at(index)) {
@@ -187,6 +200,42 @@ impl Shell {
         dirty
     }
 
+    pub fn finish_frame(&mut self, ui: &mut Ui, store: &Store) -> bool {
+        const SEND_FAILURE: i64 = 20;
+        let Some(chat) = self.chat.as_mut().filter(|_| self.chat_drawn) else {
+            return false;
+        };
+        let mut dirty = chat.finish_frame(ui, store);
+        let action = self.chat_action.take();
+        let next = action.and_then(|action| chat.action_route(action, &self.route, store));
+        if let Some(action) = action.filter(|action| !matches!(action,
+            Action::OpenSubagent(_) | Action::OpenSession(_) | Action::Parent | Action::Review(_)
+        )) {
+            chat.apply(action, store);
+            dirty = true;
+        }
+        if chat.send_failed() && self.alerts.hud.is_none() {
+            self.alerts.hud_error("Couldn't send a message", "", SEND_FAILURE);
+            dirty = true;
+        } else if !chat.send_failed() && self.alerts.hud.as_ref().is_some_and(|hud| hud.id == SEND_FAILURE) {
+            self.alerts.hud = None;
+            dirty = true;
+        }
+        if let Some(route) = next {
+            self.navigate(route);
+            dirty = true;
+        }
+        dirty
+    }
+
+    pub fn attach_files(&mut self, paths: &[String]) -> bool {
+        if let Some(chat) = self.chat.as_mut().filter(|_| self.chat_drawn) {
+            chat.attach_files(paths);
+            return true;
+        }
+        false
+    }
+
     fn list_column(&mut self, ui: &mut Ui, _store: &Store) -> bool {
         let mut dirty = false;
         if self.crew.available() {
@@ -221,7 +270,7 @@ impl Shell {
                     self.build.draw(ui, store)
                 }
             }
-            Route::Session { machine, id, .. } => {
+            Route::Session { machine, id, filters } => {
                 if let Some((thread, origin)) = self.crew.build_origin(id) {
                     if ui.button("source-crew-thread", &origin.label, &pxui::Button::DEFAULT).clicked {
                         self.navigate(Route::Thread { id: thread.id.clone(), context: None });
@@ -236,13 +285,29 @@ impl Shell {
                         return true;
                     }
                 }
-                let mut dirty = false;
-                if !full { dirty |= self.session_tools.draw(ui); }
-                match (full, chat.as_mut()) {
-                    (false, Some(draw)) => draw(ui),
-                    _ => { ui.label(if full { "Terminal" } else { id.as_ref() }, pxui::Label::TITLE); }
+                if full {
+                    ui.label("Terminal", pxui::Label::TITLE);
+                    return self.terminal.draw(ui, true);
                 }
-                self.terminal.draw(ui, full) | dirty
+                let dirty = self.session_tools.draw(ui);
+                if let Some(draw) = chat.as_mut() {
+                    draw(ui);
+                    return self.terminal.draw(ui, false) | dirty;
+                }
+                let index = session.and_then(|_| store.chats.iter().position(|chat| chat.session_id == *id));
+                if let Some(index) = index {
+                    if self.chat.is_none() {
+                        self.chat = ChatView::new(store);
+                    }
+                    if let Some(chat) = &mut self.chat {
+                        chat.sync_route(store, index, filters);
+                        ui.id(index as u64, |ui| self.chat_action = chat.frame(ui, store));
+                        self.chat_drawn = true;
+                    }
+                } else {
+                    ui.label(session.map_or(id.as_ref(), |row| row.name.as_ref()), pxui::Label::TITLE);
+                }
+                self.terminal.draw(ui, false) | dirty
             }
             Route::Project { .. } => self.project.draw(ui),
             Route::System { query, anchor } => {
@@ -294,7 +359,7 @@ mod frame_tests {
     use app_core::fixtures;
     use pxui::testing;
     use pxui::ui::Role;
-    use pxui::{doc, Event};
+    use pxui::{doc, Event, FrameIn};
 
     #[test]
     fn cmd2_shows_build_list() {
@@ -359,5 +424,100 @@ mod frame_tests {
         ui.frame(&pxui::FrameIn::new(1200.0, 800.0), &mut build).unwrap();
         assert!(testing::find(&ui, Role::Label, "t-fail-1").is_some());
         assert!(testing::find(&ui, Role::StatusBar, "Failed. Retry").is_some());
+    }
+
+    #[test]
+    fn build_list_opens_a_chat_and_its_helper_route() {
+        let store = fixtures::store();
+        let mut app = crate::AppUi::new(crate::parse("/sessions").unwrap());
+        let mut ui = doc::frames(0, &mut |_| {});
+        app_frame(&mut app, &mut ui, &store, &[]);
+        app_frame(&mut app, &mut ui, &store, &[]);
+        click(&mut app, &mut ui, &store, "Helper threads");
+        assert!(matches!(&app.shell().route, Route::Session { machine, id, .. }
+            if machine.as_ref() == "fixture-linux" && id.as_ref() == "session-fixture-02"), "route {:?}", app.shell().route);
+        click(&mut app, &mut ui, &store, "Open");
+        assert!(matches!(&app.shell().route, Route::Session { filters, .. }
+            if filters.sub.is_some()));
+        assert!(testing::find(&ui, Role::Button, "Back to chat").is_some());
+        click(&mut app, &mut ui, &store, "Back to chat");
+        assert!(matches!(&app.shell().route, Route::Session { filters, .. } if filters.sub.is_none()));
+        click(&mut app, &mut ui, &store, "Rich messages");
+        click(&mut app, &mut ui, &store, "Related chat");
+        assert!(matches!(&app.shell().route, Route::Session { machine, id, .. }
+            if machine.as_ref() == "fixture-desk" && id.as_ref() == "session-fixture-00"));
+    }
+
+    fn click(app: &mut crate::AppUi, ui: &mut Ui, store: &Store, name: &str) {
+        let button = testing::find(ui, Role::Button, name).unwrap_or_else(|| panic!("missing {name}"));
+        let x = f64::from(button.x + button.w / 2.0);
+        let y = f64::from(button.y + button.h / 2.0);
+        for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
+            app_frame(app, ui, store, &[Event { kind, x, y, ..Default::default() }]);
+        }
+        app_frame(app, ui, store, &[]);
+    }
+
+    #[test]
+    fn review_deep_link_selects_its_file_and_escape_clears_the_route() {
+        use app_core::review::{DiffBlock, files};
+        let mut store = fixtures::store();
+        store.chats[0].diffs = files(&[
+            DiffBlock { path: "alpha.rs", before: "", after: "alpha", turn: 1, row: 1 },
+            DiffBlock { path: "src/other file.rs", before: "", after: "other", turn: 1, row: 2 },
+        ], "");
+        let url = "agentpack://sessions/fixture-desk/session-fixture-00?review=1&file=src%2Fother%20file.rs";
+        let mut app = crate::AppUi::new(crate::parse(url).unwrap());
+        let mut ui = doc::frames(0, &mut |_| {});
+        app_frame(&mut app, &mut ui, &store, &[]);
+        app_frame(&mut app, &mut ui, &store, &[]);
+        assert!(testing::find(&ui, Role::Label, "Review changes").is_some(), "route {:?}, drawn {}, review {:?}",
+            app.shell().route, app.shell().chat_drawn, app.shell().chat.as_ref().and_then(ChatView::review_scroll_handle));
+        assert!(testing::find(&ui, Role::Label, "src/other file.rs").is_some());
+        const ESCAPE: u32 = 0x11_0000 + 6;
+        app_frame(&mut app, &mut ui, &store, &[
+            Event::key(Event::KEY_PRESSED, ESCAPE),
+            Event::key(Event::KEY_RELEASED, ESCAPE),
+        ]);
+        assert!(matches!(&app.shell().route, Route::Session { filters, .. }
+            if !filters.review && filters.file.is_none()));
+        app_frame(&mut app, &mut ui, &store, &[]);
+        assert!(testing::find(&ui, Role::Label, "Review changes").is_none());
+    }
+
+    fn app_frame(app: &mut crate::AppUi, ui: &mut Ui, store: &Store, events: &[Event]) {
+        ui.frame(&FrameIn::new(1200.0, 900.0).events(events), &mut |ui| {
+            app.frame(ui, store);
+        }).unwrap();
+        app.finish_frame(ui, store);
+    }
+
+    #[test]
+    fn terminal_panel_preserves_the_active_chat() {
+        use app_core::terminal::{GridSize, TermDamage, Terminal};
+        use input::Key;
+
+        let store = fixtures::store();
+        let route = crate::parse("/sessions/fixture-desk/session-fixture-00").unwrap();
+        let mut app = crate::AppUi::new(route.clone());
+        let mut ui = doc::frames(0, &mut |_| {});
+        let mut terminal = Terminal::new(GridSize::DEFAULT);
+        let mut damage = TermDamage::default();
+        terminal.ingest(b"Fixture terminal");
+        terminal.snapshot(&mut damage);
+        app.shell_mut().terminal.apply(&mut ui, &damage).unwrap();
+        app_frame(&mut app, &mut ui, &store, &[]);
+        assert!(testing::find(&ui, Role::Label, "Conversation tools").is_some());
+        assert!(testing::find(&ui, Role::Label, "Fixture terminal").is_some());
+
+        let keys = [
+            Event::key(Event::KEY_PRESSED, Key::Ctrl.code()),
+            Event::key(Event::KEY_PRESSED, Key::KeyChar('`').code()),
+        ];
+        app_frame(&mut app, &mut ui, &store, &keys);
+        app_frame(&mut app, &mut ui, &store, &[]);
+        assert_eq!(app.shell().route, route);
+        assert!(testing::find(&ui, Role::Label, "Conversation tools").is_some());
+        assert!(testing::find(&ui, Role::Label, "Fixture terminal").is_none());
     }
 }

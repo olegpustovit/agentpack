@@ -1,6 +1,6 @@
 use super::*;
 use app_core::store::ChatItem;
-use pxui::{testing, FrameIn, Role};
+use pxui::{FrameIn, Role, testing};
 
 fn item(seq: u64, kind: &str, text: &str) -> ChatItem {
     ChatItem {
@@ -236,11 +236,41 @@ fn chat_panels_open_and_close_with_escape() {
     ] {
         view.apply(Action::OpenPanel(panel), &store);
         let mut build = |ui: &mut Ui| {
-            if let Some(action) = view.frame(ui, &store) { view.apply(action, &store); }
+            if let Some(action) = view.frame(ui, &store) {
+                view.apply(action, &store);
+            }
         };
         let mut ui = pxui::doc::frames(2, &mut build);
         assert!(testing::find(&ui, role, label).is_some(), "panel {panel:?}");
         testing::key(&mut ui, pxui::KeyCode::Escape, &mut build);
         assert!(view.panel.is_none(), "panel {panel:?}");
     }
+}
+
+#[test]
+fn review_opens_a_recorded_file_and_escape_returns_to_chat() {
+    let store = app_core::fixtures::store();
+    let file = &store.chats[0].diffs[0];
+    let mut view = ChatView::new(&store).unwrap();
+    view.sync_route(
+        &store,
+        0,
+        &SessionQuery {
+            review: true,
+            file: Some(file.path.clone()),
+            ..Default::default()
+        },
+    );
+    let mut build = |ui: &mut Ui| {
+        if let Some(action) = view.frame(ui, &store) {
+            view.apply(action, &store);
+        }
+    };
+    let mut ui = pxui::doc::frames(2, &mut build);
+    assert!(testing::find(&ui, Role::Label, "Review changes").is_some());
+    assert!(testing::find(&ui, Role::Label, &file.path).is_some());
+    testing::key(&mut ui, pxui::KeyCode::Escape, &mut build);
+    testing::frame(&mut ui, &[], &mut build);
+    assert!(testing::find(&ui, Role::Label, "Review changes").is_none());
+    assert!(view.review_scroll_handle().is_none());
 }

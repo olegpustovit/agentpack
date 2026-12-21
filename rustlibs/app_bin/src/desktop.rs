@@ -8,7 +8,7 @@ use app_core::auth::Auth;
 use app_core::store::Store;
 use app_core::terminal::{GridSize, TermDamage, Terminal};
 use app_ui::terminal::PanelIntent;
-use app_ui::{AppUi, Route, Theme};
+use app_ui::{chat::ChatView, AppUi, Route, Theme};
 use pxui::{FrameIn, Ui};
 use pxui_host::{Accessibility, Events, Graphics, MetalWarmup, Platform, Window};
 
@@ -20,8 +20,8 @@ pub(super) struct App {
     menu: Option<MenuBar>,
     pub(super) events: Vec<input::Event>,
     wire: Events,
-    store: Store,
-    app: AppUi,
+    pub(super) store: Store,
+    pub(super) app: AppUi,
     _theme: Theme,
     runtime: Option<Runtime>,
     startup_focus: bool,
@@ -32,15 +32,16 @@ pub(super) struct App {
     crew_fixture_rows: Vec<app_core::conversation::Row>,
     #[cfg(feature = "counting")]
     pub(super) stream: Option<crate::perf::chat_stream::Stream>,
+    text_worker: Option<pxui::TextWorker>,
     redraw: bool,
 }
 
 pub(super) struct Frame {
     pub(super) presented: bool,
     #[cfg(feature = "counting")]
-    pub(super) build_ns: u64,
+    pub(super) acquire_ns: u64,
     #[cfg(feature = "counting")]
-    pub(super) acquire_ns: u128,
+    pub(super) build_ns: u64,
 }
 
 impl App {
@@ -73,8 +74,67 @@ impl App {
             crew_fixture_rows: Vec::new(),
             #[cfg(feature = "counting")]
             stream: None,
+            text_worker: None,
             redraw: true,
         })
+    }
+
+    #[cfg(feature = "counting")]
+    pub(super) fn open_first_chat(&mut self) -> Result<(), String> {
+        let first = self.store.chats.first();
+        if let Some(row) = first.and_then(|chat| {
+            self.store
+                .sessions
+                .iter()
+                .find(|row| row.id == chat.session_id)
+        }) {
+            self.app.shell_mut().navigate(Route::Session {
+                machine: row.node_id.clone(),
+                id: row.id.clone(),
+                filters: Default::default(),
+            });
+        }
+        self.prepare_chat()
+    }
+
+    fn prepare_chat(&mut self) -> Result<(), String> {
+        let Route::Session { machine, id, .. } = &self.app.shell().route else {
+            return Ok(());
+        };
+        if self.text_worker.is_some()
+            || !self.store.chats.iter().any(|chat| chat.session_id == *id)
+            || !self.store.sessions.iter().any(|row| {
+                row.node_id == *machine && row.id == *id && row.transport.as_ref() == "acp"
+            })
+        {
+            return Ok(());
+        }
+        let Some(mut chat) = ChatView::new(&self.store) else {
+            return Ok(());
+        };
+        // Fixture images have no blob files. Feed a small RGBA sample through the host's normal upload path.
+        let mut pixels = [0; 48 * 32 * 4];
+        for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+            let gray = if (i / 48 / 8 + i % 48 / 8) % 2 == 0 {
+                180
+            } else {
+                80
+            };
+            pixel.copy_from_slice(&[gray, gray, gray, 255]);
+        }
+        let key = pxui::images::Want::new(1, 64).expect("valid fixture image key");
+        let epoch = self.graphics.images().epoch();
+        self.graphics
+            .upload_image(key, epoch, 1, Some((48, 32, &pixels)))
+            .map_err(|error| error.to_string())?;
+        chat.set_preview_image(self.graphics.images().get(1, "", 48.0, None));
+        let worker = pxui::TextWorker::new().map_err(|error| error.to_string())?;
+        self.ui
+            .set_text_worker(Some(&worker))
+            .map_err(|error| error.to_string())?;
+        self.text_worker = Some(worker);
+        self.app.shell_mut().chat = Some(chat);
+        Ok(())
     }
 
     #[cfg(feature = "counting")]
@@ -245,9 +305,9 @@ impl App {
         Ok(Some(Frame {
             presented,
             #[cfg(feature = "counting")]
-            build_ns,
+            acquire_ns: self.graphics.acquire_wall().as_nanos() as u64,
             #[cfg(feature = "counting")]
-            acquire_ns: self.graphics.acquire_wall().as_nanos(),
+            build_ns,
         }))
     }
 
@@ -359,6 +419,7 @@ impl App {
                 }
                 input::Event::FocusLost => self.startup_focus = false,
                 input::Event::VisibilityChanged(visible) => self.startup_visible = *visible,
+                input::Event::FilesDropped { paths: Ok(_), .. } => self.redraw = true,
                 input::Event::OpenUrl(url) => {
                     open_route = deep_link(url).or(open_route);
                 }
@@ -514,6 +575,7 @@ impl App {
         if let Some(stream) = &mut self.stream {
             self.redraw |= stream.drain(&mut self.ui)?;
         }
+        self.prepare_chat()?;
         let (width, height) = window.size();
         let events = self.wire.encode(&self.events);
         let input = FrameIn::new(width as f32, height as f32)
@@ -536,6 +598,9 @@ impl App {
         let build_started = thread_cpu_time_ns()?;
         let mut redraw = false;
         let mut action = None;
+        if let Some(chat) = &mut self.app.shell_mut().chat {
+            chat.set_time(now);
+        }
         let mut crew_action = None;
         let shell = self.app.shell_mut();
         let (crew_route, thread, crew_send) = match &shell.route {
@@ -632,7 +697,15 @@ impl App {
         self.platform
             .apply(window, &self.ui)
             .map_err(|error| error.to_string())?;
-        self.redraw = redraw;
+        for event in &self.events {
+            if let input::Event::FilesDropped {
+                paths: Ok(paths), ..
+            } = event
+            {
+                redraw |= self.app.shell_mut().attach_files(paths);
+            }
+        }
+        self.redraw = redraw | self.app.finish_frame(&mut self.ui, &self.store);
         if let Some(runtime) = &mut self.runtime {
             if let Some(action) = action {
                 self.live_view.apply(action, runtime, &self.store, &self.app.shell_mut().crew);
@@ -666,9 +739,9 @@ impl App {
         Ok(Some(Frame {
             presented,
             #[cfg(feature = "counting")]
-            build_ns,
+            acquire_ns: self.graphics.acquire_wall().as_nanos() as u64,
             #[cfg(feature = "counting")]
-            acquire_ns: self.graphics.acquire_wall().as_nanos(),
+            build_ns,
         }))
     }
 

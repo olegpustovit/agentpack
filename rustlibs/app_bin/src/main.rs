@@ -77,6 +77,16 @@ fn run() -> Result<(), String> {
                         "--performance-crew-thread" => perf::Scenario::Crew("crew-thread", "/agents/t/fixture-thread?context=fixture-agent"),
                         "--performance-crew-new-thread" => perf::Scenario::Crew("crew-new-thread", "/agents/new-thread?with=fixture-agent"),
                         "--performance-crew-editor" => perf::Scenario::Crew("crew-editor", "/agents/crew/fixture-agent"),
+                        "--performance-fixture-chat-stream" => perf::Scenario::FixtureChatStream,
+                        "--performance-long-chat" => perf::Scenario::LongChat,
+                        "--performance-fling" => perf::Scenario::Fling,
+                        "--performance-text-typing" => perf::Scenario::TextTyping,
+                        "--performance-requests" => perf::Scenario::Requests,
+                        "--performance-working" => perf::Scenario::Working,
+                        "--performance-inspector" => perf::Scenario::Inspector,
+                        "--performance-quick-look" => perf::Scenario::QuickLook,
+                        "--performance-goal" => perf::Scenario::Goal,
+                        "--performance-review" => perf::Scenario::Review,
                         _ => return Err(format!("Unknown performance option: {flag}")),
                     });
                 }

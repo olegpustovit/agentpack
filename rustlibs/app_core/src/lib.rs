@@ -12,6 +12,7 @@ pub mod readers;
 pub mod snapshot;
 #[cfg(any(feature = "fixtures", test))]
 mod context;
+pub mod review;
 pub mod store;
 pub mod terminal;
 
