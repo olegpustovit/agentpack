@@ -14,6 +14,12 @@ APP_CARGO_PROFILE = $(if $(filter debug,$(APP_PROFILE)),,$(if $(filter release,$
 APP_COUNTING = $(if $(filter 1,$(COUNTING)),--features counting)
 APP_BIN_FEATURES = $(strip $(if $(filter 1,$(COUNTING)),counting) $(APP_FEATURES))
 APP_BIN_FEATURES_FLAG = $(if $(APP_BIN_FEATURES),--features "$(APP_BIN_FEATURES)")
+APP_BUNDLE_DIR = $(abspath $(CARGO_TARGET_DIR))/bundle
+MACOS_APP_INSTALL_DIR ?= /Applications
+MACOS_ARCHIVES ?= dist
+MACOS_DMG_DIR ?= .release-assets/macos
+MACOS_DMG_MODE ?= --release
+MACOS_NOTARY_PROFILE ?= agentpack
 
 ifeq ($(shell uname -s),Darwin)
 APP_PXUI_LIB = libpxui.dylib
@@ -31,7 +37,7 @@ EXE := .exe
 endif
 
 .PHONY: help all build release install uninstall check-clean fmt fmt-check lint test ci ci-full ci-full-run gate hotfix hotfix-rollout check-release-targets hooks release-check ui-install ui-lint ui-typecheck ui-test ui-build ui-bundle ui-stage ui-e2e ui-smoke artifact dev-deploy local-release public-smoke host-smoke rust-release ship-minor ship-patch ship-dev
-.PHONY: app-lib app-build app-run app-perf check-app-counting
+.PHONY: app-lib app-build app-run app-perf check-app-counting app-bundle app-install dmg
 .DEFAULT_GOAL := help
 
 help:
@@ -47,6 +53,9 @@ help:
 	@echo "hotfix           TEST=\"name ...\": test, build and swap this machine's ap"
 	@echo "hotfix-rollout   gate, tag, push and swap every machine (HOTFIX_HOSTS)"
 	@echo "ui-bundle        build the standalone UI in UI_BUNDLE_DIR"
+	@echo "app-bundle       assemble the local macOS app with a qualified host archive"
+	@echo "app-install      install the local macOS app (FORCE=1 to replace it)"
+	@echo "dmg              sign and notarize the macOS disk image"
 
 all: release
 
@@ -75,6 +84,22 @@ app-build: app-lib $(APP_SDL)
 
 app-run: app-build
 	"$(APP_PRODUCTS)/agentpack-app"
+
+app-bundle:
+	CARGO_TARGET_DIR="$(abspath $(CARGO_TARGET_DIR))" PYTHON="$(PYTHON)" \
+	    ./scripts/build-macos-dmg.sh --bundle "$(VERSION)" "$(MACOS_ARCHIVES)" "$(APP_BUNDLE_DIR)"
+
+app-install:
+	@if [ "$(FORCE)" != 1 ] && { [ -e "$(MACOS_APP_INSTALL_DIR)/Agentpack.app" ] || [ -L "$(MACOS_APP_INSTALL_DIR)/Agentpack.app" ]; }; then \
+	    echo "$(MACOS_APP_INSTALL_DIR)/Agentpack.app already exists. Set FORCE=1 to replace it." >&2; exit 1; \
+	fi
+	$(MAKE) app-bundle
+	$(PYTHON) -B scripts/rust-release.py install-macos-app "$(APP_BUNDLE_DIR)/Agentpack.app" \
+	    "$(MACOS_APP_INSTALL_DIR)/Agentpack.app" $(if $(filter 1,$(FORCE)),--force)
+
+dmg:
+	CARGO_TARGET_DIR="$(abspath $(CARGO_TARGET_DIR))" PYTHON="$(PYTHON)" MACOS_NOTARY_PROFILE="$(MACOS_NOTARY_PROFILE)" \
+	    ./scripts/build-macos-dmg.sh "$(MACOS_DMG_MODE)" "$(VERSION)" "$(MACOS_ARCHIVES)" "$(MACOS_DMG_DIR)"
 
 app-perf: override APP_PROFILE = release
 app-perf: override COUNTING = 1

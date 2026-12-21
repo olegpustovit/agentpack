@@ -29,13 +29,24 @@ version=VERSION
 
 The script mounts the DMG, verifies ARM64 binaries, shared-library dependencies and signatures, and runs the bundled CLI's state and loopback gateway checks in an isolated home. For a window and first-install test, use a fresh macOS account and follow the [desktop smoke test](README.md).
 
+Use the same archive for a local development bundle or install:
+
+```sh
+make app-bundle VERSION="$version"
+make app-install VERSION="$version"
+```
+
+The bundle goes to `rustlibs/target/bundle/Agentpack.app`, or under the supplied `CARGO_TARGET_DIR`. The install defaults to `/Applications/Agentpack.app` and requires `FORCE=1` to replace an existing bundle. Set `MACOS_APP_INSTALL_DIR` to use a separate applications folder. Set `MACOS_ARCHIVES` if the archives are outside `dist/`.
+
 For a local signed build, import the Developer ID Application identity and store Apple notarization credentials with `xcrun notarytool store-credentials agentpack`.
 
 ```sh
 MACOS_SIGNING_IDENTITY='Developer ID Application: NAME (TEAMID)' \
 MACOS_NOTARY_TEAM_ID=TEAMID \
 MACOS_NOTARY_PROFILE=agentpack \
-  ./scripts/build-macos-dmg.sh --release "$version" dist .release-assets/macos
+  make dmg VERSION="$version"
 ```
+
+Use `make dmg VERSION="$version" MACOS_DMG_MODE=--unsigned` to run the disk image checks without signing credentials.
 
 Apple documents the [bundled LaunchAgent layout](https://developer.apple.com/documentation/servicemanagement/updating-helper-executables-from-earlier-versions-of-macos) and [disk image signing and notarization](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution).

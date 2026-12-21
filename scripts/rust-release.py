@@ -7,6 +7,7 @@ from pathlib import Path
 import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 
 
@@ -108,6 +109,37 @@ def smoke_macos_bundle(contents, version):
         print(f'{target} bundled host version, state, libraries, and loopback gateway verified')
 
 
+def install_macos_app(source, destination, force):
+    def check_destination():
+        if os.path.lexists(destination) and not force:
+            raise SystemExit(f'{destination} already exists. Set FORCE=1 to replace it.')
+
+    check_destination()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix='.agentpack-install-', dir=destination.parent))
+    candidate = stage / 'Agentpack.app'
+    previous = stage / 'previous.app'
+    installed = False
+    try:
+        subprocess.run(['ditto', source, candidate], check=True)
+        check_destination()
+        if os.path.lexists(destination):
+            destination.rename(previous)
+        try:
+            candidate.rename(destination)
+        except OSError:
+            if os.path.lexists(previous) and not os.path.lexists(destination):
+                previous.rename(destination)
+            raise
+        installed = True
+    finally:
+        if installed or not os.path.lexists(previous):
+            shutil.rmtree(stage)
+        else:
+            print(f'The previous bundle is saved at {previous}', file=sys.stderr)
+    print(destination)
+
+
 def release_notes(version, repository):
     base = f'https://github.com/{repository}/releases/download/v{version}'
     return f'''## Install agentpack {version}
@@ -176,9 +208,16 @@ def main():
     smoke = commands.add_parser('smoke-macos-bundle')
     smoke.add_argument('--version', required=True)
     smoke.add_argument('contents', type=Path)
+    install = commands.add_parser('install-macos-app')
+    install.add_argument('source', type=Path)
+    install.add_argument('destination', type=Path)
+    install.add_argument('--force', action='store_true')
     args = parser.parse_args()
     if args.command == 'fetch-libraries':
         fetch_libraries(os.environ['RUST_LIBRARY_TAGS'], args.output)
+        return
+    if args.command == 'install-macos-app':
+        install_macos_app(args.source, args.destination, args.force)
         return
     if not qualifier['valid_release_version'](args.version):
         parser.error('version must be a release version without the v prefix')
