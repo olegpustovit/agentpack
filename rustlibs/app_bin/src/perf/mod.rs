@@ -83,7 +83,8 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         return chat_stream::run();
     }
     mem_sys::set_peer(pxui::library_counter);
-    let mut window = Window::open("Agentpack", 1200, 800)?;
+    // Synthetic frames should reach Metal even if another window takes the desktop.
+    let mut window = Window::open_with("Agentpack", 1200, 800, true, true, true)?;
     let store = scenario.store(store);
     let sessions = store.sessions.len();
     let mut app = App::open(&mut window, store)?;
@@ -218,7 +219,6 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     if let Scenario::Crew(_, path) = scenario {
         app.perf_show_crew(path);
     }
-    // AppKit can expose a window after a tight loop has already spent its warmup iterations.
     present_fixture(&mut app, &mut window)?;
     let now = window.time();
     let mut terminal = (scenario == Scenario::Terminal)
