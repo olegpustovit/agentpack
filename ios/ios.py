@@ -25,6 +25,15 @@ ROOT = Path(__file__).resolve().parents[1]
 PROJECT = ROOT / "ios/Agentpack.xcodeproj"
 BUNDLE_ID = "space.microapps.agentpack"
 
+SIMCTL_BIN = Path("/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/Resources/bin/simctl")
+
+
+def simctl_argv():
+    if SIMCTL_BIN.is_file():
+        return [str(SIMCTL_BIN)]
+    return ["xcrun", "simctl"]
+
+
 TARGETS = {"iphoneos": "aarch64-apple-ios", "iphonesimulator": "aarch64-apple-ios-sim"}
 
 
@@ -118,12 +127,12 @@ def choose_team(teams, requested, configured):
 
 def resolve_device(requested):
     if requested:
-        simulators = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "--json"], text=True))
+        simulators = json.loads(subprocess.check_output(simctl_argv() + [ "list", "devices", "--json"], text=True))
         simulator = choose_simulator(simulators, requested)
         if simulator:
             if simulator["state"] != "Booted":
-                subprocess.check_call(["xcrun", "simctl", "boot", simulator["udid"]])
-            subprocess.check_call(["xcrun", "simctl", "bootstatus", simulator["udid"], "-b"])
+                subprocess.check_call(simctl_argv() + [ "boot", simulator["udid"]])
+            subprocess.check_call(simctl_argv() + [ "bootstatus", simulator["udid"], "-b"])
             return "iphonesimulator", simulator["udid"]
     with tempfile.TemporaryDirectory(prefix="agentpack-app-ios-device-") as directory:
         output = Path(directory) / "devices.json"
@@ -295,8 +304,8 @@ def main():
     bundle = build(sdk, args.profile, args.bundle_id, device, team)
     if args.action == "run":
         if sdk == "iphonesimulator":
-            subprocess.check_call(["xcrun", "simctl", "install", device, str(bundle)])
-            subprocess.check_call(["xcrun", "simctl", "launch", "--terminate-running-process", device, args.bundle_id] + application_args)
+            subprocess.check_call(simctl_argv() + [ "install", device, str(bundle)])
+            subprocess.check_call(simctl_argv() + [ "launch", "--terminate-running-process", device, args.bundle_id] + application_args)
         else:
             subprocess.check_call(["xcrun", "devicectl", "device", "install", "app", "--device", device, "--timeout", "60", str(bundle)])
             subprocess.check_call(["xcrun", "devicectl", "device", "process", "launch", "--device", device, "--timeout", "30", "--terminate-existing", args.bundle_id, "--"] + application_args)

@@ -56,6 +56,6 @@ impl AppUi {
     }
 
     pub fn warm_build_list(&mut self, ui: &mut Ui, store: &Store) {
-        self.shell.warm_build_list(ui, store);
+        self.shell.warm_build_list(ui, store); // width-agnostic
     }
 }
