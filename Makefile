@@ -5,12 +5,28 @@ RUST_RELEASE_OUTPUT ?= dist/local
 PYTHON ?= $(firstword $(foreach v,3.14 3.13 3.12 3.11 3.10,$(shell command -v python$(v) 2>/dev/null)) python3)
 # Heavy targets take one of AP_BUILD_SLOTS machine-wide build slots (scripts/build-slot.py).
 SLOT := $(PYTHON) -B scripts/build-slot.py
+CARGO_TARGET_DIR ?= rustlibs/target
+APP_PROFILE ?= debug
+APP_PRODUCTS = $(abspath $(CARGO_TARGET_DIR))/$(APP_PROFILE)
+APP_CARGO_PROFILE = $(if $(filter debug,$(APP_PROFILE)),,$(if $(filter release,$(APP_PROFILE)),--release,--profile $(APP_PROFILE)))
+
+ifeq ($(shell uname -s),Darwin)
+APP_PXUI_LIB = libpxui.dylib
+APP_PXUI_ABI = libpxui.2.dylib
+APP_SDL = $(abspath $(CARGO_TARGET_DIR))/sdl/lib/libSDL3.a
+APP_SDL_ENV = PKG_CONFIG="$(CURDIR)/scripts/pkg-config-static.sh" PKG_CONFIG_PATH="$(dir $(APP_SDL))pkgconfig"
+else
+APP_PXUI_LIB = libpxui.so
+APP_PXUI_ABI = libpxui.so.2
+endif
+
 VERSION := $(shell sh scripts/build-version.sh)
 ifeq ($(OS),Windows_NT)
 EXE := .exe
 endif
 
 .PHONY: help all build release install uninstall check-clean fmt fmt-check lint test ci ci-full ci-full-run gate hotfix hotfix-rollout check-release-targets hooks release-check ui-install ui-lint ui-typecheck ui-test ui-build ui-bundle ui-stage ui-e2e ui-smoke artifact dev-deploy local-release public-smoke host-smoke rust-release ship-minor ship-patch ship-dev
+.PHONY: app-lib app-build app-run
 .DEFAULT_GOAL := help
 
 help:
@@ -30,9 +46,30 @@ help:
 all: release
 
 build:
-	cd rustlibs && AGENTPACK_VERSION="$(VERSION)" $(CARGO) build --locked -p ap-host
+	cd rustlibs && AGENTPACK_VERSION="$(VERSION)" $(CARGO) build --locked -p ap-host --target-dir "$(abspath $(CARGO_TARGET_DIR))"
 	mkdir -p bin
-	cp rustlibs/target/debug/ap-host$(EXE) bin/ap$(EXE)
+	cp "$(abspath $(CARGO_TARGET_DIR))/debug/ap-host$(EXE)" bin/ap$(EXE)
+
+pxui/Cargo.toml:
+	git submodule update --init pxui
+
+app-lib: pxui/Cargo.toml
+	cd pxui && PXUI_CONSUMER_DEFAULT_STACK=1 $(PYTHON) -B ../scripts/build-slot.py $(CARGO) build --locked -p pxui_dylib $(APP_CARGO_PROFILE) --config 'profile.app.inherits="release"' --target-dir "$(abspath $(CARGO_TARGET_DIR))"
+	@test "$$(readlink "$(APP_PRODUCTS)/$(APP_PXUI_ABI)")" = "$(APP_PXUI_LIB)" || ln -sfn "$(APP_PXUI_LIB)" "$(APP_PRODUCTS)/$(APP_PXUI_ABI)"
+
+ifneq ($(APP_SDL),)
+pxui/packaging/sdl3.lock: | pxui/Cargo.toml
+	@test -f "$@"
+
+$(APP_SDL): scripts/build-sdl-macos.sh pxui/packaging/sdl3.lock
+	$(SLOT) sh scripts/build-sdl-macos.sh "$(abspath $(CARGO_TARGET_DIR))"
+endif
+
+app-build: app-lib $(APP_SDL)
+	$(SLOT) env PXUI_CONSUMER_DEFAULT_STACK=1 $(APP_SDL_ENV) $(CARGO) build --locked --manifest-path rustlibs/Cargo.toml -p app_bin --bin agentpack-app $(APP_CARGO_PROFILE) --target-dir "$(abspath $(CARGO_TARGET_DIR))"
+
+app-run: app-build
+	"$(APP_PRODUCTS)/agentpack-app"
 
 release:
 	target=$$($(PYTHON) -B -c 'import runpy; print(runpy.run_path("scripts/qualify-rust-host.py")["native_target"]())') && \
