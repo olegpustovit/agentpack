@@ -252,15 +252,17 @@ impl ProjectPage {
         self.connect();
         self.section = section;
         if section == Section::LocalItems {
-            use app_core::readers::project::artifacts::{Artifacts, Item, Receipt};
+            use app_core::readers::project::artifacts::{Artifacts, Extraction, Item, Receipt, Saved};
             self.artifacts.replace(ArtifactReply::List(Artifacts {
                 items: vec![Item {
                     id: "skill:fixture".into(),
                     name: "Fixture skill".into(),
                     kind: "skill".into(),
                     content_hash: Some("fixture-hash".into()),
+                    saved: vec![Saved { id: "saved".into(), name: "toolkit".into(), revision: "old".into(), state: "changed".into() }],
                     ..Default::default()
                 }],
+                extraction: Extraction { allowed: true, reason: None },
                 extracted: vec![Receipt {
                     name: "Moved fixture".into(),
                     id: "receipt".into(),

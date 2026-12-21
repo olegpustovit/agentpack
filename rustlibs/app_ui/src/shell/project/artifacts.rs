@@ -1,5 +1,5 @@
 use app_core::readers::project::artifacts::{
-    ArtifactAction, ArtifactReply, Artifacts, Item, Selection,
+    ArtifactAction, ArtifactReply, Artifacts, Item, Saved, Selection,
 };
 use pxui::{Button, Dialog, DialogButton, Label, TextField, Toggle, Ui, ui::Node};
 use std::collections::BTreeSet;
@@ -10,6 +10,7 @@ pub(super) struct LocalItems {
     selected: BTreeSet<usize>,
     name: String,
     preview: Option<(Selection, Box<str>, Vec<Box<str>>)>,
+    problem: Option<&'static str>,
     intent: Option<Intent>,
 }
 
@@ -122,6 +123,14 @@ impl LocalItems {
             {
                 self.name.clear();
                 self.name.push_str(value);
+                self.problem = None;
+            }
+            if let Some(saved) = named_package(rows, self.name.trim()) {
+                ui.label("Revise the saved package", Label::CAPTION);
+                ui.label(&saved.name, Label::CAPTION);
+            }
+            if let Some(problem) = self.problem {
+                ui.label(problem, Label::BODY);
             }
             let can_save = write && !self.selected.is_empty() && !self.name.trim().is_empty();
             if ui
@@ -191,47 +200,49 @@ impl LocalItems {
             return Some(ArtifactAction::List);
         }
         let rows = self.rows.as_ref()?;
-        let item = |i| -> Option<_> {
-            let row: &Item = rows.items.get(i)?;
-            if !row.blockers.is_empty() {
-                return None;
-            }
-            Some((
-                row.id.clone(),
-                row.content_hash.clone().filter(|hash| !hash.is_empty())?,
-            ))
-        };
         Some(match intent {
             Intent::Select(i) => {
                 if !self.selected.remove(&i) {
                     self.selected.insert(i);
                 }
+                self.problem = None;
                 return None;
             }
             Intent::List => unreachable!(),
             Intent::Save(moving) => {
-                let selection = Selection {
-                    items: self
-                        .selected
-                        .iter()
-                        .map(|&i| item(i))
-                        .collect::<Option<_>>()?,
-                    name: self.name.trim().into(),
-                    saved: None,
-                    operation: None,
-                };
-                if moving {
-                    ArtifactAction::ReviewMove(selection)
-                } else {
-                    ArtifactAction::Save(selection)
+                let name = self.name.trim();
+                let target = named_package(rows, name);
+                let selected = rows
+                    .items
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, item)| {
+                        self.selected.contains(index) || belongs_to(item, target)
+                    })
+                    .map(|(_, item)| item);
+                match selection(selected, name, target, moving) {
+                    Ok(selection) if moving => ArtifactAction::ReviewMove(selection),
+                    Ok(selection) => ArtifactAction::Save(selection),
+                    Err(problem) => {
+                        self.problem = Some(problem);
+                        return None;
+                    }
                 }
             }
-            Intent::Revise(i, saved) => ArtifactAction::Save(Selection {
-                items: vec![item(i)?],
-                name: "".into(),
-                saved: Some(rows.items.get(i)?.saved.get(saved)?.clone()),
-                operation: None,
-            }),
+            Intent::Revise(i, saved) => {
+                let target = rows.items.get(i)?.saved.get(saved)?;
+                let members = rows
+                    .items
+                    .iter()
+                    .filter(|item| belongs_to(item, Some(target)));
+                match selection(members, "", Some(target), false) {
+                    Ok(selection) => ArtifactAction::Save(selection),
+                    Err(problem) => {
+                        self.problem = Some(problem);
+                        return None;
+                    }
+                }
+            }
             Intent::Apply => {
                 let (selection, digest, _) = self.preview.take()?;
                 ArtifactAction::Move { selection, digest }
@@ -246,6 +257,7 @@ impl LocalItems {
                 self.rows = Some(rows);
                 self.selected.clear();
                 self.preview = None;
+                self.problem = None;
             }
             ArtifactReply::Review {
                 selection,
@@ -256,33 +268,138 @@ impl LocalItems {
     }
 }
 
+fn named_package<'a>(rows: &'a Artifacts, name: &str) -> Option<&'a Saved> {
+    rows.items
+        .iter()
+        .flat_map(|item| &item.saved)
+        .find(|saved| saved.name.as_ref() == name)
+}
+
+fn belongs_to(item: &Item, package: Option<&Saved>) -> bool {
+    package.is_some_and(|package| item.saved.iter().any(|saved| saved.id == package.id))
+}
+
+fn selection<'a>(
+    items: impl Iterator<Item = &'a Item>,
+    name: &str,
+    target: Option<&Saved>,
+    moving: bool,
+) -> Result<Selection, &'static str> {
+    let mut selected = Vec::new();
+    for item in items {
+        let Some(hash) = item
+            .content_hash
+            .as_ref()
+            .filter(|hash| !hash.is_empty() && item.blockers.is_empty())
+        else {
+            return Err("The package contains a blocked item.");
+        };
+        if moving && !item.duplicates.is_empty() {
+            return Err("An item already comes with an installed package.");
+        }
+        selected.push((item.id.clone(), hash.clone()));
+    }
+    Ok(Selection {
+        items: selected,
+        name: name.into(),
+        saved: target.cloned(),
+        operation: None,
+    })
+}
+
 #[test]
 fn project_local_items_frame_shows_blockers_and_moved_receipts() {
-    use app_core::readers::project::artifacts::{Blocker, Receipt};
-    use pxui::{Role, doc, testing};
+    use app_core::readers::project::artifacts::{Blocker, Extraction, Receipt};
+    use pxui::{Event, FrameIn, Role, doc, testing};
     let mut pane = LocalItems::default();
     pane.replace(ArtifactReply::List(Artifacts {
-        items: vec![Item {
-            id: "skill:blocked".into(),
-            kind: "skill".into(),
-            name: "Blocked example".into(),
-            blockers: vec![Blocker {
-                path: "skill/link".into(),
-                target: Some("outside".into()),
-            }],
-            ..Default::default()
-        }],
+        items: vec![
+            Item {
+                id: "skill:blocked".into(),
+                kind: "skill".into(),
+                name: "Blocked example".into(),
+                blockers: vec![Blocker {
+                    path: "skill/link".into(),
+                    target: Some("outside".into()),
+                }],
+                ..Default::default()
+            },
+            Item {
+                id: "skill:edited".into(),
+                name: "Edited".into(),
+                content_hash: Some("first".into()),
+                saved: vec![Saved {
+                    id: "library-id".into(),
+                    name: "toolkit".into(),
+                    revision: "old".into(),
+                    state: "changed".into(),
+                }],
+                ..Default::default()
+            },
+            Item {
+                id: "skill:unchanged".into(),
+                name: "Unchanged".into(),
+                content_hash: Some("second".into()),
+                saved: vec![Saved {
+                    id: "library-id".into(),
+                    name: "toolkit".into(),
+                    revision: "old".into(),
+                    state: "saved".into(),
+                }],
+                ..Default::default()
+            },
+        ],
+        extraction: Extraction {
+            allowed: true,
+            reason: None,
+        },
         extracted: vec![Receipt {
             id: "moved".into(),
             name: "Moved example".into(),
         }],
         ..Default::default()
     }));
-    let ui = doc::frames(2, &mut |ui| {
+    pane.name = "toolkit".into();
+    pane.selected.insert(1);
+    let mut ui = doc::frames(1, &mut |_| {});
+    ui.frame(&FrameIn::new(1200.0, 800.0), &mut |ui| {
         pane.draw(ui, true, false);
-    });
+    })
+    .unwrap();
     assert!(testing::find(&ui, Role::Label, "Blocked").is_some());
     assert!(testing::find(&ui, Role::Button, "Put back").is_some());
-    pane.intent = Some(Intent::Revise(0, 0));
+    assert!(testing::find(&ui, Role::Label, "Revise the saved package").is_some());
+    let move_out = testing::find(&ui, Role::Button, "Move out").unwrap();
+    for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
+        let event = [Event {
+            kind,
+            x: f64::from(move_out.x + move_out.w / 2.0),
+            y: f64::from(move_out.y + move_out.h / 2.0),
+            ..Default::default()
+        }];
+        ui.frame(&FrameIn::new(1200.0, 800.0).events(&event), &mut |ui| {
+            pane.draw(ui, true, false);
+        })
+        .unwrap();
+    }
+    let Some(ArtifactAction::ReviewMove(move_items)) = pane.take() else {
+        panic!("expected a move preview");
+    };
+    assert_eq!(move_items.items.len(), 2);
+    assert_eq!(move_items.saved.unwrap().revision.as_ref(), "old");
+    pane.intent = Some(Intent::Revise(1, 0));
+    let Some(ArtifactAction::Save(revision)) = pane.take() else {
+        panic!("expected a saved revision");
+    };
+    assert_eq!(revision.items.len(), 2);
+    assert_eq!(revision.items[1].0.as_ref(), "skill:unchanged");
+    pane.rows.as_mut().unwrap().items[2].duplicates.push(
+        app_core::readers::project::artifacts::Duplicate {
+            module: "installed".into(),
+            kind: "exact".into(),
+        },
+    );
+    pane.intent = Some(Intent::Save(true));
     assert!(pane.take().is_none());
+    assert!(pane.problem.is_some());
 }
