@@ -1,0 +1,196 @@
+//! Gateway and deep-link routes (AGENTS.md route table).
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionQuery {
+    pub q: Option<Box<str>>,
+    pub group: Option<Box<str>>,
+    pub new: bool,
+    pub view_history: bool,
+    pub find: Option<Box<str>>,
+    pub project: Option<Box<str>>,
+    pub on: Option<Box<str>>,
+    pub by: Option<Box<str>>,
+    pub sub: Option<Box<str>>,
+    pub review: bool,
+    pub file: Option<Box<str>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Route {
+    Agents,
+    Thread { id: Box<str>, context: Option<Box<str>> },
+    NewThread { with: Option<Box<str>> },
+    Crew,
+    CrewEdit { id: Box<str> },
+    Sessions { filters: SessionQuery },
+    Session { machine: Box<str>, id: Box<str>, filters: SessionQuery },
+    Project { machine: Box<str>, folder: Box<str>, install: bool, find: Option<Box<str>> },
+    System { query: SystemQuery, anchor: Option<Box<str>> },
+    Machine { id: Box<str> },
+    Login { return_to: Option<Box<str>> },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SystemQuery {
+    pub range: Option<Box<str>>,
+    pub issue: Option<Box<str>>,
+    pub status: Option<Box<str>>,
+    pub callback: Option<Box<str>>,
+    pub oauth_login: Option<Box<str>>,
+    pub connection: Option<Box<str>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ParseError {
+    Empty,
+    BadPath,
+}
+
+pub fn parse(raw: &str) -> Result<Route, ParseError> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err(ParseError::Empty);
+    }
+    let rest = raw.strip_prefix("agentpack://").unwrap_or(raw);
+    let (path_and_query, anchor) = rest.split_once('#').map_or((rest, None), |(a, b)| (a, Some(b)));
+    let (path, query) = path_and_query.split_once('?').map_or((path_and_query, ""), |(a, b)| (a, b));
+    let segments: Vec<_> = path.split('/').filter(|s| !s.is_empty()).collect();
+    parse_segments(&segments, query, anchor)
+}
+
+fn parse_segments(path: &[&str], query: &str, anchor: Option<&str>) -> Result<Route, ParseError> {
+    let session_q = parse_session_query(query);
+    match path {
+        [] => Ok(Route::Agents),
+        ["login"] => Ok(Route::Login { return_to: take_query(query, "return_to") }),
+        ["agents"] => Ok(Route::Agents),
+        ["agents", "t", id] => Ok(Route::Thread { id: Box::from(*id), context: take_query(query, "context") }),
+        ["agents", "new-thread"] => Ok(Route::NewThread { with: take_query(query, "with") }),
+        ["agents", "crew"] => Ok(Route::Crew),
+        ["agents", "crew", id] => Ok(Route::CrewEdit { id: Box::from(*id) }),
+        ["sessions"] => Ok(Route::Sessions { filters: session_q }),
+        ["sessions", "project", machine, folder] => Ok(Route::Project {
+            machine: Box::from(*machine),
+            folder: Box::from(*folder),
+            install: flag_query(query, "install"),
+            find: take_query(query, "find"),
+        }),
+        ["sessions", machine, id] => Ok(Route::Session { machine: Box::from(*machine), id: Box::from(*id), filters: session_q }),
+        ["system"] => Ok(Route::System { query: parse_system_query(query), anchor: anchor.map(str::to_owned).map(Into::into) }),
+        ["usage"] | ["usage", "limits"] | ["limits"] => Ok(Route::System { query: SystemQuery::default(), anchor: Some(Box::from("usage")) }),
+        ["machines"] | ["machines", "topology"] => Ok(Route::System { query: SystemQuery::default(), anchor: Some(Box::from("machines")) }),
+        ["machines", id] => Ok(Route::Machine { id: Box::from(*id) }),
+        ["settings"] => Ok(Route::System { query: parse_system_query(query), anchor: Some(Box::from("settings")) }),
+        ["settings", pane] => Ok(Route::System { query: parse_system_query(query), anchor: Some(Box::from(*pane)) }),
+        ["library"] | ["library", ..] => Ok(Route::Sessions { filters: SessionQuery::default() }),
+        _ => Err(ParseError::BadPath),
+    }
+}
+
+fn parse_session_query(query: &str) -> SessionQuery {
+    SessionQuery {
+        q: take_query(query, "q"),
+        group: take_query(query, "group"),
+        new: flag_query(query, "new"),
+        view_history: take_query(query, "view").as_deref() == Some("history"),
+        find: take_query(query, "find"),
+        project: take_query(query, "project"),
+        on: take_query(query, "on"),
+        by: take_query(query, "by"),
+        sub: take_query(query, "sub"),
+        review: flag_query(query, "review") || take_query(query, "review").as_deref() == Some("1"),
+        file: take_query(query, "file"),
+    }
+}
+
+fn parse_system_query(query: &str) -> SystemQuery {
+    SystemQuery {
+        range: take_query(query, "range"),
+        issue: take_query(query, "issue"),
+        status: take_query(query, "status"),
+        callback: take_query(query, "callback"),
+        oauth_login: take_query(query, "oauth_login"),
+        connection: take_query(query, "connection"),
+    }
+}
+
+fn take_query(query: &str, key: &str) -> Option<Box<str>> {
+    query.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=')?;
+        (k == key).then(|| decode(v).into_boxed_str())
+    })
+}
+
+fn flag_query(query: &str, key: &str) -> bool {
+    query.split('&').any(|pair| pair == key || pair.starts_with(&(key.to_owned() + "=")))
+}
+
+fn decode(value: &str) -> String {
+    value.replace("%20", " ").replace("%2F", "/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sessions() -> Route {
+        Route::Sessions { filters: SessionQuery::default() }
+    }
+
+    #[test]
+    fn route_root_and_agents() {
+        assert_eq!(parse("/").unwrap(), Route::Agents);
+        assert_eq!(parse("/agents").unwrap(), Route::Agents);
+        assert_eq!(parse("agentpack://agents").unwrap(), Route::Agents);
+    }
+
+    #[test]
+    fn route_login_crew_threads() {
+        assert_eq!(parse("/login?return_to=%2Fsessions").unwrap(), Route::Login { return_to: Some(Box::from("/sessions")) });
+        assert_eq!(parse("/agents/crew").unwrap(), Route::Crew);
+        assert_eq!(parse("/agents/crew/new").unwrap(), Route::CrewEdit { id: Box::from("new") });
+        assert_eq!(parse("/agents/t/t1?context=agent").unwrap(), Route::Thread { id: Box::from("t1"), context: Some(Box::from("agent")) });
+        assert_eq!(parse("/agents/new-thread?with=claude").unwrap(), Route::NewThread { with: Some(Box::from("claude")) });
+    }
+
+    #[test]
+    fn route_sessions_and_project() {
+        assert_eq!(parse("/sessions").unwrap(), sessions());
+        assert_eq!(parse("/sessions?q=foo&group=project&view=history&on=node&by=claude").unwrap(), Route::Sessions {
+            filters: SessionQuery {
+                q: Some(Box::from("foo")),
+                group: Some(Box::from("project")),
+                view_history: true,
+                on: Some(Box::from("node")),
+                by: Some(Box::from("claude")),
+                ..SessionQuery::default()
+            },
+        });
+        assert_eq!(parse("/sessions?new=1").unwrap(), Route::Sessions { filters: SessionQuery { new: true, ..SessionQuery::default() } });
+        assert_eq!(parse("/sessions/fixture-desk/s1?review=1&file=a.rs").unwrap(), Route::Session {
+            machine: Box::from("fixture-desk"),
+            id: Box::from("s1"),
+            filters: SessionQuery { review: true, file: Some(Box::from("a.rs")), ..SessionQuery::default() },
+        });
+        assert_eq!(parse("/sessions/project/fixture-desk/agentpack?install&find=skill").unwrap(), Route::Project {
+            machine: Box::from("fixture-desk"),
+            folder: Box::from("agentpack"),
+            install: true,
+            find: Some(Box::from("skill")),
+        });
+    }
+
+    #[test]
+    fn route_system_machines_redirects() {
+        assert_eq!(parse("/system?range=7d#usage").unwrap(), Route::System {
+            query: SystemQuery { range: Some(Box::from("7d")), ..SystemQuery::default() },
+            anchor: Some(Box::from("usage")),
+        });
+        assert_eq!(parse("/machines/fixture-desk").unwrap(), Route::Machine { id: Box::from("fixture-desk") });
+        assert_eq!(parse("/usage").unwrap(), Route::System { query: SystemQuery::default(), anchor: Some(Box::from("usage")) });
+        assert_eq!(parse("/limits").unwrap(), Route::System { query: SystemQuery::default(), anchor: Some(Box::from("usage")) });
+        assert_eq!(parse("/machines/topology").unwrap(), Route::System { query: SystemQuery::default(), anchor: Some(Box::from("machines")) });
+        assert_eq!(parse("/settings/vault").unwrap(), Route::System { query: SystemQuery::default(), anchor: Some(Box::from("vault")) });
+        assert_eq!(parse("/library/skills").unwrap(), sessions());
+    }
+}

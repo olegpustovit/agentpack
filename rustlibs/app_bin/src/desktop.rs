@@ -3,7 +3,8 @@ use crate::apple::{
     notify, service, sparkle,
 };
 use app_core::store::Store;
-use pxui::{FrameIn, Ui, UiDesc};
+use app_ui::{AppUi, Route, Theme};
+use pxui::{FrameIn, Ui};
 use pxui_host::{Accessibility, Events, Graphics, Platform, Window};
 
 pub(super) struct App {
@@ -15,6 +16,8 @@ pub(super) struct App {
     pub(super) events: Vec<input::Event>,
     wire: Events,
     store: Store,
+    app: AppUi,
+    theme: Theme,
     redraw: bool,
 }
 
@@ -28,13 +31,18 @@ pub(super) struct Frame {
 
 impl App {
     pub(super) fn open(window: &mut Window, store: Store) -> Result<Self, String> {
-        let mut ui = Ui::new(&UiDesc::DEFAULT).map_err(|error| error.to_string())?;
+        let theme = Theme::open(false).map_err(|e| e)?;
+        let mut ui = Ui::new(&Theme::ui_desc()).map_err(|error| error.to_string())?;
+        theme.apply(&mut ui).map_err(|e| e)?;
         let graphics = Graphics::open(window, &mut ui).map_err(|error| error.to_string())?;
         let accessibility = Accessibility::open(window).map_err(|error| error.to_string())?;
         let mut platform = Platform::default();
         let sparkle_available = sparkle::start();
         let mut menu = MenuBar::new(sparkle_available, service::status());
         menu.sync(&mut platform)?;
+        let app = AppUi::new(Route::Sessions {
+            filters: Default::default(),
+        });
         Ok(Self {
             graphics,
             ui,
@@ -44,8 +52,70 @@ impl App {
             events: Vec::with_capacity(input::EVENT_RESERVE),
             wire: Events::default(),
             store,
+            app,
+            theme,
             redraw: true,
         })
+    }
+
+    #[cfg(feature = "counting")]
+    pub(super) fn perf_set_build_search(&mut self, bytes: &[u8]) {
+        self.app.shell_mut().build.set_search_bytes(bytes);
+    }
+
+    pub(super) fn frame_warm_build_list(
+        &mut self,
+        window: &mut Window,
+        now: f64,
+        force: bool,
+    ) -> Result<Option<Frame>, String> {
+        let (width, height) = window.size();
+        let events = self.wire.encode(&self.events);
+        let input = FrameIn::new(width as f32, height as f32)
+            .time(now)
+            .scale(window.scale() as f32)
+            .environment(self.platform.environment())
+            .keyboard(self.platform.keyboard())
+            .events(events);
+        self.accessibility.frame(&mut self.ui, input.wire.surface);
+        if !(force
+            || self.redraw
+            || self.ui.wants_frame(events, now)
+            || self.graphics.needs_present())
+        {
+            return Ok(None);
+        }
+        #[cfg(feature = "counting")]
+        let build_started = thread_cpu_time_ns()?;
+        let redraw = false;
+        self.ui
+            .frame(&input, &mut |ui| {
+                self.app.warm_build_list(ui, &self.store);
+            })
+            .map_err(|error| error.to_string())?;
+        #[cfg(feature = "counting")]
+        let build_ns = thread_cpu_time_ns()? - build_started;
+        let presented = if force {
+            self.graphics.draw_forced(window, &self.ui, None)
+        } else {
+            self.graphics.draw(window, &self.ui, None)
+        }
+        .map_err(|error| error.to_string())?;
+        self.platform
+            .apply(window, &self.ui)
+            .map_err(|error| error.to_string())?;
+        self.redraw = redraw;
+        Ok(Some(Frame {
+            presented,
+            #[cfg(feature = "counting")]
+            toggled: false,
+            #[cfg(feature = "counting")]
+            build_ns,
+        }))
+    }
+
+    pub(super) fn settle_redraw(&mut self) {
+        self.redraw = false;
     }
 
     pub(super) fn pump(&mut self, window: &mut Window) -> Result<bool, String> {
@@ -165,11 +235,13 @@ impl App {
             return Ok(None);
         }
 
-        let mut toggle = false;
         #[cfg(feature = "counting")]
         let build_started = thread_cpu_time_ns()?;
+        let mut redraw = false;
         self.ui
-            .frame(&input, &mut |ui| toggle = app_ui::app(ui, &self.store))
+            .frame(&input, &mut |ui| {
+                redraw = self.app.frame(ui, &self.store);
+            })
             .map_err(|error| error.to_string())?;
         #[cfg(feature = "counting")]
         let build_ns = thread_cpu_time_ns()? - build_started;
@@ -182,14 +254,11 @@ impl App {
         self.platform
             .apply(window, &self.ui)
             .map_err(|error| error.to_string())?;
-        self.redraw = toggle;
-        if toggle {
-            self.store.toggle_title();
-        }
+        self.redraw = redraw;
         Ok(Some(Frame {
             presented,
             #[cfg(feature = "counting")]
-            toggled: toggle,
+            toggled: redraw,
             #[cfg(feature = "counting")]
             build_ns,
         }))
