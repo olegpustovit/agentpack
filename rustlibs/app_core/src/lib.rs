@@ -1,3 +1,5 @@
+mod disk;
+pub mod gateway;
 pub mod store;
 pub mod terminal;
 

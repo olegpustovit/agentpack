@@ -385,6 +385,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tungstenite",
+ "ureq",
 ]
 
 [[package]]
