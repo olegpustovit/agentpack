@@ -4,7 +4,7 @@ use crate::store::{Gateway, SessionRow};
 use serde::Deserialize;
 use std::io::{self, BufRead, BufReader, Read};
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{mpsc, Arc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use ureq::http::Method;
@@ -18,6 +18,7 @@ impl Queries {
     pub const NODES: Self = Self(4);
     pub const STATUS: Self = Self(8);
     pub const LIMITS: Self = Self(16);
+    pub const CREW: Self = Self(64);
     pub const ALL: Self = Self(31);
     const SIGNED_OUT: Self = Self(32);
 
@@ -77,7 +78,7 @@ fn state_queries(tables: Option<&[Box<str>]>) -> Queries {
             | "omp_settings"
             | "push_keys"
             | "push_subscriptions" => 0,
-            value if value.starts_with("crew_") => 0,
+            value if value.starts_with("crew_") => Queries::CREW.0,
             _ => return Queries::ALL,
         };
     }
@@ -366,6 +367,7 @@ mod tests {
     #[test]
     fn events_only_refresh_impacted_readers_and_coalesce() {
         assert_eq!(state_queries(None), Queries::ALL);
+        assert_eq!(state_queries(Some(&["crew_agents".into()])), Queries::CREW);
         assert_eq!(state_queries(Some(&["future_table".into()])), Queries::ALL);
         assert_eq!(
             state_queries(Some(&["sessions".into(), "conversation_events".into()])),

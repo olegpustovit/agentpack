@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod route;
+pub mod crew;
 pub mod system;
 pub mod settings;
 mod theme;

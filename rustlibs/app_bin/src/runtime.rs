@@ -1,6 +1,7 @@
 use crate::apple::notify;
 use crate::image_worker::Images;
 use crate::network::{ChatKey, Command, Message, NetWorker};
+use crate::system_data::{Data as SystemData, Page as SystemPage, Request as SystemRequest};
 use app_core::auth::{Auth, TokenStorage};
 use app_core::client::{Error, ErrorKind};
 #[cfg(feature = "counting")]
@@ -13,10 +14,12 @@ use app_core::notify::Kind;
 use app_core::snapshot::CachedChat;
 use app_core::store::Store;
 use app_ui::shell::Shell;
+use app_ui::{crew, settings, Route};
 use pxui_host::{Graphics, Platform, Window};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 pub(super) fn wake_window(window: &Window) -> Wake {
     let waker = window.waker();
@@ -197,6 +200,8 @@ pub(super) struct Sending {
     pub text: Box<str>,
     id: Option<Id>,
     steer: bool,
+    pub crew: bool,
+    agent: Option<Box<str>>,
     pub state: SendState,
 }
 
@@ -222,6 +227,12 @@ pub(super) struct Runtime {
     next_send: u64,
     failure: Option<(Error, &'static str)>,
     next_hud: i64,
+    system_route: Option<Route>,
+    crew_requested: bool,
+    pub crew_items: Option<(Box<str>, Vec<Row>)>,
+    login_due: Option<Instant>,
+    notifications_enabled: bool,
+    notification_preference: PathBuf,
 }
 
 impl Runtime {
@@ -232,6 +243,7 @@ impl Runtime {
         data: PathBuf,
     ) -> std::io::Result<Self> {
         let wake = wake_window(window);
+        let notification_preference = data.join("mute-notifications");
         Ok(Self {
             net: NetWorker::start(gateway.clone(), storage, data, wake.clone())?,
             images: Images::start(gateway, storage, wake)?,
@@ -245,7 +257,210 @@ impl Runtime {
             next_send: 0,
             failure: None,
             next_hud: 0,
+            system_route: None,
+            crew_requested: false,
+            crew_items: None,
+            login_due: None,
+            notifications_enabled: !notification_preference.exists(),
+            notification_preference,
         })
+    }
+
+    pub fn system_actions(&mut self, shell: &mut Shell, platform: &Platform) {
+        use settings::Action;
+        if let Some(action) = shell.system.settings.take_action() {
+            match action {
+                Action::OpenLogin(url) => {
+                    if notify::open_url(platform, &url).is_err() {
+                        self.show_error(
+                            ErrorKind::Unreachable.into(),
+                            "Couldn't open the sign-in page",
+                        );
+                    }
+                }
+                Action::Notifications(enabled) => {
+                    let result = if enabled {
+                        std::fs::remove_file(&self.notification_preference).or_else(|error| {
+                            if error.kind() == std::io::ErrorKind::NotFound {
+                                Ok(())
+                            } else {
+                                Err(error)
+                            }
+                        })
+                    } else {
+                        std::fs::write(&self.notification_preference, [])
+                    };
+                    if result.is_ok() {
+                        self.notifications_enabled = enabled;
+                        if !enabled {
+                            self.notices.pending.clear();
+                        }
+                        if enabled
+                            && self.notices.permission == Permission::Unknown
+                            && notify::request_permission(platform).is_ok()
+                        {
+                            self.notices.permission = Permission::Requested;
+                        }
+                    } else {
+                        self.show_error(
+                            ErrorKind::Storage.into(),
+                            "Couldn't save notification settings",
+                        );
+                    }
+                }
+                Action::TestNotification => {
+                    if notify::post(
+                        platform,
+                        "agentpack-test",
+                        "Agentpack",
+                        "Test notification",
+                        None,
+                    )
+                    .is_err()
+                    {
+                        self.show_error(
+                            ErrorKind::Unreachable.into(),
+                            "Couldn't send a test notification",
+                        );
+                    }
+                }
+                action => self.send_system(SystemRequest::Settings(action)),
+            }
+        }
+        if let Some(peer) = shell.system.machines.take_add() {
+            self.send_system(SystemRequest::AddPeer(peer));
+        }
+        if let Some(crew::Action::SaveAgent(draft)) = shell.crew.take_action() {
+            self.send_system(SystemRequest::SaveAgent(draft));
+        }
+    }
+
+    fn send_system(&mut self, request: SystemRequest) {
+        if !self.net.command(Command::System(request)) {
+            self.show_error(
+                ErrorKind::Unreachable.into(),
+                "Couldn't send the gateway request",
+            );
+        }
+    }
+
+    fn sync_system(&mut self, store: &Store, shell: &mut Shell) {
+        if !self.visible || store.auth != Auth::SignedIn {
+            return;
+        }
+        if let Some(status) = store.status.as_ref().filter(|status| status.authenticated) {
+            if shell.system.settings.account.as_ref() != Some(&status.email) {
+                shell.system.settings.account = Some(status.email.clone());
+            }
+        }
+        let can_test = self.notifications_enabled && self.notices.permission == Permission::Granted;
+        shell.system.settings.notifications = Some(settings::Notifications {
+            kind: settings::NotificationKind::Local,
+            enabled: self.notifications_enabled,
+            can_test,
+        });
+        if !self.crew_requested {
+            self.crew_requested = self
+                .net
+                .command(Command::System(SystemRequest::Read(Some(SystemPage::Crew))));
+        }
+        if self.system_route.as_ref() != Some(&shell.route) {
+            let route = SystemPage::from_route(&shell.route);
+            let queued = self
+                .net
+                .command(Command::System(SystemRequest::Read(route)));
+            if queued {
+                self.system_route = Some(shell.route.clone());
+            }
+        }
+        if self.login_due.is_some_and(|due| Instant::now() >= due) {
+            if let Some(login) = shell.system.settings.login.as_ref() {
+                let request = SystemRequest::LoginStatus(login.target.clone(), login.id.clone());
+                if self.net.command(Command::System(request)) {
+                    self.login_due = None;
+                }
+            } else {
+                self.login_due = None;
+            }
+        }
+    }
+
+    pub fn reload_system(&mut self) {
+        self.system_route = None;
+    }
+
+    fn apply_system(
+        &mut self,
+        update: SystemData,
+        store: &mut Store,
+        shell: &mut Shell,
+        platform: &Platform,
+    ) {
+        match update {
+            SystemData::Usage(report) => shell.system.set_usage(report),
+            SystemData::Machines(rows) => shell.system.machines.replace(rows),
+            SystemData::Settings(agents, network) => {
+                shell.system.settings.agents = network.can_manage.then_some(agents);
+                shell.system.settings.network = Some(network);
+            }
+            SystemData::Git(rows) => shell.system.settings.panes.git = Some(rows),
+            SystemData::Connections(rows) => shell.system.settings.panes.connections = Some(rows),
+            SystemData::Omp(rows) => shell.system.settings.panes.omp = Some(rows),
+            SystemData::Memory(rows) => shell.system.settings.panes.memory = Some(rows),
+            SystemData::Crew(agents, threads) => {
+                shell.system.memory_available = !agents.is_empty();
+                shell.crew.replace(agents, threads);
+            }
+            SystemData::CrewUnavailable => {
+                shell.system.memory_available = false;
+                shell.crew.unavailable();
+                self.crew_items = None;
+            }
+            SystemData::Thread(id, context, items) => {
+                if let Some(row) = shell.crew.threads.iter_mut().find(|row| row.id == id) {
+                    row.context = context;
+                }
+                self.crew_items = Some((id, items));
+            }
+            SystemData::Login(login) => {
+                self.login_due = login
+                    .as_ref()
+                    .filter(|login| login.state == settings::LoginState::Waiting)
+                    .map(|_| Instant::now() + Duration::from_secs(2));
+                let done = login
+                    .as_ref()
+                    .is_some_and(|login| login.state == settings::LoginState::Done);
+                shell.system.settings.set_login(login);
+                if done {
+                    self.send_system(SystemRequest::Settings(settings::Action::CheckAgents));
+                }
+            }
+            SystemData::PublicVerified(requested, origin) => {
+                if let Some(public) = shell
+                    .system
+                    .settings
+                    .network
+                    .as_mut()
+                    .and_then(|network| network.public.as_mut())
+                {
+                    public.verified = Some((requested, origin));
+                }
+            }
+            SystemData::OpenBrowser(url) => {
+                if notify::open_url(platform, &url).is_err() {
+                    self.show_error(
+                        ErrorKind::Unreachable.into(),
+                        "Couldn't open the sign-in page",
+                    );
+                }
+            }
+            SystemData::CrewSaved(id) => {
+                if matches!(shell.route, Route::CrewEdit { .. }) {
+                    shell.navigate(Route::CrewEdit { id });
+                }
+            }
+            SystemData::SignedOut => self.sign_out(store, shell),
+        }
     }
 
     pub fn select(&mut self, chat: Option<(&str, &str)>) -> bool {
@@ -338,6 +553,45 @@ impl Runtime {
             text: text.into(),
             id: None,
             steer,
+            crew: false,
+            agent: None,
+            state: SendState::Pending,
+        });
+        true
+    }
+
+    pub fn send_crew(&mut self, thread: Option<&str>, agent: Option<&str>, text: &str) -> bool {
+        let text = text.trim();
+        if text.is_empty() || (thread.is_none() && agent.is_none()) {
+            return false;
+        }
+        let tag = self.next_send.wrapping_add(1);
+        let key = ChatKey {
+            node: Box::default(),
+            session: thread.unwrap_or_default().into(),
+        };
+        let agent = agent.map(Box::from);
+        if !self.net.command(Command::CrewPost {
+            tag,
+            thread: thread.map(Box::from),
+            agent: agent.clone(),
+            text: text.into(),
+        }) {
+            self.show_error(
+                ErrorKind::Unreachable.into(),
+                "Couldn't send a Crew message",
+            );
+            return false;
+        }
+        self.next_send = tag;
+        self.sends.push(Sending {
+            tag,
+            key,
+            text: text.into(),
+            id: None,
+            steer: false,
+            crew: true,
+            agent,
             state: SendState::Pending,
         });
         true
@@ -351,9 +605,16 @@ impl Runtime {
         else {
             return;
         };
-        let command = match send.id {
-            Some(id) => Command::Retry { tag, id },
-            None => Command::Send {
+        let command = match (send.crew, send.id) {
+            (true, Some(id)) => Command::CrewRetry { tag, id },
+            (true, None) => Command::CrewPost {
+                tag,
+                thread: (!send.key.session.is_empty()).then(|| send.key.session.clone()),
+                agent: send.agent.clone(),
+                text: send.text.clone(),
+            },
+            (false, Some(id)) => Command::Retry { tag, id },
+            (false, None) => Command::Send {
                 tag,
                 key: send.key.clone(),
                 text: send.text.clone(),
@@ -407,13 +668,16 @@ impl Runtime {
                     self.chat = Some(ChatInbox::live(worker));
                 }
                 Message::Chat(..) => {}
-                Message::Notice(key, title, kind) => self.notices.enqueue(
-                    Notice { key, title, kind },
-                    self.focused,
-                    self.selected.as_ref(),
-                    || notify::request_permission(platform).is_ok(),
-                    |notice| post(platform, notice),
-                ),
+                Message::Notice(key, title, kind) if self.notifications_enabled => {
+                    self.notices.enqueue(
+                        Notice { key, title, kind },
+                        self.focused,
+                        self.selected.as_ref(),
+                        || notify::request_permission(platform).is_ok(),
+                        |notice| post(platform, notice),
+                    )
+                }
+                Message::Notice(..) => {}
                 Message::IntentRecorded(tag, id) => {
                     if let Some(send) = self.sends.iter_mut().find(|send| send.tag == tag) {
                         send.id = Some(id);
@@ -427,6 +691,38 @@ impl Runtime {
                     }
                 }
                 Message::Error(error) => self.show_error(error, "Couldn't connect to the gateway"),
+                Message::System(Ok(updates)) => {
+                    for update in updates {
+                        self.apply_system(update, store, shell, platform);
+                    }
+                }
+                Message::System(Err(error)) if error.kind == ErrorKind::SignedOut => {
+                    self.sign_out(store, shell)
+                }
+                Message::System(Err(error)) => {
+                    self.show_error(error, "Couldn't update the gateway view")
+                }
+                Message::CrewOpened(tag, thread) => {
+                    if let Some(send) = self.sends.iter_mut().find(|send| send.tag == tag) {
+                        send.key.session = thread.clone();
+                    }
+                    if matches!(shell.route, Route::NewThread { .. }) {
+                        shell.navigate(Route::Thread {
+                            id: thread,
+                            context: None,
+                        });
+                    }
+                }
+                Message::CrewPosted(tag, id, result) => {
+                    let Some(index) = self.sends.iter().position(|send| send.tag == tag) else {
+                        continue;
+                    };
+                    if let Some(error) = self.sends[index].finish(id, result) {
+                        self.show_error(error, "Couldn't send a Crew message");
+                    } else {
+                        self.sends.remove(index);
+                    }
+                }
             }
             redraw = true;
         }
@@ -475,6 +771,7 @@ impl Runtime {
                 redraw = true;
             }
         }
+        self.sync_system(store, shell);
         redraw | self.show_failure(shell)
     }
 
@@ -485,6 +782,12 @@ impl Runtime {
         shell.build.invalidate();
         self.generation = self.generation.wrapping_add(1);
         self.notices.pending.clear();
+        self.system_route = None;
+        self.crew_requested = false;
+        self.crew_items = None;
+        self.login_due = None;
+        shell.crew.unavailable();
+        shell.system = app_ui::system::System::default();
         store.apply_refresh(Update::SignedOut);
     }
 
@@ -561,6 +864,8 @@ fn runtime_real_failure_rolls_pending_send_back_to_retry() {
             session: "session-1".into(),
         },
         text: "fixture prompt".into(),
+        crew: false,
+        agent: None,
         id: None,
         steer: false,
         state: SendState::Pending,

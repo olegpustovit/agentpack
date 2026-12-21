@@ -17,6 +17,8 @@ mod perf;
 mod runtime;
 #[cfg(target_os = "macos")]
 mod startup;
+#[cfg(target_os = "macos")]
+mod system_data;
 
 #[cfg(target_os = "macos")]
 fn run() -> Result<(), String> {
@@ -48,6 +50,11 @@ fn run() -> Result<(), String> {
                         "--performance-connections" => perf::Scenario::Pane(app_ui::settings::Pane::Connections),
                         "--performance-omp" => perf::Scenario::Pane(app_ui::settings::Pane::Omp),
                         "--performance-memory-ledger" => perf::Scenario::Pane(app_ui::settings::Pane::Memory),
+                        "--performance-agents" => perf::Scenario::Crew("agents", "/agents"),
+                        "--performance-crew" => perf::Scenario::Crew("crew", "/agents/crew"),
+                        "--performance-crew-thread" => perf::Scenario::Crew("crew-thread", "/agents/t/fixture-thread?context=fixture-agent"),
+                        "--performance-crew-new-thread" => perf::Scenario::Crew("crew-new-thread", "/agents/new-thread?with=fixture-agent"),
+                        "--performance-crew-editor" => perf::Scenario::Crew("crew-editor", "/agents/crew/fixture-agent"),
                         _ => return Err(format!("Unknown performance option: {flag}")),
                     });
                 }

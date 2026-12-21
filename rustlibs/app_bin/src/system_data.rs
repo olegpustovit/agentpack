@@ -1,0 +1,846 @@
+use app_core::client::{Client, Error, ErrorKind};
+use app_core::conversation::{Kind as RowKind, Row};
+use app_core::readers::{
+    crew as crew_read, settings as settings_read, system_actions, system_panes, threads,
+};
+use app_ui::Route;
+use app_ui::{crew, settings, system};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum Page {
+    Usage,
+    Machines,
+    Machine(Box<str>),
+    Settings,
+    Pane(settings::Pane),
+    Crew,
+    Thread(Box<str>, Option<Box<str>>),
+}
+
+impl Page {
+    pub fn from_route(route: &Route) -> Option<Self> {
+        Some(match route {
+            Route::System { anchor, .. } => match anchor.as_deref() {
+                None | Some("usage") => Self::Usage,
+                Some("machines") => Self::Machines,
+                Some(anchor) => {
+                    settings::Pane::from_anchor(anchor).map_or(Self::Settings, Self::Pane)
+                }
+            },
+            Route::Machine { id } => Self::Machine(id.clone()),
+            Route::Agents | Route::Crew | Route::CrewEdit { .. } | Route::NewThread { .. } => {
+                Self::Crew
+            }
+            Route::Thread { id, context } => Self::Thread(id.clone(), context.clone()),
+            _ => return None,
+        })
+    }
+}
+
+pub(super) enum Data {
+    Usage(system::UsageReport),
+    Machines(Vec<system::Machine>),
+    Settings(Vec<settings::Agent>, settings::Network),
+    Git(Vec<settings::GitIdentity>),
+    Connections(Vec<settings::Connection>),
+    Omp(Vec<settings::OmpSetting>),
+    Memory(Vec<settings::Fact>),
+    Crew(Vec<crew::Agent>, Vec<crew::Thread>),
+    CrewUnavailable,
+    Thread(Box<str>, Option<crew::Context>, Vec<Row>),
+    Login(Option<settings::Login>),
+    PublicVerified(Box<str>, Box<str>),
+    OpenBrowser(Box<str>),
+    CrewSaved(Box<str>),
+    SignedOut,
+}
+
+pub(super) enum Request {
+    Read(Option<Page>),
+    Settings(settings::Action),
+    LoginStatus(settings::AgentTarget, Box<str>),
+    AddPeer(Box<str>),
+    SaveAgent(crew::Draft),
+}
+
+impl Request {
+    pub fn run(self, client: &mut Client) -> Result<Vec<Data>, Error> {
+        use system_actions::{AgentLogin, PublicChange, PublicResult};
+        let rows = match self {
+            Self::Read(page) => {
+                return page
+                    .as_ref()
+                    .map_or_else(|| Ok(Vec::new()), |page| collect(client, page))
+            }
+            Self::LoginStatus(target, id) => {
+                let step = client.agent_login(
+                    &target.harness,
+                    target.node.as_deref(),
+                    AgentLogin::Status(&id),
+                )?;
+                vec![login_data(target, step)]
+            }
+            Self::AddPeer(id) => {
+                client.add_removed_peer(&id)?;
+                collect(client, &Page::Machines)?
+            }
+            Self::SaveAgent(draft) => {
+                let row = client.save_crew_agent(&system_panes::AgentDraft {
+                    id: draft.id.as_deref(),
+                    rev: draft.rev,
+                    name: &draft.name,
+                    job: &draft.job,
+                    instructions: &draft.instructions,
+                    builds: match draft.builds {
+                        crew::Builds::Never => "never",
+                        crew::Builds::Ask => "ask",
+                        crew::Builds::Auto => "auto",
+                    },
+                })?;
+                vec![crew(client)?, Data::CrewSaved(row.id)]
+            }
+            Self::Settings(action) => match action {
+                settings::Action::SignOut => {
+                    client.sign_out()?;
+                    vec![Data::SignedOut]
+                }
+                settings::Action::SignOutEverywhere => {
+                    client.sign_out_everywhere()?;
+                    vec![Data::SignedOut]
+                }
+                settings::Action::Start(target, method) => {
+                    let step = client.agent_login(
+                        &target.harness,
+                        target.node.as_deref(),
+                        AgentLogin::Start(&method),
+                    )?;
+                    vec![login_data(target, step)]
+                }
+                settings::Action::Paste(target, id, input) => {
+                    let step = client.agent_login(
+                        &target.harness,
+                        target.node.as_deref(),
+                        AgentLogin::Submit(&id, &input),
+                    )?;
+                    vec![login_data(target, step)]
+                }
+                settings::Action::Cancel(target, id) => {
+                    client.agent_login(
+                        &target.harness,
+                        target.node.as_deref(),
+                        AgentLogin::Cancel(&id),
+                    )?;
+                    vec![Data::Login(None)]
+                }
+                settings::Action::CheckAgents => vec![settings(client, true)?],
+                settings::Action::AgentSignOut(target) => {
+                    client.agent_login(
+                        &target.harness,
+                        target.node.as_deref(),
+                        AgentLogin::SignOut,
+                    )?;
+                    vec![settings(client, true)?]
+                }
+                settings::Action::Sharing(enabled) => {
+                    client.change_sharing(enabled)?;
+                    vec![settings(client, false)?]
+                }
+                settings::Action::CheckPublic(requested) => {
+                    let host = requested.trim().trim_end_matches('/');
+                    let host = host
+                        .strip_prefix("https://")
+                        .or_else(|| host.strip_prefix("http://"))
+                        .unwrap_or(host);
+                    let address = format!("https://{host}");
+                    let PublicResult::Verified(origin) =
+                        client.change_public(PublicChange::Check(&address))?
+                    else {
+                        return Err(ErrorKind::InvalidResponse.into());
+                    };
+                    vec![Data::PublicVerified(requested, origin)]
+                }
+                settings::Action::EnablePublic(origin) => {
+                    client.change_public(PublicChange::Enable(&origin))?;
+                    vec![settings(client, false)?]
+                }
+                settings::Action::DisablePublic => {
+                    client.change_public(PublicChange::Disable)?;
+                    vec![settings(client, false)?]
+                }
+                settings::Action::Pane(action) => match action {
+                    settings::PaneAction::Memory(id, change) => {
+                        use settings::MemoryChange::*;
+                        let (op, text) = match &change {
+                            Approve => ("approve", None),
+                            Dismiss => ("dismiss", None),
+                            Edit(text) => ("edit", Some(text.as_str())),
+                            Pin(true) => ("pin", None),
+                            Pin(false) => ("unpin", None),
+                            Forget => ("forget", None),
+                            Restore => ("restore", None),
+                        };
+                        client.edit_memory(&id, op, text)?;
+                        vec![Data::Memory(memory(client)?)]
+                    }
+                    settings::PaneAction::Omp(key, change) => {
+                        let (kind, value) = match &change {
+                            settings::OmpChange::Reset => (None, ""),
+                            settings::OmpChange::Toggle(value) => {
+                                (Some("boolean"), if *value { "true" } else { "false" })
+                            }
+                            settings::OmpChange::Edit { kind, value } => {
+                                (Some(kind.as_ref()), value.as_ref())
+                            }
+                        };
+                        client.edit_omp(&key, kind, value)?;
+                        vec![Data::Omp(omp(client)?)]
+                    }
+                    settings::PaneAction::CreateGit { label, name, email } => {
+                        client.create_git_identity(&label, &name, &email)?;
+                        vec![git(client)?]
+                    }
+                    settings::PaneAction::DefaultGit(id) => {
+                        client.default_git_identity(&id)?;
+                        vec![git(client)?]
+                    }
+                    settings::PaneAction::DeleteGit(id) => {
+                        client.delete_git_identity(&id)?;
+                        vec![git(client)?]
+                    }
+                    settings::PaneAction::Connect { address, label } => {
+                        vec![Data::OpenBrowser(
+                            client.start_connection(&address, &label)?,
+                        )]
+                    }
+                    settings::PaneAction::RemoveConnection(id) => {
+                        client.remove_connection(&id)?;
+                        vec![connections(client)?]
+                    }
+                },
+                settings::Action::OpenLogin(_)
+                | settings::Action::Notifications(_)
+                | settings::Action::TestNotification => {
+                    return Err(ErrorKind::InvalidResponse.into());
+                }
+            },
+        };
+        Ok(rows)
+    }
+}
+
+pub(super) fn collect(client: &mut Client, page: &Page) -> Result<Vec<Data>, Error> {
+    let rows = match page {
+        Page::Usage => vec![Data::Usage(usage(client)?)],
+        Page::Machines => vec![Data::Machines(machines(client, None)?)],
+        Page::Machine(id) => vec![Data::Machines(machines(client, Some(id))?)],
+        Page::Settings => vec![settings(client, false)?],
+        Page::Pane(settings::Pane::Vault) => vec![git(client)?, connections(client)?],
+        Page::Pane(settings::Pane::Git) => vec![git(client)?],
+        Page::Pane(settings::Pane::Connections) => vec![connections(client)?],
+        Page::Pane(settings::Pane::Omp) => vec![Data::Omp(omp(client)?)],
+        Page::Pane(settings::Pane::Memory) => vec![Data::Memory(memory(client)?)],
+        Page::Crew => vec![crew(client)?],
+        Page::Thread(id, context) => {
+            let crew = crew(client)?;
+            if let Data::Crew(agents, _) = &crew {
+                let thread = thread(client, id, context.as_deref(), agents)?;
+                vec![crew, thread]
+            } else {
+                vec![crew]
+            }
+        }
+    };
+    Ok(rows)
+}
+
+fn usage(client: &mut Client) -> Result<system::UsageReport, Error> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| ErrorKind::InvalidResponse)?
+        .as_secs() as i64;
+    let windows = [0, 1, 2].map(|range| crate::apple::usage_calendar::boundaries(range, now, None));
+    let [Some(day), Some(week), Some(month)] = windows else {
+        return Err(ErrorKind::InvalidResponse.into());
+    };
+    let from = day.starts[0].min(week.starts[0]).min(month.starts[0]);
+    let end = day.starts[day.count]
+        .max(week.starts[week.count])
+        .max(month.starts[month.count]);
+    let data = client.usage(from, end)?;
+    let hours: Vec<_> = data
+        .hourly
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .map(|row| system::Hour {
+            start: row.hour,
+            agent: harness_name(&row.metrics.harness),
+            output_tokens: row.metrics.output_tokens,
+            cost_micros: row.metrics.cost_micros,
+        })
+        .collect();
+    let labels = day.marks[..day.count]
+        .iter()
+        .map(|hour| format!("{hour:02}:00"))
+        .collect::<Vec<_>>();
+    let day_labels = labels.iter().map(String::as_str).collect::<Vec<_>>();
+    let month_labels = month.marks[..month.count]
+        .iter()
+        .map(|day| format!("Day {day}"))
+        .collect::<Vec<_>>();
+    let month_labels = month_labels.iter().map(String::as_str).collect::<Vec<_>>();
+    let period = |bound: crate::apple::usage_calendar::Boundaries, labels| {
+        system::Period::prepare(
+            system::Window {
+                starts: &bound.starts[..bound.count],
+                labels,
+                end: bound.starts[bound.count],
+            },
+            &hours,
+        )
+    };
+    let limits = client
+        .limits(None)?
+        .into_iter()
+        .flat_map(|limit| {
+            let name = limit.harness;
+            limit
+                .windows
+                .unwrap_or_default()
+                .into_iter()
+                .map(move |window| system::AgentLimit {
+                    agent: harness_name(&name).into(),
+                    window: window.label,
+                    usage: window
+                        .used_percent
+                        .map(|percent| format!("{percent:.0}%").into())
+                        .unwrap_or_else(|| "—".into()),
+                    reset: window
+                        .reset_text
+                        .or(window.reset_at)
+                        .unwrap_or_else(|| "—".into()),
+                })
+        })
+        .collect();
+    Ok(system::UsageReport {
+        day: period(day, &day_labels),
+        week: period(
+            week,
+            &[
+                "Monday",
+                "Tuesday",
+                "Wednesday",
+                "Thursday",
+                "Friday",
+                "Saturday",
+                "Sunday",
+            ],
+        ),
+        month: period(month, &month_labels),
+        limits,
+    })
+}
+
+fn machines(client: &mut Client, detail: Option<&str>) -> Result<Vec<system::Machine>, Error> {
+    let mut local = client.identity()?.node;
+    local.online = true;
+    let contacts = client.replication_status()?.contacts.unwrap_or_default();
+    let schema = local.schema_version;
+    let local_id = local.id.clone();
+    let mut rows: Vec<_> = std::iter::once(local)
+        .chain(client.nodes()?.into_iter().filter(|row| row.id != local_id))
+        .map(|gateway| {
+            let contact = contacts.get(gateway.id.as_ref());
+            let theirs = contact
+                .and_then(|row| row.schema_version)
+                .or(gateway.schema_version);
+            let schema_mismatch = match (schema, theirs) {
+                (Some(ours), Some(theirs)) if ours != theirs => {
+                    Some(format!("schema {theirs}").into())
+                }
+                _ => None,
+            };
+            let lag = contact
+                .filter(|row| row.reachable != Some(false))
+                .and_then(|row| row.lag)
+                .unwrap_or(0);
+            let behind = if lag > 0 {
+                Some(if lag == 1 {
+                    "1 batch behind".into()
+                } else {
+                    format!("{lag} batches behind").into()
+                })
+            } else if gateway.needs_update || contact.is_some_and(|row| row.needs_update) {
+                Some("Needs update to sync".into())
+            } else {
+                None
+            };
+            let details = gateway
+                .version
+                .as_ref()
+                .map(|version| vec![("Version".into(), version.clone())])
+                .unwrap_or_default();
+            system::Machine {
+                gateway,
+                behind,
+                schema_mismatch,
+                removed: false,
+                details,
+            }
+        })
+        .collect();
+    let removed = match client.removed_peers() {
+        Ok(rows) => rows,
+        Err(error) if matches!(error.kind, ErrorKind::NeedsUpdate | ErrorKind::Status(403)) => {
+            Vec::new()
+        }
+        Err(error) => return Err(error),
+    };
+    rows.extend(removed.into_iter().map(|gateway| system::Machine {
+        gateway,
+        behind: None,
+        schema_mismatch: None,
+        removed: true,
+        details: Vec::new(),
+    }));
+    if let Some(row) = detail.and_then(|id| {
+        rows.iter_mut()
+            .find(|row| row.gateway.id.as_ref() == id && row.gateway.online && !row.removed)
+    }) {
+        let node = (row.gateway.id != local_id).then_some(row.gateway.id.as_ref());
+        if let Ok(info) = client.machine_info(node, false) {
+            row.details = vec![
+                ("Version".into(), info.version),
+                ("OS".into(), info.os),
+                ("Architecture".into(), info.arch),
+            ];
+            for (label, bytes) in [("Memory", info.memory), ("Free disk", info.disk_free)] {
+                if let Some(bytes) = bytes {
+                    row.details.push((
+                        label.into(),
+                        format!("{:.1} GiB", bytes as f64 / (1_u64 << 30) as f64).into(),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(rows)
+}
+
+fn settings(client: &mut Client, fresh: bool) -> Result<Data, Error> {
+    let settings = client.settings()?;
+    let agents = if settings.can_manage {
+        client.agents(None, fresh)?
+    } else {
+        Vec::new()
+    };
+    let agents = agents
+        .into_iter()
+        .filter(|row| row.installed)
+        .map(|row| settings::Agent {
+            name: harness_name(&row.harness).into(),
+            harness: row.harness,
+            node: None,
+            signed_in: row.signed_in,
+            check_required: row.check_required,
+            sign_out: row.sign_out,
+            methods: row
+                .methods
+                .unwrap_or_default()
+                .into_iter()
+                .map(|method| {
+                    let label = format!("Sign in with {}", method.label).into();
+                    (method.id, label)
+                })
+                .collect(),
+        })
+        .collect();
+    Ok(Data::Settings(
+        agents,
+        settings::Network {
+            can_manage: settings.can_manage,
+            sharing: settings.sharing_enabled,
+            public: settings.public.map(|public| public_metadata(public, None)),
+        },
+    ))
+}
+
+fn public_metadata(
+    public: settings_read::PublicAccess,
+    verified: Option<(Box<str>, Box<str>)>,
+) -> settings::Public {
+    settings::Public {
+        enabled: public.enabled,
+        pinned: public.pinned,
+        origin: public.origin,
+        candidate: public.candidate,
+        catch_all: public.catch_all,
+        verified,
+    }
+}
+
+fn git(client: &mut Client) -> Result<Data, Error> {
+    let data = client.git_identities()?;
+    Ok(Data::Git(
+        data.identities
+            .unwrap_or_default()
+            .into_iter()
+            .map(|row| settings::GitIdentity {
+                label: if row.label.is_empty() {
+                    row.name.clone()
+                } else {
+                    row.label
+                },
+                name: row.name,
+                email: row.email,
+                default: data.default.as_ref() == Some(&row.id),
+                id: row.id,
+                github: row.github.map(|row| settings::GitHub {
+                    login: row.login,
+                    connected: row.connected,
+                    verified_emails: row.verified_emails.unwrap_or_default(),
+                    noreply: row.noreply.unwrap_or_default(),
+                }),
+                fingerprint: row.key.map(|key| key.fingerprint),
+            })
+            .collect(),
+    ))
+}
+
+fn connections(client: &mut Client) -> Result<Data, Error> {
+    let data = client.connections()?;
+    Ok(Data::Connections(
+        data.credentials
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|row| {
+                let kind = match row.kind.as_ref() {
+                    "oauth" => settings::ConnectionKind::Oauth,
+                    "header" => settings::ConnectionKind::Header,
+                    "env" => settings::ConnectionKind::Env,
+                    _ => return None,
+                };
+                Some(settings::Connection {
+                    id: row.id,
+                    label: row.label,
+                    kind,
+                    status: row.status,
+                    server: row
+                        .server
+                        .as_deref()
+                        .and_then(system_panes::connection_host),
+                    address: row.server,
+                    names: row.names.unwrap_or_default(),
+                    approvals: row.plugins.unwrap_or_default(),
+                })
+            })
+            .collect(),
+    ))
+}
+
+fn omp(client: &mut Client) -> Result<Vec<settings::OmpSetting>, Error> {
+    let mut data = client.omp_settings()?;
+    Ok(data
+        .schema
+        .take()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|row| {
+            matches!(
+                row.tab.as_ref(),
+                "roles"
+                    | "model"
+                    | "interaction"
+                    | "context"
+                    | "memory"
+                    | "files"
+                    | "shell"
+                    | "tools"
+                    | "tasks"
+                    | "providers"
+            )
+        })
+        .map(|row| {
+            let override_value = data.overridden(&row.key);
+            let inherited = data.inherited(&row.key).or(row.default.as_ref());
+            let format = |value: Option<_>| -> Box<str> {
+                let Some(value) = value else {
+                    return "Not set".into();
+                };
+                system_panes::format_omp(value)
+            };
+            let label = row.label.unwrap_or_else(|| row.key.clone());
+            let search = format!(
+                "{label} {} {}",
+                row.description.as_deref().unwrap_or_default(),
+                row.key
+            )
+            .to_lowercase()
+            .into();
+            settings::OmpSetting {
+                kind: row.kind,
+                editable_value: override_value.or(inherited).map(|value| {
+                    value
+                        .as_str()
+                        .map_or_else(|| value.to_string().into(), Box::from)
+                }),
+                label,
+                group: row
+                    .group
+                    .filter(|group| !group.is_empty())
+                    .unwrap_or(row.tab),
+                value: format(override_value.or(inherited)),
+                inherited: override_value.map(|_| format(inherited)),
+                key: row.key,
+                search,
+            }
+        })
+        .collect())
+}
+
+fn memory(client: &mut Client) -> Result<Vec<settings::Fact>, Error> {
+    let data = client.crew_memories()?;
+    let mut rows = data.memories.unwrap_or_default();
+    rows.sort_by_key(|row| {
+        let scope = match row.scope.as_ref() {
+            "owner" => 0,
+            "agent" => 1,
+            "project" => 2,
+            _ => 3,
+        };
+        (
+            row.status.as_ref() != "proposed" && row.status.as_ref() != "unsure",
+            scope,
+            !row.pinned,
+        )
+    });
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| {
+            let state = match row.status.as_ref() {
+                "active" => settings::MemoryState::Active,
+                "proposed" | "unsure" => settings::MemoryState::Proposed,
+                "forgotten" => settings::MemoryState::Forgotten,
+                "superseded" => settings::MemoryState::Replaced,
+                _ => return None,
+            };
+            Some(settings::Fact {
+                id: row.id,
+                text: row.text,
+                scope: if row.scope.as_ref() == "owner" {
+                    "You".into()
+                } else {
+                    row.scope_id
+                },
+                source: row.recorded_at,
+                pinned: row.pinned,
+                state,
+            })
+        })
+        .collect())
+}
+
+fn crew(client: &mut Client) -> Result<Data, Error> {
+    let agents = match client.crew_agents() {
+        Ok(result) => result.agents.unwrap_or_default(),
+        Err(error) if matches!(error.kind, ErrorKind::NeedsUpdate | ErrorKind::Status(404)) => {
+            return Ok(Data::CrewUnavailable)
+        }
+        Err(error) => return Err(error),
+    };
+    let threads = client.crew_threads()?.threads.unwrap_or_default();
+    Ok(Data::Crew(
+        agents
+            .into_iter()
+            .filter(|agent| agent.retired_at.is_none())
+            .map(crew_agent)
+            .collect(),
+        threads
+            .into_iter()
+            .filter(|row| row.archived_at.is_none())
+            .map(|row| {
+                let working = row
+                    .working
+                    .as_bool()
+                    .or_else(|| row.working.as_u64().map(|count| count > 0))
+                    .unwrap_or_else(|| row.working.is_object());
+                let needs_you = row
+                    .asks
+                    .as_bool()
+                    .or_else(|| row.asks.as_u64().map(|count| count > 0))
+                    .unwrap_or_else(|| row.asks.as_array().is_some_and(|rows| !rows.is_empty()));
+                let members = row
+                    .members
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|row| match row {
+                        threads::Member::Legacy(id) => Some(id),
+                        threads::Member::Current { agent_id, active } => {
+                            active.unwrap_or(true).then_some(agent_id)
+                        }
+                    })
+                    .collect();
+                crew::Thread {
+                    id: row.id,
+                    title: row.title,
+                    members,
+                    needs_you,
+                    working,
+                    context: None,
+                }
+            })
+            .collect(),
+    ))
+}
+
+fn crew_agent(row: crew_read::Agent) -> crew::Agent {
+    let builds = match row.builds.as_deref() {
+        Some("ask") => crew::Builds::Ask,
+        Some("auto") => crew::Builds::Auto,
+        _ => crew::Builds::Never,
+    };
+    crew::Agent {
+        id: row.id,
+        rev: row.rev,
+        name: row.name,
+        job: row.job,
+        instructions: row.instructions,
+        builds,
+    }
+}
+
+fn thread(
+    client: &mut Client,
+    id: &str,
+    context: Option<&str>,
+    agents: &[crew::Agent],
+) -> Result<Data, Error> {
+    let data = client.crew_items(id, None)?;
+    let turns = data.turns.as_deref().unwrap_or_default();
+    let selected = match context {
+        Some(key) => {
+            let (agent, sequence) = key
+                .split_once('@')
+                .map_or((key, None), |(agent, seq)| (agent, Some(seq)));
+            let item_turn = sequence
+                .and_then(|seq| seq.parse::<u64>().ok())
+                .and_then(|seq| {
+                    data.items
+                        .as_deref()
+                        .unwrap_or_default()
+                        .iter()
+                        .find(|item| item.seq == seq)
+                        .and_then(|item| item.turn_id.as_deref())
+                });
+            turns.iter().rev().find(|turn| {
+                turn.agent_id.as_ref() == agent
+                    && sequence.is_none_or(|seq| {
+                        turn.id.as_ref() == seq || item_turn == Some(turn.id.as_ref())
+                    })
+            })
+        }
+        None => turns.last(),
+    };
+    let receipt = if let Some(turn) = selected {
+        let key = context.unwrap_or(&turn.agent_id).into();
+        let receipt = client.crew_receipt(id, &turn.id).ok();
+        let (instructions, summary, size) = receipt
+            .map(|row| {
+                let size = row.usage.and_then(|usage| {
+                    Some(format!("{} of {} tokens", usage.used?, usage.size?).into())
+                });
+                (row.instructions, row.summary, size)
+            })
+            .unwrap_or_default();
+        Some(crew::Context {
+            key,
+            instructions,
+            summary,
+            context_size: size,
+        })
+    } else {
+        None
+    };
+    let rows = data
+        .items
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|item| {
+            let text = item
+                .body
+                .get("text")
+                .and_then(|value| value.as_str())
+                .or_else(|| item.body.get("message").and_then(|value| value.as_str()))
+                .unwrap_or_default();
+            let (kind, title) = match item.kind.as_ref() {
+                "message" if item.author_kind.as_ref() == "owner" => (RowKind::User, "You"),
+                "message" if item.author_kind.as_ref() == "agent" => (
+                    RowKind::Agent,
+                    agents
+                        .iter()
+                        .find(|agent| agent.id == item.author_id)
+                        .map_or(item.author_id.as_ref(), |agent| agent.name.as_ref()),
+                ),
+                "notice" => (RowKind::Notice, ""),
+                "summary" => (RowKind::Notice, "Summary"),
+                "wake" => (RowKind::Notice, "Wake"),
+                "question" => (RowKind::Elicitation, "Needs you"),
+                "build" => (RowKind::Tool, "Build"),
+                _ => return None,
+            };
+            let text = if text.is_empty() {
+                item.body
+                    .get("question")
+                    .or_else(|| item.body.get("title"))
+                    .and_then(|value| value.as_str())
+                    .unwrap_or_default()
+            } else {
+                text
+            };
+            Some(Row {
+                id: item.seq,
+                kind,
+                title: title.into(),
+                text: text.into(),
+                ..Row::default()
+            })
+        })
+        .collect();
+    Ok(Data::Thread(id.into(), receipt, rows))
+}
+
+fn harness_name(id: &str) -> &str {
+    match id {
+        "claude" => "Claude Code",
+        "codex" => "Codex",
+        "grok" => "Grok",
+        "cursor" | "agent" => "Cursor",
+        "opencode" => "OpenCode",
+        "omp" => "Oh My Pi",
+        "agy" => "Antigravity",
+        _ => id,
+    }
+}
+
+pub(super) fn login_data(
+    target: settings::AgentTarget,
+    step: Option<system_actions::LoginStep>,
+) -> Data {
+    Data::Login(step.map(|step| settings::Login {
+        target,
+        id: step.id,
+        url: step.url,
+        code: step.code,
+        state: match step.state {
+            system_actions::LoginState::Waiting => settings::LoginState::Waiting,
+            system_actions::LoginState::Done => settings::LoginState::Done,
+            system_actions::LoginState::Failed => settings::LoginState::Failed,
+        },
+        input: match step.input.as_ref() {
+            "code" => settings::LoginInput::Code,
+            "url" => settings::LoginInput::Address,
+            _ => settings::LoginInput::None,
+        },
+    }))
+}

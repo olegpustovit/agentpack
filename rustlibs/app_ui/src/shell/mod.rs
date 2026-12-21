@@ -9,6 +9,7 @@ use app_core::store::Store;
 use pxui::ui::Segment;
 use pxui::{KeyCode, Mods, Ui};
 
+use crate::crew::Crew;
 use crate::route::{Route, SessionQuery};
 use crate::terminal::TerminalPane;
 use crate::system::System;
@@ -32,6 +33,7 @@ pub struct Shell {
     pub alerts: Alerts,
     pub terminal: TerminalPane,
     pub system: System,
+    pub crew: Crew,
 }
 
 impl Shell {
@@ -53,6 +55,7 @@ impl Shell {
             alerts: Alerts::default(),
             terminal: TerminalPane::default(),
             system: System::default(),
+            crew: Crew::default(),
         };
         shell.sync_route_bits();
         shell
@@ -75,15 +78,15 @@ impl Shell {
         self.list = match self.route {
             Route::Sessions { .. } | Route::Session { .. } | Route::Project { .. } => ListSwitch::Build,
             Route::System { .. } | Route::Machine { .. } => ListSwitch::Build,
+            Route::Agents | Route::Crew | Route::CrewEdit { .. } | Route::NewThread { .. } | Route::Thread { .. } => ListSwitch::Agents,
             _ => self.list,
         };
     }
 
     pub fn shortcuts(&mut self, ui: &mut Ui) -> bool {
         let mut dirty = false;
-        if ui.key_pressed(KeyCode::Char('1'), Mods::META) {
-            self.list = ListSwitch::Agents;
-            self.route = Route::Agents;
+        if self.crew.available() && ui.key_pressed(KeyCode::Char('1'), Mods::META) {
+            self.navigate(Route::Agents);
             dirty = true;
         }
         if ui.key_pressed(KeyCode::Char('2'), Mods::META) {
@@ -110,9 +113,13 @@ impl Shell {
     ) -> bool {
         self.build.apply_pending();
         let mut dirty = self.shortcuts(ui);
+        if self.crew.denied() && matches!(self.route, Route::Agents | Route::Crew | Route::CrewEdit { .. } | Route::NewThread { .. } | Route::Thread { .. }) {
+            self.navigate(Route::Sessions { filters: SessionQuery::default() });
+            dirty = true;
+        }
         use pxui::ui::{Node, Size};
         ui.row(Node::row().w(Size::Grow).h(Size::Grow), |ui| {
-            ui.column(Node::column().w(Size::Px(288.0)), |ui| {
+            ui.column(Node::column().w(Size::Px(288.0)).h(Size::Grow), |ui| {
                 dirty |= self.list_column(ui, store);
                 if matches!(self.route, Route::Session { .. }) {
                     dirty |= self.build.draw(ui, store);
@@ -132,6 +139,7 @@ impl Shell {
             dirty = true;
         }
         let add_pending = self.system.machines.pending_add();
+        self.system.settings.collect_pane_action();
         let settings_confirm = self.system.settings.confirmation();
         if !self.alerts.confirm.open {
             if add_pending {
@@ -157,12 +165,23 @@ impl Shell {
 
     fn list_column(&mut self, ui: &mut Ui, _store: &Store) -> bool {
         let mut dirty = false;
-        let selected = Some(match self.list { ListSwitch::Agents => 0, ListSwitch::Build => 1 });
-        let pick = ui.segmented("list-switch", &[Segment::new("Agents"), Segment::new("Build")], selected, &pxui::Segmented::DEFAULT.name("Agents and Build"));
-        if pick.chosen == Some(0) && selected != Some(0) { self.list = ListSwitch::Agents; self.route = Route::Agents; dirty = true; }
-        if pick.chosen == Some(1) && selected != Some(1) { self.list = ListSwitch::Build; self.route = Route::Sessions { filters: SessionQuery::default() }; dirty = true; }
-        if ui.button("nav-crew", "Crew", &pxui::Button::DEFAULT).clicked { self.route = Route::Crew; dirty = true; }
+        if self.crew.available() {
+            let selected = Some(match self.list { ListSwitch::Agents => 0, ListSwitch::Build => 1 });
+            let pick = ui.segmented("list-switch", &[Segment::new("Agents"), Segment::new("Build")], selected, &pxui::Segmented::DEFAULT.name("Agents and Build"));
+            if pick.chosen == Some(0) && selected != Some(0) { self.navigate(Route::Agents); dirty = true; }
+            if pick.chosen == Some(1) && selected != Some(1) { self.navigate(Route::Sessions { filters: SessionQuery::default() }); dirty = true; }
+            if ui.button("nav-crew", "Crew", &pxui::Button::DEFAULT).clicked { self.navigate(Route::Crew); dirty = true; }
+        } else if ui.button("nav-build", "Build", &pxui::Button::DEFAULT).clicked {
+            self.navigate(Route::Sessions { filters: SessionQuery::default() });
+            dirty = true;
+        }
         if ui.button("nav-system", "System", &pxui::Button::DEFAULT).clicked { self.route = Route::System { query: Default::default(), anchor: Some(Box::from("usage")) }; dirty = true; }
+        if self.crew.available() && self.list == ListSwitch::Agents {
+            if let Some(route) = self.crew.draw_threads(ui) {
+                self.navigate(route);
+                dirty = true;
+            }
+        }
         dirty
     }
 
@@ -188,7 +207,22 @@ impl Shell {
                     false
                 }
             }
-            Route::Agents | Route::Crew | Route::CrewEdit { .. } | Route::NewThread { .. } | Route::Thread { .. } => { ui.label("Agents", pxui::Label::TITLE); false }
+            Route::Agents | Route::Crew | Route::CrewEdit { .. } | Route::NewThread { .. } | Route::Thread { .. } => {
+                if !self.crew.available() {
+                    ui.label("Checking Crew access", pxui::Label::BODY);
+                    return false;
+                }
+                let next = self.crew.draw(ui, &self.route);
+                if matches!(self.route, Route::Thread { .. } | Route::NewThread { .. }) {
+                    if let Some(draw) = chat.as_mut() { draw(ui); }
+                }
+                if let Some(route) = next {
+                    self.navigate(route);
+                    true
+                } else {
+                    false
+                }
+            }
             Route::Machine { id } => {
                 if let Some(route) = self.system.machines.draw_detail(ui, store, id) {
                     self.navigate(route);

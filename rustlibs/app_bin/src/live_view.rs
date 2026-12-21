@@ -1,4 +1,4 @@
-use crate::runtime::{Runtime, SendState};
+use crate::runtime::{Runtime, SendState, Sending};
 use app_core::auth::Auth;
 use app_core::conversation::Row;
 use app_core::store::Store;
@@ -10,6 +10,7 @@ use pxui::{AreaCallbacks, Button, ImageStyle, KeyCode, Label, Mods, TextArea, Ui
 pub(super) struct LiveView {
     draft: String,
     edited: String,
+    crew_draft: Option<Box<str>>,
 }
 
 pub(super) enum Action {
@@ -72,34 +73,100 @@ impl LiveView {
                 });
             }
             if available {
-                let enter = ui.key_pressed(KeyCode::Enter, Mods::NONE);
-                let steer = ui.key_pressed(KeyCode::Enter, Mods::META);
-                ui.row(Node::row().gap(8.0), |ui| {
-                    let area = ui.text_area(
-                        "message",
-                        &self.draft,
-                        Node::DEFAULT.w(Size::Grow).h_px(64.0),
-                        &TextArea::DEFAULT.wrap(true).name("Message"),
-                        &AreaCallbacks::DEFAULT,
-                    );
-                    let submitted = area.response.focused && (enter || steer || area.submitted);
-                    let edited = area.changed.is_some();
-                    if let Some(text) = area.changed {
-                        self.edited.clear();
-                        self.edited.push_str(text);
-                        action = Some(Action::Edited);
-                    }
-                    let clicked = ui.button("send", "Send", &Button::DEFAULT).clicked;
-                    if clicked || submitted {
-                        action = Some(Action::Send {
-                            steer: !clicked && steer,
-                            edited,
-                        });
-                    }
-                });
+                self.compose(ui, &mut action);
             }
         });
         action
+    }
+
+    pub fn draw_crew(
+        &mut self,
+        ui: &mut Ui,
+        rows: &[Row],
+        sends: &[Sending],
+        thread: Option<&str>,
+        can_send: bool,
+        images: &Images,
+    ) -> Option<Action> {
+        let mut action = None;
+        ui.column(Node::column().w(Size::Grow).h(Size::Grow).gap(6.0), |ui| {
+            draw_rows(ui, rows, images);
+            for send in sends
+                .iter()
+                .filter(|send| send.crew && Some(send.key.session.as_ref()) == thread)
+            {
+                ui.id(send.tag, |ui| {
+                    ui.row(Node::row().gap(8.0), |ui| {
+                        ui.label(&send.text, Label::BODY);
+                        if send.state == SendState::Pending {
+                            ui.label("Pending", Label::CAPTION);
+                        } else if ui.button("retry", "Retry", &Button::DEFAULT).clicked {
+                            action = Some(Action::Retry(send.tag));
+                        }
+                    });
+                });
+            }
+            if can_send {
+                self.compose(ui, &mut action);
+            }
+        });
+        action
+    }
+
+    pub fn crew_target(&mut self, target: Option<&str>) {
+        if self.crew_draft.as_deref() != target {
+            self.clear();
+            self.crew_draft = target.map(Box::from);
+        }
+    }
+
+    fn compose(&mut self, ui: &mut Ui, action: &mut Option<Action>) {
+        let enter = ui.key_pressed(KeyCode::Enter, Mods::NONE);
+        let steer = ui.key_pressed(KeyCode::Enter, Mods::META);
+        ui.row(Node::row().gap(8.0), |ui| {
+            let area = ui.text_area(
+                "message",
+                &self.draft,
+                Node::DEFAULT.w(Size::Grow).h_px(64.0),
+                &TextArea::DEFAULT.wrap(true).name("Message"),
+                &AreaCallbacks::DEFAULT,
+            );
+            let submitted = area.response.focused && (enter || steer || area.submitted);
+            let edited = area.changed.is_some();
+            if let Some(text) = area.changed {
+                self.edited.clear();
+                self.edited.push_str(text);
+                *action = Some(Action::Edited);
+            }
+            let clicked = ui.button("send", "Send", &Button::DEFAULT).clicked;
+            if clicked || submitted {
+                *action = Some(Action::Send {
+                    steer: !clicked && steer,
+                    edited,
+                });
+            }
+        });
+    }
+
+    pub fn apply_crew(
+        &mut self,
+        action: Action,
+        runtime: &mut Runtime,
+        thread: Option<&str>,
+        agent: Option<&str>,
+    ) {
+        match action {
+            Action::Edited => std::mem::swap(&mut self.draft, &mut self.edited),
+            Action::Send { edited, .. } => {
+                if edited {
+                    std::mem::swap(&mut self.draft, &mut self.edited);
+                }
+                if runtime.send_crew(thread, agent, &self.draft) {
+                    self.draft.clear();
+                }
+            }
+            Action::Retry(tag) => runtime.retry(tag),
+        }
     }
 
     pub fn clear(&mut self) {

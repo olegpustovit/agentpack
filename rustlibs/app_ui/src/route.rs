@@ -78,7 +78,7 @@ fn parse_segments(path: &[&str], query: &str, anchor: Option<&str>) -> Result<Ro
         ["sessions", machine, id] => Ok(Route::Session { machine: Box::from(*machine), id: Box::from(*id), filters: session_q }),
         ["system"] => Ok(Route::System { query: parse_system_query(query), anchor: anchor.map(str::to_owned).map(Into::into) }),
         ["system", pane @ ("settings" | "vault")] => Ok(Route::System { query: parse_system_query(query), anchor: Some((*pane).into()) }),
-        ["usage"] | ["usage", "limits"] | ["limits"] => Ok(Route::System { query: SystemQuery::default(), anchor: Some(Box::from("usage")) }),
+        ["usage"] | ["usage", "limits"] | ["limits"] => Ok(Route::System { query: parse_system_query(query), anchor: Some(Box::from("usage")) }),
         ["machines"] | ["machines", "topology"] => Ok(Route::System { query: SystemQuery::default(), anchor: Some(Box::from("machines")) }),
         ["machines", id] => Ok(Route::Machine { id: Box::from(*id) }),
         ["settings"] => Ok(Route::System { query: parse_system_query(query), anchor: Some(Box::from("settings")) }),

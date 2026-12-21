@@ -1,16 +1,17 @@
+use crate::system_data::{self, Data as SystemData, Page as SystemPage, Request as SystemRequest};
 use app_core::auth::{Auth, TokenStorage};
 use app_core::client::{Client, Error, ErrorKind};
 use app_core::conversation::{ConversationWorker, Wake};
 use app_core::events::{self, EventStop, EventsWorker, Queries, Update, Updates};
 use app_core::gateway::Gateway;
 use app_core::intents::{Id, Queue};
-use app_core::notify::{Kind, Notifications, notification_rows};
+use app_core::notify::{notification_rows, Kind, Notifications};
 use app_core::snapshot::CachedChat;
 use app_core::store::SessionRow;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -41,6 +42,17 @@ pub(super) enum Command {
         id: Id,
     },
     Checkpoint(CachedChat),
+    System(SystemRequest),
+    CrewPost {
+        tag: u64,
+        thread: Option<Box<str>>,
+        agent: Option<Box<str>>,
+        text: Box<str>,
+    },
+    CrewRetry {
+        tag: u64,
+        id: Id,
+    },
 }
 
 pub(super) enum Message {
@@ -54,6 +66,9 @@ pub(super) enum Message {
         result: Result<(), Error>,
     },
     Error(Error),
+    System(Result<Vec<SystemData>, Error>),
+    CrewOpened(u64, Box<str>),
+    CrewPosted(u64, Option<Id>, Result<(), Error>),
 }
 
 pub(super) struct NetWorker {
@@ -124,6 +139,7 @@ impl NetWorker {
                     notice_rows: Vec::new(),
                     notifications: Notifications::default(),
                     notice_at: None,
+                    system_page: None,
                 };
                 network.bootstrap(&publish);
                 let mut revision = 0;
@@ -231,6 +247,7 @@ struct Network {
     notice_rows: Vec<SessionRow>,
     notifications: Notifications,
     notice_at: Option<Instant>,
+    system_page: Option<SystemPage>,
 }
 
 impl Network {
@@ -305,6 +322,32 @@ impl Network {
 
     fn command(&mut self, command: Command, publish: &dyn Fn(Message)) {
         match command {
+            Command::System(SystemRequest::Read(page)) => {
+                self.system_page.clone_from(&page);
+                if let Some(page) = page {
+                    publish(Message::System(system_data::collect(
+                        &mut self.client,
+                        &page,
+                    )));
+                }
+            }
+            Command::System(request) => publish(Message::System(request.run(&mut self.client))),
+            Command::CrewPost {
+                tag,
+                thread,
+                agent,
+                text,
+            } => {
+                self.crew_post(tag, thread, agent, &text, publish);
+            }
+            Command::CrewRetry { tag, id } => {
+                let result = self
+                    .queue
+                    .as_mut()
+                    .ok_or_else(|| Error::from(ErrorKind::Storage))
+                    .and_then(|queue| queue.dispatch(&mut self.client, &self.account, id));
+                publish(Message::CrewPosted(tag, Some(id), result));
+            }
             Command::Send {
                 tag,
                 key,
@@ -356,6 +399,72 @@ impl Network {
         }
     }
 
+    fn crew_post(
+        &mut self,
+        tag: u64,
+        thread: Option<Box<str>>,
+        agent: Option<Box<str>>,
+        text: &str,
+        publish: &dyn Fn(Message),
+    ) {
+        let Some(queue) = self.queue.as_mut().filter(|_| !self.account.is_empty()) else {
+            publish(Message::CrewPosted(
+                tag,
+                None,
+                Err(ErrorKind::Storage.into()),
+            ));
+            return;
+        };
+        let thread = match (thread, agent.as_ref()) {
+            (Some(thread), _) => thread,
+            (None, Some(agent)) => {
+                let title: String = text
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(48)
+                    .collect();
+                match self
+                    .client
+                    .create_crew_thread(std::slice::from_ref(agent), &title)
+                {
+                    Ok(thread) => {
+                        publish(Message::CrewOpened(tag, thread.id.clone()));
+                        thread.id
+                    }
+                    Err(error) => {
+                        publish(Message::CrewPosted(tag, None, Err(error)));
+                        return;
+                    }
+                }
+            }
+            (None, None) => {
+                publish(Message::CrewPosted(
+                    tag,
+                    None,
+                    Err(ErrorKind::InvalidResponse.into()),
+                ));
+                return;
+            }
+        };
+        let id = queue
+            .enqueue_crew_post(&self.client, &self.account, &thread, text, agent.as_deref())
+            .ok();
+        let result = id
+            .ok_or_else(|| Error::from(ErrorKind::Storage))
+            .and_then(|id| queue.dispatch(&mut self.client, &self.account, id));
+        let refresh = result.is_ok();
+        publish(Message::CrewPosted(tag, id, result));
+        if refresh {
+            let page = SystemPage::Thread(thread, None);
+            publish(Message::System(system_data::collect(
+                &mut self.client,
+                &page,
+            )));
+        }
+    }
+
     fn signed_out(&mut self) {
         self.events = None;
         self.account = Box::default();
@@ -365,6 +474,7 @@ impl Network {
         self.notice_rows.clear();
         self.notice_at = None;
         self.notifications = Notifications::default();
+        self.system_page = None;
     }
 
     fn process(&mut self, publish: &dyn Fn(Message)) {
@@ -401,6 +511,18 @@ impl Network {
                         Err(_) => {}
                     }
                 }
+            }
+            let crew_page = self
+                .system_page
+                .as_ref()
+                .filter(|page| matches!(page, SystemPage::Thread(..) | SystemPage::Crew));
+            if !signed_out
+                && (topics.contains(Queries::CREW) || topics == Queries::ALL && crew_page.is_some())
+            {
+                publish(Message::System(system_data::collect(
+                    &mut self.client,
+                    crew_page.unwrap_or(&SystemPage::Crew),
+                )));
             }
         }
         let now = Instant::now();

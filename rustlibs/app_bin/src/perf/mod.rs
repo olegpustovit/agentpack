@@ -31,6 +31,7 @@ pub(super) enum Scenario {
     Machine,
     Settings,
     Pane(app_ui::settings::Pane),
+    Crew(&'static str, &'static str),
 }
 
 pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
@@ -82,6 +83,9 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     }
     if let Scenario::Pane(pane) = scenario {
         app.perf_show_settings_pane(pane);
+    }
+    if let Scenario::Crew(_, path) = scenario {
+        app.perf_show_crew(path);
     }
     for index in 0..WARMUP_FRAMES + MEASURED_FRAMES {
         if index == WARMUP_FRAMES && scenario == Scenario::Check {
@@ -208,6 +212,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::Machine => ("machine", MEASURED_FRAMES),
         Scenario::Settings => ("settings", MEASURED_FRAMES),
         Scenario::Pane(pane) => (pane.anchor(), MEASURED_FRAMES),
+        Scenario::Crew(name, _) => (name, MEASURED_FRAMES),
     };
     build.sort_unstable();
     frame.sort_unstable();

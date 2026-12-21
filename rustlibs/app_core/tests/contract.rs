@@ -240,6 +240,56 @@ fn native_settings_agent_login_contract() {
 }
 
 #[test]
+fn native_crew_contract_creates_a_thread_and_deduplicates_a_post() {
+    use app_core::intents::Queue;
+    use app_core::readers::system_panes::AgentDraft;
+    let Some((_process, gateway)) = serve() else {
+        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
+        return;
+    };
+    let mut client = Client::new(gateway, STORAGE).unwrap();
+    client.claim(EMAIL, PASSWORD, PASSWORD, None).unwrap();
+    client.sign_in(EMAIL, PASSWORD).unwrap();
+    let agent = client
+        .save_crew_agent(&AgentDraft {
+            id: None,
+            rev: 0,
+            name: "Fixture",
+            job: "Review builds",
+            instructions: "",
+            builds: "never",
+        })
+        .unwrap();
+    let thread = client
+        .create_crew_thread(&[agent.id.clone()], "Native test thread")
+        .unwrap();
+    let root = std::path::PathBuf::from(std::env::var_os("AGENTPACK_TEST_HOME").unwrap())
+        .join("crew-outbox");
+    let mut queue = Queue::open(&root).unwrap();
+    let text = "Synthetic Crew post";
+    let id = queue
+        .enqueue_crew_post(&client, EMAIL, &thread.id, text, Some(&agent.id))
+        .unwrap();
+    queue.dispatch(&mut client, EMAIL, id).unwrap();
+    assert!(queue.pending().is_empty());
+    let operation = id
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    client
+        .post_crew_item(&thread.id, &operation, text, Some(&agent.id))
+        .unwrap();
+    let items = client.crew_items(&thread.id, None).unwrap().items.unwrap();
+    assert_eq!(
+        items
+            .iter()
+            .filter(|item| item.author_kind.as_ref() == "owner")
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn events_contract_session_creation_refetches_only_sessions() {
     use app_core::events::{refetch, EventStream, Queries, Update};
     let Some((_process, gateway)) = serve() else {

@@ -16,6 +16,7 @@ pub enum Kind {
     Message { session: Box<str> },
     Prompt { session: Box<str> },
     Close { session: Box<str> },
+    CrewMessage { thread: Box<str> },
 }
 
 impl Kind {
@@ -37,6 +38,11 @@ impl Kind {
                 Method::PATCH,
                 format!("/api/sessions/{session}"),
                 seconds(60),
+            ),
+            Self::CrewMessage { thread } if valid_id(thread) => (
+                Method::POST,
+                format!("/api/crew/threads/{thread}/items"),
+                seconds(120),
             ),
             _ => return Err(ErrorKind::InvalidResponse),
         })
@@ -176,6 +182,29 @@ impl Queue {
         Ok(id)
     }
 
+    pub fn enqueue_crew_post(
+        &mut self,
+        client: &Client,
+        account: &str,
+        thread: &str,
+        text: &str,
+        to: Option<&str>,
+    ) -> io::Result<Id> {
+        let mut body = serde_json::json!({"text":text});
+        if let Some(to) = to {
+            body["to"] = serde_json::json!([to]);
+        }
+        self.enqueue(
+            client.gateway.origin(),
+            account,
+            None,
+            Kind::CrewMessage {
+                thread: thread.into(),
+            },
+            &body.to_string(),
+        )
+    }
+
     fn append(&self, record: &serde_json::Value) -> io::Result<()> {
         if !self.path.exists() {
             // Publish the first entry as an atomic replacement so creation is durable too.
@@ -209,10 +238,18 @@ impl Queue {
         self.append(&attempt).map_err(|_| ErrorKind::Storage)?;
         let intent = &self.pending[index];
         let key = id_hex(id);
+        let crew_body = if matches!(intent.kind, Kind::CrewMessage { .. }) {
+            let mut fields: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_str(&intent.body).map_err(|_| ErrorKind::InvalidResponse)?;
+            fields.insert("op_id".into(), serde_json::json!(key));
+            Some(serde_json::Value::Object(fields).to_string())
+        } else {
+            None
+        };
         client.request(
             method,
             &path,
-            Some(intent.body.as_bytes()),
+            Some(crew_body.as_deref().unwrap_or(&intent.body).as_bytes()),
             Options {
                 node: intent.node.as_deref(),
                 timeout: Some(deadline),

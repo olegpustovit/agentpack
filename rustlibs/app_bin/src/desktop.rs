@@ -25,6 +25,9 @@ pub(super) struct App {
     _theme: Theme,
     runtime: Option<Runtime>,
     live_view: LiveView,
+    crew_view: LiveView,
+    #[cfg(feature = "counting")]
+    crew_fixture_rows: Vec<app_core::conversation::Row>,
     #[cfg(feature = "counting")]
     pub(super) stream: Option<crate::perf::chat_stream::Stream>,
     redraw: bool,
@@ -65,6 +68,9 @@ impl App {
             _theme: theme,
             runtime: None,
             live_view: LiveView::default(),
+            crew_view: LiveView::default(),
+            #[cfg(feature = "counting")]
+            crew_fixture_rows: Vec::new(),
             #[cfg(feature = "counting")]
             stream: None,
             redraw: true,
@@ -80,17 +86,28 @@ impl App {
     pub(super) fn perf_show_usage(&mut self) {
         let shell = self.app.shell_mut();
         shell.system.set_usage(app_ui::system::usage_fixture());
-        shell.navigate(Route::System { query: Default::default(), anchor: None });
+        shell.navigate(Route::System {
+            query: Default::default(),
+            anchor: None,
+        });
     }
 
     #[cfg(feature = "counting")]
     pub(super) fn perf_show_machines(&mut self, detail: bool) {
         let shell = self.app.shell_mut();
-        shell.system.machines.replace(app_ui::system::machines_fixture());
+        shell
+            .system
+            .machines
+            .replace(app_ui::system::machines_fixture());
         shell.navigate(if detail {
-            Route::Machine { id: "fixture-build".into() }
+            Route::Machine {
+                id: "fixture-build".into(),
+            }
         } else {
-            Route::System { query: Default::default(), anchor: Some("machines".into()) }
+            Route::System {
+                query: Default::default(),
+                anchor: Some("machines".into()),
+            }
         });
     }
 
@@ -98,7 +115,10 @@ impl App {
     pub(super) fn perf_show_settings(&mut self) {
         let shell = self.app.shell_mut();
         shell.system.settings = app_ui::settings::settings_fixture();
-        shell.navigate(Route::System { query: Default::default(), anchor: Some("settings".into()) });
+        shell.navigate(Route::System {
+            query: Default::default(),
+            anchor: Some("settings".into()),
+        });
     }
 
     #[cfg(feature = "counting")]
@@ -106,7 +126,25 @@ impl App {
         let shell = self.app.shell_mut();
         shell.system.settings.panes = app_ui::settings::panes_fixture();
         shell.system.memory_available = true;
-        shell.navigate(Route::System { query: Default::default(), anchor: Some(pane.anchor().into()) });
+        shell.navigate(Route::System {
+            query: Default::default(),
+            anchor: Some(pane.anchor().into()),
+        });
+    }
+
+    #[cfg(feature = "counting")]
+    pub(super) fn perf_show_crew(&mut self, path: &str) {
+        let shell = self.app.shell_mut();
+        shell.crew = app_ui::crew::crew_fixture();
+        shell.navigate(app_ui::parse(path).expect("valid Crew fixture route"));
+        if matches!(shell.route, Route::Thread { .. }) {
+            self.crew_fixture_rows = vec![app_core::conversation::Row {
+                id: 1,
+                title: "Dana".into(),
+                text: "The focused checks passed".into(),
+                ..Default::default()
+            }];
+        }
     }
 
     #[cfg(feature = "counting")]
@@ -272,6 +310,9 @@ impl App {
         let show = open_route.is_some();
         if let Some(route) = open_route {
             self.app.shell_mut().navigate(route);
+            if let Some(runtime) = &mut self.runtime {
+                runtime.reload_system();
+            }
             self.sync_session();
             self.redraw = true;
         }
@@ -333,6 +374,12 @@ impl App {
         let Some(runtime) = &mut self.runtime else {
             return;
         };
+        self.crew_view
+            .crew_target(match &self.app.shell_mut().route {
+                Route::Thread { id, .. } => Some(id.as_ref()),
+                Route::NewThread { .. } => Some("new"),
+                _ => None,
+            });
         let selected = match &self.app.shell_mut().route {
             Route::Session { machine, id, .. }
                 if !self.store.sessions.iter().any(|row| {
@@ -374,6 +421,7 @@ impl App {
             );
             if was_signed_in && self.store.auth == Auth::SignedOut {
                 self.live_view.clear();
+                self.crew_view.clear();
             }
         }
         #[cfg(feature = "counting")]
@@ -401,6 +449,42 @@ impl App {
         let build_started = thread_cpu_time_ns()?;
         let mut redraw = false;
         let mut action = None;
+        let mut crew_action = None;
+        let shell = self.app.shell_mut();
+        let (crew_route, thread, crew_send) = match &shell.route {
+            Route::Thread { id, .. } => (
+                true,
+                Some(id.as_ref()),
+                shell.crew.threads.iter().any(|row| row.id == *id),
+            ),
+            Route::NewThread { with } => (
+                true,
+                None,
+                shell.crew.selected_agent(with.as_deref()).is_some(),
+            ),
+            _ => (false, None, false),
+        };
+        let crew_rows = if let Some(runtime) = &self.runtime {
+            runtime
+                .crew_items
+                .as_ref()
+                .filter(|(id, _)| Some(id.as_ref()) == thread)
+                .map_or(&[][..], |(_, rows)| rows.as_slice())
+        } else {
+            &[][..]
+        };
+        let thread = thread.unwrap_or_default();
+        // The frame callback only borrows a thread ID when there are pending Crew messages.
+        let pending_crew_thread = self
+            .runtime
+            .as_ref()
+            .and_then(|runtime| {
+                runtime
+                    .sends
+                    .iter()
+                    .find(|send| send.crew && send.key.session.as_ref() == thread)
+            })
+            .map(|send| send.key.session.as_ref());
         self.ui
             .frame(&input, &mut |ui| {
                 #[cfg(feature = "counting")]
@@ -409,6 +493,35 @@ impl App {
                         stream.draw(ui, self.graphics.images());
                     });
                     return;
+                }
+                if crew_route {
+                    if let Some(runtime) = &self.runtime {
+                        redraw = self.app.frame_with_session(ui, &self.store, &mut |ui| {
+                            crew_action = self.crew_view.draw_crew(
+                                ui,
+                                crew_rows,
+                                &runtime.sends,
+                                pending_crew_thread,
+                                crew_send,
+                                self.graphics.images(),
+                            );
+                        });
+                        return;
+                    }
+                    #[cfg(feature = "counting")]
+                    {
+                        redraw = self.app.frame_with_session(ui, &self.store, &mut |ui| {
+                            self.crew_view.draw_crew(
+                                ui,
+                                &self.crew_fixture_rows,
+                                &[],
+                                None,
+                                crew_send,
+                                self.graphics.images(),
+                            );
+                        });
+                        return;
+                    }
                 }
                 redraw = if let Some(runtime) = &self.runtime {
                     self.app.frame_with_session(ui, &self.store, &mut |ui| {
@@ -438,6 +551,23 @@ impl App {
                 self.live_view.apply(action, runtime);
                 self.redraw = true;
             }
+            if let Some(action) = crew_action {
+                let shell = self.app.shell_mut();
+                match &shell.route {
+                    Route::Thread { id, .. } => {
+                        self.crew_view.apply_crew(action, runtime, Some(id), None)
+                    }
+                    Route::NewThread { with } => self.crew_view.apply_crew(
+                        action,
+                        runtime,
+                        None,
+                        shell.crew.selected_agent(with.as_deref()),
+                    ),
+                    _ => {}
+                }
+                self.redraw = true;
+            }
+            runtime.system_actions(self.app.shell_mut(), &self.platform);
             self.redraw |= runtime.show_failure(self.app.shell_mut());
             runtime.request_images(&self.graphics, &self.ui);
         }
