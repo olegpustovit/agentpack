@@ -1,6 +1,8 @@
 #[cfg(target_os = "macos")]
 mod apple;
 #[cfg(target_os = "macos")]
+mod chat_text;
+#[cfg(target_os = "macos")]
 mod desktop;
 #[cfg(target_os = "macos")]
 mod image_worker;

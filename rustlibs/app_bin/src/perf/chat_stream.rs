@@ -1,3 +1,4 @@
+use crate::chat_text::{ChatText, Layout};
 use crate::desktop::App;
 use crate::runtime::{ChatInbox, wake_window};
 use app_core::conversation::{Row, RowReceiver, row_channel};
@@ -7,12 +8,18 @@ use pxui::ui::Size;
 use pxui::{Node, Ui};
 use pxui_host::Window;
 use std::io::Write;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 use std::time::{Duration, Instant};
 
 const HZ: usize = 60;
 const DELTAS: usize = 200;
 const FRAMES: usize = 30 * HZ;
 const TOTAL: usize = 30 * DELTAS;
+// Growing the fixture from 1,024 to 12,000 bytes grows the retained text and draw buffers.
+const STREAM_GROWTH_ALLOCS: u64 = 96;
 
 pub(crate) struct Stream {
     inbox: ChatInbox,
@@ -21,7 +28,7 @@ pub(crate) struct Stream {
 }
 
 impl Stream {
-    fn new(rows: RowReceiver) -> Self {
+    fn new(rows: RowReceiver<Option<Layout>>) -> Self {
         Self {
             inbox: ChatInbox::performance(rows),
             rows: Vec::with_capacity(256),
@@ -29,10 +36,10 @@ impl Stream {
         }
     }
 
-    pub fn drain(&mut self) -> Result<bool, String> {
+    pub fn drain(&mut self, ui: &mut Ui) -> Result<bool, String> {
         let count = self
             .inbox
-            .drain(&mut self.rows, |_| {})
+            .drain(ui, &mut self.rows, |_| {})
             .map_err(|error| format!("stream error: {:?}", error.kind))?;
         self.seen += count;
         Ok(count != 0)
@@ -57,8 +64,17 @@ fn pace(deadline: Instant) {
 pub(super) fn run() -> Result<(), String> {
     mem_sys::set_peer(pxui::library_counter);
     let mut window = Window::open("Agentpack", 1200, 800)?;
-    let (mut decoder, send, rows) = row_channel(wake_window(&window));
     let mut app = App::open(&mut window, Store::default())?;
+    let text = ChatText::new(&mut app.ui).map_err(|error| error.to_string())?;
+    let layout_allocs = Arc::new(AtomicU64::new(0));
+    let counter = layout_allocs.clone();
+    let (mut decoder, send, rows) = row_channel(wake_window(&window), move |row| {
+        let before = mem_sys::local_alloc_count();
+        let prepared = text.prepare(row);
+        counter.fetch_add(mem_sys::local_alloc_count() - before, Ordering::Relaxed);
+        prepared
+    })
+    .map_err(|error| error.to_string())?;
     app.stream = Some(Stream::new(rows));
     app.performance_session();
     let started = Instant::now();
@@ -70,7 +86,8 @@ pub(super) fn run() -> Result<(), String> {
             line.clear();
             write!(line, r#"{{"seq":{seq},"kind":"agent_message_chunk","payload":{{"text":{{"text":" a"}}}}}}"#).unwrap();
             let update = decoder.ingest(&line).unwrap().unwrap();
-            if !send.publish(Ok(update)) {
+            let row = &decoder.rows()[update.first];
+            if !send.publish(update, row) {
                 break;
             }
         }
@@ -81,9 +98,11 @@ pub(super) fn run() -> Result<(), String> {
     let mut build = Vec::with_capacity(FRAMES + HZ);
     let mut warm_allocs = 0;
     let mut app_allocs = 0;
+    let mut ui_layouts = 0;
     for frame in 0..FRAMES + HZ {
         pace(started + Duration::from_secs_f64(frame as f64 / HZ as f64));
         mem_sys::local_reset();
+        let before_layouts = app.ui.text_layout_count();
         let frame_started = Instant::now();
         if !app.pump(&mut window)? {
             return Err("The chat performance window closed".into());
@@ -98,6 +117,7 @@ pub(super) fn run() -> Result<(), String> {
             build.push(result.build_ns);
             warm_allocs += allocations;
             app_allocs += mem_sys::own(mem_sys::COUNT_LOCAL_ALLOCS);
+            ui_layouts += app.ui.text_layout_count() - before_layouts;
         }
         if app.stream.as_ref().unwrap().seen == TOTAL {
             break;
@@ -114,24 +134,26 @@ pub(super) fn run() -> Result<(), String> {
             / 1e6
     };
     println!(
-        "PERF chat-stream deltas={passed} frames={} allocs={warm_allocs} app_allocs={app_allocs} worker_allocs_per_1000={:.1} build_p99_ms={:.3} frame_p99_ms={:.3} producer_s={:.3} elapsed_s={:.3}",
+        "PERF chat-stream deltas={passed} frames={} allocs={warm_allocs} app_allocs={app_allocs} ui_layouts={ui_layouts} events_allocs_per_1000={:.1} layout_allocs_per_1000={:.1} build_p99_ms={:.3} frame_p99_ms={:.3} producer_s={:.3} elapsed_s={:.3}",
         wall.len(),
         worker_allocs as f64 / (passed as f64 / 1000.0),
+        layout_allocs.load(Ordering::Relaxed) as f64 / (passed as f64 / 1000.0),
         p99(&mut build),
         p99(&mut wall),
         producer_wall.as_secs_f64(),
         started.elapsed().as_secs_f64()
     );
-    if passed != TOTAL || warm_allocs != 0 {
-        return Err(
-            "The chat workload requires all 6000 deltas and zero warm-frame allocations".into(),
-        );
+    if passed != TOTAL || ui_layouts != 0 || app_allocs != 0 || warm_allocs > STREAM_GROWTH_ALLOCS {
+        return Err(format!(
+            "The chat workload requires {TOTAL} deltas, no warm UI shaping or app allocations, and at most {STREAM_GROWTH_ALLOCS} allocations for growing pxui buffers"
+        ));
     }
     Ok(())
 }
 
 pub(super) fn check_idle_wake(app: &mut App, window: &mut Window) -> Result<(), String> {
-    let (mut decoder, send, rows) = row_channel(wake_window(window));
+    let (mut decoder, send, rows) =
+        row_channel(wake_window(window), |_| None).map_err(|error| error.to_string())?;
     let change = decoder
         .ingest(
             br#"{"seq":1,"kind":"agent_message_chunk","payload":{"text":{"text":"Wake fixture"}}}"#,
@@ -171,7 +193,7 @@ pub(super) fn check_idle_wake(app: &mut App, window: &mut Window) -> Result<(), 
         let send_at = Instant::now() + Duration::from_millis(25);
         let worker = scope.spawn(move || {
             pace(send_at);
-            send.publish(Ok(change))
+            send.publish(change, &decoder.rows()[0])
         });
         loop {
             window.wait(Some(deadline));

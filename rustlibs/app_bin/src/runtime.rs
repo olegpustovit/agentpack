@@ -1,4 +1,5 @@
 use crate::apple::notify;
+use crate::chat_text::{ChatText, Layout};
 use crate::image_worker::Images;
 use crate::network::{ChatKey, Command, Message, NetWorker};
 use crate::system_data::{Data as SystemData, Page as SystemPage, Request as SystemRequest};
@@ -14,7 +15,8 @@ use app_core::notify::Kind;
 use app_core::snapshot::CachedChat;
 use app_core::store::Store;
 use app_ui::shell::Shell;
-use app_ui::{crew, settings, Route};
+use app_ui::{Route, crew, settings};
+use pxui::Ui;
 use pxui_host::{Graphics, Platform, Window};
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -27,9 +29,9 @@ pub(super) fn wake_window(window: &Window) -> Wake {
 }
 
 enum RowSource {
-    Live(ConversationWorker),
+    Live(ConversationWorker<Option<Layout>>),
     #[cfg(feature = "counting")]
-    Perf(RowReceiver),
+    Perf(RowReceiver<Option<Layout>>),
 }
 
 pub(super) struct ChatInbox {
@@ -38,7 +40,7 @@ pub(super) struct ChatInbox {
 }
 
 impl ChatInbox {
-    fn live(worker: ConversationWorker) -> Self {
+    fn live(worker: ConversationWorker<Option<Layout>>) -> Self {
         Self {
             source: RowSource::Live(worker),
             reset: true,
@@ -46,7 +48,7 @@ impl ChatInbox {
     }
 
     #[cfg(feature = "counting")]
-    pub fn performance(rows: RowReceiver) -> Self {
+    pub fn performance(rows: RowReceiver<Option<Layout>>) -> Self {
         Self {
             source: RowSource::Perf(rows),
             reset: false,
@@ -55,6 +57,7 @@ impl ChatInbox {
 
     pub fn drain(
         &mut self,
+        ui: &mut Ui,
         rows: &mut Vec<Row>,
         mut acknowledged: impl FnMut(Id),
     ) -> Result<usize, Error> {
@@ -68,20 +71,25 @@ impl ChatInbox {
             let Ok(message) = source.try_recv() else {
                 break;
             };
-            let change = message?;
+            let delivery = message?;
+            if let Some(layout) = delivery.prepared {
+                layout.install(ui);
+            }
             if self.reset {
                 self.reset = false;
                 rows.clear();
             }
-            if let Patch::Insert(row) = &change.patch {
-                if let Some(id) = row.queue_id {
-                    acknowledged(id);
+            for change in delivery.changes.into_iter().flatten() {
+                if let Patch::Insert(row) = &change.patch {
+                    if let Some(id) = row.queue_id {
+                        acknowledged(id);
+                    }
                 }
+                if let Some(recycled) = change.apply(rows) {
+                    source.recycle(recycled);
+                }
+                count += 1;
             }
-            if let Some(recycled) = change.apply(rows) {
-                source.recycle(recycled);
-            }
-            count += 1;
         }
         Ok(count)
     }
@@ -244,6 +252,7 @@ pub(super) struct Runtime {
 impl Runtime {
     pub fn start(
         window: &Window,
+        ui: &mut Ui,
         gateway: Gateway,
         storage: TokenStorage,
         data: PathBuf,
@@ -251,7 +260,13 @@ impl Runtime {
         let wake = wake_window(window);
         let notification_preference = data.join("mute-notifications");
         Ok(Self {
-            net: NetWorker::start(gateway.clone(), storage, data, wake.clone())?,
+            net: NetWorker::start(
+                gateway.clone(),
+                storage,
+                data,
+                wake.clone(),
+                ChatText::new(ui).ok(),
+            )?,
             starting: None,
             visibility: Vec::new(),
             images: Images::start(gateway, storage, wake)?,
@@ -735,6 +750,7 @@ impl Runtime {
     pub fn drain(
         &mut self,
         store: &mut Store,
+        ui: &mut Ui,
         graphics: &mut Graphics,
         platform: &Platform,
         shell: &mut Shell,
@@ -887,7 +903,7 @@ impl Runtime {
                 }
             };
             let sends = &mut self.sends;
-            match chat.drain(rows, |id| sends.retain(|send| send.id != Some(id))) {
+            match chat.drain(ui, rows, |id| sends.retain(|send| send.id != Some(id))) {
                 Ok(count) => redraw |= count > 0,
                 Err(error) if error.kind == ErrorKind::SignedOut => {
                     self.sign_out(store, shell);

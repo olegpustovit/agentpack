@@ -201,7 +201,7 @@ pub(super) fn draw_rows(ui: &mut Ui, rows: &[Row], images: &Images) {
                 ui.label(&row.title, Label::CAPTION);
             }
             if !row.text.is_empty() {
-                ui.label(&row.text, Label::BODY);
+                ui.label(&row.text, crate::chat_text::REPLY_TEXT);
             }
             if let Some(image) = &row.image {
                 let id = image

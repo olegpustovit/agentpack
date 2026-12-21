@@ -476,6 +476,7 @@ impl App {
             let was_signed_in = self.store.auth == Auth::SignedIn;
             self.redraw |= runtime.drain(
                 &mut self.store,
+                &mut self.ui,
                 &mut self.graphics,
                 &self.platform,
                 self.app.shell_mut(),
@@ -487,7 +488,7 @@ impl App {
         }
         #[cfg(feature = "counting")]
         if let Some(stream) = &mut self.stream {
-            self.redraw |= stream.drain()?;
+            self.redraw |= stream.drain(&mut self.ui)?;
         }
         let (width, height) = window.size();
         let events = self.wire.encode(&self.events);
@@ -666,6 +667,7 @@ impl App {
         if let Some(setup) = setup {
             let mut runtime = Runtime::start(
                 window,
+                &mut self.ui,
                 setup.gateway,
                 crate::apple::keychain::STORAGE,
                 setup.data,

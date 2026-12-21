@@ -1,3 +1,4 @@
+use crate::chat_text::{ChatText, Layout};
 use crate::system_data::{self, Data as SystemData, Page as SystemPage, Request as SystemRequest};
 use app_core::auth::{Auth, TokenStorage};
 use app_core::client::{Client, Error, ErrorKind};
@@ -5,13 +6,13 @@ use app_core::conversation::{ConversationWorker, Wake};
 use app_core::events::{self, EventStop, EventsWorker, Queries, Update, Updates};
 use app_core::gateway::Gateway;
 use app_core::intents::{Id, Queue};
-use app_core::notify::{notification_rows, Kind, Notifications};
+use app_core::notify::{Kind, Notifications, notification_rows};
 use app_core::snapshot::CachedChat;
 use app_core::store::SessionRow;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -66,7 +67,7 @@ pub(super) enum Command {
 
 pub(super) enum Message {
     Refresh(Update),
-    Chat(u64, ConversationWorker),
+    Chat(u64, ConversationWorker<Option<Layout>>),
     Notice(ChatKey, Box<str>, Kind),
     IntentRecorded(u64, Id),
     Intent {
@@ -116,6 +117,7 @@ impl NetWorker {
         storage: TokenStorage,
         data: PathBuf,
         wake: Wake,
+        text: Option<ChatText>,
     ) -> io::Result<Self> {
         let (commands, inbox) = mpsc::sync_channel(24);
         let (out, messages) = mpsc::sync_channel(24);
@@ -184,7 +186,14 @@ impl NetWorker {
                     }
                     let selected = window.chat.lock().unwrap().take();
                     if let Some((generation, key)) = selected {
-                        network.open_chat(generation, key, &publish, &callbacks, &wake);
+                        network.open_chat(
+                            generation,
+                            key,
+                            &publish,
+                            &callbacks,
+                            &wake,
+                            text.clone(),
+                        );
                     }
                     network.process(&publish);
                     let due = [network.snapshot_at, network.notice_at]
@@ -308,6 +317,7 @@ impl Network {
         publish: &dyn Fn(Message),
         callbacks: &mpsc::SyncSender<Command>,
         wake: &Wake,
+        text: Option<ChatText>,
     ) {
         if !self.visible || self.client.auth() != Auth::SignedIn {
             return;
@@ -330,6 +340,7 @@ impl Network {
                     pump.unpark();
                 }
             },
+            move |row| text.as_ref().and_then(|text| text.prepare(row)),
         ) {
             Ok(worker) => publish(Message::Chat(generation, worker)),
             Err(_) => publish(Message::Error(ErrorKind::Unreachable.into())),

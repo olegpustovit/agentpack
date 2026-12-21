@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io;
-use std::sync::{Arc, mpsc};
+use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
@@ -253,7 +254,13 @@ impl Conversation {
         chat: &str,
         publish: &mut dyn FnMut(RowsChanged),
     ) -> Result<(), Error> {
-        self.follow_with_checkpoint(client, node, chat, publish, &mut |_| {})
+        self.follow_with_checkpoint(
+            client,
+            node,
+            chat,
+            &mut |change, _| publish(change),
+            &mut |_| {},
+        )
     }
 
     fn follow_with_checkpoint(
@@ -261,10 +268,9 @@ impl Conversation {
         client: &mut Client,
         node: &str,
         chat: &str,
-        publish: &mut dyn FnMut(RowsChanged),
+        publish: &mut dyn FnMut(RowsChanged, &Row),
         checkpoint: &mut dyn FnMut(&Self),
     ) -> Result<(), Error> {
-        use std::time::{Duration, Instant};
         if !valid_id(chat) || (!node.is_empty() && !valid_id(node)) {
             return Err(ErrorKind::InvalidResponse.into());
         }
@@ -294,7 +300,8 @@ impl Conversation {
                 }
                 kind if kind == "conversation" || (legacy && kind.is_empty()) => {
                     if let Some(change) = self.ingest(data.as_bytes())? {
-                        publish(change);
+                        let row = &self.rows[change.first];
+                        publish(change, row);
                     }
                 }
                 _ => {}
@@ -313,7 +320,7 @@ impl Conversation {
         client: &mut Client,
         path: &str,
         node: &str,
-        publish: &mut dyn FnMut(RowsChanged),
+        publish: &mut dyn FnMut(RowsChanged, &Row),
     ) -> Result<(), Error> {
         let body = client.read(path, Some(node), Timeout::Long)?;
         for line in body
@@ -325,58 +332,106 @@ impl Conversation {
                 kind,
                 trace: body.trace.clone(),
             })? {
-                publish(change);
+                let row = &self.rows[change.first];
+                publish(change, row);
             }
         }
         Ok(())
     }
 }
 
-pub struct ConversationWorker {
+pub struct ConversationWorker<T> {
     pub chat: Box<str>,
     agent: ureq::Agent,
-    pub rows: RowReceiver,
+    pub rows: RowReceiver<T>,
 }
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
-pub struct RowReceiver {
-    receive: mpsc::Receiver<Result<RowsChanged, Error>>,
+const STREAM_BATCH: usize = 3;
+const STREAM_WAIT: Duration = Duration::from_millis(12);
+
+pub struct RowDelivery<T> {
+    pub changes: [Option<RowsChanged>; STREAM_BATCH],
+    pub prepared: T,
+}
+
+type Pending = Result<(RowsChanged, Row), Error>;
+
+pub struct RowReceiver<T> {
+    receive: mpsc::Receiver<Result<RowDelivery<T>, Error>>,
     recycle: mpsc::SyncSender<Row>,
 }
 
 pub struct RowSender {
-    send: mpsc::SyncSender<Result<RowsChanged, Error>>,
-    wake: Wake,
+    send: mpsc::SyncSender<Pending>,
 }
 
 pub const ROW_BATCH: usize = 16;
 
-pub fn row_channel(wake: Wake) -> (Conversation, RowSender, RowReceiver) {
-    let (send, receive) = mpsc::sync_channel(ROW_BATCH);
-    let (recycle, returned) = mpsc::sync_channel(ROW_BATCH);
-    (
+pub fn row_channel<T: Send + 'static>(
+    wake: Wake,
+    mut prepare: impl FnMut(&Row) -> T + Send + 'static,
+) -> io::Result<(Conversation, RowSender, RowReceiver<T>)> {
+    let (send, incoming) = mpsc::sync_channel::<Pending>(ROW_BATCH);
+    let (ready, receive) = mpsc::sync_channel(ROW_BATCH);
+    let (recycle, returned) = mpsc::sync_channel(ROW_BATCH * STREAM_BATCH);
+    std::thread::Builder::new()
+        .name("chat-layout".into())
+        .spawn(move || {
+            let mut next = None;
+            while let Some(message) = next.take().or_else(|| incoming.recv().ok()) {
+                let delivery = message.map(|(change, mut row)| {
+                    let first = change.first;
+                    let mut changes = [Some(change), None, None];
+                    if matches!(row.kind, Kind::Agent | Kind::Thought) {
+                        // Bound the delay even if the gateway stops sending mid-paragraph.
+                        let deadline = Instant::now() + STREAM_WAIT;
+                        for slot in &mut changes[1..] {
+                            match incoming
+                                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                            {
+                                Ok(Ok((change, latest))) if change.first == first => {
+                                    *slot = Some(change);
+                                    row = latest;
+                                }
+                                Ok(other) => {
+                                    next = Some(other);
+                                    break;
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                    }
+                    RowDelivery {
+                        changes,
+                        prepared: prepare(&row),
+                    }
+                });
+                if ready.send(delivery).is_err() {
+                    break;
+                }
+                wake();
+            }
+        })?;
+    Ok((
         Conversation {
             returned: Some(returned),
             ..Conversation::default()
         },
-        RowSender { send, wake },
+        RowSender { send },
         RowReceiver { receive, recycle },
-    )
+    ))
 }
 
 impl RowSender {
-    pub fn publish(&self, change: Result<RowsChanged, Error>) -> bool {
-        let sent = self.send.send(change).is_ok();
-        if sent {
-            (self.wake)();
-        }
-        sent
+    pub fn publish(&self, change: RowsChanged, row: &Row) -> bool {
+        self.send.send(Ok((change, row.clone()))).is_ok()
     }
 }
 
-impl RowReceiver {
-    pub fn try_recv(&self) -> Result<Result<RowsChanged, Error>, mpsc::TryRecvError> {
+impl<T> RowReceiver<T> {
+    pub fn try_recv(&self) -> Result<Result<RowDelivery<T>, Error>, mpsc::TryRecvError> {
         self.receive.try_recv()
     }
 
@@ -385,17 +440,18 @@ impl RowReceiver {
     }
 }
 
-impl ConversationWorker {
+impl<T: Send + 'static> ConversationWorker<T> {
     pub fn start(
         client: &Client,
         node: &str,
         chat: &str,
         wake: Wake,
         checkpoint: impl FnMut(&Conversation) + Send + 'static,
+        prepare: impl FnMut(&Row) -> T + Send + 'static,
     ) -> io::Result<Self> {
         let mut client = client.for_stream();
         let agent = client.agent.clone();
-        let (mut conversation, send, rows) = row_channel(wake);
+        let (mut conversation, send, rows) = row_channel(wake, prepare)?;
         let owner = node.to_owned();
         let session = chat.to_owned();
         std::thread::Builder::new()
@@ -406,14 +462,14 @@ impl ConversationWorker {
                     &mut client,
                     &owner,
                     &session,
-                    &mut |change| {
-                        send.publish(Ok(change));
+                    &mut |change, row| {
+                        send.publish(change, row);
                     },
                     &mut checkpoint,
                 );
                 checkpoint(&conversation);
                 if let Err(error) = result {
-                    send.publish(Err(error));
+                    let _ = send.send.send(Err(error));
                 }
             })?;
         Ok(Self {
@@ -424,7 +480,7 @@ impl ConversationWorker {
     }
 }
 
-impl Drop for ConversationWorker {
+impl<T> Drop for ConversationWorker<T> {
     fn drop(&mut self) {
         self.agent.clone().shutdown();
     }
@@ -508,6 +564,37 @@ fn update_row(row: &mut Row, payload: &Value, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conversation_delivery_prepares_the_rows_it_publishes_and_flushes_a_lone_delta() {
+        let (woke, wake) = mpsc::channel();
+        let (mut decoder, send, rows) = row_channel(
+            Arc::new(move || {
+                let _ = woke.send(());
+            }),
+            |row| row.text.clone(),
+        )
+        .unwrap();
+        let mut visible = Vec::new();
+        for (i, text) in ["one", " two", " three"].into_iter().enumerate() {
+            let event = serde_json::json!({"seq": i + 1, "kind": "agent_message_chunk", "payload": {"text": text}});
+            let change = decoder
+                .ingest(event.to_string().as_bytes())
+                .unwrap()
+                .unwrap();
+            let row = &decoder.rows()[change.first];
+            assert!(send.publish(change, row));
+            wake.recv_timeout(Duration::from_secs(1)).unwrap();
+            let delivery = rows.try_recv().unwrap().unwrap();
+            for change in delivery.changes.into_iter().flatten() {
+                if let Some(recycled) = change.apply(&mut visible) {
+                    rows.recycle(recycled);
+                }
+            }
+            assert_eq!(visible[0].text, delivery.prepared);
+        }
+        assert_eq!(visible[0].text, "one two three");
+    }
 
     #[test]
     fn conversation_falls_back_to_peer_stream_and_catches_up_a_gap() {
