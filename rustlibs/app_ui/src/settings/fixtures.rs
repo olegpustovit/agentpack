@@ -1,5 +1,81 @@
 use super::*;
 
+pub fn panes_fixture() -> Panes {
+    let mut panes = Panes::default();
+    panes.git = Some(vec![GitIdentity {
+        id: "fixture-git".into(),
+        label: "Work".into(),
+        name: "Fixture Owner".into(),
+        email: "work@example.test".into(),
+        default: true,
+        github: None,
+        fingerprint: Some("SHA256:fixture".into()),
+    }]);
+    panes.connections = Some(vec![
+        Connection {
+            id: "fixture-oauth".into(),
+            label: "Build server".into(),
+            kind: ConnectionKind::Oauth,
+            status: "needs_login".into(),
+            server: Some("build.example.test".into()),
+            address: Some("https://build.example.test/mcp".into()),
+            names: vec![],
+            approvals: vec![],
+        },
+        Connection {
+            id: "fixture-secret".into(),
+            label: "Build credentials".into(),
+            kind: ConnectionKind::Env,
+            status: "connected".into(),
+            server: None,
+            address: None,
+            names: vec!["BUILD_TOKEN".into()],
+            approvals: vec!["agentpack:agents".into()],
+        },
+    ]);
+    panes.omp = Some(vec![
+        OmpSetting {
+            key: "git.enabled".into(),
+            label: "Git integration".into(),
+            group: "Interaction".into(),
+            value: "Off".into(),
+            inherited: Some("On".into()),
+            search: "enable git integration show git branch git.enabled".into(),
+            kind: "boolean".into(),
+            editable_value: None,
+        },
+        OmpSetting {
+            key: "tui.vimMode".into(),
+            label: "Vim editing".into(),
+            group: "Interaction".into(),
+            value: "Off".into(),
+            inherited: None,
+            search: "vim editing tui.vimmode".into(),
+            kind: "boolean".into(),
+            editable_value: None,
+        },
+    ]);
+    panes.memory = Some(vec![
+        Fact {
+            id: "fixture-memory".into(),
+            text: "Run the focused tests".into(),
+            scope: "You".into(),
+            source: "you said".into(),
+            pinned: true,
+            state: MemoryState::Active,
+        },
+        Fact {
+            id: "old-memory".into(),
+            text: "Old fixture fact".into(),
+            scope: "You".into(),
+            source: "guessed".into(),
+            pinned: false,
+            state: MemoryState::Replaced,
+        },
+    ]);
+    panes
+}
+
 pub fn settings_fixture() -> Settings {
     let target = AgentTarget {
         harness: "grok".into(),
@@ -12,6 +88,7 @@ pub fn settings_fixture() -> Settings {
             name: "Grok".into(),
             node: None,
             signed_in: false,
+            check_required: false,
             methods: vec![("grok.com".into(), "Sign in with Grok".into())],
             sign_out: true,
         }]),
@@ -77,4 +154,87 @@ fn settings_only_offers_public_enable_for_the_checked_address() {
     ui.frame(&frame, &mut |ui| settings.draw(ui)).unwrap();
     assert!(testing::find(&ui, Role::Button, "Check address").is_some());
     assert!(testing::find(&ui, Role::Button, "Enable access").is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn settings_panes_show_public_metadata_and_scope() {
+    use crate::{AppUi, Route, SystemQuery};
+    use app_core::store::Store;
+    use pxui::ui::Role;
+    use pxui::{testing, FrameIn};
+
+    let cases = [
+        (Pane::Vault, "BUILD_TOKEN"),
+        (Pane::Git, "SHA256:fixture"),
+        (Pane::Connections, "Needs sign-in"),
+        (Pane::Omp, "Set for every machine · replaces On"),
+        (Pane::Memory, "Run the focused tests"),
+    ];
+    let mut app = AppUi::new(Route::Sessions {
+        filters: Default::default(),
+    });
+    app.shell_mut().system.settings.panes = panes_fixture();
+    app.shell_mut().system.memory_available = true;
+    let store = Store::default();
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    for (pane, expected) in cases {
+        app.shell_mut().navigate(Route::System {
+            query: SystemQuery::default(),
+            anchor: Some(pane.anchor().into()),
+        });
+        ui.frame(&FrameIn::new(1200.0, 800.0), &mut |ui| {
+            app.frame(ui, &store);
+        })
+        .unwrap();
+        assert!(
+            testing::find(&ui, Role::Label, expected).is_some(),
+            "{expected}"
+        );
+        assert!(testing::find(&ui, Role::Label, "Old fixture fact").is_none());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn settings_login_methods_are_scoped_to_their_agent() {
+    use pxui::ui::Role;
+    use pxui::{testing, Event, FrameIn};
+
+    let mut settings = settings_fixture();
+    let agents = settings.agents.as_mut().unwrap();
+    agents[0].methods[0].0 = "default".into();
+    agents.push(Agent {
+        harness: "claude".into(),
+        name: "Claude".into(),
+        node: None,
+        signed_in: false,
+        check_required: true,
+        methods: vec![("default".into(), "Sign in with Claude".into())],
+        sign_out: false,
+    });
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    ui.frame(&FrameIn::new(900.0, 620.0), &mut |ui| settings.draw(ui))
+        .unwrap();
+    assert!(testing::find(&ui, Role::Button, "Check sign-ins").is_some());
+    let sign_in = testing::find(&ui, Role::Button, "Sign in with Claude").unwrap();
+    for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
+        let event = Event::pointer(
+            kind,
+            0,
+            f64::from(sign_in.x + sign_in.w / 2.0),
+            f64::from(sign_in.y + sign_in.h / 2.0),
+        );
+        ui.frame(&FrameIn::new(900.0, 620.0).events(&[event]), &mut |ui| {
+            settings.draw(ui);
+        })
+        .unwrap();
+    }
+    let Some(Action::Start(target, method)) = settings.take_action() else {
+        panic!("the Claude sign-in button did not start a sign-in");
+    };
+    assert_eq!(&*target.harness, "claude");
+    assert_eq!(&*method, "default");
 }

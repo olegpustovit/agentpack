@@ -43,6 +43,11 @@ fn run() -> Result<(), String> {
                         "--performance-machines" => perf::Scenario::Machines,
                         "--performance-machine" => perf::Scenario::Machine,
                         "--performance-settings" => perf::Scenario::Settings,
+                        "--performance-vault" => perf::Scenario::Pane(app_ui::settings::Pane::Vault),
+                        "--performance-git-identities" => perf::Scenario::Pane(app_ui::settings::Pane::Git),
+                        "--performance-connections" => perf::Scenario::Pane(app_ui::settings::Pane::Connections),
+                        "--performance-omp" => perf::Scenario::Pane(app_ui::settings::Pane::Omp),
+                        "--performance-memory-ledger" => perf::Scenario::Pane(app_ui::settings::Pane::Memory),
                         _ => return Err(format!("Unknown performance option: {flag}")),
                     });
                 }

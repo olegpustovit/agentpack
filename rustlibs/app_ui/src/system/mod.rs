@@ -9,10 +9,13 @@ pub use fixtures::{machines_fixture, usage_fixture};
 pub use machines::{Machine, Machines};
 pub use usage::{AgentLimit, Hour, Period, UsageReport, Window};
 
-use crate::{settings::Settings, Route, SystemQuery};
+use crate::{
+    settings::{Pane, Settings},
+    Route, SystemQuery,
+};
 use app_core::store::Store;
 use pxui::ui::{Node, Segment, Size};
-use pxui::{Label, Segmented, Ui};
+use pxui::{Button, Segmented, Ui};
 use usage::{Range, Usage};
 
 #[derive(Default)]
@@ -98,10 +101,30 @@ impl System {
                             }
                         } else if selected == 1 {
                             next = self.machines.draw(ui, store).or(next.take());
-                        } else if selected == sections.len() - 1 {
-                            self.settings.draw(ui);
+                        } else if let Some(pane) = anchor
+                            .and_then(Pane::from_anchor)
+                            .filter(|pane| *pane != Pane::Memory || self.memory_available)
+                        {
+                            if let Some(pane) = self.settings.panes.draw(ui, pane) {
+                                next = Some(Route::System {
+                                    query: query.clone(),
+                                    anchor: Some(pane.anchor().into()),
+                                });
+                            }
                         } else {
-                            ui.label(sections[selected].text, Label::TITLE);
+                            self.settings.draw(ui);
+                            if ui.button("open-vault", "Vault", &Button::DEFAULT).clicked {
+                                next = Some(Route::System {
+                                    query: query.clone(),
+                                    anchor: Some("vault".into()),
+                                });
+                            }
+                            if ui.button("open-omp", "Oh My Pi", &Button::DEFAULT).clicked {
+                                next = Some(Route::System {
+                                    query: query.clone(),
+                                    anchor: Some("omp".into()),
+                                });
+                            }
                         }
                     },
                 );

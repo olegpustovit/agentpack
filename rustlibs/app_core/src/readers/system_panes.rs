@@ -1,0 +1,410 @@
+use super::{crew, decode, threads};
+use crate::client::{Client, Error, ErrorKind, Options, Timeout};
+use crate::store::Gateway;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::time::Duration;
+use ureq::http::{Method, Uri};
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct PeerStatus {
+    pub contacts: Option<BTreeMap<Box<str>, Contact>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Contact {
+    pub schema_version: Option<u32>,
+    pub lag: Option<u64>,
+    pub needs_update: bool,
+    pub reachable: Option<bool>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct GitIdentities {
+    pub default: Option<Box<str>>,
+    pub identities: Option<Vec<GitIdentity>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct GitIdentity {
+    pub id: Box<str>,
+    pub label: Box<str>,
+    pub name: Box<str>,
+    pub email: Box<str>,
+    pub github: Option<GitHub>,
+    pub key: Option<GitKey>,
+}
+
+#[derive(Deserialize)]
+pub struct GitHub {
+    pub login: Box<str>,
+    #[serde(default = "connected")]
+    pub connected: bool,
+    pub verified_emails: Option<Vec<Box<str>>>,
+    pub noreply: Option<Box<str>>,
+}
+
+const fn connected() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+pub struct GitKey {
+    pub fingerprint: Box<str>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Connections {
+    pub credentials: Option<Vec<Connection>>,
+}
+
+#[derive(Deserialize)]
+pub struct Connection {
+    pub id: Box<str>,
+    pub label: Box<str>,
+    pub kind: Box<str>,
+    #[serde(rename = "match")]
+    pub server: Option<Box<str>>,
+    pub status: Box<str>,
+    pub names: Option<Vec<Box<str>>>,
+    pub plugins: Option<Vec<Box<str>>>,
+}
+
+pub fn connection_host(address: &str) -> Option<Box<str>> {
+    let uri = address.parse::<Uri>().ok()?;
+    uri.host().map(Into::into)
+}
+
+pub fn format_omp(value: &Value) -> Box<str> {
+    match value {
+        Value::Null => "Not set".into(),
+        Value::Bool(true) => "On".into(),
+        Value::Bool(false) => "Off".into(),
+        Value::Number(number) => number.to_string().into(),
+        Value::String(text) => text.as_str().into(),
+        Value::Array(values) if values.is_empty() => "None".into(),
+        Value::Array(values) => format!("{} items", values.len()).into(),
+        Value::Object(values) if values.is_empty() => "None".into(),
+        Value::Object(values) => format!("{} entries", values.len()).into(),
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct OmpSettings {
+    pub schema: Option<Vec<OmpSetting>>,
+    pub values: Option<Value>,
+    pub network: Option<Value>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct OmpSetting {
+    pub key: Box<str>,
+    pub tab: Box<str>,
+    pub group: Option<Box<str>>,
+    pub label: Option<Box<str>>,
+    pub description: Option<Box<str>>,
+    pub default: Option<Value>,
+    #[serde(rename = "type")]
+    pub kind: Box<str>,
+}
+
+impl OmpSettings {
+    pub fn inherited(&self, key: &str) -> Option<&Value> {
+        lookup(self.values.as_ref()?, key)
+    }
+
+    pub fn overridden(&self, key: &str) -> Option<&Value> {
+        lookup(self.network.as_ref()?, key)
+    }
+}
+
+fn lookup<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+    value.get(key).or_else(|| {
+        key.split('.')
+            .try_fold(value, |field, part| field.get(part))
+    })
+}
+
+#[derive(Deserialize)]
+pub struct Receipt {
+    pub summary: Option<Box<str>>,
+    pub instructions: Option<Box<str>>,
+    pub usage: Option<ReceiptUsage>,
+}
+
+#[derive(Deserialize)]
+pub struct ReceiptUsage {
+    pub used: Option<u64>,
+    pub size: Option<u64>,
+}
+
+pub struct AgentDraft<'a> {
+    pub id: Option<&'a str>,
+    pub rev: u64,
+    pub name: &'a str,
+    pub job: &'a str,
+    pub instructions: &'a str,
+    pub builds: &'a str,
+}
+
+impl Client {
+    pub fn create_git_identity(
+        &mut self,
+        label: &str,
+        name: &str,
+        email: &str,
+    ) -> Result<(), Error> {
+        let body = json!({"label":label,"name":name,"email":email,"key":"create"}).to_string();
+        self.request(
+            Method::POST,
+            "/api/git-identities",
+            Some(body.as_bytes()),
+            write_options(),
+        )?;
+        Ok(())
+    }
+
+    pub fn default_git_identity(&mut self, id: &str) -> Result<(), Error> {
+        let body = json!({"id":id}).to_string();
+        self.request(
+            Method::PUT,
+            "/api/git-identities/default",
+            Some(body.as_bytes()),
+            write_options(),
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_git_identity(&mut self, id: &str) -> Result<(), Error> {
+        let id = id_component(id)?;
+        self.request(
+            Method::DELETE,
+            &format!("/api/git-identities/{id}"),
+            None,
+            write_options(),
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_connection(&mut self, id: &str) -> Result<(), Error> {
+        let id = id_component(id)?;
+        self.request(
+            Method::DELETE,
+            &format!("/api/mcp/credentials/{id}"),
+            None,
+            write_options(),
+        )?;
+        Ok(())
+    }
+
+    pub fn start_connection(&mut self, address: &str, label: &str) -> Result<Box<str>, Error> {
+        #[derive(Deserialize)]
+        struct Started {
+            authorize_url: Box<str>,
+        }
+        let body =
+            json!({"url":address,"label":label,"return_to":"/settings/connections"}).to_string();
+        let response: Started = decode(self.request(
+            Method::POST,
+            "/api/mcp/logins",
+            Some(body.as_bytes()),
+            Options {
+                timeout: Some(Duration::from_secs(30)),
+                ..Options::default()
+            },
+        )?)?;
+        if !super::system_actions::browser_address(&response.authorize_url) {
+            return Err(ErrorKind::InvalidResponse.into());
+        }
+        Ok(response.authorize_url)
+    }
+
+    pub fn edit_memory(
+        &mut self,
+        id: &str,
+        operation: &str,
+        text: Option<&str>,
+    ) -> Result<(), Error> {
+        let id = id_component(id)?;
+        let mut body = json!({"op":operation});
+        if let Some(text) = text {
+            body["text"] = json!(text);
+        }
+        self.request(
+            Method::PATCH,
+            &format!("/api/crew/memories/{id}"),
+            Some(body.to_string().as_bytes()),
+            write_options(),
+        )?;
+        Ok(())
+    }
+
+    pub fn edit_omp(&mut self, key: &str, kind: Option<&str>, value: &str) -> Result<(), Error> {
+        if !key.split('.').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        }) {
+            return Err(ErrorKind::InvalidResponse.into());
+        }
+        let body = kind
+            .map(|kind| {
+                let value = match kind {
+                    "number" | "boolean" | "array" | "record" => {
+                        serde_json::from_str(value).map_err(|_| ErrorKind::InvalidResponse)?
+                    }
+                    _ => json!(value),
+                };
+                Ok::<_, ErrorKind>(json!({"value":value}).to_string())
+            })
+            .transpose()?;
+        let method = if body.is_some() {
+            Method::PUT
+        } else {
+            Method::DELETE
+        };
+        self.request(
+            method,
+            &format!("/api/omp/settings/{key}"),
+            body.as_deref().map(str::as_bytes),
+            write_options(),
+        )?;
+        Ok(())
+    }
+
+    pub fn replication_status(&mut self) -> Result<PeerStatus, Error> {
+        decode(self.read("/api/library/replication/peers", None, Timeout::Default)?)
+    }
+
+    pub fn removed_peers(&mut self) -> Result<Vec<Gateway>, Error> {
+        decode(self.read(
+            "/api/library/replication/removed-peers",
+            None,
+            Timeout::Default,
+        )?)
+    }
+
+    pub fn add_removed_peer(&mut self, id: &str) -> Result<(), Error> {
+        let body = json!({"peer":id}).to_string();
+        self.request(
+            Method::POST,
+            "/api/library/replication/peers",
+            Some(body.as_bytes()),
+            write_options(),
+        )?;
+        Ok(())
+    }
+
+    pub fn git_identities(&mut self) -> Result<GitIdentities, Error> {
+        decode(self.read("/api/git-identities", None, Timeout::Default)?)
+    }
+
+    pub fn connections(&mut self) -> Result<Connections, Error> {
+        decode(self.read("/api/mcp/credentials", None, Timeout::Default)?)
+    }
+
+    pub fn omp_settings(&mut self) -> Result<OmpSettings, Error> {
+        decode(self.read("/api/omp/settings", None, Timeout::Default)?)
+    }
+
+    pub fn crew_receipt(&mut self, thread: &str, turn: &str) -> Result<Receipt, Error> {
+        let thread = id_component(thread)?;
+        let turn = id_component(turn)?;
+        decode(self.read(
+            &format!("/api/crew/threads/{thread}/turns/{turn}/receipt"),
+            None,
+            Timeout::Default,
+        )?)
+    }
+
+    pub fn save_crew_agent(&mut self, draft: &AgentDraft<'_>) -> Result<crew::Agent, Error> {
+        let mut body = json!({"name":draft.name.trim(),"job":draft.job.trim(),"instructions":draft.instructions});
+        let (method, path) = if let Some(id) = draft.id {
+            let id = id_component(id)?;
+            body["rev"] = json!(draft.rev);
+            body["builds"] = json!(draft.builds);
+            (Method::PATCH, format!("/api/crew/agents/{id}"))
+        } else {
+            (Method::POST, "/api/crew/agents".to_owned())
+        };
+        decode(self.request(
+            method,
+            &path,
+            Some(body.to_string().as_bytes()),
+            write_options(),
+        )?)
+    }
+
+    pub fn create_crew_thread(
+        &mut self,
+        agents: &[Box<str>],
+        title: &str,
+    ) -> Result<threads::Thread, Error> {
+        let body = json!({"title":title,"agents":agents}).to_string();
+        decode(self.request(
+            Method::POST,
+            "/api/crew/threads",
+            Some(body.as_bytes()),
+            write_options(),
+        )?)
+    }
+
+    pub fn post_crew_item(
+        &mut self,
+        thread: &str,
+        operation: &str,
+        text: &str,
+        target: Option<&str>,
+    ) -> Result<(), Error> {
+        let thread = id_component(thread)?;
+        let mut body = json!({"op_id":operation,"text":text});
+        if let Some(agent) = target {
+            body["to"] = json!([agent]);
+        }
+        self.request(
+            Method::POST,
+            &format!("/api/crew/threads/{thread}/items"),
+            Some(body.to_string().as_bytes()),
+            write_options(),
+        )?;
+        Ok(())
+    }
+}
+
+fn id_component(id: &str) -> Result<&str, ErrorKind> {
+    crate::conversation::valid_id(id)
+        .then_some(id)
+        .ok_or(ErrorKind::InvalidResponse)
+}
+
+fn write_options() -> Options<'static> {
+    Options {
+        timeout: Some(Duration::from_secs(15)),
+        ..Options::default()
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn settings_omp_prefers_flat_keys_and_preserves_false_overrides() {
+    let settings = OmpSettings {
+        values: Some(json!({"models":{"fast":"local/fast"},"git.enabled":true})),
+        network: Some(json!({"git.enabled":false, "git":{"enabled":true}})),
+        ..OmpSettings::default()
+    };
+    assert_eq!(
+        settings.inherited("models.fast"),
+        Some(&json!("local/fast"))
+    );
+    assert_eq!(settings.overridden("git.enabled"), Some(&json!(false)));
+    assert!(settings.overridden("models.fast").is_none());
+}

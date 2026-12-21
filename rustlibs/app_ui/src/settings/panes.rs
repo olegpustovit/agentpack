@@ -1,0 +1,732 @@
+use pxui::ui::{Node, Segment, Size};
+use pxui::{Button, Label, Segmented, TextField, Ui};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Pane {
+    Vault,
+    Git,
+    Connections,
+    Omp,
+    Memory,
+}
+
+impl Pane {
+    pub fn from_anchor(anchor: &str) -> Option<Self> {
+        Some(match anchor {
+            "vault" => Self::Vault,
+            "git-identities" => Self::Git,
+            "connections" => Self::Connections,
+            "omp" => Self::Omp,
+            "memory" => Self::Memory,
+            _ => return None,
+        })
+    }
+
+    pub fn anchor(self) -> &'static str {
+        match self {
+            Self::Vault => "vault",
+            Self::Git => "git-identities",
+            Self::Connections => "connections",
+            Self::Omp => "omp",
+            Self::Memory => "memory",
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Panes {
+    pub git: Option<Vec<GitIdentity>>,
+    pub connections: Option<Vec<Connection>>,
+    pub omp: Option<Vec<OmpSetting>>,
+    pub memory: Option<Vec<Fact>>,
+    history: bool,
+    omp_filter: String,
+    omp_changed: bool,
+    action: Option<PaneAction>,
+    editing: Option<(Box<str>, String)>,
+    form: Option<Form>,
+}
+
+pub enum PaneAction {
+    Memory(Box<str>, MemoryChange),
+    Omp(Box<str>, OmpChange),
+    CreateGit {
+        label: String,
+        name: String,
+        email: String,
+    },
+    DefaultGit(Box<str>),
+    DeleteGit(Box<str>),
+    Connect {
+        address: Box<str>,
+        label: Box<str>,
+    },
+    RemoveConnection(Box<str>),
+}
+
+enum Form {
+    Git {
+        label: String,
+        name: String,
+        email: String,
+    },
+    Connection {
+        address: String,
+        label: String,
+    },
+}
+
+pub enum MemoryChange {
+    Approve,
+    Dismiss,
+    Edit(String),
+    Pin(bool),
+    Forget,
+    Restore,
+}
+
+pub enum OmpChange {
+    Reset,
+    Toggle(bool),
+    Edit { kind: Box<str>, value: String },
+}
+
+pub struct GitIdentity {
+    pub id: Box<str>,
+    pub label: Box<str>,
+    pub name: Box<str>,
+    pub email: Box<str>,
+    pub default: bool,
+    pub github: Option<GitHub>,
+    pub fingerprint: Option<Box<str>>,
+}
+
+pub struct GitHub {
+    pub login: Box<str>,
+    pub connected: bool,
+    pub verified_emails: Vec<Box<str>>,
+    pub noreply: Box<str>,
+}
+
+pub struct Connection {
+    pub id: Box<str>,
+    pub label: Box<str>,
+    pub kind: ConnectionKind,
+    pub status: Box<str>,
+    pub server: Option<Box<str>>,
+    pub address: Option<Box<str>>,
+    pub names: Vec<Box<str>>,
+    pub approvals: Vec<Box<str>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ConnectionKind {
+    Oauth,
+    Header,
+    Env,
+}
+
+pub struct OmpSetting {
+    pub key: Box<str>,
+    pub label: Box<str>,
+    pub group: Box<str>,
+    pub value: Box<str>,
+    pub inherited: Option<Box<str>>,
+    pub search: Box<str>,
+    pub kind: Box<str>,
+    pub editable_value: Option<Box<str>>,
+}
+
+pub struct Fact {
+    pub id: Box<str>,
+    pub text: Box<str>,
+    pub scope: Box<str>,
+    pub source: Box<str>,
+    pub pinned: bool,
+    pub state: MemoryState,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MemoryState {
+    Proposed,
+    Active,
+    Forgotten,
+    Replaced,
+}
+
+impl Panes {
+    pub fn take_action(&mut self) -> Option<PaneAction> {
+        self.action.take()
+    }
+
+    pub(crate) fn draw(&mut self, ui: &mut Ui, pane: Pane) -> Option<Pane> {
+        if pane == Pane::Memory {
+            self.draw_memory(ui);
+            return None;
+        }
+        const PANES: [Pane; 4] = [Pane::Vault, Pane::Git, Pane::Connections, Pane::Omp];
+        const LABELS: [Segment; 4] = [
+            Segment::new("Vault"),
+            Segment::new("Git identities"),
+            Segment::new("Connections"),
+            Segment::new("Oh My Pi"),
+        ];
+        let selected = PANES.iter().position(|item| *item == pane);
+        let choice = ui.segmented(
+            "settings-pane",
+            &LABELS,
+            selected,
+            &Segmented::DEFAULT.name("Settings panes"),
+        );
+        match pane {
+            Pane::Vault => {
+                ui.label("Vault", Label::TITLE);
+                self.draw_git(ui);
+                self.draw_connections(ui, true);
+            }
+            Pane::Git => self.draw_git(ui),
+            Pane::Connections => self.draw_connections(ui, false),
+            Pane::Omp => self.draw_omp(ui),
+            Pane::Memory => unreachable!(),
+        }
+        self.draw_form(ui);
+        choice
+            .chosen
+            .filter(|chosen| Some(*chosen) != selected)
+            .map(|chosen| PANES[chosen])
+    }
+
+    fn draw_git(&mut self, ui: &mut Ui) {
+        ui.label("Git identities", Label::TITLE);
+        let Some(rows) = &self.git else {
+            ui.label("Git identities are unavailable", Label::BODY);
+            return;
+        };
+        if rows.is_empty() {
+            ui.label("No Git identities", Label::BODY);
+        }
+        if ui
+            .button("add-identity", "Add Git identity", &Button::DEFAULT)
+            .clicked
+        {
+            self.form = Some(Form::Git {
+                label: String::new(),
+                name: String::new(),
+                email: String::new(),
+            });
+        }
+        for row in rows {
+            ui.column(Node::column().w(Size::Grow).gap(4.0), |ui| {
+                ui.label(&row.label, Label::BODY);
+                ui.label_fmt(format_args!("{} <{}>", row.name, row.email), Label::CAPTION);
+                if row.default {
+                    ui.label("Default", Label::CAPTION);
+                }
+                if let Some(github) = &row.github {
+                    ui.label_fmt(format_args!("@{}", github.login), Label::CAPTION);
+                    if !github.connected {
+                        ui.label("GitHub disconnected", Label::CAPTION);
+                    }
+                }
+                ui.label(row.status(), Label::CAPTION);
+                if let Some(fingerprint) = &row.fingerprint {
+                    ui.label(fingerprint, Label::CAPTION);
+                }
+                ui.id(pxui::ui::key_of(0, &row.id), |ui| {
+                    ui.row(Node::row().gap(12.0), |ui| {
+                        if ui
+                            .button(
+                                "default",
+                                if row.default {
+                                    "Clear default"
+                                } else {
+                                    "Use by default"
+                                },
+                                &Button::DEFAULT,
+                            )
+                            .clicked
+                        {
+                            self.action = Some(PaneAction::DefaultGit(if row.default {
+                                Box::default()
+                            } else {
+                                row.id.clone()
+                            }));
+                        }
+                        if ui
+                            .button("delete", "Delete identity", &Button::DEFAULT)
+                            .clicked
+                        {
+                            self.action = Some(PaneAction::DeleteGit(row.id.clone()));
+                        }
+                    });
+                });
+            });
+        }
+    }
+
+    fn draw_connections(&mut self, ui: &mut Ui, secrets: bool) {
+        ui.label(
+            if secrets { "Secrets" } else { "Connections" },
+            Label::TITLE,
+        );
+        let Some(rows) = &self.connections else {
+            ui.label(
+                if secrets {
+                    "Secrets are unavailable"
+                } else {
+                    "Connections are unavailable"
+                },
+                Label::BODY,
+            );
+            return;
+        };
+        if !secrets
+            && ui
+                .button("add-connection", "Add connection", &Button::DEFAULT)
+                .clicked
+        {
+            self.form = Some(Form::Connection {
+                address: String::new(),
+                label: String::new(),
+            });
+        }
+        let mut shown = false;
+        for row in rows
+            .iter()
+            .filter(|row| (row.kind == ConnectionKind::Env) == secrets)
+        {
+            shown = true;
+            ui.column(Node::column().w(Size::Grow).gap(4.0), |ui| {
+                ui.label(&row.label, Label::BODY);
+                if let Some(server) = &row.server {
+                    ui.label(server, Label::CAPTION);
+                }
+                ui.label(row.status_label(), Label::CAPTION);
+                for name in &row.names {
+                    ui.label(name, Label::CAPTION);
+                }
+                if secrets {
+                    ui.label(secret_reach(&row.approvals), Label::CAPTION);
+                }
+                ui.id(pxui::ui::key_of(0, &row.id), |ui| {
+                    ui.row(Node::row().gap(12.0), |ui| {
+                        if let Some(address) = row
+                            .address
+                            .as_ref()
+                            .filter(|_| row.kind == ConnectionKind::Oauth)
+                        {
+                            if ui
+                                .button("reconnect", "Reconnect", &Button::DEFAULT)
+                                .clicked
+                            {
+                                self.action = Some(PaneAction::Connect {
+                                    address: address.clone(),
+                                    label: row.label.clone(),
+                                });
+                            }
+                        }
+                        if ui.button("remove", "Remove", &Button::DEFAULT).clicked {
+                            self.action = Some(PaneAction::RemoveConnection(row.id.clone()));
+                        }
+                    });
+                });
+            });
+        }
+        if !shown {
+            ui.label(
+                if secrets {
+                    "No stored secrets"
+                } else {
+                    "No connections"
+                },
+                Label::BODY,
+            );
+        }
+    }
+
+    fn draw_form(&mut self, ui: &mut Ui) {
+        let Some(form) = &mut self.form else {
+            return;
+        };
+        let mut action = None;
+        match form {
+            Form::Git { label, name, email } => {
+                ui.label("Add Git identity", Label::TITLE);
+                ui.label("Label", Label::BODY);
+                edit_field(ui, "git-label", "Label", label);
+                ui.label("Author name", Label::BODY);
+                edit_field(ui, "git-name", "Author name", name);
+                ui.label("Email", Label::BODY);
+                edit_field(ui, "git-email", "Email", email);
+                let ready = !name.trim().is_empty()
+                    && email
+                        .trim()
+                        .split_once('@')
+                        .is_some_and(|(user, host)| !user.is_empty() && !host.is_empty());
+                if ui
+                    .button(
+                        "create-git",
+                        "Create identity",
+                        &Button::DEFAULT.disabled(!ready),
+                    )
+                    .clicked
+                {
+                    action = Some(PaneAction::CreateGit {
+                        label: label.trim().into(),
+                        name: name.trim().into(),
+                        email: email.trim().into(),
+                    });
+                }
+            }
+            Form::Connection { address, label } => {
+                ui.label("Add connection", Label::TITLE);
+                ui.label("Alias", Label::BODY);
+                edit_field(ui, "connection-label", "Alias", label);
+                ui.label("Server URL", Label::BODY);
+                edit_field(ui, "connection-address", "Server URL", address);
+                if ui
+                    .button(
+                        "connect",
+                        "Sign in",
+                        &Button::DEFAULT.disabled(address.trim().is_empty()),
+                    )
+                    .clicked
+                {
+                    action = Some(PaneAction::Connect {
+                        address: address.trim().into(),
+                        label: label.trim().into(),
+                    });
+                }
+            }
+        }
+        if ui.button("cancel-form", "Cancel", &Button::DEFAULT).clicked || action.is_some() {
+            self.form = None;
+        }
+        if action.is_some() {
+            self.action = action;
+        }
+    }
+
+    fn draw_omp(&mut self, ui: &mut Ui) {
+        ui.label("Oh My Pi", Label::TITLE);
+        let Some(rows) = &self.omp else {
+            ui.label("Oh My Pi settings are unavailable", Label::BODY);
+            return;
+        };
+        if let Some(value) = ui
+            .text_field(
+                "omp-filter",
+                &self.omp_filter,
+                &TextField::SEARCH.name("Search Oh My Pi settings"),
+            )
+            .changed
+        {
+            self.omp_filter.clear();
+            self.omp_filter.push_str(value);
+            self.omp_filter.make_ascii_lowercase();
+        }
+        if ui
+            .toggle(
+                "omp-changed",
+                "Changed settings",
+                self.omp_changed,
+                &pxui::Toggle::DEFAULT,
+            )
+            .changed
+        {
+            self.omp_changed = !self.omp_changed;
+        }
+        let mut last_group = "";
+        let mut shown = false;
+        for row in rows
+            .iter()
+            .filter(|row| row.matches(&self.omp_filter, self.omp_changed))
+        {
+            shown = true;
+            if row.group.as_ref() != last_group {
+                ui.label(&row.group, Label::CAPTION);
+                last_group = &row.group;
+            }
+            ui.row(Node::row().gap(12.0), |ui| {
+                ui.label(&row.label, Label::BODY);
+                ui.id(pxui::ui::key_of(0, &row.key), |ui| {
+                    if row.kind.as_ref() == "boolean" {
+                        let on = row.value.as_ref() == "On";
+                        if ui
+                            .toggle("value", &row.value, on, &pxui::Toggle::DEFAULT)
+                            .changed
+                        {
+                            self.action =
+                                Some(PaneAction::Omp(row.key.clone(), OmpChange::Toggle(!on)));
+                        }
+                    } else if let Some((_, draft)) =
+                        self.editing.as_mut().filter(|(id, _)| id == &row.key)
+                    {
+                        edit_field(ui, "omp-value", &row.label, draft);
+                        if ui.button("save-omp", "Save", &Button::DEFAULT).clicked {
+                            self.action = Some(PaneAction::Omp(
+                                row.key.clone(),
+                                OmpChange::Edit {
+                                    kind: row.kind.clone(),
+                                    value: draft.clone(),
+                                },
+                            ));
+                            self.editing = None;
+                        }
+                    } else {
+                        ui.label(&row.value, Label::BODY);
+                        if let Some(value) = &row.editable_value {
+                            if ui.button("edit-omp", "Edit", &Button::DEFAULT).clicked {
+                                self.editing = Some((row.key.clone(), value.to_string()));
+                            }
+                        }
+                    }
+                    if row.inherited.is_some()
+                        && ui.button("reset-omp", "Reset", &Button::DEFAULT).clicked
+                    {
+                        self.action = Some(PaneAction::Omp(row.key.clone(), OmpChange::Reset));
+                    }
+                });
+                if let Some(inherited) = &row.inherited {
+                    ui.label_fmt(
+                        format_args!("Set for every machine · replaces {inherited}"),
+                        Label::CAPTION,
+                    );
+                }
+            });
+        }
+        if !shown {
+            ui.label("No matching settings", Label::BODY);
+        }
+    }
+
+    fn draw_memory(&mut self, ui: &mut Ui) {
+        ui.label("Memory", Label::TITLE);
+        let Some(rows) = &self.memory else {
+            ui.label("Memory is unavailable", Label::BODY);
+            return;
+        };
+        if rows.iter().any(Fact::historical) {
+            let label = if self.history {
+                "Back to memory"
+            } else {
+                "Forgotten and replaced"
+            };
+            if ui.button("memory-history", label, &Button::DEFAULT).clicked {
+                self.history = !self.history;
+            }
+        }
+        let mut shown = false;
+        for row in rows.iter().filter(|row| row.historical() == self.history) {
+            shown = true;
+            ui.column(Node::column().w(Size::Grow).gap(4.0), |ui| {
+                if row.state == MemoryState::Proposed {
+                    ui.label("Proposed", Label::CAPTION);
+                }
+                ui.id(pxui::ui::key_of(0, &row.id), |ui| {
+                    if let Some((_, draft)) = self.editing.as_mut().filter(|(id, _)| id == &row.id)
+                    {
+                        edit_field(ui, "edit-memory", "Memory", draft);
+                        let text = draft.trim();
+                        if ui
+                            .button(
+                                "save-memory",
+                                "Save",
+                                &Button::DEFAULT.disabled(text.is_empty() || text.len() > 500),
+                            )
+                            .clicked
+                        {
+                            self.action = Some(PaneAction::Memory(
+                                row.id.clone(),
+                                MemoryChange::Edit(text.to_owned()),
+                            ));
+                            self.editing = None;
+                        }
+                    } else {
+                        ui.label(&row.text, Label::BODY);
+                    }
+                });
+                ui.label_fmt(
+                    format_args!("{} · {}", row.scope, row.source),
+                    Label::CAPTION,
+                );
+                if row.pinned {
+                    ui.label("Pinned", Label::CAPTION);
+                }
+                if row.state == MemoryState::Forgotten {
+                    ui.label("Forgotten", Label::CAPTION);
+                }
+                if row.state == MemoryState::Replaced {
+                    ui.label("Replaced", Label::CAPTION);
+                }
+                ui.id(pxui::ui::key_of(0, &row.id) ^ 1, |ui| {
+                    ui.row(Node::row().gap(12.0), |ui| match row.state {
+                        MemoryState::Proposed => {
+                            if ui.button("approve", "Approve", &Button::DEFAULT).clicked {
+                                self.action =
+                                    Some(PaneAction::Memory(row.id.clone(), MemoryChange::Approve));
+                            }
+                            if ui.button("dismiss", "Dismiss", &Button::DEFAULT).clicked {
+                                self.action =
+                                    Some(PaneAction::Memory(row.id.clone(), MemoryChange::Dismiss));
+                            }
+                        }
+                        MemoryState::Active => {
+                            if ui.button("edit", "Edit", &Button::DEFAULT).clicked {
+                                self.editing = Some((row.id.clone(), row.text.to_string()));
+                            }
+                            if ui
+                                .button(
+                                    "pin",
+                                    if row.pinned { "Unpin" } else { "Pin" },
+                                    &Button::DEFAULT,
+                                )
+                                .clicked
+                            {
+                                self.action = Some(PaneAction::Memory(
+                                    row.id.clone(),
+                                    MemoryChange::Pin(!row.pinned),
+                                ));
+                            }
+                            if ui.button("forget", "Forget", &Button::DEFAULT).clicked {
+                                self.action =
+                                    Some(PaneAction::Memory(row.id.clone(), MemoryChange::Forget));
+                            }
+                        }
+                        MemoryState::Replaced => {
+                            if ui.button("restore", "Restore", &Button::DEFAULT).clicked {
+                                self.action =
+                                    Some(PaneAction::Memory(row.id.clone(), MemoryChange::Restore));
+                            }
+                        }
+                        MemoryState::Forgotten => {}
+                    });
+                });
+            });
+        }
+        if !shown {
+            ui.label("No memory entries", Label::BODY);
+        }
+    }
+}
+
+fn edit_field(ui: &mut Ui, key: &'static str, label: &str, value: &mut String) {
+    if let Some(edited) = ui
+        .text_field(key, value, &TextField::DEFAULT.name(label))
+        .changed
+    {
+        value.clear();
+        value.push_str(edited);
+    }
+}
+
+impl GitIdentity {
+    fn status(&self) -> &'static str {
+        if self.github.as_ref().is_some_and(|github| {
+            github.noreply != self.email && !github.verified_emails.contains(&self.email)
+        }) {
+            "Not verified"
+        } else if self.fingerprint.is_none() {
+            "No key"
+        } else {
+            "Ready"
+        }
+    }
+}
+
+impl Connection {
+    fn status_label(&self) -> &'static str {
+        match self.kind {
+            ConnectionKind::Oauth if self.status.as_ref() == "needs_login" => "Needs sign-in",
+            ConnectionKind::Oauth => "Signed in",
+            ConnectionKind::Header => "Token header",
+            ConnectionKind::Env => "Variable",
+        }
+    }
+}
+
+fn secret_reach(approvals: &[Box<str>]) -> &'static str {
+    if approvals
+        .iter()
+        .any(|module| module.as_ref() == "agentpack:agents")
+    {
+        "MCP servers · agents"
+    } else {
+        "MCP servers"
+    }
+}
+
+impl OmpSetting {
+    fn matches(&self, search: &str, changed: bool) -> bool {
+        self.key.as_ref() != "modelRoleStorage"
+            && (!changed || self.inherited.is_some())
+            && search
+                .split_whitespace()
+                .all(|word| self.search.contains(word))
+    }
+}
+
+impl Fact {
+    fn historical(&self) -> bool {
+        matches!(self.state, MemoryState::Forgotten | MemoryState::Replaced)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_git_verification_accepts_the_noreply_address() {
+        let mut row = GitIdentity {
+            id: "fixture-git".into(),
+            label: "Work".into(),
+            name: "Fixture".into(),
+            email: "work@example.test".into(),
+            default: false,
+            fingerprint: Some("fixture".into()),
+            github: Some(GitHub {
+                login: "fixture".into(),
+                connected: true,
+                verified_emails: vec!["verified@example.test".into()],
+                noreply: "fixture@noreply.example.test".into(),
+            }),
+        };
+        assert_eq!(row.status(), "Not verified");
+        row.email = "fixture@noreply.example.test".into();
+        assert_eq!(row.status(), "Ready");
+        row.fingerprint = None;
+        assert_eq!(row.status(), "No key");
+    }
+
+    #[test]
+    fn settings_secret_scope_names_agent_access_only_when_approved() {
+        assert_eq!(secret_reach(&[]), "MCP servers");
+        assert_eq!(
+            secret_reach(&["agentpack:agents".into()]),
+            "MCP servers · agents"
+        );
+    }
+
+    #[test]
+    fn settings_omp_search_matches_all_words_and_can_hide_inherited_rows() {
+        let panes = super::super::panes_fixture();
+        let mut rows = panes.omp.unwrap().into_iter();
+        let mut git = rows.next().unwrap();
+        let vim = rows.next().unwrap();
+        assert!(git.matches("git branch", true));
+        assert!(!git.matches("git missing", false));
+        assert!(vim.matches("vim", false));
+        assert!(!vim.matches("vim", true));
+        git.key = "modelRoleStorage".into();
+        assert!(!git.matches("", false));
+    }
+
+    #[test]
+    fn settings_vault_deep_link_opens_the_pane() {
+        let route = crate::route::parse("agentpack://system/vault?callback=denied").unwrap();
+        assert!(
+            matches!(route, crate::Route::System { anchor: Some(anchor), query } if anchor.as_ref() == "vault" && query.callback.as_deref() == Some("denied"))
+        );
+    }
+}

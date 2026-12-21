@@ -102,6 +102,14 @@ impl App {
     }
 
     #[cfg(feature = "counting")]
+    pub(super) fn perf_show_settings_pane(&mut self, pane: app_ui::settings::Pane) {
+        let shell = self.app.shell_mut();
+        shell.system.settings.panes = app_ui::settings::panes_fixture();
+        shell.system.memory_available = true;
+        shell.navigate(Route::System { query: Default::default(), anchor: Some(pane.anchor().into()) });
+    }
+
+    #[cfg(feature = "counting")]
     pub(super) fn frame_warm_build_list(
         &mut self,
         window: &mut Window,

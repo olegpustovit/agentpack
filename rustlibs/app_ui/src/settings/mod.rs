@@ -1,10 +1,16 @@
 use pxui::ui::{Node, Size};
 use pxui::{Button, Label, TextField, Toggle, Ui};
 
+mod panes;
+pub use panes::{
+    Connection, ConnectionKind, Fact, GitHub, GitIdentity, MemoryChange, MemoryState, OmpChange,
+    OmpSetting, Pane, PaneAction, Panes,
+};
+
 #[cfg(any(test, feature = "fixtures"))]
 mod fixtures;
 #[cfg(any(test, feature = "fixtures"))]
-pub use fixtures::settings_fixture;
+pub use fixtures::{panes_fixture, settings_fixture};
 
 #[derive(Default)]
 pub struct Settings {
@@ -13,6 +19,7 @@ pub struct Settings {
     pub notifications: Option<Notifications>,
     pub network: Option<Network>,
     pub login: Option<Login>,
+    pub panes: Panes,
     pasted: String,
     public_address: String,
     action: Option<Action>,
@@ -24,6 +31,7 @@ pub struct Agent {
     pub name: Box<str>,
     pub node: Option<Box<str>>,
     pub signed_in: bool,
+    pub check_required: bool,
     pub methods: Vec<(Box<str>, Box<str>)>,
     pub sign_out: bool,
 }
@@ -89,14 +97,15 @@ pub enum Action {
     Paste(AgentTarget, Box<str>, String),
     Cancel(AgentTarget, Box<str>),
     AgentSignOut(AgentTarget),
+    CheckAgents,
     OpenLogin(Box<str>),
-    CopyCode(Box<str>),
     Notifications(bool),
     TestNotification,
     Sharing(bool),
     CheckPublic(Box<str>),
     EnablePublic(Box<str>),
     DisablePublic,
+    Pane(PaneAction),
 }
 
 impl Settings {
@@ -108,6 +117,9 @@ impl Settings {
         match self.confirmation.as_ref()? {
             Action::SignOutEverywhere => Some(("Sign out everywhere?", "This signs your account out on every device.")),
             Action::AgentSignOut(_) => Some(("Sign this agent out?", "New chats stop using this sign-in on its machine. Running chats keep their session until they stop.")),
+            Action::Pane(PaneAction::Memory(_, MemoryChange::Forget)) => Some(("Forget this memory?", "The agent stops seeing this memory in future turns.")),
+            Action::Pane(PaneAction::DeleteGit(_)) => Some(("Delete this Git identity?", "Its project bindings are removed. Chats started with the identity keep it until they restart.")),
+            Action::Pane(PaneAction::RemoveConnection(_)) => Some(("Remove this Vault entry?", "New agent sessions lose access on every enrolled machine.")),
             _ => None,
         }
     }
@@ -128,6 +140,21 @@ impl Settings {
             self.pasted.clear();
         }
         self.login = login;
+    }
+
+    pub(crate) fn collect_pane_action(&mut self) {
+        if let Some(action) = self.panes.take_action() {
+            if matches!(
+                action,
+                PaneAction::Memory(_, MemoryChange::Forget)
+                    | PaneAction::DeleteGit(_)
+                    | PaneAction::RemoveConnection(_)
+            ) {
+                self.confirmation = Some(Action::Pane(action));
+            } else {
+                self.action = Some(Action::Pane(action));
+            }
+        }
     }
 
     pub(crate) fn draw(&mut self, ui: &mut Ui) {
@@ -156,33 +183,45 @@ impl Settings {
         }
         if let Some(agents) = &self.agents {
             ui.label("Agent sign-ins", Label::TITLE);
+            if agents.iter().any(|agent| agent.check_required)
+                && ui
+                    .button("check-agents", "Check sign-ins", &Button::DEFAULT)
+                    .clicked
+            {
+                self.action = Some(Action::CheckAgents);
+            }
             for agent in agents {
-                ui.row(Node::row().gap(12.0), |ui| {
-                    ui.label(&agent.name, Label::BODY);
-                    ui.label(
-                        if agent.signed_in {
-                            "Signed in"
-                        } else {
-                            "Not signed in"
-                        },
-                        Label::CAPTION,
-                    );
-                    for (method, label) in &agent.methods {
-                        if ui
-                            .button(pxui::ui::key_of(0, method), label, &Button::DEFAULT)
-                            .clicked
-                        {
-                            self.action = Some(Action::Start(agent.target(), method.clone()));
+                let key = pxui::ui::key_of(0, agent.node.as_deref().unwrap_or(""));
+                ui.id(pxui::ui::key_of(key, &agent.harness), |ui| {
+                    ui.row(Node::row().gap(12.0), |ui| {
+                        ui.label(&agent.name, Label::BODY);
+                        ui.label(
+                            if agent.signed_in {
+                                "Signed in"
+                            } else if agent.check_required {
+                                "Not checked"
+                            } else {
+                                "Not signed in"
+                            },
+                            Label::CAPTION,
+                        );
+                        for (method, label) in &agent.methods {
+                            if ui
+                                .button(pxui::ui::key_of(0, method), label, &Button::DEFAULT)
+                                .clicked
+                            {
+                                self.action = Some(Action::Start(agent.target(), method.clone()));
+                            }
                         }
-                    }
-                    if agent.signed_in
-                        && agent.sign_out
-                        && ui
-                            .button("agent-sign-out", "Sign out", &Button::DEFAULT)
-                            .clicked
-                    {
-                        self.confirmation = Some(Action::AgentSignOut(agent.target()));
-                    }
+                        if agent.signed_in
+                            && agent.sign_out
+                            && ui
+                                .button("agent-sign-out", "Sign out", &Button::DEFAULT)
+                                .clicked
+                        {
+                            self.confirmation = Some(Action::AgentSignOut(agent.target()));
+                        }
+                    });
                 });
             }
         }
@@ -261,13 +300,12 @@ impl Login {
                 }
                 if !self.code.is_empty() {
                     ui.row(Node::row().gap(12.0), |ui| {
-                        ui.label(&self.code, Label::BODY);
-                        if ui
-                            .button("copy-code", "Copy code", &Button::DEFAULT)
-                            .clicked
-                        {
-                            *action = Some(Action::CopyCode(self.code.clone()));
-                        }
+                        let select = ui
+                            .button("select-code", "Select code", &Button::DEFAULT)
+                            .clicked;
+                        let style = TextField::SEARCH.name("Sign-in code");
+                        let style = if select { style.grab(true) } else { style };
+                        ui.text_field("sign-in-code", &self.code, &style);
                     });
                 }
                 let name = match self.input {
