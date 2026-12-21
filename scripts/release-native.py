@@ -9,7 +9,6 @@ import os
 from pathlib import Path
 import re
 import shutil
-import stat
 import subprocess
 import sys
 import tarfile
@@ -257,136 +256,6 @@ def extract(dist, output, target):
         else:
             package.extractall(output, filter='data')
     verified_library(output, target)
-    verify_ui(output)
-
-
-def ui_pointer(root):
-    pointer = root / 'ui.current'
-    if pointer.is_symlink() or not pointer.is_file():
-        raise ValueError('missing or invalid UI pointer')
-    expected = pointer.read_bytes().decode('ascii').removesuffix('\n')
-    if not re.fullmatch('[0-9a-f]{64}', expected):
-        raise ValueError('invalid UI pointer')
-    return expected
-
-
-def verify_ui(root, pin=None):
-    expected = ui_pointer(root)
-    if pin is not None and expected != pin:
-        raise ValueError('packaged UI does not match the expected hash')
-    return verify_ui_bundle(root / 'ui' / expected, expected)
-
-
-def verify_ui_bundle(bundle, expected):
-    if bundle.is_symlink() or bundle.parent.is_symlink() or bundle.is_junction() or bundle.parent.is_junction():
-        raise ValueError('packaged UI contains a linked directory')
-    if not (bundle / 'index.html').is_file():
-        raise ValueError('missing packaged UI index')
-    names = set()
-    for parent, directories, files in bundle.walk():
-        entries = (parent / name for name in directories + files)
-        if any(path.is_symlink() or path.is_junction() or not (path.is_dir() or path.is_file()) for path in entries):
-            raise ValueError('packaged UI contains a link or unsupported file type')
-        names.update((parent / name).relative_to(bundle).as_posix() for name in files)
-    compressed = {name + '.gz' for name in names if re.fullmatch(r'assets/.*[.](js|css|svg)', name)}
-    sha = hashlib.sha256()
-    for name in sorted(names - compressed, key=lambda value: value.encode('utf-16-be')):
-        if name.endswith(('.map', '.map.gz')):
-            raise ValueError(f'packaged UI contains a source map: {name}')
-        for entry in (name, name + '.gz') if name + '.gz' in compressed else (name,):
-            body = (bundle / entry).read_bytes()
-            sha.update(entry.encode() + bytes(1) + str(len(body)).encode() + bytes(1))
-            sha.update(body)
-    if sha.hexdigest() != expected:
-        raise ValueError('packaged UI content does not match ui.current')
-    return bundle
-
-
-def standalone_ui_install_dir(root):
-    resolved = root.resolve(strict=True)
-    if any(part.lower().endswith('.app') for path in (root.absolute(), resolved) for part in path.parts):
-        raise ValueError('macOS app resources must be updated through the signed app release')
-    binaries = (resolved / 'ap', resolved / 'ap.exe')
-    if not any(binary.is_file() and not binary.is_symlink() for binary in binaries):
-        raise ValueError('expected an already-installed standalone ap or ap.exe')
-    ui_pointer(resolved)
-    return resolved
-
-
-def activate_ui(root, pin):
-    pending = tempfile.NamedTemporaryFile(dir=root, prefix='.ui.current-', delete=False)
-    pointer = Path(pending.name)
-    try:
-        with pending:
-            pending.write((pin + '\n').encode('ascii'))
-        pointer.chmod(stat.S_IMODE((root / 'ui.current').stat().st_mode))
-        pointer.replace(root / 'ui.current')
-    finally:
-        pointer.unlink(missing_ok=True)
-    print(f'ui_sha256={pin}')
-
-
-def install_ui(root, source, pin):
-    root = standalone_ui_install_dir(root)
-    bundle = verify_ui(source, pin)
-    directory = root / 'ui'
-    if directory.is_symlink() or directory.is_junction():
-        raise ValueError('installed UI directory must be a real directory')
-    directory.mkdir(exist_ok=True)
-    destination = directory / pin
-    if not destination.exists():
-        with tempfile.TemporaryDirectory(dir=directory, prefix='.pending-') as temporary:
-            pending = Path(temporary) / pin
-            shutil.copytree(bundle, pending, symlinks=True)
-            verify_ui_bundle(pending, pin)
-            try:
-                pending.rename(destination)
-            except OSError as error:
-                # Another updater may have installed the same immutable directory.
-                if error.errno not in (errno.EEXIST, errno.ENOTEMPTY) or not destination.exists():
-                    raise
-    verify_ui_bundle(destination, pin)
-    activate_ui(root, pin)
-
-
-def rollback_ui(root, pin):
-    root = standalone_ui_install_dir(root)
-    if not re.fullmatch('[0-9a-f]{64}', pin):
-        raise ValueError('rollback requires the prior UI SHA-256')
-    verify_ui_bundle(root / 'ui' / pin, pin)
-    activate_ui(root, pin)
-
-
-def check_served_ui(base, bundle):
-    index = (bundle / 'index.html').read_bytes()
-    entry = re.search(rb'src="(/assets/index-[A-Za-z0-9_-]+[.]js)"', index)
-    if not entry:
-        raise ValueError('packaged UI index does not reference a Vite entry')
-    asset = entry[1].decode('ascii')
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    for path, body in (('/', index), ('/library/example', index), (asset, (bundle / asset[1:]).read_bytes())):
-        with opener.open(base + path, timeout=5) as response:
-            if response.read() != body:
-                raise ValueError(f'served UI does not match the external bundle: {path}')
-    request = urllib.request.Request(base + asset, headers={'Accept-Encoding': 'gzip'})
-    with opener.open(request, timeout=5) as response:
-        if (response.headers.get('Content-Encoding') != 'gzip'
-                or response.read() != (bundle / (asset[1:] + '.gz')).read_bytes()):
-            raise ValueError('served gzip entry does not match the external bundle')
-
-
-def smoke_external_ui(root, target):
-    root = root.resolve()
-    bundle = verify_ui(root)
-    binary = root / ('ap.exe' if target.startswith('windows/') else 'ap')
-    env = {key: value for key, value in os.environ.items() if not key.upper().startswith('AGENTPACK_')}
-    with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryFile() as log:
-        home = Path(directory)
-        env['AGENTPACK_HOME'] = directory
-        subprocess.run([binary, 'gateway', 'sharing', 'off'], cwd=home, env=env,
-                       stdout=log, stderr=log, check=True, timeout=10)
-        smoke_gateway_ui(binary, home, env, bundle, log)
-    print(f'{target} external UI {bundle.name} verified through the packaged host')
 
 
 @contextmanager
@@ -425,69 +294,17 @@ def running_gateway(binary, home, env, log):
                     gateway.kill()
 
 
-def smoke_gateway_ui(binary, home, env, bundle, log):
+def smoke_gateway(binary, home, env, log):
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with running_gateway(binary, home, env, log) as base:
-        check_served_ui(base, bundle)
-
-
-def verify_source_maps(root, bundle, pin=None):
-    sha = hashlib.sha256()
-    main = False
-    for path in sorted(root.iterdir()):
-        asset = path.name.removesuffix('.map')
-        if path.is_symlink() or not path.is_file() or asset == path.name or not (bundle / 'assets' / asset).is_file():
-            raise ValueError(f'unmatched UI source map: {path.name}')
-        body = path.read_bytes()
-        source_map = json.loads(body)
-        if source_map.get('version') != 3:
-            raise ValueError(f'invalid UI source map: {path.name}')
-        if re.fullmatch(r'index-.*[.]js', asset):
-            if source_map.get('file') != asset or not source_map.get('sourcesContent') or not source_map.get('mappings'):
-                raise ValueError(f'entry source map cannot resolve locations: {path.name}')
-            main = True
-        sha.update(path.name.encode() + bytes(1) + str(len(body)).encode() + bytes(1))
-        sha.update(body)
-    result = sha.hexdigest()
-    if not main:
-        raise ValueError('UI source maps have no entry map')
-    if pin is not None and result != pin:
-        raise ValueError('UI source maps do not match the expected hash')
-    return result
-
-
-def verify_ui_run(run, repository):
-    if (run['event'] != 'workflow_dispatch' or run['conclusion'] != 'success'
-            or run.get('display_title') != 'ui-only'
-            or run['head_repository']['full_name'] != repository
-            or run['repository']['full_name'] != repository
-            or run['path'].split('@', 1)[0] != '.github/workflows/release.yml'):
-        raise ValueError('UI artifact must come from a successful same-repository Release dispatch')
-
-
-def read_ui_release_pin(path):
-    pin = json.loads(path.read_text(encoding='utf-8'))
-    patterns = {'run_id': r'[1-9][0-9]*', 'ui_sha256': r'[0-9a-f]{64}', 'maps_sha256': r'[0-9a-f]{64}'}
-    if not isinstance(pin, dict) or pin.keys() != patterns.keys() or any(
-        not isinstance(pin[name], str) or not re.fullmatch(pattern, pin[name]) for name, pattern in patterns.items()
-    ):
-        raise ValueError('release UI pin requires a workflow run ID and two SHA-256 digests')
-    return tuple(pin[name] for name in patterns)
-
-
-def stage_pinned_ui(root, maps, ui_pin, maps_pin):
-    bundle = verify_ui(root, ui_pin)
-    verify_source_maps(maps, bundle, maps_pin)
-    dist = Path('ui/dist')
-    if dist.exists():
-        shutil.rmtree(dist)
-    shutil.copytree(maps, dist / 'assets')
-
-
-def copy_pinned_ui(root, pin, output):
-    bundle = verify_ui(root, pin)
-    shutil.copytree(bundle, output / 'ui' / bundle.name)
-    (output / 'ui.current').write_text(bundle.name + '\n', encoding='ascii', newline='\n')
-
+        try:
+            with opener.open(base + '/', timeout=1):
+                raise ValueError('packaged gateway served a web interface')
+        except urllib.error.HTTPError as error:
+            with error:
+                if (error.code != 404 or error.headers.get_content_type() != 'text/plain'
+                        or error.read(256) != b'This gateway has no web interface. Use the Agentpack app.\n'):
+                    raise ValueError('packaged gateway returned an unexpected response at /') from error
 
 
 if __name__ == "__main__":
@@ -505,8 +322,6 @@ if __name__ == "__main__":
             smoke(Path(root), target)
         case ["packaged-pm", root, target]:
             print(verified_library(Path(root), target).resolve().as_posix())
-        case ["smoke-external-ui", root, target]:
-            smoke_external_ui(Path(root), target)
         case ["extract" | "archive" as mode, dist, output, target]:
             extract(Path(dist), Path(output), target)
             if mode == "archive":
@@ -524,25 +339,5 @@ if __name__ == "__main__":
             path = verified_independent_library(Path(root), target, tag, installed=True)
             name, _ = release_selection(tag)
             smoke_library(path, target, name, require_product_caps=True)
-        case ["verify-ui-run", repository]:
-            verify_ui_run(json.load(sys.stdin), repository)
-        case ["ui-release-pin", pin]:
-            print(*read_ui_release_pin(Path(pin)))
-        case ["ui-smoke-served", root, address]:
-            bundle = verify_ui(Path(root))
-            check_served_ui(address.rstrip('/'), bundle)
-            print(f'gateway serves packaged UI {bundle.name}')
-        case ["ui-digests", root, maps]:
-            bundle = verify_ui(Path(root))
-            print(f'ui_sha256={bundle.name}')
-            print(f'maps_sha256={verify_source_maps(Path(maps), bundle)}')
-        case ["ui-stage", root, maps, ui_pin, maps_pin]:
-            stage_pinned_ui(Path(root), Path(maps), ui_pin, maps_pin)
-        case ["ui-copy", root, pin, output]:
-            copy_pinned_ui(Path(root), pin, Path(output))
-        case ["ui-install", install_dir, source, pin]:
-            install_ui(Path(install_dir), Path(source), pin)
-        case ["ui-rollback", install_dir, pin]:
-            rollback_ui(Path(install_dir), pin)
         case _:
-            sys.exit("usage: release-native.py select TAG | pin ASSETS [TAG] | stage ASSETS OUTPUT | smoke ROOT TARGET | smoke-external-ui ROOT TARGET | extract DIST ROOT TARGET | archive DIST ROOT TARGET | smoke-asset ASSETS TARGET [TAG] | verify-ui-run REPOSITORY | ui-release-pin PIN_FILE | ui-smoke-served ROOT URL | ui-digests ROOT MAPS | ui-stage ROOT MAPS UI_SHA MAPS_SHA | ui-copy ROOT UI_SHA OUTPUT | ui-install INSTALL_DIR SOURCE UI_SHA | ui-rollback INSTALL_DIR UI_SHA")
+            sys.exit("usage: release-native.py select TAG | pin ASSETS [TAG] | stage ASSETS OUTPUT | smoke ROOT TARGET | extract DIST ROOT TARGET | archive DIST ROOT TARGET | smoke-asset ASSETS TARGET [TAG]")

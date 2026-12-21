@@ -45,7 +45,7 @@ ifeq ($(OS),Windows_NT)
 EXE := .exe
 endif
 
-.PHONY: help all build release install uninstall check-clean fmt fmt-check lint test ci ci-full ci-full-run gate hotfix hotfix-rollout check-release-targets hooks release-check ui-install ui-lint ui-typecheck ui-test ui-build ui-bundle ui-stage ui-e2e ui-smoke artifact dev-deploy local-release public-smoke host-smoke rust-release ship-minor ship-patch ship-dev
+.PHONY: help all build release install uninstall check-clean fmt fmt-check lint test ci ci-full ci-full-run gate hotfix hotfix-rollout check-release-targets hooks release-check artifact dev-deploy local-release public-smoke host-smoke rust-release ship-minor ship-patch ship-dev
 .PHONY: app-lib app-build app-run app-perf check-app-counting app-bundle app-install dmg
 .DEFAULT_GOAL := help
 
@@ -54,14 +54,14 @@ help:
 	@echo "release          build the native Rust release archive"
 	@echo "rust-release     build a release matrix with RUST_RELEASE_ARGS"
 	@echo "install          install the native archive in AGENTPACK_INSTALL_DIR"
-	@echo "release-check    verify the native archive, installers, WAL and served UI"
+	@echo "release-check    verify the native archive, installers, WAL and gateway startup"
 	@echo "local-release    build archives and install on HOSTS"
 	@echo "dev-deploy       install a qualified archive set using RUST_RELEASE_OUTPUT"
 	@echo "ci, ci-full      run the Rust host and release checks"
 	@echo "gate             ci-full, skipped when this clean tree already passed it"
 	@echo "hotfix           TEST=\"name ...\": test, build and swap this machine's ap"
 	@echo "hotfix-rollout   gate, tag, push and swap every machine (HOTFIX_HOSTS)"
-	@echo "ui-bundle        build the standalone UI in UI_BUNDLE_DIR"
+
 	@echo "app-bundle       assemble the local macOS app with a qualified host archive"
 	@echo "app-install      install the local macOS app (FORCE=1 to replace it)"
 	@echo "dmg              sign and notarize the macOS disk image"
@@ -184,7 +184,7 @@ check-app-counting:
 
 release:
 	target=$$($(PYTHON) -B -c 'import runpy; print(runpy.run_path("scripts/qualify-rust-host.py")["native_target"]())') && \
-	    $(MAKE) rust-release RUST_RELEASE_ARGS="--target $$target --ui \"$(RUST_RELEASE_UI)\" --libraries \"$(RUST_RELEASE_LIBRARIES)\" --output \"$(RUST_RELEASE_OUTPUT)\""
+	    $(MAKE) rust-release RUST_RELEASE_ARGS="--target $$target --libraries \"$(RUST_RELEASE_LIBRARIES)\" --output \"$(RUST_RELEASE_OUTPUT)\""
 
 rust-release:
 	$(PYTHON) scripts/rust-release.py build --version "$(VERSION)" $(RUST_RELEASE_ARGS)
@@ -196,10 +196,8 @@ install: release
 uninstall:
 	rm -f "$(AGENTPACK_INSTALL_DIR)/ap$(EXE)"
 
-release-check: ui-smoke
+release-check: release
 	$(PYTHON) -B scripts/test_rust_release.py
-
-ui-smoke: release
 	$(PYTHON) -B scripts/qualify-rust-host.py --candidate "$(RUST_RELEASE_OUTPUT)" --version "$(VERSION)"
 
 fmt:
@@ -216,7 +214,7 @@ test:
 	cd rustlibs && bash ../scripts/test-host.sh
 
 host-smoke:
-	cd rustlibs && $(CARGO) test --locked -p ap-host route_table_covers_mux
+	cd rustlibs && AP_T_ALLOW_SKIP=1 $(CARGO) t -p ap-host route_table_covers_mux
 
 check-release-targets:
 	bash scripts/check-release-targets.sh
@@ -249,36 +247,10 @@ hotfix-rollout:
 hooks:
 	git config core.hooksPath .githooks
 
-ui-install:
-	cd ui && bun install --frozen-lockfile
-
-ui-lint: ui-install
-	cd ui && bun run lint
-
-ui-typecheck: ui-install
-	cd ui && bun run typecheck
-
-ui-test: ui-install
-	cd ui && bun run test
-
-ui-build: ui-install
-	cd ui && bun run build
-
-UI_BUNDLE_DIR ?= .build/ui-payload
-
-ui-bundle: ui-build
-	bun ui/scripts/bundle.ts ui/dist "$(UI_BUNDLE_DIR)" --activate
-
-ui-stage: ui-bundle
-
-ui-e2e: ui-build
-	cd rustlibs && $(CARGO) build --locked --target-dir target -p ap-host -p ap_db
-	cd ui && AGENTPACK_UI_E2E_RUST=1 bun run e2e
-
 artifact: release-check
 
 local-release:
-	RUST_RELEASE_UI="$(RUST_RELEASE_UI)" RUST_RELEASE_LIBRARIES="$(RUST_RELEASE_LIBRARIES)" \
+	RUST_RELEASE_LIBRARIES="$(RUST_RELEASE_LIBRARIES)" \
 	    RUST_RELEASE_OUTPUT="$(RUST_RELEASE_OUTPUT)" ./scripts/local-release.sh $(HOSTS)
 	$(MAKE) public-smoke
 

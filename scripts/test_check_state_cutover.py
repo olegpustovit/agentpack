@@ -155,5 +155,5 @@ printf 'make %s\n' "$*" >>"$PROBE_LOG"
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("unix-busy: cutover worker check failed", result.stderr)
         self.assertEqual(self.log.read_text().splitlines(), [
-            "make ui-stage", "oracle-vm uname", "oracle-vm /bin/sh", "unix-busy uname", "unix-busy /bin/sh",
+            "oracle-vm uname", "oracle-vm /bin/sh", "unix-busy uname", "unix-busy /bin/sh",
         ])

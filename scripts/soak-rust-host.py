@@ -240,7 +240,7 @@ class Scratch:
         pending = self.install / 'ap.new'
         shutil.copy2(binary, pending)
         if binary == self.candidate:
-            for name in ('agentpack-libs', 'ui', 'release-manifest.json', 'ui.current'):
+            for name in ('agentpack-libs', 'release-manifest.json'):
                 source = binary.parent / name
                 if source.is_dir():
                     shutil.copytree(source, self.install / name)

@@ -77,7 +77,7 @@ def bundle_macos(dist, contents, version, signed):
         target = 'darwin/arm64'
         root = Path(directory)
         qualifier['extract_candidate'](qualifier['archive_path'](dist, target, version), target, root)
-        pins, _ = qualifier['validate_tree'](root, target, signed=signed)
+        pins = qualifier['validate_tree'](root, target, signed=signed)
         programs = contents / 'MacOS'
         resources = contents / 'Resources'
         frameworks = contents / 'Frameworks'
@@ -226,7 +226,6 @@ def main():
     build = commands.add_parser('build')
     build.add_argument('--target', choices=TARGETS, action='append')
     build.add_argument('--version', required=True)
-    build.add_argument('--ui', required=True, type=Path)
     build.add_argument('--libraries', required=True, type=Path)
     build.add_argument('--output', required=True, type=Path)
     build.add_argument('--sign-macos', action='store_true')
@@ -273,8 +272,6 @@ def main():
     if len(set(targets)) != len(targets):
         parser.error('duplicate build target')
     inputs = {name: qualifier['independent_pin'](args.libraries / name, name) for name in sorted(LIBRARIES)}
-    ui_sha = release['read_ui_release_pin'](SCRIPTS / 'release-ui-pin.json')[1]
-    release['verify_ui'](args.ui, ui_sha)
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as directory:
@@ -285,7 +282,7 @@ def main():
             signed = args.sign_macos and target.startswith('darwin/')
             target_dir = scratch / target.replace('/', '_')
             target_dir.mkdir()
-            archive = qualifier['package_candidate'](host, args.ui, args.libraries, inputs,
+            archive = qualifier['package_candidate'](host, args.libraries, inputs,
                                                      target, args.version, target_dir, signed)
             qualifier['validate_archive'](archive, target, inputs, signed=signed)
             write_targets.append(archive)

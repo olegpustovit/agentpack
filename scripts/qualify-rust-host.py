@@ -119,7 +119,7 @@ def verify_macos_signature(path):
         raise ValueError(f'macOS release executable requires hardened runtime and timestamp: {path.name}')
 
 
-def package_candidate(host, ui, libraries, pins, target, version, dist, signed=False):
+def package_candidate(host, libraries, pins, target, version, dist, signed=False):
     stage = dist / 'stage'
     stage.mkdir()
     binary = stage / binary_name(target)
@@ -138,7 +138,6 @@ def package_candidate(host, ui, libraries, pins, target, version, dist, signed=F
         shutil.copyfile(source, destination)
     manifest = {'abi_major': release['ABI_MAJOR'], 'libraries': list(pins.values())}
     (stage / 'release-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8', newline='\n')
-    release['copy_pinned_ui'](ui, release['ui_pointer'](ui), stage)
     archive = archive_path(dist, target, version)
     windows = target.startswith('windows/')
     suffix = '.zip' if windows else '.tar.gz'
@@ -165,12 +164,11 @@ def validate_tree(root, target, inputs=None, signed=False):
     for path, pin in zip(libraries, pins.values(), strict=True):
         if path.is_symlink() or not path.is_file() or release['digest'](path) != pin['sha256'][target]:
             raise ValueError(f'packaged library hash mismatch: {pin["name"]}')
-    bundle = release['verify_ui'](root)
     notices = root / 'licenses/codemode'
     if not (notices / 'THIRD_PARTY_NOTICES.txt').is_file():
         raise ValueError('missing Code Mode third-party notices')
-    allowed = {binary, root / 'release-manifest.json', root / 'ui.current', root / 'LICENSE', root / 'README.md',
-               *libraries, *(path for directory in (bundle, notices) for path in directory.rglob('*') if path.is_file())}
+    allowed = {binary, root / 'release-manifest.json', root / 'LICENSE', root / 'README.md',
+               *libraries, *(path for path in notices.rglob('*') if path.is_file())}
     actual = {path for path in root.rglob('*') if not path.is_dir()}
     if actual != allowed:
         raise ValueError('unexpected or missing files in Rust release layout')
@@ -185,7 +183,7 @@ def validate_tree(root, target, inputs=None, signed=False):
     if signed:
         for path in [binary, *libraries]:
             verify_macos_signature(path)
-    return pins, bundle
+    return pins
 
 
 def validate_archive(archive, target, inputs=None, signed=False):
@@ -205,7 +203,7 @@ def qualify_candidate(output, version, signed=False):
         scratch = Path(directory)
         root = scratch / 'archive'
         extract_candidate(archive, target, root)
-        pins, ui = validate_tree(root, target, signed=signed)
+        pins = validate_tree(root, target, signed=signed)
         env = isolated_env(scratch / 'env')
         home = Path(env['AGENTPACK_HOME'])
         destination = Path(env['HOME']) / '.local' / 'bin'
@@ -244,7 +242,6 @@ def qualify_candidate(output, version, signed=False):
                 raise ValueError(f'installer published the wrong library: {pin["name"]}')
         if (destination / 'release-manifest.json').read_bytes() != (root / 'release-manifest.json').read_bytes():
             raise ValueError('installer changed the manifest')
-        bundle = release['verify_ui'](destination, ui.name)
 
         def run(*args):
             return subprocess.check_output([binary, *args], env=env, cwd=home, text=True, timeout=30).strip()
@@ -260,9 +257,9 @@ def qualify_candidate(output, version, signed=False):
             raise ValueError('state exchange failed')
         run('gateway', 'sharing', 'off')
         with tempfile.TemporaryFile() as log:
-            release['smoke_gateway_ui'](binary, home, env, bundle, log)
+            release['smoke_gateway'](binary, home, env, log)
         run('state', 'inspect')
-    print(f'{target} {version}: installers, {len(pins)} ABI pins, WAL state exchange, and managed UI passed')
+    print(f'{target} {version}: installers, {len(pins)} ABI pins, WAL state exchange, and managed gateway passed')
 
 
 def build_host(target, version):
@@ -290,7 +287,6 @@ def package(host, payload, target, version, dist):
     pm = release['library_path'](target_root, target)
     if release['digest'](pm) != release['checksums'](payload)[target]:
         raise ValueError('PM payload differs from the release manifest')
-    _, ui_pin, _ = release['read_ui_release_pin'](SCRIPTS / 'release-ui-pin.json')
     windows = target.startswith('windows/')
     stage = dist / 'stage'
     stage.mkdir()
@@ -305,7 +301,6 @@ def package(host, payload, target, version, dist):
     installed = release['library_path'](stage, target)
     installed.parent.mkdir(parents=True)
     shutil.copyfile(pm, installed)
-    release['copy_pinned_ui'](payload, ui_pin, stage)
     name = f"agentpack_{version}_{target.replace('/', '_')}"
     return Path(shutil.make_archive(str(dist / name), 'zip' if windows else 'gztar', stage))
 
@@ -351,22 +346,11 @@ def qualify(payload, db, output, require_bootstrap):
         print(run('verify-upgrade', home))
         if run('state-selfcheck') != 'ok':
             raise ValueError('state exchange failed')
-        bundle = release['verify_ui'](root)
         if require_bootstrap:
             with tempfile.TemporaryFile() as log:
-                release['smoke_gateway_ui'](binary, home, env, bundle, log)
+                release['smoke_gateway'](binary, home, env, log)
             run('state', 'inspect')
             print('Fresh managed gateway and state reopen passed')
-        else:
-            with subprocess.Popen([binary, 'serve-ui'], env=env, cwd=home, text=True, stdout=subprocess.PIPE) as server:
-                try:
-                    release['check_served_ui'](server.stdout.readline().strip(), bundle)
-                finally:
-                    server.terminate()
-                    try:
-                        server.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        server.kill()
         archive.replace(output / archive.name)
         print(release['digest'](output / archive.name), archive.name)
 

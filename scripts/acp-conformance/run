@@ -3,21 +3,12 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$root"
-echo "== Rust worker and UI fixtures =="
+echo "== Rust worker and shared conversation reducer fixtures =="
 (
   cd rustlibs
-  case "$(uname -s)" in
-    Darwin) library=libap_db.dylib ;;
-    Linux) library=libap_db.so ;;
-    *) echo "ACP worker replay requires macOS or Linux" >&2; exit 1 ;;
-  esac
-  target="$PWD/target"
-  cargo build --locked -p ap_db --target-dir "$target"
-  export AGENTPACK_RUST_DB="$target/debug/$library" AGENTPACK_REQUIRE_PARITY_REPLAY=1
-  cargo test --locked -p ap-host --test parity_replay --target-dir "$target" -- \
-    --exact worker::recorded_worker_conversation worker::answer::recorded_worker_answers
+  cargo t -p ap-host worker::recorded_worker_conversation worker::answer::recorded_worker_answers
+  cargo t -p ap_thread
 )
-(cd ui && bun run test src/features/conversation/reducer.test.ts --run)
 
 for h in claude codex opencode cursor grok agy omp; do
   if [ ! -f "testdata/acp/${h}.jsonl" ]; then

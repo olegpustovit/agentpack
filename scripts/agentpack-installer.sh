@@ -91,8 +91,7 @@ else
 fi
 
 temporary=$(mktemp -d "${TMPDIR:-/tmp}/agentpack-install.XXXXXX")
-pending_bundle=
-trap 'rm -rf "$temporary"; if [ -n "$pending_bundle" ]; then rm -rf "$pending_bundle"; fi' EXIT HUP INT TERM
+trap 'rm -rf "$temporary"' EXIT HUP INT TERM
 
 download() {
     source_url=$1
@@ -185,24 +184,6 @@ while read -r name version expected; do
     [ -f "$unpacked/$relative" ] && [ ! -L "$unpacked/$relative" ] || fail "$relative is missing from $archive"
     [ "$(sha256 "$unpacked/$relative")" = "$expected" ] || fail "checksum mismatch for $relative"
 done < "$pins"
-
-ui_hash=$(cat "$unpacked/ui.current")
-case "$ui_hash" in
-    *[!0-9a-f]*) fail "invalid UI bundle hash" ;;
-esac
-[ "${#ui_hash}" -eq 64 ] && [ -f "$unpacked/ui/$ui_hash/index.html" ] || fail "UI bundle is missing from $archive"
-
-mkdir -p "$install_dir/ui"
-if [ ! -d "$install_dir/ui/$ui_hash" ]; then
-    pending_bundle=$(mktemp -d "$install_dir/ui/.pending.XXXXXX")
-    cp -R "$unpacked/ui/$ui_hash" "$pending_bundle/bundle"
-    mv "$pending_bundle/bundle" "$install_dir/ui/$ui_hash"
-    rmdir "$pending_bundle"
-    pending_bundle=
-fi
-[ -f "$install_dir/ui/$ui_hash/index.html" ] || fail "installed UI bundle is incomplete"
-mv "$unpacked/ui.current" "$install_dir/ui.current.new"
-mv -f "$install_dir/ui.current.new" "$install_dir/ui.current"
 
 while read -r name version expected; do
     relative=agentpack-libs/$name/$version/libap_$name.$library_suffix

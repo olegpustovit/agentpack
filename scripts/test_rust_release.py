@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -31,16 +30,9 @@ class RustReleaseTest(unittest.TestCase):
         env = patch.dict(os.environ, qualifier['isolated_env'](self.root / 'env'), clear=True)
         env.start()
         self.addCleanup(env.stop)
-        self.ui = self.root / 'ui-input'
         self.libraries = self.root / 'libraries'
         self.host = self.root / 'ap-host'
         self.host.write_bytes(b'Rust host fixture')
-        index = b'index'
-        ui_hash = hashlib.sha256(b'index.html\x005\x00' + index).hexdigest()
-        bundle = self.ui / 'ui' / ui_hash
-        bundle.mkdir(parents=True)
-        (bundle / 'index.html').write_bytes(index)
-        (self.ui / 'ui.current').write_text(ui_hash + '\n', encoding='ascii', newline='\n')
         self.pins = {}
         for name in sorted(release['LIBRARIES']):
             root = self.libraries / name
@@ -56,7 +48,7 @@ class RustReleaseTest(unittest.TestCase):
     def package(self, target):
         output = self.root / target.replace('/', '_')
         output.mkdir()
-        return qualifier['package_candidate'](self.host, self.ui, self.libraries, self.pins, target, '1.2.3', output)
+        return qualifier['package_candidate'](self.host, self.libraries, self.pins, target, '1.2.3', output)
 
     def test_release_matrix_and_checksums(self):
         output = self.root / 'dist'
@@ -87,6 +79,21 @@ class RustReleaseTest(unittest.TestCase):
             self.assertNotIn(b'@AGENTPACK_VERSION@', installer)
             self.assertIn(b'1.2.3', installer)
 
+    @unittest.skipIf(os.name == 'nt', 'shell installer runs on macOS and Linux')
+    def test_shell_installer_accepts_native_archive(self):
+        target = qualifier['native_target']()
+        archive = self.package(target)
+        output = archive.parent
+        builder['write_release_assets'](output, '1.2.3', [target])
+        destination = self.root / 'install'
+        env = dict(os.environ, AGENTPACK_INSTALL_ARCHIVES=str(output), AGENTPACK_INSTALL_DIR=str(destination))
+        subprocess.run(['/bin/sh', output / 'agentpack-installer.sh', '--quiet'],
+                       env=env, cwd=self.root, check=True, timeout=5)
+        self.assertEqual((destination / 'ap').read_bytes(), self.host.read_bytes())
+        self.assertEqual(qualifier['read_pins'](destination, release['LIBRARIES']), self.pins)
+        self.assertEqual({entry.name for entry in destination.iterdir()},
+                         {'ap', 'agentpack-libs', 'release-manifest.json'})
+
     @unittest.skipIf(os.name == 'nt', 'macOS bundles use POSIX symlinks')
     def test_macos_bundle_keeps_data_out_of_executable_directories(self):
         output = self.root / 'qualified'
@@ -98,8 +105,7 @@ class RustReleaseTest(unittest.TestCase):
         self.assertEqual(list((contents / 'MacOS').iterdir()), [contents / 'MacOS/ap'])
         self.assertEqual((contents / 'MacOS/ap').read_bytes(), self.host.read_bytes())
         resources = contents / 'Resources'
-        self.assertFalse((contents / 'ui').exists())
-        self.assertFalse((resources / 'ui').exists())
+        self.assertEqual({entry.name for entry in resources.iterdir()}, {'agentpack-libs', 'licenses', 'release-manifest.json'})
         self.assertEqual((contents / 'release-manifest.json').resolve(), resources / 'release-manifest.json')
         pins = qualifier['read_pins'](resources, release['LIBRARIES'])
         for name, pin in pins.items():

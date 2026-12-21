@@ -85,7 +85,7 @@ bundle_id=$(plutil -extract CFBundleIdentifier raw -o - "$plist")
 launch_agent=$bundle_id.desktop.gateway.plist
 cp "$root/macos/$launch_agent" "$app/Contents/Library/LaunchAgents/"
 plutil -lint "$plist" "$app/Contents/Library/LaunchAgents/$launch_agent"
-sips -s format icns "$root/ui/public/icon-512.png" --out "$app/Contents/Resources/Agentpack.icns" >/dev/null
+sips -s format icns "$root/assets/icon-512.png" --out "$app/Contents/Resources/Agentpack.icns" >/dev/null
 framework=$app/Contents/Frameworks/Sparkle.framework
 ditto "$sparkle/Sparkle.framework" "$framework"
 while IFS= read -r binary; do

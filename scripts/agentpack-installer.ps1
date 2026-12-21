@@ -86,36 +86,6 @@ try {
     }
     if (-not $Libraries.ContainsKey('pm')) { throw 'Release manifest is missing PM' }
 
-    $UIPointer = Join-Path $Unpacked 'ui.current'
-    $UIHash = (Get-Content -Raw -LiteralPath $UIPointer).TrimEnd("`r", "`n")
-    if ($UIHash -cnotmatch '^[0-9a-f]{64}$') { throw 'Invalid UI bundle hash' }
-    $UIBundle = Join-Path $Unpacked "ui/$UIHash"
-    if (-not (Test-Path -LiteralPath (Join-Path $UIBundle 'index.html') -PathType Leaf)) {
-        throw "UI bundle is missing from $Archive"
-    }
-    $InstalledUI = Join-Path $InstallDir 'ui'
-    New-Item -ItemType Directory -Force -Path $InstalledUI | Out-Null
-    $InstalledBundle = Join-Path $InstalledUI $UIHash
-    if (-not (Test-Path -LiteralPath $InstalledBundle -PathType Container)) {
-        $PendingBundle = Join-Path $InstalledUI ('.pending-' + [guid]::NewGuid().ToString('N'))
-        try {
-            Copy-Item -LiteralPath $UIBundle -Destination $PendingBundle -Recurse
-            Move-Item -LiteralPath $PendingBundle -Destination $InstalledBundle
-        } finally {
-            if (Test-Path -LiteralPath $PendingBundle) { Remove-Item -LiteralPath $PendingBundle -Recurse -Force }
-        }
-    }
-    if (-not (Test-Path -LiteralPath (Join-Path $InstalledBundle 'index.html') -PathType Leaf)) {
-        throw 'Installed UI bundle is incomplete'
-    }
-    $InstalledPointer = Join-Path $InstallDir 'ui.current'
-    Move-Item -LiteralPath $UIPointer -Destination "$InstalledPointer.new" -Force
-    if (Test-Path -LiteralPath $InstalledPointer) {
-        [IO.File]::Replace("$InstalledPointer.new", $InstalledPointer, [NullString]::Value)
-    } else {
-        Move-Item -LiteralPath "$InstalledPointer.new" -Destination $InstalledPointer
-    }
-
     foreach ($Library in $Libraries.Values) {
         $InstalledLibrary = Join-Path $InstallDir $Library.Relative
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $InstalledLibrary) | Out-Null

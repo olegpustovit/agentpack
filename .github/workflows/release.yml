@@ -8,7 +8,7 @@ on:
         description: Release work to run
         required: true
         type: choice
-        options: [ui-only, host-snapshot, native-qualification, rust-host-qualification, rust-release, windows-gateway-parity, windows-launch-parity]
+        options: [host-snapshot, native-qualification, rust-host-qualification, rust-release, windows-gateway-parity, windows-launch-parity]
       native_tag:
         description: Candidate tag for native-qualification or published DB tag for rust-host-qualification
         type: string
@@ -33,7 +33,7 @@ on:
       - macos/**
       - scripts/**
       - rustlibs/**
-      - ui/**
+      - assets/**
   push:
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+*"
@@ -86,10 +86,8 @@ jobs:
       - name: Require completed parity before a product release
         if: github.event_name == 'push'
         run: python3 scripts/host-parity.py --cutover
-      - name: Select the pinned UI run
+      - name: Select the release version
         id: pins
-        env:
-          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           version="0.0.0-dev.$GITHUB_SHA"
@@ -97,30 +95,11 @@ jobs:
             version="${GITHUB_REF_NAME#v}"
           fi
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
-          pin=$(python3 scripts/release-native.py ui-release-pin scripts/release-ui-pin.json)
-          read -r run_id ui_sha maps_sha <<< "$pin"
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" | python3 scripts/release-native.py verify-ui-run "$GITHUB_REPOSITORY"
-          printf 'run_id=%s\nui_sha=%s\nmaps_sha=%s\n' "$run_id" "$ui_sha" "$maps_sha" >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@v4
-        with:
-          name: standalone-ui
-          github-token: ${{ github.token }}
-          run-id: ${{ steps.pins.outputs.run_id }}
-          path: .release-assets/ui-input
-      - uses: actions/download-artifact@v4
-        with:
-          name: standalone-ui-maps
-          github-token: ${{ github.token }}
-          run-id: ${{ steps.pins.outputs.run_id }}
-          path: .release-assets/ui-maps
       - name: Stage and verify the Rust host inputs
         if: inputs.mode == 'rust-host-qualification'
         env:
           GH_TOKEN: ${{ github.token }}
           DB_TAG: ${{ inputs.native_tag }}
-          UI_RUN_ID: ${{ steps.pins.outputs.run_id }}
-          UI_SHA: ${{ steps.pins.outputs.ui_sha }}
-          MAPS_SHA: ${{ steps.pins.outputs.maps_sha }}
         shell: bash
         run: |
           root=.release-assets/rust-host-inputs
@@ -136,9 +115,7 @@ jobs:
             python3 scripts/release-native.py independent-asset "$root/db" "$target" "$DB_TAG"
           done
           python3 scripts/release-native.py stage .release-assets/pm-input "$root/payload"
-          python3 scripts/release-native.py ui-stage .release-assets/ui-input .release-assets/ui-maps "$UI_SHA" "$MAPS_SHA"
-          python3 scripts/release-native.py ui-copy .release-assets/ui-input "$UI_SHA" "$root/payload"
-          printf 'revision=%s\npm_tag=%s\ndb_tag=%s\nui_run_id=%s\nui_sha256=%s\nmaps_sha256=%s\n' "$GITHUB_SHA" "$pm_tag" "$DB_TAG" "$UI_RUN_ID" "$UI_SHA" "$MAPS_SHA" > "$root/inputs.txt"
+          printf 'revision=%s\npm_tag=%s\ndb_tag=%s\n' "$GITHUB_SHA" "$pm_tag" "$DB_TAG" > "$root/inputs.txt"
       - uses: actions/download-artifact@v4
         if: inputs.mode == 'host-snapshot' && inputs.build_snapshot_libraries
         with:
@@ -152,8 +129,6 @@ jobs:
           RUST_LIBRARY_TAGS: ${{ inputs.rust_library_tags }}
           BUILD_SNAPSHOT_LIBRARIES: ${{ inputs.mode == 'host-snapshot' && inputs.build_snapshot_libraries }}
           VERSION: ${{ steps.pins.outputs.version }}
-          UI_SHA: ${{ steps.pins.outputs.ui_sha }}
-          MAPS_SHA: ${{ steps.pins.outputs.maps_sha }}
         shell: bash
         run: |
           root=.release-assets/rust-host-inputs
@@ -171,8 +146,6 @@ jobs:
             fi
             python3 scripts/rust-release.py fetch-libraries "$root/libraries"
           fi
-          python3 scripts/release-native.py ui-stage .release-assets/ui-input .release-assets/ui-maps "$UI_SHA" "$MAPS_SHA"
-          python3 scripts/release-native.py ui-copy .release-assets/ui-input "$UI_SHA" "$root/ui"
           printf '%s\n' "$GITHUB_SHA" > "$root/revision.txt"
       - uses: actions/upload-artifact@v4
         with:
@@ -274,7 +247,7 @@ jobs:
           fi
           python3 scripts/test_rust_release.py
           python3 scripts/rust-release.py build --version "$VERSION" --target '${{ matrix.goos }}/${{ matrix.goarch }}' \
-            --ui "$inputs/ui" --libraries "$inputs/libraries" --output "$output" "${build[@]}"
+            --libraries "$inputs/libraries" --output "$output" "${build[@]}"
           python3 -u scripts/qualify-rust-host.py --candidate "$output" --version "$VERSION" "${qualify[@]}" 2>&1 | tee "$output/qualification.log"
       - name: Verify release entry points over TLS
         if: matrix.goos == 'darwin' && matrix.goarch == 'arm64' && (inputs.mode == 'rust-release' || inputs.mode == 'host-snapshot' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
@@ -569,98 +542,6 @@ jobs:
             if ($LASTEXITCODE -ne 0) { $failed = $true }
           }
           if ($failed) { exit 1 }
-
-  ui-only:
-    needs: [release-target-policy]
-    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'ui-only'
-    runs-on: ubuntu-24.04
-    outputs:
-      ui_sha256: ${{ steps.bundle.outputs.ui_sha256 }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: '1.4.4'
-      - name: Build and verify standalone UI
-        id: bundle
-        run: |
-          make ui-bundle UI_BUNDLE_DIR=.release-assets/ui-input
-          mkdir -p .release-assets/ui-maps
-          cp ui/dist/assets/*.map .release-assets/ui-maps/
-          python3 scripts/release-native.py ui-digests .release-assets/ui-input .release-assets/ui-maps | tee -a "$GITHUB_STEP_SUMMARY" "$GITHUB_OUTPUT"
-        shell: bash
-      - name: Run standalone UI tests
-        working-directory: ui
-        run: bun run test
-      - uses: actions/upload-artifact@v4
-        with:
-          name: standalone-ui
-          path: .release-assets/ui-input/
-          include-hidden-files: true
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: standalone-ui-maps
-          path: .release-assets/ui-maps/
-          include-hidden-files: true
-          if-no-files-found: error
-
-  ui-browser:
-    needs: [ui-only]
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, timing]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: '1.4.4'
-      - uses: actions/download-artifact@v4
-        with:
-          name: standalone-ui
-          path: .release-assets/ui-input
-      - name: Verify the browser test bundle
-        env:
-          UI_SHA256: ${{ needs.ui-only.outputs.ui_sha256 }}
-        run: |
-          python3 scripts/release-native.py ui-copy .release-assets/ui-input "$UI_SHA256" .release-assets/browser
-          mv ".release-assets/browser/ui/$UI_SHA256" ui/dist
-      - name: Select the pinned Rust toolchain
-        if: matrix.part != 'timing'
-        working-directory: rustlibs
-        run: rustup show active-toolchain
-      - uses: Swatinem/rust-cache@v2
-        if: matrix.part != 'timing'
-        env:
-          CARGO_PROFILE_DEV_DEBUG: '0'
-        with:
-          workspaces: rustlibs -> target
-          shared-key: agentpack-x86_64-unknown-linux-gnu-dev
-          cache-bin: false
-          save-if: ${{ env.RUST_CACHE_SAVE == 'true' }}
-      - name: Build the Rust telemetry test fixtures
-        if: matrix.part != 'timing'
-        working-directory: rustlibs
-        env:
-          CARGO_PROFILE_DEV_DEBUG: '0'
-        run: cargo build --locked --target-dir target -p ap-host -p ap_db
-      - name: Run standalone browser tests
-        working-directory: ui
-        env:
-          PART: ${{ matrix.part }}
-        run: |
-          bun install --frozen-lockfile
-          if [[ "$PART" == timing ]]; then
-            bun run playwright install --with-deps chromium
-            bun run e2e --project=timing --no-deps
-          else
-            bun run playwright install --with-deps chromium webkit
-            bun run e2e --project=chromium --project=phone --project=webkit --shard="$PART/2" --workers=4
-          fi
 
   native-selection:
     needs: [release-target-policy]

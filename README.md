@@ -1,8 +1,6 @@
-<h1><img src="ui/public/icon.svg" width="36" height="36" alt=""> Agentpack</h1>
+<h1><img src="assets/icon.svg" width="36" height="36" alt=""> Agentpack</h1>
 
 Pin skills, plugins, and MCP servers for your coding agents. Agentpack stages the same packages for your team from `pack.lock`. Its gateway lets you manage projects and run agent sessions across your machines.
-
-[![Agentpack control plane showing a pinned skill in the library](docs/demo/control-plane-poster.png)](docs/demo/control-plane.png)
 
 ## Install
 

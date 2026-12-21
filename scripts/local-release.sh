@@ -54,9 +54,8 @@ if [ "${1:-}" = --install-only ]; then
 else
     out=${RUST_RELEASE_OUTPUT:-dist/local}
     : "${RUST_RELEASE_LIBRARIES:?Set RUST_RELEASE_LIBRARIES to verified independent library assets}"
-    : "${RUST_RELEASE_UI:?Set RUST_RELEASE_UI to the verified standalone UI}"
     python3 scripts/rust-release.py build --version "$(sh scripts/build-version.sh)" \
-        --ui "$RUST_RELEASE_UI" --libraries "$RUST_RELEASE_LIBRARIES" --output "$out"
+        --libraries "$RUST_RELEASE_LIBRARIES" --output "$out"
 fi
 
 [ "$#" -gt 0 ] || exit 0
