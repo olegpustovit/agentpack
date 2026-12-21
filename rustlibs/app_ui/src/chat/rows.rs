@@ -22,6 +22,7 @@ pub(super) fn visible(kind: &str) -> bool {
             | "mcp"
             | "script"
             | "session_card"
+            | "goal_update"
             | "notice"
             | "session_message"
     )
@@ -33,7 +34,7 @@ pub(super) fn draw(ui: &mut Ui, item: &ChatItem, expanded: bool) -> Option<Actio
         let text = item.text.as_deref().unwrap_or_default();
         match item.kind.as_ref() {
             "prompt" | "user_message_chunk" => user(ui, text),
-            "agent_message_chunk" | "session_message" => agent(ui, text),
+            "agent_message_chunk" | "session_message" => action = agent(ui, text),
             "tool_call" => action = tool(ui, "Tool", item, expanded),
             "diff" => action = diff(ui, item, expanded),
             "plan" | "plan_update" => plan(ui, text),
@@ -41,6 +42,7 @@ pub(super) fn draw(ui: &mut Ui, item: &ChatItem, expanded: bool) -> Option<Actio
             "mcp" => action = mcp(ui, item, expanded),
             "script" => action = script(ui, item, expanded),
             "session_card" => action = session(ui, item),
+            "goal_update" => goal(ui, item),
             "notice" => notice(ui, item),
             _ => {}
         }
@@ -63,11 +65,15 @@ pub(super) fn sent(ui: &mut Ui, text: &str, files: &[String]) {
 }
 
 // S1.7 supplies prepared markdown blocks through this entry point.
-fn agent(ui: &mut Ui, text: &str) {
+fn agent(ui: &mut Ui, text: &str) -> Option<Action> {
     if !text.is_empty() {
         ui.label(text, BODY);
+        None
     } else {
         ui.label("Attachment", HEADER);
+        ui.button("preview", "Preview attached image", &TOOL)
+            .clicked
+            .then_some(Action::OpenPanel(super::Panel::QuickLook))
     }
 }
 
@@ -139,4 +145,19 @@ fn notice(ui: &mut Ui, item: &ChatItem) {
     if let Some(detail) = &item.detail {
         ui.label(detail, BODY);
     }
+}
+
+fn goal(ui: &mut Ui, item: &ChatItem) {
+    ui.row(Node::row().gap(8.0), |ui| {
+        ui.label("Goal", HEADER);
+        ui.label(item.text.as_deref().unwrap_or_default(), BODY);
+        let state = match item.status.as_deref() {
+            Some("active") => "Active",
+            Some("paused") => "Paused",
+            Some("met") => "Met",
+            Some("cleared") => "Cleared",
+            _ => return,
+        };
+        ui.label(state, Label::CAPTION);
+    });
 }

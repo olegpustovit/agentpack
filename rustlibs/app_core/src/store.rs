@@ -188,6 +188,8 @@ pub struct Chat {
     pub context: Option<Box<str>>,
     pub context_fraction: Option<f32>,
     pub context_detail: Option<Box<str>>,
+    pub cost: Option<Box<str>>,
+    pub agent_session_id: Option<Box<str>>,
     pub requests: Vec<Request>,
 }
 

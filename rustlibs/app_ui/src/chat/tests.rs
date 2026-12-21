@@ -224,3 +224,23 @@ fn working_step_follows_the_last_message_in_the_list() {
     assert!(message.y < step.y && step.y < message.y + message.h + 30.0);
     assert!(step.y < list.y + list.h);
 }
+
+#[test]
+fn chat_panels_open_and_close_with_escape() {
+    let store = app_core::fixtures::store();
+    let mut view = ChatView::new(&store).unwrap();
+    for (panel, role, label) in [
+        (Panel::Inspector, Role::Label, "Inspector"),
+        (Panel::QuickLook, Role::Label, "Attached image"),
+        (Panel::Goal, Role::Label, "Objective"),
+    ] {
+        view.apply(Action::OpenPanel(panel), &store);
+        let mut build = |ui: &mut Ui| {
+            if let Some(action) = view.frame(ui, &store) { view.apply(action, &store); }
+        };
+        let mut ui = pxui::doc::frames(2, &mut build);
+        assert!(testing::find(&ui, role, label).is_some(), "panel {panel:?}");
+        testing::key(&mut ui, pxui::KeyCode::Escape, &mut build);
+        assert!(view.panel.is_none(), "panel {panel:?}");
+    }
+}

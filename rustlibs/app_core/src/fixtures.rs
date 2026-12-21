@@ -90,7 +90,10 @@ pub fn store() -> Store {
             let mut context = None;
             let mut context_fraction = None;
             let mut used_tokens = None;
+            let mut cost = None;
+            let mut agent_session_id = None;
             let mut auth_required = None;
+            let mut after_prompt = false;
             let events: Vec<Value> = log
                 .lines()
                 .map(|line| serde_json::from_str(line).expect("valid embedded ACP fixture"))
@@ -98,8 +101,13 @@ pub fn store() -> Store {
             for event in &events {
                 thread.apply(event);
                 let payload = &event["payload"];
-                match event["kind"].as_str() {
-                    Some("notice") if payload["code"] == "auth_required" => {
+                let kind = event["kind"].as_str().expect("fixture event kind");
+                let prompt = kind == "prompt";
+                if std::mem::replace(&mut after_prompt, prompt) && kind == "user_message_chunk" {
+                    continue;
+                }
+                match kind {
+                    "notice" if payload["code"] == "auth_required" => {
                         auth_required = Some(Request {
                             id: session.harness.clone(),
                             kind: RequestKind::SignIn,
@@ -109,7 +117,7 @@ pub fn store() -> Store {
                             options: Vec::new(),
                         })
                     }
-                    Some("agent_message_chunk" | "tool_call") => auth_required = None,
+                    "agent_message_chunk" | "tool_call" => auth_required = None,
                     _ => {}
                 }
                 for block in payload["content"].as_array().into_iter().flatten() {
@@ -118,6 +126,14 @@ pub fn store() -> Store {
                     }
                 }
                 if payload["_subagent"].is_null() {
+                    if let Some(id) = payload["agentSessionId"].as_str() {
+                        agent_session_id = Some(id.into());
+                    }
+                    if payload["cost"]["currency"] == "USD" {
+                        cost = payload["cost"]["amount"]
+                            .as_f64()
+                            .map(|amount| format!("${amount:.2}").into_boxed_str());
+                    }
                     match event["kind"].as_str().unwrap_or_default() {
                         "available_commands_update" => {
                             commands = payload["availableCommands"]
@@ -148,7 +164,7 @@ pub fn store() -> Store {
                 let mut row = ChatItem {
                     seq: event["seq"].as_u64().expect("fixture sequence"),
                     ts: event["ts"].as_i64().expect("fixture timestamp"),
-                    kind: event["kind"].as_str().expect("fixture event kind").into(),
+                    kind: kind.into(),
                     text: ["text", "title", "markdown", "summary", "prompt", "content"]
                         .iter()
                         .find_map(|key| payload[*key].as_str().or(payload[*key]["text"].as_str()))
@@ -167,7 +183,8 @@ pub fn store() -> Store {
                     .as_str()
                     .filter(|_| matches!(row.kind.as_ref(), "tool_call" | "tool_call_update"))
                 {
-                    if let Some(&index) = tools.get(id) {
+                    let key = (payload["_subagent"].as_str(), id);
+                    if let Some(&index) = tools.get(&key) {
                         let previous: &mut ChatItem = &mut items[index];
                         if row.status.is_some() {
                             previous.status = row.status;
@@ -180,7 +197,7 @@ pub fn store() -> Store {
                         }
                         continue;
                     }
-                    tools.insert(id.to_owned(), items.len());
+                    tools.insert(key, items.len());
                     row.kind =
                         if id.starts_with("script-cell-") || row.text.as_deref() == Some("execute")
                         {
@@ -217,7 +234,9 @@ pub fn store() -> Store {
                         continue;
                     }
                 }
-                items.push(row);
+                if project_goal(&mut items, &mut row, payload) {
+                    items.push(row);
+                }
             }
             session.conversation_state = if session.name.as_ref() == "Rich messages" {
                 "archived"
@@ -240,6 +259,8 @@ pub fn store() -> Store {
                     let [messages, tools, unattributed] = crate::context::parts(&events, used);
                     format!("Estimated tokens · {messages} messages · {tools} tool activity · {unattributed} unattributed").into_boxed_str()
                 }),
+                cost,
+                agent_session_id,
                 requests: auth_required
                     .into_iter()
                     .chain(thread.state.items.iter().filter_map(request))
@@ -291,6 +312,29 @@ pub fn store_with_session_rows(target: usize) -> crate::store::Store {
         });
     }
     store
+}
+
+fn project_goal(items: &mut Vec<ChatItem>, row: &mut ChatItem, payload: &Value) -> bool {
+    match row.kind.as_ref() {
+        "prompt" if payload["goal"] == true => false,
+        "goal_update" => {
+            row.text = payload["objective"].as_str().map(Box::from);
+            row.status = payload["state"].as_str().map(Box::from);
+            if row.status.as_deref() == Some("active")
+                && items.last().is_some_and(|last| {
+                    last.kind.as_ref() == "goal_update"
+                        && last.text == row.text
+                        && last.status.as_deref() == Some("met")
+                        && last.subagent == row.subagent
+                })
+            {
+                items.pop();
+                return false;
+            }
+            true
+        }
+        _ => true,
+    }
 }
 
 fn request(item: &Value) -> Option<Request> {
@@ -599,4 +643,48 @@ mod tests {
         super::push_started_session(&mut store, "/tmp/agentpack-contract");
         assert_eq!(store.sessions.len(), before + 1);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn goal_commands_are_hidden_and_temporary_met_lines_are_folded() {
+    use serde_json::json;
+    let mut items = Vec::new();
+    let mut push = |kind: &str, payload: Value| {
+        let mut row = ChatItem {
+            seq: 1,
+            ts: 0,
+            kind: kind.into(),
+            text: None,
+            subagent: None,
+            status: None,
+            detail: None,
+            target: None,
+        };
+        if project_goal(&mut items, &mut row, &payload) {
+            items.push(row);
+        }
+    };
+    push("prompt", json!({"goal": true}));
+    for state in ["active", "met", "active", "paused", "active", "met"] {
+        push(
+            "goal_update",
+            json!({"state": state, "objective": "Fixture goal"}),
+        );
+    }
+    push("prompt", json!({}));
+    assert_eq!(
+        items
+            .iter()
+            .map(|row| row.status.as_deref())
+            .collect::<Vec<_>>(),
+        [
+            Some("active"),
+            Some("paused"),
+            Some("active"),
+            Some("met"),
+            None
+        ]
+    );
+    assert_eq!(items.last().unwrap().kind.as_ref(), "prompt");
 }

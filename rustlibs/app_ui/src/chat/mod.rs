@@ -1,5 +1,6 @@
 mod composer;
 mod config;
+mod panels;
 mod requests;
 mod rows;
 mod state;
@@ -11,6 +12,8 @@ use composer::Composer;
 pub use composer::Edit as ComposerAction;
 use config::Config;
 pub use config::ConfigAction;
+use panels::Goal;
+pub use panels::{GoalAction, Panel};
 use pxui::{
     ui::{Node, SectionList, SectionPart},
     Button, Handle, Label, Ui,
@@ -37,11 +40,15 @@ pub enum Action {
     Compose(ComposerAction),
     Config(ConfigAction),
     Answer(RequestAction),
+    OpenPanel(Panel),
+    ClosePanel,
+    Goal(GoalAction),
 }
 
 /// The selected chat and its local view state. The desktop applies actions after pxui returns.
 pub struct ChatView {
     chat: usize,
+    revision: u64,
     sub: Option<u64>,
     rows: Vec<usize>,
     expanded: Vec<u64>,
@@ -59,6 +66,9 @@ pub struct ChatView {
     now: f64,
     working_since: Option<f64>,
     unavailable: bool,
+    panel: Option<Panel>,
+    goals: Vec<Goal>,
+    preview: Option<pxui::Image>,
 }
 
 impl ChatView {
@@ -66,6 +76,7 @@ impl ChatView {
         let chat = store.chats.first()?;
         let mut view = Self {
             chat: 0,
+            revision: 0,
             sub: None,
             rows: Vec::new(),
             expanded: Vec::new(),
@@ -91,12 +102,16 @@ impl ChatView {
             now: 0.0,
             working_since: None,
             unavailable: false,
+            panel: None,
+            goals: store.chats.iter().map(|_| Goal::default()).collect(),
+            preview: None,
         };
         view.refresh(chat);
         Some(view)
     }
 
     pub fn refresh(&mut self, chat: &Chat) {
+        self.revision = self.revision.wrapping_add(1);
         let sub = self
             .sub
             .and_then(|seq| chat.items.iter().find(|row| row.seq == seq))
@@ -152,6 +167,12 @@ impl ChatView {
                 {
                     action = Some(Action::Parent);
                 }
+                if ui.button("details", "Details", &Button::DEFAULT).clicked {
+                    action = Some(Action::OpenPanel(Panel::Inspector));
+                }
+                if !state.unavailable() && ui.button("goal", "Goal", &Button::DEFAULT).clicked {
+                    action = Some(Action::OpenPanel(Panel::Goal));
+                }
             });
             if self.rows.is_empty() && self.composers[self.chat].sent.is_empty() {
                 ui.label("No messages yet.", Label::CAPTION);
@@ -162,6 +183,9 @@ impl ChatView {
             } else {
                 self.thread(ui, chat, State::Idle, &mut action);
                 state.draw(ui, self.now);
+            }
+            if let Some(goal) = self.goals[self.chat].header(ui, !state.unavailable()) {
+                action = Some(Action::Goal(goal));
             }
             if !self.follow
                 && ui
@@ -182,6 +206,20 @@ impl ChatView {
                 }
             }
         });
+        match self.panel {
+            Some(Panel::Inspector) if panels::inspector(ui, chat, self.revision) => {
+                action = Some(Action::ClosePanel)
+            }
+            Some(Panel::QuickLook) if panels::quick_look(ui, self.preview.as_ref()) => {
+                action = Some(Action::ClosePanel)
+            }
+            Some(Panel::Goal) => {
+                if let Some(goal) = self.goals[self.chat].draw(ui) {
+                    action = Some(Action::Goal(goal));
+                }
+            }
+            _ => {}
+        }
         action
     }
 
@@ -319,6 +357,19 @@ impl ChatView {
                 self.requests[self.chat].apply(answer, &store.chats[self.chat].requests);
                 return;
             }
+            Action::OpenPanel(panel) => {
+                self.panel = Some(panel);
+                return;
+            }
+            Action::ClosePanel => {
+                self.panel = None;
+                return;
+            }
+            Action::Goal(goal) => {
+                self.goals[self.chat].apply(goal);
+                self.panel = None;
+                return;
+            }
             Action::Select(index) => {
                 self.chat = index;
                 self.sub = None;
@@ -348,6 +399,7 @@ impl ChatView {
         self.reveal = true;
         self.last_offset = 0.0;
         self.working_since = None;
+        self.panel = None;
     }
 
     pub fn scroll_handle(&self) -> Option<Handle> {
@@ -371,6 +423,10 @@ impl ChatView {
 
     pub fn set_time(&mut self, now: f64) {
         self.now = now;
+    }
+
+    pub fn set_preview_image(&mut self, image: Option<pxui::Image>) {
+        self.preview = image;
     }
 }
 
