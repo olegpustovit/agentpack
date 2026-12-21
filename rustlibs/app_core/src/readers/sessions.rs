@@ -47,6 +47,8 @@ pub struct Project {
     pub available: bool,
     pub pack: Option<Pack>,
     pub checkouts: Option<Vec<Checkout>>,
+    pub packages: Option<Vec<super::project::packages::Package>>,
+    pub mcp: Option<Vec<super::project::packages::Server>>,
     pub launches: Option<Vec<ProjectLaunch>>,
     pub modes: Option<Vec<ProjectMode>>,
 }

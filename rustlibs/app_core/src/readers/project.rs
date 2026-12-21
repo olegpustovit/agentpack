@@ -1,4 +1,5 @@
 pub mod artifacts;
+pub mod packages;
 pub mod snapshots;
 
 use super::{decode, sessions::Project, system_panes::Connection};
@@ -111,14 +112,8 @@ impl Client {
         Ok(apps)
     }
 
-    pub fn project_vault(&mut self) -> Result<Vec<Connection>, Error> {
-        Ok(self
-            .connections()?
-            .credentials
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|row| row.kind.as_ref() == "env")
-            .collect())
+    pub fn project_connections(&mut self) -> Result<Vec<Connection>, Error> {
+        Ok(self.connections()?.credentials.unwrap_or_default())
     }
 
     pub fn change_project_env(&mut self, target: &Target, change: &EnvChange) -> Result<(), Error> {

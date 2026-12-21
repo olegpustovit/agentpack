@@ -1,9 +1,11 @@
 mod artifacts;
 mod env;
+mod packages;
 mod snapshots;
 
 use app_core::client::{Error, ErrorKind};
 use app_core::readers::project::artifacts::{ArtifactAction, ArtifactReply};
+use app_core::readers::project::packages::{PackageAction, PackageReply};
 use app_core::readers::project::snapshots::{SnapshotAction, SnapshotReply};
 use app_core::readers::{
     project::{Apps, EnvChange, Target, Variable},
@@ -18,15 +20,22 @@ pub enum Section {
     Environment,
     Snapshots,
     LocalItems,
+    Packages,
 }
 
 impl Section {
-    const ALL: [Self; 3] = [Self::Environment, Self::Snapshots, Self::LocalItems];
+    const ALL: [Self; 4] = [
+        Self::Environment,
+        Self::Snapshots,
+        Self::LocalItems,
+        Self::Packages,
+    ];
     pub fn scenario(self) -> &'static str {
         match self {
             Self::Environment => "project-environment",
             Self::Snapshots => "project-snapshots",
             Self::LocalItems => "project-local-items",
+            Self::Packages => "project-packages",
         }
     }
 }
@@ -35,12 +44,14 @@ pub enum Action {
     Env(EnvChange),
     Snapshot(SnapshotAction),
     Artifact(ArtifactAction),
+    Package(PackageAction),
 }
 
 pub enum Reply {
     Details(Details, bool),
     Snapshot(SnapshotReply),
     Artifact(ArtifactReply),
+    Package(PackageReply),
 }
 
 pub struct Details {
@@ -83,6 +94,7 @@ pub struct ProjectPage {
     section: Section,
     snapshots: snapshots::Snapshots,
     artifacts: artifacts::LocalItems,
+    packages: packages::Packages,
     busy: bool,
 }
 
@@ -102,6 +114,7 @@ impl ProjectPage {
             section: Section::default(),
             snapshots: snapshots::Snapshots::default(),
             artifacts: artifacts::LocalItems::default(),
+            packages: packages::Packages::default(),
             busy: false,
         }
     }
@@ -124,6 +137,7 @@ impl ProjectPage {
                 self.section = Section::default();
                 self.snapshots = snapshots::Snapshots::default();
                 self.artifacts = artifacts::LocalItems::default();
+                self.packages = packages::Packages::default();
                 self.busy = false;
                 self.target = Some(Target {
                     machine: machine.clone(),
@@ -132,6 +146,10 @@ impl ProjectPage {
             }
             self.find_len = 0;
             self.install_focus = *install;
+            if *install || find.is_some() {
+                self.section = Section::Packages;
+                self.packages.seed(find.as_deref().unwrap_or(""));
+            }
             if let Some(find) = find {
                 let bytes = find.as_bytes();
                 let len = bytes.len().min(self.find.len());
@@ -143,6 +161,7 @@ impl ProjectPage {
 
     pub fn connect(&mut self) {
         self.connected = true;
+        self.packages = packages::Packages::default();
         self.artifacts = artifacts::LocalItems::default();
         self.snapshots = snapshots::Snapshots::default();
         self.details = None;
@@ -161,6 +180,13 @@ impl ProjectPage {
                 }
                 Reply::Snapshot(reply) => self.snapshots.replace(reply),
                 Reply::Artifact(reply) => self.artifacts.replace(reply),
+                Reply::Package(PackageReply::Catalog(catalog)) => self.packages.replace(catalog),
+                Reply::Package(PackageReply::Project(row)) => {
+                    if let Some(details) = &mut self.details {
+                        details.row = row;
+                    }
+                }
+                Reply::Package(PackageReply::OpenBrowser(_)) => {}
             }
             self.busy = false;
         }
@@ -186,6 +212,9 @@ impl ProjectPage {
             }
             Section::Snapshots => Action::Snapshot(self.snapshots.take()?),
             Section::LocalItems => Action::Artifact(self.artifacts.take()?),
+            Section::Packages => {
+                Action::Package(self.packages.take(details.row.as_ref()?, &details.vault)?)
+            }
         };
         self.busy = true;
         Some((self.target.as_ref()?.clone(), action))
@@ -233,6 +262,17 @@ impl ProjectPage {
             row: Some(Project {
                 name: "Agentpack".into(),
                 available: true,
+                packages: Some(vec![app_core::readers::project::packages::Package {
+                    name: "Fixture package".into(),
+                    module: "github.com/fixture/app".into(),
+                    commit: "123456789".into(),
+                    direct: true,
+                }]),
+                mcp: Some(vec![app_core::readers::project::packages::Server {
+                    name: "Fixture server".into(),
+                    url: Some("https://fixture.invalid/mcp".into()),
+                    ..Default::default()
+                }]),
                 ..Default::default()
             }),
             vault: Vec::new(),
@@ -274,6 +314,7 @@ impl ProjectPage {
             Segment::new("Environment"),
             Segment::new("Snapshots"),
             Segment::new("In this repo"),
+            Segment::new("Packages"),
         ];
         let selection = ui.segmented(
             "project-section",
@@ -284,6 +325,9 @@ impl ProjectPage {
         if let Some(selected) = selection.chosen.filter(|_| selection.response.changed) {
             self.section = Section::ALL[selected];
             return true;
+        }
+        if self.section == Section::Packages {
+            return self.packages.draw(ui, row, &details.vault, !self.busy);
         }
         if self.section == Section::LocalItems {
             return self.artifacts.draw(ui, row.available, self.busy);

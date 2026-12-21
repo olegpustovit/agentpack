@@ -501,6 +501,12 @@ impl Runtime {
             SystemData::Project(target, result, failure)
                 if matches!(&shell.route, Route::Project { machine, folder, .. } if target.matches(machine, folder)) => {
                 match result {
+                    Ok(app_ui::shell::project::Reply::Package(app_core::readers::project::packages::PackageReply::OpenBrowser(url))) => {
+                        shell.project.failed(&target);
+                        if platform.open_url(&url).is_err() {
+                            self.show_error(ErrorKind::Unreachable.into(), "Couldn't open the sign-in link");
+                        }
+                    }
                     Ok(reply) => shell.project.replace(&target, reply),
                     Err(error) => {
                         shell.project.failed(&target);

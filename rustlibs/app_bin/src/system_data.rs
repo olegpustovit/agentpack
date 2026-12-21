@@ -85,6 +85,10 @@ impl Request {
                         .and_then(|_| project(client, &target)).map(|details| ProjectReply::Details(details, true));
                     vec![Data::Project(target, details, "Couldn't save project variable")]
                 }
+                ProjectAction::Package(action) => {
+                    let reply = client.project_package_action(&target, action).map(ProjectReply::Package);
+                    vec![Data::Project(target, reply, "Couldn't update project packages")]
+                }
                 ProjectAction::Artifact(action) => {
                     let reply = client.project_artifacts(&target, action).map(ProjectReply::Artifact);
                     vec![Data::Project(target, reply, "Couldn't update local items")]
@@ -286,7 +290,7 @@ fn project(client: &mut Client, target: &Target) -> Result<Details, Error> {
         return Err(apps.err().unwrap());
     }
     let vault = if apps.as_ref().is_ok_and(|apps| !apps.read_only()) && row.as_ref().is_some_and(|row| row.available) {
-        match client.project_vault() {
+        match client.project_connections() {
             Ok(vault) => vault,
             Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
             Err(_) => Vec::new(),
