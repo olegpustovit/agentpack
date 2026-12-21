@@ -1,0 +1,458 @@
+use std::{cell::Cell, collections::VecDeque};
+
+use pxui::{
+    ui::{Look, Node, Size},
+    AreaCallbacks, Button, KeyCode, Label, Mods, TextArea, Ui,
+};
+
+const FIELD: TextArea = TextArea::DEFAULT.wrap(true).name("Message");
+const WORD: Button = Button::DEFAULT.focus_on_click(false);
+const COMMANDS: &[&str] = &["/goal", "/compact", "/fork", "/terminal"];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum SendMode {
+    Send,
+    Queue,
+    Steer,
+    Interrupt,
+    SendNow,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Edit {
+    Submit(bool),
+    RemoveMessage(u64),
+    RemoveFile(usize),
+    Hint(usize),
+    MoveHint(isize),
+    CloseHints,
+    Retry,
+    Changed,
+}
+
+pub(super) struct Prompt {
+    pub id: u64,
+    pub text: String,
+    pub files: Vec<String>,
+}
+
+pub(super) struct Composer {
+    draft: String,
+    edited: String,
+    caret: Cell<usize>,
+    files: Vec<String>,
+    pub queue: VecDeque<Prompt>,
+    pub sent: Vec<Prompt>,
+    failed: Option<(Prompt, SendMode)>,
+    next_id: u64,
+    hints: Vec<Box<str>>,
+    hint: usize,
+}
+
+impl Default for Composer {
+    fn default() -> Self {
+        Self {
+            draft: String::with_capacity(4096),
+            edited: String::with_capacity(4096),
+            caret: Cell::new(0),
+            files: Vec::new(),
+            queue: VecDeque::new(),
+            sent: Vec::new(),
+            failed: None,
+            next_id: 1,
+            hints: Vec::new(),
+            hint: 0,
+        }
+    }
+}
+
+impl Composer {
+    pub(super) fn draft_bytes(&self) -> usize {
+        self.draft.len()
+    }
+
+    pub(super) fn draw(&mut self, ui: &mut Ui) -> Option<Edit> {
+        let mut action = None;
+        let mut send = None;
+        let command = if cfg!(target_os = "macos") {
+            Mods::META
+        } else {
+            Mods::CTRL
+        };
+        let enter = ui.key_pressed(KeyCode::Enter, Mods::NONE);
+        let interrupt = ui.key_pressed(KeyCode::Enter, command);
+        ui.column(Node::column().pad_x(16.0).gap(4.0), |ui| {
+            for prompt in &self.queue {
+                ui.id(prompt.id, |ui| {
+                    ui.row(Node::row().gap(8.0), |ui| {
+                        ui.label("Pending", Label::CAPTION);
+                        ui.label(&prompt.text, Label::BODY);
+                        for file in &prompt.files {
+                            ui.label(file_name(file), Label::CAPTION);
+                        }
+                        if ui.button("remove", "Remove", &WORD).clicked {
+                            action = Some(Edit::RemoveMessage(prompt.id));
+                        }
+                    });
+                });
+            }
+            for (i, file) in self.files.iter().enumerate() {
+                ui.id(i as u64, |ui| {
+                    ui.row(Node::row().gap(8.0), |ui| {
+                        ui.label(file_name(file), Label::CAPTION);
+                        if ui.button("remove-file", "Remove", &WORD).clicked {
+                            action = Some(Edit::RemoveFile(i));
+                        }
+                    });
+                });
+            }
+            if self.failed.is_some() {
+                ui.row(Node::row().gap(8.0), |ui| {
+                    ui.label("Couldn't send a message", Label::CAPTION);
+                    if ui.button("retry", "Retry", &WORD).clicked {
+                        action = Some(Edit::Retry);
+                    }
+                });
+            }
+            for (i, hint) in self.hints.iter().enumerate() {
+                if ui
+                    .button(i as u64, hint, &WORD.selected(i == self.hint))
+                    .clicked
+                {
+                    action = Some(Edit::Hint(i));
+                }
+            }
+            ui.node(
+                "composer-rule",
+                Node::DEFAULT
+                    .w(Size::Grow)
+                    .h_px(1.0)
+                    .look(Look::NONE.fill(ui.tokens().border())),
+            );
+            ui.row(Node::row().gap(8.0), |ui| {
+                let caret = &self.caret;
+                let area = ui.text_area(
+                    "message",
+                    &self.draft,
+                    Node::DEFAULT.w(Size::Grow).h_px(66.0),
+                    &FIELD,
+                    &AreaCallbacks::DEFAULT.on_caret_move(&|at| caret.set(at)),
+                );
+                if area.response.focused && (enter || interrupt || area.submitted) {
+                    send = Some(interrupt || area.submitted);
+                } else if let Some(text) = area.changed {
+                    self.edited.clear();
+                    self.edited.push_str(text);
+                    action = Some(Edit::Changed);
+                }
+                if area.response.focused && !self.hints.is_empty() {
+                    if ui.key_pressed(KeyCode::ArrowDown, Mods::NONE) {
+                        action = Some(Edit::MoveHint(1));
+                    }
+                    if ui.key_pressed(KeyCode::ArrowUp, Mods::NONE) {
+                        action = Some(Edit::MoveHint(-1));
+                    }
+                    if ui.key_pressed(KeyCode::Escape, Mods::NONE) {
+                        action = Some(Edit::CloseHints);
+                    }
+                    if ui.key_pressed(KeyCode::Tab, Mods::NONE) {
+                        action = Some(Edit::Hint(self.hint));
+                    }
+                }
+                if ui.button("send", "Send", &WORD).clicked {
+                    send = Some(false);
+                }
+            });
+        });
+        if let Some(interrupt) = send {
+            return Some(if !interrupt && enter && !self.hints.is_empty() {
+                Edit::Hint(self.hint)
+            } else {
+                Edit::Submit(interrupt)
+            });
+        }
+        action
+    }
+
+    pub(super) fn apply(
+        &mut self,
+        edit: Edit,
+        active: bool,
+        steering: bool,
+        held: bool,
+        online: bool,
+        commands: &[Box<str>],
+        paths: &[Box<str>],
+    ) -> bool {
+        match edit {
+            Edit::Changed => {
+                std::mem::swap(&mut self.draft, &mut self.edited);
+                self.hint = 0;
+                self.update_hints(commands, paths);
+            }
+            Edit::RemoveMessage(id) => self.queue.retain(|prompt| prompt.id != id),
+            Edit::RemoveFile(i) => {
+                self.files.remove(i);
+            }
+            Edit::Hint(i) => {
+                let caret = self
+                    .draft
+                    .floor_char_boundary(self.caret.get().min(self.draft.len()));
+                let Some(hint) = self.hints.get(i) else {
+                    return false;
+                };
+                let marker = if hint.starts_with('/') { '/' } else { '@' };
+                if let Some((start, _)) = fragment(&self.draft[..caret], marker) {
+                    self.draft.replace_range(start..caret, hint);
+                    self.draft.insert(start + hint.len(), ' ');
+                }
+                self.hints.clear();
+            }
+            Edit::MoveHint(delta) => {
+                self.hint = if self.hints.is_empty() {
+                    0
+                } else {
+                    (self.hint as isize + delta).rem_euclid(self.hints.len() as isize) as usize
+                };
+            }
+            Edit::CloseHints => self.hints.clear(),
+            Edit::Submit(interrupt) => {
+                let empty = self.draft.trim().is_empty() && self.files.is_empty();
+                let mode = send_mode(empty, active, steering, held, online, interrupt);
+                let Some(mode) = mode else { return false };
+                let prompt = if mode == SendMode::SendNow {
+                    let Some(prompt) = self.queue.pop_front() else {
+                        return false;
+                    };
+                    prompt
+                } else {
+                    let prompt = Prompt {
+                        id: self.next_id,
+                        text: self.draft.trim().into(),
+                        files: std::mem::take(&mut self.files),
+                    };
+                    self.next_id += 1;
+                    self.draft.clear();
+                    self.hints.clear();
+                    prompt
+                };
+                self.finish(prompt, mode, true);
+                return true;
+            }
+            Edit::Retry => {
+                if let Some((prompt, mode)) = self.failed.take() {
+                    self.finish(prompt, mode, online);
+                }
+            }
+        }
+        false
+    }
+
+    fn finish(&mut self, prompt: Prompt, mode: SendMode, accepted: bool) {
+        // Fixture receipt for the same intent boundary that S1.6 will service.
+        if !accepted {
+            self.failed = Some((prompt, mode));
+        } else if mode == SendMode::Queue {
+            self.queue.push_back(prompt);
+        } else {
+            self.sent.push(prompt);
+        }
+    }
+
+    pub(super) fn attach(&mut self, paths: &[String]) {
+        self.files.extend_from_slice(paths);
+    }
+
+    fn update_hints(&mut self, commands: &[Box<str>], paths: &[Box<str>]) {
+        self.hints.clear();
+        let caret = self
+            .draft
+            .floor_char_boundary(self.caret.get().min(self.draft.len()));
+        let before = &self.draft[..caret];
+        if let Some((start, query)) = fragment(before, '/') {
+            let query = query.to_ascii_lowercase();
+            if start == 0 || before[..start].ends_with('\n') {
+                self.hints.extend(
+                    COMMANDS
+                        .iter()
+                        .copied()
+                        .filter(|value| value[1..].contains(&query))
+                        .map(Box::from),
+                );
+            }
+            self.hints.extend(
+                commands
+                    .iter()
+                    .filter(|command| {
+                        !COMMANDS.contains(&command.as_ref())
+                            && command
+                                .get(1..)
+                                .is_some_and(|name| name.to_ascii_lowercase().contains(&query))
+                    })
+                    .take(50 - self.hints.len())
+                    .cloned(),
+            );
+        } else if let Some((_, query)) = fragment(before, '@') {
+            let query = query.to_ascii_lowercase();
+            self.hints.extend(
+                paths
+                    .iter()
+                    .filter(|path| path.to_ascii_lowercase().contains(&query))
+                    .take(8)
+                    .map(|path| format!("@{path}").into_boxed_str()),
+            );
+        }
+    }
+}
+
+pub(super) fn file_name(path: &str) -> &str {
+    std::path::Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(path)
+}
+
+fn fragment(before: &str, marker: char) -> Option<(usize, &str)> {
+    let at = before.rfind(marker)?;
+    let tail = &before[at + marker.len_utf8()..];
+    if (at == 0 || before[..at].ends_with(char::is_whitespace))
+        && !tail.contains(char::is_whitespace)
+    {
+        Some((at, tail))
+    } else {
+        None
+    }
+}
+
+fn send_mode(
+    empty: bool,
+    active: bool,
+    steering: bool,
+    held: bool,
+    online: bool,
+    interrupt: bool,
+) -> Option<SendMode> {
+    if empty {
+        return (online && !held).then_some(SendMode::SendNow);
+    }
+    Some(if !online {
+        SendMode::Queue
+    } else if interrupt {
+        SendMode::Interrupt
+    } else if held || active && !steering {
+        SendMode::Queue
+    } else if active {
+        SendMode::Steer
+    } else {
+        SendMode::Send
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_enter_sends_oldest_queued_prompt_with_its_attachment() {
+        let mut composer = Composer::default();
+        composer.draft.push_str("First");
+        composer.attach(&["report.pdf".into()]);
+        assert!(composer.apply(Edit::Submit(false), true, false, false, true, &[], &[]));
+        composer.draft.push_str("Second");
+        composer.apply(Edit::Submit(false), true, false, false, false, &[], &[]);
+        assert!(composer.apply(Edit::Submit(false), true, false, false, true, &[], &[]));
+        assert_eq!(composer.sent[0].files, ["report.pdf"]);
+        assert_eq!(composer.queue[0].text, "Second");
+    }
+
+    #[test]
+    fn turn_and_availability_choose_send_mode() {
+        assert_eq!(
+            send_mode(false, true, true, false, true, false),
+            Some(SendMode::Steer)
+        );
+        assert_eq!(
+            send_mode(false, true, true, true, true, true),
+            Some(SendMode::Interrupt)
+        );
+        assert_eq!(
+            send_mode(false, true, true, true, true, false),
+            Some(SendMode::Queue)
+        );
+        assert_eq!(send_mode(true, true, true, true, true, false), None);
+    }
+
+    #[test]
+    fn retry_reuses_the_prompt_and_attachments() {
+        let mut composer = Composer::default();
+        composer.finish(
+            Prompt {
+                id: 7,
+                text: String::new(),
+                files: vec!["screen.png".into()],
+            },
+            SendMode::Send,
+            false,
+        );
+        composer.apply(Edit::Retry, false, false, false, true, &[], &[]);
+        assert_eq!(composer.sent[0].id, 7);
+        assert_eq!(composer.sent[0].files, ["screen.png"]);
+    }
+
+    #[test]
+    fn hint_fragments_respect_word_and_line_boundaries() {
+        assert_eq!(fragment("me@term", '@'), None);
+        assert_eq!(fragment("see\n@Term", '@'), Some((4, "Term")));
+        assert_eq!(fragment("see @term ", '@'), None);
+        let mut composer = Composer::default();
+        composer.draft.push_str("context first\n/go");
+        composer.caret.set(composer.draft.len());
+        composer.update_hints(&[], &[]);
+        assert_eq!(composer.hints[0].as_ref(), "/goal");
+        composer.apply(Edit::Hint(0), false, false, false, true, &[], &[]);
+        assert_eq!(composer.draft, "context first\n/goal ");
+    }
+}
+
+#[test]
+fn fixture_hints_suggest_gateway_and_agent_commands_and_replace_at_the_caret() {
+    let mut composer = Composer::default();
+    let commands = ["/compact".into(), "/review".into()];
+    let paths = ["internal/terminal.go".into()];
+    for (before, expected) in [
+        (
+            "/",
+            &["/goal", "/compact", "/fork", "/terminal", "/review"][..],
+        ),
+        ("please /", &["/review"][..]),
+        ("see\n@Term", &["@internal/terminal.go"][..]),
+        ("me@term", &[][..]),
+    ] {
+        composer.draft = before.into();
+        composer.caret.set(before.len());
+        composer.update_hints(&commands, &paths);
+        assert_eq!(
+            composer
+                .hints
+                .iter()
+                .map(AsRef::as_ref)
+                .collect::<Vec<&str>>(),
+            expected
+        );
+    }
+    composer.draft = "look @ter and explain".into();
+    composer.caret.set("look @ter".len());
+    composer.update_hints(&commands, &paths);
+    composer.apply(Edit::Hint(0), false, false, false, true, &commands, &paths);
+    assert_eq!(composer.draft, "look @internal/terminal.go  and explain");
+    composer.apply(
+        Edit::MoveHint(1),
+        false,
+        false,
+        false,
+        true,
+        &commands,
+        &paths,
+    );
+    assert_eq!(composer.hint, 0);
+}

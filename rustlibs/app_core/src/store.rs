@@ -181,6 +181,42 @@ pub struct Chat {
     pub items: Vec<ChatItem>,
     pub working: bool,
     pub needs_you: bool,
+    pub steering: bool,
+    pub commands: Vec<Box<str>>,
+    pub file_hints: Vec<Box<str>>,
+    pub config: Vec<ConfigSetting>,
+    pub context: Option<Box<str>>,
+    pub context_fraction: Option<f32>,
+    pub context_detail: Option<Box<str>>,
+}
+
+pub struct ConfigSetting {
+    pub name: Box<str>,
+    pub id: Box<str>,
+    pub role: ConfigRole,
+    pub kind: ConfigKind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ConfigRole {
+    Permissions,
+    Model,
+    Effort,
+    Other,
+}
+
+pub enum ConfigKind {
+    Toggle(bool),
+    Choice {
+        selected: usize,
+        choices: Vec<ConfigChoice>,
+    },
+}
+
+pub struct ConfigChoice {
+    pub id: Box<str>,
+    pub name: Box<str>,
+    pub unavailable: bool,
 }
 
 pub struct ChatItem {

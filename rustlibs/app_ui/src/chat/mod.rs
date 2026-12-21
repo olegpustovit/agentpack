@@ -1,11 +1,17 @@
+mod composer;
+mod config;
 mod rows;
 #[cfg(test)]
 mod tests;
 
 use app_core::store::{Chat, Store};
+use composer::Composer;
+pub use composer::Edit as ComposerAction;
+use config::Config;
+pub use config::ConfigAction;
 use pxui::{
-    Button, Handle, Label, Ui,
     ui::{Node, SectionList, SectionPart},
+    Button, Handle, Label, Ui,
 };
 
 pub const REPLY_TEXT: Label = Label::BODY.wrap().grow().line_height(16.8);
@@ -22,6 +28,8 @@ pub enum Action {
     OpenSession(u64),
     Parent,
     Latest,
+    Compose(ComposerAction),
+    Config(ConfigAction),
 }
 
 /// The selected chat and its local view state. The desktop applies actions after pxui returns.
@@ -38,6 +46,8 @@ pub struct ChatView {
     viewport: f32,
     count: usize,
     visible: Option<(usize, usize)>,
+    composers: Vec<Composer>,
+    configurations: Vec<Config>,
 }
 
 impl ChatView {
@@ -56,6 +66,8 @@ impl ChatView {
             viewport: 0.0,
             count: 0,
             visible: None,
+            composers: store.chats.iter().map(|_| Composer::default()).collect(),
+            configurations: store.chats.iter().map(Config::new).collect(),
         };
         view.refresh(chat);
         Some(view)
@@ -97,7 +109,7 @@ impl ChatView {
                     action = Some(Action::Parent);
                 }
             });
-            if self.rows.is_empty() {
+            if self.rows.is_empty() && self.composers[self.chat].sent.is_empty() {
                 ui.label("No messages yet.", Label::CAPTION);
                 self.list = None;
             } else {
@@ -110,29 +122,47 @@ impl ChatView {
             {
                 action = Some(Action::Latest);
             }
+            if let Some(edit) = self.composers[self.chat].draw(ui) {
+                action = Some(Action::Compose(edit));
+            }
+            if let Some(edit) = self.configurations[self.chat].draw(ui, chat) {
+                action = Some(Action::Config(edit));
+            }
         });
         action
     }
 
     fn thread(&mut self, ui: &mut Ui, chat: &Chat, action: &mut Option<Action>) {
-        let last = self.rows.len() - 1;
+        let sent = &self.composers[self.chat].sent;
+        let count = self.rows.len() + sent.len();
+        let last = count - 1;
         self.tail = None;
         self.visible = None;
         let list = ui.section_list(
             "thread",
-            &SectionList::new(self.rows.len())
+            &SectionList::new(count)
                 .row_h(ROW_ESTIMATE)
                 .measured()
                 .overlay_scrollbar()
                 .trail(END_LINE),
-            &|i| chat.items[self.rows[i]].seq as i64,
+            &|i| {
+                self.rows.get(i).map_or_else(
+                    || -(sent[i - self.rows.len()].id as i64),
+                    |&index| chat.items[index].seq as i64,
+                )
+            },
             &mut |ui, part, _| match part {
                 SectionPart::Row(i) => {
                     let (first, end) = self.visible.unwrap_or((i, i));
                     self.visible = Some((first.min(i), end.max(i)));
-                    let row = &chat.items[self.rows[i]];
-                    if let Some(next) = rows::draw(ui, row, self.expanded.contains(&row.seq)) {
-                        *action = Some(next);
+                    if let Some(&index) = self.rows.get(i) {
+                        let row = &chat.items[index];
+                        if let Some(next) = rows::draw(ui, row, self.expanded.contains(&row.seq)) {
+                            *action = Some(next);
+                        }
+                    } else {
+                        let prompt = &sent[i - self.rows.len()];
+                        rows::sent(ui, &prompt.text, &prompt.files);
                     }
                 }
                 SectionPart::Trailing => {
@@ -161,7 +191,8 @@ impl ChatView {
             end.h > 0.0 && end.y + end.h <= rect.y + rect.h + END_TOLERANCE
         });
         let was_following = self.follow;
-        let layout_changed = self.viewport != rect.h || self.count != self.rows.len();
+        let count = self.rows.len() + self.composers[self.chat].sent.len();
+        let layout_changed = self.viewport != rect.h || self.count != count;
         if at_end {
             self.follow = true;
         } else if offset < self.last_offset - 0.5 && !layout_changed {
@@ -171,12 +202,12 @@ impl ChatView {
         }
         self.last_offset = offset;
         self.viewport = rect.h;
-        self.count = self.rows.len();
+        self.count = count;
         if let Some((first, last)) = self.visible {
             let ahead = (last - first + 1) * 2;
             let chat = &store.chats[self.chat];
             let end = (last + ahead + 1).min(self.rows.len());
-            for i in (first.saturating_sub(ahead)..first).chain(last + 1..end) {
+            for i in (first.saturating_sub(ahead).min(end)..first.min(end)).chain(last + 1..end) {
                 let item = &chat.items[self.rows[i]];
                 if let Some(text) = &item.text {
                     let _ = ui.prewarm_text(text, &REPLY_TEXT, (rect.w - 32.0).max(0.0));
@@ -200,6 +231,28 @@ impl ChatView {
             Action::Latest => {
                 self.follow = true;
                 self.reveal = true;
+                return;
+            }
+            Action::Compose(edit) => {
+                let chat = &store.chats[self.chat];
+                let session = store.sessions.iter().find(|row| row.id == chat.session_id);
+                let online = session.is_none_or(|session| session.reachable);
+                if self.composers[self.chat].apply(
+                    edit,
+                    chat.working,
+                    chat.steering,
+                    chat.needs_you,
+                    online,
+                    &chat.commands,
+                    &chat.file_hints,
+                ) {
+                    self.follow = true;
+                    self.reveal = true;
+                }
+                return;
+            }
+            Action::Config(edit) => {
+                self.configurations[self.chat].apply(edit);
                 return;
             }
             Action::Select(index) => {
@@ -239,5 +292,13 @@ impl ChatView {
     pub fn stop_following(&mut self) {
         self.follow = false;
         self.reveal = false;
+    }
+
+    pub fn attach_files(&mut self, paths: &[String]) {
+        self.composers[self.chat].attach(paths);
+    }
+
+    pub fn draft_bytes(&self) -> usize {
+        self.composers[self.chat].draft_bytes()
     }
 }

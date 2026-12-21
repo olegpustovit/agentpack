@@ -1,6 +1,6 @@
 use super::*;
 use app_core::store::ChatItem;
-use pxui::{FrameIn, Role, testing};
+use pxui::{testing, FrameIn, Role};
 
 fn item(seq: u64, kind: &str, text: &str) -> ChatItem {
     ChatItem {
@@ -128,4 +128,31 @@ fn every_supported_row_kind_uses_its_recorded_id() {
             "missing row kind {kind}"
         );
     }
+}
+
+#[test]
+fn enter_on_an_empty_message_field_sends_the_oldest_fixture_queue_item() {
+    let mut store = app_core::fixtures::store();
+    store.chats[0].working = true;
+    store.chats[0].steering = false;
+    store.chats[0].needs_you = false;
+    let mut view = ChatView::new(&store).unwrap();
+    view.attach_files(&["report.pdf".into()]);
+    view.apply(Action::Compose(ComposerAction::Submit(false)), &store);
+    let mut build = |ui: &mut Ui| {
+        if let Some(action) = view.frame(ui, &store) {
+            view.apply(action, &store);
+        }
+    };
+    let mut ui = pxui::doc::frames(2, &mut build);
+    let field = testing::find(&ui, Role::TextArea, "Message").unwrap();
+    testing::click(
+        &mut ui,
+        (field.x + 12.0) as f64,
+        (field.y + 12.0) as f64,
+        &mut build,
+    );
+    testing::key(&mut ui, pxui::KeyCode::Enter, &mut build);
+    assert!(view.composers[0].queue.is_empty());
+    assert_eq!(view.composers[0].sent[0].files, ["report.pdf"]);
 }

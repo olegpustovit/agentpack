@@ -10,6 +10,8 @@ pub mod markdown;
 pub mod notify;
 pub mod readers;
 pub mod snapshot;
+#[cfg(any(feature = "fixtures", test))]
+mod context;
 pub mod store;
 pub mod terminal;
 

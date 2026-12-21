@@ -1,5 +1,5 @@
 use app_core::store::ChatItem;
-use pxui::{Button, Label, Ui, ui::Node};
+use pxui::{ui::Node, Button, Label, Ui};
 
 use super::Action;
 
@@ -51,6 +51,15 @@ pub(super) fn draw(ui: &mut Ui, item: &ChatItem, expanded: bool) -> Option<Actio
 fn user(ui: &mut Ui, text: &str) {
     ui.label("You", HEADER);
     ui.label(text, BODY.bold());
+}
+
+pub(super) fn sent(ui: &mut Ui, text: &str, files: &[String]) {
+    ui.column(Node::column().pad_x(16.0).pad_y(5.0).gap(3.0), |ui| {
+        user(ui, text);
+        for file in files {
+            ui.label(super::composer::file_name(file), Label::CAPTION);
+        }
+    });
 }
 
 // S1.7 supplies prepared markdown blocks through this entry point.

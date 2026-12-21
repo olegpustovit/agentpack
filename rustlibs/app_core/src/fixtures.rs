@@ -1,4 +1,6 @@
-use crate::store::{Chat, ChatItem, Gateway, SessionRow, Store};
+use crate::store::{
+    Chat, ChatItem, ConfigChoice, ConfigKind, ConfigRole, ConfigSetting, Gateway, SessionRow, Store,
+};
 use ap_thread::Thread;
 use serde_json::Value;
 
@@ -81,10 +83,52 @@ pub fn store() -> Store {
             // The reducer tracks turn and permission state; the log owns the transcript.
             let mut items: Vec<ChatItem> = Vec::new();
             let mut tools = std::collections::BTreeMap::new();
-            for line in log.lines() {
-                let event: Value = serde_json::from_str(line).expect("valid embedded ACP fixture");
-                thread.apply(&event);
+            let mut commands = Vec::new();
+            let mut file_hints = std::collections::BTreeSet::new();
+            let mut config = Vec::new();
+            let mut context = None;
+            let mut context_fraction = None;
+            let mut used_tokens = None;
+            let events: Vec<Value> = log
+                .lines()
+                .map(|line| serde_json::from_str(line).expect("valid embedded ACP fixture"))
+                .collect();
+            for event in &events {
+                thread.apply(event);
                 let payload = &event["payload"];
+                for block in payload["content"].as_array().into_iter().flatten() {
+                    if block["type"] == "diff" {
+                        file_hints.extend(block["path"].as_str().map(Box::from));
+                    }
+                }
+                if payload["_subagent"].is_null() {
+                    match event["kind"].as_str().unwrap_or_default() {
+                        "available_commands_update" => {
+                            commands = payload["availableCommands"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|row| row["name"].as_str())
+                                .map(|name| format!("/{name}").into_boxed_str())
+                                .collect()
+                        }
+                        "config_option_update" => {
+                            config = config_settings(&payload["configOptions"])
+                        }
+                        "usage_update"
+                            if let (Some(used), Some(limit)) =
+                                (payload["used"].as_f64(), payload["size"].as_f64())
+                                && limit > 0.0 =>
+                        {
+                            let fraction = (used / limit).clamp(0.0, 1.0);
+                            context =
+                                Some(format!("{:.0}% context", fraction * 100.0).into_boxed_str());
+                            context_fraction = Some(fraction as f32);
+                            used_tokens = Some(used.max(0.0) as u64);
+                        }
+                        _ => {}
+                    }
+                }
                 let mut row = ChatItem {
                     seq: event["seq"].as_u64().expect("fixture sequence"),
                     ts: event["ts"].as_i64().expect("fixture timestamp"),
@@ -165,6 +209,16 @@ pub fn store() -> Store {
                 items,
                 working: thread.state.working,
                 needs_you: thread.state.needs_you,
+                steering: session.harness.as_ref() == "codex",
+                commands,
+                file_hints: file_hints.into_iter().collect(),
+                config,
+                context,
+                context_fraction,
+                context_detail: used_tokens.map(|used| {
+                    let [messages, tools, unattributed] = crate::context::parts(&events, used);
+                    format!("Estimated tokens · {messages} messages · {tools} tool activity · {unattributed} unattributed").into_boxed_str()
+                }),
             }
         })
         .collect();
@@ -214,9 +268,108 @@ pub fn store_with_session_rows(target: usize) -> crate::store::Store {
     store
 }
 
+fn config_settings(value: &Value) -> Vec<ConfigSetting> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|setting| {
+            let id = setting["id"].as_str().filter(|id| !id.is_empty())?;
+            let role = match setting["category"]
+                .as_str()
+                .unwrap_or(id)
+                .to_ascii_lowercase()
+                .replace(['-', '_', ' '], "")
+                .as_str()
+            {
+                "mode" => ConfigRole::Permissions,
+                "model" => ConfigRole::Model,
+                "thoughtlevel" | "reasoningeffort" | "effort" => ConfigRole::Effort,
+                _ => ConfigRole::Other,
+            };
+            let kind = match setting["type"].as_str()? {
+                "boolean" => ConfigKind::Toggle(setting["currentValue"].as_bool()?),
+                "select" => {
+                    let mut choices = Vec::new();
+                    for option in setting["options"].as_array()? {
+                        if let Some(group) = option["options"].as_array() {
+                            choices.extend(group.iter().filter_map(config_choice));
+                        } else {
+                            choices.extend(config_choice(option));
+                        }
+                    }
+                    if choices.is_empty() {
+                        return None;
+                    }
+                    let selected = choices
+                        .iter()
+                        .position(|choice| setting["currentValue"].as_str() == Some(&choice.id))
+                        .unwrap_or_default();
+                    ConfigKind::Choice { selected, choices }
+                }
+                _ => return None,
+            };
+            Some(ConfigSetting {
+                name: setting["name"].as_str().unwrap_or(id).into(),
+                id: id.into(),
+                role,
+                kind,
+            })
+        })
+        .collect()
+}
+
+fn config_choice(option: &Value) -> Option<ConfigChoice> {
+    let id = option["value"]
+        .as_str()
+        .or(option["id"].as_str())
+        .filter(|id| !id.is_empty())?;
+    Some(ConfigChoice {
+        id: id.into(),
+        name: option["name"]
+            .as_str()
+            .or(option["label"].as_str())
+            .unwrap_or(id)
+            .into(),
+        unavailable: option["disabled"] == true
+            || option["available"] == false
+            || option["disabledReason"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty()),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+
+    #[test]
+    fn fixtures_prepare_config_roles_and_grouped_choices() {
+        use super::{ConfigKind, ConfigRole};
+        let rows = super::config_settings(&serde_json::json!([
+            { "id": "mode", "type": "select", "currentValue": "plan", "options": [{ "value": "default" }, { "value": "plan" }] },
+            { "id": "model", "type": "select", "currentValue": "sol", "options": [{ "name": "OpenAI", "options": [{ "value": "sol", "name": "Sol" }] }] },
+            { "id": "reasoning", "category": "thought_level", "type": "select", "options": [{ "value": "high" }] },
+            { "id": "verbose", "type": "boolean", "currentValue": false },
+        ]));
+        assert_eq!(
+            rows.iter().map(|row| row.role).collect::<Vec<_>>(),
+            [
+                ConfigRole::Permissions,
+                ConfigRole::Model,
+                ConfigRole::Effort,
+                ConfigRole::Other
+            ]
+        );
+        assert!(matches!(
+            rows[0].kind,
+            ConfigKind::Choice { selected: 1, .. }
+        ));
+        assert!(
+            matches!(&rows[1].kind, ConfigKind::Choice { choices, .. } if choices[0].name.as_ref() == "Sol")
+        );
+        assert!(matches!(rows[3].kind, ConfigKind::Toggle(false)));
+    }
 
     #[test]
     fn fixtures_cover_sessions_and_populate_recorded_chats() {
