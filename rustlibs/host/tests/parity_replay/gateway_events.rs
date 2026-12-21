@@ -119,3 +119,64 @@ fn recorded_gateway_event_relay() {
     drop(gateway);
     drop(peer);
 }
+
+#[test]
+fn event_session_rows_expose_native_notification_signal() {
+    let mut replay = Replay::new();
+    let Some((library, _)) = replay.pin("db") else {
+        return;
+    };
+    let mut db = super::super::db::init_db(&replay, &library);
+    seed_mesh_owner(&mut db);
+    super::sql(
+        &mut db,
+        r#"INSERT INTO sessions(id,node_id,harness,transport,conversation_state,last_seq,parent_id)
+        VALUES ('session-parent','rust-node','claude','acp','working',2,''), ('session-child','rust-node','claude','acp','idle',5,'session-parent')"#,
+    );
+    let mut command = replay.command();
+    command
+        .arg("serve-browser")
+        .env("AGENTPACK_TEST_STATE_POLL", "15ms");
+    let (_server, address) = serve(command);
+    let client = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .proxy(None)
+            .timeout_global(Some(Duration::from_secs(2)))
+            .build(),
+    );
+    let response = client
+        .get(format!("http://{address}/api/events"))
+        .header("Cookie", "agentpack_session=viewer")
+        .call()
+        .unwrap();
+    let mut events = BufReader::new(response.into_body().into_reader())
+        .lines()
+        .filter_map(|line| {
+            let line = line.unwrap();
+            line.strip_prefix("data: ")
+                .and_then(|data| serde_json::from_str::<Value>(data).ok())
+        });
+    assert!(events.by_ref().any(|event| event["topic"] == "state"));
+    super::sql(
+        &mut db,
+        r#"UPDATE sessions SET conversation_state='idle',last_seq=3,waiting='[{"kind":"task","until":9000000000000}]' WHERE id='session-parent'"#,
+    );
+    assert!(events.any(|event| event["topic"] == "state"
+        && event["tables"]
+            .as_array()
+            .is_some_and(|tables| tables.contains(&json!("sessions")))));
+    let read = |id| {
+        let response = client
+            .get(format!("http://{address}/api/sessions/{id}"))
+            .header("Cookie", "agentpack_session=viewer")
+            .call()
+            .unwrap();
+        serde_json::from_reader::<_, Value>(response.into_body().into_reader()).unwrap()
+    };
+    let parent = read("session-parent");
+    assert_eq!(parent["conversation_state"], "idle");
+    assert_eq!(parent["last_seq"], 3);
+    assert_eq!(parent["waiting"][0]["until"], 9000000000000i64);
+    assert!(parent.get("parent_id").is_none());
+    assert_eq!(read("session-child")["parent_id"], "session-parent");
+}

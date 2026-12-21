@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 const UNAVAILABLE: Failure = (500, "replicated state unavailable");
 const NOT_FOUND: Failure = (404, "session not found");
-pub(in crate::gateway) const COLUMNS: &str = "crew_link,account_private,node_id,ended_at,closed_at,archived_at,last_used,last_event_at,project_origin,project_key,folder_id,id,name,title,directory,definition_root,harness,mode,transport,agent_session_id,agent_capabilities,conversation_state,state,started_at,started_by,goal,subagents,waiting,parent_id,origin_id,tools,keep_native_subagents,code_mode,replace_shell,worktree_of,git_identity";
-const COLUMN_COUNT: u32 = 36;
+pub(in crate::gateway) const COLUMNS: &str = "crew_link,account_private,node_id,ended_at,closed_at,archived_at,last_used,last_event_at,project_origin,project_key,folder_id,id,name,title,directory,definition_root,harness,mode,transport,agent_session_id,agent_capabilities,conversation_state,state,started_at,started_by,goal,subagents,waiting,parent_id,origin_id,tools,keep_native_subagents,code_mode,replace_shell,worktree_of,git_identity,last_seq";
+const COLUMN_COUNT: u32 = 37;
 // session.VisibleSessionSQL; VISIBLE also keeps Crew turn chats out of lists.
 macro_rules! account_visible {
     () => {
@@ -352,6 +352,7 @@ fn decode(row: &mut &[u8]) -> Result<(SessionRow, i64), String> {
         } else {
             Some(db_string(row)?)
         },
+        last_seq: signed(row)?,
         reachable: false,
         last_sync: None,
         resume_pending: false,
@@ -451,6 +452,8 @@ pub(super) struct SessionRow {
     agent_capabilities: Option<Capabilities>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub(super) conversation_state: String,
+    #[serde(skip_serializing_if = "is_zero")]
+    last_seq: i64,
     pub(super) state: Terminal,
     #[serde(skip_serializing_if = "Option::is_none")]
     started_at: Option<String>,
