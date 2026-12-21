@@ -131,6 +131,26 @@ impl Shell {
             });
             dirty = true;
         }
+        let add_pending = self.system.machines.pending_add();
+        let settings_confirm = self.system.settings.confirmation();
+        if !self.alerts.confirm.open {
+            if add_pending {
+                dirty = true;
+                self.alerts.confirm_irreversible("Add machine to the mesh?", "The machine receives shared accounts, chat history and Vault connections. Add this machine on that peer to start syncing.");
+            } else if let Some((title, body)) = settings_confirm {
+                dirty = true;
+                self.alerts.confirm_irreversible(title, body);
+            }
+        }
+        if add_pending || settings_confirm.is_some() {
+            if let Some(confirmed) = self.alerts.take_confirmation() {
+                if add_pending {
+                    self.system.machines.confirm_add(confirmed);
+                } else {
+                    self.system.settings.confirm(confirmed);
+                }
+            }
+        }
         dirty |= self.new_sheet.draw(ui, store);
         dirty
     }

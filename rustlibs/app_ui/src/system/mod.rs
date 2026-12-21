@@ -9,7 +9,7 @@ pub use fixtures::{machines_fixture, usage_fixture};
 pub use machines::{Machine, Machines};
 pub use usage::{AgentLimit, Hour, Period, UsageReport, Window};
 
-use crate::{Route, SystemQuery};
+use crate::{settings::Settings, Route, SystemQuery};
 use app_core::store::Store;
 use pxui::ui::{Node, Segment, Size};
 use pxui::{Label, Segmented, Ui};
@@ -19,6 +19,7 @@ use usage::{Range, Usage};
 pub struct System {
     usage: Usage,
     pub machines: Machines,
+    pub settings: Settings,
     pub memory_available: bool,
 }
 
@@ -97,6 +98,8 @@ impl System {
                             }
                         } else if selected == 1 {
                             next = self.machines.draw(ui, store).or(next.take());
+                        } else if selected == sections.len() - 1 {
+                            self.settings.draw(ui);
                         } else {
                             ui.label(sections[selected].text, Label::TITLE);
                         }

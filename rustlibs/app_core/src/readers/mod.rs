@@ -8,6 +8,7 @@ pub mod machines;
 pub mod sessions;
 pub mod settings;
 pub mod status;
+pub mod system_actions;
 pub mod threads;
 pub mod usage;
 

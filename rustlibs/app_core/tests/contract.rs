@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::sync::{
-    Mutex,
     atomic::{AtomicU32, Ordering},
+    Mutex,
 };
 use std::time::Duration;
 
@@ -40,6 +40,10 @@ const STORAGE: TokenStorage = TokenStorage {
 };
 
 fn serve() -> Option<(GatewayProcess, Gateway)> {
+    serve_with_agent(false)
+}
+
+fn serve_with_agent(synthetic_agent: bool) -> Option<(GatewayProcess, Gateway)> {
     let binary = std::env::var_os("AP_NATIVE_TEST_HOST")?;
     // cargo t supplies temporary HOME, AGENTPACK_HOME and XDG paths. Refuse a standalone run.
     let root = std::env::var_os("AGENTPACK_TEST_HOME").expect("run with cargo t");
@@ -51,6 +55,34 @@ fn serve() -> Option<(GatewayProcess, Gateway)> {
     ));
     let mut command = Command::new(binary);
     command.env_clear().env("AGENTPACK_ACTIVE_PROBES", "0");
+    #[cfg(unix)]
+    if synthetic_agent {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let bin = root.join("synthetic-bin");
+        fs::create_dir_all(&bin).unwrap();
+        let claude = bin.join("claude");
+        fs::write(&claude, concat!(
+            "#!/bin/sh\n",
+            "if [ \"$2\" = status ]; then\n",
+            "  if test -f \"$0.signed-in\"; then echo '{\"loggedIn\":true}'; else echo '{\"loggedIn\":false}'; fi\n",
+            "  exit 0\n",
+            "fi\n",
+            "printf '%s\\n' 'Open: https://auth.example.invalid/device'\n",
+            "IFS= read -r value\n",
+            "test \"$value\" = 'synthetic-approval' || exit 1\n",
+            ": > \"$0.signed-in\"\n",
+        )).unwrap();
+        fs::set_permissions(claude, fs::Permissions::from_mode(0o700)).unwrap();
+        command.env(
+            "PATH",
+            std::env::join_paths([
+                bin.as_path(),
+                std::path::Path::new("/usr/bin"),
+                std::path::Path::new("/bin"),
+            ])
+            .unwrap(),
+        );
+    }
     for key in [
         "HOME",
         "AGENTPACK_HOME",
@@ -152,19 +184,64 @@ fn readers_contract_live_gateway() {
     assert_eq!(&*status.email, EMAIL);
     assert!(client.sessions().unwrap().is_empty());
     assert!(client.projects(None).unwrap().is_empty());
-    assert!(
-        client
-            .nodes()
-            .unwrap()
-            .iter()
-            .all(|node| !node.id.is_empty())
-    );
+    assert!(client
+        .nodes()
+        .unwrap()
+        .iter()
+        .all(|node| !node.id.is_empty()));
     assert!(client.limits(None).unwrap().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn native_settings_agent_login_contract() {
+    use app_core::readers::system_actions::{AgentLogin, LoginState};
+    let Some((_process, gateway)) = serve_with_agent(true) else {
+        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
+        return;
+    };
+    let mut client = Client::new(gateway, STORAGE).unwrap();
+    client.claim(EMAIL, PASSWORD, PASSWORD, None).unwrap();
+    client.sign_in(EMAIL, PASSWORD).unwrap();
+
+    let start = client
+        .agent_login("claude", None, AgentLogin::Start("claudeai"))
+        .unwrap()
+        .unwrap();
+    assert!(start.state == LoginState::Waiting);
+    assert_eq!(start.input.as_ref(), "code");
+    assert_eq!(start.url.as_ref(), "https://auth.example.invalid/device");
+    client
+        .agent_login(
+            "claude",
+            None,
+            AgentLogin::Submit(&start.id, "synthetic-approval"),
+        )
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let current = client
+            .agent_login("claude", None, AgentLogin::Status(&start.id))
+            .unwrap()
+            .unwrap();
+        if current.state == LoginState::Done {
+            break;
+        }
+        assert!(current.state == LoginState::Waiting && std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(client
+        .agents(None, true)
+        .unwrap()
+        .iter()
+        .any(|row| row.harness.as_ref() == "claude" && row.signed_in));
+    client.sign_out_everywhere().unwrap();
+    assert_eq!(client.auth(), Auth::SignedOut);
 }
 
 #[test]
 fn events_contract_session_creation_refetches_only_sessions() {
-    use app_core::events::{EventStream, Queries, Update, refetch};
+    use app_core::events::{refetch, EventStream, Queries, Update};
     let Some((_process, gateway)) = serve() else {
         eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
         return;

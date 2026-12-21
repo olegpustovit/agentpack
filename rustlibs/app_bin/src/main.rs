@@ -42,6 +42,7 @@ fn run() -> Result<(), String> {
                         "--performance-usage" => perf::Scenario::Usage,
                         "--performance-machines" => perf::Scenario::Machines,
                         "--performance-machine" => perf::Scenario::Machine,
+                        "--performance-settings" => perf::Scenario::Settings,
                         _ => return Err(format!("Unknown performance option: {flag}")),
                     });
                 }

@@ -471,6 +471,46 @@ fn recorded_integration_credentials_hidden_login() {
     test.replay.check_budget(NAME);
 }
 
+#[test]
+fn native_settings_agent_sign_in_reaches_signed_in() {
+    let Some((test, db)) = Gateway::new("native-login") else {
+        return;
+    };
+    drop(db);
+    let claude = test.bin.join("claude");
+    fs::write(&claude, concat!(
+        "#!/bin/sh\n",
+        "if [ \"$2\" = status ]; then\n",
+        "  if test -f \"$0.signed-in\"; then echo '{\"loggedIn\":true}'; else echo '{\"loggedIn\":false}'; fi\n",
+        "  exit 0\n",
+        "fi\n",
+        "printf '%s\\n' 'Open: https://auth.example.invalid/device'\n",
+        "IFS= read -r value\n",
+        "test \"$value\" = 'synthetic-approval' || exit 1\n",
+        ": > \"$0.signed-in\"\n",
+    )).unwrap();
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).unwrap();
+    let (_server, address, secret) = test.serve(&[]);
+    let start = api(address, &secret, "", "POST", "/api/agents/claude/login", r#"{"method":"claudeai"}"#);
+    assert_eq!(start.status, 200);
+    let attempt: Value = serde_json::from_slice(&start.body).unwrap();
+    assert_eq!(attempt["state"], "waiting");
+    assert_eq!(attempt["url"], "https://auth.example.invalid/device");
+    assert_eq!(attempt["input"], "code");
+    let path = format!("/api/agents/claude/login/{}", attempt["id"].as_str().unwrap());
+    assert_eq!(api(address, &secret, "", "POST", &path, r#"{"input":"synthetic-approval"}"#).status, 200);
+    let state = observe_until(&test, || {
+        let response = api(address, &secret, "", "GET", &path, "");
+        let step: Value = serde_json::from_slice(&response.body).ok()?;
+        (response.status == 200 && step["state"] != "waiting").then(|| step["state"].clone())
+    });
+    assert_eq!(state, "done");
+    let accounts = api(address, &secret, "", "GET", "/api/agents?fresh=1", "");
+    assert_eq!(accounts.status, 200);
+    let accounts: Value = serde_json::from_slice(&accounts.body).unwrap();
+    assert!(accounts["agents"].as_array().unwrap().iter().any(|row| row["harness"] == "claude" && row["signed_in"] == true));
+}
+
 fn jwt(exp: i64) -> String {
     let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"none","typ":"JWT"}"#);
     let payload = URL_SAFE_NO_PAD.encode(

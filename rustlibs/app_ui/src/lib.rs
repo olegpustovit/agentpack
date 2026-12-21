@@ -2,6 +2,7 @@
 
 mod route;
 pub mod system;
+pub mod settings;
 mod theme;
 pub mod shell;
 pub mod terminal;

@@ -29,12 +29,12 @@ pub struct SignInMethod {
 
 impl Client {
     pub fn agents(&mut self, node: Option<&str>, fresh: bool) -> Result<Vec<AgentAccount>, Error> {
-        let path = if fresh {
-            "/api/agents?fresh=1"
+        let (path, timeout) = if fresh {
+            ("/api/agents?fresh=1", Timeout::Minute)
         } else {
-            "/api/agents"
+            ("/api/agents", Timeout::Default)
         };
-        let accounts: Accounts = super::decode(self.read(path, node, Timeout::Default)?)?;
+        let accounts: Accounts = super::decode(self.read(path, node, timeout)?)?;
         Ok(accounts.agents.unwrap_or_default())
     }
 }

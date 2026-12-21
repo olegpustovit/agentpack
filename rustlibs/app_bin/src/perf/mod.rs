@@ -29,6 +29,7 @@ pub(super) enum Scenario {
     Usage,
     Machines,
     Machine,
+    Settings,
 }
 
 pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
@@ -74,6 +75,9 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     }
     if matches!(scenario, Scenario::Machines | Scenario::Machine) {
         app.perf_show_machines(scenario == Scenario::Machine);
+    }
+    if scenario == Scenario::Settings {
+        app.perf_show_settings();
     }
     for index in 0..WARMUP_FRAMES + MEASURED_FRAMES {
         if index == WARMUP_FRAMES && scenario == Scenario::Check {
@@ -198,6 +202,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::Usage => ("usage", MEASURED_FRAMES),
         Scenario::Machines => ("machines", MEASURED_FRAMES),
         Scenario::Machine => ("machine", MEASURED_FRAMES),
+        Scenario::Settings => ("settings", MEASURED_FRAMES),
     };
     build.sort_unstable();
     frame.sort_unstable();
