@@ -154,6 +154,9 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     let mut wall = [0; MEASURED_FRAMES];
     let mut present_wall = [0; MEASURED_FRAMES];
     let mut build = [0; MEASURED_FRAMES];
+    let mut build_passes = [0; MEASURED_FRAMES];
+    let mut prepare = [0; MEASURED_FRAMES];
+    let mut finish = [0; MEASURED_FRAMES];
     let mut frame = [0; MEASURED_FRAMES];
     let mut frames = 0;
     let mut allocs = 0;
@@ -339,17 +342,21 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
             }
             app.events.push(Event::TextInput(text));
         }
-        if let Some(list) = app
+        if app
             .app
             .shell()
             .chat
             .as_ref()
-            .and_then(|chat| chat.scroll_handle())
+            .is_some_and(|chat| chat.scroll_handle().is_some())
         {
             match scenario {
-                Scenario::LongChat => app
-                    .ui
-                    .set_scroll_offset(&list, 440_000.0 * index as f32 / 181.0),
+                Scenario::LongChat => {
+                    let chat = app.app.shell().chat.as_ref().expect("long chat fixture");
+                    chat.scroll_fraction(
+                        &mut app.ui,
+                        index as f32 / (WARMUP_FRAMES + MEASURED_FRAMES - 1) as f32,
+                    );
+                }
                 Scenario::Fling => {
                     app.events.push(Event::PointerMoved((600.0, 400.0)));
                     app.events.push(Event::Scrolled((0.0, -180.0)));
@@ -419,6 +426,9 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
             let sample = index - WARMUP_FRAMES;
             frames += usize::from(outcome.presented);
             build[sample] = outcome.build_ns;
+            build_passes[sample] = outcome.build_passes;
+            prepare[sample] = outcome.prepare_ns;
+            finish[sample] = outcome.finish_ns;
             frame[sample] = end - start;
             present_wall[sample] = wall_start.elapsed().as_nanos() as u64;
             wall[sample] = present_wall[sample].saturating_sub(outcome.acquire_ns);
@@ -469,6 +479,16 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::Goal => ("goal", MEASURED_FRAMES),
         Scenario::Review => ("review", MEASURED_FRAMES),
     };
+    if scenario == Scenario::LongChat
+        && !app
+            .app
+            .shell()
+            .chat
+            .as_ref()
+            .is_some_and(|chat| chat.reaches_last_row())
+    {
+        return Err("The long-chat workload did not reach row 10,000".into());
+    }
     if scenario == Scenario::Review {
         let list = app
             .app
@@ -498,6 +518,17 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         wall[98] as f64 / 1_000_000.0,
         present_wall[98] as f64 / 1_000_000.0,
     );
+    if matches!(scenario, Scenario::LongChat | Scenario::FixtureChatStream) {
+        build_passes.sort_unstable();
+        prepare.sort_unstable();
+        finish.sort_unstable();
+        println!(
+            "PERF {name} build_passes_p99={} prepare_p99_ms={:.3} finish_p99_ms={:.3}",
+            build_passes[98],
+            prepare[98] as f64 / 1e6,
+            finish[98] as f64 / 1e6
+        );
+    }
     if scenario == Scenario::TextTyping {
         if typing_start != 10
             || typed != 500
@@ -585,7 +616,13 @@ impl Scenario {
         }
         if matches!(
             self,
-            Self::Terminal | Self::ChatGit | Self::ChatGitConflict | Self::CrewDispatch | Self::Palette | Self::SessionMenu | Self::SessionMove
+            Self::Terminal
+                | Self::ChatGit
+                | Self::ChatGitConflict
+                | Self::CrewDispatch
+                | Self::Palette
+                | Self::SessionMenu
+                | Self::SessionMove
         ) {
             return app_core::fixtures::store();
         }

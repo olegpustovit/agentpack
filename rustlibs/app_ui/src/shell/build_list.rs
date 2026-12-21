@@ -1,5 +1,5 @@
 use app_core::store::{SessionRow, Store};
-use pxui::ui::{Node, SectionList, SectionPart, int_key};
+use pxui::ui::{int_key, Node, SectionList, SectionPart};
 use pxui::{SearchField, Ui};
 
 use super::{history::Paging, visibility::Change};
@@ -21,6 +21,7 @@ pub struct BuildList {
     visible_len: usize,
     visible_idx: [usize; MAX_VISIBLE],
     dirty: bool,
+    rows_revision: u64,
     history: Paging,
     history_changed: bool,
     pub(super) pending_visibility: Option<Change>,
@@ -39,6 +40,7 @@ impl BuildList {
             visible_len: 0,
             visible_idx: [0; MAX_VISIBLE],
             dirty: true,
+            rows_revision: 0,
             history: Paging::default(),
             history_changed: false,
             pending_visibility: None,
@@ -153,6 +155,7 @@ impl BuildList {
             }
         }
         self.dirty = false;
+        self.rows_revision = self.rows_revision.wrapping_add(1);
     }
 
     pub fn draw(&mut self, ui: &mut Ui, store: &Store) -> bool {
@@ -195,25 +198,38 @@ impl BuildList {
         let mut visibility = None;
         let mut click_open = None;
         let mut context = None;
-        ui.section_list(
-            "build-sessions",
-            &list,
-            &|i| i as i64,
-            &mut |ui, part, _| {
-                if let SectionPart::Row(i) = part {
-                    let index = self.visible_idx[i];
-                    let Some(row) = store.session_at(index) else {
-                        return;
-                    };
-                    match draw_row(ui, row, i as i64, self.changing_visibility) {
-                        Some(RowAction::Open) => click_open = Some(index),
-                        Some(RowAction::Visibility(closed)) => visibility = Some((index, closed)),
-                        Some(RowAction::Context(at)) => context = Some((index, at)),
-                        None => {}
+        let mut draw_rows = |ui: &mut Ui| {
+            ui.section_list(
+                "build-sessions",
+                &list,
+                &|i| i as i64,
+                &mut |ui, part, _| {
+                    if let SectionPart::Row(i) = part {
+                        let index = self.visible_idx[i];
+                        let Some(row) = store.session_at(index) else {
+                            return;
+                        };
+                        match draw_row(ui, row, i as i64, self.changing_visibility) {
+                            Some(RowAction::Open) => click_open = Some(index),
+                            Some(RowAction::Visibility(closed)) => {
+                                visibility = Some((index, closed))
+                            }
+                            Some(RowAction::Context(at)) => context = Some((index, at)),
+                            None => {}
+                        }
                     }
-                }
-            },
-        );
+                },
+            );
+        };
+        if visible_len > 0 {
+            ui.view_of(
+                "build-rows",
+                &(self.rows_revision, self.changing_visibility),
+                &mut draw_rows,
+            );
+        } else {
+            draw_rows(ui);
+        }
         if let Some((index, closed)) = visibility {
             self.pending_visibility = store
                 .session_at(index)
@@ -291,8 +307,12 @@ enum RowAction {
 
 fn draw_row(ui: &mut Ui, row: &SessionRow, row_key: i64, changing: bool) -> Option<RowAction> {
     let mut action = None;
+    let archived = row.archived_at.is_some();
+    let closed = row.closed_at.is_some();
+    let needs_you = row.conversation_state.as_ref() == "needs_you";
+    let disabled = changing || !row.reachable;
     ui.row(Node::row().gap(6.0), |ui| {
-        if row.conversation_state.as_ref() == "needs_you" {
+        if needs_you {
             ui.label("Needs you", pxui::Label::CAPTION);
         }
         let button = ui.button(
@@ -307,13 +327,12 @@ fn draw_row(ui: &mut Ui, row: &SessionRow, row_key: i64, changing: bool) -> Opti
             action = Some(RowAction::Open);
         }
         ui.label(row.harness.as_ref(), pxui::Label::CAPTION);
-        if row.archived_at.is_none() {
-            let closed = row.closed_at.is_some();
+        if !archived {
             if ui
                 .button(
                     int_key(row_key, 4),
                     if closed { "Reopen" } else { "Close" },
-                    &pxui::Button::DEFAULT.disabled(changing || !row.reachable),
+                    &pxui::Button::DEFAULT.disabled(disabled),
                 )
                 .clicked
             {
@@ -358,7 +377,7 @@ fn build_history_renders_archived_matches_and_find_older() {
 #[cfg(test)]
 #[test]
 fn session_reopen_frame_emits_the_owning_node_and_saved_id() {
-    use pxui::{FrameIn, testing, ui::Role};
+    use pxui::{testing, ui::Role, FrameIn};
     let mut store = Store::default();
     store.history.push(SessionRow {
         id: "earlier".into(),

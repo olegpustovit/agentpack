@@ -44,6 +44,12 @@ pub(super) struct Frame {
     pub(super) acquire_ns: u64,
     #[cfg(feature = "counting")]
     pub(super) build_ns: u64,
+    #[cfg(feature = "counting")]
+    pub(super) build_passes: usize,
+    #[cfg(feature = "counting")]
+    pub(super) prepare_ns: u64,
+    #[cfg(feature = "counting")]
+    pub(super) finish_ns: u64,
 }
 
 impl App {
@@ -378,6 +384,9 @@ impl App {
             acquire_ns: self.graphics.acquire_wall().as_nanos() as u64,
             #[cfg(feature = "counting")]
             build_ns,
+            build_passes: 0,
+            prepare_ns: 0,
+            finish_ns: 0,
         }))
     }
 
@@ -630,6 +639,8 @@ impl App {
         now: f64,
         force: bool,
     ) -> Result<Option<Frame>, String> {
+        #[cfg(feature = "counting")]
+        let prepare_started = thread_cpu_time_ns()?;
         if let Some(runtime) = &mut self.runtime {
             runtime.sync_terminal(&self.store, self.app.shell_mut());
             let was_signed_in = self.store.auth == Auth::SignedIn;
@@ -687,6 +698,8 @@ impl App {
         let build_started = thread_cpu_time_ns()?;
         let mut redraw = false;
         let mut action = None;
+        #[cfg(feature = "counting")]
+        let mut build_passes = 0;
         if let Some(chat) = &mut self.app.shell_mut().chat {
             chat.set_time(now);
         }
@@ -728,6 +741,10 @@ impl App {
                 .map(|send| send.key.session.as_ref());
         self.ui
             .frame(&input, &mut |ui| {
+                #[cfg(feature = "counting")]
+                {
+                    build_passes += 1;
+                }
                 #[cfg(feature = "counting")]
                 if self.loading_fixture {
                     redraw = self.app.frame_with_session(ui, &self.store, &mut |ui, _| {
@@ -810,7 +827,11 @@ impl App {
                 };
             }
         }
+        #[cfg(feature = "counting")]
+        let finish_started = thread_cpu_time_ns()?;
         self.redraw = redraw | self.app.finish_frame(&mut self.ui, &self.store);
+        #[cfg(feature = "counting")]
+        let finish_ns = thread_cpu_time_ns()? - finish_started;
         if let Some(runtime) = &mut self.runtime {
             self.redraw |= self.live_view.rows.finish(&self.ui);
             if let Some(width) = self.live_view.rows.text_width(&self.ui) {
@@ -868,6 +889,12 @@ impl App {
             acquire_ns: self.graphics.acquire_wall().as_nanos() as u64,
             #[cfg(feature = "counting")]
             build_ns,
+            #[cfg(feature = "counting")]
+            build_passes,
+            #[cfg(feature = "counting")]
+            prepare_ns: build_started - prepare_started,
+            #[cfg(feature = "counting")]
+            finish_ns,
         }))
     }
 

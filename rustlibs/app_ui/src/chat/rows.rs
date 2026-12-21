@@ -30,7 +30,7 @@ pub(super) fn visible(kind: &str) -> bool {
 
 pub(super) fn draw(ui: &mut Ui, item: &ChatItem, expanded: bool) -> Option<Action> {
     let mut action = None;
-    ui.column(Node::column().pad_x(16.0).pad_y(5.0).gap(3.0), |ui| {
+    ui.column(Node::column().pad_x(16.0).pad_y(super::ROW_PADDING_Y).gap(3.0), |ui| {
         let text = item.text.as_deref().unwrap_or_default();
         match item.kind.as_ref() {
             "prompt" | "user_message_chunk" => user(ui, text),
@@ -56,7 +56,7 @@ pub(super) fn user(ui: &mut Ui, text: &str) {
 }
 
 pub(super) fn sent(ui: &mut Ui, text: &str, files: &[String]) {
-    ui.column(Node::column().pad_x(16.0).pad_y(5.0).gap(3.0), |ui| {
+    ui.column(Node::column().pad_x(16.0).pad_y(super::ROW_PADDING_Y).gap(3.0), |ui| {
         user(ui, text);
         for file in files {
             ui.label(super::composer::file_name(file), Label::CAPTION);

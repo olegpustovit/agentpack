@@ -27,9 +27,15 @@ use review::Review;
 pub use review::ReviewAction;
 use state::State;
 
-pub const REPLY_TEXT: Label = Label::BODY.wrap().grow().pad(0.0).line_height(16.8);
+const REPLY_LINE_HEIGHT: f32 = 16.8;
+const ROW_PADDING_Y: f32 = 5.0;
+pub const REPLY_TEXT: Label = Label::BODY
+    .wrap()
+    .grow()
+    .pad(0.0)
+    .line_height(REPLY_LINE_HEIGHT);
 
-const ROW_ESTIMATE: f32 = 44.0;
+const ROW_ESTIMATE: f32 = REPLY_LINE_HEIGHT + 2.0 * ROW_PADDING_Y;
 const END_LINE: f32 = 1.0;
 const WORKING_LINE: f32 = 28.0;
 const END_TOLERANCE: f32 = 8.0;
@@ -317,10 +323,13 @@ impl ChatView {
             let ahead = (last - first + 1) * 2;
             let chat = &store.chats[self.chat];
             let end = (last + ahead + 1).min(self.rows.len());
+            let width = (rect.w - 32.0).max(0.0);
+            let mut last_text = None;
             for i in (first.saturating_sub(ahead).min(end)..first.min(end)).chain(last + 1..end) {
                 let item = &chat.items[self.rows[i]];
-                if let Some(text) = &item.text {
-                    let _ = ui.prewarm_text(text, &REPLY_TEXT, (rect.w - 32.0).max(0.0));
+                if let Some(text) = item.text.as_deref().filter(|text| Some(*text) != last_text) {
+                    let _ = ui.prewarm_text(text, &REPLY_TEXT, width);
+                    last_text = Some(text);
                 }
             }
         }
@@ -419,6 +428,22 @@ impl ChatView {
         self.working_since = None;
         self.panel = None;
         self.review = Review::default();
+    }
+
+    #[cfg(feature = "fixtures")]
+    pub fn scroll_fraction(&self, ui: &mut Ui, fraction: f32) {
+        if let (Some(list), Some(tail)) = (self.list, self.tail) {
+            let viewport = ui.rect(&list);
+            let end = ui.rect(&tail);
+            let extent = ui.scroll(&list).settled + end.y + end.h - viewport.y - viewport.h;
+            ui.set_scroll_offset(&list, extent.max(0.0) * fraction);
+        }
+    }
+
+    #[cfg(feature = "fixtures")]
+    pub fn reaches_last_row(&self) -> bool {
+        self.visible
+            .is_some_and(|(_, last)| last + 1 == self.rows.len())
     }
 
     pub fn scroll_handle(&self) -> Option<Handle> {
