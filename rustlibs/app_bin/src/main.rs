@@ -43,6 +43,7 @@ fn run() -> Result<(), String> {
                         "--performance-session-list" => perf::Scenario::SessionList,
                         "--performance-build-history" => perf::Scenario::History,
                         "--performance-new-session" => perf::Scenario::NewSession,
+                        "--performance-browse-folders" => perf::Scenario::BrowseFolders,
                         "--performance-github-session" => perf::Scenario::GithubSession,
                         "--performance-start-packages" => perf::Scenario::StartPackages,
                         "--performance-chat-git" => perf::Scenario::ChatGit,

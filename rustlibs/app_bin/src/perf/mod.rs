@@ -24,6 +24,7 @@ pub(super) enum Scenario {
     SessionList,
     History,
     NewSession,
+    BrowseFolders,
     GithubSession,
     StartPackages,
     ChatGit,
@@ -76,6 +77,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
 
     let session_sheet: Option<fn() -> app_ui::shell::new_session::NewSheet> = match scenario {
         Scenario::NewSession => Some(app_ui::shell::new_session::fixture),
+        Scenario::BrowseFolders => Some(app_ui::shell::new_session::browse_fixture),
         Scenario::GithubSession => Some(app_ui::shell::new_session::github_fixture),
         Scenario::StartPackages => Some(app_ui::shell::new_session::packages_fixture),
         _ => None,
@@ -231,6 +233,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::SessionList => ("session-list", MEASURED_FRAMES),
         Scenario::History => ("build-history", MEASURED_FRAMES),
         Scenario::NewSession => ("new-session", MEASURED_FRAMES),
+        Scenario::BrowseFolders => ("browse-folders", MEASURED_FRAMES),
         Scenario::GithubSession => ("github-session", MEASURED_FRAMES),
         Scenario::StartPackages => ("start-packages", MEASURED_FRAMES),
         Scenario::ChatGit => ("chat-git", MEASURED_FRAMES),

@@ -90,6 +90,30 @@ impl Client {
         decode(self.read(&path, Some(node), Timeout::Minute)?)
     }
 
+    pub fn create_start_folder(
+        &mut self,
+        node: &str,
+        parent: &str,
+        name: &str,
+    ) -> Result<FolderPage, Error> {
+        #[derive(Deserialize)]
+        struct Created {
+            path: Box<str>,
+        }
+        let input = serde_json::json!({"parent": parent, "name": name}).to_string();
+        let created: Created = decode(self.request(
+            Method::POST,
+            "/api/folders",
+            Some(input.as_bytes()),
+            Options {
+                node: Some(node),
+                timeout: Some(Timeout::Default.duration()),
+                ..Options::default()
+            },
+        )?)?;
+        self.browse_folders(node, &created.path)
+    }
+
     pub fn found_folders(&mut self, node: &str) -> Result<Vec<Project>, Error> {
         Ok(decode::<Option<Vec<Project>>>(self.read(
             "/api/folders/found",

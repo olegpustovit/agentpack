@@ -110,6 +110,7 @@ app-perf: app-build
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-session-list || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-build-history || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-new-session || result=1; \
+	    "$(APP_PRODUCTS)/agentpack-app" --performance-browse-folders || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-github-session || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-start-packages || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-chat-git || result=1; \

@@ -363,8 +363,7 @@ fn native_launch_contract_browses_and_replays_the_same_chat_claim() {
     client.sign_in(EMAIL, PASSWORD).unwrap();
     let directory = std::env::var("HOME").unwrap();
     let child = std::path::Path::new(&directory).join("fixture & subfolder");
-    std::fs::create_dir_all(&child).unwrap();
-    let folder = client.browse_folders("local", child.to_str().unwrap()).unwrap();
+    let folder = client.create_start_folder("local", &directory, "fixture & subfolder").unwrap();
     assert_eq!(folder.path.as_ref(), child.to_str().unwrap());
     let mut request = Start {
         directory: folder.path,

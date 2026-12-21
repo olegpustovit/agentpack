@@ -21,6 +21,7 @@ use crate::route::Route;
 pub enum Read {
     Recent,
     Browse(Box<str>),
+    CreateFolder { parent: Box<str>, name: Box<str> },
     Found,
     Github(github::Request),
     Packages(packages::Read),
@@ -29,6 +30,7 @@ pub enum Read {
 pub enum Data {
     Recent(Vec<Project>, Vec<AgentAccount>, Vec<GitIdentity>),
     Browse(FolderPage),
+    CreatedFolder(FolderPage),
     Found(Vec<Project>),
     Github(github::Data),
     Packages(packages::Data),
@@ -61,6 +63,7 @@ pub struct NewSheet {
     source: Source,
     terminal: bool,
     path: String,
+    new_folder: Option<String>,
     prompt: String,
     directory: Box<str>,
     harness: Box<str>,
@@ -183,6 +186,12 @@ impl NewSheet {
             .map(|read| (self.generation, self.node.clone(), read))
     }
 
+    fn browsed(&mut self, page: FolderPage) {
+        self.path.clear();
+        self.path.push_str(&page.path);
+        self.folder = Some(page);
+    }
+
     pub fn finish_read(&mut self, generation: u64, read: Read, result: Result<Data, Error>) {
         if generation != self.generation {
             return;
@@ -204,10 +213,12 @@ impl NewSheet {
                     self.mode = "default".into();
                 }
             }
-            Ok(Data::Browse(page)) => {
-                self.path.clear();
-                self.path.push_str(&page.path);
-                self.folder = Some(page);
+            Ok(Data::Browse(page)) => self.browsed(page),
+            Ok(Data::CreatedFolder(page)) => {
+                let directory = page.path.clone();
+                self.browsed(page);
+                self.new_folder = None;
+                self.pick_project(directory);
             }
             Ok(Data::Found(rows)) => {
                 self.found = rows;
@@ -239,6 +250,7 @@ impl NewSheet {
         self.agents.clear();
         self.identities.clear();
         self.folder = None;
+        self.new_folder = None;
         self.directory = "".into();
         self.harness = "".into();
         self.identity = None;
@@ -498,6 +510,7 @@ impl NewSheet {
                     } else {
                         let message = match retry {
                             Read::Github(_) => "Couldn't load GitHub",
+                            Read::CreateFolder { .. } => "Couldn't create folder",
                             Read::Packages(packages::Read::Catalog(_)) => {
                                 "Couldn't reach the catalog"
                             }
@@ -709,6 +722,52 @@ impl NewSheet {
         {
             self.pick_project(page.path.clone());
             return true;
+        }
+        if let Some(name) = &mut self.new_folder {
+            if let Some(value) = ui
+                .text_field(
+                    "new-folder-name",
+                    name,
+                    &TextField::DEFAULT.name("Folder name"),
+                )
+                .changed
+            {
+                name.clear();
+                name.push_str(value);
+                dirty = true;
+            }
+            let name = name.trim();
+            let valid = !name.is_empty()
+                && !matches!(name, "." | "..")
+                && !name.contains(['/', '\\', '\0']);
+            if ui
+                .button(
+                    "create-folder",
+                    "Create folder",
+                    &Button::DEFAULT.disabled(!valid || self.reading),
+                )
+                .clicked
+            {
+                let request = Read::CreateFolder {
+                    parent: page.path.clone(),
+                    name: name.into(),
+                };
+                self.queue(request);
+                return true;
+            }
+            if ui
+                .button("cancel-folder", "Cancel folder", &Button::DEFAULT)
+                .clicked
+            {
+                self.new_folder = None;
+                dirty = true;
+            }
+        } else if ui
+            .button("new-folder", "New folder", &Button::DEFAULT)
+            .clicked
+        {
+            self.new_folder = Some(String::new());
+            dirty = true;
         }
         if page.truncated {
             ui.label("More folders are available by path", Label::CAPTION);
@@ -1085,4 +1144,41 @@ fn new_session_packages_separate_pins_and_servers_and_offer_sign_in() {
     assert_eq!(start.mcp_servers[0].name.as_ref(), "fixture");
     sheet.terminal = true;
     assert!(!sheet.show_packages(&store));
+}
+
+#[cfg(any(test, feature = "fixtures"))]
+pub fn browse_fixture() -> NewSheet {
+    let mut sheet = fixture();
+    sheet.source = Source::Browse;
+    sheet.new_folder = Some("new-fixture".into());
+    sheet.browsed(FolderPage {
+        path: "/work/agentpack".into(),
+        parent: "/work".into(),
+        ..FolderPage::default()
+    });
+    sheet
+}
+
+#[cfg(test)]
+#[test]
+fn new_session_folder_creation_picks_the_created_path() {
+    use pxui::{doc, testing, ui::Role};
+    let mut sheet = browse_fixture();
+    let frame = doc::frames(3, &mut |ui| {
+        sheet.draw(ui, &Store::default());
+    });
+    assert!(testing::find(&frame, Role::Button, "Create folder").is_some());
+    sheet.finish_read(
+        sheet.generation,
+        Read::CreateFolder {
+            parent: "/work/agentpack".into(),
+            name: "new-fixture".into(),
+        },
+        Ok(Data::CreatedFolder(FolderPage {
+            path: "/work/agentpack/new-fixture".into(),
+            ..Default::default()
+        })),
+    );
+    assert_eq!(sheet.directory.as_ref(), "/work/agentpack/new-fixture");
+    assert!(sheet.new_folder.is_none());
 }
