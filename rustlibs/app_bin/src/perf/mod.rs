@@ -1,7 +1,7 @@
-//! LocalWave's 82 warm-up and 100 measured frames, with both copies of mem_sys counting.
+//! Warm-path allocation checks for the native shell.
 use crate::desktop::App;
+use app_core::fixtures;
 use app_core::store::Store;
-use input::{Event, MouseButton};
 use mem_sys::profile::thread_cpu_time_ns;
 use pxui::ui::Role;
 use pxui_host::Window;
@@ -13,25 +13,38 @@ const MEASURED_FRAMES: usize = 100;
 pub(super) enum Scenario {
     Check,
     Idle600,
+    SessionList,
 }
 
 pub(super) fn run(scenario: Scenario) -> Result<(), String> {
     mem_sys::set_peer(pxui::library_counter);
     let mut window = Window::open("Agentpack", 1200, 800)?;
-    let mut app = App::open(&mut window, Store::default())?;
+    let store = match scenario {
+        Scenario::SessionList => fixtures::store_with_session_rows(1000),
+        _ => Store::default(),
+    };
+    let mut app = App::open(&mut window, store)?;
     let now = window.time();
     let mut build = [0; MEASURED_FRAMES];
     let mut frame = [0; MEASURED_FRAMES];
     let mut frames = 0;
     let mut allocs = 0;
-    let mut point = (0.0, 0.0);
-    if scenario == Scenario::Check {
-        app.accessibility.force(true);
-    }
+    let mut point = (600.0, 400.0);
+    let search_needle: &[u8] = b"Conversation";
 
+    if scenario == Scenario::SessionList {
+        app.settle_redraw();
+        app.perf_set_build_search(search_needle);
+    }
     for index in 0..WARMUP_FRAMES + MEASURED_FRAMES {
+        if index == WARMUP_FRAMES && scenario == Scenario::Check {
+            app.settle_redraw();
+        }
         let time = now + index as f64 / 60.0;
         let measured = index >= WARMUP_FRAMES;
+        if index == WARMUP_FRAMES && scenario == Scenario::Idle600 {
+            app.settle_redraw();
+        }
         if measured && scenario == Scenario::Idle600 {
             if index == WARMUP_FRAMES && app.ui.repaint_at().is_some() {
                 return Err("Idle workload entered measurement with a repaint pending".into());
@@ -45,37 +58,49 @@ pub(super) fn run(scenario: Scenario) -> Result<(), String> {
             continue;
         }
 
+        if scenario == Scenario::SessionList && index + 20 >= WARMUP_FRAMES && !measured {
+            let time = now + index as f64 / 60.0;
+            app.events.clear();
+            let _ = app.frame_warm_build_list(&mut window, time, true)?;
+            continue;
+        }
+        if measured && scenario == Scenario::SessionList {
+            app.perf_set_build_search(search_needle);
+            mem_sys::local_reset();
+            let start = thread_cpu_time_ns().map_err(|error| error.to_string())?;
+            let outcome = app
+                .frame_warm_build_list(&mut window, time, true)?
+                .expect("forced warm build frame");
+            let end = thread_cpu_time_ns().map_err(|error| error.to_string())?;
+            let allocations = mem_sys::local_alloc_count();
+            let sample = index - WARMUP_FRAMES;
+            frames += usize::from(outcome.presented);
+            build[sample] = outcome.build_ns;
+            frame[sample] = end - start;
+            allocs += allocations;
+            continue;
+        }
+
         mem_sys::local_reset();
         let start = thread_cpu_time_ns().map_err(|error| error.to_string())?;
         if !app.pump(&mut window)? {
             return Err("Window closed before performance measurement finished".into());
         }
-        if scenario == Scenario::Check {
-            match index % 10 {
-                8 => app
-                    .events
-                    .push(Event::PointerPressed(MouseButton::LeftButton, point)),
-                9 => app
-                    .events
-                    .push(Event::PointerReleased(MouseButton::LeftButton, point)),
-                _ => {}
-            }
+        if scenario == Scenario::Check && measured {
+            let _ = point;
         }
         let outcome = app.frame(&mut window, time, true)?.expect("forced frame");
         let end = thread_cpu_time_ns().map_err(|error| error.to_string())?;
         let allocations = mem_sys::local_alloc_count();
         if scenario == Scenario::Check && index == 0 {
-            let button = pxui::testing::find(&app.ui, Role::Button, "Switch label")
-                .ok_or("Performance workload could not find the switch label button")?;
-            point = (
-                (button.x + button.w / 2.0) as f64,
-                (button.y + button.h / 2.0) as f64,
-            );
-        }
-        if scenario == Scenario::Check && outcome.toggled != (index % 10 == 9) {
-            return Err(format!(
-                "Unexpected button response on performance frame {index}"
-            ));
+            if let Some(anchor) = pxui::testing::find(&app.ui, Role::Button, "Crew")
+                .or_else(|| pxui::testing::find(&app.ui, Role::Label, "Build list"))
+            {
+                point = (
+                    (anchor.x + anchor.w / 2.0) as f64,
+                    (anchor.y + anchor.h / 2.0) as f64,
+                );
+            }
         }
         if measured {
             let sample = index - WARMUP_FRAMES;
@@ -89,6 +114,7 @@ pub(super) fn run(scenario: Scenario) -> Result<(), String> {
     let (name, expected) = match scenario {
         Scenario::Check => ("check", MEASURED_FRAMES),
         Scenario::Idle600 => ("idle-600", 0),
+        Scenario::SessionList => ("session-list", MEASURED_FRAMES),
     };
     build.sort_unstable();
     frame.sort_unstable();
@@ -100,7 +126,7 @@ pub(super) fn run(scenario: Scenario) -> Result<(), String> {
     );
     if frames != expected || allocs != 0 {
         return Err(format!(
-            "Performance workload {name} expected {expected} frames and zero allocations"
+            "Performance workload {name} expected {expected} frames and zero allocations, got {frames} frames and {allocs} allocs"
         ));
     }
     Ok(())

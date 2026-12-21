@@ -18,6 +18,7 @@ fn run() -> Result<(), String> {
                 return perf::run(match flag {
                     "--performance-check" => perf::Scenario::Check,
                     "--performance-idle-600" => perf::Scenario::Idle600,
+                    "--performance-session-list" => perf::Scenario::SessionList,
                     _ => return Err(format!("Unknown performance option: {flag}")),
                 });
                 #[cfg(not(feature = "counting"))]

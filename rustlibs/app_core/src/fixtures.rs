@@ -101,6 +101,52 @@ pub fn store() -> Store {
     }
 }
 
+pub fn push_started_session(store: &mut crate::store::Store, directory: &str) {
+    use crate::store::SessionRow;
+    let node = store
+        .gateways
+        .first()
+        .map(|gateway| gateway.id.clone())
+        .unwrap_or_else(|| "fixture-desk".into());
+    let index = store.sessions.len();
+    store.sessions.push(SessionRow {
+        id: format!("session-started-{index}").into_boxed_str(),
+        node_id: node,
+        name: "Started chat".into(),
+        directory: directory.into(),
+        project_key: "agentpack".into(),
+        harness: "claude".into(),
+        mode: "default".into(),
+        transport: "acp".into(),
+        conversation_state: "idle".into(),
+        running: true,
+        reachable: true,
+    });
+}
+
+pub fn store_with_session_rows(target: usize) -> crate::store::Store {
+    let mut store = store();
+    let template = store.sessions.clone();
+    while store.sessions.len() < target {
+        let index = store.sessions.len();
+        let seed = &template[index % template.len()];
+        store.sessions.push(SessionRow {
+            id: format!("session-bulk-{index:04}").into_boxed_str(),
+            name: seed.name.clone(),
+            node_id: seed.node_id.clone(),
+            directory: seed.directory.clone(),
+            project_key: seed.project_key.clone(),
+            harness: seed.harness.clone(),
+            mode: seed.mode.clone(),
+            transport: seed.transport.clone(),
+            conversation_state: seed.conversation_state.clone(),
+            running: seed.running,
+            reachable: seed.reachable,
+        });
+    }
+    store
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -138,5 +184,13 @@ mod tests {
                 session.conversation_state.as_ref() == "needs_you"
             );
         }
+    }
+
+    #[test]
+    fn started_session_row_appears() {
+        let mut store = super::store();
+        let before = store.sessions.len();
+        super::push_started_session(&mut store, "/tmp/agentpack-contract");
+        assert_eq!(store.sessions.len(), before + 1);
     }
 }

@@ -26,6 +26,7 @@ impl Store {
     }
 }
 
+#[derive(Clone)]
 pub struct Gateway {
     pub id: Box<str>,
     pub name: Box<str>,
@@ -33,6 +34,7 @@ pub struct Gateway {
     pub main: bool,
 }
 
+#[derive(Clone)]
 pub struct SessionRow {
     pub id: Box<str>,
     pub node_id: Box<str>,
