@@ -10,20 +10,22 @@ use app_core::terminal::{GridSize, TermDamage, Terminal};
 use app_ui::terminal::PanelIntent;
 use app_ui::{AppUi, Route, Theme};
 use pxui::{FrameIn, Ui};
-use pxui_host::{Accessibility, Events, Graphics, Platform, Window};
+use pxui_host::{Accessibility, Events, Graphics, MetalWarmup, Platform, Window};
 
 pub(super) struct App {
     graphics: Graphics,
     pub(super) ui: Ui,
     pub(super) accessibility: Accessibility,
     platform: Platform,
-    menu: MenuBar,
+    menu: Option<MenuBar>,
     pub(super) events: Vec<input::Event>,
     wire: Events,
     store: Store,
     app: AppUi,
     _theme: Theme,
     runtime: Option<Runtime>,
+    startup_focus: bool,
+    startup_visible: bool,
     live_view: LiveView,
     crew_view: LiveView,
     #[cfg(feature = "counting")]
@@ -48,10 +50,6 @@ impl App {
         theme.apply(&mut ui).map_err(|e| e)?;
         let graphics = Graphics::open(window, &mut ui).map_err(|error| error.to_string())?;
         let accessibility = Accessibility::open(window).map_err(|error| error.to_string())?;
-        let mut platform = Platform::default();
-        let sparkle_available = sparkle::start();
-        let mut menu = MenuBar::new(sparkle_available, service::status());
-        menu.sync(&mut platform)?;
         let app = AppUi::new(Route::Sessions {
             filters: Default::default(),
         });
@@ -59,14 +57,16 @@ impl App {
             graphics,
             ui,
             accessibility,
-            platform,
-            menu,
+            platform: Platform::default(),
+            menu: None,
             events: Vec::with_capacity(input::EVENT_RESERVE),
             wire: Events::default(),
             store,
             app,
             _theme: theme,
             runtime: None,
+            startup_focus: false,
+            startup_visible: true,
             live_view: LiveView::default(),
             crew_view: LiveView::default(),
             #[cfg(feature = "counting")]
@@ -333,7 +333,12 @@ impl App {
                         }
                     }
                 }
-                input::Event::FocusGained => refresh_service = true,
+                input::Event::FocusGained => {
+                    self.startup_focus = true;
+                    refresh_service = true;
+                }
+                input::Event::FocusLost => self.startup_focus = false,
+                input::Event::VisibilityChanged(visible) => self.startup_visible = *visible,
                 input::Event::OpenUrl(url) => {
                     open_route = deep_link(url).or(open_route);
                 }
@@ -348,7 +353,9 @@ impl App {
             refresh_service = false;
         }
         if refresh_service {
-            self.menu.set_service_status(service::status());
+            if let Some(menu) = &mut self.menu {
+                menu.set_service_status(service::status());
+            }
         }
         let show = open_route.is_some();
         if (refresh_service || matches!(&open_route, Some(Route::System { anchor: Some(anchor), .. }) if anchor.as_ref() == "vault"))
@@ -376,11 +383,16 @@ impl App {
         if show {
             window.show()?;
         }
-        self.menu.sync(&mut self.platform)?;
+        if let Some(menu) = &mut self.menu {
+            menu.sync(&mut self.platform)?;
+        }
         Ok(true)
     }
 
     fn run_menu_action(&mut self, action: MenuAction) {
+        let Some(menu) = &mut self.menu else {
+            return;
+        };
         match action {
             MenuAction::About => service::show_about_panel(),
             MenuAction::Updates => {
@@ -393,29 +405,29 @@ impl App {
                 if let Some(runtime) = &mut self.runtime {
                     runtime.reconnect();
                 }
-                self.menu.set_service_status(service::status());
+                menu.set_service_status(service::status());
             }
             MenuAction::StartGateway => {
-                self.menu.set_busy(true);
+                menu.set_busy(true);
                 match service::register() {
-                    Ok(status) => self.menu.set_service_status(status),
+                    Ok(status) => menu.set_service_status(status),
                     Err(error) => {
                         eprintln!("Agentpack: gateway service register failed: {error}");
-                        self.menu.set_service_status(service::status());
+                        menu.set_service_status(service::status());
                     }
                 }
-                self.menu.set_busy(false);
+                menu.set_busy(false);
             }
             MenuAction::RemoveService => {
-                self.menu.set_busy(true);
+                menu.set_busy(true);
                 match service::unregister() {
-                    Ok(status) => self.menu.set_service_status(status),
+                    Ok(status) => menu.set_service_status(status),
                     Err(error) => {
                         eprintln!("Agentpack: gateway service unregister failed: {error}");
-                        self.menu.set_service_status(service::status());
+                        menu.set_service_status(service::status());
                     }
                 }
-                self.menu.set_busy(false);
+                menu.set_busy(false);
             }
             MenuAction::OpenLoginItems => service::open_login_items(),
         }
@@ -489,6 +501,7 @@ impl App {
         if !(force
             || self.redraw
             || self.ui.wants_frame(events, now)
+            || self.graphics.surface_changed(window)
             || self.graphics.needs_present())
         {
             return Ok(None);
@@ -632,6 +645,49 @@ impl App {
             acquire_ns: self.graphics.acquire_wall().as_nanos(),
         }))
     }
+
+    pub(super) fn wait_for_work(&self, window: &mut Window, deadline: Option<f64>) {
+        if self.redraw || self.graphics.surface_changed(window) {
+            return;
+        }
+        let repaint = self.ui.repaint_at();
+        let wake = match (repaint, deadline) {
+            (Some(repaint), Some(deadline)) => Some(repaint.min(deadline)),
+            _ => repaint.or(deadline),
+        };
+        window.wait(wake);
+    }
+
+    fn finish_startup(
+        &mut self,
+        window: &Window,
+        setup: Option<crate::startup::Setup>,
+    ) -> Result<(), String> {
+        if let Some(setup) = setup {
+            let mut runtime = Runtime::start(
+                window,
+                setup.gateway,
+                crate::apple::keychain::STORAGE,
+                setup.data,
+            )
+            .map_err(|error| error.to_string())?;
+            let focus = if self.startup_focus {
+                input::Event::FocusGained
+            } else {
+                input::Event::FocusLost
+            };
+            self.redraw |= runtime.events(
+                &[focus, input::Event::VisibilityChanged(self.startup_visible)],
+                &self.platform,
+            );
+            self.runtime = Some(runtime);
+            self.sync_session();
+        }
+        let mut menu = MenuBar::new(sparkle::start(), service::status());
+        menu.sync(&mut self.platform)?;
+        self.menu = Some(menu);
+        Ok(())
+    }
 }
 
 fn deep_link(url: &str) -> Option<Route> {
@@ -675,32 +731,30 @@ pub(super) fn run(
     setup: Option<crate::startup::Setup>,
     fixtures: bool,
 ) -> Result<(), String> {
+    let warmup = MetalWarmup::start();
     let mut window = Window::open("Agentpack", 1200, 800)?;
     let mut app = App::open(&mut window, store)?;
+    drop(warmup);
     if fixtures {
         app.show_fixture_terminal(false)?;
     }
-    if let Some(setup) = setup {
-        let runtime = Runtime::start(
-            &window,
-            setup.gateway,
-            crate::apple::keychain::STORAGE,
-            setup.data,
-        )
-        .map_err(|error| error.to_string())?;
-        app.runtime = Some(runtime);
-    }
+    let mut setup = setup;
+    // Let an occluded launch start its workers even if it cannot present.
+    let mut startup_deadline = Some(window.time() + 0.25);
     while app.pump(&mut window)? {
         let now = window.time();
         let frame = app.frame(&mut window, now, false)?;
         app.handle_terminal_intent(fixtures)?;
-        if smoke && frame.is_some_and(|frame| frame.presented) {
+        let presented = frame.is_some_and(|frame| frame.presented);
+        if smoke && presented {
             println!("APP_SMOKE_OK");
             return Ok(());
         }
-        if !app.redraw {
-            window.wait(app.ui.repaint_at());
+        if startup_deadline.is_some_and(|deadline| presented || now >= deadline) {
+            startup_deadline = None;
+            app.finish_startup(&window, setup.take())?;
         }
+        app.wait_for_work(&mut window, startup_deadline);
     }
     if smoke {
         return Err("window closed before first presentation".into());
