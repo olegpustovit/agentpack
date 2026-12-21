@@ -1,0 +1,336 @@
+use app_core::readers::project::{
+    Apps,
+    apps::{AppAction, AppReply, Instance, Spec, valid_app_name},
+};
+use pxui::{Button, Dialog, DialogButton, Label, TextField, Ui, ui::Node};
+
+#[derive(Default)]
+pub(super) struct AppPane {
+    intent: Option<Intent>,
+    draft: Option<Draft>,
+    logs: Option<(Box<str>, Vec<Box<str>>, bool)>,
+    error: Option<&'static str>,
+}
+
+#[derive(Default)]
+struct Draft {
+    name: String,
+    run: String,
+    folder: String,
+    path: String,
+    port: String,
+    original: Option<Spec>,
+}
+
+#[derive(Clone, Copy)]
+enum Intent {
+    Run(usize, Option<usize>, bool),
+    Open(usize, Option<usize>),
+    Logs(usize, Option<usize>),
+    Edit(Option<usize>),
+    Save,
+    Cancel,
+}
+
+pub(super) enum AppCommand {
+    Server(AppAction),
+    Open(Box<str>),
+}
+
+impl AppPane {
+    pub fn draw(&mut self, ui: &mut Ui, apps: &Apps, write: bool) -> bool {
+        let write = write && !apps.read_only();
+        ui.label("Apps", Label::TITLE);
+        if apps.read_only() {
+            ui.label("Read-only", Label::CAPTION);
+        }
+        if apps.apps.is_empty() {
+            ui.label("No apps", Label::BODY);
+        }
+        for (i, app) in apps.apps.iter().enumerate() {
+            ui.id(i as u64, |ui| {
+                ui.row(Node::row().gap(8.0), |ui| {
+                    ui.label(&app.name, Label::BODY);
+                    self.instance(ui, i, None, app.instance.as_ref(), write);
+                    if write && ui.button("edit-app", "Edit", &Button::DEFAULT).clicked {
+                        self.intent = Some(Intent::Edit(Some(i)));
+                    }
+                });
+                for (j, copy) in app.instances.iter().enumerate().filter(|(_, row)| !row.own) {
+                    ui.id(j as u64, |ui| {
+                        ui.row(Node::row().gap(8.0), |ui| {
+                            ui.label(
+                                if copy.branch.is_empty() {
+                                    &copy.directory
+                                } else {
+                                    &copy.branch
+                                },
+                                Label::CAPTION,
+                            );
+                            self.instance(ui, i, Some(j), Some(&copy.instance), write);
+                        });
+                    });
+                }
+            });
+        }
+        if let Some(draft) = self.draft.as_mut().filter(|_| write) {
+            if draft.original.is_none() {
+                edit(ui, "app-name", "App name", &mut draft.name);
+            }
+            edit(ui, "app-run", "Run", &mut draft.run);
+            edit(ui, "app-folder", "Folder", &mut draft.folder);
+            edit(ui, "app-path", "Path", &mut draft.path);
+            edit(ui, "app-port", "Port on main", &mut draft.port);
+            if let Some(error) = self.error {
+                ui.label(error, Label::BODY);
+            }
+            if ui.button("save-app", "Save", &Button::DEFAULT).clicked {
+                self.intent = Some(Intent::Save);
+            }
+            if ui.button("cancel-app", "Cancel", &Button::DEFAULT).clicked {
+                self.intent = Some(Intent::Cancel);
+            }
+        } else if write && ui.button("add-app", "Add app", &Button::DEFAULT).clicked {
+            self.intent = Some(Intent::Edit(None));
+        }
+        let mut redraw = false;
+        if let Some((name, lines, truncated)) = &self.logs {
+            let response = ui.dialog(
+                "app-logs",
+                name,
+                &[DialogButton::new("Close").cancel()],
+                &Dialog::DEFAULT,
+                &mut |ui: &mut Ui| {
+                    if *truncated {
+                        ui.label("Showing the end of the log", Label::CAPTION);
+                    }
+                    if lines.is_empty() {
+                        ui.label("No output yet", Label::BODY);
+                    }
+                    ui.list(
+                        "app-log-lines",
+                        lines.len(),
+                        18.0,
+                        &|i| i as i64,
+                        |ui, i| {
+                            ui.label(&lines[i], Label::MONO);
+                        },
+                    );
+                },
+            );
+            if response.chosen.is_some() {
+                self.logs = None;
+                redraw = true;
+            }
+        }
+        redraw || self.intent.is_some()
+    }
+
+    fn instance(
+        &mut self,
+        ui: &mut Ui,
+        i: usize,
+        j: Option<usize>,
+        instance: Option<&Instance>,
+        write: bool,
+    ) {
+        let running = instance.is_some_and(Instance::running);
+        let busy = instance.is_some_and(Instance::busy);
+        ui.label(
+            instance.map_or("Stopped", Instance::state_label),
+            Label::CAPTION,
+        );
+        if let Some(url) = instance.and_then(|instance| instance.url.as_ref()) {
+            ui.label(url, Label::CAPTION);
+            if running && ui.button("open-app", "Open", &Button::DEFAULT).clicked {
+                self.intent = Some(Intent::Open(i, j));
+            }
+        }
+        if write && (j.is_none() || running) {
+            let label = if j.is_some() {
+                "Stop"
+            } else if running {
+                "On"
+            } else {
+                "Off"
+            };
+            if ui
+                .button("run-app", label, &Button::DEFAULT.disabled(busy))
+                .clicked
+            {
+                self.intent = Some(Intent::Run(i, j, !running));
+            }
+        }
+        if !busy
+            && instance
+                .and_then(|instance| instance.run_id.as_ref())
+                .is_some_and(|id| !id.is_empty())
+            && ui.button("read-app-logs", "Logs", &Button::DEFAULT).clicked
+        {
+            self.intent = Some(Intent::Logs(i, j));
+        }
+    }
+
+    pub fn take(&mut self, apps: &Apps, directory: &str) -> Option<AppCommand> {
+        let intent = self.intent.take()?;
+        let selected = |i, j| -> Option<_> {
+            let row: &app_core::readers::project::apps::App = apps.apps.get(i)?;
+            let (directory, instance) = match j {
+                Some(j) => {
+                    let copy: &app_core::readers::project::apps::Copy = row.instances.get(j)?;
+                    (&*copy.directory, Some(&copy.instance))
+                }
+                None => (directory, row.instance.as_ref()),
+            };
+            Some((&row.name, directory, instance))
+        };
+        let action = match intent {
+            Intent::Open(i, j) => return Some(AppCommand::Open(selected(i, j)?.2?.url.clone()?)),
+            Intent::Logs(i, j) => {
+                let (name, directory, instance) = selected(i, j)?;
+                AppAction::Logs {
+                    name: name.clone(),
+                    directory: directory.into(),
+                    run_id: instance?.run_id.clone(),
+                }
+            }
+            _ if apps.read_only() => return None,
+            Intent::Run(i, j, start) => {
+                let (name, directory, instance) = selected(i, j)?;
+                if instance.is_some_and(Instance::busy) {
+                    return None;
+                }
+                AppAction::Run {
+                    name: name.clone(),
+                    directory: directory.into(),
+                    start,
+                }
+            }
+            Intent::Edit(i) => {
+                self.error = None;
+                self.draft = Some(match i {
+                    Some(i) => {
+                        let app = apps.apps.get(i)?;
+                        Draft {
+                            name: app.name.to_string(),
+                            run: app.spec.run.to_string(),
+                            folder: app.spec.cwd.to_string(),
+                            path: app.spec.url_path.to_string(),
+                            port: app
+                                .spec
+                                .port
+                                .map(|port| port.to_string())
+                                .unwrap_or_default(),
+                            original: Some(app.spec.clone()),
+                        }
+                    }
+                    None => Draft::default(),
+                });
+                return None;
+            }
+            Intent::Save => {
+                let draft = self.draft.as_ref()?;
+                let name = draft.name.trim();
+                if !valid_app_name(name) || draft.run.trim().is_empty() {
+                    self.error = Some("Enter a lower-case app name and a command to run.");
+                    return None;
+                }
+                if draft.original.is_none() && apps.apps.iter().any(|app| app.name.as_ref() == name)
+                {
+                    self.error = Some("An app already uses that name.");
+                    return None;
+                }
+                let port = if draft.port.trim().is_empty() {
+                    None
+                } else {
+                    let Ok(port) = draft.port.trim().parse::<std::num::NonZeroU16>() else {
+                        self.error = Some("Enter a port between 1 and 65535.");
+                        return None;
+                    };
+                    Some(port.get())
+                };
+                AppAction::Edit {
+                    name: name.into(),
+                    spec: Some(Spec {
+                        run: draft.run.trim().into(),
+                        cwd: draft.folder.trim().into(),
+                        url_path: draft.path.trim().into(),
+                        port,
+                        ..draft.original.clone().unwrap_or_default()
+                    }),
+                }
+            }
+            Intent::Cancel => {
+                self.draft = None;
+                return None;
+            }
+        };
+        Some(AppCommand::Server(action))
+    }
+
+    pub fn reply(&mut self, reply: AppReply) -> Option<Apps> {
+        match reply {
+            AppReply::Changed(apps) => {
+                self.draft = None;
+                Some(apps)
+            }
+            AppReply::Logs {
+                name,
+                lines,
+                truncated,
+            } => {
+                self.logs = Some((name, lines, truncated));
+                None
+            }
+        }
+    }
+}
+
+fn edit(ui: &mut Ui, id: &'static str, label: &'static str, text: &mut String) {
+    if let Some(value) = ui
+        .text_field(id, text, &TextField::DEFAULT.name(label))
+        .changed
+    {
+        text.clear();
+        text.push_str(value);
+    }
+}
+
+#[test]
+fn project_apps_separates_checkout_controls_and_read_only_snapshot() {
+    use app_core::readers::project::apps::{App, Copy};
+    use pxui::{Role, doc, testing};
+    let mut apps = Apps {
+        source: "repo".into(),
+        apps: vec![App {
+            name: "Fixture".into(),
+            instances: vec![Copy {
+                directory: "/build/feature".into(),
+                branch: "feature".into(),
+                instance: Instance {
+                    state: "running".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut pane = AppPane::default();
+    let ui = doc::frames(2, &mut |ui| {
+        pane.draw(ui, &apps, true);
+    });
+    assert!(testing::find(&ui, Role::Button, "Off").is_some());
+    assert!(testing::find(&ui, Role::Button, "Stop").is_some());
+    pane.intent = Some(Intent::Run(0, Some(0), false));
+    assert!(
+        matches!(pane.take(&apps, "/main"), Some(AppCommand::Server(AppAction::Run { directory, start: false, .. })) if directory.as_ref() == "/build/feature")
+    );
+    apps.source = "snapshot".into();
+    let ui = doc::frames(2, &mut |ui| {
+        pane.draw(ui, &apps, true);
+    });
+    assert!(testing::find(&ui, Role::Label, "Read-only").is_some());
+    assert!(testing::find(&ui, Role::Button, "Off").is_none());
+}

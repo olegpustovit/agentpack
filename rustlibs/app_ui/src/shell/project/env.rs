@@ -190,6 +190,7 @@ fn project_environment_snapshot_preserves_status_without_editing_controls() {
     let mut env = Env::default();
     let mut apps = Apps {
         source: "snapshot".into(),
+        apps: Vec::new(),
         env: vec![Variable {
             name: "FIXTURE_TOKEN".into(),
             secret: true,

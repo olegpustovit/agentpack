@@ -122,6 +122,7 @@ app-perf: app-build
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-project-snapshots || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-project-local-items || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-project-packages || result=1; \
+	    "$(APP_PRODUCTS)/agentpack-app" --performance-project-apps || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-project-environment || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-usage || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-machines || result=1; \

@@ -1,3 +1,4 @@
+pub mod apps;
 pub mod artifacts;
 pub mod packages;
 pub mod snapshots;
@@ -31,6 +32,7 @@ impl Target {
 #[serde(default)]
 pub struct Apps {
     pub source: Box<str>,
+    pub apps: Vec<apps::App>,
     pub env: Vec<Variable>,
 }
 
@@ -107,6 +109,14 @@ impl Client {
         for entry in &mut apps.env {
             if entry.secret {
                 entry.value = None;
+            }
+        }
+        for app in &mut apps.apps {
+            if let Some(instance) = &mut app.instance {
+                instance.check_url();
+            }
+            for copy in &mut app.instances {
+                copy.instance.check_url();
             }
         }
         Ok(apps)

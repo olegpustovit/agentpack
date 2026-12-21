@@ -85,6 +85,11 @@ impl Request {
                         .and_then(|_| project(client, &target)).map(|details| ProjectReply::Details(details, true));
                     vec![Data::Project(target, details, "Couldn't save project variable")]
                 }
+                ProjectAction::App(action) => {
+                    let reply = client.project_app_action(&target, action).map(ProjectReply::App);
+                    vec![Data::Project(target, reply, "Couldn't update the project app")]
+                }
+                ProjectAction::OpenApp(_) => return Err(ErrorKind::InvalidResponse.into()),
                 ProjectAction::Package(action) => {
                     let reply = client.project_package_action(&target, action).map(ProjectReply::Package);
                     vec![Data::Project(target, reply, "Couldn't update project packages")]

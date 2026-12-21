@@ -1,9 +1,11 @@
+mod apps;
 mod artifacts;
 mod env;
 mod packages;
 mod snapshots;
 
 use app_core::client::{Error, ErrorKind};
+use app_core::readers::project::apps::{AppAction, AppReply};
 use app_core::readers::project::artifacts::{ArtifactAction, ArtifactReply};
 use app_core::readers::project::packages::{PackageAction, PackageReply};
 use app_core::readers::project::snapshots::{SnapshotAction, SnapshotReply};
@@ -21,14 +23,16 @@ pub enum Section {
     Snapshots,
     LocalItems,
     Packages,
+    Apps,
 }
 
 impl Section {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 5] = [
         Self::Environment,
         Self::Snapshots,
         Self::LocalItems,
         Self::Packages,
+        Self::Apps,
     ];
     pub fn scenario(self) -> &'static str {
         match self {
@@ -36,6 +40,7 @@ impl Section {
             Self::Snapshots => "project-snapshots",
             Self::LocalItems => "project-local-items",
             Self::Packages => "project-packages",
+            Self::Apps => "project-apps",
         }
     }
 }
@@ -45,6 +50,8 @@ pub enum Action {
     Snapshot(SnapshotAction),
     Artifact(ArtifactAction),
     Package(PackageAction),
+    App(AppAction),
+    OpenApp(Box<str>),
 }
 
 pub enum Reply {
@@ -52,6 +59,7 @@ pub enum Reply {
     Snapshot(SnapshotReply),
     Artifact(ArtifactReply),
     Package(PackageReply),
+    App(AppReply),
 }
 
 pub struct Details {
@@ -95,6 +103,7 @@ pub struct ProjectPage {
     snapshots: snapshots::Snapshots,
     artifacts: artifacts::LocalItems,
     packages: packages::Packages,
+    apps: apps::AppPane,
     busy: bool,
 }
 
@@ -115,6 +124,7 @@ impl ProjectPage {
             snapshots: snapshots::Snapshots::default(),
             artifacts: artifacts::LocalItems::default(),
             packages: packages::Packages::default(),
+            apps: apps::AppPane::default(),
             busy: false,
         }
     }
@@ -138,6 +148,7 @@ impl ProjectPage {
                 self.snapshots = snapshots::Snapshots::default();
                 self.artifacts = artifacts::LocalItems::default();
                 self.packages = packages::Packages::default();
+                self.apps = apps::AppPane::default();
                 self.busy = false;
                 self.target = Some(Target {
                     machine: machine.clone(),
@@ -161,6 +172,7 @@ impl ProjectPage {
 
     pub fn connect(&mut self) {
         self.connected = true;
+        self.apps = apps::AppPane::default();
         self.packages = packages::Packages::default();
         self.artifacts = artifacts::LocalItems::default();
         self.snapshots = snapshots::Snapshots::default();
@@ -187,6 +199,13 @@ impl ProjectPage {
                     }
                 }
                 Reply::Package(PackageReply::OpenBrowser(_)) => {}
+                Reply::App(reply) => {
+                    if let Some(apps) = self.apps.reply(reply) {
+                        if let Some(details) = &mut self.details {
+                            details.apps = Ok(apps);
+                        }
+                    }
+                }
             }
             self.busy = false;
         }
@@ -203,6 +222,7 @@ impl ProjectPage {
             return None;
         }
         let details = self.details.as_ref()?;
+        let target = self.target.as_ref()?;
         let action = match self.section {
             Section::Environment => {
                 if !details.row.as_ref().is_some_and(|row| row.available) {
@@ -212,12 +232,19 @@ impl ProjectPage {
             }
             Section::Snapshots => Action::Snapshot(self.snapshots.take()?),
             Section::LocalItems => Action::Artifact(self.artifacts.take()?),
+            Section::Apps => match self
+                .apps
+                .take(details.apps.as_ref().ok()?, &target.directory)?
+            {
+                apps::AppCommand::Server(action) => Action::App(action),
+                apps::AppCommand::Open(url) => Action::OpenApp(url),
+            },
             Section::Packages => {
                 Action::Package(self.packages.take(details.row.as_ref()?, &details.vault)?)
             }
         };
         self.busy = true;
-        Some((self.target.as_ref()?.clone(), action))
+        Some((target.clone(), action))
     }
 
     #[doc(hidden)]
@@ -278,6 +305,15 @@ impl ProjectPage {
             vault: Vec::new(),
             apps: Ok(Apps {
                 source: "repo".into(),
+                apps: vec![app_core::readers::project::apps::App {
+                    name: "Fixture app".into(),
+                    instance: Some(app_core::readers::project::apps::Instance {
+                        state: "running".into(),
+                        url: Some("http://localhost:4321/".into()),
+                        run_id: Some("run".into()),
+                    }),
+                    ..Default::default()
+                }],
                 env: vec![
                     Variable {
                         name: "RUN_MODE".into(),
@@ -315,6 +351,7 @@ impl ProjectPage {
             Segment::new("Snapshots"),
             Segment::new("In this repo"),
             Segment::new("Packages"),
+            Segment::new("Apps"),
         ];
         let selection = ui.segmented(
             "project-section",
@@ -336,6 +373,9 @@ impl ProjectPage {
             return self.snapshots.draw(ui, row.available, self.busy);
         }
         match &details.apps {
+            Ok(apps) if self.section == Section::Apps => {
+                self.apps.draw(ui, apps, row.available && !self.busy)
+            }
             Ok(apps) => self
                 .env
                 .draw(ui, apps, &details.vault, row.available && !self.busy),
@@ -344,7 +384,7 @@ impl ProjectPage {
                     if error.kind == ErrorKind::NeedsUpdate {
                         "Needs update"
                     } else {
-                        "Couldn't load environment"
+                        "Couldn't load project configuration"
                     },
                     Label::BODY,
                 );

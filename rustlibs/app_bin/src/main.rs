@@ -60,6 +60,7 @@ fn run() -> Result<(), String> {
                         "--performance-project-snapshots" => perf::Scenario::Project(app_ui::shell::project::Section::Snapshots),
                         "--performance-project-local-items" => perf::Scenario::Project(app_ui::shell::project::Section::LocalItems),
                         "--performance-project-packages" => perf::Scenario::Project(app_ui::shell::project::Section::Packages),
+                        "--performance-project-apps" => perf::Scenario::Project(app_ui::shell::project::Section::Apps),
                         "--performance-usage" => perf::Scenario::Usage,
                         "--performance-machines" => perf::Scenario::Machines,
                         "--performance-machine" => perf::Scenario::Machine,

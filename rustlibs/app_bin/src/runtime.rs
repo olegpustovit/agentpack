@@ -362,6 +362,13 @@ impl Runtime {
         use settings::Action;
         if matches!(shell.route, Route::Project { .. }) {
             if let Some((target, change)) = shell.project.take_action() {
+                if let app_ui::shell::project::Action::OpenApp(url) = change {
+                    shell.project.failed(&target);
+                    if platform.open_url(&url).is_err() {
+                        self.show_error(ErrorKind::Unreachable.into(), "Couldn't open the project app");
+                    }
+                    return;
+                }
                 if !self.net.command(Command::System(SystemRequest::Project(target.clone(), change))) {
                     shell.project.failed(&target);
                     self.show_error(ErrorKind::Unreachable.into(), "Couldn't send the project request");
