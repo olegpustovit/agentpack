@@ -6,9 +6,11 @@ mod perf;
 #[cfg(target_os = "macos")]
 fn run() -> Result<(), String> {
     let mut smoke = false;
+    let mut fixtures = false;
     for arg in std::env::args_os().skip(1) {
         match arg.to_str() {
             Some("--smoke") => smoke = true,
+            Some("--fixtures") => fixtures = true,
             Some(flag) if flag.starts_with("--performance-") => {
                 #[cfg(feature = "counting")]
                 return perf::run(match flag {
@@ -24,7 +26,12 @@ fn run() -> Result<(), String> {
             _ => {}
         }
     }
-    desktop::run(smoke)
+    let store = if fixtures {
+        app_core::fixtures::store()
+    } else {
+        app_core::store::Store::default()
+    };
+    desktop::run(smoke, store)
 }
 
 fn main() -> std::process::ExitCode {

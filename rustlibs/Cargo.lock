@@ -353,6 +353,10 @@ dependencies = [
 [[package]]
 name = "app_core"
 version = "0.1.0"
+dependencies = [
+ "ap_thread",
+ "serde_json",
+]
 
 [[package]]
 name = "app_ui"

@@ -1,26 +1,11 @@
-pub struct Store {
-    pub title: &'static str,
-}
+pub mod store;
 
-impl Default for Store {
-    fn default() -> Self {
-        Self { title: "Agentpack" }
-    }
-}
-
-impl Store {
-    pub fn toggle_title(&mut self) {
-        self.title = if self.title == "Agentpack" {
-            "Ready"
-        } else {
-            "Agentpack"
-        };
-    }
-}
+#[cfg(any(feature = "fixtures", test))]
+pub mod fixtures;
 
 #[cfg(test)]
 mod tests {
-    use super::Store;
+    use super::store::Store;
 
     #[test]
     fn title_returns_to_agentpack_after_two_toggles() {

@@ -14,7 +14,7 @@ path = "src/main.rs"
 counting = ["mem_sys/counting"]
 
 [dependencies]
-app_core = { path = "../app_core" }
+app_core = { path = "../app_core", features = ["fixtures"] }
 app_ui = { path = "../app_ui" }
 input = { path = "../../pxui/crates/open/input" }
 mem_sys = { path = "../../pxui/crates/open/mem_sys", optional = true }

@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use app_core::Store;
+use app_core::store::Store;
 use pxui::{ui::Node, Button, Label, Ui};
 
 pub fn app(ui: &mut Ui, store: &Store) -> bool {

@@ -1,4 +1,4 @@
-use app_core::Store;
+use app_core::store::Store;
 use pxui::{FrameIn, Ui, UiDesc};
 use pxui_host::{Accessibility, Events, Graphics, Platform, Window};
 
@@ -109,9 +109,9 @@ fn thread_cpu_time_ns() -> Result<u64, String> {
     mem_sys::profile::thread_cpu_time_ns().map_err(|error| error.to_string())
 }
 
-pub(super) fn run(smoke: bool) -> Result<(), String> {
+pub(super) fn run(smoke: bool, store: Store) -> Result<(), String> {
     let mut window = Window::open("Agentpack", 1200, 800)?;
-    let mut app = App::open(&mut window, Store::default())?;
+    let mut app = App::open(&mut window, store)?;
     while app.pump(&mut window)? {
         let now = window.time();
         let frame = app.frame(&mut window, now, false)?;

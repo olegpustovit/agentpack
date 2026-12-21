@@ -1,6 +1,6 @@
 //! LocalWave's 82 warm-up and 100 measured frames, with both copies of mem_sys counting.
 use crate::desktop::App;
-use app_core::Store;
+use app_core::store::Store;
 use input::{Event, MouseButton};
 use mem_sys::profile::thread_cpu_time_ns;
 use pxui::ui::Role;
