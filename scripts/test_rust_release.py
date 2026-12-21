@@ -17,6 +17,12 @@ qualifier = builder['qualifier']
 release = builder['release']
 
 
+def touch_linux_app_assets(output):
+    for arch in builder['LINUX_APP_ARCHES']:
+        (output / f'agentpack-app-linux-{arch}').write_bytes(b'app-' + arch.encode())
+        (output / f'libpxui.so.2-linux-{arch}').write_bytes(b'pxui-' + arch.encode())
+
+
 class RustReleaseTest(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -60,6 +66,7 @@ class RustReleaseTest(unittest.TestCase):
                 archive = self.package(target)
                 qualifier['validate_archive'](archive, target, self.pins)
                 archive.replace(output / archive.name)
+        touch_linux_app_assets(output)
         builder['write_release_assets'](output, '1.2.3', release['TARGETS'])
         cask = builder['homebrew_cask'](output, '1.2.3', 'example/agentpack')
         for target in ('darwin/arm64', 'linux/amd64', 'linux/arm64'):
@@ -69,10 +76,12 @@ class RustReleaseTest(unittest.TestCase):
         self.assertIn('    depends_on arch: :arm64', cask)
         self.assertIn('  binary "ap"', cask)
         lines = (output / 'checksums.txt').read_text(encoding='ascii').splitlines()
-        self.assertEqual(len(lines), 4)
+        self.assertEqual(len(lines), 8)
         for target in release['TARGETS']:
             archive = qualifier['archive_path'](output, target, '1.2.3')
             self.assertIn(f"{release['digest'](archive)}  {archive.name}", lines)
+        for path in builder['linux_app_asset_paths'](output):
+            self.assertIn(f"{release['digest'](path)}  {path.name}", lines)
         for suffix in ('sh', 'ps1'):
             installer = (output / f'agentpack-installer.{suffix}').read_bytes()
             self.assertNotIn(b'@AGENTPACK_VERSION@', installer)
@@ -130,6 +139,20 @@ class RustReleaseTest(unittest.TestCase):
         self.assertIn(prefix + 'agentpack-installer.sh | sh', notes)
         self.assertIn(prefix + 'agentpack-installer.ps1 | iex', notes)
         self.assertIn(prefix + 'agentpack_1.2.3_darwin_arm64.dmg', notes)
+        self.assertIn(prefix + 'agentpack-app-linux-amd64', notes)
+        self.assertIn(prefix + 'libpxui.so.2-linux-arm64', notes)
+        self.assertIn('d=~/.local/share/agentpack-app', notes)
+
+    def test_rejects_missing_linux_app_asset(self):
+        output = self.root / 'dist'
+        output.mkdir()
+        for target in release['TARGETS']:
+            archive = self.package(target)
+            archive.replace(output / archive.name)
+        touch_linux_app_assets(output)
+        (output / 'agentpack-app-linux-arm64').unlink()
+        with self.assertRaisesRegex(ValueError, 'missing linux app asset agentpack-app-linux-arm64'):
+            builder['write_release_assets'](output, '1.2.3', release['TARGETS'])
 
     def test_rejects_go_build_info(self):
         target = 'linux/amd64'

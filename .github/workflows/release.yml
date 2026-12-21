@@ -320,10 +320,72 @@ jobs:
           path: .release-assets/rust-candidate/
           if-no-files-found: error
 
+
+  linux-app:
+    needs: [release-target-policy]
+    if: >-
+      !cancelled() && needs.release-target-policy.result == 'success' &&
+      ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+       (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' &&
+        github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+        (inputs.mode == 'rust-release' || inputs.mode == 'host-snapshot')))
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { goarch: amd64, runner: ubuntu-24.04 }
+          - { goarch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Install Linux app build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential pkg-config curl ca-certificates git libvulkan-dev mesa-vulkan-drivers \
+            vulkan-tools glslang-tools spirv-tools libwayland-dev wayland-protocols libdbus-1-dev \
+            libxkbcommon-dev weston dbus-x11 at-spi2-core
+      - name: Select the pinned Rust toolchain
+        working-directory: rustlibs
+        run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            rustlibs -> target-linux
+            pxui -> target-linux
+          shared-key: agentpack-linux-app-${{ matrix.goarch }}
+          cache-bin: false
+          save-if: ${{ env.RUST_CACHE_SAVE == 'true' }}
+      - name: Build, verify and stage the Linux desktop app
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/rustlibs/target-linux
+        run: |
+          make APP_PROFILE=app app-lib
+          cd rustlibs && cargo build --locked --profile app -p app_bin --bin agentpack-app
+          cd "$GITHUB_WORKSPACE"
+          bash scripts/linux-app-verify.sh
+          strip rustlibs/target-linux/app/agentpack-app
+          cp rustlibs/target-linux/app/agentpack-app "agentpack-app-linux-${{ matrix.goarch }}"
+          cp -L rustlibs/target-linux/app/libpxui.so.2 "libpxui.so.2-linux-${{ matrix.goarch }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-app-${{ matrix.goarch }}
+          path: |
+            agentpack-app-linux-${{ matrix.goarch }}
+            libpxui.so.2-linux-${{ matrix.goarch }}
+          if-no-files-found: error
   rust-release-assemble:
-    needs: [rust-host-inputs, rust-host-qualification]
+    needs: [rust-host-inputs, rust-host-qualification, linux-app]
     if: >-
       !cancelled() && needs.rust-host-inputs.result == 'success' && needs.rust-host-qualification.result == 'success' &&
+      (needs.linux-app.result == 'success' || needs.linux-app.result == 'skipped') &&
       (inputs.mode == 'rust-release' || inputs.mode == 'host-snapshot' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -338,6 +400,11 @@ jobs:
         with:
           pattern: rust-candidate-*
           path: .release-assets/rust-candidates
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: linux-app-*
+          merge-multiple: true
+          path: .release-assets/linux-app
       - name: Assemble the four qualified platform archives
         env:
           VERSION: ${{ needs.rust-host-inputs.outputs.version }}
@@ -345,6 +412,7 @@ jobs:
           output=.release-assets/rust-release
           mkdir -p "$output"
           cp .release-assets/rust-candidates/*/agentpack_*.{tar.gz,zip} "$output/"
+          cp .release-assets/linux-app/agentpack-app-linux-* .release-assets/linux-app/libpxui.so.2-linux-* "$output/"
           python3 scripts/rust-release.py assemble --version "$VERSION" --repository "$GITHUB_REPOSITORY" "$output"
       - uses: actions/upload-artifact@v4
         with:
@@ -917,6 +985,8 @@ jobs:
           scripts/verify-release-dmg.sh false "$VERSION" "$GITHUB_REF_NAME"
           (cd dist && sha256sum --strict -c checksums.txt)
           assets=(dist/agentpack_*.tar.gz dist/agentpack_*.zip dist/checksums.txt dist/agentpack-installer.{sh,ps1})
+          assets+=(dist/agentpack-app-linux-amd64 dist/libpxui.so.2-linux-amd64)
+          assets+=(dist/agentpack-app-linux-arm64 dist/libpxui.so.2-linux-arm64)
           assets+=(.release-assets/macos/agentpack_"$VERSION"_darwin_arm64.dmg)
           options=(--prerelease --latest=false)
           if [[ $VERSION =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]; then

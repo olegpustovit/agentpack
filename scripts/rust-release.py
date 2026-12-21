@@ -16,6 +16,16 @@ qualifier = runpy.run_path(str(SCRIPTS / 'qualify-rust-host.py'))
 release = qualifier['release']
 TARGETS = release['TARGETS']
 LIBRARIES = release['LIBRARIES']
+LINUX_APP_ARCHES = ('amd64', 'arm64')
+
+
+def linux_app_asset_paths(output):
+    paths = []
+    for arch in LINUX_APP_ARCHES:
+        paths.append(output / f'agentpack-app-linux-{arch}')
+        paths.append(output / f'libpxui.so.2-linux-{arch}')
+    return paths
+
 
 
 def fetch_libraries(tags, destination):
@@ -48,10 +58,17 @@ def write_release_assets(output, version, targets):
     archives = [qualifier['archive_path'](output, target, version) for target in targets]
     if any(not archive.is_file() for archive in archives):
         raise ValueError('release archives are incomplete')
+    linux_assets = []
+    if any(target.startswith('linux/') for target in targets):
+        for path in linux_app_asset_paths(output):
+            if not path.is_file():
+                raise ValueError(f'missing linux app asset {path.name}')
+            linux_assets.append(path)
     for suffix in ('sh', 'ps1'):
         name = f'agentpack-installer.{suffix}'
         (output / name).write_bytes((SCRIPTS / name).read_bytes().replace(b'@AGENTPACK_VERSION@', version.encode('ascii')))
-    body = ''.join(f"{release['digest'](archive)}  {archive.name}\n" for archive in sorted(archives))
+    checksum_files = sorted(archives) + sorted(linux_assets)
+    body = ''.join(f"{release['digest'](path)}  {path.name}\n" for path in checksum_files)
     (output / 'checksums.txt').write_text(body, encoding='ascii', newline='\n')
 
 
@@ -157,6 +174,23 @@ powershell -ExecutionPolicy ByPass -c "irm {base}/agentpack-installer.ps1 | iex"
 ```
 
 The installers verify the archive checksum and install in `$HOME/.local/bin` by default.
+### Linux desktop app (amd64)
+
+```sh
+d=~/.local/share/agentpack-app && mkdir -p "$d" && \
+curl -fLo "$d/agentpack-app" {base}/agentpack-app-linux-amd64 && \
+curl -fLo "$d/libpxui.so.2" {base}/libpxui.so.2-linux-amd64 && \
+chmod +x "$d/agentpack-app"
+```
+
+### Linux desktop app (arm64)
+
+```sh
+d=~/.local/share/agentpack-app && mkdir -p "$d" && \
+curl -fLo "$d/agentpack-app" {base}/agentpack-app-linux-arm64 && \
+curl -fLo "$d/libpxui.so.2" {base}/libpxui.so.2-linux-arm64 && \
+chmod +x "$d/agentpack-app"
+```
 
 [Download Agentpack for macOS (Apple Silicon)]({base}/agentpack_{version}_darwin_arm64.dmg)
 '''
