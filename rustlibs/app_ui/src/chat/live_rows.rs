@@ -75,6 +75,8 @@ impl<'a> Source<'a> {
 pub struct Around<'a> {
     /// The line above the first row that offers earlier history.
     pub earlier: Option<&'a mut dyn FnMut(&mut Ui)>,
+    /// What the agent needs before it goes on, after the last row.
+    pub card: Option<&'a mut dyn FnMut(&mut Ui)>,
     /// Messages still on their way, after the last row.
     pub sending: Option<&'a mut dyn FnMut(&mut Ui)>,
     /// What a thread of agents draws above a row. Returns whether the row itself follows.
@@ -406,9 +408,9 @@ impl LiveRows {
                     self.mounted.end = i + 1;
                     let mut entries = keys.borrow_mut();
                     let last = i + 1 == count;
-                    let gap = if last && around.sending.is_some() && !self.thread { 32.0 } else { space_after(&entries[i], entries.get(i + 1), &source) };
+                    let gap = if last && around.card.is_some() { 12.0 } else if last && around.sending.is_some() && !self.thread { 32.0 } else { space_after(&entries[i], entries.get(i + 1), &source) };
                     // Messages on their way and the Working line come after the last entry's gap.
-                    let more = last && (around.sending.is_some() || self.progress_since.is_some());
+                    let more = last && (around.card.is_some() || around.sending.is_some() || self.progress_since.is_some());
                     let node = Node::column().w(Size::Grow).max_w(*MEASURE).padding(Edges::ZERO.b(if more { 0.0 } else { gap }));
                     let entry = &mut entries[i];
                     let mut next = None;
@@ -474,6 +476,7 @@ impl LiveRows {
     }
 
     fn draw_end(&mut self, ui: &mut Ui, source: &Source<'_>, around: &mut Around<'_>) {
+        if let Some(draw) = &mut around.card { draw(ui); }
         if let Some(draw) = &mut around.sending { draw(ui); }
         if let Some(since) = self.progress_since { self.draw_progress(ui, source, since, around.model); }
     }
@@ -482,7 +485,7 @@ impl LiveRows {
     fn draw_empty(&mut self, ui: &mut Ui, source: &Source<'_>, around: &mut Around<'_>) {
         ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| super::column(ui, Edges::ZERO.t(12.0), |ui| {
             self.draw_end(ui, source, around);
-            if around.sending.is_none() && self.progress_since.is_none() {
+            if around.card.is_none() && around.sending.is_none() && self.progress_since.is_none() {
                 let words = if self.subagent.is_empty() { "No messages yet." } else { "This subagent isn't in the loaded part of the conversation." };
                 ui.row(Node::row().w(Size::Grow).justify(Justify::Center).pad_y(20.0), |ui| { ui.label(words, markdown::meta()); });
             }

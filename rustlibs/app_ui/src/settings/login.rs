@@ -1,5 +1,6 @@
 //! Signing an agent or a GitHub identity in: the web's `features/agents/sign-in.tsx`, in a sheet or under a chat.
 use super::*;
+use app_core::store::Request;
 use pxui::ui::{Align, Justify, Size};
 use pxui::Role;
 
@@ -61,13 +62,48 @@ impl Settings {
     pub fn set_chat_login(&mut self, session: &str, target: &AgentTarget) {
         self.set_login(None);
         self.chat_login = Some((session.into(), target.clone()));
+        self.open.busy = true;
     }
 
-    pub(crate) fn draw_chat_login(&mut self, ui: &mut Ui, node: &str, session: &str) {
-        let here = self.chat_login.as_ref().is_some_and(|(id, target)| {
-            id.as_ref() == session && target.node.as_deref() == Some(node) && self.login.as_ref().is_some_and(|login| login.target == *target)
+    /// The card in the thread of a chat whose agent must sign in on `machine`, a node and its name: the ways to, then the steps of the one picked. The way picked now.
+    pub fn draw_chat_login(&mut self, ui: &mut Ui, request: &Request, session: &str, machine: (&str, &str)) -> Option<Box<str>> {
+        let (node, place) = machine;
+        let name = vault::harness_name(&request.id);
+        let here = self.chat_login.as_ref().is_some_and(|(id, target)| **id == *session && target.node.as_deref() == Some(node));
+        let mut picked = None;
+        let mut frame = Node::row().w(Size::Grow).gap(S[3]).align(Align::Start).look(pxui::theme::Look::NONE.border(ink(SIGNAL), 1.0));
+        frame.padding = Edges { t: S[4] + 1.0, r: S[4] + 1.0, b: S[3] + 1.0, l: S[4] + 1.0 };
+        let card = ui.row(frame, |ui| {
+            // A fifth of the signal colour behind the lock.
+            let wash = pxui::theme::Look::NONE.fill(ink(SIGNAL)).opacity(0.2);
+            ui.stack(Node::stack().w_px(28.0).h_px(28.0), |ui| {
+                ui.row(Node::row().w(Size::Grow).h(Size::Grow).look(wash), |_| {});
+                ui.row(Node::row().w(Size::Grow).h(Size::Grow).align(Align::Center).justify(Justify::Center), |ui| {
+                    let mark = ui.node("lock", Node::DEFAULT.w_px(16.0).h_px(16.0));
+                    ui.canvas(&mark, lock);
+                });
+            });
+            ui.column(Node::column().w(Size::Grow), |ui| {
+                ui.row(Node::row().w(Size::Grow).padding(Edges::ZERO.t(S[0])), |ui| {
+                    let title = thread_body().weight(600).wrap().grow();
+                    match &request.detail { Some(reason) => ui.label(reason, title), None => ui.label_fmt(format_args!("{name} isn't signed in on {place}."), title) };
+                });
+                ui.row(Node::row().w(Size::Grow).padding(Edges::ZERO.t(S[1]).b(S[3])), |ui| { ui.label(&request.title, META.line_height(if phone() { 22.4 } else { 19.2 }).wrap().grow()); });
+                if here && self.login.is_some() {
+                    self.draw_login(ui, Some(place));
+                    if self.login.is_none() { self.chat_login = None; }
+                } else if request.options.is_empty() {
+                    ledger::note(ui, format_args!("Run {name} in a terminal on {place} to sign in."));
+                } else {
+                    let ways = request.options.iter().map(|way| (&*way.id, &*way.label));
+                    picked = sign_in_ways(ui, here && self.open.busy, ways);
+                    if let Some(error) = self.open.error.as_ref().filter(|_| here) { ledger::refusal(ui, &format!("Couldn't sign {name} in."), error); }
+                }
+            });
         });
-        if here { ui.column(Node::column().w(Size::Grow).gap(S[3]), |ui| { self.draw_login(ui); }); }
+        ui.set_role(&card, Role::Group, pxui::A11yStates::NONE);
+        ui.a11y_name(&card, &format!("Sign in to {name}"));
+        picked
     }
 
     pub(crate) fn start_login(&mut self, target: AgentTarget, method: Box<str>) {
@@ -139,18 +175,13 @@ impl Settings {
     pub(super) fn sign_in_sheet(&mut self, ui: &mut Ui, harness: &str) -> bool {
         let name = vault::harness_name(harness);
         ledger::sheet_head(ui, &format!("Sign in to {name}"), &format!("{name} sign-ins are shared with every enrolled machine. Sign-in links expire if not completed in time."));
-        if self.login.is_some() { return self.draw_login(ui); }
+        if self.login.is_some() { return self.draw_login(ui, None); }
         let agent = self.agents.as_ref().and_then(|agents| agents.iter().find(|agent| agent.harness.as_ref() == harness));
         let mut start = None;
         match agent {
             Some(agent) if !agent.methods.is_empty() => {
-                ui.row(Node::row().w(Size::Grow).gap(S[1]).wrap().justify(Justify::End), |ui| {
-                    for (index, (id, label)) in agent.methods.iter().enumerate() {
-                        let level = if index == 0 { Level::Primary } else { Level::Edge };
-                        let text = if agent.methods.len() == 1 { format!("Sign in with {label}") } else { label.to_string() };
-                        if ledger::pending(ui, self.open.busy, *ledger::SMALL_CTL, |ui| ledger::small(ui, index as i64, &text, level, false).clicked) { start = Some(Action::Start(agent.target(), id.clone())); }
-                    }
-                });
+                let ways = agent.methods.iter().map(|(id, label)| (&**id, &**label));
+                start = sign_in_ways(ui, self.open.busy, ways).map(|way| Action::Start(agent.target(), way));
             }
             Some(agent) => ledger::note(ui, format_args!("Run {name} in a terminal on {} to sign in.", agent.machine)),
             None if self.missing_agent.as_deref() == Some(harness) => ledger::note(ui, format_args!("No online machine has {name} installed.")),
@@ -167,13 +198,15 @@ impl Settings {
         false
     }
 
-    /// The steps of the running sign-in. Whether it was cancelled.
-    pub(crate) fn draw_login(&mut self, ui: &mut Ui) -> bool {
+    /// The steps of the running sign-in on `place`, when the caller knows its name. Whether it was cancelled.
+    pub(crate) fn draw_login(&mut self, ui: &mut Ui, place: Option<&str>) -> bool {
         let Some(login) = &self.login else { return false };
         let github = login.github_identity.is_some();
         let name = if github { "GitHub" } else { vault::harness_name(&login.target.harness) };
-        let machine = self.agents.as_ref().and_then(|agents| agents.iter().find(|agent| agent.target() == login.target)).map(|agent| agent.machine.as_ref())
+        let machine = place.or(self.agents.as_ref().and_then(|agents| agents.iter().find(|agent| agent.target() == login.target)).map(|agent| agent.machine.as_ref()))
             .or(login.target.node.as_deref()).or(self.machine.as_ref().map(|machine| machine.name.as_ref())).unwrap_or("this machine");
+        // The card's words stand in the thread, whose lines are taller than a sheet's.
+        let (body, code) = if place.is_some() { (thread_body(), 35.2) } else { (*BODY, 31.9) };
         let mut cancel = false;
         match login.state {
             LoginState::Done => ledger::done(ui, format_args!("Signed in to {name} on {machine}")),
@@ -192,16 +225,16 @@ impl Settings {
                 ui.column(Node::column().w(Size::Grow).gap(S[3]), |ui| {
                     step(ui, "1", |ui| {
                         ui.row(FIT, |ui| {
-                            ui.label("Open the sign-in page", *BODY);
-                            if let Some(host) = login.url.split('/').nth(2) { ui.label_fmt(format_args!(" · {host}"), BODY.color(TEXT2)); }
+                            ui.label("Open the sign-in page", body);
+                            if let Some(host) = login.url.split('/').nth(2) { ui.label_fmt(format_args!(" · {host}"), body.color(TEXT2)); }
                         });
                         if !login.url.is_empty() && small_icon(ui, "open-login", "Open sign-in page", Level::Edge, external).clicked { action = Some(Action::OpenLogin(login.url.clone())); }
                     });
                     if !login.code.is_empty() {
                         step(ui, "2", |ui| {
-                            ui.label("Enter this code there", *BODY);
+                            ui.label("Enter this code there", body);
                             ui.row(FIT.gap(S[2]).align(Align::Center), |ui| {
-                                ui.label(&login.code, BODY.size(22.0).weight(600).line_height(31.9).tracking(0.12));
+                                ui.label(&login.code, BODY.size(22.0).weight(600).line_height(code).tracking(0.12));
                                 let copied = self.open.just_copied(ui, "code");
                                 if small_icon(ui, "copy-code", if copied { "Copied" } else { "Copy code" }, Level::Ghost, if copied { check } else { copy }).clicked { self.open.copy(ui, "code", &login.code); }
                             });
@@ -211,7 +244,7 @@ impl Settings {
                         step(ui, "2", |ui| {
                             let (hint, placeholder) = if login.input == LoginInput::Code { ("Paste the code the page shows after you approve.", "Code") }
                                 else { ("Paste the address the page lands on after you approve. An error page there is fine.", "https://…") };
-                            ui.label(hint, BODY.grow().wrap());
+                            ui.label(hint, body.grow().wrap());
                             ui.row(Node::row().w(Size::Grow).gap(S[1]).align(Align::Start), |ui| {
                                 let input = kit::field(ui, "paste-login", &self.pasted, &Field { name: hint, placeholder, secure: true, ..Field::default() });
                                 if let Some(text) = input.changed { self.pasted = text; }
@@ -245,6 +278,22 @@ impl Settings {
     }
 }
 
+fn thread_body() -> pxui::Label { BODY.line_height(if phone() { 27.2 } else { 22.4 }) }
+
+// A button for each way to sign in. The one pressed.
+fn sign_in_ways<'a>(ui: &mut Ui, busy: bool, ways: impl ExactSizeIterator<Item = (&'a str, &'a str)>) -> Option<Box<str>> {
+    let (mut picked, one) = (None, ways.len() == 1);
+    let mut ways = Some(ways);
+    ui.row(Node::row().w(Size::Grow).gap(S[1]).row_gap(S[1]).wrap().justify(Justify::End), |ui| {
+        for (index, (id, label)) in ways.take().into_iter().flatten().enumerate() {
+            let level = if index == 0 { Level::Primary } else { Level::Edge };
+            let text = if one { format!("Sign in with {label}") } else { label.to_string() };
+            ui.id(index as u64, |ui| if ledger::pending(ui, busy, *ledger::SMALL_CTL, |ui| ledger::small(ui, "way", &text, level, false).clicked) { picked = Some(id.into()); });
+        }
+    });
+    picked
+}
+
 // A numbered step: its 20 px square, then the step.
 fn step(ui: &mut Ui, number: &str, mut body: impl FnMut(&mut Ui)) {
     ui.row(Node::row().w(Size::Grow).gap(S[2]).align(Align::Start), |ui| {
@@ -271,6 +320,12 @@ fn lines(paint: &mut pxui::Paint, rect: Rect, runs: &[&[(f32, f32)]]) {
             paint.line(a, b, pxui::Stroke::new(ink(TEXT)).width(2.0 * scale));
         }
     }
+}
+fn lock(paint: &mut pxui::Paint, rect: Rect) {
+    lines(paint, rect, &[
+        &[(5.0, 11.0), (19.0, 11.0), (20.4, 11.6), (21.0, 13.0), (21.0, 20.0), (20.4, 21.4), (19.0, 22.0), (5.0, 22.0), (3.6, 21.4), (3.0, 20.0), (3.0, 13.0), (3.6, 11.6), (5.0, 11.0)],
+        &[(7.0, 11.0), (7.0, 7.0), (7.7, 4.5), (9.5, 2.7), (12.0, 2.0), (14.5, 2.7), (16.3, 4.5), (17.0, 7.0), (17.0, 11.0)],
+    ]);
 }
 fn external(paint: &mut pxui::Paint, rect: Rect) { lines(paint, rect, &[&[(15.0, 3.0), (21.0, 3.0), (21.0, 9.0)], &[(10.0, 14.0), (21.0, 3.0)], &[(18.0, 13.0), (18.0, 20.0), (17.0, 21.0), (4.0, 21.0), (3.0, 20.0), (3.0, 7.0), (4.0, 6.0), (11.0, 6.0)]]); }
 fn check(paint: &mut pxui::Paint, rect: Rect) { lines(paint, rect, &[&[(20.0, 6.0), (9.0, 17.0), (4.0, 12.0)]]); }

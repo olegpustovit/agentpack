@@ -242,7 +242,7 @@ impl Review {
             if self.editing.as_ref().is_some_and(|comment| comment.matches(path, line)) {
                 self.editor(ui, action);
             } else if let Some(saved) = self.comments.iter().position(|comment| comment.matches(path, line)) {
-                ui.row(Node::row().w(Size::Grow).margin(Edges::xy(S[1], S[0])).pad_x(S[2]).pad_y(S[1]).gap(S[1]), |ui| {
+                ui.row(Node::row().w(Size::Grow).margin(Edges::xy(S[1], S[0])).pad_x(S[2] + 1.0).pad_y(S[1] + 1.0).gap(S[1]), |ui| {
                     ui.label(&self.comments[saved].text, META.color(TEXT).wrap().grow());
                     if small(ui, "edit-comment", "Edit").clicked { *action = Some(ReviewAction::Comment(file, at)); }
                     if small(ui, "remove-comment", "Remove").clicked { *action = Some(ReviewAction::RemoveComment(saved)); }

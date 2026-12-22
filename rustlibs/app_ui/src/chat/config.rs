@@ -142,14 +142,15 @@ impl Config {
             Some((Open::Effort { models, agents }, anchor)) => {
                 let levels: Vec<_> = effort.iter().flat_map(|(_, _, choices)| choices.iter().enumerate()).filter(|(_, level)| &*level.id != "default" && !level.unavailable).collect();
                 let slider = levels.len() > 1;
-                let h = 16.0 + 24.0 + if effort.is_some() { 17.5 } else { 0.0 } + if slider { S[3] + 28.0 } else { 0.0 };
-                let at = Point::new((anchor.x + anchor.w - 272.0).max(S[3]), anchor.y - 6.0 - h);
+                let (line, word_h) = if kit::phone() { (21.25, *CTL) } else { (17.5, 24.0) };
+                let h = 16.0 + word_h + if effort.is_some() { line } else { 0.0 } + if slider { S[3] + 28.0 } else { 0.0 };
+                let at = Point::new(super::popover::over(ui, anchor, 272.0), anchor.y - 6.0 - h);
                 let mut toggle = false;
                 let popup = popover(ui, "model-effort-menu", &Overlay::DEFAULT.name("Model and effort").at(at).w_px(272.0).h_px(h), S[3], |ui| {
                     ui.column(Node::column().w(Size::Grow).gap(S[3]), |ui| {
                         ui.column(Node::column().w(Size::Grow).align(pxui::ui::Align::Center), |ui| {
-                            if let Some((_, at, choices)) = effort { ui.label(level_label(&choices[at].name), BODY.weight(600).line_height(17.5)); }
-                            let word = kit::press(ui, "model", "Choose a model", kit::FIT.h_px(24.0).pad_x(S[1]).gap(S[0]).align(pxui::ui::Align::Center), &Pressable::DEFAULT.look(if models { &LIT } else { &kit::WASH }), |ui, _| {
+                            if let Some((_, at, choices)) = effort { ui.label(level_label(&choices[at].name), BODY.weight(600).line_height(line)); }
+                            let word = kit::press(ui, "model", "Choose a model", kit::FIT.h_px(word_h).pad_x(S[1]).gap(S[0]).align(pxui::ui::Align::Center), &Pressable::DEFAULT.look(if models { &LIT } else { &kit::WASH }), |ui, _| {
                                 ui.label(if model.is_some() { model_name } else { "Options" }, META.weight(600));
                                 let icon = ui.node("chevron", Node::DEFAULT.w_px(14.0).h_px(14.0));
                                 chevron(ui, &icon, TEXT2);
@@ -254,11 +255,12 @@ impl Config {
             (false, false) => "Claude reports total context usage.",
         };
         let lines = ui.text_service().measure(note, META.wrap(), Some(216.0)).map_or(17.4, |text| text.height);
-        let h = 24.0 + 19.0 + 6.0 + (parts.len() + 1) as f32 * 24.0 - 4.0 + lines + 24.0 + 4.0 * S[3];
-        let at = Point::new((anchor.x + anchor.w - 240.0).max(S[3]), anchor.y - 6.0 - h);
+        let (head, button) = if kit::phone() { (25.0, *CTL) } else { (19.0, 24.0) };
+        let h = 24.0 + head + 6.0 + (parts.len() + 1) as f32 * 24.0 - 4.0 + lines + button + 4.0 * S[3];
+        let at = Point::new(super::popover::over(ui, anchor, 240.0), anchor.y - 6.0 - h);
         let popup = popover(ui, "context-menu", &Overlay::DEFAULT.name("Context").at(at).w_px(240.0).h_px(h), S[4], |ui| {
             ui.column(Node::column().w(Size::Grow).gap(S[3]), |ui| {
-                ui.row(Node::row().w(Size::Grow).h_px(19.0).align(pxui::ui::Align::Center).gap(S[2]), |ui| {
+                ui.row(Node::row().w(Size::Grow).h_px(head).align(pxui::ui::Align::Center).gap(S[2]), |ui| {
                     ui.label("Context", kit::HEAD.grow());
                     ui.label_fmt(format_args!("{} of {}", tokens(context.used), tokens(context.limit)), *META);
                 });
@@ -346,7 +348,7 @@ fn level_slider(ui: &mut Ui, name: &str, levels: &[&str], value: Option<usize>, 
         }
         if let Some(shown) = shown {
             let thumb = Rect::new(x(shown) - 14.0, rect.y, 28.0, 28.0);
-            paint.fill(Rect::new(thumb.x - 0.5, thumb.y - 0.5, 29.0, 30.0), Fill::new(Rgba::rgba(0, 0, 0, 36)));
+            paint.fill(Rect::new(thumb.x - 1.0, thumb.y - 0.5, 30.0, 30.0), Fill::new(Rgba::rgba(0, 0, 0, 36)));
             paint.fill(thumb, Fill::new(Rgba::rgb(255, 255, 255)));
         }
     });

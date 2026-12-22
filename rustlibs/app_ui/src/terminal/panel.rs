@@ -5,7 +5,7 @@ use crate::kit::{self, ink, BG, BODY, CTL, HEAD, META, PRESS, S, SURFACE, TEXT, 
 use app_core::readers::session_actions::basename;
 use app_core::store::SessionRow;
 use app_core::terminal::{GridSize, Key, ShellPlace, TermDamage, TerminalError, TerminalStatus};
-use pxui::ui::{Align, Edges, Justify, Look, Node, States};
+use pxui::ui::{Align, Edges, Justify, Look, Node, Overlay, Presentation, States};
 use pxui::{Fill, Handle, KeyCode, Mods, Point, Pressable, Rect, Role, Size, Stroke, Ui};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -251,9 +251,7 @@ impl TerminalPane {
                 ui.column(Node::column().w(Size::Grow).pad_x(S[2]).pad_y(S[1]).gap(S[1]), |ui| {
                     ui.row(Node::row().w(Size::Grow).gap(S[1]).align(Align::Center), |ui| {
                         dirty |= self.draw_zoom(ui, true);
-                        if zoom_button(ui, "keyboard", "Keyboard", false, |ui, _| { ui.label("Keyboard", BODY.color(TEXT2)); }) {
-                            if let Some(root) = &self.root { ui.focus_box(root); }
-                        }
+                        self.draw_keyboard(ui, BODY.color(TEXT2));
                     });
                     ui.row(Node::row().w(Size::Grow).justify(Justify::SpaceBetween), |ui| {
                         ui.label(&words, *META);
@@ -299,18 +297,18 @@ impl TerminalPane {
     pub(crate) fn draw_panel(&mut self, ui: &mut Ui, host: &Host<'_>, room: f32) -> bool {
         self.full = false;
         let mut dirty = false;
-        if self.open {
+        if self.open && kit::phone() {
+            let view = ui.content_rect();
+            let overlay = Overlay::DEFAULT.name("Terminal").w_px(view.w).max_h_px(view.h).present(Presentation::Bottom);
+            let sheet = ui.modal("terminal-sheet", &overlay, |ui| {
+                ui.column(Node::column().w(Size::Grow).h_px((view.h * 0.6).round()), |ui| dirty |= self.draw_shells(ui, host));
+            });
+            if !sheet.open { self.command(false); dirty = true; }
+        } else if self.open {
             let h = if self.maximized { Size::Grow } else { Size::Px(self.height.unwrap_or(PANEL_HEIGHT).min((room - 120.0).max(PANEL_MIN))) };
             let panel = ui.stack(Node::stack().w(Size::Grow).h(h).look(Look::NONE.fill(ink(BG))).role(Role::Group), |ui| {
                 ui.column(Node::column().w(Size::Grow).h(Size::Grow).padding(Edges::ZERO.t(2.0)), |ui| {
-                    dirty |= self.draw_tabs(ui, host);
-                    if host.offline {
-                        kit::banner(ui, "offline", kit::Tone::Info, &format!("{} is offline. Its shells come back when it reconnects.", host.machine), "");
-                        return;
-                    }
-                    let directory = self.child_index.and_then(|index| self.children.get(index)).map_or(host.directory, |row| &row.directory);
-                    ui.row(Node::row().w(Size::Grow).pad_x(S[3]).pad_y(S[0]), |ui| { ui.label_fmt(format_args!("{} · {directory}", host.machine), META.wrap().grow()); });
-                    dirty |= self.draw_screen(ui);
+                    dirty |= self.draw_shells(ui, host);
                 });
                 if !self.maximized { dirty |= self.draw_edge(ui, room); }
             });
@@ -324,6 +322,29 @@ impl TerminalPane {
             else { None };
         if let Some(child) = intent { self.command(child); }
         dirty | intent.is_some()
+    }
+
+    // The tabs, the place of the shown shell and its screen.
+    fn draw_shells(&mut self, ui: &mut Ui, host: &Host<'_>) -> bool {
+        let mut dirty = self.draw_tabs(ui, host);
+        if host.offline {
+            kit::banner(ui, "offline", kit::Tone::Info, &format!("{} is offline. Its shells come back when it reconnects.", host.machine), "");
+            return dirty;
+        }
+        let directory = self.child_index.and_then(|index| self.children.get(index)).map_or(host.directory, |row| &row.directory);
+        ui.row(Node::row().w(Size::Grow).pad_x(S[3]).pad_y(S[0]).gap(S[2]).align(Align::Center), |ui| {
+            ui.label_fmt(format_args!("{} · {directory}", host.machine), META.wrap().grow());
+            if kit::phone() { self.draw_keyboard(ui, META.color(TEXT2)); }
+        });
+        dirty |= self.draw_screen(ui);
+        dirty
+    }
+
+    // A phone's keyboard opens for the shown screen.
+    fn draw_keyboard(&self, ui: &mut Ui, label: pxui::Label) {
+        if zoom_button(ui, "keyboard", "Keyboard", false, |ui, _| { ui.label("Keyboard", label); }) {
+            if let Some(root) = &self.root { ui.focus_box(root); }
+        }
     }
 
     // The panel's top edge: drag it, move it with the arrows, or reset it with Home or a double click.
@@ -358,11 +379,11 @@ impl TerminalPane {
                     let on = self.child_index == Some(index);
                     let name = shell_name(row);
                     ui.id(pxui::ui::key_of(0, &row.id), |ui| {
-                        let over = ui.pressable("tab", kit::FIT.h_px(24.0).max_w(220.0).padding(Edges::new(S[2], 0.0, S[1], 0.0)).align(Align::Center), &Pressable::DEFAULT.look(&QUIET).selected(on).focus_on_click(false), |ui, state| {
+                        let over = ui.pressable("tab", kit::FIT.h_px(small()).max_w(220.0).padding(Edges::new(S[2], 0.0, S[1], 0.0)).align(Align::Center), &Pressable::DEFAULT.look(&QUIET).selected(on).focus_on_click(false), |ui, state| {
                             ui.label(name, if on { META.weight(700).color(TEXT) } else { META.ellipsis() });
                             if row.worktree_of.is_some() { ui.label(" · worktree", *META); }
                             let looks = if on || state.hovered { &QUIET } else { const { &States::of(Look::NONE.opacity(0.0)) } };
-                            let close = kit::press(ui, "close", &format!("Close {name} terminal"), kit::FIT.w_px(24.0).h_px(24.0).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(looks).disabled(!can_close || host.offline), |ui, _| {
+                            let close = kit::press(ui, "close", &format!("Close {name} terminal"), kit::FIT.w_px(small()).h_px(small()).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(looks).disabled(!can_close || host.offline), |ui, _| {
                                 ui.label("×", if on { META.weight(700) } else { *META });
                             });
                             if close.clicked { self.closing = Some(index); dirty = true; }
@@ -376,7 +397,7 @@ impl TerminalPane {
             ui.a11y_name(&tabs, "Terminals");
             let shown = self.menu.is_some();
             let looks = if shown { const { &States::of(Look::NONE.fill(ink(PRESS))) } } else { &QUIET };
-            let new = kit::press(ui, "new", "New terminal", kit::FIT.h_px(24.0).padding(Edges::new(S[1], 0.0, S[0], 0.0)).align(Align::Center), &Pressable::DEFAULT.look(looks).disabled(host.offline), |ui, _| { ui.label("New", *META); });
+            let new = kit::press(ui, "new", "New terminal", kit::FIT.h_px(small()).padding(Edges::new(S[1], 0.0, S[0], 0.0)).align(Align::Center), &Pressable::DEFAULT.look(looks).disabled(host.offline), |ui, _| { ui.label("New", *META); });
             if new.clicked { self.menu = if shown { None } else { Some((ui.rect(&new.handle), None)) }; dirty = true; }
             ui.node("space", Node::DEFAULT.w(Size::Grow).h_px(1.0));
             let word = |ui: &mut Ui, key: &'static str, text: &str, name: &str| {
@@ -464,7 +485,7 @@ impl TerminalPane {
             view.prepare(ui, font);
             let root = view.draw_lines(ui, !self.unread);
             // A phone's keyboard waits for a tap.
-            if std::mem::take(&mut self.focus) && !(full && kit::phone()) { ui.focus_box(&root); dirty = true; }
+            if std::mem::take(&mut self.focus) && !kit::phone() { ui.focus_box(&root); dirty = true; }
             self.root = Some(root);
         });
         if full && !kit::phone() {
@@ -488,14 +509,14 @@ impl TerminalPane {
 
 fn shell_name(row: &SessionRow) -> &str { if &*row.title == "Home" { "~" } else { basename(&row.directory) } }
 
-// A 24 px button of the zoom group; "on" lifts it out of the track.
+// "--ctl-h-sm": the height of the small controls here.
+fn small() -> f32 { if kit::phone() { 44.0 } else { 24.0 } }
+
+// A small button of the zoom group; "on" lifts it out of the track.
 fn zoom_button(ui: &mut Ui, key: &'static str, name: &str, on: bool, mut f: impl FnMut(&mut Ui, pxui::Label)) -> bool {
     let looks = if on { const { &States::of(Look::NONE.fill(ink(BG))) } } else { const { &States::of(Look::NONE) } };
-    let h = if kit::phone() { 44.0 } else { 24.0 };
-    // The screen keeps the keyboard: the phone's keys go away with it.
-    let mut node = kit::FIT.h_px(h).min_w(h).pad_x(S[2]).align(Align::Center).justify(Justify::Center);
-    node.flags = pxui::Flags::KEEP_FOCUS;
-    let press = kit::press(ui, key, name, node, &Pressable::DEFAULT.look(looks).selected(on).focus_on_click(false), |ui, _| {
+    // Pressed while the terminal is typed in, it leaves the keyboard there.
+    let press = kit::press(ui, key, name, kit::FIT.flags(pxui::ui::Flags::KEEP_FOCUS).h_px(small()).min_w(small()).pad_x(S[2]).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(looks).selected(on).focus_on_click(false), |ui, _| {
         f(ui, if on { META.color(TEXT) } else { *META });
     });
     press.clicked
@@ -697,8 +718,8 @@ fn terminal_view_routes_wheel_and_touch_to_scrollback() {
     ]), Some(6));
     let mut trackpad = Event::pointer(Event::TRACKPAD_SCROLLED, 1, 0.0, -32.0);
     trackpad.value = 0.1;
-    assert_eq!(frame(&[trackpad]), Some(-2));
-    for (phase, y, expected) in [(0, 150.0, None), (1, 172.0, Some(1)), (2, 172.0, None)] {
+    assert_eq!(frame(&[trackpad]), Some(-3), "32 px are three lines of 10 px");
+    for (phase, y, expected) in [(0, 150.0, None), (1, 172.0, Some(2)), (2, 172.0, None)] {
         let packet = Touch::new(1, 1, [90.0, y], phase as f64, 1.0, phase);
         let mut event = Event::new(Event::TOUCH);
         event.text = Str { ptr: (&packet as *const Touch).cast(), len: size_of::<Touch>() };
@@ -732,7 +753,7 @@ fn compact_terminal_key_bar_latches_control_and_emits_keys() {
             let event = Event::pointer(kind, 0, (target.x + target.w / 2.0).into(), (target.y + target.h / 2.0).into());
             frame(&mut pane, &mut ui, &[event]);
         }
-        assert_eq!(pane.take_accessory_key(), key);
-        assert!(pane.accessory_ctrl());
+        assert_eq!(pane.take_accessory_key(), key, "{name}");
+        assert!(pane.accessory_ctrl(), "{name} {target:?}");
     }
 }

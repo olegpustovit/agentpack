@@ -325,31 +325,23 @@ fn sign_in_card_offers_the_gateway_methods_and_selects_one() {
         .collect(),
         ..Default::default()
     };
-    let requests = std::slice::from_ref(&request);
-    let mut dock = Dock::default();
-    dock.prepare(requests);
+    let settings = std::cell::RefCell::new(crate::settings::Settings::default());
+    let mut picked = None;
     let mut build = |ui: &mut Ui| {
-        if let Some(action) = dock.draw(ui, requests, &Asker { agent: "Claude", scope: "", count: 1 }) {
-            dock.apply(action, requests);
-        }
+        picked = settings.borrow_mut().draw_chat_login(ui, &request, "chat", ("desk", "mac-mini")).or(picked.take());
     };
     let mut ui = crate::doc::frames(1, &mut build);
-    let choose = testing::find(&ui, Role::Button, "Sign in").unwrap();
-    testing::click(
-        &mut ui,
-        (choose.x + choose.w / 2.0) as f64,
-        (choose.y + choose.h / 2.0) as f64,
-        &mut build,
-    );
-    testing::frame(&mut ui, &[], &mut build);
+    assert!(testing::find(&ui, Role::Label, "Claude isn't signed in on mac-mini.").is_some());
+    assert!(testing::find(&ui, Role::Button, "Claude account").is_some());
     let console = testing::find(&ui, Role::Button, "Claude Console").unwrap();
-    testing::click(
-        &mut ui,
-        (console.x + console.w / 2.0) as f64,
-        (console.y + console.h / 2.0) as f64,
-        &mut build,
-    );
-    assert!(
-        matches!(dock.answers.pop(), Some(Answer::SignIn { harness, method }) if harness.as_ref() == "claude" && method.as_ref() == "console")
-    );
+    testing::click(&mut ui, (console.x + console.w / 2.0) as f64, (console.y + console.h / 2.0) as f64, &mut build);
+    assert_eq!(picked.as_deref(), Some("console"));
+    // The refusal of the attempt lands in the card, which still offers the ways.
+    let target = crate::settings::AgentTarget { harness: "claude".into(), node: Some("desk".into()) };
+    settings.borrow_mut().set_chat_login("chat", &target);
+    assert!(settings.borrow_mut().finish_sheet(Err(app_core::client::ErrorKind::Status(500).into())));
+    let mut build = |ui: &mut Ui| { settings.borrow_mut().draw_chat_login(ui, &request, "chat", ("desk", "mac-mini")); };
+    testing::frame(&mut ui, &[], &mut build);
+    assert!(ui.a11y_nodes().iter().any(|node| ui.a11y_name_of(node).starts_with("Couldn't sign Claude in.")));
+    assert!(testing::find(&ui, Role::Button, "Claude account").is_some());
 }

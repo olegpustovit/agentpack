@@ -12,7 +12,6 @@ pub enum RequestAction {
     Mark(usize),
     /// Sends the marked answers or the form.
     Submit,
-    SignIn,
     More,
     /// Picks an option of a form's field.
     Pick(usize, usize),
@@ -33,10 +32,6 @@ pub enum Answer {
     Elicitation {
         request_id: Box<str>,
         values: Vec<(Box<str>, Value)>,
-    },
-    SignIn {
-        harness: Box<str>,
-        method: Box<str>,
     },
 }
 
@@ -206,18 +201,6 @@ impl Dock {
             }
             head(ui);
             if let Some(detail) = request.detail.as_ref() { ui.label(detail, ink_word(*META).wrap().grow()); }
-            if request.kind == RequestKind::SignIn {
-                ui.row(kit::FIT.margin(Edges::ZERO.t(S[2])).gap(S[1]).row_gap(S[1]).wrap(), |ui| {
-                    if self.more && request.options.len() > 1 {
-                        for (i, option) in request.options.iter().enumerate() {
-                            if choice(ui, i as u64, &option.label, "", false, false, Wide::Hug, BODY.weight(600)).clicked { action = Some(RequestAction::Choice(i)); }
-                        }
-                    } else if choice(ui, "sign-in", "Sign in", "", true, false, Wide::Hug, BODY.weight(600)).clicked {
-                        action = Some(if request.options.len() > 1 { RequestAction::More } else { RequestAction::SignIn });
-                    }
-                });
-                return;
-            }
             if !request.fields.is_empty() {
                 self.form(ui, request, &mut action);
                 return;
@@ -310,10 +293,6 @@ impl Dock {
                 request_id: request.id.clone(),
                 option_id: request.options[index].id.clone(),
             },
-            RequestAction::Choice(index) if request.kind == RequestKind::SignIn => Answer::SignIn {
-                harness: request.id.clone(),
-                method: request.options[index].id.clone(),
-            },
             RequestAction::Choice(index) => Answer::Choice {
                 request_id: request.id.clone(),
                 value: request.options[index].id.clone(),
@@ -337,10 +316,6 @@ impl Dock {
                 self.form_answer(request)
             }
             RequestAction::Submit if self.valid(request) => self.form_answer(request),
-            RequestAction::SignIn => Answer::SignIn {
-                harness: request.id.clone(),
-                method: request.options.first().map_or_else(Box::default, |option| option.id.clone()),
-            },
             RequestAction::More => {
                 self.more = !self.more;
                 return;

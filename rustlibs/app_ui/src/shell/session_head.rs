@@ -127,7 +127,11 @@ impl Shell {
                         if word(ui, pxui::ui::int_key(index as i64, 1), if kit::phone() { &link.name } else { &link.label }).clicked { open = Some(link.url.clone()); }
                     }
                     if writable && !kit::phone() {
-                        toggle = text_button(ui, "terminal", "Terminal", SMALL.weight(500).color(if self.terminal.open() { TEXT } else { kit::TEXT2 }), TEXT, *CTL, true).clicked;
+                        let open = self.terminal.open();
+                        let looks = if open { const { &pxui::ui::States::of(pxui::ui::Look::NONE.fill(kit::ink(kit::PRESS))) } } else { &kit::WASH };
+                        toggle = kit::press(ui, "terminal", "Terminal", kit::FIT.h_px(*CTL).align(pxui::ui::Align::Center), &pxui::Pressable::DEFAULT.look(looks).selected(open), |ui, state| {
+                            ui.label("Terminal", SMALL.weight(500).color(if open || state.hovered { TEXT } else { kit::TEXT2 }));
+                        }).clicked;
                     }
                     let more = word(ui, "more", "More");
                     ui.a11y_name(&more.handle, "Chat actions");
@@ -183,9 +187,9 @@ impl Shell {
 
 impl Shell {
     /// The details panel: changed files, then the branch.
-    pub(super) fn session_details(&mut self, ui: &mut Ui, chat: &mut Option<&mut dyn FnMut(&mut Ui, &Route, super::ChatPart<'_>)>) -> bool {
+    pub(super) fn session_details(&mut self, ui: &mut Ui, node: Node, chat: &mut Option<&mut dyn FnMut(&mut Ui, &Route, super::ChatPart<'_>)>) -> bool {
         let mut dirty = false;
-        let node = Node::column().w_px(kit::LIST_W).h(Size::Grow).look(pxui::ui::Look::NONE.fill(kit::ink(kit::SURFACE))).flags(Flags::SCROLL.or(Flags::CLIP).or(Flags::OVER_THUMB));
+        let node = node.look(pxui::ui::Look::NONE.fill(kit::ink(kit::SURFACE))).flags(crate::chat::CONTEXT_HIT.or(Flags::SCROLL).or(Flags::CLIP).or(Flags::OVER_THUMB));
         ui.id("details", |ui| { ui.column(node, |ui| {
             ui.row(Node::row().w(Size::Grow).padding(pxui::ui::Edges::new(S[4], 0.0, S[4], S[1])).justify(pxui::ui::Justify::End), |ui| {
                 if word(ui, "hide-details", "Hide details").clicked {

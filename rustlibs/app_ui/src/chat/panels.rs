@@ -128,10 +128,10 @@ impl Goal {
             });
             ui.column(Node::column().w(Size::Grow).gap(S[4]), |ui| {
                 field(ui, "Objective", &mut |ui| {
-                    if let Some(text) = super::area(ui, "objective", "Objective", "", &self.objective, 71.0, std::mem::take(&mut self.grab)) { self.objective = text; }
+                    if let Some(text) = super::area(ui, "objective", "Objective", "", &self.objective, 3.0, std::mem::take(&mut self.grab)) { self.objective = text; }
                 });
                 field(ui, "Done when", &mut |ui| {
-                    if let Some(text) = super::area(ui, "checks", "Done when", "go test ./... passes; the PR description is updated", &self.checks, 51.0, false) { self.checks = text; }
+                    if let Some(text) = super::area(ui, "checks", "Done when", "go test ./... passes; the PR description is updated", &self.checks, 2.0, false) { self.checks = text; }
                 });
                 ui.column(Node::column().w(Size::Grow).gap(S[2]), |ui| {
                     if crate::settings::ledger::disclosure(ui, "limits", "Optional limits", self.limited) {
@@ -150,12 +150,12 @@ impl Goal {
                         }); });
                     }
                 });
+                match kit::sheet_actions(ui, if self.saved.is_some() { "Save" } else { "Start" }, !valid) {
+                    kit::Answer::Open => {}
+                    kit::Answer::Cancelled => action = Some(GoalAction::Done),
+                    kit::Answer::Confirmed => action = Some(GoalAction::Save),
+                }
             });
-            match kit::sheet_actions(ui, if self.saved.is_some() { "Save" } else { "Start" }, !valid) {
-                kit::Answer::Open => {}
-                kit::Answer::Cancelled => action = Some(GoalAction::Done),
-                kit::Answer::Confirmed => action = Some(GoalAction::Save),
-            }
         });
         if open { action } else { Some(GoalAction::Done) }
     }

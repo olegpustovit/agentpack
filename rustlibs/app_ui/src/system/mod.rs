@@ -134,7 +134,7 @@ impl System {
                 ui.label(&sign_in.title, kit::TITLE.role(Role::Heading));
                 ui.label(&sign_in.body, META.grow().wrap());
             });
-            if state.is_some() { done |= settings.draw_login(ui); }
+            if state.is_some() { done |= settings.draw_login(ui, None); }
             if state == Some(LoginState::Waiting) { return; }
             if sign_in.methods.is_empty() {
                 ui.label(&sign_in.by_hand, META.grow().wrap());
