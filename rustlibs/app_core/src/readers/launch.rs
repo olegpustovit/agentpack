@@ -156,7 +156,7 @@ impl Start {
 }
 
 impl Start {
-    pub(crate) fn intent_id(&self) -> Option<crate::intents::Id> {
+    pub fn intent_id(&self) -> Option<crate::intents::Id> {
         crate::intents::parse_id(self.id.strip_prefix("session-")?)
     }
 }

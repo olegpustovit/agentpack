@@ -64,6 +64,9 @@ pub(super) enum Command {
     LaunchRead(u64, Box<str>, app_ui::shell::new_session::Read),
     StartSession(Box<str>, app_core::readers::launch::Start, bool),
     RecoveredStartResult(Id, Box<str>, Result<SessionRow, Error>),
+    SessionActed(SessionCommand, Result<ActionResult, Error>),
+    GitActed(Checkout, GitAction, Option<Id>, Result<GitResult, Error>),
+    SystemActed(Option<Id>, Result<Vec<SystemData>, Error>, &'static str, Option<Box<SystemRequest>>),
     Checkout(Checkout, bool),
     GitChange(Checkout, GitAction),
     Visibility(app_ui::shell::visibility::Change),
@@ -189,6 +192,13 @@ impl NetWorker {
                     }
                 };
                 let mut network = Network::new(client, &data);
+                let (pages, reads) = mpsc::channel();
+                let (page_out, page_wake) = (out.clone(), wake.clone());
+                if thread::Builder::new().name("gateway-pages".into())
+                    .spawn(move || read_pages(reads, |message| if page_out.send(message).is_ok() { page_wake(); })).is_ok()
+                {
+                    network.beside = Some(Beside { out: out.clone(), wake: wake.clone(), callbacks: callbacks.clone(), pump: thread::current(), pages });
+                }
                 network.bootstrap(account, &publish);
                 network.recover_starts(&publish, &callbacks, &stopping);
                 let mut revision = 0;
@@ -296,6 +306,52 @@ impl Drop for NetWorker {
     }
 }
 
+/// Slow requests run beside the network thread, so that a message, Stop or opening a chat never waits for them.
+struct Beside {
+    out: mpsc::SyncSender<Message>,
+    wake: Wake,
+    callbacks: mpsc::SyncSender<Command>,
+    pump: Thread,
+    pages: mpsc::Sender<PageRead>,
+}
+
+/// One read of the open page; without topics the page was just opened.
+struct PageRead {
+    client: Client,
+    page: SystemPage,
+    topics: Option<Queries>,
+}
+
+impl PageRead {
+    fn run(mut self, publish: &dyn Fn(Message)) {
+        match self.topics {
+            None => {
+                publish(Message::System(system_data::collect(&mut self.client, &self.page)));
+                if let Some(late) = system_data::late(&mut self.client, &self.page) { publish(Message::System(late)); }
+            }
+            Some(topics) => {
+                let changed = system_data::refresh_open(&mut self.client, &self.page, topics);
+                if !changed.as_ref().is_ok_and(Vec::is_empty) { publish(Message::System(changed)); }
+            }
+        }
+        if self.client.auth() == Auth::SignedOut { publish(Message::Refresh(Update::SignedOut)); }
+    }
+}
+
+/// Reads pages in the order they were asked for, a burst of changes to one page once.
+fn read_pages(reads: mpsc::Receiver<PageRead>, publish: impl Fn(Message)) {
+    let mut next = None;
+    while let Some(mut read) = next.take().or_else(|| reads.recv().ok()) {
+        while let Ok(later) = reads.try_recv() {
+            match (read.topics, later.topics) {
+                (Some(topics), Some(more)) if read.page == later.page => read.topics = Some(topics.union(more)),
+                _ => { next = Some(later); break; }
+            }
+        }
+        read.run(&publish);
+    }
+}
+
 struct Moving {
     command: SessionCommand,
     to: Box<str>,
@@ -366,6 +422,7 @@ struct Network {
     notice_at: Option<Instant>,
     system_page: Option<SystemPage>,
     moving: Option<Moving>,
+    beside: Option<Beside>,
 }
 
 impl Network {
@@ -388,6 +445,33 @@ impl Network {
             notice_at: None,
             system_page: None,
             moving: None,
+            beside: None,
+        }
+    }
+
+    /// Runs a slow request on a thread of its own; what the queue must learn of it comes back as a command.
+    fn beside(&mut self, publish: &dyn Fn(Message), job: impl FnOnce(&mut Client, &dyn Fn(Message)) -> Option<Command> + Send + 'static) {
+        let Some(beside) = &self.beside else {
+            if let Some(done) = job(&mut self.client, publish) { self.command(done, publish); }
+            return;
+        };
+        let (out, wake, callbacks, pump) = (beside.out.clone(), beside.wake.clone(), beside.callbacks.clone(), beside.pump.clone());
+        let mut client = self.client.for_worker();
+        let signed_in = client.auth() == Auth::SignedIn;
+        let started = thread::Builder::new().name("gateway-slow".into()).spawn(move || {
+            let publish = |message| if out.send(message).is_ok() { wake(); };
+            let done = job(&mut client, &publish);
+            if signed_in && client.auth() == Auth::SignedOut { publish(Message::Refresh(Update::SignedOut)); }
+            if done.is_some_and(|done| callbacks.send(done).is_ok()) { pump.unpark(); }
+        });
+        if started.is_err() { publish(Message::Error(ErrorKind::Unreachable.into())); }
+    }
+
+    fn read_page(&mut self, page: SystemPage, topics: Option<Queries>, publish: &dyn Fn(Message)) {
+        let read = PageRead { client: self.client.for_worker(), page, topics };
+        match &self.beside {
+            Some(beside) => { let _ = beside.pages.send(read); }
+            None => read.run(publish),
         }
     }
 
@@ -531,8 +615,11 @@ impl Network {
 
     fn command(&mut self, command: Command, publish: &dyn Fn(Message)) {
         match command {
-            Command::SessionAction(command) => {
-                let result = self.client.session_action(&command);
+            Command::SessionAction(command) => self.beside(publish, move |client, _| {
+                let result = client.session_action(&command);
+                Some(Command::SessionActed(command, result))
+            }),
+            Command::SessionActed(command, result) => {
                 if let Ok(ActionResult::Moving { to, since }) = result {
                     let now = Instant::now();
                     self.moving = Some(Moving { command, to, since, next: now, until: now + Duration::from_secs(30 * 60) });
@@ -561,40 +648,58 @@ impl Network {
                 }
             }
             Command::Checkout(target, inspect) => {
-                let mut git = self.client.session_git(&target.node, &target.session, inspect);
-                if let Ok(status) = &mut git {
-                    status.saved_review = self.client.saved_git_review(&self.account, &target.node, &target.session, &status.branch);
-                    status.commits = self.client.commits_as(&target.node, &target.session).ok();
-                }
-                let links = self.client.checkout_app_links(&target.node, &target.directory).unwrap_or_default();
-                publish(Message::Checkout(target, git, links));
+                let account = self.account.clone();
+                self.beside(publish, move |client, publish| {
+                    let mut git = client.session_git(&target.node, &target.session, inspect);
+                    if let Ok(status) = &mut git {
+                        status.saved_review = client.saved_git_review(&account, &target.node, &target.session, &status.branch);
+                        status.commits = client.commits_as(&target.node, &target.session).ok();
+                    }
+                    let links = client.checkout_app_links(&target.node, &target.directory).unwrap_or_default();
+                    publish(Message::Checkout(target, git, links));
+                    None
+                });
             }
             Command::GitChange(target, action) => {
-                let result = (|| {
-                    let Some(kind) = action.receipt_kind() else { return self.client.session_git_action(&target.node, &target.session, &action) };
-                    let id = self.enqueue(Some(&target.node), IntentKind::CheckMutation(kind), "")?;
-                    let result = self.client.session_git_action_with_key(&target.node, &target.session, &action, Some(&id_hex(id)));
-                    if result.is_ok() || matches!(&result, Err(error) if confirmed_rejection(&error.kind)) {
-                        self.queue.as_mut().expect("queued Git action").record(id)?;
-                    }
-                    result
-                })();
+                let id = match action.receipt_kind().map(|kind| self.enqueue(Some(&target.node), IntentKind::CheckMutation(kind), "")).transpose() {
+                    Ok(id) => id,
+                    Err(error) => return publish(Message::GitChanged(target, action, Err(error))),
+                };
+                self.beside(publish, move |client, _| {
+                    let result = match id {
+                        Some(id) => client.session_git_action_with_key(&target.node, &target.session, &action, Some(&id_hex(id))),
+                        None => client.session_git_action(&target.node, &target.session, &action),
+                    };
+                    Some(Command::GitActed(target, action, id, result))
+                });
+            }
+            Command::GitActed(target, action, id, mut result) => {
+                if let Some(id) = id.filter(|_| result.as_ref().err().is_none_or(|error| confirmed_rejection(&error.kind))) {
+                    if let Err(error) = self.queue.as_mut().expect("queued Git action").record(id) { result = Err(error); }
+                }
                 if let (GitAction::PullRequest(branch), Ok(review)) = (&action, &result) {
                     let _ = self.client.remember_git_review(&self.account, &target.node, &target.session, branch, review);
                 }
                 publish(Message::GitChanged(target, action, result));
             }
-            Command::LaunchRead(generation, node, request) => {
-                let result = crate::launch::read(&mut self.client, &node, &request);
+            Command::LaunchRead(generation, node, request) => self.beside(publish, move |client, publish| {
+                let result = crate::launch::read(client, &node, &request);
                 publish(Message::LaunchRead(generation, request, result));
-            }
+                None
+            }),
             Command::StartSession(node, input, retry) => {
-                let result = self.queue.as_mut().ok_or(Error::from(ErrorKind::Storage)).and_then(|queue| {
-                    queue.enqueue_start(&self.client, &self.account, &node, &input)?;
-                    publish(Message::StartRecorded(input.id.clone()));
-                    queue.dispatch_start(&mut self.client, &self.account, &input, retry)
+                let recorded = self.queue.as_mut().ok_or(Error::from(ErrorKind::Storage))
+                    .and_then(|queue| queue.enqueue_start(&self.client, &self.account, &node, &input))
+                    .and_then(|()| input.intent_id().ok_or(ErrorKind::InvalidResponse.into()));
+                let id = match recorded {
+                    Ok(id) => id,
+                    Err(error) => return publish(Message::Started(input.id, Err(error))),
+                };
+                publish(Message::StartRecorded(input.id.clone()));
+                self.beside(publish, move |client, _| {
+                    let result = if retry { client.retry_start_session(&node, &input) } else { client.start_session(&node, &input) };
+                    Some(Command::RecoveredStartResult(id, input.id, result))
                 });
-                publish(Message::Started(input.id, result));
             }
             Command::RecoveredStartResult(id, session, result) => {
                 let result = result.and_then(|row| {
@@ -603,32 +708,31 @@ impl Network {
                 });
                 publish(Message::Started(session, result));
             }
-            Command::ChatDetails(generation, key, directory, review_history) => publish(Message::ChatDetails(
-                generation,
-                self.client
-                    .conversation_details(&key.node, &key.session, &directory, review_history),
-            )),
-            Command::ChatFile(generation, key, path) => {
-                let content = self.client.conversation_file(&key.node, &key.session, &path).map(TextFile::new);
+            Command::ChatDetails(generation, key, directory, review_history) => self.beside(publish, move |client, publish| {
+                publish(Message::ChatDetails(generation, client.conversation_details(&key.node, &key.session, &directory, review_history)));
+                None
+            }),
+            Command::ChatFile(generation, key, path) => self.beside(publish, move |client, publish| {
+                let content = client.conversation_file(&key.node, &key.session, &path).map(TextFile::new);
                 publish(Message::ChatFile(generation, path, content));
-            }
+                None
+            }),
             // Only a stand-in for what the chat's own agent reports, so a failure shows nothing.
-            Command::ChatOptions(generation, node, target) => publish(Message::ChatOptions(
-                generation,
-                self.client.start_options(&node, &target).unwrap_or_default(),
-            )),
-            Command::ChatEarlier(generation, key, before) => publish(Message::ChatEarlier(
-                generation,
-                self.client
-                    .earlier_conversation(&key.node, &key.session, before),
-            )),
-            Command::History(before) => publish(Message::History(self.client.session_history(before.as_deref()))),
+            Command::ChatOptions(generation, node, target) => self.beside(publish, move |client, publish| {
+                publish(Message::ChatOptions(generation, client.start_options(&node, &target).unwrap_or_default()));
+                None
+            }),
+            Command::ChatEarlier(generation, key, before) => self.beside(publish, move |client, publish| {
+                publish(Message::ChatEarlier(generation, client.earlier_conversation(&key.node, &key.session, before)));
+                None
+            }),
+            Command::History(before) => self.beside(publish, move |client, publish| {
+                publish(Message::History(client.session_history(before.as_deref())));
+                None
+            }),
             Command::System(SystemRequest::Read(page)) => {
                 self.system_page.clone_from(&page);
-                if let Some(page) = page {
-                    publish(Message::System(system_data::collect(&mut self.client, &page)));
-                    if let Some(late) = system_data::late(&mut self.client, &page) { publish(Message::System(late)); }
-                }
+                if let Some(page) = page { self.read_page(page, None, publish); }
             }
             Command::System(mut request) => {
                 let failure = request.failure();
@@ -643,20 +747,21 @@ impl Network {
                 let receipt = request.receipt_target().map(|(kind, node)|
                     self.enqueue(node.as_deref(), IntentKind::CheckMutation(kind), ""))
                     .transpose();
-                let id = receipt.as_ref().ok().and_then(|id| *id);
-                let failed = receipt.and_then(|_| request.prepare(&mut self.client, id.map(|id| id_hex(id).into())));
-                let retry = request.retry().map(Box::new);
-                let result = match failed {
-                    Ok(Some(failed)) => Ok(vec![failed]),
-                    Ok(None) => request.run(&mut self.client),
-                    Err(error) => request.preparation_failed(&mut self.client, error),
-                };
-                if let Some(id) = id {
-                    if mutation_confirmed(&result) {
-                        if let Err(error) = self.queue.as_mut().expect("queued System action").record(id) {
-                            publish(Message::Error(error));
-                        }
-                    }
+                self.beside(publish, move |client, _| {
+                    let id = receipt.as_ref().ok().and_then(|id| *id);
+                    let failed = receipt.and_then(|_| request.prepare(client, id.map(|id| id_hex(id).into())));
+                    let retry = request.retry().map(Box::new);
+                    let result = match failed {
+                        Ok(Some(failed)) => Ok(vec![failed]),
+                        Ok(None) => request.run(client),
+                        Err(error) => request.preparation_failed(client, error),
+                    };
+                    Some(Command::SystemActed(id, result, failure, retry))
+                });
+            }
+            Command::SystemActed(id, result, failure, retry) => {
+                if let Some(id) = id.filter(|_| mutation_confirmed(&result)) {
+                    if let Err(error) = self.queue.as_mut().expect("queued System action").record(id) { publish(Message::Error(error)); }
                 }
                 publish(Message::SystemAction(result, failure, retry));
             }
@@ -932,12 +1037,7 @@ impl Network {
             }
             if !signed_out && topics.contains(Queries::CHECKOUT) { publish(Message::CheckoutDirty); }
             if !signed_out {
-                if let Some(page) = &self.system_page {
-                    let changed = system_data::refresh_open(&mut self.client, page, topics);
-                    if !changed.as_ref().is_ok_and(Vec::is_empty) {
-                        publish(Message::System(changed));
-                    }
-                }
+                if let Some(page) = self.system_page.clone() { self.read_page(page, Some(topics), publish); }
             }
         }
         let now = Instant::now();
@@ -1990,6 +2090,43 @@ mod tests {
             if id == &input.id && row.id == input.id));
         assert!(net.queue.as_ref().unwrap().pending().is_empty());
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn stop_goes_out_while_reads_of_the_chat_and_its_page_hang() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let client = Client::new(gateway, TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        let data = PathBuf::from(std::env::var_os("AGENTPACK_TEST_HOME").expect("run with cargo t")).join("beside");
+        let (hung, hangs) = mpsc::channel();
+        let (stopped, stops) = mpsc::channel();
+        thread::spawn(move || {
+            let mut held = Vec::new();
+            loop {
+                let (wire, request, _, _) = read_incoming(&server);
+                if request.starts_with("POST ") {
+                    answer(wire, "200 OK", "{}");
+                    let _ = stopped.send(request);
+                    break;
+                } else if request.contains("/conversation") || request.contains("/api/usage") {
+                    held.push(wire);
+                    let _ = hung.send(());
+                } else {
+                    answer(wire, "404 Not Found", "");
+                }
+            }
+            drop(held);
+        });
+        let net = NetWorker::start(client, data, Arc::new(|| {}), Some("native-fixture@example.com".into())).unwrap();
+        let key = ChatKey { node: "desk".into(), session: "chat".into() };
+        assert!(net.command(Command::ChatDetails(1, key.clone(), "/work".into(), false)));
+        assert!(net.command(Command::System(SystemRequest::Read(Some(SystemPage::Usage)))));
+        for _ in 0..2 { hangs.recv_timeout(Duration::from_secs(1)).expect("both reads are under way"); }
+        assert!(net.command(Command::Send { tag: 1, key, operation: Operation::Stop }));
+        let request = stops.recv_timeout(Duration::from_millis(500)).expect("Stop waited for a read");
+        assert!(request.contains("/api/sessions/chat/"), "{request}");
     }
 
     #[test]

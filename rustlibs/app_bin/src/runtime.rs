@@ -38,6 +38,8 @@ enum RowSource {
     Perf(RowReceiver<Option<Layout>>),
 }
 
+pub(super) const LOAD_FAILED: &str = "Couldn't load the chat";
+
 pub(super) struct ChatInbox {
     source: RowSource,
     row_order_changed: bool,
@@ -1745,7 +1747,7 @@ impl Runtime {
         visible
     }
 
-    fn reopen(&mut self) {
+    pub(super) fn reopen(&mut self) {
         self.chat_unavailable = None;
         self.generation = self.generation.wrapping_add(1);
         self.chat = None;
@@ -2269,9 +2271,9 @@ impl Runtime {
                 }
                 Message::ChatFailed(generation, error) if self.visible && generation == self.generation => {
                     self.opening_chat = false;
-                    self.chat_unavailable = error.kind.unavailable_label();
-                    if self.chat_unavailable.is_none() {
-                        self.show_error(error, "Couldn't load the chat");
+                    self.chat_unavailable = Some(error.kind.unavailable_label().unwrap_or(LOAD_FAILED));
+                    if self.chat_unavailable == Some(LOAD_FAILED) {
+                        self.show_error(error, LOAD_FAILED);
                     }
                 }
                 Message::Chat(..) | Message::ChatFailed(..) => {}
@@ -2606,9 +2608,9 @@ impl Runtime {
                 }
                 Err(error) => {
                     self.chat = None;
-                    self.chat_unavailable = error.kind.unavailable_label();
-                    if self.chat_unavailable.is_none() {
-                        self.show_error(error, "Couldn't load the chat");
+                    self.chat_unavailable = Some(error.kind.unavailable_label().unwrap_or(LOAD_FAILED));
+                    if self.chat_unavailable == Some(LOAD_FAILED) {
+                        self.show_error(error, LOAD_FAILED);
                     }
                     redraw = true;
                 }

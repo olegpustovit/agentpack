@@ -246,6 +246,9 @@ impl LiveRows {
         self.action_menu = Some((id, Point::new(420.0, 180.0)));
     }
 
+    /// Whether the thread has nothing to show, going by the rows last prepared.
+    pub fn is_empty(&self) -> bool { self.entries.is_empty() }
+
     pub fn invalidate_index(&mut self) {
         self.indexed = None;
         self.selection_revision = self.selection_revision.wrapping_add(1);
@@ -1398,4 +1401,15 @@ fn legacy_wait_result_updates_the_cell_and_leaves_no_standalone_wait() {
     testing::frame(&mut ui, &[], &mut |ui| build(&mut view, ui, &chat));
     assert!(testing::find(&ui, Role::Button, "wait_cell").is_none());
     assert!(testing::find(&ui, Role::Label, "Archived output").is_some());
+}
+
+#[cfg(test)]
+#[test]
+fn rows_that_are_all_hidden_leave_nothing_to_show() {
+    let mut view = LiveRows::default();
+    let hidden = Row { id: 1, hidden: true, ..Row::default() };
+    view.prepare(&[], &[hidden.clone()], "");
+    assert!(view.is_empty());
+    view.prepare(&[], &[hidden, Row { id: 2, kind: Kind::User, text: "Hello".into(), ..Row::default() }], "");
+    assert!(!view.is_empty());
 }

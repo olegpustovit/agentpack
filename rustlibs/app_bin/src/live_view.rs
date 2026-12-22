@@ -92,6 +92,8 @@ pub(super) enum Action {
     /// Makes a thread with this member as the one its first message goes to.
     CrewStart(Box<str>),
     Retry(u64),
+    /// Loads the chat again.
+    Reopen,
     Navigate(Route),
     Changes(ChangesAction),
     Goal(GoalAction),
@@ -341,6 +343,7 @@ impl LiveView {
                     if !slot.save(store, runtime) { runtime.draft_failed(); }
                 }
             }
+            Action::Reopen => runtime.reopen(),
             Action::Retry(tag) => runtime.retry(tag),
             Action::Earlier(before) => if let Some(thread) = thread { runtime.load_crew_earlier(thread, before); },
             _ => {}
@@ -589,8 +592,9 @@ impl LiveView {
         let before = self.earlier_cursor;
         let earlier = earlier_rows(live, rows);
         ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
-            let pending = rows.is_empty()
-                && earlier.is_empty()
+            // What is kept of the chat may hold nothing to show, and what failed to load is not an empty chat.
+            let blank = self.rows.is_empty();
+            let pending = blank
                 && session.is_none_or(|row| row.conversation_state.as_ref() != "starting")
                 && store.auth == Auth::SignedIn
                 && live.loading_chat()
@@ -602,9 +606,11 @@ impl LiveView {
                     ("Needs update", false) => "This peer needs an update to show this conversation.",
                     _ => label,
                 };
-                app_ui::chat::column(ui, pxui::ui::Edges::ZERO.t(12.0), |ui| { kit::banner(ui, "unavailable", kit::Tone::Warn, text, ""); });
+                app_ui::chat::column(ui, pxui::ui::Edges::ZERO.t(12.0), |ui| { 
+                    if kit::banner(ui, "unavailable", kit::Tone::Warn, text, if label == "Needs update" { "" } else { "Retry" }) { action = Some(Action::Reopen); }
+                });
             }
-            if self.draw_loading(ui, pending) {
+            if self.draw_loading(ui, pending) || pending || blank && live.chat_unavailable().is_some() {
                 ui.node("room", Node::DEFAULT.h(Size::Grow));
             } else {
                 let parent = filters.sub.is_none() && editable;
@@ -1001,6 +1007,7 @@ impl LiveView {
             Action::SignIn(method) => if let Some(harness) = runtime.sign_in_request().map(|request| request.id.clone()) {
                 runtime.start_chat_sign_in(&mut shell.system.settings, harness, method);
             },
+            Action::Reopen => runtime.reopen(),
             Action::Retry(tag) => runtime.retry(tag),
             Action::Navigate(_) | Action::CrewAnswer(..) | Action::CrewStart(_) => unreachable!("handled by the shell"),
         }
@@ -1137,7 +1144,7 @@ fn chat_step(row: &SessionRow, sending: bool) -> Option<&'static str> {
 }
 
 fn writable(store: &Store, live: &Runtime) -> bool {
-    composable(store, live) && live.chat_unavailable().is_none()
+    composable(store, live) && !matches!(live.chat_unavailable(), Some("Offline" | "Needs update"))
         && session(store, live).is_some_and(|row| row.reachable)
 }
 

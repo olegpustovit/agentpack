@@ -1345,7 +1345,7 @@ impl<T: Send + 'static> ConversationWorker<T> {
                     }
                     match result {
                         Ok(true) => break,
-                        Err(error) if !matches!(error.kind, ErrorKind::Unreachable | ErrorKind::Status(502..=504)) => {
+                        Err(error) if !matches!(error.kind, ErrorKind::Unreachable | ErrorKind::Status(500..=599)) => {
                             let _ = send.send.send(Pending::Change(Err(error)));
                             break;
                         }
