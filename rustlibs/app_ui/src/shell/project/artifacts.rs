@@ -12,6 +12,15 @@ pub(super) struct LocalItems {
     preview: Option<(Selection, Box<str>, Vec<Box<str>>)>,
     problem: Option<&'static str>,
     intent: Option<Intent>,
+    pending: Option<Pending>,
+    started_at: Option<f64>,
+    awaiting_inventory: bool,
+}
+
+enum Pending {
+    Save { items: Vec<Box<str>>, package: Box<str> },
+    Move { items: Vec<Box<str>>, package: Box<str> },
+    PutBack(Box<str>),
 }
 
 #[derive(Clone, Copy)]
@@ -25,8 +34,41 @@ enum Intent {
 }
 
 impl LocalItems {
+    pub fn fail(&mut self) {
+        if !self.awaiting_inventory {
+            self.pending = None;
+            self.started_at = None;
+        }
+    }
+
+    pub fn draw_activity(&mut self, ui: &mut Ui) -> bool {
+        if self.awaiting_inventory {
+            ui.label("Change saved. Refresh local items to continue.", Label::CAPTION);
+            return false;
+        }
+        let step = match &self.pending {
+            Some(Pending::Save { .. }) => "Saving",
+            Some(Pending::Move { .. }) => "Moving",
+            Some(Pending::PutBack(_)) => "Putting back",
+            None => return false,
+        };
+        let since = *self.started_at.get_or_insert_with(|| ui.now());
+        ui.row(Node::row().gap(8.0), |ui| crate::chat::working(ui, since, step));
+        true
+    }
+
+    pub fn draw_moving_package(&self, ui: &mut Ui) {
+        if let Some(Pending::Move { package, .. }) = &self.pending {
+            ui.row(Node::row().gap(8.0), |ui| {
+                ui.label(package, Label::BODY);
+                ui.label("Library · moved out of this repo", Label::CAPTION);
+                ui.label(if self.awaiting_inventory { "Refresh needed" } else { "Pending" }, Label::CAPTION);
+            });
+        }
+    }
+
     pub fn draw(&mut self, ui: &mut Ui, enabled: bool, busy: bool) -> bool {
-        let write = enabled && !busy;
+        let write = enabled && !busy && !self.awaiting_inventory;
         let mut redraw = false;
         ui.label("In this repo", Label::TITLE);
         if ui
@@ -49,6 +91,9 @@ impl LocalItems {
                 }
             }
             for (at, item) in rows.items.iter().enumerate() {
+                if matches!(&self.pending, Some(Pending::Move { items, .. }) if items.contains(&item.id)) {
+                    continue;
+                }
                 ui.id(at as u64, |ui| {
                     ui.row(Node::row().gap(8.0), |ui| {
                         let allowed = write
@@ -86,7 +131,17 @@ impl LocalItems {
                             );
                             ui.label(&duplicate.module, Label::CAPTION);
                         }
+                        let saved_pending = match &self.pending {
+                            Some(Pending::Save { items, package }) if items.contains(&item.id) => {
+                                ui.label("Saved", Label::CAPTION);
+                                ui.label(package, Label::CAPTION);
+                                ui.label(if self.awaiting_inventory { "Refresh needed" } else { "Pending" }, Label::CAPTION);
+                                Some(package)
+                            }
+                            _ => None,
+                        };
                         for (i, saved) in item.saved.iter().enumerate() {
+                            if saved_pending == Some(&saved.name) { continue; }
                             ui.id(i as u64, |ui| {
                                 ui.label(
                                     if saved.state.as_ref() == "changed" {
@@ -153,7 +208,11 @@ impl LocalItems {
             {
                 self.intent = Some(Intent::Save(true));
             }
+            self.draw_moving_package(ui);
             for (i, receipt) in rows.extracted.iter().enumerate() {
+                if matches!(&self.pending, Some(Pending::PutBack(id)) if id == &receipt.id) {
+                    continue;
+                }
                 ui.id(i as u64, |ui| {
                     ui.row(Node::row().gap(8.0), |ui| {
                         ui.label(&receipt.name, Label::BODY);
@@ -200,7 +259,7 @@ impl LocalItems {
             return Some(ArtifactAction::List);
         }
         let rows = self.rows.as_ref()?;
-        Some(match intent {
+        let action = match intent {
             Intent::Select(i) => {
                 if !self.selected.remove(&i) {
                     self.selected.insert(i);
@@ -248,17 +307,39 @@ impl LocalItems {
                 ArtifactAction::Move { selection, digest }
             }
             Intent::PutBack(i) => ArtifactAction::PutBack(rows.extracted.get(i)?.id.clone()),
-        })
+        };
+        self.begin(&action);
+        Some(action)
+    }
+
+    pub(super) fn begin(&mut self, action: &ArtifactAction) {
+        self.pending = match action {
+            ArtifactAction::Save(selection) | ArtifactAction::Move { selection, .. } => {
+                let items = selection.items.iter().map(|(id, _)| id.clone()).collect();
+                let package = selection.saved.as_ref().map_or_else(|| selection.name.clone(), |saved| saved.name.clone());
+                Some(if matches!(action, ArtifactAction::Save(_)) {
+                    Pending::Save { items, package }
+                } else {
+                    Pending::Move { items, package }
+                })
+            }
+            ArtifactAction::PutBack(id) => Some(Pending::PutBack(id.clone())),
+            _ => None,
+        };
+        self.started_at = None;
     }
 
     pub fn replace(&mut self, reply: ArtifactReply) {
         match reply {
             ArtifactReply::List(rows) => {
+                self.awaiting_inventory = false;
+                self.fail();
                 self.rows = Some(rows);
                 self.selected.clear();
                 self.preview = None;
                 self.problem = None;
             }
+            ArtifactReply::RefreshFailed(_) => self.awaiting_inventory = true,
             ArtifactReply::Review {
                 selection,
                 digest,
@@ -402,4 +483,51 @@ fn project_local_items_frame_shows_blockers_and_moved_receipts() {
     pane.intent = Some(Intent::Save(true));
     assert!(pane.take().is_none());
     assert!(pane.problem.is_some());
+}
+
+#[test]
+fn project_local_items_show_pending_save_and_restore_a_failed_move() {
+    use app_core::readers::project::artifacts::Extraction;
+    use pxui::{FrameIn, Role, doc, testing};
+
+    let mut pane = LocalItems::default();
+    pane.replace(ArtifactReply::List(Artifacts {
+        items: vec![Item {
+            id: "skill:original".into(), name: "Original skill".into(),
+            content_hash: Some("first".into()), ..Default::default()
+        }],
+        extraction: Extraction { allowed: true, reason: None },
+        ..Default::default()
+    }));
+    let mut ui = doc::frames(1, &mut |_| {});
+    let selection = || Selection {
+        items: vec![("skill:original".into(), "first".into())], name: "New package".into(),
+        saved: None, operation: Some("fixture".into()),
+    };
+    let frame = FrameIn::new(860.0, 960.0).time(1.0);
+    pane.begin(&ArtifactAction::Save(selection()));
+    ui.frame(&frame, &mut |ui| { pane.draw_activity(ui); pane.draw(ui, true, true); }).unwrap();
+    assert!(testing::find(&ui, Role::Label, "Saved").is_some());
+    assert!(testing::find(&ui, Role::Label, "Saving").is_some());
+    assert!(testing::find(&ui, Role::Toggle, "Original skill").is_some());
+    pane.begin(&ArtifactAction::Move { selection: selection(), digest: "fixture".into() });
+    ui.frame(&frame, &mut |ui| { pane.draw_activity(ui); pane.draw(ui, true, true); }).unwrap();
+    assert!(testing::find(&ui, Role::Toggle, "Original skill").is_none());
+    assert!(testing::find(&ui, Role::Label, "Library · moved out of this repo").is_some());
+    assert!(testing::find(&ui, Role::Label, "Moving").is_some());
+    pane.fail();
+    ui.frame(&frame, &mut |ui| { pane.draw_activity(ui); pane.draw(ui, true, false); }).unwrap();
+    assert!(testing::find(&ui, Role::Toggle, "Original skill").is_some());
+    assert!(testing::find(&ui, Role::Label, "Pending").is_none());
+
+    pane.begin(&ArtifactAction::Move { selection: selection(), digest: "fixture".into() });
+    pane.replace(ArtifactReply::RefreshFailed(app_core::client::ErrorKind::Unreachable.into()));
+    pane.fail();
+    ui.frame(&frame, &mut |ui| { pane.draw_activity(ui); pane.draw(ui, true, false); }).unwrap();
+    assert!(testing::find(&ui, Role::Toggle, "Original skill").is_none());
+    assert!(testing::find(&ui, Role::Label, "Refresh needed").is_some());
+    assert!(testing::find(&ui, Role::Label, "Moving").is_none());
+    pane.replace(ArtifactReply::List(Artifacts::default()));
+    ui.frame(&frame, &mut |ui| { pane.draw_activity(ui); pane.draw(ui, true, false); }).unwrap();
+    assert!(testing::find(&ui, Role::Label, "Refresh needed").is_none());
 }

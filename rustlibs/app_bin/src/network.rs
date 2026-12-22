@@ -827,6 +827,36 @@ mod tests {
     }
 
     #[test]
+    fn project_save_keeps_its_acknowledgement_when_the_inventory_read_fails() {
+        use app_core::readers::project::{Target, artifacts::{ArtifactAction, ArtifactReply, Selection}};
+        use app_ui::shell::project::{Action, Reply};
+
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let worker = thread::spawn(move || {
+            let (wire, _, body) = incoming(&server, "/api/library/packages?node=peer");
+            assert!(body.contains(r#""operation_id":"saved-once""#));
+            answer(wire, "200 OK", "{}");
+            let inventory = "/api/projects/artifacts?directory=%2Ffixture&node=peer";
+            answer(incoming(&server, inventory).0, "503 Service Unavailable", "{}");
+            answer(incoming(&server, inventory).0, "200 OK", "{}");
+        });
+        let mut client = Client::new(gateway, TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        let target = Target { machine: "peer".into(), directory: "/fixture".into() };
+        let save = ArtifactAction::Save(Selection {
+            items: vec![("skill:fixture".into(), "expected".into())], name: "Fixture".into(),
+            saved: None, operation: Some("saved-once".into()),
+        });
+        let reply = SystemRequest::Project(target.clone(), Action::Artifact(save)).run(&mut client).unwrap();
+        assert!(matches!(reply.as_slice(), [SystemData::Project(_, Ok(Reply::Artifact(ArtifactReply::RefreshFailed(error))), _)] if error.kind == ErrorKind::Status(503)));
+        let reply = SystemRequest::Project(target, Action::Artifact(ArtifactAction::List)).run(&mut client).unwrap();
+        assert!(matches!(reply.as_slice(), [SystemData::Project(_, Ok(Reply::Artifact(ArtifactReply::List(_))), _)]));
+        worker.join().unwrap();
+    }
+
+    #[test]
     fn system_retry_keeps_the_failed_thread_and_expected_revision() {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();

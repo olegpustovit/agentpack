@@ -221,6 +221,7 @@ impl ProjectPage {
 
     pub fn failed(&mut self, target: &Target) {
         if self.target.as_ref() == Some(target) {
+            self.artifacts.fail();
             self.busy = false;
             self.apps.failed();
             self.packages.failed();
@@ -279,6 +280,14 @@ impl ProjectPage {
                 }],
                 ..Default::default()
             }));
+            self.artifacts.begin(&ArtifactAction::Move {
+                selection: app_core::readers::project::artifacts::Selection {
+                    items: vec![("skill:fixture".into(), "fixture-hash".into())],
+                    name: "Fixture package".into(), saved: None, operation: Some("fixture".into()),
+                },
+                digest: "fixture".into(),
+            });
+            self.busy = true;
         }
         if section == Section::Snapshots {
             use app_core::readers::project::snapshots::{History, Revision, Snapshot};
@@ -364,7 +373,7 @@ impl ProjectPage {
         if !row.available {
             ui.label("Offline", Label::CAPTION);
         }
-        if self.busy {
+        if self.busy && !self.artifacts.draw_activity(ui) {
             ui.label("Saving change", Label::CAPTION);
         }
         let choices = [
@@ -385,6 +394,7 @@ impl ProjectPage {
             return true;
         }
         if self.section == Section::Packages {
+            self.artifacts.draw_moving_package(ui);
             return self.packages.draw(ui, row, &details.vault, !self.busy);
         }
         if self.section == Section::LocalItems {

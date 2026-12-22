@@ -79,6 +79,7 @@ pub enum ArtifactAction {
 
 pub enum ArtifactReply {
     List(Artifacts),
+    RefreshFailed(Error),
     Review {
         selection: Selection,
         digest: Box<str>,
@@ -98,6 +99,7 @@ impl Client {
             paths: Vec<Box<str>>,
         }
         let extract = "/api/projects/artifacts/extract";
+        let wrote = !matches!(&action, ArtifactAction::List);
         match action {
             ArtifactAction::List => {}
             ArtifactAction::Save(mut selection) => {
@@ -141,11 +143,16 @@ impl Client {
                 self.project_write(place, Method::POST, path, body)?;
             }
         }
-        Ok(ArtifactReply::List(decode(self.read(
+        let inventory = self.read(
             &place.path("/api/projects/artifacts"),
             Some(&place.machine),
             Timeout::Minute,
-        )?)?))
+        ).and_then(decode);
+        match inventory {
+            Ok(rows) => Ok(ArtifactReply::List(rows)),
+            Err(error) if wrote && error.kind != ErrorKind::SignedOut => Ok(ArtifactReply::RefreshFailed(error)),
+            Err(error) => Err(error),
+        }
     }
 }
 

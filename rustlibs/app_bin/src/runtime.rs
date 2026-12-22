@@ -1070,6 +1070,15 @@ impl Runtime {
             SystemData::Project(_, Err(error), _) if error.kind == ErrorKind::SignedOut => {
                 self.sign_out(store, shell)
             }
+            SystemData::Project(target, Ok(app_ui::shell::project::Reply::Artifact(
+                app_core::readers::project::artifacts::ArtifactReply::RefreshFailed(error),
+            )), _) => {
+                use app_core::readers::project::artifacts::{ArtifactAction, ArtifactReply};
+                use app_ui::shell::project::{Action, Reply};
+                shell.project.replace(&target, Reply::Artifact(ArtifactReply::RefreshFailed(error.clone())));
+                let request = SystemRequest::Project(target, Action::Artifact(ArtifactAction::List));
+                self.show_system_error(error, "Saved. Couldn't refresh local items", Some(Box::new(request)));
+            }
             SystemData::Project(target, result, failure) if matches!(&shell.route, Route::Project { machine, folder, .. } if target.matches(machine, folder)) => {
                 match result {
                     Ok(app_ui::shell::project::Reply::Package(
