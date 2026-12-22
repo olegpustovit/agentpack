@@ -413,7 +413,7 @@ pub fn committed_text(event: &Event) -> Option<(&str, bool)> {
 fn terminal_frame_shows_prompt_and_colours() {
     use app_core::terminal::Terminal;
 
-    let mut ui = pxui::doc::frames(1, &mut |_| {});
+    let mut ui = crate::doc::frames(1, &mut |_| {});
     let mut screen = TerminalView::new(&mut ui).unwrap();
     let mut term = Terminal::new(GridSize::DEFAULT);
     term.ingest(b"fixture$ \x1b[31;1;7mready\x1b[0m");
@@ -444,7 +444,7 @@ fn terminal_frame_shows_prompt_and_colours() {
 
 #[test]
 fn terminal_selection_copies_full_wide_cells_and_empty_rows() {
-    let mut ui = pxui::doc::frames(1, &mut |_| {});
+    let mut ui = crate::doc::frames(1, &mut |_| {});
     let mut screen = TerminalView::new(&mut ui).unwrap();
     let size = GridSize::new(8, 4).unwrap();
     let mut term = app_core::terminal::Terminal::new(size);
@@ -463,7 +463,7 @@ fn terminal_selection_copies_full_wide_cells_and_empty_rows() {
 
 #[test]
 fn terminal_requests_native_paste_and_paints_marked_text_at_the_cursor() {
-    let mut ui = pxui::doc::frames(1, &mut |_| {});
+    let mut ui = crate::doc::frames(1, &mut |_| {});
     let mut terminal = TerminalView::new(&mut ui).unwrap();
     let mut term = app_core::terminal::Terminal::new(GridSize::DEFAULT);
     let mut damage = TermDamage::default();

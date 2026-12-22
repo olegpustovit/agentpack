@@ -398,7 +398,15 @@ fn picker_field_body(ui: &mut Ui, config: &PickerFieldConfig) {
         });
     }
     let limit = 480f32.min((ui.content_rect().h * 0.6).round());
-    ui.set_node_layout(&config.list, &Node::column().w(Size::Grow).h(Size::Fit).padding(Edges::xy(0.0, S[3]).b(S[4])).max_h(limit));
+    // A list that scrolls is cut at the edge; only one that fits ends in its padding.
+    let end = ui.node("list-end", Node::DEFAULT.w_px(0.0).h_px(0.0));
+    let pad = ui.state(&end, S[4] as i64);
+    let next = if ui.rect(&config.list).h - pad as f32 + S[4] >= limit { 0 } else { S[4] as i64 };
+    if next != pad {
+        ui.set_state(&end, next);
+        ui.request_frame();
+    }
+    ui.set_node_layout(&config.list, &Node::column().w(Size::Grow).h(Size::Fit).padding(Edges::xy(0.0, S[3]).b(next as f32)).max_h(limit));
 }
 
 pub(crate) fn register(ui: &mut Ui) -> Result<(), pxui::Error> {

@@ -47,11 +47,14 @@ pub(crate) fn popover(ui: &mut Ui, key: &'static str, overlay: &Overlay<'_>, pad
     ui.popup(key, &overlay.stroke(ink(TEXT)), |ui| { ui.column(Node::column().w(Size::Grow).pad(pad - 1.0), |ui| f(ui)); })
 }
 
+/// How tall "rows" are as a menu.
+pub(crate) fn menu_height<A: Copy>(rows: &[Row<'_, A>]) -> f32 { (rows.iter().map(Row::height).sum::<f32>() + 4.0).min(448.0) }
+
 /// A menu with headings that ends at "at.y"; "along" of its width lies left of "at.x". An attached menu belongs to the popover under it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn menu<A: Copy>(ui: &mut Ui, key: &'static str, name: &str, at: Point, along: f32, min_w: f32, attached: bool, rows: &[Row<'_, A>], lit: &mut Option<usize>) -> Picked<A> {
     let w = menu_width(ui, rows, min_w);
-    let h = (rows.iter().map(Row::height).sum::<f32>() + 4.0).min(448.0).min(at.y - S[3]);
+    let h = menu_height(rows).min(at.y - S[3]);
     let mut picked = Picked::Nothing;
     let step = if ui.key_pressed(KeyCode::ArrowDown, Mods::NONE) { 1 } else if ui.key_pressed(KeyCode::ArrowUp, Mods::NONE) { rows.len() - 1 } else { 0 };
     if step != 0 && rows.iter().any(|row| row.action().is_some()) {

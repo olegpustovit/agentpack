@@ -8,7 +8,7 @@ These are the design rules for the native pxui app. Use the [state registry](STA
 
 ## Laws
 1. One header per screen.
-2. Keep the desktop frame free of toolbars and rails. Compact layouts use the app navigation tabs above the safe area.
+2. Keep the desktop frame free of toolbars and rails. A phone shows the list or the page, with no tab bar.
 3. No boxes. Fills: the lime slab, fields, menus. The composer is a rule with no fill. 2px edges: fields in focus, secondary buttons, floating things.
 4. At most one lime region, and none when nothing needs you.
 5. No icon beside a word, none without one (send, stop and ⋯ excepted).
@@ -30,7 +30,7 @@ Use [icon.svg](../../assets/icon.svg) as the source for app icons. The macOS pac
 script uses [icon-512.png](../../assets/icon-512.png) to build the bundle icon.
 
 ## Metrics
-The [shell](../../rustlibs/app_ui/src/shell/mod.rs) uses a compact layout below 700 points. Use the shared pxui theme sizes for type and controls. The desktop list column is 288 points wide and fills the pane in the compact layout. Keep desktop controls at least 28 points and touch targets at least 44 points.
+The [shell](../../rustlibs/app_ui/src/shell/mod.rs) uses a phone layout up to 760 points. Take sizes from the kit in [kit.rs](../../rustlibs/app_ui/src/kit.rs), which switches them for a phone in one place. The desktop list column is 288 points wide and fills a phone. Keep desktop controls at least 28 points and touch targets at least 44 points.
 
 Use sentence case and tabular numbers. Set literal code in monospace. Reserve identity colours for characters and per-agent data.
 
@@ -65,7 +65,7 @@ Limits first (can I keep working, and with which CLI?), then tokens.
 - **Tokens:** one number, range word and reported cost; chart; CLI rows (tokens, share, cost); top projects. Pointing at, focusing or tapping a bar makes the number and rows read that bar.
 
 ## Frame
-On desktop, the sidebar switches between Agents and Build, with Crew and System in the footer. The compact layout uses the available Agents, Build and System tabs. Crew availability determines whether the app offers Agents. Use Option-Command-1 through 3 on macOS or G followed by 1 through 3 to switch. Command-K opens the palette on macOS and Ctrl-K opens it on Linux.
+On desktop, the sidebar switches between Agents and Build, with Crew and System in the footer. A phone's list has the same words and footer, and a page opened from it starts with a way back, such as `‹ Build`. Without an agent, Build stands alone as the title. Use Option-Command-1 through 3 on macOS or G followed by 1 through 3 to switch. Command-K opens the palette on macOS and Ctrl-K opens it on Linux.
 
 System shows one section at a time. It contains Usage, Machines, Memory when available, and Settings. Check machine availability in Machines. The app preserves System section links such as `agentpack://system/vault`.
 

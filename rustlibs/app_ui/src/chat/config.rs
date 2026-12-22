@@ -101,8 +101,7 @@ impl Config {
         let model_name = model.map_or_else(|| harness_name(view.harness), |(_, at, choices)| recommended(&choices[at].name));
         let mut open = None;
         if let Some((_, at, choices)) = permissions {
-            let word = chosen(ui, "permissions", &[short_mode(&choices[at].name)], if choices[at].dangerous { kit::DANGER } else { TEXT });
-            ui.a11y_name(&word.handle, &format!("Permissions: {}", choices[at].name));
+            let word = chosen(ui, "permissions", &format!("Permissions: {}", choices[at].name), &[short_mode(&choices[at].name)], if choices[at].dangerous { kit::DANGER } else { TEXT });
             if word.clicked { open = Some((Open::Permissions, ui.rect(&word.handle))); }
         }
         if !view.options.is_empty() || view.switch {
@@ -111,8 +110,8 @@ impl Config {
             if fast { words.push("fast"); }
             words.push(model_name);
             if let Some(level) = &level { words.push(level); }
-            let word = chosen(ui, "model-effort", &words, TEXT);
-            ui.a11y_name(&word.handle, &words.join(", "));
+            let name = [model_name.to_owned(), level.as_ref().map(|level| format!("{level} effort")).unwrap_or_default(), if fast { "Fast mode".into() } else { String::new() }].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ");
+            let word = chosen(ui, "model-effort", &name, &words, TEXT);
             if std::mem::take(&mut self.wanted) || word.clicked { open = Some((Open::Effort { models: false, agents: false }, ui.rect(&word.handle))); }
         }
         if let Some(context) = view.context {
@@ -150,12 +149,11 @@ impl Config {
                     ui.column(Node::column().w(Size::Grow).gap(S[3]), |ui| {
                         ui.column(Node::column().w(Size::Grow).align(pxui::ui::Align::Center), |ui| {
                             if let Some((_, at, choices)) = effort { ui.label(level_label(&choices[at].name), BODY.weight(600).line_height(17.5)); }
-                            let word = ui.pressable("model", kit::FIT.h_px(24.0).pad_x(S[1]).gap(S[0]).align(pxui::ui::Align::Center), &Pressable::DEFAULT.look(if models { &LIT } else { &kit::WASH }), |ui, _| {
+                            let word = kit::press(ui, "model", "Choose a model", kit::FIT.h_px(24.0).pad_x(S[1]).gap(S[0]).align(pxui::ui::Align::Center), &Pressable::DEFAULT.look(if models { &LIT } else { &kit::WASH }), |ui, _| {
                                 ui.label(if model.is_some() { model_name } else { "Options" }, META.weight(600));
                                 let icon = ui.node("chevron", Node::DEFAULT.w_px(14.0).h_px(14.0));
                                 chevron(ui, &icon, TEXT2);
                             });
-                            ui.a11y_name(&word.handle, "Choose a model");
                             self.model = ui.rect(&word.handle);
                             toggle = word.clicked;
                         });
@@ -307,17 +305,15 @@ impl Config {
 }
 
 /// A changeable value under the composer: 13 px words, each underlined.
-fn chosen(ui: &mut Ui, key: &'static str, words: &[&str], color: ColorToken) -> Response {
-    let press = ui.pressable(key, kit::FIT.h_px(*CTL).gap(S[6]).align(pxui::ui::Align::Center), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
-        for (i, word) in words.iter().enumerate() {
+fn chosen(ui: &mut Ui, key: &'static str, name: &str, words: &[&str], color: ColorToken) -> Response {
+    kit::press(ui, key, name, kit::FIT.h_px(*CTL).gap(S[6]).align(pxui::ui::Align::Center), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
+        for word in words {
             let label = SMALL.color(color).ellipsis();
             let text = ui.label(word, label);
             let baseline = ui.text_service().measure("x", label, None).map_or(0.0, |metrics| metrics.baseline);
-            let _ = i;
             ui.canvas_over(&text, move |paint, rect| paint.fill(Rect::new(rect.x, (rect.y + baseline).round() + 4.0, rect.w, 2.0), Fill::new(ink(color))));
         }
-    });
-    press
+    })
 }
 
 /// A track of levels that fills to a square thumb. A drag previews; the release or a key sets the level.
@@ -401,7 +397,7 @@ fn live_configuration_frame_shows_gateway_options_and_the_pending_choice() {
     }];
     let mut config = Config::default();
     let view = |pending| ConfigView { harness: "claude", options: &options, pending, context: None, switch: false };
-    let mut ui = pxui::doc::frames(2, &mut |ui| { config.draw(ui, &view(&|_| None)); });
+    let mut ui = crate::doc::frames(2, &mut |ui| { config.draw(ui, &view(&|_| None)); });
     let word = testing::find(&ui, Role::Button, "Fast").unwrap();
     let mut draw = |ui: &mut Ui| { config.draw(ui, &view(&|_| Some(1))); };
     testing::frame(&mut ui, &[], &mut draw);
