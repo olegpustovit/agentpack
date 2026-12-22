@@ -15,39 +15,60 @@ pub use crate::theme::*;
 pub const S: [f32; 9] = [2.0, 4.0, 6.0, 8.0, 12.0, 16.0, 20.0, 24.0, 32.0];
 /// `--list-w`: the left column.
 pub const LIST_W: f32 = 288.0;
+
+thread_local!(static PHONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+/// Sets the size of this frame's kit from the window: the web's phone rules hold up to 760 px. The shell and the gateway screens
+/// call it first in every frame.
+pub fn fit(ui: &Ui) { PHONE.set(ui.content_rect().w <= 760.0); }
+
+/// Whether this frame uses the phone layout. Hash it into a `view_of` that shows kit sizes.
+pub fn phone() -> bool { PHONE.get() }
+
+/// A value the phone changes. `*BODY` and `*CTL` are this frame's; builders apply directly (`BODY.weight(600)`).
+#[derive(Clone, Copy, Debug)]
+pub struct Fit<T>(T, T);
+
+impl<T> std::ops::Deref for Fit<T> {
+    type Target = T;
+    fn deref(&self) -> &T { if phone() { &self.1 } else { &self.0 } }
+}
+
 /// `--row-list`: a two-line list row.
-pub const ROW_LIST: f32 = 44.0;
+pub static ROW_LIST: Fit<f32> = Fit(44.0, 64.0);
 /// `--row-h`: a one-line row.
-pub const ROW: f32 = 32.0;
+pub static ROW: Fit<f32> = Fit(32.0, 44.0);
 /// `--ctl`: a control.
-pub const CTL: f32 = 28.0;
+pub static CTL: Fit<f32> = Fit(28.0, 44.0);
 /// `--margin`: the inset of banners, menus' owners and source rows.
-pub const MARGIN: f32 = 24.0;
+pub static MARGIN: Fit<f32> = Fit(24.0, 20.0);
+/// The inset of the list column: `--s5`, on a phone `--margin`.
+pub static LIST_PAD: Fit<f32> = Fit(12.0, 20.0);
 /// `--origin`: the inset of a page's column.
-pub const ORIGIN: f32 = 48.0;
-/// `--measure`: a page's column.
-pub const MEASURE: f32 = 760.0;
+pub static ORIGIN: Fit<f32> = Fit(48.0, 20.0);
+/// `--measure`: a page's column, all of a phone.
+pub static MEASURE: Fit<f32> = Fit(760.0, 760.0);
 
 /// A type role: size, weight and CSS line height, tabular figures (the web sets them on `body`), ink.
-const fn role(size: f32, weight: u16, line: f32) -> Label {
+const fn style(size: f32, weight: u16, line: f32) -> Label {
     Label::BODY.size(size).weight(weight).line_height(line).tabular().color(TEXT)
 }
 /// `.page-title`: one per screen.
-pub const HERO: Label = role(24.0, 700, 32.0).tracking(-0.03);
+pub static HERO: Fit<Label> = Fit(style(24.0, 700, 32.0).tracking(-0.03), style(28.0, 700, 32.0).tracking(-0.03));
 /// `.section-title`.
-pub const HEAD: Label = role(16.0, 650, 24.0).tracking(-0.01);
+pub static HEAD: Fit<Label> = Fit(style(16.0, 650, 24.0).tracking(-0.01), style(20.0, 650, 24.0).tracking(-0.01));
 /// `h2` and dialog titles.
-pub const TITLE: Label = role(16.0, 650, 20.0).tracking(-0.015);
+pub static TITLE: Fit<Label> = Fit(style(16.0, 650, 19.2).tracking(-0.015), style(20.0, 650, 24.0).tracking(-0.015));
 /// `--t-body`.
-pub const BODY: Label = role(14.0, 400, 20.3);
+pub static BODY: Fit<Label> = Fit(style(14.0, 400, 20.3), style(17.0, 400, 25.5));
 /// `--t-chat`.
-pub const CHAT: Label = role(15.0, 400, 21.75);
+pub static CHAT: Fit<Label> = Fit(style(15.0, 400, 21.75), style(17.0, 400, 25.5));
 /// `--t-small`.
-pub const SMALL: Label = role(13.0, 400, 18.85);
+pub static SMALL: Fit<Label> = Fit(style(13.0, 400, 18.85), style(14.0, 400, 21.0));
 /// `--t-meta` in quiet ink.
-pub const META: Label = role(12.0, 400, 17.4).color(TEXT2);
+pub static META: Fit<Label> = Fit(style(12.0, 400, 17.4).color(TEXT2), style(14.0, 400, 21.0).color(TEXT2));
 /// A small grey heading over a group of rows.
-pub const GROUP: Label = role(12.0, 600, 20.0).color(TEXT2);
+pub static GROUP: Fit<Label> = Fit(style(12.0, 600, 20.0).color(TEXT2), style(14.0, 600, 20.0).color(TEXT2));
 
 /// The colour `token` for looks and painting.
 pub const fn ink(token: ColorToken) -> Rgba { Rgba::token(token) }
@@ -86,7 +107,7 @@ pub fn button_sized<K: Into<Key>>(ui: &mut Ui, key: K, text: &str, level: Level,
         Level::Destructive => (&RED_EDGE, DANGER, 18.0),
         Level::Danger => (&RED, BG, 16.0),
     };
-    let node = Node::row().h_px(CTL).min_w(min_w).pad_x(pad).center().justify(Justify::Center);
+    let node = Node::row().h_px(*CTL).min_w(min_w).pad_x(pad).center().justify(Justify::Center);
     let press = ui.pressable(key, node, &Pressable::DEFAULT.look(looks).disabled(disabled), |ui, _| {
         ui.label(text, BODY.weight(600).color(color));
     });
@@ -108,10 +129,10 @@ pub fn text_button<K: Into<Key>>(ui: &mut Ui, key: K, text: &str, label: Label, 
 }
 
 /// A bold ink word that acts (13/700).
-pub fn word<K: Into<Key>>(ui: &mut Ui, key: K, text: &str) -> Response { text_button(ui, key, text, SMALL.weight(700), TEXT, CTL, true) }
+pub fn word<K: Into<Key>>(ui: &mut Ui, key: K, text: &str) -> Response { text_button(ui, key, text, SMALL.weight(700), TEXT, *CTL, true) }
 
 /// A grey word that acts (13/500), ink on hover.
-pub fn quiet<K: Into<Key>>(ui: &mut Ui, key: K, text: &str) -> Response { text_button(ui, key, text, SMALL.weight(500).color(TEXT2), TEXT, CTL, true) }
+pub fn quiet<K: Into<Key>>(ui: &mut Ui, key: K, text: &str) -> Response { text_button(ui, key, text, SMALL.weight(500).color(TEXT2), TEXT, *CTL, true) }
 
 /// A changeable value: underlined `label` text, the underline 2 px thick and 4 px under the baseline.
 pub fn value<K: Into<Key>>(ui: &mut Ui, key: K, text: &str, label: Label, h: f32) -> Response {
@@ -139,7 +160,7 @@ pub fn words<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, items: &[&str], curr
             for (index, text) in items.iter().enumerate() {
                 let on = current == Some(index);
                 let style = if on { label.weight(700).color(TEXT) } else { label.color(TEXT2) };
-                let node = Node::row().h_px(CTL).min_w(CTL).center().justify(Justify::Center);
+                let node = Node::row().h_px(*CTL).min_w(*CTL).center().justify(Justify::Center);
                 let press = ui.pressable(index as i64, node, &Pressable::DEFAULT.selected(on), |ui, state| {
                     ui.label(text, if state.hovered { style.color(TEXT) } else { style });
                 });
@@ -154,7 +175,7 @@ pub fn words<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, items: &[&str], curr
 
 /// A switch is a word, On or Off, 28 px square at least, its text at the end.
 pub fn switch<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, on: bool) -> Response {
-    let node = Node::row().h_px(CTL).min_w(CTL).center().justify(Justify::End);
+    let node = Node::row().h_px(*CTL).min_w(*CTL).center().justify(Justify::End);
     let press = ui.pressable(key, node, &Pressable::DEFAULT, |ui, _| {
         if on { ui.label("On", BODY.weight(700)); } else { ui.label("Off", BODY.color(TEXT2)); }
     });
@@ -189,7 +210,7 @@ pub fn field<K: Into<Key>>(ui: &mut Ui, key: K, value: &str, field: &Field<'_>) 
     if field.grab { options = options.grab(false); }
     let mut out = None;
     let key = key.into();
-    let handle = ui.stack(Node::stack().w(Size::Grow).h_px(CTL), |ui| {
+    let handle = ui.stack(Node::stack().w(Size::Grow).h_px(*CTL), |ui| {
         let mut result = {
             let text = ui.text_field(key, value, &options);
             FieldResponse { changed: text.changed.map(str::to_owned), focused: text.response.focused, handle: text.response.handle }
@@ -214,7 +235,7 @@ const RULED: States = States::of(PLAIN.border(ink(TEXT), 2.0).sides(pxui::draw::
 // The editor paints its text 2 px in from its own edge.
 fn editor(ui: &mut Ui, row: &Handle, variant: u16, state: State) -> Handle {
     let pad = if variant == 0 { S[4] - 2.0 } else { 0.0 };
-    ui.set_node_layout(row, &Node::row().w(Size::Grow).h_px(CTL).padding(Edges::xy(pad, 0.0)));
+    ui.set_node_layout(row, &Node::row().w(Size::Grow).h_px(*CTL).padding(Edges::xy(pad, 0.0)));
     ui.style(row, if variant == 0 { &FILLED } else { &RULED }, State::default().focused(state.focused));
     let margin = if variant == 0 { Edges::ZERO } else { Edges::ZERO.l(-2.0) };
     ui.part(Part::EDITOR, Node::DEFAULT.w(Size::Grow).h(Size::Grow).margin(margin).inset(Edges::ZERO.l(2.0)).look(FIELD_TEXT))
@@ -227,7 +248,7 @@ fn text_field_body(ui: &mut Ui, config: &TextFieldConfig) {
 }
 
 fn search_field_body(ui: &mut Ui, config: &SearchFieldConfig) {
-    ui.set_node_layout(&config.line, &Node::row().w(Size::Grow).h_px(CTL));
+    ui.set_node_layout(&config.line, &Node::row().w(Size::Grow).h_px(*CTL));
     editor(ui, &config.well, config.variant, State::from(config.state));
     ui.slot(config.editor);
 }
@@ -266,8 +287,8 @@ pub const fn search<'a>(name: &'a str, placeholder: &'a str) -> SearchField<'a> 
 pub fn menu_width(ui: &mut Ui, items: &[MenuItem<'_>]) -> f32 {
     let mut text = ui.text_service();
     items.iter().fold(192.0f32, |w, item| {
-        let label = text.width(item.text, BODY, None).unwrap_or(0.0);
-        let key = if item.shortcut.is_empty() { 0.0 } else { text.width(item.shortcut, META, None).unwrap_or(0.0) + S[3] + S[5] };
+        let label = text.width(item.text, *BODY, None).unwrap_or(0.0);
+        let key = if item.shortcut.is_empty() { 0.0 } else { text.width(item.shortcut, *META, None).unwrap_or(0.0) + S[3] + S[5] };
         w.max((label + key + 28.0).ceil())
     }).min(512.0)
 }
@@ -279,7 +300,7 @@ pub fn menu<K: Into<Key>>(ui: &mut Ui, key: K, at: Point, name: &str, items: &[M
     let opening = ui.box_of_key(key).is_none();
     // The press that opened it is still in this frame's events.
     let context = MenuContext { group_gap: S[1], margin: 5.0, clearance: 5.0, input_from: if opening { usize::MAX } else { 0 }, ..MenuContext::DEFAULT };
-    ui.menu(key, at, items, &Menu::DEFAULT.name(name).w_px(w).row_h(CTL).padding(2.0).context(context))
+    ui.menu(key, at, items, &Menu::DEFAULT.name(name).w_px(w).row_h(*CTL).padding(2.0).context(context))
 }
 
 /// A menu 4 px under `anchor`, starting at its left edge or, with `end`, ending at its right.
@@ -293,7 +314,7 @@ pub fn sheet<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, w: f32, mut f: impl 
     let view = ui.content_rect();
     let overlay = Overlay::DEFAULT.name(name).w_px(w.min(view.w - 32.0)).max_h_px(view.h * 0.76).at(Point::new(0.0, (view.h * 0.12).round())).present(Presentation::Top);
     ui.modal(key, &overlay, |ui| {
-        ui.column(Node::column().w(Size::Grow).pad(MARGIN - 1.0).gap(S[5]), |ui| f(ui));
+        ui.column(Node::column().w(Size::Grow).pad(*MARGIN - 1.0).gap(S[5]), |ui| f(ui));
     }).open
 }
 
@@ -310,7 +331,7 @@ pub fn confirm<K: Into<Key>>(ui: &mut Ui, key: K, title: &str, body: &str, actio
     let mut answer = Answer::Open;
     let w = 440.0f32.min(ui.content_rect().w - 32.0);
     let open = ui.modal(key, &Overlay::DEFAULT.name(title).w_px(w), |ui| {
-        ui.column(Node::column().w(Size::Grow).pad(MARGIN - 1.0).gap(S[2]), |ui| {
+        ui.column(Node::column().w(Size::Grow).pad(*MARGIN - 1.0).gap(S[2]), |ui| {
             ui.label(title, TITLE.grow().wrap().lines(2).ellipsis().role(pxui::Role::Heading));
             ui.label(body, BODY.color(TEXT2).grow().wrap());
             ui.row(Node::row().w(Size::Grow).justify(Justify::End).gap(S[4]).padding(Edges::ZERO.t(S[4])), |ui| {
@@ -325,13 +346,36 @@ pub fn confirm<K: Into<Key>>(ui: &mut Ui, key: K, title: &str, body: &str, actio
 /// A page: one scrolling pane with the centred 760 px column every work screen shares, 24 px from the top.
 pub fn page<K: Into<Key>>(ui: &mut Ui, key: K, mut f: impl FnMut(&mut Ui)) -> Handle {
     ui.scroll_view(key, Node::column().w(Size::Grow).h(Size::Grow).align(pxui::ui::Align::Center), |ui| {
-        ui.column(Node::column().w(Size::Grow).max_w(MEASURE + 2.0 * ORIGIN).padding(Edges::new(ORIGIN, S[7], ORIGIN, S[8])), |ui| f(ui));
+        ui.column(Node::column().w(Size::Grow).max_w(*MEASURE + 2.0 * *ORIGIN).padding(Edges::new(*ORIGIN, S[7], *ORIGIN, S[8])), |ui| f(ui));
     })
+}
+
+/// The one line over a chat, thread or detail page: `f` in the page column, 40 px high. On a phone it is 44 px over a 1 px rule and
+/// begins with `‹`; returns whether that was pressed. `back` names where it goes ("Back to Build"), empty for none.
+pub fn sticky_head<K: Into<Key>>(ui: &mut Ui, key: K, back: &str, mut f: impl FnMut(&mut Ui)) -> bool {
+    let (key, mut pressed, phone) = (key.into(), false, phone());
+    let head = ui.row(Node::row().w(Size::Grow).justify(Justify::Center).pad_x(*ORIGIN), |ui| {
+        ui.id(key, |ui| { ui.row(Node::row().w(Size::Grow).max_w(*MEASURE).min_h(if phone { 44.0 } else { 40.0 }).center().gap(S[4]), |ui| {
+            if phone && !back.is_empty() {
+                let word = ui.pressable("back", Node::row().h_px(*CTL).min_w(24.0).center(), &Pressable::DEFAULT.look(&WASH), |ui, _| { ui.label("‹", HEAD.weight(700)); });
+                ui.a11y_name(&word.handle, back);
+                pressed = word.clicked;
+            }
+            f(ui);
+        }); });
+    });
+    if phone { rule(ui, &head, false); }
+    pressed
+}
+
+/// A 1 px ink rule along the top or bottom edge of `node`.
+pub fn rule(ui: &mut Ui, node: &Handle, top: bool) {
+    ui.canvas_over(node, move |paint, rect| paint.fill(Rect::new(rect.x, if top { rect.y } else { rect.y + rect.h - 1.0 }, rect.w, 1.0), Fill::new(ink(TEXT))));
 }
 
 /// A one-line navigation row, 32 px, the current one bold beside a 3 px ink bar.
 pub fn nav_row<K: Into<Key>>(ui: &mut Ui, key: K, text: &str, selected: bool, pad: f32) -> Response {
-    let press = ui.pressable(key, Node::row().w(Size::Grow).h_px(ROW).pad_x(pad).center(), &Pressable::DEFAULT.look(&WASH).selected(selected), |ui, _| {
+    let press = ui.pressable(key, Node::row().w(Size::Grow).h_px(*ROW).pad_x(pad).center(), &Pressable::DEFAULT.look(&WASH).selected(selected), |ui, _| {
         ui.label(text, BODY.weight(if selected { 600 } else { 400 }).grow().ellipsis());
     });
     if selected { left_bar(ui, &press.handle, 3.0, TEXT, 0.0); }
@@ -376,7 +420,7 @@ pub fn banner<K: Into<Key>>(ui: &mut Ui, key: K, tone: Tone, text: &str, action:
     let mut pressed = false;
     ui.id(key, |ui| {
         let role = if tone == Tone::Info { pxui::Role::StatusBar } else { pxui::Role::Label };
-        let row = ui.row(Node::row().w(Size::Grow).pad_x(MARGIN).pad_y(S[2]).gap(S[4]).center().role(role), |ui| {
+        let row = ui.row(Node::row().w(Size::Grow).pad_x(*MARGIN).pad_y(S[2]).gap(S[4]).center().role(role), |ui| {
             let (weight, color) = match tone { Tone::Info => (400, TEXT2), Tone::Warn => (600, TEXT), Tone::Danger => (600, DANGER) };
             ui.label(text, BODY.weight(weight).color(color).wrap());
             pressed = !action.is_empty() && button(ui, "action", action, Level::Ghost).clicked;
