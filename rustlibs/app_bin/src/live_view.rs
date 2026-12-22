@@ -933,6 +933,13 @@ impl LiveView {
                     self.rows.jump_to_latest();
                 }
             }
+            Action::Compose(ComposerAction::Recall(step)) => {
+                let Some(slot) = self.draft.map(|i| &mut self.drafts[i]) else { return };
+                let rows = selected_rows(store, runtime);
+                let earlier = earlier_rows(runtime, rows);
+                slot.composer.recall(step, earlier.iter().chain(rows).rev().filter(|row| row.kind == Kind::User && !matches!(row.extra.as_deref(), Some(Extra::Sender(_)))).map(|row| &*row.text));
+                if !slot.save(store, runtime) { runtime.draft_failed(); }
+            }
             Action::Compose(edit) => {
                 if let Some(i) = self.draft {
                     let slot = &mut self.drafts[i];

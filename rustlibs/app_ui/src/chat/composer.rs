@@ -83,6 +83,8 @@ pub enum Edit {
     Hint(usize),
     MoveHint(isize),
     CloseHints,
+    /// Up or down through the messages sent before; the page answers with [`Composer::recall`].
+    Recall(isize),
     Retry,
     Changed,
     Attach,
@@ -113,6 +115,7 @@ pub struct Composer {
     hints: Vec<Hint>,
     query: usize,
     hint: usize,
+    recalled: Option<(usize, String)>,
     pub references: Vec<Reference>,
     /// The chat can be forked, so /fork is offered.
     pub fork: bool,
@@ -138,6 +141,7 @@ impl Default for Composer {
             hints: Vec::new(),
             query: 0,
             hint: 0,
+            recalled: None,
             references: Vec::new(),
             fork: false,
         }
@@ -187,6 +191,19 @@ impl Composer {
         self.files = draft.attachments.into_iter().filter_map(|file| {
             file.path.into_os_string().into_string().ok().map(Attachment::from)
         }).collect();
+        self.caret_to(self.draft.len());
+    }
+
+    /// Steps through `prompts`, newest first; past the newest the field is empty again.
+    pub fn recall<'a>(&mut self, step: isize, prompts: impl Iterator<Item = &'a str>) {
+        let next = self.recalled.as_ref().filter(|(_, text)| *text == self.draft).map_or(-1, |(at, _)| *at as isize) - step;
+        let mut seen = Vec::new();
+        let text = usize::try_from(next).ok().map(|at| {
+            prompts.filter(|text| !text.trim().is_empty() && !seen.contains(text) && { seen.push(*text); true }).nth(at).map(|text| (at, text.to_owned()))
+        });
+        self.recalled = match text { Some(None) => return, Some(found) => found, None => None };
+        self.draft = self.recalled.as_ref().map_or_else(String::new, |(_, text)| text.clone());
+        self.hints.clear();
         self.caret_to(self.draft.len());
     }
 
@@ -240,7 +257,11 @@ impl Composer {
         let command = if ui.platform() == pxui::Platform::Apple { Mods::META } else { Mods::CTRL };
         let enter = ui.key_pressed(KeyCode::Enter, Mods::NONE);
         let interrupt = ui.key_pressed(KeyCode::Enter, command);
-        let hint_key = if self.hints.is_empty() { None } else {
+        let hint_key = if self.hints.is_empty() {
+            let recalled = self.recalled.as_ref().is_some_and(|(_, text)| *text == self.draft);
+            [(KeyCode::ArrowUp, recalled || self.draft.is_empty(), -1), (KeyCode::ArrowDown, recalled, 1)]
+                .into_iter().find(|(key, on, _)| *on && ui.key_pressed(*key, Mods::NONE)).map(|(.., step)| Edit::Recall(step))
+        } else {
             [(KeyCode::ArrowDown, Edit::MoveHint(1)), (KeyCode::ArrowUp, Edit::MoveHint(-1)), (KeyCode::Tab, Edit::Hint(self.hint)), (KeyCode::Escape, Edit::CloseHints)]
                 .into_iter().find(|(key, _)| ui.key_pressed(*key, Mods::NONE)).map(|(_, edit)| edit)
         };
@@ -452,7 +473,7 @@ impl Composer {
                 };
             }
             Edit::CloseHints => self.hints.clear(),
-            Edit::Attach => return false,
+            Edit::Attach | Edit::Recall(_) => return false,
             Edit::Submit(interrupt) => {
                 let empty = self.draft.trim().is_empty() && self.files.is_empty();
                 let mode = send_mode(empty, active, steering, held, online, interrupt);
@@ -684,6 +705,23 @@ mod tests {
         assert!(composer.apply(Edit::Submit(false), true, false, false, true, &[], &[]));
         assert_eq!(composer.sent[0].files[0].name(), "report.pdf");
         assert_eq!(composer.queue[0].text, "Second");
+    }
+
+    #[test]
+    fn arrows_walk_the_sent_messages_and_back() {
+        let sent = ["Newest", "Oldest", "Newest", " "];
+        let mut composer = Composer::default();
+        for (step, text) in [(-1, "Newest"), (-1, "Oldest"), (-1, "Oldest"), (1, "Newest"), (1, "")] {
+            composer.recall(step, sent.into_iter());
+            assert_eq!(composer.draft, text);
+        }
+        let mut action = None;
+        let mut build = |ui: &mut Ui| action = composer.draw(ui, &Ask::default(), &mut |_| {}).or(action.take());
+        let mut ui = crate::doc::frames(2, &mut build);
+        let area = pxui::testing::find(&ui, pxui::Role::TextArea, "Message").unwrap();
+        pxui::testing::click(&mut ui, f64::from(area.x + 3.0), f64::from(area.y + 3.0), &mut build);
+        pxui::testing::frame(&mut ui, &[pxui::Event::key(pxui::Event::KEY_PRESSED, input::Key::ArrowUp.code())], &mut build);
+        assert!(matches!(action, Some(Edit::Recall(-1))));
     }
 
     #[test]
