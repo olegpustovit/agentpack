@@ -14,7 +14,16 @@ use app_ui::{
 pub(super) fn read(client: &mut Client, node: &str, request: &Read) -> Result<Data, Error> {
     match request {
         Read::Recent => {
-            let projects = client.projects(Some(node))?;
+            // The sheet is of no use without these, and a gateway that restarts is back within seconds.
+            let mut waits = [250, 1000, 2500].into_iter();
+            let projects = loop {
+                match client.projects(Some(node)) {
+                    Err(Error { kind: ErrorKind::Unreachable | ErrorKind::Status(502..=504), .. }) if let Some(wait) = waits.next() => {
+                        std::thread::sleep(std::time::Duration::from_millis(wait));
+                    }
+                    projects => break projects?,
+                }
+            };
             let agents = client.agents(Some(node), false).unwrap_or_default();
             let identities = client.start_identities().unwrap_or_default();
             Ok(Data::Recent(projects, agents, identities))

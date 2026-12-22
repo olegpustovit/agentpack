@@ -228,6 +228,8 @@ pub enum Patch {
     Context(ContextUse),
     Commands(Vec<Command>),
     Configuration(Vec<crate::store::ConfigSetting>),
+    /// All of the saved history at once: it takes the place of what was shown.
+    History(Vec<RowsChanged>),
 }
 
 pub struct RowsChanged {
@@ -256,6 +258,11 @@ impl RowsChanged {
                 })
             }
             Patch::SignIn(_) | Patch::MoveStarted(_) | Patch::Context(..) | Patch::Commands(_) | Patch::Configuration(_) => None,
+            Patch::History(changes) => {
+                rows.clear();
+                for change in changes { change.apply(rows); }
+                None
+            }
             Patch::Update(row) => Some(std::mem::replace(&mut rows[self.first], row)),
             Patch::Tools(changes) | Patch::Controls(_, changes) => {
                 let mut retired = None;
@@ -960,7 +967,7 @@ impl Conversation {
             chat,
             publish,
             &mut |_| {},
-            &mut |_, _| {},
+            &mut |_| {},
         )
         .map(|_| ())
     }
@@ -972,7 +979,7 @@ impl Conversation {
         chat: &str,
         publish: &mut dyn FnMut(RowsChanged),
         checkpoint: &mut dyn FnMut(&Self),
-        initial: &mut dyn FnMut(bool, Option<u64>),
+        initial: &mut dyn FnMut(Option<u64>),
     ) -> Result<bool, Error> {
         if !valid_id(chat) || (!node.is_empty() && !valid_id(node)) {
             return Err(ErrorKind::InvalidResponse.into());
@@ -992,7 +999,7 @@ impl Conversation {
                 }
                 before = page.before;
             }
-            initial(self.rows.is_empty(), before);
+            initial(before);
             checkpoint(self);
             self.history_loaded = true;
         }
@@ -1081,7 +1088,6 @@ fn claimed_first_prompt_keeps_its_row_when_the_worker_takes_it() {
 }
 
 pub struct ConversationWorker<T> {
-    empty_history: Arc<std::sync::atomic::AtomicBool>,
     earlier_before: Arc<std::sync::atomic::AtomicU64>,
     pub chat: Box<str>,
     agent: ureq::Agent,
@@ -1159,6 +1165,17 @@ pub fn row_channel<T: Send + 'static>(
                         continue;
                     }
                 };
+                if let Ok(RowsChanged { patch: Patch::History(changes), .. }) = &message {
+                    // The rows a chat opens on are laid out before it shows them.
+                    let texts = changes.iter().rev().filter_map(|change| match &change.patch {
+                        Patch::Insert(row) | Patch::Update(row) if matches!(row.kind, Kind::Agent | Kind::User) => Some(row),
+                        _ => None,
+                    });
+                    for row in texts.take(ROW_BATCH / 2) {
+                        let prepared = prepare(RowPreparation::Changed(Some(row)));
+                        if ready.send(Ok(RowDelivery { changes: std::array::from_fn(|_| None), prepared })).is_err() { return; }
+                    }
+                }
                 let delivery = message.map(|change| {
                     let first = change.first;
                     let streaming = match &change.patch {
@@ -1269,11 +1286,6 @@ impl<T> RowReceiver<T> {
 }
 
 impl<T: Send + 'static> ConversationWorker<T> {
-    pub fn empty_history_loaded(&self) -> bool {
-        self.empty_history
-            .load(std::sync::atomic::Ordering::Acquire)
-    }
-
     pub fn earlier_before(&self) -> Option<u64> {
         let before = self
             .earlier_before
@@ -1292,8 +1304,6 @@ impl<T: Send + 'static> ConversationWorker<T> {
         let mut client = client.for_worker();
         let agent = client.agent.clone();
         let (mut conversation, send, rows) = row_channel(wake.clone(), prepare)?;
-        let empty_history = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let loaded_empty = empty_history.clone();
         let earlier_before = Arc::new(std::sync::atomic::AtomicU64::default());
         let cursor = earlier_before.clone();
         let owner = node.to_owned();
@@ -1304,23 +1314,27 @@ impl<T: Send + 'static> ConversationWorker<T> {
             .spawn(move || {
                 let mut checkpoint = checkpoint;
                 let mut backoff = Backoff::default();
+                // The history is shown whole, so a chat opens at its last message.
+                let history = std::cell::RefCell::new(Some(Vec::new()));
                 loop {
                     let through = conversation.through;
                     let result = conversation.follow_with_checkpoint(
                         &mut client,
                         &owner,
                         &session,
-                        &mut |change| { send.publish(change); },
-                        &mut checkpoint,
-                        &mut |empty, before| {
-                            if empty {
-                                loaded_empty.store(true, std::sync::atomic::Ordering::Release);
+                        &mut |change| {
+                            match &mut *history.borrow_mut() {
+                                Some(history) => history.push(change),
+                                None => { send.publish(change); }
                             }
+                        },
+                        &mut checkpoint,
+                        &mut |before| {
                             if let Some(before) = before {
                                 cursor.store(before, std::sync::atomic::Ordering::Release);
                             }
-                            if empty || before.is_some() {
-                                wake();
+                            if let Some(changes) = history.take() {
+                                send.publish(RowsChanged { first: 0, count: 0, patch: Patch::History(changes) });
                             }
                         },
                     );
@@ -1343,7 +1357,6 @@ impl<T: Send + 'static> ConversationWorker<T> {
                 }
             })?;
         Ok(Self {
-            empty_history,
             earlier_before,
             chat: chat.into(),
             agent,

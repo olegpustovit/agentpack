@@ -1661,7 +1661,8 @@ mod tests {
         let (wake, inbox) = mpsc::channel();
         let worker = ConversationWorker::start(&client, "desk", "chat", Arc::new(move || { let _ = wake.send(()); }), |_| {}, |_| ()).unwrap();
         inbox.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert!(worker.empty_history_loaded());
+        let opened = worker.rows.try_recv().unwrap().unwrap().changes.into_iter().flatten().next().unwrap().patch;
+        assert!(matches!(opened, app_core::conversation::Patch::History(changes) if changes.is_empty()));
         assert!(matches!(worker.rows.try_recv(), Err(mpsc::TryRecvError::Empty)));
         ready.send(()).unwrap();
         server.join().unwrap();

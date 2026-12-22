@@ -1534,7 +1534,10 @@ fn thread_cpu_time_ns() -> Result<u64, String> {
 
 #[cfg(target_os = "macos")]
 pub(super) fn open_startup_window() -> Result<Window, String> {
-    Window::open_with("Agentpack", 1200, 800, true, true, true)
+    let mut window = Window::open_with("Agentpack", 1200, 800, true, true, true)?;
+    // Without it macOS greys out the full-screen button.
+    window.set_resizable(true)?;
+    Ok(window)
 }
 
 #[cfg(target_os = "macos")]

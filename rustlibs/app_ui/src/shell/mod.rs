@@ -361,7 +361,8 @@ impl Shell {
             self.navigate(Route::Session {
                 machine: session.node_id.clone(),
                 id: session.id.clone(),
-                filters: self.build.query.clone(),
+                // New chat gives way to the chat chosen.
+                filters: SessionQuery { new: false, sub: None, ..self.build.query.clone() },
             });
             dirty = true;
         }
@@ -1070,6 +1071,20 @@ mod frame_tests {
         let build = testing::find(&ui, Role::Heading, "Build").expect("the Build word");
         let system = testing::find(&ui, Role::Button, "System").expect("the System word");
         assert!(build.y >= 54.0 && system.y > build.y && system.y + system.h <= 852.0 - 34.0);
+    }
+
+    #[test]
+    fn choosing_a_chat_closes_new_chat() {
+        let store = fixtures::store();
+        let mut shell = Shell::new(Route::Sessions { filters: SessionQuery { new: true, ..SessionQuery::default() } });
+        shell.navigate(Route::Sessions { filters: SessionQuery { new: true, ..SessionQuery::default() } });
+        shell.new_sheet.sync(&shell.route);
+        assert!(shell.new_sheet.open);
+        shell.build.pending_open = Some(0);
+        let mut build = |ui: &mut pxui::Ui| { let _ = shell.frame(ui, &store); };
+        doc::frames(2, &mut build);
+        assert!(!shell.new_sheet.open);
+        assert!(matches!(&shell.route, Route::Session { filters, .. } if !filters.new));
     }
 
     #[test]

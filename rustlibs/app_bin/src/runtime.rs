@@ -40,7 +40,6 @@ enum RowSource {
 
 pub(super) struct ChatInbox {
     source: RowSource,
-    reset: bool,
     row_order_changed: bool,
     history_ready: bool,
     pub controls: Controls,
@@ -57,7 +56,6 @@ impl ChatInbox {
     fn live(worker: ConversationWorker<Option<Layout>>) -> Self {
         Self {
             source: RowSource::Live(worker),
-            reset: true,
             row_order_changed: false,
             history_ready: false,
             controls: Controls::default(),
@@ -75,7 +73,6 @@ impl ChatInbox {
     pub fn performance(rows: RowReceiver<Option<Layout>>) -> Self {
         Self {
             source: RowSource::Perf(rows),
-            reset: false,
             row_order_changed: false,
             history_ready: true,
             controls: Controls::default(),
@@ -89,37 +86,10 @@ impl ChatInbox {
         }
     }
 
-    pub(super) fn prewarm(&self, width: f32, markdown: MarkdownBand) -> bool {
-        match &self.source {
-            RowSource::Live(worker) => worker.rows.prewarm(width, markdown),
-            #[cfg(feature = "counting")]
-            RowSource::Perf(rows) => rows.prewarm(width, markdown),
-        }
-    }
+    pub(super) fn prewarm(&self, width: f32, markdown: MarkdownBand) -> bool { self.receiver().prewarm(width, markdown) }
 
     pub fn take_row_order_change(&mut self) -> bool {
         std::mem::take(&mut self.row_order_changed)
-    }
-
-    fn settle_empty_history(&mut self, rows: &mut Vec<Row>) -> bool {
-        if self.history_ready { return false; }
-        if !self.reset && !rows.is_empty() {
-            self.history_ready = true;
-            return false;
-        }
-        let loaded_empty = match &self.source {
-            RowSource::Live(worker) => worker.empty_history_loaded(),
-            #[cfg(feature = "counting")]
-            RowSource::Perf(_) => false,
-        };
-        if loaded_empty {
-            if self.reset {
-                rows.clear();
-                self.reset = false;
-            }
-            self.history_ready = true;
-        }
-        loaded_empty
     }
 
     pub fn drain(
@@ -128,105 +98,109 @@ impl ChatInbox {
         rows: &mut Vec<Row>,
         mut acknowledged: impl FnMut(Id),
     ) -> Result<usize, Error> {
-        let source = match &self.source {
-            RowSource::Live(worker) => &worker.rows,
-            #[cfg(feature = "counting")]
-            RowSource::Perf(rows) => rows,
-        };
         let mut count = 0;
         for _ in 0..app_core::conversation::ROW_BATCH {
-            let Ok(message) = source.try_recv() else {
+            let Ok(message) = self.receiver().try_recv() else {
                 break;
             };
             let delivery = message?;
             if let Some(layout) = delivery.prepared {
                 layout.install(ui);
             }
-            if self.reset && delivery.changes[0].is_some() {
-                self.reset = false;
-                self.row_order_changed = true;
-                rows.clear();
-            }
-            for mut change in delivery.changes.into_iter().flatten() {
-                if let Patch::SignIn(request) = change.patch {
-                    self.sign_in = Some(request);
+            for change in delivery.changes.into_iter().flatten() {
+                if let Patch::History(changes) = change.patch {
+                    rows.clear();
+                    self.row_order_changed = true;
+                    self.history_ready = true;
+                    count += 1 + changes.len();
+                    for change in changes { self.take(change, rows, &mut acknowledged); }
+                } else {
                     count += 1;
-                    continue;
+                    if let Some(recycled) = self.take(change, rows, &mut acknowledged) { self.receiver().recycle(recycled); }
                 }
-                if let Patch::Context(context) = change.patch {
-                    self.context = Some(context);
-                    count += 1;
-                    continue;
-                }
-                if let Patch::Commands(commands) = change.patch {
-                    self.commands = commands;
-                    self.commands_revision = self.commands_revision.wrapping_add(1);
-                    count += 1;
-                    continue;
-                }
-                if let Patch::Configuration(configuration) = change.patch {
-                    self.configuration = configuration;
-                    count += 1;
-                    continue;
-                }
-                if let Patch::MoveStarted(step) = change.patch {
-                    self.move_step = Some(step);
-                    count += 1;
-                    continue;
-                }
-                match &change.patch {
-                    Patch::Insert(row) | Patch::Update(row) => {
-                        if matches!(&change.patch, Patch::Update(_)) {
-                            self.row_order_changed |= row_index_changed(rows, change.first, row);
-                        }
-                        note_file_hints(&mut self.file_hints, &mut self.commands_revision, row);
-                    }
-                    Patch::Tools(changes) | Patch::Controls(_, changes) => {
-                        for (index, row) in changes {
-                            self.row_order_changed |= row_index_changed(rows, *index, row);
-                            note_file_hints(&mut self.file_hints, &mut self.commands_revision, row);
-                            if row.kind == app_core::conversation::Kind::Tool && row.subagent.is_empty() { self.sign_in = None; }
-                        }
-                    }
-                    _ => {}
-                }
-                match &mut change.patch {
-                    Patch::MoveEnded(_) => self.move_step = None,
-                    Patch::Insert(row) | Patch::Update(row)
-                        if row.subagent.is_empty()
-                            && matches!(
-                                row.kind,
-                                app_core::conversation::Kind::Agent
-                                    | app_core::conversation::Kind::Tool
-                            ) =>
-                    {
-                        self.sign_in = None;
-                    }
-                    Patch::Insert(row) if row.kind == app_core::conversation::Kind::User => {
-                        if let Some(id) = row.queue_id {
-                            acknowledged(id);
-                        }
-                        if let Some(id) = &row.queue_key {
-                            self.controls.queue.retain(|entry| entry.id != *id);
-                        }
-                    }
-                    Patch::Controls(controls, _) => {
-                        self.controls = std::mem::take(controls);
-                        for entry in &self.controls.queue {
-                            if let Some(id) = app_core::intents::parse_id(&entry.id) {
-                                acknowledged(id);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-                if let Some(recycled) = change.apply(rows) {
-                    source.recycle(recycled);
-                }
-                count += 1;
             }
         }
         Ok(count)
+    }
+
+    fn receiver(&self) -> &app_core::conversation::RowReceiver<Option<Layout>> {
+        match &self.source {
+            RowSource::Live(worker) => &worker.rows,
+            #[cfg(feature = "counting")]
+            RowSource::Perf(rows) => rows,
+        }
+    }
+
+    // Applies one change; the row it retires goes back to the worker.
+    fn take(&mut self, mut change: app_core::conversation::RowsChanged, rows: &mut Vec<Row>, acknowledged: &mut dyn FnMut(Id)) -> Option<Row> {
+        if let Patch::SignIn(request) = change.patch {
+            self.sign_in = Some(request);
+            return None;
+        }
+        if let Patch::Context(context) = change.patch {
+            self.context = Some(context);
+            return None;
+        }
+        if let Patch::Commands(commands) = change.patch {
+            self.commands = commands;
+            self.commands_revision = self.commands_revision.wrapping_add(1);
+            return None;
+        }
+        if let Patch::Configuration(configuration) = change.patch {
+            self.configuration = configuration;
+            return None;
+        }
+        if let Patch::MoveStarted(step) = change.patch {
+            self.move_step = Some(step);
+            return None;
+        }
+        match &change.patch {
+            Patch::Insert(row) | Patch::Update(row) => {
+                if matches!(&change.patch, Patch::Update(_)) {
+                    self.row_order_changed |= row_index_changed(rows, change.first, row);
+                }
+                note_file_hints(&mut self.file_hints, &mut self.commands_revision, row);
+            }
+            Patch::Tools(changes) | Patch::Controls(_, changes) => {
+                for (index, row) in changes {
+                    self.row_order_changed |= row_index_changed(rows, *index, row);
+                    note_file_hints(&mut self.file_hints, &mut self.commands_revision, row);
+                    if row.kind == app_core::conversation::Kind::Tool && row.subagent.is_empty() { self.sign_in = None; }
+                }
+            }
+            _ => {}
+        }
+        match &mut change.patch {
+            Patch::MoveEnded(_) => self.move_step = None,
+            Patch::Insert(row) | Patch::Update(row)
+                if row.subagent.is_empty()
+                    && matches!(
+                        row.kind,
+                        app_core::conversation::Kind::Agent
+                            | app_core::conversation::Kind::Tool
+                    ) =>
+            {
+                self.sign_in = None;
+            }
+            Patch::Insert(row) if row.kind == app_core::conversation::Kind::User => {
+                if let Some(id) = row.queue_id {
+                    acknowledged(id);
+                }
+                if let Some(id) = &row.queue_key {
+                    self.controls.queue.retain(|entry| entry.id != *id);
+                }
+            }
+            Patch::Controls(controls, _) => {
+                self.controls = std::mem::take(controls);
+                for entry in &self.controls.queue {
+                    if let Some(id) = app_core::intents::parse_id(&entry.id) {
+                        acknowledged(id);
+                    }
+                }
+            }
+            _ => {}
+        }
+        change.apply(rows)
     }
 }
 
@@ -2624,7 +2598,6 @@ impl Runtime {
             let sends = &mut self.sends;
             match chat.drain(ui, rows, |id| sends.retain(|send| send.id != Some(id))) {
                 Ok(count) => {
-                    redraw |= chat.settle_empty_history(rows);
                     redraw |= count > 0;
                 }
                 Err(error) if error.kind == ErrorKind::SignedOut => {
