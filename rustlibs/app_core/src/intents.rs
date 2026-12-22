@@ -1,5 +1,6 @@
 use crate::client::{Client, Error, ErrorKind, Options};
 use crate::conversation::valid_id;
+use crate::readers::launch::Start;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
@@ -13,7 +14,7 @@ pub type Id = [u8; 16];
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum Kind {
-    Start,
+    Start(Box<Start>),
     Message {
         session: Box<str>,
     },
@@ -117,7 +118,6 @@ impl Kind {
     fn request(&self) -> Result<(Method, String, Duration), ErrorKind> {
         let seconds = Duration::from_secs;
         Ok(match self {
-            Self::Start => (Method::POST, "/api/sessions".into(), seconds(120)),
             Self::Message { session } if valid_id(session) => (
                 Method::POST,
                 format!("/api/sessions/{session}/conversation/message"),
@@ -351,6 +351,43 @@ impl Queue {
         }).filter_map(Intent::prompt).collect()
     }
 
+    pub fn pending_starts(&self, client: &Client, account: &str) -> Vec<(Box<str>, Start)> {
+        self.pending.iter().filter_map(|intent| {
+            let Kind::Start(input) = &intent.kind else { return None };
+            (intent.account.as_ref() == account && intent.gateway.as_ref() == client.gateway.origin())
+                .then(|| (intent.node.clone().unwrap_or_default(), (**input).clone()))
+        }).collect()
+    }
+
+    pub fn enqueue_start(&mut self, client: &Client, account: &str, node: &str, input: &Start) -> Result<(), Error> {
+        if account.is_empty() || client.auth() != crate::auth::Auth::SignedIn {
+            return Err(ErrorKind::SignedOut.into());
+        }
+        let id = input.intent_id().ok_or(ErrorKind::InvalidResponse)?;
+        if self.pending.iter().any(|intent| intent.id == id) {
+            return Ok(());
+        }
+        self.enqueue_id(id, client.gateway.origin(), account, Some(node), Kind::Start(Box::new(input.clone())), "")
+            .map(drop).map_err(|_| ErrorKind::Storage.into())
+    }
+
+    pub fn dispatch_start(
+        &mut self, client: &mut Client, account: &str, input: &Start, retry: bool,
+    ) -> Result<crate::store::SessionRow, Error> {
+        let id = input.intent_id().ok_or(ErrorKind::InvalidResponse)?;
+        let intent = self.pending.iter().find(|intent| intent.id == id).ok_or(ErrorKind::InvalidResponse)?;
+        if client.auth() != crate::auth::Auth::SignedIn
+            || intent.gateway.as_ref() != client.gateway.origin() || intent.account.as_ref() != account
+        {
+            return Err(ErrorKind::SignedOut.into());
+        }
+        let Kind::Start(input) = &intent.kind else { return Err(ErrorKind::InvalidResponse.into()) };
+        let node = intent.node.as_deref().ok_or(ErrorKind::InvalidResponse)?;
+        let row = if retry { client.retry_start_session(node, input) } else { client.start_session(node, input) }?;
+        self.record(id)?;
+        Ok(row)
+    }
+
     pub fn enqueue_operation(
         &mut self, client: &mut Client, account: &str, node: &str, session: &str,
         operation: &crate::chat_controls::Operation,
@@ -439,7 +476,18 @@ impl Queue {
         kind: Kind,
         body: &str,
     ) -> io::Result<Id> {
-        let id = new_id()?;
+        self.enqueue_id(new_id()?, gateway, account, node, kind, body)
+    }
+
+    fn enqueue_id(
+        &mut self,
+        id: Id,
+        gateway: &str,
+        account: &str,
+        node: Option<&str>,
+        kind: Kind,
+        body: &str,
+    ) -> io::Result<Id> {
         let intent = Intent {
             id,
             gateway: gateway.into(),
@@ -629,6 +677,7 @@ impl Queue {
             .filter(|intent| {
                 intent.account.as_ref() == account
                     && intent.gateway.as_ref() == client.gateway.origin()
+                    && !matches!(intent.kind, Kind::Start(_))
             })
             .map(|intent| intent.id)
             .collect();

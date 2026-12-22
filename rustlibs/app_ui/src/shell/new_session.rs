@@ -97,7 +97,8 @@ pub struct NewSheet {
     generation: u64,
     reading: bool,
     start: bool,
-    progress: Option<Progress>,
+    saving: Option<Box<str>>,
+    progress: Vec<Progress>,
 }
 
 #[test]
@@ -128,6 +129,13 @@ fn new_session_includes_prepared_files_only_in_the_chat_claim() {
     let start = sheet.take_start().unwrap().1;
     assert_eq!(&*start.first_images[0].name, "start-report.txt");
     assert_eq!(start.first_images[0].data.as_slice(), b"abc");
+    sheet.record_start("test-start".into(), false);
+    sheet.await_start_record("test-start".into());
+    assert!(!sheet.start_enabled(&store));
+    assert_eq!(sheet.images, start.first_images);
+    let start = Start { id: "test-start".into(), ..start };
+    sheet.clear_recorded_input(&start);
+    assert!(sheet.images.is_empty());
 }
 
 struct Progress {
@@ -140,51 +148,59 @@ struct Progress {
 
 impl NewSheet {
     pub fn record_start(&mut self, id: Box<str>, terminal: bool) {
-        self.progress = Some(Progress {
+        self.progress.push(Progress {
             id,
             terminal,
             error: None,
             retry: false,
             since: None,
         });
-        self.prompt.clear();
-        self.images.clear();
     }
 
-    pub fn finish_start(&mut self, result: Result<(), Error>) {
+    pub fn await_start_record(&mut self, id: Box<str>) {
+        self.saving = Some(id);
+    }
+
+    pub fn clear_recorded_input(&mut self, input: &Start) {
+        if self.saving.as_ref() != Some(&input.id) {
+            return;
+        }
+        self.saving = None;
+        if input.transport.as_ref() == "acp" && self.prompt.trim() == input.first_message.as_ref()
+            && self.images == input.first_images
+        {
+            self.prompt.clear();
+            self.images.clear();
+        }
+    }
+
+    pub fn finish_start(&mut self, id: &str, result: Result<(), Error>) {
         match result {
-            Ok(()) => self.progress = None,
+            Ok(()) => self.progress.retain(|progress| progress.id.as_ref() != id),
             Err(error) => {
-                if let Some(progress) = &mut self.progress {
+                if let Some(progress) = self.progress.iter_mut().find(|progress| progress.id.as_ref() == id) {
                     progress.error = Some(error);
                 }
             }
         }
     }
 
-    pub fn take_start_retry(&mut self) -> bool {
-        if let Some(progress) = &mut self.progress {
-            if std::mem::take(&mut progress.retry) {
-                progress.error = None;
-                progress.since = None;
-                return true;
-            }
-        }
-        false
+    pub fn take_start_retry(&mut self) -> Option<Box<str>> {
+        let progress = self.progress.iter_mut().find(|progress| progress.retry)?;
+        progress.retry = false;
+        progress.error = None;
+        progress.since = None;
+        Some(progress.id.clone())
     }
 
     pub(super) fn draw_progress(&mut self, ui: &mut Ui, route: &Route) -> bool {
-        let Some(progress) = &mut self.progress else {
+        let Some(progress) = self.progress.iter_mut().find(|progress| {
+            matches!(route, Route::Session { id, .. } if progress.id == *id)
+        }) else {
             return false;
         };
-        if !matches!(route, Route::Session { id, .. } if progress.id == *id) {
-            return false;
-        }
         if let Some(error) = &progress.error {
-            let label = if error.kind == ErrorKind::NeedsUpdate { "Needs update" } else { "Couldn't start session" };
-            ui.label(label, Label::BODY);
-            super::copy_trace(ui, error.trace.as_deref());
-            progress.retry = ui.button("retry-start", "Retry", &Button::DEFAULT).clicked;
+            progress.retry = draw_start_failure(ui, error);
         } else if progress.terminal {
             let since = *progress.since.get_or_insert_with(|| ui.now());
             ui.row(Node::row().gap(8.0), |ui| crate::chat::working(ui, since, "Starting"));
@@ -501,9 +517,9 @@ impl NewSheet {
     }
 
     fn start_enabled(&self, store: &Store) -> bool {
-        self.progress
-            .as_ref()
-            .is_none_or(|progress| progress.error.is_some())
+        self.saving.is_none() && self.progress
+            .iter()
+            .all(|progress| progress.error.is_some())
             && (!self.show_packages(store) || !self.packages.pending())
             && !self.node.is_empty()
             && !self.directory().is_empty()
@@ -556,13 +572,13 @@ impl NewSheet {
             worktree,
             harness: self.harness.clone(),
             mode: self.mode.clone(),
-            transport: if self.terminal { "terminal" } else { "acp" },
+            transport: if self.terminal { "terminal" } else { "acp" }.into(),
             first_message: if self.terminal {
                 "".into()
             } else {
                 self.prompt.trim().into()
             },
-            first_images: if self.terminal { Vec::new() } else { std::mem::take(&mut self.images) },
+            first_images: if self.terminal { Vec::new() } else { self.images.clone() },
             ..Start::default()
         };
         if std::mem::take(&mut self.include_packages) {
@@ -707,6 +723,14 @@ impl NewSheet {
                 }
                 if selected.is_some_and(|item| !item.online) {
                     ui.label("Offline", Label::CAPTION);
+                }
+                if let Some(progress) = self.progress.iter_mut().find(|progress| self.saving.as_ref() == Some(&progress.id)) {
+                    if let Some(error) = &progress.error {
+                        progress.retry = draw_start_failure(ui, error);
+                        dirty |= progress.retry;
+                    } else {
+                        ui.label("Pending", Label::CAPTION);
+                    }
                 }
                 if ui
                     .button(
@@ -1138,6 +1162,13 @@ impl NewSheet {
     }
 }
 
+fn draw_start_failure(ui: &mut Ui, error: &Error) -> bool {
+    let label = if error.kind == ErrorKind::NeedsUpdate { "Needs update" } else { "Couldn't start session" };
+    ui.label(label, Label::BODY);
+    super::copy_trace(ui, error.trace.as_deref());
+    ui.button("retry-start", "Retry", &Button::DEFAULT).clicked
+}
+
 fn choose(
     ui: &mut Ui,
     key: &'static str,
@@ -1294,7 +1325,7 @@ fn new_session_sheet_submits_the_selected_chat_and_keeps_progress_on_failure() {
     sheet.record_start("test-start".into(), false);
     let working = doc::frames(2, &mut |ui| { sheet.draw_progress(ui, &route); });
     assert!(testing::find(&working, Role::Label, "Starting").is_none());
-    sheet.finish_start(Err(ErrorKind::Unreachable.into()));
+    sheet.finish_start("test-start", Err(ErrorKind::Unreachable.into()));
     let ui = doc::frames(2, &mut |ui| {
         sheet.draw_progress(ui, &route);
     });

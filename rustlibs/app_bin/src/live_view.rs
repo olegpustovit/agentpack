@@ -1035,7 +1035,7 @@ fn terminal_switch(row: &SessionRow) -> Option<(Box<str>, app_core::readers::lau
     }
     Some((row.node_id.clone(), app_core::readers::launch::Start {
         directory: row.directory.clone(), harness: row.harness.clone(), mode: row.mode.clone(),
-        transport: "terminal", agent_session_id: row.agent_session_id.clone(), ..Default::default()
+        transport: "terminal".into(), agent_session_id: row.agent_session_id.clone(), ..Default::default()
     }))
 }
 
@@ -1141,7 +1141,7 @@ fn launch_status_stays_below_the_first_message_and_attachment() {
     use pxui::{FrameIn, Role, testing};
     let start = Start {
         id: "chat".into(),
-        transport: "acp",
+        transport: "acp".into(),
         first_message: "First prompt".into(),
         first_images: vec![FirstImage { name: "screen.png".into(), data: std::sync::Arc::new(vec![1]) }],
         ..Default::default()
@@ -1236,7 +1236,7 @@ fn gateway_slash_commands_keep_agent_text_and_preserve_the_terminal_session() {
     row.conversation_state = "idle".into();
     let (node, start) = terminal_switch(&row).unwrap();
     assert_eq!(&*node, "desk");
-    assert_eq!(start.transport, "terminal");
+    assert_eq!(start.transport.as_ref(), "terminal");
     assert_eq!(start.agent_session_id.as_deref(), Some("resume-this-agent"));
 }
 

@@ -120,6 +120,8 @@ pub(super) enum Message {
     ChatFile(u64, Box<str>, Result<TextFile, Error>),
     ChatEarlier(u64, Result<app_core::conversation::Earlier, Error>),
     LaunchRead(u64, app_ui::shell::new_session::Read, Result<app_ui::shell::new_session::Data, Error>),
+    StartRecorded(Box<str>),
+    StartRecovered(Box<str>, app_core::readers::launch::Start),
     Started(Box<str>, Result<SessionRow, Error>),
     Checkout(Checkout, Result<GitStatus, Error>, Vec<AppLink>),
     GitChanged(Checkout, GitAction, Result<GitResult, Error>),
@@ -386,6 +388,11 @@ impl Network {
         }
         if !self.account.is_empty() {
             if let Some(queue) = &mut self.queue {
+                for (node, input) in queue.pending_starts(&self.client, &self.account) {
+                    publish(Message::StartRecovered(node, input.clone()));
+                    let result = queue.dispatch_start(&mut self.client, &self.account, &input, true);
+                    publish(Message::Started(input.id, result));
+                }
                 let prompts = queue.pending_prompts(&self.client, &self.account);
                 let ids: Vec<_> = prompts.iter().map(|prompt| prompt.id).collect();
                 for prompt in prompts {
@@ -525,11 +532,11 @@ impl Network {
                 publish(Message::LaunchRead(generation, request, result));
             }
             Command::StartSession(node, input, retry) => {
-                let result = if retry {
-                    self.client.retry_start_session(&node, &input)
-                } else {
-                    self.client.start_session(&node, &input)
-                };
+                let result = self.queue.as_mut().ok_or(Error::from(ErrorKind::Storage)).and_then(|queue| {
+                    queue.enqueue_start(&self.client, &self.account, &node, &input)?;
+                    publish(Message::StartRecorded(input.id.clone()));
+                    queue.dispatch_start(&mut self.client, &self.account, &input, retry)
+                });
                 publish(Message::Started(input.id, result));
             }
             Command::ChatDetails(generation, key, directory, review_history) => publish(Message::ChatDetails(
@@ -1357,7 +1364,7 @@ mod tests {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
         let id = format!("session-{TRACE}");
-        let input = Start { id: id.clone().into(), directory: "/fixture".into(), transport: "acp", ..Start::default() };
+        let input = Start { id: id.clone().into(), directory: "/fixture".into(), transport: "acp".into(), ..Start::default() };
         let worker = thread::spawn(move || {
             let session = format!("/api/sessions/{id}?node=peer");
             let row = format!(r#"{{"id":"{id}","transport":"acp","node_id":"peer"}}"#);
@@ -1726,6 +1733,54 @@ mod tests {
         assert!(unrelated.is_empty());
         let changed = system_data::refresh_open(&mut client, &SystemPage::Pane(Pane::Vault), Queries::GIT).unwrap();
         assert!(matches!(changed.as_slice(), [SystemData::Git(_)]));
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn restart_replays_the_first_prompt_and_attachment_with_the_original_start_id() {
+        use app_core::readers::launch::{FirstImage, Start};
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let client = || Client::new(gateway.clone(), TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        let data = PathBuf::from(std::env::var_os("AGENTPACK_TEST_HOME").expect("run with cargo t")).join("start-replay");
+        let account = "native-fixture@example.com";
+        let mut input = Start {
+            directory: "/fixture".into(), harness: "claude".into(), mode: "default".into(), transport: "acp".into(),
+            first_message: "Recover with attachment".into(),
+            first_images: vec![FirstImage { name: "note.txt".into(), data: Arc::new(b"abc".to_vec()) }],
+            ..Start::default()
+        };
+        input.assign_id().unwrap();
+        // Simulate exit after recording the start and before sending the request.
+        Queue::open(&data).unwrap().enqueue_start(&client(), account, "desk", &input).unwrap();
+        let id = input.id.clone();
+        let worker = thread::spawn(move || {
+            let detail = format!("/api/sessions/{id}?node=desk");
+            answer(incoming_method(&server, &detail, Some("GET")).0, "404 Not Found", "");
+            let (wire, key, body) = incoming(&server, "/api/sessions?node=desk");
+            assert_eq!(key.as_deref(), id.strip_prefix("session-"));
+            assert!(body.contains(&*id) && body.contains("Recover with attachment"));
+            assert!(body.contains("note.txt") && body.contains("YWJj"));
+            answer(wire, "503 Service Unavailable", "");
+            // The first POST was recorded even though the app only saw a gateway error.
+            let receipt = format!(r#"{{"id":"{id}","node_id":"desk","transport":"acp"}}"#);
+            answer(incoming_method(&server, &detail, Some("GET")).0, "200 OK", &receipt);
+        });
+        let messages = std::cell::RefCell::new(Vec::new());
+        let publish = |message| messages.borrow_mut().push(message);
+        let mut net = Network::new(client(), &data);
+        net.bootstrap(Some(account.into()), &publish);
+        assert!(matches!(messages.take().as_slice(), [Message::StartRecovered(_, restored), Message::Started(id, Err(_))]
+            if restored == &input && id == &input.id));
+        assert_eq!(net.queue.as_ref().unwrap().pending().len(), 1);
+        drop(net);
+        let mut net = Network::new(client(), &data);
+        net.bootstrap(Some(account.into()), &publish);
+        assert!(matches!(messages.take().as_slice(), [Message::StartRecovered(..), Message::Started(id, Ok(row))]
+            if id == &input.id && row.id == input.id));
+        assert!(net.queue.as_ref().unwrap().pending().is_empty());
         worker.join().unwrap();
     }
 

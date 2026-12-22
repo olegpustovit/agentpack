@@ -467,7 +467,7 @@ pub(super) struct ChatReads {
 pub(super) struct Runtime {
     net: NetWorker,
     pub drafts: crate::drafts::Drafts,
-    starting: Option<crate::launch::Starting>,
+    starting: Vec<crate::launch::Starting>,
     visibility: Vec<crate::session_visibility::Pending>,
     session_action: Option<crate::session_actions::Pending>,
     images: Images,
@@ -552,7 +552,7 @@ impl Runtime {
                 Some(account),
             )?,
             drafts,
-            starting: None,
+            starting: Vec::new(),
             visibility: Vec::new(),
             session_action: None,
             images: Images::new(gateway, storage, wake.clone()),
@@ -771,12 +771,12 @@ impl Runtime {
         if let Some((node, input)) = shell.new_sheet.take_start() {
             self.start_session(shell, store, node, input);
         }
-        if shell.new_sheet.take_start_retry() {
-            if let Some(starting) = &mut self.starting {
+        if let Some(id) = shell.new_sheet.take_start_retry() {
+            if let Some(starting) = self.starting.iter_mut().find(|item| item.id() == &*id) {
                 starting.failed = false;
                 if let Err(error) = starting.send(&self.net, true) {
                     starting.failed = true;
-                    shell.new_sheet.finish_start(Err(error));
+                    shell.new_sheet.finish_start(&id, Err(error));
                 }
             }
         }
@@ -787,7 +787,7 @@ impl Runtime {
     ) -> bool {
         match crate::launch::Starting::begin(&self.net, shell, store, node, input) {
             Ok(starting) => {
-                self.starting = Some(starting);
+                self.starting.push(starting);
                 true
             }
             Err(error) => {
@@ -1676,7 +1676,7 @@ impl Runtime {
     }
 
     pub(super) fn selected_start(&self) -> Option<&crate::launch::Starting> {
-        self.starting.as_ref().filter(|start| self.selected.as_ref().is_some_and(|key| key.session.as_ref() == start.id()))
+        self.starting.iter().find(|start| self.selected.as_ref().is_some_and(|key| key.session.as_ref() == start.id()))
     }
 
     pub fn reconnect(&mut self) {
@@ -2171,7 +2171,7 @@ impl Runtime {
                         if let Some(pending) = &mut self.session_action {
                             pending.overlay(rows);
                         }
-                        if let Some(starting) = &mut self.starting {
+                        for starting in self.starting.iter_mut().rev() {
                             starting.preserve(rows);
                         }
                         shell.sessions_changed();
@@ -2415,14 +2415,22 @@ impl Runtime {
                     shell.new_sheet.finish_read(generation, request, result);
                 }
                 Message::LaunchRead(..) => {}
+                Message::StartRecovered(node, input) => {
+                    self.starting.push(crate::launch::Starting::recover(node, input, shell, store));
+                }
+                Message::StartRecorded(id) => {
+                    if let Some(starting) = self.starting.iter_mut().find(|item| item.id() == &*id) {
+                        starting.record(shell);
+                    }
+                }
                 Message::Started(id, result) => {
-                    if let Some(starting) = self.starting.as_mut().filter(|item| item.id() == &*id)
+                    if let Some(starting) = self.starting.iter_mut().find(|item| item.id() == &*id)
                     {
                         match result {
                             Ok(row) => starting.accept(row, shell, store),
                             Err(error) => {
                                 starting.failed = true;
-                                shell.new_sheet.finish_start(Err(error));
+                                shell.new_sheet.finish_start(&id, Err(error));
                             }
                         }
                     }
@@ -2525,9 +2533,7 @@ impl Runtime {
                 }
             }
         }
-        if self.starting.as_ref().is_some_and(|start| start.settled(store)) {
-            self.starting = None;
-        }
+        self.starting.retain(|start| !start.settled(store));
         let current_rows = self.selected.as_ref().and_then(|key| {
             store.cached_chats.iter_mut().find(|chat| chat.node == key.node && chat.session == key.session)
         });
@@ -2593,7 +2599,7 @@ impl Runtime {
         self.net.invalidate();
         self.chat = None;
         self.opening_chat = false;
-        self.starting = None;
+        self.starting.clear();
         self.visibility.clear();
         self.session_action = None;
         shell.reset_session_actions();

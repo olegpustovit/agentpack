@@ -3,7 +3,8 @@ use super::{decode, query_value as q};
 use crate::client::{Client, Error, Timeout};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Repository {
     pub account: Box<str>,
     pub owner: Box<str>,

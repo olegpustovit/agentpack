@@ -75,6 +75,7 @@ pub(super) struct Starting {
     pub(super) failed: bool,
     accepted: Option<SessionRow>,
     listed: bool,
+    sheet_route: Option<Route>,
 }
 
 impl Starting {
@@ -86,27 +87,48 @@ impl Starting {
         mut input: Start,
     ) -> Result<Self, Error> {
         input.assign_id()?;
-        let first = input.first_row();
-        let pending = Self {
-            node,
-            input,
-            first,
-            failed: false,
-            accepted: None,
-            listed: false,
-        };
+        let mut pending = Self::new(node, input);
         pending.send(net, false)?;
-        store
-            .sessions
-            .insert(0, pending.input.provisional(&pending.node));
-        shell.new_sheet.record_start(pending.input.id.clone(), pending.input.transport == "terminal");
+        pending.show(shell, store);
+        if shell.new_sheet.open {
+            shell.new_sheet.await_start_record(pending.input.id.clone());
+            pending.sheet_route = Some(shell.route.clone());
+        } else {
+            pending.open(shell);
+        }
+        Ok(pending)
+    }
+
+    pub(super) fn recover(node: Box<str>, input: Start, shell: &mut Shell, store: &mut Store) -> Self {
+        let mut pending = Self::new(node, input);
+        pending.show(shell, store);
+        pending
+    }
+
+    fn new(node: Box<str>, input: Start) -> Self {
+        let first = input.first_row();
+        Self { node, input, first, failed: false, accepted: None, listed: false, sheet_route: None }
+    }
+
+    fn show(&mut self, shell: &mut Shell, store: &mut Store) {
+        self.preserve(&mut store.sessions);
+        shell.new_sheet.record_start(self.input.id.clone(), self.input.transport.as_ref() == "terminal");
+        shell.build.invalidate();
+    }
+
+    pub(super) fn record(&mut self, shell: &mut Shell) {
+        shell.new_sheet.clear_recorded_input(&self.input);
+        if self.sheet_route.take().as_ref() == Some(&shell.route) {
+            self.open(shell);
+        }
+    }
+
+    fn open(&self, shell: &mut Shell) {
         shell.navigate(Route::Session {
-            machine: pending.node.clone(),
-            id: pending.input.id.clone(),
+            machine: self.node.clone(),
+            id: self.input.id.clone(),
             filters: Default::default(),
         });
-        shell.build.invalidate();
-        Ok(pending)
     }
 
     pub(super) fn send(&self, net: &NetWorker, retry: bool) -> Result<(), Error> {
@@ -150,7 +172,7 @@ impl Starting {
             upsert(&mut store.sessions, row.clone());
         }
         self.accepted = Some(row);
-        shell.new_sheet.finish_start(Ok(()));
+        shell.new_sheet.finish_start(&self.input.id, Ok(()));
         shell.build.invalidate();
         if let Some(route) = route {
             shell.navigate(route);
