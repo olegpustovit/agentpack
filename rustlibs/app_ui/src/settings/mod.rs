@@ -593,7 +593,9 @@ fn settings_push_filters_send_the_selected_event_without_changing_the_other() {
     let mut action = None;
     let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
     ui.set_a11y(true);
-    let mut draw = |ui: &mut Ui| notifications.draw(ui, &mut action);
+    let mut draw = |ui: &mut Ui| {
+        notifications.draw(ui, &mut action);
+    };
     ui.frame(&FrameIn::new(393.0, 500.0), &mut draw).unwrap();
     let at = testing::find(&ui, Role::Toggle, "Needs you").unwrap();
     assert!(testing::find(&ui, Role::Toggle, "Turn finishes").is_some());
