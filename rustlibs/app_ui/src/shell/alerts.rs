@@ -104,7 +104,7 @@ impl Alerts {
 
     pub fn live_events(&mut self, state: StreamState, now: f64) {
         self.stream = Some(state);
-        if state == StreamState::Disconnected {
+        if matches!(state, StreamState::Disconnected | StreamState::Unreachable) {
             self.disconnected_at.get_or_insert(now);
         } else {
             self.disconnected_at = None;
@@ -123,8 +123,8 @@ impl Alerts {
     fn event_label(&self, now: f64) -> Option<&'static str> {
         match self.stream? {
             StreamState::NeedsUpdate => Some("Needs update"),
-            StreamState::Disconnected if self.disconnected_at.is_some_and(|since| now >= since + 10.0) => {
-                Some("live updates paused")
+            state if self.disconnected_at.is_some_and(|since| now >= since + 10.0) => {
+                Some(if state == StreamState::Unreachable { "offline" } else { "live updates paused" })
             }
             _ => None,
         }
@@ -219,6 +219,8 @@ fn live_events_offer_retry_after_ten_seconds_and_clear_on_reconnect() {
         assert_eq!(testing::find(&ui, Role::Label, "live updates paused").is_some(), visible);
         assert!(testing::find(&ui, Role::Button, "Send").is_some());
     }
+    alerts.live_events(StreamState::Unreachable, 12.0);
+    assert_eq!(alerts.event_label(12.0), Some("offline"));
     alerts.live_events(StreamState::NeedsUpdate, 12.0);
     assert_eq!(alerts.event_label(12.0), Some("Needs update"));
     alerts.live_events(StreamState::Connected, 12.0);
