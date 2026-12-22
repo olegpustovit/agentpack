@@ -261,7 +261,8 @@ impl LiveView {
                     crew.draw_working(ui, id);
                 };
                 let (mut load, loading) = (None, &mut self.earlier_loading);
-                let reads = crate::runtime::ChatReads { earlier_pending: log.earlier_pending, ..Default::default() };
+                let mut reads = crate::runtime::ChatReads::default();
+                reads.earlier_pending = log.earlier_pending;
                 let mut offer = |ui: &mut Ui| load = draw_earlier(ui, loading, feed.span.0, &reads).or(load.take());
                 let around = Around { row: Some(&mut post), sending: Some(&mut end), model: None, earlier: (feed.span.0 > 1).then_some(&mut offer) };
                 let (older, rows) = feed.rows.split_at(feed.older);
