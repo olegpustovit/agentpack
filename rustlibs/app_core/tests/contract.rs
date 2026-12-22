@@ -571,6 +571,41 @@ fn native_launch_contract_browses_and_replays_the_same_chat_claim() {
 }
 
 #[test]
+fn native_launch_contract_connects_a_full_terminal() {
+    use app_core::{readers::launch::Start, terminal::{TermWorker, TerminalStatus}};
+    let Some((_process, gateway)) = serve_with_agent(true) else {
+        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
+        return;
+    };
+    let mut client = Client::new(gateway, STORAGE).unwrap();
+    client.claim(EMAIL, PASSWORD, PASSWORD, None).unwrap();
+    client.sign_in(EMAIL, PASSWORD).unwrap();
+    let mut request = Start {
+        directory: std::env::var("HOME").unwrap().into(),
+        harness: "claude".into(),
+        mode: "default".into(),
+        transport: "terminal",
+        ..Start::default()
+    };
+    request.assign_id().unwrap();
+    let row = client.start_session("local", &request).unwrap();
+    assert_eq!(row.transport.as_ref(), "terminal");
+    let worker = TermWorker::spawn(1, client.terminal_target("local", &row.id).unwrap(), std::sync::Arc::new(|| {})).unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(2);
+    let mut ready = false;
+    while std::time::Instant::now() < until {
+        if let Some(damage) = worker.try_damage() {
+            ready = damage.status == TerminalStatus::Ready;
+            worker.recycle(damage);
+            if ready { break; }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let _ = client.stop_session("local", &row.id);
+    assert!(ready, "the main terminal did not accept live input");
+}
+
+#[test]
 fn native_github_checkout_contract_previews_the_new_folder_without_contacting_github() {
     use app_core::readers::github::Repository;
     let Some((_process, gateway)) = serve() else {
