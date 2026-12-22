@@ -342,6 +342,7 @@ struct Limits {
 
 #[test]
 fn recorded_integration_limits() {
+    use std::io::Read;
     use std::os::unix::fs::PermissionsExt;
     use std::time::{SystemTime, UNIX_EPOCH};
     let name = "TestRustLimitsGoParity";
@@ -377,10 +378,14 @@ fn recorded_integration_limits() {
             scope.spawn(move || {
                 let socket = accept(&proxy, Instant::now() + Duration::from_secs(1));
                 let (_, _, mut stream) = tunnel(socket, &tls, &["api2.cursor.sh:443"]);
-                let (request, fields) = header(&mut BufReader::new(&mut stream));
+                let mut reader = BufReader::new(&mut stream);
+                let (request, fields) = header(&mut reader);
                 assert!(request.starts_with(&format!("POST {path} ")));
                 assert!(fields.lines().any(|field| field
                     .eq_ignore_ascii_case("authorization: Bearer fixture-cursor-token")));
+                let mut body = [0; 2];
+                reader.read_exact(&mut body).unwrap();
+                assert_eq!(&body, b"{}");
                 response(stream, "200 OK", data);
             });
         gateway
