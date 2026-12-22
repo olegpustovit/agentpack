@@ -152,7 +152,7 @@ impl Ledger {
                 Slot::Shown(text) => act(ui, text, false),
             }
             if !more.is_empty() {
-                hit.more = more_button(ui, "more", more);
+                hit.more = more_button(ui, "more", more, true);
             }
         });
         hit
@@ -193,14 +193,14 @@ fn subject_words(ui: &mut Ui, name: &str, note: Note<'_>, padding: Edges, style:
 static MORE: Fit<f32> = Fit(28.0, 32.0);
 
 /// The ⋯ button of a row; returns its box when pressed.
-pub(super) fn more_button(ui: &mut Ui, key: &'static str, name: &str) -> Option<Rect> {
+pub(crate) fn more_button(ui: &mut Ui, key: &'static str, name: &str, seen: bool) -> Option<Rect> {
     let press = press(ui, key, name, Node::row().w_px(*MORE).h_px(*MORE), &Pressable::DEFAULT.look(&WASH), |_, _| {});
     let scale = if phone() { 17.0 } else { 14.0 } / 24.0;
-    ui.canvas_over(&press.handle, move |paint, rect| {
+    if seen { ui.canvas_over(&press.handle, move |paint, rect| {
         for x in [-7.0, 0.0, 7.0] {
             paint.circle((rect.x + rect.w / 2.0 + x * scale, rect.y + rect.h / 2.0), 2.0 * scale, Some(Fill::new(ink(TEXT))), None);
         }
-    });
+    }); }
     press.clicked.then(|| ui.rect(&press.handle))
 }
 
@@ -342,6 +342,19 @@ pub(super) fn labelled(ui: &mut Ui, name: &str, mut control: impl FnMut(&mut Ui)
 
 /// A rejection under the field or form it belongs to.
 pub(super) fn problem(ui: &mut Ui, text: &str) { ui.label(text, META.color(DANGER).grow().wrap()); }
+
+/// An edged small button that opens a menu: its word, then a chevron.
+pub(crate) fn popup_small(ui: &mut Ui, key: &'static str, text: &str, disabled: bool) -> Response { popup_word(ui, key, text, &SMALL_EDGE, S[3] + 2.0, TEXT, disabled) }
+
+/// The same without the edge.
+pub(crate) fn popup_ghost(ui: &mut Ui, key: &'static str, text: &str, color: ColorToken) -> Response { popup_word(ui, key, text, &WASH, S[3], color, false) }
+
+fn popup_word(ui: &mut Ui, key: &'static str, text: &str, looks: &States, pad: f32, color: ColorToken, disabled: bool) -> Response {
+    press(ui, key, text, FIT.h_px(*SMALL_CTL).pad_x(pad).gap(S[2]).align(Align::Center), &Pressable::DEFAULT.look(looks).disabled(disabled), |ui, _| {
+        ui.label(text, META.weight(600).color(color));
+        strokes(ui, "chevron", 12.0, color, &[&[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)]]);
+    })
+}
 
 /// An underlined value that opens its choices. Returns its box when pressed.
 pub(super) fn value(ui: &mut Ui, key: &'static str, name: &str, text: &str) -> Option<Rect> {

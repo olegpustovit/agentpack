@@ -42,7 +42,7 @@ impl Env {
         for (i, row) in apps.env.iter().enumerate() {
             let note = match (row.secret, row.optional) { (true, true) => "Secret · optional", (true, false) => "Secret", _ => "" };
             ui.id(i as u64, |ui| {
-                super::line(ui, &row.name, note, false, |_| {}, |ui| {
+                super::line(ui, &row.name, note, false, |_| {}, |ui, hot| {
                     if !row.secret {
                         let text = row.value.as_deref().filter(|value| !value.is_empty()).unwrap_or("empty");
                         if !write { ui.label(text, kit::KEYS.color(kit::TEXT)); }
@@ -56,7 +56,7 @@ impl Env {
                         let word = kit::text_button(ui, "set-var", "Not set", kit::SMALL.weight(700).color(color), color, *kit::CTL, true);
                         if word.clicked { self.menu = Some((Some(i), ui.rect(&word.handle))); }
                     }
-                    if write && kit::quiet(ui, "remove-var", "Remove").clicked { self.intent = Some(Intent::Remove(i)); }
+                    if write && super::rare(ui, "remove-var", "Remove", &format!("Remove {}", row.name), hot) { self.intent = Some(Intent::Remove(i)); }
                 });
             });
         }
@@ -73,7 +73,7 @@ impl Env {
             });
             if let Some(issue) = self.issue { ui.label(issue, META.color(kit::DANGER).grow().wrap()); }
         } else {
-            ui.row(Node::row().w(Size::Grow).min_h(*kit::ROW_LIST).gap(S[4]).align(Align::Center), |ui| {
+            super::adder(ui, S[4], |ui| {
                 if apps.env.is_empty() { ui.label("No variables", *META); }
                 if apps.read_only() { ui.label("Read-only", *META); }
                 if !write { return; }

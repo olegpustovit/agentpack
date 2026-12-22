@@ -14,24 +14,42 @@ use app_core::readers::{
     sessions::Project,
     system_panes::Connection,
 };
-use crate::kit::{self, BODY, CTL, HERO, Level, META, S};
+use crate::kit::{self, BODY, CTL, HERO, META, S};
 use crate::system::ledger::{self, Line};
 use pxui::geom::Edges;
 use pxui::ui::{Align, Node, Size, int_key};
 use pxui::Role;
 
+/// The row under a section's lines that adds one.
+fn adder(ui: &mut Ui, gap: f32, f: impl FnMut(&mut Ui)) {
+    let node = Node::row().w(Size::Grow).min_h(*kit::ROW_LIST).gap(gap);
+    ui.row(if ledger::wide(ui) { node.padding(Edges::ZERO.t(1.0)) } else { node.align(Align::Center) }, f);
+}
+
+/// A line's rarer word: seen while the pointer is on the line or the word holds the keyboard.
+fn rare(ui: &mut Ui, key: &'static str, text: &str, name: &str, hot: bool) -> bool {
+    let seen = hot || ui.box_of_key(key).is_some_and(|word| ui.focused(&word));
+    let style = kit::SMALL.weight(500).color(kit::TEXT2);
+    let w = ui.text_service().width(text, style, None).unwrap_or(0.0).ceil();
+    kit::press(ui, key, name, kit::FIT.min_w(w).h_px(*CTL).align(Align::Center), &pxui::Pressable::DEFAULT.look(&kit::WASH), |ui, _| if seen { ui.label(text, style); }).clicked
+}
+
 /// A line of the page (web `project-row.tsx`): its state in the margin, the name over where it is from, then its controls. A narrow
 /// page puts the state last.
-fn line(ui: &mut Ui, name: &str, meta: &str, dim: bool, mut state: impl FnMut(&mut Ui), mut controls: impl FnMut(&mut Ui)) {
+fn line(ui: &mut Ui, name: &str, meta: &str, dim: bool, mut state: impl FnMut(&mut Ui), mut controls: impl FnMut(&mut Ui, bool)) {
     let wide = ledger::wide(ui);
-    let node = Node::row().w(Size::Grow).min_h(*kit::ROW_LIST).pad_y(S[1]).gap(S[3]).align(Align::Center);
-    ui.row(node, |ui| {
-        if wide { ui.row(Node::row().w_px(96.0).min_h(*CTL).align(Align::Center), |ui| state(ui)); }
-        ui.column(if wide { Node::column().w_px(ledger::SUBJECT).shrink(1.0) } else { Node::column().w(Size::Grow) }, |ui| {
+    let node = Node::row().w(Size::Grow).gap(S[3]).flags(pxui::ui::Flags::CLICKABLE);
+    // A wide line sets its words on the baseline of its 28 px controls.
+    let node = if wide { node.pad_y(S[1] + S[2]) } else { node.min_h(*kit::ROW_LIST).pad_y(S[1]).align(Align::Center) };
+    let row = ui.node("line", node);
+    let hot = kit::phone() || ui.hovered(&row, true);
+    ui.within(&row, &mut |ui| {
+        if wide { ui.row(Node::row().w_px(96.0).min_h(*CTL).padding(Edges::ZERO.t(3.0)).align(Align::Start), |ui| state(ui)); }
+        ui.column(if wide { Node::column().w_px(ledger::SUBJECT).shrink(1.0).padding(Edges::ZERO.t(3.85)) } else { Node::column().w(Size::Grow) }, |ui| {
             ui.label(name, if dim { BODY.color(kit::TEXT2) } else { *BODY }.grow().ellipsis());
             if !meta.is_empty() { ui.label(meta, META.grow().ellipsis()); }
         });
-        controls(ui);
+        controls(ui, hot);
         if !wide { state(ui); }
     });
 }
@@ -407,11 +425,13 @@ impl ProjectPage {
         let name = row.map(|row| &*row.name).filter(|name| !name.is_empty()).unwrap_or_else(|| folder.rsplit(['/', '\\']).next().unwrap_or(folder));
         let ready = row.is_some_and(|row| row.available && row.error.is_empty());
         let (mut dirty, mut chat) = (false, false);
-        ui.column(Node::column().w(Size::Grow).gap(S[2]), |ui| {
+        ui.column(Node::column().w(Size::Grow).gap(S[2]).padding(Edges::ZERO.b(11.0)), |ui| {
             ui.label(name, HERO.role(Role::Heading));
             ui.label_fmt(format_args!("{} · {}", target.machine, target.directory), META.grow().wrap());
+            if let Some(row) = row { self.snapshots.draw_pack(ui, row, self.busy); }
             if ready {
-                ui.row(kit::FIT.padding(Edges::ZERO.t(S[2])), |ui| chat = kit::button(ui, "new-chat-here", "New chat here", Level::Primary).clicked);
+                ui.row(kit::FIT.padding(Edges::ZERO.t(S[2])), |ui| chat = kit::press(ui, "new-chat-here", "New chat here", kit::FIT.h_px(*CTL).pad_x(S[4]).align(Align::Center),
+                    &pxui::Pressable::DEFAULT.look(&kit::PRIMARY), |ui, _| { ui.label("New chat here", BODY.weight(650).color(kit::BG)); }).clicked);
             }
         });
         if chat { self.new_chat = true; }
@@ -430,20 +450,27 @@ impl ProjectPage {
         let enabled = row.available && !self.busy;
         match &details.apps {
             Ok(apps) => {
-                ledger::group(ui, "Apps", Line::Acts, |ui| dirty |= self.apps.draw(ui, apps, enabled));
-                ledger::group(ui, "Environment", Line::Acts, |ui| dirty |= self.env.draw(ui, apps, &details.vault, enabled));
+                ledger::group(ui, "Apps", Line::Item, |ui| dirty |= self.apps.draw(ui, apps, enabled));
+                ledger::group(ui, "Environment", Line::Item, |ui| dirty |= self.env.draw(ui, apps, &details.vault, enabled));
             }
             Err(error) => {
                 let text = if error.kind == ErrorKind::NeedsUpdate { "Needs update" } else { "Couldn't load project configuration" };
                 ledger::group(ui, "Apps", Line::Fact, |ui| { ui.label(text, *META); });
             }
         }
-        ledger::group(ui, "Packages", Line::Acts, |ui| {
+        ledger::group(ui, "Packages", Line::Item, |ui| {
             self.artifacts.draw_moving_package(ui);
             dirty |= self.packages.draw(ui, row, &details.vault, !self.busy);
         });
-        ledger::group(ui, "In this repo", Line::Acts, |ui| dirty |= self.artifacts.draw(ui, row.available, self.busy));
-        ledger::group(ui, "History", Line::Acts, |ui| dirty |= self.snapshots.draw(ui, Some(row), self.busy));
+        if self.artifacts.shown() {
+            let mut all = false;
+            let items = std::cell::RefCell::new(&mut self.artifacts);
+            ledger::group_with(ui, "In this repo", Line::Item, |ui| all = items.borrow_mut().draw_select(ui), |ui| dirty |= items.borrow_mut().draw(ui, row.available, self.busy));
+            if all { self.artifacts.select_all(); dirty = true; }
+        } else {
+            dirty |= self.artifacts.draw(ui, row.available, self.busy);
+        }
+        dirty |= self.snapshots.draw(ui, Some(row), self.busy);
         dirty | chat
     }
 

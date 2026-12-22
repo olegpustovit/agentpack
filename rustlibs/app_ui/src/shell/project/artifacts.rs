@@ -1,8 +1,12 @@
 use app_core::readers::project::artifacts::{
     ArtifactAction, ArtifactReply, Artifacts, Item, Saved, Selection,
 };
-use pxui::{Button, Dialog, DialogButton, Label, TextField, Toggle, Ui, ui::Node};
+use pxui::{Dialog, DialogButton, Label, Ui, ui::Node};
 use std::collections::BTreeSet;
+
+use crate::kit::{self, BODY, Level, META, S};
+use pxui::ui::{Align, Size};
+use pxui::Pressable;
 
 #[derive(Default)]
 pub(super) struct LocalItems {
@@ -12,6 +16,7 @@ pub(super) struct LocalItems {
     preview: Option<(Selection, Box<str>, Vec<Box<str>>)>,
     problem: Option<&'static str>,
     intent: Option<Intent>,
+    asked: bool,
     confirmed_move: Option<ArtifactAction>,
     pending: Option<Pending>,
     started_at: Option<f64>,
@@ -34,6 +39,24 @@ enum Intent {
 }
 
 impl LocalItems {
+    /// Whether there is anything to list; without it the page has no such section.
+    fn selectable(&self) -> impl Iterator<Item = usize> + '_ {
+        self.rows.iter().flat_map(|rows| rows.items.iter().enumerate()).filter(|(_, item)| item.blockers.is_empty() && item.content_hash.as_ref().is_some_and(|id| !id.is_empty())).map(|(at, _)| at)
+    }
+
+    /// "Select all", or "Clear" once something is selected. Whether everything was asked for.
+    pub fn draw_select(&mut self, ui: &mut Ui) -> bool {
+        if !self.selected.is_empty() {
+            if kit::quiet(ui, "clear-local", "Clear").clicked { self.selected.clear(); self.problem = None; }
+            return false;
+        }
+        self.selectable().nth(1).is_some() && kit::quiet(ui, "select-all-local", "Select all").clicked
+    }
+
+    pub fn select_all(&mut self) { self.selected = self.selectable().collect(); }
+
+    pub fn shown(&self) -> bool { self.rows.as_ref().is_some_and(|rows| !rows.items.is_empty() || !rows.extracted.is_empty()) }
+
     pub fn fail(&mut self) {
         if !self.awaiting_inventory {
             self.pending = None;
@@ -96,161 +119,59 @@ impl LocalItems {
             }
         }
         let write = write && self.confirmed_move.is_none();
-        if ui
-            .button(
-                "load-local",
-                "Show local items",
-                &Button::DEFAULT.disabled(busy),
-            )
-            .clicked
-        {
-            self.intent = Some(Intent::List);
+        if self.rows.is_none() && !self.asked && enabled && !busy {
+            // The page shows what the checkout keeps without being asked, once.
+            (self.asked, self.intent) = (true, Some(Intent::List));
         }
-        if let Some(rows) = &self.rows {
-            if rows.duplicate_check.is_some() {
-                ui.label("Duplicate check incomplete", Label::CAPTION);
-            }
-            if !rows.extraction.allowed {
-                if let Some(reason) = &rows.extraction.reason {
-                    ui.label(reason, Label::CAPTION);
-                }
-            }
-            for (at, item) in rows.items.iter().enumerate() {
-                if matches!(&self.pending, Some(Pending::Move { items, .. }) if items.contains(&item.id)) {
-                    continue;
-                }
-                ui.id(at as u64, |ui| {
-                    ui.row(Node::row().gap(8.0), |ui| {
-                        let allowed = write
-                            && item.blockers.is_empty()
-                            && item.content_hash.as_ref().is_some_and(|id| !id.is_empty());
-                        ui.disabled(!allowed, |ui| {
-                            if ui
-                                .toggle(
-                                    "local-item",
-                                    &item.name,
-                                    self.selected.contains(&at),
-                                    &Toggle::DEFAULT,
-                                )
-                                .changed
-                            {
-                                self.intent = Some(Intent::Select(at));
-                            }
-                        });
-                        ui.label(&item.kind, Label::CAPTION);
-                        for blocker in &item.blockers {
-                            ui.label("Blocked", Label::BODY);
-                            ui.label(
-                                blocker.target.as_deref().unwrap_or(&blocker.path),
-                                Label::CAPTION,
-                            );
-                        }
-                        for duplicate in &item.duplicates {
-                            ui.label(
-                                if duplicate.kind.as_ref() == "exact" {
-                                    "Duplicate · same as"
-                                } else {
-                                    "Duplicate · differs from"
-                                },
-                                Label::CAPTION,
-                            );
-                            ui.label(&duplicate.module, Label::CAPTION);
-                        }
-                        let saved_pending = match &self.pending {
-                            Some(Pending::Save { items, package }) if items.contains(&item.id) => {
-                                ui.label("Saved", Label::CAPTION);
-                                ui.label(package, Label::CAPTION);
-                                ui.label(if self.awaiting_inventory { "Refresh needed" } else { "Pending" }, Label::CAPTION);
-                                Some(package)
-                            }
-                            _ => None,
-                        };
-                        for (i, saved) in item.saved.iter().enumerate() {
-                            if saved_pending == Some(&saved.name) { continue; }
-                            ui.id(i as u64, |ui| {
-                                ui.label(
-                                    if saved.state.as_ref() == "changed" {
-                                        "Changed"
-                                    } else {
-                                        "Saved"
-                                    },
-                                    Label::CAPTION,
-                                );
-                                ui.label(&saved.name, Label::CAPTION);
-                                if saved.state.as_ref() == "changed"
-                                    && ui
-                                        .button(
-                                            "save-to",
-                                            "Save revision",
-                                            &Button::DEFAULT.disabled(!allowed),
-                                        )
-                                        .clicked
-                                {
-                                    self.intent = Some(Intent::Revise(at, i));
-                                }
-                            });
-                        }
-                    });
+        let Some(rows) = &self.rows else { return redraw || self.intent.is_some(); };
+        let mut picked = None;
+        for (at, item) in rows.items.iter().enumerate() {
+            if matches!(&self.pending, Some(Pending::Move { items, .. }) if items.contains(&item.id)) { continue; }
+            let on = self.selected.contains(&at);
+            let saving = match &self.pending {
+                Some(Pending::Save { items, package }) if items.contains(&item.id) => Some(&**package),
+                _ => None,
+            };
+            let saved = saving.or_else(|| item.saved.first().map(|saved| &*saved.name));
+            let changed = saving.is_none() && item.saved.iter().any(|saved| saved.state.as_ref() == "changed");
+            let (blocker, duplicate) = (item.blockers.first(), item.duplicates.first());
+            let state = if blocker.is_some() { "Blocked" } else if changed { "Changed" } else if saved.is_some() { "Saved" } else if duplicate.is_some() { "Duplicate" } else { "" };
+            let note = if let Some(blocker) = blocker { format!("links to {}", blocker.target.as_deref().unwrap_or(&blocker.path)) }
+                else if let Some(copy) = duplicate { format!("{} {}", if copy.kind.as_ref() == "exact" { "same as" } else { "differs from" }, copy.module.rsplit('/').next().unwrap_or(&copy.module)) }
+                else { saved.unwrap_or("").to_owned() };
+            let allowed = write && blocker.is_none() && item.content_hash.as_ref().is_some_and(|id| !id.is_empty());
+            let row = ui.pressable(pxui::ui::key_of(0, &item.id), Node::column().w(Size::Grow), &Pressable::DEFAULT.look(&kit::WASH).disabled(!allowed), |ui, _| {
+                super::line(ui, &item.name, &note, blocker.is_some(), |ui| { ui.label(state, if changed { BODY.weight(650) } else { *META }); }, |_, _| {});
+            });
+            let states = pxui::A11yStates::CHECKABLE;
+            ui.set_role(&row.handle, pxui::Role::Toggle, if on { states.with(pxui::A11yStates::CHECKED) } else { states });
+            ui.a11y_name(&row.handle, &item.name);
+            if on { kit::left_bar(ui, &row.handle, 3.0, kit::TEXT, 0.0); }
+            if row.clicked { picked = Some(at); }
+        }
+        if let Some(at) = picked { self.intent = Some(Intent::Select(at)); }
+        if rows.duplicate_check.is_some() { ui.label("Duplicate check incomplete", *META); }
+        if !self.selected.is_empty() {
+            let target = named_package(rows, self.name.trim());
+            ui.row(Node::row().w(Size::Grow).pad_y(S[3]).gap(S[4]).align(Align::Center), |ui| {
+                ui.row(Node::row().w_px(224.0).shrink(1.0), |ui| {
+                    if let Some(text) = kit::field(ui, "local-package-name", &self.name, &kit::Field { name: "Package name", placeholder: "Package name", literal: true, ..Default::default() }).changed {
+                        (self.name, self.problem) = (text, None);
+                    }
                 });
-            }
-            if let Some(value) = ui
-                .text_field(
-                    "local-package-name",
-                    &self.name,
-                    &TextField::DEFAULT.name("Package name"),
-                )
-                .changed
-            {
-                self.name.clear();
-                self.name.push_str(value);
-                self.problem = None;
-            }
-            if let Some(saved) = named_package(rows, self.name.trim()) {
-                ui.label("Revise the saved package", Label::CAPTION);
-                ui.label(&saved.name, Label::CAPTION);
-            }
-            if let Some(problem) = self.problem {
-                ui.label(problem, Label::BODY);
-            }
-            let can_save = write && !self.selected.is_empty() && !self.name.trim().is_empty();
-            if ui
-                .button(
-                    "save-local",
-                    "Save to Library",
-                    &Button::DEFAULT.disabled(!can_save),
-                )
-                .clicked
-            {
-                self.intent = Some(Intent::Save(false));
-            }
-            if ui
-                .button(
-                    "move-local",
-                    "Move out",
-                    &Button::DEFAULT.disabled(!can_save || !rows.extraction.allowed),
-                )
-                .clicked
-            {
-                self.intent = Some(Intent::Save(true));
-            }
-            self.draw_moving_package(ui);
-            for (i, receipt) in rows.extracted.iter().enumerate() {
-                if matches!(&self.pending, Some(Pending::PutBack(id)) if id == &receipt.id) {
-                    continue;
-                }
-                ui.id(i as u64, |ui| {
-                    ui.row(Node::row().gap(8.0), |ui| {
-                        ui.label(&receipt.name, Label::BODY);
-                        ui.label("Library · moved out of this repo", Label::CAPTION);
-                        if ui
-                            .button("put-back", "Put back", &Button::DEFAULT.disabled(!write))
-                            .clicked
-                        {
-                            self.intent = Some(Intent::PutBack(i));
-                        }
-                    });
-                });
-            }
+                let ready = write && !self.name.trim().is_empty();
+                let save = target.map_or_else(|| "Save to Library".to_owned(), |saved| format!("Save to {}", saved.name));
+                if kit::button_sized(ui, "save-local", &save, Level::Primary, 0.0, !ready).clicked { self.intent = Some(Intent::Save(false)); }
+                if ready && rows.extraction.allowed && kit::word(ui, "move-local", "Move out of repo").clicked { self.intent = Some(Intent::Save(true)); }
+                ui.label_fmt(format_args!("{} selected", self.selected.len()), *META);
+            });
+            if let Some(problem) = self.problem { ui.label(problem, META.color(kit::DANGER).grow().wrap()); }
+        }
+        for (i, receipt) in rows.extracted.iter().enumerate() {
+            if matches!(&self.pending, Some(Pending::PutBack(id)) if id == &receipt.id) { continue; }
+            ui.id(i as u64, |ui| super::line(ui, &receipt.name, "Library · moved out of this repo", false, |_| {}, |ui, hot| {
+                if write && super::rare(ui, "put-back", "Put back", &format!("Put back {}", receipt.name), hot) { self.intent = Some(Intent::PutBack(i)); }
+            }));
         }
         redraw || self.intent.is_some()
     }

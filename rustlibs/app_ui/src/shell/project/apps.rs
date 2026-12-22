@@ -6,11 +6,17 @@ use app_core::readers::project::{
 use pxui::{
     AreaCallbacks, Button, Dialog, DialogButton, Label, Size, TextArea, TextField, Ui, ui::Node,
 };
+use crate::kit::{self, Level, META, S};
+use crate::settings::ledger::more_button;
+use pxui::ui::{Align, Justify};
+use pxui::{MenuItem, Rect};
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub(super) struct AppPane {
     intent: Option<Intent>,
+    /// The app whose menu is open, and the word it hangs from.
+    menu: Option<(usize, Rect)>,
     draft: Option<Draft>,
     removal: Option<Box<str>>,
     logs: Option<LogView>,
@@ -62,73 +68,47 @@ impl AppPane {
         if apps.read_only() {
             ui.label("Read-only", Label::CAPTION);
         }
-        if apps.apps.is_empty() {
-            ui.label("No apps", Label::BODY);
-        }
         for (i, app) in apps.apps.iter().enumerate() {
             ui.id(i as u64, |ui| {
-                ui.row(Node::row().gap(8.0), |ui| {
-                    ui.label(&app.name, Label::BODY);
-                    self.instance(ui, i, None, app.instance.as_ref(), write);
-                    if write && ui.button("edit-app", "Edit", &Button::DEFAULT).clicked {
-                        self.intent = Some(Intent::Edit(Some(i)));
-                    }
-                    if write
-                        && ui
-                            .button("remove-app", "Remove app", &Button::DEFAULT)
-                            .clicked
-                    {
-                        self.intent = Some(Intent::ReviewRemove(i));
-                    }
-                });
+                self.instance(ui, i, None, &app.name, app.instance.as_ref(), write);
                 for (j, copy) in app.instances.iter().enumerate().filter(|(_, row)| !row.own) {
-                    ui.id(j as u64, |ui| {
-                        ui.row(Node::row().gap(8.0), |ui| {
-                            ui.label(
-                                if copy.branch.is_empty() {
-                                    &copy.directory
-                                } else {
-                                    &copy.branch
-                                },
-                                Label::CAPTION,
-                            );
-                            self.instance(ui, i, Some(j), Some(&copy.instance), write);
-                        });
-                    });
+                    let name = if copy.branch.is_empty() { &copy.directory } else { &copy.branch };
+                    ui.id(j as u64, |ui| self.instance(ui, i, Some(j), name, Some(&copy.instance), write));
                 }
             });
         }
+        if let Some((i, anchor)) = self.menu {
+            let menu = kit::menu_under(ui, "app-menu", anchor, true, "App", &[MenuItem::new("Edit"), MenuItem::new("Remove").danger()]);
+            match menu.chosen {
+                Some(0) => self.intent = Some(Intent::Edit(Some(i))),
+                Some(_) => self.intent = Some(Intent::ReviewRemove(i)),
+                None => {}
+            }
+            if menu.chosen.is_some() || menu.dismissed { self.menu = None; }
+        }
         if let Some(draft) = self.draft.as_mut().filter(|_| write) {
-            edit(ui, "app-name", "App name", &mut draft.name);
-            ui.label("Prepare", Label::BODY);
-            if let Some(value) = ui
-                .text_area(
-                    "app-prepare",
-                    &draft.prepare,
-                    Node::DEFAULT.w(Size::Grow).h_px(64.0),
-                    &TextArea::DEFAULT.name("Prepare commands"),
-                    &AreaCallbacks::DEFAULT,
-                )
-                .changed
-            {
-                draft.prepare.clear();
-                draft.prepare.push_str(value);
-            }
-            edit(ui, "app-run", "Run", &mut draft.run);
-            edit(ui, "app-folder", "Folder", &mut draft.folder);
-            edit(ui, "app-path", "Path", &mut draft.path);
-            edit(ui, "app-port", "Port on main", &mut draft.port);
-            if let Some(error) = self.error {
-                ui.label(error, Label::BODY);
-            }
-            if ui.button("save-app", "Save", &Button::DEFAULT).clicked {
-                self.intent = Some(Intent::Save);
-            }
-            if ui.button("cancel-app", "Cancel", &Button::DEFAULT).clicked {
-                self.intent = Some(Intent::Cancel);
-            }
-        } else if write && ui.button("add-app", "Add app", &Button::DEFAULT).clicked {
-            self.intent = Some(Intent::Edit(None));
+            ui.column(Node::column().w(Size::Grow).pad(S[4]).gap(S[2]).look(pxui::theme::Look::NONE.fill(kit::ink(kit::SURFACE))), |ui| {
+                edit(ui, "app-name", "App name", &mut draft.name);
+                ui.label("Prepare", *META);
+                if let Some(value) = ui.text_area("app-prepare", &draft.prepare, Node::DEFAULT.w(Size::Grow).h_px(64.0), &TextArea::DEFAULT.name("Prepare commands"), &AreaCallbacks::DEFAULT).changed {
+                    draft.prepare.clear();
+                    draft.prepare.push_str(value);
+                }
+                edit(ui, "app-run", "Run", &mut draft.run);
+                edit(ui, "app-folder", "Folder", &mut draft.folder);
+                edit(ui, "app-path", "Path", &mut draft.path);
+                edit(ui, "app-port", "Port on main", &mut draft.port);
+                if let Some(error) = self.error { ui.label(error, META.color(kit::DANGER).grow().wrap()); }
+                ui.row(Node::row().w(Size::Grow).gap(S[2]).justify(Justify::End), |ui| {
+                    if kit::button_small(ui, "cancel-app", "Cancel", Level::Edge, false).clicked { self.intent = Some(Intent::Cancel); }
+                    if kit::button_small(ui, "save-app", "Save", Level::Primary, false).clicked { self.intent = Some(Intent::Save); }
+                });
+            });
+        } else {
+            super::adder(ui, S[3], |ui| {
+                if apps.apps.is_empty() { ui.label("No apps", *META); }
+                if write && kit::word(ui, "add-app", "Add app").clicked { self.intent = Some(Intent::Edit(None)); }
+            });
         }
         let mut redraw = false;
         if let Some(name) = &self.removal {
@@ -203,59 +183,39 @@ impl AppPane {
         redraw || self.intent.is_some()
     }
 
-    fn instance(
-        &mut self,
-        ui: &mut Ui,
-        i: usize,
-        j: Option<usize>,
-        instance: Option<&Instance>,
-        write: bool,
-    ) {
+    /// One copy of an app: On or Off, its state under its name, then what it can do.
+    fn instance(&mut self, ui: &mut Ui, i: usize, j: Option<usize>, name: &str, instance: Option<&Instance>, write: bool) {
         let running = instance.is_some_and(Instance::running);
         let busy = instance.is_some_and(Instance::busy);
-        if let Some(instance) = instance.filter(|row| row.state.as_ref() == "failed") {
-            ui.label(instance.failure_label(), Label::BODY);
-            if let Some(code) = instance.exit_code {
-                ui.label_fmt(format_args!("Exit {code}"), Label::CAPTION);
-            }
-            if let Some(port) = instance.port.filter(|port| *port != 0 && instance.error_code.as_deref() == Some("port_busy")) {
-                ui.label_fmt(format_args!("Port {port}"), Label::CAPTION);
-            }
-            if let Some(trace) = instance.trace_id.as_deref().filter(|trace| !trace.is_empty()) {
-                ui.label_fmt(format_args!("Trace {trace}"), Label::CAPTION);
-            }
-        } else {
-            ui.label(instance.map_or("Stopped", Instance::state_label), Label::CAPTION);
+        let failed = instance.filter(|row| row.state.as_ref() == "failed");
+        let mut status = failed.map_or_else(|| instance.map_or("Stopped", Instance::state_label), Instance::failure_label).to_owned();
+        if let Some(row) = failed {
+            if let Some(port) = row.port.filter(|port| *port != 0 && row.error_code.as_deref() == Some("port_busy")) { status += &format!(" · port {port}"); }
+            if let Some(code) = row.exit_code { status += &format!(" · exit {code}"); }
+            if let Some(trace) = row.trace_id.as_deref().filter(|trace| !trace.is_empty()) { status += &format!(" · Trace {trace}"); }
         }
-        if let Some(url) = instance.and_then(|instance| instance.url.as_ref()) {
-            ui.label(url, Label::CAPTION);
-            if running && ui.button("open-app", "Open", &Button::DEFAULT).clicked {
-                self.intent = Some(Intent::Open(i, j));
+        let url = instance.and_then(|row| row.url.as_deref()).filter(|_| running);
+        if let Some(url) = url { status += &format!(" · {}", url.split_once("://").map_or(url, |(_, rest)| rest).trim_end_matches('/')); }
+        let on = running || busy;
+        let logs = !busy && instance.and_then(|row| row.run_id.as_ref()).is_some_and(|id| !id.is_empty());
+        let mut intent = None;
+        let mut run = None;
+        super::line(ui, name, &status, !on && failed.is_none(), |ui| {
+            if j.is_some() || !write { return; }
+            let style = if on { kit::SMALL.weight(700) } else { kit::SMALL.color(kit::TEXT2) };
+            let switch = kit::text_button(ui, "run-app", if on { "On" } else { "Off" }, style, kit::TEXT, *kit::CTL, true);
+            ui.a11y_name(&switch.handle, &format!("Run {name}"));
+            if switch.clicked && !busy { run = Some(Intent::Run(i, j, !running)); }
+        }, |ui, hot| {
+            if url.is_some() && kit::word(ui, "open-app", "Open").clicked { intent = Some(Intent::Open(i, j)); }
+            if write && j.is_none() {
+                let seen = hot || self.menu.is_some_and(|(at, _)| at == i) || ui.box_of_key("more-app").is_some_and(|more| ui.focused(&more));
+                if let Some(anchor) = more_button(ui, "more-app", &format!("More for {name}"), seen) { self.menu = Some((i, anchor)); }
             }
-        }
-        if write && (j.is_none() || running) {
-            let label = if j.is_some() {
-                "Stop"
-            } else if running {
-                "On"
-            } else {
-                "Off"
-            };
-            if ui
-                .button("run-app", label, &Button::DEFAULT.disabled(busy))
-                .clicked
-            {
-                self.intent = Some(Intent::Run(i, j, !running));
-            }
-        }
-        if !busy
-            && instance
-                .and_then(|instance| instance.run_id.as_ref())
-                .is_some_and(|id| !id.is_empty())
-            && ui.button("read-app-logs", "Logs", &Button::DEFAULT).clicked
-        {
-            self.intent = Some(Intent::Logs(i, j));
-        }
+            if logs && if failed.is_some() { kit::word(ui, "read-app-logs", "Logs").clicked } else { super::rare(ui, "read-app-logs", "Logs", &format!("Logs of {name}"), hot) } { intent = Some(Intent::Logs(i, j)); }
+            if write && j.is_some() && running && kit::quiet(ui, "stop-app", "Stop").clicked { intent = Some(Intent::Run(i, j, false)); }
+        });
+        if let Some(intent) = run.or(intent) { self.intent = Some(intent); }
     }
 
     pub fn take(&mut self, apps: &Apps, directory: &str) -> Option<AppCommand> {

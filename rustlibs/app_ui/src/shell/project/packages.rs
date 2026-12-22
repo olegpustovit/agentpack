@@ -162,11 +162,8 @@ impl Packages {
         for (i, pack) in row.packages.iter().flatten().enumerate().filter(|(_, pack)| pack.direct) {
             let name = if pack.name.is_empty() { &pack.module } else { &pack.name };
             ui.id(key_of(0, &pack.module), |ui| {
-                super::line(ui, name, short_source(&pack.module), false, |_| {}, |ui| {
-                    if !write { return; }
-                    let word = kit::quiet(ui, "remove-package", "Remove");
-                    ui.a11y_name(&word.handle, &format!("Remove {name}"));
-                    if word.clicked { self.intent = Some(Intent::Remove(Removal::Package(i))); }
+                super::line(ui, name, short_source(&pack.module), false, |_| {}, |ui, hot| {
+                    if write && super::rare(ui, "remove-package", "Remove", &format!("Remove {name}"), hot) { self.intent = Some(Intent::Remove(Removal::Package(i))); }
                 });
             });
         }
@@ -294,12 +291,12 @@ impl Packages {
                     let states = pxui::A11yStates::CHECKABLE;
                     ui.set_role(&switch.handle, pxui::Role::Toggle, if on { states.with(pxui::A11yStates::CHECKED) } else { states });
                     toggled = switch.clicked;
-                }, |ui| {
+                }, |ui, hot| {
                     if let Some(url) = server.url.as_deref().filter(|_| on && write && self.login.is_none()) {
                         let mut logins = vault.iter().filter(|login| login.server.as_deref() == Some(url));
                         let current = logins.clone().find(|login| server.login.as_ref() == Some(&login.id)).or_else(|| logins.next());
                         if let Some(current) = current {
-                            let word = kit::quiet(ui, "mcp-login", &current.label);
+                            let word = crate::settings::ledger::popup_ghost(ui, "mcp-login", &current.label, kit::TEXT2);
                             ui.a11y_name(&word.handle, &format!("{name} login: {}", current.label));
                             kit::expandable(ui, &word.handle, self.logins.is_some_and(|(at, _)| at == i));
                             if word.clicked { self.logins = Some((i, ui.rect(&word.handle))); redraw = true; }
@@ -307,10 +304,8 @@ impl Packages {
                             self.intent = Some(Intent::SignIn(i));
                         }
                     }
-                    if write && server.source.as_ref() == "manifest" {
-                        let word = kit::quiet(ui, "edit-mcp", "Edit");
-                        ui.a11y_name(&word.handle, &format!("Edit {name}"));
-                        if word.clicked { self.intent = Some(Intent::EditServer(i)); }
+                    if write && server.source.as_ref() == "manifest" && super::rare(ui, "edit-mcp", "Edit", &format!("Edit {name}"), hot) {
+                        self.intent = Some(Intent::EditServer(i));
                     }
                 });
                 if toggled { self.intent = Some(Intent::Enable(i)); }
@@ -343,7 +338,7 @@ impl Packages {
     /// What the typed text finds or adds: a pasted GitHub source or server first, then the catalog.
     fn draw_results(&mut self, ui: &mut Ui, row: &Project, write: bool, enabled: bool) {
         let mut install = |ui: &mut Ui, name: &str, note: &str, intent: Intent| {
-            ui.id(key_of(2, name), |ui| super::line(ui, name, note, false, |_| {}, |ui| {
+            ui.id(key_of(2, name), |ui| super::line(ui, name, note, false, |_| {}, |ui, _| {
                 if !write { return; }
                 let word = kit::word(ui, "install", "Install");
                 ui.a11y_name(&word.handle, &format!("Install {name}"));

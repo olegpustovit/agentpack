@@ -25,11 +25,13 @@ pub(crate) enum Line {
     Fact,
     /// Words and values that act.
     Acts,
+    /// A project's line: its state, its name, then its controls.
+    Item,
 }
 
 impl Line {
-    fn subject(self) -> f32 { match self { Self::Plain => 0.0, Self::Fact => 1.0, Self::Acts => 4.75 } }
-    fn head(self) -> f32 { match self { Self::Plain => 0.0, Self::Fact => 0.5, Self::Acts => 5.0 } }
+    fn subject(self) -> f32 { match self { Self::Plain => 0.0, Self::Fact => 1.0, Self::Acts => 4.75, Self::Item => 3.85 } }
+    fn head(self) -> f32 { match self { Self::Plain => 0.0, Self::Fact => 0.5, Self::Acts => 5.0, Self::Item => 9.0 } }
 }
 
 /// Lines under one head, the first of them of kind `first`. Returns the group, to scroll to.

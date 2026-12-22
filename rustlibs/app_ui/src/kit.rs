@@ -96,7 +96,7 @@ pub enum Level {
     Danger,
 }
 
-const PRIMARY: States = States::of(PLAIN.fill(ink(TEXT))).hover(PLAIN.fill(ink(TEXT)).opacity(0.85)).disabled(PLAIN.fill(ink(TEXT)).opacity(0.4));
+pub const PRIMARY: States = States::of(PLAIN.fill(ink(TEXT))).hover(PLAIN.fill(ink(TEXT)).opacity(0.85)).disabled(PLAIN.fill(ink(TEXT)).opacity(0.4));
 pub const EDGE: States = States::of(PLAIN.border(ink(TEXT), 2.0)).hover(PRESSED.border(ink(TEXT), 2.0)).pressed(PRESSED.border(ink(TEXT), 2.0)).disabled(PLAIN.border(ink(TEXT), 2.0).opacity(0.4));
 const RED_EDGE: States = States::of(PLAIN.border(ink(DANGER), 2.0)).hover(PRESSED.border(ink(DANGER), 2.0)).pressed(PRESSED.border(ink(DANGER), 2.0)).disabled(PLAIN.border(ink(DANGER), 2.0).opacity(0.4));
 const RED: States = States::of(PLAIN.fill(ink(DANGER))).disabled(PLAIN.fill(ink(DANGER)).opacity(0.4));

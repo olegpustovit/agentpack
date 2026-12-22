@@ -4,6 +4,10 @@ use app_core::readers::project::snapshots::{
 use app_core::readers::sessions::Project;
 use pxui::{Button, Dialog, DialogButton, Label, Overlay, TextField, Ui, ui::Node};
 
+use crate::kit;
+use crate::settings::ledger::popup_small;
+use pxui::{MenuItem, Rect};
+
 #[derive(Default)]
 pub(super) struct Snapshots {
     available: Option<Vec<Snapshot>>,
@@ -12,6 +16,8 @@ pub(super) struct Snapshots {
     files: Option<(usize, bool)>,
     name: String,
     intent: Option<Intent>,
+    menu: Option<Rect>,
+    open: bool,
     conflict: Option<(Conflict, Vec<Option<usize>>)>,
     move_pack: Option<(PackAction, Box<str>, Box<str>)>,
 }
@@ -30,23 +36,37 @@ enum Intent {
 }
 
 impl Snapshots {
+    /// Where the project's pack is kept, a button that opens what can be done with it (web `project-pack.tsx`).
+    pub fn draw_pack(&mut self, ui: &mut Ui, project: &Project, busy: bool) {
+        let (Some(pack), Some(key)) = (&project.pack, project.key.as_deref()) else { return; };
+        let split = pack.heads.len() > 1;
+        let (label, moves): (&str, &[(PackAction, &str)]) = match pack.state.as_ref() {
+            "folded" => ("In agentpack", &[(PackAction::Eject, "Eject to repo…")]),
+            "ejected" => ("In repo", &[(PackAction::Fold, "Fold into agentpack…")]),
+            "conflict" => ("Conflict", &[(PackAction::UseRepository, "Use the repo's"), (PackAction::FoldAgain, "Fold again…")]),
+            "missing_here" => ("In repo · not on this branch", &[]),
+            _ => return,
+        };
+        let chip = popup_small(ui, "project-pack", label, !project.available || busy);
+        kit::expandable(ui, &chip.handle, self.menu.is_some());
+        if chip.clicked { self.menu = Some(ui.rect(&chip.handle)); }
+        let Some(anchor) = self.menu else { return; };
+        let ready = !split && !pack.preview_digest.is_empty();
+        let items: Vec<_> = moves.iter().map(|(_, text)| MenuItem::new(text).disabled(!ready)).chain([MenuItem::new("History")]).collect();
+        let menu = kit::menu_under(ui, "project-pack-menu", anchor, false, "Project pack", &items);
+        if let Some(at) = menu.chosen {
+            match moves.get(at) {
+                Some((action, _)) => self.move_pack = Some((*action, key.into(), pack.preview_digest.clone())),
+                None => (self.open, self.intent) = (true, Some(Intent::List)),
+            }
+        }
+        if menu.chosen.is_some() || menu.dismissed { self.menu = None; }
+    }
+
+    /// The dialogs over the page: moving the pack, and its history.
     pub fn draw(&mut self, ui: &mut Ui, project: Option<&Project>, busy: bool) -> bool {
         let write = project.is_some_and(|row| row.available) && !busy;
         let mut redraw = false;
-        if let Some((pack, key)) = project.and_then(|row| Some((row.pack.as_ref()?, row.key.as_deref()?))) {
-            let actions: &[(PackAction, &str)] = match pack.state.as_ref() {
-                "folded" => &[(PackAction::Eject, "Eject to repository")],
-                "ejected" => &[(PackAction::Fold, "Fold into agentpack")],
-                "conflict" => &[(PackAction::UseRepository, "Use the repository's pack"), (PackAction::FoldAgain, "Fold again")],
-                _ => &[],
-            };
-            for (index, (action, label)) in actions.iter().enumerate() {
-                if ui.button(index as u64, label, &Button::DEFAULT.disabled(!write || pack.heads.len() > 1 || pack.preview_digest.is_empty())).clicked {
-                    self.move_pack = Some((*action, key.into(), pack.preview_digest.clone()));
-                    redraw = true;
-                }
-            }
-        }
         if let Some((action, _, _)) = &self.move_pack {
             let (title, detail) = match action {
                 PackAction::Fold | PackAction::FoldAgain => ("Fold the project pack?", "Store the project pack in Agentpack and remove its files from this checkout."),
@@ -63,6 +83,19 @@ impl Snapshots {
                 redraw = true;
             }
         }
+        if self.open {
+            let open = kit::sheet(ui, "pack-history", "Pack history", 672.0, |ui| {
+                ui.label("Pack history", *kit::TITLE);
+                redraw |= self.draw_history(ui, write, busy);
+            });
+            if !open { (self.open, self.files) = (false, None); redraw = true; }
+        }
+        redraw |= self.draw_choices(ui, write);
+        redraw || self.intent.is_some()
+    }
+
+    fn draw_history(&mut self, ui: &mut Ui, write: bool, busy: bool) -> bool {
+        let mut redraw = false;
         if let Some((at, lock)) = self.files {
             if let Some(row) = self
                 .history
@@ -188,6 +221,11 @@ impl Snapshots {
                 });
             }
         }
+        redraw
+    }
+
+    fn draw_choices(&mut self, ui: &mut Ui, write: bool) -> bool {
+        let mut redraw = false;
         if let Some((conflict, choices)) = &mut self.conflict {
             let mut cancel = false;
             let overlay = ui.modal("resolve-pack", &Overlay::DEFAULT.name("Resolve saved revisions"), |ui| {
@@ -250,7 +288,7 @@ impl Snapshots {
                 redraw = true;
             }
         }
-        redraw || self.intent.is_some()
+        redraw
     }
 
     pub fn take(&mut self) -> Option<SnapshotAction> {
