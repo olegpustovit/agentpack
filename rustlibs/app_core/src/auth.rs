@@ -2,7 +2,7 @@ use crate::client::{Client, Error, ErrorKind, Options};
 use crate::gateway::Gateway;
 use serde::{Deserialize, Serialize};
 use std::io;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 use std::time::Duration;
 use ureq::http::Method;
 
@@ -13,8 +13,16 @@ pub enum Auth {
     SignedIn,
 }
 
-#[derive(Clone, PartialEq, Eq)]
-pub struct Token(Box<str>);
+#[derive(Clone)]
+pub struct Token(Box<str>, Arc<AtomicBool>);
+
+impl PartialEq for Token {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl Eq for Token {}
 
 impl Token {
     pub(crate) fn parse(text: String) -> io::Result<Self> {
@@ -29,11 +37,19 @@ impl Token {
                 "Invalid gateway token",
             ));
         }
-        Ok(Self(format!("Bearer {text}").into()))
+        Ok(Self(format!("Bearer {text}").into(), Arc::default()))
     }
 
     pub(crate) fn authorization(&self) -> &str {
         &self.0
+    }
+
+    pub(crate) fn retired(&self) -> bool {
+        self.1.load(Ordering::Acquire)
+    }
+
+    fn retire(&self) {
+        self.1.store(true, Ordering::Release);
     }
 
     fn secret(&self) -> &str {
@@ -122,6 +138,7 @@ impl SignIn {
                 false
             }
         })?;
+        self.token.retire();
         Ok(self.gateway)
     }
 }
@@ -302,7 +319,9 @@ impl Client {
     }
 
     pub fn clear_token(&mut self) -> Result<(), ErrorKind> {
-        self.token = None;
+        if let Some(token) = self.token.take() {
+            token.retire();
+        }
         let token = self.storage.update(self.gateway.origin(), |credentials| {
             credentials.active = None;
             true
@@ -314,6 +333,9 @@ impl Client {
     /// Clear this client's sign-in while preserving one saved by a newer client.
     pub fn invalidate_token(&mut self) -> Result<(), ErrorKind> {
         let rejected = self.token.take();
+        if let Some(token) = &rejected {
+            token.retire();
+        }
         let clear = self
             .storage
             .update(self.gateway.origin(), |credentials| {

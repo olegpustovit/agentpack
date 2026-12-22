@@ -220,6 +220,35 @@ fn auth_contract_claim_sign_in_and_revoke() {
 }
 
 #[test]
+fn locally_retired_sign_in_stops_an_in_flight_start_from_falling_back_to_post() {
+    use app_core::readers::launch::Start;
+    use std::io::Write;
+    use std::net::TcpListener;
+
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "Sign-out fixture").unwrap();
+    (STORAGE.save)(gateway.origin(), Some(&format!("app-{}", "a".repeat(64)))).unwrap();
+    let mut client = Client::new(gateway, STORAGE).unwrap();
+    let sign_in = client.sign_in_session().unwrap();
+    let mut input = Start { transport: "acp".into(), ..Start::default() };
+    input.assign_id().unwrap();
+    let id = input.id.clone();
+    let worker = std::thread::spawn(move || {
+        let (mut wire, _) = server.accept().unwrap();
+        wire.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut lines = BufReader::new(&mut wire).lines();
+        assert_eq!(lines.next().unwrap().unwrap(), format!("GET /api/sessions/{id} HTTP/1.1"));
+        while !lines.next().unwrap().unwrap().is_empty() {}
+        sign_in.end(false, None).unwrap();
+        write!(wire, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        // Closing the listener turns any erroneous follow-up request into Unreachable.
+    });
+    let error = client.retry_start_session("local", &input).err().unwrap();
+    worker.join().unwrap();
+    assert_eq!(error.kind, ErrorKind::SignedOut);
+}
+
+#[test]
 fn deferred_sign_out_survives_failure_restart_and_a_replacement_login() {
     use app_core::auth::finish_sign_outs;
     use std::io::{Read, Write};

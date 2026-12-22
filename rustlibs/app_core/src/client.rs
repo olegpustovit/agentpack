@@ -185,7 +185,7 @@ impl Client {
     }
 
     pub fn auth(&self) -> Auth {
-        if self.token.is_some() {
+        if self.token.as_ref().is_some_and(|token| !token.retired()) {
             Auth::SignedIn
         } else {
             Auth::SignedOut
@@ -325,6 +325,9 @@ impl Client {
         } else {
             config.build()
         };
+        if !anonymous && self.token.as_ref().is_some_and(|token| token.retired()) {
+            return Err(ErrorKind::SignedOut.into());
+        }
         self.used_connection = true;
         let response = self
             .agent
