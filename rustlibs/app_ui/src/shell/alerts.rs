@@ -197,8 +197,7 @@ pub(super) fn activity(ui: &mut Ui, message: &str, failed: bool, words: &[(&'sta
         ui.row(kit::FIT.pad_y(S[0]), |ui| { ui.label(message, if failed { META.weight(600).color(DANGER).wrap() } else { META.color(TEXT).wrap() }); });
         for &(word, _) in words.iter().filter(|(_, shown)| *shown) {
             let node = kit::FIT.h_px(if kit::phone() { *CTL } else { 24.0 }).pad_x(S[3]).align(Align::Center);
-            let press = ui.pressable(word, node, &Pressable::DEFAULT.look(&WASH), |ui, _| { ui.label(word, META.weight(600).color(if word == "Dismiss" { TEXT2 } else { TEXT })); });
-            ui.a11y_name(&press.handle, word);
+            let press = kit::press(ui, word, word, node, &Pressable::DEFAULT.look(&WASH), |ui, _| { ui.label(word, META.weight(600).color(if word == "Dismiss" { TEXT2 } else { TEXT })); });
             if press.clicked { pressed = Some(word); }
         }
     });

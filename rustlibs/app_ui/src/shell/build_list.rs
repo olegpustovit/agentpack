@@ -497,8 +497,7 @@ impl BuildList {
                 }
                 Listed::More { root, hidden } => {
                     let text = hidden.map_or_else(|| "Show less".into(), |hidden| format!("Show {hidden} more"));
-                    let more = ui.pressable("family-more", Node::row().w(Size::Grow).h_px(*ROW).padding(Edges::ZERO.l(child_inset())).align(Align::Center), &Pressable::DEFAULT.look(&WASH), |ui, _| { ui.label(&text, SMALL.weight(700)); });
-                    ui.a11y_name(&more.handle, &text);
+                    let more = kit::press(ui, "family-more", &text, Node::row().w(Size::Grow).h_px(*ROW).padding(Edges::ZERO.l(child_inset())).align(Align::Center), &Pressable::DEFAULT.look(&WASH), |ui, _| { ui.label(&text, SMALL.weight(700)); });
                     if more.clicked { act(RowAction::FamilyMore(*root)); }
                 }
                 Listed::Older(index) => if let Some(row) = store.session_at(*index) { draw_older(ui, store, row, *index, now, act); },
@@ -610,14 +609,13 @@ fn draw_heading(ui: &mut Ui, text: &str, fold: Option<&Fold>, act: &mut dyn FnMu
             ui.label(text, GROUP.role(Role::Heading));
             return;
         };
-        let press = ui.pressable("fold", Node::row().w(Size::Grow).h_px(*ROW).align(Align::Center), &Pressable::DEFAULT, |ui, state| {
+        let press = kit::press(ui, "fold", text, Node::row().w(Size::Grow).h_px(*ROW).align(Align::Center), &Pressable::DEFAULT, |ui, state| {
             let label = if state.hovered { GROUP.color(TEXT) } else { *GROUP };
             ui.label(text, label.grow().ellipsis());
             if let Some(count) = fold.count {
                 ui.row(Node::row().w_px(44.0).justify(Justify::Center), |ui| { ui.label(&count.to_string(), label); });
             }
         });
-        ui.a11y_name(&press.handle, text);
         kit::expandable(ui, &press.handle, fold.open);
         if press.clicked { act(RowAction::Fold(fold.key.clone())); }
     });
@@ -658,7 +656,7 @@ fn draw_chat(ui: &mut Ui, store: &Store, crew: &Crew, row: &Row, selected: bool,
     let outer = ui.row(sized(Node::row().w(Size::Grow)), |ui| {
         ui.stack(sized(Node::stack().w(Size::Grow)), |ui| {
             let node = sized(Node::row().w(Size::Grow)).padding(Edges::new(inset, if phone { S[3] } else { 0.0 }, *LIST_PAD, if phone { S[3] } else { 0.0 })).gap(S[3]).align(Align::Center);
-            let link = ui.pressable("open", node, &Pressable::DEFAULT.look(&WASH).selected(selected), |ui, _| {
+            let link = kit::press(ui, "open", &session_label(session), node, &Pressable::DEFAULT.look(&WASH).selected(selected), |ui, _| {
                 if row.child.is_some() {
                     ui.label(&row.title, BODY.weight(weight).grow().ellipsis());
                     if working { progress(ui); }
@@ -681,7 +679,6 @@ fn draw_chat(ui: &mut Ui, store: &Store, crew: &Crew, row: &Row, selected: bool,
                     });
                 });
             });
-            ui.a11y_name(&link.handle, &session_label(session));
             if link.secondary || ui.gesture(&link.handle, &pxui::GestureOpts::DEFAULT.long_press()).long_pressed {
                 let (x, y) = ui.signal(&link.handle).press_point;
                 act(RowAction::Menu(row.index, MenuAt::Point(Point::new(x as f32, y as f32))));
@@ -692,20 +689,18 @@ fn draw_chat(ui: &mut Ui, store: &Store, crew: &Crew, row: &Row, selected: bool,
             ui.row(Node::row().w(Size::Grow).h_px(h).justify(Justify::End).align(Align::Center).padding(Edges::ZERO.r(S[3])), |ui| {
                 const SHOWN: States = States::of(Look::NONE.fill(ink(PRESS)));
                 const HIDDEN: States = States::of(Look::NONE).hover(Look::NONE.fill(ink(PRESS))).focus(Look::NONE.fill(ink(PRESS)));
-                let more = ui.pressable("more", Node::row().w_px(*CTL).h_px(*CTL).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(if link.hovered { &SHOWN } else { &HIDDEN }), |ui, state| {
+                let more = kit::press(ui, "more", &format!("More actions for {}", row.title), Node::row().w_px(*CTL).h_px(*CTL).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(if link.hovered { &SHOWN } else { &HIDDEN }), |ui, state| {
                     if link.hovered || state.hovered || state.focused { ui.label("⋯", *BODY); }
                 });
-                ui.a11y_name(&more.handle, &format!("More actions for {}", row.title));
                 if more.clicked { act(RowAction::Menu(row.index, MenuAt::Under(ui.rect(&more.handle)))); }
             });
         });
         if let Some((text, open)) = &count {
             let open = *open;
             // Its own full-height target: the title opens the chat, the count opens its family.
-            let press = ui.pressable("family", sized(kit::FIT.min_w(44.0).pad_x(S[3])).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(&WASH), |ui, state| {
+            let press = kit::press(ui, "family", text, sized(kit::FIT.min_w(44.0).pad_x(S[3])).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(&WASH), |ui, state| {
                 ui.label(text, META.weight(if open { 700 } else { 500 }).color(if open || state.hovered { TEXT } else { TEXT2 }));
             });
-            ui.a11y_name(&press.handle, text);
             kit::expandable(ui, &press.handle, open);
             if press.clicked { act(RowAction::Family(row.index)); }
         }
@@ -743,11 +738,10 @@ fn draw_older(ui: &mut Ui, store: &Store, row: &SessionRow, index: usize, now: u
         peer_name(store, row).map(Into::into),
         Some(harness_name(&row.harness).to_owned()),
     ].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-    let press = ui.pressable("older", Node::column().w(Size::Grow).min_h(*ROW_LIST).pad_x(*MARGIN).pad_y(S[0]).justify(Justify::Center), &Pressable::DEFAULT.look(&WASH), |ui, _| {
+    let press = kit::press(ui, "older", &label, Node::column().w(Size::Grow).min_h(*ROW_LIST).pad_x(*MARGIN).pad_y(S[0]).justify(Justify::Center), &Pressable::DEFAULT.look(&WASH), |ui, _| {
         ui.label(&label, BODY.grow().ellipsis());
         ui.label(&meta, META.grow().ellipsis());
     });
-    ui.a11y_name(&press.handle, &label);
     if press.secondary {
         let (x, y) = ui.signal(&press.handle).press_point;
         act(RowAction::Menu(index, MenuAt::Point(Point::new(x as f32, y as f32))));

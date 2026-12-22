@@ -162,6 +162,7 @@ text_area.selection = #c6f432
 text_field.body = galley
 search_field.body = galley
 menu_row.body = galley
+separator.fill = #00000000
 ";
 
 pub struct Theme {
