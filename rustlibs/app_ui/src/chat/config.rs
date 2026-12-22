@@ -288,10 +288,7 @@ impl Config {
                 ui.label(note, META.wrap().grow());
                 ui.row(kit::FIT.gap(S[2]), |ui| {
                     if context.report && small_edge(ui, "report", "Run /context").clicked { action = Some(ConfigAction::Report); }
-                    let compact = ui.row(kit::FIT.look(if context.compact { Look::NONE } else { Look::NONE.opacity(0.4) }), |ui| {
-                        if small_edge(ui, "compact", "Compact").clicked && context.compact { action = Some(ConfigAction::Compact); }
-                    });
-                    let _ = compact;
+                    if super::composer::small_button(ui, "compact", "Compact", kit::Level::Edge, !context.compact).clicked { action = Some(ConfigAction::Compact); }
                 });
             });
         });
