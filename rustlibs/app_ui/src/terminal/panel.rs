@@ -489,128 +489,84 @@ fn zoom_button(ui: &mut Ui, key: &'static str, name: &str, on: bool, mut f: impl
     press.clicked
 }
 
+#[cfg(test)]
+const CHAT: Host<'_> = Host { machine: "cube", directory: "/work/demo", worktree_of: None, offline: false };
+
+#[cfg(test)]
+fn open_panel(names: &[&str]) -> TerminalPane {
+    let mut panel = TerminalPane::default();
+    panel.command(false);
+    let _ = panel.take_intent();
+    panel.set_children(names.iter().map(|name| SessionRow { id: (*name).into(), name: (*name).into(), ..SessionRow::default() }).collect(), Some(0));
+    panel
+}
+
+#[cfg(test)]
+fn press(ui: &mut Ui, panel: &mut TerminalPane, role: Role, name: &str) {
+    let rect = pxui::testing::find(ui, role, name).unwrap_or_else(|| panic!("no {name}"));
+    let draw = &mut |ui: &mut Ui| { panel.draw_panel(ui, &CHAT, 700.0); };
+    pxui::testing::click(ui, f64::from(rect.x + rect.w / 2.0), f64::from(rect.y + rect.h / 2.0), draw);
+    pxui::testing::frame(ui, &[], draw);
+}
+
 #[test]
 fn terminal_panel_toggles_and_requests_a_child_shell() {
     use input::Key;
-    use pxui::{Event, Role};
+    use pxui::Event;
 
     let mut ui = pxui::doc::frames(1, &mut |_| {});
-    let keys = [
-        Event::key(Event::KEY_PRESSED, Key::Ctrl.code()),
-        Event::key(Event::KEY_PRESSED, Key::KeyChar(BACKQUOTE).code()),
-    ];
-    let mut intent = None;
-    pxui::testing::frame(&mut ui, &keys, &mut |ui| {
-        intent = chat_panel(ui, false, None, false).intent;
-    });
-    assert_eq!(intent, Some(PanelIntent::Toggle));
-    assert!(pxui::testing::find(&ui, Role::Button, "Hide").is_none());
+    let mut panel = TerminalPane::default();
+    let backquote = Key::KeyChar('`').code();
+    pxui::testing::frame(&mut ui, &[Event::key(Event::KEY_PRESSED, Key::Ctrl.code()), Event::key(Event::KEY_PRESSED, backquote)], &mut |ui| { panel.draw_panel(ui, &CHAT, 700.0); });
+    assert_eq!(panel.take_intent(), Some(PanelIntent::Toggle));
+    assert!(panel.open());
 
-    let new = [
-        Event::key(Event::KEY_RELEASED, Key::KeyChar(BACKQUOTE).code()),
-        Event::key(Event::KEY_PRESSED, Key::Shift.code()),
-        Event::key(Event::KEY_PRESSED, Key::KeyChar(BACKQUOTE).code()),
-    ];
-    pxui::testing::frame(&mut ui, &new, &mut |ui| {
-        intent = chat_panel(ui, true, None, true).intent;
-    });
-    assert_eq!(intent, Some(PanelIntent::OpenChild));
-    assert!(pxui::testing::find(&ui, Role::Button, "Hide").is_some());
-    let promote = pxui::testing::find(&ui, Role::Button, "Open as session").unwrap();
-    pxui::testing::click(
-        &mut ui,
-        f64::from(promote.x + promote.w / 2.0),
-        f64::from(promote.y + promote.h / 2.0),
-        &mut |ui| {
-            intent = chat_panel(ui, true, None, true).intent;
-        },
-    );
-    assert_eq!(intent, Some(PanelIntent::OpenAsSession));
+    let new = [Event::key(Event::KEY_RELEASED, backquote), Event::key(Event::KEY_PRESSED, Key::Shift.code()), Event::key(Event::KEY_PRESSED, backquote)];
+    pxui::testing::frame(&mut ui, &new, &mut |ui| { panel.draw_panel(ui, &CHAT, 700.0); });
+    assert_eq!(panel.take_intent(), Some(PanelIntent::OpenChild(ShellPlace::Chat)));
+
+    let mut panel = open_panel(&["Project shell"]);
+    panel.set_child(true);
+    panel.set_live_status(Some(TerminalStatus::Ready));
+    let mut ui = pxui::doc::frames(1, &mut |_| {});
+    pxui::testing::frame(&mut ui, &[], &mut |ui| { panel.draw_panel(ui, &CHAT, 700.0); });
+    press(&mut ui, &mut panel, Role::Button, "New terminal");
+    press(&mut ui, &mut panel, Role::MenuItem, "Open as session");
+    assert_eq!(panel.take_intent(), Some(PanelIntent::OpenAsSession));
+    press(&mut ui, &mut panel, Role::Button, "Hide terminal");
+    assert_eq!(panel.take_intent(), Some(PanelIntent::Toggle));
+    assert!(!panel.open());
 }
 
 #[test]
 fn terminal_panel_selects_an_existing_child() {
-    let mut panel = TerminalPane::default();
-    panel.command(false);
+    let mut panel = open_panel(&["Project shell", "Second shell"]);
     let mut ui = pxui::doc::frames(1, &mut |_| {});
-    panel.set_children(
-        ["Project shell", "Second shell"]
-            .map(|name| SessionRow {
-                id: name.into(),
-                name: name.into(),
-                ..SessionRow::default()
-            })
-            .into(),
-        Some(0),
-    );
-    let draw = &mut |ui: &mut Ui| {
-        panel.draw(ui, false);
-    };
-    pxui::testing::frame(&mut ui, &[], draw);
-    let tab = pxui::testing::find(&ui, pxui::Role::Button, "Second shell").unwrap();
-    pxui::testing::click(
-        &mut ui,
-        f64::from(tab.x + tab.w / 2.0),
-        f64::from(tab.y + tab.h / 2.0),
-        draw,
-    );
+    pxui::testing::frame(&mut ui, &[], &mut |ui| { panel.draw_panel(ui, &CHAT, 700.0); });
+    press(&mut ui, &mut panel, Role::Tab, "Second shell");
     assert_eq!(panel.take_intent(), Some(PanelIntent::SelectChild(1)));
 }
 
 #[test]
-fn terminal_panel_keeps_the_chat_layout_when_the_divider_toggles() {
-    let mut panel = TerminalPane::default();
-    let mut ui = pxui::doc::frames(1, &mut |_| {});
-    let draw = |ui: &mut Ui, panel: &mut TerminalPane| {
-        let mut transcript = None;
-        pxui::testing::frame(ui, &[], &mut |ui| {
-            panel.draw_chat(ui, &mut |ui| {
-                transcript = Some(ui.node("transcript", Node::column().h(Size::Grow)));
-            });
-        });
-        let transcript = transcript.unwrap();
-        (transcript.box_key, transcript.box_slot, transcript.generation)
-    };
-    let closed = draw(&mut ui, &mut panel);
-    panel.command(false);
-    assert_eq!(draw(&mut ui, &mut panel), closed);
-    panel.command(false);
-    assert_eq!(draw(&mut ui, &mut panel), closed);
-}
-
-#[test]
 fn terminal_panel_resizes_maximizes_and_confirms_a_tab_close() {
-    use pxui::{Event, FrameIn, Role, testing};
-    let mut panel = TerminalPane::default();
-    panel.command(false);
-    let _ = panel.take_intent();
-    panel.set_children(vec![SessionRow { id: "fixture-shell".into(), name: "Project shell".into(), ..Default::default() }], Some(0));
+    use pxui::Event;
+    let mut panel = open_panel(&["Project shell"]);
     let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
     ui.set_a11y(true);
-    let mut frame = |ui: &mut Ui, events: &[Event]| {
-        ui.frame(&FrameIn::new(900.0, 800.0).events(events), &mut |ui| {
-            panel.draw_chat(ui, &mut |ui| { ui.label("Chat transcript", Label::BODY); });
-        }).unwrap();
-    };
-    let locate = |ui: &Ui, role: Role| ui.a11y_nodes().iter().find(|node| node.is_role(role)).unwrap().rect;
-    frame(&mut ui, &[]);
-    let before = locate(&ui, Role::Splitter);
-    let x = f64::from(before.x + before.w / 2.0);
-    let y = f64::from(before.y + before.h / 2.0);
-    frame(&mut ui, &[Event::pointer(Event::POINTER_PRESSED, 0, x, y)]);
-    frame(&mut ui, &[Event::pointer(Event::POINTER_MOVED, 0, x, y - 100.0)]);
-    frame(&mut ui, &[Event::pointer(Event::POINTER_RELEASED, 0, x, y - 100.0)]);
-    frame(&mut ui, &[]);
-    assert!(locate(&ui, Role::Splitter).y < before.y);
-    for (name, chat_visible) in [("Maximize terminal", false), ("Restore terminal size", true), ("Close terminal tab", true), ("Close terminal", true)] {
-        let rect = testing::find(&ui, Role::Button, name).unwrap();
-        let (x, y) = (f64::from(rect.x + rect.w / 2.0), f64::from(rect.y + rect.h / 2.0));
-        for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
-            frame(&mut ui, &[Event::pointer(kind, 0, x, y)]);
-        }
-        frame(&mut ui, &[]);
-        assert_eq!(testing::find(&ui, Role::Label, "Chat transcript").is_some(), chat_visible);
+    pxui::testing::frame(&mut ui, &[], &mut |ui| { panel.draw_panel(ui, &CHAT, 700.0); });
+    let edge = pxui::testing::find(&ui, Role::Splitter, "Resize terminal").unwrap();
+    let (x, y) = (f64::from(edge.x + edge.w / 2.0), f64::from(edge.y + edge.h / 2.0));
+    for (kind, up) in [(Event::POINTER_PRESSED, 0.0), (Event::POINTER_MOVED, 100.0), (Event::POINTER_RELEASED, 100.0)] {
+        pxui::testing::frame(&mut ui, &[Event::pointer(kind, 0, x, y - up)], &mut |ui| { panel.draw_panel(ui, &CHAT, 700.0); });
     }
+    assert_eq!(panel.height, Some(PANEL_HEIGHT + 100.0));
+    press(&mut ui, &mut panel, Role::Button, "Maximize terminal");
+    assert!(panel.maximized());
+    press(&mut ui, &mut panel, Role::Button, "Restore terminal");
+    assert!(!panel.maximized());
+    press(&mut ui, &mut panel, Role::Button, "Close Project shell terminal");
+    assert_eq!(panel.take_intent(), None);
+    press(&mut ui, &mut panel, Role::Button, "Close terminal");
     assert_eq!(panel.take_intent(), Some(PanelIntent::CloseChild(0)));
 }
 
@@ -669,9 +625,8 @@ fn terminal_session_route_draws_a_full_view_and_clears_on_navigation() {
             .map(|node| (ui.a11y_name_of(node), node.rect))
             .collect::<Vec<_>>(),
     );
-    assert!(pxui::testing::find(&ui, Role::Button, "Hide").is_none());
-    let grid = shell.terminal.grid(&ui).unwrap();
-    assert_ne!(grid, GridSize::DEFAULT);
+    assert!(pxui::testing::find(&ui, Role::Button, "Hide terminal").is_none());
+    assert_eq!(shell.terminal.grid(&ui), None, "a session keeps its host's grid");
     shell
         .terminal
         .set_live_status(Some(TerminalStatus::Failed(TerminalError::Connect)));
@@ -714,7 +669,7 @@ fn terminal_view_routes_wheel_and_touch_to_scrollback() {
     Terminal::new(GridSize::DEFAULT).snapshot(&mut damage);
     pane.apply(&mut ui, &damage).unwrap();
     let mut frame = |events: &[Event]| {
-        ui.frame(&FrameIn::new(380.0, 500.0).events(events), &mut |ui| { pane.draw(ui, true); }).unwrap();
+        ui.frame(&FrameIn::new(380.0, 500.0).events(events), &mut |ui| { crate::kit::fit(ui); pane.draw_session(ui, "Shell", "", false); }).unwrap();
         pane.scroll(&mut ui).map(|(lines, _)| lines)
     };
     assert_eq!(frame(&[]), None);
@@ -746,7 +701,7 @@ fn compact_terminal_key_bar_latches_control_and_emits_keys() {
     pane.set_live_status(Some(TerminalStatus::Ready));
     pane.apply(&mut ui, &damage).unwrap();
     let frame = |pane: &mut TerminalPane, ui: &mut Ui, events: &[Event]| {
-        ui.frame(&FrameIn::new(390.0, 500.0).events(events), &mut |ui| { pane.draw(ui, true); }).unwrap();
+        ui.frame(&FrameIn::new(390.0, 500.0).events(events), &mut |ui| { crate::kit::fit(ui); pane.draw_session(ui, "Shell", "", false); }).unwrap();
     };
     frame(&mut pane, &mut ui, &[]);
     for (name, key) in [("Control", None), ("Escape", Some(Key::Escape)), ("Tab", Some(Key::Tab)), ("Left arrow", Some(Key::Left)), ("Up arrow", Some(Key::Up)), ("Down arrow", Some(Key::Down)), ("Right arrow", Some(Key::Right))] {

@@ -472,6 +472,7 @@ pub(super) struct ChatReads {
     pub details: Option<app_core::conversation::Details>,
     pub file: Option<(Box<str>, Option<Result<crate::network::TextFile, Error>>)>,
     pub details_pending: bool,
+    options_asked: bool,
     pub details_failed: bool,
     pub details_unavailable: Option<&'static str>,
     pub earlier: Vec<Row>,
@@ -1887,6 +1888,15 @@ impl Runtime {
         }
     }
 
+    /// Until the chat's agent reports its settings, those it last offered in the folder stand in.
+    pub fn load_chat_options(&mut self, row: &app_core::store::SessionRow) {
+        if self.chat_reads.options_asked || row.harness.is_empty() || !self.configuration().is_empty() { return; }
+        let target = app_core::readers::launch::StartOptions {
+            directory: row.worktree_of.as_ref().unwrap_or(&row.directory).clone(), harness: row.harness.clone(), mode: if row.mode.is_empty() { "default".into() } else { row.mode.clone() },
+        };
+        self.chat_reads.options_asked = self.net.command(Command::ChatOptions(self.chat_read_generation, row.node_id.clone(), target));
+    }
+
     pub fn load_chat_file(&mut self, path: Box<str>) {
         let Some(key) = self.selected.clone() else { return };
         let queued = self.net.command(Command::ChatFile(self.chat_read_generation, key, path.clone()));
@@ -2317,6 +2327,10 @@ impl Runtime {
                         }
                     }
                 }
+                Message::ChatOptions(generation, options) if generation == self.chat_read_generation => {
+                    if let Some(chat) = self.chat.as_mut().filter(|chat| chat.configuration.is_empty()) { chat.configuration = options; }
+                }
+                Message::ChatOptions(..) => {}
                 Message::ChatFile(generation, path, result) if generation == self.chat_read_generation => {
                     if let Some((_, file)) = self.chat_reads.file.as_mut().filter(|(opened, _)| *opened == path) {
                         *file = Some(result);
