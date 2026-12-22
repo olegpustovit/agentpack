@@ -97,24 +97,23 @@ pub(super) fn receive(socket: UnixDatagram, wake: Wake) -> io::Result<Receiver<R
 fn forwards_links_and_recovers_a_stale_socket() {
     let runtime = std::env::temp_dir().join(format!("ap-links-{}", std::process::id()));
     fs::create_dir_all(&runtime).unwrap();
-    let Launch::Listen(socket) = claim(&runtime, None).unwrap() else {
+    let url = "agentpack://sessions/desk/one?review=1";
+    let cold = super::desktop::deep_link(url).unwrap();
+    let Launch::Listen(socket) = claim(&runtime, Some(url)).unwrap() else {
         panic!("expected a listener");
     };
-    socket
-        .set_read_timeout(Some(Duration::from_secs(1)))
-        .unwrap();
-    let url = "agentpack://sessions/desk/one";
+    drop(socket);
+    let Launch::Listen(socket) = claim(&runtime, Some(url)).unwrap() else {
+        panic!("expected a replacement listener");
+    };
+    let links = receive(socket, std::sync::Arc::new(|| {})).unwrap();
     assert!(matches!(
         claim(&runtime, Some(url)).unwrap(),
         Launch::Forwarded
     ));
-    let mut message = [0; 128];
-    let length = socket.recv(&mut message).unwrap();
-    assert_eq!(&message[..length], url.as_bytes());
-    drop(socket);
-    assert!(matches!(
-        claim(&runtime, Some(url)).unwrap(),
-        Launch::Listen(_)
-    ));
+    assert_eq!(links.recv_timeout(Duration::from_secs(1)).unwrap(), cold);
+    drop(links);
+    let sender = UnixDatagram::unbound().unwrap();
+    sender.send_to(url.as_bytes(), runtime.join("agentpack-url.sock")).unwrap();
     fs::remove_dir_all(runtime).unwrap();
 }

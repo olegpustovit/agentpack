@@ -1408,6 +1408,43 @@ mod tests {
     }
 
     #[test]
+    fn chat_opened_during_reconnect_catches_up_and_follows_live() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let server = thread::spawn(move || {
+            let history = "/api/sessions/chat/conversation?node=desk";
+            answer(incoming(&server, history).0, "503 Service Unavailable", "");
+            answer(incoming(&server, history).0, "200 OK", concat!(
+                r#"{"seq":1,"kind":"prompt","payload":{"text":"Before reconnect"}}"#, "\n"
+            ));
+            drop(incoming(&server, "/api/events?session=chat&owner=desk&since=1").0);
+            let (mut wire, _, _) = incoming(&server, "/api/events?session=chat&owner=desk&since=1");
+            wire.write_all(concat!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                "event: conversation\ndata: ",
+                r#"{"seq":2,"kind":"agent_message_chunk","payload":{"text":"After reconnect"}}"#, "\n\n"
+            ).as_bytes()).unwrap();
+        });
+        let client = Client::new(gateway, TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        let (wake, inbox) = mpsc::channel();
+        let chat = ConversationWorker::start(&client, "desk", "chat", Arc::new(move || { let _ = wake.send(()); }), |_| {}, |_| ()).unwrap();
+        let mut rows = Vec::new();
+        while rows.len() < 2 {
+            inbox.recv_timeout(Duration::from_secs(2)).unwrap();
+            while let Ok(changes) = chat.rows.try_recv() {
+                for change in changes.unwrap().changes.into_iter().flatten() {
+                    change.apply(&mut rows);
+                }
+            }
+        }
+        assert_eq!(rows.iter().map(|row| row.text.as_str()).collect::<Vec<_>>(), ["Before reconnect", "After reconnect"]);
+        drop(chat);
+        server.join().unwrap();
+    }
+
+    #[test]
     fn opening_empty_history_wakes_the_window_without_a_row() {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();

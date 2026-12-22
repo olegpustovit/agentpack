@@ -4,7 +4,7 @@ pub use panels::{Details, Earlier, Goal, GoalLimits};
 
 use crate::chat_controls::{self, Controls, QueuedPrompt};
 use crate::client::{Client, Error, ErrorKind, Timeout};
-use crate::events::Sse;
+use crate::events::{Backoff, Sse};
 use ap_thread::Thread;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -619,6 +619,7 @@ pub struct ConversationWorker<T> {
     earlier_before: Arc<std::sync::atomic::AtomicU64>,
     pub chat: Box<str>,
     agent: ureq::Agent,
+    stop: mpsc::SyncSender<()>,
     pub rows: RowReceiver<T>,
 }
 
@@ -780,33 +781,46 @@ impl<T: Send + 'static> ConversationWorker<T> {
         let cursor = earlier_before.clone();
         let owner = node.to_owned();
         let session = chat.to_owned();
+        let (stop, stopped) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("chat-events".into())
             .spawn(move || {
                 let mut checkpoint = checkpoint;
-                let result = conversation.follow_with_checkpoint(
-                    &mut client,
-                    &owner,
-                    &session,
-                    &mut |change| {
-                        send.publish(change);
-                    },
-                    &mut checkpoint,
-                    &mut |empty, before| {
-                        if empty {
-                            loaded_empty.store(true, std::sync::atomic::Ordering::Release);
+                let mut backoff = Backoff::default();
+                loop {
+                    let through = conversation.through;
+                    let result = conversation.follow_with_checkpoint(
+                        &mut client,
+                        &owner,
+                        &session,
+                        &mut |change| { send.publish(change); },
+                        &mut checkpoint,
+                        &mut |empty, before| {
+                            if empty {
+                                loaded_empty.store(true, std::sync::atomic::Ordering::Release);
+                            }
+                            if let Some(before) = before {
+                                cursor.store(before, std::sync::atomic::Ordering::Release);
+                            }
+                            if empty || before.is_some() {
+                                wake();
+                            }
+                        },
+                    );
+                    if !matches!(stopped.try_recv(), Err(mpsc::TryRecvError::Empty)) { break; }
+                    if conversation.through != through {
+                        checkpoint(&conversation);
+                        backoff = Backoff::default();
+                    }
+                    if let Err(error) = result {
+                        if !matches!(error.kind, ErrorKind::Unreachable | ErrorKind::Status(502..=504)) {
+                            let _ = send.send.send(Err(error));
+                            break;
                         }
-                        if let Some(before) = before {
-                            cursor.store(before, std::sync::atomic::Ordering::Release);
-                        }
-                        if empty || before.is_some() {
-                            wake();
-                        }
-                    },
-                );
-                checkpoint(&conversation);
-                if let Err(error) = result {
-                    let _ = send.send.send(Err(error));
+                    }
+                    let until = backoff.retry_at(Instant::now());
+                    if !matches!(stopped.recv_timeout(until.saturating_duration_since(Instant::now())),
+                        Err(mpsc::RecvTimeoutError::Timeout)) { break; }
                 }
             })?;
         Ok(Self {
@@ -814,6 +828,7 @@ impl<T: Send + 'static> ConversationWorker<T> {
             earlier_before,
             chat: chat.into(),
             agent,
+            stop,
             rows,
         })
     }
@@ -821,6 +836,7 @@ impl<T: Send + 'static> ConversationWorker<T> {
 
 impl<T> Drop for ConversationWorker<T> {
     fn drop(&mut self) {
+        let _ = self.stop.try_send(());
         self.agent.clone().shutdown();
     }
 }
