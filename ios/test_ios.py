@@ -115,14 +115,24 @@ class IOSCommandTests(unittest.TestCase):
                 self.assertEqual(push.call_count, int(team is not None))
                 if team:
                     push.assert_called_once_with(bundle, "development")
-                cargo, xcode = [entry.args[0] for entry in call.call_args_list]
+                *entitlements, cargo, xcode = [entry.args[0] for entry in call.call_args_list]
+                if sdk == "iphonesimulator":
+                    plist = shared.resolve() / "ios-simulator-entitlements" / f"{ios.BUNDLE_ID}.plist"
+                    self.assertEqual(plistlib.loads(plist.read_bytes()), {"application-identifier": f"0000000000.{ios.BUNDLE_ID}"})
+                    self.assertEqual(entitlements, [["/usr/bin/derq", "query", "-f", "xml", "-i", str(plist), "-o", str(plist.with_suffix(".der")), "--raw"]])
+                    self.assertEqual(cargo[1], "rustc")
+                    self.assertIn("link-arg=-Wl,-sectcreate,__TEXT,__entitlements", cargo)
+                    self.assertIn("link-arg=-Wl,-sectcreate,__TEXT,__ents_der", cargo)
+                else:
+                    self.assertEqual(entitlements, [])
+                    self.assertEqual(cargo[1], "build")
                 self.assertIn("app_bin", cargo)
                 self.assertEqual(cargo[cargo.index("--bin") + 1], "agentpack-app")
                 features = "pxui/static,fixtures" if profile == "debug" else "pxui/static"
                 self.assertEqual(cargo[cargo.index("--features") + 1], features + (",counting" if counting else ""))
                 self.assertEqual(cargo[cargo.index("--target") + 1], ios.TARGETS[sdk])
                 self.assertEqual("--release" in cargo, profile == "release")
-                self.assertEqual(call.call_args_list[0].kwargs["env"]["CARGO_TARGET_DIR"], str(shared.resolve()))
+                self.assertEqual(call.call_args_list[-2].kwargs["env"]["CARGO_TARGET_DIR"], str(shared.resolve()))
                 self.assertEqual(xcode[xcode.index("-derivedDataPath") + 1], str(shared.resolve() / "ios"))
                 self.assertIn(f"AGENTPACK_RUST_EXECUTABLE={shared.resolve() / ios.TARGETS[sdk] / profile / 'agentpack-app'}", xcode)
                 if team:

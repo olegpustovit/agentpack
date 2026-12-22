@@ -140,7 +140,25 @@ def resolve_device(requested):
         return "iphoneos", choose_phone(json.loads(output.read_text()), requested)
 
 
-def rust_executable(sdk, profile, aps_environment="development", counting=False):
+def simulator_entitlements(build_root, bundle_id):
+    # Xcode copies the Rust executable, so its usual simulated entitlements link step never runs.
+    directory = build_root / "ios-simulator-entitlements"
+    directory.mkdir(parents=True, exist_ok=True)
+    xml = directory / f"{bundle_id}.plist"
+    der = xml.with_suffix(".der")
+    contents = plistlib.dumps({"application-identifier": f"0000000000.{bundle_id}"})
+    changed = not xml.is_file() or xml.read_bytes() != contents
+    if changed:
+        xml.write_bytes(contents)
+    if changed or not der.is_file():
+        subprocess.check_call(["/usr/bin/derq", "query", "-f", "xml", "-i", str(xml), "-o", str(der), "--raw"])
+    flags = ["--"]
+    for section, path in (("__entitlements", xml), ("__ents_der", der)):
+        flags.extend(["-C", f"link-arg=-Wl,-sectcreate,__TEXT,{section}", "-C", "link-arg=-Xlinker", "-C", f"link-arg={path}"])
+    return flags
+
+
+def rust_executable(sdk, profile, aps_environment="development", counting=False, bundle_id=BUNDLE_ID):
     if not (ROOT / "pxui/Cargo.toml").is_file():
         subprocess.check_call(["git", "submodule", "update", "--init", "pxui"])
     target = TARGETS[sdk]
@@ -157,8 +175,13 @@ def rust_executable(sdk, profile, aps_environment="development", counting=False)
     features = "pxui/static,fixtures" if profile == "debug" else "pxui/static"
     if counting:
         features += ",counting"
-    subprocess.check_call(["cargo", "build", "--locked", "--manifest-path", str(ROOT / "rustlibs/Cargo.toml"), "-p", "app_bin", "--bin", "agentpack-app", "--features", features,
-                           "--target", target] + (["--release"] if profile == "release" else []),
+    command = ["cargo", "build", "--locked", "--manifest-path", str(ROOT / "rustlibs/Cargo.toml"), "-p", "app_bin", "--bin", "agentpack-app", "--features", features, "--target", target]
+    if profile == "release":
+        command.append("--release")
+    if sdk == "iphonesimulator":
+        command[1] = "rustc"
+        command.extend(simulator_entitlements(build_root, bundle_id))
+    subprocess.check_call(command,
                           env=dict(os.environ, SDL3_DIR=str(sdl), IPHONEOS_DEPLOYMENT_TARGET="18.0", CARGO_TARGET_DIR=str(build_root),
                                    AGENTPACK_APS_ENVIRONMENT=aps_environment if sdk == "iphoneos" else "",
                                    RUSTUP_TOOLCHAIN="1.99.1"))
@@ -187,7 +210,7 @@ def verify_executable_size(binary):
 
 
 def build(sdk, profile, bundle_id, device=None, team=None, counting=False):
-    binary = rust_executable(sdk, profile, counting=counting)
+    binary = rust_executable(sdk, profile, counting=counting, bundle_id=bundle_id)
     configuration = "Release" if profile == "release" else "Debug"
     derived = target_root() / "ios"
     command = ["xcodebuild", "-project", str(PROJECT), "-scheme", "Agentpack", "-configuration", configuration,
