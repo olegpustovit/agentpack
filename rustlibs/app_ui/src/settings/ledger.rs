@@ -20,7 +20,7 @@ const SMALL_EDGE: States = States::of(Look::NONE.border(ink(TEXT), 2.0)).hover(L
 const FILLED: States = States::of(Look::NONE.fill(ink(SURFACE))).disabled(Look::NONE.fill(ink(SURFACE)).opacity(0.4));
 
 /// A row's name.
-pub(super) fn name_style() -> Label { if phone() { *BODY } else { BODY.line_height(19.25) } }
+pub(super) fn name_style() -> Label { BODY.line_height(if phone() { 23.375 } else { 19.25 }) }
 
 /// A small grey line under a name.
 pub(super) type Note<'a> = Option<&'a dyn fmt::Display>;
@@ -84,7 +84,7 @@ impl Ledger {
             return self.touch(ui, name, note, indent, control);
         }
         ui.row(Node::row().w(Size::Grow).pad_y(S[2]).gap(S[3]), |ui| {
-            let (h, top) = match first { First::Text => (0.0, 0.0), First::Switch => (*CTL, SWITCH_Y), _ => (*CTL, WORD_Y) };
+            let (h, top) = match first { First::Text => (20.3, 0.5), First::Switch => (*CTL, SWITCH_Y), _ => (*CTL, WORD_Y) };
             ui.row(Node::row().w_px(STATE_W).min_h(h), |ui| control(ui));
             subject_words(ui, name, note, Edges::new(if indent { S[5] } else { 0.0 }, top, 0.0, 0.0), name_style(), Size::Grow);
         });
@@ -101,7 +101,7 @@ impl Ledger {
     pub fn plain(self, ui: &mut Ui, name: &str, mut words: impl FnMut(&mut Ui)) -> Handle {
         ui.row(Node::row().w(Size::Grow).pad_y(S[2]).gap(S[3]).min_h(if self.wide { 0.0 } else { *ROW_LIST }).align(Align::Center), |ui| {
             if self.wide { ui.row(Node::row().w_px(STATE_W), |_| {}); }
-            if !name.is_empty() { ui.label(name, name_style()); }
+            if !name.is_empty() { ui.label(name, if self.wide { name_style() } else { name_style().grow() }); }
             words(ui);
         })
     }
@@ -125,7 +125,7 @@ impl Ledger {
         let style = if item { *BODY } else { name_style() };
         let mut hit = Hit::default();
         let top = match slot {
-            _ if !self.wide => S[1],
+            _ if !self.wide => if item { 0.0 } else { S[1] },
             Slot::None => 0.0,
             Slot::Empty if item => 0.0,
             _ => if item { 3.85 } else { WORD_Y },
@@ -135,7 +135,7 @@ impl Ledger {
         let row = ui.node(key, node.flags(Flags::CLICKABLE));
         ui.within(&row, &mut |ui| {
             let width = if self.wide { Size::Px(NAME_W) } else { Size::Grow };
-            let bottom = if self.wide { 0.0 } else { S[1] };
+            let bottom = if self.wide { 0.0 } else { top };
             subject_words(ui, name, note, Edges::new(0.0, top, 0.0, bottom), style, width);
             let mut act = |ui: &mut Ui, text: &str, hover: bool| {
                 let lit = !hover || ui.hovered(&row, true) || ["word", "more"].iter().any(|key| ui.box_of_key(*key).is_some_and(|part| ui.focused(&part)));
@@ -162,11 +162,7 @@ impl Ledger {
     pub fn detail(self, ui: &mut Ui, text: fmt::Arguments<'_>) { long(ui, text, META.grow().wrap()); }
 
     /// A part head inside a group.
-    pub fn part(self, ui: &mut Ui, title: &str, first: bool) {
-        ui.row(FIT.padding(Edges::ZERO.t(if first { 0.0 } else { S[4] })), |ui| {
-            ui.label(title, GROUP.weight(if self.wide { 600 } else { 400 }).role(Role::Heading));
-        });
-    }
+    pub fn part(self, ui: &mut Ui, title: &str) { ui.label(title, GROUP.weight(if self.wide { 600 } else { 400 }).role(Role::Heading)); }
 }
 
 /// Formats a line of up to 1 KB without an allocation; `Ui::label_fmt` takes 128 bytes.
@@ -194,12 +190,15 @@ fn subject_words(ui: &mut Ui, name: &str, note: Note<'_>, padding: Edges, style:
     });
 }
 
-/// The 28 px ⋯ button of a row; returns its box when pressed.
+static MORE: Fit<f32> = Fit(28.0, 32.0);
+
+/// The ⋯ button of a row; returns its box when pressed.
 pub(super) fn more_button(ui: &mut Ui, key: &'static str, name: &str) -> Option<Rect> {
-    let press = press(ui, key, name, Node::row().w_px(*CTL).h_px(*CTL), &Pressable::DEFAULT.look(&WASH), |_, _| {});
-    ui.canvas_over(&press.handle, |paint, rect| {
-        for x in [-4.083, 0.0, 4.083] {
-            paint.circle((rect.x + rect.w / 2.0 + x, rect.y + rect.h / 2.0), 1.17, Some(Fill::new(ink(TEXT))), None);
+    let press = press(ui, key, name, Node::row().w_px(*MORE).h_px(*MORE), &Pressable::DEFAULT.look(&WASH), |_, _| {});
+    let scale = if phone() { 17.0 } else { 14.0 } / 24.0;
+    ui.canvas_over(&press.handle, move |paint, rect| {
+        for x in [-7.0, 0.0, 7.0] {
+            paint.circle((rect.x + rect.w / 2.0 + x * scale, rect.y + rect.h / 2.0), 2.0 * scale, Some(Fill::new(ink(TEXT))), None);
         }
     });
     press.clicked.then(|| ui.rect(&press.handle))
@@ -225,7 +224,7 @@ pub(super) fn toggle(ui: &mut Ui, ledger: Ledger, key: &'static str, name: &str,
 }
 
 fn square(ui: &mut Ui, on: bool) {
-    let node = ui.node("square", Node::DEFAULT.w_px(*CTL).h_px(16.0));
+    let node = ui.node("square", Node::DEFAULT.w_px(28.0).h_px(16.0));
     ui.canvas(&node, move |paint, rect| {
         paint.fill(rect, Fill::new(ink(TEXT)));
         if !on { paint.fill(Rect::new(rect.x + 2.0, rect.y + 2.0, 24.0, 12.0), Fill::new(ink(BG))); }

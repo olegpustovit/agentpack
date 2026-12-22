@@ -265,7 +265,8 @@ impl Settings {
         let mut target = None;
         let width = ui.content_rect().w;
         let ledger = Ledger { wide: ui.box_of_key("ledger").map_or(width >= crate::shell::COMPACT_WIDTH, |b| ui.rect(&b).w >= 600.0) };
-        ui.label("Settings", HERO.role(pxui::Role::Heading));
+        // A phone's section words already name the page.
+        if !phone() { ui.label("Settings", HERO.role(pxui::Role::Heading)); }
         let column = ui.node("ledger", Node::column().w(pxui::ui::Size::Grow));
         ui.within(&column, &mut |ui| {
             self.draw_browser(ui, ledger);
@@ -527,7 +528,7 @@ impl Notifications {
             event(ui, "notify-limit", "A limit drops below 20%", self.system_preferences[SystemKind::Limit as usize], |on| Action::SystemNotificationEvent(SystemKind::Limit, on));
             event(ui, "notify-offline", "A machine goes offline", self.system_preferences[SystemKind::Offline as usize], |on| Action::SystemNotificationEvent(SystemKind::Offline, on));
         }
-        ledger.inset(ui, |ui| { ui.row(FIT.gap(S[3]), |ui| {
+        ledger.inset(ui, |ui| { ui.row(FIT.gap(S[3]).padding(Edges::ZERO.l(if ledger.wide { 0.0 } else { S[4] })), |ui| {
             ui.row(FIT.min_w(*CTL).justify(pxui::ui::Justify::End), |ui| {
                 if kit::word(ui, "notify-more", if *more { "Less" } else { "More" }).clicked { *more = !*more; }
             });

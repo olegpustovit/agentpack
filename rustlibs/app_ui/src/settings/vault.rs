@@ -84,6 +84,8 @@ impl fmt::Display for Connection {
 #[derive(Clone)]
 enum Item { SignInAgain, SignOut, Reconnect, Replace, Give, Revoke(Box<str>), Separator, Remove }
 
+fn space(ui: &mut Ui, h: f32) { if h > 0.0 { ui.row(Node::row().h_px(h), |_| {}); } }
+
 impl Settings {
     fn signable(&self) -> impl Iterator<Item = &'static str> + '_ {
         AGENTS.into_iter().filter(|harness| !self.shared().iter().any(|row| row.harness.as_ref() == *harness && matches!(row.state, SharedSignInState::Shared | SharedSignInState::Expired)))
@@ -99,17 +101,25 @@ impl Settings {
         let stored = rows(self.panes.connections.as_ref().map(|rows| rows.as_ref().map_or(true, |rows| !rows.is_empty())));
         let connections = stored || installed || self.panes.connecting() || query.callback.is_some() || query.oauth_login.is_some();
         let headed = [agents, git, connections].iter().filter(|on| **on).count() > 1;
-        let first = if headed { First::Heading } else { First::Word };
+        let first = if headed { First::Heading } else if agents || git || connections { First::Word } else { First::Text };
+        // Each part after the first brings 12 px over it, held or not; what comes before the first line moves a wide group's title too.
+        let lead = if agents { 0.0 } else if git { S[4] } else { 2.0 * S[4] };
+        if ledger.wide { space(ui, lead); }
         let mut add = None;
         let mut body = |ui: &mut Ui| {
-            let mut first = true;
-            let mut part = |ui: &mut Ui, title: &str, on: bool| if on && headed { ledger.part(ui, title, std::mem::take(&mut first)); };
+            let mut over = if ledger.wide { -lead - S[4] } else { -S[4] };
+            let mut part = |ui: &mut Ui, title: &str, on: bool| {
+                over += S[4];
+                if on { space(ui, std::mem::take(&mut over)); }
+                if on && headed { ledger.part(ui, title); }
+            };
             part(ui, "Agent sign-ins", agents);
             self.draw_agents(ui, ledger);
             part(ui, "Git identities", git);
             self.draw_git(ui, ledger);
             part(ui, "Connections and secrets", connections);
             self.draw_connections(ui, ledger, query, next);
+            if !connections { space(ui, over); }
             let ready = self.shared_agents.is_some() && self.panes.git.is_some() && self.panes.connections.is_some();
             if ready && !agents && !git && !connections { ledger.row(ui, "nothing", "Nothing stored", None, Slot::None, ""); }
         };
