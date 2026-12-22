@@ -467,7 +467,7 @@ impl LiveRows {
                                         let _ = ui.request_clipboard_write(&cell.source);
                                     }
                                 }
-                                for result in &cell.responses {
+                                for result in [&cell.output, &cell.result, &cell.error].into_iter().filter(|text| !text.is_empty()) {
                                     select(ui, result);
                                 }
                                 for (_, call) in &cell.calls {

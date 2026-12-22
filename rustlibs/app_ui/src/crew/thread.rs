@@ -374,14 +374,15 @@ impl Crew {
     /// The first request that waits for the person. Returns the answer.
     pub fn draw_ask(&mut self, ui: &mut Ui, asks: &[Ask], store: &Store, failed: bool) -> Option<Box<str>> {
         let ask = asks.first()?;
+        let mut draft = std::mem::take(&mut self.reply);
+        let reply = &mut draft;
+        if reply.0 != ask.seq { *reply = (ask.seq, String::new()); }
         let who = self.agent(&ask.by).map_or("The agent", |agent| agent.name.as_ref());
         let look = self.agent(&ask.by).map(|agent| agent.look);
         let title = kit::HEAD.line_height(20.0);
         let mut answer = None;
         let phone = kit::phone();
         let count = |ui: &mut Ui| { if asks.len() > 1 { ui.label_fmt(format_args!("1 of {}", asks.len()), SMALL.line_height(20.0).color(kit::ON_SIGNAL)); } };
-        let (reply, asked) = (&mut self.reply, ask.seq);
-        if reply.0 != asked { *reply = (asked, String::new()); }
         let slab = Node::column().w(Size::Grow).pad(S[5]).look(Look::NONE.fill(kit::ink(kit::SIGNAL)));
         let ink = |label: Label| label.color(kit::ON_SIGNAL);
         crate::chat::column(ui, Edges::ZERO, |ui| {
@@ -439,14 +440,23 @@ impl Crew {
             ui.a11y_name(&card, "Requests from the agent");
             if failed { ui.label("Couldn't answer. Choose again to retry.", META.color(kit::DANGER)); }
         });
+        self.reply = draft;
         answer
     }
 
     /// The foot of the composer: who the message goes to.
     pub fn draw_to(&mut self, ui: &mut Ui, id: &str) {
-        let Some(thread) = self.threads.iter().find(|row| row.id.as_ref() == id) else { return };
+        let mut pick = std::mem::take(&mut self.pick);
+        let chosen = self.draw_recipients(ui, id, &mut pick);
+        self.pick = pick;
+        if let Some(chosen) = chosen { self.recipient = chosen; }
+    }
+
+    // Returns the pick: a member of the thread, or its lead as `None`.
+    fn draw_recipients(&self, ui: &mut Ui, id: &str, pick: &mut super::pick::Open) -> Option<Option<(Box<str>, Box<str>)>> {
+        let thread = self.threads.iter().find(|row| row.id.as_ref() == id)?;
         let members: Vec<_> = thread.members.iter().filter_map(|id| self.agent(id)).collect();
-        let Some(lead) = members.iter().position(|agent| agent.id == thread.lead).or((!members.is_empty()).then_some(0)) else { return };
+        let Some(lead) = members.iter().position(|agent| agent.id == thread.lead).or((!members.is_empty()).then_some(0)) else { return None };
         let mut order: Vec<_> = members.clone();
         let first = order.remove(lead);
         order.insert(0, first);
@@ -457,21 +467,18 @@ impl Crew {
         let label = |index: usize| if index == 0 { lead_name.as_str() } else { order[index].name.as_ref() };
         let current = self.recipient(id).and_then(|id| order.iter().position(|agent| agent.id.as_ref() == id)).unwrap_or(0);
         let mut chosen = None;
-        let mut pick = std::mem::take(&mut self.pick);
         ui.row(Node::row().gap(S[1]).align(Align::Center), |ui| {
             ui.label("To", *SMALL);
             match tagged {
                 Some(agent) => { ui.label(&agent.name, *SMALL); }
                 None if members.len() < 2 => { ui.label(label(0), *SMALL); }
-                None => chosen = picker(ui, "recipient", &mut pick, "To", label(current), *SMALL, (0..order.len()).map(|index| Choice { label: label(index), look: (index > 0).then(|| &order[index].look) }), Some(current)),
+                None => chosen = picker(ui, "recipient", pick, "To", label(current), *SMALL, (0..order.len()).map(|index| Choice { label: label(index), look: (index > 0).then(|| &order[index].look) }), Some(current)),
             }
             if !outside.is_empty() {
                 ui.label_fmt(format_args!("· {} {} in this thread", outside.join(", "), if outside.len() > 1 { "aren't" } else { "isn't" }), SMALL.color(TEXT2));
             }
         });
-        let chosen = chosen.map(|index| (index > 0).then(|| (Box::from(id), order[index].id.clone())));
-        self.pick = pick;
-        if let Some(chosen) = chosen { self.recipient = chosen; }
+        chosen.map(|index| (index > 0).then(|| (Box::from(id), order[index].id.clone())))
     }
 
     /// New thread: who is in it and its first message. Returns whether it goes out.
@@ -505,7 +512,7 @@ impl Crew {
             });
             ui.column(Node::column().w(Size::Grow), |ui| {
                 let max = ui.content_rect().h * 0.4;
-                submit |= area(ui, "first-message", text, &Area { name: "First message", placeholder: "Message", body: *kit::CHAT, min: 120.0, max, pad: S[3], grab: fresh, enter: true });
+                submit |= area(ui, "first-message", text, &Area { name: "First message", placeholder: "Message", body: *kit::CHAT, line: 21.75, min: 120.0, max, pad: S[3], grab: fresh, enter: true });
                 ui.row(Node::row().w(Size::Grow).justify(Justify::SpaceBetween).align(Align::Center).gap(S[5]).padding(Edges::ZERO.t(S[2])), |ui| {
                     ui.row(Node::row().gap(S[1]).align(Align::Center), |ui| {
                         if members.is_empty() { return; }

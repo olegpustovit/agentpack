@@ -124,7 +124,7 @@ impl Crew {
                 ui.column(Node::column().w(Size::Grow), |ui| {
                     let max = ui.content_rect().h * 0.4;
                     let mut example = None;
-                    let job = Area { name: "What should it do?", placeholder: "What should it do?", body: *BODY, min: 96.0, max, pad: S[2], grab: fresh, enter: true };
+                    let job = Area { name: "What should it do?", placeholder: "What should it do?", body: *BODY, min: 96.0, max, pad: S[2], grab: fresh, enter: true, ..Area::DEFAULT };
                     submit |= area(ui, "agent-job", &mut draft.job, &job);
                     if draft.tried && draft.job.trim().is_empty() { error(ui, "Say what it should do."); }
                     ui.column(Node::column().padding(Edges::ZERO.t(S[1])), |ui| {

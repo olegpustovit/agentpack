@@ -142,7 +142,7 @@ pub(super) fn write_row_text(row: &Row, expanded: bool, write: &mut dyn FnMut(&s
         Kind::Tool if expanded => {
             if let Some(cell) = &row.cell {
                 for (i, piece) in std::iter::once(cell.source.as_ref())
-                    .chain(cell.responses.iter().map(AsRef::as_ref))
+                    .chain([cell.output.as_ref(), cell.result.as_ref(), cell.error.as_ref()])
                     .chain(cell.calls.iter().map(|(_, call)| call.text.as_str()))
                     .filter(|text| !text.is_empty()).enumerate()
                 {
@@ -196,7 +196,7 @@ fn block_view(ui: &mut Ui, text: &str, block: &Block, store: &Store, card_label:
                 }
             });
         }
-        Block::Code { language, range } => {
+        Block::Code { language, range, .. } => {
             ui.row(Node::row().gap(8.0), |ui| {
                 ui.node(
                     "code-rule",
