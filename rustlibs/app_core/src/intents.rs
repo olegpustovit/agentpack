@@ -1,9 +1,10 @@
 use crate::client::{Client, Error, ErrorKind, Options};
 use crate::conversation::valid_id;
+use crate::readers::launch::Start;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -13,7 +14,7 @@ pub type Id = [u8; 16];
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum Kind {
-    Start,
+    Start(Box<Start>),
     Message {
         session: Box<str>,
     },
@@ -117,7 +118,6 @@ impl Kind {
     fn request(&self) -> Result<(Method, String, Duration), ErrorKind> {
         let seconds = Duration::from_secs;
         Ok(match self {
-            Self::Start => (Method::POST, "/api/sessions".into(), seconds(120)),
             Self::Message { session } if valid_id(session) => (
                 Method::POST,
                 format!("/api/sessions/{session}/conversation/message"),
@@ -270,6 +270,20 @@ enum Record {
     Recorded(Id),
 }
 
+fn read_record(line: &[u8]) -> Option<Record> {
+    serde_json::from_slice(line).ok().or_else(|| {
+        // Older appends could join a complete record to a torn prefix without a newline.
+        line.iter().enumerate().skip(1).find_map(|(index, byte)| {
+            let suffix = &line[index..];
+            if *byte == b'{' && (suffix.starts_with(b"{\"pending\":") || suffix.starts_with(b"{\"recorded\":")) {
+                serde_json::from_slice(suffix).ok()
+            } else {
+                None
+            }
+        })
+    })
+}
+
 pub struct Queue {
     path: PathBuf,
     pending: Vec<Intent>,
@@ -292,16 +306,10 @@ impl Queue {
             Ok(mut file) => {
                 let mut bytes = Vec::new();
                 file.read_to_end(&mut bytes)?;
-                // A crash before fsync can leave a partial final append. All prior lines are durable.
-                let end = bytes
-                    .iter()
-                    .rposition(|byte| *byte == b'\n')
-                    .map_or(0, |index| index + 1);
-                for line in bytes[..end]
-                    .split(|byte| *byte == b'\n')
-                    .filter(|line| !line.is_empty())
-                {
-                    match serde_json::from_slice(line)? {
+                for line in bytes.split(|byte| *byte == b'\n') {
+                    // A bad line can survive an interrupted append. Later records remain valid.
+                    let Some(record) = read_record(line) else { continue };
+                    match record {
                         Record::Pending(intent) => {
                             if let Some(old) = pending
                                 .iter_mut()
@@ -320,7 +328,8 @@ impl Queue {
                     serde_json::to_writer(&mut compact, &serde_json::json!({"pending":intent}))?;
                     compact.push(b'\n');
                 }
-                crate::disk::replace(&path, &compact)?;
+                // Recovery can still proceed when there is no space to write a compacted copy.
+                let _ = crate::disk::replace(&path, &compact);
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
@@ -340,6 +349,48 @@ impl Queue {
         self.pending.iter().filter(|intent| {
             intent.account.as_ref() == account && intent.gateway.as_ref() == client.gateway.origin()
         }).filter_map(Intent::prompt).collect()
+    }
+
+    pub fn is_prompt(&self, id: Id) -> bool {
+        self.pending.iter().any(|intent| intent.id == id && matches!(intent.kind,
+            Kind::Prompt { .. } | Kind::PromptImages { .. } | Kind::PreparePrompt { .. }))
+    }
+
+    pub fn pending_starts(&self, client: &Client, account: &str) -> Vec<(Box<str>, Start)> {
+        self.pending.iter().filter_map(|intent| {
+            let Kind::Start(input) = &intent.kind else { return None };
+            (intent.account.as_ref() == account && intent.gateway.as_ref() == client.gateway.origin())
+                .then(|| (intent.node.clone().unwrap_or_default(), (**input).clone()))
+        }).collect()
+    }
+
+    pub fn enqueue_start(&mut self, client: &Client, account: &str, node: &str, input: &Start) -> Result<(), Error> {
+        if account.is_empty() || client.auth() != crate::auth::Auth::SignedIn {
+            return Err(ErrorKind::SignedOut.into());
+        }
+        let id = input.intent_id().ok_or(ErrorKind::InvalidResponse)?;
+        if self.pending.iter().any(|intent| intent.id == id) {
+            return Ok(());
+        }
+        self.enqueue_id(id, client.gateway.origin(), account, Some(node), Kind::Start(Box::new(input.clone())), "")
+            .map(drop).map_err(|_| ErrorKind::Storage.into())
+    }
+
+    pub fn dispatch_start(
+        &mut self, client: &mut Client, account: &str, input: &Start, retry: bool,
+    ) -> Result<crate::store::SessionRow, Error> {
+        let id = input.intent_id().ok_or(ErrorKind::InvalidResponse)?;
+        let intent = self.pending.iter().find(|intent| intent.id == id).ok_or(ErrorKind::InvalidResponse)?;
+        if client.auth() != crate::auth::Auth::SignedIn
+            || intent.gateway.as_ref() != client.gateway.origin() || intent.account.as_ref() != account
+        {
+            return Err(ErrorKind::SignedOut.into());
+        }
+        let Kind::Start(input) = &intent.kind else { return Err(ErrorKind::InvalidResponse.into()) };
+        let node = intent.node.as_deref().ok_or(ErrorKind::InvalidResponse)?;
+        let row = if retry { client.retry_start_session(node, input) } else { client.start_session(node, input) }?;
+        self.record(id)?;
+        Ok(row)
     }
 
     pub fn enqueue_operation(
@@ -430,7 +481,18 @@ impl Queue {
         kind: Kind,
         body: &str,
     ) -> io::Result<Id> {
-        let id = new_id()?;
+        self.enqueue_id(new_id()?, gateway, account, node, kind, body)
+    }
+
+    fn enqueue_id(
+        &mut self,
+        id: Id,
+        gateway: &str,
+        account: &str,
+        node: Option<&str>,
+        kind: Kind,
+        body: &str,
+    ) -> io::Result<Id> {
         let intent = Intent {
             id,
             gateway: gateway.into(),
@@ -482,15 +544,22 @@ impl Queue {
     }
 
     fn append(&self, record: &serde_json::Value) -> io::Result<()> {
-        if !self.path.exists() {
-            // Publish the first entry as an atomic replacement so creation is durable too.
-            let mut line = serde_json::to_vec(record)?;
-            line.push(b'\n');
-            return crate::disk::replace(&self.path, &line);
-        }
-        let mut file = OpenOptions::new().append(true).open(&self.path)?;
         let mut line = serde_json::to_vec(record)?;
         line.push(b'\n');
+        if !self.path.exists() {
+            // Publish the first entry as an atomic replacement so creation is durable too.
+            return crate::disk::replace(&self.path, &line);
+        }
+        let mut file = OpenOptions::new().read(true).append(true).open(&self.path)?;
+        if file.metadata()?.len() > 0 {
+            let mut last = [0];
+            file.seek(SeekFrom::End(-1))?;
+            file.read_exact(&mut last)?;
+            // Separate a torn append without discarding a complete JSON record missing its newline.
+            if last != [b'\n'] {
+                file.write_all(b"\n")?;
+            }
+        }
         file.write_all(&line)?;
         file.sync_all()
     }
@@ -613,6 +682,7 @@ impl Queue {
             .filter(|intent| {
                 intent.account.as_ref() == account
                     && intent.gateway.as_ref() == client.gateway.origin()
+                    && !matches!(intent.kind, Kind::Start(_))
             })
             .map(|intent| intent.id)
             .collect();
@@ -840,6 +910,40 @@ mod tests {
         io::{BufRead, BufReader},
         net::TcpListener,
     };
+
+    #[test]
+    fn intents_recover_complete_records_around_a_torn_append() {
+        let directory = std::env::temp_dir().join(format!("ap-torn-intents-{}", std::process::id()));
+        let mut queue = Queue::open(&directory).unwrap();
+        let enqueue = |queue: &mut Queue| {
+            queue.enqueue("gateway", "owner", None, Kind::TestPush, "{}").unwrap()
+        };
+        let first = enqueue(&mut queue);
+        OpenOptions::new().append(true).open(&queue.path).unwrap()
+            .write_all(b"{\"pending\":").unwrap();
+        let second = enqueue(&mut queue);
+        let legacy = [42; 16];
+        let mut file = OpenOptions::new().append(true).open(&queue.path).unwrap();
+        file.write_all(b"{\"pending\":").unwrap();
+        serde_json::to_writer(&mut file, &Record::Pending(Intent {
+            id: legacy,
+            gateway: "gateway".into(),
+            account: "owner".into(),
+            node: None,
+            kind: Kind::TestPush,
+            body: "{}".into(),
+            attempts: 0,
+            display_files: Vec::new(),
+        })).unwrap();
+        let third = enqueue(&mut queue);
+        OpenOptions::new().write(true).open(&queue.path).unwrap()
+            .set_len(std::fs::metadata(&queue.path).unwrap().len() - 1).unwrap();
+        drop(queue);
+        let queue = Queue::open(&directory).unwrap();
+        assert_eq!(queue.pending().iter().map(|intent| intent.id).collect::<Vec<_>>(), [first, second, legacy, third]);
+        drop(queue);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 
     fn receiver<const N: usize>(statuses: [u16; N]) -> (Client, std::thread::JoinHandle<Vec<String>>) {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();

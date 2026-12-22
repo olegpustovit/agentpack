@@ -29,13 +29,14 @@ pub struct FolderEntry {
     pub hidden: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Start {
     pub id: Box<str>,
     pub directory: Box<str>,
     pub harness: Box<str>,
     pub mode: Box<str>,
-    pub transport: &'static str,
+    pub transport: Box<str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_session_id: Option<Box<str>>,
     #[serde(skip_serializing_if = "str::is_empty")]
@@ -60,11 +61,17 @@ pub struct Start {
     pub config: Option<serde_json::Map<String, Value>>,
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct FirstImage {
     pub name: Box<str>,
-    #[serde(serialize_with = "encode_image")]
+    #[serde(serialize_with = "encode_image", deserialize_with = "decode_image")]
     pub data: std::sync::Arc<Vec<u8>>,
+}
+
+fn decode_image<'de, D: serde::Deserializer<'de>>(d: D) -> Result<std::sync::Arc<Vec<u8>>, D::Error> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    STANDARD.decode(String::deserialize(d)?)
+        .map(std::sync::Arc::new).map_err(serde::de::Error::custom)
 }
 
 impl std::fmt::Debug for FirstImage {
@@ -105,8 +112,8 @@ impl Start {
             directory: self.directory.clone(),
             harness: self.harness.clone(),
             mode: self.mode.clone(),
-            transport: self.transport.into(),
-            name: if self.transport == "terminal" {
+            transport: self.transport.clone(),
+            name: if self.transport.as_ref() == "terminal" {
                 "New terminal"
             } else {
                 "New chat"
@@ -138,8 +145,10 @@ impl Start {
     }
 }
 
-fn valid_start_id(input: &Start) -> bool {
-    input.id.strip_prefix("session-").is_some_and(|id| crate::intents::parse_id(id).is_some())
+impl Start {
+    pub(crate) fn intent_id(&self) -> Option<crate::intents::Id> {
+        crate::intents::parse_id(self.id.strip_prefix("session-")?)
+    }
 }
 
 impl Client {
@@ -196,14 +205,14 @@ impl Client {
     }
 
     pub fn retry_start_session(&mut self, node: &str, input: &Start) -> Result<SessionRow, Error> {
-        if !valid_start_id(input) {
+        if input.intent_id().is_none() {
             return Err(ErrorKind::InvalidResponse.into());
         }
         let reply = self.read(&format!("/api/sessions/{}", input.id), Some(node), Timeout::Default);
         match reply {
             Ok(body) => {
                 let mut row = SessionRow::from(decode::<Session>(body)?);
-                if row.id != input.id || row.transport.as_ref() != input.transport
+                if row.id != input.id || row.transport != input.transport
                     || (!matches!(node, "" | "local") && !row.node_id.is_empty() && row.node_id.as_ref() != node)
                 {
                     return Err(ErrorKind::InvalidResponse.into());
@@ -221,11 +230,8 @@ impl Client {
     }
 
     pub fn start_session(&mut self, node: &str, input: &Start) -> Result<SessionRow, Error> {
-        if !valid_start_id(input)
-        {
-            return Err(ErrorKind::InvalidResponse.into());
-        }
-        if !input.first_images.is_empty() && (input.transport != "acp" || input.first_images.len() > 32
+        let key = input.intent_id().map(id_hex).ok_or(ErrorKind::InvalidResponse)?;
+        if !input.first_images.is_empty() && (input.transport.as_ref() != "acp" || input.first_images.len() > 32
             || input.first_images.iter().any(|file| file.data.is_empty())
             || input.first_images.iter().map(|file| file.data.len() as u64).sum::<u64>() > crate::images::ATTACHMENT_LIMIT) {
             return Err(ErrorKind::InvalidResponse.into());
@@ -238,6 +244,7 @@ impl Client {
             Options {
                 node: Some(node),
                 timeout: Some(Timeout::Long.duration()),
+                idempotency_key: Some(&key),
                 ..Options::default()
             },
         );
@@ -255,8 +262,8 @@ impl Client {
             Err(error) if matches!(error.kind, ErrorKind::Unreachable | ErrorKind::Status(409)) => {
                 match self.session_row(Some(node), &input.id) {
                     Ok(Some(mut row))
-                        if row.transport.as_ref() == input.transport
-                            && (input.transport == "acp" || row.running) =>
+                        if row.transport == input.transport
+                            && (input.transport.as_ref() == "acp" || row.running) =>
                     {
                         if row.node_id.is_empty() {
                             row.node_id = node.into();

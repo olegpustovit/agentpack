@@ -1,7 +1,7 @@
 use crate::auth::{Auth, TokenStorage};
 use crate::gateway::Gateway;
 use std::io::{self, Read};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use ureq::http::{Method, Response, StatusCode};
 use ureq::tls::{Certificate, RootCerts, TlsConfig};
 
@@ -45,6 +45,7 @@ pub struct Client {
     buffer: Vec<u8>,
     used_connection: bool,
     next_request_key: Option<Box<str>>,
+    deadline: Option<Instant>,
     pub(crate) token: Option<crate::auth::Token>,
     pub(crate) storage: TokenStorage,
     pub(crate) snapshot: Option<crate::snapshot::Cache>,
@@ -117,6 +118,7 @@ impl Client {
             buffer: Vec::new(),
             used_connection: false,
             next_request_key: None,
+            deadline: None,
             token,
             storage,
             snapshot: None,
@@ -154,6 +156,7 @@ impl Client {
             buffer: Vec::new(),
             used_connection: false,
             next_request_key: None,
+            deadline: None,
             token: self.token.clone(),
             storage: self.storage,
             snapshot: self.snapshot.clone(),
@@ -265,6 +268,13 @@ impl Client {
         result
     }
 
+    pub fn within<T>(&mut self, deadline: Instant, request: impl FnOnce(&mut Self) -> T) -> T {
+        let previous = self.deadline.replace(deadline);
+        let result = request(self);
+        self.deadline = previous;
+        result
+    }
+
     pub(crate) fn open(
         &mut self,
         method: Method,
@@ -297,7 +307,7 @@ impl Client {
         let request = builder
             .body(body.unwrap_or_default())
             .map_err(|_| ErrorKind::InvalidResponse)?;
-        let request = self
+        let config = self
             .agent
             .configure_request(request)
             .timeout_recv_response(options.timeout)
@@ -305,8 +315,16 @@ impl Client {
                 None
             } else {
                 options.timeout
-            })
-            .build();
+            });
+        let request = if let Some(deadline) = self.deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(ErrorKind::Unreachable.into());
+            }
+            config.timeout_global(Some(remaining)).build()
+        } else {
+            config.build()
+        };
         self.used_connection = true;
         let response = self
             .agent

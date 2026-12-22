@@ -6,7 +6,7 @@ use app_core::auth::TokenStorage;
 use app_core::chat_controls::Operation;
 use app_core::client::{Client, Error, ErrorKind};
 use app_core::conversation::{ConversationWorker, Wake};
-use app_core::events::{self, EventStop, EventsWorker, Queries, StreamState, Update, Updates};
+use app_core::events::{self, Backoff, EventStop, EventsWorker, Queries, StreamState, Update, Updates};
 #[cfg(test)]
 use app_core::gateway::Gateway;
 use app_core::intents::{Id, Kind as IntentKind, Queue, id_hex};
@@ -120,6 +120,8 @@ pub(super) enum Message {
     ChatFile(u64, Box<str>, Result<TextFile, Error>),
     ChatEarlier(u64, Result<app_core::conversation::Earlier, Error>),
     LaunchRead(u64, app_ui::shell::new_session::Read, Result<app_ui::shell::new_session::Data, Error>),
+    StartRecorded(Box<str>),
+    StartRecovered(Box<str>, app_core::readers::launch::Start),
     Started(Box<str>, Result<SessionRow, Error>),
     Checkout(Checkout, Result<GitStatus, Error>, Vec<AppLink>),
     GitChanged(Checkout, GitAction, Result<GitResult, Error>),
@@ -227,7 +229,7 @@ impl NetWorker {
                     }
                     network.process(&publish);
                     network.client.close_idle_connections();
-                    let due = [network.snapshot_at, network.notice_at, network.moving.as_ref().map(|moving| moving.next)]
+                    let due = [network.snapshot_at, network.notice_at, network.moving.as_ref().map(|moving| moving.next), network.prompt_due()]
                         .into_iter()
                         .flatten()
                         .min();
@@ -298,6 +300,22 @@ struct Moving {
     until: Instant,
 }
 
+struct DeferredPrompt {
+    id: Id,
+    next: Instant,
+    deadline: Instant,
+    backoff: Backoff,
+    error: Error,
+}
+
+impl DeferredPrompt {
+    fn new(id: Id, now: Instant, error: Error) -> Self {
+        let mut backoff = Backoff::default();
+        let next = backoff.retry_at(now);
+        Self { id, next, deadline: now + Duration::from_secs(30), backoff, error }
+    }
+}
+
 #[derive(Default)]
 struct RefreshCache {
     sessions: Option<Vec<SessionRow>>,
@@ -335,7 +353,7 @@ struct Network {
     visible: bool,
     account: Box<str>,
     queue: Option<Queue>,
-    deferred_prompts: Vec<Id>,
+    deferred_prompts: Vec<DeferredPrompt>,
     refresh: RefreshCache,
     chats: Vec<CachedChat>,
     snapshot_at: Option<Instant>,
@@ -391,6 +409,11 @@ impl Network {
         }
         if !self.account.is_empty() {
             if let Some(queue) = &mut self.queue {
+                for (node, input) in queue.pending_starts(&self.client, &self.account) {
+                    publish(Message::StartRecovered(node, input.clone()));
+                    let result = queue.dispatch_start(&mut self.client, &self.account, &input, true);
+                    publish(Message::Started(input.id, result));
+                }
                 let prompts = queue.pending_prompts(&self.client, &self.account);
                 let ids: Vec<_> = prompts.iter().map(|prompt| prompt.id).collect();
                 for prompt in prompts {
@@ -398,10 +421,11 @@ impl Network {
                 }
                 queue.replay(&mut self.client, &self.account, &mut |id, result| {
                     if ids.contains(&id) {
-                        if prompt_deferred(&result) {
-                            self.deferred_prompts.push(id);
-                        } else {
-                            publish(Message::RecoveredResult(id, result));
+                        match result {
+                            Err(error) if prompt_deferred(&error) => {
+                                self.deferred_prompts.push(DeferredPrompt::new(id, Instant::now(), error));
+                            }
+                            result => publish(Message::RecoveredResult(id, result)),
                         }
                     } else if let Err(error) = result {
                         publish(Message::Error(error));
@@ -527,11 +551,11 @@ impl Network {
                 publish(Message::LaunchRead(generation, request, result));
             }
             Command::StartSession(node, input, retry) => {
-                let result = if retry {
-                    self.client.retry_start_session(&node, &input)
-                } else {
-                    self.client.start_session(&node, &input)
-                };
+                let result = self.queue.as_mut().ok_or(Error::from(ErrorKind::Storage)).and_then(|queue| {
+                    queue.enqueue_start(&self.client, &self.account, &node, &input)?;
+                    publish(Message::StartRecorded(input.id.clone()));
+                    queue.dispatch_start(&mut self.client, &self.account, &input, retry)
+                });
                 publish(Message::Started(input.id, result));
             }
             Command::ChatDetails(generation, key, directory, review_history) => publish(Message::ChatDetails(
@@ -615,11 +639,11 @@ impl Network {
                 match request {
                     Ok(id) => {
                         publish(Message::IntentRecorded(tag, id));
-                        let prompt = matches!(operation, Operation::Prompt { .. });
+                        let prompt = matches!(operation, Operation::Prompt { .. } | Operation::RepeatPrompt { .. });
                         if prompt && self.refresh.sessions.as_ref().is_some_and(|rows| rows.iter().any(|row| {
                             row.node_id == key.node && row.id == key.session && !row.reachable
                         })) {
-                            self.deferred_prompts.push(id);
+                            self.deferred_prompts.push(DeferredPrompt::new(id, Instant::now(), ErrorKind::Unreachable.into()));
                         } else {
                             self.dispatch(tag, id, prompt, publish);
                         }
@@ -638,7 +662,10 @@ impl Network {
                     }
                 }
             }
-            Command::Retry { tag, id } => self.dispatch(tag, id, false, publish),
+            Command::Retry { tag, id } => {
+                let prompt = self.queue.as_ref().is_some_and(|queue| queue.is_prompt(id));
+                self.dispatch(tag, id, prompt, publish);
+            }
             Command::Checkpoint(chat) if self.client.auth() == Auth::SignedIn => {
                 self.chats
                     .retain(|prior| prior.session != chat.session || prior.node != chat.node);
@@ -671,10 +698,11 @@ impl Network {
     fn dispatch(&mut self, tag: u64, id: Id, prompt: bool, publish: &dyn Fn(Message)) {
         let result = self.queue.as_mut().ok_or(Error::from(ErrorKind::Storage))
             .and_then(|queue| queue.dispatch(&mut self.client, &self.account, id));
-        if prompt && prompt_deferred(&result) {
-            self.deferred_prompts.push(id);
-        } else {
-            publish(Message::Intent { tag, id: Some(id), result });
+        match result {
+            Err(error) if prompt && prompt_deferred(&error) => {
+                self.deferred_prompts.push(DeferredPrompt::new(id, Instant::now(), error));
+            }
+            result => publish(Message::Intent { tag, id: Some(id), result }),
         }
         if self.client.auth() == Auth::SignedOut {
             self.signed_out();
@@ -682,22 +710,35 @@ impl Network {
         }
     }
 
-    fn retry_deferred_prompts(&mut self, publish: &dyn Fn(Message)) {
-        let (Some(queue), Some(rows)) = (&mut self.queue, &self.refresh.sessions) else { return };
-        if self.deferred_prompts.is_empty() { return; }
-        for prompt in queue.pending_prompts(&self.client, &self.account) {
-            if !self.deferred_prompts.contains(&prompt.id) || !rows.iter().any(|row| {
-                row.node_id == prompt.node && row.id == prompt.session && row.reachable
-            }) {
-                continue;
+    fn prompt_due(&self) -> Option<Instant> {
+        self.deferred_prompts.iter().map(|prompt| prompt.next).min()
+    }
+
+    fn retry_deferred_prompts(&mut self, now: Instant, publish: &dyn Fn(Message)) {
+        let Some(queue) = &mut self.queue else { return };
+        self.deferred_prompts.retain_mut(|prompt| {
+            if self.client.auth() != Auth::SignedIn || now < prompt.next {
+                return true;
             }
-            let result = queue.dispatch(&mut self.client, &self.account, prompt.id);
-            if !prompt_deferred(&result) {
-                self.deferred_prompts.retain(|id| *id != prompt.id);
-                publish(Message::RecoveredResult(prompt.id, result));
+            if now >= prompt.deadline || Instant::now() >= prompt.deadline {
+                publish(Message::RecoveredResult(prompt.id, Err(prompt.error.clone())));
+                return false;
             }
-            if self.client.auth() != Auth::SignedIn { break; }
-        }
+            let result = self.client.within(prompt.deadline, |client| queue.dispatch(client, &self.account, prompt.id));
+            match result {
+                Err(error) if prompt_deferred(&error) => {
+                    if error.trace.is_some() || prompt.error.trace.is_none() {
+                        prompt.error = error;
+                    }
+                    prompt.next = prompt.backoff.retry_at(now.max(Instant::now())).min(prompt.deadline);
+                    true
+                }
+                result => {
+                    publish(Message::RecoveredResult(prompt.id, result));
+                    false
+                }
+            }
+        });
         self.check_revocation(publish);
     }
 
@@ -809,16 +850,10 @@ impl Network {
         let topics = self.dirty.take();
         if self.visible && topics != Queries::default() {
             let mut signed_out = false;
-            let mut refreshed_sessions = false;
             events::refetch(&mut self.client, topics, &mut |update| {
                 let changed = self.refresh.changed(&update);
                 match &update {
-                    Update::Sessions(Ok(_)) => {
-                        refreshed_sessions = true;
-                        if changed {
-                            self.snapshot_at.get_or_insert_with(Instant::now);
-                        }
-                    }
+                    Update::Sessions(Ok(_)) if changed => { self.snapshot_at.get_or_insert_with(Instant::now); }
                     Update::Status(Ok(status)) if status.authenticated => {
                         self.account.clone_from(&status.email)
                     }
@@ -846,9 +881,6 @@ impl Network {
                     }
                 }
             }
-            if refreshed_sessions && !signed_out {
-                self.retry_deferred_prompts(publish);
-            }
             if !signed_out && topics.contains(Queries::CHECKOUT) { publish(Message::CheckoutDirty); }
             if !signed_out {
                 if let Some(page) = &self.system_page {
@@ -860,6 +892,9 @@ impl Network {
             }
         }
         let now = Instant::now();
+        if self.prompt_due().is_some_and(|due| due <= now) {
+            self.retry_deferred_prompts(now, publish);
+        }
         self.check_move(now, publish);
         if self.snapshot_at.is_some_and(|due| due <= now) {
             self.snapshot_at = None;
@@ -889,8 +924,8 @@ impl Network {
     }
 }
 
-fn prompt_deferred(result: &Result<(), Error>) -> bool {
-    matches!(result, Err(error) if matches!(error.kind, ErrorKind::Unreachable | ErrorKind::Status(502..=504)))
+fn prompt_deferred(error: &Error) -> bool {
+    matches!(error.kind, ErrorKind::Unreachable | ErrorKind::Status(502..=504))
 }
 
 fn confirmed_rejection(kind: &ErrorKind) -> bool {
@@ -1359,7 +1394,7 @@ mod tests {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
         let id = format!("session-{TRACE}");
-        let input = Start { id: id.clone().into(), directory: "/fixture".into(), transport: "acp", ..Start::default() };
+        let input = Start { id: id.clone().into(), directory: "/fixture".into(), transport: "acp".into(), ..Start::default() };
         let worker = thread::spawn(move || {
             let session = format!("/api/sessions/{id}?node=peer");
             let row = format!(r#"{{"id":"{id}","transport":"acp","node_id":"peer"}}"#);
@@ -1731,6 +1766,54 @@ mod tests {
     }
 
     #[test]
+    fn restart_replays_the_first_prompt_and_attachment_with_the_original_start_id() {
+        use app_core::readers::launch::{FirstImage, Start};
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let client = || Client::new(gateway.clone(), TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        let data = PathBuf::from(std::env::var_os("AGENTPACK_TEST_HOME").expect("run with cargo t")).join("start-replay");
+        let account = "native-fixture@example.com";
+        let mut input = Start {
+            directory: "/fixture".into(), harness: "claude".into(), mode: "default".into(), transport: "acp".into(),
+            first_message: "Recover with attachment".into(),
+            first_images: vec![FirstImage { name: "note.txt".into(), data: Arc::new(b"abc".to_vec()) }],
+            ..Start::default()
+        };
+        input.assign_id().unwrap();
+        // Simulate exit after recording the start and before sending the request.
+        Queue::open(&data).unwrap().enqueue_start(&client(), account, "desk", &input).unwrap();
+        let id = input.id.clone();
+        let worker = thread::spawn(move || {
+            let detail = format!("/api/sessions/{id}?node=desk");
+            answer(incoming_method(&server, &detail, Some("GET")).0, "404 Not Found", "");
+            let (wire, key, body) = incoming(&server, "/api/sessions?node=desk");
+            assert_eq!(key.as_deref(), id.strip_prefix("session-"));
+            assert!(body.contains(&*id) && body.contains("Recover with attachment"));
+            assert!(body.contains("note.txt") && body.contains("YWJj"));
+            answer(wire, "503 Service Unavailable", "");
+            // The first POST was recorded even though the app only saw a gateway error.
+            let receipt = format!(r#"{{"id":"{id}","node_id":"desk","transport":"acp"}}"#);
+            answer(incoming_method(&server, &detail, Some("GET")).0, "200 OK", &receipt);
+        });
+        let messages = std::cell::RefCell::new(Vec::new());
+        let publish = |message| messages.borrow_mut().push(message);
+        let mut net = Network::new(client(), &data);
+        net.bootstrap(Some(account.into()), &publish);
+        assert!(matches!(messages.take().as_slice(), [Message::StartRecovered(_, restored), Message::Started(id, Err(_))]
+            if restored == &input && id == &input.id));
+        assert_eq!(net.queue.as_ref().unwrap().pending().len(), 1);
+        drop(net);
+        let mut net = Network::new(client(), &data);
+        net.bootstrap(Some(account.into()), &publish);
+        assert!(matches!(messages.take().as_slice(), [Message::StartRecovered(..), Message::Started(id, Ok(row))]
+            if id == &input.id && row.id == input.id));
+        assert!(net.queue.as_ref().unwrap().pending().is_empty());
+        worker.join().unwrap();
+    }
+
+    #[test]
     fn offline_prompt_survives_restart_and_sends_once_when_the_peer_returns() {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
@@ -1777,11 +1860,58 @@ mod tests {
         net.bootstrap(Some(account.into()), &publish);
         assert!(matches!(messages.take().as_slice(), [Message::RecoveredPrompt(prompt)]
             if prompt.id == id && prompt.files == [Box::<str>::from("note.txt")]));
-        net.refresh.sessions = Some(vec![SessionRow { reachable: true, ..row }]);
-        net.retry_deferred_prompts(&publish);
-        net.retry_deferred_prompts(&publish);
+        net.retry_deferred_prompts(net.prompt_due().unwrap(), &publish);
+        assert!(net.prompt_due().is_none());
         assert!(matches!(messages.take().as_slice(), [Message::RecoveredResult(result, Ok(()))] if *result == id));
         assert!(net.queue.as_ref().unwrap().pending().is_empty());
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn quiet_gateway_prompt_expires_with_retry_and_leaves_no_timer() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let client = Client::new(gateway, TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        let data = PathBuf::from(std::env::var_os("AGENTPACK_TEST_HOME").expect("run with cargo t")).join("prompt-deadline");
+        let mut net = Network::new(client, &data);
+        net.account = "native-fixture@example.com".into();
+        let worker = thread::spawn(move || {
+            let path = "/api/sessions/chat/conversation/prompt?node=desk";
+            let mut original = None;
+            for status in ["503 Service Unavailable", "503 Service Unavailable", "200 OK"] {
+                let (wire, key, body) = incoming(&server, path);
+                assert!(key.is_some() && body.contains("Send this"));
+                assert_eq!(original.get_or_insert(key.clone()), &key);
+                answer(wire, status, "{}");
+            }
+        });
+        let messages = std::cell::RefCell::new(Vec::new());
+        let publish = |message| messages.borrow_mut().push(message);
+        net.command(Command::Send {
+            tag: 1,
+            key: ChatKey { node: "desk".into(), session: "chat".into() },
+            operation: Operation::Prompt {
+                text: "Send this".into(), files: Vec::new(), steer: false, image_supported: None,
+            },
+        }, &publish);
+        let recorded = messages.take();
+        let [Message::IntentRecorded(1, id)] = recorded.as_slice() else { panic!("expected a durable receipt") };
+        let next = net.prompt_due().unwrap();
+        net.retry_deferred_prompts(next, &publish);
+        assert!(net.prompt_due().unwrap() >= next + Duration::from_secs(1));
+        assert!(messages.take().is_empty());
+
+        let deadline = net.deferred_prompts[0].deadline;
+        net.retry_deferred_prompts(deadline, &publish);
+        assert!(matches!(messages.take().as_slice(), [Message::RecoveredResult(failed, Err(error))]
+            if failed == id && error.kind == ErrorKind::Status(503)));
+        assert!(net.prompt_due().is_none());
+        assert_eq!(net.queue.as_ref().unwrap().pending()[0].id, *id);
+        net.command(Command::Retry { tag: 1, id: *id }, &publish);
+        assert!(matches!(messages.take().as_slice(), [Message::Intent { tag: 1, result: Ok(()), .. }]));
+        assert!(net.prompt_due().is_none());
         worker.join().unwrap();
     }
 

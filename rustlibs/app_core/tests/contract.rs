@@ -642,7 +642,7 @@ fn native_terminal_promotes_the_existing_child_shell() {
         directory: std::env::var("HOME").unwrap().into(),
         harness: "codex".into(),
         mode: "default".into(),
-        transport: "acp",
+        transport: "acp".into(),
         ..Start::default()
     };
     request.assign_id().unwrap();
@@ -789,7 +789,7 @@ fn native_launch_contract_browses_and_replays_the_same_chat_claim() {
         directory: folder.path,
         harness: "codex".into(),
         mode: "default".into(),
-        transport: "acp",
+        transport: "acp".into(),
         first_message: "Review the attachment".into(),
         first_images: vec![FirstImage { name: "example.txt".into(), data: std::sync::Arc::new(b"abc".to_vec()) }],
         ..Start::default()
@@ -829,7 +829,7 @@ fn native_launch_contract_connects_a_full_terminal() {
         directory: std::env::var("HOME").unwrap().into(),
         harness: "claude".into(),
         mode: "default".into(),
-        transport: "terminal",
+        transport: "terminal".into(),
         ..Start::default()
     };
     request.assign_id().unwrap();
@@ -897,7 +897,7 @@ fn native_local_items_move_out_and_put_back_in_the_selected_checkout() {
         directory: checkout.to_str().unwrap().into(),
         harness: "codex".into(),
         mode: "default".into(),
-        transport: "acp",
+        transport: "acp".into(),
         ..Start::default()
     };
     chat.assign_id().unwrap();
@@ -952,7 +952,7 @@ fn start_project(
         directory: directory.to_str().unwrap().into(),
         harness: "codex".into(),
         mode: "default".into(),
-        transport: "acp",
+        transport: "acp".into(),
         ..Start::default()
     };
     chat.assign_id().unwrap();
@@ -1218,7 +1218,7 @@ fn native_pending_package_reconnects_to_review_the_exact_pin_and_checkout() {
     std::fs::write(directory.join("pack.lock"), lock).unwrap();
     let mut chat = Start {
         directory: directory.to_str().unwrap().into(), harness: "codex".into(),
-        mode: "default".into(), transport: "acp", ..Start::default()
+        mode: "default".into(), transport: "acp".into(), ..Start::default()
     };
     chat.assign_id().unwrap();
     let row = client.start_session("local", &chat).unwrap();
@@ -1267,7 +1267,7 @@ fn native_pending_restore_recovers_and_reconfirms_after_checkout_changes() {
     std::fs::write(&manifest, saved).unwrap();
     std::fs::write(checkout.join("pack.lock"), "lockfile_version = 3\n").unwrap();
     let mut chat = Start { directory: checkout.to_str().unwrap().into(), harness: "codex".into(),
-        mode: "default".into(), transport: "acp", ..Start::default() };
+        mode: "default".into(), transport: "acp".into(), ..Start::default() };
     chat.assign_id().unwrap();
     let row = client.start_session("local", &chat).unwrap();
     let place = Target { machine: "local".into(), directory: row.directory };
@@ -1339,7 +1339,7 @@ fn native_checkout_git_contract_reads_the_branch_of_the_selected_chat() {
         directory: dir.to_str().unwrap().into(),
         harness: "codex".into(),
         mode: "default".into(),
-        transport: "acp",
+        transport: "acp".into(),
         ..Start::default()
     };
     start.assign_id().unwrap();
@@ -1368,7 +1368,7 @@ fn native_session_close_and_reopen_round_trips_the_gateway_flag() {
         directory: std::env::var("HOME").unwrap().into(),
         harness: "codex".into(),
         mode: "default".into(),
-        transport: "acp",
+        transport: "acp".into(),
         first_message: "Keep this fixture chat in history.".into(),
         ..Start::default()
     };

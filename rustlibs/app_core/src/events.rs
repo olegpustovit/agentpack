@@ -199,10 +199,10 @@ impl EventStream {
 }
 
 #[derive(Default)]
-pub(crate) struct Backoff(usize);
+pub struct Backoff(usize);
 
 impl Backoff {
-    pub(crate) fn retry_at(&mut self, now: Instant) -> Instant {
+    pub fn retry_at(&mut self, now: Instant) -> Instant {
         const STEPS: [u64; 7] = [500, 1000, 2000, 4000, 8000, 16000, 30000];
         let delay = STEPS[self.0];
         self.0 = (self.0 + 1).min(STEPS.len() - 1);
