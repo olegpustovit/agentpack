@@ -156,7 +156,7 @@ impl Review {
                                             }
                                         },
                                     );
-                                    super::markdown::copy_selected_rows(ui, &list.handle, file.lines.len(), 0, &mut self.selection, &mut |i, write| write(&file.lines[i].text));
+                                    super::markdown::copy_selected_rows(ui, &list.handle, file.lines.len(), selected as u64, &mut self.selection, &mut |i, write| write(&file.lines[i].text));
                                     self.list = Some(list.handle);
                                 });
                                 if let Some(editor) = self.editing.as_mut().filter(|_| writable) {
