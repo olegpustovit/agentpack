@@ -581,6 +581,7 @@ fn recorded_gateway_mcp_peer_exec() {
     mesh.configure(&mut command);
     command.args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
     let (server, browser) = serve(command);
+    mesh.ready();
     let outgoing = peer_http(&exchange.method, "/api/exec?node=go-node", json!({
         "Origin":"$ORIGIN", "Cookie":"agentpack_session=viewer", "Content-Type":"application/json"
     }), &exchange.input).request(browser);
@@ -589,7 +590,6 @@ fn recorded_gateway_mcp_peer_exec() {
     assert!(pending.lock().unwrap().is_none());
     let proof = checkout.join("proof");
     assert!(!proof.exists());
-    mesh.ready();
     let incoming = peer_http(
         &exchange.method,
         &exchange.path,

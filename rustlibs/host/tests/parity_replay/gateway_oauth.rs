@@ -162,6 +162,7 @@ fn recorded_gateway_mcp_peer_oauth() {
     mesh.configure(&mut command);
     command.args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
     let (server, address) = serve(command);
+    mesh.ready();
     for list in recording::<Value>(name, "lists.json") {
         let reply = peer_http("POST","/mcp",json!({"Content-Type":"application/json","Accept":"application/json, text/event-stream",
             "Authorization":format!("Bearer session-oauth-{}.fixture",list["credential"].as_str().unwrap())}),r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#).request(address);
@@ -189,7 +190,6 @@ fn recorded_gateway_mcp_peer_oauth() {
     );
     // The Rust receiver also accepts the observed Go request shape and returns the fresh grant
     // without rotating the token again after the local takeover.
-    mesh.ready();
     let reply = peer_http(
         &request_template.method,
         "/api/mcp/credentials/takeover/refresh",
