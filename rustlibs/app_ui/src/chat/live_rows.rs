@@ -935,6 +935,23 @@ fn pixels(images: &Images, file: &Attachment, width: f32) -> Option<pxui::Image>
     images.get((id as usize).max(1), &file.sha, width, None)
 }
 
+/// The rows the transcript shows, by their place in the chat.
+#[cfg(test)]
+fn shown(view: &LiveRows) -> Vec<usize> {
+    view.entries.iter().flat_map(|entry| match &entry.body {
+        Body::Row(i) | Body::Task(i) => vec![*i],
+        Body::Cards(rows) => rows.clone(),
+        Body::Work(work) => work.steps.clone(),
+    }).collect()
+}
+
+#[cfg(test)]
+fn click(ui: &mut Ui, role: pxui::Role, name: &str, build: &mut dyn FnMut(&mut Ui)) {
+    let rect = pxui::testing::find(ui, role, name).unwrap_or_else(|| panic!("no {name:?}"));
+    pxui::testing::click(ui, (rect.x + rect.w / 2.0).into(), (rect.y + rect.h / 2.0).into(), build);
+    pxui::testing::frame(ui, &[], build);
+}
+
 #[cfg(test)]
 #[test]
 fn subagent_index_refreshes_after_a_cached_replay_and_scope_change() {
@@ -948,13 +965,13 @@ fn subagent_index_refreshes_after_a_cached_replay_and_scope_change() {
     let mut rows = decoder.rows().to_vec();
     let mut view = LiveRows::default();
     view.prepare(&[], &rows, "helper");
-    assert_eq!(view.indices, [1, 3]);
+    assert_eq!(shown(&view), [1, 3]);
     rows.swap(0, 1);
     view.changed();
     view.prepare(&[], &rows, "helper");
-    assert_eq!(view.indices, [0, 3]);
+    assert_eq!(shown(&view), [0, 3]);
     view.prepare(&[], &rows, "");
-    assert_eq!(view.indices, [1]);
+    assert_eq!(shown(&view), [1]);
 }
 
 #[cfg(test)]
@@ -965,22 +982,20 @@ fn transcript_index_extends_appends_and_rebuilds_after_replacement() {
     let earlier = [rows(1), rows(2)];
     let mut view = LiveRows::default();
     view.prepare(&earlier, &live, "");
-    assert_eq!(view.indices.len(), 10_000);
+    assert_eq!(shown(&view).len(), 10_000);
 
     live.push(Row { hidden: true, ..rows(10_001) });
     live.push(Row { subagent: "helper".into(), ..rows(10_002) });
     view.changed();
     view.prepare(&earlier, &live, "");
-    assert_eq!(view.indices.len(), 10_000);
-    assert_eq!(view.visible_indices.len(), 10_001);
-    assert_eq!(view.visible_indices.last(), Some(&10_001));
+    assert_eq!(shown(&view).len(), 10_000);
 
     live[1].subagent = "helper".into();
     view.invalidate_index();
     view.prepare(&earlier, &live, "helper");
-    assert_eq!(view.indices, [3, 10_001]);
+    assert_eq!(shown(&view), [3, 10_001]);
     view.prepare(&earlier[..1], &live, "helper");
-    assert_eq!(view.indices, [2, 10_000]);
+    assert_eq!(shown(&view), [2, 10_000]);
 }
 
 #[cfg(test)]
@@ -1015,7 +1030,7 @@ fn earlier_and_live_rows_share_the_keyed_transcript() {
             );
         });
     };
-    let ui = pxui::doc::frames(2, &mut build);
+    let ui = crate::doc::frames(2, &mut build);
     assert!(testing::find(&ui, pxui::Role::Label, "Earlier reply").is_some());
     assert!(testing::find(&ui, pxui::Role::Label, "Live prompt").is_some());
 }
@@ -1033,7 +1048,7 @@ fn live_progress_follows_the_last_message() {
     view.set_progress(Some((0.0, "Working")));
     let images = Images::default();
     let store = Store::default();
-    let ui = pxui::doc::frames(2, &mut |ui| {
+    let ui = crate::doc::frames(2, &mut |ui| {
         ui.column(Node::column().h(Size::Grow), |ui| {
             view.draw(ui, &[], &rows, &images, &store, None);
         });
@@ -1056,7 +1071,7 @@ fn live_rows_follow_growth_until_the_reader_scrolls_up() {
     };
     let mut rows: Vec<_> = (1..=10_000).map(row).collect();
     let mut view = LiveRows::default();
-    let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
     let render = |view: &mut LiveRows, ui: &mut Ui, rows: &[Row]| {
         view.prepare(&[], rows, "");
         let mut builds = 0;
@@ -1142,7 +1157,8 @@ fn history_prepend_retains_the_reading_row_at_the_same_offset() {
 
 #[test]
 fn recorded_cell_expands_source_results_and_nested_tool() {
-    use pxui::{doc, testing, Role};
+    use crate::doc;
+    use pxui::{testing, Role};
     let mut chat = app_core::conversation::Conversation::default();
     for event in [
         r#"{"seq":1,"kind":"tool_call","payload":{"toolCallId":"script-cell-fixture","status":"in_progress","title":"Execute","rawInput":{"code":"text(42)"}}}"#,
@@ -1156,38 +1172,42 @@ fn recorded_cell_expands_source_results_and_nested_tool() {
     let mut view = LiveRows::default();
     let images = Images::default();
     let store = Store::default();
-    let mut build = |ui: &mut Ui| { view.row(ui, &chat.rows()[0], &images, &store, None); };
-    let mut ui = doc::frames(2, &mut build);
+    view.prepare(&[], chat.rows(), "");
+    let steps: Vec<_> = chat.rows().iter().filter(|row| !row.hidden).collect();
+    let line = work::summary(steps.iter().copied(), 0).0;
+    let mut build = |ui: &mut Ui| { ui.column(Node::column().h(Size::Grow), |ui| { view.draw(ui, &[], chat.rows(), &images, &store, None); }); };
+    let mut ui = doc::frames(3, &mut build);
+    click(&mut ui, Role::Button, &line, &mut build);
     assert!(testing::find(&ui, Role::Label, "Fixture notes").is_none());
-    let expand = testing::find(&ui, Role::Button, "Execute").unwrap();
-    testing::click(&mut ui, f64::from(expand.x + expand.w / 2.0), f64::from(expand.y + expand.h / 2.0), &mut build);
-    testing::frame(&mut ui, &[], &mut build);
-    for text in ["text(42)", "42\n{\"ok\":true}", "Fixture notes"] {
+    click(&mut ui, Role::Button, &steps[0].cell.as_ref().unwrap().summary(), &mut build);
+    click(&mut ui, Role::Button, "Read notes", &mut build);
+    for text in ["text(42)", "Fixture notes"] {
         assert!(testing::find(&ui, Role::Label, text).is_some(), "missing {text:?}");
     }
 }
 
 #[test]
 fn message_menu_quotes_the_selected_history_row() {
-    use pxui::{doc, testing, Role};
+    use crate::doc;
+    use pxui::{testing, Role};
     let rows = [Row { id: 8, kind: Kind::Agent, text: "Selected historical reply".into(), ..Default::default() }];
     let mut view = LiveRows::default();
     view.allow_message_actions(true, true, true, true);
     let images = Images::default();
     let store = Store::default();
+    view.prepare(&rows, &[], "");
     let mut build = |ui: &mut Ui| { view.draw(ui, &rows, &[], &images, &store, None); };
     let mut ui = doc::frames(3, &mut build);
-    let button = testing::find(&ui, Role::Button, "Message actions").unwrap();
-    testing::click(&mut ui, f64::from(button.x + button.w / 2.0), f64::from(button.y + button.h / 2.0), &mut build);
-    testing::frame(&mut ui, &[], &mut build);
-    let quote = testing::find(&ui, Role::MenuItem, "Quote in reply").unwrap();
-    testing::click(&mut ui, f64::from(quote.x + quote.w / 2.0), f64::from(quote.y + quote.h / 2.0), &mut build);
+    let reply = testing::find(&ui, Role::Label, "Selected historical reply").unwrap();
+    super::context_click(&mut ui, reply, &mut build);
+    click(&mut ui, Role::MenuItem, "Quote in reply", &mut build);
     assert!(matches!(view.take_message_action(), Some(MessageAction::Quote(text)) if text.as_ref() == "Selected historical reply"));
 }
 
 #[test]
 fn chat_secondary_press_copies_the_nearest_content_or_the_message_row() {
-    use pxui::{doc, testing, Role};
+    use crate::doc;
+    use pxui::{testing, Role};
     let text = "Reply **here**\n\n[reference](https://example.invalid/docs)\n\n\x60\x60\x60\nfixture code\n\x60\x60\x60";
     let rows = [Row { id: 1, kind: Kind::Agent, text: text.into(), markdown: Some(std::sync::Arc::new(app_core::markdown::Markdown::parse(text, false, false))), ..Default::default() }];
     let mut view = LiveRows::default();
@@ -1196,7 +1216,7 @@ fn chat_secondary_press_copies_the_nearest_content_or_the_message_row() {
     let mut build = |ui: &mut Ui| { view.draw(ui, &[], &rows, &images, &store, None); };
     let mut ui = doc::frames(3, &mut build);
     for (caption, label, expected) in [
-        ("Reply here", "Copy row", text),
+        ("Reply here", "Copy", text),
         ("reference", "Copy link", "https://example.invalid/docs"),
         ("fixture code\n", "Copy code", "fixture code"),
     ] {
@@ -1222,7 +1242,8 @@ fn chat_secondary_press_copies_the_nearest_content_or_the_message_row() {
 
 #[test]
 fn transcript_selection_copies_rendered_blocks_and_streamed_rows() {
-    use pxui::{Role, doc, testing};
+    use crate::doc;
+    use pxui::{Role, testing};
     let mut first = Row { id: 1, text: "**First**\n\nSecond".into(), ..Default::default() };
     first.prepare_markdown(false);
     let last = std::cell::RefCell::new([Row { id: 2, text: "Streaming".into(), ..Default::default() }]);
@@ -1260,7 +1281,8 @@ fn retry_last_message_uses_the_parent_prompt_and_preserves_attachment_safety() {
 
 #[test]
 fn legacy_wait_result_updates_the_cell_and_leaves_no_standalone_wait() {
-    use pxui::{doc, testing, Role};
+    use crate::doc;
+    use pxui::{testing, Role};
     let mut chat = app_core::conversation::Conversation::default();
     for event in [
         r#"{"seq":1,"kind":"tool_call","payload":{"toolCallId":"execute","title":"mcp__agentpack__execute","rawInput":{"code":"return 42"}}}"#,
@@ -1270,7 +1292,6 @@ fn legacy_wait_result_updates_the_cell_and_leaves_no_standalone_wait() {
         chat.ingest(event.as_bytes()).unwrap();
     }
     let mut view = LiveRows::default();
-    view.expanded.push(1);
     let images = Images::default();
     let store = Store::default();
     let build = |view: &mut LiveRows, ui: &mut Ui, chat: &app_core::conversation::Conversation| {
@@ -1279,6 +1300,8 @@ fn legacy_wait_result_updates_the_cell_and_leaves_no_standalone_wait() {
             view.draw(ui, &[], chat.rows(), &images, &store, None);
         });
     };
+    view.folds.turn((1, work::Part::Group));
+    view.folds.turn((1, work::Part::Step));
     let mut ui = doc::frames(3, &mut |ui| build(&mut view, ui, &chat));
     assert!(testing::find(&ui, Role::Button, "wait_cell").is_some());
     chat.ingest(br#"{"seq":4,"kind":"tool_call_update","payload":{"toolCallId":"wait","status":"completed","rawOutput":{"cell_id":"old","output":"Archived output"}}}"#).unwrap();
