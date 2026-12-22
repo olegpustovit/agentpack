@@ -497,8 +497,7 @@ impl BuildList {
                 }
                 Listed::More { root, hidden } => {
                     let text = hidden.map_or_else(|| "Show less".into(), |hidden| format!("Show {hidden} more"));
-                    let more = ui.pressable("family-more", Node::row().w(Size::Grow).h_px(*ROW).padding(Edges::ZERO.l(child_inset())).align(Align::Center), &Pressable::DEFAULT.look(&WASH), |ui, _| { ui.label(&text, SMALL.weight(700)); });
-                    ui.a11y_name(&more.handle, &text);
+                    let more = kit::press(ui, "family-more", &text, Node::row().w(Size::Grow).h_px(*ROW).padding(Edges::ZERO.l(child_inset())).align(Align::Center), &Pressable::DEFAULT.look(&WASH), |ui, _| { ui.label(&text, SMALL.weight(700)); });
                     if more.clicked { act(RowAction::FamilyMore(*root)); }
                 }
                 Listed::Older(index) => if let Some(row) = store.session_at(*index) { draw_older(ui, store, row, *index, now, act); },
@@ -610,14 +609,13 @@ fn draw_heading(ui: &mut Ui, text: &str, fold: Option<&Fold>, act: &mut dyn FnMu
             ui.label(text, GROUP.role(Role::Heading));
             return;
         };
-        let press = ui.pressable("fold", Node::row().w(Size::Grow).h_px(*ROW).align(Align::Center), &Pressable::DEFAULT, |ui, state| {
+        let press = kit::press(ui, "fold", text, Node::row().w(Size::Grow).h_px(*ROW).align(Align::Center), &Pressable::DEFAULT, |ui, state| {
             let label = if state.hovered { GROUP.color(TEXT) } else { *GROUP };
             ui.label(text, label.grow().ellipsis());
             if let Some(count) = fold.count {
                 ui.row(Node::row().w_px(44.0).justify(Justify::Center), |ui| { ui.label(&count.to_string(), label); });
             }
         });
-        ui.a11y_name(&press.handle, text);
         kit::expandable(ui, &press.handle, fold.open);
         if press.clicked { act(RowAction::Fold(fold.key.clone())); }
     });
@@ -658,7 +656,7 @@ fn draw_chat(ui: &mut Ui, store: &Store, crew: &Crew, row: &Row, selected: bool,
     let outer = ui.row(sized(Node::row().w(Size::Grow)), |ui| {
         ui.stack(sized(Node::stack().w(Size::Grow)), |ui| {
             let node = sized(Node::row().w(Size::Grow)).padding(Edges::new(inset, if phone { S[3] } else { 0.0 }, *LIST_PAD, if phone { S[3] } else { 0.0 })).gap(S[3]).align(Align::Center);
-            let link = ui.pressable("open", node, &Pressable::DEFAULT.look(&WASH).selected(selected), |ui, _| {
+            let link = kit::press(ui, "open", &session_label(session), node, &Pressable::DEFAULT.look(&WASH).selected(selected), |ui, _| {
                 if row.child.is_some() {
                     ui.label(&row.title, BODY.weight(weight).grow().ellipsis());
                     if working { progress(ui); }
@@ -681,7 +679,6 @@ fn draw_chat(ui: &mut Ui, store: &Store, crew: &Crew, row: &Row, selected: bool,
                     });
                 });
             });
-            ui.a11y_name(&link.handle, &session_label(session));
             if link.secondary || ui.gesture(&link.handle, &pxui::GestureOpts::DEFAULT.long_press()).long_pressed {
                 let (x, y) = ui.signal(&link.handle).press_point;
                 act(RowAction::Menu(row.index, MenuAt::Point(Point::new(x as f32, y as f32))));
@@ -692,20 +689,18 @@ fn draw_chat(ui: &mut Ui, store: &Store, crew: &Crew, row: &Row, selected: bool,
             ui.row(Node::row().w(Size::Grow).h_px(h).justify(Justify::End).align(Align::Center).padding(Edges::ZERO.r(S[3])), |ui| {
                 const SHOWN: States = States::of(Look::NONE.fill(ink(PRESS)));
                 const HIDDEN: States = States::of(Look::NONE).hover(Look::NONE.fill(ink(PRESS))).focus(Look::NONE.fill(ink(PRESS)));
-                let more = ui.pressable("more", Node::row().w_px(*CTL).h_px(*CTL).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(if link.hovered { &SHOWN } else { &HIDDEN }), |ui, state| {
+                let more = kit::press(ui, "more", &format!("More actions for {}", row.title), Node::row().w_px(*CTL).h_px(*CTL).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(if link.hovered { &SHOWN } else { &HIDDEN }), |ui, state| {
                     if link.hovered || state.hovered || state.focused { ui.label("⋯", *BODY); }
                 });
-                ui.a11y_name(&more.handle, &format!("More actions for {}", row.title));
                 if more.clicked { act(RowAction::Menu(row.index, MenuAt::Under(ui.rect(&more.handle)))); }
             });
         });
         if let Some((text, open)) = &count {
             let open = *open;
             // Its own full-height target: the title opens the chat, the count opens its family.
-            let press = ui.pressable("family", sized(kit::FIT.min_w(44.0).pad_x(S[3])).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(&WASH), |ui, state| {
+            let press = kit::press(ui, "family", text, sized(kit::FIT.min_w(44.0).pad_x(S[3])).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(&WASH), |ui, state| {
                 ui.label(text, META.weight(if open { 700 } else { 500 }).color(if open || state.hovered { TEXT } else { TEXT2 }));
             });
-            ui.a11y_name(&press.handle, text);
             kit::expandable(ui, &press.handle, open);
             if press.clicked { act(RowAction::Family(row.index)); }
         }
@@ -743,11 +738,10 @@ fn draw_older(ui: &mut Ui, store: &Store, row: &SessionRow, index: usize, now: u
         peer_name(store, row).map(Into::into),
         Some(harness_name(&row.harness).to_owned()),
     ].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-    let press = ui.pressable("older", Node::column().w(Size::Grow).min_h(*ROW_LIST).pad_x(*MARGIN).pad_y(S[0]).justify(Justify::Center), &Pressable::DEFAULT.look(&WASH), |ui, _| {
+    let press = kit::press(ui, "older", &label, Node::column().w(Size::Grow).min_h(*ROW_LIST).pad_x(*MARGIN).pad_y(S[0]).justify(Justify::Center), &Pressable::DEFAULT.look(&WASH), |ui, _| {
         ui.label(&label, BODY.grow().ellipsis());
         ui.label(&meta, META.grow().ellipsis());
     });
-    ui.a11y_name(&press.handle, &label);
     if press.secondary {
         let (x, y) = ui.signal(&press.handle).press_point;
         act(RowAction::Menu(index, MenuAt::Point(Point::new(x as f32, y as f32))));
@@ -781,3 +775,189 @@ fn matches_find(store: &Store, row: &SessionRow, root: Option<&SessionRow>, find
     })
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_search_reuses_unchanged_rows_and_matches_ascii_and_unicode() {
+        let mut store = Store::default();
+        store.sessions.push(SessionRow {
+            id: "chat".into(), name: "Conversation notes".into(), title: "ÉTUDE".into(),
+            directory: "/work/Kit".into(), ..SessionRow::default()
+        });
+        let mut list = BuildList::new(SessionQuery::default());
+        list.set_search_bytes("NOTES étude kit".as_bytes());
+        list.rebuild(&store, 0);
+        assert!(list.rows.iter().any(|row| matches!(row, Listed::Chat(_))));
+        let revision = list.rows_revision;
+        list.set_search_bytes("NOTES étude kit".as_bytes());
+        list.rebuild(&store, 0);
+        assert_eq!(list.rows_revision, revision);
+        list.set_search_bytes(b"does not match");
+        list.rebuild(&store, 0);
+        assert!(list.rows.iter().any(|row| matches!(row, Listed::Empty)));
+        assert_ne!(list.rows_revision, revision);
+    }
+
+    #[test]
+    fn build_search_reindexes_reordered_sessions_after_refresh() {
+        let mut store = Store::default();
+        for (id, parent) in [("chat-b", ""), ("chat-a", "chat-b")] {
+            store.sessions.push(SessionRow {
+                id: id.into(), name: id.into(), parent_id: parent.into(), ..Default::default()
+            });
+        }
+        let mut list = BuildList::new(SessionQuery::default());
+        list.set_search_bytes(b"chat");
+        list.rebuild(&store, 0);
+        list.set_search_bytes(b"chat-a");
+        list.rebuild(&store, 0);
+        assert!(list.rows.iter().any(|row| matches!(row, Listed::Chat(Row { index: 1, child: Some(_), .. }))));
+        store.sessions.swap(0, 1);
+        list.invalidate();
+        list.rebuild(&store, 0);
+        assert!(list.rows.iter().any(|row| matches!(row, Listed::Chat(Row { index: 0, child: Some(_), .. }))));
+    }
+
+    #[test]
+    fn build_history_renders_archived_matches_and_find_older() {
+        use pxui::{doc, testing, ui::Role};
+
+        let mut store = Store::default();
+        let archived = SessionRow {
+            id: "old".into(),
+            name: "Planning".into(),
+            title: "Étude release".into(),
+            directory: "/work/app".into(),
+            archived_at: Some("fixture".into()),
+            ..SessionRow::default()
+        };
+        store.append_history(vec![archived.clone(), archived]);
+        assert_eq!(store.history.len(), 1);
+        let mut list = BuildList::new(SessionQuery {
+            view_history: true,
+            find: Some("étude APP".into()),
+            ..SessionQuery::default()
+        });
+        list.finish_history(Ok("next-page".into()));
+        let ui = doc::frames(3, &mut |ui| {
+            list.draw(ui, &store, &Crew::default());
+        });
+        assert!(testing::find(&ui, Role::Button, "Planning").is_some());
+        assert!(testing::find(&ui, Role::Button, "Find older").is_some());
+        assert!(testing::find(&ui, Role::Button, "Close").is_none());
+        assert_eq!(list.rows.iter().filter(|row| matches!(row, Listed::Chat(_))).count(), 0);
+        assert_eq!(list.rows.iter().filter(|row| matches!(row, Listed::Older(_))).count(), 1);
+    }
+
+    #[test]
+    fn build_family_discloses_active_helpers_before_finished_nested_chats() {
+        use pxui::{FrameIn, testing};
+        let mut store = Store::default();
+        for (id, name, parent, origin, state) in [
+            ("root", "Root chat", "", "", "idle"),
+            ("active", "Active helper", "root", "", "working"),
+            ("nested", "Finished nested helper", "active", "", "idle"),
+            ("origin", "Finished independent launch", "", "root", "idle"),
+        ] {
+            store.sessions.push(SessionRow {
+                id: id.into(),
+                name: name.into(),
+                parent_id: parent.into(),
+                origin_id: origin.into(),
+                node_id: "fixture-peer".into(),
+                project_key: "fixture-project".into(),
+                conversation_state: state.into(),
+                running: state == "working",
+                reachable: true,
+                transport: "acp".into(),
+                ..SessionRow::default()
+            });
+        }
+        let mut list = BuildList::new(SessionQuery::default());
+        let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
+        ui.set_a11y(true);
+        let mut draw = |ui: &mut Ui| {
+            list.draw(ui, &store, &Crew::default());
+        };
+        let frame = FrameIn::new(700.0, 620.0);
+        ui.frame(&frame, &mut draw).unwrap();
+        assert!(testing::find(&ui, Role::Button, "Active helper").is_none());
+        for (button, visible) in [
+            ("3 chats", true),
+            ("Show 2 more", true),
+            ("Show less", false),
+            ("3 chats", false),
+        ] {
+            let at = testing::find(&ui, Role::Button, button).unwrap();
+            for kind in [pxui::Event::POINTER_PRESSED, pxui::Event::POINTER_RELEASED] {
+                let event = pxui::Event::pointer(
+                    kind,
+                    0,
+                    f64::from(at.x + at.w / 2.0),
+                    f64::from(at.y + at.h / 2.0),
+                );
+                ui.frame(&FrameIn::new(700.0, 620.0).events(&[event]), &mut draw)
+                    .unwrap();
+            }
+            ui.frame(&frame, &mut draw).unwrap();
+            if button == "3 chats" {
+                assert_eq!(
+                    testing::find(&ui, Role::Button, "Active helper").is_some(),
+                    visible
+                );
+            } else {
+                assert_eq!(
+                    testing::find(&ui, Role::Button, "Finished nested helper").is_some(),
+                    visible
+                );
+                assert_eq!(
+                    testing::find(&ui, Role::Button, "Finished independent launch").is_some(),
+                    visible
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn session_group_and_project_links_group_and_filter_the_build_list() {
+        use pxui::{FrameIn, Role, testing};
+        let mut store = Store::default();
+        for (id, name, machine, directory) in [("a", "First session", "fixture-a", "/work/One"), ("b", "Second session", "fixture-b", "/work/Two")] {
+            store.sessions.push(SessionRow {
+                id: id.into(), name: name.into(), node_id: machine.into(), directory: directory.into(),
+                transport: "acp".into(), harness: if id == "a" { "claude" } else { "codex" }.into(), ..Default::default()
+            });
+        }
+        let mut list = BuildList::new(SessionQuery::default());
+        let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
+        ui.set_a11y(true);
+        let frame = FrameIn::new(900.0, 620.0);
+        ui.frame(&frame, &mut |ui| { list.draw(ui, &store, &Crew::default()); }).unwrap();
+        assert!(testing::find(&ui, Role::Button, "One").is_some());
+        assert!(testing::find(&ui, Role::Button, "Two").is_some());
+        list.sync_route(&crate::parse("/sessions?group=machine&project=Two").unwrap());
+        ui.frame(&frame, &mut |ui| { list.draw(ui, &store, &Crew::default()); }).unwrap();
+        assert!(testing::find(&ui, Role::Button, "fixture-b").is_some());
+        assert!(testing::find(&ui, Role::Button, "fixture-a").is_none());
+        assert!(testing::find(&ui, Role::Label, "Second session").is_some());
+        assert!(testing::find(&ui, Role::Label, "First session").is_none());
+        let press = |ui: &mut Ui, list: &mut BuildList, name| {
+            let button = testing::find(ui, Role::Button, name).unwrap();
+            let mut build = |ui: &mut Ui| { list.draw(ui, &store, &Crew::default()); };
+            testing::click(ui, f64::from(button.x + 4.0), f64::from(button.y + button.h / 2.0), &mut build);
+            testing::frame(ui, &[], &mut build);
+        };
+        press(&mut ui, &mut list, "fixture-b");
+        assert!(testing::find(&ui, Role::Label, "Second session").is_none());
+        list.sync_route(&crate::parse("/sessions?group=machine&on=fixture-b&by=codex&find=SECOND").unwrap());
+        ui.frame(&frame, &mut |ui| { list.draw(ui, &store, &Crew::default()); }).unwrap();
+        assert!(testing::find(&ui, Role::Label, "Second session").is_some());
+        press(&mut ui, &mut list, "Show all");
+        assert!(list.query.on.is_none());
+        assert!(list.query.by.is_none());
+        assert!(list.query_changed());
+        assert_eq!(list.query.find.as_deref(), Some("SECOND"));
+    }
+}

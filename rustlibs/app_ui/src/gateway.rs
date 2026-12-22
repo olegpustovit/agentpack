@@ -1,10 +1,16 @@
-use app_core::auth::AuthError;
+//! The card shown while there is no signed-in gateway: sign in, claim, join and "couldn't reach" (web `features/auth`), and the
+//! gateway's address, which only an app has to ask for.
+use app_core::auth::{AuthError, login_errors};
 use app_core::readers::status::Status;
-use pxui::ui::{Node, Size};
-use pxui::{Button, Capitalize, Label, ReturnKey, Spinner, TextField, Ui};
+use pxui::geom::Edges;
+use pxui::theme::Look;
+use pxui::ui::{Align, Justify, Node, Role, Size};
+use pxui::{KeyCode, Mods, Ui};
 
-const DONE: TextField<'static> = TextField::DEFAULT.action(ReturnKey::Done);
-const LITERAL: TextField<'static> = DONE.autocorrect(false).capitalization(Capitalize::None);
+use crate::kit::{self, BODY, Field, Level, META, S, SURFACE, TEXT, TEXT2, ink};
+use crate::route::Route;
+
+const JOIN_TIMEOUT: f64 = 60.0;
 
 #[derive(Default)]
 pub struct GatewayForm {
@@ -18,6 +24,9 @@ pub struct GatewayForm {
     email: String,
     password: String,
     confirm: String,
+    refused: [Option<&'static str>; 3],
+    joining_since: Option<f64>,
+    loading: crate::LoadingRows,
 }
 
 pub enum GatewayAction {
@@ -34,132 +43,215 @@ pub enum GatewayAction {
     Redraw,
 }
 
+/// Where signing in leads, in words.
+fn destination(route: &Route) -> Option<String> {
+    Some(match route {
+        Route::Session { machine, id, .. } => format!("Session {id} on {machine}"),
+        Route::Sessions { .. } | Route::Project { .. } => "Sessions".into(),
+        Route::System { .. } => "System".into(),
+        Route::Machine { id } => format!("/machines/{id}"),
+        _ => return None,
+    })
+}
+
+fn title(ui: &mut Ui, text: &str) { ui.label(text, BODY.weight(600).grow().wrap().role(Role::Heading)); }
+
+fn note(ui: &mut Ui, text: &str) { ui.label(text, BODY.color(TEXT2).grow().wrap()); }
+
+fn small(ui: &mut Ui, text: &str) { ui.label(text, META.grow().wrap()); }
+
+/// The card's own button, as wide as the card.
+fn wide(ui: &mut Ui, key: &'static str, text: &str, level: Level, disabled: bool) -> bool {
+    let mut pressed = false;
+    ui.column(Node::column().w(Size::Grow).align(Align::Stretch), |ui| pressed = kit::button_sized(ui, key, text, level, 0.0, disabled).clicked);
+    pressed
+}
+
+fn trace(ui: &mut Ui, error: &AuthError) { if let Some(trace) = &error.trace { small(ui, trace); } }
+
 impl GatewayForm {
-    pub fn draw(&mut self, ui: &mut Ui, cached: bool) -> Option<GatewayAction> {
+    pub fn draw(&mut self, ui: &mut Ui, cached: bool, next: Option<&Route>) -> Option<GatewayAction> {
+        kit::fit(ui);
         let mut action = None;
-        let known = self.status.is_some();
-        let busy = self.since.is_some() && !self.unreachable;
-        let checking = known && busy;
-        let joining = self.status.as_ref().is_some_and(|status| status.joining);
+        let next = next.and_then(destination);
+        let view = ui.view_size();
         let [top, right, bottom, left] = ui.environment().safe_area;
-        let padding = pxui::geom::Edges::new(32.0 + left, 24.0 + top, 32.0 + right, 24.0 + bottom);
-        ui.scroll_view("gateway", Node::column().w(Size::Grow).h(Size::Grow).padding(padding).gap(12.0), |ui| {
-            if self.unreachable {
-                ui.label("Couldn’t reach the gateway", Label::TITLE);
-                ui.label("Agentpack couldn’t finish opening this page. Check that the gateway is running and try again.", Label::BODY);
-                if ui.button("retry-gateway", "Retry", &Button::DEFAULT).clicked {
-                    action = Some(GatewayAction::Retry);
-                }
-            } else if let Some(status) = &self.status {
-                let claim = !status.claimed;
-                let legacy = status.legacy;
-                ui.label(if claim { "Claim your gateway" } else { "Sign in to Agentpack" }, Label::TITLE);
-                if let Some(name) = &status.node_name {
-                    ui.label(name, Label::BODY);
-                }
-                if joining {
-                    ui.label("Waiting for accounts", Label::BODY);
-                } else {
-                    ui.label(if claim {
-                        "Create the first owner account for this gateway."
-                    } else {
-                        "Use your email and password to open your sessions."
-                    }, Label::BODY);
-                    if claim {
-                        ui.label("On the gateway machine, run ap gateway claim EMAIL.", Label::CAPTION);
-                    }
-                    ui.disabled(checking, |ui| {
-                        let name = if claim && legacy { "Email for the owner account" } else { "Email" };
-                        if let Some(value) = ui.text_field("gateway-email", &self.email, &LITERAL.email_keyboard(true).name(name)).changed {
-                            value.clone_into(&mut self.email);
-                            self.error = None;
-                        }
-                        let name = if claim && legacy { "Current gateway password" } else { "Password" };
-                        if let Some(value) = ui.text_field("gateway-password", &self.password, &DONE.name(name).secure(true)).changed {
-                            value.clone_into(&mut self.password);
-                            self.error = None;
-                        }
-                        if claim && !legacy {
-                            const CONFIRM: TextField<'static> = DONE.name("Confirm password").secure(true);
-                            if let Some(value) = ui.text_field("gateway-confirm", &self.confirm, &CONFIRM).changed {
-                                value.clone_into(&mut self.confirm);
-                                self.error = None;
-                            }
-                        }
-                        let label = if claim { "Claim gateway" } else { "Sign in" };
-                        let submit = ui.button("gateway-submit", label, &Button::DEFAULT).clicked;
-                        self.draw_error(ui);
-                        let retry = self.error.is_some() && ui.button("retry-auth", "Retry", &Button::DEFAULT).clicked;
-                        if !checking && (submit || retry) {
-                            action = Some(GatewayAction::Authenticate {
-                                email: self.email.clone(),
-                                password: self.password.clone(),
-                                confirm: self.confirm.clone(),
-                            });
-                        }
-                    });
-                }
-            } else {
-                ui.label("Connect to a gateway", Label::TITLE);
-            }
-            if let Some(since) = self.since.filter(|_| busy) {
-                let step = if checking { "Checking sign-in" } else { "Reconnecting" };
-                ui.row(Node::row().gap(8.0), |ui| {
-                    ui.spinner("gateway-working", "Working", &Spinner::DEFAULT);
-                    ui.label(step, Label::BODY);
-                    let elapsed = (ui.now() - since).max(0.0) as u64;
-                    ui.label_digits(format_args!("{}:{:02}", elapsed / 60, elapsed % 60), Label::MONO);
-                });
-                ui.repaint_after(1.0);
-            } else if !joining {
-                if ui.button("gateway-recovery", "Account recovery", &Button::DEFAULT).clicked {
-                    self.recovery = !self.recovery;
-                    action = Some(GatewayAction::Redraw);
-                }
-                if self.recovery {
-                    ui.label("Ask the owner to run ap gateway passwd EMAIL on the gateway machine.", Label::BODY);
-                    ui.label("To start over, the owner can run ap gateway reset-owner. This removes all accounts and revokes their logins.", Label::BODY);
-                }
-                let other = !known || self.unreachable || self.other;
-                if !other && ui.button("gateway-other", "Other gateway", &Button::DEFAULT).clicked {
-                    self.other = true;
-                    action = Some(GatewayAction::Redraw);
-                }
-                if other {
-                    const ADDRESS: TextField<'static> = LITERAL.name("Gateway address");
-                    if let Some(value) = ui.text_field("gateway-address", &self.address, &ADDRESS).changed {
-                        value.clone_into(&mut self.address);
-                        if !known {
-                            self.error = None;
-                        }
-                    }
-                    if !known {
-                        self.draw_error(ui);
-                    }
-                }
-                ui.row(Node::row().gap(8.0), |ui| {
-                    if other && ui.button("gateway-connect", "Connect", &Button::DEFAULT.disabled(self.address.trim().is_empty())).clicked {
-                        action = Some(GatewayAction::Connect(self.address.clone()));
-                    }
-                    #[cfg(not(target_os = "ios"))]
-                    if other && ui.button("gateway-local", "Use local gateway", &Button::DEFAULT).clicked {
-                        action = Some(GatewayAction::Local);
-                    }
-                    if cached && ui.button("cached-sessions", "Go to Sessions", &Button::DEFAULT).clicked {
-                        action = Some(GatewayAction::ViewSessions);
-                    }
-                });
-            }
+        let edge = S[7];
+        kit::scroll(ui, "gateway", Node::column().w(Size::Grow).h(Size::Grow), |ui| {
+            let side = edge - 2.0;
+            let page = Node::column().w(Size::Grow).min_h(view.height).padding(Edges::new(side + left, edge + top, side + right, edge + bottom)).align(Align::Center).justify(Justify::Center).gap(S[4]);
+            ui.column(page, |ui| {
+                // As high as the words under the card, which keeps the card in the middle.
+                ui.node("balance", Node::DEFAULT.h_px(*kit::CTL));
+                // The 2 px edge lies outside the web's 340 px.
+                let card = Node::column().w_px(344f32.min(view.width - left - right - 2.0 * edge + 4.0)).pad(S[6] + 2.0).gap(S[4]).look(Look::NONE.border(ink(TEXT), 2.0));
+                ui.column(card, |ui| action = self.draw_card(ui, cached, next.as_deref()));
+                action = action.take().or(self.draw_extras(ui));
+            });
         });
         action
     }
 
-    fn draw_error(&self, ui: &mut Ui) {
-        if let Some(error) = &self.error {
-            ui.label(error.message, Label::BODY);
-            crate::shell::copy_trace(ui, error.trace.as_deref());
-        }
+    fn draw_card(&mut self, ui: &mut Ui, cached: bool, next: Option<&str>) -> Option<GatewayAction> {
+        if self.unreachable && !self.other { return draw_unreachable(ui, cached, next.unwrap_or("Sign in")); }
+        let busy = self.since.is_some() && !self.unreachable;
+        if self.other || (self.status.is_none() && !busy) { return self.draw_address(ui, cached); }
+        if self.status.as_ref().is_some_and(|status| status.joining) { return self.draw_join(ui); }
+        self.joining_since = None;
+        self.draw_sign_in(ui, busy, next)
     }
+
+    fn draw_sign_in(&mut self, ui: &mut Ui, busy: bool, next: Option<&str>) -> Option<GatewayAction> {
+        let known = self.status.is_some();
+        let status = self.status.clone().unwrap_or_else(|| Status { claimed: true, ..Default::default() });
+        let (claim, legacy, ready) = (!status.claimed, !status.claimed && status.legacy, status.join_phase.as_deref() == Some("ready"));
+        ui.column(Node::column().w(Size::Grow).gap(S[1]), |ui| {
+            let node = status.node_name.as_deref().filter(|_| claim);
+            title(ui, &if claim { format!("Claim {}", node.unwrap_or("your gateway")) } else if ready { "Ready to sign in".into() } else { "Sign in to Agentpack".into() });
+            if node.is_some() { small(ui, "This machine"); }
+            note(ui, if claim { "Create the first owner account for this gateway." } else if ready { "Use your existing Agentpack account on this mesh." } else { "Use your email and password to open your sessions." });
+            if claim {
+                small(ui, if legacy { "Use the current gateway password (12 to 72 bytes). It will become the password for your owner account." } else { "Use a password that is 12 to 72 bytes long." });
+            }
+        });
+        if let Some(next) = next {
+            ui.column(Node::column().w(Size::Grow).pad_x(S[3]).pad_y(S[2]).gap(S[0]).look(Look::NONE.fill(ink(SURFACE))), |ui| {
+                small(ui, if claim { "After claiming" } else { "After sign-in" });
+                ui.label(next, BODY.weight(600).grow().wrap());
+            });
+        }
+        if !known {
+            self.loading.draw(ui, true, "Loading");
+            return None;
+        }
+        let failure = self.error.take();
+        // A refusal names its field; the rest is about the password.
+        let at = usize::from(!(claim && failure.as_ref().is_some_and(|error| error.message.contains("email"))));
+        let mut submit = false;
+        let mut retry = false;
+        let mut changed = false;
+        let mut fields = [
+            ("gateway-email", if legacy { "Email for the owner account" } else { "Email" }, &mut self.email),
+            ("gateway-password", if legacy { "Current gateway password" } else { "Password" }, &mut self.password),
+            ("gateway-confirm", "Confirm password", &mut self.confirm),
+        ];
+        ui.column(Node::column().w(Size::Grow).gap(if kit::phone() { S[5] } else { S[4] }), |ui| {
+            for (index, (key, name, value)) in fields.iter_mut().enumerate().take(if claim && !legacy { 3 } else { 2 }) {
+                let failed = failure.as_ref().filter(|_| index == at);
+                let error = failed.map(|error| error.message).or(self.refused[index]);
+                let field = kit::labelled_field(ui, *key, value, &Field { name, email: index == 0, secure: index > 0, ..Default::default() }, error);
+                if let Some(error) = failed {
+                    trace(ui, error);
+                    retry = kit::text_button(ui, "retry-auth", "Retry", META.weight(600).color(TEXT), TEXT, *kit::CTL, true).clicked;
+                }
+                submit |= field.focused && ui.key_pressed(KeyCode::Enter, Mods::NONE);
+                if let Some(text) = field.changed {
+                    **value = text;
+                    self.refused[index] = None;
+                    changed = true;
+                }
+            }
+        });
+        if !changed { self.error = failure; }
+        ui.column(Node::column().w(Size::Grow).look(if busy { Look::NONE.opacity(0.6) } else { Look::NONE }), |ui| {
+            submit |= wide(ui, "gateway-submit", if claim { "Claim gateway" } else { "Sign in" }, Level::Primary, false);
+        });
+        if busy || !(submit || retry) { return changed.then_some(GatewayAction::Redraw); }
+        self.refused = login_errors(claim, legacy, &self.email, &self.password, &self.confirm);
+        if self.refused.iter().any(Option::is_some) { return Some(GatewayAction::Redraw); }
+        Some(GatewayAction::Authenticate { email: self.email.clone(), password: self.password.clone(), confirm: self.confirm.clone() })
+    }
+
+    fn draw_join(&mut self, ui: &mut Ui) -> Option<GatewayAction> {
+        let status = self.status.as_ref()?;
+        let since = *self.joining_since.get_or_insert(ui.now());
+        let late = ui.now() >= since + JOIN_TIMEOUT;
+        let waiting = status.join_phase.as_deref() == Some("waiting_for_approval");
+        ui.column(Node::column().w(Size::Grow).gap(S[1]), |ui| {
+            title(ui, if late { "Join check timed out" } else if waiting { "Waiting for approval" } else { "Join your mesh" });
+            if let Some(node) = &status.node_name { note(ui, &format!("{node} · this machine")); }
+        });
+        if late {
+            ui.label("Couldn’t finish joining within a minute.", META.color(kit::DANGER).grow().wrap());
+            return wide(ui, "retry-join", "Retry", Level::Edge, false).then_some(GatewayAction::Retry);
+        }
+        if waiting {
+            ui.label("Approve this machine under System → Machines on the existing gateway.", BODY.grow().wrap());
+        } else {
+            let line = ui.row(Node::row().w(Size::Grow).gap(S[2]).align(Align::Center).role(Role::StatusBar), |ui| {
+                kit::working_line(ui);
+                ui.label("Waiting for accounts", *META);
+                ui.label(&app_core::time::clock(((ui.now() - since) * 1000.0) as u64), META.role(Role::Unknown));
+            });
+            ui.a11y_name(&line, "Waiting for accounts");
+        }
+        ui.repaint_after(1.0);
+        None
+    }
+
+    fn draw_address(&mut self, ui: &mut Ui, cached: bool) -> Option<GatewayAction> {
+        let mut action = None;
+        title(ui, "Connect to a gateway");
+        let error = self.error.as_ref().filter(|_| self.status.is_none() && !self.unreachable);
+        let field = kit::labelled_field(ui, "gateway-address", &self.address, &Field { name: "Gateway address", literal: true, ..Default::default() }, error.map(|error| error.message));
+        if let Some(error) = error { trace(ui, error); }
+        let submit = field.focused && ui.key_pressed(KeyCode::Enter, Mods::NONE);
+        if let Some(text) = field.changed {
+            self.address = text;
+            if self.status.is_none() { self.error = None; }
+        }
+        let empty = self.address.trim().is_empty();
+        if wide(ui, "gateway-connect", "Connect", Level::Primary, empty) || submit && !empty { action = Some(GatewayAction::Connect(self.address.clone())); }
+        #[cfg(not(target_os = "ios"))]
+        if wide(ui, "gateway-local", "Use local gateway", Level::Edge, false) { action = Some(GatewayAction::Local); }
+        if self.other {
+            if wide(ui, "gateway-cancel", "Cancel", Level::Ghost, false) {
+                self.other = false;
+                action = Some(GatewayAction::Redraw);
+            }
+        } else if cached && kit::link(ui, "cached-sessions", "Go to Sessions", *BODY).clicked {
+            action = Some(GatewayAction::ViewSessions);
+        }
+        action
+    }
+
+    /// What the web leaves to the address bar and the documentation: small words under the card.
+    fn draw_extras(&mut self, ui: &mut Ui) -> Option<GatewayAction> {
+        let mut action = None;
+        ui.row(kit::FIT.min_h(*kit::CTL).gap(S[5]), |ui| {
+            if self.other || self.status.is_none() && !self.unreachable { return; }
+            let quiet = |ui: &mut Ui, key: &'static str, text: &str| kit::text_button(ui, key, text, *META, TEXT, *kit::CTL, true).clicked;
+            if quiet(ui, "gateway-other", "Other gateway") {
+                self.other = true;
+                action = Some(GatewayAction::Redraw);
+            }
+            if !self.unreachable && quiet(ui, "gateway-recovery", "Account recovery") {
+                self.recovery = !self.recovery;
+                action = Some(GatewayAction::Redraw);
+            }
+        });
+        if self.recovery && !self.other {
+            ui.column(Node::column().w(Size::Grow).max_w(344.0).gap(S[1]), |ui| {
+                small(ui, "Ask the owner to run ap gateway passwd EMAIL on the gateway machine.");
+                small(ui, "To start over, the owner can run ap gateway reset-owner. This removes all accounts and revokes their logins.");
+            });
+        }
+        action
+    }
+}
+
+fn draw_unreachable(ui: &mut Ui, cached: bool, next: &str) -> Option<GatewayAction> {
+    ui.column(Node::column().w(Size::Grow).gap(S[1]), |ui| {
+        title(ui, "Couldn’t reach the gateway");
+        note(ui, "Agentpack couldn’t finish opening this page. Check that the gateway is running and try again.");
+    });
+    ui.row(Node::row().w(Size::Grow).gap(S[1]), |ui| {
+        ui.label("Destination", *BODY);
+        ui.label(next, BODY.weight(700).grow().wrap());
+    });
+    let retry = wide(ui, "retry-gateway", "Retry", Level::Primary, false);
+    if cached && kit::link(ui, "cached-sessions", "Go to Sessions", *BODY).clicked { return Some(GatewayAction::ViewSessions); }
+    retry.then_some(GatewayAction::Retry)
 }
 
 #[cfg(test)]
@@ -175,7 +267,7 @@ fn gateway_claim_and_sign_in_use_secure_password_fields() {
     let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
     ui.set_a11y(true);
     for _ in 0..2 {
-        ui.frame(&frame, &mut |ui| { entry.draw(ui, false); }).unwrap();
+        ui.frame(&frame, &mut |ui| { entry.draw(ui, false, None); }).unwrap();
     }
     assert!(testing::find(&ui, Role::Button, "Claim gateway").is_some());
     assert!(testing::find(&ui, Role::TextField, "Confirm password").is_some());
@@ -183,30 +275,36 @@ fn gateway_claim_and_sign_in_use_secure_password_fields() {
         .a11y_nodes()
         .iter()
         .all(|node| ui.a11y_value_of(node) != Some("fixture-private")));
-    let claim = testing::find(&ui, Role::Button, "Claim gateway").unwrap();
-    let x = f64::from(claim.x + claim.w / 2.0);
-    let y = f64::from(claim.y + claim.h / 2.0);
-    let mut submitted = None;
-    for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
-        ui.frame(&FrameIn::new(768.0, 600.0).events(&[Event::pointer(kind, 0, x, y)]), &mut |ui| {
-            if let Some(action) = entry.draw(ui, false) {
-                submitted = Some(action);
-            }
-        }).unwrap();
+    let submit = |ui: &mut Ui, entry: &mut GatewayForm| {
+        let claim = testing::find(ui, Role::Button, "Claim gateway").unwrap();
+        let mut submitted = None;
+        for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
+            let event = Event::pointer(kind, 0, (claim.x + claim.w / 2.0).into(), (claim.y + claim.h / 2.0).into());
+            ui.frame(&FrameIn::new(768.0, 600.0).events(&[event]), &mut |ui| submitted = entry.draw(ui, false, None).or(submitted.take())).unwrap();
+        }
+        submitted
+    };
+    assert!(matches!(submit(&mut ui, &mut entry), Some(GatewayAction::Redraw)));
+    ui.frame(&frame, &mut |ui| { entry.draw(ui, false, None); }).unwrap();
+    for refused in ["Enter your email address (up to 254 bytes).", "Passwords do not match."] {
+        assert!(testing::find(&ui, Role::Label, refused).is_some(), "{refused}");
     }
+    entry.email = "owner@example.com".into();
+    entry.confirm = entry.password.clone();
+    let submitted = submit(&mut ui, &mut entry);
     assert!(matches!(
         submitted,
         Some(GatewayAction::Authenticate { .. })
     ));
     entry.status.as_mut().unwrap().claimed = true;
-    ui.frame(&frame, &mut |ui| { entry.draw(ui, false); }).unwrap();
+    ui.frame(&frame, &mut |ui| { entry.draw(ui, false, None); }).unwrap();
     assert!(testing::find(&ui, Role::Button, "Sign in").is_some());
     assert!(testing::find(&ui, Role::TextField, "Confirm password").is_none());
     assert!(testing::find(&ui, Role::TextField, "Gateway address").is_none());
     assert!(testing::find(&ui, Role::Button, "Other gateway").is_some());
     entry.unreachable = true;
-    ui.frame(&frame, &mut |ui| { entry.draw(ui, true); }).unwrap();
-    assert!(testing::find(&ui, Role::Label, "Couldn’t reach the gateway").is_some());
+    ui.frame(&frame, &mut |ui| { entry.draw(ui, true, None); }).unwrap();
+    assert!(testing::find(&ui, Role::Heading, "Couldn’t reach the gateway").is_some());
     assert!(testing::find(&ui, Role::Button, "Retry").is_some());
 }
 
@@ -219,9 +317,9 @@ fn gateway_claim_fits_inside_the_phone_safe_area() {
     ui.set_a11y(true);
     let frame = FrameIn::new(393.0, 852.0).environment(Environment::new([54.0, 0.0, 34.0, 0.0]));
     for _ in 0..3 {
-        ui.frame(&frame, &mut |ui| { entry.draw(ui, false); }).unwrap();
+        ui.frame(&frame, &mut |ui| { entry.draw(ui, false, None); }).unwrap();
     }
-    let title = testing::find(&ui, Role::Label, "Claim your gateway").unwrap();
+    let title = testing::find(&ui, Role::Heading, "Claim your gateway").unwrap();
     let action = testing::find(&ui, Role::Button, "Claim gateway").unwrap();
     assert!(title.y >= 54.0);
     assert!(action.y >= title.y + title.h && action.y + action.h < 852.0 - 34.0);
@@ -232,7 +330,7 @@ fn gateway_claim_fits_inside_the_phone_safe_area() {
 fn gateway_account_recovery_shows_both_owner_commands() {
     use pxui::{FrameIn, Role, testing};
     let mut form = GatewayForm { status: Some(Status { claimed: true, ..Default::default() }), ..Default::default() };
-    let mut build = |ui: &mut Ui| { form.draw(ui, false); };
+    let mut build = |ui: &mut Ui| { form.draw(ui, false, None); };
     let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
     ui.set_a11y(true);
     ui.frame(&FrameIn::new(900.0, 760.0), &mut build).unwrap();
@@ -248,21 +346,22 @@ fn gateway_account_recovery_shows_both_owner_commands() {
 
 #[test]
 fn gateway_fields_request_their_native_keyboard_traits() {
-    use pxui::{Event, FrameIn, Role, testing};
+    use pxui::{Capitalize, Event, FrameIn, ReturnKey, Role, testing};
 
-    let mut form = GatewayForm { status: Some(Default::default()), other: true, ..Default::default() };
+    let mut form = GatewayForm { status: Some(Default::default()), ..Default::default() };
     let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
     ui.set_a11y(true);
-    let mut frame = |ui: &mut Ui, events: &[Event]| {
-        ui.frame(&FrameIn::new(900.0, 800.0).events(events), &mut |ui| { form.draw(ui, false); }).unwrap();
+    let frame = |ui: &mut Ui, form: &mut GatewayForm, events: &[Event]| {
+        ui.frame(&FrameIn::new(900.0, 800.0).events(events), &mut |ui| { form.draw(ui, false, None); }).unwrap();
     };
-    frame(&mut ui, &[]);
     for (name, literal) in [("Email", true), ("Password", false), ("Confirm password", false), ("Gateway address", true)] {
+        form.other = name == "Gateway address";
+        frame(&mut ui, &mut form, &[]);
         let field = testing::find(&ui, Role::TextField, name).unwrap();
         let events = [Event::POINTER_PRESSED, Event::POINTER_RELEASED].map(|kind| {
             Event::pointer(kind, 0, (field.x + field.w / 2.0).into(), (field.y + field.h / 2.0).into())
         });
-        frame(&mut ui, &events);
+        frame(&mut ui, &mut form, &events);
         assert_eq!(ui.text_traits().return_key(), ReturnKey::Done, "{name}");
         assert_eq!(ui.email_text_input(), name == "Email", "{name}");
         assert_eq!(ui.secure_text_input(), name.ends_with("assword"), "{name}");

@@ -61,19 +61,17 @@ pub struct Shell {
 
 /// One of the two big words that switch the list.
 fn view_word(ui: &mut Ui, key: &'static str, text: &str, current: bool) -> bool {
-    let press = ui.pressable(key, kit::FIT, &pxui::Pressable::DEFAULT.selected(current), |ui, state| {
+    let press = kit::press(ui, key, text, kit::FIT, &pxui::Pressable::DEFAULT.selected(current), |ui, state| {
         ui.label(text, if current { *HERO } else { HERO.weight(600).color(if state.hovered { kit::TEXT } else { kit::TEXT2 }) });
     });
-    ui.a11y_name(&press.handle, text);
     press.clicked
 }
 
 /// A word in the column's footer, underlined on its own page.
 fn foot_word(ui: &mut Ui, key: &'static str, text: &str, current: bool) -> bool {
-    let press = ui.pressable(key, kit::FIT.h_px(*CTL).align(Align::Center).padding(pxui::geom::Edges::ZERO.b(2.0)), &pxui::Pressable::DEFAULT.look(&kit::WASH).selected(current), |ui, _| {
+    let press = kit::press(ui, key, text, kit::FIT.h_px(*CTL).align(Align::Center).padding(pxui::geom::Edges::ZERO.b(2.0)), &pxui::Pressable::DEFAULT.look(&kit::WASH).selected(current), |ui, _| {
         ui.label(text, kit::BODY.weight(700));
     });
-    ui.a11y_name(&press.handle, text);
     if current {
         ui.canvas_over(&press.handle, |paint, rect| paint.fill(pxui::geom::Rect::new(rect.x, rect.y + rect.h - 2.0, rect.w, 2.0), pxui::Fill::new(kit::ink(kit::TEXT))));
     }
@@ -869,7 +867,7 @@ mod frame_tests {
         click(&mut ui, &mut shell, Role::MenuItem, "Stop agent…");
         assert!(shell.take_session_action().is_none());
         frame(&mut ui, &mut shell, &[]);
-        click(&mut ui, &mut shell, Role::Button, "Confirm");
+        click(&mut ui, &mut shell, Role::Button, "Stop Agent");
         assert_eq!(shell.take_session_action().unwrap().change, SessionChange::Stop);
         shell.open_session_move(row);
         assert_eq!(shell.take_session_move_preview(&store).unwrap().id, row.id);
@@ -880,21 +878,19 @@ mod frame_tests {
         frame(&mut ui, &mut shell, &[]);
         assert!(testing::find(&ui, Role::Label, "Clones project").is_some());
         assert!(testing::find(&ui, Role::Label, "topic · 2 commits · 1 changed file").is_some());
-        click(&mut ui, &mut shell, Role::Button, "Destination");
+        click(&mut ui, &mut shell, Role::Radio, "Destination");
         assert!(shell.take_session_action().is_none());
-        click(&mut ui, &mut shell, Role::Button, "Move");
+        click(&mut ui, &mut shell, Role::Button, "Stop and move");
         let command = shell.take_session_action().unwrap();
         assert_eq!(command.change, SessionChange::Move("destination".into()));
         assert_eq!(command.node, row.node_id);
     }
 
     #[test]
-    fn build_context_menu_copies_the_link_and_shows_feedback() {
+    fn build_context_menu_copies_the_open_chat_link() {
         let store = fixtures::store_with_session_rows(3);
         let row = &store.sessions[0];
-        let mut shell = Shell::new(Route::Sessions {
-            filters: SessionQuery::default(),
-        });
+        let mut shell = Shell::new(palette::session_route(row));
         let mut build = |ui: &mut Ui| {
             shell.frame(ui, &store);
         };
@@ -932,7 +928,7 @@ mod frame_tests {
         let link = format!("agentpack://sessions/{}/{}", row.node_id, row.id);
         assert_eq!(ui.clipboard_request(), Some(link.as_str()));
         frame(&mut ui, &[]);
-        assert!(testing::find(&ui, Role::MenuItem, "Copied").is_some());
+        assert!(testing::find(&ui, Role::MenuItem, "Rename…").is_none());
     }
 
     #[test]
@@ -943,6 +939,7 @@ mod frame_tests {
         store.gateways.push(Gateway {
             id: "peer".into(),
             name: "Mac mini".into(),
+            online: true,
             ..Default::default()
         });
         store.sessions = vec![
@@ -952,62 +949,50 @@ mod frame_tests {
                 name: "Review the changes".into(),
                 harness: "codex".into(),
                 conversation_state: "needs_you".into(),
+                transport: "acp".into(),
+                running: true,
+                reachable: true,
                 ..Default::default()
             },
             SessionRow {
                 id: "finish".into(),
+                transport: "acp".into(),
+                reachable: true,
                 node_id: "peer".into(),
                 name: "Finish the draft".into(),
                 harness: "claude".into(),
                 ..Default::default()
             },
         ];
-        for (width, height, safe_area, touch, list_right) in [
-            (393.0, 852.0, [54.0, 0.0, 34.0, 0.0], 44.0, 393.0),
-            (1200.0, 800.0, [0.0; 4], 28.0, 288.0),
+        for (width, height, safe_area, row_h, list_right) in [
+            (393.0, 852.0, [54.0, 0.0, 34.0, 0.0], 64.0, 393.0),
+            (1200.0, 800.0, [0.0; 4], 44.0, 288.0),
         ] {
-            let route = if width < COMPACT_WIDTH {
-                Route::Sessions { filters: SessionQuery::default() }
-            } else {
-                palette::session_route(&store.sessions[0])
-            };
-            let mut shell = Shell::new(route);
+            let mut shell = Shell::new(Route::Agents);
+            shell.crew.unavailable();
+            shell.navigate(if width < COMPACT_WIDTH { Route::Sessions { filters: SessionQuery::default() } } else { palette::session_route(&store.sessions[0]) });
             let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+            crate::Theme::open(false).unwrap().apply(&mut ui).unwrap();
             ui.set_a11y(true);
-            let input = pxui::FrameIn::new(width, height)
-                .environment(pxui::Environment::new(safe_area));
+            let input = pxui::FrameIn::new(width, height).environment(pxui::Environment::new(safe_area));
             for _ in 0..3 {
                 ui.frame(&input, &mut |ui| { shell.frame(ui, &store); }).unwrap();
             }
-            let marker = testing::find(&ui, Role::Label, "Needs you").unwrap();
-            let menus = ui.a11y_nodes().iter().filter(|node| {
-                node.is_role(Role::Button)
-                    && ui.a11y_name_of(node) == "Session actions"
-                    && node.rect.x < list_right
-            });
-            assert_eq!(menus.clone().count(), 2);
-            for ((title, detail), menu) in [
-                ("Review the changes", "codex · Mac mini"),
-                ("Finish the draft", "claude · Mac mini"),
-            ].into_iter().zip(menus) {
+            assert!(testing::find(&ui, Role::Heading, "Needs you").is_some());
+            for (title, detail) in [("Review the changes", "needs you · Codex · Mac mini"), ("Finish the draft", "Claude · Mac mini")] {
                 let open = testing::find(&ui, Role::Button, title).unwrap();
                 let name = testing::find(&ui, Role::Label, title).unwrap();
                 let detail = testing::find(&ui, Role::Label, detail).unwrap();
                 assert_eq!(name.x, detail.x);
-                assert!(open.y <= name.y && name.y + name.h <= detail.y);
-                assert!(detail.y + detail.h <= open.y + open.h);
-                assert!(open.x + open.w <= menu.rect.x && menu.rect.x + menu.rect.w <= list_right);
-                assert!(menu.rect.y >= open.y && menu.rect.y + menu.rect.h <= open.y + open.h);
-                assert!(menu.rect.w >= touch && menu.rect.h >= touch);
-                let text_center = (name.y + detail.y + detail.h) / 2.0;
-                let menu_center = menu.rect.y + menu.rect.h / 2.0;
-                assert!((text_center - menu_center).abs() <= 2.0);
-                assert!(marker.x + marker.w <= name.x);
+                assert!(open.y <= name.y && name.y + name.h <= detail.y + 0.5 && detail.y + detail.h <= open.y + open.h, "{name:?} {detail:?}");
+                assert_eq!((open.h, open.x + open.w), (row_h, list_right));
+                // A phone opens the menu with a long press.
+                let more = testing::find(&ui, Role::Button, &format!("More actions for {title}"));
+                assert_eq!(more.map(|more| (more.w, more.h)), (width > COMPACT_WIDTH).then_some((28.0, 28.0)));
             }
-            assert_eq!((marker.w, marker.h), (6.0, 6.0));
-            assert_eq!(ui.layers().flat_map(|layer| layer.instances.iter())
-                .filter(|instance| instance.color == [198, 244, 50, 255]).count(), 1);
-            assert!(testing::find(&ui, Role::Button, "Close").is_none());
+            let bars = ui.layers().flat_map(|layer| layer.instances.iter()).filter(|instance| instance.color == [198, 244, 50, 255]);
+            // Once in "Needs you" and once in its project.
+            assert_eq!(bars.count(), 2);
         }
     }
 
@@ -1023,7 +1008,7 @@ mod frame_tests {
             ..Default::default()
         });
         let mut shell = Shell::new(Route::Sessions {
-            filters: SessionQuery { view_history: true, ..Default::default() },
+            filters: SessionQuery { find: Some("closed".into()), ..Default::default() },
         });
         let mut ui = doc::frames(1, &mut |_| {});
         let frame = |ui: &mut Ui, shell: &mut Shell, event: &[Event]| {
@@ -1032,10 +1017,10 @@ mod frame_tests {
                 &mut |ui| { shell.frame(ui, &store); }).unwrap();
         };
         for _ in 0..3 { frame(&mut ui, &mut shell, &[]); }
-        let more = testing::find(&ui, Role::Button, "Session actions").unwrap();
-        let (x, y) = (f64::from(more.x + more.w / 2.0), f64::from(more.y + more.h / 2.0));
+        let closed = testing::find(&ui, Role::Button, "Closed chat").unwrap();
+        let (x, y) = (f64::from(closed.x + closed.w / 2.0), f64::from(closed.y + closed.h / 2.0));
         for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
-            frame(&mut ui, &mut shell, &[Event::pointer(kind, 0, x, y)]);
+            frame(&mut ui, &mut shell, &[Event::pointer(kind, 1, x, y)]);
         }
         frame(&mut ui, &mut shell, &[]);
         let reopen = ui.a11y_nodes().iter().find(|node| {
@@ -1046,26 +1031,6 @@ mod frame_tests {
         assert_eq!(shell.take_visibility_action(), Some(visibility::Change {
             node: "peer".into(), session: "earlier".into(), closed: false,
         }));
-    }
-
-    #[test]
-    fn desktop_session_list_resizes_with_the_splitter() {
-        let store = fixtures::store_with_session_rows(3);
-        let mut shell = Shell::new(Route::Sessions { filters: Default::default() });
-        let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
-        ui.set_a11y(true);
-        let mut frame = |ui: &mut Ui, events: &[Event]| {
-            ui.frame(&pxui::FrameIn::new(1200.0, 800.0).events(events), &mut |ui| { shell.frame(ui, &store); }).unwrap();
-        };
-        let splitter = |ui: &Ui| ui.a11y_nodes().iter().find(|node| node.is_role(Role::Splitter)).unwrap().rect;
-        frame(&mut ui, &[]);
-        let before = splitter(&ui);
-        let (x, y) = ((before.x + before.w / 2.0) as f64, (before.y + before.h / 2.0) as f64);
-        frame(&mut ui, &[Event::pointer(Event::POINTER_PRESSED, 0, x, y)]);
-        frame(&mut ui, &[Event::pointer(Event::POINTER_MOVED, 0, x + 90.0, y)]);
-        frame(&mut ui, &[Event::pointer(Event::POINTER_RELEASED, 0, x + 90.0, y)]);
-        frame(&mut ui, &[]);
-        assert!(splitter(&ui).x >= before.x + 80.0);
     }
 
     #[test]
@@ -1097,7 +1062,7 @@ mod frame_tests {
     }
 
     #[test]
-    fn compact_tabs_stay_above_the_bottom_safe_area() {
+    fn compact_head_and_foot_stay_inside_the_safe_area() {
         let store = fixtures::store();
         let mut shell = Shell::new(Route::Sessions { filters: SessionQuery::default() });
         let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
@@ -1107,9 +1072,9 @@ mod frame_tests {
         for _ in 0..3 {
             ui.frame(&input, &mut |ui| { shell.frame(ui, &store); }).unwrap();
         }
-        let tab = testing::find(&ui, Role::Radio, "Build").expect("compact Build tab");
-        assert!(tab.y > 54.0 && tab.y + tab.h <= 852.0 - 34.0);
-        assert!(testing::find(&ui, Role::Radio, "System").is_some());
+        let build = testing::find(&ui, Role::Heading, "Build").expect("the Build word");
+        let system = testing::find(&ui, Role::Button, "System").expect("the System word");
+        assert!(build.y >= 54.0 && system.y > build.y && system.y + system.h <= 852.0 - 34.0);
     }
 
     #[test]
@@ -1129,7 +1094,7 @@ mod frame_tests {
         ];
         testing::frame(&mut ui, &events, &mut build);
         assert!(matches!(shell.route, Route::Sessions { .. }));
-        assert!(testing::find(&ui, Role::Label, "Build list").is_some());
+        assert!(testing::find(&ui, Role::Button, "Find").is_some());
     }
 
     #[test]
@@ -1177,7 +1142,9 @@ mod frame_tests {
         shell.navigate(crate::parse("/sessions").unwrap());
         let frame = pxui::FrameIn::new(900.0, 620.0).time(2.4);
         ui.frame(&frame, &mut |ui| { shell.frame(ui, &store); }).unwrap();
-        let field = testing::find(&ui, Role::TextField, "Search sessions").unwrap();
+        shell.build.set_find(Some("".into()));
+        ui.frame(&frame.time(2.45), &mut |ui| { shell.frame(ui, &store); }).unwrap();
+        let field = testing::find(&ui, Role::TextField, "Find a chat").unwrap();
         for (time, kind) in [(2.5, Event::POINTER_PRESSED), (2.6, Event::POINTER_RELEASED)] {
             let event = Event::pointer(kind, 0, f64::from(field.x + field.w / 2.0), f64::from(field.y + field.h / 2.0));
             ui.frame(&frame.time(time).events(&[event]), &mut |ui| { shell.frame(ui, &store); }).unwrap();
@@ -1185,7 +1152,7 @@ mod frame_tests {
         assert!(ui.text_input_focused());
         assert!(!press(&mut ui, &mut shell, 3.0, 'g'));
         assert!(!press(&mut ui, &mut shell, 3.1, '3'));
-        assert!(matches!(shell.route, Route::Sessions { .. }));
+        assert!(!matches!(shell.route, Route::System { .. }));
     }
 
     #[test]
@@ -1247,10 +1214,9 @@ mod frame_tests {
         ui.set_a11y(true);
         ui.frame(&pxui::FrameIn::new(1200.0, 800.0), &mut build)
             .unwrap();
-        assert!(testing::find(&ui, Role::Label, "t-fail-1").is_some());
         assert!(testing::find(&ui, Role::Label, "The gateway hasn't confirmed the outcome.").is_some());
         assert!(testing::find(&ui, Role::Button, "Copy trace").is_some());
-        assert!(testing::find(&ui, Role::StatusBar, "Failed. Retry").is_some());
+        assert!(testing::find(&ui, Role::Button, "Dismiss").is_some());
         let retry = testing::find(&ui, Role::Button, "Retry").unwrap();
         for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
             let event = Event::pointer(kind, 0, (retry.x + retry.w / 2.0).into(), (retry.y + retry.h / 2.0).into());

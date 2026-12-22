@@ -4,7 +4,30 @@ use pxui::theme::ColorToken;
 use pxui::{FontData, ThemeHandle, Ui, UiDesc};
 
 // One variable face: every weight the web uses, 400 to 750.
-const FONT_DATA: [FontData<'static>; 1] = [FontData(include_bytes!("../fonts/SourceSans3.ttf"))];
+const SANS: FontData<'static> = FontData(include_bytes!("../fonts/SourceSans3.ttf"));
+// The faces the web's `ui-monospace, Menlo, Consolas, monospace` stack finds, regular then bold.
+const MONO_FILES: &[&[&str]] = &[
+    &["/System/Library/Fonts/Menlo.ttc"],
+    &["/System/Library/Fonts/Core/Menlo.ttc"],
+    &["/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf"],
+    &["/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono.ttf", "/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono-Bold.ttf"],
+    &["/usr/share/fonts/TTF/DejaVuSansMono.ttf", "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf"],
+    &["/usr/share/fonts/google-noto-vf/NotoSansMono[wght].ttf"],
+];
+/// The font family of code and terminals, for `Label::font`.
+pub const MONO: u16 = 1;
+
+// Read once per process; a machine without any of them uses the face built into pxui.
+fn fonts() -> &'static [FontData<'static>] {
+    static FONTS: std::sync::OnceLock<Vec<FontData<'static>>> = std::sync::OnceLock::new();
+    FONTS.get_or_init(|| {
+        let found = MONO_FILES.iter().find_map(|files| files.iter().map(|path| std::fs::read(path).ok()).collect::<Option<Vec<_>>>());
+        let mono = found.map_or_else(|| vec![FontData(pxui::pragmasevka())], |files| {
+            files.into_iter().map(|bytes| FontData(Vec::leak(bytes))).collect()
+        });
+        [vec![SANS], mono].concat()
+    })
+}
 
 macro_rules! colors {
     ($($(#[$doc:meta])* $name:ident = $light:literal $dark:literal;)*) => {
@@ -162,6 +185,7 @@ text_area.selection = #c6f432
 text_field.body = galley
 search_field.body = galley
 menu_row.body = galley
+separator.fill = #00000000
 ";
 
 pub struct Theme {
@@ -180,7 +204,7 @@ impl Theme {
     }
 
     pub fn ui_desc() -> UiDesc<'static> {
-        UiDesc::DEFAULT.font_size(14.0).static_fonts(&FONT_DATA)
+        UiDesc::DEFAULT.font_size(14.0).static_fonts(fonts())
     }
 
     pub fn apply(&self, ui: &mut Ui) -> Result<(), String> {
@@ -212,5 +236,14 @@ mod tests {
         });
         assert!(regular_width > 0.0 && semibold_width > 0.0);
         assert_ne!(regular_width, semibold_width);
+    }
+
+    #[test]
+    fn code_uses_one_width_for_every_letter() {
+        let mut ui = Ui::new(&Theme::ui_desc()).unwrap();
+        let mut text = ui.text_service();
+        let code = pxui::Label::BODY.font(MONO);
+        let [thin, wide, bold] = [("iiii", code), ("MMMM", code), ("MMMM", code.bold())].map(|(value, label)| text.width(value, label, None).unwrap());
+        assert_eq!((thin, wide), (wide, bold));
     }
 }

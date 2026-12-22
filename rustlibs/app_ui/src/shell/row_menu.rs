@@ -215,13 +215,12 @@ impl RowMenu {
                     let summary = if !peer.online { "Offline" } else if outdated { "Needs update" } else { checkout.map_or("", |row| row.summary.as_ref()) };
                     let chosen = self.destination.as_ref() == Some(&peer.id);
                     let node = Node::row().w(Size::Grow).min_h(if kit::phone() { *CTL } else { 24.0 }).gap(S[2]).align(Align::Center);
-                    let press = ui.pressable(at as i64, node, &Pressable::DEFAULT.selected(chosen).disabled(!peer.online || outdated), |ui, _| {
+                    let press = kit::press(ui, at as i64, &peer.name, node, &Pressable::DEFAULT.selected(chosen).disabled(!peer.online || outdated), |ui, _| {
                         radio(ui, chosen);
                         ui.label(&peer.name, if peer.online { BODY.grow().ellipsis() } else { BODY.color(TEXT2).grow().ellipsis() });
                         ui.label(summary, *META);
                     });
                     ui.set_role(&press.handle, Role::Radio, pxui::A11yStates::CHECKABLE);
-                    ui.a11y_name(&press.handle, &peer.name);
                     if press.clicked { self.destination = Some(peer.id.clone()); }
                 }
             });
