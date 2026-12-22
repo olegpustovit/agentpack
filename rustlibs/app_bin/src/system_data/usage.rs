@@ -74,12 +74,6 @@ pub(crate) fn set_local_time() {
     if let Some(day) = boundaries(0, (now / 1000) as i64, None) { app_core::time::set_local_midnight(day.starts[0] as u64 * 1000); }
 }
 
-/// The time of day the web shows beside a reply, "02:32 PM", of a Unix time in milliseconds.
-// shortcut: always the 12-hour clock, read the system's time format when a person asks for 24 hours.
-pub(crate) fn time_of_day(ms: i64) -> String {
-    local(ms / 1000).map_or_else(String::new, |time| { let (hour, half) = twelve(time.hour); format!("{hour:02}:{:02} {half}", time.seconds / 60) })
-}
-
 /// "9:05 PM"
 pub(super) fn clock(at: i64) -> Option<String> {
     let time = local(at)?;
