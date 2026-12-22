@@ -324,6 +324,13 @@ impl ProjectPage {
                 }],
             }));
         }
+        if section == Section::Packages {
+            use app_core::readers::project::packages::{Catalog, CatalogItem, ServerSpec};
+            self.packages.replace(Catalog { items: vec![CatalogItem {
+                name: "Fixture command server".into(), description: Some("MCP on another machine".into()), spec: None,
+                server: Some(ServerSpec { name: "fixture-command".into(), command: Some("fixture-launcher".into()), ..Default::default() }),
+            }], partial: false });
+        }
         self.details = Some(Details {
             row: Some(Project {
                 name: "Agentpack".into(),

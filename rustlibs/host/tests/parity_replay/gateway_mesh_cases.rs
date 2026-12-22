@@ -302,3 +302,55 @@ fn apps_and_machine_settings_read_and_write_the_selected_peer() {
     assert!(after["apps"].as_array().unwrap().iter().any(|app| app["name"] == "review" && app["run"] == "echo fixture"));
     assert_eq!(request(via, "GET", &left_read, ""), left_before);
 }
+
+#[test]
+fn project_command_catalog_definition_applies_to_the_selected_peer() {
+    use super::{integration_projects::Projects, moves::git_env};
+
+    let Some(mut left) = Projects::setup(false, gateway_db) else { return };
+    let Some(mut right) = Projects::setup(false, gateway_db) else { return };
+    for (fixture, local, remote) in [(&mut left, "left", "right"), (&mut right, "right", "left")] {
+        fixture.seed(&fixture.root.join("checkout"), "session-mcp-project-fixture", "codex", fixture.last_used);
+        sql(&mut fixture.db, &format!(
+            "UPDATE local_node SET node_id='{local}' WHERE id=1;
+             UPDATE mesh_settings SET value='{local}' WHERE key='main_node';
+             UPDATE sessions SET node_id='{local}';
+             INSERT INTO registry_peers(node_id,mesh) VALUES('{remote}',1);"
+        ));
+    }
+    let checkout = right.root.join("checkout");
+    fs::write(checkout.join("agentpack.toml"), concat!(
+        "[mcp.servers.fixture]\ncommand = \"fixture-launcher\"\nargs = [\"one argument\"]\ncwd = \"./tools\"\n",
+        "[mcp.servers.fixture.env]\nFIXTURE_PRIVATE = \"source only\"\n",
+    )).unwrap();
+    let destination = left.root.join("checkout");
+    fs::write(destination.join("agentpack.toml"), "[dependencies]\n").unwrap();
+    fs::write(destination.join("pack.lock"), "lockfile_version = 3\n").unwrap();
+    let (left_mesh, right_mesh) = mesh::Mesh::pair("left", "right");
+    let start = |fixture: &Projects, mesh: &mesh::Mesh| {
+        let mut command = fixture.replay.command();
+        git_env(&mut command, &fixture.bin);
+        mesh.configure(&mut command);
+        command.args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
+        serve(command)
+    };
+    let (_left_server, via) = start(&left, &left_mesh);
+    let (_right_server, peer) = start(&right, &right_mesh);
+    left_mesh.ready();
+    right_mesh.ready();
+    let directory = |path: &std::path::Path| url::form_urlencoded::byte_serialize(path.as_os_str().as_encoded_bytes()).collect::<String>();
+    let headers = json!({"Origin":"$ORIGIN", "Cookie":"agentpack_session=owner", "Content-Type":"application/json"});
+    let read = |host, path: &str| {
+        let response = peer_http("GET", path, headers.clone(), "").request(host);
+        assert_eq!(response.status, 200, "{}", String::from_utf8_lossy(&response.body));
+        serde_json::from_slice::<Value>(&response.body).unwrap()
+    };
+    let proxy = format!("/api/projects/mcp-command?name=fixture&directory={}&node=right", directory(&checkout));
+    let command = read(via, &proxy);
+    assert_eq!(command, json!({"name":"fixture","command":"fixture-launcher","args":["one argument"],"cwd":"./tools"}));
+    let edit = json!({"directory":destination,"servers":[command]});
+    let response = peer_http("PUT", "/api/projects/settings?node=left", headers.clone(), &edit.to_string()).request(peer);
+    assert_eq!(response.status, 204, "{}", String::from_utf8_lossy(&response.body));
+    let installed = read(via, &format!("/api/projects/mcp-command?name=fixture&directory={}", directory(&destination)));
+    assert_eq!(installed, command);
+}
