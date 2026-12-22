@@ -77,7 +77,9 @@ pub(super) enum Data {
     Public(settings::PublicAction, Result<system_actions::PublicReport, Error>),
     Problems(problems::Query, Result<problems::Response, Error>),
     ProblemChanged(Box<str>, Result<problems::Issue, Error>),
-    OpenBrowser(Box<str>),
+    ConnectionStarted(Result<system_panes::McpLogin, Error>),
+    ConnectionStatus(Box<str>, Result<system_panes::McpLoginState, Error>),
+    SecretSaved(Option<Error>),
     CrewSaved(Option<Box<str>>, crew::Agent),
     CrewRetired(Box<str>),
     Wakes(Vec<crew_read::Wake>),
@@ -91,6 +93,7 @@ pub(super) enum Data {
 pub(super) enum Request {
     Read(Option<Page>),
     Settings(settings::Action),
+    ConnectionStatus(Box<str>),
     Problems(system::problems::Action),
     LoginStatus(settings::AgentTarget, Box<str>, Option<Box<str>>),
     AddPeer(Box<str>),
@@ -124,6 +127,10 @@ impl Request {
                     vec![Data::ProblemChanged(id, result)]
                 }
             },
+            Self::ConnectionStatus(id) => {
+                let result = client.mcp_login_state(&id);
+                vec![Data::ConnectionStatus(id, result)]
+            }
             Self::Project(target, action) => match action {
                 ProjectAction::Env(change) => {
                     let details = client.change_project_env(&target, &change)
@@ -333,9 +340,26 @@ impl Request {
                         vec![Data::GitHubAttached(login), git(client)?]
                     }
                     settings::PaneAction::Connect { address, label } => {
-                        vec![Data::OpenBrowser(
-                            client.start_connection(&address, &label)?,
-                        )]
+                        vec![Data::ConnectionStarted(client.start_mcp_login(&address, &label, "/settings/connections"))]
+                    }
+                    settings::PaneAction::StopConnectionWait => return Err(ErrorKind::InvalidResponse.into()),
+                    settings::PaneAction::SaveSecret { kind, address, label, values, share } => {
+                        use system_panes::{AGENT_APPROVAL, SecretKind};
+                        if share && (kind != SecretKind::Variable || values.iter().any(|(name, _)| !system_panes::can_share_with_agents(name.trim()))) {
+                            return Err(ErrorKind::InvalidResponse.into());
+                        }
+                        if kind == SecretKind::Variable && client.connections()?.credentials.unwrap_or_default().iter()
+                            .any(|row| row.kind.as_ref() == "env" && row.label.as_ref() == label.trim())
+                        {
+                            return Err(ErrorKind::Status(409).into());
+                        }
+                        let added = client.add_secret(kind, &address, &label, &values)?;
+                        let error = if share { client.change_connection_approval(&added.id, AGENT_APPROVAL, true).err() } else { None };
+                        vec![Data::SecretSaved(error)]
+                    }
+                    settings::PaneAction::Approval { credential, module, grant } => {
+                        client.change_connection_approval(&credential, &module, grant)?;
+                        vec![connections(client)?]
                     }
                     settings::PaneAction::RemoveConnection(id) => {
                         client.remove_connection(&id)?;

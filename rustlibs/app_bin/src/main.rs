@@ -88,6 +88,7 @@ fn run() -> Result<(), String> {
                         "--performance-problems" => perf::Scenario::Problems(false),
                         "--performance-problem-detail" => perf::Scenario::Problems(true),
                         "--performance-vault" => perf::Scenario::Pane(app_ui::settings::Pane::Vault),
+                        "--performance-vault-secret" => perf::Scenario::VaultSecret,
                         "--performance-git-identities" => perf::Scenario::Pane(app_ui::settings::Pane::Git),
                         "--performance-connections" => perf::Scenario::Pane(app_ui::settings::Pane::Connections),
                         "--performance-omp" => perf::Scenario::Pane(app_ui::settings::Pane::Omp),

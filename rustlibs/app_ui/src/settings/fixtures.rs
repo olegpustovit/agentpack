@@ -28,7 +28,7 @@ pub fn panes_fixture() -> Panes {
             server: Some("build.example.test".into()),
             address: Some("https://build.example.test/mcp".into()),
             names: vec![],
-            approvals: vec![],
+            approvals: vec!["fixture/package".into()],
         },
         Connection {
             id: "fixture-secret".into(),
@@ -156,6 +156,29 @@ pub fn shared_agents_fixture() -> Vec<(Box<str>, SharedSignIn)> {
             publisher_node: None, expires_at: Some("2026-12-22T00:15:00Z".into()),
         }),
     ]
+}
+
+#[test]
+fn settings_connections_follow_browser_completion_and_show_scopes() {
+    use app_core::client::ErrorKind;
+    use pxui::{FrameIn, Role, testing};
+
+    let mut panes = panes_fixture();
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let frame = FrameIn::new(900.0, 900.0);
+    panes.begin_connection("https://build.example.test/mcp".into(), "Build server".into());
+    panes.connection_state(ConnectState::Waiting);
+    ui.frame(&frame, &mut |ui| { panes.draw(ui, Pane::Connections); }).unwrap();
+    assert!(testing::find(&ui, Role::Button, "Stop waiting").is_some());
+    assert!(testing::find(&ui, Role::Label, "fixture/package").is_some());
+    assert!(testing::find(&ui, Role::Button, "Revoke access").is_some());
+    panes.connection_state(ConnectState::Failed(ErrorKind::Status(410).into()));
+    ui.frame(&frame, &mut |ui| { panes.draw(ui, Pane::Connections); }).unwrap();
+    assert!(testing::find(&ui, Role::Button, "Retry sign-in").is_some());
+    panes.connection_state(ConnectState::Connected);
+    ui.frame(&frame, &mut |ui| { panes.draw(ui, Pane::Connections); }).unwrap();
+    assert!(testing::find(&ui, Role::Label, "Connection signed in").is_some());
 }
 
 #[test]

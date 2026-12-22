@@ -383,11 +383,21 @@ impl App {
         if pane == app_ui::settings::Pane::Vault {
             shell.system.settings.shared_agents = Some(Ok(app_ui::settings::shared_agents_fixture()));
         }
+        if pane == app_ui::settings::Pane::Connections {
+            shell.system.settings.panes.begin_connection("https://build.example.test/mcp".into(), "Build server".into());
+            shell.system.settings.panes.connection_state(app_ui::settings::ConnectState::Waiting);
+        }
         shell.system.memory_available = true;
         shell.navigate(Route::System {
             query: Default::default(),
             anchor: Some(pane.anchor().into()),
         });
+    }
+
+    #[cfg(all(target_os = "macos", feature = "counting"))]
+    pub(super) fn perf_show_vault_secret(&mut self) {
+        self.perf_show_settings_pane(app_ui::settings::Pane::Vault);
+        self.app.shell_mut().system.settings.panes.open_secret_fixture();
     }
 
     #[cfg(all(target_os = "macos", feature = "counting"))]

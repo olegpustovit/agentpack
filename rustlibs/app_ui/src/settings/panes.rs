@@ -1,5 +1,7 @@
+use super::vault::{ConnectAttempt, ConnectState, SecretForm};
+use app_core::readers::system_panes::{AGENT_APPROVAL, SecretKind, can_share_with_agents};
 use pxui::ui::{Node, Segment, Size};
-use pxui::{Button, Label, Segmented, TextField, Ui};
+use pxui::{Button, Label, Segmented, TextField, Toggle, Ui};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Pane {
@@ -45,6 +47,7 @@ pub struct Panes {
     action: Option<PaneAction>,
     editing: Option<(Box<str>, String)>,
     form: Option<Form>,
+    connect: Option<ConnectAttempt>,
 }
 
 pub enum PaneAction {
@@ -65,7 +68,16 @@ pub enum PaneAction {
         address: Box<str>,
         label: Box<str>,
     },
+    StopConnectionWait,
     RemoveConnection(Box<str>),
+    SaveSecret {
+        kind: SecretKind,
+        address: String,
+        label: String,
+        values: Vec<(String, String)>,
+        share: bool,
+    },
+    Approval { credential: Box<str>, module: Box<str>, grant: bool },
 }
 
 enum Form {
@@ -79,6 +91,8 @@ enum Form {
         address: String,
         label: String,
     },
+    Secret(SecretForm),
+    Approval { credential: Box<str>, module: String },
 }
 
 pub enum MemoryChange {
@@ -163,6 +177,25 @@ pub enum MemoryState {
 }
 
 impl Panes {
+    pub fn begin_connection(&mut self, address: Box<str>, label: Box<str>) {
+        self.connect = Some(ConnectAttempt::new(address, label));
+    }
+
+    pub fn connection_state(&mut self, state: ConnectState) {
+        if let Some(attempt) = &mut self.connect {
+            attempt.state(state);
+        }
+    }
+
+    pub fn stop_connection_wait(&mut self) {
+        self.connect = None;
+    }
+
+    #[cfg(feature = "fixtures")]
+    pub fn open_secret_fixture(&mut self) {
+        self.form = Some(Form::Secret(super::vault::secret_fixture()));
+    }
+
     pub fn take_action(&mut self) -> Option<PaneAction> {
         self.action.take()
     }
@@ -316,15 +349,28 @@ impl Panes {
             );
             return;
         };
+        let connecting = self.connect.as_ref().is_some_and(ConnectAttempt::busy);
         if !secrets
             && ui
-                .button("add-connection", "Add connection", &Button::DEFAULT)
+                .button("add-connection", "Add connection", &Button::DEFAULT.disabled(connecting))
                 .clicked
         {
             self.form = Some(Form::Connection {
                 address: String::new(),
                 label: String::new(),
             });
+        }
+        if secrets {
+            if ui.button("add-secret", "Add secret", &Button::DEFAULT).clicked {
+                self.form = Some(Form::Secret(SecretForm::new(SecretKind::Variable)));
+            }
+        } else {
+            if ui.button("add-token-header", "Add token header", &Button::DEFAULT).clicked {
+                self.form = Some(Form::Secret(SecretForm::new(SecretKind::Header)));
+            }
+            if let Some(attempt) = &self.connect {
+                attempt.draw(ui, &mut self.action);
+            }
         }
         let mut shown = false;
         for row in rows
@@ -345,6 +391,28 @@ impl Panes {
                     ui.label(secret_reach(&row.approvals), Label::CAPTION);
                 }
                 ui.id(pxui::ui::key_of(0, &row.id), |ui| {
+                    if secrets {
+                        let shared = row.approvals.iter().any(|module| module.as_ref() == AGENT_APPROVAL);
+                        let blocked = !shared && row.names.iter().any(|name| !can_share_with_agents(name));
+                        if ui.toggle("agent-approval", "Give to agents", shared, &Toggle::DEFAULT.disabled(blocked)).changed {
+                            self.action = Some(PaneAction::Approval {
+                                credential: row.id.clone(), module: AGENT_APPROVAL.into(), grant: !shared,
+                            });
+                        }
+                    }
+                    for module in row.approvals.iter().filter(|module| module.as_ref() != AGENT_APPROVAL) {
+                        ui.row(Node::row().gap(8.0), |ui| {
+                            ui.label(module, Label::CAPTION);
+                            if ui.button(pxui::ui::key_of(0, module), "Revoke access", &Button::DEFAULT).clicked {
+                                self.action = Some(PaneAction::Approval {
+                                    credential: row.id.clone(), module: module.clone(), grant: false,
+                                });
+                            }
+                        });
+                    }
+                    if ui.button("grant-module", "Grant module access…", &Button::DEFAULT).clicked {
+                        self.form = Some(Form::Approval { credential: row.id.clone(), module: String::new() });
+                    }
                     ui.row(Node::row().gap(12.0), |ui| {
                         if let Some(address) = row
                             .address
@@ -352,7 +420,7 @@ impl Panes {
                             .filter(|_| row.kind == ConnectionKind::Oauth)
                         {
                             if ui
-                                .button("reconnect", "Reconnect", &Button::DEFAULT)
+                                .button("reconnect", "Reconnect", &Button::DEFAULT.disabled(connecting))
                                 .clicked
                             {
                                 self.action = Some(PaneAction::Connect {
@@ -386,6 +454,17 @@ impl Panes {
         };
         let mut action = None;
         match form {
+            Form::Secret(secret) => action = secret.draw(ui),
+            Form::Approval { credential, module } => {
+                ui.label("Grant module access", Label::TITLE);
+                ui.label("Module ID", Label::BODY);
+                edit_field(ui, "approve-module", "Module ID", module);
+                let module = module.trim();
+                let invalid = module.is_empty() || module == AGENT_APPROVAL;
+                if ui.button("save-approval", "Grant access", &Button::DEFAULT.disabled(invalid)).clicked {
+                    action = Some(PaneAction::Approval { credential: credential.clone(), module: module.into(), grant: true });
+                }
+            }
             Form::Git { label, name, email } => {
                 ui.label("Add Git identity", Label::TITLE);
                 ui.label("Label", Label::BODY);

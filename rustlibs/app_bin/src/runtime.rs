@@ -414,6 +414,7 @@ pub(super) struct Runtime {
     crew_requested: bool,
     pub crew_items: Option<(Box<str>, Vec<Row>)>,
     login_due: Option<Instant>,
+    connection_login: Option<ConnectionLogin>,
     notifications_enabled: bool,
     notification_preference: PathBuf,
     notification_test: settings::NotificationTest,
@@ -426,6 +427,12 @@ pub(super) struct Runtime {
     push_disabling: bool,
     #[cfg(target_os = "ios")]
     push_key: String,
+}
+
+struct ConnectionLogin {
+    id: Box<str>,
+    next: Option<Instant>,
+    expires: Instant,
 }
 
 impl Runtime {
@@ -482,6 +489,7 @@ impl Runtime {
             crew_requested: false,
             crew_items: None,
             login_due: None,
+            connection_login: None,
             notifications_enabled: notification_preference.exists() == cfg!(target_os = "ios"),
             notification_preference,
             notification_test: settings::NotificationTest::Idle,
@@ -745,6 +753,18 @@ impl Runtime {
                     }
                 }
                 Action::CheckLogin => self.login_due = Some(Instant::now()),
+                Action::Pane(settings::PaneAction::Connect { address, label }) => {
+                    shell.system.settings.panes.begin_connection(address.clone(), label.clone());
+                    self.connection_login = None;
+                    let request = SystemRequest::Settings(Action::Pane(settings::PaneAction::Connect { address, label }));
+                    if !self.net.command(Command::System(request)) {
+                        shell.system.settings.panes.connection_state(settings::ConnectState::Failed(ErrorKind::Unreachable.into()));
+                    }
+                }
+                Action::Pane(settings::PaneAction::StopConnectionWait) => {
+                    self.connection_login = None;
+                    shell.system.settings.panes.stop_connection_wait();
+                }
                 Action::Public(action) => {
                     shell.system.settings.begin_public(action.clone());
                     if !self.net.command(Command::System(SystemRequest::Settings(Action::Public(action.clone())))) {
@@ -961,6 +981,19 @@ impl Runtime {
                 self.login_due = None;
             }
         }
+        if let Some(login) = &mut self.connection_login {
+            let now = Instant::now();
+            if now >= login.expires {
+                self.connection_login = None;
+                shell.system.settings.panes.connection_state(settings::ConnectState::Failed(ErrorKind::Status(410).into()));
+            } else if login.next.is_some_and(|next| now >= next) {
+                login.next = if self.net.command(Command::System(SystemRequest::ConnectionStatus(login.id.clone()))) {
+                    None
+                } else {
+                    Some(now + Duration::from_secs(2))
+                };
+            }
+        }
     }
 
     pub fn reload_system(&mut self) {
@@ -968,7 +1001,12 @@ impl Runtime {
     }
 
     pub fn login_wait(&self) -> Option<Duration> {
-        self.login_due.filter(|_| self.visible).map(|due| due.saturating_duration_since(Instant::now()))
+        if !self.visible {
+            return None;
+        }
+        let connection = self.connection_login.as_ref().map(|login| login.next.unwrap_or(login.expires).min(login.expires));
+        [self.login_due, connection].into_iter().flatten().min()
+            .map(|due| due.saturating_duration_since(Instant::now()))
     }
 
     fn apply_system(
@@ -1078,12 +1116,49 @@ impl Runtime {
                 if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
             SystemData::Problems(query, result) => shell.system.problems.load(query, result),
             SystemData::ProblemChanged(id, result) => shell.system.problems.finish(&id, result),
-            SystemData::OpenBrowser(url) => {
-                if notify::open_url(platform, &url).is_err() {
-                    self.show_error(
-                        ErrorKind::Unreachable.into(),
-                        "Couldn't open the sign-in page",
-                    );
+            SystemData::ConnectionStarted(Err(error)) | SystemData::ConnectionStatus(_, Err(error))
+                if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
+            SystemData::ConnectionStarted(result) => {
+                let state = match result {
+                    Ok(login) if !login.login.is_empty() && notify::open_url(platform, &login.authorize_url).is_ok() => {
+                        let now = Instant::now();
+                        self.connection_login = Some(ConnectionLogin {
+                            id: login.login, next: Some(now), expires: now + Duration::from_secs(10 * 60),
+                        });
+                        settings::ConnectState::Waiting
+                    }
+                    Ok(_) => settings::ConnectState::Failed(ErrorKind::Unreachable.into()),
+                    Err(error) => settings::ConnectState::Failed(error),
+                };
+                shell.system.settings.panes.connection_state(state);
+            }
+            SystemData::ConnectionStatus(id, result) => {
+                use app_core::readers::system_panes::McpLoginState;
+                if let Some(login) = self.connection_login.as_mut().filter(|login| login.id == id) {
+                    let state = match result {
+                        Ok(McpLoginState::Pending) => {
+                            login.next = Some(Instant::now() + Duration::from_secs(2));
+                            return;
+                        }
+                        Err(error) if error.kind == ErrorKind::Unreachable => {
+                            login.next = Some(Instant::now() + Duration::from_secs(4));
+                            return;
+                        }
+                        Ok(McpLoginState::Connected) => {
+                            self.reload_system();
+                            settings::ConnectState::Connected
+                        }
+                        Ok(McpLoginState::Failed) => settings::ConnectState::Failed(ErrorKind::Status(410).into()),
+                        Err(error) => settings::ConnectState::Failed(error),
+                    };
+                    self.connection_login = None;
+                    shell.system.settings.panes.connection_state(state);
+                }
+            }
+            SystemData::SecretSaved(error) => {
+                self.reload_system();
+                if let Some(error) = error {
+                    self.show_error(error, "Secret saved. Couldn't give it to agents");
                 }
             }
             SystemData::CrewSaved(previous, agent) => {
@@ -1928,6 +2003,7 @@ impl Runtime {
         self.crew_requested = false;
         self.crew_items = None;
         self.login_due = None;
+        self.connection_login = None;
         shell.crew.unavailable();
         shell.project.connect();
         shell.system = app_ui::system::System::default();

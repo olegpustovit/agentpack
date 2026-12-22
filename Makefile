@@ -144,6 +144,7 @@ app-perf: app-build
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-problems || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-problem-detail || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-vault || result=1; \
+	    "$(APP_PRODUCTS)/agentpack-app" --performance-vault-secret || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-git-identities || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-connections || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-omp || result=1; \

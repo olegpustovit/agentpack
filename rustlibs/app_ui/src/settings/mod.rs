@@ -7,6 +7,8 @@ use pxui::{Button, Label, TextField, Toggle, Ui};
 mod defaults;
 mod panes;
 mod public_access;
+mod vault;
+pub use vault::ConnectState;
 pub use public_access::PublicAction;
 use app_core::readers::{settings::PublicAccess, system_actions::PublicReport};
 pub use panes::{

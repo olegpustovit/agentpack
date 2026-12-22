@@ -201,6 +201,21 @@ fn github_scopes(input: &str) -> Option<Vec<&str>> {
     Some(scopes)
 }
 
+pub const AGENT_APPROVAL: &str = "agentpack:agents";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SecretKind {
+    Variable,
+    Header,
+}
+
+pub fn can_share_with_agents(name: &str) -> bool {
+    !["PATH", "HOME", "SHELL"].iter().any(|reserved| reserved.eq_ignore_ascii_case(name))
+        && !["LD_", "DYLD_", "AGENTPACK_", "GIT_"].into_iter().any(|prefix| {
+            name.get(..prefix.len()).is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+        })
+}
+
 impl Client {
     pub fn github_identity_login(&mut self, action: GitHubLogin<'_>) -> Result<Option<super::system_actions::LoginStep>, Error> {
         const BASE: &str = "/api/git-identities/github/login";
@@ -289,6 +304,50 @@ impl Client {
             &format!("/api/git-identities/{id}"),
             None,
             write_options(),
+        )?;
+        Ok(())
+    }
+
+    pub fn add_secret(
+        &mut self, kind: SecretKind, address: &str, label: &str, values: &[(String, String)],
+    ) -> Result<Connection, Error> {
+        let address = address.trim();
+        let label = label.trim();
+        let kind_name = match kind {
+            SecretKind::Variable if !label.is_empty() => "env",
+            SecretKind::Header if super::system_actions::browser_address(address) => "header",
+            _ => return Err(ErrorKind::InvalidResponse.into()),
+        };
+        let mut fields = BTreeMap::new();
+        for (name, value) in values {
+            let name = name.trim();
+            let valid = match kind {
+                SecretKind::Variable => super::project::valid_env_name(name),
+                SecretKind::Header => ureq::http::HeaderName::from_bytes(name.as_bytes()).is_ok()
+                    && ureq::http::HeaderValue::from_str(value).is_ok(),
+            };
+            if !valid || value.is_empty() || fields.insert(name, value).is_some() {
+                return Err(ErrorKind::InvalidResponse.into());
+            }
+        }
+        if fields.is_empty() {
+            return Err(ErrorKind::InvalidResponse.into());
+        }
+        let body = json!({"kind":kind_name,"url":address,"label":label,"values":fields}).to_string();
+        decode(self.request(Method::POST, "/api/mcp/credentials", Some(body.as_bytes()), write_options())?)
+    }
+
+    pub fn change_connection_approval(&mut self, id: &str, module: &str, grant: bool) -> Result<(), Error> {
+        let id = id_component(id)?;
+        let module = module.trim();
+        if module.is_empty() {
+            return Err(ErrorKind::InvalidResponse.into());
+        }
+        let body = json!({"module": module}).to_string();
+        self.request(
+            if grant { Method::POST } else { Method::DELETE },
+            &format!("/api/mcp/credentials/{id}/approvals"),
+            Some(body.as_bytes()), write_options(),
         )?;
         Ok(())
     }
@@ -530,4 +589,14 @@ fn settings_github_scopes_keep_base_permissions_and_validate_extras() {
     assert_eq!(&scopes[..BASE_GITHUB_SCOPES.len()], &BASE_GITHUB_SCOPES);
     assert_eq!(&scopes[BASE_GITHUB_SCOPES.len()..], &["read:packages", "workflow"]);
     assert!(github_scopes("invalid/scope").is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn settings_do_not_share_reserved_host_variables_with_agents() {
+    for name in ["path", "HOME", "shell", "dyld_insert_libraries", "LD_PRELOAD", "agentpack_home", "GIT_CONFIG"] {
+        assert!(!can_share_with_agents(name));
+    }
+    assert!(can_share_with_agents("PATH_SUFFIX"));
+    assert!(can_share_with_agents("BUILD_TOKEN"));
 }
