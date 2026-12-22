@@ -1182,6 +1182,9 @@ impl App {
             self.app.shell_mut().navigate(route);
             redraw = true;
         }
+        if !self.events.is_empty() && !self.connection.as_ref().is_some_and(|connection| connection.visible) {
+            redraw |= self.app.shell_mut().finish_view_shortcut(&mut self.ui, &self.store);
+        }
         if self.ui.media_paste_requested() {
             self.clipboard_target = self.app.shell().new_sheet.attachment_target().map(AttachmentTarget::Launch).or_else(|| {
                 self.runtime.as_ref().and_then(|runtime| runtime.selected.clone()).map(AttachmentTarget::Chat)

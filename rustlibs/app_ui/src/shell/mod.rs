@@ -52,6 +52,7 @@ pub struct Shell {
     chat_action: Option<Action>,
     palette: palette::Palette,
     row_menu: row_menu::RowMenu,
+    go_at: Option<f64>,
 }
 
 impl Shell {
@@ -86,6 +87,7 @@ impl Shell {
             chat_action: None,
             palette: palette::Palette::default(),
             row_menu: row_menu::RowMenu::default(),
+            go_at: None,
         };
         shell.sync_route_bits();
         shell
@@ -95,6 +97,7 @@ impl Shell {
         if self.route != route {
             self.system.reset_reveal();
         }
+        self.go_at = None;
         if matches!(route, Route::NewThread { .. }) && self.route != route {
             self.crew.reset_new_thread();
         }
@@ -146,17 +149,55 @@ impl Shell {
                         && ui.key_pressed(key, Mods::CTRL)
                         && !ui.key_pressed(key, Mods::CTRL.with(Mods::ALT))))
         };
-        let route = if self.crew.available() && pressed('1') {
-            Route::Agents
-        } else if pressed('2') {
-            Route::Sessions { filters: SessionQuery::default() }
-        } else if pressed('3') {
-            Route::System { query: Default::default(), anchor: Some("usage".into()) }
-        } else {
-            return false;
+        ['1', '2', '3'].into_iter()
+            .find(|&number| (number != '1' || self.crew.available()) && pressed(number))
+            .is_some_and(|number| self.switch_view(number))
+    }
+
+    fn switch_view(&mut self, number: char) -> bool {
+        let route = match number {
+            '1' if self.crew.available() => Route::Agents,
+            '2' => Route::Sessions { filters: SessionQuery::default() },
+            '3' => Route::System { query: Default::default(), anchor: Some("usage".into()) },
+            _ => return false,
         };
         self.navigate(route);
         true
+    }
+
+    pub fn finish_view_shortcut(&mut self, ui: &mut Ui, store: &Store) -> bool {
+        let terminal = matches!(&self.route, Route::Session { machine, id, .. }
+            if store.session(machine, id).is_some_and(|row| row.transport.as_ref() != "acp"));
+        if ui.text_input_focused() || terminal || self.terminal.open() || self.palette.open
+            || self.alerts.confirm.open || matches!(self.route, Route::Login { .. })
+        {
+            self.go_at = None;
+            return false;
+        }
+        let now = ui.now();
+        let keys = ['g', '1', '2', '3'];
+        let plain = keys.map(|key| ui.key_pressed(KeyCode::Char(key), Mods::NONE));
+        let Ok(input) = ui.routed_input(None) else { return false; };
+        let mut number = None;
+        for event in input.events() {
+            if event.kind == pxui::Event::FOCUS_LOST {
+                self.go_at = None;
+            }
+            if event.kind != pxui::Event::KEY_PRESSED {
+                continue;
+            }
+            let prefix = self.go_at.take().is_some_and(|start| now - start < 1.5);
+            if let Some(key) = keys.into_iter().zip(plain)
+                .find_map(|(key, plain)| (plain && u32::from(key) == event.code).then_some(key))
+            {
+                if key == 'g' {
+                    self.go_at = Some(now);
+                } else if prefix {
+                    number = Some(key);
+                }
+            }
+        }
+        number.is_some_and(|key| self.switch_view(key))
     }
 
     pub fn frame(&mut self, ui: &mut Ui, store: &Store) -> bool {
@@ -1000,6 +1041,37 @@ mod frame_tests {
             testing::frame(&mut ui, &events, &mut |ui| { shell.frame(ui, &store); });
             assert_eq!(shell.route, crate::parse(expected).unwrap(), "{number} with {modifiers:?}");
         }
+    }
+
+    #[test]
+    fn go_number_shortcuts_expire_reset_and_leave_text_fields_alone() {
+        let store = fixtures::store();
+        let mut shell = Shell::new(crate::parse("/sessions").unwrap());
+        let mut ui = doc::frames(2, &mut |ui| { shell.frame(ui, &store); });
+        let press = |ui: &mut Ui, shell: &mut Shell, time, key: char| {
+            let events = [Event::key(Event::KEY_PRESSED, key.into()), Event::key(Event::KEY_RELEASED, key.into())];
+            ui.frame(&pxui::FrameIn::new(900.0, 620.0).time(time).events(&events), &mut |ui| {
+                shell.frame(ui, &store);
+            }).unwrap();
+            shell.finish_view_shortcut(ui, &store)
+        };
+        for (time, key) in [(0.1, '3'), (0.2, 'g'), (0.3, 'x'), (0.4, '3'), (0.5, 'g'), (2.1, '3'), (2.2, 'g')] {
+            assert!(!press(&mut ui, &mut shell, time, key));
+        }
+        assert!(press(&mut ui, &mut shell, 2.3, '3'));
+        assert_eq!(shell.route, crate::parse("/system#usage").unwrap());
+        shell.navigate(crate::parse("/sessions").unwrap());
+        let frame = pxui::FrameIn::new(900.0, 620.0).time(2.4);
+        ui.frame(&frame, &mut |ui| { shell.frame(ui, &store); }).unwrap();
+        let field = testing::find(&ui, Role::TextField, "Search sessions").unwrap();
+        for (time, kind) in [(2.5, Event::POINTER_PRESSED), (2.6, Event::POINTER_RELEASED)] {
+            let event = Event::pointer(kind, 0, f64::from(field.x + field.w / 2.0), f64::from(field.y + field.h / 2.0));
+            ui.frame(&frame.time(time).events(&[event]), &mut |ui| { shell.frame(ui, &store); }).unwrap();
+        }
+        assert!(ui.text_input_focused());
+        assert!(!press(&mut ui, &mut shell, 3.0, 'g'));
+        assert!(!press(&mut ui, &mut shell, 3.1, '3'));
+        assert!(matches!(shell.route, Route::Sessions { .. }));
     }
 
     #[test]
