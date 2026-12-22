@@ -105,7 +105,11 @@ pub(in crate::gateway) fn resolve(
     let choices = input.choices.unwrap_or_default();
     let id = call.param("id")?;
     let mut missing_choice = None;
+    let receipt = mutation_receipts::Receipt::for_account(g, request, call, "resolve")?;
     let result = transaction(g.db, true, |db| {
+        if let Some(receipt) = &receipt {
+            receipt.begin(db)?;
+        }
         let pack = rename::agentpack(db, &id)?;
         let [a, b] = heads.as_slice() else { return Err(STALE); };
         if a == b || !pack.heads.contains(a) || !pack.heads.contains(b) {
@@ -127,6 +131,9 @@ pub(in crate::gateway) fn resolve(
         revision.label = "Resolved conflict".into();
         commit(db, &mut revision)?;
         merge_all_heads(db, &id)?;
+        if let Some(receipt) = &receipt {
+            receipt.complete(db)?;
+        }
         revision.id.clear();
         Ok(revision)
     });

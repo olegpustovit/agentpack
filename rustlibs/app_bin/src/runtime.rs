@@ -2047,7 +2047,8 @@ impl Runtime {
             self.show_error(error, "Review the current state before trying again.");
             return;
         }
-        if matches!(error.kind, ErrorKind::Unreachable | ErrorKind::InvalidResponse | ErrorKind::Status(500..=599)) {
+        let text = if error.kind == ErrorKind::OutcomeUnconfirmed { "The gateway hasn't confirmed the outcome." } else { text };
+        if matches!(error.kind, ErrorKind::Unreachable | ErrorKind::OutcomeUnconfirmed | ErrorKind::InvalidResponse | ErrorKind::Status(500..=599)) {
             if let Some(request) = retry {
                 self.failure = Some((error, text, Some(FailureRetry::System(request))));
                 return;

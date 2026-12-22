@@ -25,6 +25,13 @@ pub(in crate::gateway) fn serve(g: &mut Gateway, request: Request, call: &Call) 
     if !account(g.db, call).is_ok_and(|account| account.owner) {
         return call.finish(request, Err((403, "owner account required")));
     }
+    let receipt = match mutation_receipts::Receipt::for_account(g, &request, call, "clean").and_then(|receipt| {
+        if let Some(receipt) = &receipt { receipt.begin(g.db)?; }
+        Ok(receipt)
+    }) {
+        Ok(receipt) => receipt,
+        Err(error) => return call.finish(request, Err(error)),
+    };
     let home = g.archive.home.to_owned();
     let gateway = g.mesh.sender.clone();
     let logs = g.logs.hook.logs();
@@ -33,6 +40,12 @@ pub(in crate::gateway) fn serve(g: &mut Gateway, request: Request, call: &Call) 
         .name(NAME.into())
         .spawn(move || {
             let reply = pass(&home, &gateway, &logs, &moves, true)
+                .and_then(|counts| {
+                    if let Some(receipt) = &receipt {
+                        receipt.complete(&mut sessions::connection()?).map_err(|(_, message)| message)?;
+                    }
+                    Ok(counts)
+                })
                 .map(|counts| json_response(serde_json::to_string(&counts).unwrap() + "\n"))
                 .unwrap_or_else(|_| json_error(500, "gateway operation failed"));
             http::respond(request, reply);

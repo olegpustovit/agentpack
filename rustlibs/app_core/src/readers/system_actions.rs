@@ -5,6 +5,54 @@ use serde_json::json;
 use std::time::Duration;
 use ureq::http::{Method, Uri};
 
+#[derive(Clone, Copy)]
+pub enum MutationKind {
+    Clean,
+    Pack,
+    Resolve,
+    SignOutEverywhere,
+}
+
+pub fn mutation_id() -> Result<Box<str>, Error> {
+    use crate::intents::{id_hex, new_id};
+    Ok(id_hex(new_id().map_err(|_| ErrorKind::Storage)?).into())
+}
+
+impl Client {
+    pub fn check_mutation(&mut self, kind: MutationKind, node: Option<&str>, id: &str) -> Result<(), Error> {
+        #[derive(Deserialize)]
+        struct Outcome { completed: bool }
+
+        let path = match kind {
+            MutationKind::Clean => "/api/mutation-outcome?kind=clean",
+            MutationKind::Pack => "/api/mutation-outcome?kind=pack",
+            MutationKind::Resolve => "/api/mutation-outcome?kind=resolve",
+            MutationKind::SignOutEverywhere => "/api/logout-all",
+        };
+        let response = self.request(Method::GET, path, None, Options {
+            node,
+            idempotency_key: Some(id),
+            timeout: Some(crate::client::Timeout::Default.duration()),
+            ..Options::default()
+        }).map_err(|mut error| {
+            // Older gateways require a session for their unknown API route fallback.
+            if matches!(kind, MutationKind::SignOutEverywhere) && error.kind == ErrorKind::Status(401) {
+                error.kind = ErrorKind::NeedsUpdate;
+            }
+            error
+        })?;
+        let trace = response.trace.clone();
+        let outcome: Outcome = decode(response)?;
+        if !outcome.completed {
+            return Err(Error { kind: ErrorKind::OutcomeUnconfirmed, trace });
+        }
+        if matches!(kind, MutationKind::SignOutEverywhere) {
+            self.clear_token()?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Deserialize)]
 pub struct LoginStep {
     pub id: Box<str>,
@@ -160,8 +208,16 @@ impl Client {
     }
 
     pub fn sign_out_everywhere(&mut self) -> Result<(), Error> {
+        self.sign_out_everywhere_with_receipt(None)
+    }
+
+    pub fn sign_out_everywhere_with_receipt(&mut self, id: Option<&str>) -> Result<(), Error> {
         if self.auth() == crate::auth::Auth::SignedOut {
-            return Ok(());
+            return if let Some(id) = id {
+                self.check_mutation(MutationKind::SignOutEverywhere, None, id)
+            } else {
+                Ok(())
+            };
         }
         match self.request(
             Method::POST,
@@ -169,11 +225,20 @@ impl Client {
             None,
             Options {
                 timeout: Some(Duration::from_secs(15)),
+                idempotency_key: id,
                 ..Options::default()
             },
         ) {
             Ok(_) => self.clear_token().map_err(Error::from),
-            Err(error) if error.kind == ErrorKind::SignedOut => Ok(()),
+            Err(error) if error.kind == ErrorKind::SignedOut && id.is_none() => Ok(()),
+            Err(error) if matches!(error.kind, ErrorKind::Unreachable | ErrorKind::Status(500..=599)) => {
+                if let Some(id) = id {
+                    if self.check_mutation(MutationKind::SignOutEverywhere, None, id).is_ok() {
+                        return Ok(());
+                    }
+                }
+                Err(error)
+            }
             Err(error) => Err(error),
         }
     }

@@ -10,7 +10,8 @@ use app_core::readers::problems;
 use app_core::readers::{
     crew as crew_read, machines as machine_read, settings as settings_read, system_actions, system_panes, threads,
 };
-use app_core::readers::project::{Target, snapshots::SnapshotReply};
+use app_core::readers::project::{Target, snapshots::{SnapshotAction, SnapshotReply}};
+use app_core::readers::system_actions::MutationKind;
 use app_ui::Route;
 use app_ui::shell::project::{Action as ProjectAction, Details, Reply as ProjectReply};
 use app_ui::{crew, settings, system};
@@ -110,9 +111,19 @@ pub(super) struct CrewFeed {
     pub activity: Option<crew::TurnActivity>,
 }
 
+#[derive(Clone)]
+pub(super) enum MutationOutcome {
+    Clean(Box<str>),
+    Pack(Target),
+    Resolve(Target, Box<str>),
+    SignOutEverywhere,
+}
+
 pub(super) enum Request {
     Read(Option<Page>),
     CheckRemoval(Box<Request>),
+    TrackedMutation { request: Box<Request>, outcome: MutationOutcome, id: Box<str> },
+    CheckMutation(MutationOutcome, Box<str>),
     Settings(settings::Action),
     ConnectionStatus(Box<str>),
     Problems(system::problems::Action),
@@ -143,6 +154,8 @@ impl Request {
             Self::Read(_) => "Couldn't load the gateway view",
             Self::MovePreview(..) => "Couldn't check the destination checkout",
             Self::CheckRemoval(_) => "Couldn't verify the removal",
+            Self::TrackedMutation { request, .. } => request.failure(),
+            Self::CheckMutation(..) => "Couldn't verify the outcome",
             Self::ConnectionStatus(_) => "Couldn't check the connection",
             Self::Problems(system::problems::Action::Read(_)) => "Couldn't load problems",
             Self::Problems(system::problems::Action::Change(..)) => "Couldn't update the issue",
@@ -179,11 +192,13 @@ impl Request {
     }
 
     pub fn retry(&self) -> Option<Self> {
-        use app_core::readers::{machines::WorktreeAction, project::{apps::AppAction, artifacts::ArtifactAction, packages::PackageAction, snapshots::SnapshotAction}};
+        use app_core::readers::{machines::WorktreeAction, project::{apps::AppAction, artifacts::ArtifactAction, packages::PackageAction}};
         use settings::{Action, PaneAction};
         Some(match self {
             Self::Read(page) => Self::Read(page.clone()),
             Self::CheckRemoval(request) => return request.retry(),
+            Self::TrackedMutation { outcome, id, .. } | Self::CheckMutation(outcome, id) =>
+                Self::CheckMutation(outcome.clone(), id.clone()),
             Self::LoginStatus(target, id, identity) => Self::LoginStatus(target.clone(), id.clone(), identity.clone()),
             Self::ConnectionStatus(id) => Self::ConnectionStatus(id.clone()),
             Self::Problems(system::problems::Action::Read(query)) => {
@@ -191,7 +206,6 @@ impl Request {
             }
             Self::Settings(action) => Self::Settings(match action {
                 Action::SignOut => Action::SignOut,
-                Action::SignOutEverywhere => return Some(Self::CheckRemoval(Box::new(Self::Settings(Action::SignOutEverywhere)))),
                 Action::CheckAgents => Action::CheckAgents,
                 Action::AgentSignOut(target) => return Some(Self::CheckRemoval(Box::new(Self::Settings(Action::AgentSignOut(target.clone()))))),
                 Action::Sharing(enabled) => Action::Sharing(*enabled),
@@ -214,7 +228,6 @@ impl Request {
                     WorktreeAction::SetFolder(path) => WorktreeAction::SetFolder(path.clone()),
                     WorktreeAction::SetCleanup(policy) => WorktreeAction::SetCleanup(policy),
                     WorktreeAction::Remove { path, .. } | WorktreeAction::CheckRemoval(path) => WorktreeAction::CheckRemoval(path.clone()),
-                    WorktreeAction::Clean => return Some(Self::CheckRemoval(Box::new(Self::Machine(system::MachineAction::Worktrees(node.clone(), WorktreeAction::Clean))))),
                     _ => return None,
                 };
                 Self::Machine(system::MachineAction::Worktrees(node.clone(), action))
@@ -258,23 +271,54 @@ impl Request {
         })
     }
 
-    pub fn prepare(&mut self, client: &mut Client) -> Option<Data> {
+    fn mutation_outcome(&self) -> Option<MutationOutcome> {
+        Some(match self {
+            Self::Machine(system::MachineAction::Worktrees(node, machine_read::WorktreeAction::Clean)) =>
+                MutationOutcome::Clean(node.clone()),
+            Self::Project(target, ProjectAction::Snapshot(SnapshotAction::MovePack { .. })) =>
+                MutationOutcome::Pack(target.clone()),
+            Self::Project(target, ProjectAction::Snapshot(SnapshotAction::Resolve { pack, .. })) =>
+                MutationOutcome::Resolve(target.clone(), pack.clone()),
+            Self::Settings(settings::Action::SignOutEverywhere) => MutationOutcome::SignOutEverywhere,
+            _ => return None,
+        })
+    }
+
+    pub fn prepare(&mut self, client: &mut Client) -> Result<Option<Data>, Error> {
+        if let Some(outcome) = self.mutation_outcome() {
+            let id = system_actions::mutation_id()?;
+            let request = Box::new(std::mem::replace(self, Self::Read(None)));
+            *self = Self::TrackedMutation { request, outcome, id };
+        }
         if let Self::Project(target, ProjectAction::Artifact(action)) = self {
             if let app_core::readers::project::artifacts::ArtifactAction::PutBack(receipt) = action {
                 match client.preview_put_back(target, receipt) {
                     Ok(review) => *action = app_core::readers::project::artifacts::ArtifactAction::ApplyPutBack(review),
-                    Err(error) => return Some(Data::Project(target.clone(), Err(error), "Couldn't update local items")),
+                    Err(error) => return Ok(Some(Data::Project(target.clone(), Err(error), "Couldn't update local items"))),
                 }
             }
         }
-        None
+        Ok(None)
+    }
+
+    pub fn preparation_failed(self, client: &mut Client, error: Error) -> Result<Vec<Data>, Error> {
+        match self.mutation_outcome() {
+            Some(outcome) => outcome.apply(client, Err(error)),
+            None => Err(error),
+        }
     }
 
     pub fn run(self, client: &mut Client) -> Result<Vec<Data>, Error> {
+        self.run_with_receipt(client, None)
+    }
+
+    fn run_with_receipt(self, client: &mut Client, receipt: Option<&str>) -> Result<Vec<Data>, Error> {
         use system_actions::AgentLogin;
         use system_panes::GitHubLogin;
         let rows = match self {
             Self::CheckRemoval(request) => return request.check_removal(client),
+            Self::TrackedMutation { request, id, .. } => return request.run_with_receipt(client, Some(&id)),
+            Self::CheckMutation(outcome, id) => return outcome.read(client, &id),
             Self::ThreadProgress(id, turn) => {
                 let update = client.crew_progress(&id);
                 vec![Data::ThreadProgress(id, turn, update)]
@@ -323,11 +367,8 @@ impl Request {
                     vec![Data::Project(target, reply, "Couldn't update local items")]
                 }
                 ProjectAction::Snapshot(action) => {
-                    let reply = client.project_snapshots(&target, action);
-                    let restored = matches!(reply, Ok(SnapshotReply::Restored));
-                    let mut data = vec![Data::Project(target.clone(), reply.map(ProjectReply::Snapshot), "Couldn't update snapshots")];
-                    if restored { data.extend(collect(client, &Page::Project(target))?); }
-                    data
+                    let reply = client.project_snapshots_with_receipt(&target, action, receipt);
+                    return snapshot_result(client, target, reply);
                 }
             },
             Self::LoginStatus(target, id, github_identity) => {
@@ -357,7 +398,7 @@ impl Request {
                 vec![Data::MachineUpdate(id, result)]
             }
             Self::Machine(system::MachineAction::Worktrees(id, action)) => {
-                let result = client.change_worktrees(&id, action).and_then(|_| machines(client, Some(&id)));
+                let result = client.change_worktrees_with_receipt(&id, action, receipt).and_then(|_| machines(client, Some(&id)));
                 vec![Data::WorktreesChanged(id, result)]
             }
             Self::MachinePoll(id) => {
@@ -420,7 +461,7 @@ impl Request {
                     vec![Data::SignedOut]
                 }
                 settings::Action::SignOutEverywhere => {
-                    client.sign_out_everywhere()?;
+                    client.sign_out_everywhere_with_receipt(receipt)?;
                     vec![Data::SignedOut]
                 }
                 settings::Action::Start(target, method) => {
@@ -570,6 +611,43 @@ impl Request {
     }
 }
 
+impl MutationOutcome {
+    fn read(self, client: &mut Client, id: &str) -> Result<Vec<Data>, Error> {
+        let (kind, node) = match &self {
+            Self::Clean(node) => (MutationKind::Clean, Some(node.as_ref())),
+            Self::Pack(target) => (MutationKind::Pack, Some(target.machine.as_ref())),
+            Self::Resolve(target, _) => (MutationKind::Resolve, Some(target.machine.as_ref())),
+            Self::SignOutEverywhere => (MutationKind::SignOutEverywhere, None),
+        };
+        let result = client.check_mutation(kind, node, id);
+        self.apply(client, result)
+    }
+
+    fn apply(self, client: &mut Client, result: Result<(), Error>) -> Result<Vec<Data>, Error> {
+        match self {
+            Self::Clean(node) => {
+                let result = result.and_then(|_| machines(client, Some(&node)));
+                Ok(vec![Data::WorktreesChanged(node, result)])
+            }
+            Self::Pack(target) => snapshot_result(client, target, result.map(|_| SnapshotReply::Restored)),
+            Self::Resolve(target, pack) => {
+                let reply = result.and_then(|_| client.project_snapshots(&target, SnapshotAction::History(pack)));
+                snapshot_result(client, target, reply)
+            }
+            Self::SignOutEverywhere => result.map(|_| vec![Data::SignedOut]),
+        }
+    }
+}
+
+fn snapshot_result(client: &mut Client, target: Target, reply: Result<SnapshotReply, Error>) -> Result<Vec<Data>, Error> {
+    let restored = matches!(reply, Ok(SnapshotReply::Restored));
+    let mut data = vec![Data::Project(target.clone(), reply.map(ProjectReply::Snapshot), "Couldn't update snapshots")];
+    if restored {
+        data.extend(collect(client, &Page::Project(target))?);
+    }
+    Ok(data)
+}
+
 impl Request {
     fn check_removal(self, client: &mut Client) -> Result<Vec<Data>, Error> {
         use app_core::readers::project::{EnvChange, apps::{AppAction, AppReply}, packages::{PackageAction, PackageReply}};
@@ -605,14 +683,6 @@ impl Request {
                     Ok(())
                 })();
                 Ok(vec![Data::ThreadDeleted(id, result)])
-            }
-            Self::Machine(system::MachineAction::Worktrees(node, machine_read::WorktreeAction::Clean)) => {
-                let result = machines(client, Some(&node));
-                Ok(vec![Data::WorktreesChanged(node, result)])
-            }
-            Self::Settings(Action::SignOutEverywhere) => {
-                if client.status()?.authenticated { return Err(ErrorKind::ReviewRequired.into()); }
-                Ok(vec![Data::SignedOut])
             }
             Self::Settings(Action::AgentSignOut(target)) => {
                 let rows = client.agents(target.node.as_deref(), true)?;

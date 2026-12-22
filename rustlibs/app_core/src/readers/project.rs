@@ -166,6 +166,17 @@ impl Client {
         path: &str,
         body: Value,
     ) -> Result<crate::client::Body<'_>, Error> {
+        self.project_request_with_receipt(target, method, path, body, None)
+    }
+
+    fn project_request_with_receipt(
+        &mut self,
+        target: &Target,
+        method: Method,
+        path: &str,
+        body: Value,
+        id: Option<&str>,
+    ) -> Result<crate::client::Body<'_>, Error> {
         let body = body.to_string();
         self.request(
             method,
@@ -174,6 +185,7 @@ impl Client {
             Options {
                 node: Some(&target.machine),
                 timeout: Some(Duration::from_secs(60)),
+                idempotency_key: id,
                 ..Options::default()
             },
         )

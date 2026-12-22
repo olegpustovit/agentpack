@@ -711,11 +711,8 @@ fn recorded_integration_project_app_only_pack() {
     test.replay.check_budget(READS);
 }
 
-#[test]
-fn recorded_integration_project_pack_moves() {
-    let Some(mut test) = Projects::new() else {
-        return;
-    };
+fn pack_move_project() -> Option<Projects> {
+    let test = Projects::new()?;
     fs::write(
         test.checkout.join("agentpack.toml"),
         "name = 'fixture'\nversion = '0.0.1'\n",
@@ -738,10 +735,40 @@ fn recorded_integration_project_pack_moves() {
         &test.checkout,
         &["commit", "-qm", "Author project pack"],
     );
+    Some(test)
+}
+
+#[test]
+fn recorded_integration_project_pack_moves() {
+    let Some(mut test) = pack_move_project() else { return };
     test.check("pack_moves");
     assert!(test.checkout.join("agentpack.toml").is_file());
     assert!(test.checkout.join("pack.lock").is_file());
     test.replay.check_budget(READS);
+}
+
+#[test]
+fn native_pack_move_receipt_confirms_the_exact_operation() {
+    let Some(test) = pack_move_project() else { return };
+    let step = &recording::<Step>(READS, "pack_moves.json")[1];
+    let mut command = test.command();
+    command.arg("serve-browser");
+    let (_server, address) = serve(command);
+    let headers = |id| json!({"Cookie":format!("agentpack_session={}", step.account), "Origin":"$ORIGIN", "Idempotency-Key":id});
+    let id = "00000000000000000000000000000001";
+    let completed = |id| {
+        let reply = peer_http("GET", "/api/mutation-outcome?kind=pack", headers(id), "").request(address);
+        assert_eq!(reply.status, 200);
+        serde_json::from_slice::<Value>(&reply.body).unwrap()["completed"].as_bool().unwrap()
+    };
+    let fold = || peer_http("POST", &step.path, headers(id), &test.expand(&step.input, false)).request(address);
+    assert!(!completed(id));
+    let reply = fold();
+    assert_eq!(reply.status, 200, "{}", String::from_utf8_lossy(&reply.body));
+    assert!(!test.checkout.join("agentpack.toml").exists());
+    assert!(completed(id));
+    assert!(!completed("00000000000000000000000000000002"));
+    assert_eq!(fold().status, 409);
 }
 
 fn private_write(path: &Path, data: &str) {

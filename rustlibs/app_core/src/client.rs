@@ -60,6 +60,7 @@ pub enum ErrorKind {
     GitMergeConflict,
     WorktreeStillPresent,
     ReviewRequired,
+    OutcomeUnconfirmed,
 }
 
 impl ErrorKind {
@@ -236,9 +237,10 @@ impl Client {
         options: Options<'_>,
     ) -> Result<Response<ureq::Body>, Error> {
         let url = route(self.gateway.origin(), path, options.node)?;
-        let signing_in = matches!(path, "/api/claim" | "/api/login");
+        let anonymous = matches!(path, "/api/claim" | "/api/login")
+            || method == Method::GET && path == "/api/logout-all";
         let mut builder = ureq::http::Request::builder().method(method).uri(url);
-        if !signing_in {
+        if !anonymous {
             if let Some(token) = self.token.as_ref() {
                 builder = builder.header("Authorization", token.authorization());
             }
@@ -274,7 +276,7 @@ impl Client {
             .map_err(|_| ErrorKind::Unreachable)?;
         let status = response.status();
         let trace = trace(&response);
-        if status == StatusCode::UNAUTHORIZED && !signing_in {
+        if status == StatusCode::UNAUTHORIZED && !anonymous {
             self.clear_token().map_err(|kind| Error {
                 kind,
                 trace: trace.clone(),

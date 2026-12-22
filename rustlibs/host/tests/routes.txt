@@ -75,6 +75,7 @@ GET /api/library/replication/removed-peers
 GET /api/library/replication/vault-readiness
 GET /api/limits
 GET /api/local/app-runs/{run}/env
+GET /api/logout-all
 GET /api/logs/issues
 GET /api/logs/issues/{fingerprint}
 GET /api/logs/trace/{trace}
@@ -84,6 +85,7 @@ GET /api/mcp/credentials
 GET /api/mcp/credentials/{id}/secret
 GET /api/mcp/logins/{login}
 GET /api/mesh/moves/{id}/bundle
+GET /api/mutation-outcome
 GET /api/node/update
 GET /api/nodes
 GET /api/omp/models

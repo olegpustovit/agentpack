@@ -100,9 +100,15 @@ impl Library {
     }
 
     fn step(&mut self, address: SocketAddr, expected: &Step) -> Value {
+        self.step_with_receipt(address, expected, None)
+    }
+
+    fn step_with_receipt(&mut self, address: SocketAddr, expected: &Step, receipt: Option<&str>) -> Value {
         let input = self.expand(&expected.input, false);
         let path = self.expand(&expected.path, true);
-        let reply=peer_http(&expected.method,&path,json!({"Cookie":format!("agentpack_session={}",expected.account),"Origin":"$ORIGIN","Content-Type":"application/json"}),&input).request(address);
+        let mut headers = json!({"Cookie":format!("agentpack_session={}",expected.account),"Origin":"$ORIGIN","Content-Type":"application/json"});
+        if let Some(receipt) = receipt { headers["Idempotency-Key"] = json!(receipt); }
+        let reply = peer_http(&expected.method, &path, headers, &input).request(address);
         assert_eq!(
             reply.status,
             expected.status,
@@ -335,7 +341,16 @@ fn recorded_integration_library_conflict() {
         sql(&mut library.test.db, &statement);
     }
     let (_server, address) = library.server();
-    library.phase(address, "resolve_conflict");
+    let id = "00000000000000000000000000000001";
+    let steps = recording::<Step>(LIBRARY, "resolve_conflict.json");
+    library.step(address, &steps[0]);
+    library.step_with_receipt(address, &steps[1], Some(id));
+    for (account, key, completed) in [("owner", id, true), ("member", id, false), ("owner", "00000000000000000000000000000002", false)] {
+        let headers = json!({"Cookie":format!("agentpack_session={account}"), "Origin":"$ORIGIN", "Idempotency-Key":key});
+        let reply = peer_http("GET", "/api/mutation-outcome?kind=resolve", headers, "").request(address);
+        assert_eq!(reply.status, 200, "{}", String::from_utf8_lossy(&reply.body));
+        assert_eq!(serde_json::from_slice::<Value>(&reply.body).unwrap(), json!({"completed":completed}));
+    }
     let result = db_value(
         &mut library.test.db,
         &format!("SELECT body FROM registry_heads WHERE agentpack_id='{CONFLICT}'"),

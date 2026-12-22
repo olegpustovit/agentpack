@@ -112,6 +112,15 @@ impl Client {
         place: &Target,
         action: SnapshotAction,
     ) -> Result<SnapshotReply, Error> {
+        self.project_snapshots_with_receipt(place, action, None)
+    }
+
+    pub fn project_snapshots_with_receipt(
+        &mut self,
+        place: &Target,
+        action: SnapshotAction,
+        id: Option<&str>,
+    ) -> Result<SnapshotReply, Error> {
         let node = Some(place.machine.as_ref());
         let root = "/api/library/agentpacks";
         let history = |client: &mut Client, pack: &str| {
@@ -141,9 +150,9 @@ impl Client {
                     PackAction::UseRepository => "use_repo",
                     PackAction::FoldAgain => "fold_again",
                 };
-                self.project_write(place, Method::POST, "/api/projects/pack", json!({
+                self.project_request_with_receipt(place, Method::POST, "/api/projects/pack", json!({
                     "directory": place.directory, "key": key, "preview_digest": digest, "action": action,
-                }))?;
+                }), id)?;
                 SnapshotReply::Restored
             }
             SnapshotAction::Conflict(pack) => {
@@ -155,7 +164,7 @@ impl Client {
                     return Err(ErrorKind::InvalidResponse.into());
                 }
                 let path = format!("{root}/{}/resolve", component(&pack)?);
-                self.project_write(place, Method::POST, &path, json!({"heads":heads,"choices":choices}))?;
+                self.project_request_with_receipt(place, Method::POST, &path, json!({"heads":heads,"choices":choices}), id)?;
                 return history(self, &pack);
             }
             SnapshotAction::Save { name, existing } => {

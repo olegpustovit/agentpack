@@ -50,6 +50,10 @@ pub(in crate::gateway) fn serve(
         return Err((400, "choose a checkout from this node"));
     }
     let node = mesh::node_id(g.db)?;
+    let receipt = mutation_receipts::Receipt::for_account(g, request, call, "pack")?;
+    if let Some(receipt) = &receipt {
+        receipt.begin(g.db)?;
+    }
     let pack = apply(
         g.db,
         g.archive.home,
@@ -59,6 +63,9 @@ pub(in crate::gateway) fn serve(
         &input.action,
         &input.preview_digest,
     )?;
+    if let Some(receipt) = &receipt {
+        receipt.complete(g.db)?;
+    }
     g.events.emit(events::Message::topic("projects"));
     super::super::package_edit::reload(g, pack.definition_root.clone(), false)?;
     super::super::json(serde_json::json!({"pack": pack}))

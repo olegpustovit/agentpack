@@ -134,6 +134,7 @@ fn serve_with_agent(synthetic_agent: bool) -> Option<(GatewayProcess, Gateway)> 
 
 #[test]
 fn auth_contract_claim_sign_in_and_revoke() {
+    use app_core::readers::system_actions::{MutationKind, mutation_id};
     let Some((_process, gateway)) = serve() else {
         eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
         return;
@@ -172,7 +173,12 @@ fn auth_contract_claim_sign_in_and_revoke() {
     prior.sign_in(EMAIL, PASSWORD).unwrap();
     client.write_snapshot(std::time::Instant::now(), &row, &[]).unwrap();
     assert!(prior.get("/api/sessions").is_ok());
-    client.sign_out_everywhere().unwrap();
+    let receipt = mutation_id().unwrap();
+    let unrelated = mutation_id().unwrap();
+    client.sign_out_everywhere_with_receipt(Some(&receipt)).unwrap();
+    assert_eq!(client.auth(), Auth::SignedOut);
+    client.check_mutation(MutationKind::SignOutEverywhere, None, &receipt).unwrap();
+    assert_eq!(client.check_mutation(MutationKind::SignOutEverywhere, None, &unrelated).unwrap_err().kind, ErrorKind::OutcomeUnconfirmed);
     assert!(cache.load().unwrap().sessions.is_empty());
     match prior.status() {
         Ok(status) => assert!(!status.authenticated),
@@ -180,6 +186,9 @@ fn auth_contract_claim_sign_in_and_revoke() {
     }
     assert_eq!(prior.auth(), Auth::SignedOut);
     assert!(!SAVED.lock().unwrap().contains_key(gateway.origin()));
+    client.sign_in(EMAIL, PASSWORD).unwrap();
+    assert_eq!(client.sign_out_everywhere_with_receipt(Some(&receipt)).unwrap_err().kind, ErrorKind::Status(409));
+    assert!(client.get("/api/sessions").is_ok());
 }
 
 #[test]
@@ -495,6 +504,7 @@ fn native_terminal_promotes_the_existing_child_shell() {
 #[test]
 fn native_machine_maintenance_reads_resources_and_saves_cleanup_policy() {
     use app_core::readers::machines::WorktreeAction;
+    use app_core::readers::system_actions::{MutationKind, mutation_id};
     let Some((_process, gateway)) = serve() else {
         eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
         return;
@@ -515,6 +525,11 @@ fn native_machine_maintenance_reads_resources_and_saves_cleanup_policy() {
     let after = client.machine_worktree_settings(node).unwrap();
     assert_eq!(after.folder, before.folder);
     assert_eq!(after.clean_after.as_ref(), "never");
+    let id = mutation_id().unwrap();
+    assert_eq!(client.check_mutation(MutationKind::Clean, Some(node), &id).unwrap_err().kind, ErrorKind::OutcomeUnconfirmed);
+    client.change_worktrees_with_receipt(node, WorktreeAction::Clean, Some(&id)).unwrap();
+    client.check_mutation(MutationKind::Clean, Some(node), &id).unwrap();
+    assert_eq!(client.change_worktrees_with_receipt(node, WorktreeAction::Clean, Some(&id)).unwrap_err().kind, ErrorKind::Status(409));
 }
 
 #[test]

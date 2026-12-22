@@ -364,15 +364,26 @@ pub(super) fn logout(
             "could not sign out"
         },
     );
+    let receipt = if all && is_app(request) {
+        mutation_receipts::Receipt::from_request(request, "logout-all", "")?
+    } else {
+        None
+    };
     transaction(db, true, |db| {
         let now = now_ms()?;
         let session = authenticate(db, &hash, now)
             .map_err(|_| LOGIN)?
             .ok_or(LOGIN)?;
         if all {
+            if let Some(receipt) = &receipt {
+                receipt.begin(db)?;
+            }
             let email = text_param(&session.email);
             if !accounts::revoke_sessions(db, &email, now).map_err(|_| unavailable)? {
                 return Err(LOGIN);
+            }
+            if let Some(receipt) = &receipt {
+                receipt.complete(db)?;
             }
         } else {
             exec(

@@ -1135,7 +1135,7 @@ mod frame_tests {
             filters: SessionQuery::default(),
         });
         let trace = String::from("t-fail-1");
-        shell.alerts.hud_retry_failure("Save failed", Some(trace.into()), 1, HudRetry::System(1));
+        shell.alerts.hud_retry_failure("The gateway hasn't confirmed the outcome.", Some(trace.into()), 1, HudRetry::System(1));
         let mut build = |ui: &mut pxui::Ui| {
             let _ = shell.frame(ui, &store);
         };
@@ -1144,6 +1144,8 @@ mod frame_tests {
         ui.frame(&pxui::FrameIn::new(1200.0, 800.0), &mut build)
             .unwrap();
         assert!(testing::find(&ui, Role::Label, "t-fail-1").is_some());
+        assert!(testing::find(&ui, Role::Label, "The gateway hasn't confirmed the outcome.").is_some());
+        assert!(testing::find(&ui, Role::Button, "Copy trace").is_some());
         assert!(testing::find(&ui, Role::StatusBar, "Failed. Retry").is_some());
         let retry = testing::find(&ui, Role::Button, "Retry").unwrap();
         for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {

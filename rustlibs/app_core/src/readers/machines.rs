@@ -132,6 +132,10 @@ impl Client {
     }
 
     pub fn change_worktrees(&mut self, node: &str, action: WorktreeAction) -> Result<(), Error> {
+        self.change_worktrees_with_receipt(node, action, None)
+    }
+
+    pub fn change_worktrees_with_receipt(&mut self, node: &str, action: WorktreeAction, id: Option<&str>) -> Result<(), Error> {
         use serde_json::json;
         let mut removing = None;
         let (method, path, body) = match action {
@@ -166,6 +170,7 @@ impl Client {
             Options {
                 node: Some(node),
                 timeout: Some(Timeout::Long.duration()),
+                idempotency_key: id,
                 ..Options::default()
             },
         ).map(|_| ());

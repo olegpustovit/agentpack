@@ -514,8 +514,9 @@ impl Network {
                 let retry = request.retry().map(Box::new);
                 let failure = request.failure();
                 let result = match failed {
-                    Some(failed) => Ok(vec![failed]),
-                    None => request.run(&mut self.client),
+                    Ok(Some(failed)) => Ok(vec![failed]),
+                    Ok(None) => request.run(&mut self.client),
+                    Err(error) => request.preparation_failed(&mut self.client, error),
                 };
                 publish(Message::SystemAction(result, failure, retry));
             }
@@ -1009,7 +1010,7 @@ mod tests {
         }).unwrap();
         let target = Target { machine: "peer".into(), directory: "/fixture".into() };
         let mut request = SystemRequest::Project(target, Action::Artifact(ArtifactAction::PutBack(TRACE.into())));
-        assert!(request.prepare(&mut client).is_none());
+        assert!(request.prepare(&mut client).unwrap().is_none());
         let retry = request.retry().unwrap();
         let repeat = retry.retry().unwrap();
         let reconcile = repeat.retry().unwrap();
@@ -1022,6 +1023,70 @@ mod tests {
             assert!(matches!(reply.as_slice(), [SystemData::Project(_, Ok(Reply::Artifact(ArtifactReply::List(_))), _)]));
         }
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn ambiguous_mutation_retries_read_the_same_receipt_from_the_owner() {
+        use app_core::readers::{machines::WorktreeAction, project::{Target, snapshots::{PackAction, SnapshotAction}}};
+        use app_ui::{settings, shell::project::Action, system::MachineAction};
+
+        let target = Target { machine: "peer".into(), directory: "/fixture".into() };
+        for (request, post, get) in [
+            (SystemRequest::Machine(MachineAction::Worktrees("peer".into(), WorktreeAction::Clean)),
+                "/api/worktrees/clean?node=peer", "/api/mutation-outcome?kind=clean&node=peer"),
+            (SystemRequest::Project(target.clone(), Action::Snapshot(SnapshotAction::MovePack {
+                action: PackAction::Eject, key: "fixture".into(), digest: "reviewed".into(),
+            })), "/api/projects/pack?node=peer", "/api/mutation-outcome?kind=pack&node=peer"),
+            (SystemRequest::Project(target.clone(), Action::Snapshot(SnapshotAction::Resolve {
+                pack: "fixture".into(), heads: vec!["left".into(), "right".into()],
+                choices: [("field".into(), "right".into())].into_iter().collect(),
+            })), "/api/library/agentpacks/fixture/resolve?node=peer", "/api/mutation-outcome?kind=resolve&node=peer"),
+            (SystemRequest::Settings(settings::Action::SignOutEverywhere), "/api/logout-all", "/api/logout-all"),
+        ] {
+            let server = TcpListener::bind("127.0.0.1:0").unwrap();
+            let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+            let worker = thread::spawn(move || {
+                let (wire, id, _) = incoming_method(&server, post, Some("POST"));
+                assert!(app_core::intents::parse_id(id.as_deref().unwrap()).is_some());
+                answer(wire, "503 Service Unavailable", "{}");
+                let read = |status, response| {
+                    let (wire, actual, body) = incoming_method(&server, get, Some("GET"));
+                    assert_eq!(actual, id);
+                    assert!(body.is_empty());
+                    answer(wire, status, response);
+                };
+                if get == "/api/logout-all" { read("503 Service Unavailable", "{}"); }
+                read("200 OK", r#"{"completed":false}"#);
+                read("404 Not Found", "{}");
+                if get == "/api/logout-all" { read("401 Unauthorized", "{}"); }
+            });
+            let mut client = Client::new(gateway, TokenStorage {
+                save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+            }).unwrap();
+            let mut request = request;
+            assert!(request.prepare(&mut client).unwrap().is_none());
+            let retry = request.retry().unwrap();
+            let older = retry.retry().unwrap();
+            let older_without_session = (get == "/api/logout-all").then(|| older.retry().unwrap());
+            for (attempt, expected) in [(request, ErrorKind::Status(503)), (retry, ErrorKind::OutcomeUnconfirmed), (older, ErrorKind::NeedsUpdate)] {
+                let reply = attempt.run(&mut client);
+                let error = match &reply {
+                    Err(error) => error,
+                    Ok(rows) => match rows.as_slice() {
+                        [SystemData::WorktreesChanged(_, Err(error))] | [SystemData::Project(_, Err(error), _)] => error,
+                        _ => panic!("the gateway did not confirm the mutation"),
+                    },
+                };
+                assert_eq!(error.kind, expected);
+                assert_eq!(error.trace.as_deref(), Some(TRACE));
+            }
+            if let Some(retry) = older_without_session {
+                let result = retry.run(&mut client);
+                assert!(matches!(result, Err(error) if error.kind == ErrorKind::NeedsUpdate));
+            }
+            assert_eq!(client.auth(), app_core::auth::Auth::SignedIn);
+            worker.join().unwrap();
+        }
     }
 
     #[test]

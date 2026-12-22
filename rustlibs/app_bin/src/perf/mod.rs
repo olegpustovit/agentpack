@@ -292,7 +292,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     }
     if scenario == Scenario::SystemRetry {
         app.app.shell_mut().alerts.hud_retry_failure(
-            "Couldn't update Public access", Some("fixture-trace".into()), 1,
+            "The gateway hasn't confirmed the outcome.", Some("fixture-trace".into()), 1,
             app_ui::shell::HudRetry::System(1),
         );
     }

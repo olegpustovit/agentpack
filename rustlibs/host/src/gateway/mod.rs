@@ -4,6 +4,7 @@ mod diagnostics;
 mod events;
 mod http;
 mod mcp;
+mod mutation_receipts;
 pub(crate) mod mesh;
 pub(crate) mod presence;
 pub(crate) mod projects;
