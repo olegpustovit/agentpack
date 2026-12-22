@@ -379,11 +379,16 @@ impl TestHome {
 fn run() -> Result<bool, String> {
     let build_deadline = Instant::now() + BUILD_LIMIT;
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if !matches!(args.as_slice(), [flag, package, ..]
-        if flag == "-p" && !package.starts_with('-') && !package.contains(['*', '?', '[', ']'])
-            && args[2..].iter().all(|arg| !arg.starts_with('-')))
+    let usage = || "usage: cargo t -p PACKAGE [--exact] [FILTER ...]".to_owned();
+    let [flag, package, filters @ ..] = args.as_slice() else {
+        return Err(usage());
+    };
+    let exact = filters.first().is_some_and(|arg| arg == "--exact");
+    let filters = &filters[usize::from(exact)..];
+    if flag != "-p" || package.starts_with('-') || package.contains(['*', '?', '[', ']'])
+        || filters.iter().any(|arg| arg.starts_with('-'))
     {
-        return Err("usage: cargo t -p PACKAGE [FILTER ...]".into());
+        return Err(usage());
     }
     let mut command = cargo_command();
     // shortcut: --no-run discovers libtest binaries; doctests need separate rustdoc support.
@@ -394,7 +399,7 @@ fn run() -> Result<bool, String> {
             "--no-run",
             "--message-format=json-render-diagnostics",
             "-p",
-            &args[1],
+            package,
         ]),
         build_deadline,
         true,
@@ -404,7 +409,7 @@ fn run() -> Result<bool, String> {
     if !status.success() {
         return Err(format!("building tests failed ({status})"));
     }
-    let replay = if args[1] == "ap-host" {
+    let replay = if package == "ap-host" {
         replay_environment(build_deadline)?
     } else {
         Vec::new()
@@ -430,8 +435,11 @@ fn run() -> Result<bool, String> {
         let mut command = Command::new(&executable);
         home.isolate(&mut command)
             .current_dir(directory)
-            .args(["--list", "--test", "--"]);
-        command.args(&args[2..]);
+            .args(["--list", "--test"]);
+        if exact {
+            command.arg("--exact");
+        }
+        command.arg("--").args(filters);
         let (status, cases) = run_child(&mut command, deadline, true, true)
             .map_err(|error| format!("listing {executable}: {error}"))?;
         if !status.success() {

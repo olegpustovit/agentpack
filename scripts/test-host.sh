@@ -23,7 +23,7 @@ trap 'rm -f "$shard_log"' EXIT
 while read -r chunk; do
   [ -n "$chunk" ] || continue
   # A leaked test process may keep a pipe open after cargo t exits.
-  if ! cargo t -p ap-host $chunk >"$shard_log" 2>&1; then
+  if ! cargo t -p ap-host --exact $chunk >"$shard_log" 2>&1; then
     cat "$shard_log"
     bad=1
   fi
