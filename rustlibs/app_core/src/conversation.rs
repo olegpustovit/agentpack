@@ -81,6 +81,7 @@ pub enum Patch {
     Controls(Controls, Option<Row>),
     SignIn(crate::store::Request),
     Context(u8, Box<str>),
+    Commands(Vec<Box<str>>),
 }
 
 pub struct RowsChanged {
@@ -108,7 +109,7 @@ impl RowsChanged {
                     ..Row::default()
                 })
             }
-            Patch::SignIn(_) | Patch::Context(..) => None,
+            Patch::SignIn(_) | Patch::Context(..) | Patch::Commands(_) => None,
             Patch::Controls(_, row) => row.map(|row| std::mem::replace(&mut rows[self.first], row)),
             Patch::Update(row) => Some(std::mem::replace(&mut rows[self.first], row)),
         }
@@ -161,6 +162,15 @@ impl Conversation {
                     count: 0,
                     patch: Patch::SignIn(request),
                 }));
+            }
+        }
+        if kind == "available_commands_update" && payload["_subagent"].is_null() {
+            if let Some(commands) = payload["availableCommands"].as_array() {
+                let commands = commands.iter().filter_map(|command| {
+                    let name = command["name"].as_str()?.trim_start_matches('/');
+                    (!name.is_empty() && !name.chars().any(char::is_whitespace)).then(|| format!("/{name}").into_boxed_str())
+                }).collect::<Vec<_>>();
+                return Ok(Some(RowsChanged { first: self.rows.len(), count: 0, patch: Patch::Commands(commands) }));
             }
         }
         if kind == "usage_update" && payload["_subagent"].is_null() {
@@ -756,6 +766,18 @@ fn update_row(row: &mut Row, payload: &Value, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_patches_carry_the_latest_parent_list_and_accept_an_empty_replacement() {
+        let mut conversation = Conversation::default();
+        let old = conversation.ingest(br#"{"seq":1,"kind":"available_commands_update","payload":{"availableCommands":[{"name":"old"}]}}"#).unwrap().unwrap();
+        assert!(matches!(old.patch, Patch::Commands(commands) if commands[0].as_ref() == "/old"));
+        assert!(conversation.ingest(br#"{"seq":2,"kind":"available_commands_update","payload":{"_subagent":"helper","availableCommands":[{"name":"helper-only"}]}}"#).unwrap().is_none());
+        let latest = conversation.ingest(br#"{"seq":3,"kind":"available_commands_update","payload":{"availableCommands":[{"name":"compact"},{"name":"/bundle:guide"},{"name":"not a command"}]}}"#).unwrap().unwrap();
+        assert!(matches!(latest.patch, Patch::Commands(commands) if commands == [Box::from("/compact"), Box::from("/bundle:guide")]));
+        let empty = conversation.ingest(br#"{"seq":4,"kind":"available_commands_update","payload":{"availableCommands":[]}}"#).unwrap().unwrap();
+        assert!(matches!(empty.patch, Patch::Commands(commands) if commands.is_empty()));
+    }
 
     #[test]
     fn context_patch_tracks_parent_usage_without_building_transcript_rows() {

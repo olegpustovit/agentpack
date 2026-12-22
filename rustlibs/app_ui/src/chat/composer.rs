@@ -95,12 +95,17 @@ impl Composer {
         self.hints.clear();
     }
 
-    pub fn edit(&mut self, edit: Edit) {
+    pub fn edit(&mut self, edit: Edit, commands: &[Box<str>]) {
         debug_assert!(!matches!(
             edit,
             Edit::Submit(_) | Edit::Retry | Edit::RemoveMessage(_)
         ));
-        self.apply(edit, false, false, false, true, &[], &[]);
+        self.apply(edit, false, false, false, true, commands, &[]);
+    }
+
+    pub fn refresh_commands(&mut self, commands: &[Box<str>]) {
+        self.update_hints(commands, &[]);
+        self.hint = 0;
     }
 
     #[cfg(any(test, feature = "fixtures"))]
@@ -421,6 +426,23 @@ mod tests {
         let ui = pxui::doc::frames(2, &mut |ui| { composer.draw(ui); });
         assert!(testing::find(&ui, Role::Label, "a.png").is_some());
         assert_eq!(composer.saved_draft().text, " edit me ");
+    }
+
+    #[test]
+    fn live_composer_uses_updated_commands_and_inserts_the_selected_hint() {
+        use pxui::{Role, testing};
+        let mut composer = Composer::default();
+        composer.restore_draft(app_core::intents::Draft { text: "/co".into(), ..Default::default() });
+        composer.refresh_commands(&["/commit".into()]);
+        let ui = pxui::doc::frames(2, &mut |ui| { composer.draw_with_attachments(ui); });
+        assert!(testing::find(&ui, Role::Button, "/commit").is_some());
+        composer.refresh_commands(&["/continue".into()]);
+        let ui = pxui::doc::frames(2, &mut |ui| { composer.draw_with_attachments(ui); });
+        assert!(testing::find(&ui, Role::Button, "/commit").is_none());
+        assert!(testing::find(&ui, Role::Button, "/continue").is_some());
+        let hint = composer.hints.iter().position(|name| name.as_ref() == "/continue").unwrap();
+        composer.edit(Edit::Hint(hint), &[]);
+        assert_eq!(composer.input().0, "/continue");
     }
 
     #[test]

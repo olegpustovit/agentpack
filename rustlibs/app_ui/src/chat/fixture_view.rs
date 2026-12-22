@@ -116,6 +116,13 @@ impl ChatView {
         self.reveal = self.follow;
     }
 
+    #[doc(hidden)]
+    pub fn perf_show_composer_hints(&mut self) {
+        let composer = &mut self.composers[self.chat];
+        composer.restore_draft(app_core::intents::Draft { text: "/co".into(), ..Default::default() });
+        composer.refresh_commands(&["/commit".into()]);
+    }
+
     pub fn frame(&mut self, ui: &mut Ui, store: &Store) -> Option<Action> {
         let chat = &store.chats[self.chat];
         let held = self.requests[self.chat].open(&chat.requests);

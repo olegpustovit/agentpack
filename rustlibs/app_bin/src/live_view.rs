@@ -24,6 +24,7 @@ pub(super) struct LiveView {
     shown_request: Option<Box<str>>,
     crew_ask_submitted: bool,
     pub rows: LiveRows,
+    commands_revision: Option<u64>,
     loading: app_ui::LoadingRows,
     earlier_loading: app_ui::LoadingRows,
     pub inspector_open: bool,
@@ -107,6 +108,7 @@ impl LiveView {
                 })
         });
         self.rows = LiveRows::default();
+        self.commands_revision = None;
         self.shown_request = None;
         self.loading = Default::default();
         self.earlier_loading = Default::default();
@@ -226,7 +228,7 @@ impl LiveView {
             Action::Compose(edit) => {
                 if let Some(i) = self.draft {
                     let slot = &mut self.drafts[i];
-                    slot.composer.edit(edit);
+                    slot.composer.edit(edit, &[]);
                     if matches!(edit, ComposerAction::Changed | ComposerAction::RemoveFile(_) | ComposerAction::Hint(_))
                         && !slot.save(store, runtime) {
                         runtime.draft_failed();
@@ -352,6 +354,9 @@ impl LiveView {
                     };
                     if let Some(slot) = slots.iter_mut().find(|slot| slot.target == target && !slot.touched) {
                         slot.composer.restore_draft(draft);
+                        if matches!(slot.target, DraftTarget::Session { .. }) {
+                            slot.composer.refresh_commands(live.commands().1);
+                        }
                         changed = true;
                     }
                 }
@@ -376,7 +381,15 @@ impl LiveView {
         }
         self.review_open = filters.review && store.auth == Auth::SignedIn;
         let earlier_cursor = live.chat_earlier_cursor();
-        let redraw = self.earlier_cursor != earlier_cursor;
+        let (revision, commands) = live.commands();
+        let commands_changed = self.commands_revision != Some(revision);
+        if commands_changed {
+            self.commands_revision = Some(revision);
+            if let Some(i) = self.draft {
+                self.drafts[i].composer.refresh_commands(commands);
+            }
+        }
+        let redraw = self.earlier_cursor != earlier_cursor || commands_changed;
         self.earlier_cursor = earlier_cursor;
         let rows = selected_rows(store, live);
         let earlier = earlier_rows(live, rows);
@@ -757,7 +770,7 @@ impl LiveView {
             Action::Compose(edit) => {
                 if let Some(i) = self.draft {
                     let slot = &mut self.drafts[i];
-                    slot.composer.edit(edit);
+                    slot.composer.edit(edit, runtime.commands().1);
                     if matches!(edit, ComposerAction::Changed | ComposerAction::RemoveFile(_) | ComposerAction::Hint(_))
                         && !slot.save(store, runtime) {
                         runtime.draft_failed();

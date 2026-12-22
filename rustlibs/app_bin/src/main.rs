@@ -113,6 +113,7 @@ fn run() -> Result<(), String> {
                         "--performance-long-chat" => perf::Scenario::LongChat,
                         "--performance-fling" => perf::Scenario::Fling,
                         "--performance-text-typing" => perf::Scenario::TextTyping,
+                        "--performance-composer-hints" => perf::Scenario::ComposerHints,
                         "--performance-requests" => perf::Scenario::Requests,
                         "--performance-chat-sign-in" => perf::Scenario::ChatSignIn,
                         "--performance-working" => perf::Scenario::Working,

@@ -43,6 +43,8 @@ pub(super) struct ChatInbox {
     history_ready: bool,
     pub controls: Controls,
     context: Option<(u8, Box<str>)>,
+    commands: Vec<Box<str>>,
+    commands_revision: u64,
     sign_in: Option<app_core::store::Request>,
 }
 
@@ -54,6 +56,8 @@ impl ChatInbox {
             history_ready: false,
             controls: Controls::default(),
             context: None,
+            commands: Vec::new(),
+            commands_revision: 0,
             sign_in: None,
         }
     }
@@ -66,6 +70,8 @@ impl ChatInbox {
             history_ready: true,
             controls: Controls::default(),
             context: None,
+            commands: Vec::new(),
+            commands_revision: 0,
             sign_in: None,
         }
     }
@@ -123,6 +129,12 @@ impl ChatInbox {
                 }
                 if let Patch::Context(percent, label) = change.patch {
                     self.context = Some((percent, label));
+                    count += 1;
+                    continue;
+                }
+                if let Patch::Commands(commands) = change.patch {
+                    self.commands = commands;
+                    self.commands_revision = self.commands_revision.wrapping_add(1);
                     count += 1;
                     continue;
                 }
@@ -1641,6 +1653,10 @@ impl Runtime {
         self.send_system(SystemRequest::Settings(settings::Action::Start(
             target, method,
         )));
+    }
+
+    pub fn commands(&self) -> (u64, &[Box<str>]) {
+        self.chat.as_ref().map_or((0, &[]), |chat| (chat.commands_revision, chat.commands.as_slice()))
     }
 
     pub fn context(&self) -> Option<(u8, &str)> {

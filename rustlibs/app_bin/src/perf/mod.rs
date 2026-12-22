@@ -60,6 +60,7 @@ pub(super) enum Scenario {
     LongChat,
     Fling,
     TextTyping,
+    ComposerHints,
     Requests,
     ChatSignIn,
     Working,
@@ -201,6 +202,9 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     let mut point = (600.0, 400.0);
     if scenario == Scenario::TextTyping {
         app.accessibility.force(true);
+    }
+    if scenario == Scenario::ComposerHints {
+        app.app.shell_mut().chat.as_mut().expect("fixture chat").perf_show_composer_hints();
     }
     if scenario == Scenario::Loading {
         app.perf_show_loading();
@@ -571,6 +575,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::LongChat => ("long-chat", MEASURED_FRAMES),
         Scenario::Fling => ("fling", MEASURED_FRAMES),
         Scenario::TextTyping => ("text-typing", MEASURED_FRAMES),
+        Scenario::ComposerHints => ("composer-hints", MEASURED_FRAMES),
         Scenario::Requests => ("requests", MEASURED_FRAMES),
         Scenario::ChatSignIn => ("chat-sign-in", MEASURED_FRAMES),
         Scenario::Working => ("working", MEASURED_FRAMES),
