@@ -540,7 +540,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         }
         if scenario == Scenario::Usage && index == 0 {
             usage_chart = Some(
-                pxui::testing::find(&app.ui, Role::Slider, "Output tokens over time")
+                pxui::testing::find(&app.ui, Role::Group, "Output tokens by CLI over the period")
                     .ok_or("Usage chart is missing from the performance frame")?,
             );
         }
