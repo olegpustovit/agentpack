@@ -116,13 +116,13 @@ fn block_view(ui: &mut Ui, text: &str, block: &Block, store: &Store, card_label:
                         *route = Some(session_route(node, id));
                     }
                     let state = match session.conversation_state.as_ref() {
+                        _ if session.archived_at.is_some() || session.closed_at.is_some() => "Read-only",
+                        _ if !session.reachable => "Offline",
+                        _ if session.ended_at.is_some() => "Exited",
                         "needs_you" => "needs you",
                         "working" => "working",
                         "starting" => "starting",
-                        _ if session.archived_at.is_some() => "Read-only",
-                        _ if !session.reachable => "Offline",
-                        _ if session.ended_at.is_some() => "Exited",
-                        _ => "idle",
+                        _ => "done",
                     };
                     ui.label_fmt(format_args!("{card_label} · {state} · {} · {}",
                         project_label(session), machine_name(store, session)), Label::CAPTION);
@@ -238,7 +238,7 @@ fn prepared_markdown_renders_and_opens_a_session_card() {
     let mut store = Store::default();
     store.sessions.push(app_core::store::SessionRow {
         node_id: "desk".into(), id: "session-123".into(), directory: "/work/fixture".into(),
-        conversation_state: "working".into(), ..Default::default()
+        conversation_state: "working".into(), reachable: true, ..Default::default()
     });
     let mut route = None;
     let mut build = |ui: &mut Ui| {
@@ -261,6 +261,9 @@ fn prepared_markdown_renders_and_opens_a_session_card() {
     assert!(
         matches!(route, Some(Route::Session { machine, id, .. }) if &*machine == "desk" && &*id == "session-123")
     );
+    store.sessions[0].reachable = false;
+    testing::frame(&mut ui, &[], &mut |ui| { draw(ui, &content, &store, "Session"); });
+    assert!(testing::find(&ui, Role::Label, "Session · Offline · fixture · desk").is_some());
 }
 
 #[test]

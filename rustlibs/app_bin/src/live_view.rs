@@ -994,7 +994,7 @@ fn crew_timeline_draws_build_wake_handoff_and_saved_skill() {
     let mut store = Store::default();
     store.sessions.push(app_core::store::SessionRow {
         node_id: "desk".into(), id: "build-a".into(), directory: "/work/agentpack".into(),
-        conversation_state: "working".into(), ..Default::default()
+        conversation_state: "working".into(), reachable: true, ..Default::default()
     });
     let mut view = LiveView::default();
     let mut ui = Ui::new(&app_ui::Theme::ui_desc()).unwrap();
