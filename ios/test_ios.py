@@ -107,7 +107,8 @@ class IOSCommandTests(unittest.TestCase):
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.touch()
                 with patch.object(ios, "ROOT", root), patch.object(ios, "target_root", return_value=shared.resolve()), patch.object(ios.subprocess, "check_call") as call, patch.object(ios.subprocess, "check_output", return_value="\n".join(ios.TARGETS.values())), patch.object(ios, "verify_bundle"), patch.object(ios, "verify_executable_size") as size, patch.object(ios, "verify_push_environment") as push, contextlib.redirect_stdout(io.StringIO()):
-                    bundle = ios.build(sdk, profile, ios.BUNDLE_ID, "phone-1" if team else None, team, counting=counting)
+                    device = "sim-1" if sdk == "iphonesimulator" else "phone-1" if team else None
+                    bundle = ios.build(sdk, profile, ios.BUNDLE_ID, device, team, counting=counting)
                 if sdk == "iphoneos" and profile == "release":
                     size.assert_called_once_with(shared.resolve() / ios.TARGETS[sdk] / profile / "agentpack-app")
                 else:
@@ -145,6 +146,7 @@ class IOSCommandTests(unittest.TestCase):
                     self.assertIn("-unsigned", str(bundle))
                 else:
                     self.assertIn("CODE_SIGN_IDENTITY=-", xcode)
+                    self.assertEqual(xcode[xcode.index("-destination") + 1], "generic/platform=iOS Simulator")
                 self.assertEqual(bundle.name, "Agentpack.app")
 
     def test_bundle_verification_rejects_wrong_binary_platform_and_external_dylibs(self):

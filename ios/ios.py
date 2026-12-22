@@ -213,8 +213,11 @@ def build(sdk, profile, bundle_id, device=None, team=None, counting=False):
     binary = rust_executable(sdk, profile, counting=counting, bundle_id=bundle_id)
     configuration = "Release" if profile == "release" else "Debug"
     derived = target_root() / "ios"
+    destination = "generic/platform=iOS Simulator" if sdk == "iphonesimulator" else (
+        f"id={device}" if device else "generic/platform=iOS"
+    )
     command = ["xcodebuild", "-project", str(PROJECT), "-scheme", "Agentpack", "-configuration", configuration,
-               "-sdk", sdk, "-destination", f"id={device}" if device else f"generic/platform={'iOS' if sdk == 'iphoneos' else 'iOS Simulator'}",
+               "-sdk", sdk, "-destination", destination,
                "-destination-timeout", "30", "-derivedDataPath", str(derived),
                f"AGENTPACK_RUST_EXECUTABLE={binary}", f"PRODUCT_BUNDLE_IDENTIFIER={bundle_id}"]
     if team:
