@@ -46,7 +46,7 @@ EXE := .exe
 endif
 
 .PHONY: help all build release install uninstall check-clean fmt fmt-check lint test ci ci-full ci-full-run gate hotfix hotfix-rollout check-release-targets hooks release-check artifact dev-deploy local-release public-smoke host-smoke rust-release ship-minor ship-patch ship-dev
-.PHONY: app-lib app-build app-run app-perf app-perf-idle check-app-counting app-bundle app-install dmg apns-key
+.PHONY: app-lib app-build app-run app-test app-perf app-perf-idle check-app-counting app-bundle app-install dmg apns-key
 .DEFAULT_GOAL := help
 
 help:
@@ -57,7 +57,8 @@ help:
 	@echo "release-check    verify the native archive, installers, WAL and gateway startup"
 	@echo "local-release    build archives and install on HOSTS"
 	@echo "dev-deploy       install a qualified archive set using RUST_RELEASE_OUTPUT"
-	@echo "ci, ci-full      run the Rust host and release checks"
+	@echo "ci               run the Rust host and release checks"
+	@echo "ci-full          also run the host and native app suites and pxui gate"
 	@echo "gate             ci-full, skipped when this clean tree already passed it"
 	@echo "hotfix           TEST=\"name ...\": test, build and swap this machine's ap"
 	@echo "hotfix-rollout   gate, tag, push and swap every machine (HOTFIX_HOSTS)"
@@ -94,6 +95,21 @@ app-build: app-lib $(APP_SDL)
 
 app-run: app-build
 	"$(APP_PRODUCTS)/agentpack-app"
+
+app-test:
+ifeq ($(shell uname -s),Linux)
+	@printf '\043include <vulkan/vulkan.h>\n' | $(CC) $(CPPFLAGS) -E -x c - >/dev/null 2>&1 || { \
+	    echo 'Install the Vulkan development headers (libvulkan-dev on Debian/Ubuntu, vulkan-headers on Fedora).' >&2; exit 1; }
+	@display=$${WAYLAND_DISPLAY:-wayland-0}; \
+	case "$$display" in /*) ;; *) display="$${XDG_RUNTIME_DIR:?Set XDG_RUNTIME_DIR for a Wayland session or headless Weston}/$$display" ;; esac; \
+	test -S "$$display" || { echo 'Start a Wayland session or headless Weston and set WAYLAND_DISPLAY and XDG_RUNTIME_DIR.' >&2; exit 1; }
+endif
+	$(MAKE) --no-print-directory app-lib $(APP_SDL) APP_PROFILE=debug COUNTING=0
+	set -e; cd rustlibs; export CARGO_TARGET_DIR="$(abspath $(CARGO_TARGET_DIR))" AP_T_ALLOW_SKIP=0; \
+	    for crate in ap_thread app_core app_ui app_bin; do \
+	        env PXUI_CONSUMER_DEFAULT_STACK=1 $(APP_SDL_ENV) $(CARGO) t -p $$crate; \
+	    done
+	cd pxui && CARGO_TARGET_DIR="$(abspath $(CARGO_TARGET_DIR))" $(APP_SDL_ENV) $(CARGO) run --locked -p gate -- all
 
 app-bundle:
 	CARGO_TARGET_DIR="$(abspath $(CARGO_TARGET_DIR))" PYTHON="$(PYTHON)" \
@@ -245,7 +261,7 @@ ci: check-release-targets lint host-smoke check-app-counting
 ci-full:
 	$(SLOT) $(MAKE) --no-print-directory ci-full-run
 
-ci-full-run: ci test
+ci-full-run: app-test ci test
 	$(PYTHON) -B scripts/host-parity.py --cutover
 	sh scripts/gate.sh stamp
 
