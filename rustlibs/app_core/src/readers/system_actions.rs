@@ -1,16 +1,19 @@
 use super::{decode, settings::PublicAccess};
 use crate::client::{Client, Error, ErrorKind, Options};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::time::Duration;
 use ureq::http::{Method, Uri};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub enum MutationKind {
     Clean,
     Pack,
     Resolve,
     SignOutEverywhere,
+    GitCommit,
+    GitReview,
+    GitMerge,
 }
 
 pub fn mutation_id() -> Result<Box<str>, Error> {
@@ -28,6 +31,9 @@ impl Client {
             MutationKind::Pack => "/api/mutation-outcome?kind=pack",
             MutationKind::Resolve => "/api/mutation-outcome?kind=resolve",
             MutationKind::SignOutEverywhere => "/api/logout-all",
+            MutationKind::GitCommit => "/api/mutation-outcome?kind=git-commit",
+            MutationKind::GitReview => "/api/mutation-outcome?kind=git-review",
+            MutationKind::GitMerge => "/api/mutation-outcome?kind=git-merge",
         };
         let response = self.request(Method::GET, path, None, Options {
             node,

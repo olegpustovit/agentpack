@@ -50,6 +50,8 @@ pub enum Kind {
     Close {
         session: Box<str>,
     },
+    CheckMutation(crate::readers::system_actions::MutationKind),
+    System(SystemChange),
     CrewMessage {
         thread: Box<str>,
     },
@@ -60,6 +62,48 @@ pub enum Kind {
     SetPushEvents { preferences: [bool; 2] },
     UnsubscribePush,
     TestPush,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub enum SystemChange {
+    Sharing(bool),
+    AgentDefault(crate::readers::settings::DefaultSetting, bool),
+    GitDefault(Box<str>),
+    GitEmail(Box<str>, Box<str>),
+    Approval { credential: Box<str>, module: Box<str>, grant: bool },
+    Omp { key: Box<str>, kind: Option<Box<str>>, value: Box<str> },
+    AddPeer(Box<str>),
+    WorktreeFolder(Box<str>),
+    WorktreeCleanup(Box<str>),
+}
+
+impl SystemChange {
+    fn same_setting(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::AgentDefault(a, _), Self::AgentDefault(b, _)) => a == b,
+            (Self::GitEmail(a, _), Self::GitEmail(b, _)) | (Self::AddPeer(a), Self::AddPeer(b)) => a == b,
+            (Self::Approval { credential: a, module: m, .. }, Self::Approval { credential: b, module: n, .. }) => a == b && m == n,
+            (Self::Omp { key: a, .. }, Self::Omp { key: b, .. }) => a == b,
+            (Self::Sharing(_), Self::Sharing(_)) | (Self::GitDefault(_), Self::GitDefault(_))
+                | (Self::WorktreeFolder(_), Self::WorktreeFolder(_)) | (Self::WorktreeCleanup(_), Self::WorktreeCleanup(_)) => true,
+            _ => false,
+        }
+    }
+
+    fn apply(&self, client: &mut Client, node: Option<&str>) -> Result<(), Error> {
+        use crate::readers::machines::WorktreeAction;
+        match self {
+            Self::Sharing(enabled) => client.change_sharing(*enabled),
+            Self::AgentDefault(setting, enabled) => client.change_agent_default(*setting, *enabled).map(drop),
+            Self::GitDefault(id) => client.default_git_identity(id),
+            Self::GitEmail(id, email) => client.update_git_identity_email(id, email),
+            Self::Approval { credential, module, grant } => client.change_connection_approval(credential, module, *grant),
+            Self::Omp { key, kind, value } => client.edit_omp(key, kind.as_deref(), value),
+            Self::AddPeer(id) => client.add_removed_peer(id),
+            Self::WorktreeFolder(folder) => client.change_worktrees(node.ok_or(ErrorKind::InvalidResponse)?, WorktreeAction::SetFolder(folder.clone())),
+            Self::WorktreeCleanup(policy) => client.set_worktree_cleanup(node.ok_or(ErrorKind::InvalidResponse)?, policy, None),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -122,11 +166,6 @@ impl Kind {
                 },
                 format!("/api/sessions/{session}/conversation/goal"),
                 seconds(120),
-            ),
-            Self::Close { session } if valid_id(session) => (
-                Method::PATCH,
-                format!("/api/sessions/{session}"),
-                seconds(60),
             ),
             Self::CrewMessage { thread } if valid_id(thread) => (
                 Method::POST,
@@ -356,6 +395,33 @@ impl Queue {
         self.enqueue(client.gateway.origin(), account, Some(node), kind, body)
     }
 
+    pub fn enqueue_change(&mut self, client: &Client, account: &str, node: Option<&str>, kind: Kind, body: &str) -> io::Result<Id> {
+        let origin = client.gateway.origin();
+        let previous: Vec<_> = self.pending.iter().filter(|intent| {
+            intent.gateway.as_ref() == origin && intent.account.as_ref() == account
+                && intent.node.as_deref() == node
+                && match (&kind, &intent.kind) {
+                    (Kind::Close { session: a }, Kind::Close { session: b }) => a == b,
+                    (Kind::System(a), Kind::System(b)) => a.same_setting(b),
+                    _ => false,
+                }
+        }).collect();
+        if let Some(intent) = previous.last().filter(|intent| match (&kind, &intent.kind) {
+            (Kind::Close { .. }, Kind::Close { .. }) => intent.body.as_ref() == body,
+            (Kind::System(a), Kind::System(b)) => a == b,
+            _ => false,
+        }) {
+            return Ok(intent.id);
+        }
+        let previous: Vec<_> = previous.into_iter().map(|intent| intent.id).collect();
+        let id = self.enqueue(origin, account, node, kind, body)?;
+        // Append the replacement before retiring the prior value. A crash can replay both in order.
+        for prior in previous {
+            self.finish(prior)?;
+        }
+        Ok(id)
+    }
+
     pub fn enqueue(
         &mut self,
         gateway: &str,
@@ -465,11 +531,37 @@ impl Queue {
             }
             intent.kind = Kind::CrewMessage { thread: created.id };
         }
-        let (method, path, deadline) = intent.kind.request()?;
         intent.attempts = intent.attempts.saturating_add(1);
         let attempt = serde_json::json!({"pending": &intent});
         self.append(&attempt).map_err(|_| ErrorKind::Storage)?;
         let intent = &self.pending[index];
+        match &intent.kind {
+            Kind::Close { session } => {
+                #[derive(Deserialize)]
+                struct Visibility { closed: bool }
+                let closed = serde_json::from_str::<Visibility>(&intent.body)
+                    .map_err(|_| ErrorKind::InvalidResponse)?.closed;
+                let node = intent.node.as_deref().ok_or(ErrorKind::InvalidResponse)?;
+                let result = client.set_session_closed_with_key(node, session, closed, Some(&key));
+                if matches!(&result, Err(error) if error.kind == ErrorKind::Unreachable)
+                    && client.session_row(Some(node), session).is_ok_and(|row| row.is_some_and(|row| row.archived_at.is_none() && row.closed_at.is_some() == closed))
+                {
+                    return self.record(id);
+                }
+                result?;
+                return self.record(id);
+            }
+            Kind::CheckMutation(kind) => {
+                client.check_mutation(*kind, intent.node.as_deref(), &key)?;
+                return self.record(id);
+            }
+            Kind::System(change) => {
+                client.with_request_key(&key, |client| change.apply(client, intent.node.as_deref()))?;
+                return self.record(id);
+            }
+            _ => (),
+        }
+        let (method, path, deadline) = intent.kind.request()?;
         let crew_body = if matches!(intent.kind, Kind::CrewMessage { .. }) {
             let mut fields: serde_json::Map<String, serde_json::Value> =
                 serde_json::from_slice(intent.body.as_bytes()).map_err(|_| ErrorKind::InvalidResponse)?;
@@ -489,9 +581,16 @@ impl Queue {
                 ..Options::default()
             },
         )?;
-        self.append(&serde_json::to_value(Record::Recorded(id)).map_err(|_| ErrorKind::Storage)?)
-            .map_err(|_| ErrorKind::Storage)?;
-        self.pending.remove(index);
+        self.record(id)
+    }
+
+    pub fn record(&mut self, id: Id) -> Result<(), Error> {
+        self.finish(id).map_err(|_| ErrorKind::Storage.into())
+    }
+
+    fn finish(&mut self, id: Id) -> io::Result<()> {
+        self.append(&serde_json::to_value(Record::Recorded(id))?)?;
+        self.pending.retain(|intent| intent.id != id);
         Ok(())
     }
 
@@ -527,7 +626,7 @@ pub(crate) fn new_id() -> io::Result<Id> {
     Ok(id)
 }
 
-pub(crate) fn id_hex(id: Id) -> String {
+pub fn id_hex(id: Id) -> String {
     let mut hex = String::with_capacity(32);
     for byte in id {
         write!(hex, "{byte:02x}").unwrap();

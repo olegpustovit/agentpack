@@ -135,6 +135,13 @@ impl Client {
         self.change_worktrees_with_receipt(node, action, None)
     }
 
+    pub(crate) fn set_worktree_cleanup(&mut self, node: &str, clean_after: &str, id: Option<&str>) -> Result<(), Error> {
+        let body = serde_json::json!({"clean_after": clean_after}).to_string();
+        self.request(Method::PUT, "/api/worktrees/settings", Some(body.as_bytes()), Options {
+            node: Some(node), timeout: Some(Timeout::Long.duration()), idempotency_key: id, ..Options::default()
+        }).map(drop)
+    }
+
     pub fn change_worktrees_with_receipt(&mut self, node: &str, action: WorktreeAction, id: Option<&str>) -> Result<(), Error> {
         use serde_json::json;
         let mut removing = None;
@@ -156,11 +163,7 @@ impl Client {
                 "/api/worktrees/settings",
                 Some(json!({"folder":folder})),
             ),
-            WorktreeAction::SetCleanup(clean_after) => (
-                Method::PUT,
-                "/api/worktrees/settings",
-                Some(json!({"clean_after":clean_after})),
-            ),
+            WorktreeAction::SetCleanup(clean_after) => return self.set_worktree_cleanup(node, clean_after, id),
         };
         let body = body.map(|body| body.to_string());
         let result = self.request(

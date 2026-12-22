@@ -43,6 +43,7 @@ pub struct Client {
     pub(crate) gateway: Gateway,
     pub(crate) agent: ureq::Agent,
     buffer: Vec<u8>,
+    next_request_key: Option<Box<str>>,
     pub(crate) token: Option<crate::auth::Token>,
     pub(crate) storage: TokenStorage,
     pub(crate) snapshot: Option<crate::snapshot::Cache>,
@@ -113,6 +114,7 @@ impl Client {
             gateway,
             agent,
             buffer: Vec::new(),
+            next_request_key: None,
             token,
             storage,
             snapshot: None,
@@ -141,6 +143,7 @@ impl Client {
             // Pausing closes this pool and interrupts a blocked read without touching NetWorker.
             agent: ureq::Agent::new_with_config(self.agent.config().clone()),
             buffer: Vec::new(),
+            next_request_key: None,
             token: self.token.clone(),
             storage: self.storage,
             snapshot: self.snapshot.clone(),
@@ -245,6 +248,13 @@ impl Client {
         })
     }
 
+    pub(crate) fn with_request_key<T>(&mut self, key: &str, write: impl FnOnce(&mut Self) -> T) -> T {
+        self.next_request_key = Some(key.into());
+        let result = write(self);
+        self.next_request_key = None;
+        result
+    }
+
     pub(crate) fn open(
         &mut self,
         method: Method,
@@ -261,7 +271,8 @@ impl Client {
                 builder = builder.header("Authorization", token.authorization());
             }
         }
-        if let Some(key) = options.idempotency_key {
+        let next_key = self.next_request_key.take();
+        if let Some(key) = options.idempotency_key.or(next_key.as_deref()) {
             builder = builder.header("Idempotency-Key", key);
         }
         if options.stream {

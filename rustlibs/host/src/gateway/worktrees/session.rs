@@ -410,7 +410,7 @@ pub(in crate::gateway) fn slug_of(folder: &str, dir: &str) -> Option<(String, St
 type Work = Box<dyn FnOnce(&str, &str) -> Reply + Send>;
 
 // The shared guard for commit, PR and merge: a writable session in its own worktree.
-fn in_worktree(g: &mut Gateway, request: Request, call: &Call, work: Work) {
+fn in_worktree(g: &mut Gateway, request: Request, call: &Call, kind: &'static str, work: Work) {
     let home = g.archive.home.to_owned();
     let prepared = transaction(g.db, false, |db| {
         Ok((
@@ -422,6 +422,11 @@ fn in_worktree(g: &mut Gateway, request: Request, call: &Call, work: Work) {
         Ok(found) => found,
         Err(failure) => return call.finish(request, Err(failure)),
     };
+    let receipt = match mutation_receipts::Receipt::for_account(g, &request, call, kind) {
+        Ok(receipt) => receipt,
+        Err(error) => return call.finish(request, Err(error)),
+    };
+    let logs = g.logs.hook.logs();
     let route = call.route;
     let spawned = std::thread::Builder::new()
         .name("session-git-write".into())
@@ -430,7 +435,26 @@ fn in_worktree(g: &mut Gateway, request: Request, call: &Call, work: Work) {
                 .ok_or(())
                 .and_then(|folder| git::worktree_main(folder, &info.directory).map_err(drop))
             {
-                Ok(git::LinkedWorktree { main, root, .. }) => work(&main, &root),
+                Ok(git::LinkedWorktree { main, root, .. }) => {
+                    let result = (|| {
+                        let db = if let Some(receipt) = &receipt {
+                            let mut db = sessions::connection().map_err(|_| UNAVAILABLE)?;
+                            receipt.begin(&mut db)?;
+                            Some((db, receipt))
+                        } else { None };
+                        let reply = work(&main, &root);
+                        if let Some((mut db, receipt)) = db.filter(|_| reply.status_code().0 < 300) {
+                            receipt.complete(&mut db)?;
+                        }
+                        Ok(reply)
+                    })();
+                    result.unwrap_or_else(|(status, message)| {
+                        let mut event = crate::state::obs::Event::new(&logs.node, "gateway", "background", kind, "");
+                        event.fail(message);
+                        logs.record(event);
+                        json_error(status, message)
+                    })
+                }
                 Err(()) => json_error(409, WORKTREE_ONLY),
             };
             let _ = request.respond(secure_headers(reply, route.etag()));
@@ -467,6 +491,7 @@ pub(in crate::gateway) fn commit(g: &mut Gateway, mut request: Request, call: &C
         g,
         request,
         call,
+        "git-commit",
         Box::new(move |_, root| {
             let dir = Path::new(root);
             if let Err(e) = git::run(dir, git::TIMEOUT, &["add", "-A"]) {
@@ -523,6 +548,7 @@ pub(in crate::gateway) fn pull_request(g: &mut Gateway, request: Request, call: 
         g,
         request,
         call,
+        "git-review",
         Box::new(|main, root| {
             let branch = match branch(root) {
                 Ok(branch) => branch,
@@ -581,6 +607,7 @@ pub(in crate::gateway) fn merge(g: &mut Gateway, request: Request, call: &Call) 
         g,
         request,
         call,
+        "git-merge",
         Box::new(|main, root| {
             let branch = match branch(root) {
                 Ok(branch) => branch,

@@ -9,7 +9,7 @@ use app_core::conversation::{ConversationWorker, Wake};
 use app_core::events::{self, EventStop, EventsWorker, Queries, StreamState, Update, Updates};
 #[cfg(test)]
 use app_core::gateway::Gateway;
-use app_core::intents::{Id, Queue};
+use app_core::intents::{Id, Kind as IntentKind, Queue, id_hex};
 use app_core::notify::{Kind, Notifications, notification_rows};
 use app_core::snapshot::CachedChat;
 use app_core::store::SessionRow;
@@ -180,24 +180,7 @@ impl NetWorker {
                         wake();
                     }
                 };
-                let chats = client.read_snapshot().unwrap_or_default().chats;
-                let mut network = Network {
-                    client,
-                    events: None,
-                    event_state: None,
-                    dirty: Updates::for_worker(),
-                    visible: false,
-                    account: Box::default(),
-                    queue: Queue::open(&data).ok(),
-                    sessions: None,
-                    chats,
-                    snapshot_at: None,
-                    notice_rows: Vec::new(),
-                    notifications: Notifications::default(),
-                    notice_at: None,
-                    system_page: None,
-                    moving: None,
-                };
+                let mut network = Network::new(client, &data);
                 network.bootstrap(account, &publish);
                 let mut revision = 0;
                 while !stopping.load(Ordering::Acquire) {
@@ -326,6 +309,27 @@ struct Network {
 }
 
 impl Network {
+    fn new(client: Client, data: &std::path::Path) -> Self {
+        let chats = client.read_snapshot().unwrap_or_default().chats;
+        Self {
+            client,
+            events: None,
+            event_state: None,
+            dirty: Updates::for_worker(),
+            visible: false,
+            account: Box::default(),
+            queue: Queue::open(data).ok(),
+            sessions: None,
+            chats,
+            snapshot_at: None,
+            notice_rows: Vec::new(),
+            notifications: Notifications::default(),
+            notice_at: None,
+            system_page: None,
+            moving: None,
+        }
+    }
+
     fn bootstrap(&mut self, account: Option<Box<str>>, publish: &dyn Fn(Message)) {
         if let Some(account) = account {
             self.account = account;
@@ -444,12 +448,9 @@ impl Network {
                 publish(Message::Push(kind, endpoint, result));
             }
             Command::Visibility(change) => {
-                let mut result = self.client.set_session_closed(&change.node, &change.session, change.closed);
-                if matches!(&result, Err(error) if error.kind == ErrorKind::Unreachable) {
-                    if self.client.session_row(Some(&change.node), &change.session).is_ok_and(|row| row.is_some_and(|row| row.archived_at.is_none() && row.closed_at.is_some() == change.closed)) {
-                        result = Ok(());
-                    }
-                }
+                let body = if change.closed { r#"{"closed":true}"# } else { r#"{"closed":false}"# };
+                let result = self.enqueue(Some(&change.node), IntentKind::Close { session: change.session.clone() }, body)
+                    .and_then(|id| self.dispatch_replayable(id));
                 let changed = result.is_ok();
                 publish(Message::Visibility(change, result));
                 if changed {
@@ -465,7 +466,14 @@ impl Network {
                 publish(Message::Checkout(target, git, links));
             }
             Command::GitChange(target, action) => {
-                let result = self.client.session_git_action(&target.node, &target.session, &action);
+                let result = (|| {
+                    let id = self.enqueue(Some(&target.node), IntentKind::CheckMutation(action.receipt_kind()), "")?;
+                    let result = self.client.session_git_action_with_key(&target.node, &target.session, &action, Some(&id_hex(id)));
+                    if result.is_ok() || matches!(&result, Err(error) if confirmed_rejection(&error.kind)) {
+                        self.queue.as_mut().expect("queued Git action").record(id)?;
+                    }
+                    result
+                })();
                 if let (GitAction::PullRequest(branch), Ok(review)) = (&action, &result) {
                     let _ = self.client.remember_git_review(&self.account, &target.node, &target.session, branch, review);
                 }
@@ -508,14 +516,33 @@ impl Network {
                 }
             }
             Command::System(mut request) => {
-                let failed = request.prepare(&mut self.client);
-                let retry = request.retry().map(Box::new);
                 let failure = request.failure();
+                if let Some((node, change)) = request.replayable() {
+                    let result = self.enqueue(node, IntentKind::System(change), "")
+                        .and_then(|id| self.dispatch_replayable(id));
+                    let retry = request.retry().map(Box::new);
+                    let result = request.replayable_result(&mut self.client, result);
+                    publish(Message::SystemAction(result, failure, retry));
+                    return;
+                }
+                let receipt = request.receipt_target().map(|(kind, node)|
+                    self.enqueue(node.as_deref(), IntentKind::CheckMutation(kind), ""))
+                    .transpose();
+                let id = receipt.as_ref().ok().and_then(|id| *id);
+                let failed = receipt.and_then(|_| request.prepare(&mut self.client, id.map(|id| id_hex(id).into())));
+                let retry = request.retry().map(Box::new);
                 let result = match failed {
                     Ok(Some(failed)) => Ok(vec![failed]),
                     Ok(None) => request.run(&mut self.client),
                     Err(error) => request.preparation_failed(&mut self.client, error),
                 };
+                if let Some(id) = id {
+                    if mutation_confirmed(&result) {
+                        if let Err(error) = self.queue.as_mut().expect("queued System action").record(id) {
+                            publish(Message::Error(error));
+                        }
+                    }
+                }
                 publish(Message::SystemAction(result, failure, retry));
             }
             Command::Terminal(tag, request, wake) => {
@@ -571,6 +598,24 @@ impl Network {
             }
             Command::Checkpoint(_) => {}
         }
+    }
+
+    fn enqueue(&mut self, node: Option<&str>, kind: IntentKind, body: &str) -> Result<Id, Error> {
+        if self.account.is_empty() {
+            return Err(ErrorKind::Storage.into());
+        }
+        self.queue.as_mut().ok_or(ErrorKind::Storage)?
+            .enqueue_change(&self.client, &self.account, node, kind, body)
+            .map_err(|_| ErrorKind::Storage.into())
+    }
+
+    fn dispatch_replayable(&mut self, id: Id) -> Result<(), Error> {
+        let queue = self.queue.as_mut().expect("queued action");
+        let result = queue.dispatch(&mut self.client, &self.account, id);
+        if matches!(&result, Err(error) if confirmed_rejection(&error.kind)) {
+            queue.record(id)?;
+        }
+        result
     }
 
     fn dispatch(&mut self, tag: u64, id: Option<Id>, publish: &dyn Fn(Message)) {
@@ -752,6 +797,20 @@ impl Network {
                 })
                 .map(|next| now + Duration::from_millis(next.saturating_sub(ms) as u64));
         }
+    }
+}
+
+fn confirmed_rejection(kind: &ErrorKind) -> bool {
+    matches!(kind, ErrorKind::Status(400..=499) | ErrorKind::GitMergeConflict)
+}
+
+fn mutation_confirmed(result: &Result<Vec<SystemData>, Error>) -> bool {
+    match result {
+        Err(error) => confirmed_rejection(&error.kind),
+        Ok(rows) => rows.iter().all(|row| match row {
+            SystemData::WorktreesChanged(_, Err(error)) | SystemData::Project(_, Err(error), _) => confirmed_rejection(&error.kind),
+            _ => true,
+        }),
     }
 }
 
@@ -1004,7 +1063,7 @@ mod tests {
         }).unwrap();
         let target = Target { machine: "peer".into(), directory: "/fixture".into() };
         let mut request = SystemRequest::Project(target, Action::Artifact(ArtifactAction::PutBack(TRACE.into())));
-        assert!(request.prepare(&mut client).unwrap().is_none());
+        assert!(request.prepare(&mut client, None).unwrap().is_none());
         let retry = request.retry().unwrap();
         let repeat = retry.retry().unwrap();
         let reconcile = repeat.retry().unwrap();
@@ -1058,7 +1117,7 @@ mod tests {
                 save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
             }).unwrap();
             let mut request = request;
-            assert!(request.prepare(&mut client).unwrap().is_none());
+            assert!(request.prepare(&mut client, None).unwrap().is_none());
             let retry = request.retry().unwrap();
             let older = retry.retry().unwrap();
             let older_without_session = (get == "/api/logout-all").then(|| older.retry().unwrap());
@@ -1387,6 +1446,82 @@ mod tests {
         assert_eq!(file.lines.iter().map(|line| &file.text[line.clone()]).collect::<Vec<_>>(), ["fixture one", "fixture two"]);
         assert_eq!(client.conversation_file("desk", "chat", "/tmp/../private.md").unwrap_err().kind, ErrorKind::InvalidResponse);
         fake.join().unwrap();
+    }
+
+    #[test]
+    fn visibility_click_survives_a_restart_and_reuses_the_same_key() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let client = || Client::new(gateway.clone(), TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        let directory = PathBuf::from(std::env::var_os("AGENTPACK_TEST_HOME").expect("run with cargo t")).join("visibility-replay");
+        let account: Box<str> = "native-fixture@example.com".into();
+        let worker = thread::spawn(move || {
+            let path = "/api/sessions/chat?node=desk";
+            let (wire, key, body) = incoming_method(&server, path, Some("PATCH"));
+            let key = key.expect("visibility patch must carry its durable key");
+            assert_eq!(body, r#"{"closed":true}"#);
+            answer(wire, "503 Service Unavailable", "{}");
+            let (wire, replay_key, replay_body) = incoming_method(&server, path, Some("PATCH"));
+            assert_eq!(replay_key.as_deref(), Some(key.as_str()));
+            assert_eq!(replay_body, body);
+            answer(wire, "200 OK", &body);
+        });
+        let mut network = Network::new(client(), &directory);
+        network.bootstrap(Some(account.clone()), &|_| {});
+        network.command(Command::Visibility(app_ui::shell::visibility::Change {
+            node: "desk".into(), session: "chat".into(), closed: true,
+        }), &|message| assert!(matches!(message, Message::Visibility(_, Err(_)))));
+        assert_eq!(network.queue.as_ref().unwrap().pending().len(), 1);
+        drop(network);
+        let mut restarted = Network::new(client(), &directory);
+        restarted.bootstrap(Some(account), &|_| panic!("visibility replay was unsuccessful"));
+        assert!(restarted.queue.as_ref().unwrap().pending().is_empty());
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn restart_checks_the_git_receipt_and_replays_the_setting() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let client = || Client::new(gateway.clone(), TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        let directory = PathBuf::from(std::env::var_os("AGENTPACK_TEST_HOME").expect("run with cargo t")).join("git-receipt-replay");
+        let account: Box<str> = "native-fixture@example.com".into();
+        let worker = thread::spawn(move || {
+            let (wire, key, body) = incoming_method(&server, "/api/sessions/chat/git/commit?node=desk", Some("POST"));
+            assert!(key.is_some());
+            assert_eq!(body, r#"{"message":"fixture"}"#);
+            answer(wire, "503 Service Unavailable", "{}");
+            let settings_path = "/api/settings/sharing";
+            let (wire, setting_key, setting) = incoming_method(&server, settings_path, Some("POST"));
+            assert!(setting_key.is_some());
+            assert_eq!(setting, r#"{"enabled":true}"#);
+            answer(wire, "503 Service Unavailable", "{}");
+            let (wire, replay_key, body) = incoming_method(&server, "/api/mutation-outcome?kind=git-commit&node=desk", Some("GET"));
+            assert_eq!(replay_key, key);
+            assert!(body.is_empty());
+            answer(wire, "200 OK", r#"{"completed":true}"#);
+            let (wire, key, replayed) = incoming_method(&server, settings_path, Some("POST"));
+            assert_eq!(key, setting_key);
+            assert_eq!(replayed, setting);
+            answer(wire, "200 OK", "{}");
+        });
+        let mut network = Network::new(client(), &directory);
+        network.bootstrap(Some(account.clone()), &|_| {});
+        network.command(Command::GitChange(Checkout {
+            node: "desk".into(), session: "chat".into(), directory: "/fixture".into(),
+        }, GitAction::Commit("fixture".into())), &|message| assert!(matches!(message, Message::GitChanged(_, _, Err(_)))));
+        network.command(Command::System(SystemRequest::Settings(app_ui::settings::Action::Sharing(true))),
+            &|message| assert!(matches!(message, Message::SystemAction(Err(_), _, _))));
+        assert_eq!(network.queue.as_ref().unwrap().pending().len(), 2);
+        drop(network);
+        let mut restarted = Network::new(client(), &directory);
+        restarted.bootstrap(Some(account), &|_| panic!("the known receipt should clear quietly"));
+        assert!(restarted.queue.as_ref().unwrap().pending().is_empty());
+        worker.join().unwrap();
     }
 
     #[test]

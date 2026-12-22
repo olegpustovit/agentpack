@@ -58,6 +58,17 @@ pub enum GitAction {
     Merge,
 }
 
+impl GitAction {
+    pub fn receipt_kind(&self) -> super::system_actions::MutationKind {
+        use super::system_actions::MutationKind;
+        match self {
+            Self::Commit(_) => MutationKind::GitCommit,
+            Self::PullRequest(_) => MutationKind::GitReview,
+            Self::Merge => MutationKind::GitMerge,
+        }
+    }
+}
+
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct GitResult {
@@ -87,6 +98,12 @@ impl Client {
         id: &str,
         action: &GitAction,
     ) -> Result<GitResult, Error> {
+        self.session_git_action_with_key(node, id, action, None)
+    }
+
+    pub fn session_git_action_with_key(
+        &mut self, node: &str, id: &str, action: &GitAction, key: Option<&str>,
+    ) -> Result<GitResult, Error> {
         if !valid_id(id) {
             return Err(ErrorKind::InvalidResponse.into());
         }
@@ -107,6 +124,7 @@ impl Client {
                 node: Some(node),
                 timeout: Some(Timeout::Long.duration()),
                 allow_conflict: matches!(action, GitAction::Merge),
+                idempotency_key: key,
                 ..Options::default()
             },
         )?;

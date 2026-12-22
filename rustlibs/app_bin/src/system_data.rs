@@ -284,9 +284,65 @@ impl Request {
         })
     }
 
-    pub fn prepare(&mut self, client: &mut Client) -> Result<Option<Data>, Error> {
+    pub fn replayable(&self) -> Option<(Option<&str>, app_core::intents::SystemChange)> {
+        use app_core::intents::SystemChange as Write;
+        use machine_read::WorktreeAction;
+        use settings::{Action, OmpChange, PaneAction};
+        Some(match self {
+            Self::Settings(Action::Sharing(on)) => (None, Write::Sharing(*on)),
+            Self::Settings(Action::ChangeDefault(setting, on)) => (None, Write::AgentDefault(*setting, *on)),
+            Self::Settings(Action::Pane(PaneAction::DefaultGit(id))) => (None, Write::GitDefault(id.clone())),
+            Self::Settings(Action::Pane(PaneAction::GitEmail(id, email))) => (None, Write::GitEmail(id.clone(), email.clone())),
+            Self::Settings(Action::Pane(PaneAction::Approval { credential, module, grant })) => (None,
+                Write::Approval { credential: credential.clone(), module: module.clone(), grant: *grant }),
+            Self::Settings(Action::Pane(PaneAction::Omp(key, change))) => {
+                let (kind, value) = match change {
+                    OmpChange::Reset => (None, "".into()),
+                    OmpChange::Toggle(value) => (Some("boolean".into()), value.to_string()),
+                    OmpChange::Edit { kind, value } => (Some(kind.clone()), value.clone()),
+                };
+                (None, Write::Omp { key: key.clone(), kind, value: value.into_boxed_str() })
+            }
+            Self::ChangePeer(id, true) => (None, Write::AddPeer(id.clone())),
+            Self::Machine(system::MachineAction::Worktrees(node, WorktreeAction::SetFolder(folder))) =>
+                (Some(node), Write::WorktreeFolder(folder.clone())),
+            Self::Machine(system::MachineAction::Worktrees(node, WorktreeAction::SetCleanup(policy))) =>
+                (Some(node), Write::WorktreeCleanup((*policy).into())),
+            _ => return None,
+        })
+    }
+
+    pub fn replayable_result(self, client: &mut Client, result: Result<(), Error>) -> Result<Vec<Data>, Error> {
+        use settings::{Action, PaneAction};
+        Ok(match self {
+            Self::Settings(Action::ChangeDefault(..)) => vec![Data::DefaultChanged(result.and_then(|_| client.agent_defaults()))],
+            Self::Settings(Action::Pane(PaneAction::Omp(key, _))) => vec![Data::OmpChanged(key, result)],
+            Self::Machine(system::MachineAction::Worktrees(node, _)) => {
+                let data = result.and_then(|_| machines(client, Some(&node)));
+                vec![Data::WorktreesChanged(node, data)]
+            }
+            request => {
+                result?;
+                match request {
+                    Self::Settings(Action::Sharing(_)) => vec![settings(client, false)?],
+                    Self::Settings(Action::Pane(PaneAction::DefaultGit(_) | PaneAction::GitEmail(..))) => vec![git(client)?],
+                    Self::Settings(Action::Pane(PaneAction::Approval { .. })) => vec![connections(client)?],
+                    Self::ChangePeer(id, true) => collect(client, &Page::Machine(id))?,
+                    _ => return Err(ErrorKind::InvalidResponse.into()),
+                }
+            }
+        })
+    }
+
+    pub fn receipt_target(&self) -> Option<(MutationKind, Option<Box<str>>)> {
+        let outcome = self.mutation_outcome()?;
+        let (kind, node) = outcome.target();
+        Some((kind, node.map(Box::from)))
+    }
+
+    pub fn prepare(&mut self, client: &mut Client, receipt: Option<Box<str>>) -> Result<Option<Data>, Error> {
         if let Some(outcome) = self.mutation_outcome() {
-            let id = system_actions::mutation_id()?;
+            let id = match receipt { Some(id) => id, None => system_actions::mutation_id()? };
             let request = Box::new(std::mem::replace(self, Self::Read(None)));
             *self = Self::TrackedMutation { request, outcome, id };
         }
@@ -612,13 +668,17 @@ impl Request {
 }
 
 impl MutationOutcome {
-    fn read(self, client: &mut Client, id: &str) -> Result<Vec<Data>, Error> {
-        let (kind, node) = match &self {
-            Self::Clean(node) => (MutationKind::Clean, Some(node.as_ref())),
-            Self::Pack(target) => (MutationKind::Pack, Some(target.machine.as_ref())),
-            Self::Resolve(target, _) => (MutationKind::Resolve, Some(target.machine.as_ref())),
+    fn target(&self) -> (MutationKind, Option<&str>) {
+        match self {
+            Self::Clean(node) => (MutationKind::Clean, Some(node)),
+            Self::Pack(target) => (MutationKind::Pack, Some(&target.machine)),
+            Self::Resolve(target, _) => (MutationKind::Resolve, Some(&target.machine)),
             Self::SignOutEverywhere => (MutationKind::SignOutEverywhere, None),
-        };
+        }
+    }
+
+    fn read(self, client: &mut Client, id: &str) -> Result<Vec<Data>, Error> {
+        let (kind, node) = self.target();
         let result = client.check_mutation(kind, node, id);
         self.apply(client, result)
     }

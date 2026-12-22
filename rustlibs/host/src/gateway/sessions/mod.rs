@@ -65,7 +65,28 @@ pub(super) fn update(
     let (name, closed) = input.map_or((None, None), |i| (i.name, i.closed));
     transaction(g.db, false, |db| authorize_write(db, call, &id).map(drop))?;
     if let Some(closed) = closed {
-        return set_closed(g, &id, closed);
+        let receipt = mutation_receipts::Receipt::for_account(g, request, call, &format!("session:{id}:{closed}"))?;
+        let saved = transaction(g.db, true, |db| {
+            if let Some(receipt) = &receipt {
+                if receipt.completed(db)? {
+                    return Ok(None);
+                }
+                receipt.begin(db)?;
+            }
+            let saved = set_closed(db, &id, closed)?;
+            if let Some(receipt) = &receipt {
+                receipt.complete(db)?;
+            }
+            Ok(Some(saved))
+        });
+        let saved = saved.inspect_err(|error| {
+            if error.0 == 500 { g.logs.hook.fail_msg("close session"); }
+        })?;
+        if let Some((stamp, remove_worktree)) = saved.filter(|_| closed) {
+            g.sessions.drop_auto_resume(&id);
+            finish_closed(g, &id, stamp, remove_worktree);
+        }
+        return Ok(json_response(format!("{{\"closed\":{closed}}}\n")));
     }
     let name = normalize_name(&name.ok_or((400, "name is required"))?)?;
     rename(g, &id, &name)
@@ -114,7 +135,7 @@ fn rename(g: &mut Gateway, id: &str, name: &str) -> Result<Reply, Failure> {
     saved_sessions::render(&row).map(json_response)
 }
 
-fn set_closed(g: &mut Gateway, id: &str, closed: bool) -> Result<Reply, Failure> {
+fn set_closed(db: &mut Handle, id: &str, closed: bool) -> Result<(i64, bool), Failure> {
     let stamp = if closed { now_nanos() } else { 0 };
     let sql: &[u8] = if closed {
         b"UPDATE sessions SET closed_at=CASE WHEN closed_at=0 THEN ? ELSE closed_at END,hidden=0 WHERE id=? AND archived_at=0 RETURNING closed_at"
@@ -122,8 +143,8 @@ fn set_closed(g: &mut Gateway, id: &str, closed: bool) -> Result<Reply, Failure>
         b"UPDATE sessions SET closed_at=?,hidden=CASE WHEN closed_at>0 THEN 0 ELSE hidden END WHERE id=? AND archived_at=0 RETURNING closed_at"
     };
     let mut saved = None;
-    if bound_rows(
-        g.db,
+    bound_rows(
+        db,
         DB_PREPARE,
         sql,
         &[&integer(stamp), &text_param(id)],
@@ -132,18 +153,9 @@ fn set_closed(g: &mut Gateway, id: &str, closed: bool) -> Result<Reply, Failure>
             saved = Some(take_integer(cells)?);
             Ok(())
         },
-    )
-    .is_err()
-    {
-        g.logs.hook.fail_msg("close session");
-        return Err((500, "Couldn't update the session."));
-    }
+    ).map_err(|_| (500, "Couldn't update the session."))?;
     let saved = saved.ok_or((409, "session unavailable"))?;
-    if closed {
-        g.sessions.drop_auto_resume(id);
-        finish_closed(g, id, saved, saved == stamp);
-    }
-    Ok(json_response(format!("{{\"closed\":{closed}}}\n")))
+    Ok((saved, saved == stamp))
 }
 
 // The worker's owner stops a closed chat in the background (gateway.close_stop).

@@ -1,5 +1,5 @@
 use crate::client::{Client, Error, Options, Timeout};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use ureq::http::Method;
 
 #[derive(Default, Deserialize)]
@@ -34,7 +34,7 @@ pub struct AgentDefaults {
     pub remote_commands: Option<bool>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub enum DefaultSetting {
     Permissions,
     Helpers,

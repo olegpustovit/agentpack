@@ -82,15 +82,19 @@ impl Receipt {
             &text_param(&now_ms()?.to_string()), &text_param(&self.0)])
     }
 
-    fn outcome(&self, db: &mut Handle) -> Result<Reply, Failure> {
-        let completed = integer_query(
+    pub(super) fn completed(&self, db: &mut Handle) -> Result<bool, Failure> {
+        Ok(integer_query(
             db,
             b"SELECT 1 FROM node_settings WHERE node_id=(SELECT node_id FROM local_node WHERE id=1)
             AND key=? AND CAST(value AS INTEGER)>=?",
             &[&text_param(&self.0), &integer(now_ms()? - RETENTION_MS)],
         )
         .map_err(|_| UNAVAILABLE)?
-        .is_some();
+        .is_some())
+    }
+
+    fn outcome(&self, db: &mut Handle) -> Result<Reply, Failure> {
+        let completed = self.completed(db)?;
         Ok(add(
             json_response(format!("{{\"completed\":{completed}}}\n")),
             "Cache-Control",
@@ -106,7 +110,7 @@ pub(super) fn outcome(
 ) -> Result<Reply, Failure> {
     let kind = call
         .arg("kind")
-        .filter(|kind| matches!(*kind, "clean" | "pack" | "resolve"))
+        .filter(|kind| matches!(*kind, "clean" | "pack" | "resolve" | "git-commit" | "git-review" | "git-merge"))
         .ok_or(INVALID)?;
     Receipt::for_account(g, request, call, kind)?
         .ok_or(INVALID)?

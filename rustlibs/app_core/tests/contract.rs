@@ -1056,6 +1056,26 @@ fn native_empty_chat_stays_in_history_when_closed_in_either_order() {
         assert!(client.session_row(None, &input.id).unwrap().unwrap().closed_at.is_some());
         client.set_session_closed("local", &input.id, false).unwrap();
         assert!(client.session_row(None, &input.id).unwrap().unwrap().closed_at.is_none());
+        if !close_first {
+            use app_core::intents::{Kind, Queue};
+            let directory = std::path::PathBuf::from(std::env::var_os("AGENTPACK_TEST_HOME").unwrap()).join("close-receipt");
+            let mut queue = Queue::open(&directory).unwrap();
+            let id = queue.enqueue_for_client(&client, EMAIL, "local", Kind::Close { session: input.id.clone() }, r#"{"closed":true}"#).unwrap();
+            let journal = directory.join("intents.jsonl");
+            let pending = std::fs::read(&journal).unwrap();
+            queue.dispatch(&mut client, EMAIL, id).unwrap();
+            drop(queue);
+            client.set_session_closed("local", &input.id, false).unwrap();
+            // Restore the journal a client would have if it lost the successful response.
+            std::fs::write(&journal, pending).unwrap();
+            let mut restarted = Queue::open(&directory).unwrap();
+            restarted.replay(&mut client, EMAIL, &mut |key, result| {
+                assert_eq!(key, id);
+                result.unwrap();
+            });
+            assert!(restarted.pending().is_empty());
+            assert!(client.session_row(None, &input.id).unwrap().unwrap().closed_at.is_none());
+        }
     }
 }
 
