@@ -310,7 +310,25 @@ impl McpReplay {
             }
         };
         let actual = canonical(&text);
-        let expected = canonical(&step.reply.body);
+        const GATEWAY: &str = "<dt>Gateway</dt><dd><bdi>$HOSTNAME</bdi></dd>";
+        let expected = if step.reply.body.contains(GATEWAY) {
+            let hostname = hostname::get().unwrap();
+            let escaped = hostname
+                .to_string_lossy()
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .replace('"', "&#34;")
+                .replace('\'', "&#39;")
+                .replace('+', "&#43;");
+            canonical(&step.reply.body.replacen(
+                GATEWAY,
+                &GATEWAY.replace("$HOSTNAME", &escaped),
+                1,
+            ))
+        } else {
+            canonical(&step.reply.body)
+        };
         assert!(
             actual == expected,
             "{} differs\nexpected: {}\nactual: {}",
