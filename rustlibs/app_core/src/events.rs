@@ -177,7 +177,7 @@ impl EventStream {
             let message: Message = serde_json::from_slice(data.as_bytes())?;
             let queries = match message.topic.as_ref() {
                 "state" => state_queries(message.tables.as_deref()),
-                "nodes" => Queries::NODES,
+                "nodes" => Queries::NODES.union(Queries::SESSIONS),
                 "limits" => Queries::LIMITS,
                 "projects" => Queries::PROJECTS,
                 "crew_progress" => Queries::CREW_PROGRESS,

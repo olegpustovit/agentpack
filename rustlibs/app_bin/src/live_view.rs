@@ -297,7 +297,7 @@ impl LiveView {
     }
 
     pub fn attachment_budget(&self, store: &Store, live: &Runtime) -> Option<(usize, u64)> {
-        if !writable(store, live) {
+        if !composable(store, live) {
             return None;
         }
         let slot = self.drafts.get(self.draft?)?;
@@ -639,6 +639,8 @@ impl LiveView {
                 if let Some(edit) = self.configuration.draw(ui, live.configuration(), context, &|option| live.pending_configuration(option)) {
                     action = Some(Action::Configure(edit));
                 }
+            }
+            if composable(store, live) {
                 if let Some(composer) = self.draft.map(|i| &mut self.drafts[i].composer) {
                     if let Some(edit) = composer.draw_with_attachments(ui) {
                         action = Some(Action::Compose(edit));
@@ -727,7 +729,10 @@ impl LiveView {
         store: &mut Store,
         shell: &mut app_ui::shell::Shell,
     ) {
-        if matches!(&action, Action::Compose(ComposerAction::Submit(_)) | Action::Queue(..)
+        if matches!(&action, Action::Compose(_)) && !composable(store, runtime) {
+            return;
+        }
+        if matches!(&action, Action::Queue(..)
             | Action::Answer(_) | Action::Retry(_) | Action::Review(_)) && !writable(store, runtime)
         {
             return;
@@ -809,7 +814,8 @@ impl LiveView {
                 let composer = &mut self.drafts[i].composer;
                 let (text, files) = composer.input();
                 let session = session(store, runtime);
-                if let Some(slash) = gateway_command(text).filter(|_| files.is_empty() && writable(store, runtime)) {
+                if let Some(slash) = gateway_command(text).filter(|_| files.is_empty()) {
+                    if !writable(store, runtime) { return; }
                     let accepted = match slash {
                         GatewayCommand::GoalSheet => {
                             self.goal.begin(session.and_then(|row| row.goal.as_ref()));
@@ -857,7 +863,7 @@ impl LiveView {
                     session.is_some_and(|row| row.conversation_state.as_ref() == "working");
                 let starting =
                     session.is_some_and(|row| row.conversation_state.as_ref() == "starting");
-                let steer = !starting
+                let steer = writable(store, runtime) && !starting
                     && (interrupt
                         || (working && !waiting && capability.is_some_and(|caps| caps.steering)));
                 let image_supported = if starting {
@@ -867,7 +873,7 @@ impl LiveView {
                         .and_then(|caps| caps.prompt.as_ref())
                         .and_then(|caps| caps.image)
                 };
-                let dispatch = if files.is_empty() {
+                let dispatch = if files.is_empty() && writable(store, runtime) {
                     runtime.dispatch_mention(&shell.crew, store, text)
                 } else {
                     None
@@ -1060,11 +1066,15 @@ fn session<'a>(store: &'a Store, live: &Runtime) -> Option<&'a SessionRow> {
 }
 
 fn writable(store: &Store, live: &Runtime) -> bool {
+    composable(store, live) && live.chat_unavailable().is_none()
+        && session(store, live).is_some_and(|row| row.reachable)
+}
+
+fn composable(store: &Store, live: &Runtime) -> bool {
     store.auth == Auth::SignedIn
-        && live.chat_unavailable().is_none()
+        && live.chat_unavailable() != Some("Needs update")
         && session(store, live).is_some_and(|row| {
             row.transport.as_ref() == "acp"
-                && row.reachable
                 && row.archived_at.is_none()
                 && row.closed_at.is_none()
                 && !live.session_write_pending(row)

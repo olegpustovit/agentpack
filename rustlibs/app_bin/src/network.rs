@@ -298,6 +298,7 @@ struct Network {
     visible: bool,
     account: Box<str>,
     queue: Option<Queue>,
+    deferred_prompts: Vec<Id>,
     sessions: Option<Vec<SessionRow>>,
     chats: Vec<CachedChat>,
     snapshot_at: Option<Instant>,
@@ -319,6 +320,7 @@ impl Network {
             visible: false,
             account: Box::default(),
             queue: Queue::open(data).ok(),
+            deferred_prompts: Vec::new(),
             sessions: None,
             chats,
             snapshot_at: None,
@@ -356,7 +358,11 @@ impl Network {
                 }
                 queue.replay(&mut self.client, &self.account, &mut |id, result| {
                     if ids.contains(&id) {
-                        publish(Message::RecoveredResult(id, result));
+                        if prompt_deferred(&result) {
+                            self.deferred_prompts.push(id);
+                        } else {
+                            publish(Message::RecoveredResult(id, result));
+                        }
                     } else if let Err(error) = result {
                         publish(Message::Error(error));
                     }
@@ -572,7 +578,14 @@ impl Network {
                 match request {
                     Ok(id) => {
                         publish(Message::IntentRecorded(tag, id));
-                        self.dispatch(tag, Some(id), publish);
+                        let prompt = matches!(operation, Operation::Prompt { .. });
+                        if prompt && self.sessions.as_ref().is_some_and(|rows| rows.iter().any(|row| {
+                            row.node_id == key.node && row.id == key.session && !row.reachable
+                        })) {
+                            self.deferred_prompts.push(id);
+                        } else {
+                            self.dispatch(tag, id, prompt, publish);
+                        }
                     }
                     Err(error) => {
                         let signed_out = error.kind == ErrorKind::SignedOut;
@@ -588,7 +601,7 @@ impl Network {
                     }
                 }
             }
-            Command::Retry { tag, id } => self.dispatch(tag, Some(id), publish),
+            Command::Retry { tag, id } => self.dispatch(tag, id, false, publish),
             Command::Checkpoint(chat) if self.client.auth() == Auth::SignedIn => {
                 self.chats
                     .retain(|prior| prior.session != chat.session || prior.node != chat.node);
@@ -618,16 +631,37 @@ impl Network {
         result
     }
 
-    fn dispatch(&mut self, tag: u64, id: Option<Id>, publish: &dyn Fn(Message)) {
-        let result = match (&mut self.queue, id) {
-            (Some(queue), Some(id)) => queue.dispatch(&mut self.client, &self.account, id),
-            _ => Err(ErrorKind::Storage.into()),
-        };
-        publish(Message::Intent { tag, id, result });
+    fn dispatch(&mut self, tag: u64, id: Id, prompt: bool, publish: &dyn Fn(Message)) {
+        let result = self.queue.as_mut().ok_or(Error::from(ErrorKind::Storage))
+            .and_then(|queue| queue.dispatch(&mut self.client, &self.account, id));
+        if prompt && prompt_deferred(&result) {
+            self.deferred_prompts.push(id);
+        } else {
+            publish(Message::Intent { tag, id: Some(id), result });
+        }
         if self.client.auth() == Auth::SignedOut {
             self.signed_out();
             publish(Message::Refresh(Update::SignedOut));
         }
+    }
+
+    fn retry_deferred_prompts(&mut self, publish: &dyn Fn(Message)) {
+        let (Some(queue), Some(rows)) = (&mut self.queue, &self.sessions) else { return };
+        if self.deferred_prompts.is_empty() { return; }
+        for prompt in queue.pending_prompts(&self.client, &self.account) {
+            if !self.deferred_prompts.contains(&prompt.id) || !rows.iter().any(|row| {
+                row.node_id == prompt.node && row.id == prompt.session && row.reachable
+            }) {
+                continue;
+            }
+            let result = queue.dispatch(&mut self.client, &self.account, prompt.id);
+            if !prompt_deferred(&result) {
+                self.deferred_prompts.retain(|id| *id != prompt.id);
+                publish(Message::RecoveredResult(prompt.id, result));
+            }
+            if self.client.auth() != Auth::SignedIn { break; }
+        }
+        self.check_revocation(publish);
     }
 
     fn crew_post(
@@ -709,6 +743,7 @@ impl Network {
         self.event_state = None;
         self.account = Box::default();
         self.sessions = None;
+        self.deferred_prompts.clear();
         self.chats.clear();
         self.snapshot_at = None;
         self.notice_rows.clear();
@@ -729,9 +764,11 @@ impl Network {
         let topics = self.dirty.take();
         if self.visible && topics != Queries::default() {
             let mut signed_out = false;
+            let mut refreshed_sessions = false;
             events::refetch(&mut self.client, topics, &mut |update| {
                 match &update {
                     Update::Sessions(Ok(sessions)) => {
+                        refreshed_sessions = true;
                         self.sessions = Some(sessions.clone());
                         self.snapshot_at.get_or_insert_with(Instant::now);
                     }
@@ -759,6 +796,9 @@ impl Network {
                         Err(_) => {}
                     }
                 }
+            }
+            if refreshed_sessions && !signed_out {
+                self.retry_deferred_prompts(publish);
             }
             if !signed_out && topics.contains(Queries::CHECKOUT) { publish(Message::CheckoutDirty); }
             if !signed_out {
@@ -798,6 +838,10 @@ impl Network {
                 .map(|next| now + Duration::from_millis(next.saturating_sub(ms) as u64));
         }
     }
+}
+
+fn prompt_deferred(result: &Result<(), Error>) -> bool {
+    matches!(result, Err(error) if matches!(error.kind, ErrorKind::Unreachable | ErrorKind::Status(502..=504)))
 }
 
 fn confirmed_rejection(kind: &ErrorKind) -> bool {
@@ -1540,6 +1584,61 @@ mod tests {
         assert!(unrelated.is_empty());
         let changed = system_data::refresh_open(&mut client, &SystemPage::Pane(Pane::Vault), Queries::GIT).unwrap();
         assert!(matches!(changed.as_slice(), [SystemData::Git(_)]));
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn offline_prompt_survives_restart_and_sends_once_when_the_peer_returns() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let client = || Client::new(gateway.clone(), TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        let data = PathBuf::from(std::env::var_os("AGENTPACK_TEST_HOME").expect("run with cargo t")).join("offline-prompt");
+        let row = SessionRow { id: "chat".into(), node_id: "desk".into(), reachable: false, ..Default::default() };
+        let account = "native-fixture@example.com";
+        let mut net = Network::new(client(), &data);
+        net.account = account.into();
+        net.sessions = Some(vec![row.clone()]);
+        let messages = std::cell::RefCell::new(Vec::new());
+        let publish = |message| messages.borrow_mut().push(message);
+        net.command(Command::Send {
+            tag: 1,
+            key: ChatKey::from_row(&row),
+            operation: Operation::Prompt {
+                text: "Send when online".into(),
+                files: vec![app_core::images::Attachment::Bytes {
+                    name: "note.txt".into(), contents: Arc::new(b"attached offline".to_vec()),
+                }],
+                steer: false,
+                image_supported: None,
+            },
+        }, &publish);
+        let recorded = messages.take();
+        let [Message::IntentRecorded(1, id)] = recorded.as_slice() else { panic!("expected only a durable receipt") };
+        let id = *id;
+        drop(net);
+
+        let worker = thread::spawn(move || {
+            let blobs = "/api/sessions/chat/conversation/blobs?node=desk";
+            answer(incoming(&server, blobs).0, "503 Service Unavailable", "");
+            let (wire, _, bytes) = incoming(&server, blobs);
+            assert_eq!(bytes, "attached offline");
+            answer(wire, "200 OK", &format!(r#"{{"sha":"{}","mime":"text/plain"}}"#, "b".repeat(64)));
+            let (wire, key, body) = incoming(&server, "/api/sessions/chat/conversation/prompt/images?node=desk");
+            assert_eq!(app_core::intents::parse_id(&key.unwrap()), Some(id));
+            assert!(body.contains("Send when online") && body.contains("note.txt"));
+            answer(wire, "200 OK", "{}");
+        });
+        let mut net = Network::new(client(), &data);
+        net.bootstrap(Some(account.into()), &publish);
+        assert!(matches!(messages.take().as_slice(), [Message::RecoveredPrompt(prompt)]
+            if prompt.id == id && prompt.files == [Box::<str>::from("note.txt")]));
+        net.sessions = Some(vec![SessionRow { reachable: true, ..row }]);
+        net.retry_deferred_prompts(&publish);
+        net.retry_deferred_prompts(&publish);
+        assert!(matches!(messages.take().as_slice(), [Message::RecoveredResult(result, Ok(()))] if *result == id));
+        assert!(net.queue.as_ref().unwrap().pending().is_empty());
         worker.join().unwrap();
     }
 
