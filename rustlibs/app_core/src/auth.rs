@@ -231,13 +231,22 @@ impl From<&'static str> for AuthError {
     }
 }
 
-fn email(value: &str) -> Result<&str, AuthError> {
-    let value = value.trim();
-    if !(1..=254).contains(&value.len()) {
-        return Err("Enter your email address (up to 254 bytes).".into());
-    }
-    Ok(value)
+/// What is wrong with a sign-in or claim before it is sent, by field: email, password, confirmation.
+pub fn login_errors(claim: bool, legacy: bool, email: &str, password: &str, confirm: &str) -> [Option<&'static str>; 3] {
+    let sized = (12..=72).contains(&password.len());
+    [
+        (!(1..=254).contains(&email.trim().len())).then_some("Enter your email address (up to 254 bytes)."),
+        match (claim, legacy) {
+            (true, true) if !sized => Some("Enter the current gateway password (12 to 72 bytes)."),
+            (true, false) if !sized => Some("Use 12 to 72 bytes for your password."),
+            (false, _) if password.is_empty() => Some("Enter your password."),
+            _ => None,
+        },
+        (claim && !legacy && password != confirm).then_some("Passwords do not match."),
+    ]
 }
+
+fn check(errors: [Option<&'static str>; 3]) -> Result<(), AuthError> { errors.into_iter().flatten().next().map_or(Ok(()), |error| Err(error.into())) }
 
 impl Client {
     pub fn sign_in_session(&self) -> Option<SignIn> {
@@ -253,10 +262,8 @@ impl Client {
         struct Login {
             token: String,
         }
-        let address = email(address)?;
-        if password.is_empty() {
-            return Err("Enter your password.".into());
-        }
+        check(login_errors(false, false, address, password, ""))?;
+        let address = address.trim();
         let body = serde_json::json!({"email": address, "password": password, "client": "app"})
             .to_string();
         let response = self
@@ -293,19 +300,11 @@ impl Client {
         confirm: &str,
         current_password: Option<&str>,
     ) -> Result<(), AuthError> {
-        let address = email(address)?;
+        check(login_errors(true, current_password.is_some(), address, current_password.unwrap_or(password), confirm))?;
+        let address = address.trim();
         let body = if let Some(current) = current_password {
-            if !(12..=72).contains(&current.len()) {
-                return Err("Enter the current gateway password (12 to 72 bytes).".into());
-            }
             serde_json::json!({"email": address, "current_password": current})
         } else {
-            if !(12..=72).contains(&password.len()) {
-                return Err("Use 12 to 72 bytes for your password.".into());
-            }
-            if password != confirm {
-                return Err("Passwords do not match.".into());
-            }
             serde_json::json!({"email": address, "password": password})
         }
         .to_string();

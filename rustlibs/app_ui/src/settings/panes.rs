@@ -233,7 +233,7 @@ impl Panes {
             _ => ("Opening sign-in", ""),
         };
         let mut pressed = None;
-        ui.row(Node::row().gap(S[3]).center(), |ui| {
+        ui.row(FIT.gap(S[3]).align(Align::Center), |ui| {
             if !text.is_empty() { ui.label(text, *BODY); }
             if !act.is_empty() && kit::word(ui, "connection-act", act).clicked {
                 pressed = Some(if matches!(state, ConnectState::Waiting) { PaneAction::StopConnectionWait } else { PaneAction::Connect(connect.clone()) });
@@ -262,13 +262,14 @@ impl Panes {
             (_, Some(ConnectState::Connected)) => ("Connection signed in", None),
             (_, Some(ConnectState::Failed(error))) => (if error.kind == ErrorKind::NeedsUpdate { "Needs update" } else { "Sign-in didn't complete." }, error.trace.as_deref()),
             _ => {
-                ui.row(Node::row().gap(S[2]).center(), |ui| { kit::working_line(ui); ui.label("Checking sign-in", *META); });
+                ui.row(FIT.gap(S[2]).align(Align::Center), |ui| { kit::working_line(ui); ui.label("Checking sign-in", *META); });
                 return false;
             }
         };
         let mut done = false;
-        ui.row(Node::row().gap(S[3]).center(), |ui| {
-            ui.label_fmt(format_args!("{message} {}", trace.unwrap_or("")), *BODY);
+        ui.row(FIT.gap(S[3]).align(Align::Center), |ui| {
+            ui.label(message, *BODY);
+            if let Some(trace) = trace { ui.label(trace, *META); }
             done = kit::word(ui, "connection-return-done", "Done").clicked;
         });
         done

@@ -9,7 +9,7 @@ use app_core::readers::settings::DefaultSetting;
 use app_core::readers::{settings::PublicAccess, system_actions::PublicReport, system_panes::GitHubProfile};
 use ledger::{First, Ledger, Slot};
 use pxui::geom::{Edges, Rect};
-use pxui::ui::Node;
+use pxui::ui::{Align, Node};
 use pxui::{Handle, MenuItem, Ui};
 use std::fmt;
 
@@ -60,7 +60,8 @@ pub struct Settings {
     more_events: bool,
     show_omp: bool,
     linked: Option<Box<str>>,
-    revealed: Option<(Box<str>, u8)>,
+    /// The linked group, what had arrived, and whether it has been scrolled to.
+    revealed: Option<(Box<str>, u8, bool)>,
 }
 
 impl Default for Settings {
@@ -294,12 +295,16 @@ impl Settings {
         let ready = [self.defaults.ready(), self.notifications.is_some(), self.shared_agents.is_some(), self.panes.git.is_some(), self.panes.connections.is_some(),
             self.network.is_some(), problems.ready(), self.machine.is_some()];
         let state = ready.iter().enumerate().fold(0u8, |bits, (i, on)| bits | u8::from(*on) << i);
-        if self.revealed.as_ref().is_some_and(|(done, at)| done == anchor && *at == state) { return; }
+        // What arrived in this frame is only placed by the next.
+        if self.revealed.as_ref().is_none_or(|(done, at, _)| done != anchor || *at != state) {
+            self.revealed = Some((anchor.clone(), state, false));
+            return ui.request_frame();
+        }
+        let Some((_, _, done @ false)) = &mut self.revealed else { return };
+        *done = true;
         let (view, at) = (ui.rect(page), ui.rect(&target));
-        if at.h == 0.0 { return ui.request_frame(); }
         let offset = ui.scroll(page).settled + at.y - view.y - S[4];
         ui.set_scroll_offset(page, offset.max(0.0));
-        self.revealed = Some((anchor.clone(), state));
     }
 
     fn draw_browser(&mut self, ui: &mut Ui, ledger: Ledger) {

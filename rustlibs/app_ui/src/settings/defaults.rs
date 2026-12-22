@@ -72,7 +72,7 @@ impl Defaults {
             if ledger::load_error(ui, "new chat defaults", error) { *action = Some(Action::ReadDefaults); }
         }
         if let Some(((setting, on), error)) = &self.failed {
-            ui.row(Node::row().w(pxui::ui::Size::Grow).gap(S[4]).center(), |ui| {
+            ui.row(Node::row().w(pxui::ui::Size::Grow).gap(S[4]).align(Align::Center), |ui| {
                 ledger::refusal(ui, "Couldn't change new chat defaults:", error);
                 if mine && kit::word(ui, "retry-default", "Retry").clicked { *action = Some(Action::ChangeDefault(*setting, *on)); }
             });

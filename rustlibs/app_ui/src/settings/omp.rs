@@ -1,7 +1,7 @@
 //! Oh My Pi's network-wide settings, opened in New chats: the web's `features/settings/omp-pane.tsx`.
 use super::*;
 use app_core::readers::system_panes::{OmpAvailability, OmpCatalog, OmpModel};
-use pxui::ui::{Justify, Size};
+use pxui::ui::{Align, Justify, Size};
 use pxui::Role;
 
 pub struct OmpSetting {
@@ -91,7 +91,7 @@ impl Panes {
         let Some(rows) = self.omp.take() else { return };
         let changed = rows.iter().filter(|row| row.inherited.is_some()).count();
         ui.column(Node::column().w(Size::Grow).gap(S[6]), |ui| {
-            ui.row(Node::row().w(Size::Grow).gap(S[2]).pad_y(S[1]).center().wrap(), |ui| {
+            ui.row(Node::row().w(Size::Grow).gap(S[2]).pad_y(S[1]).align(Align::Center).wrap(), |ui| {
                 let filtering = self.view.changed || !self.view.query.trim().is_empty();
                 if let Some(tab) = kit::words(ui, "omp-tabs", "Oh My Pi settings", &TABS.map(|(_, name)| name), (!filtering).then_some(self.view.tab), *SMALL) {
                     (self.view.tab, self.view.changed) = (tab, false);
@@ -145,13 +145,13 @@ impl Panes {
         ui.id(pxui::ui::key_of(1, &row.key), |ui| { ui.column(Node::column().w(Size::Grow), |ui| {
             let mut sign_in = false;
             ledger::form_line(ui, ledger, |ui| {
-                ui.row(Node::row().gap(S[2]).align(pxui::ui::Align::Baseline), |ui| {
+                ui.row(FIT.gap(S[2]).align(pxui::ui::Align::Baseline), |ui| {
                     if changed { ui.label("changed", *META); }
                     ui.label(&row.label, BODY.grow().wrap());
                 });
                 if !row.description.is_empty() { ui.label(&row.description, META.grow().wrap()); }
                 if let Some(peer) = missing {
-                    ui.row(Node::row(), |ui| {
+                    ui.row(FIT, |ui| {
                         ui.label_fmt(format_args!("{} · ", peer.message), META.color(TEXT));
                         sign_in = kit::text_button(ui, "omp-sign-in", "Sign in…", META.color(TEXT), TEXT, 17.4, false).clicked;
                     });
@@ -159,7 +159,7 @@ impl Panes {
                 if let Some(inherited) = &row.inherited { ledger::note(ui, format_args!("Set for every machine · replaces {inherited}")); }
             }, |ui| {
                 if changed && ledger::small(ui, "reset", "Reset", Level::Ghost, false).clicked { *act = send(OmpChange::Reset); }
-                ui.row(if pending.is_some() { Node::row().look(pxui::theme::Look::NONE.opacity(0.6)) } else { Node::row() }.gap(S[2]).center(), |ui| {
+                ui.row(if pending.is_some() { FIT.look(pxui::theme::Look::NONE.opacity(0.6)) } else { FIT }.gap(S[2]).align(Align::Center), |ui| {
                     if row.role() {
                         let name = model.map_or("Automatic", |(selector, _)| self.catalog().and_then(|catalog| catalog.models.iter().find(|model| model.selector.as_ref() == selector)).map_or(selector, |model| &model.name));
                         let press = kit::button_sized(ui, "model", name, Level::Edge, 0.0, false);
@@ -205,7 +205,7 @@ impl Panes {
             if let Some(peer) = missing.filter(|_| sign_in) { *act = Some((self.view.draft.clone(), Some(PaneAction::OmpSignIn(peer.machine.clone())))); }
             if self.view.draft.as_ref().is_some_and(|(key, text)| *key == row.key && !self.valid(row, text)) { ledger::problem(ui, "Enter a valid number."); }
             if let Some((key, change, error)) = self.omp_failure.as_ref().filter(|(key, _, _)| *key == row.key) {
-                ui.row(Node::row().w(Size::Grow).gap(S[3]).center(), |ui| {
+                ui.row(Node::row().w(Size::Grow).gap(S[3]).align(Align::Center), |ui| {
                     ledger::refusal(ui, "Couldn't save this setting.", error);
                     if ledger::small(ui, "retry", "Retry", Level::Ghost, false).clicked { *act = Some((None, Some(PaneAction::Omp(key.clone(), change.clone())))); }
                 });
@@ -269,7 +269,7 @@ impl Settings {
                     let owner = model.selector.split_once('/').map_or("", |(owner, _)| owner);
                     if owner != provider {
                         provider = owner;
-                        ui.row(Node::row().w(Size::Grow).h_px(*ROW).padding(Edges::new(S[2], S[2], S[2], 0.0)).center(), |ui| {
+                        ui.row(Node::row().w(Size::Grow).h_px(*ROW).padding(Edges::new(S[2], S[2], S[2], 0.0)).align(Align::Center), |ui| {
                             ui.label(owner, META.weight(600));
                             if let Some(peer) = catalog.missing.get(owner) { ui.label_fmt(format_args!(" · {}", Lower(&peer.message)), *META); }
                         });
@@ -277,11 +277,11 @@ impl Settings {
                     model_row(ui, model, &shown, &users, form);
                 }
             });
-            if shown.is_empty() { ui.row(Node::row().pad(S[2]), |ui| { ledger::note(ui, format_args!("{}", if catalog.models.is_empty() { "No machine reports any Oh My Pi models. Sign in to a provider on a machine first." } else { "No models match." })); }); }
+            if shown.is_empty() { ui.row(FIT.pad(S[2]), |ui| { ledger::note(ui, format_args!("{}", if catalog.models.is_empty() { "No machine reports any Oh My Pi models. Sign in to a provider on a machine first." } else { "No models match." })); }); }
         });
         for message in [&catalog.older, &catalog.unavailable] { if !message.is_empty() { ui.label(message, META.grow().wrap()); } }
         let picked = form.picked.as_ref().and_then(|picked| catalog.models.iter().find(|model| model.selector == *picked));
-        ui.row(Node::row().w(Size::Grow).min_h(*CTL).gap(S[2]).center().wrap(), |ui| match picked {
+        ui.row(Node::row().w(Size::Grow).min_h(*CTL).gap(S[2]).align(Align::Center).wrap(), |ui| match picked {
             Some(model) if !model.thinking.is_empty() => {
                 ui.label("Thinking", *META);
                 let levels: Vec<&str> = std::iter::once("inherit").chain(model.thinking.iter().map(AsRef::as_ref)).collect();
@@ -314,10 +314,10 @@ impl fmt::Display for Lower<'_> {
 
 // The table's five columns: the first grows, the rest end at their right edge.
 fn columns(ui: &mut Ui, h: f32, cells: [(&str, pxui::Label); 5], mut after: impl FnMut(&mut Ui)) {
-    ui.row(Node::row().w(Size::Grow).h_px(h).center(), |ui| {
+    ui.row(Node::row().w(Size::Grow).h_px(h).align(Align::Center), |ui| {
         for ((text, style), width) in cells.into_iter().zip([0.0, 96.0, 64.0, 72.0, 96.0]) {
             if width == 0.0 {
-                ui.row(Node::row().w(Size::Grow).pad_x(S[2]).gap(S[1]).center(), |ui| { ui.label(text, style.ellipsis()); after(ui); });
+                ui.row(Node::row().w(Size::Grow).pad_x(S[2]).gap(S[1]).align(Align::Center), |ui| { ui.label(text, style.ellipsis()); after(ui); });
             } else if !phone() {
                 ui.row(Node::row().w_px(width).pad_x(S[2]).justify(Justify::End), |ui| { ui.label(text, style.ellipsis()); });
             }
@@ -329,7 +329,7 @@ fn model_row(ui: &mut Ui, model: &OmpModel, shown: &[&OmpModel], users: &[(&str,
     let selected = form.picked.as_ref() == Some(&model.selector);
     let (color, quiet) = if selected { (BG, BG) } else { (TEXT, TEXT2) };
     const INKED: pxui::theme::States = pxui::theme::States::of(pxui::theme::Look::NONE.fill(ink(TEXT)));
-    let press = ui.pressable(pxui::ui::key_of(0, &model.selector), Node::row().w(Size::Grow), &pxui::Pressable::DEFAULT.look(if selected { &INKED } else { &WASH }).selected(selected), |ui, _| {
+    let press = kit::press(ui, pxui::ui::key_of(0, &model.selector), &model.name, Node::row().w(Size::Grow), &pxui::Pressable::DEFAULT.look(if selected { &INKED } else { &WASH }).selected(selected), |ui, _| {
         let tokens = |n: u64| match n { 0 => "—".to_owned(), n if n >= 1_000_000 => format!("{}M", (n as f64 / 1e5).round() / 10.0), n => format!("{}K", (n as f64 / 1e3).round()) };
         let price = model.cost.as_ref().map_or_else(|| "—".to_owned(), |cost| if cost.input == 0.0 && cost.output == 0.0 { "free".into() } else { format!("${}·{}", cost.input, cost.output) });
         let (context, output) = (tokens(model.context_window), tokens(model.max_tokens));
@@ -343,7 +343,6 @@ fn model_row(ui: &mut Ui, model: &OmpModel, shown: &[&OmpModel], users: &[(&str,
         });
     });
     ui.set_role(&press.handle, Role::Button, if selected { pxui::A11yStates::SELECTED } else { pxui::A11yStates::NONE });
-    ui.a11y_name(&press.handle, &model.name);
     if press.clicked { form.picked = Some(model.selector.clone()); }
 }
 

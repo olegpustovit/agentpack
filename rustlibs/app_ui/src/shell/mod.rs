@@ -11,12 +11,13 @@ pub mod visibility;
 pub use alerts::{copy_trace, Alerts, Retry as HudRetry};
 
 use app_core::store::Store;
-use pxui::ui::{Node, Segment, Size};
+use pxui::ui::{Align, Node, Size};
 use pxui::{KeyCode, Mods, Ui};
 
 #[cfg(any(test, feature = "fixtures"))]
 use crate::chat::{Action, ChatView};
 use crate::crew::Crew;
+use crate::kit::{self, CTL, HERO, LIST_PAD, LIST_W, S};
 use crate::route::{Route, SessionQuery};
 use crate::system::System;
 use crate::terminal::TerminalPane;
@@ -54,7 +55,27 @@ pub struct Shell {
     row_menu: row_menu::RowMenu,
     go_at: Option<f64>,
     compact_requested: bool,
-    list_ratio: Option<f32>,
+    find_grab: bool,
+    find_focused: bool,
+}
+
+/// One of the two big words that switch the list.
+fn view_word(ui: &mut Ui, key: &'static str, text: &str, current: bool) -> bool {
+    let press = kit::press(ui, key, text, kit::FIT, &pxui::Pressable::DEFAULT.selected(current), |ui, state| {
+        ui.label(text, if current { *HERO } else { HERO.weight(600).color(if state.hovered { kit::TEXT } else { kit::TEXT2 }) });
+    });
+    press.clicked
+}
+
+/// A word in the column's footer, underlined on its own page.
+fn foot_word(ui: &mut Ui, key: &'static str, text: &str, current: bool) -> bool {
+    let press = kit::press(ui, key, text, kit::FIT.h_px(*CTL).align(Align::Center).padding(pxui::geom::Edges::ZERO.b(2.0)), &pxui::Pressable::DEFAULT.look(&kit::WASH).selected(current), |ui, _| {
+        ui.label(text, kit::BODY.weight(700));
+    });
+    if current {
+        ui.canvas_over(&press.handle, |paint, rect| paint.fill(pxui::geom::Rect::new(rect.x, rect.y + rect.h - 2.0, rect.w, 2.0), pxui::Fill::new(kit::ink(kit::TEXT))));
+    }
+    press.clicked
 }
 
 impl Shell {
@@ -91,7 +112,8 @@ impl Shell {
             row_menu: row_menu::RowMenu::default(),
             go_at: None,
             compact_requested: false,
-            list_ratio: None,
+            find_grab: false,
+            find_focused: false,
         };
         shell.sync_route_bits();
         shell
@@ -217,9 +239,11 @@ impl Shell {
             self.chat_drawn = false;
             self.chat_action = None;
         }
-        let (mut dirty, local) = self.row_menu.draw(ui, store, self.visibility.pending());
+        let (mut dirty, local) = self.row_menu.draw(ui, store, &self.route, self.visibility.pending());
+        if self.alerts.take_session_retry() { self.row_menu.retry(); }
         if let Some(local) = local {
             match local {
+                row_menu::Local::Rename(node, id) => if let Some(row) = store.session(&node, &id) { self.build.begin_rename(row); },
                 row_menu::Local::Route(route) => self.navigate(route),
                 row_menu::Local::Visibility(change) => {
                     self.visibility.queue(change);
@@ -259,7 +283,7 @@ impl Shell {
             dirty = true;
         }
         let content = ui.content_rect();
-        if content.w >= COMPACT_WIDTH && self.route == Route::Agents && self.crew.available() {
+        if !kit::phone() && self.route == Route::Agents && self.crew.available() {
             let route = self.crew.threads.iter()
                 .max_by_key(|thread| (thread.needs_you, thread.updated_at.as_ref()))
                 .map_or(Route::NewThread { with: None }, |thread| Route::Thread {
@@ -268,7 +292,12 @@ impl Shell {
             self.navigate(route);
             dirty = true;
         }
-        if content.w < COMPACT_WIDTH {
+        let mut pane = |shell: &mut Self, ui: &mut Ui| {
+            let mut dirty = shell.alerts.draw(ui);
+            dirty |= shell.new_sheet.draw_progress(ui, &shell.route);
+            dirty | shell.main_view(ui, store, &mut session)
+        };
+        if kit::phone() {
             let view = ui.view_size();
             let [safe_top, safe_right, safe_bottom, safe_left] = ui.environment().safe_area;
             let padding = pxui::geom::Edges::new(
@@ -286,44 +315,26 @@ impl Shell {
                 dirty |= self.compact_back();
             }
             ui.within(&page, &mut |ui| {
-                dirty |= self.alerts.draw(ui);
-                dirty |= self.visibility.draw(ui);
-                dirty |= self.new_sheet.draw_progress(ui, &self.route);
-                ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
-                    dirty |= self.main_view(ui, store, &mut session);
-                });
-                #[cfg(target_os = "ios")]
-                let show_tabs = !matches!(self.route, Route::Login { .. });
-                #[cfg(not(target_os = "ios"))]
-                let show_tabs = true;
-                if show_tabs {
-                    dirty |= self.compact_tabs(ui);
+                match self.route {
+                    Route::Agents | Route::Sessions { .. } => {
+                        dirty |= self.list_column(ui, store);
+                        dirty |= self.alerts.draw(ui) | self.new_sheet.draw_progress(ui, &self.route);
+                        return;
+                    }
+                    // System keeps the Agents / Build switch instead of a back word.
+                    Route::System { .. } => dirty |= self.column_head(ui, false),
+                    // A chat and a thread carry their own way back in their head.
+                    Route::Session { .. } | Route::Thread { .. } | Route::Login { .. } => {}
+                    _ => dirty |= self.back_word(ui),
                 }
+                dirty |= self.alerts.draw_connection(ui) | self.alerts.draw_activity(ui) | self.visibility.draw(ui);
+                ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| dirty |= pane(self, ui));
             });
         } else {
-            const SPLIT: pxui::Split = pxui::Split::DEFAULT.min_a(220.0).min_b(400.0);
-            let ratio = self.list_ratio.unwrap_or(288.0 / content.w);
-            let mut list_dirty = false;
-            let mut pane_dirty = false;
-            let shell = std::cell::RefCell::new(&mut *self);
-            let result = ui.split("shell-split", ratio, &SPLIT, &mut |ui| {
-                let mut shell = shell.borrow_mut();
-                list_dirty |= shell.list_column(ui, store);
-                if matches!(shell.route, Route::Session { .. }) {
-                    list_dirty |= shell.build.draw(ui, store);
-                }
-            }, &mut |ui| {
-                let mut shell = shell.borrow_mut();
-                pane_dirty |= shell.alerts.draw(ui);
-                pane_dirty |= shell.visibility.draw(ui);
-                let Shell { new_sheet, route, .. } = &mut **shell;
-                pane_dirty |= new_sheet.draw_progress(ui, route);
-                pane_dirty |= shell.main_view(ui, store, &mut session);
+            ui.row(Node::row().w(Size::Grow).h(Size::Grow), |ui| {
+                ui.column(Node::column().w_px(LIST_W).h(Size::Grow), |ui| dirty |= self.list_column(ui, store));
+                ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| dirty |= pane(self, ui));
             });
-            dirty |= list_dirty || pane_dirty || result.ratio.is_some();
-            if let Some(ratio) = result.ratio {
-                self.list_ratio = Some(ratio);
-            }
         }
         if let Some(session) = self
             .build
@@ -347,16 +358,22 @@ impl Shell {
                 *filters = self.build.query.clone();
             }
         }
-        if let Some((index, point)) = self.build.pending_context.take() {
+        if let Some((index, at)) = self.build.pending_menu.take() {
             if let Some(row) = store.session_at(index) {
-                self.row_menu.open(row, point);
+                self.row_menu.open(row, at);
+                dirty = true;
+            }
+        }
+        if let Some((node, id, name)) = self.build.renamed.take() {
+            if let Some(row) = store.session(&node, &id) {
+                self.row_menu.submit(row, app_core::readers::session_actions::SessionChange::Rename(name));
                 dirty = true;
             }
         }
         if ui.key_pressed(KeyCode::F2, Mods::NONE) {
             if let Route::Session { machine, id, .. } = &self.route {
                 if let Some(row) = store.session(machine, id) {
-                    self.row_menu.rename(row);
+                    self.build.begin_rename(row);
                     dirty = true;
                 }
             }
@@ -449,94 +466,96 @@ impl Shell {
         true
     }
 
-    fn compact_tabs(&mut self, ui: &mut Ui) -> bool {
-        const TABS: [Segment; 3] = [Segment::new("Agents"), Segment::new("Build"), Segment::new("System")];
-        let selected: usize = match self.route {
-            Route::System { .. } | Route::Machine { .. } => 2,
-            _ if self.list == ListSwitch::Agents => 0,
-            _ => 1,
-        };
-        let tabs = if self.crew.available() { &TABS[..] } else { &TABS[1..] };
-        let offset = usize::from(tabs.len() == 2);
-        let pick = ui.segmented("compact-tabs", tabs, selected.checked_sub(offset), &pxui::Segmented::DEFAULT.name("Main tabs"));
-        if !pick.response.clicked && !pick.response.changed {
-            return false;
-        }
-        let Some(chosen) = pick.chosen.map(|index| index + offset) else { return false };
-        let at_root = matches!(self.route, Route::Agents | Route::Sessions { .. } | Route::System { .. });
-        if chosen == selected && at_root {
-            return false;
-        }
-        self.navigate(match chosen {
-            0 => Route::Agents,
-            1 => Route::Sessions { filters: self.build.query.clone() },
-            2 => Route::System { query: Default::default(), anchor: Some("usage".into()) },
-            _ => return false,
+    /// The left column, a phone's whole first page: the view words, the list, then where else there is to go.
+    fn list_column(&mut self, ui: &mut Ui, store: &Store) -> bool {
+        let agents = self.list == ListSwitch::Agents && self.crew.available();
+        let mut dirty = self.alerts.draw_connection(ui) | self.column_head(ui, true);
+        ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
+            if matches!(self.route, Route::System { .. } | Route::Machine { .. }) {
+                if let Some(route) = self.system.draw_nav(ui, &self.route) {
+                    self.navigate(route);
+                    dirty = true;
+                }
+            } else if !agents {
+                dirty |= self.build.draw(ui, store, &self.crew);
+            } else if let Some(route) = self.crew.draw_threads(ui) {
+                self.navigate(route);
+                dirty = true;
+            }
         });
-        true
-    }
-
-    fn list_column(&mut self, ui: &mut Ui, _store: &Store) -> bool {
-        let mut dirty = false;
-        if self.crew.available() {
-            let selected = Some(match self.list {
-                ListSwitch::Agents => 0,
-                ListSwitch::Build => 1,
-            });
-            let pick = ui.segmented(
-                "list-switch",
-                &[Segment::new("Agents"), Segment::new("Build")],
-                selected,
-                &pxui::Segmented::DEFAULT.name("Agents and Build"),
-            );
-            if pick.response.changed && pick.chosen == Some(0) && selected != Some(0) {
-                self.navigate(Route::Agents);
-                dirty = true;
-            }
-            if pick.response.changed && pick.chosen == Some(1) && selected != Some(1) {
-                self.navigate(Route::Sessions {
-                    filters: SessionQuery::default(),
-                });
-                dirty = true;
-            }
-            if ui
-                .button("nav-crew", "Crew", &pxui::Button::DEFAULT)
-                .clicked
-            {
+        dirty |= self.alerts.draw_activity(ui) | self.visibility.draw(ui);
+        let foot = ui.row(Node::row().w(Size::Grow).pad_x(*LIST_PAD).pad_y(if kit::phone() { S[1] } else { S[2] }).gap(S[5]).align(Align::Center), |ui| {
+            let crew = matches!(self.route, Route::Crew { .. } | Route::CrewAgent { .. } | Route::CrewEdit { .. });
+            let system = matches!(self.route, Route::System { .. } | Route::Machine { .. });
+            if self.crew.available() && foot_word(ui, "nav-crew", "Crew", crew) {
                 self.navigate(Route::Crew { saved: None });
                 dirty = true;
             }
-        } else if ui
-            .button("nav-build", "Build", &pxui::Button::DEFAULT)
-            .clicked
-        {
-            self.navigate(Route::Sessions {
-                filters: SessionQuery::default(),
-            });
-            dirty = true;
-        }
-        if ui
-            .button("nav-system", "System", &pxui::Button::DEFAULT)
-            .clicked
-        {
-            self.navigate(Route::System {
-                query: Default::default(),
-                anchor: Some(Box::from("usage")),
-            });
-            dirty = true;
-        }
-        if matches!(self.route, Route::System { .. } | Route::Machine { .. }) {
-            if let Some(route) = self.system.draw_nav(ui, &self.route) {
-                self.navigate(route);
+            if foot_word(ui, "nav-system", "System", system) {
+                self.navigate(Route::System { query: Default::default(), anchor: Some("usage".into()) });
                 dirty = true;
             }
-        } else if self.crew.available() && self.list == ListSwitch::Agents {
-            if let Some(route) = self.crew.draw_threads(ui) {
-                self.navigate(route);
-                dirty = true;
-            }
+        });
+        kit::rule(ui, &foot, true);
+        dirty
+    }
+
+    /// The column's first line: Agents and Build, or Build alone without agents, then what the list offers. Neither view is current in
+    /// System.
+    fn column_head(&mut self, ui: &mut Ui, list: bool) -> bool {
+        let mut go = None;
+        let mut dirty = false;
+        let phone = kit::phone();
+        let crew = self.crew.available();
+        let system = matches!(self.route, Route::System { .. } | Route::Machine { .. });
+        let agents = self.list == ListSwitch::Agents && crew;
+        let find = if agents { self.crew.find.clone() } else { self.build.query.find.clone() };
+        let mut next = None;
+        ui.column(Node::column().w(Size::Grow).pad_x(*LIST_PAD).padding(pxui::geom::Edges::new(*LIST_PAD, if phone { S[2] } else { S[6] }, *LIST_PAD, S[2])), |ui| {
+            ui.row(Node::row().w(Size::Grow).h_px(if find.is_some() && list && !phone { 32.0 } else { f32::max(40.0, *CTL) }).gap(S[4]).align(Align::Center), |ui| {
+                ui.row(Node::row().w(Size::Grow).gap(S[4]).align(Align::Center), |ui| {
+                    if crew && view_word(ui, "view-agents", "Agents", agents && !system) { go = Some(Route::Agents); }
+                    if !crew && !system {
+                        ui.label("Build", HERO.role(pxui::Role::Heading));
+                    } else if view_word(ui, "view-build", "Build", !agents && !system) {
+                        go = Some(Route::Sessions { filters: self.build.query.clone() });
+                    }
+                });
+                if !list { return; }
+                if kit::quiet(ui, "new", "New").clicked {
+                    go = Some(if agents { Route::NewThread { with: None } } else { Route::Sessions { filters: SessionQuery { new: true, ..self.build.query.clone() } } });
+                }
+                if find.is_none() && kit::quiet(ui, "find", "Find").clicked { next = Some(Some(Box::default())); }
+            });
+            if !list { return; }
+            if ui.key_pressed(KeyCode::Char('f'), palette::COMMAND) { next = Some(Some(find.clone().unwrap_or_default())); }
+            let Some(text) = &find else { return };
+            let (name, placeholder) = if agents { ("Find a thread", "Title, agent, words") } else { ("Find a chat", "Name, project, machine") };
+            let field = kit::field(ui, "find-text", text, &kit::Field { name, placeholder, underlined: true, grab: self.find_grab, ..Default::default() });
+            let left = self.find_focused && !field.focused && text.is_empty();
+            self.find_grab = false;
+            self.find_focused = field.focused;
+            if let Some(text) = field.changed { next = Some(Some(text.into())); }
+            if field.focused && ui.key_pressed(KeyCode::Escape, Mods::NONE) || left { next = Some(None); }
+        });
+        if let Some(next) = next {
+            self.find_grab = next.is_some() && !self.find_focused;
+            if agents { self.crew.set_find(next); } else { self.build.set_find(next); }
+            dirty = true;
+        }
+        if let Some(route) = go {
+            self.navigate(route);
+            dirty = true;
         }
         dirty
+    }
+
+    /// A phone's way back from a page without its own head.
+    fn back_word(&mut self, ui: &mut Ui) -> bool {
+        let text = if self.list == ListSwitch::Agents && self.crew.available() { "‹ Agents" } else { "‹ Build" };
+        let mut back = false;
+        ui.row(Node::row().w(Size::Grow).pad_x(*kit::MARGIN), |ui| back = kit::text_button(ui, "back", text, kit::BODY.weight(700), kit::TEXT, *CTL, true).clicked);
+        back && self.compact_back()
     }
 
     fn main_view(
@@ -546,18 +565,14 @@ impl Shell {
         chat: &mut Option<&mut dyn FnMut(&mut Ui, &Route)>,
     ) -> bool {
         match &self.route {
-            Route::Sessions { .. } => {
-                if ui
-                    .button("new-session-button", "New session", &pxui::Button::DEFAULT)
-                    .clicked
-                {
-                    let mut filters = self.build.query.clone();
-                    filters.new = true;
-                    self.navigate(Route::Sessions { filters });
-                    true
-                } else {
-                    self.build.draw(ui, store)
-                }
+            // The chat that waits for the person, else the new chat.
+            Route::Sessions { filters } => {
+                let waiting = (!filters.new).then(|| store.sessions.iter().find(|row| {
+                    filters.on.as_ref().is_none_or(|node| *node == row.node_id) && palette::needs_you(row)
+                })).flatten();
+                let Some(row) = waiting else { return false };
+                self.navigate(Route::Session { machine: row.node_id.clone(), id: row.id.clone(), filters: filters.clone() });
+                true
             }
             Route::Session {
                 machine,
@@ -599,7 +614,7 @@ impl Shell {
                     let actions = ui.button("session-actions", "Session actions", &pxui::Button::DEFAULT);
                     if actions.clicked {
                         let (x, y) = ui.signal(&actions.handle).press_point;
-                        self.row_menu.open(row, pxui::Point::new(x as f32, y as f32));
+                        self.row_menu.open(row, build_list::MenuAt::Point(pxui::Point::new(x as f32, y as f32)));
                         dirty = true;
                     }
                 }
@@ -720,7 +735,7 @@ impl Shell {
     }
 
     pub fn open_session_menu(&mut self, row: &app_core::store::SessionRow, at: pxui::Point) {
-        self.row_menu.open(row, at);
+        self.row_menu.open(row, build_list::MenuAt::Point(at));
     }
 
     pub fn open_session_move(&mut self, row: &app_core::store::SessionRow) {

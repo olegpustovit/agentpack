@@ -25,7 +25,8 @@ pub struct Crew {
     available: Option<bool>,
     pub agents: Vec<Agent>,
     pub threads: Vec<Thread>,
-    thread_search: String,
+    /// The words in the column's Find field; `None` while it is closed.
+    pub(crate) find: Option<Box<str>>,
     thread_matches: Vec<usize>,
     receipt_editor: context::FactEditor,
     draft: Option<Draft>,
@@ -365,7 +366,7 @@ impl Crew {
 
     fn filter_threads(&mut self) {
         self.thread_matches.clear();
-        let query = self.thread_search.trim().to_lowercase();
+        let query = self.find.as_deref().unwrap_or_default().trim().to_lowercase();
         if query.is_empty() {
             return;
         }
@@ -384,29 +385,17 @@ impl Crew {
     }
 
     #[cfg(feature = "fixtures")]
-    pub fn perf_thread_search(&mut self, search: &str) {
-        self.thread_search.clear();
-        self.thread_search.push_str(search);
+    pub fn perf_thread_search(&mut self, search: &str) { self.set_find(Some(search.into())); }
+
+    pub(crate) fn set_find(&mut self, find: Option<Box<str>>) {
+        self.find = find;
         self.filter_threads();
     }
 
     pub(crate) fn draw_threads(&mut self, ui: &mut Ui) -> Option<Route> {
         let mut next = None;
         let mut open = None;
-        if ui
-            .button("create-thread", "New thread", &Button::DEFAULT)
-            .clicked
-        {
-            next = Some(Route::NewThread { with: None });
-        }
-        if let Some(text) = ui.search_field(
-            "thread-search", &self.thread_search, &pxui::SearchField::DEFAULT.name("Find a thread").placeholder("Title, agent, words"),
-        ).changed {
-            self.thread_search.clear();
-            self.thread_search.push_str(text);
-            self.filter_threads();
-        }
-        let filtered = !self.thread_search.trim().is_empty();
+        let filtered = self.find.as_deref().is_some_and(|find| !find.trim().is_empty());
         let count = if filtered { self.thread_matches.len() } else { self.threads.len() };
         if filtered && count == 0 {
             ui.label("No thread matches.", Label::BODY);

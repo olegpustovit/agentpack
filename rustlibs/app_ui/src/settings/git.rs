@@ -1,7 +1,7 @@
 //! Git identities in the Vault and their sheets: the web's `features/git-identities/vault.tsx`.
 use super::*;
 use app_core::readers::system_panes::{GitHubIdentityDraft, GitImport, GitImportCandidate, GitKey, GitKeyChoice, BASE_GITHUB_SCOPES};
-use pxui::ui::Size;
+use pxui::ui::{Align, Size};
 
 pub struct GitIdentity {
     pub id: Box<str>,
@@ -362,7 +362,7 @@ impl Settings {
         ledger::sheet_head(ui, "Import from machines", "What each machine commits as today, grouped by email. Machines keep their own git settings for your shells and other tools.");
         let mut rescan = false;
         match &mut form.found {
-            None => { ui.row(Node::row().h_px(*ROW_LIST), |_| {}); }
+            None => { ui.row(FIT.h_px(*ROW_LIST), |_| {}); }
             Some(Err(error)) => rescan = ledger::load_error(ui, "the machines' git settings", error),
             Some(Ok(found)) => {
                 if found.rows.is_empty() {
@@ -459,11 +459,11 @@ impl Settings {
 // One found identity: its switch, name and address, what is known, and its key.
 fn candidate(ui: &mut Ui, row: &GitImportCandidate, on: &mut bool) -> Option<Rect> {
     let mut at = None;
-    ui.row(Node::row().w(Size::Grow).min_h(*ROW_LIST).pad_y(S[2]).gap(S[4]).center(), |ui| {
+    ui.row(Node::row().w(Size::Grow).min_h(*ROW_LIST).pad_y(S[2]).gap(S[4]).align(Align::Center), |ui| {
         ui.column(Node::column().w(Size::Grow), |ui| {
-            ui.row(Node::row().w(Size::Grow).gap(S[2]).center(), |ui| {
+            ui.row(Node::row().w(Size::Grow).gap(S[2]).align(Align::Center), |ui| {
                 ui.disabled(row.known, |ui| if kit::switch(ui, "import", &format!("Import {}", row.email), *on).clicked { *on = !*on; });
-                ui.row(Node::row().gap(S[1]), |ui| {
+                ui.row(FIT.gap(S[1]), |ui| {
                     ui.label(&row.name, BODY.weight(500));
                     ui.label(&row.email, BODY.color(TEXT2));
                 });
@@ -471,7 +471,7 @@ fn candidate(ui: &mut Ui, row: &GitImportCandidate, on: &mut bool) -> Option<Rec
             let mut facts = if row.known { "Already added · ".to_owned() } else { String::new() } + &row.machines.join(", ");
             if let Some(login) = &row.github { facts.push_str(&format!(" · @{login}")); }
             if row.key.is_none() { facts.push_str(if row.locked { " · No importable key" } else { " · No key" }); }
-            ui.row(Node::row().padding(Edges::ZERO.l(32.0 + S[2])), |ui| { ui.label(&facts, *META); });
+            ui.row(FIT.padding(Edges::ZERO.l(32.0 + S[2])), |ui| { ui.label(&facts, *META); });
         });
         if let Some(key) = row.key.and_then(|key| row.keys.get(key)) {
             if row.keys.len() > 1 { at = ledger::popup(ui, "key", &format!("Key for {}", row.email), &key.label, Size::Fit); } else { ui.label(&key.label, *META); }

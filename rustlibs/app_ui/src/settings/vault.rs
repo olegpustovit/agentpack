@@ -1,7 +1,7 @@
 //! Everything stored for agents: the web's `vault-agents.tsx`, `connections-pane.tsx` and `vault-secrets.tsx`.
 use super::*;
 use app_core::readers::{project::valid_env_name, system_panes::{can_share_with_agents, SecretKind, AGENT_APPROVAL}};
-use pxui::ui::Size;
+use pxui::ui::{Align, Size};
 
 /// One agent's sign-in, shared with every machine.
 pub struct SharedAgent {
@@ -443,11 +443,11 @@ impl SecretForm {
             let repeated = self.fields.iter().enumerate().any(|(i, (_, name, _))| self.fields[..i].iter().any(|(_, known, _)| known.trim() == name.trim()));
             let refused: Vec<_> = self.fields.iter().map(|(_, name, _)| name.trim().to_owned()).filter(|name| self.share && !can_share_with_agents(name)).collect();
             ui.column(Node::column().w(Size::Grow).gap(S[2]), |ui| {
-                ui.row(Node::row().padding(Edges::ZERO.b(S[2])), |ui| { ui.label("Variables", *META); });
+                ui.row(FIT.padding(Edges::ZERO.b(S[2])), |ui| { ui.label("Variables", *META); });
                 let (mut remove, several) = (None, self.fields.len() > 1);
                 for (index, (id, name, value)) in self.fields.iter_mut().enumerate() {
-                    ui.id(*id, |ui| { ui.row(Node::row().w(Size::Grow).gap(S[2]).center(), |ui| {
-                        let pair = ui.node("pair", if phone() { Node::column() } else { Node::row() }.w(Size::Grow).gap(S[2]));
+                    ui.id(*id, |ui| { ui.row(Node::row().w(Size::Grow).gap(S[2]).align(Align::Center), |ui| {
+                        let pair = ui.node("pair", if phone() { Node::column() } else { FIT }.w(Size::Grow).gap(S[2]));
                         ui.within(&pair, &mut |ui| {
                             for (key, text, hint, secure) in [("name", &mut *name, "NAME", false), ("value", &mut *value, "Value", true)] {
                                 let label = format!("{} {}", if secure { "Value" } else { "Variable" }, index + 1);

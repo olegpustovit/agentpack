@@ -3,7 +3,7 @@ use super::*;
 use app_core::readers::{
     system_actions::{PublicChange, PublicReport, PublicResult},
 };
-use pxui::ui::Size;
+use pxui::ui::{Align, Size};
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum PublicAction {
@@ -135,12 +135,12 @@ impl PublicForm {
                 ledger::note(ui, format_args!("Enable access to make the sign-in page and MCP endpoint at {} reachable from the internet. Gateway data and MCP operations still require sign-in.", origin.trim_start_matches("https://")));
                 if kit::button(ui, "enable-public", "Enable access", Level::Primary).clicked && !checking { *action = Some(Action::Public(PublicAction::Enable { requested: requested.clone(), origin: origin.clone() })); }
             }
-            if checking { ui.row(Node::row().gap(S[2]).center(), |ui| { kit::working_line(ui); ui.label("Checking HTTPS", *META); }); }
+            if checking { ui.row(FIT.gap(S[2]).align(Align::Center), |ui| { kit::working_line(ui); ui.label("Checking HTTPS", *META); }); }
             let checks = last.and_then(|(_, report)| report.as_ref().ok()).map_or(&[][..], |report| &report.checks);
             if !checks.is_empty() {
                 ui.column(Node::column().gap(S[1]), |ui| for (id, title) in [("reachable", "Reachable"), ("sign_in", "Sign-in required"), ("cookies", "Secure cookies"), ("mcp", "MCP sign-in works")] {
                     let Some(check) = checks.iter().find(|check| check.check.as_ref() == id) else { continue };
-                    ui.row(Node::row().gap(S[2]).center(), |ui| {
+                    ui.row(FIT.gap(S[2]).align(Align::Center), |ui| {
                         ledger::mark(ui, check.ok);
                         ui.label(title, META.color(TEXT));
                         ui.label(&check.detail, *META);
@@ -148,13 +148,13 @@ impl PublicForm {
                 });
             }
             if setup && !checking && checks.is_empty() && checked.is_none() {
-                ui.row(Node::row().max_w(430.0), |ui| ledger::note(ui, format_args!("{}",
+                ui.row(Node::row().w(Size::Grow).max_w(430.0), |ui| ledger::note(ui, format_args!("{}",
                     if public.candidate.is_some() { "Check the detected address before opening the sign-in page and MCP endpoint to the internet." }
                     else if public.catch_all { "Your proxy forwards any host name, so the address isn't suggested. Type your own; it is checked before anything opens." }
                     else { "Put an HTTPS proxy or Tailscale Funnel in front of this gateway and open its address once; it appears here." })));
             }
             if let (Some((text, trace)), Some((attempt, _))) = (failure, last) {
-                ui.row(Node::row().gap(S[2]).center(), |ui| {
+                ui.row(FIT.gap(S[2]).align(Align::Center), |ui| {
                     ui.label_fmt(format_args!("{text} {}", trace.unwrap_or("")), META.color(DANGER).wrap());
                     if ledger::small(ui, "retry-public", "Retry", Level::Edge, false).clicked { *action = Some(Action::Public(attempt.clone())); }
                 });

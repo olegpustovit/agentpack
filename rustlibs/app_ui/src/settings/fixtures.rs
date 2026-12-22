@@ -126,8 +126,8 @@ fn settings_memory_opens_the_origin_and_restores_a_failed_forget() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pxui::testing::{click, find};
-    use pxui::{A11yStates, FrameIn, Role};
+    use pxui::testing::find;
+    use pxui::{A11yStates, Event, FrameIn, Role};
 
     struct Page { ui: Ui, settings: Settings, problems: Problems }
 
@@ -154,7 +154,10 @@ mod tests {
         fn press(&mut self, role: Role, name: &str) {
             let at = find(&self.ui, role, name).unwrap_or_else(|| panic!("no {name}"));
             let Self { ui, settings, problems } = self;
-            click(ui, f64::from(at.x + at.w / 2.0), f64::from(at.y + at.h / 2.0), &mut |ui| draw(ui, settings, problems));
+            for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
+                let event = [Event::pointer(kind, 0, f64::from(at.x + at.w / 2.0), f64::from(at.y + at.h / 2.0))];
+                ui.frame(&FrameIn::new(1000.0, 2400.0).events(&event), &mut |ui| draw(ui, settings, problems)).unwrap();
+            }
             self.frame();
         }
 
@@ -310,8 +313,8 @@ mod tests {
         assert_ne!(secret.states & A11yStates::SECURE.bits(), 0);
         page.press(Role::Button, "Save");
         assert!(page.settings.take_action().is_none(), "an empty value is not saved");
-        page.press(Role::TextField, "Value 1");
         page.settings.type_secret("synthetic-only");
+        page.frame();
         page.press(Role::Button, "Save");
         assert!(matches!(page.settings.take_action(), Some(Action::Pane(PaneAction::SaveSecret { id: Some(id), values, given: true, .. }))
             if &*id == "fixture-secret" && values == [("BUILD_TOKEN".to_owned(), "synthetic-only".to_owned())]));

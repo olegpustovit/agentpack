@@ -191,7 +191,7 @@ impl Settings {
                 let mut action = None;
                 ui.column(Node::column().w(Size::Grow).gap(S[3]), |ui| {
                     step(ui, "1", |ui| {
-                        ui.row(Node::row(), |ui| {
+                        ui.row(FIT, |ui| {
                             ui.label("Open the sign-in page", *BODY);
                             if let Some(host) = login.url.split('/').nth(2) { ui.label_fmt(format_args!(" · {host}"), BODY.color(TEXT2)); }
                         });
@@ -200,7 +200,7 @@ impl Settings {
                     if !login.code.is_empty() {
                         step(ui, "2", |ui| {
                             ui.label("Enter this code there", *BODY);
-                            ui.row(Node::row().gap(S[2]).center(), |ui| {
+                            ui.row(FIT.gap(S[2]).align(Align::Center), |ui| {
                                 ui.label(&login.code, BODY.size(22.0).weight(600).line_height(31.9).tracking(0.12));
                                 let copied = self.open.just_copied(ui, "code");
                                 if small_icon(ui, "copy-code", if copied { "Copied" } else { "Copy code" }, Level::Ghost, 24.0, if copied { check } else { copy }).clicked { self.open.copy(ui, "code", &login.code); }
@@ -212,7 +212,7 @@ impl Settings {
                             let (hint, placeholder) = if login.input == LoginInput::Code { ("Paste the code the page shows after you approve.", "Code") }
                                 else { ("Paste the address the page lands on after you approve. An error page there is fine.", "https://…") };
                             ui.label(hint, BODY.grow().wrap());
-                            ui.row(Node::row().w(Size::Grow).gap(S[1]).center(), |ui| {
+                            ui.row(Node::row().w(Size::Grow).gap(S[1]).align(Align::Center), |ui| {
                                 let input = kit::field(ui, "paste-login", &self.pasted, &Field { name: hint, placeholder, secure: true, ..Field::default() });
                                 if let Some(text) = input.changed { self.pasted = text; }
                                 let ready = !self.pasted.trim().is_empty();
@@ -227,7 +227,7 @@ impl Settings {
                         });
                     }
                     if let Some(error) = &self.login_check { ledger::refusal(ui, &format!("Couldn't check the sign-in on {machine}."), error); }
-                    ui.row(Node::row().w(Size::Grow).gap(S[2]).center(), |ui| {
+                    ui.row(Node::row().w(Size::Grow).gap(S[2]).align(Align::Center), |ui| {
                         ui.row(Node::row().w(Size::Grow), |ui| if let Some(expires) = &login.expires { ui.label_fmt(format_args!("Expires at {expires}"), *META); });
                         if self.login_check.is_some() && ledger::small(ui, "check-login", "Retry", Level::Edge, false).clicked { action = Some(Action::CheckLogin); }
                         cancel = ledger::small(ui, "cancel-login", "Cancel", Level::Edge, false).clicked;
@@ -248,7 +248,7 @@ impl Settings {
 // A numbered step: its 20 px square, then the step.
 fn step(ui: &mut Ui, number: &str, mut body: impl FnMut(&mut Ui)) {
     ui.row(Node::row().w(Size::Grow).gap(S[2]).align(Align::Start), |ui| {
-        ui.row(Node::row().w_px(20.0).h_px(20.0).center().justify(Justify::Center).look(pxui::theme::Look::NONE.fill(ink(SURFACE))), |ui| { ui.label(number, META.role(Role::Unknown)); });
+        ui.row(Node::row().w_px(20.0).h_px(20.0).align(Align::Center).justify(Justify::Center).look(pxui::theme::Look::NONE.fill(ink(SURFACE))), |ui| { ui.label(number, META.role(Role::Unknown)); });
         ui.column(Node::column().w(Size::Grow).gap(S[1]).align(Align::Start), |ui| body(ui));
     });
 }
