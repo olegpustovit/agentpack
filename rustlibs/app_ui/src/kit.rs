@@ -52,9 +52,10 @@ pub static MEASURE: Fit<f32> = Fit(760.0, 760.0);
 /// A row as wide as what it holds. A plain `Node::row()` takes all the width there is.
 pub const FIT: Node = Node::row().w(Size::Fit);
 
-/// A type role: size, weight and CSS line height, tabular figures (the web sets them on `body`), ink, as wide as its text.
+/// A type role: size, weight and CSS line height, ink, as wide as its text. The font has no "tnum": its figures are already one width,
+/// and asking for them allocates once per shaped word.
 const fn style(size: f32, weight: u16, line: f32) -> Label {
-    Label::BODY.size(size).weight(weight).line_height(line).tabular().color(TEXT).w(Size::Fit).pad(0.0)
+    Label::BODY.size(size).weight(weight).line_height(line).color(TEXT).w(Size::Fit).pad(0.0)
 }
 /// `.page-title`: one per screen.
 pub static HERO: Fit<Label> = Fit(style(24.0, 700, 32.0).tracking(-0.03), style(28.0, 700, 32.0).tracking(-0.03));

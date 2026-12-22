@@ -140,7 +140,7 @@ pub struct LiveRows {
     pub stopped: bool,
     progress_since: Option<f64>,
     progress_step: String,
-    phase: Option<(String, i64)>,
+    phase: Option<(std::borrow::Cow<'static, str>, i64)>,
     /// The live row with the retry under way.
     retrying: Option<usize>,
     /// The time of day of a Unix time in milliseconds, where the app is.
@@ -890,7 +890,7 @@ impl LiveRows {
         if let Some(row) = self.retrying.filter(|_| turn && self.subagent.is_empty()).and_then(|at| source.rows.get(at)) {
             if let Some(Extra::Retry(retry)) = row.extra.as_deref() { return self.draw_retry(ui, source, row.ts, retry, model); }
         }
-        let (label, at) = match &self.phase { Some((label, at)) if turn => (label.as_str(), *at), _ => (self.progress_step.as_str(), 0) };
+        let (label, at) = match &self.phase { Some((label, at)) if turn => (label.as_ref(), *at), _ => (self.progress_step.as_str(), 0) };
         let row = ui.row(Node::row().w(Size::Grow).min_h(*CTL).gap(12.0).align(Align::Center), |ui| {
             kit::working_line(ui);
             ui.label(label, markdown::meta().ellipsis());
