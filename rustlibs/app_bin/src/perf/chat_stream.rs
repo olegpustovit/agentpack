@@ -21,9 +21,9 @@ const TOTAL: usize = 30 * DELTAS;
 const FIRST_DELTAS: usize = 2 * ROW_BATCH;
 const WARMUP_DELTAS: usize = super::WARMUP_FRAMES * DELTAS / HZ;
 pub(super) const HISTORY_ROWS: usize = 10_000;
-// Rounded up from the recorded prepared-stream baseline (a66a6e6a).
-const EVENTS_ALLOCS_PER_1000: u64 = 11_013;
-const LAYOUT_ALLOCS_PER_1000: u64 = 2_038_710;
+// Rounded up from the Linux counting run with 6,000 deltas (2.7 events, 39,297 layout per 1,000).
+const EVENTS_ALLOCS_PER_1000: u64 = 3;
+const LAYOUT_ALLOCS_PER_1000: u64 = 40_000;
 
 pub(crate) struct Stream {
     inbox: ChatInbox,
