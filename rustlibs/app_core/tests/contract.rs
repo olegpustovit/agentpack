@@ -532,6 +532,7 @@ fn native_crew_contract_creates_a_thread_and_deduplicates_a_post() {
     let mut client = Client::new(gateway, STORAGE).unwrap();
     client.claim(EMAIL, PASSWORD, PASSWORD, None).unwrap();
     client.sign_in(EMAIL, PASSWORD).unwrap();
+    let traits = Default::default();
     let mut draft = AgentDraft {
         id: None,
         rev: 0,
@@ -540,8 +541,14 @@ fn native_crew_contract_creates_a_thread_and_deduplicates_a_post() {
         instructions: "",
         builds: "never",
         builds_max: 1,
-        harness: "",
-        model: "",
+        seed: 7,
+        traits: &traits,
+        handles: Vec::new(),
+        hands_off: "",
+        done_when: "",
+        projects: &[],
+        exclude_projects: &[],
+        exclude_machines: &[],
     };
     let agent = client.save_crew_agent(&draft).unwrap();
     draft.name = "Fixture two";
