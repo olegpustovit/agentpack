@@ -119,6 +119,7 @@ fn run() -> Result<(), String> {
                         "--performance-crew-agent" => perf::Scenario::Crew("crew-agent", "/agents/crew/fixture-agent?oauth_login=opaque"),
                         "--performance-crew-editor" => perf::Scenario::Crew("crew-editor", "/agents/crew/fixture-agent?edit=1"),
                         "--performance-fixture-chat-stream" => perf::Scenario::FixtureChatStream,
+                        "--performance-image-cache" => perf::Scenario::ImageCache,
                         "--performance-long-chat" => perf::Scenario::LongChat,
                         "--performance-fling" => perf::Scenario::Fling,
                         "--performance-text-typing" => perf::Scenario::TextTyping,

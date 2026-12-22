@@ -12,6 +12,9 @@ use zune_jpeg::JpegDecoder;
 
 pub const ATTACHMENT_LIMIT: u64 = 20 * 1024 * 1024;
 const MAX_RGBA: usize = 64 * 1024 * 1024;
+const CACHE_RGBA: usize = 8 * 1024 * 1024;
+const CACHE_ENTRIES: usize = 128;
+const RESPONSE_SCRATCH: usize = 256 * 1024;
 const TOO_LARGE: &str = "Attach up to 32 files, 20 MiB in total.";
 
 pub struct Image {
@@ -42,6 +45,11 @@ struct Key {
 }
 
 impl ImageWorker {
+    /// Decoded RGBA retained in the worker cache, excluding in-flight deliveries.
+    pub fn cached_rgba_bytes(&self) -> usize {
+        self.bytes
+    }
+
     /// Call on the image worker. Only bounded RGBA and metadata return to the window.
     pub fn preview<'a>(
         &mut self,
@@ -79,15 +87,18 @@ impl ImageWorker {
             self.entries.remove(index).unwrap().1
         } else {
             let path = format!("/api/sessions/{session}/blobs/{sha}");
-            let response = client.read(&path, Some(node), Timeout::Long)?;
-            let Some(image) = decode_bounded(response.bytes, requested * requested, requested)
-            else {
+            let decoded = client
+                .read(&path, Some(node), Timeout::Long)
+                .map(|response| decode_bounded(response.bytes, requested * requested, requested));
+            client.release_large_response(RESPONSE_SCRATCH);
+            let Some(image) = decoded? else {
                 return Ok(Preview::File {
                     name: file.0,
                     size: file.1,
                 });
             };
-            while self.bytes + image.rgba.len() > MAX_RGBA {
+            while self.bytes + image.rgba.len() > CACHE_RGBA || self.entries.len() >= CACHE_ENTRIES
+            {
                 let (_, old) = self.entries.pop_back().expect("cache accounts its bytes");
                 self.bytes -= old.rgba.len();
             }

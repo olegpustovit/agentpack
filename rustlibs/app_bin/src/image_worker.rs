@@ -19,6 +19,8 @@ struct Batch {
     job: Job,
     images: [Option<Arc<Image>>; REQUEST_CAPACITY],
     error: Option<Error>,
+    #[cfg(all(target_os = "macos", feature = "counting"))]
+    cached_rgba_bytes: usize,
 }
 
 pub(super) enum AttachmentTarget {
@@ -44,6 +46,8 @@ pub(super) struct Images {
     results: mpsc::Receiver<Batch>,
     pending: bool,
     request: Request,
+    #[cfg(all(target_os = "macos", feature = "counting"))]
+    pub(crate) cached_rgba_bytes: usize,
 }
 
 impl Images {
@@ -100,7 +104,16 @@ impl Images {
                     } else {
                         error = Some(ErrorKind::Storage.into());
                     }
-                    if send.send(Batch { job, images, error }).is_err() {
+                    if send
+                        .send(Batch {
+                            job,
+                            images,
+                            error,
+                            #[cfg(all(target_os = "macos", feature = "counting"))]
+                            cached_rgba_bytes: cache.cached_rgba_bytes(),
+                        })
+                        .is_err()
+                    {
                         break;
                     }
                     wake();
@@ -112,6 +125,8 @@ impl Images {
             results,
             pending: false,
             request: Request::default(),
+            #[cfg(all(target_os = "macos", feature = "counting"))]
+            cached_rgba_bytes: 0,
         })
     }
 
@@ -154,11 +169,20 @@ impl Images {
             .is_ok();
     }
 
-    pub fn drain(&mut self, generation: u64, graphics: &mut Graphics) -> Result<bool, Error> {
+    pub fn drain(
+        &mut self,
+        generation: u64,
+        graphics: &mut Graphics,
+        delivery: &mut u64,
+    ) -> Result<bool, Error> {
         let Ok(batch) = self.results.try_recv() else {
             return Ok(false);
         };
         self.pending = false;
+        #[cfg(all(target_os = "macos", feature = "counting"))]
+        {
+            self.cached_rgba_bytes = batch.cached_rgba_bytes;
+        }
         if let Some(error) = batch.error {
             return Err(error);
         }
@@ -171,8 +195,9 @@ impl Images {
             let pixels = rgba
                 .as_ref()
                 .map(|image| (image.width, image.height, image.rgba.as_slice()));
+            *delivery += 1;
             redraw |= graphics
-                .upload_image(want, request.epoch(), 1, pixels)
+                .upload_image(want, request.epoch(), *delivery, pixels)
                 .map_err(|_| ErrorKind::InvalidResponse)?;
         }
         Ok(redraw)

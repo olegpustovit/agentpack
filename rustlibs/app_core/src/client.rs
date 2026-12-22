@@ -171,6 +171,12 @@ impl Client {
             .map(|body| body.bytes)
     }
 
+    pub(crate) fn release_large_response(&mut self, keep_capacity: usize) {
+        if self.buffer.capacity() > keep_capacity {
+            self.buffer = Vec::new();
+        }
+    }
+
     pub(crate) fn read(
         &mut self,
         path: &str,
@@ -336,6 +342,25 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
+
+    #[test]
+    fn oversized_response_scratch_is_released() {
+        let gateway = Gateway::new("http://127.0.0.1:1", "", "fixture").unwrap();
+        let mut client = Client::new(
+            gateway,
+            TokenStorage {
+                save: |_, _| Ok(()),
+                load: |_| Ok(None),
+            },
+        )
+        .unwrap();
+        client.buffer = vec![0; 512 * 1024];
+        let capacity = client.buffer.capacity();
+        client.release_large_response(capacity);
+        assert_eq!(client.buffer.capacity(), capacity);
+        client.release_large_response(256 * 1024);
+        assert_eq!(client.buffer.capacity(), 0);
+    }
 
     #[test]
     fn client_readers_report_needs_update_and_preserve_trace() {

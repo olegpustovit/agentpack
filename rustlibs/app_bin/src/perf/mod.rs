@@ -1,6 +1,7 @@
 //! Warm-path allocation checks for the native shell.
 pub(super) mod chat_stream;
 mod cold_start;
+mod image_cache;
 mod terminal;
 
 use crate::desktop::App;
@@ -13,7 +14,7 @@ use pxui_host::Window;
 const WARMUP_FRAMES: usize = 82;
 const MEASURED_FRAMES: usize = 100;
 const MIB: i64 = 1 << 20;
-const IDLE_FOOTPRINT_LIMIT: i64 = 45 * MIB;
+const IDLE_RSS_LIMIT: i64 = 45 * MIB;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Scenario {
@@ -62,6 +63,7 @@ pub(super) enum Scenario {
     FixtureChatStream,
     Transcript(bool),
     LongChat,
+    ImageCache,
     Fling,
     TextTyping,
     ComposerHints,
@@ -329,6 +331,9 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         }
     }
     present_fixture(&mut app, &mut window)?;
+    let images = (scenario == Scenario::ImageCache)
+        .then(|| image_cache::load(&mut app, &mut window))
+        .transpose()?;
     if matches!(scenario, Scenario::Crew("crew-menu", _)) {
         pxui::testing::find(&app.ui, Role::MenuItem, "Agent settings…")
             .ok_or("The Crew thread menu was absent on the initial frame")?;
@@ -608,6 +613,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::Transcript(false) => ("chat-transcript", MEASURED_FRAMES),
         Scenario::Transcript(true) => ("chat-file", MEASURED_FRAMES),
         Scenario::LongChat => ("long-chat", MEASURED_FRAMES),
+        Scenario::ImageCache => ("image-cache", MEASURED_FRAMES),
         Scenario::Fling => ("fling", MEASURED_FRAMES),
         Scenario::TextTyping => ("text-typing", MEASURED_FRAMES),
         Scenario::ComposerHints => ("composer-hints", MEASURED_FRAMES),
@@ -647,7 +653,8 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     present_wall.sort_unstable();
     let footprint = mem_sys::phys_footprint().ok_or("Physical footprint is unavailable")?;
     let footprint_mib = footprint as f64 / MIB as f64;
-    let rss_mib = mem_sys::resident_size().ok_or("RSS is unavailable")? as f64 / MIB as f64;
+    let rss = mem_sys::resident_size().ok_or("RSS is unavailable")?;
+    let rss_mib = rss as f64 / MIB as f64;
     // Sample before formatting the report, which can initialize stdout's buffer.
     let app_live_bytes = mem_sys::own(mem_sys::COUNT_LIVE);
     let pxui_live_bytes = pxui::library_counter(mem_sys::COUNT_LIVE);
@@ -684,32 +691,28 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         }
         println!("PERF text-typing typed={typed} pxui_edit_allocs={pxui_edit_allocs}");
     }
-    if scenario == Scenario::Memory {
+    if let Some((_, images)) = &images {
+        images.report(rss)?;
+    }
+    if matches!(scenario, Scenario::Memory | Scenario::LongChat | Scenario::ImageCache) {
         let extent = window.extent();
         let (width, height) = extent.logical;
         let (drawable_width, drawable_height) = extent.drawable;
         let bytes = app.ui.bytes();
         let renderer = app.renderer_memory();
         println!(
-            "MEMORY logical={width}x{height} drawable={drawable_width}x{drawable_height} app_live_bytes={app_live_bytes} pxui_live_bytes={pxui_live_bytes} pxui_atlas_bytes={} pxui_glyph_list_bytes={} pxui_text_undo_bytes={} atlas_texture_bytes={} retained_canvas_bytes={} drawable_bytes={} budget_mib={}",
+            "MEMORY scenario={name} logical={width}x{height} drawable={drawable_width}x{drawable_height} app_live_bytes={app_live_bytes} pxui_live_bytes={pxui_live_bytes} pxui_atlas_bytes={} pxui_glyph_list_bytes={} pxui_text_undo_bytes={} atlas_texture_bytes={} retained_canvas_bytes={} drawable_bytes={}",
             bytes.atlas,
             bytes.glyph_lists,
             bytes.text_undo,
             renderer.atlas_texture_bytes,
             renderer.retained_canvas_bytes,
             renderer.drawable_bytes,
-            IDLE_FOOTPRINT_LIMIT / MIB,
         );
         // Keep the settled window alive while a profiler reads the process map.
         if std::env::var_os("AGENTPACK_APP_MEMORY_PROBE_WAIT").is_some() {
             use std::io::Read;
             let _ = std::io::stdin().read(&mut [0]);
-        }
-        if footprint > IDLE_FOOTPRINT_LIMIT {
-            return Err(format!(
-                "Physical footprint {footprint_mib:.1} MiB exceeds the {} MiB idle budget",
-                IDLE_FOOTPRINT_LIMIT / MIB,
-            ));
         }
     }
     if let Some(stream) = stream {
@@ -741,6 +744,12 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     if scenario == Scenario::Terminal && wall[98] >= 8_000_000 {
         return Err("Terminal frame work wall p99 exceeded 8 ms".into());
     }
+    if scenario == Scenario::Memory && rss > IDLE_RSS_LIMIT {
+        return Err(format!(
+            "RSS {rss_mib:.1} MiB exceeds the {} MiB idle budget",
+            IDLE_RSS_LIMIT / MIB,
+        ));
+    }
     if scenario == Scenario::Idle600 {
         chat_stream::check_idle_wake(&mut app, &mut window)?;
     }
@@ -751,13 +760,14 @@ impl Scenario {
     fn store(self, store: Store) -> Store {
         if matches!(
             self,
-            Self::Check | Self::Idle600 | Self::Memory | Self::Project(_)
+            Self::Check | Self::Idle600 | Self::Project(_)
         ) {
             return store;
         }
         if matches!(
             self,
             Self::Terminal
+                | Self::Memory
                 | Self::ChatGit
                 | Self::ChatGitConflict
                 | Self::CrewDispatch
@@ -829,7 +839,7 @@ impl Scenario {
                 "",
             );
         }
-        let count = if matches!(self, Self::LongChat | Self::Fling) {
+        let count = if matches!(self, Self::LongChat | Self::Fling | Self::ImageCache) {
             10_000
         } else {
             1

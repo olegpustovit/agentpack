@@ -42,6 +42,8 @@ pub(super) struct App {
     startup_visible: bool,
     connection: Option<crate::startup::Connection>,
     image_namespace: usize,
+    // The host uses one delivery revision across worker generations and fixture uploads.
+    image_delivery: u64,
     live_view: LiveView,
     attachment_dialog: Option<(i64, AttachmentTarget)>,
     clipboard_target: Option<AttachmentTarget>,
@@ -80,11 +82,12 @@ impl App {
         let mut ui = Ui::new(&Theme::ui_desc()).map_err(|error| error.to_string())?;
         theme.apply(&mut ui).map_err(|e| e)?;
         #[cfg(target_os = "macos")]
-        let graphics = Graphics::open_direct(window, &mut ui).map_err(|error| error.to_string())?;
+        let mut graphics = Graphics::open_direct(window, &mut ui).map_err(|error| error.to_string())?;
         #[cfg(not(target_os = "macos"))]
-        let graphics = Graphics::open(window, &mut ui).map_err(|error| error.to_string())?;
+        let mut graphics = Graphics::open(window, &mut ui).map_err(|error| error.to_string())?;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let accessibility = Accessibility::open(window).map_err(|error| error.to_string())?;
+        graphics.set_image_byte_limit(24 * 1024 * 1024).map_err(|error| error.to_string())?;
         let route = Route::Sessions { filters: Default::default() };
         let app = AppUi::new(route);
         Ok(Self {
@@ -107,6 +110,7 @@ impl App {
             startup_visible: true,
             connection: None,
             image_namespace: 0,
+            image_delivery: 0,
             live_view: LiveView::default(),
             attachment_dialog: None,
             clipboard_target: None,
@@ -189,8 +193,9 @@ impl App {
         }
         let key = pxui::images::Want::new(1, 64).expect("valid fixture image key");
         let epoch = self.graphics.images().epoch();
+        self.image_delivery += 1;
         self.graphics
-            .upload_image(key, epoch, 1, Some((48, 32, &pixels)))
+            .upload_image(key, epoch, self.image_delivery, Some((48, 32, &pixels)))
             .map_err(|error| error.to_string())?;
         chat.set_preview_image(self.graphics.images().get(1, "", 48.0, None));
         let worker = pxui::TextWorker::new().map_err(|error| error.to_string())?;
@@ -562,6 +567,11 @@ impl App {
     #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) fn renderer_memory(&self) -> pxui_host::RendererMemory {
         self.graphics.renderer_memory()
+    }
+
+    #[cfg(all(target_os = "macos", feature = "counting"))]
+    pub(super) fn image_probe(&mut self) -> (&mut Graphics, &Ui, &mut u64) {
+        (&mut self.graphics, &self.ui, &mut self.image_delivery)
     }
 
     #[cfg(all(target_os = "macos", feature = "counting"))]
@@ -955,6 +965,7 @@ impl App {
                 &mut self.store,
                 &mut self.ui,
                 &mut self.graphics,
+                &mut self.image_delivery,
                 &self.platform,
                 self.app.shell_mut(),
                 now,

@@ -2124,6 +2124,7 @@ impl Runtime {
         store: &mut Store,
         ui: &mut Ui,
         graphics: &mut Graphics,
+        image_delivery: &mut u64,
         platform: &Platform,
         shell: &mut Shell,
         now: f64,
@@ -2489,7 +2490,7 @@ impl Runtime {
                 }
             }
         }
-        match self.images.drain(self.generation, graphics) {
+        match self.images.drain(self.generation, graphics, image_delivery) {
             Ok(changed) => redraw |= changed,
             Err(error) if error.kind == ErrorKind::SignedOut => {
                 self.sign_out(store, shell);
