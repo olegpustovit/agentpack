@@ -211,10 +211,10 @@ fn live_events_offer_retry_after_ten_seconds_and_clear_on_reconnect() {
     use pxui::{FrameIn, testing};
     let mut alerts = Alerts::default();
     alerts.live_events(StreamState::Disconnected, 2.0);
-    let mut ui = pxui::doc::frames(1, &mut |ui| { alerts.draw(ui); });
+    let mut ui = pxui::doc::frames(1, &mut |ui| { alerts.draw_connection(ui); });
     for (now, visible) in [(11.999, false), (12.0, true)] {
         ui.frame(&FrameIn::new(700.0, 400.0).time(now), &mut |ui| {
-            alerts.draw(ui);
+            alerts.draw_connection(ui);
             ui.button("active", "Send", &pxui::Button::DEFAULT);
         }).unwrap();
         assert_eq!(testing::find(&ui, Role::Label, "live updates paused").is_some(), visible);
@@ -227,22 +227,19 @@ fn live_events_offer_retry_after_ten_seconds_and_clear_on_reconnect() {
 }
 
 #[test]
-fn both_hud_states_float_at_the_top_right() {
+fn a_success_leaves_after_four_seconds_and_a_failure_stays() {
     use pxui::{FrameIn, testing};
 
     let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
     ui.set_a11y(true);
     let mut alerts = Alerts::default();
-    for (failure, name) in [(false, "Saved"), (true, "Failed. Retry")] {
-        if failure {
-            alerts.hud_retry_failure("Request failed", Some("fixture-trace".into()), 2, Retry::System(1));
-        } else {
-            alerts.hud_success("Saved", 1);
-        }
-        ui.frame(&FrameIn::new(900.0, 600.0), &mut |ui| {
-            ui.column(Node::column().pad_x(20.0).pad_y(150.0), |ui| { alerts.draw(ui); });
-        }).unwrap();
-        let bar = testing::find(&ui, Role::StatusBar, name).unwrap();
-        assert!(bar.x >= 500.0 && bar.y < 35.0 && bar.x + bar.w <= 900.0, "{bar:?}");
-    }
+    alerts.hud_success("Saved", 1);
+    let shown = |ui: &mut Ui, alerts: &mut Alerts, at: f64, text: &str| {
+        ui.frame(&FrameIn::new(288.0, 600.0).time(at), &mut |ui| { ui.label("Build", pxui::Label::BODY); alerts.draw_activity(ui); }).unwrap();
+        testing::find(ui, Role::Label, text).is_some()
+    };
+    assert!(shown(&mut ui, &mut alerts, 1.0, "Saved"));
+    assert!(!shown(&mut ui, &mut alerts, 5.1, "Saved"));
+    alerts.hud_retry_failure("Request failed", Some("fixture-trace".into()), 2, Retry::System(1));
+    for at in [6.0, 60.0] { assert!(shown(&mut ui, &mut alerts, at, "Request failed")); }
 }

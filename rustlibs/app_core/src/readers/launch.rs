@@ -139,6 +139,7 @@ impl Start {
                 name: file.name.rsplit(['/', '\\']).next().unwrap_or_default()
                     .chars().filter(|c| !c.is_control()).take(120).collect::<String>().into(),
                 size: None,
+                file: false,
             }).collect(),
             ..Row::default()
         })

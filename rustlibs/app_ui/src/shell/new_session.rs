@@ -79,6 +79,7 @@ pub struct NewSheet {
     recent: Vec<Project>,
     found: Vec<Project>,
     found_loaded: bool,
+    placed: Option<Box<str>>,
     folder: Option<FolderPage>,
     agents: Vec<AgentAccount>,
     identities: Vec<GitIdentity>,
@@ -226,6 +227,12 @@ impl NewSheet {
         }
     }
 
+    /// Starts in this folder instead of the last one used.
+    pub(super) fn place(&mut self, node: &str, folder: Box<str>) {
+        self.choose_machine(node);
+        self.placed = Some(folder);
+    }
+
     pub fn reset(&mut self) {
         let generation = self.generation.wrapping_add(1);
         *self = Self {
@@ -318,8 +325,8 @@ impl NewSheet {
                 self.recent = projects;
                 self.agents = agents;
                 self.identities = identities;
-                if let Some(project) = self.recent.iter().find(|project| project.available) {
-                    self.pick_project(project.directory.clone());
+                if let Some(folder) = self.placed.take().or_else(|| self.recent.iter().find(|project| project.available).map(|project| project.directory.clone())) {
+                    self.pick_project(folder);
                 } else {
                     self.harness = self
                         .agents

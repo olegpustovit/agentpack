@@ -99,6 +99,7 @@ impl ImageWorker {
                     sha: sha.into(),
                     name: file.0.into(),
                     size: Some(if file.1 == 0 { size } else { file.1 }),
+                    file: true,
                 }));
             };
             while self.bytes + image.rgba.len() > CACHE_RGBA || self.entries.len() >= CACHE_ENTRIES

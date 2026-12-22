@@ -161,7 +161,7 @@ fn crew_owner_sees_agents_and_a_thread_while_guest_opens_build() {
         app.frame(ui, &store);
     })
     .unwrap();
-    assert!(testing::find(&ui, Role::Radio, "Agents").is_some());
+    assert!(testing::find(&ui, Role::Button, "Agents").is_some());
     assert!(testing::find(&ui, Role::Button, "Build review").is_some());
     app.shell_mut().navigate(Route::Thread {
         id: "fixture-thread".into(),
@@ -197,7 +197,7 @@ fn crew_owner_sees_agents_and_a_thread_while_guest_opens_build() {
         app.frame(ui, &store);
     })
     .unwrap();
-    assert!(testing::find(&ui, Role::Radio, "Agents").is_none());
+    assert!(testing::find(&ui, Role::Button, "Agents").is_none());
     assert!(testing::find(&ui, Role::Button, "Build review").is_none());
     assert_eq!(
         app.shell_mut().route,

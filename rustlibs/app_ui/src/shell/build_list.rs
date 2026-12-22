@@ -1,11 +1,11 @@
 //! The Build column's chats: those that need the person, then each project's, then those agents started
 //! (web `features/sessions/{group,session-status}.ts`, `session-{list,row}.tsx`).
 use app_core::store::{SessionRow, Store};
-use app_core::time::{clock, now_ms, short_age, utc_time_ms};
+use app_core::time::{clock, local_clock, now_ms, short_age, utc_time_ms};
 use pxui::geom::{Edges, Rect};
 use pxui::theme::{Look, States};
-use pxui::ui::{Align, Justify, Node, Role, SectionList, SectionPart, Size, key_of};
-use pxui::{Point, Pressable, Ui};
+use pxui::ui::{Align, Justify, MenuItem, Node, Role, SectionList, SectionPart, Size, key_of};
+use pxui::{KeyCode, Mods, Point, Pressable, Response, Ui};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
@@ -167,12 +167,12 @@ impl GroupBy {
     }
 }
 
-/// A chat under its root. `via` names the family chat that started it; `order` tells repeated titles apart.
+/// A chat under its root. `via` names the family chat that started it; `started` tells repeated titles apart.
 struct Member {
     index: usize,
     title: Box<str>,
     via: Box<str>,
-    order: Option<usize>,
+    started: Option<Box<str>>,
 }
 
 /// A chat the person started with every chat its agents started, flattened.
@@ -195,6 +195,8 @@ enum Listed {
 
 struct Fold {
     key: Box<str>,
+    /// The chat whose machine and folder stand for the project; none for "From agents".
+    root: Option<usize>,
     open: bool,
     count: Option<usize>,
 }
@@ -202,8 +204,8 @@ struct Fold {
 struct Row {
     index: usize,
     title: Box<str>,
-    /// Set on a family row: who started it, and its number among chats of one title.
-    child: Option<(Box<str>, Option<usize>)>,
+    /// Set on a family row: who started it, and when if its title repeats.
+    child: Option<(Box<str>, Option<Box<str>>)>,
     needs_below: bool,
     family: Option<(usize, bool)>,
     /// The copy in the "Needs you" section.
@@ -223,9 +225,28 @@ enum RowAction {
     Family(usize),
     FamilyMore(usize),
     Fold(Box<str>),
+    /// A project heading's menu: the list row and the pointer.
+    Project(usize, Point),
+    /// An arrow key on a row of the list: opens the next chat.
+    Step(usize, bool),
+    Rename(usize),
     ShowAll,
     RenameText(String),
     RenameEnd { save: bool },
+}
+
+/// What a project heading's menu asks the shell to open.
+pub(super) enum Place {
+    NewChat { node: Box<str>, folder: Box<str> },
+    Settings { node: Box<str>, folder: Box<str> },
+}
+
+struct ProjectMenu {
+    key: Box<str>,
+    label: Box<str>,
+    node: Box<str>,
+    folder: Box<str>,
+    at: Point,
 }
 
 /// The name being edited in its row.
@@ -249,6 +270,11 @@ pub struct BuildList {
     query_changed: bool,
     pub(super) pending_open: Option<usize>,
     pub(super) pending_menu: Option<(usize, MenuAt)>,
+    project_menu: Option<ProjectMenu>,
+    pub(super) place: Option<Place>,
+    /// The row that takes the focus when next drawn, after an arrow key.
+    step: Option<usize>,
+    loading: crate::LoadingRows,
     rename: Option<Rename>,
     /// A finished edit: the chat and its new name.
     pub(super) renamed: Option<(Box<str>, Box<str>, Box<str>)>,
@@ -269,6 +295,10 @@ impl BuildList {
             query_changed: false,
             pending_open: None,
             pending_menu: None,
+            project_menu: None,
+            place: None,
+            step: None,
+            loading: Default::default(),
             rename: None,
             renamed: None,
         };
@@ -363,7 +393,7 @@ impl BuildList {
             rows.extend(chats.iter().enumerate()
                 // A closed family still shows its working top-level starts: they are chats of their own, not helpers.
                 .filter(|(at, chat)| if open { all || short(*at, chat) } else { sessions[chat.index].parent_id.is_empty() && at_work(state(chat.index)) })
-                .map(|(_, chat)| Listed::Chat(Row { index: chat.index, title: chat.title.clone(), child: Some((chat.via.clone(), chat.order)), needs_below: false, family: None, waiting: false })));
+                .map(|(_, chat)| Listed::Chat(Row { index: chat.index, title: chat.title.clone(), child: Some((chat.via.clone(), chat.started.clone())), needs_below: false, family: None, waiting: false })));
             if open && find.is_empty() && hidden > 0 { rows.push(Listed::More { root: family.root, hidden: (!all).then_some(hidden) }); }
             true
         };
@@ -371,9 +401,11 @@ impl BuildList {
         let mut rows = Vec::new();
         if self.query.on.is_some() || self.query.by.is_some() || self.query.project.is_some() { rows.push(Listed::Filter); }
         if find.is_empty() {
-            let mut waiting = (0..sessions.len()).filter(|&index| listed(&sessions[index]) && state(index) == Glyph::NeedsYou).peekable();
-            if waiting.peek().is_some() { rows.push(Listed::Heading { text: "Needs you".into(), fold: None }); }
-            rows.extend(waiting.map(|index| Listed::Chat(Row { index, title: families.title(index), child: None, needs_below: false, family: None, waiting: true })));
+            // This machine's chats come first, then each peer's.
+            let mut waiting: Vec<usize> = (0..sessions.len()).filter(|&index| listed(&sessions[index]) && state(index) == Glyph::NeedsYou).collect();
+            waiting.sort_by_key(|&index| store.gateways.iter().position(|peer| peer.id == sessions[index].node_id).map_or(0, |at| at + 1));
+            if !waiting.is_empty() { rows.push(Listed::Heading { text: "Needs you".into(), fold: None }); }
+            rows.extend(waiting.into_iter().map(|index| Listed::Chat(Row { index, title: families.title(index), child: None, needs_below: false, family: None, waiting: true })));
         }
         let mut projects: Vec<(&str, &str, Vec<&Family>)> = Vec::new();
         for family in &families.mine {
@@ -393,7 +425,8 @@ impl BuildList {
             any |= count > 0;
             if !open { rows.truncate(at + 1); }
             if count == 0 { rows.truncate(at); return; }
-            rows[at] = Listed::Heading { text: text.into(), fold: Some(Fold { key: key.into(), open, count: (count_always || !open).then_some(count) }) };
+            let root = (!count_always).then(|| families.iter().map(|family| family.root).find(|&root| !offline(store, &sessions[root]))).flatten();
+            rows[at] = Listed::Heading { text: text.into(), fold: Some(Fold { key: key.into(), root, open, count: (count_always || !open).then_some(count) }) };
         };
         for (key, label, families) in &projects { section(key, label, false, families, &mut rows); }
         section(FROM_AGENTS, FROM_AGENTS, true, &families.strays.iter().collect::<Vec<_>>(), &mut rows);
@@ -410,6 +443,11 @@ impl BuildList {
     pub fn draw(&mut self, ui: &mut Ui, store: &Store, crew: &Crew) -> bool {
         let now = now_ms();
         self.rebuild(store, now);
+        if store.sessions.is_empty() && store.status.is_none() && self.finding().is_empty() {
+            ui.column(Node::column().w(Size::Grow).pad_x(*MARGIN), |ui| { self.loading.draw(ui, true, "Loading chats"); });
+            return false;
+        }
+        let menu = self.draw_project_menu(ui);
         let working = self.rows.iter().any(|row| matches!(row, Listed::Chat(Row { index, child: None, .. }) if matches!(glyph(store, &store.sessions[*index], now), Glyph::Running | Glyph::Restarting)));
         let tick = if working { 1000 } else { 60_000 };
         let shown = now - now % tick;
@@ -430,7 +468,8 @@ impl BuildList {
         }
         self.history = history;
         if let Some(rename) = &mut self.rename { rename.grab = false; }
-        let Some(action) = action else { return asked; };
+        self.step = None;
+        let Some(action) = action else { return asked | menu; };
         self.dirty = true;
         match action {
             RowAction::Open(index) => self.pending_open = Some(index),
@@ -446,6 +485,17 @@ impl BuildList {
                 Some(at) => { self.folded.swap_remove(at); }
                 None => self.folded.push(key),
             },
+            RowAction::Project(at, point) => if let Some(Listed::Heading { text, fold: Some(Fold { key, root: Some(root), .. }) }) = self.rows.get(at) {
+                let row = &store.sessions[*root];
+                self.project_menu = Some(ProjectMenu { key: key.clone(), label: text.clone(), node: row.node_id.clone(), folder: project_directory(row).into(), at: point });
+            },
+            RowAction::Step(at, down) => {
+                let chat = |at: &usize| matches!(self.rows[*at], Listed::Chat(_));
+                let next = if down { (at + 1..self.rows.len()).find(chat) } else { (0..at).rev().find(chat) };
+                if let Some(Listed::Chat(row)) = next.map(|next| &self.rows[next]) { self.pending_open = Some(row.index); }
+                self.step = next;
+            }
+            RowAction::Rename(index) => self.begin_rename(&store.sessions[index]),
             RowAction::RenameText(text) => if let Some(rename) = &mut self.rename { rename.text = text; },
             RowAction::RenameEnd { save } => if let Some(rename) = self.rename.take().filter(|_| save) {
                 let name = rename.text.trim();
@@ -462,6 +512,27 @@ impl BuildList {
         true
     }
 
+    fn draw_project_menu(&mut self, ui: &mut Ui) -> bool {
+        let Some(menu) = &self.project_menu else { return false };
+        let folded = self.folded.contains(&menu.key);
+        let new = format!("New chat in {}", menu.label);
+        let items = [new.as_str(), "Copy path", "Project settings…", if folded { "Expand" } else { "Collapse" }].map(MenuItem::new);
+        let chosen = kit::menu(ui, "project-context", menu.at, "Project actions", &items);
+        if chosen.chosen.is_none() && !chosen.dismissed { return false; }
+        let ProjectMenu { key, node, folder, .. } = self.project_menu.take().expect("an open menu");
+        match chosen.chosen {
+            Some(0) => self.place = Some(Place::NewChat { node, folder }),
+            Some(1) => { let _ = ui.request_clipboard_write(&folder); }
+            Some(2) => self.place = Some(Place::Settings { node, folder }),
+            Some(_) => {
+                if folded { self.folded.retain(|other| *other != key); } else { self.folded.push(key); }
+                self.dirty = true;
+            }
+            None => {}
+        }
+        true
+    }
+
     pub fn warm_scroll_frame(&mut self, ui: &mut Ui, store: &Store) {
         let now = now_ms();
         self.rebuild(store, now);
@@ -470,7 +541,7 @@ impl BuildList {
 
     fn draw_rows(&self, ui: &mut Ui, store: &Store, crew: &Crew, now: u64, mut paging: Option<&mut dyn FnMut(&mut Ui)>, act: &mut dyn FnMut(RowAction)) {
         let list = SectionList::new(self.rows.len()).row_h(*ROW_LIST).measured().trail(S[5]).overlay_scrollbar();
-        ui.section_list("build-sessions", &list, &|at| self.row_key(store, at), &mut |ui, part, _| {
+        let list = ui.section_list("build-sessions", &list, &|at| self.row_key(store, at), &mut |ui, part, _| {
             let SectionPart::Row(at) = part else { return };
             match &self.rows[at] {
                 Listed::Filter => {
@@ -486,13 +557,21 @@ impl BuildList {
                         if kit::quiet(ui, "show-all", "Show all").clicked { act(RowAction::ShowAll); }
                     });
                 }
-                Listed::Heading { text, fold } => draw_heading(ui, text, fold.as_ref(), act),
+                Listed::Heading { text, fold } => draw_heading(ui, at, text, fold.as_ref(), act),
                 Listed::Chat(row) => {
                     let selected = self.selected.as_ref().is_some_and(|(node, id)| *node == store.sessions[row.index].node_id && *id == store.sessions[row.index].id);
                     let session = &store.sessions[row.index];
                     match &self.rename {
                         Some(rename) if !row.waiting && rename.node == session.node_id && rename.id == session.id => draw_rename(ui, rename, row.child.is_some(), act),
-                        _ => draw_chat(ui, store, crew, row, selected, now, act),
+                        _ => {
+                            let link = draw_chat(ui, store, crew, row, selected, now, act);
+                            if self.step == Some(at) { ui.focus_box(&link.handle); }
+                            if !link.focused { return; }
+                            if ui.key_pressed(KeyCode::ArrowDown, Mods::NONE) { act(RowAction::Step(at, true)); }
+                            if ui.key_pressed(KeyCode::ArrowUp, Mods::NONE) { act(RowAction::Step(at, false)); }
+                            let fold = row.family.is_some_and(|(_, open)| ui.key_pressed(if open { KeyCode::ArrowLeft } else { KeyCode::ArrowRight }, Mods::NONE));
+                            if fold { act(RowAction::Family(row.index)); }
+                        }
                     }
                 }
                 Listed::More { root, hidden } => {
@@ -510,6 +589,7 @@ impl BuildList {
                 }
             }
         });
+        if let Some(at) = self.step { ui.reveal(&list.handle, at); }
     }
 
     fn row_key(&self, store: &Store, at: usize) -> i64 {
@@ -563,17 +643,22 @@ impl Families {
                 for &index in kids.get(&creator).into_iter().flatten() {
                     if !seen.insert(index) { continue; }
                     let via = if nested { short_title(&sessions[creator], Some(&sessions[root])) } else { String::new() };
-                    members.push(Member { index, title: short_title(&sessions[index], Some(&sessions[root])).into(), via: via.into(), order: None });
+                    members.push(Member { index, title: short_title(&sessions[index], Some(&sessions[root])).into(), via: via.into(), started: None });
                     walk.push((index, true));
                 }
             }
             members.sort_by(|a, b| started(b.index).cmp(started(a.index)).then_with(|| sessions[a.index].id.cmp(&sessions[b.index].id)));
-            // shortcut: repeats are numbered from the oldest; the web adds the local start time, which needs the time zone here.
-            let mut repeats: HashMap<String, usize> = HashMap::new();
-            for member in members.iter().rev() { *repeats.entry(member.title.to_lowercase()).or_default() += 1; }
-            repeats.retain(|_, count| *count > 1);
-            for member in &mut members {
-                if let Some(count) = repeats.get_mut(&member.title.to_lowercase()) { member.order = Some(*count); *count -= 1; }
+            // Start times tell exact repeats apart; those of one minute are numbered from the oldest too.
+            let mut repeats: HashMap<String, Vec<usize>> = HashMap::new();
+            for (at, member) in members.iter().enumerate().rev() { repeats.entry(member.title.to_lowercase()).or_default().push(at); }
+            for same in repeats.values().filter(|same| same.len() > 1) {
+                let time = |at: usize| sessions[members[at].index].started_at.as_deref().and_then(utc_time_ms).map_or_else(String::new, local_clock);
+                let times: Vec<String> = same.iter().map(|&at| time(at)).collect();
+                for (nth, &at) in same.iter().enumerate() {
+                    let minute = times.iter().enumerate().filter(|(_, time)| **time == times[nth]);
+                    let text = match minute.clone().count() { 1 => times[nth].clone(), _ => format!("{} #{}", times[nth], minute.take_while(|(other, _)| *other <= nth).count()) };
+                    members[at].started = Some(text.trim_start().into());
+                }
             }
             let needs_you = std::iter::once(root).chain(members.iter().map(|chat| chat.index)).any(|index| glyph(store, &sessions[index], now) == Glyph::NeedsYou);
             Some(Family { root, title: short_title(&sessions[root], None).into(), members, needs_you })
@@ -603,7 +688,7 @@ impl Families {
 /// The inset of a family row: `--s8`, on a phone `--margin` and 12.
 fn child_inset() -> f32 { if kit::phone() { *MARGIN + 12.0 } else { 24.0 } }
 
-fn draw_heading(ui: &mut Ui, text: &str, fold: Option<&Fold>, act: &mut dyn FnMut(RowAction)) {
+fn draw_heading(ui: &mut Ui, at: usize, text: &str, fold: Option<&Fold>, act: &mut dyn FnMut(RowAction)) {
     ui.row(Node::row().w(Size::Grow).padding(Edges::ZERO.l(*LIST_PAD).t(S[3])), |ui| {
         let Some(fold) = fold else {
             ui.label(text, GROUP.role(Role::Heading));
@@ -617,27 +702,41 @@ fn draw_heading(ui: &mut Ui, text: &str, fold: Option<&Fold>, act: &mut dyn FnMu
             }
         });
         kit::expandable(ui, &press.handle, fold.open);
-        if press.clicked { act(RowAction::Fold(fold.key.clone())); }
+        if fold.root.is_some() && context(ui, &press) {
+            act(RowAction::Project(at, press_point(ui, &press)));
+        } else if press.clicked {
+            act(RowAction::Fold(fold.key.clone()));
+        }
     });
 }
 
+/// A secondary press, or a touch held in place.
+fn context(ui: &mut Ui, press: &Response) -> bool { press.secondary || ui.gesture(&press.handle, &pxui::GestureOpts::DEFAULT.long_press()).long_pressed }
+
+fn press_point(ui: &Ui, press: &Response) -> Point {
+    let (x, y) = ui.signal(&press.handle).press_point;
+    Point::new(x as f32, y as f32)
+}
+
 /// A title and one line of words, state first. The lime bar is the only decoration.
-fn draw_chat(ui: &mut Ui, store: &Store, crew: &Crew, row: &Row, selected: bool, now: u64, act: &mut dyn FnMut(RowAction)) {
+fn draw_chat(ui: &mut Ui, store: &Store, crew: &Crew, row: &Row, selected: bool, now: u64, act: &mut dyn FnMut(RowAction)) -> Response {
     let session = &store.sessions[row.index];
     let state = glyph(store, session, now);
+    // Ages change with the minute, the working clock with the second.
+    let minute = now - now % 60_000;
     let needs = state == Glyph::NeedsYou;
     let working = matches!(state, Glyph::Running | Glyph::Restarting);
     let weight = if needs { 700 } else if selected { 650 } else if row.child.is_some() { 400 } else { 500 };
     let harness = Some(harness_name(&session.harness).to_owned());
     let parts = match &row.child {
-        Some((via, order)) => [
+        Some((via, started)) => [
             needs.then(|| "needs you".into()),
             harness,
-            (!needs && !working).then(|| order.map(|order| format!("#{order}")).or_else(|| state_word(session, state, false, now))).flatten(),
+            (!needs && !working).then(|| started.as_deref().map(Into::into).or_else(|| state_word(session, state, false, minute))).flatten(),
             (!via.is_empty()).then(|| format!("via {via}")),
         ],
         None => [
-            (!working).then(|| state_word(session, state, true, now)).flatten(),
+            (!working).then(|| state_word(session, state, true, minute)).flatten(),
             harness,
             peer_name(store, session).map(Into::into),
             crew.build_origin(&session.id).filter(|(_, build)| !build.agent.is_empty()).map(|(_, build)| format!("for {}", build.agent)),
@@ -647,12 +746,14 @@ fn draw_chat(ui: &mut Ui, store: &Store, crew: &Crew, row: &Row, selected: bool,
     let phone = kit::phone();
     let (h, inset) = if row.child.is_some() { (*ROW, child_inset()) } else { (*ROW_LIST, *LIST_PAD) };
     let sized = |node: Node| if phone { node.min_h(h) } else { node.h_px(h) };
+    let column = if phone { ui.content_rect().w } else { kit::LIST_W };
     let count = row.family.map(|(count, open)| (if count == 1 { "1 chat".into() } else { format!("{count} chats") }, open));
     let title_label = BODY.weight(weight).line_height(if phone { 22.0 } else { 20.0 });
-    let title = if phone || row.child.is_some() { row.title.as_ref().into() } else {
+    let title = if row.child.is_some() { row.title.as_ref().into() } else {
         let family = count.as_ref().map_or(0.0, |(text, open)| 44f32.max(ui.text_service().width(text, META.weight(if *open { 700 } else { 500 }), None).unwrap_or(0.0) + 2.0 * S[3]));
-        kit::whole_words(ui, &row.title, title_label, kit::LIST_W - 2.0 * inset - family)
+        kit::whole_words(ui, &row.title, title_label, column - 2.0 * inset - family, if phone { 2 } else { 1 })
     };
+    let mut open = None;
     let outer = ui.row(sized(Node::row().w(Size::Grow)), |ui| {
         ui.stack(sized(Node::stack().w(Size::Grow)), |ui| {
             let node = sized(Node::row().w(Size::Grow)).padding(Edges::new(inset, if phone { S[3] } else { 0.0 }, *LIST_PAD, if phone { S[3] } else { 0.0 })).gap(S[3]).align(Align::Center);
@@ -660,12 +761,15 @@ fn draw_chat(ui: &mut Ui, store: &Store, crew: &Crew, row: &Row, selected: bool,
                 if row.child.is_some() {
                     ui.label(&row.title, BODY.weight(weight).grow().ellipsis());
                     if working { progress(ui); }
-                    ui.label(&meta, if needs { META.weight(600).color(TEXT) } else { *META });
+                    let label = if needs { META.weight(600).color(TEXT) } else { *META };
+                    // At most 45% of the row's text, the working line included.
+                    let most = 0.45 * (column - inset - *LIST_PAD) - if working { 24.0 + S[1] } else { 0.0 };
+                    let wide = ui.text_service().width(&meta, label, None).unwrap_or(0.0) > most;
+                    ui.label(&meta, if wide { label.w_px(most).ellipsis() } else { label });
                     return;
                 }
                 ui.column(Node::column().w(Size::Grow), |ui| {
-                    let label = title_label.grow().ellipsis();
-                    ui.label(&title, if phone { label.wrap().lines(2) } else { label });
+                    ui.label(&title, if phone { title_label.grow().wrap() } else { title_label.grow().ellipsis() });
                     ui.row(Node::row().w(Size::Grow).h_px(17.0).gap(S[1]).align(Align::Center), |ui| {
                         if working {
                             ui.row(kit::FIT.gap(S[2]).align(Align::Center), |ui| {
@@ -679,12 +783,14 @@ fn draw_chat(ui: &mut Ui, store: &Store, crew: &Crew, row: &Row, selected: bool,
                     });
                 });
             });
-            if link.secondary || ui.gesture(&link.handle, &pxui::GestureOpts::DEFAULT.long_press()).long_pressed {
-                let (x, y) = ui.signal(&link.handle).press_point;
-                act(RowAction::Menu(row.index, MenuAt::Point(Point::new(x as f32, y as f32))));
+            if context(ui, &link) {
+                act(RowAction::Menu(row.index, MenuAt::Point(press_point(ui, &link))));
+            } else if ui.signal(&link.handle).double_clicked {
+                act(RowAction::Rename(row.index));
             } else if link.clicked {
                 act(RowAction::Open(row.index));
             }
+            open = Some(link);
             if phone { return; }
             ui.row(Node::row().w(Size::Grow).h_px(h).justify(Justify::End).align(Align::Center).padding(Edges::ZERO.r(S[3])), |ui| {
                 const SHOWN: States = States::of(Look::NONE.fill(ink(PRESS)));
@@ -698,7 +804,7 @@ fn draw_chat(ui: &mut Ui, store: &Store, crew: &Crew, row: &Row, selected: bool,
         if let Some((text, open)) = &count {
             let open = *open;
             // Its own full-height target: the title opens the chat, the count opens its family.
-            let press = kit::press(ui, "family", text, sized(kit::FIT.min_w(44.0).pad_x(S[3])).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(&WASH), |ui, state| {
+            let press = kit::press(ui, "family", text, kit::FIT.h(Size::Grow).min_w(44.0).pad_x(S[3]).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(&WASH), |ui, state| {
                 ui.label(text, META.weight(if open { 700 } else { 500 }).color(if open || state.hovered { TEXT } else { TEXT2 }));
             });
             kit::expandable(ui, &press.handle, open);
@@ -706,6 +812,7 @@ fn draw_chat(ui: &mut Ui, store: &Store, crew: &Crew, row: &Row, selected: bool,
         }
     });
     if needs || row.needs_below { kit::left_bar(ui, &outer, 6.0, SIGNAL, 2.0); } else if selected { kit::left_bar(ui, &outer, 3.0, TEXT, 2.0); }
+    open.expect("a drawn row")
 }
 
 /// The name in place of its row: Enter or leaving saves, Escape does not.
@@ -742,9 +849,8 @@ fn draw_older(ui: &mut Ui, store: &Store, row: &SessionRow, index: usize, now: u
         ui.label(&label, BODY.grow().ellipsis());
         ui.label(&meta, META.grow().ellipsis());
     });
-    if press.secondary {
-        let (x, y) = ui.signal(&press.handle).press_point;
-        act(RowAction::Menu(index, MenuAt::Point(Point::new(x as f32, y as f32))));
+    if context(ui, &press) {
+        act(RowAction::Menu(index, MenuAt::Point(press_point(ui, &press))));
     } else if press.clicked {
         act(RowAction::Open(index));
     }
@@ -775,3 +881,189 @@ fn matches_find(store: &Store, row: &SessionRow, root: Option<&SessionRow>, find
     })
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_search_reuses_unchanged_rows_and_matches_ascii_and_unicode() {
+        let mut store = Store::default();
+        store.sessions.push(SessionRow {
+            id: "chat".into(), name: "Conversation notes".into(), title: "ÉTUDE".into(),
+            directory: "/work/Kit".into(), ..SessionRow::default()
+        });
+        let mut list = BuildList::new(SessionQuery::default());
+        list.set_search_bytes("NOTES étude kit".as_bytes());
+        list.rebuild(&store, 0);
+        assert!(list.rows.iter().any(|row| matches!(row, Listed::Chat(_))));
+        let revision = list.rows_revision;
+        list.set_search_bytes("NOTES étude kit".as_bytes());
+        list.rebuild(&store, 0);
+        assert_eq!(list.rows_revision, revision);
+        list.set_search_bytes(b"does not match");
+        list.rebuild(&store, 0);
+        assert!(list.rows.iter().any(|row| matches!(row, Listed::Empty)));
+        assert_ne!(list.rows_revision, revision);
+    }
+
+    #[test]
+    fn build_search_reindexes_reordered_sessions_after_refresh() {
+        let mut store = Store::default();
+        for (id, parent) in [("chat-b", ""), ("chat-a", "chat-b")] {
+            store.sessions.push(SessionRow {
+                id: id.into(), name: id.into(), parent_id: parent.into(), ..Default::default()
+            });
+        }
+        let mut list = BuildList::new(SessionQuery::default());
+        list.set_search_bytes(b"chat");
+        list.rebuild(&store, 0);
+        list.set_search_bytes(b"chat-a");
+        list.rebuild(&store, 0);
+        assert!(list.rows.iter().any(|row| matches!(row, Listed::Chat(Row { index: 1, child: Some(_), .. }))));
+        store.sessions.swap(0, 1);
+        list.invalidate();
+        list.rebuild(&store, 0);
+        assert!(list.rows.iter().any(|row| matches!(row, Listed::Chat(Row { index: 0, child: Some(_), .. }))));
+    }
+
+    #[test]
+    fn build_history_renders_archived_matches_and_find_older() {
+        use pxui::{doc, testing, ui::Role};
+
+        let mut store = Store::default();
+        let archived = SessionRow {
+            id: "old".into(),
+            name: "Planning".into(),
+            title: "Étude release".into(),
+            directory: "/work/app".into(),
+            archived_at: Some("fixture".into()),
+            ..SessionRow::default()
+        };
+        store.append_history(vec![archived.clone(), archived]);
+        assert_eq!(store.history.len(), 1);
+        let mut list = BuildList::new(SessionQuery {
+            view_history: true,
+            find: Some("étude APP".into()),
+            ..SessionQuery::default()
+        });
+        list.finish_history(Ok("next-page".into()));
+        let ui = doc::frames(3, &mut |ui| {
+            list.draw(ui, &store, &Crew::default());
+        });
+        assert!(testing::find(&ui, Role::Button, "Planning").is_some());
+        assert!(testing::find(&ui, Role::Button, "Find older").is_some());
+        assert!(testing::find(&ui, Role::Button, "Close").is_none());
+        assert_eq!(list.rows.iter().filter(|row| matches!(row, Listed::Chat(_))).count(), 0);
+        assert_eq!(list.rows.iter().filter(|row| matches!(row, Listed::Older(_))).count(), 1);
+    }
+
+    #[test]
+    fn build_family_discloses_active_helpers_before_finished_nested_chats() {
+        use pxui::{FrameIn, testing};
+        let mut store = Store::default();
+        for (id, name, parent, origin, state) in [
+            ("root", "Root chat", "", "", "idle"),
+            ("active", "Active helper", "root", "", "working"),
+            ("nested", "Finished nested helper", "active", "", "idle"),
+            ("origin", "Finished independent launch", "", "root", "idle"),
+        ] {
+            store.sessions.push(SessionRow {
+                id: id.into(),
+                name: name.into(),
+                parent_id: parent.into(),
+                origin_id: origin.into(),
+                node_id: "fixture-peer".into(),
+                project_key: "fixture-project".into(),
+                conversation_state: state.into(),
+                running: state == "working",
+                reachable: true,
+                transport: "acp".into(),
+                ..SessionRow::default()
+            });
+        }
+        let mut list = BuildList::new(SessionQuery::default());
+        let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
+        ui.set_a11y(true);
+        let mut draw = |ui: &mut Ui| {
+            list.draw(ui, &store, &Crew::default());
+        };
+        let frame = FrameIn::new(700.0, 620.0);
+        ui.frame(&frame, &mut draw).unwrap();
+        assert!(testing::find(&ui, Role::Button, "Active helper").is_none());
+        for (button, visible) in [
+            ("3 chats", true),
+            ("Show 2 more", true),
+            ("Show less", false),
+            ("3 chats", false),
+        ] {
+            let at = testing::find(&ui, Role::Button, button).unwrap();
+            for kind in [pxui::Event::POINTER_PRESSED, pxui::Event::POINTER_RELEASED] {
+                let event = pxui::Event::pointer(
+                    kind,
+                    0,
+                    f64::from(at.x + at.w / 2.0),
+                    f64::from(at.y + at.h / 2.0),
+                );
+                ui.frame(&FrameIn::new(700.0, 620.0).events(&[event]), &mut draw)
+                    .unwrap();
+            }
+            ui.frame(&frame, &mut draw).unwrap();
+            if button == "3 chats" {
+                assert_eq!(
+                    testing::find(&ui, Role::Button, "Active helper").is_some(),
+                    visible
+                );
+            } else {
+                assert_eq!(
+                    testing::find(&ui, Role::Button, "Finished nested helper").is_some(),
+                    visible
+                );
+                assert_eq!(
+                    testing::find(&ui, Role::Button, "Finished independent launch").is_some(),
+                    visible
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn session_group_and_project_links_group_and_filter_the_build_list() {
+        use pxui::{FrameIn, Role, testing};
+        let mut store = Store::default();
+        for (id, name, machine, directory) in [("a", "First session", "fixture-a", "/work/One"), ("b", "Second session", "fixture-b", "/work/Two")] {
+            store.sessions.push(SessionRow {
+                id: id.into(), name: name.into(), node_id: machine.into(), directory: directory.into(),
+                transport: "acp".into(), harness: if id == "a" { "claude" } else { "codex" }.into(), ..Default::default()
+            });
+        }
+        let mut list = BuildList::new(SessionQuery::default());
+        let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
+        ui.set_a11y(true);
+        let frame = FrameIn::new(900.0, 620.0);
+        ui.frame(&frame, &mut |ui| { list.draw(ui, &store, &Crew::default()); }).unwrap();
+        assert!(testing::find(&ui, Role::Button, "One").is_some());
+        assert!(testing::find(&ui, Role::Button, "Two").is_some());
+        list.sync_route(&crate::parse("/sessions?group=machine&project=Two").unwrap());
+        ui.frame(&frame, &mut |ui| { list.draw(ui, &store, &Crew::default()); }).unwrap();
+        assert!(testing::find(&ui, Role::Button, "fixture-b").is_some());
+        assert!(testing::find(&ui, Role::Button, "fixture-a").is_none());
+        assert!(testing::find(&ui, Role::Label, "Second session").is_some());
+        assert!(testing::find(&ui, Role::Label, "First session").is_none());
+        let press = |ui: &mut Ui, list: &mut BuildList, name| {
+            let button = testing::find(ui, Role::Button, name).unwrap();
+            let mut build = |ui: &mut Ui| { list.draw(ui, &store, &Crew::default()); };
+            testing::click(ui, f64::from(button.x + 4.0), f64::from(button.y + button.h / 2.0), &mut build);
+            testing::frame(ui, &[], &mut build);
+        };
+        press(&mut ui, &mut list, "fixture-b");
+        assert!(testing::find(&ui, Role::Label, "Second session").is_none());
+        list.sync_route(&crate::parse("/sessions?group=machine&on=fixture-b&by=codex&find=SECOND").unwrap());
+        ui.frame(&frame, &mut |ui| { list.draw(ui, &store, &Crew::default()); }).unwrap();
+        assert!(testing::find(&ui, Role::Label, "Second session").is_some());
+        press(&mut ui, &mut list, "Show all");
+        assert!(list.query.on.is_none());
+        assert!(list.query.by.is_none());
+        assert!(list.query_changed());
+        assert_eq!(list.query.find.as_deref(), Some("SECOND"));
+    }
+}

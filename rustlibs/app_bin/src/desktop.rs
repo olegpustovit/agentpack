@@ -90,6 +90,7 @@ impl App {
     pub(super) fn open(window: &mut Window, store: Store, theme_config: Option<std::path::PathBuf>) -> Result<Self, String> {
         let theme_preference = theme_config.as_deref().map_or_else(ThemePreference::default, ThemePreference::load);
         let platform = Platform::new(window);
+        crate::system_data::set_local_time();
         let theme = Theme::open(dark_theme(theme_preference, platform.appearance()))?;
         let mut ui = Ui::new(&Theme::ui_desc()).map_err(|error| error.to_string())?;
         theme.apply(&mut ui).map_err(|e| e)?;
@@ -526,9 +527,6 @@ impl App {
             .time(now)
             .scale(window.scale() as f32)
             .events(events));
-        // Apple systems say how scrollers look; elsewhere a thumb floats while its page moves, so no gutter shifts a column.
-        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-        let input = input.environment(self.platform.environment().overlay_scrollers(true));
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         self.accessibility.frame(&mut self.ui, input.wire.surface);
         if !(force
@@ -1065,6 +1063,9 @@ impl App {
             .time(now)
             .scale(window.scale() as f32)
             .events(events));
+        // Apple systems say how scrollers look; elsewhere a thumb floats while its page moves, so no gutter shifts a column.
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        let input = input.environment(self.platform.environment().overlay_scrollers(true));
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         self.accessibility.frame(&mut self.ui, input.wire.surface);
         if !(force

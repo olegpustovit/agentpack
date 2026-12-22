@@ -181,14 +181,13 @@ impl ChatInbox {
                         }
                         note_file_hints(&mut self.file_hints, &mut self.commands_revision, row);
                     }
-                    Patch::Tools(changes) => {
+                    Patch::Tools(changes) | Patch::Controls(_, changes) => {
                         for (index, row) in changes {
                             self.row_order_changed |= row_index_changed(rows, *index, row);
                             note_file_hints(&mut self.file_hints, &mut self.commands_revision, row);
-                            if row.subagent.is_empty() { self.sign_in = None; }
+                            if row.kind == app_core::conversation::Kind::Tool && row.subagent.is_empty() { self.sign_in = None; }
                         }
                     }
-                    Patch::Controls(_, Some(row)) => self.row_order_changed |= row_index_changed(rows, change.first, row),
                     _ => {}
                 }
                 match &mut change.patch {
@@ -232,7 +231,7 @@ impl ChatInbox {
 }
 
 fn row_index_changed(rows: &[Row], index: usize, row: &Row) -> bool {
-    rows.get(index).is_some_and(|old| old.id != row.id || old.hidden != row.hidden || old.subagent != row.subagent)
+    rows.get(index).is_some_and(|old| old.id != row.id || old.hidden != row.hidden || old.kind != row.kind || old.subagent != row.subagent)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2793,7 +2792,7 @@ fn undecodable_preview_keeps_the_attachment_filename_and_byte_count() {
     let preview = ImageWorker::default().preview(&mut client, "desk", "chat", &sha, (&sha, 0), 126).unwrap();
     let Preview::File(file) = preview else { panic!("invalid image produced pixels") };
     let mut row = Row { attachments: vec![Attachment {
-        sha: sha.into(), name: "broken.jpg".into(), size: None,
+        sha: sha.into(), name: "broken.jpg".into(), size: None, file: true,
     }], ..Row::default() };
     assert!(apply_file_preview(std::iter::once(&mut row), &file));
     assert_eq!(row.attachments[0].name.as_ref(), "broken.jpg");

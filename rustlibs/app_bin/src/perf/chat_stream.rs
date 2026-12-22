@@ -72,7 +72,6 @@ impl Stream {
             let filters = app_ui::SessionQuery::default();
             self.view.draw(ui, &[], &self.rows, images, store, scope.map(|(node, id)| (node, id, &filters)));
             if let Some(details) = &self.details {
-                super::super::live_view::draw_chat_recovery(ui);
                 if let Some(file) = &details.file {
                     super::super::live_view::draw_chat_file(ui, "/tmp/results.txt", Some(file));
                 }

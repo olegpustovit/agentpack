@@ -1,10 +1,17 @@
-use app_core::conversation::{Attachment, Kind, MarkdownBand, PREWARM_ROWS_PER_EDGE, Row};
+//! The transcript of a live chat, laid out as the web's thread-view.tsx: messages with room around them, one line per turn's work,
+//! helpers as cards.
+use app_core::conversation::{Attachment, Extra, Helper, Kind, MarkdownBand, PREWARM_ROWS_PER_EDGE, Row, Sender, Turn};
 use app_core::store::Store;
 use pxui::images::Images;
-use pxui::ui::{Menu, MenuContext, MenuItem, Node, SectionList, SectionPart};
-use pxui::{Button, Handle, ImageStyle, Label, Point, Ui};
+use pxui::ui::{Align, Justify, MenuItem, Node, SectionList, SectionPart, Size};
+use pxui::geom::Edges;
+use pxui::theme::Look;
+use pxui::{Handle, ImageStyle, Label, Point, Pressable, Ui};
 
-use super::{markdown, panels, END_LINE, END_TOLERANCE, REPLY_TEXT, ROW_ESTIMATE};
+use super::work::{self, Folds, Scope};
+use super::{markdown, panels, reply_text, END_LINE, END_TOLERANCE, ROW_ESTIMATE};
+use crate::kit::{self, ink, left_bar, phone, word, BODY, CTL, FIT, MEASURE, META, ORIGIN, ROW, ROW_LIST, WASH};
+use crate::theme::{DANGER, SURFACE, TEXT, TEXT2};
 use crate::{Route, SessionQuery};
 
 pub enum MessageAction {
@@ -13,14 +20,77 @@ pub enum MessageAction {
     Retry { text: Box<str>, files: Option<Box<app_core::prompt::RecordedFiles>> },
 }
 
+/// One row of the list.
+struct Entry {
+    id: u64,
+    body: Body,
+}
+
+enum Body {
+    Row(usize),
+    /// The brief of the subagent on screen.
+    Task(usize),
+    /// Helpers that started side by side.
+    Cards(Vec<usize>),
+    /// Everything the agent did in one turn, where its first step happened.
+    Work(Box<Work>),
+}
+
+struct Work {
+    steps: Vec<usize>,
+    /// When the reply right after the last step began.
+    reply: i64,
+    stamp: u64,
+    line: Box<str>,
+    failed: usize,
+}
+
+/// What a frame draws the transcript from.
+struct Source<'a> {
+    earlier: &'a [Row],
+    rows: &'a [Row],
+    images: &'a Images,
+    store: &'a Store,
+    sub: Option<(&'a str, &'a str, &'a SessionQuery)>,
+    /// The chat's machine can be asked for files.
+    files: bool,
+}
+
+impl<'a> Source<'a> {
+    fn at(&self, i: usize) -> &'a Row { self.earlier.get(i).unwrap_or_else(|| &self.rows[i - self.earlier.len()]) }
+}
+
+/// What scrolls with the transcript but is not part of it.
+#[derive(Default)]
+pub struct Around<'a> {
+    /// The line above the first row that offers earlier history.
+    pub earlier: Option<&'a mut dyn FnMut(&mut Ui)>,
+    /// Messages still on their way, after the last row.
+    pub sending: Option<&'a mut dyn FnMut(&mut Ui)>,
+}
+
+/// A message on its way, which looks as it will once recorded.
+pub fn sent_message<'a>(ui: &mut Ui, text: &str, mut files: impl Iterator<Item = &'a str>) {
+    let bar = ui.column(Node::column().w(Size::Grow).gap(8.0).padding(Edges::ZERO.l(19.0)), |ui| {
+        for name in &mut files { chip(ui, name); }
+        if !text.is_empty() { ui.label(text, user_text()); }
+    });
+    left_bar(ui, &bar, 3.0, TEXT, 0.0);
+}
+
+fn user_text() -> Label { BODY.weight(600).line_height(if phone() { 26.35 } else { 21.7 }).wrap().grow() }
+
+fn chip(ui: &mut Ui, name: &str) {
+    ui.row(FIT.min_h(*CTL).pad_x(12.0).align(Align::Center).look(Look::NONE.fill(ink(SURFACE))), |ui| { ui.label(name, META.color(TEXT).ellipsis()); });
+}
+
 pub struct LiveRows {
     list: Option<Handle>,
     mounted: std::ops::Range<usize>,
     viewport_height: f32,
     warmed: Option<(std::ops::Range<usize>, f32)>,
-    filter_subagent: bool,
     tail: Option<Handle>,
-    text: Option<Handle>,
+    width: f32,
     follow: bool,
     reveal: bool,
     earliest: Option<u64>,
@@ -28,14 +98,18 @@ pub struct LiveRows {
     indexed: Option<(usize, usize)>,
     selection_revision: u64,
     subagent: String,
-    indices: Vec<usize>,
-    hidden: bool,
-    visible_indices: Vec<usize>,
+    entries: Vec<Entry>,
+    /// The entry that collects this turn's work, and the row indexed last.
+    turn: Option<usize>,
+    last: Option<usize>,
+    last_reply: Option<u64>,
+    folds: Folds,
     redraw: bool,
-    expanded: Vec<u64>,
     preview: Option<(u64, usize)>,
     file: Option<Box<str>>,
     action_menu: Option<(u64, Point)>,
+    /// The reply whose actions hold the keyboard.
+    focused: Option<u64>,
     content_menu: Option<markdown::CopyMenu>,
     external_link: Option<Box<str>>,
     action: Option<MessageAction>,
@@ -45,6 +119,10 @@ pub struct LiveRows {
     retry_images: bool,
     progress_since: Option<f64>,
     progress_step: String,
+    phase: Option<(String, i64)>,
+    /// The time of day of a Unix time in milliseconds, where the app is.
+    pub time_of_day: Option<fn(i64) -> String>,
+    meta: (u64, String),
 }
 
 impl Default for LiveRows {
@@ -54,9 +132,8 @@ impl Default for LiveRows {
             mounted: 0..0,
             viewport_height: 0.0,
             warmed: None,
-            filter_subagent: false,
             tail: None,
-            text: None,
+            width: 0.0,
             follow: true,
             reveal: true,
             earliest: None,
@@ -64,14 +141,16 @@ impl Default for LiveRows {
             indexed: None,
             selection_revision: 0,
             subagent: String::new(),
-            indices: Vec::new(),
-            hidden: false,
-            visible_indices: Vec::new(),
+            entries: Vec::new(),
+            turn: None,
+            last: None,
+            last_reply: None,
+            folds: Folds::default(),
             redraw: false,
-            expanded: Vec::new(),
             preview: None,
             file: None,
             action_menu: None,
+            focused: None,
             content_menu: None,
             external_link: None,
             action: None,
@@ -81,6 +160,9 @@ impl Default for LiveRows {
             retry_images: false,
             progress_since: None,
             progress_step: String::new(),
+            phase: None,
+            time_of_day: None,
+            meta: (0, String::new()),
         }
     }
 }
@@ -113,7 +195,8 @@ impl LiveRows {
 
     #[cfg(feature = "fixtures")]
     pub fn perf_expand_tool(&mut self, id: u64) {
-        self.expanded.push(id);
+        self.folds.turn((id, work::Part::Step));
+        if self.entries.iter().any(|entry| entry.id == id) { self.folds.turn((id, work::Part::Group)); }
     }
 
     #[cfg(feature = "fixtures")]
@@ -127,6 +210,7 @@ impl LiveRows {
     }
 
     pub fn changed(&mut self) {
+        self.phase = None;
         // A first replay batch can replace a short cached transcript at the same length.
         if self
             .indexed
@@ -154,15 +238,8 @@ impl LiveRows {
         }
         let earliest = earlier.first().or_else(|| rows.first()).map(|row| row.id);
         let old_head = std::mem::replace(&mut self.earliest, earliest);
-        let added = old_head.filter(|old| !scope_changed && self.list.is_some()
-            && earlier.first().is_some_and(|row| row.id < *old)).map_or(0, |old| {
-            earlier.iter().take_while(|row| row.id < old).filter(|row| !row.hidden && row.subagent == subagent).count()
-        });
-        if added > 0 {
-            self.follow = false;
-            self.reveal = false;
-            self.prepended += added;
-        }
+        let grew = old_head.filter(|old| !scope_changed && self.list.is_some()
+            && earlier.first().is_some_and(|row| row.id < *old));
         if scope_changed || old_head.is_some_and(|id| Some(id) != earliest)
             || self.indexed.is_some_and(|(pages, live)| earlier.len() + rows.len() < pages + live)
         {
@@ -174,26 +251,59 @@ impl LiveRows {
             pages + live
         } else {
             self.warmed = None;
-            self.indices.clear();
-            self.hidden = false;
-            self.visible_indices.clear();
+            self.entries.clear();
+            (self.turn, self.last, self.last_reply) = (None, None, None);
             0
         };
+        let count = earlier.len() + rows.len();
         self.indexed = Some((earlier.len(), rows.len()));
-        let added_rows = earlier[start.min(earlier.len())..].iter().chain(&rows[start.saturating_sub(earlier.len())..]);
-        for (i, row) in (start..).zip(added_rows) {
-            if row.hidden {
-                if !self.hidden {
-                    self.warmed = None;
-                    self.visible_indices.extend(0..i);
-                    self.hidden = true;
-                }
-            } else {
-                if self.hidden { self.visible_indices.push(i); }
-                if row.subagent == subagent { self.indices.push(i); }
-            }
+        if start < count { self.phase = None; }
+        let at = |i: usize| earlier.get(i).unwrap_or_else(|| &rows[i - earlier.len()]);
+        for i in start..count { self.index(i, at(i), &at); }
+        if self.folds.settled == 0 { self.folds.settled = if count == 0 { 0 } else { at(count - 1).id }; }
+        // Work that the new page began takes in the old head's line, so the reader's place is the entry that holds the old head.
+        let added = grew.and_then(|old| {
+            let next = self.entries.iter().position(|entry| match &entry.body { Body::Work(work) => work.steps.iter().any(|&i| at(i).id >= old), _ => entry.id >= old });
+            next.or(Some(self.entries.len()))
+        }).unwrap_or(0);
+        if grew.is_some() && added > 0 {
+            self.follow = false;
+            self.reveal = false;
+            self.prepended += added;
         }
         added > 0
+    }
+
+    fn index<'a>(&mut self, i: usize, row: &'a Row, at: &dyn Fn(usize) -> &'a Row) {
+        let brief = !self.subagent.is_empty() && row.kind == Kind::Subagent && row.target == self.subagent && !row.text.is_empty();
+        if brief { self.entries.push(Entry { id: row.id, body: Body::Task(i) }); }
+        if row.hidden || row.subagent != self.subagent { return; }
+        match row.kind {
+            // The plan is in the details.
+            Kind::Plan => return,
+            Kind::Tool | Kind::Thought => match self.turn.and_then(|turn| self.entries.get_mut(turn)) {
+                Some(Entry { body: Body::Work(work), .. }) => { work.steps.push(i); work.reply = 0; work.stamp = 0; }
+                _ => {
+                    self.turn = Some(self.entries.len());
+                    self.entries.push(Entry { id: row.id, body: Body::Work(Box::new(Work { steps: vec![i], reply: 0, stamp: 0, line: Box::default(), failed: 0 })) });
+                }
+            },
+            Kind::Subagent => match self.entries.last_mut() {
+                Some(Entry { body: Body::Cards(cards), .. }) => cards.push(i),
+                _ => self.entries.push(Entry { id: row.id, body: Body::Cards(vec![i]) }),
+            },
+            _ => {
+                if row.kind == Kind::User { self.turn = None; }
+                if row.kind == Kind::Agent {
+                    self.last_reply = Some(row.id);
+                    if self.last.is_some_and(|last| matches!(at(last).kind, Kind::Tool | Kind::Thought)) {
+                        if let Some(Entry { body: Body::Work(work), .. }) = self.turn.and_then(|turn| self.entries.get_mut(turn)) { work.reply = row.ts; work.stamp = 0; }
+                    }
+                }
+                self.entries.push(Entry { id: row.id, body: Body::Row(i) });
+            }
+        }
+        self.last = Some(i);
     }
 
     pub fn draw(
@@ -205,63 +315,97 @@ impl LiveRows {
         store: &Store,
         sub: Option<(&str, &str, &SessionQuery)>,
     ) -> Option<Route> {
-        let filtered = sub.is_some();
-        if self.filter_subagent != filtered {
-            self.filter_subagent = filtered;
-            self.warmed = None;
+        self.draw_with(ui, earlier, rows, images, store, sub, Around::default())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_with(
+        &mut self,
+        ui: &mut Ui,
+        earlier: &[Row],
+        rows: &[Row],
+        images: &Images,
+        store: &Store,
+        sub: Option<(&str, &str, &SessionQuery)>,
+        mut around: Around<'_>,
+    ) -> Option<Route> {
+        let files = sub.and_then(|(node, id, _)| store.session(node, id))
+            .is_some_and(|chat| chat.reachable && chat.archived_at.is_none());
+        let source = Source { earlier, rows, images, store, sub, files };
+        if self.entries.is_empty() {
+            self.draw_empty(ui, &source, &mut around);
+            return None;
         }
-        let indices = std::mem::take(if filtered { &mut self.indices } else { &mut self.visible_indices });
-        let indexed = filtered || self.hidden;
-        let count = if indexed { indices.len() } else { earlier.len() + rows.len() };
-        let at = |i| {
-            let index = if indexed { indices[i] } else { i };
-            earlier
-                .get(index)
-                .unwrap_or_else(|| &rows[index - earlier.len()])
-        };
+        let mut entries = std::mem::take(&mut self.entries);
+        let count = entries.len();
         self.mounted = count..0;
         self.tail = None;
-        self.text = None;
         let mut route = None;
         if let Some(list) = self.list.filter(|_| self.prepended != 0) {
             ui.keep_scroll_on_prepend(&list, std::mem::take(&mut self.prepended));
         }
         self.reveal = false;
+        let keys = std::cell::RefCell::new(&mut entries);
         let list = ui.section_list(
             "thread",
-            &SectionList::new(count)
-                .row_h(ROW_ESTIMATE)
-                .measured()
-                .follow_end(self.follow)
-                .overlay_scrollbar()
-                .trail(if count == 0 && self.progress_since.is_some() { END_LINE + 24.0 } else { END_LINE }),
-            &|i| at(i).id as i64,
+            &SectionList {
+                leading_height: 12.0 + if around.earlier.is_some() { *ROW + 12.0 } else { 0.0 },
+                ..SectionList::new(count).row_h(ROW_ESTIMATE).measured().follow_end(self.follow).overlay_scrollbar().trail(16.0)
+            },
+            &|i| keys.borrow()[i].id as i64,
             &mut |ui, part, _| match part {
+                SectionPart::Leading => if let Some(draw) = &mut around.earlier {
+                    super::column(ui, Edges::ZERO.t(12.0), |ui| {
+                        ui.row(Node::row().w(Size::Grow).min_h(*ROW).gap(6.0).align(Align::Center).justify(Justify::Center), |ui| draw(ui));
+                    });
+                },
                 SectionPart::Row(i) => {
                     self.mounted.start = self.mounted.start.min(i);
                     self.mounted.end = i + 1;
-                    if let Some(next) = self.row(ui, at(i), images, store, sub) {
-                        route = Some(next);
-                    }
-                    if i + 1 == count { draw_progress(ui, self.progress_since, &self.progress_step); }
+                    let mut entries = keys.borrow_mut();
+                    let last = i + 1 == count;
+                    let gap = if last && around.sending.is_some() { 32.0 } else { space_after(&entries[i], entries.get(i + 1), &source) };
+                    // Messages on their way and the Working line come after the last entry's gap.
+                    let more = last && (around.sending.is_some() || self.progress_since.is_some());
+                    let node = Node::column().w(Size::Grow).max_w(*MEASURE).padding(Edges::ZERO.b(if more { 0.0 } else { gap }));
+                    let entry = &mut entries[i];
+                    let mut next = None;
+                    ui.row(Node::row().w(Size::Grow).justify(Justify::Center).pad_x(*ORIGIN), |ui| {
+                        let column = ui.column(node, |ui| {
+                            next = self.entry(ui, entry, &source).or(next.take());
+                            if more { ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.t(gap)), |ui| self.draw_end(ui, &source, &mut around)); }
+                        });
+                        self.width = ui.rect(&column).w;
+                    });
+                    if next.is_some() { route = next; }
                 }
-                SectionPart::Trailing => {
-                    if count == 0 { draw_progress(ui, self.progress_since, &self.progress_step); }
-                    self.tail = Some(ui.node("end", Node::DEFAULT.h_px(END_LINE)))
-                }
+                SectionPart::Trailing => { self.tail = Some(ui.node("end", Node::DEFAULT.h_px(END_LINE))); }
                 _ => {}
             },
         );
-        markdown::copy_selected_rows(ui, &list.handle, count, self.selection_revision, &mut self.content_menu, &mut |i, write| {
-            let row = at(i);
-            markdown::write_row_text(row, self.expanded.contains(&row.id), write);
+        self.entries = entries;
+        let revision = self.selection_revision;
+        markdown::copy_selected_rows(ui, &list.handle, count, revision, &mut self.content_menu, &mut |i, write| {
+            match &self.entries[i].body {
+                Body::Row(i) | Body::Task(i) => {
+                    let row = source.at(*i);
+                    write(row.markdown.as_ref().map_or(row.text.as_str(), |markdown| &markdown.text));
+                }
+                Body::Cards(_) => {}
+                Body::Work(_) => self.folds.write(self.entries[i].id, write),
+            }
         });
         if let Some((id, point)) = self.action_menu {
-            if let Some(row) = earlier.iter().chain(rows).find(|row| row.id == id) {
-                self.row_menu(ui, row, point, earlier, rows);
+            if let Some(row) = source.earlier.iter().chain(rows).find(|row| row.id == id) {
+                self.row_menu(ui, row, point, &source);
             } else {
                 self.action_menu = None;
             }
+        }
+        if let Some(menu) = self.folds.menu.take() {
+            let (done, turn) = menu.draw(ui);
+            if let Some(key) = turn { self.folds.turn(key); }
+            if !done { self.folds.menu = Some(menu); }
         }
         if let Some(open) = self.content_menu.as_ref().and_then(|menu| menu.draw(ui)) {
             let menu = self.content_menu.take().unwrap();
@@ -274,31 +418,29 @@ impl LiveRows {
                 }
             }
         }
-        if filtered { self.indices = indices; } else { self.visible_indices = indices; }
         self.list = Some(list.handle);
-        if !self.follow
-            && ui
-                .button("latest", "Jump to latest", &Button::DEFAULT)
-                .clicked
-        {
-            self.jump_to_latest();
-        }
         if let Some((id, index)) = self.preview {
-            if let Some(file) = earlier
-                .iter()
-                .chain(rows)
-                .find(|r| r.id == id)
-                .and_then(|row| row.image.iter().chain(&row.attachments).nth(index))
-            {
-                let pixels = pixels(images, file, ui.view_size().width.max(126.0));
-                if panels::quick_look(ui, pixels.as_ref()) {
-                    self.preview = None;
-                }
-            } else {
-                self.preview = None;
-            }
+            let file = source.earlier.iter().chain(rows).find(|row| row.id == id).and_then(|row| row.image.iter().chain(&row.attachments).nth(index));
+            let pixels = file.and_then(|file| pixels(images, file, ui.view_size().width.max(126.0)));
+            if file.is_none() || panels::quick_look(ui, pixels.as_ref()) { self.preview = None; }
         }
         route
+    }
+
+    fn draw_end(&mut self, ui: &mut Ui, source: &Source<'_>, around: &mut Around<'_>) {
+        if let Some(draw) = &mut around.sending { draw(ui); }
+        if let Some(since) = self.progress_since { self.draw_progress(ui, source, since); }
+    }
+
+    // A thread with nothing in it yet.
+    fn draw_empty(&mut self, ui: &mut Ui, source: &Source<'_>, around: &mut Around<'_>) {
+        ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| super::column(ui, Edges::ZERO.t(12.0), |ui| {
+            self.draw_end(ui, source, around);
+            if around.sending.is_none() && self.progress_since.is_none() {
+                let words = if self.subagent.is_empty() { "No messages yet." } else { "This subagent isn't in the loaded part of the conversation." };
+                ui.row(Node::row().w(Size::Grow).justify(Justify::Center).pad_y(20.0), |ui| { ui.label(words, *META); });
+            }
+        }));
     }
 
     pub fn finish(&mut self, ui: &Ui) -> bool {
@@ -316,7 +458,7 @@ impl LiveRows {
         if !self.reveal {
             self.follow = at_end;
         }
-        std::mem::take(&mut self.redraw) || self.reveal || previous != self.follow
+        std::mem::take(&mut self.redraw) || std::mem::take(&mut self.folds.redraw) || self.reveal || previous != self.follow
     }
 
     pub fn prewarm(&mut self, earlier: &[Row], rows: &[Row], width: f32,
@@ -325,8 +467,7 @@ impl LiveRows {
         if self.mounted.is_empty() || self.viewport_height <= 0.0 {
             return;
         }
-        let indices = if self.filter_subagent { Some(&self.indices) } else { self.hidden.then_some(&self.visible_indices) };
-        let count = indices.map_or(earlier.len() + rows.len(), Vec::len);
+        let count = self.entries.len();
         let mounted = self.mounted.start.min(count)..self.mounted.end.min(count);
         let fringe = ((2.0 * self.viewport_height / ROW_ESTIMATE).ceil() as usize).min(PREWARM_ROWS_PER_EDGE);
         let band = mounted.start.saturating_sub(fringe)..(mounted.end + fringe).min(count);
@@ -343,8 +484,8 @@ impl LiveRows {
         };
         let above = uncovered(band.start..mounted.start).rev();
         let below = uncovered(mounted.end..band.end);
-        for index in above.chain(below) {
-            let index = indices.map_or(index, |indices| indices[index]);
+        for entry in above.chain(below) {
+            let Body::Row(index) = self.entries[entry].body else { continue };
             let row = earlier.get(index).unwrap_or_else(|| &rows[index - earlier.len()]);
             if let Some(value) = &row.markdown {
                 markdown[used] = Some(value.clone());
@@ -356,24 +497,17 @@ impl LiveRows {
         }
     }
 
-    pub fn text_width(&self, ui: &Ui) -> Option<f32> {
-        let width = self.text.map(|text| ui.rect(&text).w)
-            .or_else(|| self.list.map(|list| ui.rect(&list).w - 32.0))?;
-        (width.is_finite() && width > 0.0).then_some(width)
-    }
+    pub fn text_width(&self, _: &Ui) -> Option<f32> { (self.width.is_finite() && self.width > 0.0).then_some(self.width) }
 
-    fn row_menu(&mut self, ui: &mut Ui, row: &Row, point: Point, earlier: &[Row], rows: &[Row]) {
-        let message = matches!(row.kind, Kind::Agent | Kind::User);
-        let retry = (message && self.retry).then(|| retry_prompt(earlier, rows, row, self.retry_images)).flatten();
-        let expanded = self.expanded.contains(&row.id);
-        let mut items = [MenuItem::new("Copy row"); 4];
+    fn row_menu(&mut self, ui: &mut Ui, row: &Row, point: Point, source: &Source<'_>) {
+        let retry = self.retry.then(|| retry_prompt(source.earlier, source.rows, row, self.retry_images)).flatten();
+        let mut items = [MenuItem::new("Copy"); 4];
         let mut actions = [0; 4];
         let mut count = 1;
         for (enabled, action, label) in [
-            (message && self.quote, 1, "Quote in reply"),
-            (message && self.fork, 2, "Fork conversation"),
+            (self.quote, 1, "Quote in reply"),
+            (self.fork, 2, "Fork conversation"),
             (retry.is_some(), 3, "Retry last message"),
-            (matches!(row.kind, Kind::Tool | Kind::Thought), 4, if expanded { "Collapse" } else { "Expand" }),
         ] {
             if enabled {
                 items[count] = MenuItem::new(label);
@@ -381,191 +515,303 @@ impl LiveRows {
                 count += 1;
             }
         }
-        let selection = ui.menu("message-context", point, &items[..count], &Menu::DEFAULT.context(MenuContext::DEFAULT).name("Message actions"));
-        match selection.chosen.map(|i| actions[i]) {
-            Some(0) => {
-                let text = if row.kind == Kind::Tool || row.text.is_empty() { &row.title } else { &row.text };
-                let _ = ui.request_clipboard_write(text);
-            }
-            Some(1) => self.action = Some(MessageAction::Quote(row.text.as_str().into())),
-            Some(2) => self.action = Some(MessageAction::Fork),
-            Some(3) => self.action = retry.map(|prompt| MessageAction::Retry {
-                text: prompt.text.as_str().into(), files: prompt.recorded_files.clone(),
-            }),
-            Some(4) => self.toggle_row(row.id),
-            _ => {}
-        }
+        let selection = kit::menu(ui, "message-context", point, "Message actions", &items[..count]);
+        if let Some(chosen) = selection.chosen { self.act(ui, row, actions[chosen], source); }
         if selection.dismissed || selection.chosen.is_some() { self.action_menu = None; }
     }
 
-    fn toggle_row(&mut self, id: u64) {
-        self.redraw = true;
-        if let Some(i) = self.expanded.iter().position(|expanded| *expanded == id) {
-            self.expanded.swap_remove(i);
-        } else {
-            self.expanded.push(id);
+    // Copy, Quote, Fork, Retry.
+    fn act(&mut self, ui: &mut Ui, row: &Row, action: usize, source: &Source<'_>) {
+        match action {
+            0 => { let _ = ui.request_clipboard_write(&row.text); }
+            1 => self.action = Some(MessageAction::Quote(row.text.as_str().into())),
+            2 => self.action = Some(MessageAction::Fork),
+            _ => self.action = retry_prompt(source.earlier, source.rows, row, self.retry_images).map(|prompt| MessageAction::Retry {
+                text: prompt.text.as_str().into(), files: prompt.recorded_files.clone(),
+            }),
         }
     }
 
-    fn row(
-        &mut self,
-        ui: &mut Ui,
-        row: &Row,
-        images: &Images,
-        store: &Store,
-        sub: Option<(&str, &str, &SessionQuery)>,
-    ) -> Option<Route> {
+    fn entry(&mut self, ui: &mut Ui, entry: &mut Entry, source: &Source<'_>) -> Option<Route> {
+        let at = |i: usize| source.at(i);
+        match &mut entry.body {
+            Body::Row(i) => self.row(ui, at(*i), source),
+            Body::Task(i) => {
+                let row = at(*i);
+                ui.label("Task", META.weight(500));
+                let mut links = markdown::Links { files: source.files, row_selection: true, ..Default::default() };
+                ui.column(Node::column().w(Size::Grow).padding(Edges::new(16.0, 12.0, 16.0, 12.0)).margin(Edges::ZERO.t(4.0)).look(Look::NONE.fill(ink(SURFACE))), |ui| {
+                    self.text(ui, row, reply_text(), source, &mut links);
+                });
+                self.follow_links(links)
+            }
+            Body::Cards(cards) => {
+                let mut route = None;
+                let running = cards.iter().any(|&i| helper(at(i)).is_some_and(|helper| !helper.idle));
+                ui.column(Node::column().w(Size::Grow).gap(4.0), |ui| {
+                    if cards.len() > 1 { ui.label_fmt(format_args!("{} helpers{}", cards.len(), if running { " in parallel" } else { "" }), *META); }
+                    for &i in cards.iter() { ui.id(at(i).id, |ui| route = self.card(ui, at(i), source).or(route.take())); }
+                });
+                route
+            }
+            Body::Work(work) => {
+                let steps = work.steps.iter().map(|&i| at(i));
+                let stamp = steps.clone().fold(1, |hash: u64, row| hash.rotate_left(7) ^ work::stamp(row));
+                if work.stamp != stamp { (work.line, work.failed) = work::summary(steps.clone(), work.reply); work.stamp = stamp; }
+                let scope = Scope { store: source.store, entry: entry.id, files: source.files };
+                let mut links = markdown::Links { files: source.files, row_selection: true, ..Default::default() };
+                self.folds.draw(ui, &scope, &work.line, work.failed, &work.steps, &at, &mut links);
+                // The pictures its tools returned stay visible while it is closed.
+                for row in steps { if row.image.is_some() || !row.attachments.is_empty() { ui.id(row.id, |ui| self.attachments(ui, row, source)); } }
+                self.follow_links(links)
+            }
+        }
+    }
+
+    fn follow_links(&mut self, links: markdown::Links) -> Option<Route> {
+        if links.file.is_some() { self.file = links.file; }
+        if links.web.is_some() { self.external_link = links.web; }
+        if links.copy.is_some() { self.content_menu = links.copy; }
+        links.route
+    }
+
+    // Markdown where the text has any, else the text as it is.
+    fn text(&mut self, ui: &mut Ui, row: &Row, style: Label, source: &Source<'_>, links: &mut markdown::Links) {
+        match &row.markdown {
+            Some(text) => markdown::draw(ui, text, source.store, if row.kind == Kind::Rich { "Build" } else { "Session" }, TEXT, links),
+            None => { markdown::spanned(ui, &row.text, style, &[], Some(0), &mut links.copy); }
+        }
+    }
+
+    fn row(&mut self, ui: &mut Ui, row: &Row, source: &Source<'_>) -> Option<Route> {
+        let mut links = markdown::Links { files: source.files, row_selection: true, ..Default::default() };
         let mut route = None;
-        let handle = ui.column(
-            Node::column()
-                .flags(super::CONTEXT_HIT)
-                .pad_x(16.0)
-                .pad_y(super::ROW_PADDING_Y)
-                .gap(3.0),
-            |ui| {
-                match row.kind {
-                    Kind::User => {
-                        let label = super::rows::user(ui, &row.text);
-                        markdown::select_text(ui, &row.text, &label, Some(0), &mut self.content_menu);
-                    }
-                    Kind::Thought if !self.expanded.contains(&row.id) => {
-                        markdown::selectable_label(ui, &row.text, REPLY_TEXT.lines(2), Some(0), &mut self.content_menu);
-                    }
-                    Kind::Tool => {
-                        let expanded = self.expanded.iter().position(|id| *id == row.id);
-                        ui.row(Node::row().gap(8.0), |ui| {
-                            ui.label(super::rows::tool_status(&row.status), Label::CAPTION);
-                            let title = if row.title.is_empty() {
-                                "Tool"
-                            } else {
-                                &row.title
-                            };
-                            let button = ui.button("tool", title, &Button::DEFAULT);
-                            if button.clicked { self.toggle_row(row.id); }
-                            if let Some(point) = super::context_point(ui, &button.handle) {
-                                self.action_menu = Some((row.id, point));
-                            }
-                        });
-                        if expanded.is_some() {
-                            for (i, path) in row.diffs.iter().enumerate() {
-                                ui.id(i as u64, |ui| {
-                                    if let Some(menu) = markdown::copy_label(ui, path, Label::CAPTION, "Copy path") {
-                                        self.content_menu = Some(menu);
-                                    }
-                                });
-                            }
-                            if let Some(cell) = &row.cell {
-                                let mut offset = 0;
-                                let mut select = |ui: &mut Ui, text: &str| {
-                                    markdown::selectable_label(ui, text, Label::MONO.wrap().grow(), Some(offset), &mut self.content_menu);
-                                    if !text.is_empty() { offset += text.len() + 1; }
-                                };
-                                if !cell.source.is_empty() {
-                                    ui.label("Script", Label::CAPTION.bold());
-                                    select(ui, &cell.source);
-                                    if ui.button("copy-script", "Copy script", &Button::DEFAULT).clicked {
-                                        let _ = ui.request_clipboard_write(&cell.source);
-                                    }
-                                }
-                                for result in &cell.responses {
-                                    select(ui, result);
-                                }
-                                for (_, call) in &cell.calls {
-                                    ui.label(&call.title, Label::CAPTION.bold());
-                                    ui.label(super::rows::tool_status(&call.status), Label::CAPTION);
-                                    if !call.text.is_empty() {
-                                        select(ui, &call.text);
-                                    }
-                                }
-                            } else if !row.text.is_empty() {
-                                markdown::selectable_label(ui, &row.text, Label::MONO.wrap().grow(), Some(0), &mut self.content_menu);
-                            }
-                        }
-                    }
-                    Kind::Subagent => {
-                        ui.label(&row.title, Label::CAPTION.bold());
-                        ui.label(&row.status, Label::CAPTION);
-                        if let Some((machine, id, filters)) = sub {
-                            if !row.target.is_empty()
-                                && ui.button("open", "Open", &Button::DEFAULT).clicked
-                            {
-                                route = Some(Route::Session {
-                                    machine: machine.into(),
-                                    id: id.into(),
-                                    filters: SessionQuery {
-                                        sub: Some(row.target.as_str().into()),
-                                        review: false,
-                                        file: None,
-                                        ..filters.clone()
-                                    },
-                                });
-                            }
-                        }
-                    }
-                    _ => {
-                        if !row.title.is_empty() {
-                            ui.label(&row.title, Label::CAPTION.bold());
-                        }
-                        if let Some(text) = &row.markdown {
-                            let card_label = if row.kind == Kind::Rich { "Build" } else { "Session" };
-                            let files = sub.and_then(|(node, id, _)| store.session(node, id))
-                                .is_some_and(|chat| chat.reachable && chat.archived_at.is_none());
-                            let mut links = markdown::Links { files, row_selection: true, ..Default::default() };
-                            markdown::draw(ui, text, store, card_label, &mut links);
-                            route = links.route;
-                            if let Some(file) = links.file { self.file = Some(file); }
-                            if let Some(menu) = links.copy { self.content_menu = Some(menu); }
-                        } else if !row.text.is_empty() {
-                            self.text = Some(markdown::selectable_label(ui, &row.text, REPLY_TEXT, Some(0), &mut self.content_menu));
-                        }
-                    }
+        let message = matches!(row.kind, Kind::Agent | Kind::User) && !row.text.trim().is_empty();
+        let handle = ui.column(Node::column().w(Size::Grow).flags(super::CONTEXT_HIT), |ui| match row.kind {
+            Kind::User => route = self.user(ui, row, source, &mut links),
+            Kind::Agent => {
+                let streaming = self.progress_since.is_some() && self.last_reply == Some(row.id);
+                let body = ui.node("reply", Node::column().w(Size::Grow));
+                let hovered = ui.hovered(&body, true);
+                ui.within(&body, &mut |ui| {
+                    if !row.text.is_empty() { self.text(ui, row, reply_text(), source, &mut links); }
+                    if message && !streaming && !phone() { self.answer_actions(ui, row, hovered, source); }
+                });
+                if row.image.is_some() || !row.attachments.is_empty() {
+                    ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.t(if row.text.is_empty() { 0.0 } else { 4.0 })), |ui| self.attachments(ui, row, source));
                 }
-                if matches!(row.kind, Kind::Agent | Kind::User) && !row.text.is_empty() {
-                    let menu = ui.button("message-actions", "…", &Button::DEFAULT.name("Message actions"));
-                    if menu.clicked || menu.secondary {
-                        let rect = ui.rect(&menu.handle);
-                        self.action_menu = Some((row.id, Point::new(rect.x, rect.y + rect.h)));
-                        self.redraw = true;
+            }
+            Kind::Rich => self.rich(ui, row, source, &mut links),
+            Kind::Goal => {
+                ui.row(Node::row().w(Size::Grow).gap(6.0), |ui| {
+                    ui.label(&row.title, META.ellipsis());
+                    if !row.text.is_empty() { ui.label_fmt(format_args!("· {}", row.text), META.ellipsis()); }
+                });
+            }
+            Kind::Permission | Kind::Elicitation => {
+                ui.row(Node::row().w(Size::Grow).min_h(32.0).align(Align::Center), |ui| { ui.label(&row.text, META.grow().ellipsis()); });
+            }
+            _ => self.notice(ui, row),
+        });
+        if message {
+            if let Some(point) = super::context_point(ui, &handle).filter(|_| links.copy.is_none()) { self.action_menu = Some((row.id, point)); }
+        }
+        self.follow_links(links).or(route)
+    }
+
+    fn user(&mut self, ui: &mut Ui, row: &Row, source: &Source<'_>, links: &mut markdown::Links) -> Option<Route> {
+        let mut route = None;
+        let sender = match row.extra.as_deref() { Some(Extra::Sender(sender)) => Some(sender), _ => None };
+        let bar = ui.column(Node::column().w(Size::Grow).gap(8.0).padding(Edges::ZERO.l(19.0)), |ui| {
+            if let Some(sender) = sender { route = sender_line(ui, sender); }
+            if row.image.is_some() || !row.attachments.is_empty() { self.attachments(ui, row, source); }
+            if row.text.is_empty() { return; }
+            if sender.is_some_and(|sender| sender.reply) { self.text(ui, row, reply_text(), source, links); return; }
+            let style = user_text();
+            match &row.markdown {
+                Some(tagged) => markdown::tagged(ui, tagged, source.store, style, links),
+                None => { markdown::spanned(ui, &row.text, style, &[], Some(0), &mut links.copy); }
+            }
+        });
+        left_bar(ui, &bar, 3.0, if sender.is_some() { TEXT2 } else { TEXT }, 0.0);
+        route
+    }
+
+    /// Copy, Quote, Retry and Fork under a reply, with what the last turn took; there while the pointer or the keyboard is.
+    fn answer_actions(&mut self, ui: &mut Ui, row: &Row, hovered: bool, source: &Source<'_>) {
+        let last = self.last_reply == Some(row.id) && self.progress_since.is_none();
+        if last { self.reply_meta(row); }
+        let retry = self.retry && self.last_reply == Some(row.id) && retry_prompt(source.earlier, source.rows, row, self.retry_images).is_some();
+        let show = hovered || self.focused == Some(row.id);
+        let mut chosen = None;
+        let mut focused = false;
+        let style = META.weight(700).color(TEXT);
+        ui.row(Node::row().w(Size::Grow).h_px(20.0).gap(20.0).align(Align::Center), |ui| {
+            // Out of sight they keep their names for the keyboard and a screen reader.
+            if markdown::copy_button(ui, "Copy", style, 0.0, show) { chosen = Some(0); }
+            for (on, action, name, text) in [(self.quote, 1, "Quote in reply", "Quote"), (retry, 3, "Retry last message", "Retry"), (self.fork, 2, "Fork conversation", "Fork")] {
+                if !on { continue; }
+                let press = kit::press(ui, name, name, FIT.h_px(20.0).align(Align::Center), &Pressable::DEFAULT.look(&WASH), |ui, _| if show { ui.label(text, style); });
+                focused |= press.focused;
+                if press.clicked { chosen = Some(action); }
+            }
+            if show && last && !self.meta.1.is_empty() { ui.label(&self.meta.1, *META); }
+        });
+        if focused { self.focused = Some(row.id); } else if self.focused == Some(row.id) { self.focused = None; }
+        if let Some(action) = chosen { self.act(ui, row, action, source); }
+    }
+
+    // "Worked 1m 52s · 14.2k tokens · $0.09 · 14:05".
+    fn reply_meta(&mut self, row: &Row) {
+        let turn = match row.extra.as_deref() { Some(Extra::Turn(turn)) => *turn, _ => Turn::default() };
+        let stamp = row.id ^ (turn.ms as u64).rotate_left(20) ^ (row.ts as u64).rotate_left(40) | 1 << 63;
+        if self.meta.0 == stamp { return; }
+        let tokens = (turn.tokens > 0).then(|| format!("{} tokens", app_core::conversation::tools::compact(turn.tokens)));
+        let parts = [(turn.ms > 0).then(|| format!("Worked {}", app_core::time::clock(turn.ms as u64))), tokens,
+            (turn.cents > 0).then(|| format!("${}.{:02}", turn.cents / 100, turn.cents % 100)),
+            self.time_of_day.filter(|_| row.ts > 0).map(|time| time(row.ts))];
+        self.meta = (stamp, parts.into_iter().flatten().collect::<Vec<_>>().join(" · "));
+    }
+
+    /// Pictures at their own size, 320 px high at most, and files as chips.
+    fn attachments(&mut self, ui: &mut Ui, row: &Row, source: &Source<'_>) {
+        let width = if self.width > 0.0 { self.width } else { *MEASURE };
+        // shortcut: files stack instead of sharing a line, wrap them when chats attach several small pictures.
+        ui.column(Node::column().w(Size::Grow).gap(6.0), |ui| {
+            for (i, file) in row.image.iter().chain(&row.attachments).enumerate() {
+                ui.id(i as u64, |ui| {
+                    if file.file {
+                        chip(ui, &file.name);
+                        return;
                     }
+                    let Some(image) = pixels(source.images, file, width) else { return };
+                    let (w, h) = (image.width.max(1) as f32, image.height.max(1) as f32);
+                    let scale = (width / w).min(320.0 / h).min(1.0);
+                    let (w, h) = (w * scale, h * scale);
+                    let press = kit::press(ui, "preview", &file.name, FIT.w_px(w).h_px(h), &Pressable::DEFAULT, |ui, _| {
+                        let _ = ui.image("attachment", &file.name, &image, &ImageStyle::DEFAULT.w_px(w).h_px(h));
+                    });
+                    if press.clicked { self.preview = Some((row.id, i)); }
+                });
+            }
+        });
+    }
+
+    fn card(&mut self, ui: &mut Ui, row: &Row, source: &Source<'_>) -> Option<Route> {
+        let mut route = None;
+        let none = Helper::default();
+        let helper = helper(row).unwrap_or(&none);
+        let harness = source.sub.and_then(|(node, id, _)| source.store.session(node, id)).map_or("", |chat| crate::shell::build_list::harness_name(&chat.harness));
+        let title = [helper.title.as_ref(), row.title.as_str()].into_iter().find(|title| !title.is_empty()).unwrap_or("Subagent");
+        let state = if helper.needs_you { "needs you" } else if helper.stop.as_ref() == "error" { "failed" } else if helper.stop.as_ref() == "cancelled" { "stopped" } else { "done" };
+        let card = ui.row(Node::row().w(Size::Grow).min_h(*ROW_LIST).gap(12.0).align(Align::Center).padding(Edges::ZERO.l(14.0)), |ui| {
+            ui.column(Node::column().w(Size::Grow), |ui| {
+                ui.label(title, BODY.weight(600).grow().ellipsis());
+                let name = [harness, if harness.is_empty() { "" } else { " · " }];
+                if !helper.idle && !helper.needs_you {
+                    ui.row(Node::row().w(Size::Grow).gap(6.0).align(Align::Center), |ui| {
+                        kit::working_line(ui);
+                        if helper.last_tool.is_empty() { ui.label_fmt(format_args!("{}{}working", name[0], name[1]), META.ellipsis()); }
+                        else { ui.label_fmt(format_args!("{}{}now: {}", name[0], name[1], helper.last_tool), META.ellipsis()); }
+                        elapsed(ui, helper.started);
+                    });
+                } else {
+                    let ran = if helper.started > 0 && helper.end > 0 { format!(" · {}", app_core::time::clock((helper.end - helper.started).max(0) as u64)) } else { String::new() };
+                    let tokens = if helper.tokens > 0 { format!(" · {} tokens", app_core::conversation::tools::compact(helper.tokens)) } else { String::new() };
+                    ui.label_fmt(format_args!("{}{}{state}{ran} · {} tool{}{tokens}", name[0], name[1], helper.tools, if helper.tools == 1 { "" } else { "s" }), META.grow().ellipsis());
                 }
-                for (i, file) in row.image.iter().chain(&row.attachments).enumerate() {
-                    ui.id(i as u64, |ui| {
-                        let mut draw = |ui: &mut Ui| {
-                            if row.initial_prompt {
-                                ui.label(&file.name, Label::CAPTION);
-                            }
-                            if let Some(image) = pixels(images, file, 126.0) {
-                                let _ = ui.image(
-                                    "attachment",
-                                    &file.name,
-                                    &image,
-                                    &ImageStyle::DEFAULT.w_px(126.0).h_px(64.0),
-                                );
-                                let label = if row.initial_prompt { "Quick Look" } else { &file.name };
-                                if ui.button("preview", label, &Button::DEFAULT).clicked {
-                                    self.preview = Some((row.id, i));
-                                }
-                            } else if !row.initial_prompt {
-                                if let Some(size) = file.size {
-                                    ui.label_fmt(format_args!("{} · {} bytes", file.name, size), Label::CAPTION);
-                                } else {
-                                    ui.label(&file.name, Label::CAPTION);
-                                }
-                            }
-                        };
-                        if row.initial_prompt {
-                            ui.row(Node::row().h_px(64.0).gap(8.0), draw);
-                        } else {
-                            draw(ui);
-                        }
+            });
+            if let Some((machine, id, filters)) = source.sub.filter(|_| !row.target.is_empty()) {
+                let open = word(ui, "open", "Open");
+                ui.a11y_name(&open.handle, &format!("Open {title}"));
+                if open.clicked {
+                    route = Some(Route::Session {
+                        machine: machine.into(),
+                        id: id.into(),
+                        filters: SessionQuery { sub: Some(row.target.as_str().into()), review: false, file: None, ..filters.clone() },
                     });
                 }
-            },
-        );
-        if let Some(point) = super::context_point(ui, &handle).filter(|_| !row.text.is_empty() || !row.title.is_empty()) {
-            self.action_menu = Some((row.id, point));
-        }
+            }
+        });
+        left_bar(ui, &card, 2.0, TEXT, 0.0);
         route
+    }
+
+    /// A card an agent showed: its title, words, table and picture.
+    fn rich(&mut self, ui: &mut Ui, row: &Row, source: &Source<'_>, links: &mut markdown::Links) {
+        ui.column(Node::column().w(Size::Grow).look(Look::NONE.fill(ink(SURFACE))), |ui| {
+            if !row.title.is_empty() {
+                ui.row(Node::row().w(Size::Grow).pad_x(8.0).pad_y(6.0), |ui| { ui.label(&row.title, META.weight(600).color(TEXT).wrap().grow()); });
+            }
+            if !row.text.is_empty() {
+                ui.column(Node::column().w(Size::Grow).pad_x(8.0).pad_y(6.0), |ui| self.text(ui, row, reply_text(), source, links));
+            }
+            if let Some(Extra::Table(table)) = row.extra.as_deref() { markdown::plain_table(ui, &table.columns, &table.rows); }
+            if row.image.is_some() || !row.attachments.is_empty() {
+                ui.column(Node::column().w(Size::Grow).pad(8.0), |ui| self.attachments(ui, row, source));
+            }
+        });
+    }
+
+    /// A line in the middle of the thread: what happened, why, and its trace.
+    fn notice(&mut self, ui: &mut Ui, row: &Row) {
+        let notice = match row.extra.as_deref() { Some(Extra::Notice(notice)) => Some(notice), _ => None };
+        if notice.is_some_and(|notice| notice.code.as_ref() == "compaction") {
+            ui.label(&row.text, META.color(DANGER).wrap().grow());
+            return;
+        }
+        ui.column(Node::column().w(Size::Grow).gap(2.0).align(Align::Center), |ui| {
+            let line = |ui: &mut Ui, text: &str, style: Label| if !text.is_empty() { ui.label(text, style.wrap()); };
+            line(ui, &row.title, META.weight(500));
+            line(ui, &row.text, *META);
+            if let Some(trace) = notice.map(|notice| notice.trace.as_ref()).filter(|trace| !trace.is_empty()) {
+                let text = format!("Trace {trace}");
+                markdown::selectable_label(ui, &text, META.font(crate::theme::MONO), None, &mut self.content_menu);
+            }
+        });
+    }
+
+    fn draw_progress(&mut self, ui: &mut Ui, source: &Source<'_>, since: f64) {
+        let turn = self.progress_step == "Working";
+        if turn && self.phase.is_none() {
+            let rows = source.earlier.iter().chain(source.rows).filter(|row| row.subagent == self.subagent);
+            self.phase = Some(work::phase(rows));
+        }
+        let (label, at) = match &self.phase { Some((label, at)) if turn => (label.as_str(), *at), _ => (self.progress_step.as_str(), 0) };
+        let row = ui.row(Node::row().w(Size::Grow).min_h(*CTL).gap(12.0).align(Align::Center), |ui| {
+            kit::working_line(ui);
+            ui.label(label, META.ellipsis());
+            if at > 0 { elapsed(ui, at); } else { super::state::seconds(ui, ui.now() - since); }
+        });
+        ui.set_role(&row, pxui::Role::StatusBar, pxui::A11yStates::default());
+        ui.a11y_name(&row, label);
+    }
+}
+
+fn helper(row: &Row) -> Option<&Helper> { match row.extra.as_deref() { Some(Extra::Helper(helper)) => Some(helper), _ => None } }
+
+/// The time since `at`, a Unix time in milliseconds.
+fn elapsed(ui: &mut Ui, at: i64) { super::state::seconds(ui, (app_core::time::now_ms() as i64 - at) as f64 / 1000.0); }
+
+fn sender_line(ui: &mut Ui, sender: &Sender) -> Option<Route> {
+    let mut route = None;
+    ui.row(Node::row().w(Size::Grow).gap(4.0).align(Align::Center), |ui| {
+        ui.label(&sender.label, META.weight(500));
+        if sender.session.is_empty() { return; }
+        let press = kit::press(ui, "chat", "Open chat", FIT.pad_x(2.0), &Pressable::DEFAULT.look(&WASH), |ui, _| { ui.label("Open chat", META.weight(600).color(TEXT)); });
+        ui.a11y_name(&press.handle, &format!("Open {}", sender.label));
+        if press.clicked { route = Some(markdown::session_route(&sender.node, &sender.session)); }
+    });
+    route
+}
+
+// Messages carry the thread, so they get room; work and cards stay close.
+fn space_after(entry: &Entry, next: Option<&Entry>, source: &Source<'_>) -> f32 {
+    let kind = |entry: &Entry| match entry.body { Body::Row(i) => Some(source.at(i).kind), Body::Task(_) => Some(Kind::Task), _ => None };
+    match (kind(entry), next.and_then(kind)) {
+        (_, Some(Kind::User)) => 32.0,
+        (None, _) | (_, None) => 8.0,
+        _ => 12.0,
     }
 }
 
@@ -577,18 +823,6 @@ fn retry_prompt<'a>(earlier: &'a [Row], rows: &'a [Row], reply: &Row, images: bo
         (!files.requires_image || images).then_some(prompt)
     } else {
         (prompt.image.is_none() && prompt.attachments.is_empty() && !prompt.text.trim().is_empty()).then_some(prompt)
-    }
-}
-
-fn draw_progress(ui: &mut Ui, since: Option<f64>, step: &str) {
-    if let Some(since) = since {
-        ui.row(Node::row().gap(8.0).pad_x(16.0), |ui| {
-            if step == "Pending" {
-                ui.label(step, Label::CAPTION);
-            } else {
-                super::working(ui, since, step);
-            }
-        });
     }
 }
 
@@ -916,7 +1150,7 @@ fn retry_last_message_uses_the_parent_prompt_and_preserves_attachment_safety() {
         Row { id: 3, kind: Kind::User, subagent: "helper".into(), text: "Helper prompt".into(), ..Default::default() }];
     assert_eq!(retry_prompt(std::slice::from_ref(&prompt), &rows, &rows[0], true).map(|row| row.text.as_str()), Some("Parent prompt"));
     assert!(retry_prompt(std::slice::from_ref(&prompt), &rows, &rows[1], true).is_none());
-    prompt.image = Some(Attachment { sha: "a".repeat(64).into(), name: "Fixture".into(), size: Some(12) });
+    prompt.image = Some(Attachment { sha: "a".repeat(64).into(), name: "Fixture".into(), size: Some(12), file: false });
     assert!(retry_prompt(&[prompt], &rows, &rows[0], true).is_none());
 }
 
