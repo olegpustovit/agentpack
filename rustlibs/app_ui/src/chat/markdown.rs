@@ -1,11 +1,72 @@
 use app_core::markdown::{Block, Link, Markdown, Span, BOLD, CODE, ITALIC, STRIKE};
 use app_core::store::Store;
 use pxui::ui::{Align, Look, Menu, MenuContext, MenuItem, Node, Size};
-use pxui::{Button, Handle, Label, Point, TextSpan, Ui};
+use pxui::{Button, Handle, Label, Point, Rgba, TextSpan, Ui};
 #[cfg(test)]
 use pxui::Role;
 
 use super::REPLY_TEXT;
+
+const CODE_TEXT: Label = Label::MONO.wrap().grow();
+const TITLE_TEXT: Label = Label::TITLE.wrap().grow();
+
+#[derive(Clone, Copy, Hash)]
+pub enum MarkdownLabel {
+    Reply,
+    Bold,
+    Title,
+    Code,
+}
+
+impl MarkdownLabel {
+    pub const fn style(self) -> Label {
+        match self {
+            Self::Reply => REPLY_TEXT,
+            Self::Bold => REPLY_TEXT.bold(),
+            Self::Title => TITLE_TEXT,
+            Self::Code => CODE_TEXT,
+        }
+    }
+}
+
+fn heading(level: u8) -> MarkdownLabel {
+    if level >= 3 { MarkdownLabel::Bold } else { MarkdownLabel::Title }
+}
+
+/// Visit labels whose width is determined by the row, so its worker can prepare them before drawing.
+pub fn markdown_labels(markdown: &Markdown, width: f32, background: Rgba,
+    mut visit: impl FnMut(&str, MarkdownLabel, f32, &[TextSpan]),
+) {
+    visit_blocks(&markdown.text, &markdown.blocks, width, background, &mut visit);
+}
+
+fn visit_blocks(text: &str, blocks: &[Block], width: f32, background: Rgba,
+    visit: &mut dyn FnMut(&str, MarkdownLabel, f32, &[TextSpan]),
+) {
+    if width <= 0.0 { return; }
+    for block in blocks {
+        let (spans, style) = match block {
+            Block::Paragraph(spans) | Block::Image { alt: spans, .. } => (spans, MarkdownLabel::Reply),
+            Block::Heading(level, spans) => (spans, heading(*level)),
+            Block::Quote(children) => {
+                visit_blocks(text, children, width - 24.0, background, visit);
+                continue;
+            }
+            Block::Code { range, .. } => {
+                if let Some(code) = text.get(range.clone()) {
+                    visit(code, MarkdownLabel::Code, width - 9.0, &[]);
+                }
+                continue;
+            }
+            // Inline links, tables and list bullets can depend on their siblings' measured widths.
+            _ => continue,
+        };
+        let mut styles = [TextSpan::new(0, 0); 256];
+        if let Some((value, count)) = styled_text(text, spans, background, &mut styles) {
+            visit(value, style, width, &styles[..count]);
+        }
+    }
+}
 use crate::{Route, SessionQuery};
 
 #[derive(Default)]
@@ -68,12 +129,7 @@ fn block_view(ui: &mut Ui, text: &str, block: &Block, store: &Store, card_label:
     match block {
         Block::Paragraph(spans) => inline(ui, text, spans, REPLY_TEXT, store, links),
         Block::Heading(level, spans) => {
-            let style = if *level >= 3 {
-                REPLY_TEXT.bold()
-            } else {
-                Label::TITLE.wrap().grow()
-            };
-            inline(ui, text, spans, style, store, links);
+            inline(ui, text, spans, heading(*level).style(), store, links);
         }
         Block::List(start, items) => {
             ui.column(Node::column().gap(2.0), |ui| {
@@ -116,7 +172,7 @@ fn block_view(ui: &mut Ui, text: &str, block: &Block, store: &Store, card_label:
                             let _ = ui.request_clipboard_write(code);
                         }
                     });
-                    if let Some(menu) = copy_label(ui, code, Label::MONO.wrap().grow(), "Copy code") { links.copy = Some(menu); }
+                    if let Some(menu) = copy_label(ui, code, CODE_TEXT, "Copy code") { links.copy = Some(menu); }
                 });
             });
         }
@@ -244,15 +300,20 @@ fn visible_session_link<'a>(span: &'a Span, store: &Store) -> Option<(&'a str, &
 }
 
 fn styled(ui: &mut Ui, text: &str, spans: &[Span], style: Label, copy: &mut Option<CopyMenu>) {
-    let (Some(first), Some(last)) = (spans.first(), spans.last()) else {
-        return;
-    };
-    let Some(value) = text.get(first.range.start..last.range.end) else {
-        return;
-    };
     let mut styles = [TextSpan::new(0, 0); 256];
+    let Some((value, count)) = styled_text(text, spans, ui.tokens().border(), &mut styles) else { return };
+    let node = ui.label(value, style);
+    if count != 0 && ui.text_line_box(&node, value, style, &styles[..count]).is_err() {
+        let _ = ui.text_spans(&node, value, style, &styles[..count]);
+    }
+    select_text(ui, value, &node, copy);
+}
+
+fn styled_text<'a>(text: &'a str, spans: &[Span], code_background: Rgba, styles: &mut [TextSpan]) -> Option<(&'a str, usize)> {
+    let first = spans.first()?;
+    let last = spans.last()?;
+    let value = text.get(first.range.start..last.range.end)?;
     let mut count = 0;
-    let code_background = ui.tokens().border();
     for span in spans
         .iter()
         .filter(|span| span.flags & (BOLD | CODE | ITALIC | STRIKE) != 0 && !span.range.is_empty())
@@ -277,11 +338,7 @@ fn styled(ui: &mut Ui, text: &str, spans: &[Span], style: Label, copy: &mut Opti
         styles[count] = inline;
         count += 1;
     }
-    let node = ui.label(value, style);
-    if count != 0 {
-        let _ = ui.text_line_box(&node, value, style, &styles[..count]);
-    }
-    select_text(ui, value, &node, copy);
+    Some((value, count))
 }
 
 fn session_route(node: &str, id: &str) -> Route {

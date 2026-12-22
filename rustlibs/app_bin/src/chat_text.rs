@@ -1,6 +1,7 @@
 use app_core::conversation::{Row, ROW_BATCH};
-use app_ui::chat::REPLY_TEXT;
-use pxui::{PreparedText, RetiredText, Text, TextStyle, Ui};
+use app_ui::chat::{markdown_labels, MarkdownLabel};
+use pxui::{PreparedText, RetiredText, Rgba, Text, TextStyle, Ui};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
@@ -8,15 +9,18 @@ use std::sync::{mpsc, Arc, Mutex};
 pub(crate) struct ChatText {
     worker: Arc<Mutex<Worker>>,
     retire: mpsc::SyncSender<Retirement>,
-    style: TextStyle,
+    styles: [TextStyle; 4],
+    code_background: Rgba,
     width: Arc<AtomicU32>,
 }
 
 struct Worker {
     text: Text,
     retired: mpsc::Receiver<Retirement>,
-    previous: Option<u64>,
+    previous: Option<(u64, Option<usize>)>,
     reusable: Option<RetiredText>,
+    markdown_row: Option<u64>,
+    markdown_keys: Vec<u64>,
 }
 
 enum Retirement {
@@ -25,19 +29,23 @@ enum Retirement {
 }
 
 pub(crate) struct Layout {
-    prepared: PreparedText,
+    prepared: Option<PreparedText>,
+    rich: Vec<PreparedText>,
     retire: mpsc::SyncSender<Retirement>,
 }
 
 impl ChatText {
     pub fn new(ui: &mut Ui) -> Result<Self, pxui::Error> {
-        let style = ui.resolve(&REPLY_TEXT);
+        let styles = [MarkdownLabel::Reply, MarkdownLabel::Bold, MarkdownLabel::Title, MarkdownLabel::Code]
+            .map(|label| ui.resolve(&label.style()));
         let text = ui.text_service().fork()?;
         let (retire, retired) = mpsc::sync_channel(2 * ROW_BATCH);
         Ok(Self {
-            worker: Arc::new(Mutex::new(Worker { text, retired, previous: None, reusable: None })),
+            worker: Arc::new(Mutex::new(Worker { text, retired, previous: None, reusable: None,
+                markdown_row: None, markdown_keys: Vec::new() })),
             retire,
-            style,
+            styles,
+            code_background: ui.tokens().border(),
             width: Arc::default(),
         })
     }
@@ -55,15 +63,56 @@ impl ChatText {
             }
         }
         let width = f32::from_bits(self.width.load(Ordering::Relaxed));
-        if row.text.is_empty() || row.markdown.is_some() || width == 0.0 {
+        if row.text.is_empty() || width == 0.0 {
             return None;
         }
+        if let Some(markdown) = &row.markdown {
+            let Worker { text, reusable, previous, markdown_row, markdown_keys, .. } = &mut *worker;
+            if *markdown_row != Some(row.id) {
+                markdown_keys.clear();
+                *markdown_row = Some(row.id);
+            }
+            let mut first = None;
+            let mut rich = Vec::new();
+            let mut at = 0;
+            markdown_labels(markdown, width, self.code_background, |value, label, width, spans| {
+                let mut hash = DefaultHasher::new();
+                (value, label, width.to_bits()).hash(&mut hash);
+                for span in spans {
+                    (span.start, span.end, span.weight, span.flags).hash(&mut hash);
+                }
+                let key = hash.finish();
+                let unchanged = markdown_keys.get(at) == Some(&key);
+                if !unchanged {
+                    let identity = (row.id, Some(at));
+                    if let Ok(prepared) = text.prepare_reusing(value, &self.styles[label as usize], width, spans, reusable, *previous == Some(identity)) {
+                        *previous = Some(identity);
+                        if first.is_none() {
+                            first = Some(prepared);
+                        } else {
+                            rich.push(prepared);
+                        }
+                        if at < markdown_keys.len() {
+                            markdown_keys[at] = key;
+                        } else {
+                            markdown_keys.push(key);
+                        }
+                    } else if at == markdown_keys.len() {
+                        markdown_keys.push(0);
+                    }
+                }
+                at += 1;
+            });
+            markdown_keys.truncate(at);
+            return Some(Layout { prepared: first, rich, retire: self.retire.clone() });
+        }
         let Worker { text, previous, reusable, .. } = &mut *worker;
-        let prepared = text.prepare_reusing(&row.text, &self.style, width, &[], reusable,
-            *previous == Some(row.id)).ok()?;
-        *previous = Some(row.id);
+        let prepared = text.prepare_reusing(&row.text, &self.styles[MarkdownLabel::Reply as usize], width, &[], reusable,
+            *previous == Some((row.id, None))).ok()?;
+        *previous = Some((row.id, None));
         Some(Layout {
-            prepared,
+            prepared: Some(prepared),
+            rich: Vec::new(),
             retire: self.retire.clone(),
         })
     }
@@ -71,11 +120,13 @@ impl ChatText {
 
 impl Layout {
     pub fn install(self, ui: &mut Ui) {
-        let record = match ui.text_service().install(self.prepared) {
-            Ok(record) => Retirement::Replaced(record),
-            Err((_, record)) => Retirement::Rejected(record),
-        };
-        let _ = self.retire.try_send(record);
+        for prepared in self.prepared.into_iter().chain(self.rich) {
+            let record = match ui.text_service().install(prepared) {
+                Ok(record) => Retirement::Replaced(record),
+                Err((_, record)) => Retirement::Rejected(record),
+            };
+            let _ = self.retire.try_send(record);
+        }
     }
 }
 
@@ -84,6 +135,43 @@ mod tests {
     use super::*;
     use app_core::conversation::row_channel;
     use std::time::Duration;
+
+    #[test]
+    fn streamed_markdown_uses_the_installed_layout() {
+        use app_core::{markdown::Markdown, store::Store};
+        use app_ui::chat::LiveRows;
+        use pxui::{images::Images, testing, Node, Size};
+
+        let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
+        let preparer = ChatText::new(&mut ui).unwrap();
+        let mut view = LiveRows::default();
+        let mut row = Row { id: 1, text: "**First** paragraph.\n\n**Long** final paragraph".into(), ..Row::default() };
+        let images = Images::default();
+        let store = Store::default();
+        let mut draw = |ui: &mut Ui, row: &Row| {
+            let rows = std::slice::from_ref(row);
+            view.prepare(&[], rows, "");
+            testing::frame(ui, &[], &mut |ui| {
+                ui.column(Node::column().h(Size::Grow), |ui| { view.draw(ui, &[], rows, &images, &store, None); });
+            });
+            view.text_width(ui).unwrap()
+        };
+        row.markdown = Some(Markdown::parse(&row.text, true, true));
+        preparer.set_width(draw(&mut ui, &row));
+        let prepare = |row: &Row| std::thread::scope(|scope| scope.spawn(|| preparer.prepare(row).unwrap()).join().unwrap());
+        prepare(&row).install(&mut ui);
+        draw(&mut ui, &row);
+        for suffix in [" has", " more", " text"] {
+            row.text.push_str(suffix);
+            row.markdown = Some(Markdown::parse(&row.text, true, true));
+            let layout = prepare(&row);
+            assert!(layout.prepared.is_some() && layout.rich.is_empty(), "only the changed paragraph needs preparation");
+            layout.install(&mut ui);
+            let layouts = ui.text_layout_count();
+            draw(&mut ui, &row);
+            assert_eq!(ui.text_layout_count(), layouts, "the UI should use the worker's styled layout");
+        }
+    }
 
     struct TestStream {
         decoder: app_core::conversation::Conversation,

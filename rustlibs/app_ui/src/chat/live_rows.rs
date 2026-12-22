@@ -271,7 +271,8 @@ impl LiveRows {
     }
 
     pub fn text_width(&self, ui: &Ui) -> Option<f32> {
-        let width = ui.rect(&self.text?).w;
+        let width = self.text.map(|text| ui.rect(&text).w)
+            .or_else(|| self.list.map(|list| ui.rect(&list).w - 32.0))?;
         (width.is_finite() && width > 0.0).then_some(width)
     }
 
