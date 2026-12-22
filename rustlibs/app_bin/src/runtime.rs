@@ -1883,13 +1883,14 @@ impl Runtime {
                 }
                 Message::CrewOpened(tag, thread) => {
                     if let Some(send) = self.sends.iter_mut().find(|send| send.tag == tag) {
+                        if send.key.session.is_empty()
+                            && matches!((&shell.route, &send.operation),
+                                (Route::NewThread { with }, PendingSend::Crew { members, .. })
+                                    if shell.crew.new_members(with.as_deref()) == members.as_slice())
+                        {
+                            shell.navigate(Route::Thread { id: thread.clone(), context: None });
+                        }
                         send.key.session = thread.clone();
-                    }
-                    if matches!(shell.route, Route::NewThread { .. }) {
-                        shell.navigate(Route::Thread {
-                            id: thread,
-                            context: None,
-                        });
                     }
                 }
                 Message::CrewPosted(tag, id, result) => {

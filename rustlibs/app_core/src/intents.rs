@@ -50,6 +50,9 @@ pub enum Kind {
     CrewMessage {
         thread: Box<str>,
     },
+    CreateCrewThread {
+        members: Vec<Box<str>>,
+    },
     SubscribePush,
     UnsubscribePush,
     TestPush,
@@ -371,23 +374,35 @@ impl Queue {
         &mut self,
         client: &Client,
         account: &str,
-        thread: &str,
+        thread: Option<&str>,
         text: &str,
         to: Option<&str>,
+        members: &[Box<str>],
     ) -> io::Result<Id> {
         let mut body = serde_json::json!({"text":text});
         if let Some(to) = to {
             body["to"] = serde_json::json!([to]);
         }
+        let kind = match thread {
+            Some(thread) => Kind::CrewMessage { thread: thread.into() },
+            None if !members.is_empty() => Kind::CreateCrewThread { members: members.to_vec() },
+            None => return Err(io::ErrorKind::InvalidInput.into()),
+        };
         self.enqueue(
             client.gateway.origin(),
             account,
             None,
-            Kind::CrewMessage {
-                thread: thread.into(),
-            },
+            kind,
             &body.to_string(),
         )
+    }
+
+    pub fn crew_target(&self, id: Id) -> Option<Box<str>> {
+        match &self.pending.iter().find(|intent| intent.id == id)?.kind {
+            Kind::CrewMessage { thread } => Some(thread.clone()),
+            Kind::CreateCrewThread { .. } => Some(id_hex(id).into()),
+            _ => None,
+        }
     }
 
     fn append(&self, record: &serde_json::Value) -> io::Result<()> {
@@ -428,12 +443,23 @@ impl Queue {
             intent.kind = kind;
             intent.body = body.into();
         }
+        let key = id_hex(id);
+        if let Kind::CreateCrewThread { members } = &intent.kind {
+            let fields: serde_json::Value = serde_json::from_str(&intent.body)
+                .map_err(|_| ErrorKind::InvalidResponse)?;
+            let title: String = fields["text"].as_str().ok_or(ErrorKind::InvalidResponse)?
+                .lines().next().unwrap_or_default().chars().take(48).collect();
+            let created = client.create_crew_thread(Some(&key), members, &title)?;
+            if created.id.as_ref() != key {
+                return Err(ErrorKind::InvalidResponse.into());
+            }
+            intent.kind = Kind::CrewMessage { thread: created.id };
+        }
         let (method, path, deadline) = intent.kind.request()?;
         intent.attempts = intent.attempts.saturating_add(1);
         let attempt = serde_json::json!({"pending": &intent});
         self.append(&attempt).map_err(|_| ErrorKind::Storage)?;
         let intent = &self.pending[index];
-        let key = id_hex(id);
         let crew_body = if matches!(intent.kind, Kind::CrewMessage { .. }) {
             let mut fields: serde_json::Map<String, serde_json::Value> =
                 serde_json::from_str(&intent.body).map_err(|_| ErrorKind::InvalidResponse)?;

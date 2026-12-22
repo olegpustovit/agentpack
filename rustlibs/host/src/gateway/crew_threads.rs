@@ -93,7 +93,7 @@ pub(super) fn thread_detail(
 ) -> Result<Reply, Failure> {
     let id = call.param("id")?;
     match request.method() {
-        Method::Patch => respond(write::save(g.db, request, call, Some(&id)).map(Some)),
+        Method::Patch | Method::Put => respond(write::save(g.db, request, call, Some(&id)).map(Some)),
         Method::Delete => {
             let reply =
                 respond(write::stop(g.db, request, call, g.archive.home, &g.turns, &id, true).map(|()| None));

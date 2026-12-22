@@ -575,17 +575,25 @@ impl Client {
 
     pub fn create_crew_thread(
         &mut self,
+        id: Option<&str>,
         agents: &[Box<str>],
         title: &str,
     ) -> Result<threads::Thread, Error> {
         let lead = agents.first().ok_or(ErrorKind::InvalidResponse)?;
         let body = json!({"title":title,"agents":agents,"lead":lead}).to_string();
-        decode(self.request(
-            Method::POST,
-            "/api/crew/threads",
-            Some(body.as_bytes()),
-            write_options(),
-        )?)
+        let result = if let Some(id) = id {
+            let id = id_component(id)?;
+            self.request(Method::PUT, &format!("/api/crew/threads/{id}"), Some(body.as_bytes()), write_options())
+                .map_err(|mut error| {
+                    if error.kind == ErrorKind::Status(405) {
+                        error.kind = ErrorKind::NeedsUpdate;
+                    }
+                    error
+                })
+        } else {
+            self.request(Method::POST, "/api/crew/threads", Some(body.as_bytes()), write_options())
+        };
+        decode(result?)
     }
 
     pub fn post_crew_item(

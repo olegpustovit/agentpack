@@ -123,13 +123,31 @@ pub(super) fn save(
     call: &Call,
     id: Option<&str>,
 ) -> Result<String, Failure> {
+    let creating = id.is_none() || *request.method() == Method::Put;
+    let replay_id = id.filter(|_| creating);
+    if replay_id.is_some_and(|id| {
+        id.len() != 32 || !id.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    }) {
+        return Err(INVALID);
+    }
     let (account, body) = write_body(db, request, call)?;
     let edit = serde_json::from_slice::<Option<Edit>>(&body)
         .map(Option::unwrap_or_default)
         .map_err(|_| INVALID);
     transaction(db, true, |db| {
         same_account(db, call, &account)?;
-        render(&save_thread(db, &account, id, edit?)?)
+        let edit = edit?;
+        if let Some(id) = replay_id {
+            match thread(db, &account, &text_param(id)) {
+                Ok(mut existing) => {
+                    existing.enrich(db, &account)?;
+                    return render(&existing);
+                }
+                Err(NOT_FOUND) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        render(&save_thread(db, &account, id, creating, edit)?)
     })
 }
 
@@ -145,22 +163,22 @@ pub(super) fn new_agent_thread(
         agents: Some(vec![Some(agent.into())]),
         ..Edit::default()
     };
-    save_thread(db, account, None, edit).map(|thread| thread.id)
+    save_thread(db, account, None, true, edit).map(|thread| thread.id)
 }
 
 fn save_thread(
     db: &mut Handle,
     account: &[u8],
     id: Option<&str>,
+    creating: bool,
     edit: Edit,
 ) -> Result<Thread, Failure> {
     let node = local_node(db)?;
-    let mut thread = if let Some(id) = id {
+    let mut thread = if let Some(id) = id.filter(|_| !creating) {
         local_thread(db, account, &text_param(id), &node)?
     } else {
         Thread::default()
     };
-    let creating = id.is_none();
     let Edit {
         title,
         lead,
@@ -201,7 +219,7 @@ fn save_thread(
         if rev != 0 || agents.as_ref().is_none_or(Vec::is_empty) {
             return Err(INVALID);
         }
-        thread.id = new_id()?;
+        thread.id = id.map_or_else(new_id, |id| Ok(id.to_owned()))?;
         thread.created_ms = now_ms()?;
         thread.created_at = date(thread.created_ms);
     } else if rev <= 0 {

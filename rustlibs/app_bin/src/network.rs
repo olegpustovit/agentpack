@@ -489,14 +489,7 @@ impl Network {
             } => {
                 self.crew_post(tag, thread, agent, &members, &text, publish);
             }
-            Command::CrewRetry { tag, id } => {
-                let result = self
-                    .queue
-                    .as_mut()
-                    .ok_or_else(|| Error::from(ErrorKind::Storage))
-                    .and_then(|queue| queue.dispatch(&mut self.client, &self.account, id));
-                publish(Message::CrewPosted(tag, Some(id), result));
-            }
+            Command::CrewRetry { tag, id } => self.dispatch_crew(tag, id, publish),
             Command::Send {
                 tag,
                 key,
@@ -568,45 +561,32 @@ impl Network {
             ));
             return;
         };
-        let thread = match thread {
-            Some(thread) => thread,
-            None => {
-                let title: String = text
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .chars()
-                    .take(48)
-                    .collect();
-                match self
-                    .client
-                    .create_crew_thread(members, &title)
-                {
-                    Ok(thread) => {
-                        publish(Message::CrewOpened(tag, thread.id.clone()));
-                        thread.id
-                    }
-                    Err(error) => {
-                        publish(Message::CrewPosted(tag, None, Err(error)));
-                        return;
-                    }
-                }
-            }
-        };
-        let id = queue
-            .enqueue_crew_post(&self.client, &self.account, &thread, text, agent.as_deref())
-            .ok();
-        let result = id
-            .ok_or_else(|| Error::from(ErrorKind::Storage))
-            .and_then(|id| queue.dispatch(&mut self.client, &self.account, id));
-        let refresh = result.is_ok();
-        publish(Message::CrewPosted(tag, id, result));
-        if refresh {
-            let page = SystemPage::Thread(thread, None);
+        match queue.enqueue_crew_post(&self.client, &self.account, thread.as_deref(), text, agent.as_deref(), members) {
+            Ok(id) => self.dispatch_crew(tag, id, publish),
+            Err(_) => publish(Message::CrewPosted(tag, None, Err(ErrorKind::Storage.into()))),
+        }
+    }
+
+    fn dispatch_crew(&mut self, tag: u64, id: Id, publish: &dyn Fn(Message)) {
+        let mut target = None;
+        let result = self.queue.as_mut().ok_or(Error::from(ErrorKind::Storage)).and_then(|queue| {
+            target = queue.crew_target(id);
+            queue.dispatch(&mut self.client, &self.account, id)
+        });
+        let thread = target.filter(|_| result.is_ok());
+        if let Some(thread) = &thread {
+            publish(Message::CrewOpened(tag, thread.clone()));
+        }
+        publish(Message::CrewPosted(tag, Some(id), result));
+        if let Some(thread) = thread {
             publish(Message::System(system_data::collect(
                 &mut self.client,
-                &page,
+                &SystemPage::Thread(thread, None),
             )));
+        }
+        if self.client.auth() == Auth::SignedOut {
+            self.signed_out();
+            publish(Message::Refresh(Update::SignedOut));
         }
     }
 

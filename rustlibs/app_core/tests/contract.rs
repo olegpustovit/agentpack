@@ -341,7 +341,7 @@ fn native_crew_contract_creates_a_thread_and_deduplicates_a_post() {
     draft.name = "Fixture two";
     let second = client.save_crew_agent(&draft).unwrap();
     let thread = client
-        .create_crew_thread(&[agent.id.clone(), second.id.clone()], "Native test thread")
+        .create_crew_thread(None, &[agent.id.clone(), second.id.clone()], "Native test thread")
         .unwrap();
     assert_eq!(thread.lead, agent.id);
     assert_eq!(thread.members.as_ref().map(Vec::len), Some(2));
@@ -377,7 +377,7 @@ fn native_crew_contract_creates_a_thread_and_deduplicates_a_post() {
     let mut queue = Queue::open(&root).unwrap();
     let text = "Synthetic Crew post";
     let id = queue
-        .enqueue_crew_post(&client, EMAIL, &thread.id, text, Some(&agent.id))
+        .enqueue_crew_post(&client, EMAIL, Some(&thread.id), text, Some(&agent.id), &[])
         .unwrap();
     queue.dispatch(&mut client, EMAIL, id).unwrap();
     assert!(queue.pending().is_empty());
@@ -396,6 +396,29 @@ fn native_crew_contract_creates_a_thread_and_deduplicates_a_post() {
             .count(),
         1
     );
+
+    let id = queue.enqueue_crew_post(&client, EMAIL, None, text, Some(&agent.id), &[agent.id.clone(), second.id.clone()]).unwrap();
+    let stable = queue.crew_target(id).unwrap();
+    // The gateway committed the first PUT before the app recorded its response.
+    let created = client.create_crew_thread(Some(&stable), &[agent.id.clone(), second.id.clone()], "First title").unwrap();
+    drop(queue);
+    let mut queue = Queue::open(&root).unwrap();
+    let mut replays = 0;
+    queue.replay(&mut client, EMAIL, &mut |seen, result| {
+        assert_eq!(id, seen);
+        result.unwrap();
+        replays += 1;
+    });
+    assert_eq!(replays, 1);
+    assert!(queue.pending().is_empty());
+    let replayed = client.create_crew_thread(Some(&stable), &[agent.id.clone()], "Ignored title").unwrap();
+    assert_eq!(replayed.id, stable);
+    assert_eq!(replayed.title, created.title);
+    assert_eq!(replayed.members.as_ref().map(Vec::len), Some(2));
+    let operation = stable.as_ref();
+    client.post_crew_item(&stable, operation, text, Some(&agent.id)).unwrap();
+    let items = client.crew_items(&stable, None).unwrap().items.unwrap();
+    assert_eq!(items.iter().filter(|item| item.author_kind.as_ref() == "owner").count(), 1);
 }
 
 #[test]

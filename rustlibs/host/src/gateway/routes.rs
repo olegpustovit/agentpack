@@ -274,6 +274,7 @@ static ROUTES: &[Route] = &[
     route!("GET /api/crew/threads", Serve(crew_threads::list)),
     route!("POST /api/crew/threads", Serve(crew_threads::list), peer: Write),
     route!("GET /api/crew/threads/{id}", Serve(crew_threads::thread_detail)),
+    route!("PUT /api/crew/threads/{id}", Serve(crew_threads::thread_detail), peer: Write),
     route!("PATCH /api/crew/threads/{id}", Serve(crew_threads::thread_detail), peer: Write),
     route!("DELETE /api/crew/threads/{id}", Serve(crew_threads::thread_detail), peer: Write),
     route!("GET /api/crew/threads/{id}/items", Serve(crew_threads::thread_items)),
