@@ -105,9 +105,25 @@ impl Thread {
         self.state.working = active;
         self.working_tools.clear();
     }
+    /// Observe an agent text or thought delta without constructing a JSON event.
+    pub fn agent_chunk(&mut self, thought: bool, parent: bool) {
+        self.after_prompt = false;
+        if parent {
+            self.settle.observe(if thought { "agent_thought_chunk" } else { "agent_message_chunk" }, self.in_turn);
+            if !self.state.needs_you {
+                self.working(true);
+            }
+        }
+        self.state.needs_you = !self.state.items.is_empty();
+    }
+
     pub fn apply(&mut self, e: &Value) {
         let kind = field(e, "kind");
         let p = &e["payload"];
+        if matches!(kind, "agent_message_chunk" | "agent_thought_chunk") {
+            self.agent_chunk(kind == "agent_thought_chunk", field(p, "_subagent").is_empty());
+            return;
+        }
         if kind == "user_message_chunk" && self.after_prompt {
             return;
         }
@@ -122,7 +138,6 @@ impl Thread {
                 self.in_turn = true;
                 self.working(true);
             }
-            "agent_message_chunk" | "agent_thought_chunk" if active => self.working(true),
             "tool_call" | "tool_call_update" if parent => {
                 let id = field(p, "toolCallId");
                 if p["_codeModeRefused"] == true {

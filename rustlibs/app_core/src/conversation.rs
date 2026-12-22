@@ -71,12 +71,14 @@ pub struct Attachment {
     pub size: Option<u64>,
 }
 
+fn has_markdown(text: &str) -> bool {
+    text.contains(['*', '_', '~', '#', '[', '>', '|', '<', char::from(96)])
+}
+
 impl Row {
     pub fn prepare_markdown(&mut self, streaming: bool) {
         if matches!(self.kind, Kind::Agent | Kind::Rich)
-            && self
-                .text
-                .contains(['*', '_', '~', '#', '[', '>', '|', '<', char::from(96)])
+            && has_markdown(&self.text)
         {
             self.markdown = Some(crate::markdown::Markdown::parse(
                 &self.text, streaming, true,
@@ -143,6 +145,48 @@ impl RowsChanged {
     }
 }
 
+#[derive(Deserialize)]
+struct TextDelta<'a> {
+    seq: u64,
+    kind: &'a str,
+    #[serde(borrow)]
+    payload: DeltaPayload<'a>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeltaPayload<'a> {
+    #[serde(default, rename = "_subagent")]
+    subagent: Option<&'a str>,
+    #[serde(borrow, deserialize_with = "delta_text")]
+    text: &'a str,
+}
+
+fn delta_text<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<&'de str, D::Error> {
+    struct Text;
+    impl<'de> serde::de::Visitor<'de> for Text {
+        type Value = &'de str;
+
+        fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            out.write_str("borrowed text or a text object")
+        }
+
+        fn visit_borrowed_str<E: serde::de::Error>(self, text: &'de str) -> Result<Self::Value, E> {
+            Ok(text)
+        }
+
+        fn visit_map<M: serde::de::MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+            #[derive(Deserialize)]
+            struct Content<'a> {
+                text: &'a str,
+            }
+            let content = Content::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+            Ok(content.text)
+        }
+    }
+    decoder.deserialize_any(Text)
+}
+
 #[derive(Default)]
 pub struct Conversation {
     reducer: Thread,
@@ -171,6 +215,25 @@ impl Conversation {
     }
 
     pub fn ingest(&mut self, line: &[u8]) -> Result<Option<RowsChanged>, ErrorKind> {
+        if let Some(first) = self.current {
+            if let Ok(delta) = serde_json::from_slice::<TextDelta<'_>>(line) {
+                let kind = match delta.kind {
+                    "agent_message_chunk" => Some(Kind::Agent),
+                    "agent_thought_chunk" => Some(Kind::Thought),
+                    _ => None,
+                };
+                let subagent = delta.payload.subagent.unwrap_or_default();
+                if kind == Some(self.rows[first].kind) && subagent == self.rows[first].subagent {
+                    if delta.seq <= self.through {
+                        return Ok(None);
+                    }
+                    self.through = delta.seq;
+                    self.after_prompt = false;
+                    self.reducer.agent_chunk(kind == Some(Kind::Thought), subagent.is_empty());
+                    return Ok(Some(self.append(first, delta.payload.text)));
+                }
+            }
+        }
         let event: Value = serde_json::from_slice(line).map_err(|_| ErrorKind::InvalidResponse)?;
         self.ingest_event(&event)
     }
@@ -341,35 +404,7 @@ impl Conversation {
                 let row = &self.rows[*index];
                 row.kind == kind && row.subagent == subagent && payload["image"].is_null()
             }) {
-                let row = &mut self.rows[first];
-                row.text.push_str(text);
-                row.prepare_markdown(true);
-                if row.text.len() > self.current_capacity {
-                    let mut replacement = row.clone();
-                    replacement.text.reserve(row.text.len());
-                    self.current_capacity = replacement.text.capacity();
-                    return Ok(Some(RowsChanged {
-                        first,
-                        count: 1,
-                        patch: Patch::Update(replacement),
-                    }));
-                }
-                let markdown = row.markdown.clone();
-                let mut delta = self
-                    .returned
-                    .as_ref()
-                    .and_then(|pool| pool.try_recv().ok())
-                    .map_or_else(String::new, |row| row.text);
-                delta.clear();
-                delta.push_str(text);
-                return Ok(Some(RowsChanged {
-                    first,
-                    count: 1,
-                    patch: Patch::Append {
-                        text: delta,
-                        markdown,
-                    },
-                }));
+                return Ok(Some(self.append(first, text)));
             }
         }
         self.current = None;
@@ -425,6 +460,31 @@ impl Conversation {
         }))
     }
 
+    fn append(&mut self, first: usize, text: &str) -> RowsChanged {
+        let row = &mut self.rows[first];
+        // Once markup appears, later text can complete or alter the existing Markdown.
+        let markdown = row.markdown.is_some() || has_markdown(text);
+        row.text.push_str(text);
+        if markdown {
+            row.prepare_markdown(true);
+        }
+        if row.text.len() > self.current_capacity {
+            let mut replacement = row.clone();
+            replacement.text.reserve(row.text.len());
+            self.current_capacity = replacement.text.capacity();
+            return RowsChanged { first, count: 1, patch: Patch::Update(replacement) };
+        }
+        let mut delta = self.returned.as_ref().and_then(|pool| pool.try_recv().ok())
+            .map_or_else(String::new, |row| row.text);
+        delta.clear();
+        delta.push_str(text);
+        RowsChanged {
+            first,
+            count: 1,
+            patch: Patch::Append { text: delta, markdown: row.markdown.clone() },
+        }
+    }
+
     fn project_cells(&mut self, first: usize) -> Option<RowsChanged> {
         let changes = self.cells.project(&self.rows);
         if changes.is_empty() { return None; }
@@ -458,7 +518,7 @@ impl Conversation {
             client,
             node,
             chat,
-            &mut |change, _| publish(change),
+            publish,
             &mut |_| {},
             &mut |_, _| {},
         )
@@ -469,7 +529,7 @@ impl Conversation {
         client: &mut Client,
         node: &str,
         chat: &str,
-        publish: &mut dyn FnMut(RowsChanged, Option<&Row>),
+        publish: &mut dyn FnMut(RowsChanged),
         checkpoint: &mut dyn FnMut(&Self),
         initial: &mut dyn FnMut(bool, Option<u64>),
     ) -> Result<(), Error> {
@@ -509,8 +569,7 @@ impl Conversation {
                 }
                 kind if kind == "conversation" || (legacy && kind.is_empty()) => {
                     if let Some(change) = self.ingest(data.as_bytes())? {
-                        let row = self.rows.get(change.first);
-                        publish(change, row);
+                        publish(change);
                     }
                 }
                 _ => {}
@@ -529,7 +588,7 @@ impl Conversation {
         client: &mut Client,
         path: &str,
         node: &str,
-        publish: &mut dyn FnMut(RowsChanged, Option<&Row>),
+        publish: &mut dyn FnMut(RowsChanged),
     ) -> Result<(), Error> {
         let body = client.read(path, Some(node), Timeout::Long)?;
         for line in body.bytes.split(|byte| *byte == b'\n').filter(|line| !line.is_empty()) {
@@ -546,11 +605,10 @@ impl Conversation {
         &mut self,
         event: &Value,
         trace: &Option<Box<str>>,
-        publish: &mut dyn FnMut(RowsChanged, Option<&Row>),
+        publish: &mut dyn FnMut(RowsChanged),
     ) -> Result<(), Error> {
         if let Some(change) = self.ingest_event(event).map_err(|kind| Error { kind, trace: trace.clone() })? {
-            let row = self.rows.get(change.first);
-            publish(change, row);
+            publish(change);
         }
         Ok(())
     }
@@ -566,15 +624,15 @@ pub struct ConversationWorker<T> {
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
-const STREAM_BATCH: usize = 3;
-const STREAM_WAIT: Duration = Duration::from_millis(12);
+const STREAM_BATCH: usize = 4;
+const STREAM_WAIT: Duration = Duration::from_nanos(1_000_000_000 / 60);
 
 pub struct RowDelivery<T> {
     pub changes: [Option<RowsChanged>; STREAM_BATCH],
     pub prepared: T,
 }
 
-type Pending = Result<(RowsChanged, Option<Row>), Error>;
+type Pending = Result<RowsChanged, Error>;
 
 pub struct RowReceiver<T> {
     receive: mpsc::Receiver<Result<RowDelivery<T>, Error>>,
@@ -598,23 +656,27 @@ pub fn row_channel<T: Send + 'static>(
         .name("chat-layout".into())
         .spawn(move || {
             let mut next = None;
+            let mut current = Row::default();
             while let Some(message) = next.take().or_else(|| incoming.recv().ok()) {
-                let delivery = message.map(|(change, mut row)| {
+                let delivery = message.map(|change| {
                     let first = change.first;
-                    let mut changes = [Some(change), None, None];
-                    if row
-                        .as_ref()
-                        .is_some_and(|row| matches!(row.kind, Kind::Agent | Kind::Thought))
-                    {
+                    let streaming = match &change.patch {
+                        Patch::Insert(row) | Patch::Update(row) => {
+                            matches!(row.kind, Kind::Agent | Kind::Thought | Kind::User)
+                        }
+                        Patch::Append { .. } => true,
+                        _ => false,
+                    };
+                    let mut changes = [Some(change), None, None, None];
+                    if streaming {
                         // Bound the delay even if the gateway stops sending mid-paragraph.
                         let deadline = Instant::now() + STREAM_WAIT;
                         for slot in &mut changes[1..] {
                             match incoming
                                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                             {
-                                Ok(Ok((change, latest))) if change.first == first => {
+                                Ok(Ok(change)) if change.first == first && change.count == 1 => {
                                     *slot = Some(change);
-                                    row = latest;
                                 }
                                 Ok(other) => {
                                     next = Some(other);
@@ -624,9 +686,36 @@ pub fn row_channel<T: Send + 'static>(
                             }
                         }
                     }
+                    let latest = if streaming {
+                        // Replay only the current row on the layout worker. The producer sends
+                        // the same owned patches that will be applied to the visible transcript.
+                        let mut markdown = None;
+                        for change in changes.iter().flatten() {
+                            match &change.patch {
+                                Patch::Insert(row) | Patch::Update(row) | Patch::Controls(_, Some(row)) => {
+                                    current.id = row.id;
+                                    current.kind = row.kind;
+                                    current.text.clone_from(&row.text);
+                                    markdown = row.markdown.as_ref();
+                                }
+                                Patch::Append { text, markdown: value } => {
+                                    current.text.push_str(text);
+                                    markdown = value.as_ref();
+                                }
+                                _ => {}
+                            }
+                        }
+                        current.markdown = markdown.cloned();
+                        Some(&current)
+                    } else {
+                        match changes[0].as_ref().map(|change| &change.patch) {
+                            Some(Patch::Insert(row) | Patch::Update(row) | Patch::Controls(_, Some(row))) => Some(row),
+                            _ => None,
+                        }
+                    };
                     RowDelivery {
+                        prepared: prepare(latest),
                         changes,
-                        prepared: prepare(row.as_ref()),
                     }
                 });
                 if ready.send(delivery).is_err() {
@@ -646,8 +735,8 @@ pub fn row_channel<T: Send + 'static>(
 }
 
 impl RowSender {
-    pub fn publish(&self, change: RowsChanged, row: Option<&Row>) -> bool {
-        self.send.send(Ok((change, row.cloned()))).is_ok()
+    pub fn publish(&self, change: RowsChanged) -> bool {
+        self.send.send(Ok(change)).is_ok()
     }
 }
 
@@ -699,8 +788,8 @@ impl<T: Send + 'static> ConversationWorker<T> {
                     &mut client,
                     &owner,
                     &session,
-                    &mut |change, row| {
-                        send.publish(change, row);
+                    &mut |change| {
+                        send.publish(change);
                     },
                     &mut checkpoint,
                     &mut |empty, before| {
@@ -894,6 +983,30 @@ mod tests {
     }
 
     #[test]
+    fn borrowed_deltas_match_the_canonical_event_reducer() {
+        let mut wire = Conversation::default();
+        let mut replay = Conversation::default();
+        let events: &[&[u8]] = &[
+            br#"{"seq":1,"kind":"prompt","payload":{"text":"Explain"}}"#,
+            br#"{"seq":2,"kind":"agent_message_chunk","payload":{"text":"First"}}"#,
+            br#"{"seq":3,"kind":"agent_message_chunk","payload":{"text":{"text":" sentence"}}}"#,
+            br#"{"seq":3,"kind":"agent_message_chunk","payload":{"text":" duplicate"}}"#,
+            br#"{"seq":4,"kind":"agent_message_chunk","payload":{"text":"\n\n**Bold**"}}"#,
+            br#"{"seq":5,"kind":"agent_message_chunk","payload":{"text":" text","_subagent":null}}"#,
+            br#"{"seq":6,"kind":"agent_thought_chunk","payload":{"text":"Thought","_subagent":"helper"}}"#,
+            br#"{"seq":7,"kind":"agent_thought_chunk","payload":{"text":" continues","_subagent":"helper"}}"#,
+            br#"{"seq":8,"kind":"turn_end","payload":{}}"#,
+        ];
+        for &event in events {
+            let live = wire.ingest(event).unwrap();
+            let historical = replay.ingest_event(&serde_json::from_slice(event).unwrap()).unwrap();
+            assert_eq!(live.map(|change| (change.first, change.count)), historical.map(|change| (change.first, change.count)));
+            assert_eq!(wire.rows(), replay.rows());
+            assert_eq!(wire.state().status(), replay.state().status());
+        }
+    }
+
+    #[test]
     fn conversation_delivery_prepares_the_rows_it_publishes_and_flushes_a_lone_delta() {
         let (woke, wake) = mpsc::channel();
         let (mut decoder, send, rows) = row_channel(
@@ -905,7 +1018,7 @@ mod tests {
         .unwrap();
         let mut visible = Vec::new();
         let controls = decoder.ingest(br#"{"seq":1,"kind":"queued_prompt","payload":{"queueId":"queue-1","text":"fixture"}}"#).unwrap().unwrap();
-        assert!(send.publish(controls, decoder.rows().first()));
+        assert!(send.publish(controls));
         wake.recv_timeout(Duration::from_secs(1)).unwrap();
         let delivery = rows.try_recv().unwrap().unwrap();
         assert!(delivery.prepared.is_none());
@@ -922,8 +1035,7 @@ mod tests {
                 .ingest(event.to_string().as_bytes())
                 .unwrap()
                 .unwrap();
-            let row = decoder.rows().get(change.first);
-            assert!(send.publish(change, row));
+            assert!(send.publish(change));
             wake.recv_timeout(Duration::from_secs(1)).unwrap();
             let delivery = rows.try_recv().unwrap().unwrap();
             for change in delivery.changes.into_iter().flatten() {

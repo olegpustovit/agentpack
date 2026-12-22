@@ -184,8 +184,7 @@ impl Fixture {
             .ingest(&self.line)
             .map_err(|error| format!("fixture stream: {error:?}"))?
             .ok_or("Fixture stream did not update the row")?;
-        let row = self.decoder.rows().get(change.first);
-        if !self.sender.publish(change, row) {
+        if !self.sender.publish(change) {
             return Err("Fixture stream worker stopped".into());
         }
         self.ready
@@ -232,8 +231,7 @@ fn publish_delta(
     write!(line, r#"{{"seq":{seq},"kind":"agent_message_chunk","payload":{{"text":{{"text":" a"}}}}}}"#)
         .expect("writing to a Vec");
     let update = decoder.ingest(line).unwrap().unwrap();
-    let row = decoder.rows().get(update.first);
-    send.publish(update, row)
+    send.publish(update)
 }
 
 pub(super) fn run() -> Result<(), String> {
@@ -409,7 +407,7 @@ pub(super) fn check_idle_wake(app: &mut App, window: &mut Window) -> Result<(), 
         let send_at = Instant::now() + Duration::from_millis(25);
         let worker = scope.spawn(move || {
             pace(send_at);
-            send.publish(change, decoder.rows().first())
+            send.publish(change)
         });
         loop {
             window.wait(Some(deadline));
