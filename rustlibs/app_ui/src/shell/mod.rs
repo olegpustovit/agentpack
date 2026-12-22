@@ -1,5 +1,5 @@
 mod alerts;
-mod build_list;
+pub(crate) mod build_list;
 mod history;
 pub mod new_session;
 mod palette;
@@ -278,13 +278,13 @@ impl Shell {
             });
             dirty = true;
         }
-        if self.build.history_changed() {
+        if self.build.query_changed() {
             let filters = match &mut self.route {
                 Route::Sessions { filters } | Route::Session { filters, .. } => Some(filters),
                 _ => None,
             };
             if let Some(filters) = filters {
-                filters.view_history = self.build.query.view_history;
+                *filters = self.build.query.clone();
             }
         }
         if let Some((index, point)) = self.build.pending_context.take() {
@@ -1059,7 +1059,8 @@ mod frame_tests {
 
     #[test]
     fn build_list_opens_a_chat_and_its_helper_route() {
-        let store = fixtures::store();
+        let mut store = fixtures::store();
+        store.sessions.truncate(3);
         let mut app = crate::AppUi::new(crate::parse("/sessions").unwrap());
         let mut ui = doc::frames(0, &mut |_| {});
         app_frame(&mut app, &mut ui, &store, &[]);

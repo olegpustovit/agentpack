@@ -11,6 +11,7 @@ pub const MAX_VISIBLE: usize = 1024;
 const FAMILY_PREVIEW: usize = 7;
 
 enum Listed {
+    Heading(usize),
     Session {
         index: usize,
         depth: bool,
@@ -44,7 +45,7 @@ pub struct BuildList {
     dirty: bool,
     rows_revision: u64,
     history: Paging,
-    history_changed: bool,
+    query_changed: bool,
     pub(super) pending_open: Option<usize>,
     pub(super) pending_context: Option<(usize, pxui::Point)>,
 }
@@ -52,8 +53,8 @@ pub struct BuildList {
 impl BuildList {
     pub fn new(query: SessionQuery) -> Self {
         let mut list = Self {
+            group_by: group_by(&query),
             query,
-            group_by: GroupBy::Project,
             search: [0; 96],
             search_len: 0,
             rows: Vec::new(),
@@ -66,7 +67,7 @@ impl BuildList {
             dirty: true,
             rows_revision: 0,
             history: Paging::default(),
-            history_changed: false,
+            query_changed: false,
             pending_open: None,
             pending_context: None,
         };
@@ -82,6 +83,7 @@ impl BuildList {
         match route {
             Route::Sessions { filters } | Route::Session { filters, .. } => {
                 let changed = self.query.q != filters.q || self.query.find != filters.find;
+                self.group_by = group_by(filters);
                 self.query = filters.clone();
                 if changed {
                     self.sync_search();
@@ -115,8 +117,8 @@ impl BuildList {
         self.query.view_history || !self.search().trim().is_empty()
     }
 
-    pub(super) fn history_changed(&mut self) -> bool {
-        std::mem::take(&mut self.history_changed)
+    pub(super) fn query_changed(&mut self) -> bool {
+        std::mem::take(&mut self.query_changed)
     }
 
     pub fn take_history_request(&mut self) -> Option<Option<Box<str>>> {
@@ -180,7 +182,7 @@ impl BuildList {
                 }
             }
             if let Some(project) = self.query.project.as_deref() {
-                if row.project_key.as_ref() != project {
+                if row.project_key.as_ref() != project && project_label(row) != project {
                     continue;
                 }
             }
@@ -198,11 +200,17 @@ impl BuildList {
         let mut start = 0;
         for group in self.members.chunk_by(|a, b| a.0 == b.0) {
             let end = start + group.len();
-            // Sort families where their first matching row appeared in the original list.
+            // Keep each group's families in their original list order.
             self.families.push((group[0].1, start, end));
             start = end;
         }
-        self.families.sort_unstable();
+        let group = self.group_by;
+        self.families.sort_unstable_by(|&(a, a_start, _), &(b, b_start, _)| {
+            let a_row = row_at(self.members[a_start].0);
+            let b_row = row_at(self.members[b_start].0);
+            group.key(a_row).cmp(group.key(b_row)).then(a.cmp(&b))
+        });
+        let mut last_group = None;
         for &(_, start, end) in &self.families {
             let kids = &self.members[start..end];
             let root = kids[0].0;
@@ -219,8 +227,14 @@ impl BuildList {
             {
                 continue;
             }
-            if self.rows.len() == MAX_VISIBLE {
+            let key = group.key(row);
+            let show_group = last_group != Some(key);
+            if self.rows.len() + usize::from(show_group) >= MAX_VISIBLE {
                 break;
+            }
+            if show_group {
+                self.rows.push(Listed::Heading(root));
+                last_group = Some(key);
             }
             let chosen = |row: &SessionRow| {
                 self.selected
@@ -296,7 +310,7 @@ impl BuildList {
             .clicked
         {
             self.query.view_history = !self.query.view_history;
-            self.history_changed = true;
+            self.query_changed = true;
             self.dirty = true;
             dirty = true;
         }
@@ -306,6 +320,8 @@ impl BuildList {
         let search = ui.search_field("build-search", self.search(), &field);
         if let Some(value) = search.changed {
             self.set_search_bytes(value.as_bytes());
+            self.query.find = Some(value.into());
+            self.query_changed = true;
             dirty = true;
         }
         if self.shows_older() {
@@ -374,6 +390,16 @@ impl BuildList {
             &mut |ui, part, _| {
                 if let SectionPart::Row(i) = part {
                     let (index, depth, family, attention) = match &self.rows[i] {
+                        Listed::Heading(index) => {
+                            if let Some(row) = store.session_at(*index) {
+                                let label = match self.group_by {
+                                    GroupBy::Project => project_label(row),
+                                    GroupBy::Machine => machine_name(store, row),
+                                };
+                                ui.label(label, Label::CAPTION.bold());
+                            }
+                            return;
+                        }
                         Listed::Session {
                             index,
                             depth,
@@ -413,6 +439,30 @@ impl BuildList {
             },
         );
     }
+}
+
+fn group_by(query: &SessionQuery) -> GroupBy {
+    if query.group.as_deref() == Some("machine") { GroupBy::Machine } else { GroupBy::Project }
+}
+
+impl GroupBy {
+    fn key(self, row: &SessionRow) -> &str {
+        match self {
+            Self::Machine => &row.node_id,
+            Self::Project if row.project_key.is_empty() => &row.directory,
+            Self::Project => &row.project_key,
+        }
+    }
+}
+
+pub(crate) fn project_label(row: &SessionRow) -> &str {
+    let key = row.project_key.as_ref();
+    let source = if key.is_empty() || key.starts_with("local:") || key.starts_with("dir:") {
+        row.directory.as_ref()
+    } else {
+        key
+    };
+    source.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).unwrap_or("Unknown project")
 }
 
 fn address(row: &SessionRow) -> (&str, &str) {
@@ -471,7 +521,7 @@ fn working(row: &SessionRow) -> bool {
     ) || row.restarting
 }
 
-fn machine_name<'a>(store: &'a Store, row: &'a SessionRow) -> &'a str {
+pub(crate) fn machine_name<'a>(store: &'a Store, row: &'a SessionRow) -> &'a str {
     store
         .gateways
         .iter()
@@ -651,7 +701,7 @@ fn build_history_renders_archived_matches_and_find_older() {
     assert!(testing::find(&ui, Role::Button, "Planning").is_some());
     assert!(testing::find(&ui, Role::Button, "Find older").is_some());
     assert!(testing::find(&ui, Role::Button, "Close").is_none());
-    assert_eq!(list.rows.len(), 1);
+    assert_eq!(list.rows.iter().filter(|row| matches!(row, Listed::Session { .. })).count(), 1);
 }
 
 #[test]
@@ -719,4 +769,29 @@ fn build_family_discloses_active_helpers_before_finished_nested_chats() {
             );
         }
     }
+}
+
+#[test]
+fn session_group_and_project_links_group_and_filter_the_build_list() {
+    use pxui::{FrameIn, Role, testing};
+    let mut store = Store::default();
+    for (id, name, machine, directory) in [("a", "First session", "fixture-a", "/work/One"), ("b", "Second session", "fixture-b", "/work/Two")] {
+        store.sessions.push(SessionRow {
+            id: id.into(), name: name.into(), node_id: machine.into(), directory: directory.into(),
+            transport: "acp".into(), ..Default::default()
+        });
+    }
+    let mut list = BuildList::new(SessionQuery::default());
+    let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
+    ui.set_a11y(true);
+    let frame = FrameIn::new(900.0, 620.0);
+    ui.frame(&frame, &mut |ui| { list.draw(ui, &store); }).unwrap();
+    assert!(testing::find(&ui, Role::Label, "One").is_some());
+    assert!(testing::find(&ui, Role::Label, "Two").is_some());
+    list.sync_route(&crate::parse("/sessions?group=machine&project=Two").unwrap());
+    ui.frame(&frame, &mut |ui| { list.draw(ui, &store); }).unwrap();
+    assert!(testing::find(&ui, Role::Label, "fixture-b").is_some());
+    assert!(testing::find(&ui, Role::Label, "fixture-a").is_none());
+    assert!(testing::find(&ui, Role::Label, "Second session").is_some());
+    assert!(testing::find(&ui, Role::Label, "First session").is_none());
 }

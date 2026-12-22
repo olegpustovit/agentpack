@@ -232,6 +232,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     }
     let search_needle = b"Conversation";
     if scenario == Scenario::SessionList {
+        app.app.shell_mut().navigate(app_ui::parse("/sessions?group=machine").unwrap());
         app.settle_redraw();
         app.perf_set_build_search(search_needle);
     }
