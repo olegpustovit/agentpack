@@ -297,16 +297,16 @@ impl Settings {
         if !form.other && form.account.is_none() { return self.github_start(ui, GitHubLoginPurpose::Create, &mut form.scopes); }
         let mut enter = false;
         let login = self.login.as_ref().map(|login| login.id.clone()).filter(|_| !form.other);
-        if let Some(account) = &form.account { ledger::note(ui, format_args!("✓ Signed in as @{account}")); }
+        if let Some(account) = &form.account { ledger::done(ui, format_args!("Signed in as @{account}")); }
         let account = form.account.as_ref().map_or_else(|| "GitLab".into(), |account| format!("@{account}"));
         ui.column(Node::column().w(Size::Grow).gap(if phone() { S[5] } else { S[4] }), |ui| {
             enter |= ledger::form_field(ui, "label", &mut form.label, &Field { name: "Label", placeholder: &account, ..Field::default() });
             enter |= ledger::form_field(ui, "name", &mut form.name, &Field { name: "Author name", ..Field::default() });
             if form.other {
                 enter |= ledger::form_field(ui, "email", &mut form.email, &Field { name: "Email", email: true, ..Field::default() });
-                ledger::labelled(ui, "Key", |ui| if let Some(at) = ledger::popup(ui, "key", "Key", KEYS[form.key], Size::Grow) { self.open.menu = Some((Menu::Choice("key".into()), at)); });
+                ledger::labelled(ui, "Key", |ui| if let Some(at) = ledger::popup(ui, "key", "Key", KEYS[form.key], Size::Fit, TEXT) { self.open.menu = Some((Menu::Choice("key".into()), at)); });
             } else {
-                ledger::labelled(ui, "Email", |ui| if let Some(at) = ledger::popup(ui, "email", "Email", &form.email, Size::Grow) { self.open.menu = Some((Menu::Choice("email".into()), at)); });
+                ledger::labelled(ui, "Email", |ui| if let Some(at) = ledger::popup(ui, "email", "Email", &form.email, Size::Fit, TEXT) { self.open.menu = Some((Menu::Choice("email".into()), at)); });
                 if form.email.is_empty() { ledger::problem(ui, "Add a verified email on GitHub, then sign in again."); }
             }
         });
@@ -398,7 +398,7 @@ impl Settings {
         form.default = form.default.min(chosen.len().saturating_sub(1));
         if first && chosen.len() > 1 {
             ledger::form_row(ui, None, "Default for agents", Some(&"Used wherever no project picks another."), |ui| {
-                if let Some(at) = ledger::popup(ui, "default", "Default for agents", &chosen[form.default].name, Size::Fit) { self.open.menu = Some((Menu::Choice("default".into()), at)); }
+                if let Some(at) = ledger::popup(ui, "default", "Default for agents", &chosen[form.default].name, Size::Fit, TEXT2) { self.open.menu = Some((Menu::Choice("default".into()), at)); }
             });
         }
         if let Some(error) = &self.open.error { ledger::refusal(ui, "Couldn't import the identities.", error); }
@@ -476,7 +476,7 @@ fn candidate(ui: &mut Ui, row: &GitImportCandidate, on: &mut bool) -> Option<Rec
             ui.row(FIT.padding(Edges::ZERO.l(32.0 + S[2])), |ui| { ui.label(&facts, *META); });
         });
         if let Some(key) = row.key.and_then(|key| row.keys.get(key)) {
-            if row.keys.len() > 1 { at = ledger::popup(ui, "key", &format!("Key for {}", row.email), &key.label, Size::Fit); } else { ui.label(&key.label, *META); }
+            if row.keys.len() > 1 { at = ledger::popup(ui, "key", &format!("Key for {}", row.email), &key.label, Size::Fit, TEXT2); } else { ui.label(&key.label, *META); }
         }
     });
     at

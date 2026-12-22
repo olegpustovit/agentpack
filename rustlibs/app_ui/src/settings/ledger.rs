@@ -350,15 +350,13 @@ pub(super) fn value(ui: &mut Ui, key: &'static str, name: &str, text: &str) -> O
 }
 
 /// A value that opens its choices: filled, its text and a chevron. Returns its box when pressed.
-pub(super) fn popup<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, value: &str, width: Size) -> Option<Rect> {
+pub(super) fn popup<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, value: &str, width: Size, color: ColorToken) -> Option<Rect> {
     let press = ui.pressable(key, Node::row().w(width).h_px(*CTL).padding(Edges::new(S[3], 0.0, S[2], 0.0)).gap(S[2]).align(Align::Center), &Pressable::DEFAULT.look(&FILLED), |ui, _| {
-        // At the end of a form row it is quiet, as everything there.
-        let color = if matches!(width, Size::Fit) { TEXT2 } else { TEXT };
-        ui.label(value, if color == TEXT2 { BODY.color(color) } else { BODY.grow().ellipsis() });
+        ui.label(value, if matches!(width, Size::Fit) { BODY.color(color) } else { BODY.color(color).grow().ellipsis() });
         let mark = ui.node("chevron", Node::DEFAULT.w_px(12.0).h_px(12.0));
-        ui.canvas(&mark, move |paint, rect| {
+        ui.canvas(&mark, |paint, rect| {
             let (x, y) = (rect.x + 6.0, rect.y + 7.5);
-            let line = pxui::Stroke::new(ink(color));
+            let line = pxui::Stroke::new(ink(TEXT2));
             paint.line((x - 3.0, y - 3.0), (x, y), line);
             paint.line((x, y), (x + 3.0, y - 3.0), line);
         });
@@ -432,11 +430,21 @@ pub(super) fn plus(ui: &mut Ui) { strokes(ui, "plus", 14.0, TEXT, &[&[(4.0, 12.0
 
 /// A square button with a cross.
 pub(super) fn cross(ui: &mut Ui, key: &'static str, name: &str) -> bool {
-    press(ui, key, name, Node::row().w_px(*CTL).h_px(*CTL).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(&WASH), |ui, _| strokes(ui, "cross", 24.0, TEXT, CROSS)).clicked
+    press(ui, key, name, Node::row().w_px(*CTL).h_px(*CTL).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(&WASH), |ui, _| strokes(ui, "cross", 16.0, TEXT, CROSS)).clicked
+}
+
+const TICK: &[&[(f32, f32)]] = &[&[(20.0, 6.0), (9.0, 17.0), (4.0, 12.0)]];
+
+/// A quiet sentence after a tick.
+pub(super) fn done(ui: &mut Ui, text: fmt::Arguments<'_>) {
+    ui.row(FIT.gap(S[1]).align(Align::Center), |ui| {
+        strokes(ui, "mark", 16.0, TEXT2, TICK);
+        long(ui, text, *META);
+    });
 }
 
 /// Passed or failed.
-pub(super) fn mark(ui: &mut Ui, ok: bool) { if ok { strokes(ui, "mark", 14.0, TEXT, &[&[(20.0, 6.0), (9.0, 17.0), (4.0, 12.0)]]) } else { strokes(ui, "mark", 14.0, DANGER, CROSS) } }
+pub(super) fn mark(ui: &mut Ui, ok: bool) { if ok { strokes(ui, "mark", 14.0, TEXT, TICK) } else { strokes(ui, "mark", 14.0, DANGER, CROSS) } }
 
 /// The kit's menu under `anchor`; `gap` is the height of a separator, an item with empty text.
 pub(super) fn menu(ui: &mut Ui, key: &'static str, anchor: Rect, end: bool, name: &str, items: &[pxui::MenuItem<'_>], gap: f32) -> pxui::Chosen {

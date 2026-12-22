@@ -176,11 +176,11 @@ impl Panes {
                             let on = match pending { Some(OmpChange::Toggle(on)) => *on, Some(OmpChange::Reset) => row.inherited.as_deref() == Some("On"), _ => row.value.as_ref() == "On" };
                             if kit::switch(ui, "value", &row.label, on).clicked { *act = send(OmpChange::Toggle(!on)); }
                         }
-                        "enum" => if let Some(at) = ledger::popup(ui, "value", &row.label, self.now(row, pending), Size::Px(160.0)) { open.menu = Some((Menu::Choice(row.key.clone()), at)); },
+                        "enum" => if let Some(at) = ledger::popup(ui, "value", &row.label, self.now(row, pending), Size::Px(160.0), TEXT) { open.menu = Some((Menu::Choice(row.key.clone()), at)); },
                         "string" if row.names_role() => {
                             let now = self.now(row, pending);
                             let name = ROLES.iter().find(|(id, _)| *id == now).map_or(now, |(_, name)| name);
-                            if let Some(at) = ledger::popup(ui, "value", &row.label, name, Size::Px(160.0)) { open.menu = Some((Menu::Choice(row.key.clone()), at)); }
+                            if let Some(at) = ledger::popup(ui, "value", &row.label, name, Size::Px(160.0), TEXT) { open.menu = Some((Menu::Choice(row.key.clone()), at)); }
                         }
                         "string" | "number" => {
                             let draft = self.view.draft.as_ref().filter(|(key, _)| *key == row.key).map(|(_, text)| text);

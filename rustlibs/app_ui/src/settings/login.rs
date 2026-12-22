@@ -176,7 +176,7 @@ impl Settings {
             .or(login.target.node.as_deref()).or(self.machine.as_ref().map(|machine| machine.name.as_ref())).unwrap_or("this machine");
         let mut cancel = false;
         match login.state {
-            LoginState::Done => ledger::note(ui, format_args!("✓ Signed in to {name} on {machine}")),
+            LoginState::Done => ledger::done(ui, format_args!("Signed in to {name} on {machine}")),
             LoginState::Failed | LoginState::Expired => {
                 let text = if login.state == LoginState::Failed { "Sign-in failed." } else { "Sign-in failed. This attempt is no longer available." };
                 ledger::problem(ui, text);
@@ -195,7 +195,7 @@ impl Settings {
                             ui.label("Open the sign-in page", *BODY);
                             if let Some(host) = login.url.split('/').nth(2) { ui.label_fmt(format_args!(" · {host}"), BODY.color(TEXT2)); }
                         });
-                        if !login.url.is_empty() && small_icon(ui, "open-login", "Open sign-in page", Level::Edge, 24.0, external).clicked { action = Some(Action::OpenLogin(login.url.clone())); }
+                        if !login.url.is_empty() && small_icon(ui, "open-login", "Open sign-in page", Level::Edge, external).clicked { action = Some(Action::OpenLogin(login.url.clone())); }
                     });
                     if !login.code.is_empty() {
                         step(ui, "2", |ui| {
@@ -203,7 +203,7 @@ impl Settings {
                             ui.row(FIT.gap(S[2]).align(Align::Center), |ui| {
                                 ui.label(&login.code, BODY.size(22.0).weight(600).line_height(31.9).tracking(0.12));
                                 let copied = self.open.just_copied(ui, "code");
-                                if small_icon(ui, "copy-code", if copied { "Copied" } else { "Copy code" }, Level::Ghost, 24.0, if copied { check } else { copy }).clicked { self.open.copy(ui, "code", &login.code); }
+                                if small_icon(ui, "copy-code", if copied { "Copied" } else { "Copy code" }, Level::Ghost, if copied { check } else { copy }).clicked { self.open.copy(ui, "code", &login.code); }
                             });
                         });
                     }
@@ -212,7 +212,7 @@ impl Settings {
                             let (hint, placeholder) = if login.input == LoginInput::Code { ("Paste the code the page shows after you approve.", "Code") }
                                 else { ("Paste the address the page lands on after you approve. An error page there is fine.", "https://…") };
                             ui.label(hint, BODY.grow().wrap());
-                            ui.row(Node::row().w(Size::Grow).gap(S[1]).align(Align::Center), |ui| {
+                            ui.row(Node::row().w(Size::Grow).gap(S[1]).align(Align::Start), |ui| {
                                 let input = kit::field(ui, "paste-login", &self.pasted, &Field { name: hint, placeholder, secure: true, ..Field::default() });
                                 if let Some(text) = input.changed { self.pasted = text; }
                                 let ready = !self.pasted.trim().is_empty();
@@ -256,9 +256,9 @@ fn step(ui: &mut Ui, number: &str, mut body: impl FnMut(&mut Ui)) {
 type Draw = fn(&mut pxui::Paint, Rect);
 
 // `ledger::small` with a Lucide mark before its word.
-fn small_icon(ui: &mut Ui, key: &'static str, text: &str, level: Level, size: f32, draw: Draw) -> pxui::Response {
+fn small_icon(ui: &mut Ui, key: &'static str, text: &str, level: Level, draw: Draw) -> pxui::Response {
     ledger::small_with(ui, key, text, level, false, |ui| {
-        let mark = ui.node("mark", Node::DEFAULT.w_px(size).h_px(size));
+        let mark = ui.node("mark", Node::DEFAULT.w_px(16.0).h_px(16.0));
         ui.canvas(&mark, draw);
     })
 }
