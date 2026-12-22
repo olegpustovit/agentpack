@@ -1103,6 +1103,7 @@ impl App {
         shell.system.settings.theme = self.theme_preference;
         let compact = self.runtime.as_ref().is_some_and(|runtime| live_view::can_compact(&self.store, runtime));
         shell.prepare_palette(&self.store, compact);
+        shell.new_sheet.load_thumbnails(self.graphics.images());
         let crew_route = matches!(&shell.route, Route::Thread { .. } | Route::NewThread { .. });
         let thread = if let Route::Thread { id, .. } = &shell.route { id.as_ref() } else { "" };
         if !thread.is_empty() && self.runtime.is_some() {
@@ -1337,7 +1338,9 @@ impl App {
             }
             self.redraw |= runtime.show_failure(self.app.shell_mut());
             let view = if crew_route { &self.crew_view } else { &self.live_view };
-            runtime.request_images(view.attached(), &self.graphics, &self.ui, open_thread(&self.app.shell().route));
+            let sheet = &self.app.shell().new_sheet;
+            let first = sheet.attached();
+            runtime.request_images(if sheet.open { &first } else { view.attached() }, &self.graphics, &self.ui, open_thread(&self.app.shell().route));
         } else if self.connection.is_some() && self.store.status.is_none() {
             self.redraw |= self.live_view.rows.finish(&self.ui);
         }

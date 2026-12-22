@@ -84,6 +84,7 @@ pub struct NewSheet {
     new_folder: Option<String>,
     prompt: String,
     images: Vec<FirstImage>,
+    thumbnails: Vec<Option<pxui::Image>>,
     attach: bool,
     imports: usize,
     attachment_target: u64,
@@ -160,6 +161,16 @@ fn new_session_includes_prepared_files_only_in_the_chat_claim() {
         ui.frame(&FrameIn::new(1200.0, 900.0), &mut |ui| { sheet.draw(ui, &store, &Crew::default()); }).unwrap();
     }
     assert!(testing::find(&ui, Role::Label, "start-report.txt").is_some());
+    let pictures = pxui::images::Images::default();
+    let mut wants = pxui::images::Request::default();
+    sheet.load_thumbnails(&pictures);
+    pictures.requests(None, &mut wants);
+    assert!(wants.wants().is_empty());
+    sheet.images[0].name = "screen.png".into();
+    sheet.load_thumbnails(&pictures);
+    pictures.requests(None, &mut wants);
+    assert_eq!(wants.path(0), sheet.attached()[0].preview_key().1);
+    sheet.images[0].name = "start-report.txt".into();
     assert!(sheet.start_enabled(&store));
     sheet.terminal = true;
     sheet.start = true;
@@ -298,6 +309,16 @@ impl NewSheet {
             _ => None,
         }));
         true
+    }
+
+    /// The files waiting to be sent with the first message.
+    pub fn attached(&self) -> Vec<app_core::images::Attachment> {
+        self.images.iter().map(|file| app_core::images::Attachment::Bytes { name: file.name.clone(), contents: file.data.clone() }).collect()
+    }
+
+    /// Takes the pictures of the attached images for the next frame, asking for the missing ones.
+    pub fn load_thumbnails(&mut self, images: &pxui::images::Images) {
+        self.thumbnails = self.attached().iter().map(|file| crate::chat::composer::thumbnail(images, file)).collect();
     }
 
     pub(super) fn dismiss(&mut self) { self.dismissed = true; }
@@ -827,9 +848,9 @@ impl NewSheet {
         if ui.key_pressed(pxui::KeyCode::Char('v'), command) { let _ = ui.request_media_paste(); }
         let mut remove = None;
         for (i, file) in self.images.iter().enumerate() {
-            if crate::chat::composer::attached(ui, i, &file.name, None) { remove = Some(i); }
+            if crate::chat::composer::attached(ui, i, &file.name, self.thumbnails.get(i).and_then(Option::as_ref)) { remove = Some(i); }
         }
-        if let Some(index) = remove { self.images.remove(index); dirty = true; }
+        if let Some(index) = remove { self.images.remove(index); self.thumbnails.clear(); dirty = true; }
         dirty
     }
 

@@ -276,8 +276,7 @@ impl Reader<'_> {
             }
             Event::Code(text) => self.emit(&text, flags | CODE, link, spans),
             Event::SoftBreak | Event::HardBreak => self.emit("\n", flags, link, spans),
-            Event::TaskListMarker(true) => self.emit("[x] ", flags, link, spans),
-            Event::TaskListMarker(false) => self.emit("[ ] ", flags, link, spans),
+            Event::TaskListMarker(done) => self.emit(if done { "☑ " } else { "☐ " }, flags, link, spans),
             Event::Start(Tag::Link { dest_url, .. }) => {
                 let resolved = resolve_link(&dest_url, self.files);
                 self.inline_until(TagEnd::Link, flags, resolved.as_ref(), spans);

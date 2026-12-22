@@ -11,7 +11,8 @@ use std::sync::{Arc, mpsc};
 
 struct Job {
     generation: u64,
-    chat: ChatKey,
+    /// None on New chat, which only has `drafts`.
+    chat: Option<ChatKey>,
     request: Request,
     /// The composer's files, for thumbnails.
     drafts: Vec<Attachment>,
@@ -105,17 +106,19 @@ impl Images {
                         images[i] = job.drafts.iter().find(|file| file.preview_key().1 == job.request.path(i))
                             .and_then(|file| file.thumbnail(want.max_pixels() as usize)).map(|image| Preview::Image(Arc::new(image)));
                     }
-                    if job.request.wants().iter().enumerate().all(|(i, _)| job.request.path(i).starts_with("draft:")) {
-                        // Nothing to ask the gateway for.
-                    } else if let Ok(client) = client.get_or_insert_with(|| Client::new(gateway.clone(), storage)) {
+                    let local = (0..job.request.wants().len()).all(|i| job.request.path(i).starts_with("draft:"));
+                    // The gateway is asked only for a chat's own images.
+                    let chat = job.chat.as_ref().filter(|_| !local);
+                    let client = chat.map(|_| client.get_or_insert_with(|| Client::new(gateway.clone(), storage)));
+                    if let Some((chat, Ok(client))) = chat.zip(client) {
                         for (i, want) in job.request.wants().iter().enumerate() {
                             let path = job.request.path(i);
                             if path.starts_with("draft:") { continue; }
                             let sha = path.rsplit('/').next().unwrap_or(path);
                             match cache.preview(
                                 client,
-                                &job.chat.node,
-                                &job.chat.session,
+                                &chat.node,
+                                &chat.session,
                                 sha,
                                 (path, 0),
                                 want.max_pixels() as usize,
@@ -129,7 +132,7 @@ impl Images {
                                 }
                             }
                         }
-                    } else {
+                    } else if chat.is_some() {
                         error = Some(ErrorKind::Storage.into());
                     }
                     if send
@@ -176,7 +179,7 @@ impl Images {
         self.channels.as_ref()?.attachments.try_recv().ok()
     }
 
-    pub fn request(&mut self, generation: u64, chat: &ChatKey, drafts: &[Attachment], graphics: &Graphics, ui: &pxui::Ui) -> Result<(), Error> {
+    pub fn request(&mut self, generation: u64, chat: Option<&ChatKey>, drafts: &[Attachment], graphics: &Graphics, ui: &pxui::Ui) -> Result<(), Error> {
         if self.pending {
             return Ok(());
         }
@@ -186,7 +189,7 @@ impl Images {
         }
         let request = std::mem::take(&mut self.request);
         let drafts = drafts.to_vec();
-        self.pending = self.send(Work::Preview(Job { generation, chat: chat.clone(), request, drafts }))?;
+        self.pending = self.send(Work::Preview(Job { generation, chat: chat.cloned(), request, drafts }))?;
         Ok(())
     }
 

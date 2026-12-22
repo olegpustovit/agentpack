@@ -271,10 +271,7 @@ impl Composer {
         super::column(ui, Edges::new(0.0, S[3], 0.0, S[1]), |ui| {
             if self.failed.is_some() && small(ui, "retry", "Retry").clicked { action = Some(Edit::Retry); }
             for (i, file) in self.files.iter().enumerate() {
-                let thumbnail = ask.images.filter(|_| image(file.name())).and_then(|images| {
-                    let (id, key) = file.preview_key();
-                    images.get(id, &key, 64.0, None)
-                });
+                let thumbnail = ask.images.and_then(|images| thumbnail(images, file));
                 if attached(ui, i, file.name(), thumbnail.as_ref()) { action = Some(Edit::RemoveFile(i)); }
             }
             // On a phone one line and its rule are lower than a control.
@@ -594,6 +591,13 @@ pub(crate) fn attached(ui: &mut Ui, index: usize, name: &str, thumbnail: Option<
         });
     });
     remove
+}
+
+/// The small picture of an attached image, asked for until it is there.
+pub(crate) fn thumbnail(images: &pxui::images::Images, file: &Attachment) -> Option<pxui::Image> {
+    if !image(file.name()) { return None; }
+    let (id, key) = file.preview_key();
+    images.get(id, &key, 64.0, None)
 }
 
 fn image(name: &str) -> bool {

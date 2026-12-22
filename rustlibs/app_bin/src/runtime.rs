@@ -2776,7 +2776,8 @@ impl Runtime {
 
     /// Loads what the open Crew `thread`, or else the open chat, shows.
     pub fn request_images(&mut self, drafts: &[app_core::images::Attachment], graphics: &Graphics, ui: &pxui::Ui, thread: Option<ChatKey>) {
-        if let Some(key) = thread.as_ref().or(self.selected.as_ref()) {
+        let key = thread.as_ref().or(self.selected.as_ref());
+        if key.is_some() || !drafts.is_empty() {
             if self.visible {
                 if let Err(error) = self.images.request(self.generation, key, drafts, graphics, ui) {
                     self.show_error(error, "Couldn't load the attachment");
