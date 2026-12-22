@@ -121,6 +121,7 @@ pub(super) fn run_ios() -> Result<(), String> {
         if rss > LONG_CHAT_RSS_LIMIT {
             return Err(format!("RSS {rss_mib:.1} MiB exceeds the 80 MiB long-chat budget"));
         }
+        println!("PERF long-chat passed");
         Ok(Schedule::Exit)
     }))
 }

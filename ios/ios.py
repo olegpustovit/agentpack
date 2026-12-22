@@ -345,7 +345,16 @@ def main():
         if sdk == "iphonesimulator":
             subprocess.check_call(simctl_argv() + [ "install", device, str(bundle)])
             console = ["--console-pty"] if args.counting else []
-            subprocess.check_call(simctl_argv() + ["launch", "--terminate-running-process"] + console + [device, args.bundle_id] + application_args)
+            launch = simctl_argv() + ["launch", "--terminate-running-process"] + console + [device, args.bundle_id] + application_args
+            if args.counting and "--performance-long-chat" in application_args:
+                # simctl can exit successfully even when the app fails its performance gate.
+                result = subprocess.run(launch, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                print(result.stdout, end="", flush=True)
+                result.check_returncode()
+                if "PERF long-chat passed" not in result.stdout.splitlines():
+                    raise ValueError("The simulator long-chat probe did not pass.")
+            else:
+                subprocess.check_call(launch)
         else:
             subprocess.check_call(["xcrun", "devicectl", "device", "install", "app", "--device", device, "--timeout", "60", str(bundle)])
             subprocess.check_call(["xcrun", "devicectl", "device", "process", "launch", "--device", device, "--timeout", "30", "--terminate-existing", args.bundle_id, "--"] + application_args)

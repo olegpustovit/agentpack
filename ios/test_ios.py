@@ -264,12 +264,17 @@ class IOSCommandTests(unittest.TestCase):
 
     def test_run_counting_chat_probe_opens_the_simulator_console(self):
         argv = ["ios.py", "run", "--counting", "--", "--performance-long-chat"]
-        with patch.object(ios.sys, "argv", argv), patch.object(ios.sys, "platform", "darwin"), patch.object(ios.os, "chdir"), patch.object(ios, "resolve_device", return_value=("iphonesimulator", "device-id")), patch.object(ios, "build", return_value=Path("Agentpack.app")) as build, patch.object(ios.subprocess, "check_call") as call:
-            ios.main()
-        self.assertTrue(build.call_args.kwargs["counting"])
-        launch = call.call_args.args[0]
-        self.assertIn("--console-pty", launch)
-        self.assertEqual(launch[-1], "--performance-long-chat")
+        for output in ("PERF long-chat passed", "PXUI iOS: RSS 124.4 MiB exceeds the budget"):
+            with self.subTest(output=output), patch.object(ios.sys, "argv", argv), patch.object(ios.sys, "platform", "darwin"), patch.object(ios.os, "chdir"), patch.object(ios, "resolve_device", return_value=("iphonesimulator", "device-id")), patch.object(ios, "build", return_value=Path("Agentpack.app")) as build, patch.object(ios.subprocess, "check_call"), patch.object(ios.subprocess, "run", return_value=ios.subprocess.CompletedProcess([], 0, output)) as run, contextlib.redirect_stdout(io.StringIO()):
+                if output.startswith("PERF"):
+                    ios.main()
+                else:
+                    with self.assertRaisesRegex(ValueError, "probe did not pass"):
+                        ios.main()
+            self.assertTrue(build.call_args.kwargs["counting"])
+            launch = run.call_args.args[0]
+            self.assertIn("--console-pty", launch)
+            self.assertEqual(launch[-1], "--performance-long-chat")
 
 
 class PushCapabilityTests(unittest.TestCase):
