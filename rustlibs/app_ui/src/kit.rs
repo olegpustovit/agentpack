@@ -5,7 +5,7 @@ use pxui::geom::{Edges, Rect, Rgba};
 use pxui::theme::{ColorToken, Font, Look, State, States};
 use pxui::ui::{Align, Justify, Node, Size};
 use pxui::{
-    Capitalize, Chosen, Fill, Flags, Handle, Key, Keyframes, Label, Menu, MenuContext, MenuItem, Overlay, Part, Point, Presentation,
+    Capitalize, Chosen, Fill, Flags, Handle, Key, Keyframes, Label, Menu, MenuContext, MenuPlacement, MenuItem, Overlay, Part, Point, Presentation,
     Pressable, Repeat, Response, ReturnKey, SearchField, TextField, Ui,
 };
 
@@ -443,20 +443,32 @@ pub fn menu_width(ui: &mut Ui, items: &[MenuItem<'_>]) -> f32 {
 /// A menu with its top left at `at`, kept in the window; an item with empty text is the 4 px gap between groups. Arrows, Home, End,
 /// Enter and Escape work; build it every frame until it reports `chosen` or `dismissed`. As a context menu it starts on its first
 /// item, except under a finger.
-pub fn menu<K: Into<Key>>(ui: &mut Ui, key: K, at: Point, name: &str, items: &[MenuItem<'_>]) -> Chosen { menu_at(ui, key.into(), at, name, items, !phone()) }
+pub fn menu<K: Into<Key>>(ui: &mut Ui, key: K, at: Point, name: &str, items: &[MenuItem<'_>]) -> Chosen {
+    menu_at(ui, key.into(), at, name, items, MenuContext { group_gap: S[1], by_key: !phone(), ..MenuContext::DEFAULT })
+}
 
-fn menu_at(ui: &mut Ui, key: Key, at: Point, name: &str, items: &[MenuItem<'_>], by_key: bool) -> Chosen {
+fn menu_at(ui: &mut Ui, key: Key, at: Point, name: &str, items: &[MenuItem<'_>], context: MenuContext) -> Chosen {
     let w = menu_width(ui, items);
     let opening = ui.box_of_key(key).is_none();
     // The press that opened it is still in this frame's events.
-    let context = MenuContext { group_gap: S[1], margin: 5.0, clearance: 5.0, input_from: if opening { usize::MAX } else { 0 }, by_key, ..MenuContext::DEFAULT };
+    let context = MenuContext { margin: 5.0, clearance: 5.0, input_from: if opening { usize::MAX } else { 0 }, ..context };
     ui.menu(key, at, items, &Menu::DEFAULT.name(name).w_px(w).row_h(*CTL).padding(2.0).context(context))
 }
 
-/// A menu 4 px under `anchor`, starting at its left edge or, with `end`, ending at its right.
+/// A menu 4 px under `anchor`, or over it where the window ends, starting at its left edge or, with `end`, ending at its right.
 pub fn menu_under<K: Into<Key>>(ui: &mut Ui, key: K, anchor: Rect, end: bool, name: &str, items: &[MenuItem<'_>]) -> Chosen {
+    menu_grouped(ui, key, anchor, end, name, items, S[1])
+}
+
+/// `menu_under` with its groups `group_gap` apart.
+pub fn menu_grouped<K: Into<Key>>(ui: &mut Ui, key: K, anchor: Rect, end: bool, name: &str, items: &[MenuItem<'_>], group_gap: f32) -> Chosen {
     let x = if end { anchor.x + anchor.w - menu_width(ui, items) } else { anchor.x };
-    menu_at(ui, key.into(), Point::new(x, anchor.y + anchor.h + 4.0), name, items, false)
+    let h: f32 = items.iter().map(|item| if item.text.is_empty() { group_gap } else { *CTL }).sum();
+    let view = ui.content_rect();
+    let under = anchor.y + anchor.h + 4.0;
+    let above = under + h + 4.0 > view.y + view.h - 5.0;
+    let (y, placement) = if above { (anchor.y - 4.0, MenuPlacement::Above) } else { (under, MenuPlacement::Below) };
+    menu_at(ui, key.into(), Point::new(x, y), name, items, MenuContext { group_gap, placement, ..MenuContext::DEFAULT })
 }
 
 /// A dialog 12 % from the top over the scrim, on a phone a sheet on the bottom edge; 24 px padded, its parts 16 px apart. Returns
@@ -470,8 +482,18 @@ pub fn sheet<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, w: f32, mut f: impl 
         overlay.w_px(w.min(view.w - 48.0)).max_h_px(view.h * 0.76).at(Point::new(0.0, (view.h * 0.12).round())).present(Presentation::Top)
     };
     ui.modal(key, &overlay, |ui| {
-        ui.column(Node::column().w(Size::Grow).pad(S[7] - 1.0).gap(S[5]), |ui| f(ui));
+        let body = ui.column(Node::column().w(Size::Grow).pad(S[7] - 1.0).gap(S[5]), |ui| f(ui));
+        settle(ui, &body);
     }).open
+}
+
+/// Draws once more when `body` changed height: what is placed by it, centred or on the bottom edge, knows that a frame late.
+fn settle(ui: &mut Ui, body: &Handle) {
+    let height = ui.rect(body).h.to_bits() as i64;
+    if ui.state(body, -1) != height {
+        ui.set_state(body, height);
+        ui.request_frame();
+    }
 }
 
 /// The end of a `sheet`: Cancel, then what it does; one under the other on a phone.
@@ -514,12 +536,7 @@ pub fn confirm_with<K: Into<Key>>(ui: &mut Ui, key: K, title: &str, body: &str, 
                 if button(ui, "confirm", action, if danger { Level::Danger } else { Level::Primary }).clicked { answer = Answer::Confirmed; }
             });
         });
-        // It is centred by the height its words wrapped to, which is known a frame late.
-        let height = ui.rect(&body).h.to_bits() as i64;
-        if ui.state(&body, -1) != height {
-            ui.set_state(&body, height);
-            ui.request_frame();
-        }
+        settle(ui, &body);
     }).open;
     if !open && answer == Answer::Open { Answer::Cancelled } else { answer }
 }

@@ -465,14 +465,14 @@ impl Settings {
         let chosen = match kind {
             Menu::Theme => {
                 let items = THEMES.map(|(theme, name)| MenuItem::new(name).selected(theme == self.theme));
-                let result = ledger::menu(ui, "theme-menu", at, true, "Theme", &items, S[1]);
+                let result = kit::menu_grouped(ui, "theme-menu", at, true, "Theme", &items, S[1]);
                 if let Some(index) = result.chosen { self.theme_change = Some(THEMES[index].0).filter(|theme| *theme != self.theme); }
                 result
             }
             Menu::Permissions => {
                 let never = self.defaults.never_asks();
                 let items = [MenuItem::new("Ask first").selected(!never), MenuItem::new("Never ask").selected(never)];
-                let result = ledger::menu(ui, "permissions-menu", at, true, "Permissions", &items, S[1]);
+                let result = kit::menu_grouped(ui, "permissions-menu", at, true, "Permissions", &items, S[1]);
                 if let Some(index) = result.chosen.filter(|index| (*index == 1) != never) {
                     self.action = Some(Action::ChangeDefault(DefaultSetting::Permissions, index == 1));
                 }

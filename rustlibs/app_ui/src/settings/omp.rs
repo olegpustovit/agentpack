@@ -150,12 +150,15 @@ impl Panes {
             ledger::form_line(ui, ledger, |ui| {
                 ui.row(Node::row().w(Size::Grow).gap(S[2]).align(Align::Baseline), |ui| {
                     if changed { ui.label("changed", *META); }
-                    ui.label(&row.label, BODY.grow().wrap());
+                    // One word is never cut: it runs out of a narrow column instead.
+                    ui.label(&row.label, if changed && !row.label.contains(' ') { *BODY } else { BODY.grow().wrap() });
                 });
                 if !row.description.is_empty() { ui.label(&row.description, META.grow().wrap()); }
                 if let Some(peer) = missing {
+                    let inline = !phone() && peer.message.len() < 40;
+                    if !inline { ui.label(&peer.message, META.color(TEXT).grow().wrap()); }
                     ui.row(FIT, |ui| {
-                        ui.label_fmt(format_args!("{} · ", peer.message), META.color(TEXT));
+                        ui.label_fmt(format_args!("{} · ", if inline { &*peer.message } else { "" }), META.color(TEXT));
                         sign_in = kit::text_button(ui, "omp-sign-in", "Sign in…", META.color(TEXT), TEXT, 17.4, false).clicked;
                     });
                 }
@@ -232,7 +235,7 @@ impl Panes {
         let roles = row.names_role();
         let items: Vec<_> = if roles { ROLES.iter().map(|(id, name)| MenuItem::new(name).selected(**id == *row.editable)).collect() }
             else { row.options.iter().map(|option| MenuItem::new(option).selected(*option == row.editable)).collect() };
-        let result = ledger::menu(ui, "omp-menu", at, false, &row.label, &items, S[1]);
+        let result = kit::menu_grouped(ui, "omp-menu", at, false, &row.label, &items, S[1]);
         if let Some(index) = result.chosen {
             let value: &str = if roles { ROLES[index].0 } else { &row.options[index] };
             if *value != *row.editable { *action = Some(Action::Pane(PaneAction::Omp(key.into(), OmpChange::Edit { kind: row.kind.clone(), value: value.into() }))); }

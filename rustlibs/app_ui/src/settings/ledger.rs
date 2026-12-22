@@ -274,13 +274,13 @@ pub(super) fn refusal(ui: &mut Ui, what: &str, error: &app_core::client::Error) 
 pub(super) fn sheet_foot(ui: &mut Ui, open: &super::Open, cancel: &str, primary: &str, ready: bool, retry_last: bool) -> (bool, bool) {
     let mut pressed = (false, false);
     // The footer reaches into the sheet's padding: 16 px over and under its buttons.
-    let (node, w) = if phone() { (Node::column(), ui.content_rect().w - 2.0 * *MARGIN) } else { (Node::row().justify(Justify::End), 80.0) };
-    let foot = ui.node("foot", node.w(Size::Grow).gap(S[2]).padding(Edges::ZERO.t(S[5] + S[1])).margin(Edges::ZERO.b(S[5] - *MARGIN)));
+    let (node, w) = if phone() { (Node::column(), ui.content_rect().w - 2.0 * S[7]) } else { (Node::row().justify(Justify::End), 0.0) };
+    let foot = ui.node("foot", node.w(Size::Grow).gap(S[2]).padding(Edges::ZERO.t(S[5] + S[1])).margin(Edges::ZERO.b(S[5] - S[7])));
     ui.within(&foot, &mut |ui| {
-        pressed.0 = button_sized(ui, "cancel", cancel, Level::Edge, if phone() { w } else { 0.0 }, false).clicked;
+        pressed.0 = button_sized(ui, "cancel", cancel, Level::Edge, w, false).clicked;
         for retry in [!retry_last, retry_last] {
-            if retry && open.error.is_some() { pressed.1 |= button_sized(ui, "retry", "Retry", Level::Ghost, w, !ready).clicked; }
-            if !retry && !primary.is_empty() { pressed.1 |= pending(ui, open.busy, *CTL, |ui| button_sized(ui, "primary", primary, Level::Primary, w, !ready).clicked); }
+            if retry && open.error.is_some() { pressed.1 |= button_sized(ui, "retry", "Retry", Level::Ghost, 80.0, !ready).clicked; }
+            if !retry && !primary.is_empty() { pressed.1 |= pending(ui, open.busy, *CTL, |ui| button_sized(ui, "primary", primary, Level::Primary, 80.0, !ready).clicked); }
         }
     });
     pressed
@@ -398,11 +398,13 @@ pub(super) fn form_line(ui: &mut Ui, ledger: Ledger, mut words: impl FnMut(&mut 
 
 /// The browser's `<summary>`: a triangle, then its word.
 pub(super) fn disclosure(ui: &mut Ui, key: &'static str, text: &str, open: bool) -> bool {
-    let press = ui.pressable(key, FIT.h_px(17.4).gap(S[2]).align(Align::Center), &Pressable::DEFAULT, |ui, _| {
-        let mark = ui.node("mark", Node::DEFAULT.w_px(7.0).h_px(8.0));
+    let press = ui.pressable(key, FIT.h_px(if phone() { 21.0 } else { 17.4 }).align(Align::Center), &Pressable::DEFAULT, |ui, _| {
+        let k = if phone() { 14.0 / 12.0 } else { 1.0 };
+        let mark = ui.node("mark", Node::DEFAULT.w_px(15.0 * k).h_px(8.0 * k));
         ui.canvas(&mark, move |paint, at| {
-            let end = if open { (at.x, at.y + 1.0, at.x + 3.5, at.y + 7.0, at.x + 7.0, at.y + 1.0) } else { (at.x, at.y, at.x, at.y + 8.0, at.x + 6.5, at.y + 4.0) };
-            paint.triangle((end.0, end.1), (end.2, end.3), (end.4, end.5), Fill::new(ink(TEXT2)));
+            let end = if open { (0.0, 1.0, 3.5, 7.0, 7.0, 1.0) } else { (0.0, 0.0, 0.0, 8.0, 6.5, 4.0) };
+            let end = [(end.0, end.1), (end.2, end.3), (end.4, end.5)].map(|(x, y)| (at.x + x * k, at.y + y * k));
+            paint.triangle(end[0], end[1], end[2], Fill::new(ink(TEXT2)));
         });
         ui.label(text, *META);
     });
@@ -443,13 +445,3 @@ pub(super) fn done(ui: &mut Ui, text: fmt::Arguments<'_>) {
 
 /// Passed or failed.
 pub(super) fn mark(ui: &mut Ui, ok: bool) { if ok { strokes(ui, "mark", 14.0, TEXT, TICK) } else { strokes(ui, "mark", 14.0, DANGER, CROSS) } }
-
-/// The kit's menu under `anchor`; `gap` is the height of a separator, an item with empty text.
-pub(super) fn menu(ui: &mut Ui, key: &'static str, anchor: Rect, end: bool, name: &str, items: &[pxui::MenuItem<'_>], gap: f32) -> pxui::Chosen {
-    if gap == S[1] { return menu_under(ui, key, anchor, end, name, items); }
-    let opening = ui.box_of_key(key).is_none();
-    let w = menu_width(ui, items);
-    let context = pxui::MenuContext { group_gap: gap, margin: 5.0, clearance: 5.0, input_from: if opening { usize::MAX } else { 0 }, ..pxui::MenuContext::DEFAULT };
-    let x = if end { anchor.x + anchor.w - w } else { anchor.x };
-    ui.menu(key, pxui::Point::new(x, anchor.y + anchor.h + 4.0), items, &pxui::Menu::DEFAULT.name(name).w_px(w).row_h(*CTL).padding(2.0).context(context))
-}
