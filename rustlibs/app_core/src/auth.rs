@@ -1,6 +1,8 @@
 use crate::client::{Client, Error, ErrorKind, Options};
-use serde::Deserialize;
+use crate::gateway::Gateway;
+use serde::{Deserialize, Serialize};
 use std::io;
+use std::sync::Mutex;
 use std::time::Duration;
 use ureq::http::Method;
 
@@ -33,6 +35,10 @@ impl Token {
     pub(crate) fn authorization(&self) -> &str {
         &self.0
     }
+
+    fn secret(&self) -> &str {
+        &self.0["Bearer ".len()..]
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -44,8 +50,136 @@ pub struct TokenStorage {
 
 impl TokenStorage {
     pub fn token(self, origin: &str) -> io::Result<Option<Token>> {
-        (self.load)(origin)?.map(Token::parse).transpose()
+        self.read(origin)?.active.map(Token::parse).transpose()
     }
+
+    fn read(self, origin: &str) -> io::Result<Credentials> {
+        match (self.load)(origin)? {
+            Some(value) if value.starts_with('{') => serde_json::from_str(&value).map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Invalid saved gateway credentials",
+                )
+            }),
+            active => Ok(Credentials {
+                active,
+                pending: Vec::new(),
+            }),
+        }
+    }
+
+    fn update(
+        self,
+        origin: &str,
+        change: impl FnOnce(&mut Credentials) -> bool,
+    ) -> io::Result<bool> {
+        // The Linux backend replaces the whole token file, including other origins.
+        static WRITE: Mutex<()> = Mutex::new(());
+        let _lock = WRITE.lock().unwrap();
+        let mut credentials = self.read(origin)?;
+        if !change(&mut credentials) {
+            return Ok(false);
+        }
+        if credentials.pending.is_empty() {
+            (self.save)(origin, credentials.active.as_deref())?;
+        } else {
+            (self.save)(origin, Some(&serde_json::to_string(&credentials)?))?;
+        }
+        Ok(true)
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct Credentials {
+    active: Option<String>,
+    pending: Vec<PendingSignOut>,
+}
+
+#[derive(Deserialize, Serialize, PartialEq)]
+struct PendingSignOut {
+    token: String,
+    everywhere: bool,
+    endpoint: Option<Box<str>>,
+}
+
+pub struct SignIn {
+    gateway: Gateway,
+    storage: TokenStorage,
+    token: Token,
+}
+
+impl SignIn {
+    pub fn end(self, everywhere: bool, endpoint: Option<Box<str>>) -> io::Result<Gateway> {
+        self.storage.update(self.gateway.origin(), |credentials| {
+            if credentials.active.as_deref() == Some(self.token.secret()) {
+                credentials.pending.push(PendingSignOut {
+                    token: credentials.active.take().unwrap(),
+                    everywhere,
+                    endpoint,
+                });
+                true
+            } else {
+                false
+            }
+        })?;
+        Ok(self.gateway)
+    }
+}
+
+/// Replay with the retired login. A cleanup request can neither load nor clear the active one.
+pub fn finish_sign_outs(gateway: &Gateway, storage: TokenStorage) -> Result<(), Error> {
+    let origin = gateway.origin();
+    let pending = storage
+        .read(origin)
+        .map_err(|_| ErrorKind::Storage)?
+        .pending;
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let mut client = Client::new(
+        gateway.clone(),
+        TokenStorage {
+            save: |_, _| Ok(()),
+            load: |_| Ok(None),
+        },
+    )
+    .map_err(|_| ErrorKind::Storage)?;
+    client.snapshot = None;
+    let mut failure = None;
+    for logout in pending {
+        client.token = Some(Token::parse(logout.token.clone()).map_err(|_| ErrorKind::Storage)?);
+        let path = match (logout.everywhere, logout.endpoint.is_some()) {
+            (false, false) => "/api/logout",
+            (true, false) => "/api/logout-all",
+            (false, true) => "/api/logout/push",
+            (true, true) => "/api/logout-all/push",
+        };
+        let body = logout
+            .endpoint
+            .as_ref()
+            .map(|endpoint| serde_json::json!({"endpoint": endpoint}).to_string());
+        match client.request(
+            Method::POST,
+            path,
+            body.as_deref().map(str::as_bytes),
+            auth_options(),
+        ) {
+            Ok(_) => {}
+            Err(error) if error.kind == ErrorKind::SignedOut => {}
+            Err(error) => {
+                failure = Some(error);
+                continue;
+            }
+        }
+        storage
+            .update(origin, |credentials| {
+                let count = credentials.pending.len();
+                credentials.pending.retain(|pending| pending != &logout);
+                credentials.pending.len() != count
+            })
+            .map_err(|_| ErrorKind::Storage)?;
+    }
+    failure.map_or(Ok(()), Err)
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -72,6 +206,14 @@ fn email(value: &str) -> Result<&str, AuthError> {
 }
 
 impl Client {
+    pub fn sign_in_session(&self) -> Option<SignIn> {
+        Some(SignIn {
+            gateway: self.gateway.clone(),
+            storage: self.storage,
+            token: self.token.clone()?,
+        })
+    }
+
     pub fn sign_in(&mut self, address: &str, password: &str) -> Result<(), AuthError> {
         #[derive(Deserialize)]
         struct Login {
@@ -97,11 +239,12 @@ impl Client {
             .map_err(|_| "Could not read the gateway sign-in response.")?;
         self.forget_snapshot()
             .map_err(|_| "Could not clear the previous gateway snapshot.")?;
-        (self.storage.save)(
-            self.gateway.origin(),
-            token.authorization().strip_prefix("Bearer "),
-        )
-        .map_err(|_| "Could not save your gateway sign-in.")?;
+        self.storage
+            .update(self.gateway.origin(), |credentials| {
+                credentials.active = Some(token.secret().into());
+                true
+            })
+            .map_err(|_| "Could not save your gateway sign-in.")?;
         if let Some(snapshot) = &mut self.snapshot {
             snapshot.bind_to(&token);
         }
@@ -156,16 +299,32 @@ impl Client {
 
     pub fn clear_token(&mut self) -> Result<(), ErrorKind> {
         self.token = None;
-        let token = (self.storage.save)(self.gateway.origin(), None);
+        let token = self.storage.update(self.gateway.origin(), |credentials| {
+            credentials.active = None;
+            true
+        });
         let snapshot = self.forget_snapshot();
         token.and(snapshot).map_err(|_| ErrorKind::Storage)
     }
 
-    pub(crate) fn invalidate_token(&mut self) -> Result<(), ErrorKind> {
+    /// Clear this client's sign-in while preserving one saved by a newer client.
+    pub fn invalidate_token(&mut self) -> Result<(), ErrorKind> {
         let rejected = self.token.take();
-        let saved = self.storage.token(self.gateway.origin()).map_err(|_| ErrorKind::Storage)?;
-        if saved.is_none() || saved == rejected {
-            self.clear_token()?;
+        let clear = self
+            .storage
+            .update(self.gateway.origin(), |credentials| {
+                if credentials.active.is_none()
+                    || credentials.active.as_deref() == rejected.as_ref().map(Token::secret)
+                {
+                    credentials.active = None;
+                    true
+                } else {
+                    false
+                }
+            })
+            .map_err(|_| ErrorKind::Storage)?;
+        if clear {
+            self.forget_snapshot().map_err(|_| ErrorKind::Storage)?;
         }
         Ok(())
     }

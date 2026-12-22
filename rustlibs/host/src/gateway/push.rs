@@ -34,6 +34,14 @@ fn empty() -> Reply {
     Response::from_data(Vec::new()).with_status_code(204)
 }
 
+pub(super) fn read_apns_endpoint(request: &mut Request) -> Result<String, Failure> {
+    let input: Endpoint = read_input(request)?;
+    if apns::endpoint(&input.endpoint).is_none() {
+        return Err((400, "invalid push subscription"));
+    }
+    Ok(input.endpoint)
+}
+
 pub(super) fn subscribe(
     g: &mut Gateway,
     request: &mut Request,
@@ -45,16 +53,13 @@ pub(super) fn subscribe(
         unsubscribe(g.db, &input.endpoint, &email).map_err(|_| SUBSCRIPTIONS)?;
         return Ok(empty());
     }
-    let input: Endpoint = read_input(request)?;
-    if apns::endpoint(&input.endpoint).is_none() {
-        return Err((400, "invalid push subscription"));
-    }
+    let endpoint = read_apns_endpoint(request)?;
     let node = usage::local(g.db).map_err(|_| SUBSCRIPTIONS)?;
     execute(g.db, DB_EXEC, &[b"INSERT INTO push_subscriptions(endpoint,email,p256dh,auth,public_key,created_node,created_at)
         VALUES (?,?,'','','',?,?) ON CONFLICT(endpoint) DO UPDATE SET email=excluded.email,p256dh='',
         auth='',public_key='',created_node=excluded.created_node,created_at=excluded.created_at,
         event_mask=CASE WHEN push_subscriptions.email=excluded.email THEN push_subscriptions.event_mask ELSE 3 END",
-        &text_param(&input.endpoint), &text_param(&email), &text_param(&node), &integer(now_ms()?)])
+        &text_param(&endpoint), &text_param(&email), &text_param(&node), &integer(now_ms()?)])
         .map_err(|_| SUBSCRIPTIONS)?;
     Ok(empty())
 }
@@ -81,7 +86,7 @@ pub(super) fn preferences(g: &mut Gateway, request: &mut Request, call: &Call) -
     Ok(empty())
 }
 
-fn unsubscribe(db: &mut Handle, endpoint: &str, email: &str) -> Result<(), String> {
+pub(super) fn unsubscribe(db: &mut Handle, endpoint: &str, email: &str) -> Result<(), String> {
     execute(
         db,
         DB_EXEC,

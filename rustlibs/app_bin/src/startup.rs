@@ -10,6 +10,7 @@ use app_ui::gateway::{GatewayAction, GatewayForm};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 const BOOT_TIMEOUT: f64 = 10.0;
 
@@ -17,6 +18,41 @@ const BOOT_TIMEOUT: f64 = 10.0;
 pub(super) const TOKEN_STORAGE: app_core::auth::TokenStorage = crate::apple::keychain::STORAGE;
 #[cfg(target_os = "linux")]
 pub(super) const TOKEN_STORAGE: app_core::auth::TokenStorage = app_core::auth::linux::STORAGE;
+
+#[derive(Default)]
+pub(super) struct SignOutWorker(Option<mpsc::Sender<Gateway>>);
+
+impl SignOutWorker {
+    pub fn start(&mut self, data: Option<PathBuf>) -> std::io::Result<()> {
+        if self.0.is_some() {
+            return Ok(());
+        }
+        let (send, receive) = mpsc::channel::<Gateway>();
+        std::thread::Builder::new().name("gateway-sign-out".into()).spawn(move || {
+            let mut pending = data.and_then(|data| gateway::load(&data).ok()).unwrap_or_default();
+            loop {
+                pending.retain(|gateway| app_core::auth::finish_sign_outs(gateway, TOKEN_STORAGE).is_err());
+                let next = if pending.is_empty() {
+                    receive.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+                } else {
+                    receive.recv_timeout(Duration::from_secs(30))
+                };
+                match next {
+                    Ok(gateway) if !pending.iter().any(|entry| entry.origin() == gateway.origin()) => pending.push(gateway),
+                    Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {},
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        })?;
+        self.0 = Some(send);
+        Ok(())
+    }
+
+    pub fn schedule(&mut self, gateway: Gateway) -> std::io::Result<()> {
+        self.start(None)?;
+        self.0.as_ref().unwrap().send(gateway).map_err(std::io::Error::other)
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct Setup {

@@ -353,6 +353,7 @@ pub(super) fn logout(
     request: &Request,
     call: &Call,
     all: bool,
+    endpoint: Option<&str>,
 ) -> Result<Reply, Failure> {
     let hash = call.hash.or_else(|| cookie_hash(request)).ok_or(LOGIN)?;
     browser_session(db, &hash)?.ok_or(LOGIN)?;
@@ -374,6 +375,9 @@ pub(super) fn logout(
         let session = authenticate(db, &hash, now)
             .map_err(|_| LOGIN)?
             .ok_or(LOGIN)?;
+        if let Some(endpoint) = endpoint {
+            super::push::unsubscribe(db, endpoint, &session.email).map_err(|_| unavailable)?;
+        }
         if all {
             if let Some(receipt) = &receipt {
                 receipt.begin(db)?;

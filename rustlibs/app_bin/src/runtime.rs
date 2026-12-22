@@ -499,6 +499,7 @@ pub(super) struct Runtime {
     connection_login: Option<ConnectionLogin>,
     notifications_enabled: bool,
     notification_preference: PathBuf,
+    sign_in: Option<app_core::auth::SignIn>,
     notification_test: settings::NotificationTest,
     local_preferences: [bool; 2],
     system_preferences: [bool; 2],
@@ -543,6 +544,7 @@ impl Runtime {
         let push_endpoint = (storage.load)(&push_key)?.map(String::into_boxed_str);
         let system_preferences = [!data.join("mute-limit").exists(), data.join("notify-offline").exists()];
         let drafts = crate::drafts::Drafts::start(data.clone(), gateway.origin().into(), wake.clone())?;
+        let sign_in = client.sign_in_session();
         Ok(Self {
             net: NetWorker::start(
                 client,
@@ -584,6 +586,7 @@ impl Runtime {
             connection_login: None,
             notifications_enabled: notification_preference.exists() == cfg!(target_os = "ios"),
             notification_preference,
+            sign_in,
             notification_test: settings::NotificationTest::Idle,
             local_preferences,
             system_preferences,
@@ -826,7 +829,7 @@ impl Runtime {
         }
     }
 
-    pub fn system_actions(&mut self, shell: &mut Shell, platform: &Platform) {
+    pub fn system_actions(&mut self, shell: &mut Shell, store: &mut Store, platform: &Platform, sign_outs: &mut crate::startup::SignOutWorker) {
         use settings::Action;
         if matches!(shell.route, Route::Project { .. }) {
             if let Some((target, change)) = shell.project.take_action() {
@@ -923,7 +926,7 @@ impl Runtime {
                     if self.push_registration == PushRegistration::Active && !self.push_events_pending && !self.push_disabling {
                         let mut preferences = self.local_preferences;
                         preferences[notice_index(kind)] = enabled;
-                        self.push_events_pending = self.push_action(app_core::intents::Kind::SetPushEvents { preferences }, None);
+                        self.push_events_pending = self.push_action(app_core::intents::Kind::SetPushEvents { preferences });
                     }
                 }
                 Action::SystemNotificationEvent(kind, enabled) => {
@@ -945,7 +948,7 @@ impl Runtime {
                     if !enabled { self.notices.pending.clear(); }
                     self.notification_test = settings::NotificationTest::Idle;
                     if !enabled && self.push_endpoint.is_some() {
-                        self.push_disabling = self.push_action(app_core::intents::Kind::UnsubscribePush, None);
+                        self.push_disabling = self.push_action(app_core::intents::Kind::UnsubscribePush);
                     } else if save_switch(&self.notification_preference, enabled).is_ok() {
                         self.notifications_enabled = enabled;
                         if enabled {
@@ -958,13 +961,24 @@ impl Runtime {
                 }
                 #[cfg(target_os = "ios")]
                 Action::TestNotification => {
-                    if self.push_action(app_core::intents::Kind::TestPush, None) {
+                    if self.push_action(app_core::intents::Kind::TestPush) {
                         self.notification_test = settings::NotificationTest::Pending;
                     }
                 }
-                #[cfg(target_os = "ios")]
-                action @ (Action::SignOut | Action::SignOutEverywhere) if self.push_endpoint.is_some() => {
-                    self.push_action(app_core::intents::Kind::UnsubscribePush, Some(action));
+                action @ (Action::SignOut | Action::SignOutEverywhere) => {
+                    #[cfg(target_os = "ios")]
+                    let endpoint = self.push_endpoint.take();
+                    #[cfg(not(target_os = "ios"))]
+                    let endpoint = None;
+                    let result = self.sign_in.take().map(|sign_in| {
+                        sign_in.end(matches!(action, Action::SignOutEverywhere), endpoint)
+                            .and_then(|gateway| sign_outs.schedule(gateway))
+                    });
+                    self.sign_out(store, shell);
+                    if result.is_some_and(|result| result.is_err()) {
+                        eprintln!("Couldn't save or schedule gateway sign-out");
+                    }
+                    return;
                 }
                 #[cfg(not(target_os = "ios"))]
                 Action::Notifications(enabled) => {
@@ -1732,9 +1746,9 @@ impl Runtime {
     }
 
     #[cfg(target_os = "ios")]
-    fn push_action(&mut self, kind: app_core::intents::Kind, after: Option<settings::Action>) -> bool {
+    fn push_action(&mut self, kind: app_core::intents::Kind) -> bool {
         if let Some(endpoint) = &self.push_endpoint {
-            if self.net.command(Command::Push(kind, endpoint.clone(), after)) {
+            if self.net.command(Command::Push(kind, endpoint.clone())) {
                 return true;
             }
         }
@@ -1755,11 +1769,11 @@ impl Runtime {
                         .and_then(|environment| app_core::push::endpoint(environment, token))
                     {
                         if self.push_endpoint.as_deref().is_some_and(|old| old != &*endpoint) {
-                            self.push_action(app_core::intents::Kind::UnsubscribePush, None);
+                            self.push_action(app_core::intents::Kind::UnsubscribePush);
                         }
                         if (crate::apple::keychain::STORAGE.save)(&self.push_key, Some(&endpoint)).is_ok() {
                             self.push_endpoint = Some(endpoint);
-                            self.push_registration = if self.push_action(app_core::intents::Kind::SubscribePush, None) {
+                            self.push_registration = if self.push_action(app_core::intents::Kind::SubscribePush) {
                                 PushRegistration::Registering
                             } else {
                                 PushRegistration::Failed
@@ -2262,7 +2276,7 @@ impl Runtime {
                         Push::SubscribePush if current && self.notifications_enabled => {
                             self.push_registration = if result.is_ok() { PushRegistration::Active } else { PushRegistration::Failed };
                             if result.is_ok() && self.local_preferences != [true, true] {
-                                self.push_events_pending = self.push_action(Push::SetPushEvents { preferences: self.local_preferences }, None);
+                                self.push_events_pending = self.push_action(Push::SetPushEvents { preferences: self.local_preferences });
                             }
                         }
                         Push::SetPushEvents { preferences } if current => {

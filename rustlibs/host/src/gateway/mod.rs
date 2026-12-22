@@ -349,8 +349,17 @@ fn login(g: &mut Gateway, request: &mut Request, _: &Call) -> Result<Reply, Fail
 }
 
 fn logout(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
-    let all = call.route.pattern.ends_with("-all");
-    let reply = browser_auth::logout(g.db, request, call, all)?;
+    let path = call.route.pattern;
+    let all = path.starts_with("POST /api/logout-all");
+    let endpoint = if path.ends_with("/push") {
+        if !browser_auth::is_app(request) {
+            return Err((403, "push sign-out requires an app sign-in"));
+        }
+        Some(push::read_apns_endpoint(request)?)
+    } else {
+        None
+    };
+    let reply = browser_auth::logout(g.db, request, call, all, endpoint.as_deref())?;
     if !all {
         // Revoking every login changes users, which the state topic reports.
         g.events.emit(events::Message::topic("auth"));

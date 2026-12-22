@@ -6,7 +6,7 @@ use crate::apple::{
 use crate::live_view::{self, LiveView};
 use crate::image_worker::AttachmentTarget;
 use crate::runtime::Runtime;
-use crate::startup::{Connection, Probe, Ready, Setup};
+use crate::startup::{Connection, Probe, Ready, Setup, SignOutWorker};
 use app_core::auth::Auth;
 use app_core::preferences::ThemePreference;
 use app_core::store::Store;
@@ -45,6 +45,7 @@ pub(super) struct App {
     startup_focus: bool,
     startup_visible: bool,
     connection: Option<Connection>,
+    sign_outs: SignOutWorker,
     image_namespace: usize,
     // The host uses one delivery revision across worker generations and fixture uploads.
     image_delivery: u64,
@@ -101,6 +102,12 @@ impl App {
         graphics.set_image_byte_limit(24 * 1024 * 1024).map_err(|error| error.to_string())?;
         let route = Route::Sessions { filters: Default::default() };
         let app = AppUi::new(route);
+        let mut sign_outs = SignOutWorker::default();
+        if let Some(data) = &theme_config {
+            if sign_outs.start(Some(data.clone())).is_err() {
+                eprintln!("Couldn't start gateway sign-out worker");
+            }
+        }
         Ok(Self {
             graphics,
             ui,
@@ -123,6 +130,7 @@ impl App {
             startup_focus: false,
             startup_visible: true,
             connection: None,
+            sign_outs,
             image_namespace: 0,
             image_delivery: 0,
             live_view: LiveView::default(),
@@ -1025,8 +1033,6 @@ impl App {
                 self.redraw = true;
             }
             if was_signed_in && self.store.auth == Auth::SignedOut {
-                self.live_view.clear();
-                self.crew_view.clear();
                 signed_out = true;
             }
             runtime.sync_terminal(&self.store, self.app.shell_mut());
@@ -1036,13 +1042,7 @@ impl App {
                 .map_err(|error| error.to_string())?;
         }
         if signed_out {
-            self.runtime = None;
-            self.image_namespace = self.image_namespace.wrapping_add(1);
-            self.graphics.sync_images(self.image_namespace).map_err(|error| error.to_string())?;
-            if let Some(connection) = &mut self.connection {
-                connection.signed_out(self.store.status.clone(), &self.app.shell().route);
-            }
-            self.redraw = true;
+            self.finish_sign_out()?;
         }
         if let Some(runtime) = &mut self.runtime {
             self.redraw |= self.live_view.prepare_drafts(&mut self.crew_view, &self.store, runtime);
@@ -1361,7 +1361,7 @@ impl App {
             runtime.checkout_actions(self.app.shell_mut(), &self.platform);
             runtime.launch_actions(self.app.shell_mut(), &mut self.store, &self.platform);
             runtime.terminal_input(&mut self.ui, self.app.shell_mut());
-            runtime.system_actions(self.app.shell_mut(), &self.platform);
+            runtime.system_actions(self.app.shell_mut(), &mut self.store, &self.platform, &mut self.sign_outs);
             if self.app.shell_mut().alerts.take_event_retry() {
                 runtime.retry_events();
             }
@@ -1372,6 +1372,9 @@ impl App {
             runtime.request_images(&self.graphics, &self.ui);
         } else if self.connection.is_some() && self.store.status.is_none() {
             self.redraw |= self.live_view.rows.finish(&self.ui);
+        }
+        if self.runtime.is_some() && self.store.auth == Auth::SignedOut {
+            self.finish_sign_out()?;
         }
         #[cfg(all(target_os = "macos", feature = "counting"))]
         if let Some(stream) = &mut self.stream {
@@ -1456,6 +1459,19 @@ impl App {
         );
         self.runtime = Some(runtime);
         self.sync_session();
+        Ok(())
+    }
+
+    fn finish_sign_out(&mut self) -> Result<(), String> {
+        self.live_view.clear();
+        self.crew_view.clear();
+        self.runtime = None;
+        self.image_namespace = self.image_namespace.wrapping_add(1);
+        self.graphics.sync_images(self.image_namespace).map_err(|error| error.to_string())?;
+        if let Some(connection) = &mut self.connection {
+            connection.signed_out(self.store.status.clone(), &self.app.shell().route);
+        }
+        self.redraw = true;
         Ok(())
     }
 }

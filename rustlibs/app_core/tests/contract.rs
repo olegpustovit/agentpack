@@ -220,6 +220,112 @@ fn auth_contract_claim_sign_in_and_revoke() {
 }
 
 #[test]
+fn deferred_sign_out_survives_failure_restart_and_a_replacement_login() {
+    use app_core::auth::finish_sign_outs;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    for (everywhere, with_push, path) in [
+        (false, false, "/api/logout"),
+        (true, false, "/api/logout-all"),
+        (false, true, "/api/logout/push"),
+        (true, true, "/api/logout-all/push"),
+    ] {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "Sign-out fixture").unwrap();
+        let endpoint = with_push.then(|| format!("apns:production:{}", "01".repeat(32)).into_boxed_str());
+        let old_token = format!("app-{}", "a".repeat(64));
+        (STORAGE.save)(gateway.origin(), Some(&old_token)).unwrap();
+        let prior = Client::new(gateway.clone(), STORAGE).unwrap();
+        prior.sign_in_session().unwrap().end(everywhere, endpoint.clone()).unwrap();
+        drop(prior);
+        let mut restarted = Client::new(gateway.clone(), STORAGE).unwrap();
+        assert_eq!(restarted.auth(), Auth::SignedOut);
+
+        let worker = std::thread::spawn(move || {
+            let expected_authorization = format!("Bearer {old_token}");
+            let login = serde_json::json!({"token": format!("app-{}", "b".repeat(64))}).to_string();
+            let retry = if everywhere { "401 Unauthorized" } else { "204 No Content" };
+            for (route, status, reply) in [(path, "500 Unavailable", ""), ("/api/login", "200 OK", login.as_str()), (path, retry, "")] {
+                let (mut wire, _) = server.accept().unwrap();
+                wire.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut reader = BufReader::new(&mut wire);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert_eq!(line, format!("POST {route} HTTP/1.1\r\n"));
+                let mut length = 0;
+                let mut authorized = false;
+                loop {
+                    line.clear();
+                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" { break; }
+                    if let Some((name, value)) = line.split_once(':') {
+                        if name.eq_ignore_ascii_case("content-length") {
+                            length = value.trim().parse().unwrap();
+                        } else if name.eq_ignore_ascii_case("authorization") {
+                            authorized = value.trim() == expected_authorization;
+                        }
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                assert_eq!(authorized, route == path);
+                if route == path {
+                    if let Some(endpoint) = &endpoint {
+                        assert_eq!(serde_json::from_slice::<serde_json::Value>(&body).unwrap()["endpoint"], endpoint.as_ref());
+                    } else {
+                        assert!(body.is_empty());
+                    }
+                }
+                write!(wire, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+            }
+        });
+        assert_eq!(finish_sign_outs(&gateway, STORAGE).unwrap_err().kind, ErrorKind::Status(500));
+        restarted.sign_in("replacement@example.com", PASSWORD).unwrap();
+        let replacement = STORAGE.token(gateway.origin()).unwrap().unwrap();
+        finish_sign_outs(&gateway, STORAGE).unwrap();
+        assert!(Client::new(gateway.clone(), STORAGE).unwrap().uses_sign_in(&replacement));
+        worker.join().unwrap();
+        // The listener has stopped. A retained request would fail here.
+        finish_sign_outs(&gateway, STORAGE).unwrap();
+    }
+}
+
+#[test]
+fn gateway_sign_out_removes_the_apns_subscription_and_revokes_the_requested_logins() {
+    use app_core::auth::finish_sign_outs;
+    use app_core::intents::{Kind, Queue};
+
+    let Some((process, gateway)) = serve() else {
+        return;
+    };
+    let mut client = Client::new(gateway.clone(), STORAGE).unwrap();
+    client.claim(EMAIL, PASSWORD, PASSWORD, None).unwrap();
+    let mut queue = Queue::open(&process.home).unwrap();
+    for (everywhere, byte) in [(false, "01"), (true, "02")] {
+        let endpoint = format!("apns:production:{}", byte.repeat(32));
+        client.sign_in(EMAIL, PASSWORD).unwrap();
+        let mut other = Client::new(gateway.clone(), STORAGE).unwrap();
+        client.sign_in(EMAIL, PASSWORD).unwrap();
+        let mut old = Client::new(gateway.clone(), STORAGE).unwrap();
+        let subscribe = app_core::push::enqueue(&mut queue, &client, EMAIL, Kind::SubscribePush, &endpoint).unwrap();
+        queue.dispatch(&mut client, EMAIL, subscribe).unwrap();
+        client.sign_in_session().unwrap().end(everywhere, Some(endpoint.clone().into())).unwrap();
+        finish_sign_outs(&gateway, STORAGE).unwrap();
+        assert!(matches!(old.sessions(), Err(error) if error.kind == ErrorKind::SignedOut));
+        if everywhere {
+            assert!(matches!(other.sessions(), Err(error) if error.kind == ErrorKind::SignedOut));
+            client.sign_in(EMAIL, PASSWORD).unwrap();
+        } else {
+            assert!(other.sessions().is_ok());
+        }
+        let active = if everywhere { &mut client } else { &mut other };
+        let preferences = app_core::push::enqueue(&mut queue, active, EMAIL, Kind::SetPushEvents { preferences: [false, true] }, &endpoint).unwrap();
+        assert_eq!(queue.dispatch(active, EMAIL, preferences).unwrap_err().kind, ErrorKind::NeedsUpdate);
+    }
+}
+
+#[test]
 fn readers_contract_live_gateway() {
     let Some((_process, gateway)) = serve() else {
         return;

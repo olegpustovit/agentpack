@@ -43,7 +43,7 @@ use app_ui::shell::session_tools::Target as Checkout;
 
 pub(super) enum Command {
     #[cfg(target_os = "ios")]
-    Push(app_core::intents::Kind, Box<str>, Option<app_ui::settings::Action>),
+    Push(app_core::intents::Kind, Box<str>),
     Send {
         tag: u64,
         key: ChatKey,
@@ -185,12 +185,13 @@ impl NetWorker {
                 let mut network = Network::new(client, &data);
                 network.bootstrap(account, &publish);
                 let mut revision = 0;
-                while !stopping.load(Ordering::Acquire) {
-                    if window.signed_out.swap(false, Ordering::AcqRel) {
-                        if let Err(error) = network.client.clear_token() {
-                            publish(Message::Error(error.into()));
-                        }
-                        network.signed_out();
+                loop {
+                    if window.signed_out.load(Ordering::Acquire) {
+                        let _ = network.client.invalidate_token();
+                        break;
+                    }
+                    if stopping.load(Ordering::Acquire) {
+                        break;
                     }
                     let current = window.revision.load(Ordering::Acquire);
                     if current != revision {
@@ -205,9 +206,13 @@ impl NetWorker {
                             }
                         }
                     }
-                    while let Ok(command) = inbox.try_recv() {
+                    while !window.signed_out.load(Ordering::Acquire) && !stopping.load(Ordering::Acquire) {
+                        let Ok(command) = inbox.try_recv() else { break };
                         network.command(command, &publish);
                         network.check_revocation(&publish);
+                    }
+                    if window.signed_out.load(Ordering::Acquire) || stopping.load(Ordering::Acquire) {
+                        continue;
                     }
                     let selected = window.chat.lock().unwrap().take();
                     if let Some((generation, key)) = selected {
@@ -476,16 +481,13 @@ impl Network {
                 }
             }
             #[cfg(target_os = "ios")]
-            Command::Push(kind, endpoint, after) => {
+            Command::Push(kind, endpoint) => {
                 let result = (|| {
                     let queue = self.queue.as_mut().ok_or(ErrorKind::Storage)?;
                     let id = app_core::push::enqueue(queue, &self.client, &self.account, kind.clone(), &endpoint)
                         .map_err(|_| ErrorKind::Storage)?;
                     queue.dispatch(&mut self.client, &self.account, id)
                 })();
-                if let (Ok(()), Some(action)) = (&result, after) {
-                    self.command(Command::System(SystemRequest::Settings(action)), publish);
-                }
                 publish(Message::Push(kind, endpoint, result));
             }
             Command::Visibility(change) => {
