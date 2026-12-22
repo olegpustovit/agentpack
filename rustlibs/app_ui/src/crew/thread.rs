@@ -330,8 +330,7 @@ impl Crew {
     pub fn draw_sent(&self, ui: &mut Ui, (text, files): (&str, &[app_core::images::Attachment]), failed: Option<&Error>) -> bool {
         let mut retry = false;
         ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.t(24.0).b(S[3])), |ui| {
-            if !text.is_empty() { crate::chat::sent(ui, text); }
-            for (index, file) in files.iter().enumerate() { ui.id(index as i64, |ui| { ui.label(file.name(), *META); }); }
+            crate::chat::sent_message(ui, text, files.iter().map(|file| file.name()));
             let Some(error) = failed else { return };
             settled(ui, |ui| {
                 ui.label("Couldn't send message", *META);

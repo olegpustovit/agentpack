@@ -26,6 +26,42 @@ pub struct GitStatus {
     pub pr: Option<PullRequest>,
     #[serde(skip)]
     pub saved_review: Option<GitResult>,
+    #[serde(skip)]
+    pub commits: Option<CommitsAs>,
+}
+
+/// Who a chat's commits are by, and who a restart can make them by.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct CommitsAs {
+    /// Empty for the machine's own git settings.
+    pub identity: Box<str>,
+    via: Box<str>,
+    target: Box<str>,
+    pub github_setup: Box<str>,
+    #[serde(skip)]
+    pub identities: Vec<super::system_panes::GitIdentity>,
+}
+
+impl CommitsAs {
+    pub fn current(&self) -> Option<&super::system_panes::GitIdentity> { self.identities.iter().find(|row| row.id == self.identity) }
+
+    /// Where the choice comes from.
+    pub fn reason(&self) -> String {
+        let target = &*self.target;
+        match (&*self.via, target) {
+            ("session", _) => "Chosen for this session".into(),
+            ("repo", "") => "Set for this repository".into(),
+            ("repo", _) => format!("Set for {target}"),
+            ("owner", "") => "Set for the repository owner".into(),
+            ("owner", _) => format!("From all {} repositories", target.split('/').nth(1).unwrap_or(target)),
+            ("folder", _) => "Set for this folder".into(),
+            ("github", "") => "Matches the GitHub owner".into(),
+            ("github", _) => format!("Matches @{target}"),
+            ("default", _) => "Your default".into(),
+            _ => "Uses the machine's own git settings".into(),
+        }
+    }
 }
 
 impl GitStatus {
@@ -56,15 +92,19 @@ pub enum GitAction {
     Commit(Box<str>),
     PullRequest(Box<str>),
     Merge,
+    /// Restarts the agent; its next commits are by this identity, or the machine's when empty.
+    Identity(Box<str>),
 }
 
 impl GitAction {
-    pub fn receipt_kind(&self) -> super::system_actions::MutationKind {
+    /// The receipt that tells whether a lost answer was a success; a restart carries its own.
+    pub fn receipt_kind(&self) -> Option<super::system_actions::MutationKind> {
         use super::system_actions::MutationKind;
         match self {
-            Self::Commit(_) => MutationKind::GitCommit,
-            Self::PullRequest(_) => MutationKind::GitReview,
-            Self::Merge => MutationKind::GitMerge,
+            Self::Commit(_) => Some(MutationKind::GitCommit),
+            Self::PullRequest(_) => Some(MutationKind::GitReview),
+            Self::Merge => Some(MutationKind::GitMerge),
+            Self::Identity(_) => None,
         }
     }
 }
@@ -92,6 +132,13 @@ impl Client {
         decode(self.read(&path, Some(node), Timeout::Minute)?)
     }
 
+    pub fn commits_as(&mut self, node: &str, id: &str) -> Result<CommitsAs, Error> {
+        if !valid_id(id) { return Err(ErrorKind::InvalidResponse.into()); }
+        let mut commits: CommitsAs = decode(self.read(&format!("/api/sessions/{id}/git-identity"), Some(node), Timeout::Default)?)?;
+        commits.identities = self.git_identities()?.identities.unwrap_or_default();
+        Ok(commits)
+    }
+
     pub fn session_git_action(
         &mut self,
         node: &str,
@@ -109,12 +156,13 @@ impl Client {
         }
         let (endpoint, json) = match action {
             GitAction::Commit(message) => {
-                ("commit", serde_json::json!({"message": message.trim()}))
+                ("git/commit", serde_json::json!({"message": message.trim()}))
             }
-            GitAction::PullRequest(_) => ("pr", serde_json::json!({})),
-            GitAction::Merge => ("merge", serde_json::json!({})),
+            GitAction::PullRequest(_) => ("git/pr", serde_json::json!({})),
+            GitAction::Merge => ("git/merge", serde_json::json!({})),
+            GitAction::Identity(identity) => ("restart", serde_json::json!({"operation_id": super::system_actions::mutation_id()?, "git_identity": identity})),
         };
-        let path = format!("/api/sessions/{id}/git/{endpoint}");
+        let path = format!("/api/sessions/{id}/{endpoint}");
         let json = json.to_string();
         let mut response = self.open(
             Method::POST,

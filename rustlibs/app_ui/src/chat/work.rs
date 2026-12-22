@@ -2,7 +2,7 @@
 use app_core::conversation::body::{self, Diff, Output, Table, CHANGED};
 use app_core::conversation::tools::{self, Tool};
 use app_core::conversation::{Kind, Row};
-use app_core::markdown::{Block, Markdown};
+use app_core::markdown::Markdown;
 use app_core::store::Store;
 use std::cell::Cell;
 use pxui::theme::{Look, State};
@@ -125,8 +125,7 @@ impl View {
         if row.kind == Kind::Thought {
             let steps = tools::thought_steps(&row.text);
             let text = if steps.is_empty() {
-                let whole = Markdown::parse(&row.text, false, true);
-                if turned { whole } else { flat(whole) }
+                Markdown::parse(&row.text, false, true)
             } else {
                 let text = steps.join(" · ");
                 Markdown { blocks: Vec::new(), text }
@@ -203,30 +202,6 @@ impl View {
             }
         }
     }
-}
-
-// A thought at rest: its paragraphs run on as one.
-fn flat(whole: Markdown) -> Markdown {
-    fn walk(from: &Markdown, blocks: &[Block], text: &mut String, out: &mut Vec<app_core::markdown::Span>) {
-        for block in blocks {
-            match block {
-                Block::Paragraph(spans) | Block::Heading(_, spans) | Block::Image { alt: spans, .. } => {
-                    if !text.is_empty() { text.push(' '); }
-                    for span in spans {
-                        let start = text.len();
-                        text.push_str(from.text.get(span.range.clone()).unwrap_or_default());
-                        out.push(app_core::markdown::Span { range: start..text.len(), ..span.clone() });
-                    }
-                }
-                Block::Quote(inner) => walk(from, inner, text, out),
-                Block::List(_, items) => items.iter().for_each(|item| walk(from, item, text, out)),
-                _ => {}
-            }
-        }
-    }
-    let (mut text, mut spans) = (String::new(), Vec::new());
-    walk(&whole, &whole.blocks, &mut text, &mut spans);
-    Markdown { text, blocks: vec![Block::Paragraph(spans)] }
 }
 
 impl Columns {
@@ -408,7 +383,7 @@ impl Folds {
             }
             Body::Result { input, tables, output } => {
                 ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.l(20.0)), |ui| {
-                    if !input.is_empty() { ui.label(input, code_text().line_height(if phone() { 20.3 } else { 17.4 }).color(TEXT2).grow().ellipsis()); }
+                    if !input.is_empty() { ui.label(input, code_text().color(TEXT2).grow().ellipsis()); }
                     if !tables.is_empty() { draw_tables(ui, tables, place, &mut links.copy); }
                     if let Some(output) = output { more = frame(ui, "output", None, output, all, place, &mut links.copy); }
                 });
@@ -468,7 +443,7 @@ fn frame(ui: &mut Ui, key: &'static str, command: Option<&Output>, output: &Outp
 }
 
 fn draw_tables(ui: &mut Ui, tables: &[Columns], place: &Place<'_>, copy: &mut Option<CopyMenu>) {
-    let cell = META.line_height(if phone() { 25.0 } else { 22.0 });
+    let cell = META.line_height(if phone() { 26.0 } else { 23.0 });
     ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.t(4.0)), |ui| {
         kit::scroll(ui, "tables", Node::column().w(Size::Grow).h(Size::Fit).max_h(320.0), |ui| {
             for (i, table) in tables.iter().enumerate() {
@@ -500,7 +475,7 @@ fn draw_tables(ui: &mut Ui, tables: &[Columns], place: &Place<'_>, copy: &mut Op
 }
 
 fn draw_diff(ui: &mut Ui, diff: &Diff, place: &Place<'_>, copy: &mut Option<CopyMenu>) {
-    let style = code_text().line_height(if phone() { 20.3 } else { 17.4 });
+    let style = code_text();
     ui.column(Node::column().w(Size::Grow), |ui| {
         if !diff.path.is_empty() {
             ui.row(Node::row().w(Size::Grow).pad_x(6.0).pad_y(4.0).look(Look::NONE.fill(ink(SURFACE))), |ui| {

@@ -633,11 +633,11 @@ impl App {
     fn handle_terminal_intent(&mut self, _fixtures: bool) -> Result<(), String> {
         match self.app.shell_mut().terminal.take_intent() {
             #[cfg(feature = "fixtures")]
-            Some(PanelIntent::OpenChild) if _fixtures => self.show_fixture_terminal(false),
+            Some(PanelIntent::OpenChild(_)) if _fixtures => self.show_fixture_terminal(false),
             #[cfg(feature = "fixtures")]
             Some(PanelIntent::OpenAsSession) if _fixtures => self.show_fixture_terminal(true),
             Some(
-                intent @ (PanelIntent::Toggle | PanelIntent::OpenChild | PanelIntent::SelectChild(_) | PanelIntent::CloseChild(_) | PanelIntent::OpenAsSession | PanelIntent::Retry),
+                intent @ (PanelIntent::Toggle | PanelIntent::OpenChild(_) | PanelIntent::SelectChild(_) | PanelIntent::CloseChild(_) | PanelIntent::OpenAsSession | PanelIntent::Retry),
             ) => {
                 if let Some(runtime) = &mut self.runtime {
                     runtime.sync_terminal(&self.store, self.app.shell_mut());

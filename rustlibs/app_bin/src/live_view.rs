@@ -8,12 +8,12 @@ use app_core::store::{LaunchStep, Request, SessionRow, Store};
 use app_ui::{
     chat::{
         Answer, Ask, Asker, Changes, ChangesAction, ChatConfig, Composer, ComposerAction, ConfigAction, ConfigView, Context, Dock, Goal, GoalAction,
-        LiveRows, MessageAction, QueueEdit, Queued, RequestAction, Review, ReviewAction, Reviewed,
+        sent_message, Around, LiveRows, MessageAction, QueueEdit, Queued, RequestAction, Review, ReviewAction, Reviewed,
     },
     shell::{session_head::{harness_name, session_label, ChatHead}, ChatPart},
     crew::{self, Crew},
+    kit, Route, SessionQuery,
     settings::Panes,
-    Route, SessionQuery,
 };
 use pxui::images::Images;
 use pxui::ui::{Node, Size};
@@ -100,6 +100,50 @@ pub(super) enum Action {
     Review(ReviewAction),
 }
 
+// The line over the transcript that offers earlier history.
+fn draw_earlier(ui: &mut Ui, loading: &mut app_ui::LoadingRows, cursor: u64, reads: &crate::runtime::ChatReads) -> Option<Action> {
+    if loading.lines(ui, reads.earlier_pending, "Loading earlier messages", 1) || reads.earlier_pending { return None; }
+    if let Some(label) = reads.earlier_unavailable {
+        ui.label(label, *kit::META);
+        return None;
+    }
+    if reads.earlier_failed { ui.label("Couldn't load earlier messages", kit::META.weight(600).color(kit::DANGER)); }
+    kit::quiet(ui, "earlier", if reads.earlier_failed { "Retry" } else { "Load earlier messages" }).clicked.then_some(Action::Earlier(cursor))
+}
+
+// Messages on their way, as they will look once recorded. One that failed says so and offers Retry.
+fn draw_sends(ui: &mut Ui, store: &Store, live: &Runtime) -> Option<Action> {
+    let mut action = None;
+    for send in sending(live) {
+        ui.id(send.tag, |ui| { ui.column(Node::column().w(Size::Grow).padding(pxui::ui::Edges::ZERO.b(8.0)).gap(4.0), |ui| {
+            if let Some(Operation::Prompt { text, files, .. }) = send.operation() {
+                sent_message(ui, text, files.iter().map(|file| file.name()));
+            } else if let Some((text, files)) = send.restored_prompt() {
+                sent_message(ui, text, files.iter().map(|file| &**file));
+            }
+            if send.source.is_some() && send.state == SendState::Pending { ui.label("Sending to Crew", *kit::META); }
+            let outdated = send.error.as_ref().is_some_and(|error| error.kind == app_core::client::ErrorKind::NeedsUpdate);
+            let prompt = send.restored_prompt().is_some() || matches!(send.operation(), Some(Operation::Prompt { .. }));
+            let retry = send.state == SendState::Retry && !outdated && (writable(store, live) || (composable(store, live) && prompt));
+            if send.error.is_none() && !retry { return; }
+            ui.row(Node::row().w(Size::Grow).gap(6.0).align(pxui::ui::Align::Center), |ui| {
+                if let Some(error) = &send.error {
+                    let words = if outdated { "Needs update" } else { send.operation().map_or("Couldn't send a message", crate::runtime::failure_text) };
+                    ui.label(words, kit::META.color(kit::DANGER));
+                    app_ui::shell::copy_trace(ui, error.trace.as_deref());
+                }
+                if retry && kit::word(ui, "retry", "Retry").clicked { action = Some(Action::Retry(send.tag)); }
+            });
+        }); });
+    }
+    action
+}
+
+fn sending(live: &Runtime) -> impl Iterator<Item = &Sending> {
+    live.sends.iter().filter(|send| (Some(&send.key) == live.selected.as_ref() || (send.source.is_some() && send.source.as_ref() == live.selected.as_ref()))
+        && (send.error.is_some() || send.state == SendState::Retry || send.restored_prompt().is_some() || matches!(send.operation(), Some(Operation::Prompt { .. }))))
+}
+
 impl LiveView {
     pub fn select_cached(&mut self, node: &str, session: &str) {
         if self.draft.is_some_and(|i| {
@@ -140,6 +184,7 @@ impl LiveView {
         // A phone would raise its keyboard over the chat.
         if let Some(i) = self.draft.filter(|_| !cfg!(target_os = "ios")) { self.drafts[i].composer.focus(); }
         self.rows = LiveRows::default();
+        self.rows.time_of_day = Some(crate::system_data::time_of_day);
         self.commands_revision = None;
         self.configuration = ChatConfig::default();
         self.shown_request = None;
@@ -203,20 +248,21 @@ impl LiveView {
             if !self.loading.draw(ui, waits, "Loading conversation") {
                 let feed = log.feed.unwrap_or(&empty);
                 let mut retry = None;
-                let mut around = |ui: &mut Ui, row: Option<u64>| match row {
-                    Some(row) => feed.posts.binary_search_by_key(&row, |post| post.id).is_ok_and(|i| crew.draw_post(ui, &feed.posts[i], id, context, store, panes)),
-                    None => {
-                        for send in log.sends.iter().filter(|send| send.for_thread(id)) {
-                            let failed = (send.state == SendState::Retry).then_some(send.error.as_ref()).flatten();
-                            ui.id(send.tag, |ui| if crew.draw_sent(ui, send.crew_post().unwrap_or_default(), failed) { retry = Some(send.tag); });
-                        }
-                        crew.draw_working(ui, id);
-                        false
+                let shared = std::cell::RefCell::new(&mut *crew);
+                let mut post = |ui: &mut Ui, row: u64| feed.posts.binary_search_by_key(&row, |post| post.id)
+                    .is_ok_and(|i| shared.borrow_mut().draw_post(ui, &feed.posts[i], id, context, store, panes));
+                let mut end = |ui: &mut Ui| {
+                    let mut crew = shared.borrow_mut();
+                    for send in log.sends.iter().filter(|send| send.for_thread(id)) {
+                        let failed = (send.state == SendState::Retry).then_some(send.error.as_ref()).flatten();
+                        ui.id(send.tag, |ui| if crew.draw_sent(ui, send.crew_post().unwrap_or_default(), failed) { retry = Some(send.tag); });
                     }
+                    crew.draw_working(ui, id);
                 };
+                let around = Around { row: Some(&mut post), sending: Some(&mut end), ..Around::default() };
                 self.rows.prepare(&[], &feed.rows, "");
                 self.rows.allow_message_actions(writable, false, false, false);
-                action = self.rows.draw_with(ui, &[], &feed.rows, images, store, None, Some(&mut around)).map(Action::Navigate);
+                action = self.rows.draw_with(ui, &[], &feed.rows, images, store, None, around).map(Action::Navigate);
                 action = action.take().or(retry.map(Action::Retry)).or(self.rows.take_message_action().map(Action::Message));
             }
             crew.draw_unavailable(ui, id);
@@ -283,25 +329,9 @@ impl LiveView {
     }
 
     pub(super) fn draw_loading(&mut self, ui: &mut Ui, pending: bool) -> bool {
-        self.loading.draw(ui, pending, "Loading conversation")
-    }
-
-    pub(super) fn draw_earlier(
-        &mut self, ui: &mut Ui, cursor: Option<u64>, pending: bool, failed: bool,
-        unavailable: Option<&'static str>,
-    ) -> Option<Action> {
-        let mut action = None;
-        if let Some(before) = cursor {
-            if let Some(label) = unavailable {
-                ui.label(label, Label::CAPTION);
-            }
-            let label = if failed { "Retry" } else { "Load earlier messages" };
-            if ui.button("earlier", label, &Button::DEFAULT.disabled(pending || unavailable.is_some())).clicked {
-                action = Some(Action::Earlier(before));
-            }
-        }
-        self.earlier_loading.draw(ui, pending && cursor.is_some(), "Loading earlier messages");
-        action
+        let mut shown = false;
+        app_ui::chat::column(ui, pxui::ui::Edges::ZERO.t(if pending { 12.0 } else { 0.0 }), |ui| shown = self.loading.lines(ui, pending, "Loading conversation", 3));
+        shown
     }
 
     pub fn clear(&mut self) {
@@ -517,76 +547,48 @@ impl LiveView {
         let before = self.earlier_cursor;
         let earlier = earlier_rows(live, rows);
         ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
-            if let Some(load) = self.draw_earlier(ui, before, reads.earlier_pending, reads.earlier_failed, reads.earlier_unavailable) {
-                action = Some(load);
-            }
             let pending = rows.is_empty()
                 && earlier.is_empty()
                 && session.is_none_or(|row| row.conversation_state.as_ref() != "starting")
                 && store.auth == Auth::SignedIn
-                && live.loading_chat();
-            if !self.draw_loading(ui, pending) {
+                && live.loading_chat()
+                && sending(live).next().is_none();
+            if let Some(label) = live.chat_unavailable() {
+                let local = store.status.as_ref().is_some_and(|status| store.gateways.iter().any(|peer| peer.id == *machine && status.node_name.as_ref() == Some(&peer.name)));
+                let text = match (label, local) {
+                    ("Needs update", true) => "The gateway needs an update to show this conversation.",
+                    ("Needs update", false) => "This peer needs an update to show this conversation.",
+                    _ => label,
+                };
+                app_ui::chat::column(ui, pxui::ui::Edges::ZERO.t(12.0), |ui| { kit::banner(ui, "unavailable", kit::Tone::Warn, text, ""); });
+            }
+            if self.draw_loading(ui, pending) {
+                ui.node("room", Node::DEFAULT.h(Size::Grow));
+            } else {
                 let parent = filters.sub.is_none() && editable;
                 self.rows.allow_message_actions(parent, parent && session.is_some_and(|row| {
                     app_core::readers::session_actions::SessionChange::Fork.allowed(row)
                 }), parent && can_retry_message(live), session.and_then(|row| row.agent_capabilities.as_ref())
                     .and_then(|caps| caps.prompt.as_ref()).and_then(|caps| caps.image) == Some(true));
-                if let Some(next) = self.rows.draw(ui, earlier, rows, images, store, sub) {
+                let (mut load, mut sent) = (None, None);
+                let loading = &mut self.earlier_loading;
+                let mut offer = |ui: &mut Ui| load = before.and_then(|before| draw_earlier(ui, loading, before, reads)).or(load.take());
+                let mut sends = |ui: &mut Ui| sent = draw_sends(ui, store, live).or(sent.take());
+                let around = Around {
+                    earlier: before.is_some().then_some(&mut offer),
+                    sending: (filters.sub.is_none() && sending(live).next().is_some()).then_some(&mut sends),
+                    row: None,
+                };
+                if let Some(next) = self.rows.draw_with(ui, earlier, rows, images, store, sub, around) {
                     action = Some(Action::Navigate(next));
                 }
+                action = load.or(sent).or(action.take());
                 if let Some(message) = self.rows.take_message_action() {
                     action = Some(Action::Message(message));
                 }
                 if let Some(path) = self.rows.take_file() {
                     action = Some(Action::OpenFile(path));
                 }
-            }
-            if let Some(label) = live.chat_unavailable() {
-                ui.label(label, Label::CAPTION);
-            } else if session.is_some_and(|session| session.archived_at.is_none() && session.closed_at.is_none()
-                && session.reachable && session.ended_at.is_some() && session.resume_pending) {
-                draw_chat_recovery(ui);
-            }
-            for send in live.sends.iter().filter(|send| {
-                Some(&send.key) == live.selected.as_ref()
-                    || (send.source.is_some() && send.source.as_ref() == live.selected.as_ref())
-            }) {
-                ui.id(send.tag, |ui| {
-                    ui.row(Node::row().gap(8.0), |ui| {
-                        if let Some(Operation::Prompt { text, files, .. }) = send.operation() {
-                            ui.label(text, Label::BODY);
-                            for file in files {
-                                ui.label(file.name(), Label::CAPTION);
-                            }
-                            if send.state == SendState::Pending {
-                                ui.label("Pending", Label::CAPTION);
-                            }
-                        } else if let Some((text, files)) = send.restored_prompt() {
-                            ui.label(text, Label::BODY);
-                            for file in files { ui.label(file, Label::CAPTION); }
-                            if send.state == SendState::Pending {
-                                ui.label("Pending", Label::CAPTION);
-                            }
-                        }
-                        if send.source.is_some() && send.state == SendState::Pending {
-                            ui.label("Sending to Crew", Label::CAPTION);
-                        }
-                        if let Some(error) = &send.error {
-                            ui.label(if error.kind == app_core::client::ErrorKind::NeedsUpdate {
-                                "Needs update"
-                            } else { send.operation().map_or("Couldn't send a message", crate::runtime::failure_text) }, Label::CAPTION);
-                            app_ui::shell::copy_trace(ui, error.trace.as_deref());
-                        }
-                        if send.state == SendState::Retry
-                            && send.error.as_ref().is_none_or(|error| error.kind != app_core::client::ErrorKind::NeedsUpdate)
-                            && (editable || (composable(store, live) && (send.restored_prompt().is_some()
-                                || matches!(send.operation(), Some(Operation::Prompt { .. })))))
-                            && ui.button("retry", "Retry", &Button::DEFAULT).clicked
-                        {
-                            action = Some(Action::Retry(send.tag));
-                        }
-                    });
-                });
             }
             if filters.sub.is_none() {
                 if let Some(next) = self.draw_dock(ui, store, live, agent) { action = Some(next); }
@@ -637,9 +639,7 @@ impl LiveView {
         if let Some(request) = request {
             let scope = session.map(|row| {
                 let folder = app_core::readers::session_actions::basename(row.worktree_of.as_deref().unwrap_or(&row.directory));
-                let machine = store.gateways.iter().find(|peer| peer.id == row.node_id).map(|peer| peer.name.as_ref())
-                    .or(store.status.as_ref().and_then(|status| status.node_name.as_deref())).unwrap_or_default();
-                format!("in {folder} on {machine}")
+                format!("in {folder} on {}", app_ui::shell::session_head::machine_name(store, row))
             }).unwrap_or_default();
             let asker = Asker { agent, scope: &scope, count: requests };
             if let Some(answer) = self.dock.draw(ui, std::slice::from_ref(request), &asker) { action = Some(Action::Answer(answer)); }
@@ -881,6 +881,9 @@ impl LiveView {
             Action::Compose(edit) => {
                 if let Some(i) = self.draft {
                     let slot = &mut self.drafts[i];
+                    if matches!(edit, ComposerAction::Changed) && slot.composer.mentions() {
+                        slot.composer.references = app_ui::shell::session_head::references(store, &shell.crew);
+                    }
                     slot.composer.edit(edit, runtime.commands().1, runtime.file_hints());
                     // These take no argument, so picking one runs it.
                     if matches!(edit, ComposerAction::Hint(_)) && matches!(slot.composer.input().0, "/fork" | "/terminal") {
@@ -904,6 +907,7 @@ impl LiveView {
                 let Some(request) = active_request(runtime) else {
                     return;
                 };
+                if let (RequestAction::Open, Some(link)) = (action, &request.link) { shell.session_tools.open(link.clone()); }
                 self.dock.apply(action, std::slice::from_ref(request));
                 if let Some(answer) = self.dock.answers.pop() {
                     let operation = match answer {
@@ -935,10 +939,6 @@ impl LiveView {
             Action::Navigate(_) | Action::CrewAnswer(..) | Action::CrewStart(_) => unreachable!("handled by the shell"),
         }
     }
-}
-
-pub(super) fn draw_chat_recovery(ui: &mut Ui) {
-    ui.label("Waiting for sign-ins to sync", Label::CAPTION);
 }
 
 pub(super) fn draw_chat_file(ui: &mut Ui, path: &str, file: Option<&Result<crate::network::TextFile, app_core::client::Error>>) -> Option<Action> {
@@ -1053,6 +1053,9 @@ fn session<'a>(store: &'a Store, live: &Runtime) -> Option<&'a SessionRow> {
 }
 
 fn chat_step(row: &SessionRow) -> Option<&'static str> {
+    if row.reachable && row.archived_at.is_none() && row.closed_at.is_none() && row.ended_at.is_some() && row.resume_pending {
+        return Some("Waiting for sign-ins to sync");
+    }
     if !row.reachable || row.archived_at.is_some() || row.closed_at.is_some() || row.ended_at.is_some() {
         return None;
     }
@@ -1191,10 +1194,8 @@ fn launch_status_stays_below_the_first_message_and_attachment() {
 }
 
 #[test]
-fn chat_file_preview_and_recovery_show_the_native_controls() {
+fn chat_file_preview_shows_its_controls() {
     use pxui::{doc, testing, Role};
-    let ui = doc::frames(2, &mut |ui| { draw_chat_recovery(ui); });
-    assert!(testing::find(&ui, Role::Label, "Waiting for sign-ins to sync").is_some());
     let file = Ok(crate::network::TextFile::new("Test results\nBuild passed\n".into()));
     let ui = doc::frames(2, &mut |ui| { draw_chat_file(ui, "/tmp/results.txt", Some(&file)); });
     assert!(testing::find(&ui, Role::Button, "Copy file").is_some());

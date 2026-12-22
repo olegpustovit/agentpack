@@ -230,14 +230,15 @@ impl Review {
                 let style = mono.color(text).wrap().grow();
                 let words = selectable_label(ui, content, style, Some(2), &mut self.selection);
                 if !line.marks.is_empty() {
-                    let spans: Vec<_> = line.marks.iter().take(256).map(|&(start, end)| TextSpan::new(start, end).background(ink(strong))).collect();
+                    let strong = ui.color(strong);
+                    let spans: Vec<_> = line.marks.iter().take(256).map(|&(start, end)| TextSpan::new(start, end).background(strong)).collect();
                     let _ = ui.text_line_box(&words, content, style, &spans);
                 }
             });
             if let Some(point) = super::context_point(ui, &row) { self.context = Some((file, Some(at), point)); }
             if !writable { return; }
             let add = ui.pressable("comment", kit::FIT.at(0.0, 0.0).w_px(S[4]).h_px(18.0).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(&ADD_LOOK), |ui, state| {
-                ui.label("+", META.color(if state.hovered || state.focused { kit::BG } else { fill }));
+                if state.hovered || state.focused { ui.label("+", META.color(kit::BG)); }
             });
             ui.a11y_name(&add.handle, &format!("Comment on line {}", line.number));
             if add.clicked { *action = Some(ReviewAction::Comment(file, at)); }

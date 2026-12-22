@@ -1,6 +1,6 @@
 //! The goal and plan line over the composer, the goal sheet, and the changed files in the details panel (web "goal-sheet.tsx", "goal-editor.tsx", "conversation-inspector.tsx").
 use super::composer::small;
-use crate::kit::{self, CTL, META, S, SMALL, TEXT};
+use crate::kit::{self, CTL, META, S, TEXT};
 use crate::shell::session_tools::{more_button, section_text};
 use app_core::chat_controls::GoalChange;
 use app_core::conversation::{Goal as SavedGoal, GoalLimits, PlanStep, StepState};
@@ -175,7 +175,7 @@ impl Goal {
             ui.row(Node::row().w(Size::Grow).min_h(*CTL).align(pxui::ui::Align::Center).gap(S[4]), |ui| {
                 let line = ui.pressable("goal-details", Node::row().w(Size::Grow).min_h(*CTL).align(pxui::ui::Align::Center).gap(S[2]), &Pressable::DEFAULT, |ui, _| {
                     if let Some(goal) = goal {
-                        if let Some(words) = state_words(goal, now) { ui.label(&words, META.weight(500).color(TEXT)); }
+                        if let Some(words) = state_words(goal, now) { ui.label(&words, META.weight(500).color(if matches!(&*goal.state, "met" | "paused") { kit::TEXT2 } else { TEXT })); }
                         ui.label(&goal.objective, META.grow().ellipsis());
                         if !plan.is_empty() { ui.label_fmt(format_args!("{done} of {}", plan.len()), *META); }
                     } else {
@@ -310,11 +310,13 @@ impl Changes {
                 for (i, file) in files.iter().enumerate() {
                     let row = ui.pressable(i as u64, Node::row().w(Size::Grow).min_h(*CTL).pad_x(S[1]).align(pxui::ui::Align::Center).gap(S[1]), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
                         let (add, del) = file.summary.split_once(' ').unwrap_or((&file.summary, ""));
-                        ui.label(&file.name, *SMALL);
+                        ui.label(&file.name, META.color(TEXT));
                         // The folder is context: cut from the start, because its end tells more.
                         ui.label(&file.folder, META.grow().ellipsis_head());
-                        ui.label(add, *META);
-                        ui.label(del, META.color(kit::DANGER));
+                        ui.row(kit::FIT.gap(3.0), |ui| {
+                            ui.label(add, *META);
+                            ui.label(del, META.color(kit::DANGER));
+                        });
                     });
                     ui.a11y_name(&row.handle, &file.path);
                     if row.clicked { action = Some(ChangesAction::Open(i)); }

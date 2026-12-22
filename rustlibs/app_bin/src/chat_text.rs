@@ -1,6 +1,6 @@
 use app_core::conversation::{MarkdownBand, Row, RowPreparation, PREWARM_ROWS_PER_EDGE, ROW_BATCH};
 use app_ui::chat::{markdown_labels, MarkdownLabel};
-use pxui::{PreparedText, RetiredText, Rgba, Text, TextStyle, Ui};
+use pxui::{PreparedText, RetiredText, Text, TextStyle, Ui};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -11,7 +11,7 @@ pub(crate) struct ChatText {
     worker: Arc<Mutex<Worker>>,
     retire: mpsc::SyncSender<Retirement>,
     styles: [TextStyle; 4],
-    code_background: Rgba,
+
     width: Arc<AtomicU32>,
 }
 
@@ -64,7 +64,7 @@ impl ChatText {
                 markdown_row: None, markdown_keys: Vec::new() })),
             retire,
             styles,
-            code_background: ui.tokens().border(),
+            
             width: Arc::default(),
         })
     }
@@ -419,7 +419,7 @@ fn chat_prepares_styled_rows_beyond_overscan() {
     delivery.prepared.unwrap().install(&mut ui);
     for (index, shaped) in [(80, false), (40, true)] {
         let count = ui.text_layout_count();
-        markdown_labels(rows[index].markdown.as_ref().unwrap(), width, ui.tokens().border(), |value, label, width, spans| {
+        markdown_labels(rows[index].markdown.as_ref().unwrap(), width, |value, label, width, spans| {
             ui.text_service().measure_spans(value, label.style(), Some(width), spans).unwrap();
         });
         assert_eq!(ui.text_layout_count() > count, shaped, "row {index}");

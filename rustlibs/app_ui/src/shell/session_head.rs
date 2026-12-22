@@ -1,11 +1,13 @@
 //! The line over an open session: its name and place on the left, its actions on the right (web `StickyHead`, `ChatActionsMenu`).
-pub use super::build_list::{harness_name, session_label};
+pub use super::build_list::{harness_name, machine_name, session_label};
 use super::{palette::session_route, session_tools::GitItem, visibility, ListSwitch, Shell};
+use super::build_list::Glyph;
+use crate::chat::Reference;
 use crate::kit::{self, quiet, text_button, word, BODY, CTL, META, S, SMALL, TEXT};
 use crate::{Route, SessionQuery};
 use app_core::readers::session_actions::SessionChange;
 use app_core::store::{SessionRow, Store};
-use pxui::ui::{MenuItem, Node, Size};
+use pxui::ui::{Flags, MenuItem, Node, Size};
 use pxui::{Rect, Ui};
 use std::fmt::Write;
 
@@ -43,11 +45,7 @@ impl Shell {
             head.subject = row.id.clone();
             head.menu = None;
         }
-        head.place.clear();
-        head.place.push_str(app_core::readers::session_actions::basename(row.worktree_of.as_deref().unwrap_or(&row.directory)));
-        if let Some(peer) = store.gateways.iter().find(|peer| peer.id == row.node_id).filter(|peer| store.status.as_ref().is_none_or(|status| status.node_name.as_ref() != Some(&peer.name))) {
-            let _ = write!(head.place, " · {}", peer.name);
-        }
+        head.place = place(store, row);
         if !self.session_tools.branch().is_empty() { let _ = write!(head.place, " · {}", self.session_tools.branch()); }
         let (subagent, writable) = match &self.route {
             Route::Session { filters, .. } => (filters.sub.is_some(), row.reachable && row.archived_at.is_none() && row.closed_at.is_none()),
@@ -141,8 +139,9 @@ impl Shell {
     /// The details panel: changed files, then the branch.
     pub(super) fn session_details(&mut self, ui: &mut Ui, chat: &mut Option<&mut dyn FnMut(&mut Ui, &Route, super::ChatPart<'_>)>) -> bool {
         let mut dirty = false;
-        ui.scroll_view("details", Node::column().w_px(kit::LIST_W).h(Size::Grow).look(pxui::ui::Look::NONE.fill(kit::ink(kit::SURFACE))), |ui| {
-            ui.row(Node::row().w(Size::Grow).pad_x(S[4]).justify(pxui::ui::Justify::End), |ui| {
+        let node = Node::column().w_px(kit::LIST_W).h(Size::Grow).look(pxui::ui::Look::NONE.fill(kit::ink(kit::SURFACE))).flags(Flags::SCROLL.or(Flags::CLIP));
+        ui.id("details", |ui| { ui.column(node, |ui| {
+            ui.row(Node::row().w(Size::Grow).padding(pxui::ui::Edges::new(S[4], 0.0, S[4], S[1])).justify(pxui::ui::Justify::End), |ui| {
                 if word(ui, "hide-details", "Hide details").clicked {
                     self.head.details = false;
                     dirty = true;
@@ -150,9 +149,41 @@ impl Shell {
             });
             if let Some(draw) = chat.as_mut() { draw(ui, &self.route, super::ChatPart::Changes); }
             dirty |= self.session_tools.draw_branch(ui);
-        });
+            dirty |= self.session_tools.draw_commits(ui);
+        }); });
         dirty
     }
+}
+
+/// The project of a session, and its machine when that is another one.
+pub(super) fn place(store: &Store, row: &SessionRow) -> String {
+    let project = app_core::readers::session_actions::basename(row.worktree_of.as_deref().unwrap_or(&row.directory));
+    match store.gateways.iter().find(|peer| peer.id == row.node_id).filter(|peer| store.status.as_ref().is_none_or(|status| status.node_name.as_ref() != Some(&peer.name))) {
+        Some(peer) => format!("{project} · {}", peer.name),
+        None => project.into(),
+    }
+}
+
+/// What @ offers in a chat: the agents, then the listed sessions, those that need the person or work first and the newest of each.
+pub fn references(store: &Store, crew: &crate::crew::Crew) -> Vec<Reference> {
+    let now = app_core::time::now_ms();
+    let mut sessions: Vec<_> = store.sessions.iter().filter(|row| row.closed_at.is_none() && row.archived_at.is_none()).map(|row| {
+        let (rank, word) = match super::build_list::glyph(store, row, now) { Glyph::NeedsYou => (0, "needs you · "), Glyph::Running => (1, "working · "), _ => (2, "") };
+        let at = row.last_event_at.as_deref().or(row.last_used.as_deref()).or(row.started_at.as_deref()).unwrap_or_default();
+        (rank, std::cmp::Reverse(at), row, word)
+    }).collect();
+    sessions.sort_by_key(|&(rank, at, row, _)| (rank, at, &row.id));
+    let agents = crew.agents.iter().map(|agent| Reference { value: format!("@{}", agent.name).into(), label: format!("@{}", agent.name).into(), detail: "".into() });
+    agents.chain(sessions.into_iter().map(|(_, _, row, word)| {
+        let label = session_label(row);
+        let words = label.split(|c: char| "[]@".contains(c) || c.is_whitespace()).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
+        let project = app_core::readers::session_actions::basename(row.worktree_of.as_deref().unwrap_or(&row.directory));
+        Reference {
+            value: format!("[{}](/sessions/{}/{})", if words.is_empty() { &row.id } else { words.as_str() }, row.node_id, row.id).into(),
+            detail: format!("{word}{project} · {}", machine_name(store, row)).into(),
+            label: label.into(),
+        }
+    })).collect()
 }
 
 fn query(route: &Route) -> SessionQuery {

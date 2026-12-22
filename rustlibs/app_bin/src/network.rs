@@ -562,13 +562,15 @@ impl Network {
                 let mut git = self.client.session_git(&target.node, &target.session, inspect);
                 if let Ok(status) = &mut git {
                     status.saved_review = self.client.saved_git_review(&self.account, &target.node, &target.session, &status.branch);
+                    status.commits = self.client.commits_as(&target.node, &target.session).ok();
                 }
                 let links = self.client.checkout_app_links(&target.node, &target.directory).unwrap_or_default();
                 publish(Message::Checkout(target, git, links));
             }
             Command::GitChange(target, action) => {
                 let result = (|| {
-                    let id = self.enqueue(Some(&target.node), IntentKind::CheckMutation(action.receipt_kind()), "")?;
+                    let Some(kind) = action.receipt_kind() else { return self.client.session_git_action(&target.node, &target.session, &action) };
+                    let id = self.enqueue(Some(&target.node), IntentKind::CheckMutation(kind), "")?;
                     let result = self.client.session_git_action_with_key(&target.node, &target.session, &action, Some(&id_hex(id)));
                     if result.is_ok() || matches!(&result, Err(error) if confirmed_rejection(&error.kind)) {
                         self.queue.as_mut().expect("queued Git action").record(id)?;

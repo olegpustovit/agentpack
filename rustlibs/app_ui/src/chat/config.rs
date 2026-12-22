@@ -1,11 +1,12 @@
 //! The words under the composer: permissions, model and effort, context, with their menus (web "chat-config.tsx", "context-meter.tsx").
 use super::composer::small_edge;
+use super::popover::{chevron, menu, menu_width, popover, Picked, Row};
 use crate::kit::{self, ink, BODY, CTL, META, S, SMALL, SURFACE, TEXT, TEXT2};
 use crate::shell::session_head::harness_name;
 use app_core::store::{ConfigKind, ConfigRole, ConfigSetting};
 use pxui::theme::ColorToken;
-use pxui::ui::{Justify, Look, Node, Overlay, Size, States};
-use pxui::{Fill, KeyCode, Mods, Point, Pressable, Rect, Response, Rgba, Role, Stroke, Ui};
+use pxui::ui::{Look, Node, Overlay, Size, States};
+use pxui::{Fill, KeyCode, Mods, Point, Pressable, Rect, Response, Rgba, Role, Ui};
 
 #[derive(Clone, Copy, Debug)]
 pub enum ConfigAction {
@@ -41,7 +42,8 @@ pub struct ConfigView<'a> {
     pub switch: bool,
 }
 
-const AGENTS: [&str; 7] = ["claude", "codex", "cursor", "grok", "opencode", "omp", "agy"];
+const LIT: States = States::of(Look::NONE.fill(ink(SURFACE)));
+const AGENTS: [&str; 7] = ["claude", "codex", "grok", "omp", "opencode", "cursor", "agy"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Open {
@@ -103,7 +105,7 @@ impl Config {
         }
         if let Some(context) = view.context {
             let color = if context.percent >= 90 { kit::DANGER } else { TEXT2 };
-            let word = kit::text_button(ui, "context", context.label, SMALL.color(color), if context.percent >= 90 { kit::DANGER } else { TEXT }, *CTL, false);
+            let word = kit::text_button(ui, "context", context.label, SMALL.color(color), color, *CTL, false);
             ui.a11y_name(&word.handle, &format!("Context {}% full", context.percent));
             if word.clicked { open = Some((Open::Context, ui.rect(&word.handle))); }
         }
@@ -115,10 +117,10 @@ impl Config {
         match self.open {
             Some((Open::Permissions, anchor)) => {
                 let Some((option, _, choices)) = permissions else { self.open = None; return None };
-                let mut rows = vec![Row::Head("Permissions")];
+                let mut rows = vec![Row::head("Permissions")];
                 for (i, choice) in choices.iter().enumerate() {
-                    if choice.dangerous && i > 0 && !choices[i - 1].dangerous { rows.push(Row::Gap); }
-                    rows.push(Row::Item { text: &choice.name, note: "", danger: choice.dangerous, off: choice.unavailable, action: ConfigAction::Choose(option, i) });
+                    if choice.dangerous && i > 0 && !choices[i - 1].dangerous { rows.push(Row::Gap(11.0)); }
+                    rows.push(Row::Item { text: &choice.name, note: "", keys: "", danger: choice.dangerous, off: choice.unavailable, action: ConfigAction::Choose(option, i) });
                 }
                 match menu(ui, "permission-menu", "Permissions", Point::new(anchor.x, anchor.y - 6.0), 0.0, 192.0, false, &rows, &mut self.lit) {
                     Picked::Row(next) => action = Some(next),
@@ -132,14 +134,14 @@ impl Config {
                 let h = 16.0 + 24.0 + if effort.is_some() { 17.5 } else { 0.0 } + if slider { S[3] + 28.0 } else { 0.0 };
                 let at = Point::new((anchor.x + anchor.w - 272.0).max(S[3]), anchor.y - 6.0 - h);
                 let mut toggle = false;
-                let popup = ui.popup("model-effort-menu", &Overlay::DEFAULT.name("Model and effort").at(at).w_px(272.0).h_px(h).padding(S[3]), |ui| {
+                let popup = popover(ui, "model-effort-menu", &Overlay::DEFAULT.name("Model and effort").at(at).w_px(272.0).h_px(h), S[3], |ui| {
                     ui.column(Node::column().w(Size::Grow).gap(S[3]), |ui| {
                         ui.column(Node::column().w(Size::Grow).align(pxui::ui::Align::Center), |ui| {
                             if let Some((_, at, choices)) = effort { ui.label(level_label(&choices[at].name), BODY.weight(600).line_height(17.5)); }
-                            let word = ui.pressable("model", kit::FIT.h_px(24.0).pad_x(S[1]).gap(S[0]).align(pxui::ui::Align::Center), &Pressable::DEFAULT.look(&kit::WASH).selected(models), |ui, _| {
+                            let word = ui.pressable("model", kit::FIT.h_px(24.0).pad_x(S[1]).gap(S[0]).align(pxui::ui::Align::Center), &Pressable::DEFAULT.look(if models { &LIT } else { &kit::WASH }), |ui, _| {
                                 ui.label(if model.is_some() { model_name } else { "Options" }, META.weight(600));
                                 let icon = ui.node("chevron", Node::DEFAULT.w_px(14.0).h_px(14.0));
-                                chevron(ui, &icon);
+                                chevron(ui, &icon, TEXT2);
                             });
                             ui.a11y_name(&word.handle, "Choose a model");
                             self.model = ui.rect(&word.handle);
@@ -159,36 +161,36 @@ impl Config {
                 } else if models {
                     let mut rows = Vec::new();
                     if let Some((option, _, choices)) = model {
-                        rows.push(Row::Head("Model"));
-                        rows.extend(choices.iter().enumerate().map(|(i, choice)| Row::Item { text: &choice.name, note: "", danger: false, off: choice.unavailable, action: ConfigAction::Choose(option, i) }));
+                        rows.push(Row::head("Model"));
+                        rows.extend(choices.iter().enumerate().map(|(i, choice)| Row::Item { text: &choice.name, note: "", keys: "", danger: false, off: choice.unavailable, action: ConfigAction::Choose(option, i) }));
                     }
                     if let Some((option, at, choices)) = effort {
                         if let Some(default) = choices.iter().position(|choice| &*choice.id == "default").filter(|default| *default != at) {
-                            if !rows.is_empty() { rows.push(Row::Gap); }
-                            rows.push(Row::Item { text: "Default effort", note: "", danger: false, off: false, action: ConfigAction::Choose(option, default) });
+                            if !rows.is_empty() { rows.push(Row::Gap(11.0)); }
+                            rows.push(Row::Item { text: "Default effort", note: "", keys: "", danger: false, off: false, action: ConfigAction::Choose(option, default) });
                         }
                     }
                     for (i, option) in view.options.iter().enumerate().filter(|(_, option)| matches!(option.role, ConfigRole::Other)) {
-                        if !rows.is_empty() { rows.push(Row::Gap); }
+                        if !rows.is_empty() { rows.push(Row::Gap(11.0)); }
                         match &option.kind {
-                            ConfigKind::Toggle(on) => rows.push(Row::Item { text: &option.name, note: "", danger: false, off: false, action: ConfigAction::Choose(i, usize::from(!selected(i).map_or(*on, |at| at != 0))) }),
+                            ConfigKind::Toggle(on) => rows.push(Row::Item { text: &option.name, note: "", keys: "", danger: false, off: false, action: ConfigAction::Choose(i, usize::from(!selected(i).map_or(*on, |at| at != 0))) }),
                             ConfigKind::Choice { choices, .. } => {
-                                rows.push(Row::Head(&option.name));
-                                rows.extend(choices.iter().enumerate().map(|(at, choice)| Row::Item { text: &choice.name, note: "", danger: false, off: choice.unavailable, action: ConfigAction::Choose(i, at) }));
+                                rows.push(Row::head(&option.name));
+                                rows.extend(choices.iter().enumerate().map(|(at, choice)| Row::Item { text: &choice.name, note: "", keys: "", danger: false, off: choice.unavailable, action: ConfigAction::Choose(i, at) }));
                             }
                         }
                     }
                     if view.switch {
-                        if !rows.is_empty() { rows.push(Row::Gap); }
-                        rows.push(Row::More { text: "Continue with", open: agents });
+                        if !rows.is_empty() { rows.push(Row::Gap(11.0)); }
+                        rows.push(Row::More { text: "Continue with", open: agents, action: ConfigAction::Menu });
                     }
                     let word = self.model;
                     let picked = menu(ui, "model-menu", "Model", Point::new(word.x + word.w / 2.0, word.y - 6.0), 0.5, 224.0, true, &rows, &mut self.lit);
                     if agents {
-                        let agent_rows = AGENTS.map(|id| Row::Item { text: harness_name(id), note: "", danger: false, off: id == view.harness, action: ConfigAction::ContinueWith(id) });
+                        let agent_rows = AGENTS.map(|id| Row::Item { text: harness_name(id), note: "", keys: "", danger: false, off: id == view.harness, action: ConfigAction::ContinueWith(id) });
                         let w = menu_width(ui, &rows, 224.0);
                         let mut lit = None;
-                        let at = Point::new(word.x + (word.w + w) / 2.0 + 2.0, word.y - 6.0);
+                        let at = Point::new(word.x + (word.w + w) / 2.0 - 2.0, word.y - 6.0);
                         if let Picked::Row(ConfigAction::ContinueWith(id)) = menu(ui, "agents-menu", "Continue with", at, 0.0, 192.0, true, &agent_rows, &mut lit) {
                             self.confirm = Some(id);
                             self.close(&mut action);
@@ -242,12 +244,12 @@ impl Config {
             (false, false) => "Claude reports total context usage.",
         };
         let lines = ui.text_service().measure(note, META.wrap(), Some(216.0)).map_or(17.4, |text| text.height);
-        let h = 24.0 + 20.3 + 6.0 + (parts.len() + 1) as f32 * 24.0 - 4.0 + lines + 24.0 + 4.0 * S[3];
+        let h = 24.0 + 19.0 + 6.0 + (parts.len() + 1) as f32 * 24.0 - 4.0 + lines + 24.0 + 4.0 * S[3];
         let at = Point::new((anchor.x + anchor.w - 240.0).max(S[3]), anchor.y - 6.0 - h);
-        let popup = ui.popup("context-menu", &Overlay::DEFAULT.name("Context").at(at).w_px(240.0).h_px(h).padding(S[4]), |ui| {
+        let popup = popover(ui, "context-menu", &Overlay::DEFAULT.name("Context").at(at).w_px(240.0).h_px(h), S[4], |ui| {
             ui.column(Node::column().w(Size::Grow).gap(S[3]), |ui| {
-                ui.row(Node::row().w(Size::Grow).align(pxui::ui::Align::Center).gap(S[2]), |ui| {
-                    ui.label("Context", BODY.weight(600).grow());
+                ui.row(Node::row().w(Size::Grow).h_px(19.0).align(pxui::ui::Align::Center).gap(S[2]), |ui| {
+                    ui.label("Context", kit::HEAD.grow());
                     ui.label_fmt(format_args!("{} of {}", tokens(context.used), tokens(context.limit)), *META);
                 });
                 let bar = ui.node("bar", Node::DEFAULT.w(Size::Grow).h_px(6.0).look(Look::NONE.fill(ink(SURFACE))));
@@ -309,15 +311,6 @@ fn chosen(ui: &mut Ui, key: &'static str, words: &[&str], color: ColorToken) -> 
     press
 }
 
-fn chevron(ui: &mut Ui, icon: &pxui::Handle) {
-    ui.canvas(icon, |paint, rect| {
-        let (x, y) = (rect.x + 5.25, rect.y + 3.5);
-        let stroke = Stroke::new(ink(TEXT2)).width(1.2);
-        paint.line((x, y), (x + 3.5, y + 3.5), stroke);
-        paint.line((x + 3.5, y + 3.5), (x, y + 7.0), stroke);
-    });
-}
-
 /// A track of levels that fills to a square thumb. A drag previews; the release or a key sets the level.
 fn level_slider(ui: &mut Ui, name: &str, levels: &[&str], value: Option<usize>, drag: &mut Option<usize>) -> Option<usize> {
     let last = levels.len() - 1;
@@ -353,100 +346,6 @@ fn level_slider(ui: &mut Ui, name: &str, levels: &[&str], value: Option<usize>, 
         }
     });
     next
-}
-
-enum Row<'a> {
-    Head(&'a str),
-    Gap,
-    Item { text: &'a str, note: &'a str, danger: bool, off: bool, action: ConfigAction },
-    More { text: &'a str, open: bool },
-}
-
-enum Picked {
-    Nothing,
-    Row(ConfigAction),
-    Closed,
-}
-
-impl Row<'_> {
-    fn height(&self) -> f32 {
-        match self { Self::Head(_) => 23.4, Self::Gap => 11.0, _ => *CTL }
-    }
-
-    fn action(&self) -> Option<ConfigAction> {
-        match self {
-            Self::Item { off: false, action, .. } => Some(*action),
-            Self::More { .. } => Some(ConfigAction::Menu),
-            _ => None,
-        }
-    }
-}
-
-fn menu_width(ui: &mut Ui, rows: &[Row<'_>], min_w: f32) -> f32 {
-    let mut text = ui.text_service();
-    rows.iter().fold(min_w, |w, row| w.max(match row {
-        Row::Item { text: label, .. } => text.width(label, *BODY, None).unwrap_or(0.0) + 28.0,
-        Row::More { text: label, .. } => text.width(label, *BODY, None).unwrap_or(0.0) + 52.0,
-        Row::Head(label) => text.width(label, META.weight(600), None).unwrap_or(0.0) + 26.0,
-        Row::Gap => 0.0,
-    }).ceil()).min(512.0)
-}
-
-/// A menu with headings that ends at "at.y"; "along" of its width lies left of "at.x". An attached menu belongs to the popover under it.
-#[allow(clippy::too_many_arguments)]
-fn menu(ui: &mut Ui, key: &'static str, name: &str, at: Point, along: f32, min_w: f32, attached: bool, rows: &[Row<'_>], lit: &mut Option<usize>) -> Picked {
-    let w = menu_width(ui, rows, min_w);
-    let h = (rows.iter().map(Row::height).sum::<f32>() + 4.0).min(448.0).min(at.y - S[3]);
-    let mut picked = Picked::Nothing;
-    let step = if ui.key_pressed(KeyCode::ArrowDown, Mods::NONE) { 1 } else if ui.key_pressed(KeyCode::ArrowUp, Mods::NONE) { rows.len() - 1 } else { 0 };
-    if step != 0 && rows.iter().any(|row| row.action().is_some()) {
-        let mut next = lit.map_or(if step == 1 { 0 } else { rows.len() - 1 }, |lit| (lit + step) % rows.len());
-        while rows[next].action().is_none() { next = (next + step) % rows.len(); }
-        *lit = Some(next);
-    }
-    if ui.key_pressed(KeyCode::Enter, Mods::NONE) {
-        if let Some(action) = lit.and_then(|lit| rows.get(lit)).and_then(Row::action) { picked = Picked::Row(action); }
-    }
-    let at = Point::new((at.x - w * along).min(ui.content_rect().w - w - S[3]).max(S[3]), at.y - h);
-    let overlay = Overlay::DEFAULT.name(name).at(at).w_px(w).h_px(h).max_h_px(h).padding(S[0]);
-    let overlay = if attached { overlay.attached() } else { overlay };
-    let popup = ui.popup(key, &overlay, |ui| {
-        for (i, row) in rows.iter().enumerate() {
-            match row {
-                Row::Head(text) => { ui.row(kit::FIT.h_px(row.height()).pad_x(11.0).padding(pxui::ui::Edges::new(11.0, S[1], 11.0, S[0])), |ui| { ui.label(text, META.weight(600)); }); }
-                Row::Gap => { ui.id(i as u64, |ui| { ui.node("gap", Node::DEFAULT.h_px(row.height())); }); }
-                Row::Item { text, note, danger, off, .. } => {
-                    let press = menu_row(ui, i, *lit == Some(i), *danger, *off, false, |ui, color| {
-                        ui.label(text, BODY.color(color).ellipsis());
-                        if !note.is_empty() { ui.label(note, BODY.color(if color == TEXT { TEXT2 } else { color })); }
-                    });
-                    ui.a11y_name(&press.handle, text);
-                    ui.set_role(&press.handle, Role::MenuItem, if *off { pxui::A11yStates::NONE } else { pxui::A11yStates::ENABLED });
-                    if ui.signal(&press.handle).hovered { *lit = Some(i); }
-                    if press.clicked && !off { picked = Picked::Row(row.action().expect("an enabled row acts")); }
-                }
-                Row::More { text, open } => {
-                    let press = menu_row(ui, i, *lit == Some(i) || *open, false, false, true, |ui, color| {
-                        ui.label(text, BODY.color(color).grow().ellipsis());
-                        ui.label("›", BODY.color(color));
-                    });
-                    ui.a11y_name(&press.handle, text);
-                    ui.set_role(&press.handle, Role::MenuItem, pxui::A11yStates::NONE);
-                    if press.clicked || (!open && ui.signal(&press.handle).hovered) { picked = Picked::Row(ConfigAction::Menu); }
-                }
-            }
-        }
-    });
-    if popup.open { picked } else { Picked::Closed }
-}
-
-fn menu_row(ui: &mut Ui, key: usize, lit: bool, danger: bool, off: bool, keep: bool, mut f: impl FnMut(&mut Ui, ColorToken)) -> Response {
-    let _ = keep;
-    let ground = if danger { kit::DANGER } else { TEXT };
-    let look = if off { Look::NONE.opacity(0.4) } else if lit { Look::NONE.fill(ink(ground)) } else { Look::NONE };
-    ui.pressable(key as u64, Node::row().w(Size::Grow).h_px(*CTL).pad_x(S[4]).gap(S[3]).align(pxui::ui::Align::Center).justify(Justify::Start), &Pressable::DEFAULT.look(&States::of(look)).disabled(off), |ui, _| {
-        f(ui, if lit && !off { kit::BG } else { ground });
-    })
 }
 
 /// "84k", "1.2M".

@@ -1,4 +1,4 @@
-use super::{TerminalTarget, child_shell_body};
+use super::{ShellPlace, TerminalTarget, child_shell_body};
 use crate::client::{Client, Error, ErrorKind, Options, Timeout};
 use crate::conversation::valid_id;
 use crate::readers::decode;
@@ -47,11 +47,11 @@ impl Client {
             .map_err(|_| ErrorKind::InvalidResponse.into())
     }
 
-    pub fn open_child_shell(&mut self, node: &str, parent: &str) -> Result<SessionRow, Error> {
+    pub fn open_child_shell(&mut self, node: &str, parent: &str, place: ShellPlace) -> Result<SessionRow, Error> {
         if !valid_id(parent) {
             return Err(ErrorKind::InvalidResponse.into());
         }
-        let body = child_shell_body(parent).to_string();
+        let body = child_shell_body(parent, place).to_string();
         let mut row = SessionRow::from(decode::<Session>(self.request(
             Method::POST,
             "/api/sessions",
