@@ -228,6 +228,9 @@ impl LiveTerminal {
         let Some(worker) = &self.worker else {
             return Ok(());
         };
+        if matches!(self.status, TerminalStatus::Exited | TerminalStatus::Failed(_)) {
+            return Ok(());
+        }
         if let Some(size) = pane.grid(ui).filter(|size| Some(*size) != self.grid) {
             worker.resize(size)?;
             self.grid = Some(size);

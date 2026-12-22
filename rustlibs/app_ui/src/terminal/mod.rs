@@ -4,8 +4,8 @@ pub use panel::{PanelFrame, PanelIntent, TerminalPane, chat_panel};
 
 use app_core::terminal::{Cell, GridSize, TermDamage};
 use pxui::{
-    ui::{Flags, Look, Node, Role, Size},
     Event, Handle, KeyCode, Label, Mods, Rect, Rgba, TextSpan, Ui,
+    ui::{Flags, Look, Node, Role, Size},
 };
 
 const ROW: Label = Label::MONO.size(12.0).line_height(16.0);
@@ -153,16 +153,32 @@ impl TerminalView {
             .max(head)
             .saturating_add(1)
             .min(row_start + self.columns);
-        (low < high).then(|| (low - row_start, high - row_start))
+        if low >= high {
+            return None;
+        }
+        let bytes = &self.rows[row].cell_bytes;
+        if bytes.len() != self.columns + 1 {
+            return None;
+        }
+        let (mut start, mut end) = (low - row_start, high - row_start);
+        if start > 0 && bytes[start] == bytes[start + 1] {
+            start -= 1;
+        }
+        if end < self.columns && bytes[end] == bytes[end + 1] {
+            end += 1;
+        }
+        Some((start, end))
     }
 
     pub fn selected_text(&self, out: &mut String) {
         out.clear();
+        let mut first = true;
         for (index, row) in self.rows.iter().enumerate() {
             if let Some((start, end)) = self.selection_in_row(index) {
-                if !out.is_empty() {
+                if !first {
                     out.push('\n');
                 }
+                first = false;
                 out.push_str(
                     row.text[row.cell_bytes[start]..row.cell_bytes[end]].trim_end_matches(' '),
                 );
@@ -343,9 +359,34 @@ fn terminal_frame_shows_prompt_and_monochrome_attributes() {
 }
 
 #[test]
+fn terminal_selection_copies_full_wide_cells_and_empty_rows() {
+    let mut ui = pxui::doc::frames(1, &mut |_| {});
+    let mut screen = TerminalView::new(&mut ui).unwrap();
+    let size = GridSize::new(8, 4).unwrap();
+    let mut term = app_core::terminal::Terminal::new(size);
+    term.ingest("\r\n字B".as_bytes());
+    let mut damage = TermDamage::default();
+    term.snapshot(&mut damage);
+    screen.apply(&ui, &damage);
+    let mut selected = String::new();
+    screen.set_selection(Some((9, 10)));
+    screen.selected_text(&mut selected);
+    assert_eq!(selected, "字B");
+    screen.set_selection(Some((6, 8)));
+    screen.selected_text(&mut selected);
+    assert_eq!(selected, "\n字");
+}
+
+#[test]
 fn terminal_requests_native_paste_and_paints_marked_text_at_the_cursor() {
     let mut ui = pxui::doc::frames(1, &mut |_| {});
     let mut terminal = TerminalView::new(&mut ui).unwrap();
+    let mut term = app_core::terminal::Terminal::new(GridSize::DEFAULT);
+    let mut damage = TermDamage::default();
+    term.ingest(b"copy me");
+    term.snapshot(&mut damage);
+    terminal.apply(&ui, &damage);
+    terminal.set_selection(Some((0, 6)));
     let mut build = |ui: &mut Ui| {
         let root = terminal.draw_fit(ui, true);
         ui.focus_box(&root);
@@ -364,6 +405,11 @@ fn terminal_requests_native_paste_and_paints_marked_text_at_the_cursor() {
     if modifier == input::Key::Ctrl {
         events.push(Event::key(Event::KEY_PRESSED, input::Key::Shift.code()));
     }
+    events.push(Event::key(Event::KEY_PRESSED, 'c' as u32));
+    pxui::testing::frame(&mut ui, &events, &mut build);
+    assert_eq!(ui.clipboard_request(), Some("copy me"));
+    events.clear();
+    events.push(Event::key(Event::KEY_RELEASED, 'c' as u32));
     events.push(Event::key(Event::KEY_PRESSED, 'v' as u32));
     events.push(marked);
     pxui::testing::frame(&mut ui, &events, &mut build);

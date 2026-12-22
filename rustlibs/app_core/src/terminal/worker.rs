@@ -130,11 +130,12 @@ impl Worker {
     fn run(&mut self, target: &wire::TerminalTarget, commands: Receiver<Input>) {
         self.publish();
         let mut position = 0;
-        let mut result = self.read(target, &commands, &mut position);
+        let mut desired_size = None;
+        let mut result = self.read(target, &commands, &mut position, &mut desired_size);
         if result == Err(TerminalError::Connect) && position > 0 {
-            self.set_status(TerminalStatus::Connecting);
+            self.set_status(TerminalStatus::Reconnecting);
             self.publish();
-            result = self.read(target, &commands, &mut position);
+            result = self.read(target, &commands, &mut position, &mut desired_size);
         }
         match result {
             Ok(false) => return,
@@ -153,12 +154,13 @@ impl Worker {
         target: &wire::TerminalTarget,
         commands: &Receiver<Input>,
         position: &mut u64,
+        desired_size: &mut Option<GridSize>,
     ) -> Result<bool, TerminalError> {
         let mut socket = target.connect(*position)?;
         let replay_deadline = Instant::now() + Duration::from_secs(30);
         let (mut attached, mut replayed, mut can_resize) = (0, false, false);
         let mut out = Vec::with_capacity(FRAME_BYTES);
-        let mut desired_size = None;
+        let mut sent_size = None;
         loop {
             self.publish();
             if !replayed && Instant::now() >= replay_deadline {
@@ -176,7 +178,7 @@ impl Worker {
                         self.terminal.scroll(lines);
                         self.dirty = true;
                     }
-                    Input::Resize(size) => desired_size = Some(size),
+                    Input::Resize(size) => *desired_size = Some(size),
                     Input::Key(key, mods) if self.status == TerminalStatus::Ready => {
                         self.terminal.encode_key(key, mods, &mut out)
                     }
@@ -191,13 +193,14 @@ impl Worker {
                 send_bytes(&mut socket, &out)?;
             }
             if can_resize && replayed {
-                if let Some(size) = desired_size
-                    .take()
-                    .filter(|size| *size != self.terminal.size)
+                if let Some(size) = desired_size.filter(|size| Some(*size) != sent_size)
                 {
-                    socket
-                        .send(wire::resize(size))
-                        .map_err(|_| TerminalError::Connect)?;
+                    if size != self.terminal.size {
+                        socket
+                            .send(wire::resize(size))
+                            .map_err(|_| TerminalError::Connect)?;
+                    }
+                    sent_size = Some(size);
                 }
             }
             match socket.read() {
@@ -230,11 +233,15 @@ impl Worker {
                             self.dirty |= self.terminal.size != size;
                             self.terminal.resize(size);
                         }
-                        can_resize = state.shared_input
+                        let responder = state.shared_input
                             && attached != 0
                             && state.responder == Some(attached);
+                        if !responder {
+                            sent_size = None;
+                        }
+                        can_resize = responder;
                         let status = if !replayed {
-                            TerminalStatus::Connecting
+                            self.status
                         } else if !state.running {
                             TerminalStatus::Exited
                         } else if state.shared_input {
@@ -360,6 +367,27 @@ fn terminal_loopback_replays_output_before_accepting_input() {
             }
         }
         assert!(saw_resize && saw_input);
+        drop(socket);
+
+        let (stream, _) = server.accept().unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut socket = tungstenite::accept_hdr(
+            stream,
+            |request: &tungstenite::handshake::server::Request, reply| {
+                assert_eq!(request.uri().query(), Some("since=9"));
+                Ok(reply)
+            },
+        ).unwrap();
+        socket.send(Message::text(serde_json::json!({
+            "type":"attached", "attachment":1, "offset":9, "state":state
+        }).to_string())).unwrap();
+        socket.send(Message::binary(b"resumed".to_vec())).unwrap();
+        socket.send(Message::text(serde_json::json!({
+            "type":"replay_complete", "state":state
+        }).to_string())).unwrap();
+        let resize = socket.read().unwrap().into_text().unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&resize).unwrap(),
+            serde_json::json!({"action":"resize","rows":30,"columns":100}));
         socket.send(Message::text(r#"{"type":"ended"}"#)).unwrap();
     });
     let target = wire::TerminalTarget::new(&origin, "fixture", None, "synthetic").unwrap();
@@ -380,8 +408,18 @@ fn terminal_loopback_replays_output_before_accepting_input() {
     assert!(prompt);
     worker.resize(GridSize::new(100, 30).unwrap()).unwrap();
     worker.key(Key::Enter, Modifiers::default()).unwrap();
-    let final_damage = worker.damage.recv_timeout(Duration::from_secs(2)).unwrap();
-    assert_eq!(final_damage.status, TerminalStatus::Exited);
-    worker.recycle(final_damage);
+    let mut resumed = false;
+    loop {
+        let damage = worker.damage.recv_timeout(Duration::from_secs(3)).unwrap();
+        resumed |= damage.rows().any(|(_, cells)| {
+            cells.iter().take(16).map(|c| c.ch).eq("fixture$ resumed".chars())
+        });
+        let exited = damage.status == TerminalStatus::Exited;
+        worker.recycle(damage);
+        if exited {
+            break;
+        }
+    }
+    assert!(resumed);
     peer.join().unwrap();
 }

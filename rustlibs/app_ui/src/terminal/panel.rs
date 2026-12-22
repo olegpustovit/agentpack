@@ -86,6 +86,9 @@ impl TerminalPane {
                 Some(TerminalStatus::Connecting) => {
                     ui.label("Connecting terminal", pxui::Label::CAPTION);
                 }
+                Some(TerminalStatus::Reconnecting) => {
+                    ui.label("Reconnecting terminal", pxui::Label::CAPTION);
+                }
                 Some(TerminalStatus::ReadOnly) => {
                     ui.label("Read-only", pxui::Label::CAPTION);
                 }

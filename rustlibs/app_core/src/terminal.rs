@@ -95,6 +95,7 @@ pub enum TerminalError {
 pub enum TerminalStatus {
     #[default]
     Connecting,
+    Reconnecting,
     ReadOnly,
     Ready,
     Exited,
