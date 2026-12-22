@@ -39,7 +39,7 @@ fn measure(scratch: &std::path::Path) -> Result<(), String> {
     let warmup = MetalWarmup::start();
     let mut window = Window::open("Agentpack", 1200, 800)?;
     let window_at = Instant::now();
-    let mut app = App::open(&mut window, Store::from_snapshot(restored))?;
+    let mut app = App::open(&mut window, Store::from_snapshot(restored), None)?;
     drop(warmup);
     let app_at = Instant::now();
     let deadline = window.time() + 1.0;

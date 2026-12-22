@@ -1,8 +1,9 @@
 use app_core::client::{Error, ErrorKind};
+use app_core::preferences::ThemePreference;
 use app_core::readers::agents::{SharedSignIn, SharedSignInState};
 use app_core::readers::settings::DefaultSetting;
 use pxui::ui::{Node, Size};
-use pxui::{Button, Label, TextField, Toggle, Ui};
+use pxui::{Appearance, Button, Label, Segment, Segmented, TextField, Toggle, Ui};
 
 mod defaults;
 mod omp;
@@ -25,6 +26,8 @@ pub use fixtures::{panes_fixture, settings_fixture, shared_agents_fixture};
 #[derive(Default)]
 pub struct Settings {
     pub account: Option<Box<str>>,
+    pub theme: ThemePreference,
+    theme_change: Option<ThemePreference>,
     pub agents: Option<Vec<Agent>>,
     pub shared_agents: Option<Result<Vec<(Box<str>, SharedSignIn)>, Error>>,
     pub notifications: Option<Notifications>,
@@ -143,6 +146,10 @@ impl Settings {
                 network.public = Some(public);
             }
         }
+    }
+
+    pub fn take_theme_change(&mut self) -> Option<ThemePreference> {
+        self.theme_change.take()
     }
 
     pub fn take_action(&mut self) -> Option<Action> {
@@ -316,6 +323,19 @@ impl Settings {
         }
     }
 
+    fn draw_appearance(&mut self, ui: &mut Ui) {
+        const VALUES: [ThemePreference; 3] = [ThemePreference::System, ThemePreference::Light, ThemePreference::Dark];
+        const LABELS: [Segment; 3] = [Segment::new("System"), Segment::new("Light"), Segment::new("Dark")];
+        let selected = VALUES.iter().position(|choice| *choice == self.theme);
+        let chosen = ui.segmented("appearance", &LABELS, selected, &Segmented::DEFAULT.name("Appearance")).chosen;
+        if let Some(chosen) = chosen.filter(|chosen| Some(*chosen) != selected) {
+            self.theme_change = Some(VALUES[chosen]);
+        }
+        if self.theme == ThemePreference::System && ui.system_appearance() == Appearance::Unknown {
+            ui.label("System appearance unavailable. Using Light.", Label::CAPTION);
+        }
+    }
+
     pub(crate) fn draw(&mut self, ui: &mut Ui) {
         ui.label("Settings", Label::TITLE);
         if self.account.is_none()
@@ -340,6 +360,8 @@ impl Settings {
                 }
             });
         }
+        ui.label("Appearance", Label::TITLE);
+        self.draw_appearance(ui);
         if let Some(agents) = &self.agents {
             ui.label("Agent sign-ins", Label::TITLE);
             if agents.iter().any(|agent| agent.check_required)

@@ -45,6 +45,7 @@ pub(super) enum Scenario {
     Machine,
     Settings,
     SettingsPush,
+    SettingsTheme,
     PublicAccess,
     Problems(bool),
     VaultSecret,
@@ -94,7 +95,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     let mut window = Window::open_with("Agentpack", 1200, 800, true, true, true)?;
     let store = scenario.store(store);
     let sessions = store.sessions.len();
-    let mut app = App::open(&mut window, store)?;
+    let mut app = App::open(&mut window, store, None)?;
     if !matches!(
         scenario,
         Scenario::Check
@@ -229,6 +230,9 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     }
     if matches!(scenario, Scenario::Settings | Scenario::SettingsPush) {
         app.perf_show_settings(scenario == Scenario::SettingsPush);
+    }
+    if scenario == Scenario::SettingsTheme {
+        app.perf_show_dark_settings()?;
     }
     if scenario == Scenario::PublicAccess {
         app.perf_show_public_access();
@@ -498,6 +502,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::Machine => ("machine", MEASURED_FRAMES),
         Scenario::Settings => ("settings", MEASURED_FRAMES),
         Scenario::SettingsPush => ("settings-push", MEASURED_FRAMES),
+        Scenario::SettingsTheme => ("settings-theme", MEASURED_FRAMES),
         Scenario::PublicAccess => ("public-access", MEASURED_FRAMES),
         Scenario::Problems(false) => ("problems", MEASURED_FRAMES),
         Scenario::Problems(true) => ("problem-detail", MEASURED_FRAMES),

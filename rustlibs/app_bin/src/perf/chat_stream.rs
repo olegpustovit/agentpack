@@ -159,7 +159,7 @@ fn publish_delta(
 pub(super) fn run() -> Result<(), String> {
     mem_sys::set_peer(pxui::library_counter);
     let mut window = Window::open("Agentpack", 1200, 800)?;
-    let mut app = App::open(&mut window, Store::default())?;
+    let mut app = App::open(&mut window, Store::default(), None)?;
     let text = ChatText::new(&mut app.ui).map_err(|error| error.to_string())?;
     let layout_allocs = Arc::new(AtomicU64::new(0));
     let counter = layout_allocs.clone();

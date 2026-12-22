@@ -457,3 +457,26 @@ fn settings_login_methods_are_scoped_to_their_agent() {
     assert_eq!(&*target.harness, "claude");
     assert_eq!(&*method, "default");
 }
+
+#[test]
+fn settings_appearance_selects_dark_and_reflects_the_saved_choice() {
+    use pxui::{Event, FrameIn, Role, testing};
+
+    let mut settings = settings_fixture();
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let frame = FrameIn::new(900.0, 900.0);
+    ui.frame(&frame, &mut |ui| settings.draw(ui)).unwrap();
+    let dark = testing::find(&ui, Role::Radio, "Dark").unwrap();
+    for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
+        let event = [Event::pointer(kind, 0, f64::from(dark.x + dark.w / 2.0), f64::from(dark.y + dark.h / 2.0))];
+        ui.frame(&FrameIn::new(900.0, 900.0).events(&event), &mut |ui| settings.draw(ui)).unwrap();
+    }
+    let choice = settings.take_theme_change().unwrap();
+    assert_eq!(choice, ThemePreference::Dark);
+    settings.theme = choice;
+    ui.frame(&frame, &mut |ui| settings.draw(ui)).unwrap();
+    let selected = ui.a11y_nodes().iter().find(|node| node.is_role(Role::Radio) && ui.a11y_name_of(node) == "Dark").unwrap();
+    assert_ne!(selected.states & pxui::A11yStates::CHECKED.bits(), 0);
+    assert_eq!(settings.take_theme_change(), None);
+}

@@ -6,6 +6,7 @@ use pxui_host::Platform;
 pub(crate) const MENU_ABOUT: i64 = 1;
 pub(crate) const MENU_UPDATES: i64 = 2;
 pub(crate) const MENU_QUIT: i64 = 3;
+pub(crate) const MENU_SETTINGS: i64 = 4;
 pub(crate) const MENU_RECONNECT: i64 = 10;
 pub(crate) const MENU_START_GATEWAY: i64 = 11;
 pub(crate) const MENU_REMOVE_SERVICE: i64 = 12;
@@ -23,6 +24,7 @@ pub(crate) enum MenuAction {
     About,
     Updates,
     Quit,
+    Settings,
     Reconnect,
     StartGateway,
     RemoveService,
@@ -35,6 +37,7 @@ impl MenuAction {
             MENU_ABOUT => Some(Self::About),
             MENU_UPDATES => Some(Self::Updates),
             MENU_QUIT => Some(Self::Quit),
+            MENU_SETTINGS => Some(Self::Settings),
             MENU_RECONNECT => Some(Self::Reconnect),
             MENU_START_GATEWAY => Some(Self::StartGateway),
             MENU_REMOVE_SERVICE => Some(Self::RemoveService),
@@ -44,7 +47,7 @@ impl MenuAction {
     }
 }
 
-pub(crate) fn build_app_items(state: MenuState) -> [MenuItem<'static>; 5] {
+pub(crate) fn build_app_items(state: MenuState) -> [MenuItem<'static>; 6] {
     let updates_label = if state.sparkle_available {
         "Check for Updates…"
     } else {
@@ -54,6 +57,7 @@ pub(crate) fn build_app_items(state: MenuState) -> [MenuItem<'static>; 5] {
         MenuItem::new("About Agentpack").id(MENU_ABOUT),
         MenuItem::new(""),
         MenuItem::new(updates_label).id(MENU_UPDATES),
+        MenuItem::new("Settings…").shortcut("Cmd+,").id(MENU_SETTINGS),
         MenuItem::new(""),
         MenuItem::new("Quit Agentpack")
             .shortcut("Cmd+Q")
@@ -145,6 +149,8 @@ mod tests {
         };
         let app = build_app_items(not_reg);
         assert_eq!(app[2].text, "Download Updates…");
+        assert_eq!(app[3].id, Some(MENU_SETTINGS));
+        assert_eq!(app[3].shortcut, "Cmd+,");
         let gw = build_gateway_items(not_reg);
         assert!(gw[0].enabled); // Reconnect
         assert!(gw[1].enabled); // Start Gateway
@@ -188,6 +194,7 @@ mod tests {
         assert_eq!(MenuAction::from_id(MENU_ABOUT), Some(MenuAction::About));
         assert_eq!(MenuAction::from_id(MENU_UPDATES), Some(MenuAction::Updates));
         assert_eq!(MenuAction::from_id(MENU_QUIT), Some(MenuAction::Quit));
+        assert_eq!(MenuAction::from_id(MENU_SETTINGS), Some(MenuAction::Settings));
         assert_eq!(MenuAction::from_id(MENU_RECONNECT), Some(MenuAction::Reconnect));
         assert_eq!(MenuAction::from_id(MENU_START_GATEWAY), Some(MenuAction::StartGateway));
         assert_eq!(MenuAction::from_id(MENU_REMOVE_SERVICE), Some(MenuAction::RemoveService));

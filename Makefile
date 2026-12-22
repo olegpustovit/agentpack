@@ -140,6 +140,7 @@ app-perf: app-build
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-machine || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-settings || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-settings-push || result=1; \
+	    "$(APP_PRODUCTS)/agentpack-app" --performance-settings-theme || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-public-access || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-problems || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-problem-detail || result=1; \

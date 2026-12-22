@@ -6,6 +6,7 @@ use crate::apple::{
 use crate::live_view::{self, LiveView};
 use crate::runtime::Runtime;
 use app_core::auth::Auth;
+use app_core::preferences::ThemePreference;
 use app_core::store::Store;
 #[cfg(feature = "fixtures")]
 use app_core::terminal::{GridSize, TermDamage, Terminal};
@@ -32,7 +33,10 @@ pub(super) struct App {
     wire: Events,
     pub(super) store: Store,
     pub(super) app: AppUi,
-    _theme: Theme,
+    theme: Theme,
+    theme_dark: bool,
+    theme_preference: ThemePreference,
+    theme_config: Option<std::path::PathBuf>,
     runtime: Option<Runtime>,
     startup_focus: bool,
     startup_visible: bool,
@@ -67,8 +71,10 @@ pub(super) struct Frame {
 }
 
 impl App {
-    pub(super) fn open(window: &mut Window, store: Store) -> Result<Self, String> {
-        let theme = Theme::open(false).map_err(|e| e)?;
+    pub(super) fn open(window: &mut Window, store: Store, theme_config: Option<std::path::PathBuf>) -> Result<Self, String> {
+        let theme_preference = theme_config.as_deref().map_or_else(ThemePreference::default, ThemePreference::load);
+        let theme_dark = theme_preference == ThemePreference::Dark;
+        let theme = Theme::open(theme_dark)?;
         let mut ui = Ui::new(&Theme::ui_desc()).map_err(|error| error.to_string())?;
         theme.apply(&mut ui).map_err(|e| e)?;
         let graphics = Graphics::open(window, &mut ui).map_err(|error| error.to_string())?;
@@ -88,7 +94,10 @@ impl App {
             wire: Events::default(),
             store,
             app,
-            _theme: theme,
+            theme,
+            theme_dark,
+            theme_preference,
+            theme_config,
             runtime: None,
             startup_focus: false,
             startup_visible: true,
@@ -322,6 +331,29 @@ impl App {
                 anchor: Some("machines".into()),
             }
         });
+    }
+
+    fn refresh_theme(&mut self) -> Result<(), String> {
+        let dark = match self.theme_preference {
+            ThemePreference::System => self.ui.system_appearance() == pxui::Appearance::Dark,
+            ThemePreference::Light => false,
+            ThemePreference::Dark => true,
+        };
+        if dark != self.theme_dark {
+            let theme = Theme::open(dark)?;
+            theme.apply(&mut self.ui)?;
+            self.theme = theme;
+            self.theme_dark = dark;
+            self.redraw = true;
+        }
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "macos", feature = "counting"))]
+    pub(super) fn perf_show_dark_settings(&mut self) -> Result<(), String> {
+        self.theme_preference = ThemePreference::Dark;
+        self.perf_show_settings(false);
+        self.refresh_theme()
     }
 
     #[cfg(all(target_os = "macos", feature = "counting"))]
@@ -742,6 +774,12 @@ impl App {
                     let _ = notify::open_url(&self.platform, notify::RELEASES_URL);
                 }
             }
+            MenuAction::Settings => {
+                self.app.shell_mut().navigate(Route::System {
+                    query: Default::default(), anchor: Some("settings".into()),
+                });
+                self.redraw = true;
+            }
             MenuAction::Quit => {}
             MenuAction::Reconnect => {
                 if let Some(runtime) = &mut self.runtime {
@@ -949,6 +987,7 @@ impl App {
         }
         let mut crew_action = None;
         let shell = self.app.shell_mut();
+        shell.system.settings.theme = self.theme_preference;
         shell.prepare_palette(&self.store);
         let (crew_route, thread, crew_send) = match &shell.route {
             Route::Thread { id, .. } => (
@@ -1102,6 +1141,17 @@ impl App {
         #[cfg(all(target_os = "macos", feature = "counting"))]
         let finish_ns = thread_cpu_time_ns()? - finish_started;
         self.redraw = redraw;
+        if let Some(preference) = self.app.shell_mut().system.settings.take_theme_change() {
+            if self.theme_config.as_deref().is_none_or(|config| preference.save(config).is_ok()) {
+                self.theme_preference = preference;
+            } else {
+                self.app.shell_mut().alerts.hud_failure(
+                    "Couldn’t save appearance.", None, self.ui.frame_index() as i64,
+                );
+            }
+            self.redraw = true;
+        }
+        self.refresh_theme()?;
         if let (Some(connection), Some(action)) = (&mut self.connection, gateway_action) {
             if matches!(action, app_ui::gateway::GatewayAction::ViewSessions) {
                 self.app.shell_mut().navigate(build_route());
@@ -1308,7 +1358,8 @@ pub(super) fn run(
     #[cfg(target_os = "macos")]
     let warmup = MetalWarmup::start();
     let mut window = Window::open("Agentpack", 1200, 800)?;
-    let mut app = App::open(&mut window, store)?;
+    let config = (!fixtures && !smoke).then(app_core::gateway::config_dir).and_then(Result::ok);
+    let mut app = App::open(&mut window, store, config)?;
     #[cfg(target_os = "macos")]
     drop(warmup);
     #[cfg(feature = "fixtures")]
@@ -1363,7 +1414,8 @@ pub(super) fn run(
     let mut started = false;
     pxui_sdl::ios::run("Agentpack", 1200, 800, Box::new(move |window, signal| {
         if signal == Signal::Initialize {
-            let mut instance = App::open(window, store.take().unwrap_or_default())?;
+            let config = (!fixtures && !smoke).then(app_core::gateway::config_dir).and_then(Result::ok);
+            let mut instance = App::open(window, store.take().unwrap_or_default(), config)?;
             if !fixtures {
                 let shell = instance.app.shell_mut();
                 shell.project.connect();

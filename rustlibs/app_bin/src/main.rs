@@ -84,6 +84,7 @@ fn run() -> Result<(), String> {
                         "--performance-machine" => perf::Scenario::Machine,
                         "--performance-settings" => perf::Scenario::Settings,
                         "--performance-settings-push" => perf::Scenario::SettingsPush,
+                        "--performance-settings-theme" => perf::Scenario::SettingsTheme,
                         "--performance-public-access" => perf::Scenario::PublicAccess,
                         "--performance-problems" => perf::Scenario::Problems(false),
                         "--performance-problem-detail" => perf::Scenario::Problems(true),
