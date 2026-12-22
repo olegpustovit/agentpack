@@ -198,6 +198,40 @@ pub struct Receipt {
     #[serde(alias = "reason")]
     pub harness_reason: Option<Box<str>>,
     pub model: Option<Box<str>>,
+    #[serde(flatten)]
+    pub detail: ReceiptDetail,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct ReceiptDetail {
+    pub instructions_tokens: Option<u64>,
+    pub memories_tokens: Option<u64>,
+    pub memories: Option<Vec<ReceiptMemory>>,
+    #[serde(alias = "omitted_memories")]
+    pub not_loaded: Option<Vec<ReceiptMemory>>,
+    pub summary_tokens: Option<u64>,
+    pub covered_posts: Option<u64>,
+    pub context_start_seq: Option<u64>,
+    pub posts_count: Option<u64>,
+    pub posts_tokens: Option<u64>,
+    pub results_tokens: Option<u64>,
+    pub results: Option<Vec<ReceiptResult>>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum ReceiptMemory {
+    Legacy(Box<str>),
+    Fact { id: Box<str>, scope: Option<Box<str>>, text: Option<Box<str>> },
+}
+
+#[derive(Deserialize)]
+pub struct ReceiptResult {
+    #[serde(alias = "title")]
+    pub name: Option<Box<str>>,
+    pub tokens: Option<u64>,
+    pub bytes: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -676,4 +710,31 @@ fn settings_omp_rejects_malformed_and_wrong_typed_values() {
     assert_eq!(omp_value("array", "[\"fixture\"]").unwrap(), json!(["fixture"]));
     assert_eq!(omp_value("record", "{\"enabled\":false}").unwrap(), json!({"enabled":false}));
     assert_eq!(omp_value("enum", "manual").unwrap(), json!("manual"));
+}
+
+#[cfg(test)]
+#[test]
+fn crew_receipt_preserves_sections_and_legacy_memory_ids() {
+    let receipt: Receipt = serde_json::from_str(r#"{
+        "harness":"codex", "instructions_tokens":12, "memories_tokens":23,
+        "memories":[{"id":"m1","scope":"thread","bytes":24,"tokens":6},"m2"],
+        "not_loaded":[{"id":"m3","scope":"agent"}], "covered_posts":4,
+        "context_start_seq":5,"posts_count":8,"posts_tokens":80,
+        "results":[{"id":"b1","name":"Smoke tests","bytes":24},{"id":"b2","bytes":56}]
+    }"#).unwrap();
+    let detail = receipt.detail;
+    assert_eq!(detail.instructions_tokens, Some(12));
+    let memories = detail.memories.unwrap();
+    assert!(matches!(&memories[0], ReceiptMemory::Fact { id, scope, .. } if id.as_ref() == "m1" && scope.as_deref() == Some("thread")));
+    assert!(matches!(&memories[1], ReceiptMemory::Legacy(id) if id.as_ref() == "m2"));
+    assert_eq!(detail.not_loaded.unwrap().len(), 1);
+    assert_eq!(detail.covered_posts, Some(4));
+    assert_eq!(detail.context_start_seq, Some(5));
+    assert_eq!(detail.posts_count, Some(8));
+    assert_eq!(detail.posts_tokens, Some(80));
+    let results = detail.results.unwrap();
+    assert_eq!(results[0].name.as_deref(), Some("Smoke tests"));
+    assert_eq!(results[1].bytes, Some(56));
+    let legacy: Receipt = serde_json::from_str(r#"{"harness":"claude","results":null}"#).unwrap();
+    assert!(legacy.detail.results.is_none());
 }

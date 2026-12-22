@@ -33,10 +33,31 @@ pub fn crew_fixture() -> Crew {
             context: Some(Context {
                 key: "fixture-agent".into(),
                 instructions: Some("Read the latest checks".into()),
-                summary: None,
+                summary: Some("Review the previous run.".into()),
+                detail: app_core::readers::system_panes::ReceiptDetail {
+                    instructions_tokens: Some(5),
+                    memories_tokens: Some(6),
+                    memories: Some(vec![app_core::readers::system_panes::ReceiptMemory::Fact {
+                        id: "fixture-memory".into(),
+                        scope: Some("thread".into()),
+                        text: Some("Use the fixture checkout".into()),
+                    }]),
+                    summary_tokens: Some(6),
+                    covered_posts: Some(2),
+                    posts_count: Some(4),
+                    posts_tokens: Some(200),
+                    results: Some(vec![app_core::readers::system_panes::ReceiptResult {
+                        name: Some("Smoke tests".into()),
+                        tokens: None,
+                        bytes: Some(24),
+                    }]),
+                    ..Default::default()
+                },
                 context_size: Some("1,200 tokens".into()),
                 harness: Some("Codex".into()),
                 harness_reason: Some("Forced for this thread".into()),
+                turn_session: Some("fixture-turn".into()),
+                source_node: Some("fixture-desk".into()),
                 ..Context::default()
             }),
             rev: 1,
@@ -234,4 +255,92 @@ fn crew_new_thread_keeps_the_first_member_and_allows_adding_others() {
         crew.new_members(Some("second")),
         [Box::from("second"), Box::from("fixture-agent")]
     );
+}
+
+#[test]
+fn crew_thread_opens_a_source_outside_the_list_and_restores_a_rejected_delete() {
+    use pxui::{Event, FrameIn, Role, testing};
+
+    let mut crew = crew_fixture();
+    let store = Store::default();
+    let route = Route::Thread { id: "fixture-thread".into(), context: Some("fixture-agent".into()) };
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let mut next = None;
+    for (name, time) in [("Open source chat", 1.0), ("Delete thread…", 2.0)] {
+        ui.frame(&FrameIn::new(740.0, 960.0).time(time), &mut |ui| { crew.draw(ui, &store, &route); }).unwrap();
+        let button = testing::find(&ui, Role::Button, name).unwrap();
+        for (index, kind) in [Event::POINTER_PRESSED, Event::POINTER_RELEASED].into_iter().enumerate() {
+            let events = [Event::pointer(kind, 0, f64::from(button.x + button.w / 2.0), f64::from(button.y + button.h / 2.0))];
+            ui.frame(&FrameIn::new(740.0, 960.0).time(time + 0.01 * (index + 1) as f64).events(&events), &mut |ui| {
+                next = crew.draw(ui, &store, &route).or(next.take());
+            }).unwrap();
+        }
+    }
+    assert!(matches!(next, Some(Route::Session { machine, id, .. }) if &*machine == "fixture-desk" && &*id == "fixture-turn"));
+    assert!(crew.take_action().is_none());
+    assert_eq!(crew.confirmation().unwrap().0, "Delete this thread?");
+    crew.confirm(true);
+    let Some(Action::DeleteThread(id)) = crew.take_action() else { panic!("expected a confirmed deletion") };
+    assert!(crew.begin_delete_thread(&id));
+    assert!(crew.threads.is_empty());
+    crew.replace(Vec::new(), crew_fixture().threads);
+    assert!(crew.threads.is_empty());
+    crew.finish_delete_thread(&id, false);
+    ui.frame(&FrameIn::new(740.0, 960.0).time(3.0), &mut |ui| { crew.draw(ui, &store, &route); }).unwrap();
+    assert!(testing::find(&ui, Role::Button, "Retry deleting thread").is_some());
+    assert!(crew.begin_delete_thread(&id));
+    crew.finish_delete_thread(&id, true);
+    assert!(crew.threads.is_empty());
+}
+
+#[test]
+fn crew_thread_menu_opens_member_settings_and_inspector_shows_the_receipt() {
+    use pxui::{FrameIn, Role, testing};
+
+    let mut crew = crew_fixture();
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let frame = FrameIn::new(740.0, 960.0);
+    let mut chosen = None;
+    {
+        let mut draw = |ui: &mut Ui| {
+            chosen = crew.draw_threads(ui).or(chosen.take());
+        };
+        ui.frame(&frame, &mut draw).unwrap();
+        let more = testing::find(&ui, Role::Button, "More").unwrap();
+        click_thread_menu_item(&mut ui, &frame, more, &mut draw);
+        assert!(testing::find(&ui, Role::MenuItem, "Delete thread…").is_some());
+        assert!(testing::find(&ui, Role::MenuItem, "Copy link").is_some());
+        let settings = testing::find(&ui, Role::MenuItem, "Agent settings…").unwrap();
+        click_thread_menu_item(&mut ui, &frame, settings, &mut draw);
+    }
+    assert!(matches!(chosen, Some(Route::CrewEdit { id }) if id.as_ref() == "fixture-agent"));
+
+    let replacement = Thread { id: "fixture-thread".into(), ..Thread::default() };
+    let agents = std::mem::take(&mut crew.agents);
+    crew.replace(agents, vec![replacement]);
+    let store = Store::default();
+    ui.frame(&frame, &mut |ui| {
+        crew.draw_thread(ui, &store, "fixture-thread", Some("fixture-agent"));
+    }).unwrap();
+    for label in ["Instructions", "Use the fixture checkout", "Summary", "4 posts", "Build results", "Smoke tests"] {
+        assert!(testing::find(&ui, Role::Label, label).is_some(), "missing {label}");
+    }
+}
+
+#[cfg(test)]
+fn click_thread_menu_item(
+    ui: &mut Ui,
+    frame: &pxui::FrameIn<'_>,
+    rect: pxui::geom::Rect,
+    draw: &mut dyn FnMut(&mut Ui),
+) {
+    let x = f64::from(rect.x + rect.w / 2.0);
+    let y = f64::from(rect.y + rect.h / 2.0);
+    for kind in [pxui::Event::POINTER_PRESSED, pxui::Event::POINTER_RELEASED] {
+        let event = [pxui::Event::pointer(kind, 0, x, y)];
+        ui.frame(&frame.events(&event), draw).unwrap();
+    }
+    ui.frame(frame, draw).unwrap();
 }

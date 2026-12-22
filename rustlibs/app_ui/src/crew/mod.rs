@@ -1,5 +1,6 @@
 pub mod dispatch;
 mod wakes;
+mod context;
 
 use crate::Route;
 use app_core::readers::crew::{Wake, WakeDraft};
@@ -31,6 +32,10 @@ pub struct Crew {
     pub wakes: Option<Vec<Wake>>,
     wake_draft: Option<WakeDraft>,
     delete_wake: Option<(Box<str>, u64)>,
+    delete_thread: Option<Box<str>>,
+    thread_menu: Option<(Box<str>, pxui::Point)>,
+    deleting: Option<(usize, Thread)>,
+    delete_failed: Option<Box<str>>,
 }
 
 #[derive(Default)]
@@ -80,6 +85,8 @@ pub struct Context {
     pub harness_reason: Option<Box<str>>,
     pub model: Option<Box<str>>,
     pub turn_session: Option<Box<str>>,
+    pub source_node: Option<Box<str>>,
+    pub detail: app_core::readers::system_panes::ReceiptDetail,
 }
 
 #[derive(Clone, Default)]
@@ -100,6 +107,7 @@ pub enum Action {
     RetireAgent(Box<str>),
     SaveWake(WakeDraft),
     DeleteWake(Box<str>, u64),
+    DeleteThread(Box<str>),
     ThreadHarness {
         thread: Box<str>,
         rev: u64,
@@ -123,9 +131,20 @@ const HARNESS_CHOICES: [Segment<'static>; 8] = [
 
 impl Crew {
     pub fn replace(&mut self, agents: Vec<Agent>, mut threads: Vec<Thread>) {
+        for prior in self.threads.iter_mut().filter(|row| row.context.is_some()) {
+            if let Some(row) = threads.iter_mut().find(|row| row.id == prior.id && row.context.is_none()) {
+                row.context = prior.context.take();
+            }
+        }
         threads.sort_by_key(|row| (!row.needs_you, !row.working));
         self.available = Some(true);
         self.agents = agents;
+        if let Some((index, prior)) = &mut self.deleting {
+            if let Some(current) = threads.iter().position(|row| row.id == prior.id) {
+                *index = current;
+                *prior = threads.remove(current);
+            }
+        }
         self.threads = threads;
         if let Some(members) = &mut self.new_members {
             members.retain(|id| self.agents.iter().any(|agent| agent.id == *id));
@@ -155,6 +174,8 @@ impl Crew {
                 "Delete this wake?",
                 "Its schedule stops. Earlier runs stay in the thread.",
             ))
+        } else if self.delete_thread.is_some() {
+            Some(("Delete this thread?", "Running replies stop and the thread leaves your list."))
         } else if self.retire.is_some() {
             Some((
                 "Retire this Crew agent?",
@@ -170,8 +191,34 @@ impl Crew {
             if confirmed {
                 self.action = Some(Action::DeleteWake(id, rev));
             }
+        } else if let Some(id) = self.delete_thread.take() {
+            if confirmed {
+                self.action = Some(Action::DeleteThread(id));
+            }
         } else if let Some(id) = self.retire.take().filter(|_| confirmed) {
             self.action = Some(Action::RetireAgent(id));
+        }
+    }
+
+    pub fn begin_delete_thread(&mut self, id: &str) -> bool {
+        if self.deleting.is_some() {
+            return false;
+        }
+        let Some(index) = self.threads.iter().position(|row| row.id.as_ref() == id) else {
+            return false;
+        };
+        self.delete_failed = None;
+        self.deleting = Some((index, self.threads.remove(index)));
+        true
+    }
+
+    pub fn finish_delete_thread(&mut self, id: &str, accepted: bool) {
+        if self.deleting.as_ref().is_some_and(|(_, row)| row.id.as_ref() == id) {
+            let (index, row) = self.deleting.take().unwrap();
+            if !accepted {
+                self.delete_failed = Some(row.id.clone());
+                self.threads.insert(index.min(self.threads.len()), row);
+            }
         }
     }
 
@@ -229,8 +276,16 @@ impl Crew {
         }
     }
 
-    pub(crate) fn draw_threads(&self, ui: &mut Ui) -> Option<Route> {
+    #[cfg(feature = "fixtures")]
+    pub fn perf_thread_menu(&mut self) {
+        if let Some(thread) = self.threads.first() {
+            self.thread_menu = Some((thread.id.clone(), pxui::Point::new(120.0, 100.0)));
+        }
+    }
+
+    pub(crate) fn draw_threads(&mut self, ui: &mut Ui) -> Option<Route> {
         let mut next = None;
+        let mut open = None;
         if ui
             .button("create-thread", "New thread", &Button::DEFAULT)
             .clicked
@@ -245,15 +300,18 @@ impl Crew {
             |ui, index| {
                 let thread = &self.threads[index];
                 ui.column(Node::column().w(Size::Grow).gap(4.0), |ui| {
-                    if ui
-                        .button("open-thread", thread.title(), &Button::DEFAULT)
-                        .clicked
-                    {
-                        next = Some(Route::Thread {
-                            id: thread.id.clone(),
-                            context: None,
-                        });
-                    }
+                    ui.row(Node::row().gap(4.0), |ui| {
+                        let title = ui.button("open-thread", thread.title(), &Button::DEFAULT);
+                        if title.clicked {
+                            next = Some(Route::Thread { id: thread.id.clone(), context: None });
+                        }
+                        let more = ui.button("thread-actions", "More", &Button::DEFAULT);
+                        if more.clicked || title.secondary {
+                            let handle = if more.clicked { more.handle } else { title.handle };
+                            let (x, y) = ui.signal(&handle).press_point;
+                            open = Some((thread.id.clone(), pxui::Point::new(x as f32, y as f32)));
+                        }
+                    });
                     ui.row(Node::row().gap(6.0), |ui| {
                         for (index, member) in thread.members.iter().take(3).enumerate() {
                             face(ui, &self.agents, member, index == 0 && thread.working);
@@ -268,7 +326,10 @@ impl Crew {
                 });
             },
         );
-        next
+        if let Some(menu) = open {
+            self.thread_menu = Some(menu);
+        }
+        next.or_else(|| self.draw_thread_menu(ui))
     }
 
     pub(crate) fn draw(&mut self, ui: &mut Ui, store: &Store, route: &Route) -> Option<Route> {
@@ -387,7 +448,16 @@ impl Crew {
             ui.label("Thread is unavailable", Label::TITLE);
             return None;
         };
-        ui.label(thread.title(), Label::TITLE);
+        ui.row(Node::row().gap(8.0).wrap(), |ui| {
+            ui.label(thread.title(), Label::TITLE.grow());
+            if self.delete_failed.as_deref() == Some(id) {
+                if ui.button("retry-delete-thread", "Retry deleting thread", &Button::DEFAULT).clicked {
+                    self.action = Some(Action::DeleteThread(thread.id.clone()));
+                }
+            } else if ui.button("delete-thread", "Delete thread…", &Button::DEFAULT.disabled(self.deleting.is_some())).clicked {
+                self.delete_thread = Some(thread.id.clone());
+            }
+        });
         let target = self.recipient(id);
         let mut recipient = None;
         ui.row(Node::row().gap(6.0).wrap(), |ui| {
@@ -447,35 +517,20 @@ impl Crew {
             .filter(|row| Some(row.key.as_ref()) == context);
         if let Some(selected) = selected {
             ui.label("Context", Label::TITLE);
-            for value in [
-                &selected.context_size,
-                &selected.harness,
-                &selected.model,
-                &selected.harness_reason,
-                &selected.instructions,
-                &selected.summary,
-            ]
-            .into_iter()
-            .flatten()
-            {
-                ui.label(value, Label::BODY.wrap().grow());
-            }
-            if let Some(session) = selected.turn_session.as_deref().and_then(|id| {
-                store
-                    .sessions
-                    .iter()
-                    .chain(&store.history)
-                    .find(|row| row.id.as_ref() == id)
-            }) {
-                if ui
-                    .button("turn-source", "Open source chat", &Button::DEFAULT)
-                    .clicked
-                {
-                    return Some(Route::Session {
-                        machine: session.node_id.clone(),
-                        id: session.id.clone(),
-                        filters: Default::default(),
-                    });
+            context::draw_receipt(ui, selected);
+            if let Some(id) = &selected.turn_session {
+                let node = store.sessions.iter().chain(&store.history)
+                    .find(|row| row.id == *id)
+                    .map(|session| &session.node_id)
+                    .or(selected.source_node.as_ref());
+                if let Some(machine) = node {
+                    if ui.button("turn-source", "Open source chat", &Button::DEFAULT).clicked {
+                        return Some(Route::Session {
+                            machine: machine.clone(),
+                            id: id.clone(),
+                            filters: Default::default(),
+                        });
+                    }
                 }
             }
         }

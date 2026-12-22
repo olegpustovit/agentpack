@@ -100,6 +100,7 @@ fn run() -> Result<(), String> {
                         "--performance-memory-ledger" => perf::Scenario::Pane(app_ui::settings::Pane::Memory),
                         "--performance-agents" => perf::Scenario::Crew("agents", "/agents"),
                         "--performance-crew" => perf::Scenario::Crew("crew", "/agents/crew"),
+                        "--performance-crew-menu" => perf::Scenario::Crew("crew-menu", "/agents"),
                         "--performance-crew-thread" => perf::Scenario::Crew("crew-thread", "/agents/t/fixture-thread?context=fixture-agent"),
                         "--performance-crew-new-thread" => perf::Scenario::Crew("crew-new-thread", "/agents/new-thread?with=fixture-agent"),
                         "--performance-crew-editor" => perf::Scenario::Crew("crew-editor", "/agents/crew/fixture-agent"),

@@ -908,6 +908,16 @@ impl Runtime {
                 crew::Action::RetireAgent(id) => self.send_system(SystemRequest::RetireAgent(id)),
                 crew::Action::SaveWake(draft) => self.send_system(SystemRequest::SaveWake(draft)),
                 crew::Action::DeleteWake(id, rev) => self.send_system(SystemRequest::DeleteWake(id, rev)),
+                crew::Action::DeleteThread(id) => {
+                    if shell.crew.begin_delete_thread(&id) {
+                        if self.net.command(Command::System(SystemRequest::DeleteThread(id.clone()))) {
+                            shell.navigate(Route::Agents);
+                        } else {
+                            shell.crew.finish_delete_thread(&id, false);
+                            self.show_error(ErrorKind::Unreachable.into(), "Couldn't delete thread");
+                        }
+                    }
+                }
                 crew::Action::ThreadHarness { thread, rev, harness } => {
                     let request = SystemRequest::CrewHarness { thread: thread.clone(), rev, harness };
                     if !self.net.command(Command::System(request)) {
@@ -1228,6 +1238,19 @@ impl Runtime {
             SystemData::Wakes(wakes) => shell.crew.wakes = Some(wakes),
             SystemData::WakeSaved(wake) => shell.crew.wake_saved(wake),
             SystemData::WakeDeleted(id) => shell.crew.wake_deleted(&id),
+            SystemData::ThreadDeleted(id, result) => {
+                shell.crew.finish_delete_thread(&id, result.is_ok());
+                match result {
+                    Ok(()) => {
+                        if self.crew_items.as_ref().is_some_and(|(thread, _)| *thread == id) {
+                            self.crew_items = None;
+                        }
+                        self.reload_system();
+                    }
+                    Err(error) if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
+                    Err(error) => self.show_error(error, "Couldn't delete thread"),
+                }
+            }
             SystemData::CrewHarness(id, result) => match result {
                 Ok(row) => shell.crew.finish_harness(&id, Some((row.harness, row.rev))),
                 Err(error) => {

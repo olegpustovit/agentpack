@@ -89,6 +89,7 @@ pub(super) enum Data {
     Wakes(Vec<crew_read::Wake>),
     WakeSaved(crew_read::Wake),
     WakeDeleted(Box<str>),
+    ThreadDeleted(Box<str>, Result<(), Error>),
     CrewHarness(Box<str>, Result<threads::Thread, Error>),
     Project(Target, Result<ProjectReply, Error>, &'static str),
     SignedOut,
@@ -107,6 +108,7 @@ pub(super) enum Request {
     RetireAgent(Box<str>),
     SaveWake(crew_read::WakeDraft),
     DeleteWake(Box<str>, u64),
+    DeleteThread(Box<str>),
     CrewHarness { thread: Box<str>, rev: u64, harness: &'static str },
     Project(Target, ProjectAction),
 }
@@ -306,6 +308,10 @@ impl Request {
                 vec![Data::CrewRetired(id)]
             }
             Self::SaveWake(draft) => vec![Data::WakeSaved(client.save_crew_wake(&draft)?)],
+            Self::DeleteThread(id) => {
+                let result = client.delete_crew_thread(&id);
+                vec![Data::ThreadDeleted(id, result)]
+            }
             Self::DeleteWake(id, rev) => {
                 client.delete_crew_wake(&id, rev)?;
                 vec![Data::WakeDeleted(id)]
@@ -1100,6 +1106,7 @@ fn thread(
         None => turns.last(),
     };
     let receipt = if let Some(turn) = selected {
+        let inspecting = context.is_some();
         let key = context.unwrap_or(&turn.agent_id).into();
         let receipt = client.crew_receipt(id, &turn.id).ok();
         let mut context = crew::Context {
@@ -1107,6 +1114,13 @@ fn thread(
             turn_session: turn.session_id.clone(),
             ..Default::default()
         };
+        if let Some(session) = context.turn_session.as_deref().filter(|_| inspecting) {
+            context.source_node = match client.session_row(None, session) {
+                Ok(row) => row.filter(|row| valid_id(&row.node_id)).map(|row| row.node_id),
+                Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
+                Err(_) => None,
+            };
+        }
         if let Some(row) = receipt {
             context.instructions = row.instructions;
             context.summary = row.summary;
@@ -1117,6 +1131,7 @@ fn thread(
                 .map(|value| harness_name(&value).into());
             context.harness_reason = row.harness_reason.filter(|value| !value.is_empty());
             context.model = row.model.filter(|value| !value.is_empty());
+            context.detail = row.detail;
         }
         Some(context)
     } else {

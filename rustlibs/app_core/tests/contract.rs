@@ -419,6 +419,9 @@ fn native_crew_contract_creates_a_thread_and_deduplicates_a_post() {
     client.post_crew_item(&stable, operation, text, Some(&agent.id)).unwrap();
     let items = client.crew_items(&stable, None).unwrap().items.unwrap();
     assert_eq!(items.iter().filter(|item| item.author_kind.as_ref() == "owner").count(), 1);
+    client.delete_crew_thread(&thread.id).unwrap();
+    let threads = client.crew_threads().unwrap().threads.unwrap_or_default();
+    assert!(!threads.iter().any(|row| row.id == thread.id && row.archived_at.is_none()));
 }
 
 #[test]

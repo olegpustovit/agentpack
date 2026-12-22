@@ -153,6 +153,7 @@ app-perf: app-build
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-memory-ledger || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-agents || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-crew || result=1; \
+	    "$(APP_PRODUCTS)/agentpack-app" --performance-crew-menu || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-crew-thread || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-crew-new-thread || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-crew-editor || result=1; \

@@ -82,6 +82,19 @@ impl Client {
         super::decode(self.read("/api/crew/threads", None, Timeout::Default)?)
     }
 
+    pub fn delete_crew_thread(&mut self, thread: &str) -> Result<(), Error> {
+        if !valid_id(thread) {
+            return Err(ErrorKind::InvalidResponse.into());
+        }
+        self.request(
+            Method::DELETE,
+            &format!("/api/crew/threads/{thread}"),
+            None,
+            Options { timeout: Some(Duration::from_secs(15)), ..Options::default() },
+        )?;
+        Ok(())
+    }
+
     pub fn set_crew_thread_harness(
         &mut self,
         thread: &str,

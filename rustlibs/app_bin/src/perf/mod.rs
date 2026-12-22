@@ -272,10 +272,19 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         app.perf_show_settings_pane(Pane::Vault);
         app.app.shell_mut().system.settings.panes.set_needs_update(Pane::Git, true);
     }
-    if let Scenario::Crew(_, path) = scenario {
+    if let Scenario::Crew(name, path) = scenario {
         app.perf_show_crew(path);
+        if name == "crew-menu" {
+            app.app.shell_mut().crew.perf_thread_menu();
+            app.ui.set_a11y(true);
+        }
     }
     present_fixture(&mut app, &mut window)?;
+    if matches!(scenario, Scenario::Crew("crew-menu", _)) {
+        pxui::testing::find(&app.ui, Role::MenuItem, "Agent settings…")
+            .ok_or("The Crew thread menu was absent on the initial frame")?;
+        app.ui.set_a11y(false);
+    }
     if scenario == Scenario::EventLoss {
         pxui::testing::find(&app.ui, Role::Label, "live updates paused")
             .ok_or("The live-events banner was absent on the initial frame")?;
