@@ -59,8 +59,8 @@ pub(super) struct App {
     pub(super) crew_fixture_asks: Vec<app_core::store::Request>,
     #[cfg(all(target_os = "macos", feature = "counting"))]
     loading_fixture: bool,
-    #[cfg(all(target_os = "macos", feature = "counting"))]
-    pub(super) stream: Option<crate::perf::chat_stream::Stream>,
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "counting"))]
+    pub(super) stream: Option<crate::perf_chat::chat_stream::Stream>,
     text_worker: Option<pxui::TextWorker>,
     redraw: bool,
 }
@@ -74,9 +74,9 @@ struct PendingRuntime {
 
 pub(super) struct Frame {
     pub(super) presented: bool,
-    #[cfg(all(target_os = "macos", feature = "counting"))]
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "counting"))]
     pub(super) acquire_ns: u64,
-    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "counting"))]
+    #[cfg(all(any(target_os = "macos", target_os = "ios", target_os = "linux"), feature = "counting"))]
     pub(super) build_ns: u64,
     #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) build_passes: usize,
@@ -143,7 +143,7 @@ impl App {
             crew_fixture_asks: Vec::new(),
             #[cfg(all(target_os = "macos", feature = "counting"))]
             loading_fixture: false,
-            #[cfg(all(target_os = "macos", feature = "counting"))]
+            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "counting"))]
             stream: None,
             text_worker: None,
             redraw: true,
@@ -496,7 +496,7 @@ impl App {
             shell.crew.preview_addressing("fixture-thread", "@Dana review this with @Visitor");
             self.crew_fixture_rows = crate::system_data::crew_timeline_fixture();
             if let (Some(session), Some(card)) = (self.store.sessions.first(), self.crew_fixture_rows[0].markdown.as_mut()) {
-                if let Some(app_core::markdown::Block::SessionCard { node, id, .. }) = card.blocks.first_mut() {
+                if let Some(app_core::markdown::Block::SessionCard { node, id, .. }) = std::sync::Arc::make_mut(card).blocks.first_mut() {
                     *node = session.node_id.clone();
                     *id = session.id.clone();
                 }
@@ -560,7 +560,7 @@ impl App {
         self.redraw = redraw;
         Ok(Some(Frame {
             presented,
-            #[cfg(all(target_os = "macos", feature = "counting"))]
+            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "counting"))]
             acquire_ns: self.graphics.acquire_wall().as_nanos() as u64,
             #[cfg(all(target_os = "macos", feature = "counting"))]
             build_ns,
@@ -928,7 +928,7 @@ impl App {
         }
     }
 
-    #[cfg(all(target_os = "macos", feature = "counting"))]
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "counting"))]
     pub(super) fn performance_session(&mut self) {
         self.app.shell_mut().navigate(Route::Session {
             machine: "fixture".into(),
@@ -1050,7 +1050,7 @@ impl App {
                 .live_view
                 .prepare(&self.store, runtime, &self.app.shell().route, now);
         }
-        #[cfg(all(target_os = "macos", feature = "counting"))]
+        #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "counting"))]
         if let Some(stream) = &mut self.stream {
             self.redraw |= stream.drain(&mut self.ui)?;
         }
@@ -1072,7 +1072,7 @@ impl App {
             return Ok(None);
         }
 
-        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "counting"))]
+        #[cfg(all(any(target_os = "macos", target_os = "ios", target_os = "linux"), feature = "counting"))]
         let build_started = thread_cpu_time_ns()?;
         let mut redraw = false;
         let mut action = None;
@@ -1151,7 +1151,7 @@ impl App {
                     });
                     return;
                 }
-                #[cfg(all(target_os = "macos", feature = "counting"))]
+                #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "counting"))]
                 if let Some(stream) = &mut self.stream {
                     redraw = self.app.frame_with_session(ui, &self.store, &mut |ui, _| {
                         stream.draw(ui, self.graphics.images(), &self.store);
@@ -1211,7 +1211,7 @@ impl App {
                 };
             })
             .map_err(|error| error.to_string())?;
-        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "counting"))]
+        #[cfg(all(any(target_os = "macos", target_os = "ios", target_os = "linux"), feature = "counting"))]
         let build_ns = thread_cpu_time_ns()? - build_started;
         let presented = if force {
             self.graphics.draw_forced(window, &self.ui, None)
@@ -1301,9 +1301,7 @@ impl App {
         }
         if let Some(runtime) = &mut self.runtime {
             self.redraw |= self.live_view.rows.finish(&self.ui);
-            if let Some(width) = self.live_view.rows.text_width(&self.ui) {
-                runtime.set_chat_width(width);
-            }
+            self.live_view.prewarm(&self.ui, &self.store, runtime, &self.app.shell().route);
             if let Some(action) = action {
                 match action {
                     live_view::Action::Navigate(route) => self.app.shell_mut().navigate(route),
@@ -1376,7 +1374,7 @@ impl App {
         if self.runtime.is_some() && self.store.auth == Auth::SignedOut {
             self.finish_sign_out()?;
         }
-        #[cfg(all(target_os = "macos", feature = "counting"))]
+        #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "counting"))]
         if let Some(stream) = &mut self.stream {
             self.redraw |= stream.finish(&self.ui);
         }
@@ -1391,9 +1389,9 @@ impl App {
         }
         Ok(Some(Frame {
             presented,
-            #[cfg(all(target_os = "macos", feature = "counting"))]
+            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "counting"))]
             acquire_ns: self.graphics.acquire_wall().as_nanos() as u64,
-            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "counting"))]
+            #[cfg(all(any(target_os = "macos", target_os = "ios", target_os = "linux"), feature = "counting"))]
             build_ns,
             #[cfg(all(target_os = "macos", feature = "counting"))]
             build_passes,
@@ -1549,9 +1547,9 @@ fn system_theme_matches_appearance_in_the_frame_that_reports_it() {
     }
 }
 
-#[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "counting"))]
+#[cfg(all(any(target_os = "macos", target_os = "ios", target_os = "linux"), feature = "counting"))]
 fn thread_cpu_time_ns() -> Result<u64, String> {
-    mem_sys::profile::thread_cpu_time_ns().map_err(|error| error.to_string())
+    crate::perf_chat::thread_cpu_time_ns().map_err(|error| error.to_string())
 }
 
 #[cfg(target_os = "macos")]

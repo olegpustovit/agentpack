@@ -30,16 +30,20 @@ impl SignOutWorker {
         let (send, receive) = mpsc::channel::<Gateway>();
         std::thread::Builder::new().name("gateway-sign-out".into()).spawn(move || {
             let mut pending = data.and_then(|data| gateway::load(&data).ok()).unwrap_or_default();
+            let mut wait = Duration::from_secs(30);
             loop {
                 pending.retain(|gateway| app_core::auth::finish_sign_outs(gateway, TOKEN_STORAGE).is_err());
                 let next = if pending.is_empty() {
                     receive.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
                 } else {
-                    receive.recv_timeout(Duration::from_secs(30))
+                    receive.recv_timeout(wait)
                 };
                 match next {
-                    Ok(gateway) if !pending.iter().any(|entry| entry.origin() == gateway.origin()) => pending.push(gateway),
-                    Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {},
+                    Ok(gateway) => {
+                        wait = Duration::from_secs(30);
+                        if !pending.iter().any(|entry| entry.origin() == gateway.origin()) { pending.push(gateway); }
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => wait = (wait * 2).min(Duration::from_secs(3600)),
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
             }

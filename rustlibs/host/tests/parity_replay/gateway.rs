@@ -485,6 +485,7 @@ fn recorded_gateway_crew_forward() {
     mesh.configure(&mut command);
     command.args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
     let (server, browser) = serve(command);
+    mesh.ready();
     let title =
         "SELECT json_quote(json_extract(spec,'$.title')) FROM crew_threads WHERE id='mesh-thread'";
     for exchange in &sequence {
@@ -502,7 +503,6 @@ fn recorded_gateway_crew_forward() {
     assert!(pending.lock().unwrap().is_empty());
 
     // Replay the Go peer's incoming request against the Rust owner, checking its actual state write.
-    mesh.ready();
     sql(
         &mut db,
         "UPDATE crew_threads SET node_id='rust-node' WHERE id='mesh-thread'",

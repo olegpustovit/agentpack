@@ -1,12 +1,11 @@
 //! Warm-path allocation checks for the native shell.
-pub(super) mod chat_stream;
 mod cold_start;
 mod image_cache;
 mod terminal;
 
 use crate::desktop::App;
 use app_core::store::Store;
-use crate::perf_chat::{self, LONG_CHAT_RSS_LIMIT, MEASURED_FRAMES, WARMUP_FRAMES};
+use crate::perf_chat::{self, chat_stream, check_chat_frame_budget, present_fixture, LONG_CHAT_RSS_LIMIT, MEASURED_FRAMES, WARMUP_FRAMES};
 use input::{Event, Key, MouseButton};
 use mem_sys::profile::thread_cpu_time_ns;
 use pxui::ui::Role;
@@ -97,39 +96,6 @@ pub(super) enum Scenario {
     QuickLook,
     Goal,
     Review,
-}
-
-fn check_chat_frame_budget(name: &str, build: u64, cpu: u64, wall: u64) -> Result<(), String> {
-    if build >= 1_500_000 || cpu >= 2_500_000 || wall >= 8_000_000 {
-        return Err(format!("Performance workload {name} exceeded its frame budget"));
-    }
-    Ok(())
-}
-
-#[test]
-fn chat_frame_budgets_reject_each_limit() {
-    assert!(check_chat_frame_budget("fixture", 1_499_999, 2_499_999, 7_999_999).is_ok());
-    assert!(check_chat_frame_budget("fixture", 1_500_000, 0, 0).is_err());
-    assert!(check_chat_frame_budget("fixture", 0, 2_500_000, 0).is_err());
-    assert!(check_chat_frame_budget("fixture", 0, 0, 8_000_000).is_err());
-}
-
-fn present_fixture(app: &mut App, window: &mut Window) -> Result<(), String> {
-    let deadline = window.time() + 1.0;
-    while app.pump(window)? {
-        let now = window.time();
-        if app
-            .frame(window, now, true)?
-            .is_some_and(|frame| frame.presented)
-        {
-            return Ok(());
-        }
-        if now >= deadline {
-            break;
-        }
-        window.wait(Some((now + 1.0 / 60.0).min(deadline)));
-    }
-    Err("The performance fixture did not present its initial frame".into())
 }
 
 pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {

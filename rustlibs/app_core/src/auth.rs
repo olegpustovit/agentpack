@@ -158,12 +158,16 @@ pub fn finish_sign_outs(gateway: &Gateway, storage: TokenStorage) -> Result<(), 
             .endpoint
             .as_ref()
             .map(|endpoint| serde_json::json!({"endpoint": endpoint}).to_string());
-        match client.request(
-            Method::POST,
-            path,
-            body.as_deref().map(str::as_bytes),
-            auth_options(),
-        ) {
+        let body = body.as_deref().map(str::as_bytes);
+        let mut result = client.request(Method::POST, path, body, auth_options());
+        if body.is_some() && matches!(&result, Err(error) if error.kind == ErrorKind::NeedsUpdate) {
+            // Older gateways remove the subscription and the login in two requests.
+            result = match client.request(Method::DELETE, "/api/push/subscription", body, auth_options()) {
+                Err(error) if error.kind != ErrorKind::NeedsUpdate => Err(error),
+                _ => client.request(Method::POST, path.trim_end_matches("/push"), None, auth_options()),
+            };
+        }
+        match result {
             Ok(_) => {}
             Err(error) if error.kind == ErrorKind::SignedOut => {}
             Err(error) => {

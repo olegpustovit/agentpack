@@ -4,7 +4,7 @@ use pxui::ui::{Node, Size};
 use pxui::{Button, Capitalize, Label, ReturnKey, Spinner, TextField, Ui};
 
 const DONE: TextField<'static> = TextField::DEFAULT.action(ReturnKey::Done);
-const EMAIL: TextField<'static> = DONE.autocorrect(false).capitalization(Capitalize::None);
+const LITERAL: TextField<'static> = DONE.autocorrect(false).capitalization(Capitalize::None);
 
 #[derive(Default)]
 pub struct GatewayForm {
@@ -69,7 +69,7 @@ impl GatewayForm {
                     }
                     ui.disabled(checking, |ui| {
                         let name = if claim && legacy { "Email for the owner account" } else { "Email" };
-                        if let Some(value) = ui.text_field("gateway-email", &self.email, &EMAIL.name(name)).changed {
+                        if let Some(value) = ui.text_field("gateway-email", &self.email, &LITERAL.email_keyboard(true).name(name)).changed {
                             value.clone_into(&mut self.email);
                             self.error = None;
                         }
@@ -119,7 +119,7 @@ impl GatewayForm {
                     ui.label("Ask the owner to run ap gateway passwd EMAIL on the gateway machine.", Label::BODY);
                     ui.label("To start over, the owner can run ap gateway reset-owner. This removes all accounts and revokes their logins.", Label::BODY);
                 }
-                const ADDRESS: TextField<'static> = EMAIL.name("Gateway address");
+                const ADDRESS: TextField<'static> = LITERAL.name("Gateway address");
                 if let Some(value) = ui.text_field("gateway-address", &self.address, &ADDRESS).changed {
                     value.clone_into(&mut self.address);
                     if !known {
@@ -237,7 +237,7 @@ fn gateway_account_recovery_shows_both_owner_commands() {
 }
 
 #[test]
-fn gateway_fields_request_done_and_keep_email_literal() {
+fn gateway_fields_request_their_native_keyboard_traits() {
     use pxui::{Event, FrameIn, Role, testing};
 
     let mut form = GatewayForm { status: Some(Default::default()), ..Default::default() };
@@ -254,6 +254,8 @@ fn gateway_fields_request_done_and_keep_email_literal() {
         });
         frame(&mut ui, &events);
         assert_eq!(ui.text_traits().return_key(), ReturnKey::Done, "{name}");
+        assert_eq!(ui.email_text_input(), name == "Email", "{name}");
+        assert_eq!(ui.secure_text_input(), name.ends_with("assword"), "{name}");
         if literal {
             assert_eq!(ui.text_traits().capitalizes(), Capitalize::None);
             assert!(!ui.text_traits().autocorrects());

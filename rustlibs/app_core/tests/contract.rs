@@ -292,6 +292,43 @@ fn deferred_sign_out_survives_failure_restart_and_a_replacement_login() {
 }
 
 #[test]
+fn deferred_sign_out_revokes_the_login_on_a_gateway_without_the_combined_route() {
+    use std::io::Write;
+    use std::net::TcpListener;
+
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "Older gateway fixture").unwrap();
+    (STORAGE.save)(gateway.origin(), Some(&format!("app-{}", "c".repeat(64)))).unwrap();
+    let endpoint = format!("apns:production:{}", "01".repeat(32));
+    Client::new(gateway.clone(), STORAGE).unwrap().sign_in_session().unwrap().end(false, Some(endpoint.into())).unwrap();
+    let worker = std::thread::spawn(move || {
+        for (route, status) in [
+            ("POST /api/logout/push", "404 Not Found"),
+            ("DELETE /api/push/subscription", "204 No Content"),
+            ("POST /api/logout", "204 No Content"),
+        ] {
+            let (mut wire, _) = server.accept().unwrap();
+            wire.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut reader = BufReader::new(&mut wire);
+            let (mut line, mut length) = (String::new(), 0);
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line, format!("{route} HTTP/1.1\r\n"));
+            while line != "\r\n" {
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            std::io::Read::read_exact(&mut reader, &mut vec![0; length]).unwrap();
+            write!(wire, "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        }
+    });
+    app_core::auth::finish_sign_outs(&gateway, STORAGE).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
 fn gateway_sign_out_removes_the_apns_subscription_and_revokes_the_requested_logins() {
     use app_core::auth::finish_sign_outs;
     use app_core::intents::{Kind, Queue};

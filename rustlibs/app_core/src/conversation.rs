@@ -8,6 +8,7 @@ use crate::events::{Backoff, Sse};
 use ap_thread::Thread;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::io;
 use std::sync::{mpsc, Arc};
@@ -38,7 +39,7 @@ pub struct Row {
     pub status: String,
     pub subagent: String,
     pub diffs: Vec<Box<str>>,
-    pub markdown: Option<crate::markdown::Markdown>,
+    pub markdown: Option<Arc<crate::markdown::Markdown>>,
     #[serde(default)]
     pub queue_id: Option<crate::intents::Id>,
     #[serde(default)]
@@ -82,9 +83,9 @@ impl Row {
         if matches!(self.kind, Kind::Agent | Kind::Rich)
             && has_markdown(&self.text)
         {
-            self.markdown = Some(crate::markdown::Markdown::parse(
+            self.markdown = Some(Arc::new(crate::markdown::Markdown::parse(
                 &self.text, streaming, true,
-            ));
+            )));
         }
     }
 }
@@ -93,7 +94,7 @@ pub enum Patch {
     Insert(Row),
     Append {
         text: String,
-        markdown: Option<crate::markdown::Markdown>,
+        markdown: Option<Arc<crate::markdown::Markdown>>,
     },
     Update(Row),
     Tools(Vec<(usize, Row)>),
@@ -487,8 +488,11 @@ impl Conversation {
             row.prepare_markdown(true);
         }
         if row.text.len() > self.current_capacity {
+            let text = std::mem::take(&mut row.text);
             let mut replacement = row.clone();
-            replacement.text.reserve(row.text.len());
+            row.text = text;
+            replacement.text.reserve(row.text.len().saturating_mul(2));
+            replacement.text.push_str(&row.text);
             self.current_capacity = replacement.text.capacity();
             return RowsChanged { first, count: 1, patch: Patch::Update(replacement) };
         }
@@ -669,7 +673,9 @@ pub struct ConversationWorker<T> {
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
-const STREAM_BATCH: usize = 4;
+// A slow frame can leave more than one 60 Hz window queued. Catch up in one layout
+// while the usual time limit still flushes a lone or steadily arriving delta.
+const STREAM_BATCH: usize = 8;
 const STREAM_WAIT: Duration = Duration::from_nanos(1_000_000_000 / 60);
 
 pub struct RowDelivery<T> {
@@ -677,10 +683,24 @@ pub struct RowDelivery<T> {
     pub prepared: T,
 }
 
-type Pending = Result<RowsChanged, Error>;
+// The same layout worker handles stream changes and bounded requests from the viewport.
+pub const PREWARM_ROWS_PER_EDGE: usize = 64;
+pub type MarkdownBand = [Option<Arc<crate::markdown::Markdown>>; 2 * PREWARM_ROWS_PER_EDGE];
+
+pub enum RowPreparation<'a> {
+    Changed(Option<&'a Row>),
+    Prewarm { width: f32, markdown: &'a MarkdownBand },
+}
+
+enum Pending {
+    Change(Result<RowsChanged, Error>),
+    Prewarm { width: f32, markdown: MarkdownBand },
+}
 
 pub struct RowReceiver<T> {
     receive: mpsc::Receiver<Result<RowDelivery<T>, Error>>,
+    request: mpsc::SyncSender<Pending>,
+    prewarming: Cell<bool>,
     recycle: mpsc::SyncSender<Row>,
 }
 
@@ -692,17 +712,35 @@ pub const ROW_BATCH: usize = 16;
 
 pub fn row_channel<T: Send + 'static>(
     wake: Wake,
-    mut prepare: impl FnMut(Option<&Row>) -> T + Send + 'static,
+    mut prepare: impl FnMut(RowPreparation<'_>) -> T + Send + 'static,
 ) -> io::Result<(Conversation, RowSender, RowReceiver<T>)> {
     let (send, incoming) = mpsc::sync_channel::<Pending>(ROW_BATCH);
     let (ready, receive) = mpsc::sync_channel(ROW_BATCH);
-    let (recycle, returned) = mpsc::sync_channel(ROW_BATCH * STREAM_BATCH);
+    // Buffer each delta that can be pending across ingest, layout and presentation.
+    let buffers = ROW_BATCH * (STREAM_BATCH + 1) + STREAM_BATCH + 2;
+    let (recycle, returned) = mpsc::sync_channel(buffers);
+    for _ in 0..buffers {
+        let _ = recycle.try_send(Row { text: String::with_capacity(64), ..Row::default() });
+    }
     std::thread::Builder::new()
         .name("chat-layout".into())
         .spawn(move || {
             let mut next = None;
+            let mut prewarm = None;
             let mut current = Row::default();
-            while let Some(message) = next.take().or_else(|| incoming.recv().ok()) {
+            while let Some(message) = prewarm.take().or_else(|| next.take()).or_else(|| incoming.recv().ok()) {
+                let message = match message {
+                    Pending::Change(message) => message,
+                    Pending::Prewarm { width, markdown } => {
+                        let delivery = RowDelivery {
+                            changes: std::array::from_fn(|_| None),
+                            prepared: prepare(RowPreparation::Prewarm { width, markdown: &markdown }),
+                        };
+                        if ready.send(Ok(delivery)).is_err() { break; }
+                        wake();
+                        continue;
+                    }
+                };
                 let delivery = message.map(|change| {
                     let first = change.first;
                     let streaming = match &change.patch {
@@ -712,15 +750,20 @@ pub fn row_channel<T: Send + 'static>(
                         Patch::Append { .. } => true,
                         _ => false,
                     };
-                    let mut changes = [Some(change), None, None, None];
+                    let mut changes = std::array::from_fn(|_| None);
+                    changes[0] = Some(change);
                     if streaming {
-                        // Bound the delay even if the gateway stops sending mid-paragraph.
+                        // Keep the stream cadence even when a viewport request arrives mid-batch.
                         let deadline = Instant::now() + STREAM_WAIT;
                         for slot in &mut changes[1..] {
-                            match incoming
-                                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                            {
-                                Ok(Ok(change)) if change.first == first && change.count == 1 => {
+                            let message = loop {
+                                match incoming.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                                    Ok(request @ Pending::Prewarm { .. }) => prewarm = Some(request),
+                                    change => break change,
+                                }
+                            };
+                            match message {
+                                Ok(Pending::Change(Ok(change))) if change.first == first && change.count == 1 => {
                                     *slot = Some(change);
                                 }
                                 Ok(other) => {
@@ -759,7 +802,7 @@ pub fn row_channel<T: Send + 'static>(
                         }
                     };
                     RowDelivery {
-                        prepared: prepare(latest),
+                        prepared: prepare(RowPreparation::Changed(latest)),
                         changes,
                     }
                 });
@@ -774,20 +817,32 @@ pub fn row_channel<T: Send + 'static>(
             returned: Some(returned),
             ..Conversation::default()
         },
-        RowSender { send },
-        RowReceiver { receive, recycle },
+        RowSender { send: send.clone() },
+        RowReceiver { receive, recycle, request: send, prewarming: Cell::new(false) },
     ))
 }
 
 impl RowSender {
     pub fn publish(&self, change: RowsChanged) -> bool {
-        self.send.send(Ok(change)).is_ok()
+        self.send.send(Pending::Change(Ok(change))).is_ok()
     }
 }
 
 impl<T> RowReceiver<T> {
     pub fn try_recv(&self) -> Result<Result<RowDelivery<T>, Error>, mpsc::TryRecvError> {
-        self.receive.try_recv()
+        let delivery = self.receive.try_recv()?;
+        if delivery.as_ref().is_ok_and(|delivery| delivery.changes[0].is_none()) {
+            self.prewarming.set(false);
+        }
+        Ok(delivery)
+    }
+
+    pub fn prewarm(&self, width: f32, markdown: MarkdownBand) -> bool {
+        if self.prewarming.get() || self.request.try_send(Pending::Prewarm { width, markdown }).is_err() {
+            return false;
+        }
+        self.prewarming.set(true);
+        true
     }
 
     pub fn recycle(&self, row: Row) {
@@ -814,7 +869,7 @@ impl<T: Send + 'static> ConversationWorker<T> {
         chat: &str,
         wake: Wake,
         checkpoint: impl FnMut(&Conversation) + Send + 'static,
-        prepare: impl FnMut(Option<&Row>) -> T + Send + 'static,
+        prepare: impl FnMut(RowPreparation<'_>) -> T + Send + 'static,
     ) -> io::Result<Self> {
         let mut client = client.for_stream();
         let agent = client.agent.clone();
@@ -859,7 +914,7 @@ impl<T: Send + 'static> ConversationWorker<T> {
                     match result {
                         Ok(true) => break,
                         Err(error) if !matches!(error.kind, ErrorKind::Unreachable | ErrorKind::Status(502..=504)) => {
-                            let _ = send.send.send(Err(error));
+                            let _ = send.send.send(Pending::Change(Err(error)));
                             break;
                         }
                         _ => {}
@@ -1069,13 +1124,32 @@ mod tests {
     }
 
     #[test]
+    fn delayed_presentation_keeps_delta_buffers_available() {
+        let (mut decoder, _sender, _rows) = row_channel(Arc::new(|| {}), |_| ()).unwrap();
+        let first = br#"{"seq":1,"kind":"agent_message_chunk","payload":{"text":"start"}}"#;
+        decoder.ingest(first).unwrap();
+        // Begin a turn before any payload buffers have returned from the UI.
+        for seq in 2..=(ROW_BATCH * (STREAM_BATCH + 1)) {
+            let event = format!(r#"{{"seq":{seq},"kind":"agent_message_chunk","payload":{{"text":" a"}}}}"#);
+            let Patch::Append { text, .. } = decoder.ingest(event.as_bytes()).unwrap().unwrap().patch else {
+                panic!("expected a text delta");
+            };
+            assert_eq!(text, " a");
+            assert!(text.capacity() >= 64, "the delta should use an existing buffer");
+        }
+    }
+
+    #[test]
     fn conversation_delivery_prepares_the_rows_it_publishes_and_flushes_a_lone_delta() {
         let (woke, wake) = mpsc::channel();
         let (mut decoder, send, rows) = row_channel(
             Arc::new(move || {
                 let _ = woke.send(());
             }),
-            |row| row.map(|row| row.text.clone()),
+            |preparation| match preparation {
+                RowPreparation::Changed(row) => row.map(|row| row.text.clone()),
+                RowPreparation::Prewarm { .. } => None,
+            },
         )
         .unwrap();
         let mut visible = Vec::new();

@@ -1,4 +1,4 @@
-use app_core::conversation::{Attachment, Kind, Row};
+use app_core::conversation::{Attachment, Kind, MarkdownBand, PREWARM_ROWS_PER_EDGE, Row};
 use app_core::store::Store;
 use pxui::images::Images;
 use pxui::ui::{Menu, MenuContext, MenuItem, Node, SectionList, SectionPart};
@@ -15,6 +15,10 @@ pub enum MessageAction {
 
 pub struct LiveRows {
     list: Option<Handle>,
+    mounted: std::ops::Range<usize>,
+    viewport_height: f32,
+    warmed: Option<(std::ops::Range<usize>, f32)>,
+    filter_subagent: bool,
     tail: Option<Handle>,
     text: Option<Handle>,
     follow: bool,
@@ -46,6 +50,10 @@ impl Default for LiveRows {
     fn default() -> Self {
         Self {
             list: None,
+            mounted: 0..0,
+            viewport_height: 0.0,
+            warmed: None,
+            filter_subagent: false,
             tail: None,
             text: None,
             follow: true,
@@ -159,6 +167,7 @@ impl LiveRows {
         }) {
             pages + live
         } else {
+            self.warmed = None;
             self.indices.clear();
             self.hidden = false;
             self.visible_indices.clear();
@@ -169,6 +178,7 @@ impl LiveRows {
         for (i, row) in (start..).zip(added_rows) {
             if row.hidden {
                 if !self.hidden {
+                    self.warmed = None;
                     self.visible_indices.extend(0..i);
                     self.hidden = true;
                 }
@@ -190,6 +200,10 @@ impl LiveRows {
         sub: Option<(&str, &str, &SessionQuery)>,
     ) -> Option<Route> {
         let filtered = sub.is_some();
+        if self.filter_subagent != filtered {
+            self.filter_subagent = filtered;
+            self.warmed = None;
+        }
         let indices = std::mem::take(if filtered { &mut self.indices } else { &mut self.visible_indices });
         let indexed = filtered || self.hidden;
         let count = if indexed { indices.len() } else { earlier.len() + rows.len() };
@@ -199,6 +213,7 @@ impl LiveRows {
                 .get(index)
                 .unwrap_or_else(|| &rows[index - earlier.len()])
         };
+        self.mounted = count..0;
         self.tail = None;
         self.text = None;
         let mut route = None;
@@ -217,6 +232,8 @@ impl LiveRows {
             &|i| at(i).id as i64,
             &mut |ui, part, _| match part {
                 SectionPart::Row(i) => {
+                    self.mounted.start = self.mounted.start.min(i);
+                    self.mounted.end = i + 1;
                     if let Some(next) = self.row(ui, at(i), images, store, sub) {
                         route = Some(next);
                     }
@@ -281,6 +298,7 @@ impl LiveRows {
     pub fn finish(&mut self, ui: &Ui) -> bool {
         let Some(list) = self.list else { return false };
         let rect = ui.rect(&list);
+        self.viewport_height = rect.h;
         if rect.h <= 0.0 {
             return false;
         }
@@ -293,6 +311,43 @@ impl LiveRows {
             self.follow = at_end;
         }
         std::mem::take(&mut self.redraw) || self.reveal || previous != self.follow
+    }
+
+    pub fn prewarm(&mut self, earlier: &[Row], rows: &[Row], width: f32,
+        send: impl FnOnce(f32, MarkdownBand) -> bool,
+    ) {
+        if self.mounted.is_empty() || self.viewport_height <= 0.0 {
+            return;
+        }
+        let indices = if self.filter_subagent { Some(&self.indices) } else { self.hidden.then_some(&self.visible_indices) };
+        let count = indices.map_or(earlier.len() + rows.len(), Vec::len);
+        let mounted = self.mounted.start.min(count)..self.mounted.end.min(count);
+        let fringe = ((2.0 * self.viewport_height / ROW_ESTIMATE).ceil() as usize).min(PREWARM_ROWS_PER_EDGE);
+        let band = mounted.start.saturating_sub(fringe)..(mounted.end + fringe).min(count);
+        let old = self.warmed.as_ref().filter(|(_, old_width)| *old_width == width).map(|(old, _)| old);
+        if old == Some(&band) {
+            return;
+        }
+        let mut markdown = [const { None }; 2 * PREWARM_ROWS_PER_EDGE];
+        let mut used = 0;
+        let uncovered = |edge: std::ops::Range<usize>| {
+            let start = old.map_or(edge.end, |old| old.start.min(edge.end));
+            let end = old.map_or(edge.end, |old| old.end.max(edge.start));
+            (edge.start..start).chain(end..edge.end)
+        };
+        let above = uncovered(band.start..mounted.start).rev();
+        let below = uncovered(mounted.end..band.end);
+        for index in above.chain(below) {
+            let index = indices.map_or(index, |indices| indices[index]);
+            let row = earlier.get(index).unwrap_or_else(|| &rows[index - earlier.len()]);
+            if let Some(value) = &row.markdown {
+                markdown[used] = Some(value.clone());
+                used += 1;
+            }
+        }
+        if used == 0 || send(width, markdown) {
+            self.warmed = Some((band, width));
+        }
     }
 
     pub fn text_width(&self, ui: &Ui) -> Option<f32> {
@@ -767,7 +822,7 @@ fn message_menu_quotes_the_selected_history_row() {
 fn chat_secondary_press_copies_the_nearest_content_or_the_message_row() {
     use pxui::{doc, testing, Role};
     let text = "Reply **here**\n\n[reference](https://example.invalid/docs)\n\n\x60\x60\x60\nfixture code\n\x60\x60\x60";
-    let rows = [Row { id: 1, kind: Kind::Agent, text: text.into(), markdown: Some(app_core::markdown::Markdown::parse(text, false, false)), ..Default::default() }];
+    let rows = [Row { id: 1, kind: Kind::Agent, text: text.into(), markdown: Some(std::sync::Arc::new(app_core::markdown::Markdown::parse(text, false, false))), ..Default::default() }];
     let mut view = LiveRows::default();
     let images = Images::default();
     let store = Store::default();

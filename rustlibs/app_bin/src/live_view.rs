@@ -385,6 +385,15 @@ impl LiveView {
         changed
     }
 
+    pub fn prewarm(&mut self, ui: &Ui, store: &Store, live: &Runtime, route: &Route) {
+        let Route::Session { .. } = route else { return };
+        let Some(width) = self.rows.text_width(ui) else { return };
+        let Some(chat) = live.prewarm_chat(width) else { return };
+        let rows = selected_rows(store, live);
+        self.rows.prewarm(earlier_rows(live, rows), rows, width,
+            |width, markdown| chat.prewarm(width, markdown));
+    }
+
     pub fn prepare(&mut self, store: &Store, live: &mut Runtime, route: &Route, now: f64) -> bool {
         let Route::Session { filters, .. } = route else { return false; };
         self.review_open = filters.review && store.auth == Auth::SignedIn;

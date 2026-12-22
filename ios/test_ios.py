@@ -107,7 +107,8 @@ class IOSCommandTests(unittest.TestCase):
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.touch()
                 with patch.object(ios, "ROOT", root), patch.object(ios, "target_root", return_value=shared.resolve()), patch.object(ios.subprocess, "check_call") as call, patch.object(ios.subprocess, "check_output", return_value="\n".join(ios.TARGETS.values())), patch.object(ios, "verify_bundle"), patch.object(ios, "verify_executable_size") as size, patch.object(ios, "verify_push_environment") as push, contextlib.redirect_stdout(io.StringIO()):
-                    bundle = ios.build(sdk, profile, ios.BUNDLE_ID, "phone-1" if team else None, team, counting=counting)
+                    device = "sim-1" if sdk == "iphonesimulator" else "phone-1" if team else None
+                    bundle = ios.build(sdk, profile, ios.BUNDLE_ID, device, team, counting=counting)
                 if sdk == "iphoneos" and profile == "release":
                     size.assert_called_once_with(shared.resolve() / ios.TARGETS[sdk] / profile / "agentpack-app")
                 else:
@@ -115,14 +116,24 @@ class IOSCommandTests(unittest.TestCase):
                 self.assertEqual(push.call_count, int(team is not None))
                 if team:
                     push.assert_called_once_with(bundle, "development")
-                cargo, xcode = [entry.args[0] for entry in call.call_args_list]
+                *entitlements, cargo, xcode = [entry.args[0] for entry in call.call_args_list]
+                if sdk == "iphonesimulator":
+                    plist = shared.resolve() / "ios-simulator-entitlements" / f"{ios.BUNDLE_ID}.plist"
+                    self.assertEqual(plistlib.loads(plist.read_bytes()), {"application-identifier": f"0000000000.{ios.BUNDLE_ID}"})
+                    self.assertEqual(entitlements, [["/usr/bin/derq", "query", "-f", "xml", "-i", str(plist), "-o", str(plist.with_suffix(".der")), "--raw"]])
+                    self.assertEqual(cargo[1], "rustc")
+                    self.assertIn("link-arg=-Wl,-sectcreate,__TEXT,__entitlements", cargo)
+                    self.assertIn("link-arg=-Wl,-sectcreate,__TEXT,__ents_der", cargo)
+                else:
+                    self.assertEqual(entitlements, [])
+                    self.assertEqual(cargo[1], "build")
                 self.assertIn("app_bin", cargo)
                 self.assertEqual(cargo[cargo.index("--bin") + 1], "agentpack-app")
                 features = "pxui/static,fixtures" if profile == "debug" else "pxui/static"
                 self.assertEqual(cargo[cargo.index("--features") + 1], features + (",counting" if counting else ""))
                 self.assertEqual(cargo[cargo.index("--target") + 1], ios.TARGETS[sdk])
                 self.assertEqual("--release" in cargo, profile == "release")
-                self.assertEqual(call.call_args_list[0].kwargs["env"]["CARGO_TARGET_DIR"], str(shared.resolve()))
+                self.assertEqual(call.call_args_list[-2].kwargs["env"]["CARGO_TARGET_DIR"], str(shared.resolve()))
                 self.assertEqual(xcode[xcode.index("-derivedDataPath") + 1], str(shared.resolve() / "ios"))
                 self.assertIn(f"AGENTPACK_RUST_EXECUTABLE={shared.resolve() / ios.TARGETS[sdk] / profile / 'agentpack-app'}", xcode)
                 if team:
@@ -135,6 +146,7 @@ class IOSCommandTests(unittest.TestCase):
                     self.assertIn("-unsigned", str(bundle))
                 else:
                     self.assertIn("CODE_SIGN_IDENTITY=-", xcode)
+                    self.assertEqual(xcode[xcode.index("-destination") + 1], "generic/platform=iOS Simulator")
                 self.assertEqual(bundle.name, "Agentpack.app")
 
     def test_bundle_verification_rejects_wrong_binary_platform_and_external_dylibs(self):
@@ -264,12 +276,17 @@ class IOSCommandTests(unittest.TestCase):
 
     def test_run_counting_chat_probe_opens_the_simulator_console(self):
         argv = ["ios.py", "run", "--counting", "--", "--performance-long-chat"]
-        with patch.object(ios.sys, "argv", argv), patch.object(ios.sys, "platform", "darwin"), patch.object(ios.os, "chdir"), patch.object(ios, "resolve_device", return_value=("iphonesimulator", "device-id")), patch.object(ios, "build", return_value=Path("Agentpack.app")) as build, patch.object(ios.subprocess, "check_call") as call:
-            ios.main()
-        self.assertTrue(build.call_args.kwargs["counting"])
-        launch = call.call_args.args[0]
-        self.assertIn("--console-pty", launch)
-        self.assertEqual(launch[-1], "--performance-long-chat")
+        for output in ("PERF long-chat passed", "PXUI iOS: RSS 124.4 MiB exceeds the budget"):
+            with self.subTest(output=output), patch.object(ios.sys, "argv", argv), patch.object(ios.sys, "platform", "darwin"), patch.object(ios.os, "chdir"), patch.object(ios, "resolve_device", return_value=("iphonesimulator", "device-id")), patch.object(ios, "build", return_value=Path("Agentpack.app")) as build, patch.object(ios.subprocess, "check_call"), patch.object(ios.subprocess, "run", return_value=ios.subprocess.CompletedProcess([], 0, output)) as run, contextlib.redirect_stdout(io.StringIO()):
+                if output.startswith("PERF"):
+                    ios.main()
+                else:
+                    with self.assertRaisesRegex(ValueError, "probe did not pass"):
+                        ios.main()
+            self.assertTrue(build.call_args.kwargs["counting"])
+            launch = run.call_args.args[0]
+            self.assertIn("--console-pty", launch)
+            self.assertEqual(launch[-1], "--performance-long-chat")
 
 
 class PushCapabilityTests(unittest.TestCase):
