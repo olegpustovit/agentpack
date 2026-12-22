@@ -1,7 +1,8 @@
 use app_core::readers::project::snapshots::{
-    Diff, History, Snapshot, SnapshotAction, SnapshotReply,
+    Conflict, Diff, History, PackAction, Snapshot, SnapshotAction, SnapshotReply,
 };
-use pxui::{Button, Dialog, DialogButton, Label, TextField, Ui, ui::Node};
+use app_core::readers::sessions::Project;
+use pxui::{Button, Dialog, DialogButton, Label, Overlay, TextField, Ui, ui::Node};
 
 #[derive(Default)]
 pub(super) struct Snapshots {
@@ -11,6 +12,8 @@ pub(super) struct Snapshots {
     files: Option<(usize, bool)>,
     name: String,
     intent: Option<Intent>,
+    conflict: Option<(Conflict, Vec<Option<usize>>)>,
+    move_pack: Option<(PackAction, Box<str>, Box<str>)>,
 }
 
 #[derive(Clone, Copy)]
@@ -21,13 +24,46 @@ enum Intent {
     Revise,
     Preview(usize),
     Restore,
+    Conflict,
+    Resolve,
+    MovePack,
 }
 
 impl Snapshots {
-    pub fn draw(&mut self, ui: &mut Ui, enabled: bool, busy: bool) -> bool {
-        let write = enabled && !busy;
+    pub fn draw(&mut self, ui: &mut Ui, project: Option<&Project>, busy: bool) -> bool {
+        let write = project.is_some_and(|row| row.available) && !busy;
         let mut redraw = false;
         ui.label("Snapshots", Label::TITLE);
+        if let Some((pack, key)) = project.and_then(|row| Some((row.pack.as_ref()?, row.key.as_deref()?))) {
+            let actions: &[(PackAction, &str)] = match pack.state.as_ref() {
+                "folded" => &[(PackAction::Eject, "Eject to repository")],
+                "ejected" => &[(PackAction::Fold, "Fold into agentpack")],
+                "conflict" => &[(PackAction::UseRepository, "Use the repository's pack"), (PackAction::FoldAgain, "Fold again")],
+                _ => &[],
+            };
+            for (index, (action, label)) in actions.iter().enumerate() {
+                if ui.button(index as u64, label, &Button::DEFAULT.disabled(!write || pack.heads.len() > 1 || pack.preview_digest.is_empty())).clicked {
+                    self.move_pack = Some((*action, key.into(), pack.preview_digest.clone()));
+                    redraw = true;
+                }
+            }
+        }
+        if let Some((action, _, _)) = &self.move_pack {
+            let (title, detail) = match action {
+                PackAction::Fold | PackAction::FoldAgain => ("Fold the project pack?", "Store the project pack in Agentpack and remove its files from this checkout."),
+                PackAction::Eject => ("Eject the project pack?", "Write agentpack.toml and pack.lock into this checkout."),
+                PackAction::UseRepository => ("Use the repository's project pack?", "Keep this checkout's pack files and use them as the project definition."),
+            };
+            let response = ui.dialog("move-project-pack", title,
+                &[DialogButton::new("Cancel").cancel(), DialogButton::new("Continue").danger()],
+                &Dialog::DEFAULT, &mut |ui| { ui.label(detail, Label::BODY); });
+            if response.chosen == Some(1) && write {
+                self.intent = Some(Intent::MovePack);
+            } else if response.chosen.is_some() {
+                self.move_pack = None;
+                redraw = true;
+            }
+        }
         if let Some((at, lock)) = self.files {
             if let Some(row) = self
                 .history
@@ -106,6 +142,9 @@ impl Snapshots {
             let conflict = history.agentpack.heads.len() > 1;
             if conflict {
                 ui.label("This pack has conflicting saved revisions.", Label::BODY);
+                if ui.button("resolve-snapshot-conflict", "Review conflicting revisions", &Button::DEFAULT.disabled(!write)).clicked {
+                    self.intent = Some(Intent::Conflict);
+                }
             }
             if ui
                 .button(
@@ -149,6 +188,33 @@ impl Snapshots {
                     });
                 });
             }
+        }
+        if let Some((conflict, choices)) = &mut self.conflict {
+            let mut cancel = false;
+            let overlay = ui.modal("resolve-pack", &Overlay::DEFAULT.name("Resolve saved revisions"), |ui| {
+                ui.label("Choose a revision for each conflicting field", Label::TITLE);
+                for (field, selected) in conflict.fields.iter().zip(choices.iter_mut()) {
+                    ui.id(pxui::ui::key_of(0, &field.path), |ui| {
+                        ui.label(if field.name.is_empty() { &field.path } else { &field.name }, Label::BODY);
+                        for (index, (head, value)) in field.values.iter().enumerate() {
+                            ui.row(Node::row().gap(8.0), |ui| {
+                                if ui.button(index as u64, head.get(..7).unwrap_or(head), &Button::DEFAULT.selected(*selected == Some(index))).clicked {
+                                    *selected = Some(index);
+                                }
+                                ui.label(if value.is_empty() { "Removed" } else { value }, Label::CAPTION);
+                            });
+                        }
+                    });
+                }
+                if conflict.fields.is_empty() { ui.label("No conflicting fields in the current heads", Label::BODY); }
+                ui.row(Node::row().gap(8.0), |ui| {
+                    cancel = ui.button("cancel-resolution", "Cancel", &Button::DEFAULT).clicked;
+                    if ui.button("apply-resolution", "Resolve revisions", &Button::DEFAULT.disabled(!write || choices.is_empty() || choices.iter().any(Option::is_none))).clicked {
+                        self.intent = Some(Intent::Resolve);
+                    }
+                });
+            });
+            if cancel || !overlay.open { self.conflict = None; redraw = true; }
         }
         if let Some((_, _, diff)) = &self.preview {
             let buttons = [
@@ -218,6 +284,19 @@ impl Snapshots {
                     digest: diff.preview_digest,
                 }
             }
+            Intent::Conflict => SnapshotAction::Conflict(self.history.as_ref()?.agentpack.id.clone()),
+            Intent::MovePack => {
+                let (action, key, digest) = self.move_pack.take()?;
+                SnapshotAction::MovePack { action, key, digest }
+            }
+            Intent::Resolve => {
+                let (conflict, selected) = self.conflict.as_ref()?;
+                let choices = conflict.fields.iter().zip(selected).map(|(field, choice)| {
+                    let head = field.values.keys().nth((*choice)?)?;
+                    Some((field.path.clone(), head.clone()))
+                }).collect::<Option<_>>()?;
+                SnapshotAction::Resolve { pack: self.history.as_ref()?.agentpack.id.clone(), heads: conflict.heads.clone(), choices }
+            }
         })
     }
 
@@ -226,6 +305,7 @@ impl Snapshots {
             SnapshotReply::List(rows) => self.available = Some(rows),
             SnapshotReply::History(history) => {
                 self.files = None;
+                self.conflict = None;
                 self.history = Some(history);
             }
             SnapshotReply::Preview {
@@ -234,6 +314,10 @@ impl Snapshots {
                 diff,
             } => self.preview = Some((pack, revision, diff)),
             SnapshotReply::Restored => self.preview = None,
+            SnapshotReply::Conflict(conflict) => {
+                let selected = vec![None; conflict.fields.len()];
+                self.conflict = Some((conflict, selected));
+            }
         }
     }
 }
@@ -242,6 +326,7 @@ impl Snapshots {
 fn project_snapshot_frame_lists_history_and_previews_restore() {
     use app_core::readers::project::snapshots::{Revision, Snapshot};
     use pxui::{Role, doc, testing};
+    let project = Project { available: true, ..Default::default() };
     let mut view = Snapshots {
         history: Some(History {
             agentpack: Snapshot {
@@ -260,7 +345,7 @@ fn project_snapshot_frame_lists_history_and_previews_restore() {
         ..Default::default()
     };
     let ui = doc::frames(2, &mut |ui| {
-        view.draw(ui, true, false);
+        view.draw(ui, Some(&project), false);
     });
     assert!(testing::find(&ui, Role::Button, "Compare").is_some());
     assert!(testing::find(&ui, Role::Label, "At launch").is_some());
@@ -274,11 +359,29 @@ fn project_snapshot_frame_lists_history_and_previews_restore() {
         },
     });
     let ui = doc::frames(2, &mut |ui| {
-        view.draw(ui, true, false);
+        view.draw(ui, Some(&project), false);
     });
     assert!(testing::find(&ui, Role::Button, "Restore").is_some());
     view.intent = Some(Intent::Restore);
     assert!(
         matches!(view.take(), Some(SnapshotAction::Restore { digest, .. }) if digest.as_ref() == "accepted")
     );
+}
+
+#[test]
+fn project_pack_move_carries_the_reviewed_checkout_and_digest() {
+    use app_core::readers::sessions::Pack;
+    use pxui::{Role, doc, testing};
+    let project = Project {
+        available: true, key: Some("fixture-checkout".into()),
+        pack: Some(Pack { state: "folded".into(), preview_digest: "reviewed".into(), ..Default::default() }),
+        ..Default::default()
+    };
+    let mut view = Snapshots::default();
+    let ui = doc::frames(2, &mut |ui| { view.draw(ui, Some(&project), false); });
+    assert!(testing::find(&ui, Role::Button, "Eject to repository").is_some());
+    view.move_pack = Some((PackAction::Eject, project.key.unwrap(), project.pack.unwrap().preview_digest));
+    view.intent = Some(Intent::MovePack);
+    assert!(matches!(view.take(), Some(SnapshotAction::MovePack { key, digest, action: PackAction::Eject })
+        if key.as_ref() == "fixture-checkout" && digest.as_ref() == "reviewed"));
 }

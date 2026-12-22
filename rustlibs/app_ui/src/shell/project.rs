@@ -320,10 +320,15 @@ impl ProjectPage {
             row: Some(Project {
                 name: "Agentpack".into(),
                 available: true,
+                key: Some("fixture-checkout".into()),
+                pack: Some(app_core::readers::sessions::Pack {
+                    state: "ejected".into(), preview_digest: "fixture".into(), ..Default::default()
+                }),
                 packages: Some(vec![app_core::readers::project::packages::Package {
                     name: "Fixture package".into(),
                     module: "github.com/fixture/app".into(),
                     commit: "123456789".into(),
+                    url: "https://github.com/fixture/app".into(),
                     direct: true,
                     ..Default::default()
                 }]),
@@ -412,7 +417,7 @@ impl ProjectPage {
             return self.artifacts.draw(ui, row.available, self.busy);
         }
         if self.section == Section::Snapshots {
-            return self.snapshots.draw(ui, row.available, self.busy);
+            return self.snapshots.draw(ui, Some(row), self.busy);
         }
         match &details.apps {
             Ok(apps) if self.section == Section::Apps => {

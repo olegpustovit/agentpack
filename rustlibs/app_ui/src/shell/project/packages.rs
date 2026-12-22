@@ -22,6 +22,7 @@ pub(super) struct Packages {
     drafts: Option<Vec<Draft>>,
     draft_review: Option<Review>,
     draft_notice: &'static str,
+    package_detail: Option<Box<str>>,
 }
 
 #[derive(Clone, Copy)]
@@ -270,6 +271,10 @@ impl Packages {
                     if !pack.commit.is_empty() {
                         ui.label(pack.commit.get(..7).unwrap_or(&pack.commit), Label::MONO);
                     }
+                    if ui.button("package-source", "Source", &Button::DEFAULT).clicked {
+                        self.package_detail = Some(pack.module.clone());
+                        redraw = true;
+                    }
                     if ui.button("package-revisions", "Browse revisions", &Button::DEFAULT.disabled(!enabled)).clicked {
                         self.intent = Some(Intent::Revisions(i));
                     }
@@ -284,6 +289,20 @@ impl Packages {
                     }
                 });
             });
+        }
+        if let Some(module) = &self.package_detail {
+            let package = row.packages.as_deref().unwrap_or_default().iter().find(|pack| pack.module == *module);
+            let mut close = false;
+            let overlay = ui.modal("package-source", &Overlay::DEFAULT.name("Package source"), |ui| {
+                ui.label(module, Label::TITLE);
+                if let Some(pack) = package {
+                    if !pack.url.is_empty() { ui.label(&pack.url, Label::BODY); }
+                    if !pack.commit.is_empty() { ui.label(&pack.commit, Label::MONO); }
+                    ui.label(if pack.direct { "Direct package" } else { "Dependency" }, Label::CAPTION);
+                }
+                close = ui.button("close-source", "Close", &Button::DEFAULT).clicked;
+            });
+            if close || !overlay.open { self.package_detail = None; redraw = true; }
         }
         ui.label("MCP servers", Label::TITLE);
         if let Some((server, _, next)) = &self.login {
@@ -608,6 +627,7 @@ fn project_packages_frame_gates_removal_and_mcp_when_offline() {
         packages: Some(vec![Package {
             name: "Fixture".into(),
             module: "fixture/x".into(),
+            url: "https://fixture.invalid/packages/x".into(),
             direct: true,
             ..Default::default()
         }]),
@@ -623,6 +643,10 @@ fn project_packages_frame_gates_removal_and_mcp_when_offline() {
     });
     assert!(testing::find(&ui, Role::Button, "Remove").is_some());
     assert!(testing::find(&ui, Role::Button, "Enable").is_some());
+    surface.package_detail = Some("fixture/x".into());
+    let ui = doc::frames(2, &mut |ui| { surface.draw(ui, &row, &[], true); });
+    assert!(testing::find(&ui, Role::Label, "https://fixture.invalid/packages/x").is_some());
+    surface.package_detail = None;
     row.available = false;
     let ui = doc::frames(2, &mut |ui| {
         surface.draw(ui, &row, &[], true);

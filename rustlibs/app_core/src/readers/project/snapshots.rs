@@ -3,6 +3,7 @@ use crate::client::{Client, Error, ErrorKind, Timeout};
 use crate::conversation::valid_id;
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::BTreeMap;
 use ureq::http::Method;
 
 #[derive(Deserialize)]
@@ -48,6 +49,19 @@ pub struct Diff {
     pub preview_digest: Box<str>,
 }
 
+#[derive(Deserialize)]
+pub struct Conflict {
+    pub heads: Vec<Box<str>>,
+    pub fields: Vec<ConflictField>,
+}
+
+#[derive(Deserialize)]
+pub struct ConflictField {
+    pub path: Box<str>,
+    pub name: Box<str>,
+    pub values: BTreeMap<Box<str>, Box<str>>,
+}
+
 #[derive(Clone)]
 pub enum SnapshotAction {
     List,
@@ -65,6 +79,17 @@ pub enum SnapshotAction {
         revision: Box<str>,
         digest: Box<str>,
     },
+    Conflict(Box<str>),
+    Resolve { pack: Box<str>, heads: Vec<Box<str>>, choices: BTreeMap<Box<str>, Box<str>> },
+    MovePack { action: PackAction, key: Box<str>, digest: Box<str> },
+}
+
+#[derive(Clone, Copy)]
+pub enum PackAction {
+    Fold,
+    Eject,
+    UseRepository,
+    FoldAgain,
 }
 
 pub enum SnapshotReply {
@@ -76,6 +101,7 @@ pub enum SnapshotReply {
         diff: Diff,
     },
     Restored,
+    Conflict(Conflict),
 }
 
 impl Client {
@@ -102,6 +128,33 @@ impl Client {
                 SnapshotReply::List(decode(self.read(root, node, Timeout::Default)?)?)
             }
             SnapshotAction::History(pack) => return history(self, &pack),
+            SnapshotAction::MovePack { action, key, digest } => {
+                if key.is_empty() || digest.is_empty() {
+                    return Err(ErrorKind::InvalidResponse.into());
+                }
+                let action = match action {
+                    PackAction::Fold => "fold",
+                    PackAction::Eject => "eject",
+                    PackAction::UseRepository => "use_repo",
+                    PackAction::FoldAgain => "fold_again",
+                };
+                self.project_write(place, Method::POST, "/api/projects/pack", json!({
+                    "directory": place.directory, "key": key, "preview_digest": digest, "action": action,
+                }))?;
+                SnapshotReply::Restored
+            }
+            SnapshotAction::Conflict(pack) => {
+                let path = format!("{root}/{}/conflict", component(&pack)?);
+                SnapshotReply::Conflict(decode(self.read(&path, node, Timeout::Default)?)?)
+            }
+            SnapshotAction::Resolve { pack, heads, choices } => {
+                if heads.len() < 2 || choices.is_empty() || choices.values().any(|head| !heads.contains(head)) {
+                    return Err(ErrorKind::InvalidResponse.into());
+                }
+                let path = format!("{root}/{}/resolve", component(&pack)?);
+                self.project_write(place, Method::POST, &path, json!({"heads":heads,"choices":choices}))?;
+                return history(self, &pack);
+            }
             SnapshotAction::Save { name, existing } => {
                 #[derive(Deserialize)]
                 struct Saved {

@@ -81,6 +81,8 @@ pub struct Pack {
     pub location: Box<str>,
     pub state: Box<str>,
     pub agentpack_id: Option<Box<str>>,
+    pub heads: Vec<Box<str>>,
+    pub preview_digest: Box<str>,
 }
 
 #[derive(Default, Deserialize)]

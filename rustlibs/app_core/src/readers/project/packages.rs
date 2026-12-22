@@ -12,6 +12,7 @@ pub struct Package {
     pub commit: Box<str>,
     pub content_hash: Box<str>,
     pub cache_key: Box<str>,
+    pub url: Box<str>,
     pub direct: bool,
 }
 
