@@ -34,7 +34,7 @@ impl MarkdownLabel {
     }
 }
 
-fn heading(level: u8) -> MarkdownLabel { if level == 2 { MarkdownLabel::Title } else { MarkdownLabel::Bold } }
+fn heading(level: u8) -> MarkdownLabel { match level { 2 => MarkdownLabel::Title, 1 | 3 => MarkdownLabel::Bold, _ => MarkdownLabel::Reply } }
 
 /// Visit labels whose width is determined by the row, so its worker can prepare them before drawing.
 pub fn markdown_labels(markdown: &Markdown, width: f32, mut visit: impl FnMut(&str, MarkdownLabel, f32, &[TextSpan])) {

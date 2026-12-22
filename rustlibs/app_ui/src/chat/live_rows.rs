@@ -6,7 +6,7 @@ use pxui::images::Images;
 use pxui::ui::{Align, Justify, MenuItem, Node, SectionList, SectionPart, Size};
 use pxui::geom::Edges;
 use pxui::theme::Look;
-use pxui::{Handle, ImageStyle, Label, Point, Pressable, Ui};
+use pxui::{Flags, Handle, ImageStyle, Label, Point, Pressable, Ui};
 
 use super::work::{self, Folds, Scope};
 use super::{markdown, panels, reply_text, END_LINE, END_TOLERANCE, ROW_ESTIMATE};
@@ -595,11 +595,14 @@ impl LiveRows {
         let mut links = markdown::Links { files: source.files, row_selection: true, ..Default::default() };
         let mut route = None;
         let message = matches!(row.kind, Kind::Agent | Kind::User) && !row.text.trim().is_empty();
+        let mut reply = None;
         let handle = ui.column(Node::column().w(Size::Grow).flags(super::CONTEXT_HIT), |ui| match row.kind {
             Kind::User => route = self.user(ui, row, source, &mut links),
             Kind::Agent => {
                 let streaming = self.progress_since.is_some() && self.last_reply == Some(row.id);
-                let body = ui.node("reply", Node::column().w(Size::Grow));
+                // Its actions follow the pointer, so it takes the hover the row leaves out.
+                let body = ui.node("reply", Node::column().w(Size::Grow).flags(Flags::CLICKABLE.or(Flags::CAPTURE_UNCLAIMED)));
+                reply = Some(body);
                 let hovered = ui.hovered(&body, true);
                 ui.within(&body, &mut |ui| {
                     if !row.text.is_empty() { self.text(ui, row, reply_text(), source, &mut links); }
@@ -622,7 +625,7 @@ impl LiveRows {
             _ => self.notice(ui, row),
         });
         if message {
-            if let Some(point) = super::context_point(ui, &handle).filter(|_| links.copy.is_none()) { self.action_menu = Some((row.id, point)); }
+            if let Some(point) = super::context_point(ui, reply.as_ref().unwrap_or(&handle)).filter(|_| links.copy.is_none()) { self.action_menu = Some((row.id, point)); }
         }
         self.follow_links(links).or(route)
     }
@@ -684,8 +687,7 @@ impl LiveRows {
     /// Pictures at their own size, 320 px high at most, and files as chips.
     fn attachments(&mut self, ui: &mut Ui, row: &Row, source: &Source<'_>) {
         let width = if self.width > 0.0 { self.width } else { *MEASURE };
-        // shortcut: files stack instead of sharing a line, wrap them when chats attach several small pictures.
-        ui.column(Node::column().w(Size::Grow).gap(6.0), |ui| {
+        ui.row(Node::row().w(Size::Grow).gap(6.0).wrap(), |ui| {
             for (i, file) in row.image.iter().chain(&row.attachments).enumerate() {
                 ui.id(i as u64, |ui| {
                     if file.file {
@@ -696,7 +698,7 @@ impl LiveRows {
                     let (w, h) = (image.width.max(1) as f32, image.height.max(1) as f32);
                     let scale = (width / w).min(320.0 / h).min(1.0);
                     let (w, h) = (w * scale, h * scale);
-                    let press = kit::press(ui, "preview", &file.name, FIT.w_px(w).h_px(h), &Pressable::DEFAULT, |_, _| {});
+                    let press = kit::press(ui, "preview", &format!("Preview {}", if file.name.is_empty() { "image" } else { &file.name }), FIT.w_px(w).h_px(h), &Pressable::DEFAULT, |_, _| {});
                     // Drawn by hand, since an image widget has a frame.
                     ui.canvas(&press.handle, move |paint, rect| { let _ = paint.image(rect, &image, &ImageStyle::DEFAULT); });
                     if press.clicked { self.preview = Some((row.id, i)); }
@@ -814,7 +816,9 @@ impl LiveRows {
         let turn = self.progress_step == "Working";
         if turn && self.phase.is_none() {
             let rows = source.earlier.iter().chain(source.rows).filter(|row| row.subagent == self.subagent);
-            self.phase = Some(work::phase(rows));
+            let (label, mut at) = work::phase(rows);
+            if at == 0 { at = helper_of(source.earlier.iter().chain(source.rows), &self.subagent).map_or(0, |helper| helper.started); }
+            self.phase = Some((label, at));
             self.retrying = source.rows.iter().rposition(|row| matches!(row.extra.as_deref(), Some(Extra::Retry(_))));
         }
         if let Some(row) = self.retrying.filter(|_| turn && self.subagent.is_empty()).and_then(|at| source.rows.get(at)) {
@@ -843,6 +847,24 @@ fn retry_words(retry: &Retry, model: Option<&str>, reported: i64, now: i64) -> (
     }
 }
 
+/// The subagent whose thread `id` is.
+pub fn helper_of<'a>(mut rows: impl Iterator<Item = &'a Row>, id: &str) -> Option<&'a Helper> {
+    rows.find(|row| row.kind == Kind::Subagent && row.target == id).and_then(helper)
+}
+
+/// Under a running subagent's thread: whose helper it is, and the word that stops it. True when that was pressed.
+pub fn helper_foot(ui: &mut Ui, agent: &str) -> bool {
+    let mut stop = false;
+    super::column(ui, Edges::ZERO.b(12.0), |ui| {
+        ui.node("edge", Node::row().w(Size::Grow).h_px(2.0).look(Look::NONE.fill(ink(TEXT))));
+        ui.row(Node::row().w(Size::Grow).padding(Edges::ZERO.t(4.0)).align(Align::Center).justify(Justify::SpaceBetween), |ui| {
+            ui.label_fmt(format_args!("{agent}'s helper"), *META);
+            stop = kit::quiet(ui, "stop-helper", "Stop").clicked;
+        });
+    });
+    stop
+}
+
 fn helper(row: &Row) -> Option<&Helper> { match row.extra.as_deref() { Some(Extra::Helper(helper)) => Some(helper), _ => None } }
 
 /// The time since `at`, a Unix time in milliseconds.
@@ -864,6 +886,8 @@ fn sender_line(ui: &mut Ui, sender: &Sender) -> Option<Route> {
 fn space_after(entry: &Entry, next: Option<&Entry>, source: &Source<'_>) -> f32 {
     let kind = |entry: &Entry| match entry.body { Body::Row(i) => Some(source.at(i).kind), Body::Task(_) => Some(Kind::Task), _ => None };
     match (kind(entry), next.and_then(kind)) {
+        // The pictures of one reply arrive as rows of their own.
+        (Some(Kind::Agent), Some(Kind::Agent)) if next.is_some_and(|next| matches!(next.body, Body::Row(i) if source.at(i).text.is_empty())) => 4.0,
         (_, Some(Kind::User)) => 32.0,
         (None, _) | (_, None) => 8.0,
         _ => 12.0,
