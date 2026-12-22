@@ -917,6 +917,7 @@ impl Runtime {
                     }
                 }
                 crew::Action::ReadConnections => self.send_system(SystemRequest::CrewConnections),
+                crew::Action::ReadThread => self.reload_system(),
                 crew::Action::ChangeConnectors { agent, rev, ids } => {
                     if !self.net.command(Command::System(SystemRequest::CrewConnectors { agent, rev, ids })) {
                         shell.crew.finish_connectors();
@@ -1179,10 +1180,23 @@ impl Runtime {
                 self.crew_items = None;
             }
             SystemData::Thread(id, context, items) => {
+                shell.crew.thread_read_ready(&id);
                 if let Some(row) = shell.crew.threads.iter_mut().find(|row| row.id == id) {
                     row.context = context;
                 }
                 self.crew_items = Some((id, items));
+            }
+            SystemData::ThreadError(id, error) => {
+                if error.kind == ErrorKind::SignedOut {
+                    self.sign_out(store, shell);
+                } else {
+                    let label = match error.kind {
+                        ErrorKind::NeedsUpdate => "Needs update",
+                        ErrorKind::Unreachable | ErrorKind::Status(503) => "This thread’s machine is offline",
+                        _ => "Couldn't load the thread",
+                    };
+                    shell.crew.thread_read_failed(id, label);
+                }
             }
             SystemData::Login(login) => self.accept_login(login, &mut shell.system.settings),
             SystemData::LoginChecked(target, id, result) => {
@@ -2036,6 +2050,10 @@ impl Runtime {
                         self.draft_receipts.push(tag);
                     }
                     if let Some(error) = self.sends[index].finish(id, result) {
+                        let key = &self.sends[index].key;
+                        if !key.session.is_empty() && matches!(error.kind, ErrorKind::Unreachable | ErrorKind::Status(503)) {
+                            shell.crew.thread_read_failed(key.session.clone(), "This thread’s machine is offline");
+                        }
                         self.show_send_error(error, "Couldn't send a Crew message", tag);
                     } else {
                         let send = self.sends.remove(index);

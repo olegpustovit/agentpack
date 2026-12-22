@@ -41,6 +41,7 @@ pub struct Crew {
     thread_menu: Option<(Box<str>, pxui::Point)>,
     deleting: Option<(usize, Thread)>,
     delete_failed: Option<Box<str>>,
+    unavailable_thread: Option<(Box<str>, &'static str)>,
     running_wake: Option<(Box<str>, f64)>,
     retry_wake: Option<WakeRun>,
     pub connections: Option<Result<Vec<Connection>, Error>>,
@@ -123,6 +124,7 @@ pub enum Action {
     RunWake(WakeRun),
     ChangeConnectors { agent: Box<str>, rev: u64, ids: Vec<Box<str>> },
     ReadConnections,
+    ReadThread,
     ThreadHarness {
         thread: Box<str>,
         rev: u64,
@@ -217,6 +219,20 @@ impl Crew {
             }
         } else if let Some(id) = self.retire.take().filter(|_| confirmed) {
             self.action = Some(Action::RetireAgent(id));
+        }
+    }
+
+    pub fn thread_unavailable(&self, id: &str) -> Option<&'static str> {
+        self.unavailable_thread.as_ref().filter(|(thread, _)| thread.as_ref() == id).map(|(_, label)| *label)
+    }
+
+    pub fn thread_read_failed(&mut self, id: Box<str>, label: &'static str) {
+        self.unavailable_thread = Some((id, label));
+    }
+
+    pub fn thread_read_ready(&mut self, id: &str) {
+        if self.thread_unavailable(id).is_some() {
+            self.unavailable_thread = None;
         }
     }
 
@@ -480,8 +496,12 @@ impl Crew {
             working.working_since = None;
         }
         let thread = &self.threads[thread_index];
+        let unavailable = self.thread_unavailable(id);
         ui.row(Node::row().gap(8.0).wrap(), |ui| {
             ui.label(thread.title(), Label::TITLE.grow());
+            if unavailable.is_some() {
+                return;
+            }
             if self.delete_failed.as_deref() == Some(id) {
                 if ui.button("retry-delete-thread", "Retry deleting thread", &Button::DEFAULT).clicked {
                     self.action = Some(Action::DeleteThread(thread.id.clone()));
@@ -490,7 +510,15 @@ impl Crew {
                 self.delete_thread = Some(thread.id.clone());
             }
         });
-        if let Some(since) = thread.working_since.filter(|_| !thread.needs_you) {
+        if let Some(label) = unavailable {
+            ui.row(Node::row().gap(8.0), |ui| {
+                ui.label(label, Label::CAPTION);
+                if label != "Needs update" && ui.button("retry-thread", "Retry connection", &Button::DEFAULT).clicked {
+                    self.action = Some(Action::ReadThread);
+                }
+            });
+        }
+        if let Some(since) = thread.working_since.filter(|_| !thread.needs_you && unavailable.is_none()) {
             let agent = if thread.working_agent.is_empty() {
                 thread.members.first().map_or("", Box::as_ref)
             } else {
@@ -509,7 +537,7 @@ impl Crew {
                 .button(
                     "everyone",
                     "Everyone",
-                    &Button::DEFAULT.selected(target.is_none()),
+                    &Button::DEFAULT.selected(target.is_none()).disabled(unavailable.is_some()),
                 )
                 .clicked
             {
@@ -522,7 +550,7 @@ impl Crew {
                     .button(
                         key_of(0, member),
                         agent_name(&self.agents, member),
-                        &Button::DEFAULT.selected(selected),
+                        &Button::DEFAULT.selected(selected).disabled(unavailable.is_some()),
                     )
                     .clicked
                 {
@@ -533,7 +561,7 @@ impl Crew {
         if let Some(recipient) = recipient {
             self.recipient = recipient;
         }
-        {
+        if unavailable.is_none() {
             let addressing = &self.addressing;
             let chosen = (addressing.thread.as_ref() == id)
                 .then(|| addressing.member.and_then(|index| self.agents.get(index)))
@@ -557,7 +585,7 @@ impl Crew {
         let needs_update = failure.is_some_and(|(_, _, error)| error.kind == app_core::client::ErrorKind::NeedsUpdate);
         if pending {
             ui.label("Changing coding agent…", Label::CAPTION);
-        } else if !needs_update {
+        } else if !needs_update && unavailable.is_none() {
             let harness = ui.dropdown(
                 "thread-harness",
                 "Coding agent",
@@ -577,7 +605,7 @@ impl Crew {
                 });
             }
         }
-        if let Some((_, requested, error)) = &self.harness_failure.as_ref().filter(|(thread, _, _)| thread.as_ref() == id) {
+        if let Some((_, requested, error)) = self.harness_failure.as_ref().filter(|(thread, _, _)| thread.as_ref() == id && unavailable.is_none()) {
             let requested = *requested;
             ui.row(Node::row().gap(8.0).wrap(), |ui| {
                 ui.label(if needs_update { "Needs update" } else { "Couldn't change coding agent" }, Label::CAPTION);

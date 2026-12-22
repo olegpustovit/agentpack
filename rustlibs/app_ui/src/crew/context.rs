@@ -123,7 +123,7 @@ impl Crew {
         items[count] = MenuItem::new("Delete thread…")
             .id(-1)
             .danger()
-            .disabled(self.deleting.is_some());
+            .disabled(self.deleting.is_some() || self.thread_unavailable(id).is_some());
         let menu = ui.menu(
             "crew-thread-menu",
             *point,

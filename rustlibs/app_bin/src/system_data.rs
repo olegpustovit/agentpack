@@ -76,6 +76,7 @@ pub(super) enum Data {
     Crew(Vec<crew::Agent>, Vec<crew::Thread>),
     CrewUnavailable,
     Thread(Box<str>, Option<crew::Context>, Vec<Row>),
+    ThreadError(Box<str>, Error),
     Login(Option<settings::Login>),
     LoginChecked(settings::AgentTarget, Box<str>, Result<settings::Login, Error>),
     Public(settings::PublicAction, Result<system_actions::PublicReport, Error>),
@@ -517,7 +518,8 @@ pub(super) fn collect(client: &mut Client, page: &Page) -> Result<Vec<Data>, Err
         Page::Thread(id, context) => {
             let crew = crew(client)?;
             if let Data::Crew(agents, _) = &crew {
-                let thread = thread(client, id, context.as_deref(), agents)?;
+                let thread = thread(client, id, context.as_deref(), agents)
+                    .unwrap_or_else(|error| Data::ThreadError(id.clone(), error));
                 vec![crew, thread]
             } else {
                 vec![crew]

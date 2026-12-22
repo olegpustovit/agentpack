@@ -1011,7 +1011,8 @@ impl App {
             Route::Thread { id, .. } => (
                 true,
                 Some(id.as_ref()),
-                shell.crew.threads.iter().any(|row| row.id == *id),
+                shell.crew.threads.iter().any(|row| row.id == *id)
+                    && shell.crew.thread_unavailable(id).is_none(),
             ),
             Route::NewThread { with } => (
                 true,

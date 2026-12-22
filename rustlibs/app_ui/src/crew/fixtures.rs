@@ -397,6 +397,26 @@ fn crew_harness_failure_exposes_trace_and_retries_the_requested_choice() {
 }
 
 #[test]
+fn crew_offline_thread_keeps_context_and_disables_live_controls() {
+    use pxui::{FrameIn, Role, testing};
+
+    let mut crew = crew_fixture();
+    crew.thread_read_failed("fixture-thread".into(), "This thread’s machine is offline");
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let store = Store::default();
+    let frame = FrameIn::new(740.0, 960.0);
+    ui.frame(&frame, &mut |ui| { crew.draw_thread(ui, &store, "fixture-thread", Some("fixture-agent")); }).unwrap();
+    assert!(testing::find(&ui, Role::Button, "Open source chat").is_some());
+    assert!(testing::find(&ui, Role::Button, "Delete thread…").is_none());
+    assert!(testing::find(&ui, Role::Button, "Retry connection").is_some());
+    assert!(testing::find(&ui, Role::Label, "This thread’s machine is offline").is_some());
+    crew.thread_read_ready("fixture-thread");
+    ui.frame(&frame, &mut |ui| { crew.draw_thread(ui, &store, "fixture-thread", None); }).unwrap();
+    assert!(testing::find(&ui, Role::Button, "Delete thread…").is_some());
+}
+
+#[test]
 fn crew_thread_menu_opens_member_settings_and_inspector_shows_the_receipt() {
     use pxui::{FrameIn, Role, testing};
 

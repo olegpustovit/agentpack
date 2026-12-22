@@ -278,6 +278,9 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
             app.app.shell_mut().crew.perf_thread_menu();
             app.ui.set_a11y(true);
         }
+        if name == "crew-offline" {
+            app.app.shell_mut().crew.thread_read_failed("fixture-thread".into(), "This thread’s machine is offline");
+        }
         if name == "crew-harness-error" {
             app.app.shell_mut().crew.harness_failed("fixture-thread".into(), "claude", app_core::client::Error {
                 kind: app_core::client::ErrorKind::Status(409), trace: Some("fixture-trace".into()),

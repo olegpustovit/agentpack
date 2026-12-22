@@ -163,7 +163,7 @@ impl LiveView {
                         ui.label(text, Label::BODY);
                         if send.state == SendState::Pending {
                             ui.label("Pending", Label::CAPTION);
-                        } else if ui.button("retry", "Retry", &Button::DEFAULT).clicked {
+                        } else if can_send && ui.button("retry", "Retry", &Button::DEFAULT).clicked {
                             action = Some(Action::Retry(send.tag));
                         }
                     });
