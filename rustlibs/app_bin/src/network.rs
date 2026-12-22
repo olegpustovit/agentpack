@@ -1484,6 +1484,35 @@ mod tests {
     }
 
     #[test]
+    fn ended_chat_does_not_reconnect_to_a_finite_fallback() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let worker = thread::spawn(move || {
+            answer(incoming(&server, "/api/sessions/chat/conversation?node=desk").0, "200 OK", "");
+            answer(incoming(&server, "/api/events?session=chat&owner=desk&since=0").0,
+                "200 OK", "event: conversation_fallback\ndata: {}\n\n");
+            answer(incoming(&server, "/api/sessions/chat/conversation?stream=1&since=0&node=desk").0,
+                "200 OK", "");
+            server
+        });
+        let client = Client::new(gateway, TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        let (wake, inbox) = mpsc::channel();
+        let chat = ConversationWorker::start(&client, "desk", "chat", Arc::new(move || { let _ = wake.send(()); }), |_| {}, |_| ()).unwrap();
+        inbox.recv_timeout(Duration::from_secs(2)).unwrap();
+        let server = worker.join().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !matches!(chat.rows.try_recv(), Err(mpsc::TryRecvError::Disconnected)) {
+            assert!(Instant::now() < deadline, "the worker kept retrying the ended chat");
+            thread::sleep(Duration::from_millis(5));
+        }
+        server.set_nonblocking(true).unwrap();
+        assert_eq!(server.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(inbox.try_recv().is_err());
+    }
+
+    #[test]
     fn chat_opened_during_reconnect_catches_up_and_follows_live() {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();

@@ -98,6 +98,7 @@ pub(crate) struct Sse {
     line: String,
     event: String,
     data: String,
+    pub(crate) finite: bool,
 }
 
 impl Sse {
@@ -116,8 +117,10 @@ impl Sse {
                 ..Options::default()
             },
         )?;
+        let finite = response.headers().contains_key(ureq::http::header::CONTENT_LENGTH);
         Ok(Self {
             reader: BufReader::new(response.into_body().into_reader()),
+            finite,
             line: String::new(),
             event: String::new(),
             data: String::new(),
