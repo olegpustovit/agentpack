@@ -269,6 +269,8 @@ pub struct BuildList {
     selected: Option<(Box<str>, Box<str>)>,
     dirty: bool,
     rows_revision: u64,
+    /// The root each family chat is listed under.
+    roots: HashMap<usize, usize>,
     /// The peers the rows were built with: they order, name and gray them.
     machines: Vec<(Box<str>, Box<str>, bool)>,
     history: Paging,
@@ -298,6 +300,7 @@ impl BuildList {
             selected: None,
             dirty: true,
             rows_revision: 0,
+            roots: HashMap::new(),
             machines: Vec::new(),
             history: Paging::default(),
             query_changed: false,
@@ -371,6 +374,14 @@ impl BuildList {
         self.dirty = true;
     }
 
+    /// The chat the list shows "row" under, and its title.
+    pub(super) fn root_of<'a>(&mut self, store: &'a Store, row: &SessionRow) -> Option<(&'a SessionRow, String)> {
+        self.rebuild(store, now_ms());
+        let index = store.sessions.iter().position(|known| known.id == row.id && known.node_id == row.node_id)?;
+        let root = &store.sessions[*self.roots.get(&index)?];
+        Some((root, short_title(root, None)))
+    }
+
     fn rebuild(&mut self, store: &Store, now: u64) {
         if !store.gateways.iter().map(|peer| (&peer.id, &peer.name, peer.online)).eq(self.machines.iter().map(|(id, name, online)| (id, name, *online))) {
             self.machines = store.gateways.iter().map(|peer| (peer.id.clone(), peer.name.clone(), peer.online)).collect();
@@ -389,6 +400,7 @@ impl BuildList {
             && self.query.project.as_deref().is_none_or(|project| *project == *row.project_key || project == project_label(row));
 
         let families = Families::new(store, now);
+        self.roots = families.mine.iter().chain(&families.strays).flat_map(|family| family.members.iter().map(|chat| (chat.index, family.root))).collect();
         // What a family shows: while finding its matches, closed ones too; else open chats, and a closed root while one of its chats works.
         let show = |family: &Family, rows: &mut Vec<Listed>| -> bool {
             let root = &sessions[family.root];

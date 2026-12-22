@@ -10,6 +10,8 @@ pub struct Controls {
     pub requests: Vec<Request>,
     pub queue: Vec<QueuedPrompt>,
     pub plan: Vec<crate::conversation::PlanStep>,
+    /// The worker cannot save the history now.
+    pub unsaved: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
