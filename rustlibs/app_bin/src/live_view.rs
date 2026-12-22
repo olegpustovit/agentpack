@@ -34,6 +34,7 @@ pub(super) struct LiveView {
     review_open: bool,
     earlier_count: usize,
     earlier_cursor: Option<u64>,
+    details_seq: Option<u64>,
     working_since: Option<f64>,
 }
 
@@ -119,6 +120,7 @@ impl LiveView {
         self.review_open = false;
         self.earlier_count = 0;
         self.earlier_cursor = None;
+        self.details_seq = None;
         self.working_since = None;
     }
 
@@ -376,10 +378,11 @@ impl LiveView {
 
     pub fn prepare(&mut self, store: &Store, live: &mut Runtime, route: &Route, now: f64) -> bool {
         let Route::Session { filters, .. } = route else { return false; };
-        if filters.review && !self.review_open && store.auth == Auth::SignedIn {
-            live.load_chat_details(session(store, live).map_or("", |row| row.directory.as_ref()));
-        }
         self.review_open = filters.review && store.auth == Auth::SignedIn;
+        let row = session(store, live);
+        if store.auth == Auth::SignedIn && self.refresh_details(row, live.chat_reads.details_pending) {
+            live.load_chat_details(row.map_or("", |row| row.directory.as_ref()));
+        }
         let earlier_cursor = live.chat_earlier_cursor();
         let (revision, commands) = live.commands();
         let commands_changed = self.commands_revision != Some(revision);
@@ -400,7 +403,7 @@ impl LiveView {
         self.rows
             .prepare(earlier, rows, filters.sub.as_deref().unwrap_or_default());
         let request = active_request(live).filter(|_| writable(store, live));
-        let working = request.is_none() && session(store, live).is_some_and(|row| {
+        let working = request.is_none() && row.is_some_and(|row| {
             row.reachable && row.conversation_state.as_ref() == "working"
         });
         if working {
@@ -414,6 +417,24 @@ impl LiveView {
             self.dock.reset(request.map_or(&[], std::slice::from_ref));
         }
         redraw
+    }
+
+    fn refresh_details(&mut self, row: Option<&SessionRow>, pending: bool) -> bool {
+        if !self.inspector_open && !self.review_open {
+            self.details_seq = None;
+            return false;
+        }
+        let seq = row.map_or(0, |row| row.last_seq);
+        // Details reads fetch a history page. Wait for a turn boundary before replacing an open panel.
+        if pending || self.details_seq.is_some_and(|old| {
+            seq <= old || row.is_none_or(|row| {
+                !row.reachable || matches!(row.conversation_state.as_ref(), "starting" | "working")
+            })
+        }) {
+            return false;
+        }
+        self.details_seq = Some(seq);
+        true
     }
 
     pub fn draw(
@@ -687,14 +708,7 @@ impl LiveView {
             Action::ReloadDetails => runtime.load_chat_details(
                 session(store, runtime).map_or("", |row| row.directory.as_ref()),
             ),
-            Action::Inspector(open) => {
-                self.inspector_open = open;
-                if open {
-                    runtime.load_chat_details(
-                        session(store, runtime).map_or("", |row| row.directory.as_ref()),
-                    );
-                }
-            }
+            Action::Inspector(open) => self.inspector_open = open,
             Action::OpenGoal if writable(store, runtime) => {
                 self.goal
                     .begin(session(store, runtime).and_then(|row| row.goal.as_ref()));
@@ -898,6 +912,51 @@ pub(super) fn selected_rows<'a>(store: &'a Store, live: &Runtime) -> &'a [Row] {
                 .find(|chat| chat.node == key.node && chat.session == key.session)
         })
         .map_or(&[], |chat| &chat.rows)
+}
+
+#[cfg(test)]
+#[test]
+fn open_chat_details_recheck_after_the_turn_and_only_once_per_revision() {
+    use pxui::{FrameIn, Role, testing};
+
+    let mut view = LiveView::default();
+    let mut ui = Ui::new(&app_ui::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let frame = FrameIn::new(900.0, 620.0);
+    let show_plan = |ui: &mut Ui, plan, replaced| {
+        ui.frame(&frame, &mut |ui| {
+            inspector(ui, Inspection { plan: Some(plan), ..Default::default() });
+        }).unwrap();
+        assert!(testing::find(ui, Role::Label, plan).is_some());
+        assert!(testing::find(ui, Role::Label, replaced).is_none());
+    };
+    let mut row = SessionRow {
+        last_seq: 10,
+        reachable: true,
+        conversation_state: "working".into(),
+        ..Default::default()
+    };
+    assert!(!view.refresh_details(Some(&row), false));
+    view.inspector_open = true;
+    assert!(view.refresh_details(Some(&row), false));
+    show_plan(&mut ui, "Write tests", "Run the tests");
+    row.last_seq = 11;
+    assert!(!view.refresh_details(Some(&row), false));
+    row.last_seq = 12;
+    row.conversation_state = "idle".into();
+    assert!(!view.refresh_details(Some(&row), true));
+    row.reachable = false;
+    assert!(!view.refresh_details(Some(&row), false));
+    row.reachable = true;
+    assert!(view.refresh_details(Some(&row), false));
+    show_plan(&mut ui, "Run the tests", "Write tests");
+    assert!(!view.refresh_details(Some(&row), false));
+    view.inspector_open = false;
+    assert!(!view.refresh_details(Some(&row), false));
+    view.review_open = true;
+    assert!(view.refresh_details(Some(&row), false));
+    view.select(None);
+    assert!(!view.refresh_details(Some(&row), false));
 }
 
 #[cfg(test)]
