@@ -1,6 +1,9 @@
+use app_core::client::{Error, ErrorKind};
+use app_core::readers::settings::DefaultSetting;
 use pxui::ui::{Node, Size};
 use pxui::{Button, Label, TextField, Toggle, Ui};
 
+mod defaults;
 mod panes;
 pub use panes::{
     Connection, ConnectionKind, Fact, GitHub, GitIdentity, MemoryChange, MemoryState, OmpChange,
@@ -19,6 +22,8 @@ pub struct Settings {
     pub notifications: Option<Notifications>,
     pub network: Option<Network>,
     pub login: Option<Login>,
+    pub defaults: defaults::Defaults,
+    login_check: Option<Error>,
     chat_login: Option<(Box<str>, AgentTarget)>,
     pub panes: Panes,
     pasted: String,
@@ -44,6 +49,7 @@ pub struct Login {
     pub url: Box<str>,
     pub code: Box<str>,
     pub input: LoginInput,
+    pub expires: Option<Box<str>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,6 +57,7 @@ pub enum LoginState {
     Waiting,
     Done,
     Failed,
+    Expired,
 }
 
 pub enum LoginInput {
@@ -100,6 +107,9 @@ pub enum Action {
     Cancel(AgentTarget, Box<str>),
     AgentSignOut(AgentTarget),
     CheckAgents,
+    CheckLogin,
+    ReadDefaults,
+    ChangeDefault(DefaultSetting, bool),
     OpenLogin(Box<str>),
     Notifications(bool),
     TestNotification,
@@ -155,6 +165,17 @@ impl Settings {
         if let Some(login) = &self.login {
             ui.column(Node::column().w(Size::Grow).gap(8.0), |ui| {
                 login.draw(ui, &mut self.pasted, &mut self.action);
+                if let Some(error) = &self.login_check {
+                    ui.row(Node::row().gap(8.0), |ui| {
+                        ui.label("Couldn't check the sign-in", Label::CAPTION);
+                        if let Some(trace) = &error.trace {
+                            ui.label(trace, Label::MONO);
+                        }
+                        if ui.button("check-login", "Retry", &Button::DEFAULT).clicked {
+                            self.action = Some(Action::CheckLogin);
+                        }
+                    });
+                }
             });
         }
     }
@@ -168,6 +189,21 @@ impl Settings {
             self.pasted.clear();
         }
         self.login = login;
+        self.login_check = None;
+    }
+
+    pub fn login_check_failed(&mut self, error: Error) {
+        if matches!(error.kind, ErrorKind::NeedsUpdate | ErrorKind::Status(404 | 410)) {
+            if let Some(mut login) = self.login.take() {
+                login.state = LoginState::Expired;
+                login.code = Box::default();
+                login.url = Box::default();
+                login.expires = None;
+                self.set_login(Some(login));
+            }
+        } else {
+            self.login_check = Some(error);
+        }
     }
 
     pub(crate) fn collect_pane_action(&mut self) {
@@ -299,6 +335,8 @@ impl Settings {
                 );
             }
         }
+        let can_manage = self.network.as_ref().is_some_and(|network| network.can_manage);
+        self.defaults.draw(ui, can_manage, &mut self.action);
     }
 }
 
@@ -320,8 +358,14 @@ impl Login {
             LoginState::Failed => {
                 ui.label("Sign-in failed. Start a new attempt.", Label::BODY);
             }
+            LoginState::Expired => {
+                ui.label("Sign-in expired. Start a new attempt.", Label::BODY);
+            }
             LoginState::Waiting => {
                 ui.label("Waiting for sign-in", Label::BODY);
+                if let Some(expires) = &self.expires {
+                    ui.label_fmt(format_args!("Expires at {expires} UTC"), Label::CAPTION);
+                }
                 if !self.url.is_empty()
                     && ui
                         .button("open-login", "Open sign-in page", &Button::DEFAULT)

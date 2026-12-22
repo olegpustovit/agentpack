@@ -81,7 +81,7 @@ pub fn settings_fixture() -> Settings {
         harness: "grok".into(),
         node: None,
     };
-    Settings {
+    let mut settings = Settings {
         account: Some("owner@example.test".into()),
         agents: Some(vec![Agent {
             harness: target.harness.clone(),
@@ -117,9 +117,61 @@ pub fn settings_fixture() -> Settings {
             url: "https://login.example.test".into(),
             code: "FIXTURE-123".into(),
             input: LoginInput::Code,
+            expires: Some("12:34".into()),
         }),
         ..Settings::default()
-    }
+    };
+    settings.defaults.loaded(Ok(app_core::readers::settings::AgentDefaults {
+        agentpack_tools: true,
+        replace_subagents: true,
+        bypass_permissions: Some(false),
+        auto_approve_helpers: Some(false),
+        code_mode: Some(true),
+        remote_commands: Some(true),
+    }));
+    settings
+}
+
+#[test]
+fn settings_expired_login_removes_the_link_and_code() {
+    use app_core::client::ErrorKind;
+    use pxui::{FrameIn, Role, testing};
+
+    let mut settings = settings_fixture();
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let input = FrameIn::new(900.0, 900.0);
+    ui.frame(&input, &mut |ui| settings.draw(ui)).unwrap();
+    assert!(testing::find(&ui, Role::Label, "Expires at 12:34 UTC").is_some());
+    assert!(testing::find(&ui, Role::Button, "Copy code").is_some());
+    settings.login_check_failed(ErrorKind::Status(410).into());
+    ui.frame(&input, &mut |ui| settings.draw(ui)).unwrap();
+    assert!(testing::find(&ui, Role::Label, "Sign-in expired. Start a new attempt.").is_some());
+    assert!(testing::find(&ui, Role::Button, "Open sign-in page").is_none());
+    assert!(testing::find(&ui, Role::Button, "Copy code").is_none());
+    assert!(testing::find(&ui, Role::Button, "Sign in with Grok").is_some());
+}
+
+#[test]
+fn settings_defaults_rollback_restores_dependent_controls() {
+    use app_core::client::ErrorKind;
+    use app_core::readers::settings::DefaultSetting;
+    use pxui::{FrameIn, Role, testing};
+
+    let mut settings = settings_fixture();
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let input = FrameIn::new(900.0, 1050.0);
+    let has_remote = |ui: &Ui| ui.a11y_nodes().iter().any(|node| ui.a11y_name_of(node) == "Commands on other machines");
+    ui.frame(&input, &mut |ui| settings.draw(ui)).unwrap();
+    assert!(has_remote(&ui));
+    settings.defaults.begin(DefaultSetting::Tools, false);
+    ui.frame(&input, &mut |ui| settings.draw(ui)).unwrap();
+    assert!(!has_remote(&ui));
+    settings.defaults.finish(Err(ErrorKind::Unreachable.into()));
+    ui.frame(&input, &mut |ui| settings.draw(ui)).unwrap();
+    assert!(has_remote(&ui));
+    assert!(testing::find(&ui, Role::Button, "Retry").is_some());
 }
 
 #[cfg(test)]

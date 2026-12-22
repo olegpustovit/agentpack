@@ -58,6 +58,8 @@ pub(super) enum Data {
     MachinePoll(Box<str>, Result<machine_read::UpdateStatus, Error>, Option<Box<str>>),
     WorktreesChanged(Box<str>, Result<Vec<system::Machine>, Error>),
     Settings(Vec<settings::Agent>, settings::Network),
+    Defaults(Result<settings_read::AgentDefaults, Error>),
+    DefaultChanged(Result<settings_read::AgentDefaults, Error>),
     Git(Vec<settings::GitIdentity>),
     Connections(Vec<settings::Connection>),
     Omp(Vec<settings::OmpSetting>),
@@ -66,6 +68,7 @@ pub(super) enum Data {
     CrewUnavailable,
     Thread(Box<str>, Option<crew::Context>, Vec<Row>),
     Login(Option<settings::Login>),
+    LoginChecked(settings::AgentTarget, Box<str>, Result<settings::Login, Error>),
     PublicVerified(Box<str>, Box<str>),
     OpenBrowser(Box<str>),
     CrewSaved(Option<Box<str>>, crew::Agent),
@@ -130,12 +133,16 @@ impl Request {
                 }
             },
             Self::LoginStatus(target, id) => {
-                let step = client.agent_login(
+                let result = client.agent_login(
                     &target.harness,
                     target.node.as_deref(),
                     AgentLogin::Status(&id),
-                )?;
-                vec![login_data(target, step)]
+                ).and_then(|step| step.ok_or_else(|| ErrorKind::InvalidResponse.into()));
+                if matches!(&result, Err(error) if error.kind == ErrorKind::SignedOut) {
+                    return Err(ErrorKind::SignedOut.into());
+                }
+                let checked = result.map(|step| login_step(target.clone(), step));
+                vec![Data::LoginChecked(target, id, checked)]
             }
             Self::AddPeer(id) => {
                 client.add_removed_peer(&id)?;
@@ -221,6 +228,11 @@ impl Request {
                     vec![Data::Login(None)]
                 }
                 settings::Action::CheckAgents => vec![settings(client, true)?],
+                settings::Action::ReadDefaults => vec![Data::Defaults(client.agent_defaults())],
+                settings::Action::CheckLogin => return Err(ErrorKind::InvalidResponse.into()),
+                settings::Action::ChangeDefault(setting, on) => {
+                    vec![Data::DefaultChanged(client.change_agent_default(setting, on))]
+                }
                 settings::Action::AgentSignOut(target) => {
                     client.agent_login(
                         &target.harness,
@@ -316,7 +328,7 @@ pub(super) fn collect(client: &mut Client, page: &Page) -> Result<Vec<Data>, Err
         Page::Project(target) => vec![Data::Project(target.clone(), project(client, target).map(|details| ProjectReply::Details(details, false)), "Couldn't load project")],
         Page::Machines => vec![Data::Machines(machines(client, None)?)],
         Page::Machine(id) => vec![Data::Machines(machines(client, Some(id))?)],
-        Page::Settings => vec![settings(client, false)?],
+        Page::Settings => vec![settings(client, false)?, Data::Defaults(client.agent_defaults())],
         Page::Pane(settings::Pane::Vault) => vec![git(client)?, connections(client)?],
         Page::Pane(settings::Pane::Git) => vec![git(client)?],
         Page::Pane(settings::Pane::Connections) => vec![connections(client)?],
@@ -1017,11 +1029,15 @@ fn harness_name(id: &str) -> &str {
     }
 }
 
-pub(super) fn login_data(
+fn login_data(
     target: settings::AgentTarget,
     step: Option<system_actions::LoginStep>,
 ) -> Data {
-    Data::Login(step.map(|step| settings::Login {
+    Data::Login(step.map(|step| login_step(target, step)))
+}
+
+fn login_step(target: settings::AgentTarget, step: system_actions::LoginStep) -> settings::Login {
+    settings::Login {
         target,
         id: step.id,
         url: step.url,
@@ -1030,11 +1046,22 @@ pub(super) fn login_data(
             system_actions::LoginState::Waiting => settings::LoginState::Waiting,
             system_actions::LoginState::Done => settings::LoginState::Done,
             system_actions::LoginState::Failed => settings::LoginState::Failed,
+            system_actions::LoginState::Expired => settings::LoginState::Expired,
         },
         input: match step.input.as_ref() {
             "code" => settings::LoginInput::Code,
             "url" => settings::LoginInput::Address,
             _ => settings::LoginInput::None,
         },
-    }))
+        expires: step.expires_at.as_deref().and_then(utc_clock).map(Into::into),
+    }
+}
+
+fn utc_clock(timestamp: &str) -> Option<&str> {
+    let time = timestamp.strip_suffix("+00:00").or_else(|| timestamp.strip_suffix('Z'))?;
+    let (_, clock) = time.split_once('T')?;
+    let hours = clock.get(..2)?.parse::<u8>().ok()?;
+    let minutes = clock.get(3..5)?.parse::<u8>().ok()?;
+    (hours < 24 && minutes < 60 && clock.as_bytes().get(2) == Some(&b':'))
+        .then(|| &clock[..5])
 }

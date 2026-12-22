@@ -15,6 +15,9 @@ pub struct LoginStep {
     pub code: Box<str>,
     #[serde(default)]
     pub input: Box<str>,
+    #[serde(default)]
+    error: Box<str>,
+    pub expires_at: Option<Box<str>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -23,6 +26,7 @@ pub enum LoginState {
     Waiting,
     Done,
     Failed,
+    Expired,
 }
 
 pub enum AgentLogin<'a> {
@@ -91,6 +95,9 @@ impl Client {
             return Ok(None);
         }
         let mut step: LoginStep = decode(response)?;
+        if step.state == LoginState::Failed && step.error.as_ref() == "sign-in timed out" {
+            step.state = LoginState::Expired;
+        }
         if step.state != LoginState::Waiting || !browser_address(&step.url) {
             step.url = Box::default();
         }

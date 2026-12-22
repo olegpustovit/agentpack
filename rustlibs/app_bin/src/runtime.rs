@@ -671,6 +671,15 @@ impl Runtime {
                         );
                     }
                 }
+                Action::ChangeDefault(setting, on) => {
+                    shell.system.settings.defaults.begin(setting, on);
+                    if !self.net.command(Command::System(SystemRequest::Settings(
+                        Action::ChangeDefault(setting, on),
+                    ))) {
+                        shell.system.settings.defaults.finish(Err(ErrorKind::Unreachable.into()));
+                    }
+                }
+                Action::CheckLogin => self.login_due = Some(Instant::now()),
                 #[cfg(target_os = "ios")]
                 Action::Notifications(enabled) => {
                     let saved = if enabled {
@@ -841,6 +850,8 @@ impl Runtime {
                 let request = SystemRequest::LoginStatus(login.target.clone(), login.id.clone());
                 if self.net.command(Command::System(request)) {
                     self.login_due = None;
+                } else {
+                    self.login_due = Some(Instant::now() + Duration::from_secs(2));
                 }
             } else {
                 self.login_due = None;
@@ -850,6 +861,10 @@ impl Runtime {
 
     pub fn reload_system(&mut self) {
         self.system_route = None;
+    }
+
+    pub fn login_wait(&self) -> Option<Duration> {
+        self.login_due.filter(|_| self.visible).map(|due| due.saturating_duration_since(Instant::now()))
     }
 
     fn apply_system(
@@ -916,6 +931,8 @@ impl Runtime {
                 shell.system.settings.agents = network.can_manage.then_some(agents);
                 shell.system.settings.network = Some(network);
             }
+            SystemData::Defaults(result) => shell.system.settings.defaults.loaded(result),
+            SystemData::DefaultChanged(result) => shell.system.settings.defaults.finish(result),
             SystemData::Git(rows) => shell.system.settings.panes.git = Some(rows),
             SystemData::Connections(rows) => shell.system.settings.panes.connections = Some(rows),
             SystemData::Omp(rows) => shell.system.settings.panes.omp = Some(rows),
@@ -935,17 +952,14 @@ impl Runtime {
                 }
                 self.crew_items = Some((id, items));
             }
-            SystemData::Login(login) => {
-                self.login_due = login
-                    .as_ref()
-                    .filter(|login| login.state == settings::LoginState::Waiting)
-                    .map(|_| Instant::now() + Duration::from_secs(2));
-                let done = login
-                    .as_ref()
-                    .is_some_and(|login| login.state == settings::LoginState::Done);
-                shell.system.settings.set_login(login);
-                if done {
-                    self.send_system(SystemRequest::Settings(settings::Action::CheckAgents));
+            SystemData::Login(login) => self.accept_login(login, &mut shell.system.settings),
+            SystemData::LoginChecked(target, id, result) => {
+                let settings = &mut shell.system.settings;
+                if settings.login.as_ref().is_some_and(|login| login.id == id && login.target == target) {
+                    match result {
+                        Ok(login) => self.accept_login(Some(login), settings),
+                        Err(error) => settings.login_check_failed(error),
+                    }
                 }
             }
             SystemData::PublicVerified(requested, origin) => {
@@ -997,6 +1011,18 @@ impl Runtime {
                 }
             },
             SystemData::SignedOut => self.sign_out(store, shell),
+        }
+    }
+
+    fn accept_login(&mut self, login: Option<settings::Login>, settings: &mut settings::Settings) {
+        self.login_due = login
+            .as_ref()
+            .filter(|login| login.state == settings::LoginState::Waiting)
+            .map(|_| Instant::now() + Duration::from_secs(2));
+        let done = login.as_ref().is_some_and(|login| login.state == settings::LoginState::Done);
+        settings.set_login(login);
+        if done {
+            self.send_system(SystemRequest::Settings(settings::Action::CheckAgents));
         }
     }
 

@@ -208,6 +208,7 @@ fn readers_contract_live_gateway() {
 #[cfg(unix)]
 #[test]
 fn native_settings_agent_login_contract() {
+    use app_core::readers::settings::DefaultSetting;
     use app_core::readers::system_actions::{AgentLogin, LoginState};
     let Some((_process, gateway)) = serve_with_agent(true) else {
         eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
@@ -217,11 +218,18 @@ fn native_settings_agent_login_contract() {
     client.claim(EMAIL, PASSWORD, PASSWORD, None).unwrap();
     client.sign_in(EMAIL, PASSWORD).unwrap();
 
+    let before = client.agent_defaults().unwrap();
+    let updated = client.change_agent_default(DefaultSetting::Tools, !before.agentpack_tools).unwrap();
+    assert_eq!(updated.agentpack_tools, !before.agentpack_tools);
+    assert_eq!(updated.code_mode, before.code_mode);
+    assert_eq!(client.agent_defaults().unwrap().agentpack_tools, updated.agentpack_tools);
+
     let start = client
         .agent_login("claude", None, AgentLogin::Start("claudeai"))
         .unwrap()
         .unwrap();
     assert!(start.state == LoginState::Waiting);
+    assert!(start.expires_at.is_some());
     assert_eq!(start.input.as_ref(), "code");
     assert_eq!(start.url.as_ref(), "https://auth.example.invalid/device");
     client
@@ -250,6 +258,61 @@ fn native_settings_agent_login_contract() {
         .any(|row| row.harness.as_ref() == "claude" && row.signed_in));
     client.sign_out_everywhere().unwrap();
     assert_eq!(client.auth(), Auth::SignedOut);
+}
+
+#[test]
+fn settings_defaults_and_expired_login_wire_contract() {
+    use app_core::readers::{settings::DefaultSetting, system_actions::{AgentLogin, LoginState}};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "Settings fixture").unwrap();
+    let worker = std::thread::spawn(move || {
+        for (request, payload, response) in [
+            ("PUT /api/agents/defaults", r#"{"agentpack_tools":false}"#,
+                r#"{"agentpack_tools":false,"code_mode":true}"#),
+            ("GET /api/agents/claude/login/attempt?node=peer", "",
+                r#"{"id":"attempt","state":"failed","error":"sign-in timed out","code":"expired","url":"https://login.example.test","expires_at":"2026-12-22T12:34:00Z"}"#),
+        ] {
+            let (mut wire, _) = server.accept().unwrap();
+            wire.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut reader = BufReader::new(&mut wire);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line, format!("{request} HTTP/1.1\r\n"));
+            let mut length = 0;
+            loop {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            assert_eq!(body, payload.as_bytes());
+            write!(wire, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
+        }
+    });
+    let mut client = Client::new(gateway, TokenStorage {
+        save: |_, _| Ok(()),
+        load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+    }).unwrap();
+    let defaults = client.change_agent_default(DefaultSetting::Tools, false).unwrap();
+    assert!(!defaults.agentpack_tools);
+    assert_eq!(defaults.code_mode, Some(true));
+    let step = client.agent_login("claude", Some("peer"), AgentLogin::Status("attempt"))
+        .unwrap().unwrap();
+    assert!(step.state == LoginState::Expired);
+    assert!(step.code.is_empty() && step.url.is_empty());
+    assert_eq!(step.expires_at.as_deref(), Some("2026-12-22T12:34:00Z"));
+    worker.join().unwrap();
 }
 
 #[test]

@@ -1143,14 +1143,14 @@ impl App {
         if self.redraw || self.graphics.surface_changed(window) {
             return;
         }
-        let repaint = self.ui.repaint_at();
-        let deadline = [deadline, self.connection.as_ref().and_then(crate::startup::Connection::deadline)]
-            .into_iter().flatten().min_by(f64::total_cmp);
-        let wake = match (repaint, deadline) {
-            (Some(repaint), Some(deadline)) => Some(repaint.min(deadline)),
-            _ => repaint.or(deadline),
-        };
-        window.wait(wake);
+        window.wait(self.next_wake(window.time(), deadline));
+    }
+
+    fn next_wake(&self, now: f64, deadline: Option<f64>) -> Option<f64> {
+        let login = self.runtime.as_ref().and_then(Runtime::login_wait)
+            .map(|wait| now + wait.as_secs_f64());
+        [self.ui.repaint_at(), deadline, login, self.connection.as_ref().and_then(crate::startup::Connection::deadline)]
+            .into_iter().flatten().min_by(f64::total_cmp)
     }
 
     fn finish_startup(
@@ -1354,8 +1354,7 @@ pub(super) fn run(
         Ok(if app.redraw || app.graphics.needs_present() {
             Schedule::NextFrame
         } else {
-            Schedule::WaitUntil([app.ui.repaint_at(), app.connection.as_ref().and_then(crate::startup::Connection::deadline)]
-                .into_iter().flatten().min_by(f64::total_cmp))
+            Schedule::WaitUntil(app.next_wake(window.time(), None))
         })
     }))
 }
