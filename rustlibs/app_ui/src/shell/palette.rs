@@ -1,7 +1,12 @@
 use app_core::store::{SessionRow, Store};
-use pxui::{ui::Pick, KeyCode, Mods, Overlay, PickRow, Picker, Ui};
+use pxui::geom::Edges;
+use pxui::ui::{Align, Node, Pick, Size};
+use pxui::{KeyCode, Mods, Overlay, PickRow, Picker, Point, Presentation, Ui};
+use app_core::readers::session_actions::SessionChange;
 
 use super::Shell;
+use super::build_list::{harness_name, machine_name, session_label};
+use crate::kit::{self, BODY, KEYS, META, S};
 use crate::{Route, SessionQuery};
 
 pub(super) const COMMAND: Mods = if cfg!(any(target_os = "macos", target_os = "ios")) {
@@ -10,13 +15,20 @@ pub(super) const COMMAND: Mods = if cfg!(any(target_os = "macos", target_os = "i
     Mods::CTRL
 };
 
-const SHORTCUTS: &[(&str, &str, &str)] = &[
-    ("Command palette", "⌘K", "Ctrl+K / Ctrl+Shift+K"),
-    ("Toggle terminal", "⌘J", "Ctrl+J"),
-    ("New shell", "Ctrl+Shift+`", "Ctrl+Shift+`"),
-    ("Next session that needs you", "⌘⇧J", "Ctrl+Shift+J"),
-    ("List shortcuts", "?", "?"),
-    ("Agents, Build, System", "G then 1–3", "G then 1–3"),
+const MAC: bool = cfg!(any(target_os = "macos", target_os = "ios"));
+
+const SHORTCUTS: &[(&str, &str)] = &[
+    ("Command palette", if MAC { "⌘K" } else { "Ctrl+K (Ctrl+Shift+K in a terminal)" }),
+    ("Toggle terminal", if MAC { "⌘J / Ctrl+`" } else { "Ctrl+J / Ctrl+`" }),
+    ("New shell", "Ctrl+Shift+`"),
+    ("Next session that needs you", if MAC { "⌘⇧J" } else { "Ctrl+Shift+J" }),
+    ("Agents, Build, System", if MAC { "G then 1–3, or ⌥⌘1–3" } else { "G then 1–3, or Ctrl+1–3" }),
+    ("Filter the list", if MAC { "⌘F" } else { "Ctrl+F" }),
+    ("Rename a session", "F2"),
+    ("Answer a permission card", "Tab, then Enter on your choice"),
+    ("Send a message, start a chat", "Enter"),
+    ("Interrupt with a queued message", if MAC { "⌘↵" } else { "Ctrl+↵" }),
+    ("List shortcuts", "?"),
 ];
 
 #[derive(Clone, Copy)]
@@ -28,6 +40,9 @@ enum Target {
     System(&'static str),
     Terminal(bool),
     Install,
+    Stop,
+    Close,
+    Fork,
     PullRequest,
     Compact,
     RetryActivity,
@@ -45,7 +60,8 @@ struct Context {
 struct Entry {
     target: Target,
     label: Box<str>,
-    detail: Box<str>,
+    /// Shown behind the label (from "·") or, a key, at the row's end.
+    note: Box<str>,
     group: &'static str,
     score: u8,
 }
@@ -138,114 +154,53 @@ impl Palette {
         if query.starts_with('?') {
             return;
         }
-        let mut push = |target, group, label: &str, detail: &str| {
-            let rank = score(&label.to_lowercase(), &detail.to_lowercase(), &query);
+        // `words` match as the label does, ranked below it.
+        let mut push = |target, group, label: &str, note: &str, words: &str| {
+            let rank = score(&label.to_lowercase(), &words.to_lowercase(), &query);
             if rank != 0 {
-                self.entries.push(Entry {
-                    target,
-                    label: label.into(),
-                    detail: detail.into(),
-                    group,
-                    score: rank,
-                });
+                self.entries.push(Entry { target, label: label.into(), note: note.into(), group, score: rank });
             }
         };
-        let mut sessions = |group, include: fn(&SessionRow) -> bool| {
-            for (index, row) in store
-                .sessions
-                .iter()
-                .enumerate()
-                .filter(|(_, row)| include(row))
-            {
-                let label = if row.name.is_empty() {
-                    &row.id
-                } else {
-                    &row.name
-                };
-                let machine = store
-                    .gateways
-                    .iter()
-                    .find(|node| node.id == row.node_id)
-                    .map_or(row.node_id.as_ref(), |node| node.name.as_ref());
-                let detail = format!(
-                    "{} · {} · {} · {}",
-                    row.harness, row.mode, row.directory, machine
-                );
-                push(Target::Session(index), group, label, &detail);
+        let mut chats = |group, closed: &str, include: &dyn Fn(&SessionRow) -> bool| {
+            for (index, row) in store.sessions.iter().enumerate().filter(|(_, row)| include(row)) {
+                let folder = row.directory.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or_default();
+                let (agent, machine) = (harness_name(&row.harness), machine_name(store, row));
+                let words = format!("{agent} · {} · {} · {machine}", row.mode, row.directory);
+                push(Target::Session(index), group, &session_label(row), &format!("· {closed}{folder} · {machine}"), &words);
             }
         };
-        sessions("Needs you", needs_you);
-        if let Some(row) = store.sessions.iter().find(|row| current(route, row)) {
-            if row.transport.as_ref() == "acp" && row.archived_at.is_none() {
-                push(
-                    Target::Terminal(false),
-                    "This session",
-                    "Toggle terminal",
-                    "",
-                );
-                if row.reachable {
-                    push(Target::Terminal(true), "This session", "New shell", "");
-                }
-            }
-            if row.reachable {
-                push(Target::Install, "This session", "Install package…", "");
-            }
-        }
-        if let Some(label) = self.context.git {
-            push(Target::PullRequest, "This session", label, "");
-        }
-        if self.context.compact {
-            push(Target::Compact, "This session", "Compact context", "");
-        }
-        if let Some((message, retry, trace)) = self.context.activity {
-            if retry {
-                push(Target::RetryActivity, "Activity", "Retry", message);
-            }
-            if trace {
-                push(Target::CopyActivityTrace, "Activity", "Copy trace", message);
-            }
-            push(Target::DismissActivity, "Activity", "Dismiss", message);
-        }
-        push(Target::New, "Go to", "New chat", "");
-        if crew {
-            push(Target::Agents, "Go to", "Agents", "");
-        }
-        push(Target::Build, "Go to", "Build", "");
-        for (label, anchor) in [
-            ("System", "usage"),
-            ("Usage", "usage"),
-            ("Machines", "machines"),
-            ("Settings", "settings"),
-        ] {
-            push(Target::System(anchor), "Go to", label, "");
-        }
+        chats("Needs you", "", &needs_you);
         if !query.is_empty() {
-            for (group, history) in [("Sessions", false), ("History", true)] {
-                for (index, row) in store.sessions.iter().enumerate() {
-                    if (history && row.closed_at.is_some() && row.parent_id.is_empty())
-                        || (!history
-                            && row.closed_at.is_none()
-                            && row.archived_at.is_none()
-                            && !needs_you(row))
-                    {
-                        let label = if row.name.is_empty() {
-                            &row.id
-                        } else {
-                            &row.name
-                        };
-                        let machine = store
-                            .gateways
-                            .iter()
-                            .find(|node| node.id == row.node_id)
-                            .map_or(row.node_id.as_ref(), |node| node.name.as_ref());
-                        let detail = format!(
-                            "{} · {} · {} · {}",
-                            row.harness, row.mode, row.directory, machine
-                        );
-                        push(Target::Session(index), group, label, &detail);
-                    }
-                }
+            chats("Sessions", "", &|row| row.closed_at.is_none() && row.archived_at.is_none() && !needs_you(row));
+            chats("History", "Closed · ", &|row| row.closed_at.is_some() && row.parent_id.is_empty());
+        }
+        const HERE: &str = "This session";
+        if let Some(row) = store.sessions.iter().find(|row| current(route, row)) {
+            let live = row.reachable && row.archived_at.is_none();
+            if row.transport.as_ref() == "acp" && row.archived_at.is_none() {
+                push(Target::Terminal(false), HERE, "Toggle terminal", if MAC { "⌘J" } else { "Ctrl+J" }, "");
+                if row.reachable { push(Target::Terminal(true), HERE, "New shell", "Ctrl+Shift+`", ""); }
             }
+            if SessionChange::Stop.allowed(row) { push(Target::Stop, HERE, &format!("Stop {}…", harness_name(&row.harness)), "", ""); }
+            if row.reachable && !row.directory.is_empty() { push(Target::Install, HERE, "Install package…", "", ""); }
+            if live && row.closed_at.is_none() { push(Target::Close, HERE, if super::build_list::busy(store, row) { "Close session…" } else { "Close session" }, "", ""); }
+            if SessionChange::Fork.allowed(row) { push(Target::Fork, HERE, "Fork conversation", "", ""); }
+        }
+        if let Some(label) = self.context.git { push(Target::PullRequest, HERE, label, "", ""); }
+        if self.context.compact { push(Target::Compact, HERE, "Compact context", "", ""); }
+        if let Some((message, retry, trace)) = self.context.activity {
+            let note = format!("· {message}");
+            if retry { push(Target::RetryActivity, "Activity", "Retry", &note, message); }
+            if trace { push(Target::CopyActivityTrace, "Activity", "Copy trace", &note, message); }
+            push(Target::DismissActivity, "Activity", "Dismiss", &note, message);
+        }
+        push(Target::New, "Go to", "New chat", "", "");
+        let key = |number| format!("{}{number}", if MAC { "⌘" } else { "Ctrl+" });
+        if crew { push(Target::Agents, "Go to", "Agents", &key(1), ""); }
+        push(Target::Build, "Go to", "Build", &key(2), "");
+        push(Target::System("usage"), "Go to", "System", &key(3), "");
+        for (label, anchor) in [("Usage", "usage"), ("Machines", "machines"), ("Settings", "settings")] {
+            push(Target::System(anchor), "Go to", label, "", "");
         }
         self.entries.sort_by_key(|row| {
             let group = match row.group {
@@ -262,50 +217,44 @@ impl Palette {
 
     fn draw(&mut self, ui: &mut Ui) -> Option<Target> {
         let mut selected = None;
-        let overlay = ui.modal(
-            "command-palette",
-            &Overlay::DEFAULT.name("Command palette").w_px(560.0),
-            |ui| {
-                let result = ui.picker(
-                    "commands",
-                    "Find a chat or command",
-                    &self.query,
-                    &Picker::DEFAULT.slash(false),
-                    &mut |_, rows| {
-                        let mut group = "";
-                        for entry in &self.entries {
-                            let mut row = PickRow::new(&entry.label).detail(&entry.detail);
-                            if entry.group != group {
-                                group = entry.group;
-                                row = row.heading(group);
-                            }
-                            rows.push(row);
-                        }
-                    },
-                );
-                if result.query != self.query && result.query.len() <= self.query.capacity() {
-                    self.query.clear();
-                    self.query.push_str(result.query);
-                    self.dirty = true;
-                } else if let Pick::Pick(index) = result.pick {
-                    selected = self.entries.get(index as usize).map(|row| row.target);
-                }
-                if self.query.trim_start().starts_with('?') {
-                    for &(label, mac, other) in SHORTCUTS {
-                        ui.label_fmt(
-                            format_args!(
-                                "{label}    {}",
-                                if COMMAND == Mods::META { mac } else { other }
-                            ),
-                            pxui::Label::BODY,
-                        );
+        let view = ui.content_rect();
+        let overlay = Overlay::DEFAULT.name("Command palette").w_px(680f32.min(view.w - 32.0)).at(Point::new(0.0, (view.h * 0.12).round())).present(Presentation::Top);
+        // A modal insets what it holds by 1 px.
+        let open = ui.modal("command-palette", &overlay, |ui| { ui.column(Node::column().w(Size::Grow).margin(Edges::xy(-1.0, -1.0)), |ui| {
+            let result = kit::picker_pad(S[7], || ui.picker("commands", "Find a chat or command", &self.query, &Picker::DEFAULT.slash(false).limit(17), &mut |_, rows| {
+                let mut group = "";
+                for entry in &self.entries {
+                    let mut row = PickRow::new(&entry.label).detail(&entry.note);
+                    if entry.group != group {
+                        group = entry.group;
+                        row = row.heading(group);
                     }
-                } else if self.entries.is_empty() && !self.dirty {
-                    ui.label("No matches", pxui::Label::BODY);
+                    rows.push(row);
                 }
-            },
-        );
-        self.open = overlay.open && selected.is_none();
+            }));
+            if result.query != self.query && result.query.len() <= self.query.capacity() {
+                self.query.clear();
+                self.query.push_str(result.query);
+                self.dirty = true;
+            } else if let Pick::Pick(index) = result.pick {
+                selected = self.entries.get(index as usize).map(|row| row.target);
+            }
+            // The empty results above keep their 20 px of padding.
+            let note = Node::column().w(Size::Grow).padding(Edges::xy(S[4], S[3])).margin(Edges::ZERO.t(-20.0));
+            if self.query.trim_start().starts_with('?') {
+                ui.column(note.gap(S[1]), |ui| {
+                    for &(label, keys) in SHORTCUTS {
+                        ui.row(Node::row().w(Size::Grow).gap(S[5]).align(Align::Center), |ui| {
+                            ui.label(label, BODY.grow());
+                            ui.label(keys, *KEYS);
+                        });
+                    }
+                });
+            } else if self.entries.is_empty() && !self.dirty {
+                ui.column(note, |ui| { ui.label("No matches", *META); });
+            }
+        }); }).open;
+        self.open = open && selected.is_none();
         selected
     }
 }
@@ -332,7 +281,9 @@ impl Shell {
                 && ui.key_pressed(KeyCode::Char('k'), COMMAND.with(Mods::SHIFT)));
         let shortcuts = !ui.text_input_focused()
             && (ui.key_pressed(KeyCode::Char('?'), Mods::NONE)
-                || ui.key_pressed(KeyCode::Char('?'), Mods::SHIFT));
+                || ui.key_pressed(KeyCode::Char('?'), Mods::SHIFT)
+                // Hosts report the key, not what Shift makes of it.
+                || ui.key_pressed(KeyCode::Char('/'), Mods::SHIFT));
         if key || shortcuts {
             if self.palette.open && key {
                 self.palette.open = false;
@@ -374,6 +325,16 @@ impl Shell {
                         install: true,
                         find: None,
                     }),
+                Target::Stop | Target::Close | Target::Fork => {
+                    if let Some(row) = store.sessions.iter().find(|row| current(&self.route, row)) {
+                        match target {
+                            Target::Stop => { self.row_menu.submit(row, SessionChange::Stop); }
+                            Target::Fork => { self.row_menu.submit(row, SessionChange::Fork); }
+                            _ => if let Some(change) = self.row_menu.close(store, row) { self.visibility.queue(change); },
+                        }
+                    }
+                    None
+                }
                 Target::PullRequest => {
                     if self.session_tools.palette_git_label(&self.route).is_some() {
                         self.session_tools.request_pull_request();
