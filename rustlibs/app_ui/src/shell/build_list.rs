@@ -2,7 +2,7 @@ use app_core::store::{SessionRow, Store};
 use pxui::geom::{Rect, Rgba};
 use pxui::ui::{Along, Axis, Look, Node, Role, SectionList, SectionPart, Size, int_key};
 use pxui::{Button, Fill, Icon, IconButton, Label, Paint, Point, SearchField, Ui};
-use std::collections::HashMap;
+use std::io::Write;
 
 use super::{COMPACT_WIDTH, history::Paging};
 use crate::route::{Route, SessionQuery};
@@ -14,12 +14,12 @@ enum Listed {
     Session {
         index: usize,
         depth: bool,
-        family: Option<Box<str>>,
+        family: usize,
         attention: bool,
     },
     More {
         root: usize,
-        label: Box<str>,
+        hidden: Option<usize>,
     },
 }
 
@@ -35,6 +35,9 @@ pub struct BuildList {
     search: [u8; 96],
     search_len: usize,
     rows: Vec<Listed>,
+    addresses: Vec<usize>,
+    members: Vec<(usize, usize)>,
+    families: Vec<(usize, usize, usize)>,
     family: Option<(Box<str>, Box<str>)>,
     show_all: bool,
     selected: Option<(Box<str>, Box<str>)>,
@@ -54,6 +57,9 @@ impl BuildList {
             search: [0; 96],
             search_len: 0,
             rows: Vec::new(),
+            addresses: Vec::new(),
+            members: Vec::new(),
+            families: Vec::new(),
             family: None,
             show_all: false,
             selected: None,
@@ -144,14 +150,14 @@ impl BuildList {
         self.rows.clear();
         let needle = &self.search[..self.search_len];
         let needle = std::str::from_utf8(needle).unwrap_or_default().trim();
-        let all: Vec<_> = store.sessions.iter().chain(&store.history).collect();
-        let addresses: HashMap<_, _> = all
-            .iter()
-            .enumerate()
-            .map(|(index, row)| ((row.node_id.as_ref(), row.id.as_ref()), index))
-            .collect();
-        let mut families = HashMap::<usize, Vec<usize>>::new();
-        let mut order = Vec::new();
+        let row_at = |index| store.session_at(index).expect("index from store");
+        let count = store.sessions.len() + store.history.len();
+        self.addresses.clear();
+        self.addresses.extend(0..count);
+        self.addresses
+            .sort_unstable_by_key(|&index| address(row_at(index)));
+        self.members.clear();
+        self.families.clear();
         for (index, row) in store.sessions.iter().chain(&store.history).enumerate() {
             let closed = row.closed_at.is_some() || row.archived_at.is_some();
             if (self.query.view_history && (!closed || !row.parent_id.is_empty()))
@@ -184,23 +190,32 @@ impl BuildList {
             let root = if self.query.view_history {
                 index
             } else {
-                family_root(&all, &addresses, index)
+                family_root(store, &self.addresses, index)
             };
-            let family = families.entry(root).or_insert_with(|| {
-                order.push(root);
-                Vec::new()
-            });
-            if root != index {
-                family.push(index);
-            }
+            self.members.push((root, index));
         }
-        for root in order {
-            let row = all[root];
-            let kids = &families[&root];
+        self.members.sort_unstable();
+        let mut start = 0;
+        for group in self.members.chunk_by(|a, b| a.0 == b.0) {
+            let end = start + group.len();
+            // Sort families where their first matching row appeared in the original list.
+            self.families.push((group[0].1, start, end));
+            start = end;
+        }
+        self.families.sort_unstable();
+        for &(_, start, end) in &self.families {
+            let kids = &self.members[start..end];
+            let root = kids[0].0;
+            let row = row_at(root);
+            let children = || {
+                kids.iter()
+                    .map(|&(_, index)| index)
+                    .filter(|&index| index != root)
+            };
             if needle.is_empty()
                 && !self.query.view_history
                 && (row.closed_at.is_some() || row.archived_at.is_some())
-                && !kids.iter().any(|&index| working(all[index]))
+                && !children().any(|index| working(row_at(index)))
             {
                 continue;
             }
@@ -218,17 +233,10 @@ impl BuildList {
                 .is_some_and(|(node, id)| *node == row.node_id && *id == row.id);
             let open = expanded || !needle.is_empty();
             let all_open = (expanded && self.show_all) || !needle.is_empty();
-            let active = kids.iter().any(|&index| working(all[index]));
+            let active = children().any(|index| working(row_at(index)));
             let attention =
-                needs_attention(row) || kids.iter().any(|&index| needs_attention(all[index]));
-            let count = kids.len();
-            let family = (count != 0).then(|| {
-                if count == 1 {
-                    "1 chat".into()
-                } else {
-                    format!("{count} chats").into()
-                }
-            });
+                needs_attention(row) || children().any(|index| needs_attention(row_at(index)));
+            let family = children().count();
             self.rows.push(Listed::Session {
                 index: root,
                 depth: false,
@@ -236,8 +244,8 @@ impl BuildList {
                 attention,
             });
             let mut hidden = 0;
-            for (position, &index) in kids.iter().enumerate() {
-                let child = all[index];
+            for (position, index) in children().enumerate() {
+                let child = row_at(index);
                 let short = if active {
                     working(child)
                 } else {
@@ -254,18 +262,16 @@ impl BuildList {
                     self.rows.push(Listed::Session {
                         index,
                         depth: true,
-                        family: None,
+                        family: 0,
                         attention: needs_attention(child),
                     });
                 }
             }
             if open && hidden > 0 && needle.is_empty() && self.rows.len() < MAX_VISIBLE {
-                let label = if all_open {
-                    "Show less".into()
-                } else {
-                    format!("Show {hidden} more").into()
-                };
-                self.rows.push(Listed::More { root, label });
+                self.rows.push(Listed::More {
+                    root,
+                    hidden: (!all_open).then_some(hidden),
+                });
             }
         }
         self.dirty = false;
@@ -373,8 +379,15 @@ impl BuildList {
                             depth,
                             family,
                             attention,
-                        } => (*index, *depth, family.as_deref(), *attention),
-                        Listed::More { root, label } => {
+                        } => (*index, *depth, *family, *attention),
+                        Listed::More { root, hidden } => {
+                            let mut bytes = [0; 32];
+                            let label = match hidden {
+                                Some(hidden) => {
+                                    write_label(&mut bytes, format_args!("Show {hidden} more"))
+                                }
+                                None => "Show less",
+                            };
                             if ui.button("family-more", label, &Button::DEFAULT).clicked {
                                 action(*root, RowAction::FamilyMore);
                             }
@@ -402,35 +415,49 @@ impl BuildList {
     }
 }
 
-fn family_root(
-    rows: &[&SessionRow],
-    addresses: &HashMap<(&str, &str), usize>,
-    index: usize,
-) -> usize {
+fn address(row: &SessionRow) -> (&str, &str) {
+    (&row.node_id, &row.id)
+}
+
+fn family_root(store: &Store, addresses: &[usize], index: usize) -> usize {
     let mut current = index;
-    for _ in 0..rows.len() {
-        let row = rows[current];
+    for _ in 0..addresses.len() {
+        let row = store.session_at(current).expect("index from store");
         let parent = if row.parent_id.is_empty() {
             &row.origin_id
         } else {
             &row.parent_id
         };
-        let Some(&next) = addresses
-            .get(&(row.node_id.as_ref(), parent.as_ref()))
-            .filter(|&&next| !parent.is_empty() && next != current)
-        else {
+        if parent.is_empty() {
+            return current;
+        }
+        let key = (row.node_id.as_ref(), parent.as_ref());
+        let Ok(found) = addresses.binary_search_by_key(&key, |&i| {
+            address(store.session_at(i).expect("index from store"))
+        }) else {
             return current;
         };
-        if row.parent_id.is_empty()
-            && (rows[next].project_key != row.project_key
-                || rows[next].closed_at.is_some()
-                || rows[next].archived_at.is_some())
+        let next = addresses[found];
+        let next_row = store.session_at(next).expect("index from store");
+        if next == current
+            || (row.parent_id.is_empty()
+                && (next_row.project_key != row.project_key
+                    || next_row.closed_at.is_some()
+                    || next_row.archived_at.is_some()))
         {
             return current;
         }
         current = next;
     }
     index
+}
+
+fn write_label<'a>(bytes: &'a mut [u8], label: std::fmt::Arguments<'_>) -> &'a str {
+    let capacity = bytes.len();
+    let mut rest = &mut *bytes;
+    rest.write_fmt(label).expect("family label fits");
+    let written = capacity - rest.len();
+    std::str::from_utf8(&bytes[..written]).expect("formatted UTF-8")
 }
 
 fn needs_attention(row: &SessionRow) -> bool {
@@ -508,7 +535,7 @@ fn draw_row(
     height: f32,
     menu_size: f32,
     depth: bool,
-    family: Option<&str>,
+    family: usize,
     attention: bool,
 ) -> Option<RowAction> {
     let name = if row.name.is_empty() {
@@ -570,7 +597,13 @@ fn draw_row(
             } else if open.clicked {
                 action = Some(RowAction::Open);
             }
-            if let Some(label) = family {
+            if family != 0 {
+                let mut bytes = [0; 32];
+                let label = if family == 1 {
+                    "1 chat"
+                } else {
+                    write_label(&mut bytes, format_args!("{family} chats"))
+                };
                 if ui.button(int_key(key, 5), label, &Button::DEFAULT).clicked {
                     action = Some(RowAction::Family);
                 }
