@@ -486,8 +486,11 @@ impl Conversation {
             row.prepare_markdown(true);
         }
         if row.text.len() > self.current_capacity {
+            let text = std::mem::take(&mut row.text);
             let mut replacement = row.clone();
-            replacement.text.reserve(row.text.len());
+            row.text = text;
+            replacement.text.reserve(row.text.len().saturating_mul(2));
+            replacement.text.push_str(&row.text);
             self.current_capacity = replacement.text.capacity();
             return RowsChanged { first, count: 1, patch: Patch::Update(replacement) };
         }
@@ -689,7 +692,12 @@ pub fn row_channel<T: Send + 'static>(
 ) -> io::Result<(Conversation, RowSender, RowReceiver<T>)> {
     let (send, incoming) = mpsc::sync_channel::<Pending>(ROW_BATCH);
     let (ready, receive) = mpsc::sync_channel(ROW_BATCH);
-    let (recycle, returned) = mpsc::sync_channel(ROW_BATCH * STREAM_BATCH);
+    // Buffer each delta that can be pending across ingest, layout and presentation.
+    let buffers = ROW_BATCH * (STREAM_BATCH + 1) + STREAM_BATCH + 2;
+    let (recycle, returned) = mpsc::sync_channel(buffers);
+    for _ in 0..buffers {
+        let _ = recycle.try_send(Row { text: String::with_capacity(64), ..Row::default() });
+    }
     std::thread::Builder::new()
         .name("chat-layout".into())
         .spawn(move || {
@@ -1056,6 +1064,22 @@ mod tests {
             assert_eq!(live.map(|change| (change.first, change.count)), historical.map(|change| (change.first, change.count)));
             assert_eq!(wire.rows(), replay.rows());
             assert_eq!(wire.state().status(), replay.state().status());
+        }
+    }
+
+    #[test]
+    fn delayed_presentation_keeps_delta_buffers_available() {
+        let (mut decoder, _sender, _rows) = row_channel(Arc::new(|| {}), |_| ()).unwrap();
+        let first = br#"{"seq":1,"kind":"agent_message_chunk","payload":{"text":"start"}}"#;
+        decoder.ingest(first).unwrap();
+        // Begin a turn before any payload buffers have returned from the UI.
+        for seq in 2..=(ROW_BATCH * (STREAM_BATCH + 1)) {
+            let event = format!(r#"{{"seq":{seq},"kind":"agent_message_chunk","payload":{{"text":" a"}}}}"#);
+            let Patch::Append { text, .. } = decoder.ingest(event.as_bytes()).unwrap().unwrap().patch else {
+                panic!("expected a text delta");
+            };
+            assert_eq!(text, " a");
+            assert!(text.capacity() >= 64, "the delta should use an existing buffer");
         }
     }
 
