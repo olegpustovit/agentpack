@@ -1275,6 +1275,8 @@ impl Runtime {
                 shell.system.settings.panes.set_needs_update(settings::Pane::Git, false);
                 shell.system.settings.panes.git = Some(rows);
             }
+            SystemData::GitImportChoices(Err(error)) if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
+            SystemData::GitImportChoices(choices) => shell.system.settings.panes.git_import_choices(choices),
             SystemData::Connections(rows) => {
                 shell.system.settings.panes.set_needs_update(settings::Pane::Connections, false);
                 shell.system.settings.panes.connections = Some(rows);

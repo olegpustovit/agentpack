@@ -66,6 +66,7 @@ pub(super) enum Data {
     Defaults(Result<settings_read::AgentDefaults, Error>),
     DefaultChanged(Result<settings_read::AgentDefaults, Error>),
     Git(Vec<settings::GitIdentity>),
+    GitImportChoices(Result<Vec<system_panes::GitImportCandidate>, Error>),
     GitHubAttached(Box<str>),
     SharedAgents(Result<Vec<(Box<str>, app_core::readers::agents::SharedSignIn)>, Error>),
     Connections(Vec<settings::Connection>),
@@ -114,7 +115,7 @@ pub(super) enum Request {
     Settings(settings::Action),
     ConnectionStatus(Box<str>),
     Problems(system::problems::Action),
-    LoginStatus(settings::AgentTarget, Box<str>, Option<Box<str>>),
+    LoginStatus(settings::AgentTarget, Box<str>, Option<settings::GitHubLoginPurpose>),
     ChangePeer(Box<str>, bool),
     Machine(system::MachineAction),
     MachinePoll(Box<str>),
@@ -153,7 +154,7 @@ impl Request {
                 settings::PaneAction::Memory(..) | settings::PaneAction::ReadMemory => "Couldn't update memory",
                 settings::PaneAction::CreateGit { .. } | settings::PaneAction::DefaultGit(_) | settings::PaneAction::DeleteGit(_)
                 | settings::PaneAction::DisconnectGitHub(_) | settings::PaneAction::GitEmail(..)
-                | settings::PaneAction::GitHubStart { .. } | settings::PaneAction::GitHubAttach { .. } => "Couldn't update Git identities",
+                | settings::PaneAction::GitHubStart { .. } | settings::PaneAction::GitHubAttach { .. } | settings::PaneAction::GitHubCreate(_) => "Couldn't update Git identities",
                 _ => "Couldn't update the connection",
             },
             Self::Settings(_) => "Couldn't update settings",
@@ -297,7 +298,7 @@ impl Request {
                 let checked = result.and_then(|step| {
                     let mut login = login_step(target.clone(), step.ok_or(ErrorKind::InvalidResponse)?, github_identity);
                     if login.github_identity.is_some() && login.state == settings::LoginState::Done {
-                        login.github_account = Some(client.github_identity_account(&id)?);
+                        login.github_account = Some(client.github_identity_profile(&id)?);
                     }
                     Ok(login)
                 });
@@ -466,15 +467,24 @@ impl Request {
                         client.update_git_identity_email(&id, &email)?;
                         vec![git(client)?]
                     }
-                    settings::PaneAction::GitHubStart { identity, scopes } => {
+                    settings::PaneAction::GitHubStart { target: purpose, scopes } => {
                         let target = settings::AgentTarget { harness: "github".into(), node: None };
                         let step = client.github_identity_login(GitHubLogin::Start(&scopes))?
                             .ok_or(ErrorKind::InvalidResponse)?;
-                        vec![Data::Login(Some(login_step(target, step, Some(identity))))]
+                        vec![Data::Login(Some(login_step(target, step, Some(purpose))))]
                     }
                     settings::PaneAction::GitHubAttach { identity, login } => {
                         client.attach_github_identity(&identity, &login)?;
                         vec![Data::GitHubAttached(login), git(client)?]
+                    }
+                    settings::PaneAction::GitHubCreate(draft) => {
+                        client.create_github_identity(&draft)?;
+                        vec![Data::GitHubAttached(draft.login), git(client)?]
+                    }
+                    settings::PaneAction::ScanGit => vec![Data::GitImportChoices(client.git_import_candidates())],
+                    settings::PaneAction::ImportGit(rows) => {
+                        client.import_git_identities(&rows)?;
+                        vec![git(client)?]
                     }
                     settings::PaneAction::Connect { address, label } => {
                         vec![Data::ConnectionStarted(client.start_mcp_login(&address, &label, "/settings/connections"))]
@@ -1537,7 +1547,7 @@ fn login_data(
     Data::Login(step.map(|step| login_step(target, step, None)))
 }
 
-fn login_step(target: settings::AgentTarget, step: system_actions::LoginStep, github_identity: Option<Box<str>>) -> settings::Login {
+fn login_step(target: settings::AgentTarget, step: system_actions::LoginStep, github_identity: Option<settings::GitHubLoginPurpose>) -> settings::Login {
     settings::Login {
         github_identity,
         github_account: None,

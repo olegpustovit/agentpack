@@ -59,6 +59,40 @@ pub struct GitHub {
     pub scopes: Vec<Box<str>>,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct GitHubProfile {
+    pub login: Box<str>,
+    pub name: Box<str>,
+    pub verified_emails: Vec<Box<str>>,
+    pub noreply: Box<str>,
+}
+
+pub struct GitHubIdentityDraft {
+    pub login: Box<str>,
+    pub name: Box<str>,
+    pub email: Box<str>,
+    pub label: Box<str>,
+    pub create_key: bool,
+    pub upload: bool,
+}
+
+#[derive(Clone)]
+pub struct GitImportCandidate {
+    pub name: Box<str>,
+    pub email: Box<str>,
+    pub machine: Box<str>,
+    pub keys: Vec<GitImportKey>,
+    pub key: Option<usize>,
+}
+
+#[derive(Clone)]
+pub struct GitImportKey {
+    node: Option<Box<str>>,
+    path: Box<str>,
+    pub label: Box<str>,
+}
+
 const fn connected() -> bool {
     true
 }
@@ -390,17 +424,60 @@ impl Client {
         Ok(())
     }
 
-    pub fn github_identity_account(&mut self, login: &str) -> Result<Box<str>, Error> {
-        #[derive(Deserialize)]
-        struct Profile {
-            login: Box<str>,
-        }
+    pub fn github_identity_profile(&mut self, login: &str) -> Result<GitHubProfile, Error> {
         let id = id_component(login)?;
-        let profile: Profile = decode(self.read(&format!("/api/git-identities/github/login/{id}/profile"), None, Timeout::Default)?)?;
+        let profile: GitHubProfile = decode(self.read(&format!("/api/git-identities/github/login/{id}/profile"), None, Timeout::Default)?)?;
         if profile.login.is_empty() {
             return Err(ErrorKind::InvalidResponse.into());
         }
-        Ok(profile.login)
+        Ok(profile)
+    }
+
+    pub fn create_github_identity(&mut self, draft: &GitHubIdentityDraft) -> Result<(), Error> {
+        let login = id_component(&draft.login)?;
+        let body = json!({"label":draft.label,"name":draft.name,"email":draft.email,"github_login":login,
+            "key":if draft.create_key { "create" } else { "none" }, "upload":draft.create_key && draft.upload}).to_string();
+        self.request(Method::POST, "/api/git-identities", Some(body.as_bytes()), write_options())?;
+        Ok(())
+    }
+
+    pub fn git_import_candidates(&mut self) -> Result<Vec<GitImportCandidate>, Error> {
+        #[derive(Deserialize)]
+        struct Key { path: Box<str>, state: Box<str> }
+        #[derive(Deserialize)]
+        struct Scan { name: Box<str>, email: Box<str>, keys: Vec<Key> }
+        let known = self.git_identities()?.identities.unwrap_or_default();
+        let peers = self.nodes()?;
+        let mut candidates = BTreeMap::new();
+        for (node, name) in std::iter::once((None, "This gateway")).chain(peers.iter().filter(|peer| peer.online).map(|peer| (Some(peer.id.as_ref()), peer.name.as_ref()))) {
+            let result: Result<Scan, Error> = self.read("/api/git-identities/scan", node, Timeout::Default).and_then(decode);
+            let scan = match result {
+                Ok(scan) => scan,
+                Err(error) if node.is_none() || error.kind == ErrorKind::SignedOut => return Err(error),
+                Err(_) => continue,
+            };
+            if scan.name.is_empty() || !scan.email.contains('@') || known.iter().any(|row| row.email.eq_ignore_ascii_case(&scan.email)) { continue; }
+            let candidate = candidates.entry(scan.email.to_ascii_lowercase()).or_insert(GitImportCandidate {
+                name: scan.name, email: scan.email, machine: name.into(), keys: Vec::new(), key: None,
+            });
+            for key in scan.keys.into_iter().filter(|key| key.state.as_ref() == "importable") {
+                let filename = key.path.rsplit(['/', '\\']).next().unwrap_or(&key.path);
+                let label = format!("{filename} · {name}").into();
+                candidate.keys.push(GitImportKey { node: node.map(Box::from), path: key.path, label });
+            }
+        }
+        Ok(candidates.into_values().collect())
+    }
+
+    pub fn import_git_identities(&mut self, candidates: &[GitImportCandidate]) -> Result<(), Error> {
+        if candidates.is_empty() { return Err(ErrorKind::InvalidResponse.into()); }
+        let batches = git_import_batches(candidates)?;
+        for (node, items) in batches {
+            let body = json!({"items":items}).to_string();
+            let options = Options { node, timeout: Some(Duration::from_secs(60)), ..Options::default() };
+            self.request(Method::POST, "/api/git-identities/import", Some(body.as_bytes()), options)?;
+        }
+        Ok(())
     }
 
     pub fn disconnect_github_identity(&mut self, id: &str) -> Result<(), Error> {
@@ -748,6 +825,32 @@ fn id_component(id: &str) -> Result<&str, ErrorKind> {
     crate::conversation::valid_id(id)
         .then_some(id)
         .ok_or(ErrorKind::InvalidResponse)
+}
+
+fn git_import_batches(candidates: &[GitImportCandidate]) -> Result<BTreeMap<Option<&str>, Vec<Value>>, ErrorKind> {
+    let mut batches: BTreeMap<Option<&str>, Vec<Value>> = BTreeMap::new();
+    for row in candidates {
+        let key = row.key.map(|index| row.keys.get(index).ok_or(ErrorKind::InvalidResponse)).transpose()?;
+        let node = key.and_then(|key| key.node.as_deref());
+        batches.entry(node).or_default().push(json!({"name":row.name,"email":row.email,
+            "key":key.map(|key| json!({"node":node.unwrap_or("local"),"path":key.path}))}));
+    }
+    Ok(batches)
+}
+
+#[test]
+fn git_import_routes_a_selected_key_to_the_gateway_that_scanned_it() {
+    let mut candidate = GitImportCandidate {
+        name: "Fixture".into(), email: "fixture@example.invalid".into(), machine: "Desktop".into(),
+        keys: vec![GitImportKey { node: Some("peer".into()), path: "/home/fixture/.ssh/id_ed25519".into(), label: "Fixture key".into() }],
+        key: None,
+    };
+    let without_key = git_import_batches(std::slice::from_ref(&candidate)).unwrap();
+    assert!(without_key[&None][0]["key"].is_null());
+    candidate.key = Some(0);
+    let with_key = git_import_batches(std::slice::from_ref(&candidate)).unwrap();
+    assert_eq!(with_key[&Some("peer")][0]["key"]["node"], "peer");
+    assert_eq!(with_key[&Some("peer")][0]["email"], "fixture@example.invalid");
 }
 
 fn write_options() -> Options<'static> {

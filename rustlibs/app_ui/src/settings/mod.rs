@@ -2,6 +2,7 @@ use app_core::client::{Error, ErrorKind};
 use app_core::preferences::ThemePreference;
 use app_core::readers::agents::{SharedSignIn, SharedSignInState};
 use app_core::readers::settings::DefaultSetting;
+use app_core::readers::system_panes::{GitHubIdentityDraft, GitHubProfile};
 use pxui::ui::{Node, Size};
 use pxui::{Appearance, Button, Label, Segment, Segmented, TextField, Toggle, Ui};
 
@@ -34,6 +35,7 @@ pub struct Settings {
     pub network: Option<Network>,
     pub network_needs_update: bool,
     pub login: Option<Login>,
+    github_create: Option<GitHubCreate>,
     pub defaults: defaults::Defaults,
     login_check: Option<Error>,
     chat_login: Option<(Box<str>, AgentTarget)>,
@@ -62,8 +64,8 @@ pub struct Agent {
 }
 
 pub struct Login {
-    pub github_identity: Option<Box<str>>,
-    pub github_account: Option<Box<str>>,
+    pub github_identity: Option<GitHubLoginPurpose>,
+    pub github_account: Option<GitHubProfile>,
     pub target: AgentTarget,
     pub id: Box<str>,
     pub state: LoginState,
@@ -71,6 +73,20 @@ pub struct Login {
     pub code: Box<str>,
     pub input: LoginInput,
     pub expires: Option<Box<str>>,
+}
+
+#[derive(Clone)]
+pub enum GitHubLoginPurpose {
+    Create,
+    Existing(Box<str>),
+}
+
+struct GitHubCreate {
+    name: String,
+    label: String,
+    email: usize,
+    create_key: bool,
+    upload: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -223,9 +239,13 @@ impl Settings {
     pub(crate) fn draw_git_login(&mut self, ui: &mut Ui) {
         if let Some((login, identity)) = self.login.as_ref().and_then(|login| login.github_identity.as_ref().map(|id| (login, id))) {
             if let Some(account) = login.github_account.as_ref().filter(|_| login.state == LoginState::Done) {
-                ui.label_fmt(format_args!("Signed in to GitHub as @{account}"), Label::BODY);
-                if ui.button("attach-github", "Use this GitHub sign-in", &Button::DEFAULT).clicked {
-                    self.action = Some(Action::Pane(PaneAction::GitHubAttach { identity: identity.clone(), login: login.id.clone() }));
+                ui.label_fmt(format_args!("Signed in to GitHub as @{}", account.login), Label::BODY);
+                if let GitHubLoginPurpose::Existing(identity) = identity {
+                    if ui.button("attach-github", "Use this GitHub sign-in", &Button::DEFAULT).clicked {
+                        self.action = Some(Action::Pane(PaneAction::GitHubAttach { identity: identity.clone(), login: login.id.clone() }));
+                    }
+                } else if let Some(form) = &mut self.github_create {
+                    self.action = form.draw(ui, account, &login.id).map(Action::Pane).or(self.action.take());
                 }
             }
             self.draw_login(ui);
@@ -296,6 +316,8 @@ impl Settings {
                 .is_some_and(|login| login.state != LoginState::Waiting)
         {
             self.pasted.clear();
+            self.github_create = login.as_ref().filter(|login| matches!(login.github_identity, Some(GitHubLoginPurpose::Create)))
+                .and_then(|login| login.github_account.as_ref()).map(GitHubCreate::new);
         }
         self.login = login;
         self.login_check = None;
@@ -456,6 +478,69 @@ impl Settings {
         headings.agents = self.defaults.draw(ui, can_manage, &mut self.action);
         headings
     }
+}
+
+impl GitHubCreate {
+    fn new(profile: &GitHubProfile) -> Self {
+        Self {
+            name: if profile.name.is_empty() { profile.login.to_string() } else { profile.name.to_string() },
+            label: format!("@{}", profile.login), email: 0, create_key: true, upload: false,
+        }
+    }
+
+    fn draw(&mut self, ui: &mut Ui, account: &GitHubProfile, login: &str) -> Option<PaneAction> {
+        for (id, name, value) in [("github-identity-label", "Name in Vault", &mut self.label), ("github-identity-author", "Author name", &mut self.name)] {
+            ui.label(name, Label::BODY);
+            if let Some(text) = ui.text_field(id, value, &TextField::DEFAULT.name(name)).changed {
+                value.clear();
+                value.push_str(text);
+            }
+        }
+        ui.label("Commit email", Label::BODY);
+        let addresses = std::iter::once(account.noreply.as_ref()).chain(account.verified_emails.iter().map(AsRef::as_ref))
+            .filter(|address| !address.is_empty());
+        let mut email = None;
+        for (index, address) in addresses.enumerate() {
+            if ui.button(index as u64, address, &Button::DEFAULT.selected(index == self.email)).clicked { self.email = index; }
+            if index == self.email { email = Some(address); }
+        }
+        if email.is_none() { ui.label("Add a verified email on GitHub", Label::CAPTION); }
+        if ui.toggle("github-create-key", "Create a signing key", self.create_key, &Toggle::DEFAULT).changed { self.create_key = !self.create_key; }
+        if self.create_key && ui.toggle("github-upload-key", "Add the public key to GitHub", self.upload, &Toggle::DEFAULT).changed { self.upload = !self.upload; }
+        if !ui.button("github-create-identity", "Create identity", &Button::DEFAULT.disabled(email.is_none() || self.name.trim().is_empty())).clicked { return None; }
+        Some(PaneAction::GitHubCreate(GitHubIdentityDraft {
+            login: login.into(), name: self.name.trim().into(), email: email?.into(), label: self.label.trim().into(),
+            create_key: self.create_key, upload: self.upload,
+        }))
+    }
+}
+
+#[test]
+fn settings_creates_a_github_identity_from_the_confirmed_profile() {
+    use pxui::{Event, FrameIn, Role, testing};
+    let profile = GitHubProfile {
+        login: "fixture".into(), name: "Fixture Author".into(),
+        noreply: "fixture@users.noreply.github.com".into(),
+        verified_emails: vec!["author@example.invalid".into()],
+    };
+    let mut form = GitHubCreate::new(&profile);
+    let mut action = None;
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let mut draw = |ui: &mut Ui| {
+        if let Some(result) = form.draw(ui, &profile, "approved-login") { action = Some(result); }
+    };
+    ui.frame(&FrameIn::new(700.0, 700.0), &mut draw).unwrap();
+    let at = testing::find(&ui, Role::Button, "Create identity").unwrap();
+    for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
+        let events = [Event::pointer(kind, 0, f64::from(at.x + at.w / 2.0), f64::from(at.y + at.h / 2.0))];
+        ui.frame(&FrameIn::new(700.0, 700.0).events(&events), &mut draw).unwrap();
+    }
+    let Some(PaneAction::GitHubCreate(draft)) = action else { panic!("expected a confirmed GitHub identity") };
+    assert_eq!(draft.login.as_ref(), "approved-login");
+    assert_eq!(draft.name.as_ref(), "Fixture Author");
+    assert_eq!(draft.email, profile.noreply);
+    assert!(draft.create_key && !draft.upload);
 }
 
 impl Notifications {

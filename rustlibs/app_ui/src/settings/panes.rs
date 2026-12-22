@@ -1,6 +1,6 @@
 use super::{omp::ModelPicker, vault::{ConnectAttempt, ConnectState, SecretForm}};
 use app_core::client::{Error, ErrorKind};
-use app_core::readers::system_panes::{AGENT_APPROVAL, OmpCatalog, SecretKind, can_share_with_agents};
+use app_core::readers::system_panes::{AGENT_APPROVAL, GitHubIdentityDraft, GitImportCandidate, OmpCatalog, SecretKind, can_share_with_agents};
 use pxui::ui::{Node, Segment, Size};
 use pxui::{Button, Label, Segmented, TextField, Toggle, Ui};
 
@@ -80,8 +80,11 @@ pub enum PaneAction {
     DeleteGit(Box<str>),
     DisconnectGitHub(Box<str>),
     GitEmail(Box<str>, Box<str>),
-    GitHubStart { identity: Box<str>, scopes: String },
+    GitHubStart { target: super::GitHubLoginPurpose, scopes: String },
     GitHubAttach { identity: Box<str>, login: Box<str> },
+    GitHubCreate(GitHubIdentityDraft),
+    ScanGit,
+    ImportGit(Vec<GitImportCandidate>),
     Connect {
         address: Box<str>,
         label: Box<str>,
@@ -105,7 +108,8 @@ enum Form {
         name: String,
         email: String,
     },
-    GitHub { identity: Box<str>, scopes: String },
+    GitHub { target: super::GitHubLoginPurpose, scopes: String },
+    GitImport { choices: Option<Result<Vec<(GitImportCandidate, bool)>, Error>> },
     Connection {
         address: String,
         label: String,
@@ -343,6 +347,12 @@ impl Panes {
         self.connect = None;
     }
 
+    pub fn git_import_choices(&mut self, choices: Result<Vec<GitImportCandidate>, Error>) {
+        if let Some(Form::GitImport { choices: current }) = &mut self.form {
+            *current = Some(choices.map(|rows| rows.into_iter().map(|row| (row, false)).collect()));
+        }
+    }
+
     #[cfg(feature = "fixtures")]
     pub fn open_secret_fixture(&mut self) {
         self.form = Some(Form::Secret(super::vault::secret_fixture()));
@@ -420,6 +430,13 @@ impl Panes {
         if rows.is_empty() {
             ui.label("No Git identities", Label::BODY);
         }
+        if ui.button("add-github-identity", "Add GitHub identity", &Button::DEFAULT).clicked {
+            self.form = Some(Form::GitHub { target: super::GitHubLoginPurpose::Create, scopes: String::new() });
+        }
+        if ui.button("import-git-identity", "Import from machines…", &Button::DEFAULT).clicked {
+            self.form = Some(Form::GitImport { choices: None });
+            self.action = Some(PaneAction::ScanGit);
+        }
         if ui
             .button("add-identity", "Add Git identity", &Button::DEFAULT)
             .clicked
@@ -466,7 +483,7 @@ impl Panes {
                                 .filter(|scope| !app_core::readers::system_panes::BASE_GITHUB_SCOPES.contains(scope))
                                 .collect::<Vec<_>>().join(", "),
                         );
-                        self.form = Some(Form::GitHub { identity: row.id.clone(), scopes });
+                        self.form = Some(Form::GitHub { target: super::GitHubLoginPurpose::Existing(row.id.clone()), scopes });
                     }
                     if connected && ui.button("disconnect-github", "Disconnect GitHub…", &Button::DEFAULT).clicked {
                         self.action = Some(PaneAction::DisconnectGitHub(row.id.clone()));
@@ -672,13 +689,49 @@ impl Panes {
                     });
                 }
             }
-            Form::GitHub { identity, scopes } => {
+            Form::GitHub { target, scopes } => {
                 ui.label("GitHub permissions", Label::TITLE);
                 ui.label("Repository, organization, gist, public key, signing key, and email permissions are required", Label::CAPTION);
                 ui.label("Additional scopes", Label::BODY);
                 edit_field(ui, "github-extra-scopes", "Additional scopes", scopes);
                 if ui.button("start-github-login", "Start GitHub sign-in", &Button::DEFAULT).clicked {
-                    action = Some(PaneAction::GitHubStart { identity: identity.clone(), scopes: std::mem::take(scopes) });
+                    action = Some(PaneAction::GitHubStart { target: target.clone(), scopes: std::mem::take(scopes) });
+                }
+            }
+            Form::GitImport { choices } => {
+                ui.label("Import Git identities", Label::TITLE);
+                match choices {
+                    None => { ui.label("Checking machines…", Label::CAPTION); }
+                    Some(Err(error)) => {
+                        ui.label(if error.kind == ErrorKind::NeedsUpdate { "Needs update" } else { "Couldn't read Git settings" }, Label::CAPTION);
+                        if ui.button("retry-git-scan", "Retry", &Button::DEFAULT).clicked {
+                            *choices = None;
+                            self.action = Some(PaneAction::ScanGit);
+                        }
+                    }
+                    Some(Ok(rows)) => {
+                        if rows.is_empty() { ui.label("No new identities found", Label::BODY); }
+                        for (row, selected) in rows.iter_mut() {
+                            ui.id(pxui::ui::key_of(0, &row.email), |ui| {
+                                if ui.toggle("pick-git-import", &row.name, *selected, &Toggle::DEFAULT).changed { *selected = !*selected; }
+                                ui.label(&row.email, Label::CAPTION);
+                                ui.label(&row.machine, Label::CAPTION);
+                                if *selected && !row.keys.is_empty() {
+                                    if ui.button("import-no-key", "Without SSH key", &Button::DEFAULT.selected(row.key.is_none())).clicked {
+                                        row.key = None;
+                                    }
+                                    for (index, key) in row.keys.iter().enumerate() {
+                                        if ui.button(index as u64, &key.label, &Button::DEFAULT.selected(row.key == Some(index))).clicked {
+                                            row.key = Some(index);
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                        if ui.button("apply-git-import", "Import", &Button::DEFAULT.disabled(!rows.iter().any(|(_, checked)| *checked))).clicked {
+                            action = Some(PaneAction::ImportGit(rows.iter().filter(|(_, checked)| *checked).map(|(row, _)| row.clone()).collect()));
+                        }
+                    }
                 }
             }
             Form::Connection { address, label } => {
