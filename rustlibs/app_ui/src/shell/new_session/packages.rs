@@ -92,7 +92,7 @@ impl Packages {
 
     pub fn draw(&mut self, ui: &mut Ui) -> bool {
         let mut dirty = false;
-        if ui.button("packages", "Packages", &Button::DEFAULT).clicked {
+        if crate::kit::quiet(ui, "packages", "Packages").clicked {
             self.open = !self.open;
             if self.open && !self.loaded {
                 self.read = Some(Read::Catalog(self.query.trim().into()));
@@ -112,8 +112,7 @@ impl Packages {
                 self.query.push_str(query);
                 dirty = true;
             }
-            if ui
-                .button("search-catalog", "Search catalog", &Button::DEFAULT)
+            if crate::kit::quiet(ui, "search-catalog", "Search catalog")
                 .clicked
             {
                 self.read = Some(Read::Catalog(self.query.trim().into()));
@@ -146,9 +145,8 @@ impl Packages {
         }
         let mut remove = None;
         for (index, item) in self.picked.iter().enumerate() {
-            ui.label(&item.name, Label::BODY);
-            if ui
-                .button(int_key(index as i64, 15), "Remove", &Button::DEFAULT)
+            ui.label(&item.name, *crate::kit::BODY);
+            if crate::kit::quiet(ui, int_key(index as i64, 15), "Remove")
                 .clicked
             {
                 remove = Some(index);
@@ -161,8 +159,7 @@ impl Packages {
                 });
                 if !connected
                     && self.pending.is_none()
-                    && ui
-                        .button(int_key(index as i64, 16), "Sign in", &Button::DEFAULT)
+                    && crate::kit::quiet(ui, int_key(index as i64, 16), "Sign in")
                         .clicked
                 {
                     self.read = Some(Read::Connect {
@@ -178,25 +175,22 @@ impl Packages {
             dirty = true;
         }
         if self.login_failed {
-            ui.label("Sign-in did not complete", Label::CAPTION);
+            ui.label("Sign-in did not complete", *crate::kit::META);
         }
         if let Some(login) = &self.pending {
-            ui.label("Continue sign-in in your browser", Label::CAPTION);
-            if ui
-                .button("open-package-login", "Open sign-in link", &Button::DEFAULT)
+            ui.label("Continue sign-in in your browser", *crate::kit::META);
+            if crate::kit::quiet(ui, "open-package-login", "Open sign-in link")
                 .clicked
             {
                 self.browser = Some(login.authorize_url.clone());
                 dirty = true;
             }
-            if ui
-                .button("check-package-login", "Check sign-in", &Button::DEFAULT)
+            if crate::kit::quiet(ui, "check-package-login", "Check sign-in")
                 .clicked
             {
                 dirty |= self.check();
             }
-            if ui
-                .button("cancel-package-login", "Cancel sign-in", &Button::DEFAULT)
+            if crate::kit::quiet(ui, "cancel-package-login", "Cancel sign-in")
                 .clicked
             {
                 self.pending = None;

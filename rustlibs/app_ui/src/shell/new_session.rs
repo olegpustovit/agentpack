@@ -507,7 +507,7 @@ impl NewSheet {
         {
             "Clone and start chat"
         } else {
-            "Start chat"
+            "Start"
         }
     }
 
@@ -627,7 +627,7 @@ impl NewSheet {
             ui.label("New chat", HERO.grow().role(Role::Heading));
             if !kit::phone() && kit::quiet(ui, "cancel-start", "Close").clicked { self.dismissed = true; dirty = true; }
         });
-        ui.row(Node::row().w(Size::Grow).wrap().gap(5.0).padding(Edges::ZERO.t(S[7])), |ui| dirty |= self.draw_sentence(ui, store, &mut picking));
+        ui.row(Node::row().w(Size::Grow).wrap().gap(4.0).padding(Edges::ZERO.t(17.0)), |ui| dirty |= self.draw_sentence(ui, store, &mut picking));
         dirty |= self.draw_source(ui, picking.anchor());
         dirty |= self.draw_failed_read(ui);
         if !self.terminal { dirty |= self.draw_message(ui); }
@@ -751,7 +751,7 @@ impl NewSheet {
     fn draw_message(&mut self, ui: &mut Ui) -> bool {
         let before = self.prompt.len();
         ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.t(S[5])), |ui| {
-            area(ui, "first-message", &mut self.prompt, &Area { name: "First message", placeholder: "Message", body: *kit::CHAT, line: 21.75, min: 118.0, max: 360.0, pad: S[4], ..Area::DEFAULT });
+            area(ui, "first-message", &mut self.prompt, &Area { name: "First message", placeholder: "Message", body: *kit::CHAT, line: 21.75, min: 118.0, max: 360.0, pad: S[3], ..Area::DEFAULT });
         });
         let mut dirty = before != self.prompt.len();
         let command = if ui.platform() == pxui::Platform::Apple { pxui::Mods::META } else { pxui::Mods::CTRL };
@@ -803,104 +803,43 @@ impl NewSheet {
         dirty
     }
 
+    /// The folder browser: a path, the folders in it, then what to do with this one.
     fn draw_folder(&mut self, ui: &mut Ui) -> bool {
-        let mut dirty = false;
-        let result = ui.text_field(
-            "folder-path",
-            &self.path,
-            &TextField::DEFAULT.name("Folder path"),
-        );
-        if let Some(path) = result.changed {
-            self.path.clear();
-            self.path.push_str(path);
-            dirty = true;
-        }
-        if ui
-            .button("browse-folder", "Go to folder", &Button::DEFAULT)
-            .clicked
-        {
+        let field = kit::field(ui, "folder-path", &self.path, &kit::Field { name: "Folder path", placeholder: "Type a name or path", underlined: true, literal: true, ..Default::default() });
+        let mut dirty = field.changed.is_some();
+        if let Some(path) = field.changed { self.path = path; }
+        if field.focused && ui.key_pressed(pxui::KeyCode::Enter, pxui::Mods::NONE) {
             self.queue(Read::Browse(self.path.trim().into()));
             return true;
         }
-        let Some(page) = &self.folder else {
-            return dirty;
-        };
-        if !page.parent.is_empty()
-            && ui
-                .button("parent-folder", "Parent folder", &Button::DEFAULT)
-                .clicked
-        {
-            self.queue(Read::Browse(page.parent.clone()));
-            return true;
+        let Some(page) = &self.folder else { return dirty; };
+        let mut next = None;
+        if !page.parent.is_empty() && folder_row(ui, -1, "Parent folder", "") { next = Some(Read::Browse(page.parent.clone())); }
+        for (i, entry) in page.entries.iter().filter(|row| !row.hidden).enumerate() {
+            if folder_row(ui, i as i64, &entry.name, "") { next = Some(Read::Browse(join_folder(&page.path, &entry.name))); }
         }
-        if ui
-            .button("use-folder", "Use this folder", &Button::DEFAULT)
-            .clicked
-        {
-            self.pick_project(page.path.clone());
-            return true;
-        }
+        if page.truncated { ui.label("More folders are available by path", *META); }
+        let mut picked = None;
         if let Some(name) = &mut self.new_folder {
-            if let Some(value) = ui
-                .text_field(
-                    "new-folder-name",
-                    name,
-                    &TextField::DEFAULT.name("Folder name"),
-                )
-                .changed
-            {
-                name.clear();
-                name.push_str(value);
-                dirty = true;
-            }
-            let name = name.trim();
-            let valid = !name.is_empty()
-                && !matches!(name, "." | "..")
-                && !name.contains(['/', '\\', '\0']);
-            if ui
-                .button(
-                    "create-folder",
-                    "Create folder",
-                    &Button::DEFAULT.disabled(!valid || self.reading),
-                )
-                .clicked
-            {
-                let request = Read::CreateFolder {
-                    parent: page.path.clone(),
-                    name: name.into(),
-                };
-                self.queue(request);
-                return true;
-            }
-            if ui
-                .button("cancel-folder", "Cancel folder", &Button::DEFAULT)
-                .clicked
-            {
-                self.new_folder = None;
-                dirty = true;
-            }
-        } else if ui
-            .button("new-folder", "New folder", &Button::DEFAULT)
-            .clicked
-        {
-            self.new_folder = Some(String::new());
-            dirty = true;
+            if let Some(text) = kit::field(ui, "new-folder-name", name, &kit::Field { name: "Folder name", placeholder: "Folder name", underlined: true, literal: true, ..Default::default() }).changed { *name = text; dirty = true; }
+            let trimmed = name.trim();
+            let valid = !trimmed.is_empty() && !matches!(trimmed, "." | "..") && !trimmed.contains(['/', '\\', '\0']);
+            let mut cancel = false;
+            ui.row(Node::row().gap(S[3]).align(Align::Center), |ui| {
+                if kit::button_small(ui, "create-folder", "Create folder", kit::Level::Edge, !valid || self.reading).clicked {
+                    next = Some(Read::CreateFolder { parent: page.path.clone(), name: trimmed.into() });
+                }
+                cancel = kit::quiet(ui, "cancel-folder", "Cancel").clicked;
+            });
+            if cancel { self.new_folder = None; dirty = true; }
+        } else {
+            ui.row(Node::row().gap(S[4]).align(Align::Center), |ui| {
+                if kit::word(ui, "use-folder", "Use this folder").clicked { picked = Some(page.path.clone()); }
+                if kit::quiet(ui, "new-folder", "New folder").clicked { self.new_folder = Some(String::new()); dirty = true; }
+            });
         }
-        if page.truncated {
-            ui.label("More folders are available by path", Label::CAPTION);
-        }
-        let pick = choose(ui, "subfolders", "Subfolders", &|_| false, |out| {
-            for row in page.entries.iter().filter(|row| !row.hidden) {
-                out.push(PickRow::new(&row.name));
-            }
-        });
-        if let Some(entry) =
-            pick.and_then(|index| page.entries.iter().filter(|row| !row.hidden).nth(index))
-        {
-            let path = join_folder(&page.path, &entry.name);
-            self.queue(Read::Browse(path));
-            dirty = true;
-        }
+        if let Some(path) = picked { self.panel = false; self.pick_project(path); return true; }
+        if let Some(read) = next { self.queue(read); return true; }
         dirty
     }
 
@@ -984,15 +923,15 @@ impl NewSheet {
 fn folder_row(ui: &mut Ui, key: i64, name: &str, path: &str) -> bool {
     kit::press(ui, key, name, Node::row().w(Size::Grow).min_h(*kit::CTL).gap(S[2]).align(Align::Center), &pxui::Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
         ui.label(name, BODY.grow().ellipsis());
-        if !path.is_empty() { ui.column(Node::column().max_w(200.0), |ui| { ui.label(path, META.ellipsis()); }); }
+        if !path.is_empty() { ui.column(Node::column().w(Size::Fit).max_w(200.0), |ui| { ui.label(path, META.ellipsis()); }); }
     }).clicked
 }
 
 fn draw_start_failure(ui: &mut Ui, error: &Error) -> bool {
     let label = if error.kind == ErrorKind::NeedsUpdate { "Needs update" } else { "Couldn't start session" };
-    ui.label(label, Label::BODY);
+    ui.label(label, META.color(kit::DANGER));
     super::copy_trace(ui, error.trace.as_deref());
-    ui.button("retry-start", "Retry", &Button::DEFAULT).clicked
+    kit::word(ui, "retry-start", "Retry").clicked
 }
 
 fn choose(

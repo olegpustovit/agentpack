@@ -112,17 +112,13 @@ impl Picker {
     pub fn draw(&mut self, ui: &mut Ui) -> Option<Request> {
         let Some(account) = self.accounts.get(self.account) else {
             if self.loaded {
-                ui.label("Connect a GitHub account in Vault", Label::CAPTION);
+                ui.label("Connect a GitHub account in Vault", *crate::kit::META);
             }
             return None;
         };
         if self.accounts.len() > 1
-            && ui
-                .button(
-                    "github-account",
-                    &account.login,
-                    &Button::DEFAULT.name("GitHub account"),
-                )
+            && crate::kit::quiet(ui, "github-account",
+                    &account.login)
                 .clicked
         {
             self.reveal_accounts = !self.reveal_accounts;
@@ -153,8 +149,7 @@ impl Picker {
             self.query.push_str(query);
             self.changed = true;
         }
-        if ui
-            .button("search-repos", "Search GitHub", &Button::DEFAULT)
+        if crate::kit::quiet(ui, "search-repos", "Search GitHub")
             .clicked
         {
             return self.search(false);
@@ -178,21 +173,16 @@ impl Picker {
             return Some(Request::Checkout(repo));
         }
         if self.next.is_some()
-            && ui
-                .button("more-repos", "More repositories", &Button::DEFAULT)
+            && crate::kit::quiet(ui, "more-repos", "More repositories")
                 .clicked
         {
             return self.search(true);
         }
         if let Some(target) = &mut self.target {
-            ui.label(&target.name, Label::BODY);
+            ui.label(&target.name, *crate::kit::BODY);
             if !target.branch.is_empty()
-                && ui
-                    .button(
-                        "github-branch",
-                        &target.branch,
-                        &Button::DEFAULT.name("Branch"),
-                    )
+                && crate::kit::quiet(ui, "github-branch",
+                        &target.branch)
                     .clicked
             {
                 self.reveal_branches = !self.reveal_branches;
@@ -211,14 +201,14 @@ impl Picker {
             }
         }
         if let Some(checkout) = &self.checkout {
-            ui.label(&checkout.path, Label::CAPTION);
+            ui.label(&checkout.path, *crate::kit::META);
             ui.label(
                 if checkout.reuse {
                     "Uses the existing checkout. A different branch opens a worktree."
                 } else {
                     "Clones on the selected machine."
                 },
-                Label::CAPTION,
+                *crate::kit::META,
             );
         }
         None

@@ -82,7 +82,7 @@ pub(crate) fn picker_foot<'a, K: Into<Key>>(ui: &mut Ui, key: K, open: &mut Open
                     &Pressable::DEFAULT.look(if at == open.at { &LIT } else { &kit::WASH }).selected(current == Some(index)), |ui, _| {
                     if let Some(look) = item.look { face(ui, "face", look, "", 20.0, Mood::Idle); }
                     ui.label(item.label, BODY.weight(if current == Some(index) { 650 } else { 400 }).grow().ellipsis());
-                    if !item.detail.is_empty() { ui.column(Node::column().max_w(200.0), |ui| { ui.label(item.detail, META.ellipsis()); }); }
+                    if !item.detail.is_empty() { ui.column(Node::column().w(Size::Fit).max_w(200.0), |ui| { ui.label(item.detail, META.ellipsis()); }); }
                 });
                 ui.a11y_name(&row.handle, item.label);
                 if row.clicked { pick = Some(index); }
