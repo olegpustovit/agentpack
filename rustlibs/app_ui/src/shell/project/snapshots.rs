@@ -33,7 +33,6 @@ impl Snapshots {
     pub fn draw(&mut self, ui: &mut Ui, project: Option<&Project>, busy: bool) -> bool {
         let write = project.is_some_and(|row| row.available) && !busy;
         let mut redraw = false;
-        ui.label("Snapshots", Label::TITLE);
         if let Some((pack, key)) = project.and_then(|row| Some((row.pack.as_ref()?, row.key.as_deref()?))) {
             let actions: &[(PackAction, &str)] = match pack.state.as_ref() {
                 "folded" => &[(PackAction::Eject, "Eject to repository")],

@@ -665,7 +665,13 @@ impl Shell {
                 });
                 dirty | self.session_tools.draw_dialog(ui)
             }
-            Route::Project { .. } => self.project.draw(ui),
+            Route::Project { .. } => {
+                let dirty = self.project.draw(ui);
+                let Some(target) = self.project.take_new_chat() else { return dirty; };
+                self.navigate(Route::Sessions { filters: SessionQuery { new: true, ..self.build.query.clone() } });
+                self.new_sheet.place(&target.machine, target.directory);
+                true
+            }
             Route::System { query, anchor } => {
                 if let Some(route) = self.system.draw(ui, store, query, anchor.as_deref()) {
                     self.navigate(route);

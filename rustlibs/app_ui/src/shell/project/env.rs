@@ -2,13 +2,18 @@ use app_core::readers::{
     project::{Apps, EnvChange, valid_env_name},
     system_panes::Connection,
 };
-use pxui::{Button, Label, TextField, Toggle, Ui, ui::Node};
+use crate::kit::{self, Level, META, S};
+use pxui::geom::Edges;
+use pxui::ui::{Align, Node, Size};
+use pxui::{MenuItem, Rect, Ui};
 
 #[derive(Default)]
 pub(super) struct Env {
     draft: Option<Draft>,
     intent: Option<Intent>,
     issue: Option<&'static str>,
+    /// The open list of Vault choices: for a variable, or of names not declared yet.
+    menu: Option<(Option<usize>, Rect)>,
 }
 
 #[derive(Default)]
@@ -26,92 +31,68 @@ enum Intent {
     Save,
     Remove(usize),
     Bind(usize, usize),
+    /// The name at this place in that Vault connection.
+    Declare(usize, usize),
     Cancel,
 }
 
 impl Env {
     pub fn draw(&mut self, ui: &mut Ui, apps: &Apps, vault: &[Connection], enabled: bool) -> bool {
         let write = enabled && !apps.read_only();
-        ui.label("Environment", Label::TITLE);
-        if apps.read_only() {
-            ui.label("Read-only", Label::CAPTION);
-        }
-        if apps.env.is_empty() {
-            ui.label("No variables", Label::BODY);
-        }
         for (i, row) in apps.env.iter().enumerate() {
+            let note = match (row.secret, row.optional) { (true, true) => "Secret · optional", (true, false) => "Secret", _ => "" };
             ui.id(i as u64, |ui| {
-                ui.row(Node::row().gap(8.0), |ui| {
-                    ui.label(&row.name, Label::BODY);
-                    if row.secret {
-                        ui.label(
-                            if row.optional {
-                                "Secret · optional"
-                            } else {
-                                "Secret"
-                            },
-                            Label::CAPTION,
-                        );
-                        ui.label(if row.bound { "set" } else { "Not set" }, Label::BODY);
+                super::line(ui, &row.name, note, false, |_| {}, |ui| {
+                    if !row.secret {
+                        let text = row.value.as_deref().filter(|value| !value.is_empty()).unwrap_or("empty");
+                        if !write { ui.label(text, kit::KEYS.color(kit::TEXT)); }
+                        else if kit::value(ui, "edit-var", text, kit::KEYS.color(kit::TEXT), *kit::CTL).clicked { self.intent = Some(Intent::Edit(i)); }
+                    } else if row.bound {
+                        ui.label("set", *META);
+                    } else if !write {
+                        ui.label("Not set", *META);
                     } else {
-                        ui.label(row.value.as_deref().unwrap_or(""), Label::MONO);
-                        if write && ui.button("edit-var", "Edit", &Button::DEFAULT).clicked {
-                            self.intent = Some(Intent::Edit(i));
-                        }
+                        let color = if row.optional { kit::TEXT } else { kit::DANGER };
+                        let word = kit::text_button(ui, "set-var", "Not set", kit::SMALL.weight(700).color(color), color, *kit::CTL, true);
+                        if word.clicked { self.menu = Some((Some(i), ui.rect(&word.handle))); }
                     }
-                    if write && ui.button("remove-var", "Remove", &Button::DEFAULT).clicked {
-                        self.intent = Some(Intent::Remove(i));
-                    }
+                    if write && kit::quiet(ui, "remove-var", "Remove").clicked { self.intent = Some(Intent::Remove(i)); }
                 });
-                if write && row.secret {
-                    for (at, source) in vault.iter().enumerate().filter(|(_, source)| {
-                        source
-                            .names
-                            .as_deref()
-                            .is_some_and(|names| names.contains(&row.name))
-                    }) {
-                        ui.id(at as u64, |ui| {
-                            if ui
-                                .button("bind-var", &source.label, &Button::DEFAULT)
-                                .clicked
-                            {
-                                self.intent = Some(Intent::Bind(i, at));
-                            }
-                        });
-                    }
-                }
             });
         }
         if let Some(draft) = self.draft.as_mut().filter(|_| write) {
-            if draft.row.is_none() {
-                edit(ui, "var-name", "Variable name", &mut draft.name);
-                if ui
-                    .toggle("var-secret", "Vault secret", draft.secret, &Toggle::DEFAULT)
-                    .changed
-                {
-                    draft.secret = !draft.secret;
+            ui.row(Node::row().w(Size::Grow).padding(Edges::ZERO.t(S[2])).gap(S[2]).align(Align::Center), |ui| {
+                if draft.row.is_none() { edit(ui, "var-name", "Name", "NAME", &mut draft.name); }
+                if !draft.secret { edit(ui, "var-value", "Value", "Value", &mut draft.value); }
+                if draft.row.is_none() {
+                    let style = if draft.secret { kit::SMALL.weight(700) } else { kit::SMALL.color(kit::TEXT2) };
+                    if kit::text_button(ui, "var-secret", "Secret", style, kit::TEXT, *kit::CTL, true).clicked { draft.secret = !draft.secret; }
                 }
-            }
-            if !draft.secret {
-                edit(ui, "var-value", "Value", &mut draft.value);
-            }
-            if let Some(issue) = self.issue {
-                ui.label(issue, Label::BODY);
-            }
-            ui.row(Node::row().gap(8.0), |ui| {
-                if ui.button("save-var", "Save", &Button::DEFAULT).clicked {
-                    self.intent = Some(Intent::Save);
-                }
-                if ui.button("cancel-var", "Cancel", &Button::DEFAULT).clicked {
-                    self.intent = Some(Intent::Cancel);
+                if kit::button_small(ui, "save-var", if draft.row.is_none() { "Add" } else { "Save" }, Level::Edge, false).clicked { self.intent = Some(Intent::Save); }
+                if kit::quiet(ui, "cancel-var", "Cancel").clicked { self.intent = Some(Intent::Cancel); }
+            });
+            if let Some(issue) = self.issue { ui.label(issue, META.color(kit::DANGER).grow().wrap()); }
+        } else {
+            ui.row(Node::row().w(Size::Grow).min_h(*kit::ROW_LIST).gap(S[4]).align(Align::Center), |ui| {
+                if apps.env.is_empty() { ui.label("No variables", *META); }
+                if apps.read_only() { ui.label("Read-only", *META); }
+                if !write { return; }
+                if kit::word(ui, "add-var", "Add variable").clicked { self.intent = Some(Intent::Add); }
+                if undeclared(apps, vault).next().is_some() {
+                    let word = kit::word(ui, "from-vault", "From Vault");
+                    if word.clicked { self.menu = Some((None, ui.rect(&word.handle))); }
                 }
             });
-        } else if write
-            && ui
-                .button("add-var", "Add variable", &Button::DEFAULT)
-                .clicked
-        {
-            self.intent = Some(Intent::Add);
+        }
+        if let Some((row, anchor)) = self.menu.filter(|_| write) {
+            let choices: Vec<(String, Intent)> = match row {
+                Some(i) => holders(vault, apps.env.get(i).map_or("", |row| &row.name)).map(|(at, source)| (format!("From {}", source.label), Intent::Bind(i, at))).collect(),
+                None => undeclared(apps, vault).map(|(at, name, source)| (name.to_owned(), Intent::Declare(at, source))).collect(),
+            };
+            let items: Vec<_> = choices.iter().map(|(text, _)| MenuItem::new(text)).collect();
+            let menu = kit::menu_under(ui, "vault-choices", anchor, false, if row.is_some() { "Set from Vault" } else { "From Vault" }, &items);
+            if let Some(chosen) = menu.chosen { self.intent = Some(choices[chosen].1); }
+            if menu.chosen.is_some() || menu.dismissed { self.menu = None; }
         }
         self.intent.is_some()
     }
@@ -156,6 +137,7 @@ impl Env {
                     }
                 });
             }
+            Intent::Declare(name, source) => return Some(EnvChange::Declare(vault.get(source)?.names.as_ref()?.get(name)?.clone())),
             Intent::Remove(i) => return Some(EnvChange::Remove(apps.env.get(i)?.name.clone())),
             Intent::Bind(i, at) => {
                 return Some(EnvChange::Bind {
@@ -173,14 +155,19 @@ impl Env {
     }
 }
 
-fn edit(ui: &mut Ui, key: &'static str, label: &'static str, value: &mut String) {
-    if let Some(text) = ui
-        .text_field(key, value, &TextField::DEFAULT.name(label))
-        .changed
-    {
-        value.clear();
-        value.push_str(text);
-    }
+/// The Vault connections holding `name`.
+fn holders<'a>(vault: &'a [Connection], name: &'a str) -> impl Iterator<Item = (usize, &'a Connection)> {
+    vault.iter().enumerate().filter(move |(_, source)| source.names.iter().flatten().any(|held| held.as_ref() == name))
+}
+
+/// Vault names this project could use and does not declare yet: the place in its connection, the name, the connection.
+fn undeclared<'a>(apps: &'a Apps, vault: &'a [Connection]) -> impl Iterator<Item = (usize, &'a str, usize)> {
+    vault.iter().enumerate().flat_map(|(source, row)| row.names.iter().flatten().enumerate().map(move |(at, name)| (at, &**name, source)))
+        .filter(move |(_, name, source)| !apps.env.iter().any(|row| row.name.as_ref() == *name) && holders(vault, name).next().is_some_and(|(first, _)| first == *source))
+}
+
+fn edit(ui: &mut Ui, key: &'static str, name: &str, placeholder: &str, value: &mut String) {
+    if let Some(text) = kit::field(ui, key, value, &kit::Field { name, placeholder, literal: true, ..Default::default() }).changed { *value = text; }
 }
 
 #[test]

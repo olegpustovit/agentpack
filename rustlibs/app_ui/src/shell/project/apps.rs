@@ -59,7 +59,6 @@ pub(super) enum AppCommand {
 impl AppPane {
     pub fn draw(&mut self, ui: &mut Ui, apps: &Apps, write: bool) -> bool {
         let write = write && !apps.read_only();
-        ui.label("Apps", Label::TITLE);
         if apps.read_only() {
             ui.label("Read-only", Label::CAPTION);
         }

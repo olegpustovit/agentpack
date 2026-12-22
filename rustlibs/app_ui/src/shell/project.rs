@@ -14,7 +14,27 @@ use app_core::readers::{
     sessions::Project,
     system_panes::Connection,
 };
-use pxui::{Label, Segment, Segmented, ui::int_key};
+use crate::kit::{self, BODY, CTL, HERO, Level, META, S};
+use crate::system::ledger::{self, Line};
+use pxui::geom::Edges;
+use pxui::ui::{Align, Node, Size, int_key};
+use pxui::Role;
+
+/// A line of the page (web `project-row.tsx`): its state in the margin, the name over where it is from, then its controls. A narrow
+/// page puts the state last.
+fn line(ui: &mut Ui, name: &str, meta: &str, dim: bool, mut state: impl FnMut(&mut Ui), mut controls: impl FnMut(&mut Ui)) {
+    let wide = ledger::wide(ui);
+    let node = Node::row().w(Size::Grow).min_h(*kit::ROW_LIST).pad_y(S[1]).gap(S[3]).align(Align::Center);
+    ui.row(node, |ui| {
+        if wide { ui.row(Node::row().w_px(96.0).min_h(*CTL).align(Align::Center), |ui| state(ui)); }
+        ui.column(if wide { Node::column().w_px(ledger::SUBJECT).shrink(1.0) } else { Node::column().w(Size::Grow) }, |ui| {
+            ui.label(name, if dim { BODY.color(kit::TEXT2) } else { *BODY }.grow().ellipsis());
+            if !meta.is_empty() { ui.label(meta, META.grow().ellipsis()); }
+        });
+        controls(ui);
+        if !wide { state(ui); }
+    });
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Section {
@@ -27,13 +47,6 @@ pub enum Section {
 }
 
 impl Section {
-    const ALL: [Self; 5] = [
-        Self::Environment,
-        Self::Snapshots,
-        Self::LocalItems,
-        Self::Packages,
-        Self::Apps,
-    ];
     pub fn scenario(self) -> &'static str {
         match self {
             Self::Environment => "project-environment",
@@ -101,7 +114,7 @@ pub struct ProjectPage {
     details: Option<Details>,
     read_failure: Option<ErrorKind>,
     env: env::Env,
-    section: Section,
+    new_chat: bool,
     snapshots: snapshots::Snapshots,
     artifacts: artifacts::LocalItems,
     packages: packages::Packages,
@@ -123,7 +136,7 @@ impl ProjectPage {
             details: None,
             read_failure: None,
             env: env::Env::default(),
-            section: Section::default(),
+            new_chat: false,
             snapshots: snapshots::Snapshots::default(),
             artifacts: artifacts::LocalItems::default(),
             packages: packages::Packages::default(),
@@ -148,7 +161,7 @@ impl ProjectPage {
                 self.details = None;
                 self.read_failure = None;
                 self.env = env::Env::default();
-                self.section = Section::default();
+                self.new_chat = false;
                 self.snapshots = snapshots::Snapshots::default();
                 self.artifacts = artifacts::LocalItems::default();
                 self.packages = packages::Packages::default();
@@ -162,7 +175,6 @@ impl ProjectPage {
             self.find_len = 0;
             self.install_focus = *install;
             if *install || find.is_some() {
-                self.section = Section::Packages;
                 self.packages.seed(find.as_deref().unwrap_or(""), *install);
             }
             if let Some(find) = find {
@@ -252,26 +264,16 @@ impl ProjectPage {
         }
         let details = self.details.as_ref()?;
         let target = self.target.as_ref()?;
-        let action = match self.section {
-            Section::Environment => {
-                if !details.row.as_ref().is_some_and(|row| row.available) {
-                    return None;
-                }
-                Action::Env(self.env.take(details.apps.as_ref().ok()?, &details.vault)?)
-            }
-            Section::Snapshots => Action::Snapshot(self.snapshots.take()?),
-            Section::LocalItems => Action::Artifact(self.artifacts.take()?),
-            Section::Apps => match self
-                .apps
-                .take(details.apps.as_ref().ok()?, &target.directory)?
-            {
+        let ready = details.row.as_ref().filter(|row| row.available);
+        let env = ready.zip(details.apps.as_ref().ok()).and_then(|(_, apps)| self.env.take(apps, &details.vault)).map(Action::Env);
+        let action = env
+            .or_else(|| self.packages.take(details.row.as_ref()?, &details.vault).map(Action::Package))
+            .or_else(|| Some(match self.apps.take(details.apps.as_ref().ok()?, &target.directory)? {
                 apps::AppCommand::Server(action) => Action::App(action),
                 apps::AppCommand::Open(url) => Action::OpenApp(url),
-            },
-            Section::Packages => {
-                Action::Package(self.packages.take(details.row.as_ref()?, &details.vault)?)
-            }
-        };
+            }))
+            .or_else(|| self.artifacts.take().map(Action::Artifact))
+            .or_else(|| self.snapshots.take().map(Action::Snapshot))?;
         self.busy = true;
         Some((target.clone(), action))
     }
@@ -279,7 +281,6 @@ impl ProjectPage {
     #[doc(hidden)]
     pub fn perf_fixture(&mut self, section: Section) {
         self.connect();
-        self.section = section;
         if section == Section::LocalItems {
             use app_core::readers::project::artifacts::{Artifacts, Extraction, Item, Receipt, Saved};
             self.artifacts.replace(ArtifactReply::List(Artifacts {
@@ -393,74 +394,62 @@ impl ProjectPage {
     }
 
     fn draw_connected(&mut self, ui: &mut Ui) -> bool {
+        let mut dirty = false;
+        kit::page(ui, "project-page", |ui| dirty |= self.draw_page(ui));
+        dirty
+    }
+
+    /// Everything a project loads, on one page (web `sessions/project-page.tsx`).
+    fn draw_page(&mut self, ui: &mut Ui) -> bool {
+        let Some(target) = &self.target else { return false; };
+        let row = self.details.as_ref().and_then(|details| details.row.as_ref());
+        let folder = target.directory.trim_end_matches(['/', '\\']);
+        let name = row.map(|row| &*row.name).filter(|name| !name.is_empty()).unwrap_or_else(|| folder.rsplit(['/', '\\']).next().unwrap_or(folder));
+        let ready = row.is_some_and(|row| row.available && row.error.is_empty());
+        let (mut dirty, mut chat) = (false, false);
+        ui.column(Node::column().w(Size::Grow).gap(S[2]), |ui| {
+            ui.label(name, HERO.role(Role::Heading));
+            ui.label_fmt(format_args!("{} · {}", target.machine, target.directory), META.grow().wrap());
+            if ready {
+                ui.row(kit::FIT.padding(Edges::ZERO.t(S[2])), |ui| chat = kit::button(ui, "new-chat-here", "New chat here", Level::Primary).clicked);
+            }
+        });
+        if chat { self.new_chat = true; }
         let Some(details) = &self.details else {
-            let label = self.read_failure.as_ref().map_or("Loading project", |kind| {
-                kind.unavailable_label().unwrap_or("Couldn't load project")
-            });
-            ui.label(label, Label::BODY);
-            return false;
+            let label = self.read_failure.as_ref().map_or("Loading project", |kind| kind.unavailable_label().unwrap_or("Couldn't load project"));
+            ui.label(label, BODY.grow().wrap());
+            return chat;
         };
         let Some(row) = &details.row else {
-            ui.label("Project is unavailable", Label::BODY);
-            return false;
+            ui.label("Project folder unavailable.", *BODY);
+            return chat;
         };
-        ui.label(&row.name, Label::TITLE);
-        if !row.available {
-            ui.label("Offline", Label::CAPTION);
-        }
-        if self.busy && !self.artifacts.draw_activity(ui) {
-            ui.label("Saving change", Label::CAPTION);
-        }
-        let choices = [
-            Segment::new("Environment"),
-            Segment::new("Snapshots"),
-            Segment::new("In this repo"),
-            Segment::new("Packages"),
-            Segment::new("Apps"),
-        ];
-        let selection = ui.segmented(
-            "project-section",
-            &choices,
-            Some(self.section as usize),
-            &Segmented::DEFAULT,
-        );
-        if let Some(selected) = selection.chosen.filter(|_| selection.response.changed) {
-            self.section = Section::ALL[selected];
-            return true;
-        }
-        if details.vault_needs_update && matches!(self.section, Section::Environment | Section::Packages) {
-            ui.label("Vault", Label::CAPTION.bold());
-            ui.label("Needs update", Label::CAPTION);
-        }
-        if self.section == Section::Packages {
-            self.artifacts.draw_moving_package(ui);
-            return self.packages.draw(ui, row, &details.vault, !self.busy);
-        }
-        if self.section == Section::LocalItems {
-            return self.artifacts.draw(ui, row.available, self.busy);
-        }
-        if self.section == Section::Snapshots {
-            return self.snapshots.draw(ui, Some(row), self.busy);
-        }
+        if !row.available { ui.label("Offline", *META); }
+        if self.busy && !self.artifacts.draw_activity(ui) { ui.label("Saving change", *META); }
+        if details.vault_needs_update { ui.label("Vault · Needs update", *META); }
+        let enabled = row.available && !self.busy;
         match &details.apps {
-            Ok(apps) if self.section == Section::Apps => {
-                self.apps.draw(ui, apps, row.available && !self.busy)
+            Ok(apps) => {
+                ledger::group(ui, "Apps", Line::Acts, |ui| dirty |= self.apps.draw(ui, apps, enabled));
+                ledger::group(ui, "Environment", Line::Acts, |ui| dirty |= self.env.draw(ui, apps, &details.vault, enabled));
             }
-            Ok(apps) => self
-                .env
-                .draw(ui, apps, &details.vault, row.available && !self.busy),
             Err(error) => {
-                ui.label(
-                    if error.kind == ErrorKind::NeedsUpdate {
-                        "Needs update"
-                    } else {
-                        "Couldn't load project configuration"
-                    },
-                    Label::BODY,
-                );
-                false
+                let text = if error.kind == ErrorKind::NeedsUpdate { "Needs update" } else { "Couldn't load project configuration" };
+                ledger::group(ui, "Apps", Line::Fact, |ui| { ui.label(text, *META); });
             }
         }
+        ledger::group(ui, "Packages", Line::Acts, |ui| {
+            self.artifacts.draw_moving_package(ui);
+            dirty |= self.packages.draw(ui, row, &details.vault, !self.busy);
+        });
+        ledger::group(ui, "In this repo", Line::Acts, |ui| dirty |= self.artifacts.draw(ui, row.available, self.busy));
+        ledger::group(ui, "History", Line::Acts, |ui| dirty |= self.snapshots.draw(ui, Some(row), self.busy));
+        dirty | chat
+    }
+
+    /// Whether "New chat here" was pressed since last asked.
+    pub fn take_new_chat(&mut self) -> Option<Target> {
+        std::mem::take(&mut self.new_chat).then(|| self.target.clone()).flatten()
     }
 
     pub fn draw(&mut self, ui: &mut Ui) -> bool {
@@ -543,11 +532,9 @@ mod tests {
             row: Some(Project { name: "Fixture".into(), available: true, ..Default::default() }),
             vault: Vec::new(), vault_needs_update: true, apps: Ok(Apps::default()),
         }, false));
-        page.section = Section::Environment;
         let ui = doc::frames(2, &mut |ui| { page.draw(ui); });
         assert!(testing::find(&ui, Role::Label, "Needs update").is_some());
         assert!(testing::find(&ui, Role::Button, "Retry").is_none());
-        page.section = Section::Apps;
         let ui = doc::frames(2, &mut |ui| { page.draw(ui); });
         assert!(testing::find(&ui, Role::Label, "No apps").is_some());
     }

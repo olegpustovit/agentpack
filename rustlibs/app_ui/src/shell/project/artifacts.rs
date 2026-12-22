@@ -96,7 +96,6 @@ impl LocalItems {
             }
         }
         let write = write && self.confirmed_move.is_none();
-        ui.label("In this repo", Label::TITLE);
         if ui
             .button(
                 "load-local",
