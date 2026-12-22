@@ -213,3 +213,22 @@ fn gateway_claim_fits_inside_the_phone_safe_area() {
     assert!(title.y >= 54.0);
     assert!(action.y >= title.y + title.h && action.y + action.h < 852.0 - 34.0);
 }
+
+#[cfg(test)]
+#[test]
+fn gateway_account_recovery_shows_both_owner_commands() {
+    use pxui::{FrameIn, Role, testing};
+    let mut form = GatewayForm { status: Some(Status { claimed: true, ..Default::default() }), ..Default::default() };
+    let mut build = |ui: &mut Ui| { form.draw(ui, false); };
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    ui.frame(&FrameIn::new(900.0, 760.0), &mut build).unwrap();
+    let recovery = testing::find(&ui, Role::Button, "Account recovery").unwrap();
+    let x = f64::from(recovery.x + recovery.w / 2.0);
+    let y = f64::from(recovery.y + recovery.h / 2.0);
+    for kind in [pxui::Event::POINTER_PRESSED, pxui::Event::POINTER_RELEASED] {
+        ui.frame(&FrameIn::new(900.0, 760.0).events(&[pxui::Event::pointer(kind, 0, x, y)]), &mut build).unwrap();
+    }
+    assert!(testing::find(&ui, Role::Label, "Ask the owner to run ap gateway passwd EMAIL on the gateway machine.").is_some());
+    assert!(testing::find(&ui, Role::Label, "To start over, the owner can run ap gateway reset-owner. This removes all accounts and revokes their logins.").is_some());
+}
