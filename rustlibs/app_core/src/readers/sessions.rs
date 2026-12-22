@@ -47,7 +47,7 @@ pub struct History {
     pub next: Box<str>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Project {
     pub directory: Box<str>,
@@ -65,20 +65,20 @@ pub struct Project {
     pub modes: Option<Vec<ProjectMode>>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ProjectLaunch {
     pub harness: Box<str>,
     pub mode: Box<str>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ProjectMode {
     pub name: Box<str>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Pack {
     pub location: Box<str>,
@@ -88,7 +88,7 @@ pub struct Pack {
     pub preview_digest: Box<str>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Checkout {
     pub directory: Box<str>,

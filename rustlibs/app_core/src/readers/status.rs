@@ -1,7 +1,7 @@
 use crate::client::{Client, Error, Timeout};
 use serde::Deserialize;
 
-#[derive(Clone, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Status {
     pub joining: bool,

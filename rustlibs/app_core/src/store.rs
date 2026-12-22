@@ -103,7 +103,7 @@ impl Store {
     }
 }
 
-#[derive(Clone, Default, serde::Deserialize)]
+#[derive(Clone, Default, serde::Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Gateway {
     pub id: Box<str>,
@@ -116,7 +116,7 @@ pub struct Gateway {
     pub needs_update: bool,
 }
 
-#[derive(Clone, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, serde::Deserialize, serde::Serialize, PartialEq)]
 #[serde(default)]
 pub struct SessionRow {
     pub id: Box<str>,
@@ -165,7 +165,7 @@ pub enum LaunchStep {
     None,
 }
 
-#[derive(Clone, Default, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Default, serde::Deserialize, serde::Serialize, PartialEq)]
 #[serde(default)]
 pub struct AgentCapabilities {
     pub steering: bool,
@@ -175,22 +175,22 @@ pub struct AgentCapabilities {
     pub(crate) session: Option<SessionCapabilities>,
 }
 
-#[derive(Clone, Default, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Default, serde::Deserialize, serde::Serialize, PartialEq)]
 #[serde(default)]
 pub(crate) struct SessionCapabilities {
     pub(crate) fork: Option<ForkCapability>,
 }
 
-#[derive(Clone, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, serde::Deserialize, serde::Serialize, PartialEq)]
 pub(crate) struct ForkCapability {}
 
-#[derive(Clone, Default, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Default, serde::Deserialize, serde::Serialize, PartialEq)]
 #[serde(default)]
 pub struct PromptCapabilities {
     pub image: Option<bool>,
 }
 
-#[derive(Clone, Default, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Default, serde::Deserialize, serde::Serialize, PartialEq)]
 #[serde(default)]
 pub struct WaitItem {
     pub until: Option<i64>,
