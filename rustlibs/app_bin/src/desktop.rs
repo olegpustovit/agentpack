@@ -1296,12 +1296,12 @@ impl App {
                 match &shell.route {
                     Route::Thread { id, .. } => {
                         let recipient = shell.crew.thread_recipient(id, self.crew_view.crew_input());
-                        self.crew_view.apply_crew(action, runtime, &self.store, Some(id), recipient, &[])
+                        self.crew_view.apply_crew(action, runtime, &self.store, Some(&shell.crew), Some(id), recipient, &[])
                     }
                     Route::NewThread { with } => {
                         let first = if let live_view::Action::CrewStart(agent) = &action { Some(agent.clone()) } else { None };
                         let (members, text) = (shell.crew.new_members(with.as_deref()).to_vec(), self.crew_view.crew_input().to_owned());
-                        self.crew_view.apply_crew(action, runtime, &self.store, None, first.as_deref(), &members);
+                        self.crew_view.apply_crew(action, runtime, &self.store, None, None, first.as_deref(), &members);
                         if first.is_some() && self.crew_view.crew_input().is_empty() {
                             shell.crew.start_thread(members, &text);
                             shell.navigate(Route::Thread { id: app_ui::crew::STARTING.into(), context: None });

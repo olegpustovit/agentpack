@@ -290,6 +290,8 @@ impl LiveView {
         action: Action,
         runtime: &mut Runtime,
         store: &Store,
+        // The Crew whose agents a thread's message can name with @.
+        crew: Option<&Crew>,
         thread: Option<&str>,
         agent: Option<&str>,
         members: &[Box<str>],
@@ -311,6 +313,9 @@ impl LiveView {
             Action::Compose(edit) => {
                 if let Some(i) = self.draft {
                     let slot = &mut self.drafts[i];
+                    if let (ComposerAction::Changed, Some(crew)) = (&edit, crew.filter(|_| slot.composer.mentions())) {
+                        slot.composer.references = app_ui::shell::session_head::references(store, crew);
+                    }
                     slot.composer.edit(edit, &[], &[]);
                     if matches!(edit, ComposerAction::Changed | ComposerAction::RemoveFile(_) | ComposerAction::Hint(_))
                         && !slot.save(store, runtime) {
