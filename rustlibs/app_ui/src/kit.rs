@@ -170,10 +170,13 @@ fn rule_under(ui: &mut Ui, text: &Handle, label: Label, h: f32) {
     });
 }
 
-/// `text` cut after a whole word to fit `w`, as the web's `line-clamp` cuts; a single long word is left to the label.
-pub fn whole_words<'a>(ui: &mut Ui, text: &'a str, label: Label, w: f32) -> std::borrow::Cow<'a, str> {
+/// `text` cut after a whole word to fit `lines` lines of `w`, as the web's `line-clamp` cuts; a single long word is left to the label.
+pub fn whole_words<'a>(ui: &mut Ui, text: &'a str, label: Label, w: f32, lines: u32) -> std::borrow::Cow<'a, str> {
     let mut service = ui.text_service();
-    let mut fits = |text: &str| service.width(text, label, None).map_or(true, |width| width <= w);
+    let mut fits = |text: &str| {
+        if lines == 1 { return service.width(text, label, None).map_or(true, |width| width <= w); }
+        service.measure(text, label.wrap(), Some(w)).map_or(true, |metrics| metrics.lines <= lines)
+    };
     if fits(text) { return text.into(); }
     let cuts: Vec<usize> = text.match_indices(' ').map(|(at, _)| at).collect();
     let cut = cuts.partition_point(|&at| fits(&format!("{}…", &text[..at])));

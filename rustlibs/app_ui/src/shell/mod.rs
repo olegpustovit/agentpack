@@ -505,7 +505,10 @@ impl Shell {
             }
         });
         dirty |= self.alerts.draw_activity(ui) | self.visibility.draw(ui);
-        let foot = ui.row(Node::row().w(Size::Grow).pad_x(*LIST_PAD).pad_y(if kit::phone() { S[1] } else { S[2] }).gap(S[5]).align(Align::Center), |ui| {
+        let y = if kit::phone() { S[1] } else { S[2] };
+        // The rule over it takes a point of its own.
+        let foot_pad = pxui::geom::Edges::xy(*LIST_PAD, y).t(y + 1.0);
+        let foot = ui.row(Node::row().w(Size::Grow).padding(foot_pad).gap(S[5]).align(Align::Center), |ui| {
             let crew = matches!(self.route, Route::Crew { .. } | Route::CrewAgent { .. } | Route::CrewEdit { .. });
             if self.crew.available() && foot_word(ui, "nav-crew", "Crew", crew) {
                 self.navigate(Route::Crew { saved: None });
