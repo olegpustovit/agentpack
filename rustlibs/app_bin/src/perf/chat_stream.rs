@@ -1,7 +1,7 @@
 use crate::chat_text::{ChatText, Layout};
 use crate::desktop::App;
 use crate::runtime::{wake_window, ChatInbox};
-use app_core::conversation::{row_channel, Conversation, Row, RowReceiver, RowSender, ROW_BATCH};
+use app_core::conversation::{row_channel, Conversation, Kind, Row, RowReceiver, RowSender, ROW_BATCH};
 use app_core::store::Store;
 use pxui::images::Images;
 use pxui::ui::Size;
@@ -20,6 +20,10 @@ const FRAMES: usize = 30 * HZ;
 const TOTAL: usize = 30 * DELTAS;
 const FIRST_DELTAS: usize = 2 * ROW_BATCH;
 const WARMUP_DELTAS: usize = super::WARMUP_FRAMES * DELTAS / HZ;
+const HISTORY_ROWS: usize = 10_000;
+// Rounded up from the recorded prepared-stream baseline (a66a6e6a).
+const EVENTS_ALLOCS_PER_1000: u64 = 11_013;
+const LAYOUT_ALLOCS_PER_1000: u64 = 2_038_710;
 
 pub(crate) struct Stream {
     inbox: ChatInbox,
@@ -118,38 +122,58 @@ pub(super) struct Fixture {
     ready: mpsc::Receiver<()>,
     length: usize,
     line: Vec<u8>,
+    history: usize,
 }
 
 impl Fixture {
-    pub fn start(app: &mut App) -> Result<Self, String> {
+    pub fn start(app: &mut App, mixed: bool) -> Result<Self, String> {
         let text = ChatText::new(&mut app.ui).map_err(|error| error.to_string())?;
         let worker_text = text.clone();
         let (done, ready) = mpsc::channel();
-        let (decoder, sender, rows) = row_channel(
+        let (mut decoder, sender, rows) = row_channel(
             Arc::new(move || {
                 let _ = done.send(());
             }),
             move |row| row.and_then(|row| worker_text.prepare(row)),
         )
         .map_err(|error| error.to_string())?;
-        app.stream = Some(Stream::new(rows, Some(text)));
+        let mut stream = Stream::new(rows, Some(text));
+        let mut line = Vec::new();
+        let history = if mixed { HISTORY_ROWS } else { 0 };
+        for seq in 1..=history {
+            line.clear();
+            write!(line, r#"{{"seq":{seq},"kind":"prompt","payload":{{"text":"Fixture message"}}}}"#)
+                .expect("writing to a Vec");
+            decoder.ingest(&line).map_err(|error| format!("fixture history: {error:?}"))?;
+        }
+        if decoder.rows().len() != history {
+            return Err("The mixed stream did not start with 10,000 rows".into());
+        }
+        stream.rows.extend_from_slice(decoder.rows());
+        app.stream = Some(stream);
         app.performance_session();
         Ok(Self {
             decoder,
             sender,
             ready,
             length: 0,
-            line: Vec::new(),
+            line,
+            history,
         })
     }
 
     pub fn advance(&mut self, index: usize, frames: usize) -> Result<(), String> {
         let length = (index + 1) * TOTAL / frames;
-        let seq = index + 1;
+        let seq = self.history + index + 1;
         self.line.clear();
-        let chunk = "a".repeat(length - self.length);
-        write!(self.line, r#"{{"seq":{seq},"kind":"agent_message_chunk","payload":{{"text":{{"text":"{chunk}"}}}}}}"#)
-            .expect("writing to a Vec");
+        if self.history != 0 && index % 2 == 0 {
+            write!(self.line, r#"{{"seq":{seq},"kind":"tool_call","payload":{{"toolCallId":"tool-{seq}","status":"completed","title":"Read notes"}}}}"#)
+                .expect("writing to a Vec");
+        } else {
+            let chunk = "a".repeat(length - self.length);
+            write!(self.line, r#"{{"seq":{seq},"kind":"agent_message_chunk","payload":{{"text":{{"text":"{chunk}"}}}}}}"#)
+                .expect("writing to a Vec");
+        }
         let change = self
             .decoder
             .ingest(&self.line)
@@ -168,6 +192,12 @@ impl Fixture {
 
     pub fn finished(&self, app: &App, frames: usize) -> bool {
         app.stream.as_ref().is_some_and(|stream| {
+            if self.history != 0 {
+                return stream.seen == frames && stream.rows.len() == self.history + frames
+                    && stream.rows[self.history..].iter().enumerate().all(|(index, row)| {
+                        row.kind == if index % 2 == 0 { Kind::Tool } else { Kind::Agent }
+                    });
+            }
             stream.seen == frames
                 && stream
                     .rows
@@ -255,6 +285,7 @@ pub(super) fn run() -> Result<(), String> {
     let time = window.time();
     let mut wall = Vec::with_capacity(FRAMES + HZ);
     let mut build = Vec::with_capacity(FRAMES + HZ);
+    let mut cpu = Vec::with_capacity(FRAMES + HZ);
     let mut warm_allocs = 0;
     let mut app_allocs = 0;
     let mut ui_layouts = 0;
@@ -265,6 +296,7 @@ pub(super) fn run() -> Result<(), String> {
         mem_sys::local_reset();
         let before_layouts = app.ui.text_layout_count();
         let frame_started = Instant::now();
+        let cpu_started = super::thread_cpu_time_ns().map_err(|error| error.to_string())?;
         if !app.pump(&mut window)? {
             return Err("The chat performance window closed".into());
         }
@@ -272,10 +304,12 @@ pub(super) fn run() -> Result<(), String> {
         let result = app
             .frame(&mut window, frame_time, true)?
             .expect("forced chat frame");
+        let cpu_elapsed = super::thread_cpu_time_ns().map_err(|error| error.to_string())? - cpu_started;
         let allocations = mem_sys::local_alloc_count();
         if measured {
             wall.push(frame_started.elapsed().as_nanos() as u64);
             build.push(result.build_ns);
+            cpu.push(cpu_elapsed);
             warm_allocs += allocations;
             app_allocs += mem_sys::own(mem_sys::COUNT_LOCAL_ALLOCS);
             ui_layouts += app.ui.text_layout_count() - before_layouts;
@@ -286,21 +320,23 @@ pub(super) fn run() -> Result<(), String> {
     }
     let passed = app.stream.take().unwrap().seen;
     let (worker_allocs, producer_wall) = producer.join().map_err(|_| "chat producer panicked")?;
-    let p99 = |samples: &mut [u64]| -> f64 {
+    let p99 = |samples: &mut [u64]| {
         samples.sort_unstable();
-        samples
-            .get(samples.len() * 99 / 100)
-            .copied()
-            .unwrap_or_default() as f64
-            / 1e6
+        samples[(samples.len() * 99).div_ceil(100) - 1]
     };
+    if wall.len() < super::MEASURED_FRAMES {
+        return Err("The live stream did not measure 100 warm frames".into());
+    }
+    let (build, cpu, frame_wall) = (p99(&mut build), p99(&mut cpu), p99(&mut wall));
+    let layout_allocs = layout_allocs.load(Ordering::Relaxed);
     println!(
-        "PERF chat-stream deltas={passed} frames={} allocs={warm_allocs} app_allocs={app_allocs} ui_layouts={ui_layouts} events_allocs_per_1000={:.1} layout_allocs_per_1000={:.1} build_p99_ms={:.3} frame_p99_ms={:.3} producer_s={:.3} elapsed_s={:.3}",
+        "PERF chat-stream deltas={passed} frames={} allocs={warm_allocs} app_allocs={app_allocs} ui_layouts={ui_layouts} events_allocs_per_1000={:.1} layout_allocs_per_1000={:.1} build_p99_ms={:.3} frame_cpu_p99_ms={:.3} frame_wall_p99_ms={:.3} producer_s={:.3} elapsed_s={:.3}",
         wall.len(),
         worker_allocs as f64 / (passed as f64 / 1000.0),
-        layout_allocs.load(Ordering::Relaxed) as f64 / (passed as f64 / 1000.0),
-        p99(&mut build),
-        p99(&mut wall),
+        layout_allocs as f64 / (passed as f64 / 1000.0),
+        build as f64 / 1e6,
+        cpu as f64 / 1e6,
+        frame_wall as f64 / 1e6,
         producer_wall.as_secs_f64(),
         started.elapsed().as_secs_f64()
     );
@@ -309,7 +345,15 @@ pub(super) fn run() -> Result<(), String> {
             "The chat workload requires {TOTAL} deltas, zero warm UI layouts and zero warm allocations"
         ));
     }
-    Ok(())
+    if producer_wall > Duration::from_secs((TOTAL / DELTAS) as u64) {
+        return Err("The chat producer missed 200 deltas/s over 30 seconds".into());
+    }
+    if worker_allocs * 1000 > EVENTS_ALLOCS_PER_1000 * TOTAL as u64
+        || layout_allocs * 1000 > LAYOUT_ALLOCS_PER_1000 * TOTAL as u64
+    {
+        return Err("The chat stream exceeded its worker allocation budget".into());
+    }
+    super::check_chat_frame_budget("chat-stream", build, cpu, frame_wall)
 }
 
 pub(super) fn check_idle_wake(app: &mut App, window: &mut Window) -> Result<(), String> {

@@ -84,6 +84,7 @@ pub(super) enum Scenario {
     SystemRetry,
     Crew(&'static str, &'static str),
     FixtureChatStream,
+    MixedChatStream,
     Transcript(bool),
     LongChat,
     ImageCache,
@@ -97,6 +98,21 @@ pub(super) enum Scenario {
     QuickLook,
     Goal,
     Review,
+}
+
+fn check_chat_frame_budget(name: &str, build: u64, cpu: u64, wall: u64) -> Result<(), String> {
+    if build >= 1_500_000 || cpu >= 2_500_000 || wall >= 8_000_000 {
+        return Err(format!("Performance workload {name} exceeded its frame budget"));
+    }
+    Ok(())
+}
+
+#[test]
+fn chat_frame_budgets_reject_each_limit() {
+    assert!(check_chat_frame_budget("fixture", 1_499_999, 2_499_999, 7_999_999).is_ok());
+    assert!(check_chat_frame_budget("fixture", 1_500_000, 0, 0).is_err());
+    assert!(check_chat_frame_budget("fixture", 0, 2_500_000, 0).is_err());
+    assert!(check_chat_frame_budget("fixture", 0, 0, 8_000_000).is_err());
 }
 
 fn present_fixture(app: &mut App, window: &mut Window) -> Result<(), String> {
@@ -152,6 +168,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
             | Scenario::EventLoss
             | Scenario::Project(_)
             | Scenario::FixtureChatStream
+            | Scenario::MixedChatStream
             | Scenario::Transcript(_)
     ) {
         app.open_first_chat()?;
@@ -223,8 +240,8 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         chat_stream::Stream::transcript(&mut app, open_file)?;
         if !open_file { app.ui.set_a11y(true); }
     }
-    let mut stream = if scenario == Scenario::FixtureChatStream {
-        Some(chat_stream::Fixture::start(&mut app)?)
+    let mut stream = if matches!(scenario, Scenario::FixtureChatStream | Scenario::MixedChatStream) {
+        Some(chat_stream::Fixture::start(&mut app, scenario == Scenario::MixedChatStream)?)
     } else {
         None
     };
@@ -655,6 +672,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::SystemRetry => ("system-retry", MEASURED_FRAMES),
         Scenario::Crew(name, _) => (name, MEASURED_FRAMES),
         Scenario::FixtureChatStream => ("fixture-chat-stream", MEASURED_FRAMES),
+        Scenario::MixedChatStream => ("mixed-chat-stream", MEASURED_FRAMES),
         Scenario::Transcript(false) => ("chat-transcript", MEASURED_FRAMES),
         Scenario::Transcript(true) => ("chat-file", MEASURED_FRAMES),
         Scenario::LongChat => ("long-chat", MEASURED_FRAMES),
@@ -779,12 +797,11 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     }
     if matches!(
         scenario,
-        Scenario::SessionList | Scenario::FixtureChatStream | Scenario::LongChat | Scenario::Fling
-    ) && (build[98] >= 1_500_000 || frame[98] >= 2_500_000 || wall[98] >= 8_000_000)
+        Scenario::SessionList | Scenario::FixtureChatStream | Scenario::MixedChatStream
+            | Scenario::LongChat | Scenario::Fling
+    )
     {
-        return Err(format!(
-            "Performance workload {name} exceeded its frame budget"
-        ));
+        check_chat_frame_budget(name, build[98], frame[98], present_wall[98])?;
     }
     if scenario == Scenario::Terminal && wall[98] >= 8_000_000 {
         return Err("Terminal frame work wall p99 exceeded 8 ms".into());
