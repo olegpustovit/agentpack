@@ -759,6 +759,63 @@ mod tests {
         write!(wire, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nX-Agentpack-Trace: {TRACE}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
     }
 
+    #[test]
+    fn older_helpers_keep_supported_settings_and_machine_reads() {
+        use system_data::{collect, Data, Page};
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let worker = thread::spawn(move || {
+            for (path, status, body) in [
+                ("/api/settings", "200 OK", r#"{"can_manage":true,"sharing_enabled":true}"#),
+                ("/api/agents", "404 Not Found", "{}"),
+                ("/api/agents/defaults", "404 Not Found", "{}"),
+                ("/api/git-identities", "404 Not Found", "{}"),
+                ("/api/mcp/credentials", "200 OK", r#"{"credentials":[]}"#),
+                ("/api/settings", "404 Not Found", "{}"),
+                ("/api/agents/shared", "404 Not Found", "{}"),
+                ("/api/identity", "200 OK", r#"{"node":{"id":"desk","version":"1"}}"#),
+                ("/api/library/replication/peers", "404 Not Found", "{}"),
+                ("/api/settings", "200 OK", r#"{"can_manage":true}"#),
+                ("/api/library/replication/removed-peers", "404 Not Found", "{}"),
+                ("/api/nodes", "200 OK", r#"[{"id":"peer","online":true,"version":"2"}]"#),
+                ("/api/machine?node=peer", "404 Not Found", "{}"),
+                ("/api/node/update?node=peer", "404 Not Found", "{}"),
+                ("/api/worktrees?node=peer", "200 OK", r#"{"git":true,"worktrees":[]}"#),
+                ("/api/worktrees/settings?node=peer", "404 Not Found", "{}"),
+                ("/api/identity", "200 OK", r#"{"node":{"id":"desk","version":"1"}}"#),
+                ("/api/library/replication/peers", "200 OK", r#"{"peers":[{"node":"peer","mesh":true}]}"#),
+                ("/api/settings", "200 OK", r#"{"can_manage":true,"sharing_enabled":true}"#),
+                ("/api/library/replication/removed-peers", "200 OK", r#"[{"id":"removed"}]"#),
+                ("/api/nodes", "200 OK", r#"[{"id":"peer","online":true},{"id":"removed","online":true}]"#),
+            ] {
+                answer(incoming(&server, path).0, status, body);
+            }
+        });
+        let mut client = Client::new(gateway, TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        let data = collect(&mut client, &Page::Settings).unwrap();
+        assert!(matches!(data.as_slice(), [Data::Settings(None, Some(network)), Data::Defaults(Err(_))] if network.sharing));
+        let data = collect(&mut client, &Page::Pane(app_ui::settings::Pane::Vault)).unwrap();
+        assert!(matches!(data.as_slice(), [Data::PaneNeedsUpdate(app_ui::settings::Pane::Git), Data::Connections(_), Data::Settings(None, None), Data::SharedAgents(Err(_))]));
+        let data = collect(&mut client, &Page::Machine("peer".into())).unwrap();
+        let [Data::Machines(rows)] = data.as_slice() else { panic!("missing machine rows") };
+        assert!(rows[0].needs_update && rows[1].needs_update);
+        assert_eq!(rows[1].details[0].1.as_ref(), "2");
+        assert!(rows[1].maintenance.update.is_none());
+        assert!(rows[1].maintenance.worktrees.is_some());
+        assert!(rows[1].maintenance.can_manage);
+        assert!(!rows[1].can_change_mesh);
+        let data = collect(&mut client, &Page::Machines).unwrap();
+        let [Data::Machines(rows)] = data.as_slice() else { panic!("missing machine rows") };
+        let [local, peer, removed] = rows.as_slice() else { panic!("machine row duplicated") };
+        assert!(!local.needs_update && !local.can_change_mesh);
+        assert!(peer.can_change_mesh && !peer.removed);
+        assert_eq!(removed.gateway.id.as_ref(), "removed");
+        assert!(removed.removed && removed.can_change_mesh);
+        worker.join().unwrap();
+    }
+
     fn stream(server: &TcpListener) -> TcpStream {
         let (mut wire, _, _) = incoming(server, "/api/events");
         wire.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: ready\n\n").unwrap();

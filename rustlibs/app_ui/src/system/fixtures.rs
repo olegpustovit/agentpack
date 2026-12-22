@@ -12,6 +12,7 @@ pub fn machines_fixture() -> Vec<Machine> {
                 can_change_mesh: behind.is_some(),
                 gateway,
                 behind,
+                needs_update: false,
                 schema_mismatch: None,
                 removed: false,
                 details: vec![("Version".into(), "0.15.0".into())],

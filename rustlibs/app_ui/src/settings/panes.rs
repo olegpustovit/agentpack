@@ -47,6 +47,7 @@ pub struct Panes {
     memory_source: Option<Box<str>>,
     memory_failure: Option<(Box<str>, MemoryChange, Error)>,
     memory_read_failure: Option<Error>,
+    needs_update: [bool; 5],
     history: bool,
     omp_filter: String,
     omp_changed: bool,
@@ -199,7 +200,9 @@ impl Panes {
     pub(crate) fn take_memory_source(&mut self) -> Option<Box<str>> { self.memory_source.take() }
 
     pub fn load_memory(&mut self, result: Result<Vec<Fact>, Error>) {
+        self.set_needs_update(Pane::Memory, matches!(&result, Err(error) if error.kind == ErrorKind::NeedsUpdate));
         match result {
+            Err(error) if error.kind == ErrorKind::NeedsUpdate => self.memory_read_failure = None,
             Ok(rows) => {
                 self.memory = Some(rows);
                 self.memory_read_failure = None;
@@ -231,7 +234,9 @@ impl Panes {
     }
 
     pub fn load_omp(&mut self, result: Result<Vec<OmpSetting>, Error>) {
+        self.set_needs_update(Pane::Omp, matches!(&result, Err(error) if error.kind == ErrorKind::NeedsUpdate));
         match result {
+            Err(error) if error.kind == ErrorKind::NeedsUpdate => self.omp_read_failure = None,
             Ok(rows) => {
                 self.omp = Some(rows);
                 self.omp_read_failure = None;
@@ -292,6 +297,28 @@ impl Panes {
         self.form = Some(Form::Secret(super::vault::secret_fixture()));
     }
 
+    pub fn set_needs_update(&mut self, pane: Pane, needs_update: bool) {
+        self.needs_update[pane as usize] = needs_update;
+        if !needs_update { return; }
+        match pane {
+            Pane::Git => {
+                self.git = None;
+                if matches!(self.form, Some(Form::Git { .. } | Form::GitHub { .. })) { self.form = None; }
+            }
+            Pane::Connections => {
+                self.connections = None;
+                if matches!(self.form, Some(Form::Connection { .. } | Form::Secret(_) | Form::Approval { .. })) { self.form = None; }
+            }
+            Pane::Omp => self.omp = None,
+            Pane::Memory => self.memory = None,
+            Pane::Vault => (),
+        }
+    }
+
+    fn unavailable(&self, ui: &mut Ui, pane: Pane, fallback: &'static str) {
+        ui.label(if self.needs_update[pane as usize] { "Needs update" } else { fallback }, Label::BODY);
+    }
+
     pub fn take_action(&mut self) -> Option<PaneAction> {
         self.action.take()
     }
@@ -336,7 +363,7 @@ impl Panes {
     fn draw_git(&mut self, ui: &mut Ui) {
         ui.label("Git identities", Label::TITLE);
         let Some(rows) = &self.git else {
-            ui.label("Git identities are unavailable", Label::BODY);
+            self.unavailable(ui, Pane::Git, "Git identities are unavailable");
             return;
         };
         if rows.is_empty() {
@@ -435,13 +462,12 @@ impl Panes {
             Label::TITLE,
         );
         let Some(rows) = &self.connections else {
-            ui.label(
+            self.unavailable(ui, Pane::Connections,
                 if secrets {
                     "Secrets are unavailable"
                 } else {
                     "Connections are unavailable"
                 },
-                Label::BODY,
             );
             return;
         };
@@ -637,7 +663,7 @@ impl Panes {
             }
         }
         let Some(rows) = &self.omp else {
-            ui.label("Oh My Pi settings are unavailable", Label::BODY);
+            self.unavailable(ui, Pane::Omp, "Oh My Pi settings are unavailable");
             return;
         };
         if let Some(value) = ui
@@ -772,7 +798,7 @@ impl Panes {
             ui.label("Updating memory…", Label::CAPTION);
         }
         let Some(rows) = &self.memory else {
-            ui.label("Memory is unavailable", Label::BODY);
+            self.unavailable(ui, Pane::Memory, "Memory is unavailable");
             return;
         };
         if rows.iter().any(Fact::historical) {

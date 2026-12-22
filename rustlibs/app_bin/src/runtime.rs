@@ -1086,12 +1086,21 @@ impl Runtime {
                 }
             }
             SystemData::Settings(agents, network) => {
-                shell.system.settings.agents = network.can_manage.then_some(agents);
-                shell.system.settings.network = Some(network);
+                shell.system.settings.agents = agents;
+                shell.system.settings.network_needs_update = network.is_none();
+                shell.system.settings.network = network;
+            }
+            SystemData::PaneNeedsUpdate(pane) => shell.system.settings.panes.set_needs_update(pane, true),
+            SystemData::Git(rows) => {
+                shell.system.settings.panes.set_needs_update(settings::Pane::Git, false);
+                shell.system.settings.panes.git = Some(rows);
+            }
+            SystemData::Connections(rows) => {
+                shell.system.settings.panes.set_needs_update(settings::Pane::Connections, false);
+                shell.system.settings.panes.connections = Some(rows);
             }
             SystemData::Defaults(result) => shell.system.settings.defaults.loaded(result),
             SystemData::DefaultChanged(result) => shell.system.settings.defaults.finish(result),
-            SystemData::Git(rows) => shell.system.settings.panes.git = Some(rows),
             SystemData::GitHubAttached(id) => {
                 let settings = &mut shell.system.settings;
                 if settings.login.as_ref().is_some_and(|login| login.id == id) {
@@ -1099,7 +1108,6 @@ impl Runtime {
                 }
             }
             SystemData::SharedAgents(rows) => shell.system.settings.shared_agents = Some(rows),
-            SystemData::Connections(rows) => shell.system.settings.panes.connections = Some(rows),
             SystemData::Omp(Err(error)) | SystemData::OmpModels(Err(error)) | SystemData::OmpChanged(_, Err(error))
                 if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
             SystemData::Omp(rows) => shell.system.settings.panes.load_omp(rows),

@@ -20,6 +20,7 @@ pub struct Machines {
 pub struct Machine {
     pub gateway: Gateway,
     pub behind: Option<Box<str>>,
+    pub needs_update: bool,
     pub schema_mismatch: Option<Box<str>>,
     pub removed: bool,
     pub can_change_mesh: bool,
@@ -31,6 +32,7 @@ impl Machine {
     fn healthy(&self) -> bool {
         !self.removed
             && self.gateway.online
+            && !self.needs_update
             && self.behind.is_none()
             && self.schema_mismatch.is_none()
     }
@@ -147,13 +149,14 @@ impl Machines {
                     &row.gateway,
                     row.behind.as_deref(),
                     row.schema_mismatch.as_deref(),
+                    row.needs_update,
                 )
                 .or(next);
             }
             if self.rows.iter().any(|row| row.removed) {
                 ui.label("Removed from mesh", Label::CAPTION);
                 for (index, row) in self.rows.iter().enumerate().filter(|(_, row)| row.removed) {
-                    next = machine_row(ui, index, &row.gateway, None, None).or(next);
+                    next = machine_row(ui, index, &row.gateway, None, None, false).or(next);
                 }
             }
         } else {
@@ -163,7 +166,7 @@ impl Machines {
                 .enumerate()
                 .filter(|(_, row)| self.show_healthy || !row.online)
             {
-                next = machine_row(ui, index, row, None, None).or(next);
+                next = machine_row(ui, index, row, None, None, row.needs_update).or(next);
             }
         }
         next
@@ -205,6 +208,9 @@ impl Machines {
                     ui.label("Main gateway", Label::CAPTION);
                 }
                 if let Some(detail) = detail {
+                    if detail.needs_update {
+                        ui.label("Needs update", Label::BODY);
+                    }
                     if detail.removed {
                         ui.label("Removed from mesh", Label::CAPTION);
                         if detail.can_change_mesh && gateway.online && ui.button("add-peer", "Add", &Button::DEFAULT).clicked
@@ -240,6 +246,7 @@ fn machine_row(
     gateway: &Gateway,
     behind: Option<&str>,
     schema: Option<&str>,
+    needs_update: bool,
 ) -> Option<Route> {
     let mut next = None;
     ui.row(Node::row().gap(12.0), |ui| {
@@ -253,6 +260,9 @@ fn machine_row(
         }
         if !gateway.online {
             ui.label("Offline", Label::CAPTION);
+        }
+        if needs_update {
+            ui.label("Needs update", Label::CAPTION);
         }
         for note in [behind, schema].into_iter().flatten() {
             ui.label(note, Label::CAPTION);
@@ -281,6 +291,25 @@ mod tests {
         assert!(testing::find(&ui, Role::Label, "2 healthy").is_some());
         assert!(testing::find(&ui, Role::Button, "Desk Mac").is_none());
         assert!(testing::find(&ui, Role::Button, "Build Mac").is_none());
+    }
+
+    #[test]
+    fn older_machine_keeps_base_details_without_unsupported_actions() {
+        let mut machines = Machines::default();
+        let mut rows = crate::system::machines_fixture();
+        let older = rows.iter_mut().find(|row| row.gateway.id.as_ref() == "fixture-build").unwrap();
+        older.needs_update = true;
+        older.maintenance.update = None;
+        machines.replace(rows);
+        let store = Store::default();
+        let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+        ui.set_a11y(true);
+        ui.frame(&FrameIn::new(900.0, 620.0), &mut |ui| {
+            machines.draw_detail(ui, &store, "fixture-build");
+        }).unwrap();
+        assert!(testing::find(&ui, Role::Label, "Needs update").is_some());
+        assert!(testing::find(&ui, Role::Label, "0.15.0").is_some());
+        assert!(testing::find(&ui, Role::Button, "Update Agentpack").is_none());
     }
 
     #[test]

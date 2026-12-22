@@ -60,7 +60,8 @@ pub(super) enum Data {
     MachineUpdate(Box<str>, Result<machine_read::UpdateStatus, Error>),
     MachinePoll(Box<str>, Result<machine_read::UpdateStatus, Error>, Option<Box<str>>),
     WorktreesChanged(Box<str>, Result<Vec<system::Machine>, Error>),
-    Settings(Vec<settings::Agent>, settings::Network),
+    Settings(Option<Vec<settings::Agent>>, Option<settings::Network>),
+    PaneNeedsUpdate(settings::Pane),
     Defaults(Result<settings_read::AgentDefaults, Error>),
     DefaultChanged(Result<settings_read::AgentDefaults, Error>),
     Git(Vec<settings::GitIdentity>),
@@ -391,11 +392,13 @@ pub(super) fn collect(client: &mut Client, page: &Page) -> Result<Vec<Data>, Err
         Page::Machines => vec![Data::Machines(machines(client, None)?)],
         Page::Machine(id) => vec![Data::Machines(machines(client, Some(id))?)],
         Page::Settings => vec![settings(client, false)?, Data::Defaults(client.agent_defaults())],
-        Page::Pane(settings::Pane::Vault) => vec![git(client)?, connections(client)?, settings(client, false)?, shared_agents(client)],
-        Page::Pane(settings::Pane::Git) => vec![git(client)?],
-        Page::Pane(settings::Pane::Connections) => vec![connections(client)?],
-        Page::Pane(settings::Pane::Omp) => vec![Data::Omp(omp(client))],
-        Page::Pane(settings::Pane::Memory) => vec![Data::Memory(memory(client))],
+        Page::Pane(settings::Pane::Vault) => vec![
+            settings_pane(client, settings::Pane::Git)?,
+            settings_pane(client, settings::Pane::Connections)?,
+            settings(client, false)?,
+            shared_agents(client),
+        ],
+        Page::Pane(pane) => vec![settings_pane(client, *pane)?],
         Page::Problems(query) => vec![Data::Problems(query.clone(), client.problems(query))],
         Page::Crew => vec![crew(client)?],
         Page::CrewEditor => {
@@ -421,6 +424,20 @@ pub(super) fn collect(client: &mut Client, page: &Page) -> Result<Vec<Data>, Err
         }
     };
     Ok(rows)
+}
+
+fn settings_pane(client: &mut Client, pane: settings::Pane) -> Result<Data, Error> {
+    let rows = match pane {
+        settings::Pane::Git => git(client),
+        settings::Pane::Connections => connections(client),
+        settings::Pane::Omp => Ok(Data::Omp(omp(client))),
+        settings::Pane::Memory => Ok(Data::Memory(memory(client))),
+        settings::Pane::Vault => unreachable!("Vault combines Git identities and Connections"),
+    };
+    match rows {
+        Err(error) if error.kind == ErrorKind::NeedsUpdate => Ok(Data::PaneNeedsUpdate(pane)),
+        result => result,
+    }
 }
 
 fn project(client: &mut Client, target: &Target) -> Result<Details, Error> {
@@ -527,13 +544,30 @@ fn usage(client: &mut Client) -> Result<system::UsageReport, Error> {
     })
 }
 
+fn optional_machine_read<T>(result: Result<T, Error>, needs_update: &mut bool) -> Result<Option<T>, Error> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.kind == ErrorKind::NeedsUpdate => {
+            *needs_update = true;
+            Ok(None)
+        }
+        Err(error) if error.kind == ErrorKind::Status(403) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 fn machines(client: &mut Client, detail: Option<&str>) -> Result<Vec<system::Machine>, Error> {
     let mut local = client.identity()?.node;
     local.online = true;
-    let status = client.replication_status()?;
-    let contacts = status.contacts.unwrap_or_default();
-    let peers = status.peers.unwrap_or_default();
-    let settings = client.settings()?;
+    let mut mesh_needs_update = false;
+    let (contacts, peers) = optional_machine_read(client.replication_status(), &mut mesh_needs_update)?
+        .map(|status| (status.contacts.unwrap_or_default(), status.peers.unwrap_or_default()))
+        .unwrap_or_default();
+    let settings = optional_machine_read(client.settings(), &mut mesh_needs_update)?;
+    let can_manage = settings.as_ref().is_some_and(|settings| settings.can_manage);
+    let sharing = settings.is_some_and(|settings| settings.sharing_enabled);
+    let removed = optional_machine_read(client.removed_peers(), &mut mesh_needs_update)?
+        .unwrap_or_default();
     let schema = local.schema_version;
     let local_id = local.id.clone();
     let mut rows: Vec<_> = std::iter::once(local)
@@ -541,7 +575,7 @@ fn machines(client: &mut Client, detail: Option<&str>) -> Result<Vec<system::Mac
         .map(|mut gateway| {
             let contact = contacts.get(gateway.id.as_ref());
             gateway.online &= contact.and_then(|row| row.reachable) != Some(false);
-            let can_change_mesh = settings.can_manage && gateway.id != local_id
+            let can_change_mesh = can_manage && gateway.id != local_id
                 && peers.iter().any(|peer| peer.mesh && peer.node == gateway.id);
             let theirs = contact
                 .and_then(|row| row.schema_version)
@@ -562,11 +596,11 @@ fn machines(client: &mut Client, detail: Option<&str>) -> Result<Vec<system::Mac
                 } else {
                     format!("{lag} batches behind").into()
                 })
-            } else if gateway.needs_update || contact.is_some_and(|row| row.needs_update) {
-                Some("Needs update to sync".into())
             } else {
                 None
             };
+            let needs_update = gateway.needs_update || contact.is_some_and(|row| row.needs_update)
+                || (gateway.id == local_id && mesh_needs_update);
             let details = gateway
                 .version
                 .as_ref()
@@ -575,6 +609,7 @@ fn machines(client: &mut Client, detail: Option<&str>) -> Result<Vec<system::Mac
             system::Machine {
                 gateway,
                 behind,
+                needs_update,
                 schema_mismatch,
                 removed: false,
                 can_change_mesh,
@@ -583,20 +618,14 @@ fn machines(client: &mut Client, detail: Option<&str>) -> Result<Vec<system::Mac
             }
         })
         .collect();
-    let removed = match client.removed_peers() {
-        Ok(rows) => rows,
-        Err(error) if matches!(error.kind, ErrorKind::NeedsUpdate | ErrorKind::Status(403)) => {
-            Vec::new()
-        }
-        Err(error) => return Err(error),
-    };
     rows.retain(|row| !removed.iter().any(|gateway| gateway.id == row.gateway.id));
     rows.extend(removed.into_iter().map(|gateway| system::Machine {
         gateway,
         behind: None,
+        needs_update: false,
         schema_mismatch: None,
         removed: true,
-        can_change_mesh: settings.can_manage && settings.sharing_enabled,
+        can_change_mesh: can_manage && sharing,
         details: Vec::new(),
         maintenance: Default::default(),
     }));
@@ -605,7 +634,7 @@ fn machines(client: &mut Client, detail: Option<&str>) -> Result<Vec<system::Mac
             .find(|row| row.gateway.id.as_ref() == id && row.gateway.online && !row.removed)
     }) {
         let node = (row.gateway.id != local_id).then_some(row.gateway.id.as_ref());
-        if let Ok(info) = client.machine_info(node, false) {
+        if let Some(info) = optional_machine_read(client.machine_info(node, false), &mut row.needs_update)? {
             row.details = vec![
                 ("Version".into(), info.version),
                 ("OS".into(), info.os),
@@ -628,23 +657,31 @@ fn machines(client: &mut Client, detail: Option<&str>) -> Result<Vec<system::Mac
         }
         let key = row.gateway.id.as_ref();
         row.maintenance = system::Maintenance {
-            can_manage: settings.can_manage,
-            update: client.machine_update(key).ok(),
-            worktrees: client.machine_worktrees(key).ok(),
-            settings: client.machine_worktree_settings(key).ok(),
+            can_manage,
+            update: optional_machine_read(client.machine_update(key), &mut row.needs_update)?,
+            worktrees: optional_machine_read(client.machine_worktrees(key), &mut row.needs_update)?,
+            settings: optional_machine_read(client.machine_worktree_settings(key), &mut row.needs_update)?,
         };
     }
     Ok(rows)
 }
 
 fn settings(client: &mut Client, fresh: bool) -> Result<Data, Error> {
-    let settings = client.settings()?;
-    let agents = if settings.can_manage {
-        client.agents(None, fresh)?
-    } else {
-        Vec::new()
+    let settings = match client.settings() {
+        Ok(settings) => settings,
+        Err(error) if error.kind == ErrorKind::NeedsUpdate => return Ok(Data::Settings(None, None)),
+        Err(error) => return Err(error),
     };
-    let agents = agents
+    let agents = if settings.can_manage {
+        match client.agents(None, fresh) {
+            Ok(rows) => Some(rows),
+            Err(error) if error.kind == ErrorKind::NeedsUpdate => None,
+            Err(error) => return Err(error),
+        }
+    } else {
+        None
+    };
+    let agents = agents.map(|rows| rows
         .into_iter()
         .filter(|row| row.installed)
         .map(|row| settings::Agent {
@@ -664,15 +701,15 @@ fn settings(client: &mut Client, fresh: bool) -> Result<Data, Error> {
                 })
                 .collect(),
         })
-        .collect();
+        .collect());
     Ok(Data::Settings(
         agents,
-        settings::Network {
+        Some(settings::Network {
             can_manage: settings.can_manage,
             sharing: settings.sharing_enabled,
             allowed_peers: settings.allowed_peers.unwrap_or_default(),
             public: settings.public,
-        },
+        }),
     ))
 }
 

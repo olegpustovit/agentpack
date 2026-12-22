@@ -32,6 +32,7 @@ pub struct Settings {
     pub shared_agents: Option<Result<Vec<(Box<str>, SharedSignIn)>, Error>>,
     pub notifications: Option<Notifications>,
     pub network: Option<Network>,
+    pub network_needs_update: bool,
     pub login: Option<Login>,
     pub defaults: defaults::Defaults,
     login_check: Option<Error>,
@@ -406,6 +407,9 @@ impl Settings {
                     });
                 });
             }
+        } else if self.network.as_ref().is_some_and(|network| network.can_manage) {
+            ui.label("Agent sign-ins", Label::TITLE);
+            ui.label("Needs update", Label::BODY);
         }
         if self.login.as_ref().is_some_and(|login| login.github_identity.is_none()) {
             self.draw_login(ui);
@@ -432,7 +436,13 @@ impl Settings {
             }
             if let Some(public) = &network.public {
                 self.public_form.draw(ui, public, network.can_manage, &mut self.action);
+            } else if network.can_manage {
+                ui.label("Public access", Label::BODY);
+                ui.label("Needs update", Label::CAPTION);
             }
+        } else if self.network_needs_update {
+            ui.label("Network", Label::TITLE);
+            ui.label("Needs update", Label::BODY);
         }
         let can_manage = self.network.as_ref().is_some_and(|network| network.can_manage);
         self.defaults.draw(ui, can_manage, &mut self.action);

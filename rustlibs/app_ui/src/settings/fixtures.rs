@@ -324,6 +324,30 @@ fn settings_defaults_rollback_restores_dependent_controls() {
 
 #[cfg(test)]
 #[test]
+fn older_settings_keep_account_and_supported_vault_sections() {
+    use pxui::ui::Role;
+    use pxui::{FrameIn, Ui, testing};
+
+    let mut settings = settings_fixture();
+    settings.agents = None;
+    settings.set_login(None);
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let frame = FrameIn::new(900.0, 620.0);
+    ui.frame(&frame, &mut |ui| settings.draw(ui)).unwrap();
+    assert!(testing::find(&ui, Role::Label, "Needs update").is_some());
+    assert!(testing::find(&ui, Role::Button, "Sign out").is_some());
+    assert!(testing::find(&ui, Role::Button, "Sign in with Grok").is_none());
+    let mut panes = panes_fixture();
+    panes.set_needs_update(Pane::Git, true);
+    ui.frame(&frame, &mut |ui| { panes.draw(ui, Pane::Vault); }).unwrap();
+    assert!(testing::find(&ui, Role::Label, "Needs update").is_some());
+    assert!(testing::find(&ui, Role::Label, "Build credentials").is_some());
+    assert!(testing::find(&ui, Role::Button, "Add Git identity").is_none());
+}
+
+#[cfg(test)]
+#[test]
 fn settings_only_offers_public_enable_for_the_checked_address() {
     use pxui::ui::Role;
     use pxui::{testing, FrameIn};
