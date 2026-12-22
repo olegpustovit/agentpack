@@ -420,10 +420,11 @@ impl BuildList {
         let mut history = std::mem::take(&mut self.history);
         let mut action = None;
         let mut asked = false;
-        if self.finding().is_empty() && self.rename.is_none() {
+        // A phone's titles wrap, and a wrapped row's height is known a frame late: a kept list would stay where the first guess put it.
+        if self.finding().is_empty() && self.rename.is_none() && !kit::phone() {
             let machines: Vec<_> = store.gateways.iter().map(|peer| (&peer.id, &peer.name, peer.online)).collect();
             let owners: Vec<_> = crew.build_owners().collect();
-            ui.view_of("build-rows", &(self.rows_revision, shown, kit::phone(), machines, owners), |ui| self.draw_rows(ui, store, crew, shown, None, &mut |picked| action = Some(picked)));
+            ui.view_of("build-rows", &(self.rows_revision, shown, machines, owners), |ui| self.draw_rows(ui, store, crew, shown, None, &mut |picked| action = Some(picked)));
         } else {
             let mut paging = |ui: &mut Ui| asked |= history.draw(ui);
             self.draw_rows(ui, store, crew, shown, Some(&mut paging), &mut |picked| action = Some(picked));
