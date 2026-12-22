@@ -304,6 +304,7 @@ class RustReleaseTest(unittest.TestCase):
 class SigningKeychainTest(unittest.TestCase):
     """setup-macos-signing.sh must keep and restore the user's keychain search list on a local Mac."""
 
+    @unittest.skipIf(os.name == 'nt', 'the signing script runs on macOS')
     def test_temporary_keychain_keeps_and_restores_search_list(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
