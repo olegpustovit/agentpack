@@ -43,6 +43,7 @@ pub struct Composer {
     draft: String,
     edited: String,
     caret: Cell<usize>,
+    focus: bool,
     files: Vec<Attachment>,
     pub(super) queue: VecDeque<Prompt>,
     pub(super) sent: Vec<Prompt>,
@@ -58,6 +59,7 @@ impl Default for Composer {
             draft: String::with_capacity(4096),
             edited: String::with_capacity(4096),
             caret: Cell::new(0),
+            focus: false,
             files: Vec::new(),
             queue: VecDeque::new(),
             sent: Vec::new(),
@@ -72,6 +74,18 @@ impl Default for Composer {
 impl Composer {
     pub fn input(&self) -> (&str, &[Attachment]) {
         (self.draft.trim(), &self.files)
+    }
+
+    pub fn quote(&mut self, text: &str, commands: &[Box<str>], files: &[Box<str>]) {
+        self.focus = true;
+        if !self.draft.is_empty() { self.draft.push_str("\n\n"); }
+        for line in text.split('\n') {
+            self.draft.push('>');
+            if !line.is_empty() { self.draft.push(' '); self.draft.push_str(line); }
+            self.draft.push('\n');
+        }
+        self.caret.set(self.draft.len());
+        self.refresh_hints(commands, files);
     }
 
     pub fn saved_draft(&self) -> app_core::intents::Draft {
@@ -192,6 +206,7 @@ impl Composer {
                     &FIELD,
                     &AreaCallbacks::DEFAULT.on_caret_move(&|at| caret.set(at)),
                 );
+                let handle = area.response.handle;
                 let focused = area.response.focused;
                 if focused && (enter || interrupt || area.submitted) {
                     send = Some(interrupt || area.submitted);
@@ -200,6 +215,7 @@ impl Composer {
                     self.edited.push_str(text);
                     action = Some(Edit::Changed);
                 }
+                if std::mem::take(&mut self.focus) { ui.focus_box(&handle); }
                 if attachments && focused && ui.key_pressed(KeyCode::Char('v'), command) {
                     let _ = ui.request_media_paste();
                 }
@@ -597,4 +613,12 @@ fn fixture_hints_suggest_gateway_and_agent_commands_and_replace_at_the_caret() {
         &paths,
     );
     assert_eq!(composer.hint, 0);
+}
+
+#[test]
+fn quoting_a_message_appends_to_the_existing_draft() {
+    let mut composer = Composer::default();
+    composer.restore_draft(app_core::intents::Draft { text: "My draft".into(), attachments: Vec::new() });
+    composer.quote("First line\n\nSecond line", &[], &[]);
+    assert_eq!(composer.saved_draft().text, "My draft\n\n> First line\n>\n> Second line\n");
 }

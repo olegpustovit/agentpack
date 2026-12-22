@@ -6,28 +6,33 @@ use pxui::{Button, Label, Role, TextSpan, Ui};
 use super::REPLY_TEXT;
 use crate::{Route, SessionQuery};
 
-pub(super) fn draw(ui: &mut Ui, markdown: &Markdown, store: &Store, card_label: &str) -> Option<Route> {
-    let mut route = None;
-    blocks(ui, &markdown.text, &markdown.blocks, store, card_label, &mut route);
-    route
+#[derive(Default)]
+pub(super) struct Links {
+    pub route: Option<Route>,
+    pub file: Option<Box<str>>,
+    pub files: bool,
 }
 
-fn blocks(ui: &mut Ui, text: &str, blocks: &[Block], store: &Store, card_label: &str, route: &mut Option<Route>) {
+pub(super) fn draw(ui: &mut Ui, markdown: &Markdown, store: &Store, card_label: &str, links: &mut Links) {
+    blocks(ui, &markdown.text, &markdown.blocks, store, card_label, links);
+}
+
+fn blocks(ui: &mut Ui, text: &str, blocks: &[Block], store: &Store, card_label: &str, links: &mut Links) {
     for (i, block) in blocks.iter().enumerate() {
-        ui.id(i as u64, |ui| block_view(ui, text, block, store, card_label, route));
+        ui.id(i as u64, |ui| block_view(ui, text, block, store, card_label, links));
     }
 }
 
-fn block_view(ui: &mut Ui, text: &str, block: &Block, store: &Store, card_label: &str, route: &mut Option<Route>) {
+fn block_view(ui: &mut Ui, text: &str, block: &Block, store: &Store, card_label: &str, links: &mut Links) {
     match block {
-        Block::Paragraph(spans) => inline(ui, text, spans, REPLY_TEXT, store, route),
+        Block::Paragraph(spans) => inline(ui, text, spans, REPLY_TEXT, store, links),
         Block::Heading(level, spans) => {
             let style = if *level >= 3 {
                 REPLY_TEXT.bold()
             } else {
                 Label::TITLE.wrap().grow()
             };
-            inline(ui, text, spans, style, store, route);
+            inline(ui, text, spans, style, store, links);
         }
         Block::List(start, items) => {
             ui.column(Node::column().gap(2.0), |ui| {
@@ -43,7 +48,7 @@ fn block_view(ui: &mut Ui, text: &str, block: &Block, store: &Store, card_label:
                                 ui.label("•", Label::CAPTION);
                             }
                             ui.column(Node::column().w(Size::Grow), |ui| {
-                                blocks(ui, text, item, store, card_label, route)
+                                blocks(ui, text, item, store, card_label, links)
                             });
                         });
                     });
@@ -69,7 +74,7 @@ fn block_view(ui: &mut Ui, text: &str, block: &Block, store: &Store, card_label:
         }
         Block::Quote(children) => {
             ui.column(Node::column().pad_x(12.0), |ui| {
-                blocks(ui, text, children, store, card_label, route);
+                blocks(ui, text, children, store, card_label, links);
             });
         }
         Block::Rule => {
@@ -98,7 +103,7 @@ fn block_view(ui: &mut Ui, text: &str, block: &Block, store: &Store, card_label:
                                             REPLY_TEXT
                                         },
                                         store,
-                                        route,
+                                        links,
                                     )
                                 });
                             }
@@ -107,13 +112,13 @@ fn block_view(ui: &mut Ui, text: &str, block: &Block, store: &Store, card_label:
                 }
             });
         }
-        Block::Image { alt, .. } => inline(ui, text, alt, REPLY_TEXT, store, route),
+        Block::Image { alt, .. } => inline(ui, text, alt, REPLY_TEXT, store, links),
         Block::SessionCard { node, id, name } => {
             if let Some(session) = store.session(node, id) {
                 use crate::shell::build_list::{machine_name, project_label};
                 ui.column(Node::column().gap(2.0), |ui| {
                     if ui.button("session", name, &Button::DEFAULT).clicked {
-                        *route = Some(session_route(node, id));
+                        links.route = Some(session_route(node, id));
                     }
                     let state = match session.conversation_state.as_ref() {
                         _ if session.archived_at.is_some() || session.closed_at.is_some() => "Read-only",
@@ -134,30 +139,25 @@ fn block_view(ui: &mut Ui, text: &str, block: &Block, store: &Store, card_label:
     }
 }
 
-fn inline(ui: &mut Ui, text: &str, spans: &[Span], style: Label, store: &Store, route: &mut Option<Route>) {
+fn inline(ui: &mut Ui, text: &str, spans: &[Span], style: Label, store: &Store, links: &mut Links) {
     let mut previous = 0;
-    if spans
-        .iter()
-        .any(|span| visible_session_link(span, store).is_some())
-    {
+    let files = links.files;
+    let actionable = |span: &Span| visible_session_link(span, store).is_some()
+        || (files && matches!(span.link, Some(Link::TextFile(_))));
+    if spans.iter().any(actionable) {
         ui.row(Node::row().wrap(), |ui| {
-            for (i, span) in spans.iter().enumerate() {
-                if let Some((node, id)) = visible_session_link(span, store) {
-                    ui.id(i as u64, |ui| {
-                        styled(ui, text, &spans[previous..i], style);
-                        if ui
-                            .button(
-                                "open-chat",
-                                text.get(span.range.clone()).unwrap_or_default(),
-                                &Button::DEFAULT,
-                            )
-                            .clicked
-                        {
-                            *route = Some(session_route(node, id));
+            for (i, span) in spans.iter().enumerate().filter(|(_, span)| actionable(span)) {
+                ui.id(i as u64, |ui| {
+                    styled(ui, text, &spans[previous..i], style);
+                    if ui.button("open-link", text.get(span.range.clone()).unwrap_or_default(), &Button::DEFAULT).clicked {
+                        if let Some((node, id)) = visible_session_link(span, store) {
+                            links.route = Some(session_route(node, id));
+                        } else if let Some(Link::TextFile(path)) = &span.link {
+                            links.file = Some(path.clone());
                         }
-                    });
-                    previous = i + 1;
-                }
+                    }
+                });
+                previous = i + 1;
             }
             styled(ui, text, &spans[previous..], style);
         });
@@ -242,7 +242,9 @@ fn prepared_markdown_renders_and_opens_a_session_card() {
     });
     let mut route = None;
     let mut build = |ui: &mut Ui| {
-        route = draw(ui, &content, &store, "Session").or(route.take());
+        let mut links = Links::default();
+        draw(ui, &content, &store, "Session", &mut links);
+        route = links.route.or(route.take());
     };
     let mut ui = pxui::doc::frames(2, &mut build);
     assert!(testing::find(&ui, Role::Label, "Fixture").is_some());
@@ -262,7 +264,7 @@ fn prepared_markdown_renders_and_opens_a_session_card() {
         matches!(route, Some(Route::Session { machine, id, .. }) if &*machine == "desk" && &*id == "session-123")
     );
     store.sessions[0].reachable = false;
-    testing::frame(&mut ui, &[], &mut |ui| { draw(ui, &content, &store, "Session"); });
+    testing::frame(&mut ui, &[], &mut |ui| { draw(ui, &content, &store, "Session", &mut Links::default()); });
     assert!(testing::find(&ui, Role::Label, "Session · Offline · fixture · desk").is_some());
 }
 
@@ -274,7 +276,7 @@ fn styled_markdown_copies_a_code_block_through_the_clipboard_request() {
         false,
     );
     let mut build = |ui: &mut Ui| {
-        draw(ui, &markdown, &Store::default(), "Session");
+        draw(ui, &markdown, &Store::default(), "Session", &mut Links::default());
     };
     let mut ui = pxui::doc::frames(2, &mut build);
     let button = pxui::testing::find(&ui, Role::Button, "Copy code").unwrap();
@@ -288,4 +290,23 @@ fn styled_markdown_copies_a_code_block_through_the_clipboard_request() {
         ui.clipboard_request().map(str::trim),
         Some("let value = 2;")
     );
+}
+
+#[test]
+fn chat_markdown_opens_safe_file_links_only_with_a_live_scope() {
+    use pxui::{doc, testing};
+    let markdown = Markdown::parse("[Fixture results](/tmp/results%20today.txt) and [Unsafe](/tmp/../secret.md)", false, true);
+    let mut opened = None;
+    let passive = doc::frames(2, &mut |ui| { draw(ui, &markdown, &Store::default(), "Session", &mut Links::default()); });
+    assert!(testing::find(&passive, Role::Button, "Fixture results").is_none());
+    let mut build = |ui: &mut Ui| {
+        let mut links = Links { files: true, ..Default::default() };
+        draw(ui, &markdown, &Store::default(), "Session", &mut links);
+        if links.file.is_some() { opened = links.file; }
+    };
+    let mut ui = doc::frames(2, &mut build);
+    assert!(testing::find(&ui, Role::Button, "Unsafe").is_none());
+    let file = testing::find(&ui, Role::Button, "Fixture results").unwrap();
+    testing::click(&mut ui, f64::from(file.x + file.w / 2.0), f64::from(file.y + file.h / 2.0), &mut build);
+    assert_eq!(opened.as_deref(), Some("/tmp/results today.txt"));
 }

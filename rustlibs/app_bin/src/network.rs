@@ -52,6 +52,7 @@ pub(super) enum Command {
     System(SystemRequest),
     History(Option<Box<str>>),
     ChatDetails(u64, ChatKey, Box<str>),
+    ChatFile(u64, ChatKey, Box<str>),
     ChatEarlier(u64, ChatKey, u64),
     LaunchRead(u64, Box<str>, app_ui::shell::new_session::Read),
     StartSession(Box<str>, app_core::readers::launch::Start, bool),
@@ -71,6 +72,23 @@ pub(super) enum Command {
         tag: u64,
         id: Id,
     },
+}
+
+pub(super) struct TextFile {
+    pub text: Box<str>,
+    pub lines: Vec<std::ops::Range<usize>>,
+}
+
+impl TextFile {
+    pub fn new(text: Box<str>) -> Self {
+        let mut start = 0;
+        let lines = text.split_inclusive('\n').map(|line| {
+            let range = start..start + line.trim_end_matches(['\r', '\n']).len();
+            start += line.len();
+            range
+        }).collect();
+        Self { text, lines }
+    }
 }
 
 pub(super) enum Message {
@@ -94,6 +112,7 @@ pub(super) enum Message {
     SystemAction(Result<Vec<SystemData>, Error>, &'static str, Option<Box<SystemRequest>>),
     History(Result<app_core::readers::sessions::History, Error>),
     ChatDetails(u64, Result<app_core::conversation::Details, Error>),
+    ChatFile(u64, Box<str>, Result<TextFile, Error>),
     ChatEarlier(u64, Result<app_core::conversation::Earlier, Error>),
     LaunchRead(u64, app_ui::shell::new_session::Read, Result<app_ui::shell::new_session::Data, Error>),
     Started(Box<str>, Result<SessionRow, Error>),
@@ -471,6 +490,10 @@ impl Network {
                 self.client
                     .conversation_details(&key.node, &key.session, &directory),
             )),
+            Command::ChatFile(generation, key, path) => {
+                let content = self.client.conversation_file(&key.node, &key.session, &path).map(TextFile::new);
+                publish(Message::ChatFile(generation, path, content));
+            }
             Command::ChatEarlier(generation, key, before) => publish(Message::ChatEarlier(
                 generation,
                 self.client
@@ -1069,6 +1092,23 @@ mod tests {
         fork.prepare().unwrap();
         assert!(matches!(client.session_action(&fork), Ok(ActionResult::Forked(row)) if row.node_id.as_ref() == "peer"));
         server.join().unwrap();
+    }
+
+    #[test]
+    fn chat_file_uses_the_owning_gateway_and_decodes_lines() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let fake = thread::spawn(move || {
+            let (wire, _, _) = incoming(&server, "/api/sessions/chat/conversation/file?path=%2Ftmp%2Fresults%20today%25.txt&node=desk");
+            answer(wire, "200 OK", "fixture one\r\nfixture two\n");
+        });
+        let mut client = Client::new(gateway, TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        let file = TextFile::new(client.conversation_file("desk", "chat", "/tmp/results today%.txt").unwrap());
+        assert_eq!(file.lines.iter().map(|line| &file.text[line.clone()]).collect::<Vec<_>>(), ["fixture one", "fixture two"]);
+        assert_eq!(client.conversation_file("desk", "chat", "/tmp/../private.md").unwrap_err().kind, ErrorKind::InvalidResponse);
+        fake.join().unwrap();
     }
 
     #[test]

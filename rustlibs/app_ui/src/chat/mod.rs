@@ -6,7 +6,7 @@ mod fixture_view;
 pub use fixture_view::{Action, ChatView};
 mod live_rows;
 mod markdown;
-pub use live_rows::LiveRows;
+pub use live_rows::{LiveRows, MessageAction};
 mod panels;
 mod requests;
 mod review;

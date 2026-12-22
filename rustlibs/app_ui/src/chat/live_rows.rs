@@ -1,11 +1,17 @@
 use app_core::conversation::{Attachment, Kind, Row};
 use app_core::store::Store;
 use pxui::images::Images;
-use pxui::ui::{Node, SectionList, SectionPart};
-use pxui::{Button, Handle, ImageStyle, Label, Ui};
+use pxui::ui::{Menu, MenuContext, MenuItem, Node, SectionList, SectionPart};
+use pxui::{Button, Handle, ImageStyle, Label, Point, Ui};
 
 use super::{markdown, panels, END_LINE, END_TOLERANCE, REPLY_TEXT, ROW_ESTIMATE};
 use crate::{Route, SessionQuery};
+
+pub enum MessageAction {
+    Quote(Box<str>),
+    Fork,
+    Retry { text: Box<str>, files: Option<Box<app_core::prompt::RecordedFiles>> },
+}
 
 pub struct LiveRows {
     list: Option<Handle>,
@@ -25,6 +31,13 @@ pub struct LiveRows {
     redraw: bool,
     expanded: Vec<u64>,
     preview: Option<(u64, usize)>,
+    file: Option<Box<str>>,
+    action_menu: Option<(u64, Point)>,
+    action: Option<MessageAction>,
+    quote: bool,
+    fork: bool,
+    retry: bool,
+    retry_images: bool,
 }
 
 impl Default for LiveRows {
@@ -47,11 +60,38 @@ impl Default for LiveRows {
             redraw: false,
             expanded: Vec::new(),
             preview: None,
+            file: None,
+            action_menu: None,
+            action: None,
+            quote: false,
+            fork: false,
+            retry: false,
+            retry_images: false,
         }
     }
 }
 
 impl LiveRows {
+    pub fn take_file(&mut self) -> Option<Box<str>> {
+        self.file.take()
+    }
+
+    pub fn allow_message_actions(&mut self, quote: bool, fork: bool, retry: bool, retry_images: bool) {
+        self.quote = quote;
+        self.fork = fork;
+        self.retry = retry;
+        self.retry_images = retry_images;
+    }
+
+    pub fn take_message_action(&mut self) -> Option<MessageAction> {
+        self.action.take()
+    }
+
+    #[cfg(feature = "fixtures")]
+    pub fn perf_expand_tool(&mut self, id: u64) {
+        self.expanded.push(id);
+    }
+
     pub fn changed(&mut self) {
         // A first replay batch can replace a short cached transcript at the same length.
         if self
@@ -76,6 +116,7 @@ impl LiveRows {
             self.subagent.push_str(subagent);
             self.jump_to_latest();
             self.preview = None;
+            self.action_menu = None;
         }
         let earliest = earlier.first().or_else(|| rows.first()).map(|row| row.id);
         let old_head = std::mem::replace(&mut self.earliest, earliest);
@@ -152,6 +193,29 @@ impl LiveRows {
                 _ => {}
             },
         );
+        if let Some((id, point)) = self.action_menu {
+            if let Some(row) = earlier.iter().chain(rows).find(|row| row.id == id) {
+                let retry = self.retry.then(|| retry_prompt(earlier, rows, row, self.retry_images)).flatten();
+                let selection = ui.menu("message-context", point, &[
+                    MenuItem::new("Copy"),
+                    MenuItem::new("Quote in reply").disabled(!self.quote),
+                    MenuItem::new("Fork chat").disabled(!self.fork),
+                    MenuItem::new("Retry last message").disabled(retry.is_none()),
+                ], &Menu::DEFAULT.context(MenuContext::DEFAULT).name("Message actions"));
+                match selection.chosen {
+                    Some(0) => { let _ = ui.request_clipboard_write(&row.text); }
+                    Some(1) if self.quote => self.action = Some(MessageAction::Quote(row.text.as_str().into())),
+                    Some(2) if self.fork => self.action = Some(MessageAction::Fork),
+                    Some(3) => self.action = retry.map(|prompt| MessageAction::Retry {
+                        text: prompt.text.as_str().into(), files: prompt.recorded_files.clone(),
+                    }),
+                    _ => {}
+                }
+                if selection.dismissed || selection.chosen.is_some() { self.action_menu = None; }
+            } else {
+                self.action_menu = None;
+            }
+        }
         self.indices = indices;
         self.list = Some(list.handle);
         if self.reveal {
@@ -254,7 +318,25 @@ impl LiveRows {
                             for path in &row.diffs {
                                 ui.label(path, Label::CAPTION);
                             }
-                            ui.label(&row.text, Label::MONO.wrap().grow());
+                            if let Some(cell) = &row.cell {
+                                if !cell.source.is_empty() {
+                                    ui.label("Script", Label::CAPTION.bold());
+                                    ui.label(&cell.source, Label::MONO.wrap().grow());
+                                    if ui.button("copy-script", "Copy script", &Button::DEFAULT).clicked {
+                                        let _ = ui.request_clipboard_write(&cell.source);
+                                    }
+                                }
+                                for result in &cell.responses {
+                                    ui.label(result, Label::MONO.wrap().grow());
+                                }
+                                for (_, call) in &cell.calls {
+                                    ui.label(&call.title, Label::CAPTION.bold());
+                                    ui.label(super::rows::tool_status(&call.status), Label::CAPTION);
+                                    if !call.text.is_empty() { ui.label(&call.text, Label::MONO.wrap().grow()); }
+                                }
+                            } else if !row.text.is_empty() {
+                                ui.label(&row.text, Label::MONO.wrap().grow());
+                            }
                         }
                     }
                     Kind::Subagent => {
@@ -283,10 +365,23 @@ impl LiveRows {
                         }
                         if let Some(text) = &row.markdown {
                             let card_label = if row.kind == Kind::Rich { "Build" } else { "Session" };
-                            route = markdown::draw(ui, text, store, card_label);
+                            let files = sub.and_then(|(node, id, _)| store.session(node, id))
+                                .is_some_and(|chat| chat.reachable && chat.archived_at.is_none());
+                            let mut links = markdown::Links { files, ..Default::default() };
+                            markdown::draw(ui, text, store, card_label, &mut links);
+                            route = links.route;
+                            if let Some(file) = links.file { self.file = Some(file); }
                         } else if !row.text.is_empty() {
                             self.text = Some(ui.label(&row.text, REPLY_TEXT));
                         }
+                    }
+                }
+                if matches!(row.kind, Kind::Agent | Kind::User) && !row.text.is_empty() {
+                    let menu = ui.button("message-actions", "…", &Button::DEFAULT.name("Message actions"));
+                    if menu.clicked || menu.secondary {
+                        let rect = ui.rect(&menu.handle);
+                        self.action_menu = Some((row.id, Point::new(rect.x, rect.y + rect.h)));
+                        self.redraw = true;
                     }
                 }
                 for (i, file) in row.image.iter().chain(&row.attachments).enumerate() {
@@ -314,6 +409,17 @@ impl LiveRows {
             },
         );
         route
+    }
+}
+
+fn retry_prompt<'a>(earlier: &'a [Row], rows: &'a [Row], reply: &Row, images: bool) -> Option<&'a Row> {
+    let last = |kind| earlier.iter().chain(rows).rfind(|row| row.kind == kind && row.subagent.is_empty());
+    if last(Kind::Agent)?.id != reply.id { return None; }
+    let prompt = last(Kind::User)?;
+    if let Some(files) = &prompt.recorded_files {
+        (!files.requires_image || images).then_some(prompt)
+    } else {
+        (prompt.image.is_none() && prompt.attachments.is_empty() && !prompt.text.trim().is_empty()).then_some(prompt)
     }
 }
 
@@ -464,4 +570,60 @@ fn history_prepend_retains_the_reading_row_at_the_same_offset() {
     assert!(ui.scroll(&view.list.unwrap()).settled > 11.0, "the viewport moved with the reading row");
     assert!(!render(&mut view, &mut ui, &earlier));
     assert_eq!(reading(&ui), Some(before));
+}
+
+#[test]
+fn recorded_cell_expands_source_results_and_nested_tool() {
+    use pxui::{doc, testing, Role};
+    let mut chat = app_core::conversation::Conversation::default();
+    for event in [
+        r#"{"seq":1,"kind":"tool_call","payload":{"toolCallId":"script-cell-fixture","status":"in_progress","title":"Execute","rawInput":{"code":"text(42)"}}}"#,
+        r#"{"seq":2,"kind":"tool_call","payload":{"toolCallId":"child","title":"Read notes","_cell":"script-cell-fixture","status":"in_progress"}}"#,
+        r#"{"seq":3,"kind":"tool_call_update","payload":{"toolCallId":"child","_cell":"script-cell-fixture","status":"completed","rawOutput":"Fixture notes"}}"#,
+        r#"{"seq":4,"kind":"tool_call_update","payload":{"toolCallId":"script-cell-fixture","status":"completed","rawOutput":{"cell_id":"fixture","output":"42","result":{"ok":true}}}}"#,
+    ] {
+        chat.ingest(event.as_bytes()).unwrap();
+    }
+    assert_eq!(chat.rows().len(), 1);
+    let mut view = LiveRows::default();
+    let images = Images::default();
+    let store = Store::default();
+    let mut build = |ui: &mut Ui| { view.row(ui, &chat.rows()[0], &images, &store, None); };
+    let mut ui = doc::frames(2, &mut build);
+    assert!(testing::find(&ui, Role::Label, "Fixture notes").is_none());
+    let expand = testing::find(&ui, Role::Button, "Execute").unwrap();
+    testing::click(&mut ui, f64::from(expand.x + expand.w / 2.0), f64::from(expand.y + expand.h / 2.0), &mut build);
+    testing::frame(&mut ui, &[], &mut build);
+    for text in ["text(42)", "42\n{\"ok\":true}", "Fixture notes"] {
+        assert!(testing::find(&ui, Role::Label, text).is_some(), "missing {text:?}");
+    }
+}
+
+#[test]
+fn message_menu_quotes_the_selected_history_row() {
+    use pxui::{doc, testing, Role};
+    let rows = [Row { id: 8, kind: Kind::Agent, text: "Selected historical reply".into(), ..Default::default() }];
+    let mut view = LiveRows::default();
+    view.allow_message_actions(true, true, true, true);
+    let images = Images::default();
+    let store = Store::default();
+    let mut build = |ui: &mut Ui| { view.draw(ui, &rows, &[], &images, &store, None); };
+    let mut ui = doc::frames(3, &mut build);
+    let button = testing::find(&ui, Role::Button, "Message actions").unwrap();
+    testing::click(&mut ui, f64::from(button.x + button.w / 2.0), f64::from(button.y + button.h / 2.0), &mut build);
+    testing::frame(&mut ui, &[], &mut build);
+    let quote = testing::find(&ui, Role::MenuItem, "Quote in reply").unwrap();
+    testing::click(&mut ui, f64::from(quote.x + quote.w / 2.0), f64::from(quote.y + quote.h / 2.0), &mut build);
+    assert!(matches!(view.take_message_action(), Some(MessageAction::Quote(text)) if text.as_ref() == "Selected historical reply"));
+}
+
+#[test]
+fn retry_last_message_uses_the_parent_prompt_and_preserves_attachment_safety() {
+    let mut prompt = Row { id: 1, kind: Kind::User, text: "Parent prompt".into(), ..Default::default() };
+    let rows = [Row { id: 2, kind: Kind::Agent, text: "Reply".into(), ..Default::default() },
+        Row { id: 3, kind: Kind::User, subagent: "helper".into(), text: "Helper prompt".into(), ..Default::default() }];
+    assert_eq!(retry_prompt(std::slice::from_ref(&prompt), &rows, &rows[0], true).map(|row| row.text.as_str()), Some("Parent prompt"));
+    assert!(retry_prompt(std::slice::from_ref(&prompt), &rows, &rows[1], true).is_none());
+    prompt.image = Some(Attachment { sha: "a".repeat(64).into(), name: "Fixture".into(), size: Some(12) });
+    assert!(retry_prompt(&[prompt], &rows, &rows[0], true).is_none());
 }

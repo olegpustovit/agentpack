@@ -130,6 +130,8 @@ fn run() -> Result<(), String> {
                         "--performance-quick-look" => perf::Scenario::QuickLook,
                         "--performance-goal" => perf::Scenario::Goal,
                         "--performance-review" => perf::Scenario::Review,
+                        "--performance-chat-transcript" => perf::Scenario::Transcript(false),
+                        "--performance-chat-file" => perf::Scenario::Transcript(true),
                         _ => return Err(format!("Unknown performance option: {flag}")),
                     });
                 }

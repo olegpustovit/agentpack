@@ -224,6 +224,7 @@ pub enum Operation {
         steer: bool,
         image_supported: Option<bool>,
     },
+    RepeatPrompt { text: Box<str>, files: Box<crate::prompt::RecordedFiles> },
     Queue {
         id: Box<str>,
         send_now: bool,
@@ -325,6 +326,7 @@ impl Operation {
                 };
                 (kind, body)
             }
+            Self::RepeatPrompt { text, files } => files.prepare(session, text)?,
             Self::Configure { key, value } => (Kind::Configure { session }, json!({"key": key, "value": value})),
             Self::Goal(change) => {
                 let (action, body) = match change {

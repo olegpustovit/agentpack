@@ -164,7 +164,7 @@ app-perf: app-build
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-crew-new-thread || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-crew-agent || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-crew-editor || result=1; \
-	    for scenario in fixture-chat-stream long-chat fling text-typing composer-hints requests chat-sign-in working inspector quick-look goal review older-new-session older-omp-models older-machine older-settings older-vault system-retry; do \
+	    for scenario in fixture-chat-stream long-chat fling text-typing composer-hints requests chat-sign-in working inspector quick-look goal review chat-transcript chat-file older-new-session older-omp-models older-machine older-settings older-vault system-retry; do \
 	        "$(APP_PRODUCTS)/agentpack-app" --performance-$$scenario || result=1; \
 	    done; \
 	    exit $$result

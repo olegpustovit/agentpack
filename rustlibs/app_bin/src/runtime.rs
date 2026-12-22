@@ -400,6 +400,7 @@ impl Sending {
     pub fn restored_prompt(&self) -> Option<(&str, &[Box<str>])> {
         match &self.operation {
             PendingSend::Restored { text, files } => Some((text, files)),
+            PendingSend::Chat(Operation::RepeatPrompt { text, files }) => Some((text, &files.names)),
             _ => None,
         }
     }
@@ -415,6 +416,7 @@ impl Sending {
 #[derive(Default)]
 pub(super) struct ChatReads {
     pub details: Option<app_core::conversation::Details>,
+    pub file: Option<(Box<str>, Option<Result<crate::network::TextFile, Error>>)>,
     pub details_pending: bool,
     pub details_failed: bool,
     pub details_unavailable: Option<&'static str>,
@@ -1730,6 +1732,12 @@ impl Runtime {
         }
     }
 
+    pub fn load_chat_file(&mut self, path: Box<str>) {
+        let Some(key) = self.selected.clone() else { return };
+        let queued = self.net.command(Command::ChatFile(self.chat_read_generation, key, path.clone()));
+        self.chat_reads.file = Some((path, (!queued).then(|| Err(ErrorKind::Unreachable.into()))));
+    }
+
     pub fn chat_earlier_cursor(&self) -> Option<u64> {
         self.chat_reads
             .before
@@ -2122,7 +2130,12 @@ impl Runtime {
                         }
                     }
                 }
-                Message::ChatDetails(..) | Message::ChatEarlier(..) => {}
+                Message::ChatFile(generation, path, result) if generation == self.chat_read_generation => {
+                    if let Some((_, file)) = self.chat_reads.file.as_mut().filter(|(opened, _)| *opened == path) {
+                        *file = Some(result);
+                    }
+                }
+                Message::ChatDetails(..) | Message::ChatEarlier(..) | Message::ChatFile(..) => {}
 
                 #[cfg(target_os = "ios")]
                 Message::Push(kind, endpoint, result) => {
@@ -2520,7 +2533,7 @@ impl Runtime {
 
 pub(super) fn failure_text(operation: &Operation) -> &'static str {
     match operation {
-        Operation::Prompt { .. } => "Couldn't send a message",
+        Operation::Prompt { .. } | Operation::RepeatPrompt { .. } => "Couldn't send a message",
         Operation::Goal(_) => "Couldn't update the goal",
         Operation::Configure { .. } => "Couldn't change the chat setting",
         Operation::Queue { send_now: true, .. } => "Couldn't send the queued message",

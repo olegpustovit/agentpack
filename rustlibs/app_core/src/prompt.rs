@@ -98,6 +98,34 @@ pub fn retry_input(prompt: &Value, image_supported: bool) -> Option<RetryInput<'
     Some(input)
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct RecordedFiles {
+    body: Box<str>,
+    many: bool,
+    pub requires_image: bool,
+    pub names: Vec<Box<str>>,
+}
+
+impl RecordedFiles {
+    pub(crate) fn from_prompt(payload: &Value) -> Option<Self> {
+        let input = retry_input(payload, true)?;
+        if input.attachments.is_empty() && input.resource_link.is_none() { return None; }
+        let legacy_image = input.resource_link.is_none() && payload["images"].as_array().is_none_or(Vec::is_empty);
+        let (endpoint, body) = request("", &input.attachments, legacy_image.then_some(true), input.resource_link.as_ref());
+        let names = input.attachments.iter().filter_map(|file| file.name).chain(input.resource_link.iter().map(|link| link.name))
+            .map(Box::from).collect();
+        Some(Self { body: body.to_string().into(), many: endpoint == "prompt/images", requires_image: legacy_image, names })
+    }
+
+    pub(crate) fn prepare(&self, session: Box<str>, text: &str) -> Result<(crate::intents::Kind, Value), crate::client::ErrorKind> {
+        use crate::intents::Kind;
+        let mut body: Value = serde_json::from_str(&self.body).map_err(|_| crate::client::ErrorKind::InvalidResponse)?;
+        let fields = body.as_object_mut().ok_or(crate::client::ErrorKind::InvalidResponse)?;
+        fields.insert("text".into(), json!(text));
+        Ok((if self.many { Kind::PromptImages { session } } else { Kind::Prompt { session } }, body))
+    }
+}
+
 fn recorded_sha(value: &Value) -> Option<&str> {
     let blob = value["blob"].as_str()?;
     let sha = if blob
@@ -293,4 +321,24 @@ mod tests {
             ("prompt", json!({"text": "Only text"}))
         );
     }
+}
+
+#[test]
+fn recorded_prompt_retry_keeps_gateway_blob_identity_and_file_kind() {
+    use crate::intents::Kind;
+    let sha = "b".repeat(64);
+    let files = RecordedFiles::from_prompt(&json!({"images": [
+        {"blob": format!("sha256:{sha}"), "name": "fixture.png", "mime": "image/png", "width": 320, "height": 200}
+    ]})).unwrap();
+    assert!(!files.requires_image);
+    let (kind, body) = files.prepare("chat".into(), "same question").unwrap();
+    assert!(matches!(kind, Kind::PromptImages { session } if session.as_ref() == "chat"));
+    assert_eq!(body, json!({"text": "same question", "images": [{"sha": sha, "name": "fixture.png", "width": 320, "height": 200}]}));
+    let resource = RecordedFiles::from_prompt(&json!({"resource_link": {"blob": format!("sha256:{sha}"), "name": "report.txt"}})).unwrap();
+    let (kind, body) = resource.prepare("chat".into(), "same question").unwrap();
+    assert!(matches!(kind, Kind::Prompt { .. }));
+    assert_eq!(body["resource_link"]["sha"], sha);
+    let legacy = RecordedFiles::from_prompt(&json!({"image": {"blob": format!("sha256:{sha}"), "mime": "image/png"}})).unwrap();
+    assert!(legacy.requires_image);
+    assert_eq!(legacy.prepare("chat".into(), "same question").unwrap().1["image"]["sha"], sha);
 }

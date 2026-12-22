@@ -60,6 +60,7 @@ pub(super) enum Scenario {
     SystemRetry,
     Crew(&'static str, &'static str),
     FixtureChatStream,
+    Transcript(bool),
     LongChat,
     Fling,
     TextTyping,
@@ -124,6 +125,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
             | Scenario::EventLoss
             | Scenario::Project(_)
             | Scenario::FixtureChatStream
+            | Scenario::Transcript(_)
     ) {
         app.open_first_chat()?;
     }
@@ -189,6 +191,9 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         };
         filters.review = true;
         filters.file = Some("review.txt".into());
+    }
+    if let Scenario::Transcript(open_file) = scenario {
+        chat_stream::Stream::transcript(&mut app, open_file)?;
     }
     let mut stream = if scenario == Scenario::FixtureChatStream {
         Some(chat_stream::Fixture::start(&mut app)?)
@@ -600,6 +605,8 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::SystemRetry => ("system-retry", MEASURED_FRAMES),
         Scenario::Crew(name, _) => (name, MEASURED_FRAMES),
         Scenario::FixtureChatStream => ("fixture-chat-stream", MEASURED_FRAMES),
+        Scenario::Transcript(false) => ("chat-transcript", MEASURED_FRAMES),
+        Scenario::Transcript(true) => ("chat-file", MEASURED_FRAMES),
         Scenario::LongChat => ("long-chat", MEASURED_FRAMES),
         Scenario::Fling => ("fling", MEASURED_FRAMES),
         Scenario::TextTyping => ("text-typing", MEASURED_FRAMES),

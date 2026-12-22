@@ -29,6 +29,11 @@ pub(crate) struct Stream {
     seen: usize,
     view: app_ui::chat::LiveRows,
     text: Option<ChatText>,
+    details: Option<TranscriptDetails>,
+}
+
+struct TranscriptDetails {
+    file: Option<Result<crate::network::TextFile, app_core::client::Error>>,
 }
 
 impl Stream {
@@ -39,6 +44,7 @@ impl Stream {
             seen: 0,
             view: Default::default(),
             text,
+            details: None,
         }
     }
 
@@ -56,8 +62,42 @@ impl Stream {
 
     pub fn draw(&mut self, ui: &mut Ui, images: &Images, store: &app_core::store::Store) {
         ui.column(Node::column().h(Size::Grow), |ui| {
-            self.view.draw(ui, &[], &self.rows, images, store, None);
+            let scope = self.details.as_ref().and_then(|_| store.sessions.first())
+                .map(|chat| (chat.node_id.as_ref(), chat.id.as_ref()));
+            let filters = app_ui::SessionQuery::default();
+            self.view.draw(ui, &[], &self.rows, images, store, scope.map(|(node, id)| (node, id, &filters)));
+            if let Some(details) = &self.details {
+                super::super::live_view::draw_chat_recovery(ui);
+                if let Some(file) = &details.file {
+                    super::super::live_view::draw_chat_file(ui, "/tmp/results.txt", Some(file));
+                }
+            }
         });
+    }
+
+    pub(super) fn transcript(app: &mut App, open_file: bool) -> Result<(), String> {
+        let (_, _sender, rows) = row_channel(Arc::new(|| {}), |_| None).map_err(|error| error.to_string())?;
+        let mut decoder = Conversation::default();
+        for event in [
+            r#"{"seq":1,"kind":"prompt","payload":{"text":"Check the build output"}}"#,
+            r#"{"seq":2,"kind":"tool_call","payload":{"toolCallId":"script-cell-fixture","status":"in_progress","title":"Execute","rawInput":{"code":"text(42)"}}}"#,
+            r#"{"seq":3,"kind":"tool_call","payload":{"toolCallId":"child","title":"Read notes","_cell":"script-cell-fixture","status":"completed","rawOutput":"Fixture notes"}}"#,
+            r#"{"seq":4,"kind":"tool_call_update","payload":{"toolCallId":"script-cell-fixture","status":"completed","rawOutput":{"cell_id":"fixture","output":"42"}}}"#,
+            r#"{"seq":5,"kind":"agent_message_chunk","payload":{"text":"Open [the results](/tmp/results.txt)"}}"#,
+        ] {
+            decoder.ingest(event.as_bytes()).map_err(|error| format!("transcript fixture: {error:?}"))?;
+        }
+        let mut stream = Self::new(rows, None);
+        stream.rows.extend_from_slice(decoder.rows());
+        stream.view.prepare(&[], &stream.rows, "");
+        stream.view.allow_message_actions(true, true, true, true);
+        stream.view.perf_expand_tool(2);
+        stream.details = Some(TranscriptDetails {
+            file: open_file.then(|| Ok(crate::network::TextFile::new("42\nTest fixtures passed\n".into()))),
+        });
+        app.stream = Some(stream);
+        app.performance_session();
+        Ok(())
     }
 
     pub fn finish(&mut self, ui: &Ui) -> bool {

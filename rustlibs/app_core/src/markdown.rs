@@ -293,9 +293,10 @@ fn resolve_link(destination: &str, files: bool) -> Option<Link> {
             return Some(Link::Web(destination.into()));
         }
     }
-    if !files {
-        return None;
-    }
+    files.then(|| text_file_path(destination)).flatten().map(Link::TextFile)
+}
+
+fn text_file_path(destination: &str) -> Option<Box<str>> {
     let path = destination.split('#').next()?;
     let path = path
         .strip_prefix("file://")
@@ -306,12 +307,14 @@ fn resolve_link(destination: &str, files: bool) -> Option<Link> {
         .strip_prefix('/')
         .filter(|path| drive_path(path))
         .unwrap_or(&decoded);
+    valid_text_file(path).then(|| path.into())
+}
+
+pub(crate) fn valid_text_file(path: &str) -> bool {
     let absolute = (path.starts_with('/') && !path.starts_with("//")) || drive_path(path);
-    let extension = path.rsplit_once('.')?.1;
-    (absolute
-        && (extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("txt"))
-        && !path.contains('\0'))
-    .then(|| Link::TextFile(path.into()))
+    absolute && !path.contains(['\0', '\r', '\n']) && !path.contains("//")
+        && !path.split(['/', '\\']).any(|part| matches!(part, "." | ".."))
+        && path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("txt"))
 }
 
 fn drive_path(path: &str) -> bool {

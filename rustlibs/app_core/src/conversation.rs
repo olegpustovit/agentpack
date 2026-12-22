@@ -48,6 +48,17 @@ pub struct Row {
     pub attachments: Vec<Attachment>,
     #[serde(default)]
     pub target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell: Option<Box<ScriptCell>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recorded_files: Option<Box<crate::prompt::RecordedFiles>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptCell {
+    pub source: Box<str>,
+    pub responses: Vec<Box<str>>,
+    pub calls: Vec<(Box<str>, Row)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -345,6 +356,19 @@ impl Conversation {
 
         let tool = field(payload, "toolCallId");
         if kind == Kind::Tool && !tool.is_empty() {
+            if let Some(&first) = self.tools.get(field(payload, "_cell")) {
+                let row = &mut self.rows[first];
+                if row.subagent == subagent {
+                    if let Some(cell) = row.cell.as_mut() {
+                        let child = cell.calls.iter().position(|(id, _)| id.as_ref() == tool).unwrap_or_else(|| {
+                            cell.calls.push((tool.into(), Row { id: seq, kind: Kind::Tool, ..Row::default() }));
+                            cell.calls.len() - 1
+                        });
+                        update_row(&mut cell.calls[child].1, payload, text);
+                        return Ok(Some(RowsChanged { first, count: 1, patch: Patch::Update(row.clone()) }));
+                    }
+                }
+            }
             if let Some(&first) = self.tools.get(tool) {
                 let row = &mut self.rows[first];
                 update_row(row, payload, text);
@@ -428,7 +452,11 @@ impl Conversation {
         }
         let history = format!("/api/sessions/{chat}/conversation");
         let before = if self.through == 0 {
-            self.fetch(client, &history, node, publish)?
+            let page = client.turn_page(&history, node, None)?;
+            for event in page.events {
+                self.publish_event(&event, &page.trace, publish)?;
+            }
+            page.before
         } else {
             None
         };
@@ -476,30 +504,29 @@ impl Conversation {
         path: &str,
         node: &str,
         publish: &mut dyn FnMut(RowsChanged, Option<&Row>),
-    ) -> Result<Option<u64>, Error> {
+    ) -> Result<(), Error> {
         let body = client.read(path, Some(node), Timeout::Long)?;
-        let mut first = None;
-        for line in body
-            .bytes
-            .split(|byte| *byte == b'\n')
-            .filter(|line| !line.is_empty())
-        {
+        for line in body.bytes.split(|byte| *byte == b'\n').filter(|line| !line.is_empty()) {
             let event: Value = serde_json::from_slice(line).map_err(|_| Error {
                 kind: ErrorKind::InvalidResponse,
                 trace: body.trace.clone(),
             })?;
-            if first.is_none() {
-                first = event["seq"].as_u64();
-            }
-            if let Some(change) = self.ingest_event(&event).map_err(|kind| Error {
-                kind,
-                trace: body.trace.clone(),
-            })? {
-                let row = self.rows.get(change.first);
-                publish(change, row);
-            }
+            self.publish_event(&event, &body.trace, publish)?;
         }
-        Ok(first.filter(|&seq| body.truncated && seq > 1))
+        Ok(())
+    }
+
+    fn publish_event(
+        &mut self,
+        event: &Value,
+        trace: &Option<Box<str>>,
+        publish: &mut dyn FnMut(RowsChanged, Option<&Row>),
+    ) -> Result<(), Error> {
+        if let Some(change) = self.ingest_event(event).map_err(|kind| Error { kind, trace: trace.clone() })? {
+            let row = self.rows.get(change.first);
+            publish(change, row);
+        }
+        Ok(())
     }
 }
 
@@ -735,6 +762,9 @@ fn attachment(value: &Value) -> Option<Attachment> {
 }
 
 fn update_row(row: &mut Row, payload: &Value, text: &str) {
+    if row.kind == Kind::User {
+        row.recorded_files = crate::prompt::RecordedFiles::from_prompt(payload).map(Box::new);
+    }
     if let Some(images) = payload["images"]
         .as_array()
         .filter(|images| !images.is_empty())
@@ -755,9 +785,36 @@ fn update_row(row: &mut Row, payload: &Value, text: &str) {
             target.push_str(text);
         }
     }
+    let output = payload["rawOutput"].as_str().filter(|_| row.kind == Kind::Tool);
+    let text = if text.is_empty() { output.unwrap_or_default() } else { text };
     if !text.is_empty() {
         row.text.clear();
         row.text.push_str(text);
+    }
+    if row.kind == Kind::Tool {
+        if let Some(id) = field(payload, "toolCallId").strip_prefix("script-cell-") {
+            let cell = row.cell.get_or_insert_with(Default::default);
+            if let Some(code) = payload["rawInput"]["code"].as_str() {
+                cell.source = code.into();
+            }
+            let output = &payload["rawOutput"];
+            if output["cell_id"].as_str() == Some(id) {
+                let mut response = Vec::new();
+                for key in ["output", "error", "result"] {
+                    if let Some(value) = output.get(key).filter(|value| !value.is_null()) {
+                        response.push(value.as_str().map_or_else(|| value.to_string(), str::to_owned));
+                    }
+                }
+                if !response.is_empty() {
+                    cell.responses.push(response.join("\n").into());
+                }
+                for file in payload["content"].as_array().into_iter().flatten().filter_map(|block| attachment(&block["content"])) {
+                    if !row.attachments.iter().any(|existing| existing.sha == file.sha) {
+                        row.attachments.push(file);
+                    }
+                }
+            }
+        }
     }
     if let Some(content) = payload["content"].as_array() {
         for item in content.iter().filter(|item| item["type"] == "diff") {

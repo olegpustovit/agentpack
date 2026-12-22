@@ -69,6 +69,17 @@ impl Client {
         Ok(details(&events, project))
     }
 
+    pub fn conversation_file(&mut self, node: &str, id: &str, path: &str) -> Result<Box<str>, Error> {
+        if !valid_id(id) || !crate::markdown::valid_text_file(path) {
+            return Err(ErrorKind::InvalidResponse.into());
+        }
+        let path = crate::readers::project::encode(path);
+        let body = self.read(&format!("/api/sessions/{id}/conversation/file?path={path}"), Some(node), Timeout::Default)?;
+        let text = std::str::from_utf8(body.bytes).ok().filter(|text| text.len() <= 2 << 20)
+            .ok_or(Error { kind: ErrorKind::InvalidResponse, trace: body.trace })?;
+        Ok(text.into())
+    }
+
     pub fn earlier_conversation(
         &mut self,
         node: &str,
@@ -78,38 +89,89 @@ impl Client {
         if !valid_id(id) || before <= 1 {
             return Err(ErrorKind::InvalidResponse.into());
         }
-        let body = self.read(
-            &format!("/api/sessions/{id}/conversation?before={before}"),
-            Some(node),
-            Timeout::Minute,
-        )?;
+        let page = self.turn_page(&format!("/api/sessions/{id}/conversation"), node, Some(before))?;
         let mut conversation = Conversation::default();
-        let mut first = None;
-        for line in body
-            .bytes
-            .split(|&byte| byte == b'\n')
-            .filter(|line| !line.is_empty())
-        {
-            let trace = || Error {
-                kind: ErrorKind::InvalidResponse,
-                trace: body.trace.clone(),
-            };
-            let event: Value = serde_json::from_slice(line).map_err(|_| trace())?;
-            let seq = event["seq"]
-                .as_u64()
-                .filter(|&seq| seq > conversation.through && seq < before)
-                .ok_or_else(trace)?;
-            first.get_or_insert(seq);
-            let _ = conversation.ingest_event(&event).map_err(|kind| Error {
-                kind,
-                trace: body.trace.clone(),
-            })?;
+        for event in page.events {
+            conversation.ingest_event(&event).map_err(|kind| Error { kind, trace: page.trace.clone() })?;
         }
-        Ok(Earlier {
-            rows: conversation.rows,
-            before: first.filter(|&seq| body.truncated && seq > 1),
+        Ok(Earlier { rows: conversation.rows, before: page.before })
+    }
+
+    pub(super) fn turn_page(&mut self, path: &str, node: &str, before: Option<u64>) -> Result<HistoryPage, Error> {
+        let mut page = self.history_page(path, node, before, Timeout::Long)?;
+        if page.before.is_none() || !begins_inside_turn(&page.events) {
+            return Ok(page);
+        }
+        let mut prefixes = Vec::new();
+        let mut remaining = HISTORY_PREFIX_BYTES;
+        // Bound the lookback on old or unreachable peers and on unusually large turns.
+        for _ in 0..8 {
+            let Some(cursor) = page.before else { break };
+            let Ok(mut prefix) = self.history_page(path, node, Some(cursor), Timeout::Default) else { break };
+            let Some(budget) = remaining.checked_sub(prefix.bytes) else { break };
+            if prefix.events.is_empty() { break; }
+            remaining = budget;
+            let prompt = prefix.events.iter().rposition(parent_prompt);
+            page.before = prefix.before;
+            if let Some(first) = prompt {
+                if first != 0 {
+                    page.before = prefix.events[first]["seq"].as_u64();
+                    prefix.events.drain(..first);
+                }
+            }
+            prefixes.push(prefix.events);
+            if prompt.is_some() { break; }
+        }
+        if !prefixes.is_empty() {
+            page.events = prefixes.into_iter().rev().flatten().chain(page.events).collect();
+        }
+        Ok(page)
+    }
+
+    fn history_page(&mut self, path: &str, node: &str, before: Option<u64>, timeout: Timeout) -> Result<HistoryPage, Error> {
+        let url = before.map(|seq| format!("{path}?before={seq}"));
+        let body = self.read(url.as_deref().unwrap_or(path), Some(node), timeout)?;
+        let invalid = || Error { kind: ErrorKind::InvalidResponse, trace: body.trace.clone() };
+        let mut events = Vec::new();
+        let mut first = None;
+        let mut previous = 0;
+        for line in body.bytes.split(|&byte| byte == b'\n').filter(|line| !line.is_empty()) {
+            let event: Value = serde_json::from_slice(line).map_err(|_| invalid())?;
+            let seq = event["seq"].as_u64()
+                .filter(|&seq| seq > previous && before.is_none_or(|limit| seq < limit))
+                .ok_or_else(invalid)?;
+            first.get_or_insert(seq);
+            previous = seq;
+            events.push(event);
+        }
+        Ok(HistoryPage {
+            events, before: first.filter(|&seq| body.truncated && seq > 1),
+            trace: body.trace, bytes: body.bytes.len(),
         })
     }
+}
+
+const HISTORY_PREFIX_BYTES: usize = 8 << 20;
+
+pub(super) struct HistoryPage {
+    pub events: Vec<Value>,
+    pub before: Option<u64>,
+    pub trace: Option<Box<str>>,
+    bytes: usize,
+}
+
+fn parent_prompt(event: &Value) -> bool {
+    event["kind"] == "prompt" && event["payload"]["steered"] != true && event["payload"]["_subagent"].is_null()
+}
+
+fn begins_inside_turn(events: &[Value]) -> bool {
+    events.iter().take_while(|event| !parent_prompt(event)).any(|event| {
+        matches!(event["kind"].as_str().unwrap_or_default(),
+            "prompt" | "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk"
+            | "tool_call" | "tool_call_update" | "subagent_update" | "turn_end" | "agent_exit"
+            | "permission_request" | "permission_result" | "elicitation" | "elicitation_result"
+            | "plan" | "plan_update" | "plan_removed" | "rich_block")
+    })
 }
 
 fn details(events: &[Value], project: &str) -> Details {
@@ -223,9 +285,18 @@ fn older_pages_use_the_peer_cursor_and_keep_only_history_rows() {
             r#"{"seq":8,"kind":"notice","payload":{"code":"auth_required","harness":"claude"}}"#;
         let prompt = r#"{"seq":9,"kind":"prompt","payload":{"text":"Earlier prompt"}}"#;
         let initial = r#"{"seq":1,"kind":"prompt","payload":{"text":"First prompt"}}"#;
+        let text = r#"{"seq":10,"kind":"agent_message_chunk","payload":{"text":"Hello"}}"#;
+        let chunk = r#"{"seq":11,"kind":"agent_message_chunk","payload":{"text":" world"}}"#;
+        let tool = r#"{"seq":12,"kind":"tool_call","payload":{"title":"Read notes","toolCallId":"notes","status":"in_progress"}}"#;
+        let done = r#"{"seq":13,"kind":"tool_call_update","payload":{"toolCallId":"notes","status":"completed"}}"#;
         for (cursor, body, truncated) in [
-            (12, format!("{notice}\n{prompt}\n"), true),
-            (8, format!("{initial}\n"), false),
+            (Some(12), format!("{notice}\n{prompt}\n"), true),
+            (Some(8), format!("{initial}\n"), false),
+            (Some(14), format!("{done}\n"), true),
+            (Some(13), format!("{chunk}\n{tool}\n"), true),
+            (Some(11), format!("{notice}\n{prompt}\n{text}\n"), true),
+            (None, format!("{chunk}\n{tool}\n{done}\n"), true),
+            (Some(11), format!("{initial}\n{prompt}\n{text}\n"), false),
         ] {
             let (mut wire, _) = socket.accept().unwrap();
             wire.set_read_timeout(Some(std::time::Duration::from_secs(2)))
@@ -235,7 +306,8 @@ fn older_pages_use_the_peer_cursor_and_keep_only_history_rows() {
             reader.read_line(&mut line).unwrap();
             assert_eq!(
                 line.trim_end(),
-                format!("GET /api/sessions/chat/conversation?before={cursor}&node=peer HTTP/1.1")
+                cursor.map_or_else(|| "GET /api/sessions/chat/conversation?node=peer HTTP/1.1".to_owned(),
+                    |cursor| format!("GET /api/sessions/chat/conversation?before={cursor}&node=peer HTTP/1.1"))
             );
             loop {
                 line.clear();
@@ -262,5 +334,18 @@ fn older_pages_use_the_peer_cursor_and_keep_only_history_rows() {
     let first = client.earlier_conversation("peer", "chat", 8).unwrap();
     assert_eq!(first.before, None);
     assert_eq!(first.rows[0].id, 1);
+    let merged = client.earlier_conversation("peer", "chat", 14).unwrap();
+    assert_eq!(merged.before, Some(9));
+    assert_eq!(merged.rows.len(), 3);
+    assert_eq!(merged.rows[1].id, 10);
+    assert_eq!(merged.rows[1].text, "Hello world");
+    assert_eq!(merged.rows[2].id, 12);
+    assert_eq!(merged.rows[2].title, "Read notes");
+    assert_eq!(merged.rows[2].status, "completed");
+    let tail = client.turn_page("/api/sessions/chat/conversation", "peer", None).unwrap();
+    assert_eq!(tail.before, Some(9));
+    let mut rebuilt = Conversation::default();
+    for event in tail.events { rebuilt.ingest_event(&event).unwrap(); }
+    assert_eq!(rebuilt.rows, merged.rows);
     peer.join().unwrap();
 }

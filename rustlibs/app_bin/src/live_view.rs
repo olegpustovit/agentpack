@@ -8,7 +8,7 @@ use app_core::store::{Request, SessionRow, Store};
 use app_ui::{
     chat::{
         inspector, live_goal_header, Answer, ChatConfig, Composer, ComposerAction, ConfigAction, Dock, Goal, GoalAction,
-        Inspection, LiveRows, RequestAction, Review, ReviewAction,
+        Inspection, LiveRows, MessageAction, RequestAction, Review, ReviewAction,
     },
     Route, SessionQuery,
 };
@@ -72,6 +72,9 @@ pub(super) enum Action {
     Goal(GoalAction),
     Earlier(u64),
     ReloadDetails,
+    OpenFile(Box<str>),
+    CloseFile,
+    Message(MessageAction),
 }
 
 impl LiveView {
@@ -519,8 +522,19 @@ impl LiveView {
                 && store.auth == Auth::SignedIn
                 && live.loading_chat();
             if !self.draw_loading(ui, pending) {
+                let parent = filters.sub.is_none() && editable;
+                self.rows.allow_message_actions(parent, parent && session.is_some_and(|row| {
+                    app_core::readers::session_actions::SessionChange::Fork.allowed(row)
+                }), parent && can_retry_message(live), session.and_then(|row| row.agent_capabilities.as_ref())
+                    .and_then(|caps| caps.prompt.as_ref()).and_then(|caps| caps.image) == Some(true));
                 if let Some(next) = self.rows.draw(ui, earlier, rows, images, store, sub) {
                     action = Some(Action::Navigate(next));
+                }
+                if let Some(message) = self.rows.take_message_action() {
+                    action = Some(Action::Message(message));
+                }
+                if let Some(path) = self.rows.take_file() {
+                    action = Some(Action::OpenFile(path));
                 }
             }
             if let Some(session) = session {
@@ -626,6 +640,9 @@ impl LiveView {
                 }
             }
         });
+        if let Some((path, file)) = &reads.file {
+            action = draw_chat_file(ui, path, file.as_ref()).or(action);
+        }
         if self.inspector_open {
             let details = reads.details.as_ref();
             if inspector(
@@ -705,6 +722,26 @@ impl LiveView {
     ) {
         match action {
             Action::Earlier(before) => runtime.load_chat_earlier(before),
+            Action::OpenFile(path) => runtime.load_chat_file(path),
+            Action::CloseFile => runtime.chat_reads.file = None,
+            Action::Message(MessageAction::Quote(text)) if writable(store, runtime) => {
+                if let Some(i) = self.draft {
+                    let slot = &mut self.drafts[i];
+                    slot.composer.quote(&text, runtime.commands().1, runtime.file_hints());
+                    if !slot.save(store, runtime) { runtime.draft_failed(); }
+                }
+            }
+            Action::Message(MessageAction::Fork) if writable(store, runtime) => {
+                if let Some(row) = session(store, runtime) { shell.fork_session(row); }
+            }
+            Action::Message(MessageAction::Retry { text, files }) if writable(store, runtime) && can_retry_message(runtime) => {
+                let operation = match files {
+                    Some(files) => Operation::RepeatPrompt { text, files },
+                    None => Operation::Prompt { text, files: Vec::new(), steer: false, image_supported: None },
+                };
+                runtime.send(operation);
+            }
+            Action::Message(_) => {}
             Action::ReloadDetails => runtime.load_chat_details(
                 session(store, runtime).map_or("", |row| row.directory.as_ref()),
             ),
@@ -883,6 +920,38 @@ pub(super) fn draw_chat_recovery(ui: &mut Ui) {
     ui.label("Waiting for sign-ins to sync", Label::CAPTION);
 }
 
+pub(super) fn draw_chat_file(ui: &mut Ui, path: &str, file: Option<&Result<crate::network::TextFile, app_core::client::Error>>) -> Option<Action> {
+    use app_core::client::ErrorKind;
+    use pxui::{Dialog, DialogButton};
+    let mut action = None;
+    let reply = ui.dialog("chat-file", path, &[DialogButton::new("Close").cancel()], &Dialog::DEFAULT,
+        &mut |ui: &mut Ui| match file {
+            None => { ui.label("Loading file…", Label::CAPTION); }
+            Some(Ok(file)) => {
+                if ui.button("copy-file", "Copy file", &Button::DEFAULT).clicked {
+                    let _ = ui.request_clipboard_write(&file.text);
+                }
+                ui.list("file-lines", file.lines.len(), 18.0, &|i| i as i64, |ui, i| {
+                    ui.label(&file.text[file.lines[i].clone()], Label::MONO.ellipsis());
+                });
+            }
+            Some(Err(error)) => {
+                ui.label(match error.kind {
+                    ErrorKind::NeedsUpdate => "File unavailable or gateway needs update",
+                    ErrorKind::Status(403) => "Only the gateway owner can open files from a chat.",
+                    _ => error.kind.unavailable_label().unwrap_or("Couldn't open the file"),
+                }, Label::BODY);
+                app_ui::shell::copy_trace(ui, error.trace.as_deref());
+                if !matches!(error.kind, ErrorKind::NeedsUpdate | ErrorKind::Status(403 | 400))
+                    && ui.button("retry-file", "Retry", &Button::DEFAULT).clicked
+                {
+                    action = Some(Action::OpenFile(path.into()));
+                }
+            }
+        });
+    if reply.chosen.is_some() { Some(Action::CloseFile) } else { action }
+}
+
 fn review_route(
     machine: &str,
     id: &str,
@@ -974,6 +1043,12 @@ fn writable(store: &Store, live: &Runtime) -> bool {
         })
 }
 
+fn can_retry_message(live: &Runtime) -> bool {
+    active_request(live).is_none() && !live.sends.iter().any(|send| {
+        live.selected.as_ref() == Some(&send.key) && send.state == SendState::Pending
+    })
+}
+
 pub(super) fn can_compact(store: &Store, live: &Runtime) -> bool {
     writable(store, live)
         && session(store, live).is_some_and(|row| row.running && row.ended_at.is_none())
@@ -998,6 +1073,20 @@ pub(super) fn selected_rows<'a>(store: &'a Store, live: &Runtime) -> &'a [Row] {
                 .find(|chat| chat.node == key.node && chat.session == key.session)
         })
         .map_or(&[], |chat| &chat.rows)
+}
+
+#[test]
+fn chat_file_preview_and_recovery_show_the_native_controls() {
+    use pxui::{doc, testing, Role};
+    let ui = doc::frames(2, &mut |ui| { draw_chat_recovery(ui); });
+    assert!(testing::find(&ui, Role::Label, "Waiting for sign-ins to sync").is_some());
+    let file = Ok(crate::network::TextFile::new("Test results\nBuild passed\n".into()));
+    let ui = doc::frames(2, &mut |ui| { draw_chat_file(ui, "/tmp/results.txt", Some(&file)); });
+    assert!(testing::find(&ui, Role::Button, "Copy file").is_some());
+    assert!(testing::find(&ui, Role::Label, "Test results").is_some());
+    let file = Err(app_core::client::ErrorKind::NeedsUpdate.into());
+    let ui = doc::frames(2, &mut |ui| { draw_chat_file(ui, "/tmp/results.txt", Some(&file)); });
+    assert!(testing::find(&ui, Role::Button, "Retry").is_none());
 }
 
 #[cfg(test)]
