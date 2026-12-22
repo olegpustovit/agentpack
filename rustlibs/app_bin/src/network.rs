@@ -218,19 +218,18 @@ impl NetWorker {
                     if window.signed_out.load(Ordering::Acquire) || stopping.load(Ordering::Acquire) {
                         continue;
                     }
-                    let selected = window.chat.lock().unwrap().take();
-                    if let Some((generation, key, text)) = selected {
-                        network.open_chat(
-                            generation,
-                            key,
-                            &publish,
-                            &callbacks,
-                            &wake,
-                            text,
-                        );
+                    // A foreground request can arrive while a background command is in flight.
+                    if network.visible {
+                        let selected = window.chat.lock().unwrap().take();
+                        if let Some((generation, key, text)) = selected {
+                            network.open_chat(generation, key, &publish, &callbacks, &wake, text);
+                        }
                     }
                     network.process(&publish);
                     network.client.close_idle_connections();
+                    if window.revision.load(Ordering::Acquire) != revision {
+                        continue;
+                    }
                     let due = [network.snapshot_at, network.notice_at, network.moving.as_ref().map(|moving| moving.next), network.prompt_due()]
                         .into_iter()
                         .flatten()
@@ -499,7 +498,7 @@ impl Network {
         wake: &Wake,
         text: Option<ChatText>,
     ) {
-        if !self.visible || self.client.auth() != Auth::SignedIn {
+        if self.client.auth() != Auth::SignedIn {
             return;
         }
         let tx = callbacks.clone();
@@ -1852,6 +1851,41 @@ mod tests {
         }
         answer(stalled, "503 Service Unavailable", "");
         server.join().unwrap();
+    }
+
+    #[test]
+    fn foreground_reopens_chat_when_a_background_request_is_in_flight() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let client = Client::new(gateway, TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        let data = PathBuf::from(std::env::var_os("AGENTPACK_TEST_HOME").expect("run with cargo t")).join("foreground-chat");
+        let (wires, requests) = mpsc::sync_channel(0);
+        let server = thread::spawn(move || {
+            wires.send(incoming(&server, "/api/status").0).unwrap();
+            wires.send(incoming(&server, "/api/sessions?history=1").0).unwrap();
+        });
+        let worker = NetWorker::start(client, data, Arc::new(|| {}), None).unwrap();
+        let status = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        worker.foreground(false);
+        assert!(worker.command(Command::History(None)));
+        answer(status, "200 OK", r#"{"authenticated":true,"email":"native-fixture@example.com"}"#);
+
+        let history = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        worker.foreground(true);
+        worker.open_chat(7, Some(&ChatKey { node: "desk".into(), session: "chat".into() }), None);
+        answer(history, "200 OK", r#"{"sessions":[]}"#);
+        server.join().unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(1);
+        loop {
+            match worker.messages.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(Message::Chat(7, _)) => break,
+                Ok(_) => continue,
+                Err(error) => panic!("the network worker discarded the foreground chat: {error}"),
+            }
+        }
     }
 
     #[test]
