@@ -64,11 +64,24 @@ codegen-units = 256
 
 [profile.app]
 inherits = "release"
+# The desktop app draws with libpxui, which is built apart for speed.
+opt-level = "z"
 # Whole-program LTO lets the shipping app fold repeated code across crate boundaries.
 lto = "fat"
 codegen-units = 1
 strip = true
+debug = false
 panic = "abort"
+
+# The iOS app links pxui statically; what draws a frame stays fast there, as in the desktop library.
+[profile.app.package.pxui_core]
+opt-level = 3
+
+[profile.app.package.pxui_text]
+opt-level = 3
+
+[profile.app.package.pxui_render]
+opt-level = 3
 
 # Network and pattern-parsing crates stay off the frame path; build them for size on every platform.
 [profile.app.package.rustls]

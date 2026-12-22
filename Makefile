@@ -31,10 +31,9 @@ else
 APP_PXUI_LIB = libpxui.so
 APP_PXUI_ABI = libpxui.so.2
 ifeq ($(shell uname -s),Linux)
-APP_BUILD_ENV = $(if $(filter app,$(APP_PROFILE)),CARGO_PROFILE_APP_OPT_LEVEL=z CARGO_PROFILE_APP_LTO=fat CARGO_PROFILE_APP_PANIC=abort)
 # The Ubuntu 24.04 release loader supports RELR. Use rustc's bundled lld on both architectures.
 APP_BUILD_CMD = $(if $(filter app,$(APP_PROFILE)),rustc,build)
-APP_RELR_FLAGS = -- -C "link-arg=-B$$("$${RUSTC:-rustc}" --print target-libdir)/../bin/gcc-ld" -C link-arg=-fuse-ld=lld -C link-arg=-Wl,-z,pack-relative-relocs
+APP_RELR_FLAGS = -- -C "link-arg=-B$$("$${RUSTC:-rustc}" --print target-libdir)/../bin/gcc-ld" -C link-arg=-fuse-ld=lld -C link-arg=-Wl,-z,pack-relative-relocs -C link-arg=-Wl,--no-eh-frame-hdr,-T,$(CURDIR)/linux/no-unwind.ld
 APP_LINK_FLAGS = $(if $(filter app,$(APP_PROFILE)),$(APP_RELR_FLAGS))
 APP_STRIP = $(if $(filter app,$(APP_PROFILE)),strip --remove-section=.comment "$(APP_PRODUCTS)/agentpack-app")
 endif
@@ -90,7 +89,7 @@ $(APP_SDL): scripts/build-sdl-macos.sh pxui/packaging/sdl3.lock
 endif
 
 app-build: app-lib $(APP_SDL)
-	cd rustlibs && $(SLOT) env PXUI_CONSUMER_DEFAULT_STACK=1 $(APP_SDL_ENV) $(APP_BUILD_ENV) $(CARGO) $(APP_BUILD_CMD) --locked -p app_bin --bin agentpack-app $(APP_CARGO_PROFILE) $(APP_BIN_FEATURES_FLAG) --target-dir "$(abspath $(CARGO_TARGET_DIR))" $(APP_LINK_FLAGS)
+	cd rustlibs && $(SLOT) env PXUI_CONSUMER_DEFAULT_STACK=1 $(APP_SDL_ENV) $(CARGO) $(APP_BUILD_CMD) --locked -p app_bin --bin agentpack-app $(APP_CARGO_PROFILE) $(APP_BIN_FEATURES_FLAG) --target-dir "$(abspath $(CARGO_TARGET_DIR))" $(APP_LINK_FLAGS)
 	$(APP_STRIP)
 
 app-run: app-build

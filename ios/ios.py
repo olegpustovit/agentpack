@@ -185,7 +185,7 @@ def rust_executable(sdk, profile, aps_environment="development", counting=False,
         command[1] = "rustc"
         command.extend(simulator_entitlements(build_root, bundle_id))
     subprocess.check_call(command,
-                          env=dict(os.environ, SDL3_DIR=str(sdl), IPHONEOS_DEPLOYMENT_TARGET="18.0", CARGO_PROFILE_APP_OPT_LEVEL="z", CARGO_TARGET_DIR=str(build_root),
+                          env=dict(os.environ, SDL3_DIR=str(sdl), IPHONEOS_DEPLOYMENT_TARGET="18.0", CARGO_TARGET_DIR=str(build_root),
                                    AGENTPACK_APS_ENVIRONMENT=aps_environment if sdk == "iphoneos" else "",
                                    RUSTUP_TOOLCHAIN="1.99.1"))
     binary = build_root / target / cargo_profile / "agentpack-app"
