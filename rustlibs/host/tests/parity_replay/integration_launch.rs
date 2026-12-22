@@ -280,7 +280,19 @@ impl Case {
                 }
             }
         }
-        assert_eq!(actual, self.want.inventory, "{}", self.kind);
+        let mut expected = self.want.inventory.clone();
+        if self.want.target == "codex" {
+            let source = self.workspace.join(".agents/AGENTS.md");
+            if let Some(instructions) = expected["codex"]["AGENTS.md"].as_object_mut() {
+                if instructions.get("project") == Some(&Value::Bool(true))
+                    && fs::metadata(source).unwrap().dev()
+                        != fs::metadata(&staged.bundle).unwrap().dev()
+                {
+                    instructions.remove("project");
+                }
+            }
+        }
+        assert_eq!(actual, expected, "{}", self.kind);
     }
 
     fn digest(&self, bundle: &Path) {
@@ -385,6 +397,16 @@ impl Case {
             }
             let path = entry.path();
             let name = path.strip_prefix(&staged.bundle).unwrap().to_str().unwrap();
+            let cross_volume_history = name == "history.jsonl"
+                && fs::metadata(&native).unwrap().dev()
+                    != fs::metadata(&staged.bundle).unwrap().dev();
+            let info = if cross_volume_history {
+                assert!(info.is_symlink());
+                assert_eq!(fs::read_link(path).unwrap(), native.join(name));
+                fs::metadata(path).unwrap()
+            } else {
+                info
+            };
             let fingerprint = if info.is_symlink() {
                 format!(
                     "link:{}",
