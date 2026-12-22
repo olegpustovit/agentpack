@@ -29,6 +29,7 @@ pub struct Crew {
     drafted_for: Option<Box<str>>,
     action: Option<Action>,
     recipient: Option<(Box<str>, Box<str>)>,
+    addressing: dispatch::Addressing,
     harness_pending: Option<Box<str>>,
     new_members: Option<Vec<Box<str>>>,
     retire: Option<Box<str>>,
@@ -499,6 +500,25 @@ impl Crew {
         });
         if let Some(recipient) = recipient {
             self.recipient = recipient;
+        }
+        {
+            let addressing = &self.addressing;
+            let chosen = (addressing.thread.as_ref() == id)
+                .then(|| addressing.member.and_then(|index| self.agents.get(index)))
+                .flatten()
+                .map(|agent| agent.id.as_ref())
+                .or_else(|| self.recipient(id));
+            ui.label_fmt(format_args!("To {}", chosen.map_or("Everyone", |agent| agent_name(&self.agents, agent))), Label::CAPTION);
+            if addressing.thread.as_ref() == id {
+                for agent in addressing.outside.iter().filter_map(|index| self.agents.get(*index)) {
+                    ui.label_fmt(format_args!("{} isn't in this thread", agent.name), Label::CAPTION);
+                }
+            }
+        }
+        if thread.harness.is_empty() {
+            if let Some(harness) = thread.context.as_ref().and_then(|receipt| receipt.harness.as_deref()) {
+                ui.label_fmt(format_args!("Auto · {harness}"), Label::CAPTION);
+            }
         }
         let pending = self.harness_pending.is_some();
         if pending {

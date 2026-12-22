@@ -13,7 +13,53 @@ pub struct BuildOrigin {
     pub label: Box<str>,
 }
 
+#[derive(Default)]
+pub(super) struct Addressing {
+    pub(super) thread: Box<str>,
+    pub(super) member: Option<usize>,
+    pub(super) outside: Vec<usize>,
+}
+
+fn mentions<'a, 'text>(
+    agents: &'a [Agent],
+    text: &'text str,
+) -> impl Iterator<Item = (usize, &'a Agent)> + use<'a, 'text> {
+    text.match_indices('@').filter_map(move |(at, _)| {
+        if at > 0 && !text[..at].ends_with(char::is_whitespace) {
+            return None;
+        }
+        agents.iter().enumerate()
+            .filter(|(_, agent)| leading_name(&text[at + 1..], &agent.name))
+            .max_by_key(|(_, agent)| agent.name.chars().count())
+    })
+}
+
 impl Crew {
+    pub fn thread_recipient(&self, thread: &str, text: &str) -> Option<&str> {
+        let row = self.threads.iter().find(|row| row.id.as_ref() == thread)?;
+        mentions(&self.agents, text)
+            .find(|(_, agent)| row.members.contains(&agent.id))
+            .map(|(_, agent)| agent.id.as_ref())
+            .or_else(|| self.recipient(thread))
+    }
+
+    pub fn preview_addressing(&mut self, thread: &str, text: &str) {
+        let preview = &mut self.addressing;
+        preview.member = None;
+        preview.outside.clear();
+        if preview.thread.as_ref() != thread {
+            preview.thread = thread.into();
+        }
+        let Some(row) = self.threads.iter().find(|row| row.id.as_ref() == thread) else { return };
+        for (index, agent) in mentions(&self.agents, text) {
+            if row.members.contains(&agent.id) {
+                preview.member.get_or_insert(index);
+            } else if !preview.outside.contains(&index) {
+                preview.outside.push(index);
+            }
+        }
+    }
+
     pub fn build_origin(&self, session: &str) -> Option<(&Thread, &BuildOrigin)> {
         if !self.available() {
             return None;
@@ -223,4 +269,29 @@ fn crew_dispatch_frame_opens_the_builds_source_thread() {
     assert!(
         matches!(shell.route, crate::Route::Thread { id, .. } if id.as_ref() == "fixture-thread")
     );
+}
+
+#[cfg(test)]
+#[test]
+fn crew_thread_targets_the_first_mention_of_a_member() {
+    let mut crew = super::crew_fixture();
+    crew.agents.push(Agent { id: "long".into(), name: "Dana Lee".into(), ..Agent::default() });
+    crew.agents.push(Agent { id: "outside".into(), name: "Outside".into(), ..Agent::default() });
+    crew.threads[0].members.push("long".into());
+    crew.recipient = Some(("fixture-thread".into(), "fixture-agent".into()));
+    assert_eq!(crew.thread_recipient("fixture-thread", "Hi @Outside and @Dana Lee, check this with @Dana"), Some("long"));
+    assert_eq!(crew.thread_recipient("fixture-thread", "email@Dana Lee, @Dana-other"), Some("fixture-agent"));
+    assert_eq!(crew.thread_recipient("fixture-thread", "@Dana and @Dana Lee"), Some("fixture-agent"));
+
+    crew.preview_addressing("fixture-thread", "@Outside, ask @Dana Lee to review @Outside");
+    let mut ui = pxui::Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let route = crate::Route::Thread { id: "fixture-thread".into(), context: None };
+    ui.frame(&pxui::FrameIn::new(740.0, 960.0), &mut |ui| {
+        crew.draw(ui, &Default::default(), &route);
+    }).unwrap();
+    for value in ["To Dana Lee", "Outside isn't in this thread", "Auto · Codex"] {
+        assert!(pxui::testing::find(&ui, pxui::Role::Label, value).is_some(), "missing {value}");
+    }
+    assert_eq!(crew.addressing.outside.len(), 1);
 }

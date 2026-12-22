@@ -1269,21 +1269,27 @@ fn crew_hides_when_the_peer_has_no_crew_route() {
     worker.join().unwrap();
 }
 
-#[test]
-fn crew_rows_keep_build_position_and_show_the_latest_state() {
+#[cfg(any(test, all(target_os = "macos", feature = "counting")))]
+pub(super) fn crew_timeline_fixture() -> Vec<Row> {
     let item = |seq, kind: &str, body: &str| threads::Item {
         seq,
         kind: kind.into(),
         body: body.parse().unwrap(),
         ..Default::default()
     };
-    let rows = crew_rows(vec![
+    crew_rows(vec![
         item(1, "build", r#"{"machine":"desk","session_id":"build-a","title":"Check tests","state":"working"}"#),
         item(2, "wake", r#"{"trigger":"Review results"}"#),
         item(3, "handoff", r#"{"from":"dana","to":"moss","objective":"Review the branch"}"#),
         item(4, "memory", r#"{"action":"skill_saved","name":"Build checks"}"#),
         item(5, "build", r#"{"machine":"desk","session_id":"build-a","state":"finished","result":"Passed"}"#),
-    ], &[]);
+    ], &[])
+}
+
+#[cfg(test)]
+#[test]
+fn crew_rows_keep_build_position_and_show_the_latest_state() {
+    let rows = crew_timeline_fixture();
     assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), [1, 2, 3, 4]);
     let card = rows[0].markdown.as_ref().unwrap();
     assert!(matches!(&card.blocks[0], Block::SessionCard { node, id, name }

@@ -437,12 +437,11 @@ impl App {
         shell.navigate(app_ui::parse(path).expect("valid Crew fixture route"));
         self.crew_view.crew_target(&shell.route);
         if matches!(shell.route, Route::Thread { .. }) {
-            self.crew_fixture_rows = vec![app_core::conversation::Row {
-                id: 1,
-                title: "Dana".into(),
-                text: "The focused checks passed".into(),
-                ..Default::default()
-            }];
+            shell.crew.agents.push(app_ui::crew::Agent {
+                id: "fixture-visitor".into(), name: "Visitor".into(), ..Default::default()
+            });
+            shell.crew.preview_addressing("fixture-thread", "@Dana review this with @Visitor");
+            self.crew_fixture_rows = crate::system_data::crew_timeline_fixture();
         }
     }
 
@@ -1017,6 +1016,9 @@ impl App {
             ),
             _ => (false, None, false),
         };
+        if let Some(id) = thread.filter(|_| self.runtime.is_some()) {
+            shell.crew.preview_addressing(id, self.crew_view.crew_input());
+        }
         let crew_rows = if let Some(runtime) = &self.runtime {
             runtime
                 .crew_items
@@ -1224,7 +1226,8 @@ impl App {
                 let shell = self.app.shell_mut();
                 match &shell.route {
                     Route::Thread { id, .. } => {
-                        self.crew_view.apply_crew(action, runtime, &self.store, Some(id), shell.crew.recipient(id), &[])
+                        let recipient = shell.crew.thread_recipient(id, self.crew_view.crew_input());
+                        self.crew_view.apply_crew(action, runtime, &self.store, Some(id), recipient, &[])
                     }
                     Route::NewThread { with } => self.crew_view.apply_crew(
                         action,

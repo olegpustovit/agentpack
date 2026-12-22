@@ -180,6 +180,10 @@ impl LiveView {
         action
     }
 
+    pub fn crew_input(&self) -> &str {
+        self.draft.map_or("", |index| self.drafts[index].composer.input().0)
+    }
+
     pub fn apply_crew(
         &mut self,
         action: Action,
@@ -865,4 +869,26 @@ fn earlier_history_delays_the_placeholder_keeps_rows_and_offers_retry() {
         assert_eq!(testing::find(&ui, Role::Button, "Retry").is_some(), failed);
         assert!(testing::find(&ui, Role::Label, "Visible message").is_some());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn crew_timeline_draws_build_wake_handoff_and_saved_skill() {
+    use pxui::{FrameIn, Role, testing};
+
+    let rows = crate::system_data::crew_timeline_fixture();
+    let mut view = LiveView::default();
+    let mut ui = Ui::new(&app_ui::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let image = Images::default();
+    for i in 0..3 {
+        ui.frame(&FrameIn::new(740.0, 960.0).time(f64::from(i + 1)), &mut |ui| {
+            view.draw_crew(ui, &rows, &[], None, false, &image);
+        }).unwrap();
+        view.rows.finish(&ui);
+    }
+    for text in ["Review results", "Review the branch", "Build checks"] {
+        assert!(ui.a11y_nodes().iter().any(|node| ui.a11y_name_of(node).contains(text)), "{text}");
+    }
+    assert!(testing::find(&ui, Role::Button, "Check tests").is_some());
 }
