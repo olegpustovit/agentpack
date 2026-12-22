@@ -434,6 +434,7 @@ impl LiveView {
         if store.auth == Auth::SignedIn && self.refresh_details(row, live.chat_reads.details_pending) {
             live.load_chat_details(row.map_or("", |row| row.directory.as_ref()), self.review_open);
         }
+        if let Some(row) = row.filter(|_| store.auth == Auth::SignedIn && !live.loading_chat()) { live.load_chat_options(row); }
         let earlier_cursor = live.chat_earlier_cursor();
         let (revision, commands) = live.commands();
         let commands_changed = self.commands_revision != Some(revision);
