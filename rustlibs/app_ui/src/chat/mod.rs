@@ -18,7 +18,23 @@ pub(crate) use state::working_detail;
 pub use composer::{Composer, Edit as ComposerAction};
 pub use config::{Config as ChatConfig, ConfigAction};
 pub use panels::{inspector, live_goal_header, Goal, GoalAction, Inspection, Panel};
-use pxui::Label;
+use pxui::{Flags, Handle, Label, Point, Ui, ui::context_clicked};
+
+const CONTEXT_HIT: Flags = Flags::CLICKABLE.or(Flags::CAPTURE_UNCLAIMED).or(Flags::HOVER_FREE);
+
+fn context_point(ui: &Ui, handle: &Handle) -> Option<Point> {
+    let signal = ui.signal(handle);
+    context_clicked(&signal).then(|| Point::new(signal.release_point.0, signal.release_point.1))
+}
+
+#[cfg(test)]
+fn context_click(ui: &mut Ui, rect: pxui::Rect, build: &mut dyn FnMut(&mut Ui)) {
+    for kind in [pxui::Event::POINTER_PRESSED, pxui::Event::POINTER_RELEASED] {
+        let event = pxui::Event::pointer(kind, 1, (rect.x + rect.w / 2.0).into(), (rect.y + rect.h / 2.0).into());
+        pxui::testing::frame(ui, &[event], build);
+    }
+    pxui::testing::frame(ui, &[], build);
+}
 
 pub fn context_meter(ui: &mut pxui::Ui, label: &str, fraction: Option<f32>) {
     ui.progress("context", label, fraction, &pxui::Progress::DEFAULT);

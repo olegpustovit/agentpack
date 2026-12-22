@@ -196,6 +196,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     }
     if let Scenario::Transcript(open_file) = scenario {
         chat_stream::Stream::transcript(&mut app, open_file)?;
+        if !open_file { app.ui.set_a11y(true); }
     }
     let mut stream = if scenario == Scenario::FixtureChatStream {
         Some(chat_stream::Fixture::start(&mut app)?)
@@ -334,6 +335,11 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     let images = (scenario == Scenario::ImageCache)
         .then(|| image_cache::load(&mut app, &mut window))
         .transpose()?;
+    if scenario == Scenario::Transcript(false) {
+        pxui::testing::find(&app.ui, Role::MenuItem, "Copy row")
+            .ok_or("The transcript row menu was absent on the initial frame")?;
+        app.ui.set_a11y(false);
+    }
     if matches!(scenario, Scenario::Crew("crew-menu", _)) {
         pxui::testing::find(&app.ui, Role::MenuItem, "Agent settings…")
             .ok_or("The Crew thread menu was absent on the initial frame")?;

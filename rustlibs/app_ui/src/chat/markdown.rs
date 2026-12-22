@@ -1,7 +1,7 @@
 use app_core::markdown::{Block, Link, Markdown, Span, BOLD, CODE, ITALIC, STRIKE};
 use app_core::store::Store;
-use pxui::ui::{Look, Node, Size};
-use pxui::{Button, Label, Role, TextSpan, Ui};
+use pxui::ui::{Look, Menu, MenuContext, MenuItem, Node, Size};
+use pxui::{Button, Label, Point, Role, TextSpan, Ui};
 
 use super::REPLY_TEXT;
 use crate::{Route, SessionQuery};
@@ -11,6 +11,31 @@ pub(super) struct Links {
     pub route: Option<Route>,
     pub file: Option<Box<str>>,
     pub files: bool,
+    pub copy: Option<CopyMenu>,
+}
+
+pub(super) struct CopyMenu {
+    point: Point,
+    label: &'static str,
+    pub text: Box<str>,
+    pub open: Option<OpenContent>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum OpenContent { Web, Session, File }
+
+impl CopyMenu {
+    pub(super) fn draw(&self, ui: &mut Ui) -> Option<bool> {
+        let items = [MenuItem::new(self.label), MenuItem::new(if matches!(self.open, Some(OpenContent::File)) { "Open file" } else { "Open link" })];
+        let selection = ui.menu("content-context", self.point, &items[..1 + usize::from(self.open.is_some())], &Menu::DEFAULT.context(MenuContext::DEFAULT).name("Content actions"));
+        if selection.chosen == Some(0) { let _ = ui.request_clipboard_write(&self.text); }
+        selection.chosen.map(|i| i == 1).or(selection.dismissed.then_some(false))
+    }
+}
+
+pub(super) fn copy_label(ui: &mut Ui, text: &str, style: Label, label: &'static str) -> Option<CopyMenu> {
+    let handle = ui.column(Node::column().flags(super::CONTEXT_HIT), |ui| { ui.label(text, style); });
+    super::context_point(ui, &handle).map(|point| CopyMenu { point, label, text: text.into(), open: None })
 }
 
 pub(super) fn draw(ui: &mut Ui, markdown: &Markdown, store: &Store, card_label: &str, links: &mut Links) {
@@ -69,7 +94,7 @@ fn block_view(ui: &mut Ui, text: &str, block: &Block, store: &Store, card_label:
                         let _ = ui.request_clipboard_write(code);
                     }
                 });
-                ui.label(code, Label::MONO.wrap().grow());
+                if let Some(menu) = copy_label(ui, code, Label::MONO.wrap().grow(), "Copy code") { links.copy = Some(menu); }
             });
         }
         Block::Quote(children) => {
@@ -117,8 +142,12 @@ fn block_view(ui: &mut Ui, text: &str, block: &Block, store: &Store, card_label:
             if let Some(session) = store.session(node, id) {
                 use crate::shell::build_list::{machine_name, project_label};
                 ui.column(Node::column().gap(2.0), |ui| {
-                    if ui.button("session", name, &Button::DEFAULT).clicked {
+                    let button = ui.button("session", name, &Button::DEFAULT);
+                    if button.clicked {
                         links.route = Some(session_route(node, id));
+                    }
+                    if let Some(point) = super::context_point(ui, &button.handle) {
+                        links.copy = Some(session_copy(point, node, id));
                     }
                     let state = match session.conversation_state.as_ref() {
                         _ if session.archived_at.is_some() || session.closed_at.is_some() => "Read-only",
@@ -142,19 +171,35 @@ fn block_view(ui: &mut Ui, text: &str, block: &Block, store: &Store, card_label:
 fn inline(ui: &mut Ui, text: &str, spans: &[Span], style: Label, store: &Store, links: &mut Links) {
     let mut previous = 0;
     let files = links.files;
-    let actionable = |span: &Span| visible_session_link(span, store).is_some()
-        || (files && matches!(span.link, Some(Link::TextFile(_))));
-    if spans.iter().any(actionable) {
+    let contextual = |span: &Span| visible_session_link(span, store).is_some()
+        || matches!(span.link, Some(Link::Web(_))) || (files && matches!(span.link, Some(Link::TextFile(_))));
+    if spans.iter().any(contextual) {
         ui.row(Node::row().wrap(), |ui| {
-            for (i, span) in spans.iter().enumerate().filter(|(_, span)| actionable(span)) {
+            for (i, span) in spans.iter().enumerate().filter(|(_, span)| contextual(span)) {
                 ui.id(i as u64, |ui| {
                     styled(ui, text, &spans[previous..i], style);
-                    if ui.button("open-link", text.get(span.range.clone()).unwrap_or_default(), &Button::DEFAULT).clicked {
-                        if let Some((node, id)) = visible_session_link(span, store) {
-                            links.route = Some(session_route(node, id));
-                        } else if let Some(Link::TextFile(path)) = &span.link {
-                            links.file = Some(path.clone());
+                    let caption = text.get(span.range.clone()).unwrap_or_default();
+                    let open = visible_session_link(span, store).is_some() || (files && matches!(span.link, Some(Link::TextFile(_))));
+                    let handle = if open {
+                        let button = ui.button("open-link", caption, &Button::DEFAULT);
+                        if button.clicked {
+                            if let Some((node, id)) = visible_session_link(span, store) {
+                                links.route = Some(session_route(node, id));
+                            } else if let Some(Link::TextFile(path)) = &span.link {
+                                links.file = Some(path.clone());
+                            }
                         }
+                        button.handle
+                    } else {
+                        ui.column(Node::column().flags(super::CONTEXT_HIT), |ui| styled(ui, text, std::slice::from_ref(span), style))
+                    };
+                    if let Some(point) = super::context_point(ui, &handle) {
+                        links.copy = match &span.link {
+                            Some(Link::Web(address)) => Some(CopyMenu { point, label: "Copy link", text: address.clone(), open: Some(OpenContent::Web) }),
+                            Some(Link::TextFile(path)) => Some(CopyMenu { point, label: "Copy path", text: path.clone(), open: Some(OpenContent::File) }),
+                            Some(Link::Session { node, id }) => Some(session_copy(point, node, id)),
+                            None => None,
+                        };
                     }
                 });
                 previous = i + 1;
@@ -164,6 +209,10 @@ fn inline(ui: &mut Ui, text: &str, spans: &[Span], style: Label, store: &Store, 
     } else {
         styled(ui, text, spans, style);
     }
+}
+
+fn session_copy(point: Point, node: &str, id: &str) -> CopyMenu {
+    CopyMenu { point, label: "Copy link", text: format!("agentpack://sessions/{node}/{id}").into(), open: Some(OpenContent::Session) }
 }
 
 fn visible_session_link<'a>(span: &'a Span, store: &Store) -> Option<(&'a str, &'a str)> {

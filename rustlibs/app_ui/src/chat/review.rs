@@ -1,7 +1,7 @@
 use app_core::review::{DiffFile, DiffLine};
 use pxui::{
-    ui::{Align, Node, Overlay, Size},
-    AreaCallbacks, Button, Handle, KeyCode, Label, Mods, TextArea, Ui,
+    ui::{Align, Menu, MenuContext, MenuItem, Node, Overlay, Size},
+    AreaCallbacks, Button, Handle, KeyCode, Label, Mods, Point, TextArea, Ui,
 };
 use std::fmt::Write;
 
@@ -26,6 +26,7 @@ pub struct Review {
     pub list: Option<Handle>,
     comments: Vec<Comment>,
     editing: Option<Comment>,
+    context: Option<(usize, Option<usize>, Point)>,
 }
 
 struct Comment {
@@ -62,6 +63,7 @@ impl Review {
         let selected = self.selected?.min(files.len().saturating_sub(1));
         let size = ui.view_size();
         let mut action = None;
+        let context_open = self.context.is_some();
         self.list = None;
         let overlay = ui.modal(
             "review",
@@ -123,7 +125,10 @@ impl Review {
                             );
                             ui.column(Node::column().w(Size::Grow).h(Size::Grow).gap(4.0), |ui| {
                                 let file = &files[selected];
-                                ui.label(&file.path, Label::CAPTION);
+                                let path = ui.row(Node::row().flags(super::CONTEXT_HIT), |ui| { ui.label(&file.path, Label::CAPTION); });
+                                if let Some(point) = super::context_point(ui, &path) {
+                                    self.context = Some((selected, None, point));
+                                }
                                 ui.id(file.id, |ui| {
                                     let list = ui.list(
                                         "diff",
@@ -132,16 +137,17 @@ impl Review {
                                         &|i| file.lines[i].id as i64,
                                         |ui, i| {
                                             let line = &file.lines[i];
-                                            if writable {
-                                                ui.row(Node::row().h_px(LINE_HEIGHT).gap(8.0).align(Align::Center), |ui| {
-                                                    ui.label(&line.text, Label::MONO.ellipsis().grow());
+                                            let handle = ui.row(Node::row().flags(super::CONTEXT_HIT).h_px(LINE_HEIGHT).gap(8.0).align(Align::Center), |ui| {
+                                                ui.label(&line.text, Label::MONO.ellipsis().grow());
+                                                if writable {
                                                     let comment = self.comments.iter().find(|comment| comment.matches(file, line));
                                                     if ui.button("line-comment", if comment.is_some() { "Edit comment" } else { "Comment" }, &Button::DEFAULT).clicked {
                                                         action = Some(ReviewAction::Comment(selected, i));
                                                     }
-                                                });
-                                            } else {
-                                                ui.label(&line.text, Label::MONO.ellipsis().grow());
+                                                }
+                                            });
+                                            if let Some(point) = super::context_point(ui, &handle) {
+                                                self.context = Some((selected, Some(i), point));
                                             }
                                         },
                                     );
@@ -173,14 +179,33 @@ impl Review {
                                 }
                             });
                         });
+                        if let Some((file, line, point)) = self.context {
+                            let text = files.get(file).and_then(|file| match line {
+                                Some(i) => file.lines.get(i).map(|line| line.text.get(2..).unwrap_or(&line.text)),
+                                None => Some(file.path.as_ref()),
+                            });
+                            if let Some(text) = text {
+                                let items = [MenuItem::new(if line.is_some() { "Copy line" } else { "Copy path" }), MenuItem::new("Comment on line")];
+                                let count = if writable && line.is_some() { 2 } else { 1 };
+                                let menu = ui.menu("review-context", point, &items[..count], &Menu::DEFAULT.context(MenuContext::DEFAULT).name("Review actions"));
+                                match menu.chosen {
+                                    Some(0) => { let _ = ui.request_clipboard_write(text); }
+                                    Some(1) => { action = line.map(|i| ReviewAction::Comment(file, i)); }
+                                    _ => {}
+                                }
+                                if menu.dismissed || menu.chosen.is_some() { self.context = None; }
+                            } else {
+                                self.context = None;
+                            }
+                        }
                     },
                 );
             },
         );
-        if !overlay.open || (self.editing.is_none() && ui.key_pressed(KeyCode::Escape, Mods::NONE)) {
+        if !overlay.open || (self.editing.is_none() && !context_open && ui.key_pressed(KeyCode::Escape, Mods::NONE)) {
             action = Some(ReviewAction::Close);
         }
-        if !files.is_empty() && self.editing.is_none() {
+        if !files.is_empty() && self.editing.is_none() && !context_open {
             if ui.key_pressed(KeyCode::Char('j'), Mods::NONE)
                 || ui.key_pressed(KeyCode::Char(']'), Mods::NONE)
             {
@@ -230,6 +255,7 @@ impl Review {
             ReviewAction::Retry | ReviewAction::AddToComposer => return,
         };
         self.list = None;
+        self.context = None;
     }
 
     pub fn take_prompt(&mut self) -> String {
@@ -244,6 +270,25 @@ impl Review {
         }
         self.editing = None;
         prompt
+    }
+}
+
+#[test]
+fn review_context_copies_path_and_unadorned_line_in_read_only_chat() {
+    use app_core::review::{DiffBlock, files};
+    use pxui::{Role, doc, testing};
+    let files = files(&[DiffBlock { path: "test.rs", before: "old\n", after: "    changed\n", row: 1, turn: 1 }], "");
+    let mut review = Review::default();
+    review.apply(ReviewAction::Open(0), &files);
+    let mut build = |ui: &mut Ui| { review.draw(ui, &files, "", false, false); };
+    let mut ui = doc::frames(3, &mut build);
+    for (caption, label, expected) in [("test.rs", "Copy path", "test.rs"), ("+     changed", "Copy line", "    changed")] {
+        let target = testing::find(&ui, Role::Label, caption).unwrap();
+        super::context_click(&mut ui, target, &mut build);
+        assert!(testing::find(&ui, Role::MenuItem, "Comment on line").is_none());
+        let item = testing::find(&ui, Role::MenuItem, label).unwrap();
+        testing::click(&mut ui, (item.x + item.w / 2.0).into(), (item.y + item.h / 2.0).into(), &mut build);
+        assert_eq!(ui.clipboard_request(), Some(expected));
     }
 }
 

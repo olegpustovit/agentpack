@@ -95,6 +95,7 @@ impl Stream {
         stream.view.allow_message_actions(true, true, true, true);
         stream.view.perf_expand_tool(2);
         stream.view.perf_expand_tool(6);
+        if !open_file { stream.view.perf_open_row_menu(1); }
         stream.details = Some(TranscriptDetails {
             file: open_file.then(|| Ok(crate::network::TextFile::new("42\nTest fixtures passed\n".into()))),
         });

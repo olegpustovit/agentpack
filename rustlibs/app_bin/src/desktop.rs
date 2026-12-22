@@ -1198,6 +1198,12 @@ impl App {
             self.app.shell_mut().navigate(route);
             redraw = true;
         }
+        if let Some(address) = self.live_view.rows.take_external_link().or_else(|| self.crew_view.rows.take_external_link()) {
+            if crate::apple::notify::open_url(&self.platform, &address).is_err() {
+                self.app.shell_mut().alerts.hud_failure("Couldn't open the link", None, self.ui.frame_index() as i64);
+                redraw = true;
+            }
+        }
         if !self.events.is_empty() && !self.connection.as_ref().is_some_and(|connection| connection.visible) {
             redraw |= self.app.shell_mut().finish_view_shortcut(&mut self.ui, &self.store);
         }

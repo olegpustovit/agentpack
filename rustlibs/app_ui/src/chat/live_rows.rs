@@ -35,6 +35,8 @@ pub struct LiveRows {
     preview: Option<(u64, usize)>,
     file: Option<Box<str>>,
     action_menu: Option<(u64, Point)>,
+    content_menu: Option<markdown::CopyMenu>,
+    external_link: Option<Box<str>>,
     action: Option<MessageAction>,
     quote: bool,
     fork: bool,
@@ -66,6 +68,8 @@ impl Default for LiveRows {
             preview: None,
             file: None,
             action_menu: None,
+            content_menu: None,
+            external_link: None,
             action: None,
             quote: false,
             fork: false,
@@ -79,6 +83,8 @@ impl LiveRows {
     pub fn take_file(&mut self) -> Option<Box<str>> {
         self.file.take()
     }
+
+    pub fn take_external_link(&mut self) -> Option<Box<str>> { self.external_link.take() }
 
     pub fn allow_message_actions(&mut self, quote: bool, fork: bool, retry: bool, retry_images: bool) {
         self.quote = quote;
@@ -94,6 +100,11 @@ impl LiveRows {
     #[cfg(feature = "fixtures")]
     pub fn perf_expand_tool(&mut self, id: u64) {
         self.expanded.push(id);
+    }
+
+    #[cfg(feature = "fixtures")]
+    pub fn perf_open_row_menu(&mut self, id: u64) {
+        self.action_menu = Some((id, Point::new(420.0, 180.0)));
     }
 
     pub fn invalidate_index(&mut self) {
@@ -125,6 +136,7 @@ impl LiveRows {
             self.jump_to_latest();
             self.preview = None;
             self.action_menu = None;
+            self.content_menu = None;
         }
         let earliest = earlier.first().or_else(|| rows.first()).map(|row| row.id);
         let old_head = std::mem::replace(&mut self.earliest, earliest);
@@ -206,25 +218,20 @@ impl LiveRows {
         );
         if let Some((id, point)) = self.action_menu {
             if let Some(row) = earlier.iter().chain(rows).find(|row| row.id == id) {
-                let retry = self.retry.then(|| retry_prompt(earlier, rows, row, self.retry_images)).flatten();
-                let selection = ui.menu("message-context", point, &[
-                    MenuItem::new("Copy"),
-                    MenuItem::new("Quote in reply").disabled(!self.quote),
-                    MenuItem::new("Fork chat").disabled(!self.fork),
-                    MenuItem::new("Retry last message").disabled(retry.is_none()),
-                ], &Menu::DEFAULT.context(MenuContext::DEFAULT).name("Message actions"));
-                match selection.chosen {
-                    Some(0) => { let _ = ui.request_clipboard_write(&row.text); }
-                    Some(1) if self.quote => self.action = Some(MessageAction::Quote(row.text.as_str().into())),
-                    Some(2) if self.fork => self.action = Some(MessageAction::Fork),
-                    Some(3) => self.action = retry.map(|prompt| MessageAction::Retry {
-                        text: prompt.text.as_str().into(), files: prompt.recorded_files.clone(),
-                    }),
-                    _ => {}
-                }
-                if selection.dismissed || selection.chosen.is_some() { self.action_menu = None; }
+                self.row_menu(ui, row, point, earlier, rows);
             } else {
                 self.action_menu = None;
+            }
+        }
+        if let Some(open) = self.content_menu.as_ref().and_then(|menu| menu.draw(ui)) {
+            let menu = self.content_menu.take().unwrap();
+            if open {
+                match menu.open {
+                    Some(markdown::OpenContent::Web) => self.external_link = Some(menu.text),
+                    Some(markdown::OpenContent::File) => self.file = Some(menu.text),
+                    Some(markdown::OpenContent::Session) => route = crate::parse(&menu.text).ok(),
+                    None => {}
+                }
             }
         }
         if filtered { self.indices = indices; } else { self.visible_indices = indices; }
@@ -290,6 +297,51 @@ impl LiveRows {
         (width.is_finite() && width > 0.0).then_some(width)
     }
 
+    fn row_menu(&mut self, ui: &mut Ui, row: &Row, point: Point, earlier: &[Row], rows: &[Row]) {
+        let message = matches!(row.kind, Kind::Agent | Kind::User);
+        let retry = (message && self.retry).then(|| retry_prompt(earlier, rows, row, self.retry_images)).flatten();
+        let expanded = self.expanded.contains(&row.id);
+        let mut items = [MenuItem::new("Copy row"); 4];
+        let mut actions = [0; 4];
+        let mut count = 1;
+        for (enabled, action, label) in [
+            (message && self.quote, 1, "Quote in reply"),
+            (message && self.fork, 2, "Fork conversation"),
+            (retry.is_some(), 3, "Retry last message"),
+            (matches!(row.kind, Kind::Tool | Kind::Thought), 4, if expanded { "Collapse" } else { "Expand" }),
+        ] {
+            if enabled {
+                items[count] = MenuItem::new(label);
+                actions[count] = action;
+                count += 1;
+            }
+        }
+        let selection = ui.menu("message-context", point, &items[..count], &Menu::DEFAULT.context(MenuContext::DEFAULT).name("Message actions"));
+        match selection.chosen.map(|i| actions[i]) {
+            Some(0) => {
+                let text = if row.kind == Kind::Tool || row.text.is_empty() { &row.title } else { &row.text };
+                let _ = ui.request_clipboard_write(text);
+            }
+            Some(1) => self.action = Some(MessageAction::Quote(row.text.as_str().into())),
+            Some(2) => self.action = Some(MessageAction::Fork),
+            Some(3) => self.action = retry.map(|prompt| MessageAction::Retry {
+                text: prompt.text.as_str().into(), files: prompt.recorded_files.clone(),
+            }),
+            Some(4) => self.toggle_row(row.id),
+            _ => {}
+        }
+        if selection.dismissed || selection.chosen.is_some() { self.action_menu = None; }
+    }
+
+    fn toggle_row(&mut self, id: u64) {
+        self.redraw = true;
+        if let Some(i) = self.expanded.iter().position(|expanded| *expanded == id) {
+            self.expanded.swap_remove(i);
+        } else {
+            self.expanded.push(id);
+        }
+    }
+
     fn row(
         &mut self,
         ui: &mut Ui,
@@ -299,14 +351,18 @@ impl LiveRows {
         sub: Option<(&str, &str, &SessionQuery)>,
     ) -> Option<Route> {
         let mut route = None;
-        ui.column(
+        let handle = ui.column(
             Node::column()
+                .flags(super::CONTEXT_HIT)
                 .pad_x(16.0)
                 .pad_y(super::ROW_PADDING_Y)
                 .gap(3.0),
             |ui| {
                 match row.kind {
                     Kind::User => super::rows::user(ui, &row.text),
+                    Kind::Thought if !self.expanded.contains(&row.id) => {
+                        ui.label(&row.text, REPLY_TEXT.lines(2));
+                    }
                     Kind::Tool => {
                         let expanded = self.expanded.iter().position(|id| *id == row.id);
                         ui.row(Node::row().gap(8.0), |ui| {
@@ -316,18 +372,19 @@ impl LiveRows {
                             } else {
                                 &row.title
                             };
-                            if ui.button("tool", title, &Button::DEFAULT).clicked {
-                                self.redraw = true;
-                                if let Some(i) = expanded {
-                                    self.expanded.swap_remove(i);
-                                } else {
-                                    self.expanded.push(row.id);
-                                }
+                            let button = ui.button("tool", title, &Button::DEFAULT);
+                            if button.clicked { self.toggle_row(row.id); }
+                            if let Some(point) = super::context_point(ui, &button.handle) {
+                                self.action_menu = Some((row.id, point));
                             }
                         });
                         if expanded.is_some() {
-                            for path in &row.diffs {
-                                ui.label(path, Label::CAPTION);
+                            for (i, path) in row.diffs.iter().enumerate() {
+                                ui.id(i as u64, |ui| {
+                                    if let Some(menu) = markdown::copy_label(ui, path, Label::CAPTION, "Copy path") {
+                                        self.content_menu = Some(menu);
+                                    }
+                                });
                             }
                             if let Some(cell) = &row.cell {
                                 if !cell.source.is_empty() {
@@ -382,6 +439,7 @@ impl LiveRows {
                             markdown::draw(ui, text, store, card_label, &mut links);
                             route = links.route;
                             if let Some(file) = links.file { self.file = Some(file); }
+                            if let Some(menu) = links.copy { self.content_menu = Some(menu); }
                         } else if !row.text.is_empty() {
                             self.text = Some(ui.label(&row.text, REPLY_TEXT));
                         }
@@ -419,6 +477,9 @@ impl LiveRows {
                 }
             },
         );
+        if let Some(point) = super::context_point(ui, &handle).filter(|_| !row.text.is_empty() || !row.title.is_empty()) {
+            self.action_menu = Some((row.id, point));
+        }
         route
     }
 }
@@ -626,6 +687,34 @@ fn message_menu_quotes_the_selected_history_row() {
     let quote = testing::find(&ui, Role::MenuItem, "Quote in reply").unwrap();
     testing::click(&mut ui, f64::from(quote.x + quote.w / 2.0), f64::from(quote.y + quote.h / 2.0), &mut build);
     assert!(matches!(view.take_message_action(), Some(MessageAction::Quote(text)) if text.as_ref() == "Selected historical reply"));
+}
+
+#[test]
+fn chat_secondary_press_copies_the_nearest_content_or_the_message_row() {
+    use pxui::{doc, testing, Role};
+    let text = "Reply here\n\n[reference](https://example.invalid/docs)\n\n\x60\x60\x60\nfixture code\n\x60\x60\x60";
+    let rows = [Row { id: 1, kind: Kind::Agent, text: text.into(), markdown: Some(app_core::markdown::Markdown::parse(text, false, false)), ..Default::default() }];
+    let mut view = LiveRows::default();
+    let images = Images::default();
+    let store = Store::default();
+    let mut build = |ui: &mut Ui| { view.draw(ui, &[], &rows, &images, &store, None); };
+    let mut ui = doc::frames(3, &mut build);
+    for (caption, label, expected) in [
+        ("Reply here", "Copy row", text),
+        ("reference", "Copy link", "https://example.invalid/docs"),
+        ("fixture code\n", "Copy code", "fixture code"),
+    ] {
+        let target = testing::find(&ui, Role::Label, caption).unwrap();
+        super::context_click(&mut ui, target, &mut build);
+        let item = testing::find(&ui, Role::MenuItem, label).unwrap();
+        testing::click(&mut ui, (item.x + item.w / 2.0).into(), (item.y + item.h / 2.0).into(), &mut build);
+        assert_eq!(ui.clipboard_request().map(str::trim), Some(expected));
+    }
+    let link = testing::find(&ui, Role::Label, "reference").unwrap();
+    super::context_click(&mut ui, link, &mut build);
+    let item = testing::find(&ui, Role::MenuItem, "Open link").unwrap();
+    testing::click(&mut ui, (item.x + item.w / 2.0).into(), (item.y + item.h / 2.0).into(), &mut build);
+    assert_eq!(view.take_external_link().as_deref(), Some("https://example.invalid/docs"));
 }
 
 #[test]
