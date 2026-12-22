@@ -1069,14 +1069,14 @@ mod tests {
         let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
         let worker = thread::spawn(move || {
             for (path, status, body) in [
+                ("/api/identity", "200 OK", r#"{"node":{"id":"desk","version":"1"}}"#),
                 ("/api/settings", "200 OK", r#"{"can_manage":true,"sharing_enabled":true}"#),
-                ("/api/agents", "404 Not Found", "{}"),
+                ("/api/machine", "404 Not Found", "{}"),
                 ("/api/agents/defaults", "404 Not Found", "{}"),
-                ("/api/logs/issues?status=open", "404 Not Found", "{}"),
+                ("/api/agents/shared", "404 Not Found", "{}"),
                 ("/api/git-identities", "404 Not Found", "{}"),
                 ("/api/mcp/credentials", "200 OK", r#"{"credentials":[]}"#),
-                ("/api/settings", "404 Not Found", "{}"),
-                ("/api/agents/shared", "404 Not Found", "{}"),
+                ("/api/logs/issues?status=open", "404 Not Found", "{}"),
                 ("/api/identity", "200 OK", r#"{"node":{"id":"desk","version":"1"}}"#),
                 ("/api/library/replication/peers", "200 OK", r#"{"peers":[{"node":"peer","mesh":true}]}"#),
                 ("/api/settings", "200 OK", r#"{"can_manage":true}"#),
@@ -1103,9 +1103,9 @@ mod tests {
             save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
         }).unwrap();
         let data = collect(&mut client, &Page::Settings).unwrap();
-        assert!(matches!(data.as_slice(), [Data::Settings(None, Some(network)), Data::Defaults(Err(_)), Data::Problems(..)] if network.sharing));
-        let data = collect(&mut client, &Page::Pane(app_ui::settings::Pane::Vault)).unwrap();
-        assert!(matches!(data.as_slice(), [Data::PaneNeedsUpdate(app_ui::settings::Pane::Git), Data::Connections(_), Data::Settings(None, None), Data::SharedAgents(Err(_))]));
+        assert!(matches!(data.as_slice(), [
+            Data::Settings(Some(_), Some(network)), Data::Defaults(Err(_)), Data::SharedAgents(Err(_)), Data::Git(Err(error)), Data::Connections(Ok(_)), Data::Problems(..),
+        ] if network.sharing && error.kind == ErrorKind::NeedsUpdate));
         let data = collect(&mut client, &Page::Machine("peer".into())).unwrap();
         let [Data::Machines(rows)] = data.as_slice() else { panic!("missing machine rows") };
         assert!(rows[0].needs_update && rows[1].needs_update);
@@ -1800,7 +1800,6 @@ mod tests {
 
     #[test]
     fn settings_events_fetch_only_the_open_vault_reader() {
-        use app_ui::settings::Pane;
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
         let worker = thread::spawn(move || {
@@ -1812,7 +1811,7 @@ mod tests {
         }).unwrap();
         let unrelated = system_data::refresh_open(&mut client, &SystemPage::Usage, Queries::GIT).unwrap();
         assert!(unrelated.is_empty());
-        let changed = system_data::refresh_open(&mut client, &SystemPage::Pane(Pane::Vault), Queries::GIT).unwrap();
+        let changed = system_data::refresh_open(&mut client, &SystemPage::Settings, Queries::GIT).unwrap();
         assert!(matches!(changed.as_slice(), [SystemData::Git(_)]));
         worker.join().unwrap();
     }

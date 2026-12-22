@@ -60,6 +60,12 @@ fn twelve(hour: u8) -> (u8, &'static str) {
     ((hour + 11) % 12 + 1, if hour < 12 { "AM" } else { "PM" })
 }
 
+/// Tells the views what this machine's clock shows.
+pub(crate) fn set_local_time() {
+    let now = app_core::time::now_ms();
+    if let Some(day) = boundaries(0, (now / 1000) as i64, None) { app_core::time::set_local_midnight(day.starts[0] as u64 * 1000); }
+}
+
 /// "9:05 PM"
 pub(super) fn clock(at: i64) -> Option<String> {
     let time = local(at)?;
@@ -308,10 +314,4 @@ fn limits_lead_with_the_tightest_window_and_name_when_it_ends() {
     assert!(agent_limits(&limits, &["claude".into()], now)[0].windows.is_empty());
     assert_eq!(agent_limits(&limits, &[], now + 7200)[0].windows[0].reset.as_ref(), " · as of 2 hours ago");
     assert_eq!(until(3 * 86_400 + 3_600), "3 d 1 h");
-}
-
-/// Tells the views what this machine's clock shows.
-pub(crate) fn set_local_time() {
-    let now = app_core::time::now_ms();
-    if let Some(day) = usage_calendar::boundaries(0, (now / 1000) as i64, None) { app_core::time::set_local_midnight(day.starts[0] as u64 * 1000); }
 }

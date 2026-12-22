@@ -166,7 +166,7 @@ impl Problems {
                     });
                 }
                 Some(Ok(rows)) => {
-                    let list = ui.column(Node::column().w(Size::Grow).role(Role::List), |ui| {
+                    let list = ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.b(S[1])).role(Role::List), |ui| {
                         for row in rows {
                             let marked = self.last.as_ref() == Some(&row.issue.fingerprint);
                             let node = Node::column().w(Size::Grow).min_h(*kit::ROW_LIST).justify(Justify::Start).gap(S[0]).pad_x(*kit::MARGIN).pad_y(S[1]);
@@ -319,7 +319,8 @@ fn detail(ui: &mut Ui, problem: &Problem, resolution: &mut Option<Resolution>, s
     if let Some(event) = &issue.sample {
         ui.column(Node::column().w(Size::Grow).gap(S[2]), |ui| {
             let press = kit::press(ui, "sample", "Sample event", kit::FIT.align(Align::Center), &Pressable::DEFAULT, |ui, _| {
-                ui.label(if *sample { "▼" } else { "▶" }, META.size(10.0).color(kit::TEXT).font(kit::MONO).w_px(15.0).role(Role::Unknown));
+                let (size, w) = if kit::phone() { (14.0, 18.0) } else { (10.0, 15.0) };
+                ui.label(if *sample { "▼" } else { "▶" }, META.size(size).color(kit::TEXT).font(kit::MONO).w_px(w).role(Role::Unknown));
                 ui.label("Sample event", BODY.weight(500));
             });
             if press.clicked {
@@ -327,9 +328,9 @@ fn detail(ui: &mut Ui, problem: &Problem, resolution: &mut Option<Resolution>, s
                 ui.request_frame();
             }
             if *sample {
-                ui.row(Node::row().w(Size::Grow).wrap().align(Align::Baseline), |ui| {
+                ui.row(Node::row().w(Size::Grow).align(Align::Baseline), |ui| {
                     ui.label("Fingerprint ", *META);
-                    ui.label(&issue.fingerprint, code().color(TEXT2).wrap());
+                    ui.label(&issue.fingerprint, code().color(TEXT2).grow().wrap_glyph());
                 });
                 ui.label(event, code().grow().wrap());
             }
@@ -338,7 +339,7 @@ fn detail(ui: &mut Ui, problem: &Problem, resolution: &mut Option<Resolution>, s
     if !issue.recent_traces.is_empty() {
         section(ui, "Recent traces", |ui| { ui.column(Node::column().gap(S[1]), |ui| {
             for trace in &issue.recent_traces {
-                let copy = kit::press(ui, key_of(0, trace), "Copy trace", kit::FIT, &Pressable::DEFAULT.look(&kit::WASH), |ui, _| { ui.label(trace, code().line_height(20.3)); });
+                let copy = kit::press(ui, key_of(0, trace), "Copy trace", kit::FIT, &Pressable::DEFAULT.look(&kit::WASH), |ui, _| { ui.label(trace, code().line_height(if kit::phone() { 25.5 } else { 20.3 })); });
                 if copy.clicked { let _ = ui.request_clipboard_write(trace); }
             }
         }); });

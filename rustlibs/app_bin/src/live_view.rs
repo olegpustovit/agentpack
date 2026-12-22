@@ -184,7 +184,7 @@ impl LiveView {
         // A phone would raise its keyboard over the chat.
         if let Some(i) = self.draft.filter(|_| !cfg!(target_os = "ios")) { self.drafts[i].composer.focus(); }
         self.rows = LiveRows::default();
-        self.rows.time_of_day = Some(crate::system_data::time_of_day);
+        self.rows.time_of_day = Some(crate::system_data::reply_time);
         self.commands_revision = None;
         self.configuration = ChatConfig::default();
         self.shown_request = None;

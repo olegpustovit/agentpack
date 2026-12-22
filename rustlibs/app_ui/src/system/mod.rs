@@ -68,8 +68,7 @@ fn working(ui: &mut Ui, label: &str, since: Instant) {
     let row = ui.row(kit::FIT.gap(S[2]).align(Align::Center).role(Role::StatusBar), |ui| {
         kit::working_line(ui);
         ui.label(label, META.ellipsis());
-        let seconds = since.elapsed().as_secs();
-        ui.label_fmt(format_args!("{}:{:02}", seconds / 60, seconds % 60), META.role(Role::Unknown));
+        ui.label(&app_core::time::clock(since.elapsed().as_millis() as u64), META.role(Role::Unknown));
     });
     ui.a11y_name(&row, label);
     ui.repaint_after(1.0);
@@ -129,13 +128,13 @@ impl System {
         let Some(sign_in) = &self.sign_in else { return };
         let settings = &mut self.settings;
         let state = settings.login.as_ref().filter(|login| login.target == sign_in.target).map(|login| login.state);
-        let done = state == Some(LoginState::Done);
+        let mut done = state == Some(LoginState::Done);
         let open = kit::sheet(ui, "agent-sign-in", &sign_in.title, 520.0, |ui| {
             ui.column(Node::column().w(Size::Grow).gap(S[1]), |ui| {
                 ui.label(&sign_in.title, kit::TITLE.role(Role::Heading));
                 ui.label(&sign_in.body, META.grow().wrap());
             });
-            if state.is_some() { settings.draw_login(ui); }
+            if state.is_some() { done |= settings.draw_login(ui); }
             if state == Some(LoginState::Waiting) { return; }
             if sign_in.methods.is_empty() {
                 ui.label(&sign_in.by_hand, META.grow().wrap());

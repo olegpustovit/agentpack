@@ -256,10 +256,12 @@ pub(super) fn reason(error: &app_core::client::Error) -> &'static str {
     }
 }
 
-/// A sheet's title and the grey sentence under it, 16 px apart as every part of a sheet.
+/// A sheet's title and the grey sentence 4 px under it.
 pub(super) fn sheet_head(ui: &mut Ui, title: &str, sentence: &str) {
-    ui.label(title, TITLE.grow().wrap().role(Role::Heading));
-    if !sentence.is_empty() { ui.label(sentence, META.grow().wrap()); }
+    ui.column(Node::column().w(Size::Grow).gap(S[1]), |ui| {
+        ui.label(title, TITLE.grow().wrap().role(Role::Heading));
+        if !sentence.is_empty() { ui.label(sentence, META.grow().wrap()); }
+    });
 }
 
 /// A sheet's refusal, with its trace. `what` failed.
@@ -267,16 +269,18 @@ pub(super) fn refusal(ui: &mut Ui, what: &str, error: &app_core::client::Error) 
     long(ui, format_args!("{what} {} {}", reason(error), error.trace.as_deref().unwrap_or("")), META.color(DANGER).grow().wrap());
 }
 
-/// A sheet's footer: Cancel, Retry after a refusal, then the primary action, grey while its request runs. Returns whether to close and whether to send.
-pub(super) fn sheet_foot(ui: &mut Ui, open: &super::Open, cancel: &str, primary: &str, ready: bool) -> (bool, bool) {
+/// A sheet's footer: Cancel, the primary action, grey while its request runs, and Retry after a refusal, before it or `retry_last`. Returns whether to close and whether to send.
+pub(super) fn sheet_foot(ui: &mut Ui, open: &super::Open, cancel: &str, primary: &str, ready: bool, retry_last: bool) -> (bool, bool) {
     let mut pressed = (false, false);
-    let node = if phone() { Node::column().align(pxui::ui::Align::Stretch) } else { Node::row().justify(Justify::End) };
-    let foot = ui.node("foot", node.w(Size::Grow).gap(S[2]).padding(Edges::ZERO.t(S[5] + S[1])));
+    // The footer reaches into the sheet's padding: 16 px over and under its buttons.
+    let (node, w) = if phone() { (Node::column(), ui.content_rect().w - 2.0 * *MARGIN) } else { (Node::row().justify(Justify::End), 80.0) };
+    let foot = ui.node("foot", node.w(Size::Grow).gap(S[2]).padding(Edges::ZERO.t(S[5] + S[1])).margin(Edges::ZERO.b(S[5] - *MARGIN)));
     ui.within(&foot, &mut |ui| {
-        pressed.0 = button_sized(ui, "cancel", cancel, Level::Edge, 80.0, false).clicked;
-        if open.error.is_some() { pressed.1 = button_sized(ui, "retry", "Retry", Level::Ghost, 80.0, !ready).clicked; }
-        if primary.is_empty() { return; }
-        pressed.1 |= pending(ui, open.busy, |ui| button_sized(ui, "primary", primary, Level::Primary, 80.0, !ready).clicked);
+        pressed.0 = button_sized(ui, "cancel", cancel, Level::Edge, if phone() { w } else { 0.0 }, false).clicked;
+        for retry in [!retry_last, retry_last] {
+            if retry && open.error.is_some() { pressed.1 |= button_sized(ui, "retry", "Retry", Level::Ghost, w, !ready).clicked; }
+            if !retry && !primary.is_empty() { pressed.1 |= pending(ui, open.busy, *CTL, |ui| button_sized(ui, "primary", primary, Level::Primary, w, !ready).clicked); }
+        }
     });
     pressed
 }
@@ -284,19 +288,24 @@ pub(super) fn sheet_foot(ui: &mut Ui, open: &super::Open, cancel: &str, primary:
 /// A grey sentence.
 pub(super) fn note(ui: &mut Ui, text: fmt::Arguments<'_>) { long(ui, text, META.grow().wrap()); }
 
-/// Draws `f` paler while its request runs, and then ignores its press.
-pub(super) fn pending(ui: &mut Ui, busy: bool, mut f: impl FnMut(&mut Ui) -> bool) -> bool {
+/// Draws `f`, a button `h` high, paler while its request runs, and then ignores its press.
+pub(super) fn pending(ui: &mut Ui, busy: bool, h: f32, mut f: impl FnMut(&mut Ui) -> bool) -> bool {
     let mut pressed = false;
-    // Rebuilt every frame: only its opacity is the view's.
-    let view = ui.view_of("pending", &ui.now().to_bits(), |ui| pressed = f(ui));
-    fade(ui, &view, busy);
+    ui.row(FIT.h_px(h), |ui| {
+        // Rebuilt every frame: only its opacity is the view's.
+        let view = ui.view_of("pending", &ui.now().to_bits(), |ui| pressed = f(ui));
+        fade(ui, &view, busy);
+    });
     pressed && !busy
 }
 
 /// The web's look of what waits for an answer.
 pub(super) fn fade(ui: &mut Ui, view: &Handle, busy: bool) { ui.set_view(view, &pxui::ui::ViewTransform::DEFAULT.opacity(if busy { 0.6 } else { 1.0 })); }
 
-/// A 24 px button: `size="sm"`.
+/// The height of a small button: `size="sm"`.
+pub(super) static SMALL_CTL: kit::Fit<f32> = kit::Fit(24.0, 44.0);
+
+/// A button `SMALL_CTL` high.
 pub(super) fn small<K: Into<Key>>(ui: &mut Ui, key: K, text: &str, level: Level, disabled: bool) -> Response { small_with(ui, key, text, level, disabled, |_| {}) }
 
 /// The same with a mark before its word.
@@ -306,7 +315,7 @@ pub(super) fn small_with<K: Into<Key>>(ui: &mut Ui, key: K, text: &str, level: L
         Level::Edge => (&SMALL_EDGE, TEXT, S[3] + 2.0),
         _ => (&WASH, TEXT, S[3]),
     };
-    press(ui, key, text, FIT.h_px(24.0).pad_x(pad).gap(S[2]).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(looks).disabled(disabled), |ui, _| {
+    press(ui, key, text, FIT.h_px(*SMALL_CTL).pad_x(pad).gap(S[2]).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(looks).disabled(disabled), |ui, _| {
         mark(ui);
         ui.label(text, META.weight(600).color(color));
     })
@@ -342,13 +351,13 @@ pub(super) fn value(ui: &mut Ui, key: &'static str, name: &str, text: &str) -> O
 }
 
 /// A value that opens its choices: filled, its text and a chevron. Returns its box when pressed.
-pub(super) fn popup<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, value: &str, width: Size) -> Option<Rect> {
+pub(super) fn popup<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, value: &str, width: Size, color: ColorToken) -> Option<Rect> {
     let press = ui.pressable(key, Node::row().w(width).h_px(*CTL).padding(Edges::new(S[3], 0.0, S[2], 0.0)).gap(S[2]).align(Align::Center), &Pressable::DEFAULT.look(&FILLED), |ui, _| {
-        ui.label(value, if matches!(width, Size::Fit) { *BODY } else { BODY.grow().ellipsis() });
+        ui.label(value, if matches!(width, Size::Fit) { BODY.color(color) } else { BODY.color(color).grow().ellipsis() });
         let mark = ui.node("chevron", Node::DEFAULT.w_px(12.0).h_px(12.0));
         ui.canvas(&mark, |paint, rect| {
             let (x, y) = (rect.x + 6.0, rect.y + 7.5);
-            let line = pxui::Stroke::new(ink(TEXT));
+            let line = pxui::Stroke::new(ink(TEXT2));
             paint.line((x - 3.0, y - 3.0), (x, y), line);
             paint.line((x, y), (x + 3.0, y - 3.0), line);
         });
@@ -385,15 +394,19 @@ pub(super) fn form_row(ui: &mut Ui, ledger: Option<Ledger>, name: &str, note: No
 /// `form_row` with its words drawn by the caller.
 pub(super) fn form_line(ui: &mut Ui, ledger: Ledger, mut words: impl FnMut(&mut Ui), mut control: impl FnMut(&mut Ui)) {
     ui.row(Node::row().w(Size::Grow).min_h(*ROW_LIST).pad_y(S[2]).gap(S[4]).align(Align::Center), |ui| {
-        ui.column(Node::column().w(if ledger.wide { Size::Px(NAME_W) } else { Size::Grow }), |ui| words(ui));
-        ui.row(Node::row().w(if ledger.wide { Size::Grow } else { Size::Fit }).gap(S[2]).align(Align::Center), |ui| control(ui));
+        ui.column(Node::column().w(Size::Grow).max_w(if ledger.wide { NAME_W } else { f32::INFINITY }), |ui| words(ui));
+        ui.row(FIT.gap(S[2]).align(Align::Center), |ui| control(ui));
     });
 }
 
 /// The browser's `<summary>`: a triangle, then its word.
 pub(super) fn disclosure(ui: &mut Ui, key: &'static str, text: &str, open: bool) -> bool {
     let press = ui.pressable(key, FIT.h_px(17.4).gap(S[2]).align(Align::Center), &Pressable::DEFAULT, |ui, _| {
-        ui.label(if open { "▾" } else { "▸" }, META.role(Role::Unknown));
+        let mark = ui.node("mark", Node::DEFAULT.w_px(7.0).h_px(8.0));
+        ui.canvas(&mark, move |paint, at| {
+            let end = if open { (at.x, at.y + 1.0, at.x + 3.5, at.y + 7.0, at.x + 7.0, at.y + 1.0) } else { (at.x, at.y, at.x, at.y + 8.0, at.x + 6.5, at.y + 4.0) };
+            paint.triangle((end.0, end.1), (end.2, end.3), (end.4, end.5), Fill::new(ink(TEXT2)));
+        });
         ui.label(text, *META);
     });
     ui.set_role(&press.handle, Role::Button, if open { A11yStates::EXPANDED } else { A11yStates::NONE });
@@ -414,15 +427,25 @@ fn strokes(ui: &mut Ui, key: &'static str, size: f32, color: ColorToken, runs: &
 const CROSS: &[&[(f32, f32)]] = &[&[(18.0, 6.0), (6.0, 18.0)], &[(6.0, 6.0), (18.0, 18.0)]];
 
 /// The plus of "Add variable".
-pub(super) fn plus(ui: &mut Ui) { strokes(ui, "plus", 14.0, TEXT, &[&[(5.0, 12.0), (19.0, 12.0)], &[(12.0, 5.0), (12.0, 19.0)]]); }
+pub(super) fn plus(ui: &mut Ui) { strokes(ui, "plus", 14.0, TEXT, &[&[(4.0, 12.0), (20.0, 12.0)], &[(12.0, 4.0), (12.0, 20.0)]]); }
 
 /// A square button with a cross.
 pub(super) fn cross(ui: &mut Ui, key: &'static str, name: &str) -> bool {
-    press(ui, key, name, Node::row().w_px(*CTL).h_px(*CTL).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(&WASH), |ui, _| strokes(ui, "cross", 24.0, TEXT, CROSS)).clicked
+    press(ui, key, name, Node::row().w_px(*CTL).h_px(*CTL).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(&WASH), |ui, _| strokes(ui, "cross", 16.0, TEXT, CROSS)).clicked
+}
+
+const TICK: &[&[(f32, f32)]] = &[&[(20.0, 6.0), (9.0, 17.0), (4.0, 12.0)]];
+
+/// A quiet sentence after a tick.
+pub(super) fn done(ui: &mut Ui, text: fmt::Arguments<'_>) {
+    ui.row(FIT.gap(S[1]).align(Align::Center), |ui| {
+        strokes(ui, "mark", 16.0, TEXT2, TICK);
+        long(ui, text, *META);
+    });
 }
 
 /// Passed or failed.
-pub(super) fn mark(ui: &mut Ui, ok: bool) { if ok { strokes(ui, "mark", 14.0, TEXT, &[&[(20.0, 6.0), (9.0, 17.0), (4.0, 12.0)]]) } else { strokes(ui, "mark", 14.0, DANGER, CROSS) } }
+pub(super) fn mark(ui: &mut Ui, ok: bool) { if ok { strokes(ui, "mark", 14.0, TEXT, TICK) } else { strokes(ui, "mark", 14.0, DANGER, CROSS) } }
 
 /// The kit's menu under `anchor`; `gap` is the height of a separator, an item with empty text.
 pub(super) fn menu(ui: &mut Ui, key: &'static str, anchor: Rect, end: bool, name: &str, items: &[pxui::MenuItem<'_>], gap: f32) -> pxui::Chosen {
@@ -432,25 +455,4 @@ pub(super) fn menu(ui: &mut Ui, key: &'static str, anchor: Rect, end: bool, name
     let context = pxui::MenuContext { group_gap: gap, margin: 5.0, clearance: 5.0, input_from: if opening { usize::MAX } else { 0 }, ..pxui::MenuContext::DEFAULT };
     let x = if end { anchor.x + anchor.w - w } else { anchor.x };
     ui.menu(key, pxui::Point::new(x, anchor.y + anchor.h + 4.0), items, &pxui::Menu::DEFAULT.name(name).w_px(w).row_h(*CTL).padding(2.0).context(context))
-}
-
-/// A question whose answer also takes a switch; else `kit::confirm`.
-pub(super) fn ask_with(ui: &mut Ui, title: &str, body: &str, action: &str, option: &str, on: &mut bool) -> Answer {
-    let mut answer = Answer::Open;
-    let w = 440.0f32.min(ui.content_rect().w - 32.0);
-    let open = ui.modal("settings-ask", &pxui::Overlay::DEFAULT.name(title).w_px(w), |ui| {
-        ui.column(Node::column().w(Size::Grow).pad(*MARGIN - 1.0).gap(S[2]), |ui| {
-            ui.label(title, TITLE.grow().wrap().lines(2).ellipsis().role(Role::Heading));
-            ui.label(body, BODY.color(TEXT2).grow().wrap());
-            ui.row(Node::row().w(Size::Grow).justify(Justify::Center).gap(S[1]).align(Align::Center), |ui| {
-                if switch(ui, "option", option, *on).clicked { *on = !*on; }
-                ui.label(option, BODY.color(TEXT2));
-            });
-            ui.row(Node::row().w(Size::Grow).justify(Justify::End).gap(S[4]).padding(Edges::ZERO.t(S[4])), |ui| {
-                if button(ui, "cancel", "Cancel", Level::Edge).clicked { answer = Answer::Cancelled; }
-                if button(ui, "confirm", action, Level::Danger).clicked { answer = Answer::Confirmed; }
-            });
-        });
-    }).open;
-    if !open && answer == Answer::Open { Answer::Cancelled } else { answer }
 }

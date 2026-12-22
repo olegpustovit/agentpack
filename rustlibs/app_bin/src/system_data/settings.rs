@@ -185,7 +185,8 @@ pub(super) fn omp(client: &mut Client) -> Result<Vec<settings::OmpSetting>, Erro
 }
 
 fn omp_setting(data: &system_panes::OmpSettings, row: system_panes::OmpSetting) -> settings::OmpSetting {
-    let words = |value: Option<_>| -> Box<str> { value.map_or_else(|| "Not set".into(), system_panes::format_omp) };
+    let unset = if row.key.starts_with("modelRoles.") { "Automatic" } else { "Not set" };
+    let words = |value: Option<_>| -> Box<str> { value.map_or_else(|| unset.into(), system_panes::format_omp) };
     let (set, inherited) = (data.overridden(&row.key), data.inherited(&row.key).or(row.default.as_ref()));
     let value = set.or(inherited).filter(|value| !value.is_null());
     let (editable, lines) = system_panes::omp_text(&row.kind, value);

@@ -231,14 +231,16 @@ impl Settings {
 
     fn github_start(&mut self, ui: &mut Ui, target: GitHubLoginPurpose, scopes: &mut Scopes) -> bool {
         if self.login.is_some() { return self.draw_login(ui); }
-        scopes.draw(ui);
         let mut cancel = false;
-        ui.row(Node::row().w(Size::Grow).gap(S[1]).justify(pxui::ui::Justify::End), |ui| {
-            cancel = ledger::small(ui, "cancel", "Cancel", Level::Edge, false).clicked;
-            if ledger::pending(ui, self.open.busy, |ui| ledger::small(ui, "github", "Sign in with GitHub", Level::Primary, false).clicked) {
-                (self.open.busy, self.open.error) = (true, None);
-                self.action = Some(Action::Pane(PaneAction::GitHubStart { target: target.clone(), scopes: scopes.chosen() }));
-            }
+        ui.column(Node::column().w(Size::Grow).gap(S[2]), |ui| {
+            scopes.draw(ui);
+            ui.row(Node::row().w(Size::Grow).gap(S[1]).justify(pxui::ui::Justify::End), |ui| {
+                cancel = ledger::small(ui, "cancel", "Cancel", Level::Edge, false).clicked;
+                if ledger::pending(ui, self.open.busy, *ledger::SMALL_CTL, |ui| ledger::small(ui, "github", "Sign in with GitHub", Level::Primary, false).clicked) {
+                    (self.open.busy, self.open.error) = (true, None);
+                    self.action = Some(Action::Pane(PaneAction::GitHubStart { target: target.clone(), scopes: scopes.chosen() }));
+                }
+            });
         });
         if let Some(error) = &self.open.error { ledger::refusal(ui, "Couldn't sign GitHub in.", error); }
         cancel
@@ -253,7 +255,7 @@ impl Settings {
         let close = self.github_start(ui, GitHubLoginPurpose::Existing(form.identity.clone()), &mut form.scopes);
         if let (Some(login), Some(error)) = (login, &self.open.error) {
             ledger::refusal(ui, "Couldn't attach the GitHub account.", error);
-            let (cancel, retry) = ledger::sheet_foot(ui, &self.open, "Cancel", "", true);
+            let (cancel, retry) = ledger::sheet_foot(ui, &self.open, "Cancel", "", true, false);
             if retry { self.send(PaneAction::GitHubAttach { identity: form.identity.clone(), login }); }
             return close || cancel;
         }
@@ -268,16 +270,16 @@ impl Settings {
 
     pub(super) fn aliases_sheet(&mut self, ui: &mut Ui, identity: &str, text: &mut String) -> bool {
         ledger::sheet_head(ui, "GitHub SSH aliases", "Save host aliases once so agents can use them on every enrolled machine.");
-        let enter = ledger::form_field(ui, "aliases", text, &Field { name: "Host names separated by commas", placeholder: "github-cx2", grab: true, ..Field::default() });
+        let enter = ledger::form_field(ui, "aliases", text, &Field { name: "Host names separated by commas", placeholder: "github-cx2", grab: self.open.fresh, ..Field::default() });
         if let Some(error) = &self.open.error { ledger::refusal(ui, "Couldn't save SSH aliases.", error); }
-        let (cancel, save) = ledger::sheet_foot(ui, &self.open, "Cancel", "Save aliases", true);
+        let (cancel, save) = ledger::sheet_foot(ui, &self.open, "Cancel", "Save aliases", true, false);
         if save || enter { self.send(PaneAction::GitAliases(identity.into(), text.split([',', ' ', '\n', '\t']).filter(|name| !name.is_empty()).map(Into::into).collect())); }
         cancel
     }
 
     pub(super) fn identity_sheet(&mut self, ui: &mut Ui, form: &mut IdentityForm) -> bool {
         ledger::sheet_head(ui, "Add git identity", "CLIs on every machine commit, push and sign as this identity wherever it applies.");
-        if let Some(host) = kit::words(ui, "host", "Host", &["GitHub", "Other host"], Some(usize::from(form.other)), *SMALL) {
+        if let Some(host) = kit::words(ui, "host", "Host", &["GitHub", "Other host"], Some(usize::from(form.other)), *BODY) {
             if form.other != (host == 1) {
                 self.drop_login();
                 form.other = host == 1;
@@ -288,23 +290,23 @@ impl Settings {
             ui.label("Add this key to GitLab, or your host, for push and signing.", META.color(TEXT).grow().wrap());
             ui.column(Node::column().w(Size::Grow).pad(S[3]).look(pxui::theme::Look::NONE.fill(ink(SURFACE))), |ui| { ui.label(key, pxui::Label::MONO.size(12.0).line_height(17.4).grow().wrap()); });
             let copied = self.open.just_copied(ui, "new-key");
-            let (done, copy) = ledger::sheet_foot(ui, &self.open, "Done", if copied { "Copied" } else { "Copy public key" }, true);
+            let (done, copy) = ledger::sheet_foot(ui, &self.open, "Done", if copied { "Copied" } else { "Copy public key" }, true, false);
             if copy { self.open.copy(ui, "new-key", key); }
             return done;
         }
         if !form.other && form.account.is_none() { return self.github_start(ui, GitHubLoginPurpose::Create, &mut form.scopes); }
         let mut enter = false;
         let login = self.login.as_ref().map(|login| login.id.clone()).filter(|_| !form.other);
-        if let Some(account) = &form.account { ledger::note(ui, format_args!("✓ Signed in as @{account}")); }
+        if let Some(account) = &form.account { ledger::done(ui, format_args!("Signed in as @{account}")); }
         let account = form.account.as_ref().map_or_else(|| "GitLab".into(), |account| format!("@{account}"));
         ui.column(Node::column().w(Size::Grow).gap(if phone() { S[5] } else { S[4] }), |ui| {
             enter |= ledger::form_field(ui, "label", &mut form.label, &Field { name: "Label", placeholder: &account, ..Field::default() });
             enter |= ledger::form_field(ui, "name", &mut form.name, &Field { name: "Author name", ..Field::default() });
             if form.other {
                 enter |= ledger::form_field(ui, "email", &mut form.email, &Field { name: "Email", email: true, ..Field::default() });
-                ledger::labelled(ui, "Key", |ui| if let Some(at) = ledger::popup(ui, "key", "Key", KEYS[form.key], Size::Grow) { self.open.menu = Some((Menu::Choice("key".into()), at)); });
+                ledger::labelled(ui, "Key", |ui| if let Some(at) = ledger::popup(ui, "key", "Key", KEYS[form.key], Size::Fit, TEXT) { self.open.menu = Some((Menu::Choice("key".into()), at)); });
             } else {
-                ledger::labelled(ui, "Email", |ui| if let Some(at) = ledger::popup(ui, "email", "Email", &form.email, Size::Grow) { self.open.menu = Some((Menu::Choice("email".into()), at)); });
+                ledger::labelled(ui, "Email", |ui| if let Some(at) = ledger::popup(ui, "email", "Email", &form.email, Size::Fit, TEXT) { self.open.menu = Some((Menu::Choice("email".into()), at)); });
                 if form.email.is_empty() { ledger::problem(ui, "Add a verified email on GitHub, then sign in again."); }
             }
         });
@@ -328,7 +330,7 @@ impl Settings {
         }
         if let Some(error) = &self.open.error { ledger::refusal(ui, "Couldn't create the identity.", error); }
         let draft = form.draft(login.as_deref());
-        let (cancel, create) = ledger::sheet_foot(ui, &self.open, "Cancel", "Create identity", draft.is_some());
+        let (cancel, create) = ledger::sheet_foot(ui, &self.open, "Cancel", "Create identity", draft.is_some(), false);
         if let Some(draft) = draft.filter(|_| (create || enter) && !self.open.busy) { self.send(PaneAction::CreateGit(draft)); }
         cancel
     }
@@ -396,12 +398,12 @@ impl Settings {
         form.default = form.default.min(chosen.len().saturating_sub(1));
         if first && chosen.len() > 1 {
             ledger::form_row(ui, None, "Default for agents", Some(&"Used wherever no project picks another."), |ui| {
-                if let Some(at) = ledger::popup(ui, "default", "Default for agents", &chosen[form.default].name, Size::Fit) { self.open.menu = Some((Menu::Choice("default".into()), at)); }
+                if let Some(at) = ledger::popup(ui, "default", "Default for agents", &chosen[form.default].name, Size::Fit, TEXT2) { self.open.menu = Some((Menu::Choice("default".into()), at)); }
             });
         }
         if let Some(error) = &self.open.error { ledger::refusal(ui, "Couldn't import the identities.", error); }
         let text = format!("Import {} {}", chosen.len(), if chosen.len() == 1 { "identity" } else { "identities" });
-        let (cancel, import) = ledger::sheet_foot(ui, &self.open, "Cancel", &text, !chosen.is_empty());
+        let (cancel, import) = ledger::sheet_foot(ui, &self.open, "Cancel", &text, !chosen.is_empty(), false);
         if import {
             let default = first.then(|| chosen[form.default].email.clone());
             let rows = chosen.into_iter().cloned().collect();
@@ -474,7 +476,7 @@ fn candidate(ui: &mut Ui, row: &GitImportCandidate, on: &mut bool) -> Option<Rec
             ui.row(FIT.padding(Edges::ZERO.l(32.0 + S[2])), |ui| { ui.label(&facts, *META); });
         });
         if let Some(key) = row.key.and_then(|key| row.keys.get(key)) {
-            if row.keys.len() > 1 { at = ledger::popup(ui, "key", &format!("Key for {}", row.email), &key.label, Size::Fit); } else { ui.label(&key.label, *META); }
+            if row.keys.len() > 1 { at = ledger::popup(ui, "key", &format!("Key for {}", row.email), &key.label, Size::Fit, TEXT2); } else { ui.label(&key.label, *META); }
         }
     });
     at

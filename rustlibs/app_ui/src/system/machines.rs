@@ -138,7 +138,7 @@ impl Machines {
 
     pub(super) fn draw(&mut self, ui: &mut Ui, store: &Store) -> Option<Route> {
         let mut next = None;
-        let outdated = self.rows.iter().filter(|row| row.latest.is_some() && row.member && !self.maintenance.updating(&row.gateway.id)).count();
+        let outdated = self.rows.iter().filter(|row| row.latest.is_some() && row.member).count();
         self.update_all.set(outdated, || format!("Update all ({outdated})"));
         ui.row(Node::row().w(Size::Grow).gap(S[3]).align(Align::Center), |ui| {
             // A phone names the section in the words above it.

@@ -504,6 +504,7 @@ impl Shell {
                     dirty = true;
                 }
             } else if !agents {
+                self.build.set_menu(self.row_menu.row_opened());
                 dirty |= self.build.draw(ui, store, &self.crew);
             } else if let Some(route) = self.crew.draw_threads(ui, store, &self.route) {
                 self.navigate(route);

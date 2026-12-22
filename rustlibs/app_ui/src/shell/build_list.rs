@@ -270,6 +270,8 @@ pub struct BuildList {
     query_changed: bool,
     pub(super) pending_open: Option<usize>,
     pub(super) pending_menu: Option<(usize, MenuAt)>,
+    /// The chat whose row stays washed under its menu.
+    menu: Option<(Box<str>, Box<str>)>,
     project_menu: Option<ProjectMenu>,
     pub(super) place: Option<Place>,
     /// The row that takes the focus when next drawn, after an arrow key.
@@ -295,6 +297,7 @@ impl BuildList {
             query_changed: false,
             pending_open: None,
             pending_menu: None,
+            menu: None,
             project_menu: None,
             place: None,
             step: None,
@@ -344,6 +347,12 @@ impl BuildList {
         if self.query.find == find { return; }
         self.query.find = find;
         self.query_changed = true;
+        self.dirty = true;
+    }
+
+    pub(super) fn set_menu(&mut self, open: Option<(&str, &str)>) {
+        if self.menu.as_ref().map(|(node, id)| (node.as_ref(), id.as_ref())) == open { return; }
+        self.menu = open.map(|(node, id)| (node.into(), id.into()));
         self.dirty = true;
     }
 
@@ -521,14 +530,13 @@ impl BuildList {
         let chosen = kit::menu(ui, "project-context", menu.at, "Project actions", &items);
         if chosen.chosen.is_none() && !chosen.dismissed { return false; }
         let ProjectMenu { key, node, folder, .. } = self.project_menu.take().expect("an open menu");
+        self.dirty = true;
         match chosen.chosen {
             Some(0) => self.place = Some(Place::NewChat { node, folder }),
             Some(1) => { let _ = ui.request_clipboard_write(&folder); }
             Some(2) => self.place = Some(Place::Settings { node, folder }),
-            Some(_) => {
-                if folded { self.folded.retain(|other| *other != key); } else { self.folded.push(key); }
-                self.dirty = true;
-            }
+            Some(_) if folded => self.folded.retain(|other| *other != key),
+            Some(_) => self.folded.push(key),
             None => {}
         }
         true
@@ -558,14 +566,15 @@ impl BuildList {
                         if kit::quiet(ui, "show-all", "Show all").clicked { act(RowAction::ShowAll); }
                     });
                 }
-                Listed::Heading { text, fold } => draw_heading(ui, at, text, fold.as_ref(), act),
+                Listed::Heading { text, fold } => draw_heading(ui, at, text, fold.as_ref(), self.project_menu.as_ref().is_some_and(|menu| fold.as_ref().is_some_and(|fold| fold.key == menu.key)), act),
                 Listed::Chat(row) => {
                     let selected = self.selected.as_ref().is_some_and(|(node, id)| *node == store.sessions[row.index].node_id && *id == store.sessions[row.index].id);
                     let session = &store.sessions[row.index];
                     match &self.rename {
                         Some(rename) if !row.waiting && rename.node == session.node_id && rename.id == session.id => draw_rename(ui, rename, row.child.is_some(), act),
                         _ => {
-                            let link = draw_chat(ui, store, crew, row, selected, now, act);
+                            let opened = self.menu.as_ref().is_some_and(|(node, id)| *node == session.node_id && *id == session.id);
+                            let link = draw_chat(ui, store, crew, row, selected, opened, now, act);
                             if self.step == Some(at) { ui.focus_box(&link.handle); }
                             if !link.focused { return; }
                             if ui.key_pressed(KeyCode::ArrowDown, Mods::NONE) { act(RowAction::Step(at, true)); }
@@ -689,13 +698,16 @@ impl Families {
 /// The inset of a family row: `--s8`, on a phone `--margin` and 12.
 fn child_inset() -> f32 { if kit::phone() { *MARGIN + 12.0 } else { 24.0 } }
 
-fn draw_heading(ui: &mut Ui, at: usize, text: &str, fold: Option<&Fold>, act: &mut dyn FnMut(RowAction)) {
+/// The wash a row keeps while its menu is open.
+fn washed(node: Node, on: bool) -> Node { if on { node.look(Look::NONE.fill(ink(PRESS))) } else { node } }
+
+fn draw_heading(ui: &mut Ui, at: usize, text: &str, fold: Option<&Fold>, opened: bool, act: &mut dyn FnMut(RowAction)) {
     ui.row(Node::row().w(Size::Grow).padding(Edges::ZERO.l(*LIST_PAD).t(S[3])), |ui| {
         let Some(fold) = fold else {
             ui.label(text, GROUP.role(Role::Heading));
             return;
         };
-        let press = kit::press(ui, "fold", text, Node::row().w(Size::Grow).h_px(*ROW).align(Align::Center), &Pressable::DEFAULT, |ui, state| {
+        let press = kit::press(ui, "fold", text, washed(Node::row().w(Size::Grow).h_px(*ROW).align(Align::Center), opened), &Pressable::DEFAULT, |ui, state| {
             let label = if state.hovered { GROUP.color(TEXT) } else { *GROUP };
             ui.label(text, label.grow().ellipsis());
             if let Some(count) = fold.count {
@@ -720,7 +732,7 @@ fn press_point(ui: &Ui, press: &Response) -> Point {
 }
 
 /// A title and one line of words, state first. The lime bar is the only decoration.
-fn draw_chat(ui: &mut Ui, store: &Store, crew: &Crew, row: &Row, selected: bool, now: u64, act: &mut dyn FnMut(RowAction)) -> Response {
+fn draw_chat(ui: &mut Ui, store: &Store, crew: &Crew, row: &Row, selected: bool, opened: bool, now: u64, act: &mut dyn FnMut(RowAction)) -> Response {
     let session = &store.sessions[row.index];
     let state = glyph(store, session, now);
     // Ages change with the minute, the working clock with the second.
@@ -755,7 +767,7 @@ fn draw_chat(ui: &mut Ui, store: &Store, crew: &Crew, row: &Row, selected: bool,
         kit::whole_words(ui, &row.title, title_label, column - 2.0 * inset - family, if phone { 2 } else { 1 })
     };
     let mut open = None;
-    let outer = ui.row(sized(Node::row().w(Size::Grow)), |ui| {
+    let outer = ui.row(washed(sized(Node::row().w(Size::Grow)), opened), |ui| {
         ui.stack(sized(Node::stack().w(Size::Grow)), |ui| {
             let node = sized(Node::row().w(Size::Grow)).padding(Edges::new(inset, if phone { S[3] } else { 0.0 }, *LIST_PAD, if phone { S[3] } else { 0.0 })).gap(S[3]).align(Align::Center);
             let link = kit::press(ui, "open", &session_label(session), node, &Pressable::DEFAULT.look(&WASH).selected(selected), |ui, _| {
@@ -789,6 +801,7 @@ fn draw_chat(ui: &mut Ui, store: &Store, crew: &Crew, row: &Row, selected: bool,
             } else if ui.signal(&link.handle).double_clicked {
                 act(RowAction::Rename(row.index));
             } else if link.clicked {
+                ui.focus_box(&link.handle);
                 act(RowAction::Open(row.index));
             }
             open = Some(link);
@@ -925,6 +938,36 @@ mod tests {
         list.invalidate();
         list.rebuild(&store, 0);
         assert!(list.rows.iter().any(|row| matches!(row, Listed::Chat(Row { index: 0, child: Some(_), .. }))));
+    }
+
+    #[test]
+    fn arrows_open_the_next_chat_and_the_kept_list_follows_its_rows() {
+        use pxui::testing;
+        let mut store = Store::default();
+        for (id, state) in [("One", "needs_you"), ("Two", "idle"), ("Three", "idle")] {
+            store.sessions.push(SessionRow { id: id.into(), name: id.into(), directory: "/work/app".into(), transport: "acp".into(), conversation_state: state.into(), running: true, reachable: true, started_at: Some(format!("2026-01-0{}T00:00:00Z", id.len()).into()), ..Default::default() });
+        }
+        let mut list = BuildList::new(SessionQuery::default());
+        let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
+        ui.set_a11y(true);
+        for _ in 0..3 { testing::frame(&mut ui, &[], &mut |ui| { list.draw(ui, &store, &Crew::default()); }); }
+        let rows: Vec<_> = list.rows.iter().filter_map(|row| match row { Listed::Chat(row) => Some(row.index), _ => None }).collect();
+        let first = testing::find(&ui, Role::Button, &store.sessions[rows[1]].name).unwrap();
+        // The waiting chat is listed twice; its copy under the project is the second row.
+        testing::click(&mut ui, f64::from(first.x + 20.0), f64::from(first.y + 8.0), &mut |ui| { list.draw(ui, &store, &Crew::default()); });
+        let at = rows.iter().position(|&index| Some(index) == list.pending_open).expect("the click opens its chat");
+        list.pending_open = None;
+        testing::frame(&mut ui, &[], &mut |ui| { list.draw(ui, &store, &Crew::default()); });
+        testing::key(&mut ui, KeyCode::ArrowDown, &mut |ui| { list.draw(ui, &store, &Crew::default()); });
+        assert_eq!(list.pending_open.take(), Some(rows[at + 1]));
+        for _ in 0..2 { testing::frame(&mut ui, &[], &mut |ui| { list.draw(ui, &store, &Crew::default()); }); }
+        testing::key(&mut ui, KeyCode::ArrowUp, &mut |ui| { list.draw(ui, &store, &Crew::default()); });
+        assert_eq!(list.pending_open.take(), Some(rows[at]));
+        // The section over the rows leaves: the kept rows move to their measured places.
+        store.sessions[0].conversation_state = "idle".into();
+        list.invalidate();
+        for _ in 0..4 { testing::frame(&mut ui, &[], &mut |ui| { list.draw(ui, &store, &Crew::default()); }); }
+        assert!(testing::find(&ui, Role::Label, "Needs you").is_none());
     }
 
     #[test]
