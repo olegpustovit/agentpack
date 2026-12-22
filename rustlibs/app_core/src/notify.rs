@@ -8,6 +8,12 @@ pub enum Kind {
     Finished,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SystemKind {
+    Limit,
+    Offline,
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum State {
     Idle,

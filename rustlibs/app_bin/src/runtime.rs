@@ -1,3 +1,5 @@
+mod system_notices;
+
 use crate::apple::notify;
 use crate::chat_text::{ChatText, Layout};
 use crate::image_worker::Images;
@@ -13,7 +15,7 @@ use app_core::conversation::{ConversationWorker, Patch, Row, Wake};
 use app_core::events::Update;
 use app_core::gateway::Gateway;
 use app_core::intents::Id;
-use app_core::notify::Kind;
+use app_core::notify::{Kind, SystemKind};
 use app_core::readers::session_actions::{ActionResult, SessionChange, SessionCommand};
 use app_core::snapshot::CachedChat;
 use app_core::store::{ConfigSetting, Store};
@@ -218,10 +220,19 @@ enum Permission {
     Unavailable,
 }
 
-struct Notice {
-    key: ChatKey,
-    title: Box<str>,
-    kind: Kind,
+enum Notice {
+    Chat { key: ChatKey, title: Box<str>, kind: Kind },
+    System(system_notices::SystemNotice),
+}
+
+impl Notice {
+    fn suppressed(&self, focused: bool, selected: Option<&ChatKey>) -> bool {
+        match self {
+            Self::Chat { key, .. } => !app_core::conversation::valid_id(&key.node)
+                || !app_core::conversation::valid_id(&key.session) || suppress_notice(key, focused, selected),
+            Self::System(_) => focused,
+        }
+    }
 }
 
 struct Notices {
@@ -247,10 +258,7 @@ impl Notices {
         request: impl FnOnce() -> bool,
         post: impl FnOnce(Notice),
     ) {
-        if !app_core::conversation::valid_id(&notice.key.node)
-            || !app_core::conversation::valid_id(&notice.key.session)
-            || suppress_notice(&notice.key, focused, selected)
-        {
+        if notice.suppressed(focused, selected) {
             return;
         }
         match self.permission {
@@ -287,7 +295,7 @@ impl Notices {
             Permission::Denied
         };
         for notice in self.pending.drain(..) {
-            if granted && !suppress_notice(&notice.key, focused, selected) {
+            if granted && !notice.suppressed(focused, selected) {
                 post(notice);
             }
         }
@@ -353,19 +361,22 @@ fn suppress_notice(key: &ChatKey, focused: bool, selected: Option<&ChatKey>) -> 
 }
 
 fn post(platform: &Platform, notice: Notice) {
-    let body = match notice.kind {
+    let (key, title, kind) = match notice {
+        Notice::Chat { key, title, kind } => (key, title, kind),
+        Notice::System(notice) => {
+            let _ = notify::post(platform, &notice.tag, &notice.title, &notice.body, None);
+            return;
+        }
+    };
+    let body = match kind {
         Kind::NeedsYou => "Needs you",
         Kind::Finished => "Finished",
     };
     let url = format!(
         "agentpack://sessions/{}/{}",
-        notice.key.node, notice.key.session
+        key.node, key.session
     );
-    let title = if notice.title.is_empty() {
-        &notice.key.session
-    } else {
-        &notice.title
-    };
+    let title = if title.is_empty() { &key.session } else { &title };
     let _ = notify::post(platform, &url, title, body, Some(&url));
 }
 
@@ -481,6 +492,8 @@ pub(super) struct Runtime {
     notification_preference: PathBuf,
     notification_test: settings::NotificationTest,
     local_preferences: [bool; 2],
+    system_preferences: [bool; 2],
+    system_notices: system_notices::SystemNotices,
     #[cfg(target_os = "ios")]
     push_endpoint: Option<Box<str>>,
     #[cfg(target_os = "ios")]
@@ -520,6 +533,7 @@ impl Runtime {
         let push_key = format!("push:{}", gateway.origin());
         #[cfg(target_os = "ios")]
         let push_endpoint = (storage.load)(&push_key)?.map(String::into_boxed_str);
+        let system_preferences = [!data.join("mute-limit").exists(), data.join("notify-offline").exists()];
         let drafts = crate::drafts::Drafts::start(data.clone(), gateway.origin().into(), wake.clone())?;
         Ok(Self {
             net: NetWorker::start(
@@ -564,6 +578,8 @@ impl Runtime {
             notification_preference,
             notification_test: settings::NotificationTest::Idle,
             local_preferences,
+            system_preferences,
+            system_notices: Default::default(),
             #[cfg(target_os = "ios")]
             push_endpoint,
             #[cfg(target_os = "ios")]
@@ -884,7 +900,7 @@ impl Runtime {
                     if save_switch(&path, !enabled).is_ok() {
                         self.local_preferences[notice_index(kind)] = enabled;
                         if !enabled {
-                            self.notices.pending.retain(|notice| notice.kind != kind);
+                            self.notices.pending.retain(|notice| !matches!(notice, Notice::Chat { kind: queued, .. } if *queued == kind));
                         }
                     } else {
                         self.show_error(ErrorKind::Storage.into(), "Couldn't save notification settings");
@@ -898,8 +914,23 @@ impl Runtime {
                         self.push_events_pending = self.push_action(app_core::intents::Kind::SetPushEvents { preferences }, None);
                     }
                 }
+                Action::SystemNotificationEvent(kind, enabled) => {
+                    let (file, present) = match kind {
+                        SystemKind::Limit => ("mute-limit", !enabled),
+                        SystemKind::Offline => ("notify-offline", enabled),
+                    };
+                    if save_switch(&self.notification_preference.with_file_name(file), present).is_ok() {
+                        self.system_preferences[kind as usize] = enabled;
+                        if !enabled {
+                            self.notices.pending.retain(|notice| !matches!(notice, Notice::System(notice) if notice.kind == kind));
+                        }
+                    } else {
+                        self.show_error(ErrorKind::Storage.into(), "Couldn't save notification settings");
+                    }
+                }
                 #[cfg(target_os = "ios")]
                 Action::Notifications(enabled) => {
+                    if !enabled { self.notices.pending.clear(); }
                     self.notification_test = settings::NotificationTest::Idle;
                     if !enabled && self.push_endpoint.is_some() {
                         self.push_disabling = self.push_action(app_core::intents::Kind::UnsubscribePush, None);
@@ -1081,7 +1112,7 @@ impl Runtime {
         #[cfg(not(target_os = "ios"))]
         let status = match (self.notifications_enabled, self.notices.permission) {
             (false, _) => "Off on this device",
-            (_, Permission::Unknown) => "Permission will be requested when a chat needs your attention",
+            (_, Permission::Unknown) => "Permission will be requested when a notification is ready",
             (_, Permission::Requested) => "Waiting for notification permission",
             (_, Permission::Granted) => "Local notifications are active",
             (_, Permission::Denied) => "Allow notifications in system settings",
@@ -1093,6 +1124,7 @@ impl Runtime {
             enabled: self.notifications_enabled,
             can_test,
             local_preferences: event_preferences,
+            system_preferences: self.system_preferences,
             test: self.notification_test,
             changing: {
                 #[cfg(target_os = "ios")]
@@ -2094,6 +2126,16 @@ impl Runtime {
                     if matches!(update, Update::Projects(Ok(_))) {
                         shell.session_tools.refresh();
                     }
+                    if matches!(update, Update::Limits(Ok(_)) | Update::Nodes(Ok(_))) {
+                        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default().as_millis() as u64;
+                        self.system_notices.observe(&update, store, now_ms, |notice| {
+                            if self.notifications_enabled && self.system_preferences[notice.kind as usize] {
+                                self.notices.enqueue(Notice::System(notice), self.focused, self.selected.as_ref(),
+                                    || notify::request_permission(platform).is_ok(), |notice| post(platform, notice));
+                            }
+                        });
+                    }
                     store.apply_refresh(update);
                     if !was_signed_in && store.auth == Auth::SignedIn && self.selected.is_some() {
                         self.reopen();
@@ -2208,7 +2250,7 @@ impl Runtime {
                 }
                 Message::Notice(key, title, kind) if self.notifications_enabled && !cfg!(target_os = "ios") && self.local_preferences[notice_index(kind)] => {
                     self.notices.enqueue(
-                        Notice { key, title, kind },
+                        Notice::Chat { key, title, kind },
                         self.focused,
                         self.selected.as_ref(),
                         || notify::request_permission(platform).is_ok(),
@@ -2512,6 +2554,8 @@ impl Runtime {
         shell.project.connect();
         shell.system = app_ui::system::System::default();
         shell.alerts = Default::default();
+        self.system_notices = Default::default();
+        self.notices.pending.clear();
         store.apply_refresh(Update::SignedOut);
         shell.terminal = Default::default();
         self.sync_terminal(store, shell);
@@ -2608,7 +2652,7 @@ fn runtime_only_suppresses_foreground_notifications_for_the_selected_chat() {
 fn runtime_defers_permission_and_rechecks_focus_before_posting() {
     let mut notices = Notices::default();
     let mut requests = 0;
-    let notice = |id: &str| Notice {
+    let notice = |id: &str| Notice::Chat {
         key: ChatKey {
             node: "desk".into(),
             session: id.into(),
@@ -2616,7 +2660,7 @@ fn runtime_defers_permission_and_rechecks_focus_before_posting() {
         title: "Fixture chat".into(),
         kind: Kind::Finished,
     };
-    let active = notice("focused").key;
+    let Notice::Chat { key: active, .. } = notice("focused") else { unreachable!() };
     notices.enqueue(
         notice("focused"),
         true,
@@ -2639,9 +2683,24 @@ fn runtime_defers_permission_and_rechecks_focus_before_posting() {
     assert_eq!(requests, 1);
     let mut posted = Vec::new();
     notices.permission(true, true, Some(&active), |notice| {
-        posted.push(notice.key.session)
+        let Notice::Chat { key, .. } = notice else { unreachable!() };
+        posted.push(key.session)
     });
     assert_eq!(posted, [Box::<str>::from("other")]);
+}
+
+#[cfg(test)]
+#[test]
+fn runtime_suppresses_system_alerts_if_the_window_regains_focus_before_permission() {
+    let mut notices = Notices::default();
+    let notice = Notice::System(system_notices::SystemNotice {
+        kind: SystemKind::Offline, tag: "offline:desk".into(),
+        title: "Desk Mac went offline".into(), body: "Fixture".into(),
+    });
+    notices.enqueue(notice, false, None, || true, |_| panic!("posted before permission"));
+    assert_eq!(notices.pending.len(), 1);
+    notices.permission(true, true, None, |_| panic!("posted while focused"));
+    assert!(notices.pending.is_empty());
 }
 
 #[cfg(test)]
@@ -2650,7 +2709,7 @@ fn runtime_notification_with_an_invalid_session_link_never_requests_permission()
     let mut notices = Notices::default();
     for (node, session) in [("", "chat"), ("desk", "chat?review=1")] {
         notices.enqueue(
-            Notice {
+            Notice::Chat {
                 key: ChatKey {
                     node: node.into(),
                     session: session.into(),

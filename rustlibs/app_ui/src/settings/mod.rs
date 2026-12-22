@@ -110,6 +110,7 @@ pub struct Notifications {
     pub can_test: bool,
     pub status: &'static str,
     pub local_preferences: Option<[bool; 2]>,
+    pub system_preferences: [bool; 2],
     pub test: NotificationTest,
 }
 
@@ -153,6 +154,7 @@ pub enum Action {
     OpenLogin(Box<str>),
     Notifications(bool),
     NotificationEvent(app_core::notify::Kind, bool),
+    SystemNotificationEvent(app_core::notify::SystemKind, bool),
     TestNotification,
     Sharing(bool),
     Public(PublicAction),
@@ -545,7 +547,7 @@ fn settings_creates_a_github_identity_from_the_confirmed_profile() {
 
 impl Notifications {
     fn draw(&self, ui: &mut Ui, action: &mut Option<Action>) -> pxui::Handle {
-        use app_core::notify::Kind;
+        use app_core::notify::{Kind, SystemKind};
 
         let heading = ui.label("Notifications", Label::TITLE);
         let label = match self.kind {
@@ -565,6 +567,15 @@ impl Notifications {
                     if ui.toggle(id, label, on, &Toggle::DEFAULT.disabled(self.changing)).changed {
                         *action = Some(Action::NotificationEvent(kind, !on));
                     }
+                }
+            }
+            for (id, label, kind) in [
+                ("notify-limit", "A limit drops below 20%", SystemKind::Limit),
+                ("notify-offline", "A machine goes offline", SystemKind::Offline),
+            ] {
+                let on = self.system_preferences[kind as usize];
+                if ui.toggle(id, label, on, &Toggle::DEFAULT.disabled(self.changing)).changed {
+                    *action = Some(Action::SystemNotificationEvent(kind, !on));
                 }
             }
         }
@@ -588,6 +599,7 @@ fn settings_push_filters_send_the_selected_event_without_changing_the_other() {
     let notifications = Notifications {
         kind: NotificationKind::Push, enabled: true, changing: false, can_test: true,
         status: "Push notifications are active", local_preferences: Some([true, false]),
+        system_preferences: [true, false],
         test: NotificationTest::Idle,
     };
     let mut action = None;
@@ -604,6 +616,17 @@ fn settings_push_filters_send_the_selected_event_without_changing_the_other() {
         ui.frame(&FrameIn::new(393.0, 500.0).events(&events), &mut draw).unwrap();
     }
     assert!(matches!(action, Some(Action::NotificationEvent(app_core::notify::Kind::NeedsYou, false))));
+    assert_eq!(notifications.local_preferences, Some([true, false]));
+    assert!(testing::find(&ui, Role::Toggle, "A limit drops below 20%").is_some());
+    let offline = testing::find(&ui, Role::Toggle, "A machine goes offline").unwrap();
+    let mut draw = |ui: &mut Ui| {
+        notifications.draw(ui, &mut action);
+    };
+    for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
+        let events = [Event::pointer(kind, 0, f64::from(offline.x + offline.w - 24.0), f64::from(offline.y + offline.h / 2.0))];
+        ui.frame(&FrameIn::new(393.0, 500.0).events(&events), &mut draw).unwrap();
+    }
+    assert!(matches!(action, Some(Action::SystemNotificationEvent(app_core::notify::SystemKind::Offline, true))));
     assert_eq!(notifications.local_preferences, Some([true, false]));
 }
 

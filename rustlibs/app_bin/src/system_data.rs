@@ -516,6 +516,7 @@ impl Request {
                 settings::Action::OpenLogin(_)
                 | settings::Action::Notifications(_)
                 | settings::Action::NotificationEvent(..)
+                | settings::Action::SystemNotificationEvent(..)
                 | settings::Action::TestNotification => {
                     return Err(ErrorKind::InvalidResponse.into());
                 }
@@ -1250,7 +1251,7 @@ fn crew_activity(turns: &[threads::Turn], now: u64) -> Option<crew::TurnActivity
         .or_else(|| turns.last().filter(|turn| turn.status.as_deref() == Some("completed")))?;
     let done = turn.status.as_deref() == Some("completed");
     let timestamp = if done { &turn.ended_at } else { &turn.started_at };
-    let elapsed = timestamp.as_deref().and_then(turn_time_ms)
+    let elapsed = timestamp.as_deref().and_then(utc_time_ms)
         .map(|time| now.saturating_sub(time) as f64 / 1000.0);
     if done && elapsed.is_none_or(|age| age >= 2.4) {
         return None;
@@ -1258,8 +1259,8 @@ fn crew_activity(turns: &[threads::Turn], now: u64) -> Option<crew::TurnActivity
     Some(crew::TurnActivity { id: turn.id.clone(), agent: turn.agent_id.clone(), elapsed, done, ..Default::default() })
 }
 
-// Crew turn timestamps are UTC, with an optional fractional second.
-fn turn_time_ms(timestamp: &str) -> Option<u64> {
+// Gateway timestamps are UTC, with an optional fractional second.
+pub(crate) fn utc_time_ms(timestamp: &str) -> Option<u64> {
     let utc = timestamp.strip_suffix('Z').or_else(|| timestamp.strip_suffix("+00:00"))?;
     let (date, time) = utc.split_once('T')?;
     let (year, date) = date.split_once('-')?;
@@ -1527,7 +1528,7 @@ fn crew_rows_keep_build_position_and_show_the_latest_state() {
     assert_eq!(rows[3].text, "Build checks");
 }
 
-fn harness_name(id: &str) -> &str {
+pub(crate) fn harness_name(id: &str) -> &str {
     match id {
         "claude" => "Claude Code",
         "codex" => "Codex",
@@ -1604,7 +1605,7 @@ fn crew_receipts_follow_fact_revisions_and_live_activity_uses_the_turn_clock() {
 
 #[test]
 fn crew_turn_clock_accepts_utc_and_rejects_an_invalid_day() {
-    assert_eq!(turn_time_ms("2000-02-29T00:00:00.045+00:00"), Some(951_782_400_045));
-    assert_eq!(turn_time_ms("2100-02-29T00:00:00Z"), None);
-    assert_eq!(turn_time_ms("2026-01-01T25:00:00Z"), None);
+    assert_eq!(utc_time_ms("2000-02-29T00:00:00.045+00:00"), Some(951_782_400_045));
+    assert_eq!(utc_time_ms("2100-02-29T00:00:00Z"), None);
+    assert_eq!(utc_time_ms("2026-01-01T25:00:00Z"), None);
 }

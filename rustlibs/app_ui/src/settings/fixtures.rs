@@ -110,6 +110,7 @@ pub fn settings_fixture() -> Settings {
             enabled: true,
             can_test: true,
             local_preferences: Some([true, false]),
+            system_preferences: [true, false],
             test: NotificationTest::Idle,
             changing: false,
         }),
@@ -264,6 +265,7 @@ fn settings_device_notification_options_follow_registration() {
         can_test: false,
         status: "Registering this device",
         local_preferences: None,
+        system_preferences: [true, false],
         test: NotificationTest::Idle,
         changing: false,
     });
