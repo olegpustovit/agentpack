@@ -275,12 +275,14 @@ pub(super) fn sheet_foot(ui: &mut Ui, open: &super::Open, cancel: &str, primary:
     let mut pressed = (false, false);
     // The footer reaches into the sheet's padding: 16 px over and under its buttons.
     let (node, w) = if phone() { (Node::column(), ui.content_rect().w - 2.0 * S[7]) } else { (Node::row().justify(Justify::End), 0.0) };
+    // The web stretches a phone's buttons except the ones that wait for a request.
+    let primary_w = if matches!(primary, "Save aliases" | "Copy public key" | "Copied") { w.max(80.0) } else { 80.0 };
     let foot = ui.node("foot", node.w(Size::Grow).gap(S[2]).padding(Edges::ZERO.t(S[5] + S[1])).margin(Edges::ZERO.b(S[5] - S[7])));
     ui.within(&foot, &mut |ui| {
         pressed.0 = button_sized(ui, "cancel", cancel, Level::Edge, w, false).clicked;
         for retry in [!retry_last, retry_last] {
-            if retry && open.error.is_some() { pressed.1 |= button_sized(ui, "retry", "Retry", Level::Ghost, 80.0, !ready).clicked; }
-            if !retry && !primary.is_empty() { pressed.1 |= pending(ui, open.busy, *CTL, |ui| button_sized(ui, "primary", primary, Level::Primary, 80.0, !ready).clicked); }
+            if retry && open.error.is_some() { pressed.1 |= button_sized(ui, "retry", "Retry", Level::Ghost, w.max(80.0), !ready).clicked; }
+            if !retry && !primary.is_empty() { pressed.1 |= pending(ui, open.busy, *CTL, |ui| button_sized(ui, "primary", primary, Level::Primary, primary_w, !ready).clicked); }
         }
     });
     pressed
