@@ -913,6 +913,129 @@ fn native_project_saves_installs_syncs_and_removes_a_library_skill() {
     client.stop_session("local", &source_chat).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn native_project_apps_use_saved_environment_and_report_logs() {
+    use app_core::readers::project::{
+        apps::{AppAction, AppReply, Spec},
+        EnvChange,
+    };
+    let Some((_process, gateway)) = serve_with_agent(true) else {
+        return;
+    };
+    let mut client = Client::new(gateway, STORAGE).unwrap();
+    client.claim(EMAIL, PASSWORD, PASSWORD, None).unwrap();
+    client.sign_in(EMAIL, PASSWORD).unwrap();
+    let directory = PathBuf::from(std::env::var_os("HOME").unwrap()).join("apps project");
+    let (place, chat) = start_project(&mut client, &directory);
+    let variable: Box<str> = "PROJECT_FIXTURE".into();
+    let value = "synthetic project variable";
+    client
+        .change_project_env(
+            &place,
+            &EnvChange::Set {
+                name: variable.clone(),
+                value: value.into(),
+            },
+        )
+        .unwrap();
+    client
+        .change_project_env(&place, &EnvChange::Declare("FIXTURE_SECRET".into()))
+        .unwrap();
+    let apps = client.project_apps(&place).unwrap();
+    assert!(apps
+        .env
+        .iter()
+        .any(|entry| entry.name == variable && entry.value.as_deref() == Some(value)));
+    assert!(apps
+        .env
+        .iter()
+        .any(|entry| entry.name.as_ref() == "FIXTURE_SECRET"
+            && entry.secret
+            && entry.value.is_none()
+            && !entry.bound));
+    client
+        .change_project_env(&place, &EnvChange::Remove("FIXTURE_SECRET".into()))
+        .unwrap();
+
+    let name: Box<str> = "fixture-app".into();
+    let run = |start| AppAction::Run {
+        name: name.clone(),
+        directory: place.directory.clone(),
+        start,
+    };
+    let edit = |spec| AppAction::Edit {
+        name: name.clone(),
+        spec,
+    };
+    let spec = Spec {
+        run: r#"printf '%s\n' "$PROJECT_FIXTURE"; exec cat"#.into(),
+        ..Spec::default()
+    };
+    client.project_app_action(&place, edit(Some(spec))).unwrap();
+    let AppReply::Changed(apps) = client.project_app_action(&place, run(true)).unwrap() else {
+        panic!("expected started app")
+    };
+    let instance = apps.apps[0].instance.as_ref().unwrap();
+    let run_id = instance.run_id.clone().unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let mut received = false;
+    while std::time::Instant::now() < deadline {
+        let AppReply::Logs { lines, .. } = client
+            .project_app_action(
+                &place,
+                AppAction::Logs {
+                    name: name.clone(),
+                    directory: place.directory.clone(),
+                    run_id: Some(run_id.clone()),
+                },
+            )
+            .unwrap()
+        else {
+            panic!("expected app logs")
+        };
+        if lines.iter().any(|line| line.trim_end() == value) {
+            received = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let AppReply::Changed(apps) = client.project_app_action(&place, run(false)).unwrap() else {
+        panic!("expected stopped app")
+    };
+    assert!(
+        received,
+        "app must receive and log the project environment value"
+    );
+    assert!(apps.apps[0]
+        .instance
+        .as_ref()
+        .is_none_or(|instance| instance.state.as_ref() == "stopped"));
+    let AppReply::Changed(apps) = client.project_app_action(&place, edit(None)).unwrap() else {
+        panic!("expected updated apps")
+    };
+    assert!(apps.apps.is_empty());
+    assert!(apps
+        .env
+        .iter()
+        .all(|entry| entry.name.as_ref() != "FIXTURE_SECRET"));
+    let AppReply::Logs { lines, .. } = client
+        .project_app_action(
+            &place,
+            AppAction::Logs {
+                name: name.clone(),
+                directory: place.directory.clone(),
+                run_id: Some(run_id),
+            },
+        )
+        .unwrap()
+    else {
+        panic!("expected retained logs")
+    };
+    assert!(lines.iter().any(|line| line.trim_end() == value));
+    client.stop_session("local", &chat).unwrap();
+}
+
 #[test]
 fn native_vault_replacement_preserves_id_and_approvals() {
     use app_core::readers::system_panes::{AGENT_APPROVAL, SecretKind};

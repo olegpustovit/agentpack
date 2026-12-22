@@ -190,6 +190,9 @@ fn list(
         app_host(g, request, call)
     };
     for mut instance in instances(g.db, &project.key, node, &actor.incarnation)? {
+        if !instance.active() && !config.apps.contains_key(&instance.name) {
+            continue;
+        }
         if offline {
             instance.run_id.clear();
         }

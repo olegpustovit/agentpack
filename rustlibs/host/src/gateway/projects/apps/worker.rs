@@ -66,7 +66,7 @@ fn root(home: &Path, id: &str) -> Option<PathBuf> {
 }
 
 impl Instance {
-    fn active(&self) -> bool {
+    pub(super) fn active(&self) -> bool {
         matches!(
             self.state.as_str(),
             "preparing" | "starting" | "running" | "stopping"
