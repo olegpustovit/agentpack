@@ -685,6 +685,64 @@ fn native_github_checkout_contract_previews_the_new_folder_without_contacting_gi
 }
 
 #[test]
+fn native_local_items_move_out_and_put_back_in_the_selected_checkout() {
+    use app_core::readers::{
+        launch::Start,
+        project::{Target, artifacts::{ArtifactAction, ArtifactReply, Selection}},
+    };
+
+    let Some((_process, gateway)) = serve_with_agent(true) else {
+        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
+        return;
+    };
+    let mut client = Client::new(gateway, STORAGE).unwrap();
+    client.claim(EMAIL, PASSWORD, PASSWORD, None).unwrap();
+    client.sign_in(EMAIL, PASSWORD).unwrap();
+    let checkout = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+        .join("local items checkout");
+    let skill = checkout.join(".agents/skills/fixture/SKILL.md");
+    let contents = "---\nname: fixture\ndescription: A local fixture skill.\n---\nKeep this file.\n";
+    std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
+    std::fs::write(&skill, contents).unwrap();
+    std::fs::write(checkout.join("agentpack.toml"), "[dependencies]\n").unwrap();
+    let git = |args: &[&str]| {
+        let output = Command::new("git").arg("-C").arg(&checkout).args(args).output().unwrap();
+        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "Track local skill"]);
+
+    let mut chat = Start {
+        directory: checkout.to_str().unwrap().into(),
+        harness: "codex".into(),
+        mode: "default".into(),
+        transport: "acp",
+        ..Start::default()
+    };
+    chat.assign_id().unwrap();
+    let row = client.start_session("local", &chat).unwrap();
+    let place = Target { machine: "local".into(), directory: row.directory };
+    let ArtifactReply::List(inventory) = client.project_artifacts(&place, ArtifactAction::List).unwrap() else { panic!("expected inventory") };
+    assert!(inventory.extraction.allowed);
+    let item = inventory.items.into_iter().find(|item| item.name.as_ref() == "fixture").unwrap();
+    let selection = Selection {
+        items: vec![(item.id, item.content_hash.unwrap())], name: "fixture-local".into(), saved: None, operation: None,
+    };
+    let ArtifactReply::Review { selection, digest, paths } = client.project_artifacts(&place, ArtifactAction::ReviewMove(selection)).unwrap() else { panic!("expected move review") };
+    assert_eq!(paths.as_slice(), [Box::<str>::from(".agents/skills/fixture/SKILL.md")]);
+    assert!(skill.is_file(), "review must leave the checkout intact");
+    let ArtifactReply::List(inventory) = client.project_artifacts(&place, ArtifactAction::Move { selection, digest }).unwrap() else { panic!("expected moved receipt") };
+    assert_eq!(inventory.extracted.len(), 1);
+    assert!(!skill.exists());
+    let receipt = inventory.extracted.into_iter().next().unwrap();
+    let ArtifactReply::List(inventory) = client.project_artifacts(&place, ArtifactAction::PutBack(receipt.id)).unwrap() else { panic!("expected refreshed inventory") };
+    assert!(inventory.extracted.is_empty());
+    assert_eq!(std::fs::read_to_string(skill).unwrap(), contents);
+    client.stop_session("local", &chat.id).unwrap();
+}
+
+#[test]
 fn native_checkout_git_contract_reads_the_branch_of_the_selected_chat() {
     use app_core::readers::launch::Start;
     let Some((_process, gateway)) = serve_with_agent(true) else {

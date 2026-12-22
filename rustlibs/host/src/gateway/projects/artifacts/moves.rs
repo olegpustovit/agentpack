@@ -83,7 +83,12 @@ fn preview(g: &mut Gateway, input: Extract) -> Result<Value, Failure> {
         return Err(INVALID);
     }
     let directory = known_checkout(g.db, &edit.directory)?;
-    edit.directory = directory.to_string_lossy().into_owned();
+    let requested_directory = std::mem::replace(
+        &mut edit.directory,
+        directory.to_string_lossy().into_owned(),
+    );
+    #[cfg(not(unix))]
+    drop(requested_directory);
     let home = g.archive.home;
     let node = mesh::node_id(g.db)?;
     let key = checkout::key(&directory, &node).ok_or(UNKNOWN)?;
@@ -222,7 +227,9 @@ fn preview(g: &mut Gateway, input: Extract) -> Result<Value, Failure> {
             }
             // Go saves the package before staging. Retrying the same operation reuses its revision.
             let operation = edit.operation_id.clone();
-            let offer = saved::write(g, edit)?;
+            // Session history can store the original spelling of a symlinked checkout.
+            edit.directory = requested_directory;
+            let offer = saved::write(g, edit, Some(&id))?;
             let mut pm = pm()?;
             let proposed = proposal(&mut pm, home, &directory, &before, &offer.spec, false)?;
             let destination = destination(g, directory, root, id, folded, &key)?;

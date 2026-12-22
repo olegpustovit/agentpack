@@ -130,7 +130,7 @@ pub(in crate::gateway) fn save(
         return Err((404, "404 page not found"));
     }
     let input: RequestBody = read(request)?;
-    let result = match write(g, input) {
+    let result = match write(g, input, None) {
         Ok(result) => return super::super::json(result),
         Err(err) => err,
     };
@@ -148,7 +148,7 @@ pub(in crate::gateway) fn save(
     artifacts::artifact_result(g, result.0, code, result.1)
 }
 
-pub(in crate::gateway::projects) fn write(g: &mut Gateway, mut input: RequestBody) -> Result<Offer, Failure> {
+pub(in crate::gateway::projects) fn write(g: &mut Gateway, mut input: RequestBody, expected_checkout: Option<&str>) -> Result<Offer, Failure> {
     let mut op = input.operation_id.to_ascii_lowercase();
     if op.len() == 36
         && [8, 13, 18, 23]
@@ -172,6 +172,9 @@ pub(in crate::gateway::projects) fn write(g: &mut Gateway, mut input: RequestBod
     }
     let directory = artifacts::known_checkout(g.db, &input.directory)?;
     let identity = artifacts::folder_key(&directory)?;
+    if expected_checkout.is_some_and(|expected| expected != identity) {
+        return Err(CHANGED);
+    }
     let node = mesh::node_id(g.db)?;
     input.directory = directory.to_str().ok_or(INVALID)?.into();
     input.operation_id = op;
