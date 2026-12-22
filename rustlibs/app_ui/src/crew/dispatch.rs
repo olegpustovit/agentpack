@@ -298,16 +298,15 @@ fn crew_dispatch_frame_opens_the_builds_source_thread() {
         filters: Default::default(),
     });
     shell.crew = super::crew_fixture();
-    let mut draw = |ui: &mut pxui::Ui| {
-        shell.frame(ui, &store);
-    };
     let mut ui = pxui::Ui::new(&crate::Theme::ui_desc()).unwrap();
     ui.set_a11y(true);
-    for _ in 0..3 { ui.frame(&pxui::FrameIn::new(1200.0, 800.0), &mut draw).unwrap(); }
+    let mut frame = |ui: &mut pxui::Ui, events: &[pxui::Event]| {
+        ui.frame(&pxui::FrameIn::new(1200.0, 800.0).events(events), &mut |ui| { shell.frame(ui, &store); }).unwrap();
+    };
+    for _ in 0..3 { frame(&mut ui, &[]); }
     let link = testing::find(&ui, Role::Button, "from Build review").unwrap();
-    let at = (f64::from(link.x + link.w / 2.0), f64::from(link.y + link.h / 2.0));
     for kind in [pxui::Event::POINTER_PRESSED, pxui::Event::POINTER_RELEASED] {
-        ui.frame(&pxui::FrameIn::new(1200.0, 800.0).events(&[pxui::Event::pointer(kind, 0, at.0, at.1)]), &mut draw).unwrap();
+        frame(&mut ui, &[pxui::Event::pointer(kind, 0, (link.x + link.w / 2.0).into(), (link.y + link.h / 2.0).into())]);
     }
     assert!(
         matches!(shell.route, crate::Route::Thread { id, .. } if id.as_ref() == "fixture-thread")

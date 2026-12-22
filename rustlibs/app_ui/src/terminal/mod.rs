@@ -1,6 +1,6 @@
 mod panel;
 
-pub(crate) use panel::Host;
+pub(crate) use panel::{Asked, Host};
 pub use panel::{PanelIntent, TerminalPane};
 
 use crate::kit;
@@ -24,7 +24,8 @@ fn mono(size: f32) -> Label { Label::BODY.size(size).font(kit::MONO) }
 fn cell(ui: &mut Ui, size: f32) -> (f32, f32) {
     let label = mono(size).line_height(0.0);
     let text = ui.text_service().measure("WWWWWWWWWWWWWWWW", label, None).expect("the terminal font is loaded");
-    (text.width / 16.0, text.height.round())
+    // As a browser lines up Menlo and DejaVu Sans Mono: the parts over and under the baseline, each rounded.
+    (text.width / 16.0, (size * 0.928).round() + (size * 0.236).round())
 }
 
 // Text, ground and the sixteen named colours, as the web's xterm theme has them; its dark ones are xterm's own.

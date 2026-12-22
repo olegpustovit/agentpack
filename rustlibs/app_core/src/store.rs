@@ -143,6 +143,8 @@ pub struct SessionRow {
     pub started_by: Option<Actor>,
     pub started_at: Option<Box<str>>,
     pub last_used: Option<Box<str>>,
+    /// When the machine of an unreachable chat last synced.
+    pub last_sync: Option<Box<str>>,
     pub last_event_at: Option<Box<str>>,
     pub ended_at: Option<Box<str>>,
     pub archived_at: Option<Box<str>>,
@@ -265,6 +267,7 @@ impl Default for SessionRow {
             started_by: None,
             started_at: None,
             last_used: None,
+            last_sync: None,
             last_event_at: None,
             ended_at: None,
             archived_at: None,

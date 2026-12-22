@@ -27,6 +27,12 @@ pub struct ChatHead {
     pub subagent: Box<str>,
     /// The person pressed Stop.
     pub stop: bool,
+    /// "2 hours ago" while the machine does not answer.
+    pub last_seen: Box<str>,
+    /// The person asked for the offline machine again.
+    pub retry: bool,
+    /// The worker cannot save the history now.
+    pub unsaved: bool,
     subject: Box<str>,
     place: String,
     menu: Option<Rect>,
@@ -39,6 +45,7 @@ enum Item {
     Review,
     Terminal,
     Details,
+    Origin,
     Close,
     Git(GitItem),
 }
@@ -52,6 +59,10 @@ impl Shell {
             head.menu = None;
         }
         head.place = place(store, row);
+        if !row.reachable {
+            head.place = machine_name(store, row).into();
+            if !head.last_seen.is_empty() { let _ = write!(head.place, " · Last seen {}", head.last_seen); }
+        }
         if !self.session_tools.branch().is_empty() { let _ = write!(head.place, " · {}", self.session_tools.branch()); }
         let (subagent, writable) = match &self.route {
             Route::Session { filters, .. } => (filters.sub.is_some(), row.reachable && row.archived_at.is_none() && row.closed_at.is_none()),
@@ -63,8 +74,14 @@ impl Shell {
         let mut open = None;
         let mut context = None;
         let mut reopen = false;
+        let mut back = false;
+        let root = if subagent { None } else { self.build.root_of(store, row) };
+        if head.unsaved {
+            let line = ui.row(Node::row().w(Size::Grow).pad_x(*kit::MARGIN).pad_y(S[3]), |ui| { ui.label("Not saving chat history · retrying", META.color(kit::DANGER)); });
+            ui.set_role(&line, pxui::Role::StatusBar, pxui::A11yStates::NONE);
+        }
         let bar = ui.row(Node::row().w(Size::Grow), |ui| {
-            kit::sticky_head(ui, "session-head", "", |ui| {
+            back = kit::sticky_head(ui, "session-head", if subagent { "" } else { "Back to Build" }, |ui| {
                 ui.row(Node::row().w(Size::Grow).h(Size::Grow).align(pxui::ui::Align::Center).gap(S[3]), |ui| {
                     let title = session_label(row);
                     if subagent {
@@ -74,8 +91,15 @@ impl Shell {
                         if back.clicked { next = Some(route(row, SessionQuery { sub: None, ..query(&self.route) })); }
                     }
                     ui.label(if subagent { &head.subagent } else { &title }, BODY.weight(650).ellipsis().role(pxui::Role::Heading));
-                    ui.label(&head.place, META.grow().ellipsis());
-                    if let Some((thread, origin)) = self.crew.build_origin(&row.id) {
+                    if !kit::phone() { ui.row(kit::FIT.shrink(3.0), |ui| { ui.label(&head.place, META.ellipsis()); }); }
+                    if let Some((root, title)) = &root {
+                        let text = format!("from {title}");
+                        let from = kit::press(ui, "root", &text, kit::FIT.h_px(*CTL).align(pxui::ui::Align::Center).shrink(2.0), &pxui::Pressable::DEFAULT, |ui, state| {
+                            ui.label(&text, SMALL.weight(500).color(if state.hovered { TEXT } else { kit::TEXT2 }).ellipsis());
+                        });
+                        if from.clicked { next = Some(route(root, query(&self.route))); }
+                    }
+                    if let Some((thread, origin)) = self.crew.build_origin(&row.id).filter(|_| !kit::phone()) {
                         if text_button(ui, "source-crew-thread", &origin.label, META.weight(700).color(TEXT), TEXT, *CTL, true).clicked {
                             next = Some(Route::Thread { id: thread.id.clone(), context: None });
                         }
@@ -83,14 +107,16 @@ impl Shell {
                     if row.archived_at.is_some() {
                         ui.label("In History · read-only", *META);
                     } else if !row.reachable {
-                        ui.label("Offline · saved history", META.ellipsis());
+                        let seen = if head.last_seen.is_empty() { "" } else { " · last seen " };
+                        ui.label(&format!("Offline · saved history{seen}{}", head.last_seen), META.ellipsis());
+                        head.retry |= word(ui, "retry-offline", "Retry").clicked;
                     } else if row.closed_at.is_some() {
                         reopen = word(ui, "reopen", "Closed · reopen").clicked;
                     }
                 });
                 if head.working && !subagent && word(ui, "stop", "Stop").clicked { head.stop = true; }
                 if !subagent {
-                    if !head.changed.is_empty() && word(ui, "changed", &head.changed).clicked { review = true; }
+                    if !head.changed.is_empty() && !kit::phone() && word(ui, "changed", &head.changed).clicked { review = true; }
                     let (working, all) = head.helpers;
                     if all > 0 {
                         let count = if working > 0 { working } else { all };
@@ -98,9 +124,9 @@ impl Shell {
                         if word(ui, "helpers", &text).clicked { head.show_helpers = true; }
                     }
                     for (index, link) in self.session_tools.links().iter().enumerate() {
-                        if word(ui, pxui::ui::int_key(index as i64, 1), &link.label).clicked { open = Some(link.url.clone()); }
+                        if word(ui, pxui::ui::int_key(index as i64, 1), if kit::phone() { &link.name } else { &link.label }).clicked { open = Some(link.url.clone()); }
                     }
-                    if writable {
+                    if writable && !kit::phone() {
                         toggle = text_button(ui, "terminal", "Terminal", SMALL.weight(500).color(if self.terminal.open() { TEXT } else { kit::TEXT2 }), TEXT, *CTL, true).clicked;
                     }
                     let more = word(ui, "more", "More");
@@ -118,9 +144,11 @@ impl Shell {
             if SessionChange::can_move(row) { rows.push((Item::Move, MenuItem::new("Move to…"))); }
             if !head.changed.is_empty() { rows.push((Item::Review, MenuItem::new("Review changes"))); }
             if writable {
-                rows.push((Item::Terminal, MenuItem::new(if self.terminal.open() { "Hide terminal" } else { "Terminal" }).shortcut("⌘J")));
+                rows.push((Item::Terminal, MenuItem::new(if self.terminal.open() { "Hide terminal" } else { "Terminal" }).shortcut(if kit::phone() { "" } else { "⌘J" })));
             }
             rows.push((Item::Details, MenuItem::new(if head.details { "Hide details" } else { "Details" })));
+            let origin = self.crew.build_origin(&row.id).filter(|_| kit::phone());
+            if let Some((_, origin)) = &origin { rows.push((Item::Origin, MenuItem::new(&origin.label))); }
             if writable { rows.push((Item::Close, MenuItem::new("Close chat"))); }
             rows.extend(self.session_tools.menu().map(|(item, text, enabled)| (Item::Git(item), MenuItem::new(text).disabled(!enabled))));
             let items: Vec<_> = rows.iter().map(|(_, item)| *item).collect();
@@ -132,13 +160,15 @@ impl Shell {
                 Some(Item::Review) => review = true,
                 Some(Item::Terminal) => toggle = true,
                 Some(Item::Details) => head.details = !head.details,
+                Some(Item::Origin) => next = origin.map(|(thread, _)| Route::Thread { id: thread.id.clone(), context: None }),
                 Some(Item::Close) => if let Some(change) = self.row_menu.close(store, row) { self.visibility.queue(change); },
                 Some(Item::Git(item)) => self.session_tools.choose(item),
                 None => {}
             }
         }
-        let dirty = head.stop || head.show_helpers || toggle || open.is_some() || reopen || context.is_some() || review || next.is_some() || shown != (head.menu.is_some(), head.details);
+        let dirty = back || head.stop || head.retry || head.show_helpers || toggle || open.is_some() || reopen || context.is_some() || review || next.is_some() || shown != (head.menu.is_some(), head.details);
         if toggle { self.terminal.command(false); }
+        if back { self.compact_back(); }
         if let Some(url) = open { self.session_tools.open(url); }
         if reopen { self.visibility.queue(visibility::Change::from_row(row, false)); }
         if let Some(at) = context { self.row_menu.open(row, super::build_list::MenuAt::Point(at)); }

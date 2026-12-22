@@ -56,6 +56,9 @@ pub struct Crew {
     retry_wake: Option<WakeRun>,
     pub connections: Option<Result<Vec<Connection>, Error>>,
     connector_change: Option<(Box<str>, Vec<Box<str>>)>,
+    /// The coding agents a thread can be told to use, once read.
+    pub harnesses: Option<Vec<Box<str>>>,
+    harnesses_asked: bool,
     pick: pick::Open,
     /// Where something drawn inside a thread's log leads.
     next: Option<Route>,
@@ -225,6 +228,7 @@ pub enum Action {
     RunWake(WakeRun),
     ChangeConnectors { agent: Box<str>, rev: u64, ids: Vec<Box<str>> },
     ReadConnections,
+    ReadHarnesses,
     ReadThread,
     ThreadHarness {
         thread: Box<str>,

@@ -106,7 +106,7 @@ fn settings_memory_opens_the_origin_and_restores_a_failed_forget() {
     ui.set_a11y(true);
     let frame = FrameIn::new(1200.0, 800.0);
     ui.frame(&frame, &mut |ui| { app.frame(ui, &store); }).unwrap();
-    assert!(testing::find(&ui, Role::Label, "You · pinned · you said · from ").is_some());
+    assert!(testing::find(&ui, Role::Label, "You · pinned · you said · from Fixture thread").is_some());
     let open = testing::find(&ui, Role::Link, "Fixture thread").unwrap();
     for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
         let event = [Event::pointer(kind, 0, f64::from(open.x + open.w / 2.0), f64::from(open.y + open.h / 2.0))];

@@ -169,8 +169,11 @@ impl Composer {
     /// Takes the keyboard on the next frame.
     pub fn focus(&mut self) { self.focus = true; }
 
-    /// The text, for a page that draws its own field, and whether that field takes the keyboard now.
-    pub fn first_message(&mut self) -> (&mut String, bool) { (&mut self.draft, std::mem::take(&mut self.focus)) }
+    /// The text, for a page that draws its own field, and whether that field takes the keyboard now. An edit counts once `Changed` is applied.
+    pub fn first_message(&mut self) -> (&mut String, bool) {
+        self.edited.clone_from(&self.draft);
+        (&mut self.edited, std::mem::take(&mut self.focus))
+    }
 
     pub fn saved_draft(&self) -> app_core::intents::Draft {
         app_core::intents::Draft {
@@ -281,7 +284,8 @@ impl Composer {
                     self.asked = false;
                     action = Some(Edit::Changed);
                 }
-                if focused && hint_key.is_some() { action = hint_key; }
+                // Tab has already moved the keyboard on; taking the hint brings it back.
+                if focused || matches!(hint_key, Some(Edit::Hint(_))) { action = hint_key.or(action); }
                 if std::mem::take(&mut self.focus) { ui.focus_box(&handle); }
                 if ask.attachments && focused && ui.key_pressed(KeyCode::Char('v'), command) { let _ = ui.request_media_paste(); }
                 let width = ui.rect(&handle).w;
@@ -387,8 +391,11 @@ impl Composer {
                     }
                     if row.images > 0 {
                         let word = if row.images == 1 { "image" } else { "images" };
-                        let images = ui.label_fmt(format_args!("{}{} {word}", if row.text.is_empty() { "" } else { " · " }, row.images), *META);
-                        super::fade(ui, &images, TEXT2, 0.6);
+                        // A narrow row cuts the count before the words.
+                        ui.row(kit::FIT.shrink(1000.0), |ui| {
+                            let images = ui.label_fmt(format_args!("{}{} {word}", if row.text.is_empty() { "" } else { " · " }, row.images), META.ellipsis());
+                            super::fade(ui, &images, TEXT2, 0.6);
+                        });
                     }
                 });
                 if !row.editable { return; }

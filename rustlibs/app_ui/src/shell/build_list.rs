@@ -269,6 +269,8 @@ pub struct BuildList {
     selected: Option<(Box<str>, Box<str>)>,
     dirty: bool,
     rows_revision: u64,
+    /// The root each family chat is listed under.
+    roots: HashMap<usize, usize>,
     history: Paging,
     query_changed: bool,
     pub(super) pending_open: Option<usize>,
@@ -296,6 +298,7 @@ impl BuildList {
             selected: None,
             dirty: true,
             rows_revision: 0,
+            roots: HashMap::new(),
             history: Paging::default(),
             query_changed: false,
             pending_open: None,
@@ -368,6 +371,14 @@ impl BuildList {
         self.dirty = true;
     }
 
+    /// The chat the list shows "row" under, and its title.
+    pub(super) fn root_of<'a>(&mut self, store: &'a Store, row: &SessionRow) -> Option<(&'a SessionRow, String)> {
+        self.rebuild(store, now_ms());
+        let index = store.sessions.iter().position(|known| known.id == row.id && known.node_id == row.node_id)?;
+        let root = &store.sessions[*self.roots.get(&index)?];
+        Some((root, short_title(root, None)))
+    }
+
     fn rebuild(&mut self, store: &Store, now: u64) {
         if !std::mem::take(&mut self.dirty) { return; }
         self.rows_revision = self.rows_revision.wrapping_add(1);
@@ -382,6 +393,7 @@ impl BuildList {
             && self.query.project.as_deref().is_none_or(|project| *project == *row.project_key || project == project_label(row));
 
         let families = Families::new(store, now);
+        self.roots = families.mine.iter().chain(&families.strays).flat_map(|family| family.members.iter().map(|chat| (chat.index, family.root))).collect();
         // What a family shows: while finding its matches, closed ones too; else open chats, and a closed root while one of its chats works.
         let show = |family: &Family, rows: &mut Vec<Listed>| -> bool {
             let root = &sessions[family.root];
@@ -718,7 +730,7 @@ fn draw_heading(ui: &mut Ui, at: usize, text: &str, fold: Option<&Fold>, opened:
         });
         kit::expandable(ui, &press.handle, fold.open);
         if fold.root.is_some() && context(ui, &press) {
-            act(RowAction::Project(at, press_point(ui, &press)));
+            act(RowAction::Project(at, press_point(ui, &press.handle)));
         } else if press.clicked {
             act(RowAction::Fold(fold.key.clone()));
         }
@@ -728,9 +740,10 @@ fn draw_heading(ui: &mut Ui, at: usize, text: &str, fold: Option<&Fold>, opened:
 /// A secondary press, or a touch held in place.
 fn context(ui: &mut Ui, press: &Response) -> bool { press.secondary || ui.gesture(&press.handle, &pxui::GestureOpts::DEFAULT.long_press()).long_pressed }
 
-fn press_point(ui: &Ui, press: &Response) -> Point {
-    let (x, y) = ui.signal(&press.handle).press_point;
-    Point::new(x as f32, y as f32)
+/// Where a menu for the press on `node` opens: beside the pointer.
+pub(crate) fn press_point(ui: &Ui, node: &pxui::Handle) -> Point {
+    let (x, y) = ui.signal(node).press_point;
+    Point::new(x as f32 + 4.0, y as f32)
 }
 
 /// A title and one line of words, state first. The lime bar is the only decoration.
@@ -799,7 +812,7 @@ fn draw_chat(ui: &mut Ui, store: &Store, crew: &Crew, row: &Row, selected: bool,
                 });
             });
             if context(ui, &link) {
-                act(RowAction::Menu(row.index, MenuAt::Point(press_point(ui, &link))));
+                act(RowAction::Menu(row.index, MenuAt::Point(press_point(ui, &link.handle))));
             } else if ui.signal(&link.handle).double_clicked {
                 act(RowAction::Rename(row.index));
             } else if link.clicked {
@@ -866,7 +879,7 @@ fn draw_older(ui: &mut Ui, store: &Store, row: &SessionRow, index: usize, now: u
         ui.label(&meta, META.grow().ellipsis());
     });
     if context(ui, &press) {
-        act(RowAction::Menu(index, MenuAt::Point(press_point(ui, &press))));
+        act(RowAction::Menu(index, MenuAt::Point(press_point(ui, &press.handle))));
     } else if press.clicked {
         act(RowAction::Open(index));
     }
@@ -938,7 +951,8 @@ mod tests {
         assert!(list.rows.iter().any(|row| matches!(row, Listed::Chat(Row { index: 1, child: Some(_), .. }))));
         store.sessions.swap(0, 1);
         list.invalidate();
-        list.rebuild(&store, 0);
+        assert_eq!(list.root_of(&store, &store.sessions[0]).map(|(root, title)| (&*root.id, title)), Some(("chat-b", "chat-b".into())));
+        assert!(list.root_of(&store, &store.sessions[1]).is_none(), "a root has no root of its own");
         assert!(list.rows.iter().any(|row| matches!(row, Listed::Chat(Row { index: 0, child: Some(_), .. }))));
     }
 

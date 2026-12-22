@@ -106,6 +106,7 @@ pub(super) enum Data {
     WakeRan(crew_read::WakeRun, Result<(), Error>),
     CrewConnections(Result<Vec<system_panes::Connection>, Error>),
     CrewConnectors(Result<crew::Agent, Error>),
+    CrewHarnesses(Vec<Box<str>>),
     ThreadDeleted(Box<str>, Result<(), Error>),
     CrewHarness(Box<str>, &'static str, Result<threads::Thread, Error>),
     Project(Target, Result<ProjectReply, Error>, &'static str),
@@ -155,6 +156,7 @@ pub(super) enum Request {
     DeleteWake(Box<str>, u64),
     RunWake(crew_read::WakeRun),
     CrewConnections,
+    CrewHarnesses,
     CrewConnectors { agent: Box<str>, rev: u64, ids: Vec<Box<str>> },
     DeleteThread(Box<str>),
     StopThread(Box<str>),
@@ -209,6 +211,7 @@ impl Request {
             Self::SaveWake(_) | Self::DeleteWake(..) => "Couldn't update the wake",
             Self::RunWake(_) => "Couldn't run the wake",
             Self::CrewConnections => "Couldn't load MCP access",
+            Self::CrewHarnesses => "Couldn't load coding agents",
             Self::CrewConnectors { .. } => "Couldn't change MCP access",
             Self::DeleteThread(_) => "Couldn't delete thread",
             Self::StopThread(_) => "Couldn't stop thread",
@@ -557,6 +560,11 @@ impl Request {
                 vec![Data::WakeRan(run, result)]
             }
             Self::CrewConnections => vec![crew_connections(client)],
+            Self::CrewHarnesses => match client.agents(None, false) {
+                Ok(rows) => vec![Data::CrewHarnesses(rows.into_iter().filter(|row| row.installed && row.signed_in).map(|row| row.harness).collect())],
+                Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
+                Err(_) => Vec::new(),
+            },
             Self::CrewConnectors { agent, rev, ids } => {
                 vec![Data::CrewConnectors(client.set_crew_connectors(&agent, rev, &ids).map(crew_agent))]
             }
@@ -1632,7 +1640,7 @@ fn basename(path: &str) -> &str {
 }
 
 /// "2 hours ago", "yesterday": the largest unit that fits, rounded.
-fn relative_time(at: i64, now: i64) -> String {
+pub(crate) fn relative_time(at: i64, now: i64) -> String {
     const UNITS: [(&str, i64); 7] = [
         ("year", 365 * 86_400), ("month", 30 * 86_400), ("week", 7 * 86_400), ("day", 86_400), ("hour", 3_600), ("minute", 60), ("second", 1),
     ];

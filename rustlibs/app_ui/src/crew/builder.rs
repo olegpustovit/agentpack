@@ -248,10 +248,10 @@ fn character(ui: &mut Ui, pick: &mut super::pick::Open, draft: &mut Draft) {
     }
 }
 
-fn choose(ui: &mut Ui, pick: &mut super::pick::Open, label: &str, names: &[&str], current: usize) -> Option<usize> {
+fn choose(ui: &mut Ui, pick: &mut super::pick::Open, label: &'static str, names: &[&str], current: usize) -> Option<usize> {
     let mut chosen = None;
     row(ui, label, |ui| { ui.column(Node::column().w(Size::Fit).padding(Edges::ZERO.t(if kit::phone() { 0.0 } else { 0.5 })), |ui| {
-        chosen = picker(ui, "pick", pick, label, names[current], BODY.weight(650), names.iter().map(|name| Choice::new(name)), Some(current));
+        chosen = picker(ui, label, pick, label, names[current], BODY.weight(650), names.iter().map(|name| Choice::new(name)), Some(current));
     }); });
     chosen
 }
@@ -287,16 +287,19 @@ fn more_rows(ui: &mut Ui, store: &Store, pick: &mut super::pick::Open, draft: &m
                 Some(Limit::NotMachine(index)) => { draft.exclude_machines.remove(index); }
                 _ => {}
             }
-            ui.row(Node::row().w(Size::Grow).min_h(*CTL).gap(S[4]).align(Align::Center).wrap(), |ui| {
+            let tall = kit::FIT.h_px(*CTL).align(Align::Center);
+            ui.row(Node::row().w(Size::Grow).gap(S[4]).wrap(), |ui| {
                 // shortcut: only projects with a chat are offered, until the app keeps every machine's project list.
                 let mut projects: Vec<&Box<str>> = store.sessions.iter().chain(&store.history).map(|row| &row.project_key)
                     .filter(|key| !key.is_empty() && !draft.exclude_projects.contains(key)).collect();
                 projects.sort();
                 projects.dedup();
-                let chosen = picker(ui, "exclude-project", pick, "Exclude a project", "Exclude a project", BODY.weight(650), projects.iter().map(|key| Choice::new(project_label(key))), None);
+                let mut chosen = None;
+                ui.row(tall, |ui| { chosen = picker(ui, "exclude-project", pick, "Exclude a project", "Exclude a project", BODY.weight(650), projects.iter().map(|key| Choice::new(project_label(key))), None); });
                 if let Some(index) = chosen { draft.exclude_projects.push(projects[index].clone()); }
                 let machines: Vec<_> = store.gateways.iter().filter(|row| !draft.exclude_machines.contains(&row.id)).collect();
-                let chosen = picker(ui, "exclude-machine", pick, "Exclude a machine", "Exclude a machine", BODY.weight(650), machines.iter().map(|row| Choice::new(&row.name)), None);
+                let mut chosen = None;
+                ui.row(tall, |ui| { chosen = picker(ui, "exclude-machine", pick, "Exclude a machine", "Exclude a machine", BODY.weight(650), machines.iter().map(|row| Choice::new(&row.name)), None); });
                 if let Some(index) = chosen { draft.exclude_machines.push(machines[index].id.clone()); }
             });
         });

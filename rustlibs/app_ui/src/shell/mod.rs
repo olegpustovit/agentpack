@@ -610,9 +610,14 @@ impl Shell {
                 if row.is_some_and(|row| row.transport.as_ref() != "acp") {
                     let row = row.expect("a terminal session has a row");
                     let place = session_head::place(store, row);
-                    let (dirty, rename) = self.terminal.draw_session(ui, &session_head::session_label(row), &place, row.archived_at.is_none() && row.reachable);
-                    if rename { self.build.begin_rename(row); }
-                    return dirty | rename;
+                    let back = kit::phone() && self.back_word(ui);
+                    let (dirty, asked) = self.terminal.draw_session(ui, &session_head::session_label(row), &place, row.archived_at.is_none() && row.reachable);
+                    match asked {
+                        Some(crate::terminal::Asked::Rename) => self.build.begin_rename(row),
+                        Some(crate::terminal::Asked::Settings) => self.navigate(Route::System { query: Default::default(), anchor: Some("settings".into()) }),
+                        None => {}
+                    }
+                    return back | dirty | asked.is_some();
                 }
                 let review = matches!(&self.route, Route::Session { filters, .. } if filters.review);
                 #[cfg(any(test, feature = "fixtures"))]
