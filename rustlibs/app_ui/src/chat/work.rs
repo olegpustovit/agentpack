@@ -252,7 +252,7 @@ impl Folds {
     pub fn draw<'a>(&mut self, ui: &mut Ui, scope: &Scope<'_>, line: &str, failed: usize, steps: &[usize], at: &dyn Fn(usize) -> &'a Row, links: &mut Links) {
         let open = self.turned(scope.entry, Part::Group);
         let press = fold_row(ui, "work", line, open, |ui, _| {
-            super::giving(ui, |ui| { ui.label(line, SMALL.color(TEXT2).grow().ellipsis()); });
+            ui.label(line, SMALL.color(TEXT2).ellipsis());
             if failed > 0 { ui.label_fmt(format_args!("{failed} failed"), SMALL.weight(600).color(DANGER)); }
         });
         self.respond(ui, &press, (scope.entry, Part::Group), open, line);
