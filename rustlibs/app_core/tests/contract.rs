@@ -4,6 +4,7 @@ use app_core::client::{Client, ErrorKind};
 use app_core::gateway::Gateway;
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{
     atomic::{AtomicU32, Ordering},
@@ -14,12 +15,38 @@ use std::time::Duration;
 const EMAIL: &str = "native-fixture@example.com";
 const PASSWORD: &str = "synthetic native fixture password";
 
-struct GatewayProcess(Child);
+struct GatewayProcess {
+    child: Child,
+    home: PathBuf,
+}
+
+fn isolated_host(binary: impl AsRef<std::ffi::OsStr>, home: &Path) -> Command {
+    let mut command = Command::new(binary);
+    command.env_clear().env("AGENTPACK_ACTIVE_PROBES", "0");
+    for key in [
+        "HOME",
+        "AGENTPACK_TEST_HOME",
+        "AGENTPACK_STAGING_ROOT",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_RUNTIME_DIR",
+        "TS_SOCKET",
+    ] {
+        command.env(
+            key,
+            std::env::var_os(key).expect("isolated cargo t environment"),
+        );
+    }
+    command.env("AGENTPACK_HOME", home);
+    command
+}
 
 impl Drop for GatewayProcess {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -72,8 +99,7 @@ fn serve_fixture(
         std::fs::create_dir_all(&network).unwrap();
         std::fs::write(network.join("root-password"), hash).unwrap();
     }
-    let mut command = Command::new(binary);
-    command.env_clear().env("AGENTPACK_ACTIVE_PROBES", "0");
+    let mut command = isolated_host(binary, &root);
     #[cfg(unix)]
     if synthetic_agent {
         use std::{fs, os::unix::fs::PermissionsExt};
@@ -102,40 +128,23 @@ fn serve_fixture(
             .unwrap(),
         );
     }
-    for key in [
-        "HOME",
-        "AGENTPACK_HOME",
-        "AGENTPACK_TEST_HOME",
-        "AGENTPACK_STAGING_ROOT",
-        "XDG_CONFIG_HOME",
-        "XDG_CACHE_HOME",
-        "XDG_DATA_HOME",
-        "XDG_STATE_HOME",
-        "XDG_RUNTIME_DIR",
-        "TS_SOCKET",
-    ] {
-        command.env(
-            key,
-            std::env::var_os(key).expect("isolated cargo t environment"),
-        );
-    }
     command
-        .env("AGENTPACK_HOME", root)
         .env("AGENTPACK_TEST_STATE_POLL", "15ms")
         .env("AGENTPACK_TEST_ACP", "2")
         .env(
             "AGENTPACK_TEST_ACP_FIXTURE",
             concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/acp/full.jsonl"),
         );
-    let mut process = GatewayProcess(
-        command
+    let mut process = GatewayProcess {
+        child: command
             .args(["serve-browser", "127.0.0.1:0"])
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .spawn()
             .unwrap(),
-    );
-    let stdout = process.0.stdout.take().unwrap();
+        home: root,
+    };
+    let stdout = process.child.stdout.take().unwrap();
     let (send, receive) = std::sync::mpsc::sync_channel(1);
     std::thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
@@ -740,14 +749,7 @@ fn native_local_items_move_out_and_put_back_in_the_selected_checkout() {
         .join("local items checkout");
     let skill = checkout.join(".agents/skills/fixture/SKILL.md");
     let contents = "---\nname: fixture\ndescription: A local fixture skill.\n---\nKeep this file.\n";
-    // The local bundle contains the manifest and the clean, tracked skill.
-    let clone = Command::new("git")
-        .args(["clone", "--quiet", "--template=", "--"])
-        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/local-items-checkout.bundle"))
-        .arg(&checkout)
-        .output()
-        .unwrap();
-    assert!(clone.status.success(), "git clone: {}", String::from_utf8_lossy(&clone.stderr));
+    clone_local_items_checkout(&checkout);
     let mut chat = Start {
         directory: checkout.to_str().unwrap().into(),
         harness: "codex".into(),
@@ -775,6 +777,140 @@ fn native_local_items_move_out_and_put_back_in_the_selected_checkout() {
     assert!(inventory.extracted.is_empty());
     assert_eq!(std::fs::read_to_string(skill).unwrap(), contents);
     client.stop_session("local", &chat.id).unwrap();
+}
+
+fn clone_local_items_checkout(checkout: &Path) {
+    let clone = Command::new("git")
+        .args(["clone", "--quiet", "--template=", "--"])
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/local-items-checkout.bundle"
+        ))
+        .arg(checkout)
+        .output()
+        .unwrap();
+    assert!(
+        clone.status.success(),
+        "git clone: {}",
+        String::from_utf8_lossy(&clone.stderr)
+    );
+}
+
+#[cfg(unix)]
+fn start_project(
+    client: &mut Client,
+    directory: &Path,
+) -> (app_core::readers::project::Target, Box<str>) {
+    use app_core::readers::{launch::Start, project::Target};
+    std::fs::create_dir_all(directory).unwrap();
+    std::fs::write(directory.join("agentpack.toml"), "[dependencies]\n").unwrap();
+    std::fs::write(directory.join("pack.lock"), "lockfile_version = 3\n").unwrap();
+    let mut chat = Start {
+        directory: directory.to_str().unwrap().into(),
+        harness: "codex".into(),
+        mode: "default".into(),
+        transport: "acp",
+        ..Start::default()
+    };
+    chat.assign_id().unwrap();
+    let row = client.start_session("local", &chat).unwrap();
+    (
+        Target {
+            machine: "local".into(),
+            directory: row.directory,
+        },
+        chat.id,
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn native_project_saves_installs_syncs_and_removes_a_library_skill() {
+    use app_core::readers::project::{
+        artifacts::{ArtifactAction, ArtifactReply, Selection},
+        packages::{PackageAction, PackageReply},
+    };
+    let Some((process, gateway)) = serve_with_agent(true) else {
+        return;
+    };
+    let mut client = Client::new(gateway, STORAGE).unwrap();
+    client.claim(EMAIL, PASSWORD, PASSWORD, None).unwrap();
+    client.sign_in(EMAIL, PASSWORD).unwrap();
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let source = home.join("source project");
+    clone_local_items_checkout(&source);
+    let skill = source.join(".agents/skills/fixture/SKILL.md");
+    let contents = std::fs::read(&skill).unwrap();
+    let (source, source_chat) = start_project(&mut client, &source);
+    let ArtifactReply::List(inventory) = client
+        .project_artifacts(&source, ArtifactAction::List)
+        .unwrap()
+    else {
+        panic!("expected inventory")
+    };
+    let item = inventory
+        .items
+        .into_iter()
+        .find(|item| item.name.as_ref() == "fixture")
+        .unwrap();
+    let selection = Selection {
+        items: vec![(item.id, item.content_hash.unwrap())],
+        name: "fixture-saved".into(),
+        saved: None,
+        operation: None,
+    };
+    let ArtifactReply::List(inventory) = client
+        .project_artifacts(&source, ArtifactAction::Save(selection))
+        .unwrap()
+    else {
+        panic!("expected saved inventory")
+    };
+    let saved = &inventory.items[0].saved[0];
+    assert_eq!(saved.name.as_ref(), "fixture-saved");
+    assert_eq!(std::fs::read(&skill).unwrap(), contents);
+    let module: Box<str> = format!("library/{}", saved.id).into();
+
+    let destination = home.join("destination project");
+    let (place, destination_chat) = start_project(&mut client, &destination);
+    let PackageReply::Project(Some(project)) = client
+        .project_package_action(&place, PackageAction::Install(module.clone()))
+        .unwrap()
+    else {
+        panic!("expected installed package")
+    };
+    assert!(project
+        .packages
+        .unwrap()
+        .into_iter()
+        .any(|pin| pin.module == module && !pin.content_hash.is_empty()));
+    let lock = destination.join("pack.lock");
+    let installed = std::fs::read(&lock).unwrap();
+    let binary = std::env::var_os("AP_NATIVE_TEST_HOST").unwrap();
+    let sync = isolated_host(binary, &process.home)
+        .current_dir(&destination)
+        .arg("sync")
+        .output()
+        .unwrap();
+    assert!(
+        sync.status.success(),
+        "sync: {}",
+        String::from_utf8_lossy(&sync.stderr)
+    );
+    assert_eq!(std::fs::read(&lock).unwrap(), installed);
+    let PackageReply::Project(Some(project)) = client
+        .project_package_action(&place, PackageAction::Remove(module.clone()))
+        .unwrap()
+    else {
+        panic!("expected updated package list")
+    };
+    assert!(!project
+        .packages
+        .unwrap_or_default()
+        .into_iter()
+        .any(|pin| pin.module == module));
+    assert_ne!(std::fs::read(&lock).unwrap(), installed);
+    client.stop_session("local", &destination_chat).unwrap();
+    client.stop_session("local", &source_chat).unwrap();
 }
 
 #[test]
