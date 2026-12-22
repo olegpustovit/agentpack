@@ -316,12 +316,16 @@ impl App {
     }
 
     #[cfg(all(target_os = "macos", feature = "counting"))]
-    pub(super) fn perf_show_machines(&mut self, detail: bool) {
+    pub(super) fn perf_show_machines(&mut self, detail: bool, older: bool) {
         let shell = self.app.shell_mut();
-        shell
-            .system
-            .machines
-            .replace(app_ui::system::machines_fixture());
+        let mut rows = app_ui::system::machines_fixture();
+        if older {
+            if let Some(row) = rows.iter_mut().find(|row| row.gateway.id.as_ref() == "fixture-build") {
+                row.needs_update = true;
+                row.maintenance.update = None;
+            }
+        }
+        shell.system.machines.replace(rows);
         shell.navigate(if detail {
             Route::Machine {
                 id: "fixture-build".into(),

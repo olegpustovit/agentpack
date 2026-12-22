@@ -51,6 +51,9 @@ pub(super) enum Scenario {
     VaultSecret,
     OmpModels,
     Pane(app_ui::settings::Pane),
+    OlderMachine,
+    OlderVault,
+    SystemRetry,
     Crew(&'static str, &'static str),
     FixtureChatStream,
     LongChat,
@@ -234,10 +237,10 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         app.perf_show_usage();
         app.ui.set_a11y(true);
     }
-    if matches!(scenario, Scenario::Machines | Scenario::Machine) {
-        app.perf_show_machines(scenario == Scenario::Machine);
+    if matches!(scenario, Scenario::Machines | Scenario::Machine | Scenario::OlderMachine) {
+        app.perf_show_machines(scenario != Scenario::Machines, scenario == Scenario::OlderMachine);
     }
-    if matches!(scenario, Scenario::Settings | Scenario::SettingsPush) {
+    if matches!(scenario, Scenario::Settings | Scenario::SettingsPush | Scenario::SystemRetry) {
         app.perf_show_settings(scenario == Scenario::SettingsPush);
     }
     if scenario == Scenario::SettingsTheme {
@@ -255,8 +258,19 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     if scenario == Scenario::OmpModels {
         app.perf_show_omp_models();
     }
+    if scenario == Scenario::SystemRetry {
+        app.app.shell_mut().alerts.hud_retry_failure(
+            "Couldn't update Public access", Some("fixture-trace".into()), 1,
+            app_ui::shell::HudRetry::System(1),
+        );
+    }
     if let Scenario::Pane(pane) = scenario {
         app.perf_show_settings_pane(pane);
+    }
+    if scenario == Scenario::OlderVault {
+        use app_ui::settings::Pane;
+        app.perf_show_settings_pane(Pane::Vault);
+        app.app.shell_mut().system.settings.panes.set_needs_update(Pane::Git, true);
     }
     if let Scenario::Crew(_, path) = scenario {
         app.perf_show_crew(path);
@@ -523,6 +537,9 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::VaultSecret => ("vault-secret", MEASURED_FRAMES),
         Scenario::OmpModels => ("omp-models", MEASURED_FRAMES),
         Scenario::Pane(pane) => (pane.anchor(), MEASURED_FRAMES),
+        Scenario::OlderMachine => ("older-machine", MEASURED_FRAMES),
+        Scenario::OlderVault => ("older-vault", MEASURED_FRAMES),
+        Scenario::SystemRetry => ("system-retry", MEASURED_FRAMES),
         Scenario::Crew(name, _) => (name, MEASURED_FRAMES),
         Scenario::FixtureChatStream => ("fixture-chat-stream", MEASURED_FRAMES),
         Scenario::LongChat => ("long-chat", MEASURED_FRAMES),
