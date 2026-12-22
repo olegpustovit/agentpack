@@ -4,11 +4,11 @@ pub mod packages;
 use app_core::client::{Error, ErrorKind};
 use app_core::readers::{
     agents::AgentAccount,
-    launch::{FolderPage, Start},
+    launch::{FolderPage, Start, StartOptions},
     sessions::{Checkout, Project},
     system_panes::GitIdentity,
 };
-use app_core::store::Store;
+use app_core::store::{ConfigKind, ConfigSetting, Store};
 use pxui::ui::{Node, Presentation, Size};
 use pxui::{
     AreaCallbacks, Button, Label, Overlay, PickRow, Picker, Segment, Segmented, TextArea,
@@ -25,6 +25,7 @@ pub enum Read {
     Found,
     Github(github::Request),
     Packages(packages::Read),
+    Options(StartOptions),
 }
 
 pub enum Data {
@@ -34,6 +35,7 @@ pub enum Data {
     Found(Vec<Project>),
     Github(github::Data),
     Packages(packages::Data),
+    Options(Vec<ConfigSetting>),
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -52,6 +54,7 @@ enum Control {
     Mode,
     Identity,
     Checkout,
+    Option(usize),
 }
 
 #[derive(Default)]
@@ -76,6 +79,9 @@ pub struct NewSheet {
     agents: Vec<AgentAccount>,
     identities: Vec<GitIdentity>,
     modes: Vec<Box<str>>,
+    option_target: Option<StartOptions>,
+    options: Vec<ConfigSetting>,
+    option_picks: Vec<(usize, usize)>,
     github: github::Picker,
     packages: packages::Packages,
     include_packages: bool,
@@ -184,6 +190,16 @@ impl NewSheet {
                 self.queue(Read::Packages(read));
             }
         }
+        if self.read.is_none() && !self.reading && !self.terminal && !self.directory().is_empty()
+            && self.agents.iter().any(|agent| agent.installed && agent.harness == self.harness)
+            && !self.options_current()
+        {
+            let target = StartOptions { directory: self.directory().into(), harness: self.harness.clone(), mode: self.mode.clone() };
+            self.options.clear();
+            self.option_picks.clear();
+            self.option_target = Some(target.clone());
+            self.queue(Read::Options(target));
+        }
         self.read
             .take()
             .map(|read| (self.generation, self.node.clone(), read))
@@ -233,6 +249,8 @@ impl NewSheet {
                 }
             }
             Ok(Data::Packages(data)) => self.packages.apply(data),
+            Ok(Data::Options(options)) => self.options = options,
+            Err(error) if matches!(read, Read::Options(_)) && error.kind == ErrorKind::NeedsUpdate => (),
             Err(error) => self.failed_read = Some((read, error)),
         }
     }
@@ -262,6 +280,9 @@ impl NewSheet {
         self.checkout = "".into();
         self.carry = true;
         self.mode = "".into();
+        self.option_target = None;
+        self.options.clear();
+        self.option_picks.clear();
         self.path.clear();
         self.path.push('~');
         self.source = Source::Recent;
@@ -341,6 +362,12 @@ impl NewSheet {
         } else {
             &self.directory
         }
+    }
+
+    fn options_current(&self) -> bool {
+        self.option_target.as_ref().is_some_and(|target| {
+            target.directory.as_ref() == self.directory() && target.harness == self.harness && target.mode == self.mode
+        })
     }
 
     fn checkouts(&self) -> &[Checkout] {
@@ -455,6 +482,14 @@ impl NewSheet {
         };
         if std::mem::take(&mut self.include_packages) {
             self.packages.attach(&mut start);
+        }
+        if !self.terminal && self.options_current() {
+            for &(index, pick) in &self.option_picks {
+                let option = &self.options[index];
+                if let ConfigKind::Choice { choices, .. } = &option.kind {
+                    start.set_choice(&option.id, &choices[pick].id);
+                }
+            }
         }
         Some((self.node.clone(), start))
     }
@@ -792,6 +827,7 @@ impl NewSheet {
 
     fn draw_controls(&mut self, ui: &mut Ui) -> bool {
         let mut dirty = false;
+        let mut option_open = None;
         ui.row(Node::row().gap(8.0).wrap(), |ui| {
             if self.source != Source::Github && !self.checkouts().is_empty() {
                 let branch = self
@@ -845,6 +881,18 @@ impl NewSheet {
             {
                 dirty |= self.toggle_control(Control::Mode);
             }
+            if !self.terminal && self.options_current() {
+                for (index, option) in self.options.iter().enumerate() {
+                    if let ConfigKind::Choice { selected, choices } = &option.kind {
+                        let pick = self.option_picks.iter().find(|(row, _)| *row == index).map_or(*selected, |(_, pick)| *pick);
+                        if let Some(choice) = choices.get(pick) {
+                            if ui.button(pxui::ui::key_of(1, &option.id), &choice.name, &Button::DEFAULT.name(&option.name)).clicked {
+                                option_open = Some(Control::Option(index));
+                            }
+                        }
+                    }
+                }
+            }
             if !self.identities.is_empty() {
                 let identity = self
                     .identity
@@ -859,6 +907,7 @@ impl NewSheet {
                 }
             }
         });
+        if let Some(control) = option_open { dirty |= self.toggle_control(control); }
         if self.source != Source::Github
             && self.checkout.as_ref() == "new"
             && self.checkouts().iter().any(|row| {
@@ -879,6 +928,21 @@ impl NewSheet {
             }
         }
         match self.control {
+            Some(Control::Option(index)) if self.options_current() && !self.terminal => {
+                if let Some(ConfigSetting { name, kind: ConfigKind::Choice { choices, .. }, .. }) = self.options.get(index) {
+                    if let Some(pick) = choose(ui, "start-options", name, &|pick| choices[pick].unavailable || choices[pick].dangerous, |out| {
+                        for choice in choices { out.push(PickRow::new(&choice.name).detail(&choice.group)); }
+                    }) {
+                        if let Some((_, value)) = self.option_picks.iter_mut().find(|(row, _)| *row == index) {
+                            *value = pick;
+                        } else {
+                            self.option_picks.push((index, pick));
+                        }
+                        self.control = None;
+                        dirty = true;
+                    }
+                }
+            }
             Some(Control::Checkout) => {
                 let rows = self.checkouts();
                 let main = rows.iter().any(|row| {
@@ -1025,7 +1089,40 @@ pub fn fixture() -> NewSheet {
         )),
     );
     sheet.prompt.push_str("Check the fixture");
+    sheet.option_target = Some(StartOptions { directory: sheet.directory.clone(), harness: sheet.harness.clone(), mode: sheet.mode.clone() });
+    for (name, id, role, choices) in [
+        ("Model", "model", app_core::store::ConfigRole::Model, ["Auto", "Fixture model"]),
+        ("Reasoning", "reasoning_effort", app_core::store::ConfigRole::Effort, ["Normal", "High"]),
+    ] {
+        use app_core::store::ConfigChoice;
+        sheet.options.push(ConfigSetting { name: name.into(), id: id.into(), role, kind: ConfigKind::Choice {
+            selected: 0,
+            choices: choices.into_iter().map(|name| ConfigChoice { id: name.into(), name: name.into(), group: "".into(), unavailable: false, dangerous: false }).collect(),
+        } });
+    }
     sheet
+}
+
+#[test]
+fn new_session_model_and_reasoning_are_scoped_to_the_launch_target() {
+    use pxui::{FrameIn, Role, testing};
+    let mut sheet = fixture();
+    let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
+    ui.set_a11y(true);
+    ui.frame(&FrameIn::new(700.0, 420.0), &mut |ui| { sheet.draw_controls(ui); }).unwrap();
+    for label in ["Model", "Reasoning"] {
+        assert!(testing::find(&ui, Role::Button, label).is_some());
+    }
+    sheet.option_picks = vec![(0, 1), (1, 1)];
+    sheet.start = true;
+    let (_, start) = sheet.take_start().unwrap();
+    let config = start.config.unwrap();
+    assert_eq!(config["model"].as_str(), Some("Fixture model"));
+    assert_eq!(config["reasoning_effort"].as_str(), Some("High"));
+    sheet.mode = "review".into();
+    sheet.start = true;
+    assert!(sheet.take_start().unwrap().1.config.is_none());
+    assert!(matches!(sheet.next_read(&Store::default()), Some((_, _, Read::Options(target))) if target.mode.as_ref() == "review"));
 }
 
 #[cfg(test)]

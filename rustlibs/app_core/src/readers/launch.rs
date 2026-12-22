@@ -6,7 +6,7 @@ use super::{
 };
 use crate::client::{Client, Error, ErrorKind, Options, Timeout};
 use crate::intents::{id_hex, new_id};
-use crate::store::SessionRow;
+use crate::store::{ConfigRole, ConfigSetting, SessionRow};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ureq::http::Method;
@@ -55,7 +55,18 @@ pub struct Start {
     pub config: Option<serde_json::Map<String, Value>>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartOptions {
+    pub directory: Box<str>,
+    pub harness: Box<str>,
+    pub mode: Box<str>,
+}
+
 impl Start {
+    pub fn set_choice(&mut self, id: &str, value: &str) {
+        self.config.get_or_insert_default().insert(id.into(), value.into());
+    }
+
     pub fn assign_id(&mut self) -> Result<(), Error> {
         if self.id.is_empty() {
             let id = new_id().map_err(|_| ErrorKind::Storage)?;
@@ -85,6 +96,16 @@ impl Start {
 }
 
 impl Client {
+    pub fn start_options(&mut self, owner: &str, target: &StartOptions) -> Result<Vec<ConfigSetting>, Error> {
+        use super::query_value;
+        let path = format!("/api/agent-snapshot?owner={}&definition_root={}&harness={}&mode={}&model_fallback=1",
+            query_value(owner), query_value(&target.directory), query_value(&target.harness), query_value(&target.mode));
+        let snapshot: Value = decode(self.read(&path, None, Timeout::Default)?)?;
+        let mut settings = crate::chat_config::resolve_config_options(&snapshot["config"], &Value::Null, None);
+        settings.retain(|option| matches!(option.role, ConfigRole::Model | ConfigRole::Effort));
+        Ok(settings)
+    }
+
     pub fn browse_folders(&mut self, node: &str, path: &str) -> Result<FolderPage, Error> {
         let path = format!("/api/folders?path={}", super::query_value(path));
         decode(self.read(&path, Some(node), Timeout::Minute)?)
