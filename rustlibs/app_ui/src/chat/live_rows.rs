@@ -10,7 +10,7 @@ use pxui::{Handle, ImageStyle, Label, Point, Pressable, Ui};
 
 use super::work::{self, Folds, Scope};
 use super::{markdown, panels, reply_text, END_LINE, END_TOLERANCE, ROW_ESTIMATE};
-use crate::kit::{self, ink, left_bar, phone, word, BODY, CTL, FIT, MEASURE, META, ORIGIN, ROW_LIST, WASH};
+use crate::kit::{self, ink, left_bar, phone, word, BODY, CTL, FIT, MEASURE, META, ORIGIN, ROW, ROW_LIST, WASH};
 use crate::theme::{DANGER, SURFACE, TEXT, TEXT2};
 use crate::{Route, SessionQuery};
 
@@ -58,6 +58,30 @@ struct Source<'a> {
 
 impl<'a> Source<'a> {
     fn at(&self, i: usize) -> &'a Row { self.earlier.get(i).unwrap_or_else(|| &self.rows[i - self.earlier.len()]) }
+}
+
+/// What scrolls with the transcript but is not part of it.
+#[derive(Default)]
+pub struct Around<'a> {
+    /// The line above the first row that offers earlier history.
+    pub earlier: Option<&'a mut dyn FnMut(&mut Ui)>,
+    /// Messages still on their way, after the last row.
+    pub sending: Option<&'a mut dyn FnMut(&mut Ui)>,
+}
+
+/// A message on its way, which looks as it will once recorded.
+pub fn sent_message<'a>(ui: &mut Ui, text: &str, mut files: impl Iterator<Item = &'a str>) {
+    let bar = ui.column(Node::column().w(Size::Grow).gap(8.0).padding(Edges::ZERO.l(19.0)), |ui| {
+        for name in &mut files { chip(ui, name); }
+        if !text.is_empty() { ui.label(text, user_text()); }
+    });
+    left_bar(ui, &bar, 3.0, TEXT, 0.0);
+}
+
+fn user_text() -> Label { BODY.weight(600).line_height(if phone() { 26.35 } else { 21.7 }).wrap().grow() }
+
+fn chip(ui: &mut Ui, name: &str) {
+    ui.row(FIT.min_h(*CTL).pad_x(12.0).align(Align::Center).look(Look::NONE.fill(ink(SURFACE))), |ui| { ui.label(name, META.color(TEXT).ellipsis()); });
 }
 
 pub struct LiveRows {
@@ -291,11 +315,25 @@ impl LiveRows {
         store: &Store,
         sub: Option<(&str, &str, &SessionQuery)>,
     ) -> Option<Route> {
+        self.draw_with(ui, earlier, rows, images, store, sub, Around::default())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_with(
+        &mut self,
+        ui: &mut Ui,
+        earlier: &[Row],
+        rows: &[Row],
+        images: &Images,
+        store: &Store,
+        sub: Option<(&str, &str, &SessionQuery)>,
+        mut around: Around<'_>,
+    ) -> Option<Route> {
         let files = sub.and_then(|(node, id, _)| store.session(node, id))
             .is_some_and(|chat| chat.reachable && chat.archived_at.is_none());
         let source = Source { earlier, rows, images, store, sub, files };
         if self.entries.is_empty() {
-            self.draw_empty(ui, &source);
+            self.draw_empty(ui, &source, &mut around);
             return None;
         }
         let mut entries = std::mem::take(&mut self.entries);
@@ -310,31 +348,32 @@ impl LiveRows {
         let keys = std::cell::RefCell::new(&mut entries);
         let list = ui.section_list(
             "thread",
-            &SectionList::new(count)
-                .row_h(ROW_ESTIMATE)
-                .measured()
-                .follow_end(self.follow)
-                .overlay_scrollbar()
-                .trail(16.0),
+            &SectionList {
+                leading_height: 12.0 + if around.earlier.is_some() { *ROW + 12.0 } else { 0.0 },
+                ..SectionList::new(count).row_h(ROW_ESTIMATE).measured().follow_end(self.follow).overlay_scrollbar().trail(16.0)
+            },
             &|i| keys.borrow()[i].id as i64,
             &mut |ui, part, _| match part {
+                SectionPart::Leading => if let Some(draw) = &mut around.earlier {
+                    super::column(ui, Edges::ZERO.t(12.0), |ui| {
+                        ui.row(Node::row().w(Size::Grow).min_h(*ROW).gap(6.0).align(Align::Center).justify(Justify::Center), |ui| draw(ui));
+                    });
+                },
                 SectionPart::Row(i) => {
                     self.mounted.start = self.mounted.start.min(i);
                     self.mounted.end = i + 1;
                     let mut entries = keys.borrow_mut();
-                    let gap = space_after(&entries[i], entries.get(i + 1), &source);
-                    // The Working line comes after the last entry's gap.
-                    let working = self.progress_since.filter(|_| i + 1 == count);
-                    let node = Node::column().w(Size::Grow).max_w(*MEASURE)
-                        .padding(Edges::ZERO.t(if i == 0 { 12.0 } else { 0.0 }).b(if working.is_some() { 0.0 } else { gap }));
+                    let last = i + 1 == count;
+                    let gap = if last && around.sending.is_some() { 32.0 } else { space_after(&entries[i], entries.get(i + 1), &source) };
+                    // Messages on their way and the Working line come after the last entry's gap.
+                    let more = last && (around.sending.is_some() || self.progress_since.is_some());
+                    let node = Node::column().w(Size::Grow).max_w(*MEASURE).padding(Edges::ZERO.b(if more { 0.0 } else { gap }));
                     let entry = &mut entries[i];
                     let mut next = None;
                     ui.row(Node::row().w(Size::Grow).justify(Justify::Center).pad_x(*ORIGIN), |ui| {
                         let column = ui.column(node, |ui| {
                             next = self.entry(ui, entry, &source).or(next.take());
-                            if let Some(since) = working {
-                                ui.row(Node::row().w(Size::Grow).padding(Edges::ZERO.t(gap)), |ui| self.draw_progress(ui, &source, since));
-                            }
+                            if more { ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.t(gap)), |ui| self.draw_end(ui, &source, &mut around)); }
                         });
                         self.width = ui.rect(&column).w;
                     });
@@ -388,14 +427,20 @@ impl LiveRows {
         route
     }
 
-    // A thread with nothing in it yet: the Working line, or the words that say so.
-    fn draw_empty(&mut self, ui: &mut Ui, source: &Source<'_>) {
-        ui.row(Node::row().w(Size::Grow).h(Size::Grow).justify(Justify::Center).pad_x(*ORIGIN), |ui| {
-            ui.column(Node::column().w(Size::Grow).max_w(*MEASURE).padding(Edges::ZERO.t(12.0)), |ui| match self.progress_since {
-                Some(since) => self.draw_progress(ui, source, since),
-                None => { ui.row(Node::row().w(Size::Grow).justify(Justify::Center).pad_y(20.0), |ui| { ui.label("No messages yet.", *META); }); }
-            });
-        });
+    fn draw_end(&mut self, ui: &mut Ui, source: &Source<'_>, around: &mut Around<'_>) {
+        if let Some(draw) = &mut around.sending { draw(ui); }
+        if let Some(since) = self.progress_since { self.draw_progress(ui, source, since); }
+    }
+
+    // A thread with nothing in it yet.
+    fn draw_empty(&mut self, ui: &mut Ui, source: &Source<'_>, around: &mut Around<'_>) {
+        ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| super::column(ui, Edges::ZERO.t(12.0), |ui| {
+            self.draw_end(ui, source, around);
+            if around.sending.is_none() && self.progress_since.is_none() {
+                let words = if self.subagent.is_empty() { "No messages yet." } else { "This subagent isn't in the loaded part of the conversation." };
+                ui.row(Node::row().w(Size::Grow).justify(Justify::Center).pad_y(20.0), |ui| { ui.label(words, *META); });
+            }
+        }));
     }
 
     pub fn finish(&mut self, ui: &Ui) -> bool {
@@ -582,7 +627,7 @@ impl LiveRows {
             if row.image.is_some() || !row.attachments.is_empty() { self.attachments(ui, row, source); }
             if row.text.is_empty() { return; }
             if sender.is_some_and(|sender| sender.reply) { self.text(ui, row, reply_text(), source, links); return; }
-            let style = BODY.weight(600).line_height(if phone() { 26.35 } else { 21.7 }).wrap().grow();
+            let style = user_text();
             match &row.markdown {
                 Some(tagged) => markdown::tagged(ui, tagged, source.store, style, links),
                 None => { markdown::spanned(ui, &row.text, style, &[], Some(0), &mut links.copy); }
@@ -601,15 +646,16 @@ impl LiveRows {
         let mut chosen = None;
         let mut focused = false;
         let style = META.weight(700).color(TEXT);
-        ui.row(Node::row().w(Size::Grow).h_px(20.0).gap(20.0).align(Align::Center).look(Look::NONE.opacity(if show { 1.0 } else { 0.0 })), |ui| {
-            if markdown::copy_button(ui, "Copy", style, 0.0) { chosen = Some(0); }
+        ui.row(Node::row().w(Size::Grow).h_px(20.0).gap(20.0).align(Align::Center), |ui| {
+            // Out of sight they keep their names for the keyboard and a screen reader.
+            if markdown::copy_button(ui, "Copy", style, 0.0, show) { chosen = Some(0); }
             for (on, action, name, text) in [(self.quote, 1, "Quote in reply", "Quote"), (retry, 3, "Retry last message", "Retry"), (self.fork, 2, "Fork conversation", "Fork")] {
                 if !on { continue; }
-                let press = kit::press(ui, name, name, FIT.h_px(20.0).align(Align::Center), &Pressable::DEFAULT.look(&WASH), |ui, _| { ui.label(text, style); });
+                let press = kit::press(ui, name, name, FIT.h_px(20.0).align(Align::Center), &Pressable::DEFAULT.look(&WASH), |ui, _| if show { ui.label(text, style); });
                 focused |= press.focused;
                 if press.clicked { chosen = Some(action); }
             }
-            if last && !self.meta.1.is_empty() { ui.label(&self.meta.1, *META); }
+            if show && last && !self.meta.1.is_empty() { ui.label(&self.meta.1, *META); }
         });
         if focused { self.focused = Some(row.id); } else if self.focused == Some(row.id) { self.focused = None; }
         if let Some(action) = chosen { self.act(ui, row, action, source); }
@@ -635,7 +681,7 @@ impl LiveRows {
             for (i, file) in row.image.iter().chain(&row.attachments).enumerate() {
                 ui.id(i as u64, |ui| {
                     if file.file {
-                        ui.row(FIT.max_w(width).min_h(*CTL).pad_x(12.0).align(Align::Center).look(Look::NONE.fill(ink(SURFACE))), |ui| { ui.label(&file.name, META.color(TEXT).ellipsis()); });
+                        chip(ui, &file.name);
                         return;
                     }
                     let Some(image) = pixels(source.images, file, width) else { return };

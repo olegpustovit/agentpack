@@ -335,7 +335,7 @@ mod tests {
     fn output_reads_as_code_numbered_code_or_toned_lines() {
         let read = Output::new("   9→fn a() {}\n  10→let b = 1;", Some("/p/a.rs"));
         assert_eq!((read.text.as_str(), read.numbers.as_deref()), ("fn a() {}\nlet b = 1;", Some(" 9\n10")));
-        assert!(read.code && read.marks.iter().any(|mark| mark.style & BOLD != 0));
+        assert!(read.code && read.marks.iter().any(|mark| mark.style & crate::markdown::BOLD != 0));
         let shell = Output::new("running\nerror: no\n12 passed\n[note]\nerrorless", None);
         assert!(!shell.code && shell.numbers.is_none());
         assert_eq!(shell.marks.iter().map(|mark| (&shell.text[mark.range.start as usize..mark.range.end as usize], mark.style)).collect::<Vec<_>>(),

@@ -230,7 +230,7 @@ fn notifications_follow_observed_transitions_and_expiring_waits() {
     };
     assert_eq!(observe(std::slice::from_ref(&row), 10), (None, vec![]));
     row.conversation_state = "idle".into();
-    row.waiting.push(crate::store::WaitItem { kind: "task".into(), until: Some(20) });
+    row.waiting.push(crate::store::WaitItem { kind: "task".into(), until: Some(20), ..Default::default() });
     assert_eq!(observe(std::slice::from_ref(&row), 10), (Some(20), vec![]));
     assert_eq!(
         observe(std::slice::from_ref(&row), 20),

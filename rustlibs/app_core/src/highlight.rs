@@ -301,6 +301,10 @@ impl Scanner<'_> {
                 QUIET
             } else if script && bytes.get(end) == Some(&b':') && bytes.get(end + 1) != Some(&b':') {
                 QUIET
+            } else if script && byte.is_ascii_uppercase() && word.len() > 1 && !word.contains('_') && word.bytes().any(|byte| byte.is_ascii_lowercase()) {
+                BOLD
+            } else if script && word.len() > 1 && byte.is_ascii_uppercase() && !word.bytes().any(|byte| byte.is_ascii_lowercase()) {
+                QUIET
             } else {
                 0
             };

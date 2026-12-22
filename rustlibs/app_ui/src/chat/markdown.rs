@@ -185,9 +185,27 @@ pub(super) fn draw(ui: &mut Ui, markdown: &Markdown, store: &Store, card: &str, 
 
 /// The first two lines of a flat text.
 pub(super) fn clamped(ui: &mut Ui, markdown: &Markdown, store: &Store, ink: ColorToken, links: &mut Links) {
-    if let [Block::Paragraph(spans)] = markdown.blocks.as_slice() {
-        inline(ui, View { text: &markdown.text, store, card: "", ink }, spans, reply_text().lines(2).ellipsis().color(ink), links);
+    fn lead<'a>(blocks: &'a [Block], found: &mut [&'a [Span]; 2]) {
+        for block in blocks {
+            match block {
+                Block::Paragraph(spans) | Block::Heading(_, spans) => match found.iter_mut().find(|slot| slot.is_empty()) { Some(slot) => *slot = spans, None => return },
+                Block::Quote(inner) => lead(inner, found),
+                Block::List(_, items) => items.iter().for_each(|item| lead(item, found)),
+                _ => {}
+            }
+        }
     }
+    let mut found: [&[Span]; 2] = [&[]; 2];
+    lead(&markdown.blocks, &mut found);
+    let view = View { text: &markdown.text, store, card: "", ink };
+    let style = reply_text().ellipsis().color(ink);
+    ui.column(Node::column().w(Size::Grow).gap(8.0), |ui| {
+        let node = ui.column(Node::column().w(Size::Grow), |ui| inline(ui, view, found[0], style.lines(2), links));
+        // The second paragraph takes the second line when the first leaves it.
+        let height = ui.rect(&node).h;
+        if height == 0.0 { ui.repaint_after(0.0); }
+        if height > 0.0 && height < 30.0 && !found[1].is_empty() { ui.id(1u64, |ui| inline(ui, view, found[1], style.lines(1), links)); }
+    });
 }
 
 /// A sent message whose chats are links.
@@ -261,11 +279,11 @@ fn block_view(ui: &mut Ui, view: View<'_>, block: &Block, links: &mut Links) {
             ui.column(Node::column().w(Size::Grow).look(Look::NONE.fill(ink(SURFACE))), |ui| {
                 ui.row(Node::row().w(Size::Grow).pad_x(6.0).pad_y(2.0).align(Align::Center), |ui| {
                     ui.label(if highlight::known(language) { language } else { "text" }, meta().grow());
-                    if copy_button(ui, "Copy code", meta(), 4.0) { let _ = ui.request_clipboard_write(code.trim_end_matches('\n')); }
+                    if copy_button(ui, "Copy code", meta(), 4.0, true) { let _ = ui.request_clipboard_write(code.trim_end_matches('\n')); }
                 });
                 let offset = links.row_selection.then_some(links.offset + range.start);
                 let menu = ui.column(Node::column().w(Size::Grow).padding(Edges::new(6.0, 0.0, 6.0, 6.0)).flags(Flags::SCROLL_X.or(Flags::CLIP).or(super::CONTEXT_HIT)), |ui| {
-                    code_lines(ui, code, marks, code_text(), offset, &mut links.copy);
+                    code_lines(ui, code, marks, code_text().line_height(if phone() { 27.2 } else { 24.0 }), offset, &mut links.copy);
                 });
                 if links.copy.is_none() {
                     links.copy = super::context_point(ui, &menu).map(|point| CopyMenu { point, label: "Copy code", text: code.into(), open: None });
@@ -291,10 +309,10 @@ fn block_view(ui: &mut Ui, view: View<'_>, block: &Block, links: &mut Links) {
 fn meta() -> Label { kit::META.line_height(if phone() { 22.4 } else { 19.2 }) }
 
 /// The word Copy, quiet until hovered, which reads Copied for a moment after a press.
-pub(super) fn copy_button(ui: &mut Ui, name: &'static str, label: Label, pad: f32) -> bool {
+pub(super) fn copy_button(ui: &mut Ui, name: &'static str, label: Label, pad: f32, shown: bool) -> bool {
     let copied = copied(ui, name);
     let press = kit::press(ui, name, name, FIT.pad_x(pad), &Pressable::DEFAULT.look(&WASH), |ui, state| {
-        ui.label(if copied { "Copied" } else { "Copy" }, if state.hovered { label.color(TEXT) } else { label });
+        if shown { ui.label(if copied { "Copied" } else { "Copy" }, if state.hovered { label.color(TEXT) } else { label }); }
     });
     if press.clicked { COPIED.set((press.handle.box_key, ui.now() + 1.5)); }
     press.clicked

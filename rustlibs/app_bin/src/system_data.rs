@@ -943,6 +943,16 @@ fn project(client: &mut Client, target: &Target) -> Result<Details, Error> {
     Ok(Details { row, apps, vault, vault_needs_update })
 }
 
+/// The local time of day the web shows beside a reply, "02:32 PM".
+// shortcut: always the 12-hour clock, read the system's time format when a person asks for 24 hours.
+pub(super) fn time_of_day(ms: i64) -> String {
+    let seconds = ms / 1000;
+    let Some(day) = usage_calendar::boundaries(0, seconds, None) else { return String::new() };
+    let hour = day.starts[..day.count].partition_point(|start| *start <= seconds).max(1) - 1;
+    let (mark, minute) = (day.marks[hour], (seconds - day.starts[hour]) / 60);
+    format!("{:02}:{minute:02} {}", (mark + 11) % 12 + 1, if mark < 12 { "AM" } else { "PM" })
+}
+
 fn usage(client: &mut Client) -> Result<system::UsageReport, Error> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
