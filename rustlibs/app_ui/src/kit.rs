@@ -258,6 +258,8 @@ pub struct Field<'a> {
     pub number: Option<f32>,
     /// Takes the keyboard this frame.
     pub grab: bool,
+    /// A page's search row: its text starts 8 px in.
+    pub near: bool,
     /// Its height in place of a control's: an edit in a line of text.
     pub h: Option<f32>,
 }
@@ -284,7 +286,7 @@ pub fn labelled_field<K: Into<Key>>(ui: &mut Ui, key: K, value: &str, field: &Fi
 pub fn field<K: Into<Key>>(ui: &mut Ui, key: K, value: &str, field: &Field<'_>) -> FieldResponse {
     // The editor only starts text at the left, so a number's starts where it ends at the right: the points go in the variant.
     let lead = field.number.map_or(0, |w| (w - 2.0 * S[4] - 4.0 - ui.text_service().width(value, *BODY, None).unwrap_or(0.0)).max(0.0) as u16);
-    let mut options = TextField::DEFAULT.name(field.name).action(ReturnKey::Done).secure(field.secure).email_keyboard(field.email).variant(if field.underlined { 1 } else if field.invalid { 2 } else if field.quiet { QUIET + lead } else { 0 });
+    let mut options = TextField::DEFAULT.name(field.name).action(ReturnKey::Done).secure(field.secure).email_keyboard(field.email).variant(if field.underlined { 1 } else if field.near { NEAR } else if field.invalid { 2 } else if field.quiet { QUIET + lead } else { 0 });
     if field.email || field.literal { options = options.autocorrect(false).capitalization(Capitalize::None); }
     if field.grab { options = options.grab(false); }
     let mut out = None;
@@ -295,7 +297,7 @@ pub fn field<K: Into<Key>>(ui: &mut Ui, key: K, value: &str, field: &Field<'_>) 
             FieldResponse { changed: text.changed.map(str::to_owned), focused: text.response.focused, handle: text.response.handle }
         };
         if value.is_empty() && !result.changed.as_ref().is_some_and(|text| !text.is_empty()) && !field.placeholder.is_empty() {
-            let pad = if field.underlined { 0.0 } else { S[4] + 2.0 };
+            let pad = if field.underlined { 0.0 } else if field.near { S[3] } else { S[4] + 2.0 };
             ui.row(Node::row().w(Size::Grow).h(Size::Grow).padding(Edges::xy(pad, 0.0).b(if field.underlined { 2.0 } else { 0.0 })).align(Align::Center), |ui| {
                 ui.label(field.placeholder, BODY.color(TEXT2).grow().ellipsis().role(pxui::Role::Unknown));
             });
@@ -320,11 +322,12 @@ const RULED: States = States::of(PLAIN.border(ink(TEXT), 2.0).sides(pxui::draw::
 const EDIT_LIFT: f32 = 4.0;
 
 // The variant of a quiet field, plus how far in its text starts.
-const QUIET: u16 = 3;
+const QUIET: u16 = 4;
+const NEAR: u16 = 3;
 
 fn editor(ui: &mut Ui, row: &Handle, variant: u16, state: State, lift: f32) -> Handle {
     let ruled = variant == 1;
-    let pad = if ruled { 0.0 } else { S[4] };
+    let pad = if ruled { 0.0 } else if variant == NEAR { S[3] - 2.0 } else { S[4] };
     ui.set_node_layout(row, &Node::row().w(Size::Grow).h(Size::Grow).padding(Edges::xy(pad, 0.0)));
     ui.style(row, match variant { 1 => &RULED, 2 => &REFUSED, _ => &FILLED }, State::default().focused(state.focused));
     let margin = if ruled { Edges::ZERO.l(-2.0).b(lift + 2.0) } else { Edges::ZERO.l(f32::from(variant.saturating_sub(QUIET))).b(lift) };

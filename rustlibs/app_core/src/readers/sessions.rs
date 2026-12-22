@@ -56,6 +56,7 @@ pub struct Project {
     pub project_origin: Option<Box<str>>,
     pub folder_id: Box<str>,
     pub available: bool,
+    pub unavailable_reason: Box<str>,
     pub error: Box<str>,
     pub pack: Option<Pack>,
     pub checkouts: Option<Vec<Checkout>>,
@@ -86,6 +87,9 @@ pub struct Pack {
     pub agentpack_id: Option<Box<str>>,
     pub heads: Vec<Box<str>>,
     pub preview_digest: Box<str>,
+    pub added: u64,
+    pub changed: u64,
+    pub removed: u64,
 }
 
 #[derive(Clone, Default, Deserialize, PartialEq)]
@@ -95,6 +99,7 @@ pub struct Checkout {
     pub kind: Box<str>,
     pub branch: Option<Box<str>>,
     pub dirty: Option<i64>,
+    pub sessions: u64,
 }
 
 impl Client {

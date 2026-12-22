@@ -2,9 +2,10 @@ use app_core::readers::project::snapshots::{
     Conflict, Diff, History, PackAction, Snapshot, SnapshotAction, SnapshotReply,
 };
 use app_core::readers::sessions::Project;
-use pxui::{Button, Dialog, DialogButton, Label, Overlay, TextField, Ui, ui::Node};
+use pxui::ui::{Align, Node, Size};
+use pxui::{Button, Dialog, DialogButton, Label, Overlay, TextField, Ui};
 
-use crate::kit;
+use crate::kit::{self, S};
 use crate::settings::ledger::popup_small;
 use pxui::{MenuItem, Rect};
 
@@ -64,6 +65,36 @@ impl Snapshots {
     }
 
     /// The dialogs over the page: moving the pack, and its history.
+    /// What the pack needs decided, above the packages.
+    pub fn draw_banner(&mut self, ui: &mut Ui, project: &Project, busy: bool) {
+        let (Some(pack), Some(key)) = (&project.pack, project.key.as_deref()) else { return; };
+        let split = pack.heads.len() > 1;
+        if &*pack.state != "conflict" && !split { return; }
+        let banner = |ui: &mut Ui, text: &str, f: &mut dyn FnMut(&mut Ui)| {
+            ui.row(Node::row().w(Size::Grow).wrap().pad_x(*kit::MARGIN).pad_y(S[2]).gap(S[4]).align(Align::Center), |ui| {
+                ui.label(text, kit::BODY.weight(600).wrap());
+                f(ui);
+            });
+        };
+        if &*pack.state == "conflict" {
+            let counts: Vec<String> = [(pack.added, "added"), (pack.changed, "changed"), (pack.removed, "removed")].into_iter().filter(|(count, _)| *count > 0).map(|(count, word)| format!("{count} {word}")).collect();
+            let counts = if counts.is_empty() { String::new() } else { format!(" ({})", counts.join(", ")) };
+            let ready = !busy && !split && !pack.preview_digest.is_empty();
+            let mut choice = None;
+            banner(ui, &format!("This checkout's agentpack.toml differs from agentpack's pack{counts}."), &mut |ui| {
+                if kit::button_small(ui, "pack-use-repo", "Use the repo's", kit::Level::Edge, !ready).clicked { choice = Some(PackAction::UseRepository); }
+                if kit::button_small(ui, "pack-fold-again", "Fold again", kit::Level::Edge, !ready).clicked { choice = Some(PackAction::FoldAgain); }
+                if kit::button_small(ui, "pack-compare", "Compare", kit::Level::Ghost, busy).clicked { (self.open, self.intent) = (true, Some(Intent::List)); }
+            });
+            if let Some(action) = choice { self.move_pack = Some((action, key.into(), pack.preview_digest.clone())); }
+        }
+        if split {
+            banner(ui, "This pack has conflicting saved revisions.", &mut |ui| {
+                if kit::button_small(ui, "pack-resolve", "Resolve…", kit::Level::Edge, busy).clicked { (self.open, self.intent) = (true, Some(Intent::List)); }
+            });
+        }
+    }
+
     pub fn draw(&mut self, ui: &mut Ui, project: Option<&Project>, busy: bool) -> bool {
         let write = project.is_some_and(|row| row.available) && !busy;
         let mut redraw = false;

@@ -36,9 +36,15 @@ pub struct GitStatus {
 pub struct CommitsAs {
     /// Empty for the machine's own git settings.
     pub identity: Box<str>,
-    via: Box<str>,
+    pub via: Box<str>,
     target: Box<str>,
     pub github_setup: Box<str>,
+    /// The repository's address, `host/owner/name`; empty for a folder without one.
+    pub remote: Box<str>,
+    pub repo_email: Box<str>,
+    pub can_push: Option<bool>,
+    #[serde(skip)]
+    pub default: Box<str>,
     #[serde(skip)]
     pub identities: Vec<super::system_panes::GitIdentity>,
 }

@@ -47,7 +47,7 @@ pub(crate) fn group_with(ui: &mut Ui, title: &str, first: Line, mut action: impl
         ui.within(&section, &mut |ui| {
             let margin = if wide { kit::pinned(MARGIN_HEAD, first.head()) } else { Node::column().w(Size::Grow) };
             ui.column(margin, |ui| {
-                ui.row(Node::row().w(Size::Grow).gap(S[4]).align(if wide { Align::Start } else { Align::Center }), |ui| {
+                ui.row(Node::row().w(Size::Grow).gap(S[3]).align(if wide { Align::Start } else { Align::Center }), |ui| {
                     let style = if wide { HEAD.line_height(*CTL) } else { GROUP.grow() };
                     ui.label(title, style.role(Role::Heading));
                     action(ui);

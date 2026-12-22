@@ -17,16 +17,12 @@ const MONO_FILES: &[&[&str]] = &[
 /// The font family of code and terminals, for `Label::font`.
 pub const MONO: u16 = 1;
 
-// Read once per process; a machine without any of them uses the face built into pxui.
+static MONO_FACES: std::sync::OnceLock<Vec<FontData<'static>>> = std::sync::OnceLock::new();
+
+// A machine without any of them uses the face built into pxui.
 fn fonts() -> &'static [FontData<'static>] {
     static FONTS: std::sync::OnceLock<Vec<FontData<'static>>> = std::sync::OnceLock::new();
-    FONTS.get_or_init(|| {
-        let found = MONO_FILES.iter().find_map(|files| files.iter().map(|path| std::fs::read(path).ok()).collect::<Option<Vec<_>>>());
-        let mono = found.map_or_else(|| vec![FontData(pxui::pragmasevka())], |files| {
-            files.into_iter().map(|bytes| FontData(Vec::leak(bytes))).collect()
-        });
-        [vec![SANS], mono].concat()
-    })
+    FONTS.get_or_init(|| [vec![SANS], MONO_FACES.get().cloned().unwrap_or_else(|| vec![FontData(pxui::pragmasevka())])].concat())
 }
 
 macro_rules! colors {
@@ -210,6 +206,14 @@ impl Theme {
             handle.set_color(token, Rgba::rgba(r, g, b, a));
         }
         Ok(Self { handle })
+    }
+
+    /// Finds the machine's code font with `read`, once per process and before the first `ui_desc`.
+    pub fn read_fonts(read: impl Fn(&str) -> Option<Vec<u8>>) {
+        MONO_FACES.get_or_init(|| {
+            let files = MONO_FILES.iter().find_map(|files| files.iter().map(|path| read(path)).collect::<Option<Vec<_>>>());
+            files.map_or_else(|| vec![FontData(pxui::pragmasevka())], |files| files.into_iter().map(|bytes| FontData(Vec::leak(bytes))).collect())
+        });
     }
 
     pub fn ui_desc() -> UiDesc<'static> {

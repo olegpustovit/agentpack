@@ -170,7 +170,7 @@ impl Packages {
         redraw |= self.draw_servers(ui, row, vault, write);
         ui.row(Node::row().w(Size::Grow).padding(Edges::ZERO.t(S[2])), |ui| {
             let search = kit::field(ui, "catalog-search", &self.find, &kit::Field {
-                name: "Add a package or MCP server", placeholder: "Add a package or MCP server", literal: true, h: Some(*kit::ROW_LIST), grab: self.focus_search, ..Default::default()
+                name: "Add a package or MCP server", placeholder: "Add a package or MCP server", literal: true, near: true, h: Some(*kit::ROW_LIST), grab: self.focus_search, ..Default::default()
             });
             self.focus_search = false;
             if let Some(text) = search.changed {

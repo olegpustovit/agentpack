@@ -882,6 +882,7 @@ fn history_prepend() -> Result<(), String> {
     use pxui::{FrameIn, Node, Ui};
 
     mem_sys::set_peer(pxui::library_counter);
+    app_ui::Theme::read_fonts(|path| std::fs::read(path).ok());
     let mut ui = Ui::new(&app_ui::Theme::ui_desc()).map_err(|error| error.to_string())?;
     let mut view = LiveRows::default();
     let images = pxui::images::Images::default();

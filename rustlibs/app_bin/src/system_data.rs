@@ -448,6 +448,18 @@ impl Request {
                     vec![Data::Project(target, reply, "Couldn't update the project app")]
                 }
                 ProjectAction::OpenApp(_) => return Err(ErrorKind::InvalidResponse.into()),
+                ProjectAction::Reload => {
+                    let details = project(client, &target).map(|details| ProjectReply::Details(details, false));
+                    vec![Data::Project(target, details, "Couldn't load project")]
+                }
+                ProjectAction::Git(binding) => {
+                    let git = client.bind_project_git(&target, binding.as_ref()).and_then(|()| client.project_git(&target)).map(ProjectReply::Git);
+                    vec![Data::Project(target, git, "Couldn’t change who commits in this project")]
+                }
+                ProjectAction::RemoveCheckout(directory, force) => {
+                    let outcome = client.remove_checkout(&target.machine, &directory, force).map(|outcome| ProjectReply::CheckoutRemoved(directory, outcome));
+                    vec![Data::Project(target, outcome, "Couldn't remove the checkout")]
+                }
                 ProjectAction::Package(action) => {
                     let reply = client.project_package_action(&target, action).map(ProjectReply::Package);
                     vec![Data::Project(target, reply, "Couldn't update project packages")]
@@ -1016,7 +1028,11 @@ fn project(client: &mut Client, target: &Target) -> Result<Details, Error> {
             Err(error) => (Vec::new(), error.kind == ErrorKind::NeedsUpdate),
         }
     } else { (Vec::new(), false) };
-    Ok(Details { row, apps, vault, vault_needs_update })
+    let git = client.project_git(target);
+    if matches!(&git, Err(error) if error.kind == ErrorKind::SignedOut) {
+        return Err(git.err().unwrap());
+    }
+    Ok(Details { row, apps, vault, vault_needs_update, git })
 }
 
 fn change_memory(client: &mut Client, id: &str, change: &ui::MemoryChange) -> Result<(), Error> {

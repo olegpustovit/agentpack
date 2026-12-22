@@ -668,10 +668,16 @@ impl Shell {
                 dirty | self.session_tools.draw_dialog(ui)
             }
             Route::Project { .. } => {
-                let dirty = self.project.draw(ui);
-                let Some(target) = self.project.take_new_chat() else { return dirty; };
-                self.navigate(Route::Sessions { filters: SessionQuery { new: true, ..self.build.query.clone() } });
-                self.new_sheet.place(&target.machine, target.directory);
+                let dirty = self.project.draw(ui, store);
+                let Some((machine, open)) = self.project.take_open() else { return dirty; };
+                match open {
+                    project::Open::Chat(route) => self.navigate(route),
+                    project::Open::Folder(folder) => self.navigate(Route::Project { machine, folder, install: false, find: None }),
+                    project::Open::NewChat(folder) => {
+                        self.navigate(Route::Sessions { filters: SessionQuery { new: true, ..self.build.query.clone() } });
+                        self.new_sheet.place(&machine, folder);
+                    }
+                }
                 true
             }
             Route::System { query, anchor } => {

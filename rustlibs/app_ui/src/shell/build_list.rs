@@ -78,10 +78,18 @@ fn state_word(row: &SessionRow, state: Glyph, age: bool, now: u64) -> Option<Str
         Glyph::Stopped if row.closed_at.is_some() => "closed",
         Glyph::Stopped if row.conversation_state.as_ref() == "needs_you" => "exited · request expired",
         Glyph::Stopped => "exited",
-        _ => return age.then(|| row.last_event_at.as_deref().or(row.last_used.as_deref()).or(row.started_at.as_deref()))
-            .flatten().and_then(utc_time_ms).map(|at| short_age(at, now)),
+        _ => return age.then(|| last_activity(row)).flatten().and_then(utc_time_ms).map(|at| short_age(at, now)),
     };
     Some(word.into())
+}
+
+pub(super) fn last_activity(row: &SessionRow) -> Option<&str> { row.last_event_at.as_deref().or(row.last_used.as_deref()).or(row.started_at.as_deref()) }
+
+/// What a project's list says under a chat: its state, its age, its agent.
+pub(super) fn about(store: &Store, row: &SessionRow, now: u64) -> String {
+    let word = state_word(row, glyph(store, row, now), false, now);
+    let age = last_activity(row).and_then(utc_time_ms).map(|at| short_age(at, now));
+    [word, age, Some(harness_name(&row.harness).to_owned())].into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 
 /// The agent CLI's name as people know it.
@@ -725,9 +733,9 @@ fn draw_heading(ui: &mut Ui, at: usize, text: &str, fold: Option<&Fold>, opened:
 }
 
 /// A secondary press, or a touch held in place.
-fn context(ui: &mut Ui, press: &Response) -> bool { press.secondary || ui.gesture(&press.handle, &pxui::GestureOpts::DEFAULT.long_press()).long_pressed }
+pub(super) fn context(ui: &mut Ui, press: &Response) -> bool { press.secondary || ui.gesture(&press.handle, &pxui::GestureOpts::DEFAULT.long_press()).long_pressed }
 
-fn press_point(ui: &Ui, press: &Response) -> Point {
+pub(super) fn press_point(ui: &Ui, press: &Response) -> Point {
     let (x, y) = ui.signal(&press.handle).press_point;
     Point::new(x as f32, y as f32)
 }

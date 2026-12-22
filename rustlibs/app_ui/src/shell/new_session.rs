@@ -1101,7 +1101,7 @@ pub fn worktree_fixture() -> NewSheet {
     sheet.checkout = "new".into();
     sheet.recent[0].checkouts = Some(vec![Checkout {
         directory: sheet.directory.clone(), kind: "checkout".into(),
-        branch: Some("main".into()), dirty: Some(1),
+        branch: Some("main".into()), dirty: Some(1), ..Default::default()
     }]);
     sheet
 }
@@ -1179,7 +1179,7 @@ fn new_session_github_preserves_the_branch_and_checkout_preview() {
         sheet.draw(ui, &store);
     });
     assert!(testing::find(&frame, Role::Button, "Clone and start chat").is_some());
-    assert!(testing::find(&frame, Role::Button, "Branch").is_some());
+    assert!(testing::find(&frame, Role::Button, "feature/native").is_some());
     sheet.start = true;
     let (machine, start) = sheet.take_start().unwrap();
     assert_eq!(machine.as_ref(), "local");

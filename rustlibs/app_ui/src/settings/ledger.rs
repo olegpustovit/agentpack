@@ -23,7 +23,7 @@ const FILLED: States = States::of(Look::NONE.fill(ink(SURFACE))).disabled(Look::
 pub(super) fn name_style() -> Label { BODY.line_height(if phone() { 23.375 } else { 19.25 }) }
 
 /// A small grey line under a name.
-pub(super) type Note<'a> = Option<&'a dyn fmt::Display>;
+pub(crate) type Note<'a> = Option<&'a dyn fmt::Display>;
 
 /// How a group's head lines up with the first row of its body.
 #[derive(Clone, Copy)]
@@ -54,7 +54,7 @@ pub(super) struct Hit {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Ledger {
+pub(crate) struct Ledger {
     pub wide: bool,
 }
 
@@ -367,7 +367,7 @@ pub(super) fn value(ui: &mut Ui, key: &'static str, name: &str, text: &str) -> O
 }
 
 /// A value that opens its choices: filled, its text and a chevron. Returns its box when pressed.
-pub(super) fn popup<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, value: &str, width: Size, color: ColorToken) -> Option<Rect> {
+pub(crate) fn popup<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, value: &str, width: Size, color: ColorToken) -> Option<Rect> {
     let press = ui.pressable(key, Node::row().w(width).h_px(*CTL).padding(Edges::new(S[3], 0.0, S[2], 0.0)).gap(S[2]).align(Align::Center), &Pressable::DEFAULT.look(&FILLED), |ui, _| {
         ui.label(value, if matches!(width, Size::Fit) { BODY.color(color) } else { BODY.color(color).grow().ellipsis() });
         let mark = ui.node("chevron", Node::DEFAULT.w_px(12.0).h_px(12.0));
@@ -399,12 +399,12 @@ pub(super) fn form_title(ui: &mut Ui, title: &str) {
 }
 
 /// Name and description, then the control: at the row's end in a sheet, after the 300 px name column in a wide ledger.
-pub(super) fn form_row(ui: &mut Ui, ledger: Option<Ledger>, name: &str, note: Note<'_>, control: impl FnMut(&mut Ui)) {
+pub(crate) fn form_row(ui: &mut Ui, ledger: Option<Ledger>, name: &str, note: Note<'_>, control: impl FnMut(&mut Ui)) {
     form_line(ui, ledger.unwrap_or(Ledger { wide: false }), |ui| subject_words(ui, name, note, Edges::ZERO, *BODY, Size::Grow), control);
 }
 
 /// `form_row` with its words drawn by the caller.
-pub(super) fn form_line(ui: &mut Ui, ledger: Ledger, mut words: impl FnMut(&mut Ui), mut control: impl FnMut(&mut Ui)) {
+pub(crate) fn form_line(ui: &mut Ui, ledger: Ledger, mut words: impl FnMut(&mut Ui), mut control: impl FnMut(&mut Ui)) {
     ui.row(Node::row().w(Size::Grow).min_h(*ROW_LIST).pad_y(S[2]).gap(S[4]).align(Align::Center), |ui| {
         ui.column(Node::column().w(Size::Grow).max_w(if ledger.wide { NAME_W } else { f32::INFINITY }), |ui| words(ui));
         ui.row(FIT.gap(S[2]).align(Align::Center), |ui| control(ui));

@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use crate::kit::{self, BODY, Level, META, S};
 use pxui::ui::{Align, Size};
 use pxui::Pressable;
+use pxui::geom::Edges;
 
 #[derive(Default)]
 pub(super) struct LocalItems {
@@ -140,8 +141,9 @@ impl LocalItems {
                 else if let Some(copy) = duplicate { format!("{} {}", if copy.kind.as_ref() == "exact" { "same as" } else { "differs from" }, copy.module.rsplit('/').next().unwrap_or(&copy.module)) }
                 else { saved.unwrap_or("").to_owned() };
             let allowed = write && blocker.is_none() && item.content_hash.as_ref().is_some_and(|id| !id.is_empty());
-            let row = ui.pressable(pxui::ui::key_of(0, &item.id), Node::column().w(Size::Grow), &Pressable::DEFAULT.look(&kit::WASH).disabled(!allowed), |ui, _| {
-                super::line(ui, &item.name, &note, blocker.is_some(), |ui| { ui.label(state, if changed { BODY.weight(650) } else { *META }); }, |_, _| {});
+            let row = ui.pressable(pxui::ui::key_of(0, &item.id), Node::column().w(Size::Grow).margin(Edges::ZERO.l(-16.0)).padding(Edges::ZERO.l(16.0)), &Pressable::DEFAULT.look(&kit::WASH).disabled(!allowed), |ui, _| {
+                let style = if blocker.is_some() { BODY.color(kit::TEXT2) } else { BODY.weight(if on { 650 } else { 400 }) };
+                super::line_in(ui, false, &item.name, &note, style, |ui| { ui.row(kit::FIT.padding(Edges::ZERO.t(if changed { 0.0 } else { 2.0 })), |ui| { ui.label(state, if changed { BODY.weight(650) } else { *META }); }); }, |_, _| {});
             });
             let states = pxui::A11yStates::CHECKABLE;
             ui.set_role(&row.handle, pxui::Role::Toggle, if on { states.with(pxui::A11yStates::CHECKED) } else { states });
@@ -450,6 +452,7 @@ fn project_local_items_show_pending_save_and_restore_a_failed_move() {
     assert!(testing::find(&ui, Role::Label, "Library · moved out of this repo").is_none());
     let release = [pxui::Event::pointer(pxui::Event::POINTER_RELEASED, 0, x, y)];
     ui.frame(&frame.time(1.9).events(&release), &mut draw).unwrap();
+    ui.frame(&frame.time(2.0), &mut draw).unwrap();
     assert!(testing::find(&ui, Role::Toggle, "Original skill").is_none());
     assert!(testing::find(&ui, Role::Label, "Library · moved out of this repo").is_some());
     assert!(testing::find(&ui, Role::Label, "Pending").is_some());

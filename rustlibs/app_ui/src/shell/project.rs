@@ -2,18 +2,23 @@ mod apps;
 mod artifacts;
 mod env;
 mod packages;
+mod places;
 mod snapshots;
 
 use app_core::client::{Error, ErrorKind};
 use app_core::readers::project::apps::{AppAction, AppReply};
 use app_core::readers::project::artifacts::{ArtifactAction, ArtifactReply};
 use app_core::readers::project::packages::{PackageAction, PackageReply};
+use app_core::readers::project::git::{Binding, Removed};
 use app_core::readers::project::snapshots::{SnapshotAction, SnapshotReply};
+use app_core::readers::session_git::CommitsAs;
+use app_core::store::Store;
 use app_core::readers::{
     project::{Apps, EnvChange, Target, Variable},
     sessions::Project,
     system_panes::Connection,
 };
+pub(super) use places::Open;
 use crate::kit::{self, BODY, CTL, HERO, META, S};
 use crate::system::ledger::{self, Line};
 use pxui::geom::Edges;
@@ -36,17 +41,21 @@ fn rare(ui: &mut Ui, key: &'static str, text: &str, name: &str, hot: bool) -> bo
 
 /// A line of the page (web `project-row.tsx`): its state in the margin, the name over where it is from, then its controls. A narrow
 /// page puts the state last.
-fn line(ui: &mut Ui, name: &str, meta: &str, dim: bool, mut state: impl FnMut(&mut Ui), mut controls: impl FnMut(&mut Ui, bool)) {
+fn line(ui: &mut Ui, name: &str, meta: &str, dim: bool, state: impl FnMut(&mut Ui), controls: impl FnMut(&mut Ui, bool)) {
+    line_in(ui, true, name, meta, if dim { BODY.color(kit::TEXT2) } else { *BODY }, state, controls);
+}
+
+/// `line` with its name's style, on the baseline of 28 px controls or as tight as its words.
+fn line_in(ui: &mut Ui, controlled: bool, name: &str, meta: &str, style: pxui::Label, mut state: impl FnMut(&mut Ui), mut controls: impl FnMut(&mut Ui, bool)) {
     let wide = ledger::wide(ui);
     let node = Node::row().w(Size::Grow).gap(S[3]).flags(pxui::ui::Flags::CLICKABLE);
-    // A wide line sets its words on the baseline of its 28 px controls.
-    let node = if wide { node.pad_y(S[1] + S[2]) } else { node.min_h(*kit::ROW_LIST).pad_y(S[1]).align(Align::Center) };
+    let node = if wide { node.pad_y(if controlled { S[1] + S[2] } else { S[2] }) } else { node.min_h(*kit::ROW_LIST).pad_y(S[1]).align(Align::Center) };
     let row = ui.node("line", node);
     let hot = kit::phone() || ui.hovered(&row, true);
     ui.within(&row, &mut |ui| {
-        if wide { ui.row(Node::row().w_px(96.0).min_h(*CTL).padding(Edges::ZERO.t(3.0)).align(Align::Start), |ui| state(ui)); }
-        ui.column(if wide { Node::column().w_px(ledger::SUBJECT).shrink(1.0).padding(Edges::ZERO.t(3.85)) } else { Node::column().w(Size::Grow) }, |ui| {
-            ui.label(name, if dim { BODY.color(kit::TEXT2) } else { *BODY }.grow().ellipsis());
+        if wide { ui.row(Node::row().w_px(96.0).min_h(if controlled { *CTL } else { 0.0 }).align(Align::Start), |ui| state(ui)); }
+        ui.column(if wide { Node::column().w_px(ledger::SUBJECT).shrink(1.0).padding(Edges::ZERO.t(if controlled { 3.85 } else { 0.0 })) } else { Node::column().w(Size::Grow) }, |ui| {
+            ui.label(name, style.grow().ellipsis());
             if !meta.is_empty() { ui.label(meta, META.grow().ellipsis()); }
         });
         controls(ui, hot);
@@ -83,6 +92,11 @@ pub enum Action {
     Package(PackageAction),
     App(AppAction),
     OpenApp(Box<str>),
+    Git(Option<Binding>),
+    /// Removes a checkout; true takes its uncommitted changes and open chats along.
+    RemoveCheckout(Box<str>, bool),
+    /// Reads the page again.
+    Reload,
 }
 
 pub enum Reply {
@@ -91,9 +105,13 @@ pub enum Reply {
     Artifact(ArtifactReply),
     Package(PackageReply),
     App(AppReply),
+    Git(Option<CommitsAs>),
+    CheckoutRemoved(Box<str>, Removed),
 }
 
 pub struct Details {
+    /// Who agents commit as; none without saved identities.
+    pub git: Result<Option<CommitsAs>, Error>,
     pub row: Option<Project>,
     pub apps: Result<Apps, Error>,
     pub vault: Vec<Connection>,
@@ -132,7 +150,9 @@ pub struct ProjectPage {
     details: Option<Details>,
     read_failure: Option<ErrorKind>,
     env: env::Env,
-    new_chat: bool,
+    open: Option<places::Open>,
+    reload: bool,
+    places: places::Places,
     snapshots: snapshots::Snapshots,
     artifacts: artifacts::LocalItems,
     packages: packages::Packages,
@@ -154,7 +174,9 @@ impl ProjectPage {
             details: None,
             read_failure: None,
             env: env::Env::default(),
-            new_chat: false,
+            open: None,
+            reload: false,
+            places: places::Places::default(),
             snapshots: snapshots::Snapshots::default(),
             artifacts: artifacts::LocalItems::default(),
             packages: packages::Packages::default(),
@@ -179,7 +201,9 @@ impl ProjectPage {
                 self.details = None;
                 self.read_failure = None;
                 self.env = env::Env::default();
-                self.new_chat = false;
+                self.open = None;
+                self.reload = false;
+                self.places = places::Places::default();
                 self.snapshots = snapshots::Snapshots::default();
                 self.artifacts = artifacts::LocalItems::default();
                 self.packages = packages::Packages::default();
@@ -254,6 +278,8 @@ impl ProjectPage {
                         details.vault_needs_update = false;
                     }
                 }
+                Reply::Git(git) => if let Some(details) = &mut self.details { details.git = Ok(git); },
+                Reply::CheckoutRemoved(directory, outcome) => self.places.removed(directory, outcome),
                 Reply::App(reply) => {
                     if let Some(apps) = self.apps.reply(reply) {
                         if let Some(details) = &mut self.details {
@@ -280,8 +306,9 @@ impl ProjectPage {
         if self.busy {
             return None;
         }
-        let details = self.details.as_ref()?;
         let target = self.target.as_ref()?;
+        if std::mem::take(&mut self.reload) { self.busy = true; return Some((target.clone(), Action::Reload)); }
+        let details = self.details.as_ref()?;
         let ready = details.row.as_ref().filter(|row| row.available);
         let env = ready.zip(details.apps.as_ref().ok()).and_then(|(_, apps)| self.env.take(apps, &details.vault)).map(Action::Env);
         let action = env
@@ -290,6 +317,8 @@ impl ProjectPage {
                 apps::AppCommand::Server(action) => Action::App(action),
                 apps::AppCommand::Open(url) => Action::OpenApp(url),
             }))
+            .or_else(|| self.places.binding.take().map(Action::Git))
+            .or_else(|| self.places.remove.take().map(|(directory, force)| Action::RemoveCheckout(directory, force)))
             .or_else(|| self.artifacts.take().map(Action::Artifact))
             .or_else(|| self.snapshots.take().map(Action::Snapshot))?;
         self.busy = true;
@@ -375,6 +404,7 @@ impl ProjectPage {
             }),
             vault: Vec::new(),
             vault_needs_update: false,
+            git: Ok(None),
             apps: Ok(Apps {
                 source: "repo".into(),
                 apps: vec![app_core::readers::project::apps::App {
@@ -411,76 +441,106 @@ impl ProjectPage {
         }
     }
 
-    fn draw_connected(&mut self, ui: &mut Ui) -> bool {
+    fn draw_connected(&mut self, ui: &mut Ui, store: &Store) -> bool {
         let mut dirty = false;
-        kit::page(ui, "project-page", |ui| dirty |= self.draw_page(ui));
+        kit::page(ui, "project-page", |ui| dirty |= self.draw_page(ui, store));
         dirty
     }
 
     /// Everything a project loads, on one page (web `sessions/project-page.tsx`).
-    fn draw_page(&mut self, ui: &mut Ui) -> bool {
+    fn draw_page(&mut self, ui: &mut Ui, store: &Store) -> bool {
+        use places::Open;
         let Some(target) = &self.target else { return false; };
         let row = self.details.as_ref().and_then(|details| details.row.as_ref());
         let folder = target.directory.trim_end_matches(['/', '\\']);
         let name = row.map(|row| &*row.name).filter(|name| !name.is_empty()).unwrap_or_else(|| folder.rsplit(['/', '\\']).next().unwrap_or(folder));
+        // The gateway lists its peers, never itself.
+        let peer = store.gateways.iter().find(|peer| peer.id == target.machine);
+        let machine = peer.map(|peer| &*peer.name).or_else(|| store.status.as_ref().and_then(|status| status.node_name.as_deref())).filter(|name| !name.is_empty()).unwrap_or(&target.machine);
         let ready = row.is_some_and(|row| row.available && row.error.is_empty());
-        let (mut dirty, mut chat) = (false, false);
+        let chats = self.places.chats(store, target, row);
+        let (mut dirty, mut open) = (false, None);
         ui.column(Node::column().w(Size::Grow).gap(S[2]).padding(Edges::ZERO.b(11.0)), |ui| {
             ui.label(name, HERO.role(Role::Heading));
-            ui.label_fmt(format_args!("{} · {}", target.machine, target.directory), META.grow().wrap());
+            ui.label_fmt(format_args!("{machine} · {}", target.directory), META.grow().wrap());
             if let Some(row) = row { self.snapshots.draw_pack(ui, row, self.busy); }
+            if ready && peer.is_none_or(|peer| peer.online) {
+                ui.row(kit::FIT.padding(Edges::ZERO.t(S[2])), |ui| if kit::primary(ui, "new-chat-here", "New chat here", false).clicked { open = Some(Open::NewChat(target.directory.clone())); });
+            }
+        });
+        if row.is_none() && self.details.is_none() && self.read_failure.is_none() {
+            ui.label("Loading project", META.grow().wrap());
+        } else if !ready {
+            let failure = self.read_failure.as_ref().map(|kind| kind.unavailable_label().unwrap_or("Couldn't load project"));
+            let reason = failure.or_else(|| row.map(|row| if row.available { &*row.error } else { &*row.unavailable_reason })).filter(|text| !text.is_empty()).unwrap_or("Project folder unavailable.");
+            ui.label(reason, BODY.grow().wrap());
+            ui.row(Node::row().gap(S[6]).align(Align::Center).padding(Edges::ZERO.t(S[4])), |ui| {
+                if kit::primary(ui, "another-folder", "Choose another folder", false).clicked { open = Some(Open::NewChat("".into())); }
+                if kit::word(ui, "try-again", "Try again").clicked { self.reload = true; }
+            });
+            dirty |= self.reload;
+        }
+        if let Some((row, details)) = row.zip(self.details.as_ref()) {
+            let enabled = ready && !self.busy;
             if ready {
-                ui.row(kit::FIT.padding(Edges::ZERO.t(S[2])), |ui| chat = kit::primary(ui, "new-chat-here", "New chat here", false).clicked);
+                if self.busy && !self.artifacts.draw_activity(ui) { ui.label("Saving change", *META); }
+                if details.vault_needs_update { ui.label("Vault · Needs update", *META); }
+                match &details.apps {
+                    Ok(apps) => {
+                        ledger::group(ui, "Apps", Line::Item, |ui| dirty |= self.apps.draw(ui, apps, enabled));
+                        ledger::group(ui, "Environment", Line::Item, |ui| dirty |= self.env.draw(ui, apps, &details.vault, enabled));
+                    }
+                    Err(error) => {
+                        let text = if error.kind == ErrorKind::NeedsUpdate { "Needs update" } else { "Couldn't load project configuration" };
+                        ledger::group(ui, "Apps", Line::Fact, |ui| { ui.label(text, *META); });
+                    }
+                }
+                ledger::group(ui, "Packages", Line::Item, |ui| {
+                    self.snapshots.draw_banner(ui, row, self.busy);
+                    self.artifacts.draw_moving_package(ui);
+                    dirty |= self.packages.draw(ui, row, &details.vault, !self.busy);
+                });
+                if self.artifacts.shown() {
+                    let mut all = false;
+                    let items = std::cell::RefCell::new(&mut self.artifacts);
+                    ledger::group_with(ui, "In this repo", Line::Fact, |ui| all = items.borrow_mut().draw_select(ui), |ui| dirty |= items.borrow_mut().draw(ui, true, self.busy));
+                    if all { self.artifacts.select_all(); dirty = true; }
+                } else {
+                    dirty |= self.artifacts.draw(ui, true, self.busy);
+                }
             }
-        });
-        if chat { self.new_chat = true; }
-        let Some(details) = &self.details else {
-            let label = self.read_failure.as_ref().map_or("Loading project", |kind| kind.unavailable_label().unwrap_or("Couldn't load project"));
-            ui.label(label, BODY.grow().wrap());
-            return chat;
-        };
-        let Some(row) = &details.row else {
-            ui.label("Project folder unavailable.", *BODY);
-            return chat;
-        };
-        if !row.available { ui.label("Offline", *META); }
-        if self.busy && !self.artifacts.draw_activity(ui) { ui.label("Saving change", *META); }
-        if details.vault_needs_update { ui.label("Vault · Needs update", *META); }
-        let enabled = row.available && !self.busy;
-        match &details.apps {
-            Ok(apps) => {
-                ledger::group(ui, "Apps", Line::Item, |ui| dirty |= self.apps.draw(ui, apps, enabled));
-                ledger::group(ui, "Environment", Line::Item, |ui| dirty |= self.env.draw(ui, apps, &details.vault, enabled));
+            let folders = self.places.folders(row);
+            if folders.len() > 1 {
+                ledger::group(ui, "Folders", Line::Plain, |ui| open = self.places.draw_folders(ui, &folders, target, !self.busy).or(open.take()));
             }
-            Err(error) => {
-                let text = if error.kind == ErrorKind::NeedsUpdate { "Needs update" } else { "Couldn't load project configuration" };
-                ledger::group(ui, "Apps", Line::Fact, |ui| { ui.label(text, *META); });
+            if ready {
+                match &details.git {
+                    Ok(None) => {}
+                    Ok(Some(git)) => { ledger::group(ui, "Git", Line::Fact, |ui| self.places.draw_git(ui, git, machine, enabled)); }
+                    Err(error) => {
+                        let old = error.kind == ErrorKind::NeedsUpdate;
+                        ledger::group(ui, "Git", Line::Acts, |ui| ledger::row(ui, if old { "Needs update" } else { "Couldn’t load the Git identity" }, if old { "Update Agentpack on this machine to choose who agents commit as." } else { "" }, if old { Line::Plain } else { Line::Acts }, |ui| {
+                            if !old && kit::word(ui, "retry-git", "Retry").clicked { self.reload = true; }
+                        }));
+                    }
+                }
             }
         }
-        ledger::group(ui, "Packages", Line::Item, |ui| {
-            self.artifacts.draw_moving_package(ui);
-            dirty |= self.packages.draw(ui, row, &details.vault, !self.busy);
-        });
-        if self.artifacts.shown() {
-            let mut all = false;
-            let items = std::cell::RefCell::new(&mut self.artifacts);
-            ledger::group_with(ui, "In this repo", Line::Item, |ui| all = items.borrow_mut().draw_select(ui), |ui| dirty |= items.borrow_mut().draw(ui, row.available, self.busy));
-            if all { self.artifacts.select_all(); dirty = true; }
-        } else {
-            dirty |= self.artifacts.draw(ui, row.available, self.busy);
+        if !chats.is_empty() {
+            ledger::group(ui, "Chats", Line::Plain, |ui| open = self.places.draw_chats(ui, store, &chats).or(open.take()));
         }
-        dirty |= self.snapshots.draw(ui, Some(row), self.busy);
-        dirty | chat
+        if let Some(row) = row { dirty |= self.snapshots.draw(ui, Some(row), self.busy); }
+        dirty |= open.is_some() || self.reload;
+        if open.is_some() { self.open = open; }
+        dirty
     }
 
-    /// Whether "New chat here" was pressed since last asked.
-    pub fn take_new_chat(&mut self) -> Option<Target> {
-        std::mem::take(&mut self.new_chat).then(|| self.target.clone()).flatten()
-    }
+    /// The chat or folder pressed since last asked, and the machine it is on.
+    pub(super) fn take_open(&mut self) -> Option<(Box<str>, places::Open)> { self.target.as_ref().map(|target| target.machine.clone()).zip(self.open.take()) }
 
-    pub fn draw(&mut self, ui: &mut Ui) -> bool {
+    pub fn draw(&mut self, ui: &mut Ui, store: &Store) -> bool {
         if self.connected {
-            return self.draw_connected(ui);
+            return self.draw_connected(ui, store);
         }
         let mut dirty = false;
         let title = ui.label("Project", pxui::Label::TITLE);
@@ -552,16 +612,16 @@ mod tests {
         page.sync(&crate::parse("/sessions/project/desk/%2Fcheckout").unwrap());
         let target = page.target.clone().unwrap();
         page.failed(&target, ErrorKind::NeedsUpdate);
-        let ui = doc::frames(2, &mut |ui| { page.draw(ui); });
+        let ui = doc::frames(2, &mut |ui| { page.draw(ui, &Store::default()); });
         assert!(testing::find(&ui, Role::Label, "Needs update").is_some());
         page.replace(&target, Reply::Details(Details {
             row: Some(Project { name: "Fixture".into(), available: true, ..Default::default() }),
-            vault: Vec::new(), vault_needs_update: true, apps: Ok(Apps::default()),
+            vault: Vec::new(), vault_needs_update: true, git: Ok(None), apps: Ok(Apps::default()),
         }, false));
-        let ui = doc::frames(2, &mut |ui| { page.draw(ui); });
+        let ui = doc::frames(2, &mut |ui| { page.draw(ui, &Store::default()); });
         assert!(testing::find(&ui, Role::Label, "Vault · Needs update").is_some());
         assert!(testing::find(&ui, Role::Button, "Retry").is_none());
-        let ui = doc::frames(2, &mut |ui| { page.draw(ui); });
+        let ui = doc::frames(2, &mut |ui| { page.draw(ui, &Store::default()); });
         assert!(testing::find(&ui, Role::Label, "No apps").is_some());
     }
 
@@ -574,9 +634,9 @@ mod tests {
         assert!(page.take_action().is_none());
         page.replace(&target, Reply::Details(Details {
             row: Some(Project { name: "Fixture".into(), available: true, ..Default::default() }),
-            vault: Vec::new(), vault_needs_update: false, apps: Ok(Apps::default()),
+            vault: Vec::new(), vault_needs_update: false, git: Ok(None), apps: Ok(Apps::default()),
         }, false));
-        let ui = doc::frames(2, &mut |ui| { page.draw(ui); });
+        let ui = doc::frames(2, &mut |ui| { page.draw(ui, &Store::default()); });
         assert!(ui.a11y_nodes().iter().any(|node| {
             node.is_role(Role::TextField)
                 && node.states & pxui::A11yStates::FOCUSED.bits() != 0
@@ -598,7 +658,7 @@ mod tests {
             find: None,
         });
         let mut build = |ui: &mut pxui::Ui| {
-            let _ = page.draw(ui);
+            let _ = page.draw(ui, &Store::default());
         };
         let ui = doc::frames(1, &mut build);
         assert!(testing::find(&ui, Role::Label, "Project page").is_some());
