@@ -21,7 +21,7 @@ The Mac mini ran Agentpack from the `app/device-check` checkout at baseline `52c
 Run from the dedicated Mac checkout. `SIM_ID` must identify a simulator created for the run, and `APP_LINK` must target a session from the loopback fixture.
 
 ~~~sh
-export CARGO_TARGET_DIR=/Users/snowbear/projects/tmp/ap-native-target-device
+export CARGO_TARGET_DIR="$PWD/target-device"
 export CARGO_BUILD_JOBS=6
 bash macos/check.sh
 make dmg MACOS_DMG_MODE=--unsigned VERSION=0.1.0 MACOS_ARCHIVES="$CARGO_TARGET_DIR/archives" MACOS_DMG_DIR="$CARGO_TARGET_DIR/dmg"
