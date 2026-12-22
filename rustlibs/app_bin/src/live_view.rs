@@ -32,7 +32,6 @@ pub(super) struct LiveView {
     goal: Goal,
     review: Review,
     review_open: bool,
-    earlier_count: usize,
     earlier_cursor: Option<u64>,
     details_seq: Option<u64>,
     working_since: Option<f64>,
@@ -118,7 +117,6 @@ impl LiveView {
         self.goal = Goal::default();
         self.review = Review::default();
         self.review_open = false;
-        self.earlier_count = 0;
         self.earlier_cursor = None;
         self.details_seq = None;
         self.working_since = None;
@@ -396,12 +394,7 @@ impl LiveView {
         self.earlier_cursor = earlier_cursor;
         let rows = selected_rows(store, live);
         let earlier = earlier_rows(live, rows);
-        if earlier.len() != self.earlier_count {
-            self.earlier_count = earlier.len();
-            self.rows.show_earlier();
-        }
-        self.rows
-            .prepare(earlier, rows, filters.sub.as_deref().unwrap_or_default());
+        let prepended = self.rows.prepare(earlier, rows, filters.sub.as_deref().unwrap_or_default());
         let request = active_request(live).filter(|_| writable(store, live));
         let working = request.is_none() && row.is_some_and(|row| {
             row.reachable && row.conversation_state.as_ref() == "working"
@@ -416,7 +409,7 @@ impl LiveView {
             self.shown_request = id.map(Box::from);
             self.dock.reset(request.map_or(&[], std::slice::from_ref));
         }
-        redraw
+        redraw || prepended
     }
 
     fn refresh_details(&mut self, row: Option<&SessionRow>, pending: bool) -> bool {

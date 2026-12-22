@@ -21,6 +21,7 @@ pub(super) enum Scenario {
     Idle600,
     SessionList,
     History,
+    HistoryPrepend,
     NewSession,
     BrowseFolders,
     GithubSession,
@@ -95,6 +96,9 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     }
     if scenario == Scenario::ChatStream {
         return chat_stream::run();
+    }
+    if scenario == Scenario::HistoryPrepend {
+        return history_prepend();
     }
     mem_sys::set_peer(pxui::library_counter);
     // Synthetic frames should reach Metal even if another window takes the desktop.
@@ -566,7 +570,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::EventLoss => ("live-events-paused", MEASURED_FRAMES),
         Scenario::Memory => ("memory", 0),
         Scenario::Terminal => ("terminal", MEASURED_FRAMES),
-        Scenario::ColdStart | Scenario::ChatStream => unreachable!(),
+        Scenario::ColdStart | Scenario::ChatStream | Scenario::HistoryPrepend => unreachable!(),
         Scenario::Project(section) => (section.scenario(), MEASURED_FRAMES),
         Scenario::Usage => ("usage", MEASURED_FRAMES),
         Scenario::Machines => ("machines", MEASURED_FRAMES),
@@ -817,4 +821,43 @@ impl Scenario {
             .collect();
         store
     }
+}
+
+fn history_prepend() -> Result<(), String> {
+    use app_core::conversation::{Kind, Row};
+    use app_ui::{chat::LiveRows, SessionQuery};
+    use pxui::{FrameIn, Node, Ui};
+
+    mem_sys::set_peer(pxui::library_counter);
+    let mut ui = Ui::new(&app_ui::Theme::ui_desc()).map_err(|error| error.to_string())?;
+    let mut view = LiveRows::default();
+    let images = pxui::images::Images::default();
+    let store = Store::default();
+    let query = SessionQuery::default();
+    let row = |id| Row { id, kind: Kind::User, text: "Fixture message".into(), ..Default::default() };
+    let recent: Vec<_> = (100..150).map(row).collect();
+    let earlier: Vec<_> = (1..100).map(row).collect();
+    let render = |view: &mut LiveRows, ui: &mut Ui, earlier: &[Row]| -> Result<bool, String> {
+        let prepended = view.prepare(earlier, &recent, "");
+        ui.frame(&FrameIn::new(500.0, 360.0), &mut |ui| {
+            ui.column(Node::column().h_px(320.0), |ui| {
+                view.draw(ui, earlier, &recent, &images, &store, Some(("fixture", "chat", &query)));
+            });
+        }).map_err(|error| error.to_string())?;
+        view.finish(ui);
+        Ok(prepended)
+    };
+    for _ in 0..8 { render(&mut view, &mut ui, &[])?; }
+    if !render(&mut view, &mut ui, &earlier)? {
+        return Err("The earlier history page did not reach the measured transcript".into());
+    }
+    for _ in 0..WARMUP_FRAMES { render(&mut view, &mut ui, &earlier)?; }
+    let mut allocs = 0;
+    for _ in 0..MEASURED_FRAMES {
+        mem_sys::local_reset();
+        render(&mut view, &mut ui, &earlier)?;
+        allocs += mem_sys::local_alloc_count();
+    }
+    println!("PERF history-prepend frames={MEASURED_FRAMES} allocs={allocs}");
+    if allocs == 0 { Ok(()) } else { Err("The measured transcript allocated after prepending history".into()) }
 }

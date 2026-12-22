@@ -13,7 +13,8 @@ pub struct LiveRows {
     text: Option<Handle>,
     follow: bool,
     reveal: bool,
-    reveal_earlier: bool,
+    earliest: Option<u64>,
+    prepended: usize,
     offset: f32,
     height: f32,
     count: usize,
@@ -34,7 +35,8 @@ impl Default for LiveRows {
             text: None,
             follow: true,
             reveal: true,
-            reveal_earlier: false,
+            earliest: None,
+            prepended: 0,
             offset: 0.0,
             height: 0.0,
             count: 0,
@@ -64,21 +66,27 @@ impl LiveRows {
     pub fn jump_to_latest(&mut self) {
         self.follow = true;
         self.reveal = true;
+        self.prepended = 0;
     }
 
-    pub fn show_earlier(&mut self) {
-        self.follow = false;
-        self.reveal = false;
-        self.reveal_earlier = true;
-    }
-
-    pub fn prepare(&mut self, earlier: &[Row], rows: &[Row], subagent: &str) {
+    pub fn prepare(&mut self, earlier: &[Row], rows: &[Row], subagent: &str) -> bool {
         let scope_changed = self.subagent != subagent;
         if scope_changed {
             self.subagent.clear();
             self.subagent.push_str(subagent);
             self.jump_to_latest();
             self.preview = None;
+        }
+        let earliest = earlier.first().or_else(|| rows.first()).map(|row| row.id);
+        let old_head = std::mem::replace(&mut self.earliest, earliest);
+        let added = old_head.filter(|old| !scope_changed && self.list.is_some()
+            && earlier.first().is_some_and(|row| row.id < *old)).map_or(0, |old| {
+            earlier.iter().take_while(|row| row.id < old).filter(|row| row.subagent == subagent).count()
+        });
+        if added > 0 {
+            self.follow = false;
+            self.reveal = false;
+            self.prepended += added;
         }
         let count = earlier.len() + rows.len();
         if scope_changed || self.indexed_count != Some(count) {
@@ -92,6 +100,7 @@ impl LiveRows {
                     .filter_map(|(i, row)| (row.subagent == subagent).then_some(i)),
             );
         }
+        added > 0
     }
 
     pub fn draw(
@@ -120,6 +129,9 @@ impl LiveRows {
         self.tail = None;
         self.text = None;
         let mut route = None;
+        if let Some(list) = self.list.filter(|_| self.prepended != 0) {
+            ui.keep_scroll_on_prepend(&list, std::mem::take(&mut self.prepended));
+        }
         let list = ui.section_list(
             "thread",
             &SectionList::new(count)
@@ -142,10 +154,7 @@ impl LiveRows {
         );
         self.indices = indices;
         self.list = Some(list.handle);
-        if self.reveal_earlier {
-            ui.set_scroll_offset(&list.handle, 0.0);
-            self.reveal_earlier = false;
-        } else if self.reveal {
+        if self.reveal {
             ui.set_scroll_offset(&list.handle, f32::MAX);
             self.reveal = false;
         }
@@ -417,4 +426,42 @@ fn live_rows_follow_growth_until_the_reader_scrolls_up() {
     render(&mut view, &mut ui, &rows);
     render(&mut view, &mut ui, &rows);
     assert!(ui.scroll(&view.list.unwrap()).settled > offset);
+}
+
+#[test]
+fn history_prepend_retains_the_reading_row_at_the_same_offset() {
+    use pxui::{FrameIn, Role, testing};
+    let earlier = [
+        Row { id: 2, kind: Kind::User, text: "A tall history row. ".repeat(12), ..Default::default() },
+        Row { id: 3, kind: Kind::User, text: "Short history".into(), ..Default::default() },
+    ];
+    let rows: Vec<_> = (10..46).map(|id| Row {
+        id, kind: Kind::User, text: format!("Message {id}"), ..Default::default()
+    }).collect();
+    let images = Images::default();
+    let store = Store::default();
+    let filters = SessionQuery::default();
+    let mut view = LiveRows::default();
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let render = |view: &mut LiveRows, ui: &mut Ui, history: &[Row]| {
+        let prepended = view.prepare(history, &rows, "");
+        ui.frame(&FrameIn::new(500.0, 300.0), &mut |ui| {
+            ui.column(Node::column().h_px(240.0), |ui| {
+                view.draw(ui, history, &rows, &images, &store, Some(("peer", "chat", &filters)));
+            });
+        }).unwrap();
+        view.finish(ui);
+        prepended
+    };
+    for _ in 0..3 { render(&mut view, &mut ui, &[]); }
+    ui.set_scroll_offset(&view.list.unwrap(), 11.0);
+    for _ in 0..2 { render(&mut view, &mut ui, &[]); }
+    let reading = |ui: &Ui| testing::find(ui, Role::Label, "Message 11").map(|rect| rect.y);
+    let before = reading(&ui).expect("message 11 is visible before the page arrives");
+    assert!(render(&mut view, &mut ui, &earlier));
+    assert_eq!(reading(&ui), Some(before));
+    assert!(ui.scroll(&view.list.unwrap()).settled > 11.0, "the viewport moved with the reading row");
+    assert!(!render(&mut view, &mut ui, &earlier));
+    assert_eq!(reading(&ui), Some(before));
 }
