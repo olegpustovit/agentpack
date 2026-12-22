@@ -1,7 +1,7 @@
 use super::{fixture, fs, Deserialize, Duration, Instant, Replay};
 use crate::{
     db::{db_value, sql},
-    http::{gateway_state, serve, HttpObservation},
+    http::{gateway_state, serve_with_startup_timeout, HttpObservation},
     worker::StopWorkers,
 };
 use serde_json::Value;
@@ -44,7 +44,7 @@ fn replay_conversation_resume(path: &str, with_image: bool) {
         .env("AGENTPACK_TEST_ACP", "2")
         .env("AGENTPACK_TEST_ACP_FIXTURE", &events)
         .env("TS_SOCKET", root.join("offline.sock"));
-    let (gateway, address) = serve(command);
+    let (gateway, address) = serve_with_startup_timeout(command, Duration::from_millis(2500));
     let workers = StopWorkers(&replay.home);
     let id = captured.id;
     assert!(

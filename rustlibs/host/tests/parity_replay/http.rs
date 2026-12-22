@@ -65,7 +65,15 @@ impl Drop for Server {
     }
 }
 
-pub(super) fn announce(mut command: Command, input: Option<&[u8]>) -> (Server, String) {
+pub(super) fn announce(command: Command, input: Option<&[u8]>) -> (Server, String) {
+    announce_with_timeout(command, input, Duration::from_millis(1500))
+}
+
+fn announce_with_timeout(
+    mut command: Command,
+    input: Option<&[u8]>,
+    timeout: Duration,
+) -> (Server, String) {
     use std::io::{BufRead, BufReader};
     if input.is_some() {
         command.stdin(Stdio::piped());
@@ -88,14 +96,21 @@ pub(super) fn announce(mut command: Command, input: Option<&[u8]>) -> (Server, S
         let _ = std::io::copy(&mut reader, &mut std::io::sink());
     }));
     let line = receive
-        .recv_timeout(Duration::from_millis(1500))
+        .recv_timeout(timeout)
         .unwrap()
         .unwrap();
     (server, line)
 }
 
 pub(super) fn serve(command: Command) -> (Server, std::net::SocketAddr) {
-    let (server, url) = announce(command, None);
+    serve_with_startup_timeout(command, Duration::from_millis(1500))
+}
+
+pub(super) fn serve_with_startup_timeout(
+    command: Command,
+    timeout: Duration,
+) -> (Server, std::net::SocketAddr) {
+    let (server, url) = announce_with_timeout(command, None, timeout);
     let address: std::net::SocketAddr =
         url.trim().strip_prefix("http://").unwrap().parse().unwrap();
     assert!(address.ip().is_loopback());
