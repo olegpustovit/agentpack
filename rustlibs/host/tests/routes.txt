@@ -175,6 +175,8 @@ POST /api/local/sessions/{id}/presence
 POST /api/login
 POST /api/logout
 POST /api/logout-all
+POST /api/logout-all/push
+POST /api/logout/push
 POST /api/logs/ingest
 POST /api/logs/issues/{fingerprint}/ignore
 POST /api/logs/issues/{fingerprint}/reopen
