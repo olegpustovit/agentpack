@@ -9,6 +9,22 @@ use std::time::{Duration, Instant};
 const INTERVAL: Duration = Duration::from_secs(5);
 const MAX_SNAPSHOT: u64 = 16 * 1024 * 1024;
 
+struct SnapshotWriter<'a>(&'a mut Vec<u8>);
+
+impl io::Write for SnapshotWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.0.len() + bytes.len() > MAX_SNAPSHOT as usize - 2 {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 #[derive(Default, Deserialize, Serialize)]
 pub struct Snapshot {
     build: Box<str>,
@@ -125,21 +141,29 @@ impl Cache {
             gateway: &self.gateway,
             sign_in: self.sign_in,
             sessions,
-            chats: &chats[..chats.len().min(5)],
+            chats: &[],
         })?;
-        if bytes.len() as u64 > MAX_SNAPSHOT {
-            // Large chat histories must not stop the next launch from restoring its session list.
-            bytes = serde_json::to_vec(&Body {
-                build: &self.build,
-                gateway: &self.gateway,
-                sign_in: self.sign_in,
-                sessions,
-                chats: &[],
-            })?;
-        }
         if bytes.len() as u64 > MAX_SNAPSHOT {
             return Err(io::ErrorKind::InvalidData.into());
         }
+        // Leave room for the closing ]} while trying each history in recency order.
+        bytes.truncate(bytes.len() - 2);
+        let empty = bytes.len();
+        for chat in chats.iter().take(5) {
+            let start = bytes.len();
+            if start != empty {
+                if start == MAX_SNAPSHOT as usize - 2 {
+                    break;
+                }
+                bytes.push(b',');
+            }
+            match serde_json::to_writer(SnapshotWriter(&mut bytes), chat) {
+                Ok(()) => (),
+                Err(error) if error.io_error_kind() == Some(io::ErrorKind::WriteZero) => bytes.truncate(start),
+                Err(error) => return Err(error.into()),
+            }
+        }
+        bytes.extend_from_slice(b"]}");
         crate::disk::replace(&self.path, &bytes)?;
         self.last_write = Some(now);
         Ok(None)
@@ -172,7 +196,7 @@ fn snapshot_restores_300_sessions_and_five_chats_and_throttles_writes() {
             ..SessionRow::default()
         })
         .collect();
-    let chats: Vec<_> = sessions[..6]
+    let mut chats: Vec<_> = sessions[..6]
         .iter()
         .map(|session| CachedChat {
             node: "desk".into(),
@@ -204,6 +228,16 @@ fn snapshot_restores_300_sessions_and_five_chats_and_throttles_writes() {
     other_sign_in.bind_to(&other_token);
     let other = other_sign_in.load().unwrap();
     assert!(other.sessions.is_empty() && other.chats.is_empty());
+    for chat in &mut chats {
+        chat.rows.push(Row { text: chat.session.to_string(), ..Row::default() });
+    }
+    chats[1].rows[0].text = "x".repeat(MAX_SNAPSHOT as usize);
+    cache.write(now + INTERVAL, &sessions, &chats).unwrap();
+    assert!(fs::metadata(&cache.path).unwrap().len() <= MAX_SNAPSHOT);
+    let saved = cache.load().unwrap();
+    assert_eq!(saved.sessions.len(), 300);
+    assert_eq!(saved.chats.iter().map(|chat| chat.rows[0].text.as_str()).collect::<Vec<_>>(),
+        ["fixture-0", "fixture-2", "fixture-3", "fixture-4"]);
     cache.forget().unwrap();
     assert!(cache.load().unwrap().sessions.is_empty());
     fs::remove_dir_all(directory).unwrap();
