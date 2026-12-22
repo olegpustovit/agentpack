@@ -161,6 +161,44 @@ impl Row {
     }
 }
 
+/// How full the agent's context window is, in tokens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContextUse {
+    pub percent: u8,
+    /// "42% context".
+    pub label: Box<str>,
+    pub used: u64,
+    pub limit: u64,
+}
+
+/// One step of the agent's plan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanStep {
+    pub text: Box<str>,
+    pub state: StepState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepState {
+    Pending,
+    Active,
+    Completed,
+}
+
+/// A command the agent runs from the composer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Command {
+    /// With its slash.
+    pub name: Box<str>,
+    /// What to write after it.
+    pub argument: Box<str>,
+    pub text: Box<str>,
+}
+
+impl From<&str> for Command {
+    fn from(name: &str) -> Self { Self { name: name.into(), ..Self::default() } }
+}
+
 pub enum Patch {
     Insert(Row),
     Append {
@@ -173,8 +211,8 @@ pub enum Patch {
     SignIn(crate::store::Request),
     MoveStarted(Box<str>),
     MoveEnded(Row),
-    Context(u8, Box<str>),
-    Commands(Vec<Box<str>>),
+    Context(ContextUse),
+    Commands(Vec<Command>),
     Configuration(Vec<crate::store::ConfigSetting>),
 }
 
@@ -272,6 +310,7 @@ pub struct Conversation {
     cells: cells::Cells,
     turn: u64,
     queue: Vec<QueuedPrompt>,
+    plan: Vec<PlanStep>,
     start_key: Option<Box<str>>,
     requests_open: bool,
     context_percent: Option<u8>,
@@ -547,19 +586,23 @@ impl Conversation {
             if let Some(commands) = payload["availableCommands"].as_array() {
                 let commands = commands.iter().filter_map(|command| {
                     let name = command["name"].as_str()?.trim_start_matches('/');
-                    (!name.is_empty() && !name.chars().any(char::is_whitespace)).then(|| format!("/{name}").into_boxed_str())
+                    (!name.is_empty() && !name.chars().any(char::is_whitespace)).then(|| Command {
+                        name: format!("/{name}").into(),
+                        argument: command["input"]["hint"].as_str().unwrap_or_default().into(),
+                        text: command["description"].as_str().unwrap_or_default().into(),
+                    })
                 }).collect::<Vec<_>>();
                 return Ok(Some(RowsChanged { first: self.rows.len(), count: 0, patch: Patch::Commands(commands) }));
             }
         }
         if kind == "usage_update" && payload["_subagent"].is_null() {
-            if let Some((fraction, _)) = crate::context::usage(payload) {
+            if let Some((fraction, used, limit)) = crate::context::usage(payload) {
                 let percent = (fraction * 100.0).round() as u8;
                 if self.context_percent.replace(percent) != Some(percent) {
                     return Ok(Some(RowsChanged {
                         first: self.rows.len(),
                         count: 0,
-                        patch: Patch::Context(percent, format!("{percent}% context").into()),
+                        patch: Patch::Context(ContextUse { percent, label: format!("{percent}% context").into(), used, limit }),
                     }));
                 }
             }
@@ -608,6 +651,17 @@ impl Conversation {
             "permission_request" | "permission_result" | "elicitation" | "elicitation_result" => {
                 true
             }
+            "plan" | "plan_update" | "plan_removed" if payload["_subagent"].is_null() => {
+                self.plan = payload["entries"].as_array().into_iter().flatten().filter_map(|entry| Some(PlanStep {
+                    text: entry["content"].as_str()?.into(),
+                    state: match field(entry, "status") {
+                        "completed" => StepState::Completed,
+                        "in_progress" => StepState::Active,
+                        _ => StepState::Pending,
+                    },
+                })).collect();
+                true
+            }
             "turn_end" | "agent_exit"
                 if self.requests_open && self.reducer.state.items.is_empty() =>
             {
@@ -636,6 +690,7 @@ impl Conversation {
                             .filter_map(chat_controls::request)
                             .collect(),
                         queue: self.queue.clone(),
+                        plan: self.plan.clone(),
                     },
                     finalized.into_iter().collect(),
                 ),
@@ -1457,10 +1512,10 @@ mod tests {
     fn command_patches_carry_the_latest_parent_list_and_accept_an_empty_replacement() {
         let mut conversation = Conversation::default();
         let old = conversation.ingest(br#"{"seq":1,"kind":"available_commands_update","payload":{"availableCommands":[{"name":"old"}]}}"#).unwrap().unwrap();
-        assert!(matches!(old.patch, Patch::Commands(commands) if commands[0].as_ref() == "/old"));
+        assert!(matches!(old.patch, Patch::Commands(commands) if &*commands[0].name == "/old"));
         assert!(conversation.ingest(br#"{"seq":2,"kind":"available_commands_update","payload":{"_subagent":"helper","availableCommands":[{"name":"helper-only"}]}}"#).unwrap().is_none());
         let latest = conversation.ingest(br#"{"seq":3,"kind":"available_commands_update","payload":{"availableCommands":[{"name":"compact"},{"name":"/bundle:guide"},{"name":"not a command"}]}}"#).unwrap().unwrap();
-        assert!(matches!(latest.patch, Patch::Commands(commands) if commands == [Box::from("/compact"), Box::from("/bundle:guide")]));
+        assert!(matches!(latest.patch, Patch::Commands(commands) if commands == ["/compact".into(), "/bundle:guide".into()]));
         let empty = conversation.ingest(br#"{"seq":4,"kind":"available_commands_update","payload":{"availableCommands":[]}}"#).unwrap().unwrap();
         assert!(matches!(empty.patch, Patch::Commands(commands) if commands.is_empty()));
     }
@@ -1471,11 +1526,11 @@ mod tests {
         let mut feed = |line: &[u8]| conversation.ingest(line).unwrap();
         let patch = feed(br#"{"seq":1,"kind":"usage_update","payload":{"used":251,"size":1000}}"#).unwrap();
         assert_eq!(patch.count, 0);
-        assert!(matches!(patch.patch, Patch::Context(25, label) if label.as_ref() == "25% context"));
+        assert!(matches!(patch.patch, Patch::Context(context) if context.percent == 25 && &*context.label == "25% context"));
         assert!(feed(br#"{"seq":2,"kind":"usage_update","payload":{"used":252,"size":1000}}"#).is_none());
         assert!(feed(br#"{"seq":3,"kind":"usage_update","payload":{"used":800,"size":1000,"_subagent":"helper"}}"#).is_none());
         let patch = feed(br#"{"seq":4,"kind":"usage_update","payload":{"contextTokens":1002,"contextLimit":1000}}"#).unwrap();
-        assert!(matches!(patch.patch, Patch::Context(100, _)));
+        assert!(matches!(patch.patch, Patch::Context(ContextUse { percent: 100, .. })));
         assert!(feed(br#"{"seq":5,"kind":"usage_update","payload":{"used":22,"size":0}}"#).is_none());
         assert!(conversation.rows().is_empty());
     }

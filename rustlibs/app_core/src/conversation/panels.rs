@@ -7,10 +7,8 @@ use std::collections::HashSet;
 
 #[derive(Default)]
 pub struct Details {
-    pub context: Option<Box<str>>,
-    pub context_detail: Option<Box<str>>,
-    pub cost: Option<Box<str>>,
-    pub plan: Option<Box<str>>,
+    /// Tokens of messages, tools and the rest, estimated.
+    pub parts: Option<[u64; 3]>,
     pub files: Vec<DiffFile>,
 }
 
@@ -26,6 +24,11 @@ pub struct Goal {
     pub checks: Box<str>,
     pub limits: GoalLimits,
     pub state: Box<str>,
+    pub last_reason: Box<str>,
+    pub turns: i64,
+    /// Milliseconds before the current stretch, which began at resumed_at.
+    pub active_ms: i64,
+    pub resumed_at: i64,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
@@ -196,27 +199,10 @@ fn details(events: &[Value], project: &str) -> Details {
         if !payload["_subagent"].is_null() {
             continue;
         }
-        if payload["cost"]["currency"] == "USD" {
-            if let Some(cost) = payload["cost"]["amount"].as_f64() {
-                details.cost = Some(format!("{}{:0.2}", '$', cost).into());
-            }
-        }
         match event["kind"].as_str().unwrap_or_default() {
             "prompt" if payload["steered"] != true => turn += 1,
             "usage_update" => {
-                if let Some((fraction, amount)) = crate::context::usage(payload) {
-                    details.context = Some(format!("{:.0}% context", fraction * 100.0).into());
-                    used = Some(amount);
-                }
-            }
-            "plan" | "plan_update" => {
-                let lines = payload["entries"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|entry| entry["content"].as_str())
-                    .collect::<Vec<_>>();
-                details.plan = (!lines.is_empty()).then(|| lines.join("\n").into());
+                if let Some((_, amount, _)) = crate::context::usage(payload) { used = Some(amount); }
             }
             _ => {}
         }
@@ -246,9 +232,7 @@ fn details(events: &[Value], project: &str) -> Details {
         }
     }
     if let Some(used) = used {
-        let [messages, tools, unattributed] = crate::context::parts(events, used);
-        details.context_detail =
-            Some(format!("Messages {messages} · Tools {tools} · Other {unattributed}").into());
+        details.parts = Some(crate::context::parts(events, used));
     }
     details.files = review::files(&diffs, project);
     details
@@ -256,7 +240,7 @@ fn details(events: &[Value], project: &str) -> Details {
 
 #[cfg(test)]
 #[test]
-fn recorded_usage_plan_and_diff_feed_the_panels() {
+fn recorded_usage_and_diff_feed_the_panels() {
     use serde_json::json;
     let details = details(
         &[
@@ -268,9 +252,7 @@ fn recorded_usage_plan_and_diff_feed_the_panels() {
         ],
         "/project",
     );
-    assert_eq!(details.context.as_deref(), Some("40% context"));
-    assert_eq!(details.cost.as_deref(), Some("$0.25"));
-    assert_eq!(details.plan.as_deref(), Some("Update tests"));
+    assert_eq!(details.parts, Some([1, 0, 39]));
     assert_eq!(details.files[0].name.as_ref(), "test.rs");
     assert_eq!(details.files[0].lines.len(), 2);
     assert_eq!(details.files[0].lines[1].text.as_ref(), "+ new");

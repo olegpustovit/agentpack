@@ -1670,25 +1670,27 @@ fn crew_asks(items: &[threads::Item], agents: &[crew::Agent]) -> Vec<app_core::s
                     (!lines.is_empty()).then(|| lines.join("\n").into())
                 },
                 options: [("start", "Start", true), ("not now", "Not now", false)].into_iter().map(|(id, label, primary)| {
-                    RequestOption { id: id.into(), label: label.into(), primary, remembered: false }
+                    RequestOption { id: id.into(), label: label.into(), primary, ..Default::default() }
                 }).collect(),
-                fields: Vec::new(),
+                ..Default::default()
             }),
             "question" => {
                 let mut options = Vec::new();
                 for option in item.body.get("options").and_then(|value| value.as_array()).into_iter().flatten() {
                     let Some(value) = option.as_str().filter(|value| !value.trim().is_empty()) else { continue };
                     if !options.iter().any(|entry: &RequestOption| entry.id.as_ref() == value) {
-                        options.push(RequestOption { id: value.into(), label: value.into(), primary: false, remembered: false });
+                        options.push(RequestOption { id: value.into(), label: value.into(), ..Default::default() });
                     }
                 }
                 let fields = if options.is_empty() { vec![RequestField {
                     id: "answer".into(), label: "Answer".into(), kind: RequestFieldKind::Text, required: true,
+                    ..Default::default()
                 }] } else { Vec::new() };
                 Some(Request {
                     id, kind: RequestKind::Elicitation,
                     title: field("question").or_else(|| field("prompt")).or_else(|| field("text")).unwrap_or("Input needed").into(),
                     detail: None, options, fields,
+                    ..Default::default()
                 })
             }
             _ => None,
