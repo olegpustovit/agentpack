@@ -13,7 +13,8 @@ pub enum SessionChange {
     Rename(Box<str>),
     Stop,
     Restart,
-    Resume,
+    /// Starts a stopped chat again. The trace names a failed preparation to repeat.
+    Resume(Option<Box<str>>),
     Fork,
     Tools(bool),
     Move(Box<str>),
@@ -39,7 +40,7 @@ impl SessionChange {
             Self::Restart => {
                 row.interactive != Some(false) && !row.restarting && (!chat || row.running)
             }
-            Self::Resume => chat && row.ended_at.is_some() && row.closed_at.is_none(),
+            Self::Resume(_) => chat && row.ended_at.is_some() && row.closed_at.is_none(),
             Self::Fork => chat && row.can_fork,
             Self::Tools(_) => chat,
             Self::Move(to) => Self::can_move(row) && to.as_ref() != row.node_id.as_ref(),
@@ -61,7 +62,7 @@ impl SessionChange {
             Self::Rename(_) => "Couldn't rename the session",
             Self::Stop => "Couldn't stop the agent",
             Self::Restart => "Couldn't restart the agent",
-            Self::Resume => "Couldn't resume the chat",
+            Self::Resume(_) => "Couldn't resume the chat",
             Self::Fork => "Couldn't fork the chat",
             Self::Tools(_) => "Couldn't change agentpack tools",
             Self::Move(_) => "Couldn't move the chat",
@@ -207,7 +208,7 @@ impl Client {
             return Err(ErrorKind::InvalidResponse.into());
         }
         let node = command.node.as_ref();
-        let path = format!("/api/sessions/{}", command.id);
+        let mut path = format!("/api/sessions/{}", command.id);
         let fork_id = if matches!(command.change, Fork) {
             format!("session-{}", command.operation)
         } else {
@@ -231,7 +232,7 @@ impl Client {
                 Tools(enabled) => row.tools == *enabled,
                 Stop => !row.running || row.ended_at.is_some(),
                 Restart => false,
-                Resume => row.ended_at.is_none(),
+                Resume(_) => row.ended_at.is_none(),
                 Fork | Move(_) => false,
             };
             if applied { return Ok(ActionResult::Updated(Some(row))); }
@@ -248,7 +249,12 @@ impl Client {
                 "/restart",
                 Some(json!({"operation_id": command.operation})),
             ),
-            Resume => (Method::POST, "/resume", Some(json!({}))),
+            Resume(None) => (Method::POST, "/resume", Some(json!({}))),
+            Resume(Some(trace)) if valid_id(trace) => {
+                path = format!("/api/sessions?retry_start={trace}");
+                (Method::POST, "", Some(json!({"id": command.id})))
+            }
+            Resume(Some(_)) => return Err(ErrorKind::InvalidResponse.into()),
             Fork => (Method::POST, "/fork", Some(json!({"id": fork_id}))),
             Tools(enabled) => (Method::POST, "/tools", Some(json!({"enabled": enabled}))),
             Move(to) if valid_id(to) && to.as_ref() != node => {
@@ -305,7 +311,7 @@ impl Client {
                     since,
                 })
             }
-            (Rename(_) | Resume | Fork, Ok(body)) => {
+            (Rename(_) | Resume(_) | Fork, Ok(body)) => {
                 let trace = body.trace.clone();
                 let mut row = SessionRow::from(decode::<Session>(body)?);
                 let id = if matches!(command.change, Fork) {

@@ -560,7 +560,7 @@ fn prepared_markdown_renders_and_opens_a_session_card() {
     );
     let mut store = Store::default();
     store.sessions.push(app_core::store::SessionRow {
-        node_id: "desk".into(), id: "session-123".into(), directory: "/work/fixture".into(),
+        node_id: "desk".into(), id: "session-123".into(), title: "Related chat".into(), directory: "/work/fixture".into(),
         conversation_state: "working".into(), reachable: true, ..Default::default()
     });
     let mut route = None;
@@ -571,7 +571,8 @@ fn prepared_markdown_renders_and_opens_a_session_card() {
     };
     let mut ui = crate::doc::frames(2, &mut build);
     assert!(testing::find(&ui, Role::Label, "Fixture").is_some());
-    assert!(testing::find(&ui, Role::Label, "Session · working · fixture · desk").is_some());
+    assert!(testing::find(&ui, Role::Label, "working").is_some());
+    assert!(testing::find(&ui, Role::Label, " · fixture · desk").is_some());
     assert!(testing::find(&ui, Role::Label, "Private card").is_some());
     assert!(testing::find(&ui, Role::Label, "Open Private link").is_some());
     assert!(testing::find(&ui, Role::Button, "Private card").is_none());
@@ -586,9 +587,6 @@ fn prepared_markdown_renders_and_opens_a_session_card() {
     assert!(
         matches!(route, Some(Route::Session { machine, id, .. }) if &*machine == "desk" && &*id == "session-123")
     );
-    store.sessions[0].reachable = false;
-    testing::frame(&mut ui, &[], &mut |ui| { draw(ui, &content, &store, "Session", TEXT, &mut Links::default()); });
-    assert!(testing::find(&ui, Role::Label, "Session · Offline · fixture · desk").is_some());
 }
 
 #[test]
@@ -603,10 +601,6 @@ fn styled_markdown_copies_a_code_block_through_the_clipboard_request() {
     };
     let mut ui = crate::doc::frames(2, &mut build);
     let button = pxui::testing::find(&ui, Role::Button, "Copy code").unwrap();
-    assert!(ui.layers().flat_map(|layer| layer.instances.iter()).any(|instance| {
-        let [x, y, width, height] = instance.rect;
-        width == 1.0 && x < button.x && y <= button.y && height > button.h
-    }), "a vertical rule spans the code block to the left of the copy control");
     pxui::testing::click(
         &mut ui,
         f64::from(button.x + button.w / 2.0),

@@ -12,6 +12,7 @@ mod panels;
 pub(crate) mod popover;
 mod requests;
 mod review;
+#[cfg(any(test, feature = "fixtures"))]
 mod rows;
 mod state;
 mod work;
