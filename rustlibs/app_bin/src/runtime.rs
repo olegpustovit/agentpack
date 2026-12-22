@@ -533,16 +533,13 @@ struct ConnectionLogin {
 
 impl Runtime {
     pub fn start(
-        window: &Window,
-        ui: &mut Ui,
+        wake: Wake,
         crate::startup::Setup { gateway, data, .. }: crate::startup::Setup,
         crate::startup::Ready { client, storage, .. }: crate::startup::Ready,
         account: Box<str>,
     ) -> std::io::Result<Self> {
-        let wake = wake_window(window);
         #[cfg(not(target_os = "ios"))]
         let notification_preference = data.join("mute-notifications");
-        let chat_text = ChatText::new(ui).ok();
         #[cfg(target_os = "ios")]
         let notification_preference = data.join("enable-ios-push");
         let local_preferences = LOCAL_NOTICES.map(|kind| !data.join(local_notice_file(kind)).exists());
@@ -558,7 +555,6 @@ impl Runtime {
                 client,
                 data,
                 wake.clone(),
-                chat_text.clone(),
                 Some(account),
             )?,
             drafts,
@@ -567,7 +563,7 @@ impl Runtime {
             session_action: None,
             images: Images::new(gateway, storage, wake.clone()),
             terminal: LiveTerminal::new(wake),
-            chat_text,
+            chat_text: None,
             selected: None,
             chat_reads: ChatReads::default(),
             chat_read_generation: 0,
@@ -1676,7 +1672,7 @@ impl Runtime {
         }
     }
 
-    pub fn select(&mut self, chat: Option<(&str, &str)>) -> bool {
+    pub fn select(&mut self, ui: &mut Ui, chat: Option<(&str, &str)>) -> bool {
         let current = self
             .selected
             .as_ref()
@@ -1689,6 +1685,9 @@ impl Runtime {
             node: node.into(),
             session: session.into(),
         });
+        if self.selected.is_some() && self.chat_text.is_none() {
+            self.chat_text = ChatText::new(ui).ok();
+        }
         self.reopen();
         true
     }
@@ -1728,7 +1727,7 @@ impl Runtime {
         self.chat = None;
         let key = self.selected.as_ref().filter(|_| self.visible);
         self.opening_chat = key.is_some();
-        self.net.open_chat(self.generation, key);
+        self.net.open_chat(self.generation, key, self.chat_text.as_ref());
     }
 
     #[cfg(target_os = "ios")]
@@ -2721,6 +2720,30 @@ fn apply_file_preview<'a>(
         }
     }
     changed
+}
+
+#[test]
+fn runtime_forks_chat_text_only_when_selecting_a_chat() {
+    use app_core::{auth::TokenStorage, client::Client, gateway::Gateway};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let gateway = Gateway::new(&format!("http://{}", listener.local_addr().unwrap()), "", "fixture").unwrap();
+    let data = PathBuf::from(std::env::var_os("AGENTPACK_TEST_HOME").expect("run with cargo t"));
+    let storage = TokenStorage { save: |_, _| Ok(()), load: |_| Ok(None) };
+    let client = Client::new(gateway.clone(), storage).unwrap();
+    let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
+    drop(listener);
+    let mut runtime = Runtime::start(
+        Arc::new(|| {}),
+        crate::startup::Setup { gateway, data, snapshot_sign_in: None },
+        crate::startup::Ready { client, storage, sessions: None },
+        "fixture@example.test".into(),
+    ).unwrap();
+    assert!(runtime.chat_text.is_none());
+    assert!(!runtime.select(&mut ui, None));
+    assert!(runtime.chat_text.is_none());
+    assert!(runtime.select(&mut ui, Some(("fixture", "chat"))));
+    assert!(runtime.chat_text.is_some());
 }
 
 #[test]

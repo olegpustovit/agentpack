@@ -921,7 +921,7 @@ impl App {
             }
             _ => None,
         };
-        let session_changed = runtime.select(selected);
+        let session_changed = runtime.select(&mut self.ui, selected);
         if session_changed {
             self.live_view.select(runtime.selected.as_ref());
             self.redraw = true;
@@ -1444,7 +1444,7 @@ impl App {
     }
 
     fn start_runtime(&mut self, window: &Window, pending: PendingRuntime) -> Result<(), String> {
-        let mut runtime = Runtime::start(window, &mut self.ui, pending.setup, pending.ready, pending.account)
+        let mut runtime = Runtime::start(crate::runtime::wake_window(window), pending.setup, pending.ready, pending.account)
             .map_err(|error| error.to_string())?;
         let focus = if self.startup_focus {
             input::Event::FocusGained
