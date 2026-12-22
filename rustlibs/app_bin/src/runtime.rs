@@ -50,6 +50,7 @@ pub(super) struct ChatInbox {
     file_hints: Vec<Box<str>>,
     configuration: Vec<ConfigSetting>,
     sign_in: Option<app_core::store::Request>,
+    move_step: Option<Box<str>>,
 }
 
 impl ChatInbox {
@@ -66,6 +67,7 @@ impl ChatInbox {
             file_hints: Vec::new(),
             configuration: Vec::new(),
             sign_in: None,
+            move_step: None,
         }
     }
 
@@ -83,6 +85,7 @@ impl ChatInbox {
             file_hints: Vec::new(),
             configuration: Vec::new(),
             sign_in: None,
+            move_step: None,
         }
     }
 
@@ -166,6 +169,11 @@ impl ChatInbox {
                     count += 1;
                     continue;
                 }
+                if let Patch::MoveStarted(step) = change.patch {
+                    self.move_step = Some(step);
+                    count += 1;
+                    continue;
+                }
                 match &change.patch {
                     Patch::Insert(row) | Patch::Update(row) => {
                         if matches!(&change.patch, Patch::Update(_)) {
@@ -184,6 +192,7 @@ impl ChatInbox {
                     _ => {}
                 }
                 match &mut change.patch {
+                    Patch::MoveEnded(_) => self.move_step = None,
                     Patch::Insert(row) | Patch::Update(row)
                         if row.subagent.is_empty()
                             && matches!(
@@ -1882,6 +1891,10 @@ impl Runtime {
 
     pub fn sign_in_request(&self) -> Option<&app_core::store::Request> {
         self.chat.as_ref()?.sign_in.as_ref()
+    }
+
+    pub fn move_step(&self) -> Option<&str> {
+        self.chat.as_ref()?.move_step.as_deref()
     }
 
     pub fn start_chat_sign_in(

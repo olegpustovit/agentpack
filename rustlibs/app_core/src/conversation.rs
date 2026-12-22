@@ -100,6 +100,8 @@ pub enum Patch {
     Tools(Vec<(usize, Row)>),
     Controls(Controls, Option<Row>),
     SignIn(crate::store::Request),
+    MoveStarted(Box<str>),
+    MoveEnded(Row),
     Context(u8, Box<str>),
     Commands(Vec<Box<str>>),
     Configuration(Vec<crate::store::ConfigSetting>),
@@ -115,7 +117,7 @@ impl RowsChanged {
     /// A returned row carries the old allocation back to the worker for retirement.
     pub fn apply(self, rows: &mut Vec<Row>) -> Option<Row> {
         match self.patch {
-            Patch::Insert(row) => {
+            Patch::Insert(row) | Patch::MoveEnded(row) => {
                 debug_assert_eq!(self.first, rows.len());
                 rows.push(row);
                 None
@@ -130,7 +132,7 @@ impl RowsChanged {
                     ..Row::default()
                 })
             }
-            Patch::SignIn(_) | Patch::Context(..) | Patch::Commands(_) | Patch::Configuration(_) => None,
+            Patch::SignIn(_) | Patch::MoveStarted(_) | Patch::Context(..) | Patch::Commands(_) | Patch::Configuration(_) => None,
             Patch::Controls(_, row) => row.map(|row| std::mem::replace(&mut rows[self.first], row)),
             Patch::Update(row) => Some(std::mem::replace(&mut rows[self.first], row)),
             Patch::Tools(changes) => {
@@ -252,6 +254,18 @@ impl Conversation {
         self.reducer.apply(event);
         let kind = field(event, "kind");
         let payload = &event["payload"];
+        let move_code = if kind == "notice" && payload["_subagent"].is_null() {
+            field(payload, "code")
+        } else {
+            ""
+        };
+        if move_code == "moving" {
+            let title = payload["title"].as_str().unwrap_or("Moving");
+            return Ok(Some(RowsChanged {
+                first: self.rows.len(), count: 0,
+                patch: Patch::MoveStarted(title.trim_end_matches('…').into()),
+            }));
+        }
         let first = self.start_key.as_deref() == Some(field(payload, "queueId"));
         let initial_prompt = first && seq == 1 && kind == "queued_prompt";
         if matches!(kind, "turn_end" | "agent_exit") && payload["_subagent"].is_null() {
@@ -475,7 +489,11 @@ impl Conversation {
         Ok(Some(RowsChanged {
             first,
             count: 1,
-            patch: Patch::Insert(row),
+            patch: if matches!(move_code, "moved" | "move_failed") {
+                Patch::MoveEnded(row)
+            } else {
+                Patch::Insert(row)
+            },
         }))
     }
 
@@ -1327,6 +1345,26 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].text, "one two three");
         server.join().unwrap();
+    }
+
+    #[test]
+    fn move_progress_does_not_leave_a_transcript_row() {
+        for (code, title) in [("moved", "Moved to desk"), ("move_failed", "Couldn't move to desk")] {
+            let mut conversation = Conversation::default();
+            let moving = serde_json::json!({"seq":1,"kind":"notice","payload":{"code":"moving","title":"Moving to desk…"}});
+            let settled = serde_json::json!({"seq":2,"kind":"notice","payload":{"code":code,"title":title}});
+            let mut transcript = Vec::new();
+            let progress = conversation.ingest_event(&moving).unwrap().unwrap();
+            assert!(matches!(&progress.patch, Patch::MoveStarted(label) if label.as_ref() == "Moving to desk"));
+            progress.apply(&mut transcript);
+            assert!(transcript.is_empty());
+            let result = conversation.ingest_event(&settled).unwrap().unwrap();
+            assert!(matches!(&result.patch, Patch::MoveEnded(_)));
+            result.apply(&mut transcript);
+            assert_eq!(transcript.len(), 1);
+            assert_eq!(transcript[0].title, title);
+            assert_eq!(transcript, conversation.rows());
+        }
     }
 
     #[test]

@@ -418,7 +418,8 @@ impl LiveView {
         let request = active_request(live).filter(|_| writable(store, live));
         let progress = filters.sub.is_none() && request.is_none() && live.chat_unavailable().is_none()
             && !live.selected_start().is_some_and(|start| start.failed);
-        let step = row.filter(|_| progress).and_then(chat_step);
+        let step = row.filter(|row| progress && row.reachable && row.closed_at.is_none() && row.archived_at.is_none())
+            .and_then(|row| live.move_step().or_else(|| chat_step(row)));
         if step.is_some() {
             self.working_since.get_or_insert(now);
         } else {

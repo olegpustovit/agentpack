@@ -43,7 +43,8 @@ pub struct LiveRows {
     fork: bool,
     retry: bool,
     retry_images: bool,
-    progress: Option<(f64, &'static str)>,
+    progress_since: Option<f64>,
+    progress_step: String,
 }
 
 impl Default for LiveRows {
@@ -78,14 +79,19 @@ impl Default for LiveRows {
             fork: false,
             retry: false,
             retry_images: false,
-            progress: None,
+            progress_since: None,
+            progress_step: String::new(),
         }
     }
 }
 
 impl LiveRows {
-    pub fn set_progress(&mut self, progress: Option<(f64, &'static str)>) {
-        self.progress = progress;
+    pub fn set_progress(&mut self, progress: Option<(f64, &str)>) {
+        self.progress_since = progress.map(|(since, _)| since);
+        if let Some((_, step)) = progress.filter(|(_, step)| *step != self.progress_step) {
+            self.progress_step.clear();
+            self.progress_step.push_str(step);
+        }
     }
 
     pub fn take_file(&mut self) -> Option<Box<str>> {
@@ -228,7 +234,7 @@ impl LiveRows {
                 .measured()
                 .follow_end(self.follow)
                 .overlay_scrollbar()
-                .trail(if count == 0 && self.progress.is_some() { END_LINE + 24.0 } else { END_LINE }),
+                .trail(if count == 0 && self.progress_since.is_some() { END_LINE + 24.0 } else { END_LINE }),
             &|i| at(i).id as i64,
             &mut |ui, part, _| match part {
                 SectionPart::Row(i) => {
@@ -237,10 +243,10 @@ impl LiveRows {
                     if let Some(next) = self.row(ui, at(i), images, store, sub) {
                         route = Some(next);
                     }
-                    if i + 1 == count { draw_progress(ui, self.progress); }
+                    if i + 1 == count { draw_progress(ui, self.progress_since, &self.progress_step); }
                 }
                 SectionPart::Trailing => {
-                    if count == 0 { draw_progress(ui, self.progress); }
+                    if count == 0 { draw_progress(ui, self.progress_since, &self.progress_step); }
                     self.tail = Some(ui.node("end", Node::DEFAULT.h_px(END_LINE)))
                 }
                 _ => {}
@@ -574,8 +580,8 @@ fn retry_prompt<'a>(earlier: &'a [Row], rows: &'a [Row], reply: &Row, images: bo
     }
 }
 
-fn draw_progress(ui: &mut Ui, progress: Option<(f64, &'static str)>) {
-    if let Some((since, step)) = progress {
+fn draw_progress(ui: &mut Ui, since: Option<f64>, step: &str) {
+    if let Some(since) = since {
         ui.row(Node::row().gap(8.0).pad_x(16.0), |ui| {
             if step == "Pending" {
                 ui.label(step, Label::CAPTION);
