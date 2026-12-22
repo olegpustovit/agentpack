@@ -1,7 +1,7 @@
 use super::TerminalView;
 use app_core::store::SessionRow;
 use app_core::terminal::{GridSize, TermDamage, TerminalError, TerminalStatus};
-use pxui::{Button, Dialog, DialogButton, Handle, KeyCode, Label, Mods, Size, Split, Ui, ui::{Axis, Node}};
+use pxui::{Button, Dialog, DialogButton, Handle, KeyCode, Label, Mods, Size, Split, Ui, ui::{Axis, Key, Node, key_of}};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelIntent {
@@ -105,22 +105,29 @@ impl TerminalPane {
     }
 
     pub(crate) fn draw_chat(&mut self, ui: &mut Ui, chat: &mut dyn FnMut(&mut Ui)) -> bool {
-        if !self.open {
-            chat(ui);
-            return self.draw(ui, false);
-        }
         if self.maximized {
             return self.draw(ui, false);
         }
         const SPLIT: Split = Split::DEFAULT.axis(Axis::Column).min_a(140.0).min_b(120.0);
+        let region = ui.node("chat-with-terminal", Node::column().h(Size::Grow));
+        // The transcript keeps its scroll and layout slots when a divider appears beside it.
+        let mut chat = |ui: &mut Ui| ui.id(Key::Resolved(key_of(region.box_key, "chat")), &mut *chat);
         let mut dirty = false;
-        let result = ui.split("chat-terminal-split", self.ratio.unwrap_or(0.61), &SPLIT, chat, &mut |ui| {
-            dirty = self.draw(ui, false);
+        ui.within(&region, &mut |ui| {
+            if !self.open {
+                chat(ui);
+                dirty = self.draw(ui, false);
+                return;
+            }
+            let result = ui.split("chat-terminal-split", self.ratio.unwrap_or(0.61), &SPLIT, &mut chat, &mut |ui| {
+                dirty = self.draw(ui, false);
+            });
+            if let Some(ratio) = result.ratio {
+                self.ratio = Some(ratio);
+                dirty = true;
+            }
         });
-        if let Some(ratio) = result.ratio {
-            self.ratio = Some(ratio);
-        }
-        dirty || result.ratio.is_some()
+        dirty
     }
 
     pub(crate) fn draw(&mut self, ui: &mut Ui, full: bool) -> bool {
@@ -373,6 +380,27 @@ fn terminal_panel_selects_an_existing_child() {
         draw,
     );
     assert_eq!(panel.take_intent(), Some(PanelIntent::SelectChild(1)));
+}
+
+#[test]
+fn terminal_panel_keeps_the_chat_layout_when_the_divider_toggles() {
+    let mut panel = TerminalPane::default();
+    let mut ui = pxui::doc::frames(1, &mut |_| {});
+    let draw = |ui: &mut Ui, panel: &mut TerminalPane| {
+        let mut transcript = None;
+        pxui::testing::frame(ui, &[], &mut |ui| {
+            panel.draw_chat(ui, &mut |ui| {
+                transcript = Some(ui.node("transcript", Node::column().h(Size::Grow)));
+            });
+        });
+        let transcript = transcript.unwrap();
+        (transcript.box_key, transcript.box_slot, transcript.generation)
+    };
+    let closed = draw(&mut ui, &mut panel);
+    panel.command(false);
+    assert_eq!(draw(&mut ui, &mut panel), closed);
+    panel.command(false);
+    assert_eq!(draw(&mut ui, &mut panel), closed);
 }
 
 #[test]
