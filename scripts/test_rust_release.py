@@ -50,6 +50,25 @@ class RustReleaseTest(unittest.TestCase):
         output.mkdir()
         return qualifier['package_candidate'](self.host, self.libraries, self.pins, target, '1.2.3', output)
 
+    @unittest.skipIf(os.name == 'nt', 'release target check uses Bash')
+    def test_release_target_check_allows_thinning_but_blocks_combining_slices(self):
+        subprocess.run(['git', 'init', '-q', self.root], check=True, timeout=5)
+        scripts = self.root / 'scripts'
+        scripts.mkdir()
+        check = scripts / 'check-release-targets.sh'
+        check.write_bytes((SCRIPTS / check.name).read_bytes())
+        dmg = scripts / 'build-macos-dmg.sh'
+        source = (SCRIPTS / dmg.name).read_bytes()
+        dmg.write_bytes(source)
+        subprocess.run(['bash', check], check=True, timeout=5)
+
+        # Assemble the fixture in two parts so the repository check only scans real commands.
+        command = b'xcrun li' + b'po -create arm.bin intel.bin -output release.bin'
+        dmg.write_bytes(source + b'\n' + command + b'\n')
+        result = subprocess.run(['bash', check], capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(command, result.stdout)
+
     def test_release_matrix_and_checksums(self):
         output = self.root / 'dist'
         output.mkdir()
