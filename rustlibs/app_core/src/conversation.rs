@@ -402,6 +402,7 @@ impl Conversation {
                 "subagent_update" if !field(payload, "sessionId").is_empty() => {
                     let id = field(payload, "sessionId");
                     let at = self.helper(id, seq, ts, &mut changed);
+                    changed.push(at);
                     let Some(Extra::Helper(helper)) = self.rows[at].extra.as_deref_mut() else { return changed };
                     if let Some(title) = payload["title"].as_str() { helper.title = title.into(); }
                     if payload.get("capabilities").is_some() { helper.cancellable = !payload["capabilities"]["cancel"].is_null(); }
@@ -410,7 +411,7 @@ impl Conversation {
                         helper.stop = field(&payload["state"], "stopReason").into();
                         helper.end = if helper.idle { ts } else { 0 };
                     }
-                    if let Some(brief) = payload["description"].as_str().filter(|brief| !brief.is_empty()) { self.brief(id, brief, seq, ts, &mut changed); }
+                    if let Some(brief) = payload["description"].as_str().filter(|brief| !brief.is_empty()) { self.brief(at, brief); }
                 }
                 "tool_call" | "tool_call_update" => {
                     let linked = payload["content"].as_array().into_iter().flatten().find(|block| block["type"] == "session").map(|block| field(block, "sessionId"));
@@ -422,14 +423,9 @@ impl Conversation {
         }
         let key = format!("subagent:{child}");
         // A settings broadcast is not activity.
-        if kind == "config_option_update" && !self.tools.contains_key(&key) { return changed; }
+        if matches!(kind, "config_option_update" | "available_commands_update" | "usage_update") && !self.tools.contains_key(&key) { return changed; }
         let fresh = matches!(kind, "tool_call" | "tool_call_update") && !self.tools.contains_key(field(payload, "toolCallId"));
-        let known = self.tools.contains_key(&key);
         let at = self.helper(child, seq, ts, &mut changed);
-        if !known {
-            let brief = self.rows[at].tool().map(|tool| field(&tool.input, "prompt").to_owned()).unwrap_or_default();
-            if !brief.is_empty() { self.brief(child, &brief, seq, ts, &mut changed); }
-        }
         let waits = self.reducer.state.items.iter().any(|item| item["data"]["_subagent"] == child);
         if let Some(Extra::Helper(helper)) = self.rows[at].extra.as_deref_mut() {
             let before = helper.clone();
@@ -456,30 +452,34 @@ impl Conversation {
             (None, Some(at)) => {
                 let row = &mut self.rows[at];
                 let started = row.ts;
+                let brief = row.tool().map(|tool| field(&tool.input, "prompt").to_owned()).unwrap_or_default();
                 (row.kind, row.target) = (Kind::Subagent, id.into());
                 row.extra = Some(Box::new(Extra::Helper(Helper { started, ..Helper::default() })));
+                self.brief(at, &brief);
                 at
             }
             (None, None) => {
                 self.current = None;
                 self.rows.push(Row {
-                    id: seq * ROW_IDS, ts, kind: Kind::Subagent, target: id.into(),
+                    id: seq, ts, kind: Kind::Subagent, target: id.into(),
                     extra: Some(Box::new(Extra::Helper(Helper { started: ts, ..Helper::default() }))), ..Row::default()
                 });
                 self.rows.len() - 1
             }
         };
-        self.tools.insert(key, at);
-        changed.push(at);
+        if known.is_none() {
+            self.tools.insert(key, at);
+            changed.push(at);
+        }
         at
     }
 
-    fn brief(&mut self, id: &str, text: &str, seq: u64, ts: i64, changed: &mut Vec<usize>) {
-        if self.rows.iter().any(|row| row.kind == Kind::Task && row.subagent == id) { return; }
-        let mut row = Row { id: seq * ROW_IDS + 1, ts, kind: Kind::Task, subagent: id.into(), text: text.into(), ..Row::default() };
-        row.prepare_markdown(false);
-        changed.push(self.rows.len());
-        self.rows.push(row);
+    // The card's row keeps what the helper was asked, which its own thread shows first.
+    fn brief(&mut self, at: usize, text: &str) {
+        let row = &mut self.rows[at];
+        if row.markdown.is_some() { return; }
+        row.text = text.into();
+        row.markdown = Some(Arc::new(crate::markdown::Markdown::parse(text, false, false)));
     }
 
     /// The line an answered request leaves in the thread, with the subagent it came from.
@@ -986,9 +986,6 @@ pub struct ConversationWorker<T> {
     pub rows: RowReceiver<T>,
 }
 
-// Leaves room beside an event's own row for the card and the brief it also makes.
-const ROW_IDS: u64 = 1 << 40;
-
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 // A slow frame can leave more than one 60 Hz window queued. Catch up in one layout
@@ -1384,6 +1381,11 @@ fn update_row(row: &mut Row, payload: &Value, text: &str, ts: i64) {
                 row.extra = Some(Box::new(Extra::Table(Table { columns, rows })));
             }
         }
+        // The call that started a helper is its card now; only the name it falls back to can change.
+        Kind::Subagent => {
+            if let Some(title) = payload["title"].as_str() { row.title = title.into(); }
+            return;
+        }
         _ => {}
     }
     if let Some(images) = payload["images"]
@@ -1577,12 +1579,13 @@ mod tests {
     #[test]
     fn conversation_controls_fold_queue_and_resolve_permission() {
         let mut conversation = Conversation::default();
+        let mut settled = Vec::new();
         let mut controls = |event: &[u8]| {
             let change = conversation.ingest(event).unwrap().unwrap();
-            assert_eq!(change.count, 0);
-            let Patch::Controls(controls, _) = change.patch else {
+            let Patch::Controls(controls, rows) = change.patch else {
                 panic!("expected a controls patch")
             };
+            settled.extend(rows.into_iter().map(|(_, row)| row.text));
             controls
         };
         let queued = controls(br#"{"seq":1,"kind":"queued_prompt","payload":{"queueId":"queue-1","text":{"text":"Review"},"images":[{"name":"report.pdf"}]}}"#);
@@ -1590,7 +1593,7 @@ mod tests {
             (&*queued.queue[0].id, queued.queue[0].files[0].as_ref()),
             ("queue-1", "report.pdf")
         );
-        let permission = controls(br#"{"seq":2,"kind":"permission_request","payload":{"requestId":"req","tool":"Read","options":[{"id":"allow","label":"Allow"}]}}"#);
+        let permission = controls(br#"{"seq":2,"kind":"permission_request","payload":{"requestId":"req","tool":"Read","summary":"notes.md","options":[{"id":"allow","label":"Allow","kind":"allow_once"}]}}"#);
         assert_eq!(
             (
                 &*permission.requests[0].id,
@@ -1604,6 +1607,36 @@ mod tests {
         assert_eq!(removed.requests.len(), 1);
         let resolved = controls(br#"{"seq":4,"kind":"permission_result","payload":{"requestId":"req","optionId":"allow"}}"#);
         assert!(resolved.requests.is_empty());
+        assert_eq!(settled, ["Allowed: notes.md"], "an answered request leaves one line");
+    }
+
+    #[test]
+    fn helpers_goals_and_turns_become_their_own_rows() {
+        let mut chat = Conversation::default();
+        let mut mirror = Vec::new();
+        let mut seq = 0;
+        let mut feed = |kind: &str, payload: Value| {
+            seq += 1;
+            let event = serde_json::json!({"seq": seq, "ts": 1000 * seq, "kind": kind, "payload": payload});
+            if let Some(change) = chat.ingest(event.to_string().as_bytes()).unwrap() { change.apply(&mut mirror); }
+        };
+        feed("prompt", serde_json::json!({"text": {"text": "Go"}}));
+        feed("tool_call", serde_json::json!({"toolCallId": "task-1", "title": "Review", "status": "in_progress", "rawInput": {"prompt": "Read the **patch**"}}));
+        feed("tool_call", serde_json::json!({"toolCallId": "child", "title": "Read a.rs", "_subagent": "tool:task-1"}));
+        feed("goal_update", serde_json::json!({"state": "active", "objective": "Ship it"}));
+        feed("goal_update", serde_json::json!({"state": "met", "objective": "Ship it", "last_reason": "the agent finished", "turns": 1, "active_ms": 5000}));
+        feed("goal_update", serde_json::json!({"state": "active", "objective": "Ship it", "turns": 1}));
+        feed("notice", serde_json::json!({"title": "Context compacted"}));
+        feed("agent_message_chunk", serde_json::json!({"text": {"text": "Done."}}));
+        feed("turn_end", serde_json::json!({}));
+        assert_eq!(chat.rows(), mirror);
+        let Some(Extra::Helper(helper)) = mirror[1].extra.as_deref() else { panic!("the call became a card") };
+        assert_eq!((mirror[1].kind, mirror[1].title.as_str(), mirror[1].text.as_str()), (Kind::Subagent, "Review", "Read the **patch**"));
+        assert_eq!((helper.tools, helper.last_tool.as_ref(), helper.idle, helper.started, helper.end), (1, "Read a.rs", true, 2000, 9000));
+        let goals: Vec<_> = mirror.iter().filter(|row| row.kind == Kind::Goal && !row.hidden).map(|row| row.title.as_str()).collect();
+        assert_eq!(goals, ["Goal: Ship it"], "a quiet stop and its resume read as one pursuit");
+        assert!(mirror.iter().all(|row| row.kind != Kind::Notice));
+        assert_eq!(mirror.last().unwrap().extra.as_deref(), Some(&Extra::Turn(Turn { ms: 8000, tokens: 0, cents: 0 })));
     }
 
     #[test]
