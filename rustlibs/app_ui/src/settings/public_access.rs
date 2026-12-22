@@ -96,7 +96,7 @@ impl PublicForm {
             else if let Some((_, origin)) = &checked { &format!("{} passed its checks", origin.trim_start_matches("https://")) }
             else if public.candidate.is_some() { &"A proxy forwards here: check the address" }
             else { &"Only this machine and your tailnet can reach it" };
-        ledger.lead(ui, "Public access", Some(note), false, First::Switch, |ui| {
+        ledger.lead(ui, "Public access", Some(note), false, if locked { First::Text } else { First::Switch }, |ui| {
             // Turning on needs a checked address first, so Off opens the setup instead of switching.
             if ledger::toggle(ui, ledger, "public", "Public access", on, !locked) && self.pending.is_none() {
                 if public.enabled { *action = Some(Action::Public(PublicAction::Disable)); } else { self.open = !self.open; }

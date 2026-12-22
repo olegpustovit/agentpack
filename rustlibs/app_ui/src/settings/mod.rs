@@ -330,7 +330,7 @@ impl Settings {
 
     fn draw_defaults(&mut self, ui: &mut Ui, ledger: Ledger) -> Handle {
         let mine = self.network.as_ref().is_none_or(|network| network.can_manage);
-        ledger.group(ui, "New chats", First::Word, |_| {}, |ui| {
+        ledger.group(ui, "New chats", if mine { First::Word } else { First::Text }, |_| {}, |ui| {
             if let Some(at) = self.defaults.draw(ui, ledger, mine, &mut self.action) { self.open.menu = Some((Menu::Permissions, at)); }
             if self.show_omp || self.machine.as_ref().is_some_and(|machine| machine.omp) {
                 ledger.plain(ui, "Oh My Pi", |ui| {
@@ -351,14 +351,15 @@ impl Settings {
     }
 
     fn draw_network(&mut self, ui: &mut Ui, ledger: Ledger) -> Handle {
-        ledger.group(ui, "Network", First::Switch, |_| {}, |ui| {
+        let mine = self.network.as_ref().is_some_and(|network| network.can_manage);
+        ledger.group(ui, "Network", if mine { First::Switch } else { First::Text }, |_| {}, |ui| {
             let Some(network) = &self.network else {
                 if self.network_needs_update { ledger.row(ui, "sharing", "Update this gateway to change these.", None, Slot::None, ""); }
                 return;
             };
             let peers = Joined(&network.allowed_peers, "No additional machines or tags");
-            ledger.lead(ui, "Tailscale", network.sharing.then_some(&peers as &dyn fmt::Display), false, First::Switch, |ui| {
-                if ledger::toggle(ui, ledger, "tailscale", "Tailscale sharing", network.sharing, network.can_manage) {
+            ledger.lead(ui, "Tailscale", network.sharing.then_some(&peers as &dyn fmt::Display), false, if mine { First::Switch } else { First::Text }, |ui| {
+                if ledger::toggle(ui, ledger, "tailscale", "Tailscale sharing", network.sharing, mine) {
                     self.action = Some(Action::Sharing(!network.sharing));
                 }
             });
@@ -508,12 +509,12 @@ impl Notifications {
             return;
         }
         ledger.lead(ui, "Notify this device", (!self.status.is_empty()).then_some(&self.status as &dyn fmt::Display), false, First::Switch, |ui| {
-            if ledger::toggle(ui, ledger, "notify", "Notify this device", self.enabled, !self.changing) { *action = Some(Action::Notifications(!self.enabled)); }
+            if ledger::toggle(ui, ledger, "notify", "Notify this device", self.enabled, true) && !self.changing { *action = Some(Action::Notifications(!self.enabled)); }
         });
         if !self.enabled { return; }
         let mut event = |ui: &mut Ui, key: &'static str, name: &str, on: bool, change: fn(bool) -> Action| {
             ledger.lead(ui, name, None, true, First::Switch, |ui| {
-                if ledger::toggle(ui, ledger, key, name, on, !self.changing) { *action = Some(change(!on)); }
+                if ledger::toggle(ui, ledger, key, name, on, true) && !self.changing { *action = Some(change(!on)); }
             });
         };
         if let Some([needs, finished]) = self.local_preferences {
@@ -525,7 +526,9 @@ impl Notifications {
             event(ui, "notify-offline", "A machine goes offline", self.system_preferences[SystemKind::Offline as usize], |on| Action::SystemNotificationEvent(SystemKind::Offline, on));
         }
         ledger.inset(ui, |ui| { ui.row(FIT.gap(S[3]), |ui| {
-            if kit::word(ui, "notify-more", if *more { "Less" } else { "More" }).clicked { *more = !*more; }
+            ui.row(FIT.min_w(*CTL).justify(pxui::ui::Justify::End), |ui| {
+                if kit::word(ui, "notify-more", if *more { "Less" } else { "More" }).clicked { *more = !*more; }
+            });
             if self.can_test {
                 let text = match self.test { NotificationTest::Idle => "Send test", NotificationTest::Pending => "Sending test", NotificationTest::Sent => "Test sent" };
                 if kit::word(ui, "notify-test", text).clicked && self.test != NotificationTest::Pending { *action = Some(Action::TestNotification); }

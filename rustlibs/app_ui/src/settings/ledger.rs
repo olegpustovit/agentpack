@@ -30,6 +30,8 @@ pub(super) type Note<'a> = Option<&'a dyn fmt::Display>;
 pub(super) enum First {
     Switch,
     Word,
+    /// Plain words: a state that isn't yours to change.
+    Text,
     Heading,
 }
 
@@ -59,7 +61,7 @@ pub(super) struct Ledger {
 impl Ledger {
     /// A titled group; `action` is drawn after the title.
     pub fn group(self, ui: &mut Ui, title: &str, first: First, mut action: impl FnMut(&mut Ui), mut body: impl FnMut(&mut Ui)) -> Handle {
-        let (head_y, body_y) = match first { First::Switch => (SWITCH_Y, 0.0), First::Word => (WORD_Y, 0.0), First::Heading => (0.0, S[2]) };
+        let (head_y, body_y) = match first { First::Switch => (SWITCH_Y, 0.0), First::Word => (WORD_Y, 0.0), First::Text => (0.0, 0.0), First::Heading => (0.0, S[2]) };
         let (axis, head_y, body_y) = if self.wide { (Node::row(), head_y, body_y) } else { (Node::column(), 0.0, 0.0) };
         let mut head = None;
         let node = axis.w(Size::Grow).gap(if self.wide { S[5] } else { 0.0 }).padding(Edges::ZERO.t(S[7]));
@@ -67,7 +69,7 @@ impl Ledger {
         ui.a11y_name(&group, title);
         ui.within(&group, &mut |ui| {
             let width = if self.wide { Size::Px(HEAD_W) } else { Size::Grow };
-            ui.row(Node::row().w(width).h_px(*CTL).margin(Edges::ZERO.t(head_y)).gap(S[3]).align(Align::Center), |ui| {
+            ui.row(Node::row().w(width).min_h(if self.wide { *CTL } else { 0.0 }).margin(Edges::ZERO.t(head_y)).gap(S[3]).align(Align::Center), |ui| {
                 head = Some(ui.label(title, if self.wide { HEAD.line_height(28.0) } else { *GROUP }.role(Role::Heading)));
                 if !self.wide { ui.row(Node::row().w(Size::Grow), |_| {}); }
                 action(ui);
@@ -83,8 +85,8 @@ impl Ledger {
             return self.touch(ui, name, note, indent, control);
         }
         ui.row(Node::row().w(Size::Grow).pad_y(S[2]).gap(S[3]), |ui| {
-            ui.row(Node::row().w_px(STATE_W).min_h(*CTL), |ui| control(ui));
-            let top = if matches!(first, First::Switch) { SWITCH_Y } else { WORD_Y };
+            let (h, top) = match first { First::Text => (0.0, 0.0), First::Switch => (*CTL, SWITCH_Y), _ => (*CTL, WORD_Y) };
+            ui.row(Node::row().w_px(STATE_W).min_h(h), |ui| control(ui));
             subject_words(ui, name, note, Edges::new(if indent { S[5] } else { 0.0 }, top, 0.0, 0.0), name_style(), Size::Grow);
         });
     }
@@ -219,6 +221,7 @@ pub(super) fn toggle(ui: &mut Ui, ledger: Ledger, key: &'static str, name: &str,
     });
     ui.set_role(&press.handle, Role::Toggle, if on { A11yStates::CHECKABLE.with(A11yStates::CHECKED) } else { A11yStates::CHECKABLE });
     ui.a11y_name(&press.handle, name);
+    if press.clicked { ui.request_frame(); }
     press.clicked
 }
 
@@ -370,15 +373,9 @@ pub(super) fn popup<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, value: &str, 
 /// A multi-line field, `rows` lines high.
 pub(super) fn area(ui: &mut Ui, key: &'static str, value: &mut String, name: &str, placeholder: &str, rows: f32, grab: bool) {
     let node = Node::column().w(Size::Grow).h_px(rows * 20.3 + 2.0 * S[1]).pad_x(S[2]).pad_y(S[1]).look(Look::NONE.fill(ink(SURFACE)).text(ink(TEXT)).caret(ink(TEXT)).selection(ink(SIGNAL)));
-    ui.stack(Node::stack().w(Size::Grow), |ui| {
-        let mut options = pxui::TextArea::DEFAULT.wrap(true).name(name);
-        if grab { options = options.select(value.len(), value.len()); }
-        let edited = ui.text_area(key, value, node, &options, &pxui::AreaCallbacks::DEFAULT).changed.map(str::to_owned);
-        if let Some(text) = edited { *value = text; }
-        if value.is_empty() {
-            ui.row(Node::row().w(Size::Grow).pad_x(S[2] + 2.0).pad_y(S[1]), |ui| { ui.label(placeholder, BODY.color(TEXT2).grow().role(Role::Unknown)); });
-        }
-    });
+    let options = pxui::ProseArea { body: *BODY, name, placeholder, placeholder_ink: ink(TEXT2), focus: grab.then_some(true), ..pxui::ProseArea::DEFAULT };
+    let edited = ui.text_area_prose(key, value, node, &options).expect("a text area is laid out").changed.map(str::to_owned);
+    if let Some(text) = edited { *value = text; }
 }
 
 /// The head of a headed list of form rows.
