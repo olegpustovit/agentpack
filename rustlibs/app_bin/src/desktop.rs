@@ -1046,6 +1046,7 @@ impl App {
         }
         if let Some(runtime) = &mut self.runtime {
             self.redraw |= self.live_view.prepare_drafts(&mut self.crew_view, &self.store, runtime);
+            self.redraw |= self.live_view.sync_head(&self.store, runtime, &mut self.app.shell_mut().head);
             self.redraw |= self
                 .live_view
                 .prepare(&self.store, runtime, &self.app.shell().route, now);
@@ -1145,7 +1146,7 @@ impl App {
                 }
                 #[cfg(all(target_os = "macos", feature = "counting"))]
                 if self.loading_fixture {
-                    redraw = self.app.frame_with_session(ui, &self.store, &mut |ui, _| {
+                    redraw = self.app.frame_with_session(ui, &self.store, &mut |ui, _, _| {
                         self.live_view.draw_loading(ui, true);
                         self.live_view.draw_earlier(ui, Some(7), true, false, None);
                     });
@@ -1153,14 +1154,14 @@ impl App {
                 }
                 #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "counting"))]
                 if let Some(stream) = &mut self.stream {
-                    redraw = self.app.frame_with_session(ui, &self.store, &mut |ui, _| {
+                    redraw = self.app.frame_with_session(ui, &self.store, &mut |ui, _, _| {
                         stream.draw(ui, self.graphics.images(), &self.store);
                     });
                     return;
                 }
                 if crew_route {
                     if let Some(runtime) = &self.runtime {
-                        redraw = self.app.frame_with_session(ui, &self.store, &mut |ui, _| {
+                        redraw = self.app.frame_with_session(ui, &self.store, &mut |ui, _, _| {
                             crew_action = self.crew_view.draw_crew(
                                 ui,
                                 crew_rows,
@@ -1176,7 +1177,7 @@ impl App {
                     }
                     #[cfg(all(target_os = "macos", feature = "counting"))]
                     {
-                        redraw = self.app.frame_with_session(ui, &self.store, &mut |ui, _| {
+                        redraw = self.app.frame_with_session(ui, &self.store, &mut |ui, _, _| {
                             self.crew_view.draw_crew(
                                 ui,
                                 &self.crew_fixture_rows,
@@ -1193,17 +1194,18 @@ impl App {
                 }
                 redraw = if let Some(runtime) = &self.runtime {
                     self.app
-                        .frame_with_session(ui, &self.store, &mut |ui, route| {
+                        .frame_with_session(ui, &self.store, &mut |ui, route, part| {
                             action = self.live_view.draw(
                                 ui,
                                 &self.store,
                                 runtime,
                                 self.graphics.images(),
                                 route,
-                            );
+                                part,
+                            ).or(action.take());
                         })
                 } else if self.connection.is_some() && self.store.status.is_none() {
-                    self.app.frame_with_session(ui, &self.store, &mut |ui, route| {
+                    self.app.frame_with_session(ui, &self.store, &mut |ui, route, _| {
                         cached_route = self.live_view.draw_cached(ui, &self.store, self.graphics.images(), route);
                     })
                 } else {

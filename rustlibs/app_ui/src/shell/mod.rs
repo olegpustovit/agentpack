@@ -5,6 +5,7 @@ pub mod new_session;
 mod palette;
 pub mod project;
 mod row_menu;
+pub mod session_head;
 pub mod session_tools;
 pub mod visibility;
 
@@ -32,12 +33,24 @@ pub enum ListSwitch {
     Build,
 }
 
+/// What the host draws of the open chat: the shell places each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatPart {
+    /// The transcript and everything under it.
+    Chat,
+    /// The changes review, over the chat, its header and its terminal.
+    Review,
+    /// The changed files in the details panel.
+    Changes,
+}
+
 pub struct Shell {
     pub route: Route,
     pub list: ListSwitch,
     pub build: BuildList,
     pub new_sheet: NewSheet,
     pub session_tools: session_tools::SessionTools,
+    pub head: session_head::ChatHead,
     pub visibility: visibility::Visibility,
     pub project: ProjectPage,
     pub alerts: Alerts,
@@ -75,6 +88,7 @@ impl Shell {
             build,
             new_sheet: NewSheet::default(),
             session_tools: session_tools::SessionTools::default(),
+            head: Default::default(),
             visibility: visibility::Visibility::default(),
             project: ProjectPage::fixture(),
             alerts: Alerts::default(),
@@ -212,7 +226,7 @@ impl Shell {
         &mut self,
         ui: &mut Ui,
         store: &Store,
-        mut session: Option<&mut dyn FnMut(&mut Ui, &Route)>,
+        mut session: Option<&mut dyn FnMut(&mut Ui, &Route, ChatPart)>,
     ) -> bool {
         crate::kit::fit(ui);
         #[cfg(any(test, feature = "fixtures"))]
@@ -556,7 +570,7 @@ impl Shell {
         &mut self,
         ui: &mut Ui,
         store: &Store,
-        chat: &mut Option<&mut dyn FnMut(&mut Ui, &Route)>,
+        chat: &mut Option<&mut dyn FnMut(&mut Ui, &Route, ChatPart)>,
     ) -> bool {
         match &self.route {
             Route::Sessions { .. } => {
@@ -579,69 +593,52 @@ impl Shell {
                 filters,
                 ..
             } => {
-                if let Some((thread, origin)) = self.crew.build_origin(id) {
-                    if ui
-                        .button("source-crew-thread", &origin.label, &pxui::Button::DEFAULT)
-                        .clicked
-                    {
-                        self.navigate(Route::Thread {
-                            id: thread.id.clone(),
-                            context: None,
-                        });
-                        return true;
-                    }
+                let session = store.session(machine, id).cloned();
+                let row = session.as_ref();
+                if row.is_some_and(|row| row.transport.as_ref() != "acp") {
+                    return self.terminal.draw_session(ui, row.map_or("", session_head::session_label), row.map_or("", |row| &row.directory));
                 }
-                let session = store.session(machine, id);
-                let full = session.is_some_and(|row| row.transport.as_ref() != "acp");
-                if let Some(row) = session.filter(|row| !row.directory.is_empty() || !full) {
-                    if ui
-                        .button("session-project", "Project", &pxui::Button::DEFAULT.disabled(row.directory.is_empty()))
-                        .clicked
-                    {
-                        self.navigate(Route::Project {
-                            machine: row.node_id.clone(),
-                            folder: row.directory.clone(),
-                            install: false,
-                            find: None,
-                        });
-                        return true;
-                    }
-                }
+                let review = matches!(&self.route, Route::Session { filters, .. } if filters.review);
+                #[cfg(any(test, feature = "fixtures"))]
+                let filters = filters.clone();
+                let (machine, id) = (machine.clone(), id.clone());
                 let mut dirty = false;
-                if let Some(row) = session {
-                    let actions = ui.button("session-actions", "Session actions", &pxui::Button::DEFAULT);
-                    if actions.clicked {
-                        let (x, y) = ui.signal(&actions.handle).press_point;
-                        self.row_menu.open(row, pxui::Point::new(x as f32, y as f32));
-                        dirty = true;
-                    }
-                }
-                if full {
-                    ui.label("Terminal", pxui::Label::TITLE);
-                    return self.terminal.draw(ui, true) | dirty;
-                }
-                let mut draw_chat = |ui: &mut Ui| {
-                    dirty |= self.session_tools.draw(ui);
-                    if let Some(draw) = chat.as_mut() {
-                        draw(ui, &self.route);
-                        self.system.settings.draw_chat_login(ui, machine, id);
-                        return;
-                    }
-                    #[cfg(any(test, feature = "fixtures"))]
-                    if let Some(index) = session.and_then(|_| store.chats.iter().position(|chat| chat.session_id == *id)) {
-                        if self.chat.is_none() {
-                            self.chat = ChatView::new(store);
+                let details = self.head.details && row.is_some();
+                ui.row(Node::row().w(Size::Grow).h(Size::Grow), |ui| {
+                    ui.stack(Node::stack().w(Size::Grow).h(Size::Grow), |ui| {
+                        ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
+                            if let Some(row) = row { dirty |= self.session_head(ui, store, row); }
+                            let mut draw_chat = |ui: &mut Ui| {
+                                if let Some(draw) = chat.as_mut() {
+                                    draw(ui, &self.route, ChatPart::Chat);
+                                    self.system.settings.draw_chat_login(ui, &machine, &id);
+                                    return;
+                                }
+                                #[cfg(any(test, feature = "fixtures"))]
+                                if let Some(index) = row.and_then(|_| store.chats.iter().position(|chat| chat.session_id == id)) {
+                                    if self.chat.is_none() {
+                                        self.chat = ChatView::new(store);
+                                    }
+                                    if let Some(chat) = &mut self.chat {
+                                        chat.sync_route(store, index, &filters);
+                                        ui.id(index as u64, |ui| self.chat_action = chat.frame(ui, store));
+                                        self.chat_drawn = true;
+                                    }
+                                    return;
+                                }
+                                if row.is_none() { ui.label(&id, *crate::kit::BODY); }
+                            };
+                            dirty |= self.terminal.draw_chat(ui, &mut draw_chat);
+                        });
+                        if review {
+                            if let Some(draw) = chat.as_mut() { draw(ui, &self.route, ChatPart::Review); }
                         }
-                        if let Some(chat) = &mut self.chat {
-                            chat.sync_route(store, index, filters);
-                            ui.id(index as u64, |ui| self.chat_action = chat.frame(ui, store));
-                            self.chat_drawn = true;
-                        }
-                        return;
+                    });
+                    if details {
+                        dirty |= self.session_details(ui, chat);
                     }
-                    ui.label(session.map_or(id.as_ref(), |row| row.name.as_ref()), pxui::Label::TITLE);
-                };
-                self.terminal.draw_chat(ui, &mut draw_chat) | dirty
+                });
+                dirty | self.session_tools.draw_dialog(ui)
             }
             Route::Project { .. } => self.project.draw(ui),
             Route::System { query, anchor } => {
@@ -670,7 +667,7 @@ impl Shell {
                 let next = self.crew.draw(ui, store, &self.route);
                 if matches!(self.route, Route::Thread { .. } | Route::NewThread { .. }) {
                     if let Some(draw) = chat.as_mut() {
-                        draw(ui, &self.route);
+                        draw(ui, &self.route, ChatPart::Chat);
                     }
                 }
                 if let Some(route) = next {

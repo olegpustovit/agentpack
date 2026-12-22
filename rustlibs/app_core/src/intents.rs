@@ -35,6 +35,22 @@ pub enum Kind {
         session: Box<str>,
         queue: Box<str>,
     },
+    QueueEdit {
+        session: Box<str>,
+        queue: Box<str>,
+    },
+    /// Ends the running turn.
+    Stop {
+        session: Box<str>,
+    },
+    /// Restores the files a turn changed.
+    Revert {
+        session: Box<str>,
+    },
+    /// Another agent takes the chat over.
+    Harness {
+        session: Box<str>,
+    },
     Permission {
         session: Box<str>,
     },
@@ -141,6 +157,26 @@ impl Kind {
             Self::QueueRemove { session, queue } if valid_id(session) && valid_queue(queue) => (
                 Method::DELETE,
                 format!("/api/sessions/{session}/conversation/queue/{queue}"),
+                seconds(30),
+            ),
+            Self::QueueEdit { session, queue } if valid_id(session) && valid_queue(queue) => (
+                Method::PATCH,
+                format!("/api/sessions/{session}/conversation/queue/{queue}"),
+                seconds(30),
+            ),
+            Self::Stop { session } if valid_id(session) => (
+                Method::POST,
+                format!("/api/sessions/{session}/conversation/cancel"),
+                seconds(30),
+            ),
+            Self::Revert { session } if valid_id(session) => (
+                Method::POST,
+                format!("/api/sessions/{session}/conversation/revert"),
+                seconds(30),
+            ),
+            Self::Harness { session } if valid_id(session) => (
+                Method::POST,
+                format!("/api/sessions/{session}/harness"),
                 seconds(30),
             ),
             Self::Permission { session } if valid_id(session) => (

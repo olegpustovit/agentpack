@@ -129,7 +129,7 @@ pub struct MoveDestination {
     pub needs_update: bool,
 }
 
-fn basename(path: &str) -> &str {
+pub fn basename(path: &str) -> &str {
     path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or_default()
 }
 
