@@ -80,10 +80,10 @@ fn serve_fixture(
 ) -> Option<(GatewayProcess, Gateway)> {
     let Some(binary) = std::env::var_os("AP_NATIVE_TEST_HOST") else {
         assert!(
-            std::env::var_os("AP_T_ALLOW_SKIP").is_some(),
+            std::env::var("AP_T_ALLOW_SKIP").as_deref() == Ok("1"),
             "AP_NATIVE_TEST_HOST is required for live gateway contracts. Run cargo t -p app_core."
         );
-        eprintln!("Skipping live gateway contract because AP_T_ALLOW_SKIP is set and AP_NATIVE_TEST_HOST is unset");
+        eprintln!("Skipping live gateway contract because AP_T_ALLOW_SKIP=1 and AP_NATIVE_TEST_HOST is unset");
         return None;
     };
     // cargo t supplies temporary HOME, AGENTPACK_HOME and XDG paths. Refuse a standalone run.
