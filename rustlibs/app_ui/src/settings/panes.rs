@@ -33,7 +33,7 @@ impl Pane {
 pub struct Panes {
     pub git: Option<Result<Vec<GitIdentity>, Error>>,
     pub connections: Option<Result<Vec<Connection>, Error>>,
-    /// Servers projects installed that have no login.
+    /// Remote servers projects installed.
     pub installed: Vec<Installed>,
     /// Where OAuth apps send people back.
     pub callback: Box<str>,
@@ -177,6 +177,7 @@ impl Panes {
         match result {
             Ok(rows) => {
                 (self.omp, self.omp_read_failure) = (Some(rows), None);
+                if self.omp_models.is_none() { self.act(PaneAction::ReadOmpModels); }
                 if std::mem::take(&mut self.omp_saved) { self.omp_pending = None; }
             }
             Err(error) => {
@@ -204,6 +205,12 @@ impl Panes {
 
     pub(super) fn read_omp(&mut self) {
         if self.omp.is_none() { self.act(PaneAction::ReadOmp); }
+    }
+
+    /// Installed servers nobody signed in to.
+    pub(super) fn unsigned(&self) -> impl Iterator<Item = &Installed> {
+        let stored = self.connections.as_ref().and_then(|rows| rows.as_ref().ok());
+        self.installed.iter().filter(move |server| stored.is_some_and(|rows| rows.iter().all(|row| row.address.as_ref() != Some(&server.address))))
     }
 
     pub(super) fn identity(&self, id: &str) -> Option<&GitIdentity> { self.git.as_ref()?.as_ref().ok()?.iter().find(|row| row.id.as_ref() == id) }

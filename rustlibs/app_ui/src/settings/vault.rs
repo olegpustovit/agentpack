@@ -35,7 +35,7 @@ pub enum ConnectionKind {
     Env,
 }
 
-/// A server a project installed that nobody signed in to yet.
+/// A remote server a project installed.
 pub struct Installed {
     pub name: Box<str>,
     pub address: Box<str>,
@@ -95,7 +95,7 @@ impl Settings {
         let rows = |result: Option<bool>| result.unwrap_or(false);
         let agents = self.shared_agents.as_ref().is_some_and(|rows| rows.is_err()) || self.shared().iter().any(|row| row.state == SharedSignInState::Shared);
         let git = rows(self.panes.git.as_ref().map(|rows| rows.as_ref().map_or(true, |rows| !rows.is_empty())));
-        let installed = !self.panes.installed.is_empty();
+        let installed = self.panes.unsigned().next().is_some();
         let stored = rows(self.panes.connections.as_ref().map(|rows| rows.as_ref().map_or(true, |rows| !rows.is_empty())));
         let connections = stored || installed || self.panes.connecting() || query.callback.is_some() || query.oauth_login.is_some();
         let headed = [agents, git, connections].iter().filter(|on| **on).count() > 1;
@@ -150,7 +150,7 @@ impl Settings {
         }
         if let Some(action) = self.panes.draw_attempt(ui) { self.action = Some(Action::Pane(action)); }
         let mut oauth = false;
-        for server in &self.panes.installed {
+        for server in self.panes.unsigned() {
             ui.id(pxui::ui::key_of(1, &server.address), |ui| {
                 let host = server.address.split('/').nth(2).unwrap_or(&server.address);
                 if ledger.item(ui, "installed", &server.name, Some(&format_args!("not signed in · {host}")), Slot::Shown("Sign in"), "").word {

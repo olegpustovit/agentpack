@@ -193,10 +193,42 @@ pub fn format_omp(value: &Value) -> Box<str> {
         Value::Number(number) => number.to_string().into(),
         Value::String(text) => text.as_str().into(),
         Value::Array(values) if values.is_empty() => "None".into(),
-        Value::Array(values) => format!("{} items", values.len()).into(),
+        Value::Array(values) => match values.iter().map(Value::as_str).collect::<Option<Vec<_>>>() {
+            Some(words) if words.len() <= 3 => words.join(", ").into(),
+            _ => format!("{} items", values.len()).into(),
+        },
         Value::Object(values) if values.is_empty() => "None".into(),
-        Value::Object(values) => format!("{} entries", values.len()).into(),
+        Value::Object(values) => format!("{} {}", values.len(), if values.len() == 1 { "entry" } else { "entries" }).into(),
     }
+}
+
+/// A setting's text to edit, and whether it holds one item a line.
+pub fn omp_text(kind: &str, value: Option<&Value>) -> (String, bool) {
+    let lines = match value {
+        _ if kind != "array" => None,
+        None => Some(Vec::new()),
+        Some(value) => value.as_array().and_then(|rows| rows.iter().map(Value::as_str).collect()),
+    };
+    if let Some(lines) = lines { return (lines.join("\n"), true); }
+    let text = match (value, kind) {
+        (Some(Value::String(text)), _) => text.clone(),
+        (Some(value @ (Value::Array(_) | Value::Object(_))), _) => serde_json::to_string_pretty(value).unwrap_or_default(),
+        (Some(value), _) => value.to_string(),
+        (None, "record") => "{}".into(),
+        (None, _) => String::new(),
+    };
+    (text, false)
+}
+
+#[test]
+fn omp_values_edit_as_lines_text_or_json() {
+    let edit = |kind: &str, value: Value| omp_text(kind, Some(&value));
+    assert_eq!(edit("string", json!("a/b")), ("a/b".into(), false));
+    assert_eq!(edit("number", json!(4)), ("4".into(), false));
+    assert_eq!(edit("array", json!(["smol", "slow"])), ("smol\nslow".into(), true));
+    assert_eq!(edit("array", json!([1])), ("[\n  1\n]".into(), false));
+    assert_eq!(edit("record", json!({"x": 1})), ("{\n  \"x\": 1\n}".into(), false));
+    assert_eq!((omp_text("array", None), omp_text("record", None)), ((String::new(), true), ("{}".into(), false)));
 }
 
 #[derive(Default, Deserialize)]

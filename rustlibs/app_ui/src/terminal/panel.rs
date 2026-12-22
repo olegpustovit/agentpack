@@ -22,6 +22,8 @@ pub struct PanelFrame {
 
 #[derive(Default)]
 pub struct TerminalPane {
+    /// Its lines stay out of a screen reader's way.
+    pub unread: bool,
     open: bool,
     view: Option<TerminalView>,
     intent: Option<PanelIntent>,
@@ -311,14 +313,14 @@ impl TerminalPane {
         }
         let panel = if full {
             PanelFrame {
-                terminal: self.view.as_ref().map(|view| view.draw_fit(ui, true)),
+                terminal: self.view.as_ref().map(|view| view.draw_fit(ui, true, !self.unread)),
                 intent: None,
             }
         } else {
             let child_ready = self.live_status.map_or(self.view.is_some(), |status| {
                 self.child && status == TerminalStatus::Ready
             });
-            chat_panel(ui, self.open, self.view.as_ref(), child_ready)
+            chat_panel(ui, self.open, self.view.as_ref().map(|view| (view, !self.unread)), child_ready)
         };
         let accessory = self.live_status == Some(TerminalStatus::Ready)
             && panel.terminal.is_some()
@@ -364,7 +366,7 @@ const BACKQUOTE: char = '`';
 pub fn chat_panel(
     ui: &mut Ui,
     open: bool,
-    terminal: Option<&TerminalView>,
+    terminal: Option<(&TerminalView, bool)>,
     child_ready: bool,
 ) -> PanelFrame {
     let mut intent = None;
@@ -387,9 +389,9 @@ pub fn chat_panel(
                         intent = Some(PanelIntent::Toggle);
                     }
                 });
-                if let Some(terminal) = terminal {
+                if let Some((terminal, read)) = terminal {
                     ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
-                        root = Some(terminal.draw_fit(ui, true));
+                        root = Some(terminal.draw_fit(ui, true, read));
                     });
                 }
             });

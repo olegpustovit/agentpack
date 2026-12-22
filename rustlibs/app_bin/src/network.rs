@@ -616,10 +616,8 @@ impl Network {
             Command::System(SystemRequest::Read(page)) => {
                 self.system_page.clone_from(&page);
                 if let Some(page) = page {
-                    publish(Message::System(system_data::collect(
-                        &mut self.client,
-                        &page,
-                    )));
+                    publish(Message::System(system_data::collect(&mut self.client, &page)));
+                    if let Some(late) = system_data::late(&mut self.client, &page) { publish(Message::System(late)); }
                 }
             }
             Command::System(mut request) => {

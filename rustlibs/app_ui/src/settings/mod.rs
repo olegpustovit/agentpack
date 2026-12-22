@@ -250,7 +250,10 @@ impl Settings {
     fn reset_views(&mut self, anchor: Option<&str>) {
         if self.linked.as_deref() == anchor { return; }
         self.linked = anchor.map(Into::into);
-        self.show_omp |= anchor == Some("omp");
+        if anchor == Some("omp") {
+            self.show_omp = true;
+            self.panes.read_omp();
+        }
     }
 
     /// The page's groups. Returns where they lead and the linked group's head.

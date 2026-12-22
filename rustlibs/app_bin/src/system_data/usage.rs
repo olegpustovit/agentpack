@@ -59,6 +59,13 @@ fn twelve(hour: u8) -> (u8, &'static str) {
     ((hour + 11) % 12 + 1, if hour < 12 { "AM" } else { "PM" })
 }
 
+/// "9:05 PM"
+pub(super) fn clock(at: i64) -> Option<String> {
+    let time = local(at)?;
+    let (hour, half) = twelve(time.hour);
+    Some(format!("{hour}:{:02} {half}", time.seconds / 60))
+}
+
 /// "12/22/2026, 8:47:25 PM"
 pub(super) fn full_time(at: i64) -> String {
     let Some(time) = local(at) else { return String::new() };
