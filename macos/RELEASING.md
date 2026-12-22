@@ -53,7 +53,7 @@ Send "use Apple for release" as its own message in the release chat, then:
 
 ```sh
 scripts/with-apple.sh make dmg VERSION="$version"
-scripts/with-apple.sh make testflight VERSION="$version" BUILD=N ASC_APP_ID=APP_APPLE_ID
+scripts/with-apple.sh make testflight VERSION="$version" BUILD=N
 make apns-key   # on the Main gateway's machine
 ```
 
