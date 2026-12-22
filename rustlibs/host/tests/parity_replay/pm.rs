@@ -131,6 +131,8 @@ fn recorded_pm_tree_and_pins() {
     fs::copy(&library, &pinned).unwrap();
     pin["pins"] = json!({});
     fs::write(&lock, pin.to_string()).unwrap();
+    // The pinned file is a link to the built library.
+    fs::remove_file(&library).unwrap();
     fs::write(&library, b"changed library").unwrap();
     check_digest();
     fs::write(&pinned, b"changed pinned library").unwrap();

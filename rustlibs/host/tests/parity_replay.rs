@@ -190,9 +190,12 @@ impl Replay {
             .join(library)
             .join("1.2.3");
         fs::create_dir_all(&directory).unwrap();
-        let contents = fs::read(source).unwrap();
+        let contents = fs::read(&source).unwrap();
         let path = directory.join(format!("libap_{library}{}", std::env::consts::DLL_SUFFIX));
-        fs::write(&path, &contents).unwrap();
+        // macOS scans every new file before loading it. A link is scanned once for all replays.
+        if fs::hard_link(fs::canonicalize(source).unwrap(), &path).is_err() {
+            fs::write(&path, &contents).unwrap();
+        }
         let digest: String = Sha256::digest(contents)
             .iter()
             .map(|byte| format!("{byte:02x}"))
