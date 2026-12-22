@@ -10,6 +10,8 @@ pub struct Package {
     pub name: Box<str>,
     pub module: Box<str>,
     pub commit: Box<str>,
+    pub content_hash: Box<str>,
+    pub cache_key: Box<str>,
     pub direct: bool,
 }
 
@@ -20,6 +22,7 @@ pub struct Server {
     pub disabled: bool,
     pub status: Box<str>,
     pub url: Option<Box<str>>,
+    pub transport: Option<Box<str>>,
     pub source: Box<str>,
     pub module: Option<Box<str>>,
     pub login: Option<Box<str>>,
@@ -42,10 +45,22 @@ pub struct ServerSpec {
     pub cwd: Option<Box<str>>,
 }
 
+impl ServerSpec {
+    pub fn args_json(&self) -> String {
+        serde_json::to_string(self.args.as_deref().unwrap_or_default()).expect("serialize string array")
+    }
+
+    pub fn parse_args(input: &str) -> Option<Vec<Box<str>>> {
+        if input.trim().is_empty() { Some(Vec::new()) } else { serde_json::from_str(input).ok() }
+    }
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct Catalog {
     pub items: Vec<CatalogItem>,
+    #[serde(skip)]
+    pub partial: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -64,6 +79,9 @@ pub enum PackageAction {
     Remove(Box<str>),
     EnableServer(Box<str>, bool),
     RemoveServer(Box<str>),
+    ReadServer(Box<str>),
+    EditServer { previous: Box<str>, spec: ServerSpec },
+    Draft(super::drafts::Action),
     Connect(Server),
     CheckLogin(Server, Box<str>),
     Bind(Server, Box<str>),
@@ -72,6 +90,9 @@ pub enum PackageAction {
 pub enum PackageReply {
     Catalog(Catalog),
     Project(Option<Project>),
+    ServerDefinition(ServerSpec),
+    ServerEdited(Option<Project>),
+    Draft(super::drafts::Reply),
     Login(Server, super::super::system_panes::McpLogin),
     LoginChecked(super::super::system_panes::McpLoginState),
     LoginBound(Option<Project>, Vec<super::super::system_panes::Connection>),
@@ -86,9 +107,7 @@ impl Client {
         let directory = &place.directory;
         let (method, path, body) = match action {
             PackageAction::Search(value) => {
-                // The public catalogue is served by the current gateway, with server-side caching.
-                let path = format!("/api/library/catalog?q={}", encode(&value));
-                return decode(self.read(&path, None, Timeout::Minute)?).map(PackageReply::Catalog);
+                return self.mesh_catalog(&value).map(PackageReply::Catalog);
             }
             PackageAction::Install(spec) => (
                 Method::POST,
@@ -117,6 +136,16 @@ impl Client {
                 "/api/projects/settings",
                 json!({"directory":directory,"remove_mcp":[name]}),
             ),
+            PackageAction::ReadServer(name) => {
+                let path = place.path(&format!("/api/projects/mcp-command?name={}", encode(&name)));
+                return decode(self.read(&path, Some(&place.machine), Timeout::Default)?).map(PackageReply::ServerDefinition);
+            }
+            PackageAction::EditServer { previous, spec } => {
+                let body = edit_server_body(directory, &previous, &spec)?;
+                self.project_write(place, Method::PUT, "/api/projects/settings", body)?;
+                return self.project(place).map(PackageReply::ServerEdited);
+            }
+            PackageAction::Draft(action) => return self.project_drafts(place, action).map(PackageReply::Draft),
             PackageAction::Connect(server) => {
                 let address = server.url.as_deref().ok_or(ErrorKind::InvalidResponse)?;
                 if !super::super::system_actions::browser_address(address) {
@@ -157,6 +186,86 @@ impl Client {
         self.project_write(place, method, path, body)?;
         self.project(place).map(PackageReply::Project)
     }
+}
+
+impl Client {
+    fn mesh_catalog(&mut self, query: &str) -> Result<Catalog, Error> {
+        use std::collections::BTreeSet;
+        #[derive(Deserialize)]
+        struct Pin {
+            module: Box<str>, commit: Box<str>, url: Box<str>,
+            #[serde(default)] name: Box<str>,
+        }
+        let public: Result<Catalog, Error> = self.read(&format!("/api/library/catalog?q={}", encode(query)), None, Timeout::Minute).and_then(decode);
+        if matches!(&public, Err(error) if error.kind == ErrorKind::SignedOut) { return public; }
+        let mut partial = public.is_err();
+        let public = public.unwrap_or_default();
+        let mut seen: BTreeSet<Box<str>> = BTreeSet::new();
+        let mut items = Vec::new();
+        let nodes = match self.nodes() {
+            Ok(nodes) => nodes,
+            Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
+            Err(_) => { partial = true; Vec::new() }
+        };
+        let mut servers = BTreeSet::new();
+        let needle = query.to_lowercase();
+        for (node, name) in std::iter::once((None, "this gateway")).chain(nodes.iter().filter(|node| node.online).map(|node| (Some(node.id.as_ref()), node.name.as_ref()))) {
+            let pins: Result<Vec<Pin>, Error> = self.read("/api/library/packages", node, Timeout::Default).and_then(decode);
+            let pins = match pins {
+                Ok(pins) => pins,
+                Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
+                Err(_) => { partial = true; Vec::new() }
+            };
+            for pin in pins {
+                if pin.url.starts_with("file:") || pin.url.as_ref() == "<local>" || pin.module.is_empty() || pin.commit.is_empty()
+                    || !(pin.name.to_lowercase().contains(&needle) || pin.module.to_lowercase().contains(&needle)) {
+                    continue;
+                }
+                let spec: Box<str> = format!("{}@{}", pin.module, pin.commit).into();
+                if !seen.insert(spec.clone()) { continue; }
+                let suffix = pin.commit.get(..7).unwrap_or(&pin.commit);
+                items.push(CatalogItem {
+                    name: if pin.name.is_empty() { pin.module } else { pin.name },
+                    description: Some(format!("Pinned on {name} · {suffix}").into()), spec: Some(spec), server: None,
+                });
+            }
+            let projects = match self.projects(node) {
+                Ok(projects) => projects,
+                Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
+                Err(_) => { partial = true; continue; }
+            };
+            for server in projects.into_iter().flat_map(|project| project.mcp.unwrap_or_default()) {
+                let Some(url) = server.url.filter(|url| super::super::system_actions::browser_address(url)) else { continue; };
+                if !(server.name.to_lowercase().contains(&needle) || url.to_lowercase().contains(&needle))
+                    || !servers.insert((server.name.clone(), url.clone(), server.transport.clone())) {
+                    continue;
+                }
+                items.push(CatalogItem {
+                    name: server.name.clone(), description: Some(format!("MCP on {name}").into()), spec: None,
+                    server: Some(ServerSpec { name: server.name, url: Some(url), transport: server.transport, ..Default::default() }),
+                });
+            }
+        }
+        items.extend(public.items.into_iter().filter(|item| item.spec.as_ref().is_none_or(|spec| !seen.contains(spec))));
+        Ok(Catalog { items, partial })
+    }
+}
+
+fn edit_server_body(directory: &str, previous: &str, spec: &ServerSpec) -> Result<serde_json::Value, Error> {
+    let name = spec.name.as_ref();
+    if name.is_empty() || (name != previous && !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))) {
+        return Err(ErrorKind::InvalidResponse.into());
+    }
+    let rename = (previous != name).then(|| json!({(previous):name})).unwrap_or_else(|| json!({}));
+    Ok(json!({"directory":directory,"rename_mcp":rename,"servers":[spec]}))
+}
+
+#[test]
+fn project_server_edit_renames_and_preserves_argument_boundaries() {
+    let spec = ServerSpec { name: "renamed-mcp".into(), command: Some("launcher".into()), args: Some(vec!["--flag".into(), "one argument".into()]), cwd: Some("".into()), ..Default::default() };
+    let body = edit_server_body("/project", "prior", &spec).unwrap();
+    assert_eq!(body["rename_mcp"]["prior"], "renamed-mcp");
+    assert_eq!(body["servers"][0]["args"], json!(["--flag", "one argument"]));
 }
 
 #[test]

@@ -1,0 +1,141 @@
+use super::{Project, Target, decode};
+use crate::client::{Client, Error, ErrorKind, Timeout};
+use crate::conversation::valid_id;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use ureq::http::Method;
+
+const BASE: &str = "/api/library/drafts";
+
+pub fn exact_package_pin(spec: &str) -> bool {
+    spec.rsplit_once('@').is_some_and(|(module, commit)| {
+        !module.is_empty() && matches!(commit.len(), 40 | 64) && commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
+}
+
+#[derive(Deserialize)]
+pub struct Draft {
+    pub id: Box<str>,
+    pub item: Box<str>,
+    pub node: Box<str>,
+    pub directory: Box<str>,
+    pub reason: Box<str>,
+    pub revision: Option<Box<str>>,
+    pub pack_id: Option<Box<str>>,
+}
+
+#[derive(Deserialize)]
+pub struct Review {
+    pub draft: Draft,
+    pub ready: bool,
+    pub folder_match: bool,
+    pub reason: Box<str>,
+    pub diff: Option<Diff>,
+}
+
+#[derive(Deserialize)]
+pub struct Diff {
+    pub add: Vec<Box<str>>,
+    pub update: Vec<Box<str>>,
+    pub remove: Vec<Box<str>>,
+    pub preview_digest: Option<Box<str>>,
+}
+
+impl Review {
+    pub fn digest(&self) -> Option<&str> {
+        if !self.ready || !self.folder_match { return None; }
+        self.diff.as_ref()?.preview_digest.as_deref().filter(|digest| !digest.is_empty())
+    }
+}
+
+pub enum Action {
+    List,
+    Save(Box<str>),
+    Review(Box<str>),
+    Apply(Review),
+    Discard(Box<str>),
+}
+
+pub enum Reply {
+    List(Vec<Draft>),
+    Review(Review),
+    Applied { id: Box<str>, cleanup: Option<Error>, project: Result<Option<Project>, Error> },
+}
+
+impl Client {
+    pub fn project_drafts(&mut self, place: &Target, action: Action) -> Result<Reply, Error> {
+        let directory = &place.directory;
+        let local = Target { machine: "local".into(), directory: directory.clone() };
+        let machine = if place.machine.as_ref() == "local" {
+            "local"
+        } else {
+            match self.identity() {
+                Ok(identity) if identity.node.id == place.machine => "local",
+                Ok(_) => &place.machine,
+                Err(error) if error.kind == ErrorKind::NeedsUpdate => &place.machine,
+                Err(error) => return Err(error),
+            }
+        };
+        let matches = |draft: &Draft| draft.directory == *directory && draft.node.as_ref() == machine;
+        match action {
+            Action::List => {}
+            Action::Save(spec) => {
+                if !exact_package_pin(&spec) { return Err(ErrorKind::InvalidResponse.into()); }
+                let row = self.project(place)?.filter(|row| row.available && !row.folder_id.is_empty()).ok_or(ErrorKind::InvalidResponse)?;
+                let pins = row.packages.unwrap_or_default().into_iter().map(|pin| {
+                    (pin.module, json!({"commit":pin.commit,"cache_key":pin.cache_key,"content_hash":pin.content_hash}))
+                }).collect::<BTreeMap<_, Value>>();
+                let body = json!({"item":spec,"node":machine,"directory":directory,"reason":"Saved for review","folder_identity":row.folder_id,"expected_pins":pins});
+                self.project_write(&local, Method::POST, BASE, body)?;
+            }
+            Action::Review(id) => {
+                if !valid_id(&id) { return Err(ErrorKind::InvalidResponse.into()); }
+                let review: Review = decode(self.project_request(&local, Method::POST, &format!("{BASE}/{id}/review"), json!({}))?)?;
+                if !matches(&review.draft) || review.draft.id != id { return Err(ErrorKind::InvalidResponse.into()); }
+                return Ok(Reply::Review(review));
+            }
+            Action::Discard(id) => {
+                if !valid_id(&id) { return Err(ErrorKind::InvalidResponse.into()); }
+                let rows: Vec<Draft> = decode(self.read(BASE, None, Timeout::Default)?)?;
+                if !rows.iter().any(|row| row.id == id && matches(row)) { return Err(ErrorKind::InvalidResponse.into()); }
+                self.project_write(&local, Method::DELETE, &format!("{BASE}/{id}"), json!({}))?;
+            }
+            Action::Apply(review) => {
+                let digest = review.digest().ok_or(ErrorKind::InvalidResponse)?;
+                if !matches(&review.draft) || !valid_id(&review.draft.id) { return Err(ErrorKind::InvalidResponse.into()); }
+                let (path, body) = if let Some(pack) = review.draft.pack_id.as_ref() {
+                    let revision = review.draft.revision.as_deref().filter(|rev| rev.len() == 64 && rev.bytes().all(|byte| byte.is_ascii_hexdigit())).ok_or(ErrorKind::InvalidResponse)?;
+                    if !valid_id(pack) { return Err(ErrorKind::InvalidResponse.into()); }
+                    (format!("/api/library/agentpacks/{pack}/revisions/{revision}/restore"), json!({"directory":directory,"restart":true,"preview_digest":digest}))
+                } else {
+                    ("/api/packages".into(), json!({"directory":directory,"spec":review.draft.item,"restart":true,"preview_digest":digest}))
+                };
+                self.project_write(place, Method::POST, &path, body)?;
+                let id = review.draft.id;
+                let error = self.project_write(&local, Method::DELETE, &format!("{BASE}/{id}"), json!({})).err();
+                return Ok(Reply::Applied { id, cleanup: error, project: self.project(place) });
+            }
+        }
+        let mut rows: Vec<Draft> = decode(self.read(BASE, None, Timeout::Default)?)?;
+        rows.retain(matches);
+        Ok(Reply::List(rows))
+    }
+}
+
+#[test]
+fn draft_apply_requires_a_review_of_the_current_folder_with_a_digest() {
+    assert!(!exact_package_pin("github.com/example/package@main"));
+    assert!(exact_package_pin("github.com/example/package@0000000000000000000000000000000000000001"));
+    let mut review: Review = serde_json::from_value(json!({
+        "draft":{"id":"a","item":"fixture","node":"local","directory":"/project","reason":"saved"},
+        "ready":true,"folder_match":true,"reason":"ready",
+        "diff":{"add":["fixture"],"update":[],"remove":[],"preview_digest":"digest"},
+    })).unwrap();
+    assert_eq!(review.digest(), Some("digest"));
+    review.folder_match = false;
+    assert_eq!(review.digest(), None);
+    review.folder_match = true;
+    review.diff.as_mut().unwrap().preview_digest = None;
+    assert_eq!(review.digest(), None);
+}

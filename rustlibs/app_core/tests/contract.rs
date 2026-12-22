@@ -767,6 +767,45 @@ fn native_vault_replacement_preserves_id_and_approvals() {
 }
 
 #[test]
+fn native_project_draft_reviews_the_exact_pin_and_checkout() {
+    use app_core::readers::{launch::Start, project::{Target, drafts::{Action, Reply}}};
+    let Some((_process, gateway)) = serve_with_agent(true) else {
+        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
+        return;
+    };
+    let mut client = Client::new(gateway, STORAGE).unwrap();
+    client.claim(EMAIL, PASSWORD, PASSWORD, None).unwrap();
+    client.sign_in(EMAIL, PASSWORD).unwrap();
+    let directory = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join("draft checkout");
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("agentpack.toml"), "[dependencies]\n").unwrap();
+    let lock = "lockfile_version = 3\n";
+    std::fs::write(directory.join("pack.lock"), lock).unwrap();
+    let mut chat = Start {
+        directory: directory.to_str().unwrap().into(), harness: "codex".into(),
+        mode: "default".into(), transport: "acp", ..Start::default()
+    };
+    chat.assign_id().unwrap();
+    let row = client.start_session("local", &chat).unwrap();
+    let place = Target { machine: "local".into(), directory: row.directory };
+    let spec = "github.com/fixture/settings@0000000000000000000000000000000000000001";
+    let Reply::List(rows) = client.project_drafts(&place, Action::Save(spec.into())).unwrap()
+        else { panic!("expected a persisted draft") };
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].item.as_ref(), spec);
+    let id = rows[0].id.clone();
+    let Reply::Review(review) = client.project_drafts(&place, Action::Review(id.clone())).unwrap()
+        else { panic!("expected current checkout review") };
+    assert!(review.digest().is_some(), "{}", review.reason);
+    assert_eq!(review.diff.unwrap().add, [Box::<str>::from("github.com/fixture/settings")]);
+    let Reply::List(rows) = client.project_drafts(&place, Action::Discard(id)).unwrap()
+        else { panic!("expected updated drafts") };
+    assert!(rows.is_empty());
+    assert_eq!(std::fs::read_to_string(directory.join("pack.lock")).unwrap(), lock);
+    client.stop_session("local", &chat.id).unwrap();
+}
+
+#[test]
 fn native_checkout_git_contract_reads_the_branch_of_the_selected_chat() {
     use app_core::readers::launch::Start;
     let Some((_process, gateway)) = serve_with_agent(true) else {

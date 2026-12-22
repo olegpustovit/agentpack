@@ -1,5 +1,6 @@
 pub mod apps;
 pub mod artifacts;
+pub mod drafts;
 pub mod packages;
 pub mod snapshots;
 

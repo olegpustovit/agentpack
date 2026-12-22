@@ -1,9 +1,10 @@
 use app_core::readers::{
+    project::drafts::{self, Draft, Review},
     project::packages::{Catalog, PackageAction, Server, ServerSpec},
     sessions::Project,
     system_panes::{Connection, McpLogin, McpLoginState},
 };
-use pxui::{Button, Dialog, DialogButton, Label, SearchField, TextField, Ui, ui::Node};
+use pxui::{Button, Dialog, DialogButton, Label, Overlay, SearchField, Segmented, TextField, Ui, ui::{Node, Segment}};
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
@@ -17,6 +18,10 @@ pub(super) struct Packages {
     remove: Option<Removal>,
     login: Option<(Server, McpLogin, Instant)>,
     login_failed: bool,
+    editor: Option<ServerEditor>,
+    drafts: Option<Vec<Draft>>,
+    draft_review: Option<Review>,
+    draft_notice: &'static str,
 }
 
 #[derive(Clone, Copy)]
@@ -30,11 +35,44 @@ enum Intent {
     Search,
     Source,
     Catalog(usize),
+    Revisions(usize),
     AddServer,
     Enable(usize),
     SignIn(usize),
     UseLogin(usize, usize),
     Remove(Removal),
+    EditServer(usize),
+    ReadServer,
+    SaveServer,
+    ListDrafts,
+    SaveDraft(usize),
+    ReviewDraft(usize),
+    ApplyDraft,
+    DiscardDraft(usize),
+}
+
+struct ServerEditor {
+    previous: Box<str>,
+    name: String,
+    url: Option<String>,
+    sse: bool,
+    command: String,
+    args: String,
+    cwd: String,
+    loaded: bool,
+    failed: bool,
+    invalid_args: bool,
+}
+
+impl ServerEditor {
+    fn new(server: &Server) -> Self {
+        Self {
+            previous: server.name.clone(), name: server.name.to_string(),
+            url: server.url.as_deref().map(str::to_owned), sse: server.transport.as_deref() == Some("sse"),
+            command: String::new(), args: String::new(), cwd: String::new(),
+            loaded: server.url.is_some(), failed: false, invalid_args: false,
+        }
+    }
 }
 
 impl Packages {
@@ -50,6 +88,35 @@ impl Packages {
 
     pub fn failed(&mut self) {
         if self.login.take().is_some() { self.login_failed = true; }
+        if let Some(editor) = &mut self.editor { editor.failed = true; }
+    }
+
+    pub fn install_definition(&mut self, spec: ServerSpec) {
+        if let Some(editor) = self.editor.as_mut().filter(|editor| editor.previous == spec.name && editor.url.is_none()) {
+            editor.args = spec.args_json();
+            editor.command = spec.command.unwrap_or_default().into_string();
+            editor.cwd = spec.cwd.unwrap_or_default().into_string();
+            editor.loaded = true;
+            editor.failed = false;
+        }
+    }
+
+    pub fn finish_edit(&mut self) { self.editor = None; }
+
+    pub fn install_drafts(&mut self, reply: drafts::Reply, project: &mut Option<Project>) {
+        match reply {
+            drafts::Reply::List(rows) => { self.drafts = Some(rows); self.draft_notice = ""; }
+            drafts::Reply::Review(review) => self.draft_review = Some(review),
+            drafts::Reply::Applied { id, cleanup, project: refreshed } => {
+                if cleanup.is_none() {
+                    if let Some(rows) = &mut self.drafts { rows.retain(|row| row.id != id); }
+                    self.draft_notice = "Installed";
+                } else {
+                    self.draft_notice = "Installed. Discard the reviewed draft to remove it from this list.";
+                }
+                if let Ok(refreshed) = refreshed { *project = refreshed; }
+            }
+        }
     }
 
     pub fn seed(&mut self, text: &str, focus: bool) {
@@ -110,6 +177,7 @@ impl Packages {
             }
         });
         if let Some(catalog) = &self.catalog {
+            if catalog.partial { ui.label("Some catalog sources are unavailable", Label::CAPTION); }
             if catalog.items.is_empty() {
                 ui.label("No matching packages", Label::BODY);
             }
@@ -132,9 +200,54 @@ impl Packages {
                         {
                             self.intent = Some(Intent::Catalog(i));
                         }
+                        if item.spec.as_deref().is_some_and(drafts::exact_package_pin)
+                            && ui.button("save-install-draft", "Save draft", &Button::DEFAULT.disabled(!write)).clicked {
+                            self.intent = Some(Intent::SaveDraft(i));
+                        }
                     });
                 });
             }
+        }
+        if ui.button("open-install-drafts", "Pending installs", &Button::DEFAULT.disabled(!enabled)).clicked {
+            self.intent = Some(Intent::ListDrafts);
+        }
+        if !self.draft_notice.is_empty() { ui.label(self.draft_notice, Label::CAPTION); }
+        if let Some(rows) = &self.drafts {
+            if rows.is_empty() { ui.label("No pending installs", Label::CAPTION); }
+            for (index, row) in rows.iter().enumerate() {
+                ui.id(pxui::ui::key_of(0, &row.id), |ui| {
+                    ui.row(Node::row().gap(8.0), |ui| {
+                        ui.label(&row.item, Label::BODY);
+                        ui.label(&row.reason, Label::CAPTION);
+                        if ui.button("review-draft", "Review", &Button::DEFAULT.disabled(!enabled)).clicked {
+                            self.intent = Some(Intent::ReviewDraft(index));
+                        }
+                        if ui.button("discard-draft", "Discard", &Button::DEFAULT.disabled(!enabled)).clicked {
+                            self.intent = Some(Intent::DiscardDraft(index));
+                        }
+                    });
+                });
+            }
+        }
+        if let Some(review) = &self.draft_review {
+            let mut cancel = false;
+            let overlay = ui.modal("review-install-draft", &Overlay::DEFAULT.name("Review pending install"), |ui| {
+                ui.label(&review.draft.item, Label::TITLE);
+                ui.label(&review.reason, Label::BODY);
+                if let Some(diff) = &review.diff {
+                    for (label, pins) in [("Add", &diff.add), ("Update", &diff.update), ("Remove", &diff.remove)] {
+                        if !pins.is_empty() { ui.label(label, Label::TITLE); }
+                        for pin in pins { ui.label(pin, Label::CAPTION); }
+                    }
+                }
+                ui.row(Node::row().gap(8.0), |ui| {
+                    cancel = ui.button("cancel-draft-review", "Cancel", &Button::DEFAULT).clicked;
+                    if ui.button("apply-install-draft", "Apply", &Button::DEFAULT.disabled(!write || review.digest().is_none())).clicked {
+                        self.intent = Some(Intent::ApplyDraft);
+                    }
+                });
+            });
+            if cancel || !overlay.open { self.draft_review = None; redraw = true; }
         }
         for (i, pack) in row
             .packages
@@ -156,6 +269,9 @@ impl Packages {
                     ui.label(&pack.module, Label::CAPTION);
                     if !pack.commit.is_empty() {
                         ui.label(pack.commit.get(..7).unwrap_or(&pack.commit), Label::MONO);
+                    }
+                    if ui.button("package-revisions", "Browse revisions", &Button::DEFAULT.disabled(!enabled)).clicked {
+                        self.intent = Some(Intent::Revisions(i));
                     }
                     if pack.direct
                         && write
@@ -188,6 +304,9 @@ impl Packages {
                         ui.label(&server.status, Label::CAPTION);
                     }
                     if write {
+                        if server.source.as_ref() == "manifest" && ui.button("edit-mcp", "Edit server…", &Button::DEFAULT).clicked {
+                            self.intent = Some(Intent::EditServer(i));
+                        }
                         if ui
                             .button(
                                 "switch-mcp",
@@ -241,6 +360,45 @@ impl Packages {
                 }
             });
         }
+        if let Some(editor) = &mut self.editor {
+            let mut cancel = false;
+            let result = ui.modal("edit-mcp-server", &Overlay::DEFAULT.name("Edit MCP server"), |ui| {
+                ui.label("Edit MCP server", Label::TITLE);
+                field(ui, "edit-name", "Server name", &mut editor.name);
+                if let Some(url) = &mut editor.url {
+                    field(ui, "edit-url", "Server URL", url);
+                    let options = [Segment::new("Streamable HTTP"), Segment::new("Server-Sent Events")];
+                    let transport = ui.segmented("edit-transport", &options, Some(usize::from(editor.sse)), &Segmented::DEFAULT.name("Transport"));
+                    if let Some(choice) = transport.chosen { editor.sse = choice == 1; }
+                } else if editor.loaded {
+                    field(ui, "edit-command", "Command", &mut editor.command);
+                    field(ui, "edit-args", "Arguments as JSON", &mut editor.args);
+                    field(ui, "edit-cwd", "Working directory", &mut editor.cwd);
+                } else if !editor.failed {
+                    ui.label("Loading command…", Label::CAPTION);
+                }
+                if editor.failed {
+                    ui.label(if editor.loaded { "Couldn't save this server" } else { "Couldn't load the command" }, Label::CAPTION);
+                    if !editor.loaded && ui.button("load-mcp-command", "Retry", &Button::DEFAULT.disabled(!write)).clicked {
+                        self.intent = Some(Intent::ReadServer);
+                    }
+                }
+                if editor.invalid_args { ui.label("Enter arguments as a JSON array of strings", Label::CAPTION); }
+                let name = editor.name.trim();
+                let name_valid = !name.is_empty() && (name == editor.previous.as_ref() || name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')));
+                let source_valid = editor.url.as_deref().map_or_else(|| !editor.command.trim().is_empty(), |url| {
+                    let url = url.trim();
+                    url.starts_with("https://") || url.starts_with("http://")
+                });
+                ui.row(Node::row().gap(8.0), |ui| {
+                    cancel = ui.button("cancel-edit-mcp", "Cancel", &Button::DEFAULT).clicked;
+                    if ui.button("save-edit-mcp", "Save", &Button::DEFAULT.disabled(!write || !editor.loaded || !name_valid || !source_valid)).clicked {
+                        self.intent = Some(Intent::SaveServer);
+                    }
+                });
+            });
+            if cancel || !result.open { self.editor = None; redraw = true; }
+        }
         if write {
             field(ui, "mcp-name", "Server name", &mut self.server_name);
             field(ui, "mcp-url", "Server URL", &mut self.server_url);
@@ -291,6 +449,18 @@ impl Packages {
         if matches!(intent, Intent::Search) {
             return Some(PackageAction::Search(self.find.trim().into()));
         }
+        match intent {
+            Intent::Revisions(index) => {
+                let module = &row.packages.as_ref()?.get(index)?.module;
+                self.find.clear();
+                self.find.push_str(module);
+                return Some(PackageAction::Search(module.clone()));
+            }
+            Intent::ListDrafts => return Some(PackageAction::Draft(drafts::Action::List)),
+            Intent::ReviewDraft(index) => return Some(PackageAction::Draft(drafts::Action::Review(self.drafts.as_ref()?.get(index)?.id.clone()))),
+            Intent::DiscardDraft(index) => return Some(PackageAction::Draft(drafts::Action::Discard(self.drafts.as_ref()?.get(index)?.id.clone()))),
+            _ => {}
+        }
         if !row.available {
             return None;
         }
@@ -334,6 +504,39 @@ impl Packages {
             Intent::Remove(Removal::Server(i)) => {
                 PackageAction::RemoveServer(server(i)?.name.clone())
             }
+            Intent::EditServer(i) => {
+                let row = server(i)?;
+                self.editor = Some(ServerEditor::new(row));
+                if row.url.is_some() { return None; }
+                PackageAction::ReadServer(row.name.clone())
+            }
+            Intent::ReadServer => {
+                let editor = self.editor.as_mut()?;
+                editor.failed = false;
+                PackageAction::ReadServer(editor.previous.clone())
+            }
+            Intent::SaveServer => {
+                let editor = self.editor.as_mut()?;
+                editor.failed = false;
+                editor.invalid_args = false;
+                let mut spec = ServerSpec { name: editor.name.trim().into(), ..Default::default() };
+                if let Some(url) = &editor.url {
+                    spec.url = Some(url.trim().into());
+                    spec.transport = Some(if editor.sse { "sse" } else { "http" }.into());
+                } else {
+                    let Some(args) = ServerSpec::parse_args(&editor.args) else {
+                        editor.invalid_args = true;
+                        return None;
+                    };
+                    spec.command = Some(editor.command.trim().into());
+                    spec.args = Some(args);
+                    spec.cwd = Some(editor.cwd.trim().into());
+                }
+                PackageAction::EditServer { previous: editor.previous.clone(), spec }
+            }
+            Intent::SaveDraft(index) => PackageAction::Draft(drafts::Action::Save(self.catalog.as_ref()?.items.get(index)?.spec.clone()?)),
+            Intent::ApplyDraft => PackageAction::Draft(drafts::Action::Apply(self.draft_review.take()?)),
+            Intent::Revisions(_) | Intent::ListDrafts | Intent::ReviewDraft(_) | Intent::DiscardDraft(_) => unreachable!(),
         })
     }
 }
@@ -346,6 +549,38 @@ fn field(ui: &mut Ui, id: &'static str, label: &'static str, text: &mut String) 
         text.clear();
         text.push_str(value);
     }
+}
+
+#[test]
+fn project_packages_review_an_exact_pin_and_preserve_mcp_arguments() {
+    use pxui::{Role, doc, testing};
+    let server = Server { name: "launcher".into(), source: "manifest".into(), ..Default::default() };
+    let row = Project { available: true, mcp: Some(vec![server]), ..Default::default() };
+    let mut packages = Packages::default();
+    packages.intent = Some(Intent::EditServer(0));
+    assert!(matches!(packages.take(&row, &[]), Some(PackageAction::ReadServer(name)) if name.as_ref() == "launcher"));
+    packages.install_definition(ServerSpec {
+        name: "launcher".into(), command: Some("fixture".into()), args: Some(vec!["one argument".into()]),
+        ..Default::default()
+    });
+    let ui = doc::frames(2, &mut |ui| { packages.draw(ui, &row, &[], true); });
+    assert!(testing::find(&ui, Role::Button, "Save").is_some());
+    packages.intent = Some(Intent::SaveServer);
+    assert!(matches!(packages.take(&row, &[]), Some(PackageAction::EditServer { previous, spec })
+        if previous.as_ref() == "launcher" && spec.args.as_deref().unwrap()[0].as_ref() == "one argument"));
+    packages.finish_edit();
+    packages.draft_review = Some(Review {
+        draft: Draft { id: "fixture-draft".into(), item: "github.com/example/package@exact".into(), node: "local".into(),
+            directory: "/project".into(), reason: "Saved for review".into(), revision: None, pack_id: None },
+        ready: true, folder_match: true, reason: "Ready".into(),
+        diff: Some(drafts::Diff { add: vec!["github.com/example/package".into()], update: Vec::new(), remove: Vec::new(),
+            preview_digest: Some("accepted".into()) }),
+    });
+    let ui = doc::frames(2, &mut |ui| { packages.draw(ui, &row, &[], true); });
+    assert!(testing::find(&ui, Role::Label, "github.com/example/package").is_some());
+    packages.intent = Some(Intent::ApplyDraft);
+    assert!(matches!(packages.take(&row, &[]), Some(PackageAction::Draft(drafts::Action::Apply(review)))
+        if review.digest() == Some("accepted")));
 }
 
 #[test]
