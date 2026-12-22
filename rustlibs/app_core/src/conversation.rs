@@ -149,6 +149,7 @@ fn has_markdown(text: &str) -> bool {
 
 impl Row {
     pub fn prepare_markdown(&mut self, streaming: bool) {
+        if self.kind == Kind::User { self.markdown = crate::markdown::tagged(&self.text).map(Arc::new); }
         let reply = matches!(self.extra.as_deref(), Some(Extra::Sender(sender)) if sender.reply);
         if (reply || matches!(self.kind, Kind::Agent | Kind::Rich | Kind::Task))
             && has_markdown(&self.text)
@@ -831,7 +832,7 @@ impl Conversation {
         }
         if old.is_some_and(|(old, ..)| old.as_ref() == state) { return None; }
         let (ms, turns) = (goal["active_ms"].as_i64().unwrap_or_default(), goal["turns"].as_i64().unwrap_or_default());
-        let elapsed = if ms > 0 { format!(" in {}", tools::clock(ms)) } else { String::new() };
+        let elapsed = if ms > 0 { format!(" in {}", crate::time::clock(ms as u64)) } else { String::new() };
         let count = if turns > 0 && state != "cleared" { format!(" · {turns} turn{}", if turns == 1 { "" } else { "s" }) } else { String::new() };
         let title = match state {
             "active" if turns > 0 || ms > 0 => "Goal resumed".into(),

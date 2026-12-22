@@ -1,13 +1,15 @@
-use pxui::{Label, Spinner, Ui};
+use crate::kit::{self, META};
 #[cfg(any(test, feature = "fixtures"))]
 use pxui::ui::Node;
+use pxui::Ui;
 
+/// The progress line, what is under way, and for how long.
 pub fn working(ui: &mut Ui, since: f64, step: &str) {
     working_at(ui, ui.now(), since, step);
 }
 
 fn working_at(ui: &mut Ui, now: f64, since: f64, step: &str) {
-    ui.spinner("working", "Working", &Spinner::DEFAULT);
+    kit::working_line(ui);
     draw_step(ui, now, since, step);
 }
 
@@ -16,9 +18,18 @@ pub(crate) fn working_detail(ui: &mut Ui, since: f64, step: &str) {
 }
 
 fn draw_step(ui: &mut Ui, now: f64, since: f64, step: &str) {
-    ui.label(step, Label::CAPTION);
-    let elapsed = (now - since).max(0.0) as u64;
-    ui.label_digits(format_args!("{}:{:02}", elapsed / 60, elapsed % 60), Label::MONO);
+    ui.label(step, META.ellipsis());
+    seconds(ui, now - since);
+}
+
+/// "45s", "12m 05s", "1h 30m", counting.
+pub(super) fn seconds(ui: &mut Ui, elapsed: f64) {
+    let seconds = elapsed.max(0.0) as u64;
+    match seconds / 60 {
+        0 => ui.label_digits(format_args!("{seconds}s"), *META),
+        minutes @ 1..60 => ui.label_digits(format_args!("{minutes}m {:02}s", seconds % 60), *META),
+        minutes => ui.label_digits(format_args!("{}h {:02}m", minutes / 60, minutes % 60), *META),
+    };
     ui.repaint_after(1.0);
 }
 
@@ -50,17 +61,17 @@ impl State<'_> {
         ui.row(Node::row().gap(8.0).pad_x(16.0), |ui| match self {
             Self::Idle => {}
             Self::Pending => {
-                ui.label("Pending", Label::CAPTION);
+                ui.label("Pending", *META);
             }
             Self::Working { since, step } => working_at(ui, now, since, step),
             Self::ReadOnly => {
-                ui.label("Read-only", Label::CAPTION);
+                ui.label("Read-only", *META);
             }
             Self::NeedsUpdate => {
-                ui.label("Needs update", Label::CAPTION);
+                ui.label("Needs update", *META);
             }
             Self::Exited => {
-                ui.label("Exited", Label::CAPTION);
+                ui.label("Exited", *META);
             }
         });
     }

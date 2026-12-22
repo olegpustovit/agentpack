@@ -1,7 +1,7 @@
 //! What an opened tool shows, worked out once from its text: toned output or marked code, tables of an MCP result, and changed
 //! lines. The rules mirror the web's tool-output.tsx and tool-diff.tsx.
 use super::tools::Edit;
-use crate::highlight::{self, Mark, BOLD, DELETED, ITALIC, QUIET};
+use crate::highlight::{self, Mark, DELETED, ITALIC, QUIET};
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use similar::{capture_diff_slices, Algorithm, DiffOp};
 use std::ops::Range;
