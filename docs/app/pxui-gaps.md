@@ -2,6 +2,7 @@
 
 | Capability | Evidence and impact | Task |
 |---|---|---|
+| Email keyboard type | The public TextField traits expose autocorrection, capitalization and return action, but no email keyboard layout. Agentpack disables corrections and capitalization and requests Done for email and gateway addresses. The keyboard still needs an email layout with direct access to @. | S8.2 |
 | Attribute renderer memory to atlas textures, retained canvas and drawables (resolved) | SX-G8 exposes Graphics::renderer_memory. The counting memory probe reports its three GPU counters alongside the existing CPU counters. Metal drawable bytes are configured pool capacity. Vulkan uses the active swapchain image count. Two SX-G 1× idle probes reported 54.5 and 58.4 MiB against a 45 MiB budget, both with 2,097,156 atlas texture bytes, 4,112,384 canvas bytes and 11,520,000 drawable pool bytes. | S0.8, S1.11, SX-G8 |
 | Public thread-safe host wake handle (resolved) | pxui `d8094ae5` exposes `Window::waker()`. App workers signal it after publishing. The macOS idle test recorded 0 frames and 0 allocations before a worker row woke the settled window and triggered a frame. | SX-W, S1.10 |
 | Top-right toast anchor (resolved) | The shell uses Ui::toasts_at with ToastAnchor::TopRight and keeps the success toast until clicked or expired. | S3.5, SX-G7 |

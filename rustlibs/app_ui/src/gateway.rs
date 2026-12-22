@@ -1,7 +1,10 @@
 use app_core::auth::AuthError;
 use app_core::readers::status::Status;
 use pxui::ui::{Node, Size};
-use pxui::{Button, Label, Spinner, TextField, Ui};
+use pxui::{Button, Capitalize, Label, ReturnKey, Spinner, TextField, Ui};
+
+const DONE: TextField<'static> = TextField::DEFAULT.action(ReturnKey::Done);
+const EMAIL: TextField<'static> = DONE.autocorrect(false).capitalization(Capitalize::None);
 
 #[derive(Default)]
 pub struct GatewayForm {
@@ -66,17 +69,17 @@ impl GatewayForm {
                     }
                     ui.disabled(checking, |ui| {
                         let name = if claim && legacy { "Email for the owner account" } else { "Email" };
-                        if let Some(value) = ui.text_field("gateway-email", &self.email, &TextField::DEFAULT.name(name)).changed {
+                        if let Some(value) = ui.text_field("gateway-email", &self.email, &EMAIL.name(name)).changed {
                             value.clone_into(&mut self.email);
                             self.error = None;
                         }
                         let name = if claim && legacy { "Current gateway password" } else { "Password" };
-                        if let Some(value) = ui.text_field("gateway-password", &self.password, &TextField::DEFAULT.name(name).secure(true)).changed {
+                        if let Some(value) = ui.text_field("gateway-password", &self.password, &DONE.name(name).secure(true)).changed {
                             value.clone_into(&mut self.password);
                             self.error = None;
                         }
                         if claim && !legacy {
-                            const CONFIRM: TextField<'static> = TextField::DEFAULT.name("Confirm password").secure(true);
+                            const CONFIRM: TextField<'static> = DONE.name("Confirm password").secure(true);
                             if let Some(value) = ui.text_field("gateway-confirm", &self.confirm, &CONFIRM).changed {
                                 value.clone_into(&mut self.confirm);
                                 self.error = None;
@@ -116,7 +119,7 @@ impl GatewayForm {
                     ui.label("Ask the owner to run ap gateway passwd EMAIL on the gateway machine.", Label::BODY);
                     ui.label("To start over, the owner can run ap gateway reset-owner. This removes all accounts and revokes their logins.", Label::BODY);
                 }
-                const ADDRESS: TextField<'static> = TextField::DEFAULT.name("Gateway address");
+                const ADDRESS: TextField<'static> = EMAIL.name("Gateway address");
                 if let Some(value) = ui.text_field("gateway-address", &self.address, &ADDRESS).changed {
                     value.clone_into(&mut self.address);
                     if !known {
@@ -231,4 +234,29 @@ fn gateway_account_recovery_shows_both_owner_commands() {
     }
     assert!(testing::find(&ui, Role::Label, "Ask the owner to run ap gateway passwd EMAIL on the gateway machine.").is_some());
     assert!(testing::find(&ui, Role::Label, "To start over, the owner can run ap gateway reset-owner. This removes all accounts and revokes their logins.").is_some());
+}
+
+#[test]
+fn gateway_fields_request_done_and_keep_email_literal() {
+    use pxui::{Event, FrameIn, Role, testing};
+
+    let mut form = GatewayForm { status: Some(Default::default()), ..Default::default() };
+    let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
+    ui.set_a11y(true);
+    let mut frame = |ui: &mut Ui, events: &[Event]| {
+        ui.frame(&FrameIn::new(900.0, 800.0).events(events), &mut |ui| { form.draw(ui, false); }).unwrap();
+    };
+    frame(&mut ui, &[]);
+    for (name, literal) in [("Email", true), ("Password", false), ("Confirm password", false), ("Gateway address", true)] {
+        let field = testing::find(&ui, Role::TextField, name).unwrap();
+        let events = [Event::POINTER_PRESSED, Event::POINTER_RELEASED].map(|kind| {
+            Event::pointer(kind, 0, (field.x + field.w / 2.0).into(), (field.y + field.h / 2.0).into())
+        });
+        frame(&mut ui, &events);
+        assert_eq!(ui.text_traits().return_key(), ReturnKey::Done, "{name}");
+        if literal {
+            assert_eq!(ui.text_traits().capitalizes(), Capitalize::None);
+            assert!(!ui.text_traits().autocorrects());
+        }
+    }
 }
