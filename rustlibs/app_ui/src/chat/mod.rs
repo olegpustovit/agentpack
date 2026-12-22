@@ -9,6 +9,7 @@ mod markdown;
 pub use markdown::{markdown_labels, MarkdownLabel};
 pub use live_rows::{sent_message, Around, LiveRows, MessageAction};
 mod panels;
+pub(crate) mod popover;
 mod requests;
 mod review;
 mod rows;

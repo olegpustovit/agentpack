@@ -1,13 +1,18 @@
-use super::TerminalView;
+//! The terminal under a chat and the terminal that is a session (web "terminal-panel.tsx", "terminal-pane.tsx").
+use super::{TerminalView, BASE_FONT, FONTS, PANEL_FONT};
+use crate::chat::popover::{menu, Picked, Row};
+use crate::kit::{self, ink, BG, CTL, HEAD, META, PRESS, S, SURFACE, TEXT, TEXT2};
+use app_core::readers::session_actions::basename;
 use app_core::store::SessionRow;
-use app_core::terminal::{GridSize, Key, TermDamage, TerminalError, TerminalStatus};
-use pxui::{Button, Dialog, DialogButton, Handle, KeyCode, Label, Mods, Size, Split, Ui, ui::{self, Axis, Node, key_of}};
+use app_core::terminal::{GridSize, Key, ShellPlace, TermDamage, TerminalError, TerminalStatus};
+use pxui::ui::{Align, Edges, Justify, Look, Node, States};
+use pxui::{Fill, Handle, KeyCode, Mods, Point, Pressable, Rect, Role, Size, Stroke, Ui};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelIntent {
     Toggle,
     /// Start a shell with the active chat as its parent.
-    OpenChild,
+    OpenChild(ShellPlace),
     SelectChild(usize),
     CloseChild(usize),
     /// Detach the active child shell and navigate to its full terminal view.
@@ -15,10 +20,17 @@ pub enum PanelIntent {
     Retry,
 }
 
-pub struct PanelFrame {
-    pub terminal: Option<Handle>,
-    pub intent: Option<PanelIntent>,
+/// The chat a panel belongs to.
+pub(crate) struct Host<'a> {
+    pub machine: &'a str,
+    pub directory: &'a str,
+    pub worktree_of: Option<&'a str>,
+    pub offline: bool,
 }
+
+const PANEL_HEIGHT: f32 = 260.0;
+const PANEL_MIN: f32 = 120.0;
+const QUIET: States = States::of(Look::NONE).hover(Look::NONE.fill(ink(PRESS)));
 
 #[derive(Default)]
 pub struct TerminalPane {
@@ -26,13 +38,22 @@ pub struct TerminalPane {
     view: Option<TerminalView>,
     intent: Option<PanelIntent>,
     root: Option<Handle>,
+    /// Give the screen the keyboard once it shows.
+    focus: bool,
     live_status: Option<TerminalStatus>,
     child: bool,
     children: Vec<SessionRow>,
     child_index: Option<usize>,
     closing: Option<usize>,
     maximized: bool,
-    ratio: Option<f32>,
+    height: Option<f32>,
+    drag: Option<(f32, f32)>,
+    /// The New menu's anchor and its lit row.
+    menu: Option<(Rect, Option<usize>)>,
+    /// A session that is a terminal, not a chat's panel.
+    full: bool,
+    /// The text size chosen for sessions; without one the screen fits the window.
+    zoom: Option<f32>,
     scroll_fraction: f32,
     scroll_touch: Option<(pxui::Touch, bool)>,
     accessory_key: Option<Key>,
@@ -43,10 +64,11 @@ impl TerminalPane {
     pub fn apply(&mut self, ui: &mut Ui, damage: &TermDamage) -> Result<(), pxui::Error> {
         if self.view.is_none() {
             self.view = Some(TerminalView::new(ui)?);
+            self.focus = !kit::phone();
             self.open |= self.live_status.is_none();
         }
         if let Some(view) = &mut self.view {
-            view.apply(ui, damage);
+            view.apply(damage);
         }
         Ok(())
     }
@@ -88,7 +110,9 @@ impl TerminalPane {
         self.accessory_ctrl = false;
     }
 
+    /// The grid the panel asks of its shell. A session keeps the grid of its host, and the text is sized to it.
     pub fn grid(&self, ui: &Ui) -> Option<GridSize> {
+        if self.full { return None; }
         let bounds = ui.rect(self.root.as_ref()?);
         let view = self.view.as_ref()?;
         (bounds.w > 0.0 && bounds.h > 0.0).then(|| view.grid_for(bounds.w, bounds.h))
@@ -101,11 +125,12 @@ impl TerminalPane {
         let signal = ui.signal(&root);
         let (mut x, mut y) = signal.pointer;
         self.scroll_fraction += signal.scroll.1 * 3.0;
+        let line = view.cell.1;
         // Some hosts report trackpad motion without a companion wheel event.
         if signal.scroll.1 == 0.0 && signal.hovered {
             if let Ok(unclaimed) = ui.routed_input(None) {
                 for event in unclaimed.events().filter(|event| event.kind == pxui::Event::TRACKPAD_SCROLLED) {
-                    self.scroll_fraction += event.y as f32 / super::ROW_HEIGHT;
+                    self.scroll_fraction += event.y as f32 / line;
                 }
             }
         }
@@ -120,7 +145,7 @@ impl TerminalPane {
                     let dx = touch.x - previous.x;
                     let dy = touch.y - previous.y;
                     if dragging || (dy.abs() >= 8.0 && dy.abs() > dx.abs()) {
-                        self.scroll_fraction += dy as f32 / super::ROW_HEIGHT;
+                        self.scroll_fraction += dy as f32 / line;
                         self.scroll_touch = Some((touch, true));
                         (x, y) = (touch.x as f32, touch.y as f32);
                     } else if dx.abs() >= 8.0 {
@@ -148,9 +173,10 @@ impl TerminalPane {
         self.accessory_ctrl = false;
     }
 
+    // The keys a phone's keyboard lacks.
     fn draw_accessory(&mut self, ui: &mut Ui) -> bool {
         let mut clicked = false;
-        ui.row(Node::row().gap(4.0).wrap(), |ui| {
+        ui.row(Node::row().w(Size::Grow).pad_x(S[2]).pad_y(S[1]).gap(S[1]).wrap(), |ui| {
             for (id, label, name, key) in [
                 ("esc", "Esc", "Escape", Some(Key::Escape)),
                 ("tab", "Tab", "Tab", Some(Key::Tab)),
@@ -160,13 +186,9 @@ impl TerminalPane {
                 ("down", "↓", "Down arrow", Some(Key::Down)),
                 ("right", "→", "Right arrow", Some(Key::Right)),
             ] {
-                let button = Button::DEFAULT.name(name).selected(key.is_none() && self.accessory_ctrl);
-                if ui.button(id, label, &button).clicked {
-                    if let Some(key) = key {
-                        self.accessory_key = Some(key);
-                    } else {
-                        self.accessory_ctrl = !self.accessory_ctrl;
-                    }
+                let word = zoom_button(ui, id, name, key.is_none() && self.accessory_ctrl, |ui, label_style| { ui.label(label, label_style); });
+                if word {
+                    if key.is_some() { self.accessory_key = key; } else { self.accessory_ctrl = !self.accessory_ctrl; }
                     clicked = true;
                 }
             }
@@ -185,235 +207,284 @@ impl TerminalPane {
     pub(crate) fn command(&mut self, child: bool) {
         if child {
             self.open = true;
-            self.intent = Some(PanelIntent::OpenChild);
+            self.intent = Some(PanelIntent::OpenChild(ShellPlace::Chat));
         } else {
             if self.open { self.hide(); } else { self.open = true; }
             self.intent = Some(PanelIntent::Toggle);
         }
     }
 
-    /// A session that is a terminal: its toolbar and its screen.
-    pub(crate) fn draw_session(&mut self, ui: &mut Ui, title: &str, place: &str) -> bool {
-        ui.label(title, *crate::kit::TITLE);
-        ui.label(place, *crate::kit::META);
-        self.draw(ui, true)
-    }
+    /// The panel covers the chat.
+    pub(crate) fn maximized(&self) -> bool { self.open && self.maximized }
 
-    pub(crate) fn draw_chat(&mut self, ui: &mut Ui, chat: &mut dyn FnMut(&mut Ui)) -> bool {
-        if self.maximized {
-            return self.draw(ui, false);
-        }
-        const SPLIT: Split = Split::DEFAULT.axis(Axis::Column).min_a(140.0).min_b(120.0);
-        let region = ui.node("chat-with-terminal", Node::column().h(Size::Grow));
-        // The transcript keeps its scroll and layout slots when a divider appears beside it.
-        let mut chat = |ui: &mut Ui| ui.id(ui::Key::Resolved(key_of(region.box_key, "chat")), &mut *chat);
-        let mut dirty = false;
-        ui.within(&region, &mut |ui| {
-            if !self.open {
-                chat(ui);
-                dirty = self.draw(ui, false);
-                return;
-            }
-            let result = ui.split("chat-terminal-split", self.ratio.unwrap_or(0.61), &SPLIT, &mut chat, &mut |ui| {
-                dirty = self.draw(ui, false);
-            });
-            if let Some(ratio) = result.ratio {
-                self.ratio = Some(ratio);
-                dirty = true;
-            }
-        });
-        dirty
-    }
-
-    pub(crate) fn draw(&mut self, ui: &mut Ui, full: bool) -> bool {
-        let mut retry = None;
-        let mut select = None;
-        let mut changed_layout = false;
-        let can_close = self.live_status.is_none_or(|status| !matches!(status, TerminalStatus::ReadOnly | TerminalStatus::Failed(_)));
-        if !full && self.open && !self.children.is_empty() {
-            ui.row(Node::row().gap(6.0).wrap(), |ui| {
-                for (index, row) in self.children.iter().enumerate() {
-                    let name = if !row.title.is_empty() {
-                        &row.title
-                    } else if !row.name.is_empty() {
-                        &row.name
+    /// A session that is a terminal: its head and its screen. The second flag asks to rename it.
+    pub(crate) fn draw_session(&mut self, ui: &mut Ui, title: &str, place: &str, can_rename: bool) -> (bool, bool) {
+        let phone = kit::phone();
+        let (mut rename, mut dirty) = (false, false);
+        self.full = true;
+        ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
+            ui.row(Node::row().w(Size::Grow).align(Align::End).gap(S[3]).padding(Edges::new(*kit::MARGIN, S[4], *kit::MARGIN, S[2])), |ui| {
+                ui.column(Node::column().w(Size::Grow), |ui| {
+                    let head = HEAD.weight(600).line_height(20.0).ellipsis().role(Role::Heading);
+                    if can_rename {
+                        let press = ui.pressable("rename", kit::FIT, &Pressable::DEFAULT, |ui, _| { ui.label(title, head); });
+                        ui.a11y_name(&press.handle, title);
+                        rename = press.clicked || (ui.focused(&press.handle) && ui.key_pressed(KeyCode::F2, Mods::NONE));
                     } else {
-                        &row.id
-                    };
-                    if ui
-                        .button(
-                            pxui::ui::key_of(0, &row.id),
-                            name,
-                            &Button::DEFAULT.selected(self.child_index == Some(index)),
-                        )
-                        .clicked
-                        && self.child_index != Some(index)
-                    {
-                        select = Some(PanelIntent::SelectChild(index));
+                        ui.label(title, head);
                     }
-                    ui.id(pxui::ui::key_of(0, &row.id), |ui| {
-                        if ui.button("close-terminal", "Close", &Button::DEFAULT.name("Close terminal tab").disabled(!can_close)).clicked {
-                            self.closing = Some(index);
-                            changed_layout = true;
+                    if !place.is_empty() { ui.label(place, META.ellipsis()); }
+                });
+                if !phone { dirty |= self.draw_zoom(ui, false); }
+            });
+            if phone {
+                let words = match (self.live_status, &self.view) {
+                    (Some(TerminalStatus::Exited), Some(view)) => format!("Exited {}×{} host grid", view.columns, view.rows.len()),
+                    (Some(TerminalStatus::ReadOnly), Some(view)) => format!("Read-only {}×{} host grid", view.columns, view.rows.len()),
+                    (_, Some(view)) => format!("{}×{} host grid", view.columns, view.rows.len()),
+                    _ => String::new(),
+                };
+                ui.column(Node::column().w(Size::Grow).pad_x(S[2]).pad_y(S[1]).gap(S[1]), |ui| {
+                    ui.row(Node::row().w(Size::Grow).gap(S[1]).align(Align::Center), |ui| {
+                        dirty |= self.draw_zoom(ui, true);
+                        if zoom_button(ui, "keyboard", "Keyboard", false, |ui, label| { ui.label("Keyboard", label); }) {
+                            if let Some(root) = &self.root { ui.focus_box(root); }
                         }
+                    });
+                    ui.label(&words, *META);
+                });
+            }
+            dirty |= self.draw_screen(ui);
+        });
+        (dirty, rename)
+    }
+
+    // Fit, smaller, the size in percent, larger and the plain size.
+    fn draw_zoom(&mut self, ui: &mut Ui, phone: bool) -> bool {
+        let size = self.view.as_ref().map_or(BASE_FONT, |view| view.font);
+        let before = self.zoom;
+        let group = ui.row(kit::FIT.h_px(*CTL).pad(S[0]).align(Align::Center).look(Look::NONE.fill(ink(SURFACE))).role(Role::Group), |ui| {
+            if zoom_button(ui, "fit", "Fit", before.is_none(), |ui, label| { ui.label("Fit", label); }) { self.zoom = None; }
+            let mut step = |ui: &mut Ui, key: &'static str, name: &str, text: &str, plus: bool| {
+                let clicked = zoom_button(ui, key, name, false, |ui, label| {
+                    if phone { ui.label(text, label); return; }
+                    let icon = ui.node("icon", Node::DEFAULT.w_px(16.0).h_px(16.0));
+                    ui.canvas(&icon, move |paint, rect| {
+                        let (x, y) = (rect.x + 8.0, rect.y + 8.0);
+                        let stroke = Stroke::new(ink(TEXT2)).width(1.33);
+                        paint.line((x - 4.67, y), (x + 4.67, y), stroke);
+                        if plus { paint.line((x, y - 4.67), (x, y + 4.67), stroke); }
+                    });
+                });
+                if clicked { self.zoom = Some((size + if plus { 1.0 } else { -1.0 }).clamp(*FONTS.start(), *FONTS.end())); }
+            };
+            step(ui, "smaller", "Smaller", "A−", false);
+            ui.row(kit::FIT.w_px(30.0).justify(Justify::Center), |ui| { ui.label_fmt(format_args!("{}%", (size / BASE_FONT * 100.0).round()), *META); });
+            step(ui, "larger", "Larger", "A+", true);
+            if !phone && zoom_button(ui, "actual", "1:1", false, |ui, label| { ui.label("1:1", label); }) { self.zoom = Some(BASE_FONT); }
+        });
+        ui.a11y_name(&group, "Terminal zoom");
+        self.zoom != before
+    }
+
+    /// The panel under the chat, "room" the height of both; also the keys that open and hide it.
+    pub(crate) fn draw_panel(&mut self, ui: &mut Ui, host: &Host<'_>, room: f32) -> bool {
+        self.full = false;
+        let mut dirty = false;
+        if self.open {
+            let h = if self.maximized { Size::Grow } else { Size::Px(self.height.unwrap_or(PANEL_HEIGHT).min((room - 120.0).max(PANEL_MIN))) };
+            let panel = ui.stack(Node::stack().w(Size::Grow).h(h).look(Look::NONE.fill(ink(BG))).role(Role::Group), |ui| {
+                ui.column(Node::column().w(Size::Grow).h(Size::Grow).padding(Edges::ZERO.t(2.0)), |ui| {
+                    dirty |= self.draw_tabs(ui, host);
+                    if host.offline {
+                        kit::banner(ui, "offline", kit::Tone::Info, &format!("{} is offline. Its shells come back when it reconnects.", host.machine), "");
+                        return;
+                    }
+                    let directory = self.child_index.and_then(|index| self.children.get(index)).map_or(host.directory, |row| &row.directory);
+                    ui.row(Node::row().w(Size::Grow).pad_x(S[3]).pad_y(S[0]), |ui| { ui.label_fmt(format_args!("{} · {directory}", host.machine), META.wrap().grow()); });
+                    dirty |= self.draw_screen(ui);
+                });
+                if !self.maximized { dirty |= self.draw_edge(ui, room); }
+            });
+            ui.a11y_name(&panel, "Terminal panel");
+            ui.canvas_over(&panel, |paint, rect| paint.fill(Rect::new(rect.x, rect.y, rect.w, 2.0), Fill::new(ink(TEXT))));
+        }
+        dirty |= self.draw_close(ui);
+        let command = if ui.platform() == pxui::Platform::Apple { Mods::META } else { Mods::CTRL };
+        let intent = if ui.key_pressed(KeyCode::Char('`'), Mods::CTRL.with(Mods::SHIFT)) { Some(true) }
+            else if ui.key_pressed(KeyCode::Char('j'), command) && !ui.key_pressed(KeyCode::Char('j'), command.with(Mods::SHIFT)) || ui.key_pressed(KeyCode::Char('`'), Mods::CTRL) { Some(false) }
+            else { None };
+        if let Some(child) = intent { self.command(child); }
+        dirty | intent.is_some()
+    }
+
+    // The panel's top edge: drag it, move it with the arrows, or reset it with Home or a double click.
+    fn draw_edge(&mut self, ui: &mut Ui, room: f32) -> bool {
+        let before = self.height;
+        let edge = ui.pressable("resize", Node::DEFAULT.at(0.0, -2.0).w(Size::Grow).h_px(6.0), &Pressable::DEFAULT.focus_on_click(false), |_, _| {}).handle;
+        ui.set_role(&edge, Role::Splitter, pxui::A11yStates::ENABLED);
+        ui.a11y_name(&edge, "Resize terminal");
+        let now = before.unwrap_or(PANEL_HEIGHT);
+        let limit = |h: f32| h.min(room - 160.0).max(PANEL_MIN);
+        let signal = ui.signal(&edge);
+        if signal.pressed { self.drag = Some((signal.pointer.1, now)); }
+        if let Some((y, h)) = self.drag.filter(|_| signal.dragging) { self.height = Some(limit(h + y - signal.pointer.1)); }
+        if signal.released { self.drag = None; }
+        if signal.hovered || signal.dragging { ui.request_cursor(pxui::ui::Cursor::VerticalResize); }
+        if signal.double_clicked { self.height = None; }
+        if ui.focused(&edge) {
+            if ui.key_pressed(KeyCode::ArrowUp, Mods::NONE) { self.height = Some(limit(now + 16.0)); }
+            if ui.key_pressed(KeyCode::ArrowDown, Mods::NONE) { self.height = Some(limit(now - 16.0)); }
+            if ui.key_pressed(KeyCode::Home, Mods::NONE) { self.height = None; }
+        }
+        self.height != before
+    }
+
+    fn draw_tabs(&mut self, ui: &mut Ui, host: &Host<'_>) -> bool {
+        let mut dirty = false;
+        let can_close = self.live_status.is_none_or(|status| !matches!(status, TerminalStatus::ReadOnly | TerminalStatus::Failed(_)));
+        let mut intent = None;
+        ui.row(Node::row().w(Size::Grow).min_h(*CTL).pad_x(S[4]).gap(S[4]).align(Align::Center).look(Look::NONE.fill(ink(SURFACE))), |ui| {
+            let tabs = ui.row(kit::FIT.gap(1.0).role(Role::TabList), |ui| {
+                for (index, row) in self.children.iter().enumerate() {
+                    let on = self.child_index == Some(index);
+                    let name = shell_name(row);
+                    ui.id(pxui::ui::key_of(0, &row.id), |ui| {
+                        let over = ui.pressable("tab", kit::FIT.h_px(24.0).max_w(220.0).padding(Edges::new(S[2], 0.0, S[1], 0.0)).align(Align::Center), &Pressable::DEFAULT.look(&QUIET).selected(on).focus_on_click(false), |ui, state| {
+                            ui.label(name, if on { META.weight(700).color(TEXT) } else { META.ellipsis() });
+                            if row.worktree_of.is_some() { ui.label(" · worktree", *META); }
+                            let looks = if on || state.hovered { &QUIET } else { const { &States::of(Look::NONE.opacity(0.0)) } };
+                            let close = ui.pressable("close", kit::FIT.w_px(24.0).h_px(24.0).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(looks).disabled(!can_close || host.offline), |ui, _| {
+                                ui.label("×", if on { META.weight(700) } else { *META });
+                            });
+                            ui.a11y_name(&close.handle, &format!("Close {name} terminal"));
+                            if close.clicked { self.closing = Some(index); dirty = true; }
+                        });
+                        ui.set_role(&over.handle, Role::Tab, if on { pxui::A11yStates::SELECTED } else { pxui::A11yStates::ENABLED });
+                        ui.a11y_name(&over.handle, name);
+                        if over.clicked && !on && self.closing.is_none() { intent = Some(PanelIntent::SelectChild(index)); }
                     });
                 }
             });
-        }
-        if let Some(index) = self.closing.filter(|index| *index < self.children.len()) {
-            const BUTTONS: [DialogButton; 2] = [DialogButton::new("Cancel").cancel(), DialogButton::new("Close terminal").primary().danger()];
-            let result = ui.dialog("terminal-close-confirm", "Close this terminal?", &BUTTONS, &Dialog::DEFAULT, &mut |ui| {
-                ui.label("This ends the shell and any command still running in it.", Label::BODY);
-            });
-            if result.dismissed || result.chosen.is_some() {
-                self.closing = None;
-                changed_layout = true;
-                if result.chosen == Some(1) { select = Some(PanelIntent::CloseChild(index)); }
+            ui.a11y_name(&tabs, "Terminals");
+            let shown = self.menu.is_some();
+            let looks = if shown { const { &States::of(Look::NONE.fill(ink(PRESS))) } } else { &QUIET };
+            let new = ui.pressable("new", kit::FIT.h_px(24.0).padding(Edges::new(S[1], 0.0, S[0], 0.0)).align(Align::Center), &Pressable::DEFAULT.look(looks).disabled(host.offline), |ui, _| { ui.label("New", *META); });
+            ui.a11y_name(&new.handle, "New terminal");
+            if new.clicked { self.menu = if shown { None } else { Some((ui.rect(&new.handle), None)) }; dirty = true; }
+            ui.node("space", Node::DEFAULT.w(Size::Grow).h_px(1.0));
+            let word = |ui: &mut Ui, key: &'static str, text: &str, name: &str| {
+                let word = kit::text_button(ui, key, text, META.weight(700).color(TEXT), TEXT, *CTL, true);
+                ui.a11y_name(&word.handle, name);
+                word.clicked
+            };
+            if !kit::phone() && word(ui, "maximize", if self.maximized { "Restore" } else { "Maximize" }, if self.maximized { "Restore terminal" } else { "Maximize terminal" }) {
+                self.maximized = !self.maximized;
+                self.focus = true;
+                dirty = true;
+            }
+            if word(ui, "hide", "Hide", "Hide terminal") { intent = Some(PanelIntent::Toggle); }
+        });
+        if let Some((anchor, lit)) = &mut self.menu {
+            let title = format!("New terminal on {}", host.machine);
+            let shell = |text, note, keys, place| Row::Item { text, note, keys, danger: false, off: false, action: PanelIntent::OpenChild(place) };
+            let ready = self.child && self.live_status == Some(TerminalStatus::Ready);
+            let rows = [
+                Row::Head { text: &title, pad: Edges::new(S[3], 3.5, S[3], 6.5), weight: 500 },
+                shell(basename(host.directory), if host.worktree_of.is_some() { "this chat’s worktree" } else { "this chat’s folder" }, "⌃⇧`", ShellPlace::Chat),
+                shell(basename(host.worktree_of.unwrap_or(host.directory)), "main folder", "", ShellPlace::Main),
+                shell("~", "home folder", "", ShellPlace::Home),
+                Row::Gap(4.0),
+                Row::Item { text: "Open as session", note: "", keys: "", danger: false, off: !ready, action: PanelIntent::OpenAsSession },
+            ];
+            match menu(ui, "terminal-menu", "New terminal", Point::new(anchor.x, anchor.y - 4.0), 0.0, 288.0, false, &rows, lit) {
+                Picked::Row(next) => { intent = Some(next); self.menu = None; }
+                Picked::Closed => { self.menu = None; dirty = true; }
+                Picked::Nothing => {}
             }
         }
-        if !full && self.open && ui.button("maximize-terminal", if self.maximized { "Restore terminal size" } else { "Maximize terminal" }, &Button::DEFAULT).clicked {
-            self.maximized = !self.maximized;
-            changed_layout = true;
+        match intent {
+            Some(PanelIntent::Toggle) => self.command(false),
+            Some(intent) => self.intent = Some(intent),
+            None => return dirty,
         }
-        if full || self.open {
-            match self.live_status {
-                Some(TerminalStatus::Connecting) => {
-                    ui.label("Connecting terminal", pxui::Label::CAPTION);
+        true
+    }
+
+    fn draw_close(&mut self, ui: &mut Ui) -> bool {
+        let Some((index, row)) = self.closing.and_then(|index| Some((index, self.children.get(index)?))) else { return false };
+        let title = format!("Close {} terminal?", shell_name(row));
+        match kit::confirm(ui, "terminal-close-confirm", &title, "Closing the shell ends any command running in it.", "Close terminal", true) {
+            kit::Answer::Open => return false,
+            kit::Answer::Confirmed => self.intent = Some(PanelIntent::CloseChild(index)),
+            kit::Answer::Cancelled => {}
+        }
+        self.closing = None;
+        true
+    }
+
+    // What keeps the screen from typing, then the screen.
+    fn draw_screen(&mut self, ui: &mut Ui) -> bool {
+        let mut retry = false;
+        let status = self.live_status;
+        match status {
+            Some(TerminalStatus::Failed(TerminalError::NeedsUpdate)) => { kit::banner(ui, "terminal-status", kit::Tone::Warn, "Needs update", ""); }
+            Some(TerminalStatus::Failed(TerminalError::SignedOut)) => { kit::banner(ui, "terminal-status", kit::Tone::Danger, "Sign in to use the terminal", ""); }
+            Some(TerminalStatus::Failed(_)) => retry = kit::banner(ui, "terminal-status", kit::Tone::Danger, "Couldn't attach to this terminal", "Retry"),
+            Some(TerminalStatus::ReadOnly) if !self.full => { kit::banner(ui, "terminal-status", kit::Tone::Info, "Start a new session to enable shared input.", ""); }
+            _ => {}
+        }
+        let full = self.full;
+        let stage = self.root.as_ref().map(|root| ui.rect(root)).filter(|rect| rect.w > 0.0);
+        let mut dirty = false;
+        ui.stack(Node::stack().w(Size::Grow).h(Size::Grow).padding(Edges::new(S[2], S[1], 0.0, 0.0)), |ui| {
+            let Some(view) = &mut self.view else {
+                self.root = None;
+                if matches!(status, Some(TerminalStatus::Connecting | TerminalStatus::Reconnecting)) {
+                    let bar = ui.node("loading", Node::DEFAULT.w(Size::Pct(0.75)).h_px(12.0).margin(Edges::ZERO.t(S[1])).look(Look::NONE.fill(ink(SURFACE))).role(Role::StatusBar));
+                    ui.a11y_name(&bar, "Loading terminal");
                 }
-                Some(TerminalStatus::Reconnecting) => {
-                    ui.label("Reconnecting terminal", pxui::Label::CAPTION);
-                }
-                Some(TerminalStatus::ReadOnly) => {
-                    ui.label("Read-only", pxui::Label::CAPTION);
-                }
-                Some(TerminalStatus::Exited) => {
-                    ui.label("Exited", pxui::Label::CAPTION);
-                }
-                Some(TerminalStatus::Failed(error)) => {
-                    ui.label(
-                        if error == TerminalError::SignedOut {
-                            "Sign in to use the terminal"
-                        } else if error == TerminalError::NeedsUpdate {
-                            "Needs update"
-                        } else if matches!(
-                            error,
-                            TerminalError::Connect | TerminalError::Unavailable
-                        ) {
-                            "Offline"
-                        } else {
-                            "Failed"
-                        },
-                        pxui::Label::CAPTION,
-                    );
-                    if !matches!(error, TerminalError::SignedOut | TerminalError::NeedsUpdate)
-                        && ui
-                            .button("terminal-retry", "Retry", &Button::DEFAULT)
-                            .clicked
-                    {
-                        retry = Some(PanelIntent::Retry);
-                    }
-                }
-                _ => {}
+                return;
+            };
+            let font = if !full { PANEL_FONT } else if let Some(zoom) = self.zoom { zoom } else {
+                let floor = if kit::phone() { 9.0 } else { *FONTS.start() };
+                stage.map_or(BASE_FONT, |rect| view.fit(ui, [rect.w, rect.h], floor))
+            };
+            // The text is sized to a stage that was measured in the frame before.
+            dirty |= stage.is_none() || view.font != font;
+            view.prepare(ui, font);
+            let root = view.draw(ui);
+            if std::mem::take(&mut self.focus) { ui.focus_box(&root); dirty = true; }
+            self.root = Some(root);
+        });
+        if full && !kit::phone() {
+            let words = match status { Some(TerminalStatus::Exited) => "Exited", Some(TerminalStatus::ReadOnly) => "Start a new session to enable shared input.", _ => "" };
+            if !words.is_empty() {
+                ui.row(Node::row().w(Size::Grow).justify(Justify::Center).pad_y(S[1]), |ui| { ui.label(words, META.color(TEXT)); });
             }
         }
-        let panel = if full {
-            PanelFrame {
-                terminal: self.view.as_ref().map(|view| view.draw_fit(ui, true)),
-                intent: None,
-            }
-        } else {
-            let child_ready = self.live_status.map_or(self.view.is_some(), |status| {
-                self.child && status == TerminalStatus::Ready
-            });
-            chat_panel(ui, self.open, self.view.as_ref(), child_ready)
-        };
-        let accessory = self.live_status == Some(TerminalStatus::Ready)
-            && panel.terminal.is_some()
-            && ui.content_rect().w < crate::shell::COMPACT_WIDTH
-            && self.draw_accessory(ui);
-        let mut redraw = accessory;
-        if let Some((view, root)) = self.view.as_mut().zip(panel.terminal.as_ref()) {
-            if accessory {
-                ui.focus_box(root);
-            }
-            redraw |= view.set_selection(view.pointer_selection(ui, root));
-            view.platform_input(
-                ui,
-                root,
-                self.live_status
-                    .is_none_or(|status| status == TerminalStatus::Ready),
-            );
+        let accessory = status == Some(TerminalStatus::Ready) && self.root.is_some() && kit::phone() && self.draw_accessory(ui);
+        if let Some((view, root)) = self.view.as_mut().zip(self.root.as_ref()) {
+            if accessory { ui.focus_box(root); }
+            dirty |= view.set_selection(view.pointer_selection(ui, root));
+            view.platform_input(ui, root, status.is_none_or(|status| status == TerminalStatus::Ready));
         }
-        self.root = panel.terminal;
-        match retry.or(select).or(panel.intent) {
-            Some(PanelIntent::Toggle) => {
-                self.command(false);
-                true
-            }
-            Some(intent) => {
-                self.intent = Some(intent);
-                self.open = true;
-                true
-            }
-            None => redraw || changed_layout,
-        }
+        if retry { self.intent = Some(PanelIntent::Retry); }
+        dirty | accessory | retry
     }
 }
 
-const COMMAND: Mods = if cfg!(any(target_os = "macos", target_os = "ios")) {
-    Mods::META
-} else {
-    Mods::CTRL
-};
-const BACKQUOTE: char = '`';
+fn shell_name(row: &SessionRow) -> &str { if &*row.title == "Home" { "~" } else { basename(&row.directory) } }
 
-/// Place this below the active chat. The shell owns the open flag and dispatches the intent.
-pub fn chat_panel(
-    ui: &mut Ui,
-    open: bool,
-    terminal: Option<&TerminalView>,
-    child_ready: bool,
-) -> PanelFrame {
-    let mut intent = None;
-    let mut root = None;
-    if open {
-        ui.id("chat-terminal", |ui| {
-            ui.column(Node::column().h(Size::Grow), |ui| {
-                ui.row(Node::row(), |ui| {
-                    if ui.button("terminal-new", "New", &Button::DEFAULT).clicked {
-                        intent = Some(PanelIntent::OpenChild);
-                    }
-                    if child_ready
-                        && ui
-                            .button("terminal-session", "Open as session", &Button::DEFAULT)
-                            .clicked
-                    {
-                        intent = Some(PanelIntent::OpenAsSession);
-                    }
-                    if ui.button("terminal-hide", "Hide", &Button::DEFAULT).clicked {
-                        intent = Some(PanelIntent::Toggle);
-                    }
-                });
-                if let Some(terminal) = terminal {
-                    ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
-                        root = Some(terminal.draw_fit(ui, true));
-                    });
-                }
-            });
-        });
-    }
-    if ui.key_pressed(KeyCode::Char(BACKQUOTE), Mods::CTRL.with(Mods::SHIFT)) {
-        intent = Some(PanelIntent::OpenChild);
-    } else if (ui.key_pressed(KeyCode::Char('j'), COMMAND)
-        && !ui.key_pressed(KeyCode::Char('j'), COMMAND.with(Mods::SHIFT)))
-        || ui.key_pressed(KeyCode::Char(BACKQUOTE), Mods::CTRL)
-    {
-        intent = Some(PanelIntent::Toggle);
-    }
-    PanelFrame {
-        terminal: root,
-        intent,
-    }
+// A 24 px button of the zoom group; "on" lifts it out of the track.
+fn zoom_button(ui: &mut Ui, key: &'static str, name: &str, on: bool, mut f: impl FnMut(&mut Ui, pxui::Label)) -> bool {
+    let looks = if on { const { &States::of(Look::NONE.fill(ink(BG))) } } else { const { &States::of(Look::NONE) } };
+    let h = if kit::phone() { 44.0 } else { 24.0 };
+    let press = ui.pressable(key, kit::FIT.h_px(h).min_w(24.0).pad_x(S[2]).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(looks).selected(on), |ui, _| {
+        f(ui, if on { META.color(TEXT) } else { *META });
+    });
+    ui.a11y_name(&press.handle, name);
+    press.clicked
 }
 
 #[test]

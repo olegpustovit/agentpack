@@ -175,7 +175,7 @@ impl Goal {
             ui.row(Node::row().w(Size::Grow).min_h(*CTL).align(pxui::ui::Align::Center).gap(S[4]), |ui| {
                 let line = ui.pressable("goal-details", Node::row().w(Size::Grow).min_h(*CTL).align(pxui::ui::Align::Center).gap(S[2]), &Pressable::DEFAULT, |ui, _| {
                     if let Some(goal) = goal {
-                        if let Some(words) = state_words(goal, now) { ui.label(&words, META.weight(500).color(TEXT)); }
+                        if let Some(words) = state_words(goal, now) { ui.label(&words, META.weight(500).color(if matches!(&*goal.state, "met" | "paused") { kit::TEXT2 } else { TEXT })); }
                         ui.label(&goal.objective, META.grow().ellipsis());
                         if !plan.is_empty() { ui.label_fmt(format_args!("{done} of {}", plan.len()), *META); }
                     } else {

@@ -677,7 +677,7 @@ fn native_terminal_promotes_the_existing_child_shell() {
     request.assign_id().unwrap();
     let parent = client.start_session("local", &request).unwrap();
     let promoted = client
-        .open_child_shell("local", &parent.id)
+        .open_child_shell("local", &parent.id, app_core::terminal::ShellPlace::Chat)
         .and_then(|child| {
             let rows = (|| {
                 let listed = client.child_shells("local", &parent.id)?;
