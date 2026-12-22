@@ -60,6 +60,7 @@ pub enum Action {
 pub enum Reply {
     List(Vec<Draft>),
     Review(Review),
+    ReviewChanged(Review),
     Applied { id: Box<str>, cleanup: Option<Error>, project: Result<Option<Project>, Error> },
 }
 
@@ -82,7 +83,7 @@ impl Client {
             Action::List => {}
             Action::Save(spec) => {
                 if !exact_package_pin(&spec) { return Err(ErrorKind::InvalidResponse.into()); }
-                let row = self.project(place)?.filter(|row| row.available && !row.folder_id.is_empty()).ok_or(ErrorKind::InvalidResponse)?;
+                let row = self.project(place)?.filter(|row| row.available && row.error.is_empty() && !row.folder_id.is_empty()).ok_or(ErrorKind::InvalidResponse)?;
                 let pins = row.packages.unwrap_or_default().into_iter().map(|pin| {
                     (pin.module, json!({"commit":pin.commit,"cache_key":pin.cache_key,"content_hash":pin.content_hash}))
                 }).collect::<BTreeMap<_, Value>>();
@@ -90,10 +91,7 @@ impl Client {
                 self.project_write(&local, Method::POST, BASE, body)?;
             }
             Action::Review(id) => {
-                if !valid_id(&id) { return Err(ErrorKind::InvalidResponse.into()); }
-                let review: Review = decode(self.project_request(&local, Method::POST, &format!("{BASE}/{id}/review"), json!({}))?)?;
-                if !matches(&review.draft) || review.draft.id != id { return Err(ErrorKind::InvalidResponse.into()); }
-                return Ok(Reply::Review(review));
+                return self.review_install_draft(&local, &id, matches).map(Reply::Review);
             }
             Action::Discard(id) => {
                 if !valid_id(&id) { return Err(ErrorKind::InvalidResponse.into()); }
@@ -103,16 +101,26 @@ impl Client {
             }
             Action::Apply(review) => {
                 let digest = review.digest().ok_or(ErrorKind::InvalidResponse)?;
-                if !matches(&review.draft) || !valid_id(&review.draft.id) { return Err(ErrorKind::InvalidResponse.into()); }
-                let (path, body) = if let Some(pack) = review.draft.pack_id.as_ref() {
-                    let revision = review.draft.revision.as_deref().filter(|rev| rev.len() == 64 && rev.bytes().all(|byte| byte.is_ascii_hexdigit())).ok_or(ErrorKind::InvalidResponse)?;
+                if !matches(&review.draft) { return Err(ErrorKind::InvalidResponse.into()); }
+                let fresh = self.review_install_draft(&local, &review.draft.id, matches)?;
+                if fresh.digest() != Some(digest) { return Ok(Reply::ReviewChanged(fresh)); }
+                let (path, body) = if let Some(pack) = fresh.draft.pack_id.as_ref() {
+                    let revision = fresh.draft.revision.as_deref().filter(|rev| rev.len() == 64 && rev.bytes().all(|byte| byte.is_ascii_hexdigit())).ok_or(ErrorKind::InvalidResponse)?;
                     if !valid_id(pack) { return Err(ErrorKind::InvalidResponse.into()); }
                     (format!("/api/library/agentpacks/{pack}/revisions/{revision}/restore"), json!({"directory":directory,"restart":true,"preview_digest":digest}))
                 } else {
-                    ("/api/packages".into(), json!({"directory":directory,"spec":review.draft.item,"restart":true,"preview_digest":digest}))
+                    ("/api/packages".into(), json!({"directory":directory,"spec":fresh.draft.item,"restart":true,"preview_digest":digest}))
                 };
-                self.project_write(place, Method::POST, &path, body)?;
-                let id = review.draft.id;
+                match self.project_write(place, Method::POST, &path, body) {
+                    Ok(()) => {}
+                    Err(error) if error.kind == ErrorKind::Status(409) => {
+                        let updated = self.review_install_draft(&local, &fresh.draft.id, matches)?;
+                        if updated.digest() != Some(digest) { return Ok(Reply::ReviewChanged(updated)); }
+                        return Err(error);
+                    }
+                    Err(error) => return Err(error),
+                }
+                let id = fresh.draft.id;
                 let error = self.project_write(&local, Method::DELETE, &format!("{BASE}/{id}"), json!({})).err();
                 return Ok(Reply::Applied { id, cleanup: error, project: self.project(place) });
             }
@@ -120,6 +128,13 @@ impl Client {
         let mut rows: Vec<Draft> = decode(self.read(BASE, None, Timeout::Default)?)?;
         rows.retain(matches);
         Ok(Reply::List(rows))
+    }
+
+    fn review_install_draft(&mut self, local: &Target, id: &str, matches: impl FnOnce(&Draft) -> bool) -> Result<Review, Error> {
+        if !valid_id(id) { return Err(ErrorKind::InvalidResponse.into()); }
+        let review: Review = decode(self.project_request(local, Method::POST, &format!("{BASE}/{id}/review"), json!({}))?)?;
+        if review.draft.id.as_ref() != id || !matches(&review.draft) { return Err(ErrorKind::InvalidResponse.into()); }
+        Ok(review)
     }
 }
 

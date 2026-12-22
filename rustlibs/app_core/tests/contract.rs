@@ -793,13 +793,13 @@ fn native_vault_replacement_preserves_id_and_approvals() {
 }
 
 #[test]
-fn native_project_draft_reviews_the_exact_pin_and_checkout() {
+fn native_pending_package_reconnects_to_review_the_exact_pin_and_checkout() {
     use app_core::readers::{launch::Start, project::{Target, drafts::{Action, Reply}}};
     let Some((_process, gateway)) = serve_with_agent(true) else {
         eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
         return;
     };
-    let mut client = Client::new(gateway, STORAGE).unwrap();
+    let mut client = Client::new(gateway.clone(), STORAGE).unwrap();
     client.claim(EMAIL, PASSWORD, PASSWORD, None).unwrap();
     client.sign_in(EMAIL, PASSWORD).unwrap();
     let directory = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join("draft checkout");
@@ -820,6 +820,13 @@ fn native_project_draft_reviews_the_exact_pin_and_checkout() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].item.as_ref(), spec);
     let id = rows[0].id.clone();
+    drop(client);
+    let mut client = Client::new(gateway, STORAGE).unwrap();
+    let Reply::List(rows) = client.project_drafts(&place, Action::List).unwrap()
+        else { panic!("expected a recovered package draft") };
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, id);
+    assert_eq!(rows[0].item.as_ref(), spec);
     let Reply::Review(review) = client.project_drafts(&place, Action::Review(id.clone())).unwrap()
         else { panic!("expected current checkout review") };
     assert!(review.digest().is_some(), "{}", review.reason);
@@ -828,6 +835,61 @@ fn native_project_draft_reviews_the_exact_pin_and_checkout() {
         else { panic!("expected updated drafts") };
     assert!(rows.is_empty());
     assert_eq!(std::fs::read_to_string(directory.join("pack.lock")).unwrap(), lock);
+    client.stop_session("local", &chat.id).unwrap();
+}
+
+#[test]
+fn native_pending_restore_recovers_and_reconfirms_after_checkout_changes() {
+    use app_core::readers::{launch::Start, project::{
+        Target, drafts::{Action, Reply}, snapshots::{SnapshotAction, SnapshotReply},
+    }};
+    use serde_json::json;
+    const FIXTURE_HASH: &str = "$2a$04$IgmoIgmoIgmoIgmoIgmoIeV9Xcebyni3ibxm4/Q.P6WZ69cH4rbEi";
+    let Some((_process, gateway)) = serve_fixture(true, Some(FIXTURE_HASH)) else {
+        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
+        return;
+    };
+    let mut client = Client::new(gateway.clone(), STORAGE).unwrap();
+    client.claim(EMAIL, PASSWORD, PASSWORD, Some(PASSWORD)).unwrap();
+    client.sign_in(EMAIL, PASSWORD).unwrap();
+    let checkout = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join("recover draft checkout");
+    std::fs::create_dir(&checkout).unwrap();
+    let manifest = checkout.join("agentpack.toml");
+    let saved = "[dependencies]\n# saved revision\n";
+    std::fs::write(&manifest, saved).unwrap();
+    std::fs::write(checkout.join("pack.lock"), "lockfile_version = 3\n").unwrap();
+    let mut chat = Start { directory: checkout.to_str().unwrap().into(), harness: "codex".into(),
+        mode: "default".into(), transport: "acp", ..Start::default() };
+    chat.assign_id().unwrap();
+    let row = client.start_session("local", &chat).unwrap();
+    let place = Target { machine: "local".into(), directory: row.directory };
+    let SnapshotReply::History(history) = client.project_snapshots(&place, SnapshotAction::Save {
+        name: "Fixture pending restore".into(), existing: None,
+    }).unwrap() else { panic!("expected a persisted snapshot") };
+    let folder = client.project(&place).unwrap().unwrap().folder_id;
+    let bearer = (STORAGE.load)(gateway.origin()).unwrap().unwrap();
+    // This restore draft is what another client could leave in the gateway's pending list.
+    ureq::post(&format!("{}/api/library/drafts", gateway.origin()))
+        .header("Authorization", &format!("Bearer {bearer}"))
+        .header("Content-Type", "application/json")
+        .send(json!({"item":history.agentpack.name,"pack_id":history.agentpack.id,"revision":history.revisions[0].id,
+            "node":"local","directory":place.directory,"reason":"Saved for review","folder_identity":folder,"expected_pins":{}}).to_string())
+        .unwrap();
+
+    let mut client = Client::new(gateway, STORAGE).unwrap();
+    let Reply::List(rows) = client.project_drafts(&place, Action::List).unwrap() else { panic!("expected recovered draft") };
+    assert_eq!(rows.len(), 1);
+    let Reply::Review(accepted) = client.project_drafts(&place, Action::Review(rows[0].id.clone())).unwrap() else { panic!("expected review") };
+    let old = accepted.digest().unwrap().to_owned();
+    let edited = "[dependencies]\n# changed after review\n";
+    std::fs::write(&manifest, edited).unwrap();
+    let Reply::ReviewChanged(fresh) = client.project_drafts(&place, Action::Apply(accepted)).unwrap() else { panic!("stale approval must request review again") };
+    assert_ne!(fresh.digest().unwrap(), old);
+    assert_eq!(std::fs::read_to_string(&manifest).unwrap(), edited);
+    let Reply::Applied { cleanup, .. } = client.project_drafts(&place, Action::Apply(fresh)).unwrap() else { panic!("expected confirmed restore to apply") };
+    assert!(cleanup.is_none());
+    assert_eq!(std::fs::read_to_string(&manifest).unwrap(), saved);
+    assert!(matches!(client.project_drafts(&place, Action::List).unwrap(), Reply::List(rows) if rows.is_empty()));
     client.stop_session("local", &chat.id).unwrap();
 }
 

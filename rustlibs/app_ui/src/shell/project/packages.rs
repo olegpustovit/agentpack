@@ -1,6 +1,6 @@
 use app_core::readers::{
     project::drafts::{self, Draft, Review},
-    project::packages::{Catalog, PackageAction, Server, ServerSpec},
+    project::packages::{Catalog, CatalogItem, PackageAction, Server, ServerSpec},
     sessions::Project,
     system_panes::{Connection, McpLogin, McpLoginState},
 };
@@ -21,6 +21,7 @@ pub(super) struct Packages {
     editor: Option<ServerEditor>,
     drafts: Option<Vec<Draft>>,
     draft_review: Option<Review>,
+    draft_changed: bool,
     draft_notice: &'static str,
     package_detail: Option<Box<str>>,
 }
@@ -107,7 +108,14 @@ impl Packages {
     pub fn install_drafts(&mut self, reply: drafts::Reply, project: &mut Option<Project>) {
         match reply {
             drafts::Reply::List(rows) => { self.drafts = Some(rows); self.draft_notice = ""; }
-            drafts::Reply::Review(review) => self.draft_review = Some(review),
+            drafts::Reply::Review(review) => {
+                self.draft_review = Some(review);
+                self.draft_changed = false;
+            }
+            drafts::Reply::ReviewChanged(review) => {
+                self.draft_review = Some(review);
+                self.draft_changed = true;
+            }
             drafts::Reply::Applied { id, cleanup, project: refreshed } => {
                 if cleanup.is_none() {
                     if let Some(rows) = &mut self.drafts { rows.retain(|row| row.id != id); }
@@ -139,9 +147,12 @@ impl Packages {
         vault: &[Connection],
         enabled: bool,
     ) -> bool {
-        let write = enabled && row.available;
+        let write = enabled && row.available && row.error.is_empty();
         let mut redraw = false;
         ui.label("Packages", Label::TITLE);
+        if !row.error.is_empty() {
+            ui.label(&row.error, Label::CAPTION);
+        }
         let search = ui.search_field(
             "catalog-search",
             &self.find,
@@ -155,6 +166,7 @@ impl Packages {
         if std::mem::take(&mut self.focus_search) {
             ui.focus_box(&handle);
         }
+        let valid_source = source_path(&self.find).is_some();
         ui.row(Node::row().gap(8.0), |ui| {
             if ui
                 .button(
@@ -170,7 +182,7 @@ impl Packages {
                 .button(
                     "install-source",
                     "Install source",
-                    &Button::DEFAULT.disabled(!write || self.find.trim().is_empty()),
+                    &Button::DEFAULT.disabled(!write || !valid_source),
                 )
                 .clicked
             {
@@ -183,6 +195,7 @@ impl Packages {
                 ui.label("No matching packages", Label::BODY);
             }
             for (i, item) in catalog.items.iter().take(7).enumerate() {
+                let installed = already_installed(row, item);
                 ui.id(i as u64, |ui| {
                     ui.row(Node::row().gap(8.0), |ui| {
                         ui.label(&item.name, Label::BODY);
@@ -192,9 +205,9 @@ impl Packages {
                         if ui
                             .button(
                                 "install-catalog",
-                                "Install",
+                                if installed { "Already installed" } else { "Install" },
                                 &Button::DEFAULT.disabled(
-                                    !write || item.spec.is_none() && item.server.is_none(),
+                                    !write || installed || item.spec.is_none() && item.server.is_none(),
                                 ),
                             )
                             .clicked
@@ -202,7 +215,7 @@ impl Packages {
                             self.intent = Some(Intent::Catalog(i));
                         }
                         if item.spec.as_deref().is_some_and(drafts::exact_package_pin)
-                            && ui.button("save-install-draft", "Save draft", &Button::DEFAULT.disabled(!write)).clicked {
+                            && ui.button("save-install-draft", "Save draft", &Button::DEFAULT.disabled(!write || installed)).clicked {
                             self.intent = Some(Intent::SaveDraft(i));
                         }
                     });
@@ -234,6 +247,9 @@ impl Packages {
             let mut cancel = false;
             let overlay = ui.modal("review-install-draft", &Overlay::DEFAULT.name("Review pending install"), |ui| {
                 ui.label(&review.draft.item, Label::TITLE);
+                if self.draft_changed {
+                    ui.label("Changed since you reviewed. Check the updated changes below and confirm again.", Label::CAPTION);
+                }
                 ui.label(&review.reason, Label::BODY);
                 if let Some(diff) = &review.diff {
                     for (label, pins) in [("Add", &diff.add), ("Update", &diff.update), ("Remove", &diff.remove)] {
@@ -480,15 +496,16 @@ impl Packages {
             Intent::DiscardDraft(index) => return Some(PackageAction::Draft(drafts::Action::Discard(self.drafts.as_ref()?.get(index)?.id.clone()))),
             _ => {}
         }
-        if !row.available {
+        if !row.available || !row.error.is_empty() {
             return None;
         }
         let server = |i| row.mcp.as_ref()?.get(i);
         Some(match intent {
             Intent::Search => unreachable!(),
-            Intent::Source => PackageAction::Install(self.find.trim().into()),
+            Intent::Source => PackageAction::Install(format!("github.com/{}", source_path(&self.find)?).into()),
             Intent::Catalog(i) => {
                 let item = self.catalog.as_ref()?.items.get(i)?;
+                if already_installed(row, item) { return None; }
                 if let Some(server) = &item.server {
                     PackageAction::InstallServer(server.clone())
                 } else {
@@ -553,11 +570,42 @@ impl Packages {
                 }
                 PackageAction::EditServer { previous: editor.previous.clone(), spec }
             }
-            Intent::SaveDraft(index) => PackageAction::Draft(drafts::Action::Save(self.catalog.as_ref()?.items.get(index)?.spec.clone()?)),
+            Intent::SaveDraft(index) => {
+                let item = self.catalog.as_ref()?.items.get(index)?;
+                if already_installed(row, item) { return None; }
+                PackageAction::Draft(drafts::Action::Save(item.spec.clone()?))
+            }
             Intent::ApplyDraft => PackageAction::Draft(drafts::Action::Apply(self.draft_review.take()?)),
             Intent::Revisions(_) | Intent::ListDrafts | Intent::ReviewDraft(_) | Intent::DiscardDraft(_) => unreachable!(),
         })
     }
+}
+
+fn already_installed(row: &Project, item: &CatalogItem) -> bool {
+    if let Some(server) = &item.server {
+        return row.mcp.iter().flatten().any(|current| current.name.eq_ignore_ascii_case(&server.name));
+    }
+    let Some((module, commit)) = item.spec.as_deref().and_then(|spec| spec.rsplit_once('@')) else { return false; };
+    row.packages.iter().flatten().any(|pin| pin.module.eq_ignore_ascii_case(module) && pin.commit.as_ref() == commit)
+}
+
+fn source_path(input: &str) -> Option<&str> {
+    let input = input.trim().trim_end_matches('/');
+    let path = if let Some((scheme, rest)) = input.split_once("://") {
+        if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") { return None; }
+        let (host, path) = rest.split_once('/')?;
+        if !host.eq_ignore_ascii_case("github.com") && !host.eq_ignore_ascii_case("www.github.com") { return None; }
+        path
+    } else {
+        input.strip_prefix("github.com/").unwrap_or(input)
+    };
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let (module, revision) = path.split_once('@').map_or((path, None), |(module, revision)| (module, Some(revision)));
+    let (owner, repository) = module.split_once('/')?;
+    let word = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_');
+    let part = |value: &str| !value.is_empty() && value.bytes().all(|byte| word(byte) || matches!(byte, b'.' | b'/'));
+    (!owner.is_empty() && owner.bytes().all(word) && !repository.starts_with('/') && part(repository)
+        && revision.is_none_or(part)).then_some(path)
 }
 
 fn field(ui: &mut Ui, id: &'static str, label: &'static str, text: &mut String) {
@@ -568,6 +616,34 @@ fn field(ui: &mut Ui, id: &'static str, label: &'static str, text: &mut String) 
         text.clear();
         text.push_str(value);
     }
+}
+
+#[test]
+fn project_packages_accepts_github_sources_and_prevents_reinstalling_the_same_pin() {
+    use app_core::readers::project::packages::Package;
+    use pxui::{Role, doc, testing};
+    assert_eq!(source_path(" https://www.github.com/owner/example.git/ "), Some("owner/example"));
+    assert_eq!(source_path("github.com/owner/repo/skills/fixture@refs/heads/main"), Some("owner/repo/skills/fixture@refs/heads/main"));
+    for input in ["fixture", "https://example.invalid/owner/repo", "owner/repo@", "file:///private/project"] {
+        assert_eq!(source_path(input), None);
+    }
+    let mut surface = Packages::default();
+    let mut row = Project { available: true, packages: Some(vec![Package {
+        module: "github.com/owner/example".into(), commit: "fixture-pin".into(), ..Default::default()
+    }]), ..Default::default() };
+    surface.seed("https://github.com/owner/example.git", false);
+    surface.replace(Catalog { items: vec![CatalogItem {
+        name: "Fixture package".into(), spec: Some("github.com/owner/example@fixture-pin".into()), ..Default::default()
+    }], partial: false });
+    let ui = doc::frames(2, &mut |ui| { surface.draw(ui, &row, &[], true); });
+    assert!(testing::find(&ui, Role::Button, "Already installed").is_some());
+    surface.intent = Some(Intent::Catalog(0));
+    assert!(surface.take(&row, &[]).is_none());
+    surface.intent = Some(Intent::Source);
+    assert!(matches!(surface.take(&row, &[]), Some(PackageAction::Install(spec)) if spec.as_ref() == "github.com/owner/example"));
+    row.error = "Could not check pins".into();
+    surface.intent = Some(Intent::Source);
+    assert!(surface.take(&row, &[]).is_none());
 }
 
 #[test]

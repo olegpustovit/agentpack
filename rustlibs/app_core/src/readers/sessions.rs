@@ -54,6 +54,7 @@ pub struct Project {
     pub project_origin: Option<Box<str>>,
     pub folder_id: Box<str>,
     pub available: bool,
+    pub error: Box<str>,
     pub pack: Option<Pack>,
     pub checkouts: Option<Vec<Checkout>>,
     pub packages: Option<Vec<super::project::packages::Package>>,
