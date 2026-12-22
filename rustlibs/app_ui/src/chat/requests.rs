@@ -381,7 +381,8 @@ fn submit(ui: &mut Ui, primary: bool, off: bool) -> bool {
     let node = kit::FIT.h_px(if kit::phone() { *CTL } else { 24.0 }).pad_x(pad).gap(S[2]).align(Align::Center);
     let press = ui.pressable("submit", node, &Pressable::DEFAULT.look(if primary { &INKED } else { &EDGE }).disabled(off), |ui, _| {
         ui.label("Submit", META.weight(600).color(color));
-        ui.row(kit::FIT.look(Look::NONE.opacity(0.7)), |ui| { ui.label(keys, META.weight(600).font(kit::MONO).color(color)); });
+        let keys = ui.label(keys, META.weight(600).font(kit::MONO).color(color));
+        super::fade(ui, &keys, color, 0.7);
     });
     ui.a11y_name(&press.handle, "Submit");
     press.clicked && !off

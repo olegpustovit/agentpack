@@ -74,7 +74,8 @@ pub(crate) fn menu<A: Copy>(ui: &mut Ui, key: &'static str, name: &str, at: Poin
                     let press = menu_row(ui, i, *lit == Some(i), *danger, *off, |ui, color| {
                         let quiet = if color == TEXT { TEXT2 } else { color };
                         ui.row(kit::FIT.gap(3.0), |ui| {
-                            ui.label(text, BODY.color(color).ellipsis());
+                            let text = ui.label(text, BODY.color(color).ellipsis());
+                            if *off { super::fade(ui, &text, color, 0.4); }
                             if !note.is_empty() { ui.label(note, BODY.color(quiet)); }
                         });
                         if !keys.is_empty() {
@@ -104,7 +105,7 @@ pub(crate) fn menu<A: Copy>(ui: &mut Ui, key: &'static str, name: &str, at: Poin
 
 fn menu_row(ui: &mut Ui, key: usize, lit: bool, danger: bool, off: bool, mut f: impl FnMut(&mut Ui, ColorToken)) -> Response {
     let ground = if danger { kit::DANGER } else { TEXT };
-    let look = if off { Look::NONE.opacity(0.4) } else if lit { Look::NONE.fill(ink(ground)) } else { Look::NONE };
+    let look = if lit && !off { Look::NONE.fill(ink(ground)) } else { Look::NONE };
     let looks = States::of(look).disabled(look);
     ui.pressable(key as u64, Node::row().w(Size::Grow).h_px(*CTL).pad_x(S[4]).gap(S[1]).align(pxui::ui::Align::Center), &Pressable::DEFAULT.look(&looks).disabled(off), |ui, _| {
         f(ui, if lit && !off { kit::BG } else { ground });
