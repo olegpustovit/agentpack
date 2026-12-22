@@ -29,6 +29,9 @@ pub enum Block {
     Code {
         language: Box<str>,
         range: Range<usize>,
+        /// Styled words, from the start of the code.
+        #[serde(default)]
+        marks: Box<[crate::highlight::Mark]>,
     },
     Quote(Vec<Block>),
     Rule,
@@ -141,7 +144,7 @@ impl Reader<'_> {
                     self.block_break();
                     let start = self.text.len();
                     self.spans(TagEnd::CodeBlock);
-                    let language = match kind {
+                    let language: Box<str> = match kind {
                         CodeBlockKind::Fenced(language) => language
                             .split_whitespace()
                             .next()
@@ -149,9 +152,11 @@ impl Reader<'_> {
                             .into(),
                         CodeBlockKind::Indented => "".into(),
                     };
+                    let marks = crate::highlight::marks(&self.text[start..], &language);
                     Block::Code {
                         language,
                         range: start..self.text.len(),
+                        marks,
                     }
                 }
                 Event::Start(Tag::HtmlBlock) => {
@@ -392,7 +397,7 @@ mod tests {
     fn markdown_fenced_code_reference_and_raw_html_use_native_data() {
         let code = Markdown::parse("\x60\x60\x60go\nfunc main() {}\n\x60\x60\x60", false, false);
         assert!(
-            matches!(&code.blocks[0], Block::Code { language, range } if language.as_ref() == "go" && &code.text[range.clone()] == "func main() {}\n")
+            matches!(&code.blocks[0], Block::Code { language, range, .. } if language.as_ref() == "go" && &code.text[range.clone()] == "func main() {}\n")
         );
         let doc = Markdown::parse("<span>raw</span>\n\n![image](https://evil.test/a.png)\n\n[mail](mailto:hi@example.test) [web](https://example.test)", false, false);
         assert!(doc.text.contains("<span>raw</span>"));

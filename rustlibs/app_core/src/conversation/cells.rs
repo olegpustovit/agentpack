@@ -15,7 +15,9 @@ struct Response {
     seq: u64,
     cell: Box<str>,
     running: bool,
-    text: Box<str>,
+    output: Box<str>,
+    result: Box<str>,
+    error: Box<str>,
 }
 
 struct Projection<'a> {
@@ -46,6 +48,7 @@ impl Cells {
         payload: &Value,
         row: &Row,
         text: &str,
+        ts: i64,
     ) -> bool {
         let id = field(payload, "toolCallId");
         let owner = field(payload, "_cell");
@@ -82,7 +85,7 @@ impl Cells {
             }
         };
         let call = &mut self.0[position].1;
-        update_row(&mut call.row, payload, text);
+        update_row(&mut call.row, payload, text, ts);
         if call.tool == Tool::Execute {
             let args = if id.starts_with(PREFIX) {
                 &payload["rawInput"]
@@ -114,7 +117,12 @@ impl Cells {
                     seq,
                     cell: field(&result, "cell_id").into(),
                     running: result["running"] == true,
-                    text: response_text(&result),
+                    output: format!("{}{}", field(&result, "output"), field(&result, "cut")).into(),
+                    result: match &result["result"] { Value::Null => "".into(), value => serde_json::to_string_pretty(value).unwrap_or_default().into() },
+                    error: match (result["error"].as_str(), result["line"].as_i64()) {
+                        (Some(error), Some(line)) => format!("Line {line}: {error}").into(),
+                        (error, _) => error.unwrap_or_default().into(),
+                    },
                 });
             }
         }
@@ -266,12 +274,10 @@ impl Cells {
                 };
             } else if let Some(cell) = row.cell.as_mut() {
                 responses.sort_unstable_by_key(|entry| (!entry.running, entry.seq));
-                cell.responses.extend(
-                    responses
-                        .iter()
-                        .filter(|entry| !entry.text.is_empty())
-                        .map(|entry| entry.text.clone()),
-                );
+                let last = responses.last();
+                cell.running = last.is_none_or(|entry| entry.error.is_empty()) && (last.is_some_and(|entry| entry.running) || row.status == "in_progress");
+                cell.output = if last.is_some() { responses.iter().map(|entry| entry.output.as_ref()).collect::<String>().into() } else { row.text.as_str().into() };
+                if let Some(last) = last { (cell.result, cell.error) = (last.result.clone(), last.error.clone()); }
             }
             if rows.get(*index) != Some(&row) {
                 changes.push((*index, row));
@@ -384,29 +390,6 @@ fn result_content(content: &[Value], depth: usize) -> Option<Value> {
     })
 }
 
-fn response_text(result: &Value) -> Box<str> {
-    let mut parts = Vec::new();
-    for key in ["output", "error"] {
-        if let Some(text) = result[key].as_str() {
-            parts.push(text.to_owned());
-        }
-    }
-    let value = &result["result"];
-    if !value.is_null() {
-        parts.push(
-            value
-                .as_str()
-                .map_or_else(|| value.to_string(), str::to_owned),
-        );
-    }
-    parts
-        .join(
-            "
-",
-        )
-        .into_boxed_str()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -419,7 +402,7 @@ mod tests {
         let mut cells = Cells::default();
         for (index, id, seq) in [(2, "script-cell-later", 3), (0, "script-cell-earlier", 4)] {
             let payload = json!({"toolCallId":id,"rawInput":{"code":"return 1"}});
-            assert!(cells.ingest(index, seq, 0, &payload, &rows[index], ""));
+            assert!(cells.ingest(index, seq, 0, &payload, &rows[index], "", 0));
         }
         let changes = cells.project(&rows);
         assert_eq!(
@@ -478,16 +461,10 @@ mod tests {
         );
         let a = visible[0].cell.as_deref().unwrap();
         assert_eq!(a.source.as_ref(), "return 42");
-        assert_eq!(
-            a.responses,
-            [Box::<str>::from("before"), Box::<str>::from("42")]
-        );
+        assert_eq!((a.output.as_ref(), a.result.as_ref(), a.running), ("before", "42", false));
         assert_eq!(a.calls[0].1.text, "Fixture notes");
         assert_eq!(visible[0].attachments[0].name.as_ref(), "Evidence");
-        assert_eq!(
-            visible[1].cell.as_deref().unwrap().responses[0].as_ref(),
-            "43"
-        );
+        assert_eq!(visible[1].cell.as_deref().unwrap().result.as_ref(), "43");
     }
 
     #[test]
