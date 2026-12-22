@@ -167,6 +167,7 @@ control_h = 28
 scrollbar_w = 4
 scrollbar_gap = 2
 ring.width = 2
+scroll_view.border_w = 0
 popup.border_w = 0
 popup.shadow.spread = 2
 modal.border_w = 0

@@ -277,12 +277,12 @@ fn block_view(ui: &mut Ui, view: View<'_>, block: &Block, links: &mut Links) {
         Block::Code { language, range, marks } => {
             let code = view.text.get(range.clone()).unwrap_or_default();
             ui.column(Node::column().w(Size::Grow).look(Look::NONE.fill(ink(SURFACE))), |ui| {
-                ui.row(Node::row().w(Size::Grow).pad_x(6.0).pad_y(2.0).align(Align::Center), |ui| {
+                ui.row(Node::row().w(Size::Grow).padding(Edges::new(6.0, 2.0, 6.0, 1.0)).align(Align::Center), |ui| {
                     ui.label(if highlight::known(language) { language } else { "text" }, meta().grow());
                     if copy_button(ui, "Copy code", meta(), 4.0, true) { let _ = ui.request_clipboard_write(code.trim_end_matches('\n')); }
                 });
                 let offset = links.row_selection.then_some(links.offset + range.start);
-                let menu = ui.column(Node::column().w(Size::Grow).padding(Edges::new(6.0, 0.0, 6.0, 6.0)).flags(Flags::SCROLL_X.or(Flags::CLIP).or(super::CONTEXT_HIT)), |ui| {
+                let menu = ui.column(Node::column().w(Size::Grow).padding(Edges::new(6.0, 0.0, 6.0, 7.0)).flags(Flags::SCROLL_X.or(Flags::CLIP).or(super::CONTEXT_HIT)), |ui| {
                     code_lines(ui, code, marks, code_text().line_height(if phone() { 27.2 } else { 24.0 }), offset, &mut links.copy);
                 });
                 if links.copy.is_none() {
