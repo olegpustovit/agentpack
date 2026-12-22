@@ -80,6 +80,9 @@ impl Problems {
         }
     }
 
+    /// The open problems have been asked for and answered.
+    pub(crate) fn ready(&self) -> bool { self.open.is_some() }
+
     pub fn begin(&mut self, id: Box<str>, change: Change) {
         self.failed = None;
         self.pending = Some((id, change));

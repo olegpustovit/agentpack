@@ -516,6 +516,7 @@ pub(super) struct Runtime {
     connection_login: Option<ConnectionLogin>,
     notifications_enabled: bool,
     notification_preference: PathBuf,
+    terminal_reader: bool,
     sign_in: Option<app_core::auth::SignIn>,
     notification_test: settings::NotificationTest,
     local_preferences: [bool; 2],
@@ -557,6 +558,7 @@ impl Runtime {
         #[cfg(target_os = "ios")]
         let push_endpoint = (storage.load)(&push_key)?.map(String::into_boxed_str);
         let system_preferences = [!data.join("mute-limit").exists(), data.join("notify-offline").exists()];
+        let terminal_reader = !data.join("mute-terminal-reader").exists();
         let drafts = crate::drafts::Drafts::start(data.clone(), gateway.origin().into(), wake.clone())?;
         let sign_in = client.sign_in_session();
         Ok(Self {
@@ -603,6 +605,7 @@ impl Runtime {
             notification_test: settings::NotificationTest::Idle,
             local_preferences,
             system_preferences,
+            terminal_reader,
             system_notices: Default::default(),
             #[cfg(target_os = "ios")]
             push_endpoint,
@@ -889,12 +892,20 @@ impl Runtime {
                     }
                 }
                 Action::CheckLogin => self.login_due = Some(Instant::now()),
-                Action::Pane(settings::PaneAction::Connect { address, label }) => {
-                    shell.system.settings.panes.begin_connection(address.clone(), label.clone());
+                Action::Read => self.reload_system(),
+                Action::TerminalReader(on) => {
+                    if save_switch(&self.notification_preference.with_file_name("mute-terminal-reader"), !on).is_ok() {
+                        self.terminal_reader = on;
+                    } else {
+                        self.show_error(ErrorKind::Storage.into(), "Couldn't save this setting");
+                    }
+                }
+                Action::Pane(settings::PaneAction::Connect(connect)) => {
+                    shell.system.settings.panes.begin_connection(connect.clone());
                     self.connection_login = None;
-                    let request = SystemRequest::Settings(Action::Pane(settings::PaneAction::Connect { address, label }));
+                    let request = SystemRequest::Settings(Action::Pane(settings::PaneAction::Connect(connect)));
                     if !self.net.command(Command::System(request)) {
-                        shell.system.settings.panes.connection_state(settings::ConnectState::Failed(ErrorKind::Unreachable.into()));
+                        shell.system.settings.connection_state(settings::ConnectState::Failed(ErrorKind::Unreachable.into()));
                     }
                 }
                 Action::Pane(settings::PaneAction::StopConnectionWait) => {
@@ -1035,7 +1046,13 @@ impl Runtime {
                         self.notification_test = settings::NotificationTest::Sent;
                     }
                 }
-                action => self.send_system(SystemRequest::Settings(action)),
+                action => {
+                    let request = SystemRequest::Settings(action);
+                    let (failure, retry) = (request.failure(), request.retry().map(Box::new));
+                    if !self.net.command(Command::System(request)) && !shell.system.settings.finish_sheet(Err(ErrorKind::Unreachable.into())) {
+                        self.show_system_error(ErrorKind::Unreachable.into(), failure, retry);
+                    }
+                }
             }
         }
         if let Some((peer, add)) = shell.system.machines.take_mesh_change() {
@@ -1160,16 +1177,17 @@ impl Runtime {
         #[cfg(not(target_os = "ios"))]
         let status = match (self.notifications_enabled, self.notices.permission) {
             (false, _) => "Off on this device",
-            (_, Permission::Unknown) => "Permission will be requested when a notification is ready",
-            (_, Permission::Requested) => "Waiting for notification permission",
-            (_, Permission::Granted) => "Local notifications are active",
+            (_, Permission::Unknown | Permission::Requested | Permission::Granted) => "Only while the app is open.",
             (_, Permission::Denied) => "Allow notifications in system settings",
             (_, Permission::Unavailable) => "Local notifications are unavailable",
         };
+        shell.system.settings.terminal_reader = self.terminal_reader;
+        shell.terminal.unread = !self.terminal_reader;
         shell.system.settings.notifications = Some(settings::Notifications {
             kind: if cfg!(target_os = "ios") { settings::NotificationKind::Push } else { settings::NotificationKind::Local },
             status,
             enabled: self.notifications_enabled,
+            blocked: self.notices.permission == Permission::Denied,
             can_test,
             local_preferences: event_preferences,
             system_preferences: self.system_preferences,
@@ -1253,7 +1271,7 @@ impl Runtime {
                 let state = settings::ConnectState::Failed(ErrorKind::Status(410).into());
                 shell.system.settings.panes.finish_connection_return(&login.id, state.clone());
                 if !login.returning {
-                    shell.system.settings.panes.connection_state(state);
+                    shell.system.settings.connection_state(state);
                 }
                 self.connection_login = None;
             } else if login.next.is_some_and(|next| now >= next) {
@@ -1400,22 +1418,33 @@ impl Runtime {
                     Err(error) => self.show_system_error(error, "Couldn't update the worktrees", retry.take()),
                 }
             }
-            SystemData::Settings(agents, network) => {
+            SystemData::Settings(machine, agents, network) => {
+                shell.system.settings.machine = machine;
                 shell.system.settings.agents = agents;
                 shell.system.settings.network_needs_update = network.is_none();
                 shell.system.settings.network = network;
             }
-            SystemData::PaneNeedsUpdate(pane) => shell.system.settings.panes.set_needs_update(pane, true),
-            SystemData::Git(rows) => {
-                shell.system.settings.panes.set_needs_update(settings::Pane::Git, false);
-                shell.system.settings.panes.git = Some(rows);
+            SystemData::Sheet(Err(error), _) if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
+            SystemData::Sheet(result, failure) => {
+                let error = result.clone().err();
+                if !shell.system.settings.finish_sheet(result) {
+                    if let Some(error) = error { self.show_system_error(error, failure, retry.take()); }
+                }
             }
+            SystemData::FoundAgent(_, Err(error)) if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
+            SystemData::FoundAgent(harness, found) => shell.system.settings.found_agent(&harness, found),
+            SystemData::Git(rows) => shell.system.settings.panes.git = Some(rows),
+            SystemData::GitCreated(key) => shell.system.settings.git_created(key),
             SystemData::GitImportChoices(Err(error)) if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
-            SystemData::GitImportChoices(choices) => shell.system.settings.panes.git_import_choices(choices),
-            SystemData::Connections(rows) => {
-                shell.system.settings.panes.set_needs_update(settings::Pane::Connections, false);
-                shell.system.settings.panes.connections = Some(rows);
+            SystemData::GitImportChoices(choices) => shell.system.settings.git_import_choices(choices),
+            SystemData::Connections(result) => {
+                let panes = &mut shell.system.settings.panes;
+                panes.connections = Some(result.map(|(callback, rows)| {
+                    panes.callback = callback;
+                    rows
+                }));
             }
+            SystemData::Installed(rows) => shell.system.settings.panes.installed = rows,
             SystemData::Defaults(result) => shell.system.settings.defaults.loaded(result),
             SystemData::DefaultChanged(result) => shell.system.settings.defaults.finish(result),
             SystemData::GitHubAttached(id) => {
@@ -1430,10 +1459,8 @@ impl Runtime {
             SystemData::Omp(rows) => shell.system.settings.panes.load_omp(rows),
             SystemData::OmpModels(models) => shell.system.settings.panes.omp_models = Some(models),
             SystemData::OmpChanged(key, result) => {
-                if result.is_ok() {
-                    self.reload_system();
-                }
-                shell.system.settings.panes.finish_omp(&key, result);
+                shell.system.settings.panes.finish_omp(&key, result.clone());
+                shell.system.settings.finish_sheet(result);
             }
             SystemData::Memory(Err(error)) | SystemData::MemoryChanged(_, Err(error))
                 if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
@@ -1564,7 +1591,7 @@ impl Runtime {
                     Ok(_) => settings::ConnectState::Failed(ErrorKind::Unreachable.into()),
                     Err(error) => settings::ConnectState::Failed(error),
                 };
-                shell.system.settings.panes.connection_state(state);
+                shell.system.settings.connection_state(state);
             }
             SystemData::ConnectionStatus(id, result) => {
                 use app_core::readers::system_panes::McpLoginState;
@@ -1589,12 +1616,11 @@ impl Runtime {
                     self.connection_login = None;
                     shell.system.settings.panes.finish_connection_return(&id, state.clone());
                     if !returning {
-                        shell.system.settings.panes.connection_state(state);
+                        shell.system.settings.connection_state(state);
                     }
                 }
             }
             SystemData::SecretSaved(error) => {
-                self.reload_system();
                 if let Some(error) = error {
                     self.show_error(error, "Secret saved. Couldn't give it to agents");
                 }

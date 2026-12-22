@@ -71,9 +71,9 @@ impl Crew {
         let mut connect = false;
         group_with(ui, "MCP access", Line::Plain, |ui| {
             // It shares the margin with the head, so its words stand on two lines.
-            let press = ui.pressable("connect-server", Node::row().min_h(*CTL).w(if wide() { Size::Grow } else { Size::Fit }), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
+            let press = ui.pressable("connect-server", Node::row().min_h(*CTL).w(if wide(ui) { Size::Grow } else { Size::Fit }), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
                 let text = SMALL.weight(700);
-                ui.label("Connect server", if wide() { text.align(pxui::TextAlign::Center).grow().wrap() } else { text });
+                ui.label("Connect server", if wide { text.align(pxui::TextAlign::Center).grow().wrap() } else { text });
             });
             ui.a11y_name(&press.handle, "Connect server");
             connect |= press.clicked;
@@ -136,7 +136,7 @@ impl Crew {
 
     fn draw_wake(&mut self, ui: &mut Ui, wake: &Wake, now: u64) -> Option<Route> {
         let mut next = None;
-        let wide = wide();
+        let wide = wide(ui);
         let paused = !wake.enabled && wake.failures > 0;
         let meta = META.line_height(20.0);
         let mut toggle = false;
@@ -275,7 +275,7 @@ pub(super) fn scope(ui: &mut Ui, store: &Store, only: &[app_core::readers::crew:
 
 /// A row that begins with its state.
 fn state_row(ui: &mut Ui, label: &str, note: &str, mut state: impl FnMut(&mut Ui)) {
-    let wide = wide();
+    let wide = wide(ui);
     let node = Node::row().w(Size::Grow).gap(S[3]);
     ui.row(if wide { node.align(Align::Baseline).pad_y(S[2]) } else { node.align(Align::Center).min_h(*kit::ROW_LIST) }, |ui| {
         if wide { ui.row(Node::row().w_px(STATE), |ui| state(ui)); }
@@ -289,7 +289,7 @@ fn state_row(ui: &mut Ui, label: &str, note: &str, mut state: impl FnMut(&mut Ui
 
 /// A square switch with its word.
 fn on_off(ui: &mut Ui, name: &str, on: bool) -> bool {
-    let wide = wide();
+    let wide = wide(ui);
     let press = ui.pressable("on-off", Node::row().h_px(*CTL).gap(S[3]).align(Align::Center), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
         let word = |ui: &mut Ui| { ui.label(if on { "On" } else { "Off" }, SMALL.weight(700).w_px(24.0).align(if wide { pxui::TextAlign::Start } else { pxui::TextAlign::End })); };
         if !wide { word(ui); }

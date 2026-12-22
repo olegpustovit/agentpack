@@ -238,23 +238,22 @@ fn settings_links_reveal_the_heading_after_late_sections_arrive() {
     let frame = FrameIn::new(560.0, 220.0);
     let render = |system: &mut System, ui: &mut Ui, anchor| {
         let crate::Route::System { query, anchor } = crate::parse(anchor).unwrap() else { panic!("System link") };
-        ui.frame(&frame, &mut |ui| { system.draw(ui, &store, &query, anchor.as_deref()); }).unwrap();
+        // The first frame places the group, the second scrolls to it, the third shows it.
+        for _ in 0..3 { ui.frame(&frame, &mut |ui| { system.draw(ui, &store, &query, anchor.as_deref()); }).unwrap(); }
     };
     let visible = |ui: &Ui, title| {
         let viewport = ui.a11y_nodes().iter().find(|node| node.is_role(Role::ScrollArea)).expect("Settings scroll view").rect;
-        let heading = testing::find(ui, Role::Label, title).expect("section heading");
+        let heading = testing::find(ui, Role::Heading, title).expect("section heading");
         assert!(heading.h > 0.0 && heading.y >= viewport.y && heading.y + heading.h <= viewport.y + viewport.h,
             "heading {title} at {heading:?}, viewport is {viewport:?}");
     };
     render(&mut system, &mut ui, "/system#sharing");
-    assert!(testing::find(&ui, Role::Label, "Network").is_none());
     system.settings = crate::settings::settings_fixture();
+    system.settings.close_fixture();
     render(&mut system, &mut ui, "/system#sharing");
     visible(&ui, "Network");
-    system.settings.agents = Some((0..20).map(|id| crate::settings::Agent {
-        harness: format!("fixture-{id}").into(), name: "Fixture agent".into(), node: None,
-        signed_in: false, check_required: false, methods: Vec::new(), sign_out: false,
-    }).collect());
+    system.settings.shared_agents = Some(Ok(crate::settings::shared_agents_fixture()));
+    system.settings.panes = crate::settings::panes_fixture();
     render(&mut system, &mut ui, "/system#sharing");
     visible(&ui, "Network");
     for (link, title) in [("/settings/notifications", "Notifications"), ("/system#agents", "New chats")] {

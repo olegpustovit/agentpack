@@ -1,67 +1,30 @@
 use super::*;
+use app_core::readers::system_panes::GitKey;
 
 pub fn panes_fixture() -> Panes {
     let mut panes = Panes::default();
-    panes.git = Some(vec![GitIdentity {
-        id: "fixture-git".into(),
-        label: "Work".into(),
-        name: "Fixture Owner".into(),
-        email: "work@example.test".into(),
-        default: true,
-        github: Some(GitHub {
-            login: "fixture-owner".into(),
-            connected: true,
-            verified_emails: vec!["work@example.test".into()],
-            noreply: "fixture@noreply.example.test".into(),
-            scopes: vec!["repo".into(), "read:packages".into()],
-        }),
-        fingerprint: Some("SHA256:fixture".into()),
-        public_key: Some("ssh-ed25519 fixture-public-key".into()),
+    panes.git = Some(Ok(vec![GitIdentity {
+        id: "fixture-git".into(), label: "Work".into(), name: "Fixture Owner".into(), email: "work@example.test".into(), default: true, uses: 2,
+        github: Some(GitHub { login: "fixture-owner".into(), connected: true, verified_emails: vec!["work@example.test".into()],
+            noreply: "fixture@noreply.example.test".into(), scopes: vec!["repo".into(), "read:packages".into()] }),
+        key: Some(GitKey { public_key: "ssh-ed25519 fixture-public-key".into(), on_github: true, ..Default::default() }),
         github_ssh_aliases: vec!["github-work".into()],
-    }]);
-    panes.connections = Some(vec![
-        Connection {
-            id: "fixture-oauth".into(),
-            label: "Build server".into(),
-            kind: ConnectionKind::Oauth,
-            status: "needs_login".into(),
-            server: Some("build.example.test".into()),
-            address: Some("https://build.example.test/mcp".into()),
-            names: vec![],
-            approvals: vec!["fixture/package".into()],
-        },
-        Connection {
-            id: "fixture-secret".into(),
-            label: "Build credentials".into(),
-            kind: ConnectionKind::Env,
-            status: "connected".into(),
-            server: None,
-            address: None,
-            names: vec!["BUILD_TOKEN".into()],
-            approvals: vec!["agentpack:agents".into()],
-        },
-    ]);
+    }]));
+    panes.connections = Some(Ok(vec![
+        Connection { id: "fixture-oauth".into(), label: "Build server".into(), kind: ConnectionKind::Oauth, status: "needs_login".into(), server: Some("Example".into()),
+            address: Some("https://build.example.test/mcp".into()), names: vec![], approvals: vec!["fixture/package".into()], default: false },
+        Connection { id: "fixture-secret".into(), label: "Build credentials".into(), kind: ConnectionKind::Env, status: "connected".into(), server: None,
+            address: None, names: vec!["BUILD_TOKEN".into()], approvals: vec!["agentpack:agents".into()], default: false },
+    ]));
+    let setting = |key: &str, group: &str, label: &str, inherited: Option<&str>| OmpSetting {
+        key: key.into(), tab: if key.starts_with("modelRoles") { "roles" } else { "interaction" }.into(), group: group.into(), label: label.into(), description: Box::default(),
+        kind: if key.starts_with("modelRoles") { "string" } else { "boolean" }.into(), value: "Off".into(), inherited: inherited.map(Into::into), editable: Box::default(),
+        lines: false, options: Vec::new(), search: format!("{label} {key}").to_lowercase().into(),
+    };
     panes.omp = Some(vec![
-        OmpSetting {
-            key: "git.enabled".into(),
-            label: "Git integration".into(),
-            group: "Interaction".into(),
-            value: "Off".into(),
-            inherited: Some("On".into()),
-            search: "enable git integration show git branch git.enabled".into(),
-            kind: "boolean".into(),
-            editable_value: None,
-        },
-        OmpSetting {
-            key: "tui.vimMode".into(),
-            label: "Vim editing".into(),
-            group: "Interaction".into(),
-            value: "Off".into(),
-            inherited: None,
-            search: "vim editing tui.vimmode".into(),
-            kind: "boolean".into(),
-            editable_value: None,
-        },
+        setting("git.enabled", "Interaction", "Git integration", Some("On")),
+        setting("tui.vimMode", "Interaction", "Vim editing", None),
+        setting("modelRoles.default", "Chat roles", "Default", None),
     ]);
     panes.memory = Some(vec![
         Fact {
@@ -87,78 +50,45 @@ pub fn panes_fixture() -> Panes {
 }
 
 pub fn settings_fixture() -> Settings {
-    let target = AgentTarget {
-        harness: "grok".into(),
-        node: None,
-    };
+    let target = AgentTarget { harness: "grok".into(), node: None };
     let mut settings = Settings {
         account: Some("owner@example.test".into()),
-        agents: Some(vec![Agent {
-            harness: target.harness.clone(),
-            name: "Grok".into(),
-            node: None,
-            signed_in: false,
-            check_required: false,
-            methods: vec![("grok.com".into(), "Sign in with Grok".into())],
-            sign_out: true,
-        }]),
-        notifications: Some(Notifications {
-            status: "Local notifications are active",
-            kind: NotificationKind::Local,
-            enabled: true,
-            can_test: true,
-            local_preferences: Some([true, false]),
-            system_preferences: [true, false],
-            test: NotificationTest::Idle,
-            changing: false,
-        }),
+        machine: Some(Machine { name: "Fixture".into(), version: "0.0.0".into(), platform: "linux".into(), omp: true }),
+        agents: Some(vec![Agent { harness: target.harness.clone(), name: "Grok".into(), node: None, machine: "Fixture".into(), methods: vec![("grok.com".into(), "Grok".into())], sign_out: true }]),
+        notifications: Some(Notifications { status: "Only while the app is open.", kind: NotificationKind::Local, enabled: true, can_test: true, blocked: false,
+            local_preferences: Some([true, false]), system_preferences: [true, false], test: NotificationTest::Idle, changing: false }),
         network: Some(Network {
-            can_manage: true,
-            sharing: true,
-            allowed_peers: vec!["tag:agents".into(), "fixture-peer".into()],
-            public: Some(PublicAccess {
-                enabled: false,
-                pinned: false,
-                origin: None,
-                candidate: Some("https://agentpack.example.test".into()),
-                catch_all: false,
-            }),
-        }),
-        login: Some(Login {
-            github_identity: None,
-            github_account: None,
-            target,
-            id: "fixture-login".into(),
-            state: LoginState::Waiting,
-            url: "https://login.example.test".into(),
-            code: "FIXTURE-123".into(),
-            input: LoginInput::Code,
-            expires: Some("12:34".into()),
+            can_manage: true, sharing: true, allowed_peers: vec!["tag:agents".into(), "fixture-peer".into()],
+            public: Some(PublicAccess { enabled: false, pinned: false, origin: None, candidate: Some("https://agentpack.example.test".into()), catch_all: false }),
         }),
         ..Settings::default()
     };
+    settings.open.sheet(Sheet::SignIn(target.harness.clone()));
+    settings.set_login(Some(Login { github_identity: None, github_account: None, target, id: "fixture-login".into(), state: LoginState::Waiting,
+        url: "https://login.example.test".into(), code: "FIXTURE-123".into(), input: LoginInput::Code, expires: Some("9:05 PM".into()) }));
     settings.defaults.loaded(Ok(app_core::readers::settings::AgentDefaults {
-        agentpack_tools: true,
-        replace_subagents: true,
-        bypass_permissions: Some(false),
-        auto_approve_helpers: Some(false),
-        code_mode: Some(true),
-        remote_commands: Some(true),
+        agentpack_tools: true, replace_subagents: true, bypass_permissions: Some(false), auto_approve_helpers: Some(false), code_mode: Some(true), remote_commands: Some(true),
     }));
     settings
 }
 
-pub fn shared_agents_fixture() -> Vec<(Box<str>, SharedSignIn)> {
-    vec![
-        ("Claude".into(), SharedSignIn {
-            harness: "claude".into(), state: SharedSignInState::Shared,
-            publisher_node: Some("fixture-peer".into()), expires_at: None,
-        }),
-        ("Codex".into(), SharedSignIn {
-            harness: "codex".into(), state: SharedSignInState::Expired,
-            publisher_node: None, expires_at: Some("2026-12-22T00:15:00Z".into()),
-        }),
-    ]
+pub fn shared_agents_fixture() -> Vec<SharedAgent> {
+    let row = |harness: &str, state, expires: Option<&str>| SharedAgent { harness: harness.into(), state, target: AgentTarget { harness: harness.into(), node: None }, machine: "Fixture".into(), expires: expires.map(Into::into) };
+    vec![row("claude", SharedSignInState::Shared, Some("3 h")), row("codex", SharedSignInState::Expired, None)]
+}
+
+impl Settings {
+    #[cfg(feature = "fixtures")]
+    pub fn open_secret_fixture(&mut self) { self.open.sheet(Sheet::Secret(vault::secret_fixture())); }
+
+    #[cfg(feature = "fixtures")]
+    pub fn open_omp_models_fixture(&mut self, older: bool) {
+        self.panes.omp_models = Some(if older { Err(ErrorKind::NeedsUpdate.into()) } else { Ok(omp::catalog_fixture()) });
+        self.open.sheet(Sheet::Model(omp::picker_fixture()));
+    }
+
+    /// Closes what the fixture opened over the page.
+    pub fn close_fixture(&mut self) { (self.open, self.login) = (Open::default(), None); }
 }
 
 #[test]
@@ -193,327 +123,206 @@ fn settings_memory_opens_the_origin_and_restores_a_failed_forget() {
     assert!(testing::find(&ui, Role::Button, "Retry").is_some());
 }
 
-#[test]
-fn settings_connections_follow_browser_completion_and_show_scopes() {
-    use app_core::client::ErrorKind;
-    use pxui::{FrameIn, Role, testing};
-
-    let mut panes = panes_fixture();
-    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
-    ui.set_a11y(true);
-    let frame = FrameIn::new(900.0, 900.0);
-    panes.begin_connection("https://build.example.test/mcp".into(), "Build server".into());
-    panes.connection_state(ConnectState::Waiting);
-    ui.frame(&frame, &mut |ui| { panes.draw(ui, Pane::Connections, None); }).unwrap();
-    assert!(testing::find(&ui, Role::Button, "Stop waiting").is_some());
-    assert!(testing::find(&ui, Role::Label, "fixture/package").is_some());
-    assert!(testing::find(&ui, Role::Button, "Revoke access").is_some());
-    panes.connection_state(ConnectState::Failed(ErrorKind::Status(410).into()));
-    ui.frame(&frame, &mut |ui| { panes.draw(ui, Pane::Connections, None); }).unwrap();
-    assert!(testing::find(&ui, Role::Button, "Retry sign-in").is_some());
-    panes.connection_state(ConnectState::Connected);
-    ui.frame(&frame, &mut |ui| { panes.draw(ui, Pane::Connections, None); }).unwrap();
-    assert!(testing::find(&ui, Role::Label, "Connection signed in").is_some());
-}
-
-#[test]
-fn settings_vault_shows_shared_sign_ins_and_github_permissions() {
-    use pxui::{FrameIn, Role, testing};
-
-    let mut settings = Settings {
-        shared_agents: Some(Ok(shared_agents_fixture())),
-        panes: panes_fixture(),
-        ..Default::default()
-    };
-    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
-    ui.set_a11y(true);
-    let frame = FrameIn::new(900.0, 900.0);
-    ui.frame(&frame, &mut |ui| {
-        settings.draw_shared_agents(ui);
-        settings.panes.draw(ui, Pane::Vault, None);
-    }).unwrap();
-    assert!(testing::find(&ui, Role::Label, "Shared with enrolled machines").is_some());
-    assert!(testing::find(&ui, Role::Label, "Sign-in expired").is_some());
-    assert!(testing::find(&ui, Role::Label, "read:packages").is_some());
-    assert!(testing::find(&ui, Role::Button, "Copy public key").is_some());
-    let github = settings.panes.git.as_mut().unwrap()[0].github.as_mut().unwrap();
-    github.connected = false;
-    ui.frame(&frame, &mut |ui| {
-        settings.panes.draw(ui, Pane::Git, None);
-    }).unwrap();
-    assert!(testing::find(&ui, Role::Label, "GitHub disconnected").is_some());
-    assert!(testing::find(&ui, Role::Button, "Sign in to GitHub…").is_some());
-    assert!(testing::find(&ui, Role::Button, "Disconnect GitHub…").is_none());
-}
-
-#[test]
-fn settings_device_notification_options_follow_registration() {
-    use pxui::{FrameIn, Role, testing};
-
-    let mut settings = settings_fixture();
-    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
-    ui.set_a11y(true);
-    let frame = FrameIn::new(900.0, 900.0);
-    ui.frame(&frame, &mut |ui| { settings.draw(ui); }).unwrap();
-    assert!(ui.a11y_nodes().iter().any(|node| ui.a11y_name_of(node) == "Turn finishes"));
-
-    settings.notifications = Some(Notifications {
-        kind: NotificationKind::Push,
-        enabled: true,
-        can_test: false,
-        status: "Registering this device",
-        local_preferences: None,
-        system_preferences: [true, false],
-        test: NotificationTest::Idle,
-        changing: false,
-    });
-    ui.frame(&frame, &mut |ui| { settings.draw(ui); }).unwrap();
-    assert!(testing::find(&ui, Role::Label, "Registering this device").is_some());
-    assert!(testing::find(&ui, Role::Button, "Send a test notification").is_none());
-
-    let notifications = settings.notifications.as_mut().unwrap();
-    notifications.status = "Push notifications are active";
-    notifications.can_test = true;
-    notifications.test = NotificationTest::Sent;
-    ui.frame(&frame, &mut |ui| { settings.draw(ui); }).unwrap();
-    assert!(testing::find(&ui, Role::Button, "Send a test notification").is_some());
-    assert!(testing::find(&ui, Role::Label, "Test notification sent").is_some());
-}
-
-#[test]
-fn settings_expired_login_removes_the_link_and_code() {
-    use app_core::client::ErrorKind;
-    use pxui::{FrameIn, Role, testing};
-
-    let mut settings = settings_fixture();
-    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
-    ui.set_a11y(true);
-    let input = FrameIn::new(900.0, 900.0);
-    ui.frame(&input, &mut |ui| { settings.draw(ui); }).unwrap();
-    assert!(testing::find(&ui, Role::Label, "Expires at 12:34 UTC").is_some());
-    assert!(testing::find(&ui, Role::Button, "Copy code").is_some());
-    settings.login_check_failed(ErrorKind::Status(410).into());
-    ui.frame(&input, &mut |ui| { settings.draw(ui); }).unwrap();
-    assert!(testing::find(&ui, Role::Label, "Sign-in expired. Start a new attempt.").is_some());
-    assert!(testing::find(&ui, Role::Button, "Open sign-in page").is_none());
-    assert!(testing::find(&ui, Role::Button, "Copy code").is_none());
-    assert!(testing::find(&ui, Role::Button, "Sign in with Grok").is_some());
-}
-
-#[test]
-fn settings_defaults_rollback_restores_dependent_controls() {
-    use app_core::client::ErrorKind;
-    use app_core::readers::settings::DefaultSetting;
-    use pxui::{FrameIn, Role, testing};
-
-    let mut settings = settings_fixture();
-    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
-    ui.set_a11y(true);
-    let input = FrameIn::new(900.0, 1050.0);
-    let has_remote = |ui: &Ui| ui.a11y_nodes().iter().any(|node| ui.a11y_name_of(node) == "Commands on other machines");
-    ui.frame(&input, &mut |ui| { settings.draw(ui); }).unwrap();
-    assert!(has_remote(&ui));
-    settings.defaults.begin(DefaultSetting::Tools, false);
-    ui.frame(&input, &mut |ui| { settings.draw(ui); }).unwrap();
-    assert!(!has_remote(&ui));
-    settings.defaults.finish(Err(ErrorKind::Unreachable.into()));
-    ui.frame(&input, &mut |ui| { settings.draw(ui); }).unwrap();
-    assert!(has_remote(&ui));
-    assert!(testing::find(&ui, Role::Button, "Retry").is_some());
-}
-
 #[cfg(test)]
-#[test]
-fn older_settings_keep_account_and_supported_vault_sections() {
-    use app_core::readers::settings::DefaultSetting;
-    use pxui::ui::Role;
-    use pxui::{FrameIn, Ui, testing};
+mod tests {
+    use super::*;
+    use pxui::testing::find;
+    use pxui::{A11yStates, Event, FrameIn, Role};
 
-    let mut settings = settings_fixture();
-    settings.agents = None;
-    settings.set_login(None);
-    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
-    ui.set_a11y(true);
-    let frame = FrameIn::new(900.0, 620.0);
-    ui.frame(&frame, &mut |ui| { settings.draw(ui); }).unwrap();
-    assert!(testing::find(&ui, Role::Label, "Needs update").is_some());
-    assert!(testing::find(&ui, Role::Button, "Sign out").is_some());
-    assert!(testing::find(&ui, Role::Button, "Sign in with Grok").is_none());
-    settings.defaults.begin(DefaultSetting::Tools, false);
-    settings.defaults.finish(Err(ErrorKind::NeedsUpdate.into()));
-    ui.frame(&frame, &mut |ui| { settings.defaults.draw(ui, true, &mut None); }).unwrap();
-    assert!(testing::find(&ui, Role::Label, "New chats").is_some());
-    assert!(testing::find(&ui, Role::Label, "Needs update").is_some());
-    assert!(testing::find(&ui, Role::Toggle, "Agentpack tools").is_none());
-    assert!(testing::find(&ui, Role::Button, "Retry").is_none());
-    settings.shared_agents = Some(Err(ErrorKind::NeedsUpdate.into()));
-    ui.frame(&frame, &mut |ui| { settings.draw_shared_agents(ui); }).unwrap();
-    assert!(testing::find(&ui, Role::Label, "Agent sign-ins").is_some());
-    assert!(testing::find(&ui, Role::Label, "Needs update").is_some());
-    assert!(testing::find(&ui, Role::Button, "Retry").is_none());
-    let mut panes = panes_fixture();
-    panes.set_needs_update(Pane::Git, true);
-    ui.frame(&frame, &mut |ui| { panes.draw(ui, Pane::Vault, None); }).unwrap();
-    assert!(testing::find(&ui, Role::Label, "Needs update").is_some());
-    assert!(testing::find(&ui, Role::Label, "Build credentials").is_some());
-    assert!(testing::find(&ui, Role::Button, "Add Git identity").is_none());
-}
+    struct Page { ui: Ui, settings: Settings, problems: Problems }
 
-#[cfg(test)]
-#[test]
-fn settings_only_offers_public_enable_for_the_checked_address() {
-    use pxui::ui::Role;
-    use pxui::{testing, FrameIn};
-
-    let mut settings = settings_fixture();
-    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
-    ui.set_a11y(true);
-    let frame = FrameIn::new(900.0, 900.0);
-    ui.frame(&frame, &mut |ui| { settings.draw(ui); }).unwrap();
-    assert!(testing::find(&ui, Role::Button, "Check address").is_some());
-    assert!(testing::find(&ui, Role::Button, "Enable access").is_none());
-    assert!(testing::find(&ui, Role::Button, "Open sign-in page").is_some());
-    assert!(testing::find(&ui, Role::Label, "owner@example.test").is_some());
-
-    assert!(testing::find(&ui, Role::Label, "tag:agents").is_some());
-    use app_core::readers::system_actions::{PublicCheck, PublicResult};
-    let public = settings.network.as_ref().unwrap().public.as_ref().unwrap();
-    let origin = public.candidate.clone().unwrap();
-    let action = PublicAction::Check(origin.clone());
-    settings.begin_public(action.clone());
-    ui.frame(&frame, &mut |ui| { settings.draw(ui); }).unwrap();
-    assert!(testing::find(&ui, Role::Label, "Checking HTTPS").is_some());
-    assert!(testing::find(&ui, Role::Button, "Enable access").is_none());
-    settings.finish_public(action.clone(), Ok(PublicReport {
-        result: None,
-        checks: vec![PublicCheck { check: "reachable".into(), ok: false, detail: "Invalid certificate".into() }],
-        trace: None,
-    }));
-    ui.frame(&frame, &mut |ui| { settings.draw(ui); }).unwrap();
-    assert!(testing::find(&ui, Role::Label, "Invalid certificate").is_some());
-    assert!(testing::find(&ui, Role::Button, "Retry").is_some());
-    settings.begin_public(action.clone());
-    settings.finish_public(action, Ok(PublicReport {
-        result: Some(PublicResult::Verified(origin)), checks: Vec::new(), trace: None,
-    }));
-    ui.frame(&frame, &mut |ui| { settings.draw(ui); }).unwrap();
-    assert!(testing::find(&ui, Role::Button, "Enable access").is_some());
-
-    settings
-        .network
-        .as_mut()
-        .unwrap()
-        .public
-        .as_mut()
-        .unwrap()
-        .candidate = Some("https://another.example.test".into());
-    ui.frame(&frame, &mut |ui| { settings.draw(ui); }).unwrap();
-    assert!(testing::find(&ui, Role::Button, "Check address").is_some());
-    assert!(testing::find(&ui, Role::Button, "Enable access").is_none());
-}
-
-#[cfg(test)]
-#[test]
-fn settings_panes_show_public_metadata_and_scope() {
-    use crate::{AppUi, Route, SystemQuery};
-    use app_core::store::Store;
-    use pxui::ui::Role;
-    use pxui::{testing, FrameIn};
-
-    let cases = [
-        (Pane::Vault, "BUILD_TOKEN"),
-        (Pane::Git, "SHA256:fixture"),
-        (Pane::Connections, "Needs sign-in"),
-        (Pane::Omp, "Set for every machine · replaces On"),
-        (Pane::Memory, "Run the focused tests"),
-    ];
-    let mut app = AppUi::new(Route::Sessions {
-        filters: Default::default(),
-    });
-    app.shell_mut().system.settings.panes = panes_fixture();
-    app.shell_mut().system.memory_available = true;
-    let store = Store::default();
-    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
-    ui.set_a11y(true);
-    for (pane, expected) in cases {
-        app.shell_mut().navigate(Route::System {
-            query: SystemQuery::default(),
-            anchor: Some(pane.anchor().into()),
-        });
-        ui.frame(&FrameIn::new(1200.0, 800.0), &mut |ui| {
-            app.frame(ui, &store);
-        })
-        .unwrap();
-        assert!(
-            testing::find(&ui, Role::Label, expected).is_some(),
-            "{expected}"
-        );
-        assert!(testing::find(&ui, Role::Label, "Old fixture fact").is_none());
+    fn draw(ui: &mut Ui, settings: &mut Settings, problems: &mut Problems) {
+        let page = kit::page(ui, "settings", |ui| { settings.draw(ui, &SystemQuery::default(), None, problems); });
+        settings.draw_over(ui, &page, None, problems);
     }
-}
 
-#[cfg(test)]
-#[test]
-fn settings_login_methods_are_scoped_to_their_agent() {
-    use pxui::ui::Role;
-    use pxui::{testing, Event, FrameIn};
+    impl Page {
+        fn new(settings: Settings) -> Self {
+            let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+            ui.set_a11y(true);
+            let mut page = Self { ui, settings, problems: Default::default() };
+            page.frame();
+            page.frame();
+            page
+        }
 
-    let mut settings = settings_fixture();
-    let agents = settings.agents.as_mut().unwrap();
-    agents[0].methods[0].0 = "default".into();
-    agents.push(Agent {
-        harness: "claude".into(),
-        name: "Claude".into(),
-        node: None,
-        signed_in: false,
-        check_required: true,
-        methods: vec![("default".into(), "Sign in with Claude".into())],
-        sign_out: false,
-    });
-    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
-    ui.set_a11y(true);
-    ui.frame(&FrameIn::new(900.0, 620.0), &mut |ui| { settings.draw(ui); })
-        .unwrap();
-    assert!(testing::find(&ui, Role::Button, "Check sign-ins").is_some());
-    let sign_in = testing::find(&ui, Role::Button, "Sign in with Claude").unwrap();
-    for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
-        let event = Event::pointer(
-            kind,
-            0,
-            f64::from(sign_in.x + sign_in.w / 2.0),
-            f64::from(sign_in.y + sign_in.h / 2.0),
-        );
-        ui.frame(&FrameIn::new(900.0, 620.0).events(&[event]), &mut |ui| {
-            settings.draw(ui);
-        })
-        .unwrap();
+        fn frame(&mut self) {
+            let Self { ui, settings, problems } = self;
+            ui.frame(&FrameIn::new(1000.0, 2400.0), &mut |ui| draw(ui, settings, problems)).unwrap();
+        }
+
+        fn press(&mut self, role: Role, name: &str) {
+            let at = find(&self.ui, role, name).unwrap_or_else(|| panic!("no {name}"));
+            let Self { ui, settings, problems } = self;
+            for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
+                let event = [Event::pointer(kind, 0, f64::from(at.x + at.w / 2.0), f64::from(at.y + at.h / 2.0))];
+                ui.frame(&FrameIn::new(1000.0, 2400.0).events(&event), &mut |ui| draw(ui, settings, problems)).unwrap();
+            }
+            self.frame();
+        }
+
+        fn shows(&self, role: Role, name: &str) -> bool { find(&self.ui, role, name).is_some() }
     }
-    let Some(Action::Start(target, method)) = settings.take_action() else {
-        panic!("the Claude sign-in button did not start a sign-in");
-    };
-    assert_eq!(&*target.harness, "claude");
-    assert_eq!(&*method, "default");
-}
 
-#[test]
-fn settings_appearance_selects_dark_and_reflects_the_saved_choice() {
-    use pxui::{Event, FrameIn, Role, testing};
-
-    let mut settings = settings_fixture();
-    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
-    ui.set_a11y(true);
-    let frame = FrameIn::new(900.0, 900.0);
-    ui.frame(&frame, &mut |ui| { settings.draw(ui); }).unwrap();
-    let dark = testing::find(&ui, Role::Radio, "Dark").unwrap();
-    for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
-        let event = [Event::pointer(kind, 0, f64::from(dark.x + dark.w / 2.0), f64::from(dark.y + dark.h / 2.0))];
-        ui.frame(&FrameIn::new(900.0, 900.0).events(&event), &mut |ui| { settings.draw(ui); }).unwrap();
+    fn page() -> Page {
+        let mut settings = settings_fixture();
+        settings.close_fixture();
+        settings.shared_agents = Some(Ok(shared_agents_fixture()));
+        settings.panes = panes_fixture();
+        Page::new(settings)
     }
-    let choice = settings.take_theme_change().unwrap();
-    assert_eq!(choice, ThemePreference::Dark);
-    settings.theme = choice;
-    ui.frame(&frame, &mut |ui| { settings.draw(ui); }).unwrap();
-    let selected = ui.a11y_nodes().iter().find(|node| node.is_role(Role::Radio) && ui.a11y_name_of(node) == "Dark").unwrap();
-    assert_ne!(selected.states & pxui::A11yStates::CHECKED.bits(), 0);
-    assert_eq!(settings.take_theme_change(), None);
+
+    #[test]
+    fn settings_vault_lists_what_agents_have_and_who_uses_it() {
+        let mut page = page();
+        for text in ["Signed in · expires in 3 h", "commits as work@example.test · default · @fixture-owner · shared with enrolled machines", "Scopes · repo, read:packages",
+            "SSH aliases · github-work", "Example · needs sign-in · used by package", "BUILD_TOKEN · MCP servers · agents"] {
+            assert!(page.shows(Role::Label, text), "{text}");
+        }
+        assert!(!page.shows(Role::Label, "Codex"));
+        page.settings.panes.git.as_mut().unwrap().as_mut().unwrap()[0].github.as_mut().unwrap().connected = false;
+        page.frame();
+        page.settings.open.menu = Some((Menu::Git("fixture-git".into()), Rect::new(500.0, 300.0, 28.0, 28.0)));
+        page.frame();
+        assert!(page.shows(Role::MenuItem, "Sign in to GitHub…") && !page.shows(Role::MenuItem, "Disconnect GitHub…"));
+    }
+
+    #[test]
+    fn settings_connections_follow_the_browser() {
+        let mut page = page();
+        page.settings.panes.begin_connection(Connect { address: "https://build.example.test/mcp".into(), label: "Build server".into(), ..Default::default() });
+        page.settings.connection_state(ConnectState::Waiting);
+        page.frame();
+        assert!(page.shows(Role::Button, "Stop waiting"));
+        page.settings.connection_state(ConnectState::Failed(ErrorKind::Status(410).into()));
+        page.frame();
+        assert!(page.shows(Role::Button, "Try again"));
+        page.settings.connection_state(ConnectState::Connected);
+        page.frame();
+        assert!(!page.shows(Role::Button, "Try again"));
+    }
+
+    #[test]
+    fn settings_device_notification_options_follow_registration() {
+        let mut page = page();
+        assert!(page.shows(Role::Toggle, "Turn finishes") && page.shows(Role::Button, "Send test"));
+        let notifications = page.settings.notifications.as_mut().unwrap();
+        (notifications.can_test, notifications.local_preferences, notifications.status) = (false, None, "Registering this device");
+        page.frame();
+        assert!(page.shows(Role::Label, "Registering this device") && !page.shows(Role::Button, "Send test"));
+        let notifications = page.settings.notifications.as_mut().unwrap();
+        (notifications.can_test, notifications.test) = (true, NotificationTest::Sent);
+        page.frame();
+        assert!(page.shows(Role::Button, "Test sent"));
+    }
+
+    #[test]
+    fn settings_expired_login_removes_the_link_and_code() {
+        let mut page = Page::new(settings_fixture());
+        assert!(page.shows(Role::Label, "Expires at 9:05 PM") && page.shows(Role::Button, "Copy code"));
+        page.settings.login_check_failed(ErrorKind::Status(410).into());
+        page.frame();
+        assert!(!page.shows(Role::Button, "Open sign-in page") && !page.shows(Role::Button, "Copy code"));
+        page.press(Role::Button, "Retry");
+        page.press(Role::Button, "Sign in with Grok");
+        assert!(matches!(page.settings.take_action(), Some(Action::Start(target, method)) if &*target.harness == "grok" && &*method == "grok.com"));
+    }
+
+    #[test]
+    fn settings_closing_a_sign_in_cancels_it() {
+        let mut page = Page::new(settings_fixture());
+        page.settings.take_action();
+        page.press(Role::Button, "Cancel");
+        assert!(matches!(page.settings.take_action(), Some(Action::Cancel(_, id)) if &*id == "fixture-login"));
+        assert!(page.settings.open.sheet.is_none() && page.settings.login.is_none());
+    }
+
+    #[test]
+    fn settings_defaults_rollback_restores_dependent_controls() {
+        let mut page = page();
+        assert!(page.shows(Role::Toggle, "Commands on other machines"));
+        page.settings.defaults.begin(DefaultSetting::Tools, false);
+        page.frame();
+        assert!(!page.shows(Role::Toggle, "Commands on other machines"));
+        page.settings.defaults.finish(Err(ErrorKind::Unreachable.into()));
+        page.frame();
+        assert!(page.shows(Role::Toggle, "Commands on other machines") && page.shows(Role::Button, "Retry"));
+    }
+
+    #[test]
+    fn older_settings_keep_account_and_supported_vault_sections() {
+        let mut page = page();
+        page.settings.defaults.loaded(Err(ErrorKind::NeedsUpdate.into()));
+        page.settings.shared_agents = Some(Err(ErrorKind::NeedsUpdate.into()));
+        page.settings.panes.git = Some(Err(ErrorKind::NeedsUpdate.into()));
+        page.frame();
+        for text in ["Update this gateway to change these.", "Agent sign-ins need an update of this machine.", "Git identities need an update of this machine.", "Build credentials"] {
+            assert!(page.shows(Role::Label, text), "{text}");
+        }
+        assert!(page.shows(Role::Button, "Sign out") && !page.shows(Role::Toggle, "agentpack tools") && !page.shows(Role::Button, "Retry"));
+    }
+
+    #[test]
+    fn settings_only_offers_public_enable_for_the_checked_address() {
+        use app_core::readers::system_actions::PublicResult;
+        let mut page = page();
+        page.press(Role::Toggle, "Public access");
+        page.press(Role::Button, "Check address");
+        let Some(Action::Public(action)) = page.settings.take_action() else { panic!("no check") };
+        page.settings.begin_public(action.clone());
+        page.frame();
+        assert!(page.shows(Role::Label, "Checking HTTPS"));
+        let origin: Box<str> = "https://agentpack.example.test".into();
+        page.settings.finish_public(action, Ok(PublicReport { checks: Vec::new(), result: Some(PublicResult::Verified(origin)), trace: None }));
+        page.frame();
+        assert!(page.shows(Role::Button, "Enable access"));
+        page.settings.network.as_mut().unwrap().public.as_mut().unwrap().candidate = Some("https://another.example.test".into());
+        page.frame();
+        assert!(page.shows(Role::Button, "Check address") && !page.shows(Role::Button, "Enable access"));
+    }
+
+    #[test]
+    fn settings_theme_menu_selects_dark() {
+        let mut page = page();
+        page.press(Role::ComboBox, "Theme");
+        page.press(Role::MenuItem, "Dark");
+        assert_eq!(page.settings.take_theme_change(), Some(ThemePreference::Dark));
+    }
+
+    #[test]
+    fn settings_deleting_an_identity_asks_about_its_key() {
+        let mut page = page();
+        page.settings.open.menu = Some((Menu::Git("fixture-git".into()), Rect::new(500.0, 300.0, 28.0, 28.0)));
+        page.frame();
+        page.press(Role::MenuItem, "Delete…");
+        assert!(page.shows(Role::Label, "This also removes 2 bindings. Running chats keep it until they restart."));
+        page.press(Role::Toggle, "Also remove the key from GitHub");
+        page.press(Role::Button, "Delete");
+        assert!(matches!(page.settings.take_action(), Some(Action::Pane(PaneAction::DeleteGit { remove_key: false, .. }))));
+    }
+
+    #[test]
+    fn settings_replacing_a_secret_keeps_its_id_and_hides_the_value() {
+        let mut page = page();
+        let row = page.settings.panes.connection("fixture-secret").unwrap();
+        let form = vault::SecretForm::replace(row);
+        page.settings.open.sheet(Sheet::Secret(form));
+        page.frame();
+        page.frame();
+        let secret = page.ui.a11y_nodes().iter().find(|node| node.is_role(Role::TextField) && page.ui.a11y_name_of(node) == "Value 1").unwrap();
+        assert_ne!(secret.states & A11yStates::SECURE.bits(), 0);
+        page.press(Role::Button, "Save");
+        assert!(page.settings.take_action().is_none(), "an empty value is not saved");
+        page.settings.type_secret("synthetic-only");
+        page.frame();
+        page.press(Role::Button, "Save");
+        assert!(matches!(page.settings.take_action(), Some(Action::Pane(PaneAction::SaveSecret { id: Some(id), values, given: true, .. }))
+            if &*id == "fixture-secret" && values == [("BUILD_TOKEN".to_owned(), "synthetic-only".to_owned())]));
+    }
+
+    impl Settings {
+        fn type_secret(&mut self, value: &str) {
+            if let Some(Sheet::Secret(form)) = &mut self.open.sheet { form.fill(value); }
+        }
+    }
 }

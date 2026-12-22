@@ -135,9 +135,6 @@ impl Shell {
     }
 
     pub fn navigate(&mut self, route: Route) {
-        if self.route != route {
-            self.system.reset_reveal();
-        }
         self.go_at = None;
         if matches!(route, Route::NewThread { .. }) && self.route != route {
             self.crew.reset_new_thread();
@@ -398,16 +395,6 @@ impl Shell {
         }
         self.system.machines.schedule(ui);
         self.system.settings.collect_pane_action();
-        let settings_confirm = self.system.settings.confirmation();
-        if !self.alerts.confirm.open {
-            if let Some((title, body)) = settings_confirm {
-                dirty = true;
-                self.alerts.confirm_irreversible(title, body);
-            }
-        }
-        if settings_confirm.is_some() {
-            if let Some(confirmed) = self.alerts.take_confirmation() { self.system.settings.confirm(confirmed); }
-        }
         dirty |= self.new_sheet.draw(ui, store);
         if self.new_sheet.take_dismissed() {
             if let Route::Sessions { filters } | Route::Session { filters, .. } = &mut self.route {

@@ -33,6 +33,9 @@ pub struct SharedSignIn {
     pub state: SharedSignInState,
     pub publisher_node: Option<Box<str>>,
     pub expires_at: Option<Box<str>>,
+    /// The machine that keeps it fresh.
+    #[serde(default)]
+    pub renewer_node: Option<Box<str>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
