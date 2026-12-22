@@ -1047,7 +1047,8 @@ impl App {
         }
         if let Some(runtime) = &mut self.runtime {
             self.redraw |= self.live_view.prepare_drafts(&mut self.crew_view, &self.store, runtime);
-            self.redraw |= self.live_view.sync_head(&self.store, runtime, &mut self.app.shell_mut().head);
+            let shell = self.app.shell_mut();
+            self.redraw |= self.live_view.sync_head(&self.store, runtime, &shell.route, &mut shell.head);
             self.redraw |= self
                 .live_view
                 .prepare(&self.store, runtime, &self.app.shell().route, now);

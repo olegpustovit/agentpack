@@ -98,6 +98,7 @@ pub struct LiveRows {
     width: f32,
     follow: bool,
     reveal: bool,
+    helpers: Option<usize>,
     earliest: Option<u64>,
     prepended: usize,
     indexed: Option<(usize, usize)>,
@@ -143,6 +144,7 @@ impl Default for LiveRows {
             width: 0.0,
             follow: true,
             reveal: true,
+            helpers: None,
             earliest: None,
             prepended: 0,
             indexed: None,
@@ -226,6 +228,13 @@ impl LiveRows {
         {
             self.indexed = None;
         }
+    }
+
+    /// Scrolls to the newest helpers.
+    pub fn show_helpers(&mut self) {
+        self.helpers = self.entries.iter().rposition(|entry| matches!(entry.body, Body::Cards(_)));
+        self.follow = false;
+        self.redraw = true;
     }
 
     pub fn jump_to_latest(&mut self) {
@@ -391,6 +400,7 @@ impl LiveRows {
                 _ => {}
             },
         );
+        if let Some(at) = self.helpers.take() { ui.reveal(&list.handle, at); }
         self.entries = entries;
         let revision = self.selection_revision;
         markdown::copy_selected_rows(ui, &list.handle, count, revision, &mut self.content_menu, &mut |i, write| {
@@ -710,7 +720,7 @@ impl LiveRows {
         let none = Helper::default();
         let helper = helper(row).unwrap_or(&none);
         let harness = source.sub.and_then(|(node, id, _)| source.store.session(node, id)).map_or("", |chat| crate::shell::build_list::harness_name(&chat.harness));
-        let title = [helper.title.as_ref(), row.title.as_str()].into_iter().find(|title| !title.is_empty()).unwrap_or("Subagent");
+        let title = helper_title(row);
         let state = if helper.needs_you { "needs you" } else if helper.stop.as_ref() == "error" { "failed" } else if helper.stop.as_ref() == "cancelled" { "stopped" } else { "done" };
         let card = ui.row(Node::row().w(Size::Grow).min_h(*ROW_LIST).gap(12.0).align(Align::Center).padding(Edges::ZERO.l(14.0)), |ui| {
             ui.column(Node::column().w(Size::Grow), |ui| {
@@ -841,6 +851,10 @@ fn retry_words(retry: &Retry, model: Option<&str>, reported: i64, now: i64) -> (
         Some(at) if at > now => (format!("{what}: retrying{attempt} in {}", app_core::time::clock((at - now + 999) as u64)), None),
         Some(at) => (format!("{what}: retrying{attempt}"), Some(at)),
     }
+}
+
+pub fn helper_title(row: &Row) -> &str {
+    [helper(row).map_or("", |helper| &helper.title), &row.title].into_iter().find(|title| !title.is_empty()).unwrap_or("Subagent")
 }
 
 fn helper(row: &Row) -> Option<&Helper> { match row.extra.as_deref() { Some(Extra::Helper(helper)) => Some(helper), _ => None } }

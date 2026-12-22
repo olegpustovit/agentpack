@@ -34,7 +34,7 @@ pub enum Kind {
     Goal,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Row {
     pub id: u64,
     pub ts: i64,
@@ -68,7 +68,7 @@ pub struct Row {
 }
 
 /// What only one kind of row carries.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Extra {
     Tool(tools::Tool),
     Helper(Helper),
@@ -77,6 +77,8 @@ pub enum Extra {
     Turn(Turn),
     Table(Table),
     Retry(Retry),
+    /// The goal as last reported; the newest goal row has the current one.
+    Goal(Goal),
 }
 
 /// A model request the agent is trying again, until it moves on.
@@ -134,7 +136,7 @@ pub struct Table {
     pub rows: Vec<Vec<Box<str>>>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ScriptCell {
     pub source: Box<str>,
@@ -860,12 +862,15 @@ impl Conversation {
         let (objective, reason) = (field(goal, "objective"), field(goal, "last_reason"));
         let next = (state.into(), objective.into(), reason == "the agent finished");
         let old = if state == "cleared" { self.goal.take() } else { self.goal.replace(next) };
-        if state == "active" && old.as_ref().is_some_and(|(state, goal, quiet)| state.as_ref() == "met" && *quiet && goal.as_ref() == objective) {
+        let resumed = state == "active" && old.as_ref().is_some_and(|(state, goal, quiet)| state.as_ref() == "met" && *quiet && goal.as_ref() == objective);
+        let extra = Goal::deserialize(goal).ok().map(|goal| Box::new(Extra::Goal(goal)));
+        if resumed || old.is_some_and(|(old, ..)| old.as_ref() == state) {
             let first = self.rows.iter().rposition(|row| row.kind == Kind::Goal)?;
-            self.rows[first].hidden = true;
-            return Some(RowsChanged { first, count: 1, patch: Patch::Update(self.rows[first].clone()) });
+            let row = &mut self.rows[first];
+            row.hidden |= resumed;
+            row.extra = extra;
+            return Some(RowsChanged { first, count: 1, patch: Patch::Update(row.clone()) });
         }
-        if old.is_some_and(|(old, ..)| old.as_ref() == state) { return None; }
         let (ms, turns) = (goal["active_ms"].as_i64().unwrap_or_default(), goal["turns"].as_i64().unwrap_or_default());
         let elapsed = if ms > 0 { format!(" in {}", crate::time::clock(ms as u64)) } else { String::new() };
         let count = if turns > 0 && state != "cleared" { format!(" · {turns} turn{}", if turns == 1 { "" } else { "s" }) } else { String::new() };
@@ -881,7 +886,7 @@ impl Conversation {
         };
         self.current = None;
         let text = if matches!(state, "active" | "cleared") { "" } else { reason };
-        let row = Row { id: seq, ts, kind: Kind::Goal, title, text: text.into(), ..Row::default() };
+        let row = Row { id: seq, ts, kind: Kind::Goal, title, text: text.into(), extra, ..Row::default() };
         self.rows.push(row.clone());
         Some(RowsChanged { first: self.rows.len() - 1, count: 1, patch: Patch::Insert(row) })
     }
