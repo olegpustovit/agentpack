@@ -97,7 +97,7 @@ pub enum Level {
 }
 
 const PRIMARY: States = States::of(PLAIN.fill(ink(TEXT))).hover(PLAIN.fill(ink(TEXT)).opacity(0.85)).disabled(PLAIN.fill(ink(TEXT)).opacity(0.4));
-const EDGE: States = States::of(PLAIN.border(ink(TEXT), 2.0)).hover(PRESSED.border(ink(TEXT), 2.0)).pressed(PRESSED.border(ink(TEXT), 2.0)).disabled(PLAIN.border(ink(TEXT), 2.0).opacity(0.4));
+pub const EDGE: States = States::of(PLAIN.border(ink(TEXT), 2.0)).hover(PRESSED.border(ink(TEXT), 2.0)).pressed(PRESSED.border(ink(TEXT), 2.0)).disabled(PLAIN.border(ink(TEXT), 2.0).opacity(0.4));
 const RED_EDGE: States = States::of(PLAIN.border(ink(DANGER), 2.0)).hover(PRESSED.border(ink(DANGER), 2.0)).pressed(PRESSED.border(ink(DANGER), 2.0)).disabled(PLAIN.border(ink(DANGER), 2.0).opacity(0.4));
 const RED: States = States::of(PLAIN.fill(ink(DANGER))).disabled(PLAIN.fill(ink(DANGER)).opacity(0.4));
 
@@ -181,10 +181,13 @@ pub fn whole_words<'a>(ui: &mut Ui, text: &'a str, label: Label, w: f32) -> std:
 }
 
 /// Words of which one is current (bold ink, the rest quiet), 16 px apart; returns the word pressed.
-pub fn words<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, items: &[&str], current: Option<usize>, label: Label) -> Option<usize> {
+pub fn words<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, items: &[&str], current: Option<usize>, label: Label) -> Option<usize> { words_in(ui, key, name, items, current, label, FIT) }
+
+/// `words` in a row of the caller's: one with a width wraps them.
+pub fn words_in<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, items: &[&str], current: Option<usize>, label: Label, row: Node) -> Option<usize> {
     let mut chosen = None;
     ui.id(key, |ui| {
-        let row = ui.row(FIT.gap(S[5]).align(Align::Center).role(pxui::Role::TabList), |ui| {
+        let row = ui.row(row.gap(S[5]).align(Align::Center).role(pxui::Role::TabList), |ui| {
             for (index, text) in items.iter().enumerate() {
                 let on = current == Some(index);
                 let style = if on { label.weight(700).color(TEXT) } else { label.color(TEXT2) };

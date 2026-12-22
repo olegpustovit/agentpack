@@ -91,23 +91,26 @@ impl Panes {
         let Some(rows) = self.omp.take() else { return };
         let changed = rows.iter().filter(|row| row.inherited.is_some()).count();
         ui.column(Node::column().w(Size::Grow).gap(S[6]), |ui| {
-            ui.row(Node::row().w(Size::Grow).gap(S[2]).pad_y(S[1]).align(Align::Center).wrap(), |ui| {
+            ui.column(Node::column().w(Size::Grow).gap(S[2]).pad_y(S[1]), |ui| {
                 let filtering = self.view.changed || !self.view.query.trim().is_empty();
-                if let Some(tab) = kit::words(ui, "omp-tabs", "Oh My Pi settings", &TABS.map(|(_, name)| name), (!filtering).then_some(self.view.tab), *SMALL) {
+                if let Some(tab) = kit::words_in(ui, "omp-tabs", "Oh My Pi settings", &TABS.map(|(_, name)| name), (!filtering).then_some(self.view.tab), *BODY, Node::row().w(Size::Grow).wrap()) {
                     (self.view.tab, self.view.changed) = (tab, false);
                     self.view.query.clear();
                 }
-                ui.row(Node::row().w(Size::Grow), |_| {});
-                let count = format!("Changed · {changed}");
-                if let Some(chosen) = kit::words(ui, "omp-show", "Show", &["All", &count], Some(usize::from(self.view.changed)), *SMALL) { self.view.changed = chosen == 1; }
-                ui.row(Node::row().w(if phone() { Size::Grow } else { Size::Px(224.0) }), |ui| {
-                    let hint = format!("Search {} settings", rows.iter().filter(|row| row.tab.as_ref() != "roles").count());
-                    if let Some(query) = ui.search_field("omp-search", &self.view.query, &kit::search("Search Oh My Pi settings", &hint)).changed.map(str::to_owned) { self.view.query = query; }
+                let bar = if phone() { Node::column().align(Align::End) } else { Node::row().align(Align::Center).justify(Justify::End) };
+                let bar = ui.node("omp-bar", bar.w(Size::Grow).gap(S[2]));
+                ui.within(&bar, &mut |ui| {
+                    let count = format!("Changed · {changed}");
+                    if let Some(chosen) = kit::words(ui, "omp-show", "Show", &["All", &count], Some(usize::from(self.view.changed)), *BODY) { self.view.changed = chosen == 1; }
+                    ui.row(Node::row().w(if phone() { Size::Grow } else { Size::Px(224.0) }), |ui| {
+                        let hint = format!("Search {} settings", rows.iter().filter(|row| !row.role()).count());
+                        if let Some(query) = ui.search_field("omp-search", &self.view.query, &kit::search("Search Oh My Pi settings", &hint)).changed.map(str::to_owned) { self.view.query = query; }
+                    });
                 });
             });
             let words = self.view.query.trim().to_lowercase();
             let filtering = self.view.changed || !words.is_empty();
-            let shown = |row: &&OmpSetting| if filtering { (!self.view.changed || row.inherited.is_some()) && row.matches(&words) && (words.is_empty() || row.tab.as_ref() != "roles") }
+            let shown = |row: &&OmpSetting| if filtering { (!self.view.changed || row.inherited.is_some()) && row.matches(&words) && if words.is_empty() { row.role() || row.tab.as_ref() != "roles" } else { !row.role() } }
                 else { row.tab.as_ref() == TABS[self.view.tab].0 };
             let mut act = None;
             let mut rest = rows.iter().filter(shown).peekable();
@@ -118,7 +121,7 @@ impl Panes {
             while let Some(first) = rest.next() {
                 ui.id(pxui::ui::key_of(0, &first.key), |ui| { ui.column(Node::column().w(Size::Grow).gap(S[2]), |ui| {
                     let tab = TABS.iter().find(|(id, _)| *id == first.tab.as_ref()).map_or("", |(_, name)| name);
-                    if filtering && first.tab.as_ref() != "roles" { ledger::form_title(ui, &if first.group.as_ref() == tab { tab.to_owned() } else { format!("{tab} · {}", first.group) }); }
+                    if filtering && !first.role() { ledger::form_title(ui, &if first.group.as_ref() == tab || first.tab.as_ref() == "roles" { tab.to_owned() } else { format!("{tab} · {}", first.group) }); }
                     else { ledger::form_title(ui, if filtering { "Model roles" } else { &first.group }); }
                     ui.column(Node::column().w(Size::Grow), |ui| {
                         self.setting(ui, ledger, first, open, &mut act);
@@ -145,7 +148,7 @@ impl Panes {
         ui.id(pxui::ui::key_of(1, &row.key), |ui| { ui.column(Node::column().w(Size::Grow), |ui| {
             let mut sign_in = false;
             ledger::form_line(ui, ledger, |ui| {
-                ui.row(FIT.gap(S[2]).align(pxui::ui::Align::Baseline), |ui| {
+                ui.row(Node::row().w(Size::Grow).gap(S[2]).align(Align::Baseline), |ui| {
                     if changed { ui.label("changed", *META); }
                     ui.label(&row.label, BODY.grow().wrap());
                 });
@@ -156,14 +159,17 @@ impl Panes {
                         sign_in = kit::text_button(ui, "omp-sign-in", "Sign in…", META.color(TEXT), TEXT, 17.4, false).clicked;
                     });
                 }
-                if let Some(inherited) = &row.inherited { ledger::note(ui, format_args!("Set for every machine · replaces {inherited}")); }
+                if let Some(inherited) = &row.inherited { ui.row(Node::row().w(Size::Grow).padding(Edges::ZERO.t(S[0])), |ui| ledger::note(ui, format_args!("Set for every machine · replaces {inherited}"))); }
             }, |ui| {
                 if changed && ledger::small(ui, "reset", "Reset", Level::Ghost, false).clicked { *act = send(OmpChange::Reset); }
-                let view = ui.view_of("control", &ui.now().to_bits(), |ui| { ui.row(FIT.gap(S[2]).align(Align::Center), |ui| {
+                ui.row(FIT.h_px(*CTL), |ui| { let view = ui.view_of("control", &ui.now().to_bits(), |ui| { ui.row(FIT.h_px(*CTL).gap(S[2]).align(Align::Center), |ui| {
                     if row.role() {
-                        let name = model.map_or("Automatic", |(selector, _)| self.catalog().and_then(|catalog| catalog.models.iter().find(|model| model.selector.as_ref() == selector)).map_or(selector, |model| &model.name));
-                        let press = kit::button_sized(ui, "model", name, Level::Edge, 0.0, false);
-                        ui.a11y_name(&press.handle, &format!("{} model", row.label));
+                        let (name, color) = model.map_or(("Automatic", TEXT2), |(selector, _)| self.catalog().and_then(|catalog| catalog.models.iter().find(|model| model.selector.as_ref() == selector)).map_or((selector, TEXT), |model| (&model.name, TEXT)));
+                        let node = FIT.h_px(*CTL).max_w(320.0).pad_x(18.0).gap(S[2]).align(Align::Center).justify(Justify::Center);
+                        let press = kit::press(ui, "model", &format!("{} model", row.label), node, &pxui::Pressable::DEFAULT.look(&kit::EDGE), |ui, _| {
+                            ui.label(name, BODY.weight(600).color(color).ellipsis());
+                            if let Some((_, level)) = model { thinking(ui, level); }
+                        });
                         if press.clicked {
                             let (selector, level) = model.unzip();
                             open.sheet(Sheet::Model(ModelPicker { key: row.key.clone(), role: row.label.clone(), query: String::new(), picked: selector.map(Into::into), level: level.unwrap_or("").into() }));
@@ -201,7 +207,7 @@ impl Panes {
                         }
                     }
                 }); });
-                ledger::fade(ui, &view, pending.is_some());
+                ledger::fade(ui, &view, pending.is_some()); });
             });
             if let Some(peer) = missing.filter(|_| sign_in) { *act = Some((self.view.draft.clone(), Some(PaneAction::OmpSignIn(peer.machine.clone())))); }
             if self.view.draft.as_ref().is_some_and(|(key, text)| *key == row.key && !self.valid(row, text)) { ledger::problem(ui, "Enter a valid number."); }
@@ -241,7 +247,7 @@ impl Settings {
         if let Some(error) = &self.open.error {
             if matches!(error.kind, ErrorKind::InvalidResponse) { ledger::problem(ui, "Enter valid JSON."); } else { ledger::refusal(ui, "Couldn't save this setting.", error); }
         }
-        let (cancel, save) = ledger::sheet_foot(ui, &self.open, "Cancel", "Save", true);
+        let (cancel, save) = ledger::sheet_foot(ui, &self.open, "Cancel", "Save", true, false);
         if save { self.send(PaneAction::Omp(form.key.clone(), OmpChange::Edit { kind: form.kind.clone(), value: form.text.clone() })); }
         cancel
     }
@@ -251,12 +257,12 @@ impl Settings {
         if let Some(query) = ui.search_field("omp-models-search", &form.query, &kit::search("Search models", "Search models")).changed.map(str::to_owned) { form.query = query; }
         let catalog = match &self.panes.omp_models {
             Some(Ok(catalog)) => catalog,
-            Some(Err(error)) if error.kind == ErrorKind::NeedsUpdate => { ledger::note(ui, format_args!("Needs update")); return ledger::sheet_foot(ui, &self.open, "Cancel", "", true).0; }
+            Some(Err(error)) if error.kind == ErrorKind::NeedsUpdate => { ledger::note(ui, format_args!("Needs update")); return ledger::sheet_foot(ui, &self.open, "Cancel", "", true, false).0; }
             Some(Err(error)) => {
                 if ledger::load_error(ui, "models", error) { self.action = Some(Action::Pane(PaneAction::ReadOmpModels)); }
-                return ledger::sheet_foot(ui, &self.open, "Cancel", "", true).0;
+                return ledger::sheet_foot(ui, &self.open, "Cancel", "", true, false).0;
             }
-            None => return ledger::sheet_foot(ui, &self.open, "Cancel", "", true).0,
+            None => return ledger::sheet_foot(ui, &self.open, "Cancel", "", true, false).0,
         };
         let query = form.query.to_lowercase();
         let shown: Vec<_> = catalog.models.iter().filter(|model| accepts(&form.key, &model.kind) && (model.name.to_lowercase().contains(&query) || model.selector.to_lowercase().contains(&query))).collect();
@@ -294,13 +300,23 @@ impl Settings {
         });
         let level = picked.filter(|model| model.thinking.contains(&form.level)).map_or("", |_| form.level.as_ref());
         if let Some(error) = &self.open.error { ledger::refusal(ui, "Couldn't save this setting.", error); }
-        let (cancel, apply) = ledger::sheet_foot(ui, &self.open, "Cancel", &format!("Use for {}", form.role), form.picked.is_some());
+        let (cancel, apply) = ledger::sheet_foot(ui, &self.open, "Cancel", &format!("Use for {}", form.role), form.picked.is_some(), false);
         if let Some(picked) = form.picked.as_ref().filter(|_| apply) {
             let value = if level.is_empty() { picked.to_string() } else { format!("{picked}:{level}") };
             self.send(PaneAction::Omp(form.key.clone(), OmpChange::Edit { kind: "string".into(), value }));
         }
         cancel
     }
+}
+
+// How hard a model thinks: five squares filled up to its level, then the word.
+fn thinking(ui: &mut Ui, level: &str) {
+    if level.is_empty() { return; }
+    ui.row(FIT.gap(S[1]).align(Align::Center), |ui| {
+        let rank = LEVELS[1..7].iter().position(|step| *step == level).unwrap_or(0);
+        if rank > 0 { for step in 0..5 { ui.node(step as i64, Node::DEFAULT.w_px(6.0).h_px(6.0).look(pxui::theme::Look::NONE.fill(ink(TEXT)).opacity(if step < rank { 1.0 } else { 0.35 }))); } }
+        ui.label(level, META.weight(600));
+    });
 }
 
 // A sentence inside another: its first letter small.

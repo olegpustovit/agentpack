@@ -269,17 +269,18 @@ pub(super) fn refusal(ui: &mut Ui, what: &str, error: &app_core::client::Error) 
     long(ui, format_args!("{what} {} {}", reason(error), error.trace.as_deref().unwrap_or("")), META.color(DANGER).grow().wrap());
 }
 
-/// A sheet's footer: Cancel, Retry after a refusal, then the primary action, grey while its request runs. Returns whether to close and whether to send.
-pub(super) fn sheet_foot(ui: &mut Ui, open: &super::Open, cancel: &str, primary: &str, ready: bool) -> (bool, bool) {
+/// A sheet's footer: Cancel, the primary action, grey while its request runs, and Retry after a refusal, before it or `retry_last`. Returns whether to close and whether to send.
+pub(super) fn sheet_foot(ui: &mut Ui, open: &super::Open, cancel: &str, primary: &str, ready: bool, retry_last: bool) -> (bool, bool) {
     let mut pressed = (false, false);
     // The footer reaches into the sheet's padding: 16 px over and under its buttons.
     let (node, w) = if phone() { (Node::column(), ui.content_rect().w - 2.0 * *MARGIN) } else { (Node::row().justify(Justify::End), 80.0) };
     let foot = ui.node("foot", node.w(Size::Grow).gap(S[2]).padding(Edges::ZERO.t(S[5] + S[1])).margin(Edges::ZERO.b(S[5] - *MARGIN)));
     ui.within(&foot, &mut |ui| {
         pressed.0 = button_sized(ui, "cancel", cancel, Level::Edge, if phone() { w } else { 0.0 }, false).clicked;
-        if open.error.is_some() { pressed.1 = button_sized(ui, "retry", "Retry", Level::Ghost, w, !ready).clicked; }
-        if primary.is_empty() { return; }
-        pressed.1 |= pending(ui, open.busy, *CTL, |ui| button_sized(ui, "primary", primary, Level::Primary, w, !ready).clicked);
+        for retry in [!retry_last, retry_last] {
+            if retry && open.error.is_some() { pressed.1 |= button_sized(ui, "retry", "Retry", Level::Ghost, w, !ready).clicked; }
+            if !retry && !primary.is_empty() { pressed.1 |= pending(ui, open.busy, *CTL, |ui| button_sized(ui, "primary", primary, Level::Primary, w, !ready).clicked); }
+        }
     });
     pressed
 }
@@ -393,8 +394,8 @@ pub(super) fn form_row(ui: &mut Ui, ledger: Option<Ledger>, name: &str, note: No
 /// `form_row` with its words drawn by the caller.
 pub(super) fn form_line(ui: &mut Ui, ledger: Ledger, mut words: impl FnMut(&mut Ui), mut control: impl FnMut(&mut Ui)) {
     ui.row(Node::row().w(Size::Grow).min_h(*ROW_LIST).pad_y(S[2]).gap(S[4]).align(Align::Center), |ui| {
-        ui.column(Node::column().w(if ledger.wide { Size::Px(NAME_W) } else { Size::Grow }), |ui| words(ui));
-        ui.row(Node::row().w(if ledger.wide { Size::Grow } else { Size::Fit }).gap(S[2]).align(Align::Center), |ui| control(ui));
+        ui.column(Node::column().w(Size::Grow).max_w(if ledger.wide { NAME_W } else { f32::INFINITY }), |ui| words(ui));
+        ui.row(FIT.gap(S[2]).align(Align::Center), |ui| control(ui));
     });
 }
 

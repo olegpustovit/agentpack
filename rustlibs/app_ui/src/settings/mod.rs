@@ -339,7 +339,7 @@ impl Settings {
                         if self.show_omp { self.panes.read_omp(); }
                     }
                 });
-                if self.show_omp { self.panes.draw_omp(ui, ledger, &mut self.open); }
+                if self.show_omp { ledger.inset(ui, |ui| self.panes.draw_omp(ui, ledger, &mut self.open)); }
             }
         })
     }

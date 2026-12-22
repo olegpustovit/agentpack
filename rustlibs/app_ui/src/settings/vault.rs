@@ -313,7 +313,13 @@ impl Settings {
                                 enter |= ledger::form_field(ui, "client", &mut form.client_id, &Field { name: "Client ID", placeholder: "Optional. Otherwise registered automatically.", ..Field::default() });
                                 if !form.client_id.is_empty() {
                                     enter |= ledger::form_field(ui, "client-secret", &mut form.client_secret, &Field { name: "Client secret", placeholder: "Only for confidential clients", secure: true, ..Field::default() });
-                                    if !self.panes.callback.is_empty() { ledger::note(ui, format_args!("Register {} as the redirect URL with the OAuth app.", self.panes.callback)); }
+                                    if !self.panes.callback.is_empty() {
+                                        let text = format!("Register {} as the redirect URL with the OAuth app.", self.panes.callback);
+                                        let node = ui.label(&text, META.grow().wrap());
+                                        let mut address = pxui::TextSpan::new("Register ".len() as u32, ("Register ".len() + self.panes.callback.len()) as u32);
+                                        address.flags = pxui::TextSpan::MONOSPACE;
+                                        let _ = ui.text_spans(&node, &text, META.grow().wrap(), &[address]);
+                                    }
                                 }
                             }
                         });
@@ -337,7 +343,7 @@ impl Settings {
             if let Some(error) = &self.open.error { ledger::refusal(ui, if form.method == 0 { "Couldn't open sign-in:" } else { "Couldn't save the connection:" }, error); }
             filled = match form.method { 0 => !address.is_empty(), 1 => !address.is_empty() && !form.header.trim().is_empty() && !form.value.is_empty(), _ => !label.is_empty() && valid_env_name(form.variable.trim()) && !form.value.is_empty() };
             if form.tried && !filled { ledger::problem(ui, "Fill in every field."); }
-            (cancel, save) = ledger::sheet_foot(ui, &self.open, "Cancel", if form.method == 0 { "Sign in…" } else { "Save" }, true);
+            (cancel, save) = ledger::sheet_foot(ui, &self.open, "Cancel", if form.method == 0 { "Sign in…" } else { "Save" }, true, true);
         });
         if (save || enter) && !self.open.busy {
             form.tried = true;
@@ -483,7 +489,7 @@ impl SecretForm {
             if !changes.is_empty() { ledger::note(ui, format_args!("{} {} how the agent itself runs.", changes.join(", "), if changes.len() > 1 { "change" } else { "changes" })); }
             let filled = !self.label.trim().is_empty() && self.fields.iter().all(|(_, name, value)| valid_env_name(name.trim()) && !value.is_empty());
             if self.tried && !filled { ledger::problem(ui, "Fill in every name and value."); }
-            let (cancel, save) = ledger::sheet_foot(ui, open, "Cancel", "Save", true);
+            let (cancel, save) = ledger::sheet_foot(ui, open, "Cancel", "Save", true, true);
             result.0 = cancel;
             if (save || enter) && !open.busy {
                 self.tried = true;
