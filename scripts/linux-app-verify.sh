@@ -31,8 +31,13 @@ fi
 
 printf '%s\n' '=== smoke default ==='
 timeout 15 "$products/agentpack-app" --smoke
-printf '%s\n' '=== smoke fixtures ==='
-timeout 15 "$products/agentpack-app" --fixtures --smoke
+printf '%s\n' '=== shipping build excludes fixtures ==='
+# Fixtures are a development feature since S2b; the shipping binary must refuse them.
+if out=$(timeout 15 "$products/agentpack-app" --fixtures --smoke 2>&1); then
+  printf '%s\n' "shipping binary accepted --fixtures: $out" >&2
+  exit 1
+fi
+grep -q 'Fixtures require a development build' <<<"$out"
 printf '%s\n' '=== shared library search ==='
 mkdir "$work/bin" "$work/lib"
 cp "$products/agentpack-app" "$work/bin/agentpack-app"
