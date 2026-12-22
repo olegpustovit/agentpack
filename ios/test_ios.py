@@ -109,7 +109,7 @@ class IOSCommandTests(unittest.TestCase):
                 with patch.object(ios, "ROOT", root), patch.object(ios, "target_root", return_value=shared.resolve()), patch.object(ios.subprocess, "check_call") as call, patch.object(ios.subprocess, "check_output", return_value="\n".join(ios.TARGETS.values())), patch.object(ios, "verify_bundle"), patch.object(ios, "verify_executable_size") as size, patch.object(ios, "verify_push_environment") as push, contextlib.redirect_stdout(io.StringIO()):
                     bundle = ios.build(sdk, profile, ios.BUNDLE_ID, "phone-1" if team else None, team)
                 if profile == "release":
-                    size.assert_called_once_with(shared / ios.TARGETS[sdk] / profile / "agentpack-app")
+                    size.assert_called_once_with(shared.resolve() / ios.TARGETS[sdk] / profile / "agentpack-app")
                 else:
                     size.assert_not_called()
                 self.assertEqual(push.call_count, int(team is not None))
