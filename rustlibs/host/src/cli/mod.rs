@@ -385,6 +385,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn app_command_describes_the_native_client() {
+        let command = catalog::COMMANDS[0].child("ap").unwrap();
+        assert_eq!(command.short, "Open the Agentpack app");
+    }
+
+    #[test]
     fn go_command_inventory() {
         let mut lines = Vec::new();
         for c in catalog::COMMANDS

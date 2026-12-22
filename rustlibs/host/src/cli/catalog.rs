@@ -105,7 +105,7 @@ pub(super) static COMMANDS: &[Command] = &[
     ]),
     command!("agent", "agent [ARGS...]", "Launch Cursor Agent with a staged HOME", raw = true, run = true, aliases = &["cursor-agent"]),
     command!("agy", "agy [ARGS...]", "Launch Antigravity with the project workspace", raw = true, run = true),
-    command!("ap", "ap", "Open the gateway web UI", run = true),
+    command!("ap", "ap", "Open the Agentpack app", run = true),
     command!("claude", "claude [ARGS...]", "Launch Claude Code with staged plugins", raw = true, run = true),
     command!("codex", "codex [ARGS...]", "Launch Codex with a staged CODEX_HOME", raw = true, run = true),
     command!("completion", "completion", "Generate the autocompletion script for the specified shell", long = "Generate the autocompletion script for ap for the specified shell.\nSee each sub-command's help for details on how to use the generated script.\n"),

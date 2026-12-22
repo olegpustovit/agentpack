@@ -12,6 +12,13 @@ Use the Rust toolchain pinned in [rust-toolchain.toml](../rustlibs/rust-toolchai
 
 On macOS and Linux, `make app-build` builds the native app and shared pxui library. `make app-run` starts the app. For the signed macOS bundle, see the [DMG release guide](../macos/RELEASING.md).
 
+## Browser compatibility API
+
+`ap serve-browser [loopback-address]` starts the loopback API preview for existing clients and test fixtures. It requires a verified DB pin and defaults to `127.0.0.1:0`. It serves the gateway API and OAuth pages. `GET /healthz` checks the listener, and the root returns a plain-text 404.
+
+- `POST /api/telemetry` accepts legacy browser error and usage batches from signed-in clients. `GET /api/ui-usage?days=30` reads the recorded usage totals.
+- `POST /api/debug/timings` accepts legacy chat timing samples from a signed-in loopback client. `GET /api/debug/timings` reads them with local CLI authentication.
+
 ## Experimental Claude proxy mode
 
 `agentpack --proxy claude` starts Claude Code through an experimental, supervised
