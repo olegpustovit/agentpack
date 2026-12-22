@@ -41,24 +41,44 @@ enum Work {
 }
 
 pub(super) struct Images {
-    inbox: mpsc::SyncSender<Work>,
-    attachments: mpsc::Receiver<Prepared>,
-    results: mpsc::Receiver<Batch>,
+    gateway: Gateway,
+    storage: TokenStorage,
+    wake: Wake,
+    channels: Option<Channels>,
     pending: bool,
     request: Request,
     #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(crate) cached_rgba_bytes: usize,
 }
 
+struct Channels {
+    inbox: mpsc::SyncSender<Work>,
+    attachments: mpsc::Receiver<Prepared>,
+    results: mpsc::Receiver<Batch>,
+}
+
 impl Images {
-    pub fn start(gateway: Gateway, storage: TokenStorage, wake: Wake) -> io::Result<Self> {
+    pub fn new(gateway: Gateway, storage: TokenStorage, wake: Wake) -> Self {
+        Self {
+            gateway,
+            storage,
+            wake,
+            channels: None,
+            pending: false,
+            request: Request::default(),
+            #[cfg(all(target_os = "macos", feature = "counting"))]
+            cached_rgba_bytes: 0,
+        }
+    }
+
+    fn start(gateway: Gateway, storage: TokenStorage, wake: Wake) -> io::Result<Channels> {
         let (inbox, recv) = mpsc::sync_channel::<Work>(1);
         let (send, results) = mpsc::sync_channel(1);
         let (prepared, attachments) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("gateway-images".into())
             .spawn(move || {
-                let mut client = Client::new(gateway, storage);
+                let mut client = None;
                 let mut cache = ImageWorker::default();
                 while let Ok(work) = recv.recv() {
                     let job = match work {
@@ -79,7 +99,7 @@ impl Images {
                     };
                     let mut images = std::array::from_fn(|_| None);
                     let mut error = None;
-                    if let Ok(client) = &mut client {
+                    if let Ok(client) = client.get_or_insert_with(|| Client::new(gateway.clone(), storage)) {
                         for (i, want) in job.request.wants().iter().enumerate() {
                             let path = job.request.path(i);
                             let sha = path.rsplit('/').next().unwrap_or(path);
@@ -119,54 +139,46 @@ impl Images {
                     wake();
                 }
             })?;
-        Ok(Self {
+        Ok(Channels {
             inbox,
             attachments,
             results,
-            pending: false,
-            request: Request::default(),
-            #[cfg(all(target_os = "macos", feature = "counting"))]
-            cached_rgba_bytes: 0,
         })
     }
 
+    fn send(&mut self, work: Work) -> Result<bool, Error> {
+        if self.channels.is_none() {
+            self.channels = Some(Self::start(self.gateway.clone(), self.storage, self.wake.clone())
+                .map_err(|_| ErrorKind::Unreachable)?);
+        }
+        Ok(self.channels.as_ref().is_some_and(|channels| channels.inbox.try_send(work).is_ok()))
+    }
+
     pub fn attach(
-        &self,
+        &mut self,
         target: AttachmentTarget,
         media: ClipboardMedia,
         slots: usize,
         remaining: u64,
     ) -> bool {
-        self.inbox
-            .try_send(Work::Attach {
-                target,
-                media,
-                slots,
-                remaining,
-            })
-            .is_ok()
+        self.send(Work::Attach { target, media, slots, remaining }).unwrap_or(false)
     }
 
     pub fn take_attachments(&self) -> Option<Prepared> {
-        self.attachments.try_recv().ok()
+        self.channels.as_ref()?.attachments.try_recv().ok()
     }
 
-    pub fn request(&mut self, generation: u64, chat: &ChatKey, graphics: &Graphics, ui: &pxui::Ui) {
+    pub fn request(&mut self, generation: u64, chat: &ChatKey, graphics: &Graphics, ui: &pxui::Ui) -> Result<(), Error> {
         if self.pending {
-            return;
+            return Ok(());
         }
         graphics.images().requests(Some(ui), &mut self.request);
         if self.request.wants().is_empty() {
-            return;
+            return Ok(());
         }
-        self.pending = self
-            .inbox
-            .try_send(Work::Preview(Job {
-                generation,
-                chat: chat.clone(),
-                request: std::mem::take(&mut self.request),
-            }))
-            .is_ok();
+        let request = std::mem::take(&mut self.request);
+        self.pending = self.send(Work::Preview(Job { generation, chat: chat.clone(), request }))?;
+        Ok(())
     }
 
     pub fn drain(
@@ -175,7 +187,8 @@ impl Images {
         graphics: &mut Graphics,
         delivery: &mut u64,
     ) -> Result<bool, Error> {
-        let Ok(batch) = self.results.try_recv() else {
+        let Some(channels) = &self.channels else { return Ok(false); };
+        let Ok(batch) = channels.results.try_recv() else {
             return Ok(false);
         };
         self.pending = false;
@@ -246,6 +259,25 @@ pub(super) fn prepare_attachments(
         }
         _ => Err(ErrorKind::InvalidResponse.into()),
     }
+}
+
+#[test]
+fn clipboard_starts_the_image_worker_without_opening_a_gateway_client() {
+    let gateway = Gateway::new("http://127.0.0.1:1", "fixture", "Fixture").unwrap();
+    let storage = TokenStorage {
+        save: |_, _| unreachable!(),
+        load: |_| unreachable!("local attachments do not read credentials"),
+    };
+    let (wake, woken) = mpsc::channel();
+    let mut images = Images::new(gateway, storage, Arc::new(move || { let _ = wake.send(()); }));
+    assert!(images.channels.is_none());
+    assert!(images.take_attachments().is_none());
+    let media = ClipboardMedia::Image { mime: "image/png", bytes: vec![0x89, b'P'] };
+    assert!(images.attach(AttachmentTarget::Launch(7), media, 1, 2));
+    woken.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+    let (target, outcome) = images.take_attachments().unwrap();
+    assert!(matches!(target, AttachmentTarget::Launch(7)));
+    assert_eq!(outcome.unwrap().len(), 1);
 }
 
 #[test]

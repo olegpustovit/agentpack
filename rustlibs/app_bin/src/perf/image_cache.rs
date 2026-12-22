@@ -40,15 +40,14 @@ pub(super) fn load(app: &mut App, window: &mut Window) -> Result<(Images, Sample
         .map_err(|error| error.to_string())?;
     let address = listener.local_addr().map_err(|error| error.to_string())?;
     let gateway = Gateway::new(&format!("http://{address}"), "fixture", "Fixture")?;
-    let mut worker = Images::start(
+    let mut worker = Images::new(
         gateway,
         TokenStorage {
             save: |_, _| Ok(()),
             load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
         },
         wake_window(window),
-    )
-    .map_err(|error| error.to_string())?;
+    );
     let chat = ChatKey {
         node: "local".into(),
         session: "fixture-chat".into(),
@@ -131,7 +130,7 @@ fn populate(
                 return Err("The image fixture ID was already cached".into());
             }
         }
-        worker.request(0, chat, graphics, ui);
+        worker.request(0, chat, graphics, ui).map_err(|error| format!("Image request: {error:?}"))?;
         let deadline = window.time() + 5.0;
         while !worker
             .drain(0, graphics, delivery)

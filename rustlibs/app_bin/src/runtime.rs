@@ -548,7 +548,7 @@ impl Runtime {
             starting: None,
             visibility: Vec::new(),
             session_action: None,
-            images: Images::start(gateway, storage, wake.clone())?,
+            images: Images::new(gateway, storage, wake.clone()),
             terminal: LiveTerminal::new(wake),
             chat_text,
             selected: None,
@@ -2618,7 +2618,9 @@ impl Runtime {
     pub fn request_images(&mut self, graphics: &Graphics, ui: &pxui::Ui) {
         if let Some(key) = &self.selected {
             if self.visible {
-                self.images.request(self.generation, key, graphics, ui);
+                if let Err(error) = self.images.request(self.generation, key, graphics, ui) {
+                    self.show_error(error, "Couldn't load the attachment");
+                }
             }
         }
     }
