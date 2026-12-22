@@ -974,6 +974,7 @@ impl App {
                 self.redraw = true;
             }
             if changed {
+                if runtime.take_chat_row_order_change() { self.live_view.rows.invalidate_index(); }
                 self.live_view.rows.changed();
                 self.crew_view.rows.changed();
                 self.redraw = true;

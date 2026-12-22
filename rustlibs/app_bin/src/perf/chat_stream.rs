@@ -84,6 +84,10 @@ impl Stream {
             r#"{"seq":3,"kind":"tool_call","payload":{"toolCallId":"child","title":"Read notes","_cell":"script-cell-fixture","status":"completed","rawOutput":"Fixture notes"}}"#,
             r#"{"seq":4,"kind":"tool_call_update","payload":{"toolCallId":"script-cell-fixture","status":"completed","rawOutput":{"cell_id":"fixture","output":"42"}}}"#,
             r#"{"seq":5,"kind":"agent_message_chunk","payload":{"text":"Open [the results](/tmp/results.txt)"}}"#,
+            r#"{"seq":6,"kind":"tool_call","payload":{"toolCallId":"legacy","title":"Execute archived script","rawInput":{"server":"agentpack","tool":"execute","arguments":{"code":"return 42"}}}}"#,
+            r#"{"seq":7,"kind":"tool_call_update","payload":{"toolCallId":"legacy","status":"completed","rawOutput":{"cell_id":"old","running":true}}}"#,
+            r#"{"seq":8,"kind":"tool_call","payload":{"toolCallId":"legacy-wait","title":"wait_cell","rawInput":{"cell_id":"old"}}}"#,
+            r#"{"seq":9,"kind":"tool_call_update","payload":{"toolCallId":"legacy-wait","status":"completed","rawOutput":{"structuredContent":{"cell_id":"old","output":"Archived result","result":42}}}}"#,
         ] {
             decoder.ingest(event.as_bytes()).map_err(|error| format!("transcript fixture: {error:?}"))?;
         }
@@ -92,6 +96,7 @@ impl Stream {
         stream.view.prepare(&[], &stream.rows, "");
         stream.view.allow_message_actions(true, true, true, true);
         stream.view.perf_expand_tool(2);
+        stream.view.perf_expand_tool(6);
         stream.details = Some(TranscriptDetails {
             file: open_file.then(|| Ok(crate::network::TextFile::new("42\nTest fixtures passed\n".into()))),
         });

@@ -92,6 +92,7 @@ impl LiveView {
         let Route::Session { machine, id, .. } = route else { return None };
         ui.label("Offline", Label::CAPTION);
         let chat = store.cached_chats.iter().find(|chat| chat.node == *machine && chat.session == *id)?;
+        self.rows.prepare(&[], &chat.rows, "");
         self.rows.draw(ui, &[], &chat.rows, images, store, None)
     }
 

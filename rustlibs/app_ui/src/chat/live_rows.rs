@@ -28,6 +28,8 @@ pub struct LiveRows {
     visible_count: usize,
     subagent: String,
     indices: Vec<usize>,
+    hidden: bool,
+    visible_indices: Vec<usize>,
     redraw: bool,
     expanded: Vec<u64>,
     preview: Option<(u64, usize)>,
@@ -57,6 +59,8 @@ impl Default for LiveRows {
             visible_count: 0,
             subagent: String::new(),
             indices: Vec::new(),
+            hidden: false,
+            visible_indices: Vec::new(),
             redraw: false,
             expanded: Vec::new(),
             preview: None,
@@ -92,6 +96,10 @@ impl LiveRows {
         self.expanded.push(id);
     }
 
+    pub fn invalidate_index(&mut self) {
+        self.indexed_count = None;
+    }
+
     pub fn changed(&mut self) {
         // A first replay batch can replace a short cached transcript at the same length.
         if self
@@ -122,7 +130,7 @@ impl LiveRows {
         let old_head = std::mem::replace(&mut self.earliest, earliest);
         let added = old_head.filter(|old| !scope_changed && self.list.is_some()
             && earlier.first().is_some_and(|row| row.id < *old)).map_or(0, |old| {
-            earlier.iter().take_while(|row| row.id < old).filter(|row| row.subagent == subagent).count()
+            earlier.iter().take_while(|row| row.id < old).filter(|row| !row.hidden && row.subagent == subagent).count()
         });
         if added > 0 {
             self.follow = false;
@@ -133,12 +141,18 @@ impl LiveRows {
         if scope_changed || self.indexed_count != Some(count) {
             self.indexed_count = Some(count);
             self.indices.clear();
+            self.hidden = earlier.iter().chain(rows).any(|row| row.hidden);
+            self.visible_indices.clear();
+            if self.hidden {
+                self.visible_indices.extend(earlier.iter().chain(rows).enumerate()
+                    .filter_map(|(i, row)| (!row.hidden).then_some(i)));
+            }
             self.indices.extend(
                 earlier
                     .iter()
                     .chain(rows)
                     .enumerate()
-                    .filter_map(|(i, row)| (row.subagent == subagent).then_some(i)),
+                    .filter_map(|(i, row)| (!row.hidden && row.subagent == subagent).then_some(i)),
             );
         }
         added > 0
@@ -154,15 +168,12 @@ impl LiveRows {
         sub: Option<(&str, &str, &SessionQuery)>,
     ) -> Option<Route> {
         let filtered = sub.is_some();
-        let indices = std::mem::take(&mut self.indices);
-        let count = if filtered {
-            indices.len()
-        } else {
-            earlier.len() + rows.len()
-        };
+        let indices = std::mem::take(if filtered { &mut self.indices } else { &mut self.visible_indices });
+        let indexed = filtered || self.hidden;
+        let count = if indexed { indices.len() } else { earlier.len() + rows.len() };
         self.visible_count = count;
         let at = |i| {
-            let index = if filtered { indices[i] } else { i };
+            let index = if indexed { indices[i] } else { i };
             earlier
                 .get(index)
                 .unwrap_or_else(|| &rows[index - earlier.len()])
@@ -216,7 +227,7 @@ impl LiveRows {
                 self.action_menu = None;
             }
         }
-        self.indices = indices;
+        if filtered { self.indices = indices; } else { self.visible_indices = indices; }
         self.list = Some(list.handle);
         if self.reveal {
             ui.set_scroll_offset(&list.handle, f32::MAX);
@@ -584,7 +595,7 @@ fn recorded_cell_expands_source_results_and_nested_tool() {
     ] {
         chat.ingest(event.as_bytes()).unwrap();
     }
-    assert_eq!(chat.rows().len(), 1);
+    assert_eq!(chat.rows().iter().filter(|row| !row.hidden).count(), 1);
     let mut view = LiveRows::default();
     let images = Images::default();
     let store = Store::default();
@@ -626,4 +637,34 @@ fn retry_last_message_uses_the_parent_prompt_and_preserves_attachment_safety() {
     assert!(retry_prompt(std::slice::from_ref(&prompt), &rows, &rows[1], true).is_none());
     prompt.image = Some(Attachment { sha: "a".repeat(64).into(), name: "Fixture".into(), size: Some(12) });
     assert!(retry_prompt(&[prompt], &rows, &rows[0], true).is_none());
+}
+
+#[test]
+fn legacy_wait_result_updates_the_cell_and_leaves_no_standalone_wait() {
+    use pxui::{doc, testing, Role};
+    let mut chat = app_core::conversation::Conversation::default();
+    for event in [
+        r#"{"seq":1,"kind":"tool_call","payload":{"toolCallId":"execute","title":"mcp__agentpack__execute","rawInput":{"code":"return 42"}}}"#,
+        r#"{"seq":2,"kind":"tool_call_update","payload":{"toolCallId":"execute","status":"completed","rawOutput":{"cell_id":"old","running":true}}}"#,
+        r#"{"seq":3,"kind":"tool_call","payload":{"toolCallId":"wait","title":"wait_cell","rawInput":{"cell_id":"old"}}}"#,
+    ] {
+        chat.ingest(event.as_bytes()).unwrap();
+    }
+    let mut view = LiveRows::default();
+    view.expanded.push(1);
+    let images = Images::default();
+    let store = Store::default();
+    let build = |view: &mut LiveRows, ui: &mut Ui, chat: &app_core::conversation::Conversation| {
+        view.prepare(&[], chat.rows(), "");
+        ui.column(Node::column().h(pxui::Size::Grow), |ui| {
+            view.draw(ui, &[], chat.rows(), &images, &store, None);
+        });
+    };
+    let mut ui = doc::frames(3, &mut |ui| build(&mut view, ui, &chat));
+    assert!(testing::find(&ui, Role::Button, "wait_cell").is_some());
+    chat.ingest(br#"{"seq":4,"kind":"tool_call_update","payload":{"toolCallId":"wait","status":"completed","rawOutput":{"cell_id":"old","output":"Archived output"}}}"#).unwrap();
+    view.changed();
+    testing::frame(&mut ui, &[], &mut |ui| build(&mut view, ui, &chat));
+    assert!(testing::find(&ui, Role::Button, "wait_cell").is_none());
+    assert!(testing::find(&ui, Role::Label, "Archived output").is_some());
 }

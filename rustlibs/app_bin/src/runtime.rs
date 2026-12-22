@@ -40,6 +40,7 @@ enum RowSource {
 pub(super) struct ChatInbox {
     source: RowSource,
     reset: bool,
+    row_order_changed: bool,
     history_ready: bool,
     pub controls: Controls,
     context: Option<(u8, Box<str>)>,
@@ -55,6 +56,7 @@ impl ChatInbox {
         Self {
             source: RowSource::Live(worker),
             reset: true,
+            row_order_changed: false,
             history_ready: false,
             controls: Controls::default(),
             context: None,
@@ -71,6 +73,7 @@ impl ChatInbox {
         Self {
             source: RowSource::Perf(rows),
             reset: false,
+            row_order_changed: false,
             history_ready: true,
             controls: Controls::default(),
             context: None,
@@ -80,6 +83,10 @@ impl ChatInbox {
             configuration: Vec::new(),
             sign_in: None,
         }
+    }
+
+    pub fn take_row_order_change(&mut self) -> bool {
+        std::mem::take(&mut self.row_order_changed)
     }
 
     fn settle_empty_history(&mut self, rows: &mut Vec<Row>) -> bool {
@@ -125,6 +132,7 @@ impl ChatInbox {
             }
             if self.reset {
                 self.reset = false;
+                self.row_order_changed = true;
                 rows.clear();
             }
             for mut change in delivery.changes.into_iter().flatten() {
@@ -149,8 +157,18 @@ impl ChatInbox {
                     count += 1;
                     continue;
                 }
-                if let Patch::Insert(row) | Patch::Update(row) = &change.patch {
-                    note_file_hints(&mut self.file_hints, &mut self.commands_revision, row);
+                match &change.patch {
+                    Patch::Insert(row) | Patch::Update(row) => {
+                        note_file_hints(&mut self.file_hints, &mut self.commands_revision, row);
+                    }
+                    Patch::Tools(changes) => {
+                        for (index, row) in changes {
+                            self.row_order_changed |= rows.get(*index).is_some_and(|old| old.hidden != row.hidden);
+                            note_file_hints(&mut self.file_hints, &mut self.commands_revision, row);
+                            if row.subagent.is_empty() { self.sign_in = None; }
+                        }
+                    }
+                    _ => {}
                 }
                 match &mut change.patch {
                     Patch::Insert(row) | Patch::Update(row)
@@ -1788,6 +1806,10 @@ impl Runtime {
         self.send_system(SystemRequest::Settings(settings::Action::Start(
             target, method,
         )));
+    }
+
+    pub fn take_chat_row_order_change(&mut self) -> bool {
+        self.chat.as_mut().is_some_and(ChatInbox::take_row_order_change)
     }
 
     pub fn commands(&self) -> (u64, &[Box<str>]) {

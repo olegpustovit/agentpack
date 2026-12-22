@@ -1,3 +1,4 @@
+mod cells;
 mod panels;
 pub use panels::{Details, Earlier, Goal, GoalLimits};
 
@@ -50,6 +51,8 @@ pub struct Row {
     pub target: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cell: Option<Box<ScriptCell>>,
+    #[serde(default)]
+    pub hidden: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recorded_files: Option<Box<crate::prompt::RecordedFiles>>,
 }
@@ -89,6 +92,7 @@ pub enum Patch {
         markdown: Option<crate::markdown::Markdown>,
     },
     Update(Row),
+    Tools(Vec<(usize, Row)>),
     Controls(Controls, Option<Row>),
     SignIn(crate::store::Request),
     Context(u8, Box<str>),
@@ -124,6 +128,17 @@ impl RowsChanged {
             Patch::SignIn(_) | Patch::Context(..) | Patch::Commands(_) | Patch::Configuration(_) => None,
             Patch::Controls(_, row) => row.map(|row| std::mem::replace(&mut rows[self.first], row)),
             Patch::Update(row) => Some(std::mem::replace(&mut rows[self.first], row)),
+            Patch::Tools(changes) => {
+                let mut retired = None;
+                for (index, row) in changes {
+                    if index == rows.len() {
+                        rows.push(row);
+                    } else {
+                        retired = Some(std::mem::replace(&mut rows[index], row));
+                    }
+                }
+                retired
+            }
         }
     }
 }
@@ -134,6 +149,8 @@ pub struct Conversation {
     through: u64,
     rows: Vec<Row>,
     tools: HashMap<String, usize>,
+    cells: cells::Cells,
+    turn: u64,
     queue: Vec<QueuedPrompt>,
     requests_open: bool,
     context_percent: Option<u8>,
@@ -167,6 +184,9 @@ impl Conversation {
         self.reducer.apply(event);
         let kind = field(event, "kind");
         let payload = &event["payload"];
+        if matches!(kind, "turn_end" | "agent_exit") && payload["_subagent"].is_null() {
+            self.turn = seq;
+        }
         if payload["_subagent"].is_null() && self.configuration.update(kind, payload) {
             return Ok(Some(RowsChanged {
                 first: self.rows.len(), count: 0, patch: Patch::Configuration(self.configuration.options()),
@@ -356,20 +376,10 @@ impl Conversation {
 
         let tool = field(payload, "toolCallId");
         if kind == Kind::Tool && !tool.is_empty() {
-            if let Some(&first) = self.tools.get(field(payload, "_cell")) {
-                let row = &mut self.rows[first];
-                if row.subagent == subagent {
-                    if let Some(cell) = row.cell.as_mut() {
-                        let child = cell.calls.iter().position(|(id, _)| id.as_ref() == tool).unwrap_or_else(|| {
-                            cell.calls.push((tool.into(), Row { id: seq, kind: Kind::Tool, ..Row::default() }));
-                            cell.calls.len() - 1
-                        });
-                        update_row(&mut cell.calls[child].1, payload, text);
-                        return Ok(Some(RowsChanged { first, count: 1, patch: Patch::Update(row.clone()) }));
-                    }
-                }
-            }
             if let Some(&first) = self.tools.get(tool) {
+                if self.cells.ingest(first, seq, self.turn, payload, &self.rows[first], text) {
+                    return Ok(self.project_cells(first));
+                }
                 let row = &mut self.rows[first];
                 update_row(row, payload, text);
                 return Ok(Some(RowsChanged {
@@ -394,11 +404,14 @@ impl Conversation {
                 .and_then(crate::intents::parse_id),
             ..Row::default()
         };
-        update_row(&mut row, payload, text);
-        row.prepare_markdown(chunk);
         if kind == Kind::Tool && !tool.is_empty() {
             self.tools.insert(tool.into(), first);
+            if self.cells.ingest(first, seq, self.turn, payload, &row, text) {
+                return Ok(self.project_cells(first));
+            }
         }
+        update_row(&mut row, payload, text);
+        row.prepare_markdown(chunk);
         if chunk {
             self.current = Some(first);
             row.text.reserve(1024);
@@ -410,6 +423,19 @@ impl Conversation {
             count: 1,
             patch: Patch::Insert(row),
         }))
+    }
+
+    fn project_cells(&mut self, first: usize) -> Option<RowsChanged> {
+        let changes = self.cells.project(&self.rows);
+        if changes.is_empty() { return None; }
+        for (index, row) in &changes {
+            if *index == self.rows.len() {
+                self.rows.push(row.clone());
+            } else {
+                self.rows[*index] = row.clone();
+            }
+        }
+        Some(RowsChanged { first, count: changes.len(), patch: Patch::Tools(changes) })
     }
 
     fn finalized_row(&mut self) -> Option<(usize, Row)> {
@@ -790,31 +816,6 @@ fn update_row(row: &mut Row, payload: &Value, text: &str) {
     if !text.is_empty() {
         row.text.clear();
         row.text.push_str(text);
-    }
-    if row.kind == Kind::Tool {
-        if let Some(id) = field(payload, "toolCallId").strip_prefix("script-cell-") {
-            let cell = row.cell.get_or_insert_with(Default::default);
-            if let Some(code) = payload["rawInput"]["code"].as_str() {
-                cell.source = code.into();
-            }
-            let output = &payload["rawOutput"];
-            if output["cell_id"].as_str() == Some(id) {
-                let mut response = Vec::new();
-                for key in ["output", "error", "result"] {
-                    if let Some(value) = output.get(key).filter(|value| !value.is_null()) {
-                        response.push(value.as_str().map_or_else(|| value.to_string(), str::to_owned));
-                    }
-                }
-                if !response.is_empty() {
-                    cell.responses.push(response.join("\n").into());
-                }
-                for file in payload["content"].as_array().into_iter().flatten().filter_map(|block| attachment(&block["content"])) {
-                    if !row.attachments.iter().any(|existing| existing.sha == file.sha) {
-                        row.attachments.push(file);
-                    }
-                }
-            }
-        }
     }
     if let Some(content) = payload["content"].as_array() {
         for item in content.iter().filter(|item| item["type"] == "diff") {

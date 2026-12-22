@@ -1,0 +1,500 @@
+use super::{attachment, field, update_row, Row, ScriptCell};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap};
+
+const PREFIX: &str = "script-cell-";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tool {
+    Execute,
+    Wait,
+    Child,
+}
+
+struct Response {
+    seq: u64,
+    cell: Box<str>,
+    running: bool,
+    text: Box<str>,
+}
+
+struct Call {
+    row: Row,
+    tool: Tool,
+    id: Box<str>,
+    turn: u64,
+    source: Option<Box<str>>,
+    owner: Box<str>,
+    responses: Vec<Response>,
+    refused: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Cells(BTreeMap<usize, Call>);
+
+impl Cells {
+    pub(super) fn ingest(
+        &mut self,
+        index: usize,
+        seq: u64,
+        turn: u64,
+        payload: &Value,
+        row: &Row,
+        text: &str,
+    ) -> bool {
+        let id = field(payload, "toolCallId");
+        let owner = field(payload, "_cell");
+        let (tool, args) = script_call(payload);
+        let call = match self.0.entry(index) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                let tool = if !owner.is_empty() {
+                    Some(Tool::Child)
+                } else if id.starts_with(PREFIX) {
+                    Some(Tool::Execute)
+                } else {
+                    tool
+                };
+                let Some(tool) = tool else { return false };
+                entry.insert(Call {
+                    row: row.clone(),
+                    tool,
+                    turn,
+                    id: id.into(),
+                    source: None,
+                    owner: owner.into(),
+                    responses: Vec::new(),
+                    refused: false,
+                })
+            }
+        };
+        update_row(&mut call.row, payload, text);
+        if call.tool == Tool::Execute {
+            let args = if id.starts_with(PREFIX) {
+                &payload["rawInput"]
+            } else {
+                &args
+            };
+            if let Some(code) = args["code"].as_str() {
+                call.source = Some(code.into());
+            }
+            call.refused |= payload["_codeModeRefused"] == true;
+        }
+        if call.tool == Tool::Wait && !field(&args, "cell_id").is_empty() {
+            call.owner = field(&args, "cell_id").into();
+        }
+        if call.tool != Tool::Child {
+            if let Some(result) = ["rawOutput", "content", "output"]
+                .iter()
+                .find_map(|key| result(&payload[key], 0))
+                .filter(|result| {
+                    call.id
+                        .strip_prefix(PREFIX)
+                        .is_none_or(|id| result["cell_id"] == id)
+                })
+            {
+                if call.id.strip_prefix(PREFIX).is_none() {
+                    call.responses.clear();
+                }
+                call.responses.push(Response {
+                    seq,
+                    cell: field(&result, "cell_id").into(),
+                    running: result["running"] == true,
+                    text: response_text(&result),
+                });
+            }
+        }
+        for file in payload["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|block| attachment(&block["content"]))
+        {
+            if !call
+                .row
+                .attachments
+                .iter()
+                .any(|existing| existing.sha == file.sha)
+            {
+                call.row.attachments.push(file);
+            }
+        }
+        true
+    }
+
+    pub(super) fn project(&self, rows: &[Row]) -> Vec<(usize, Row)> {
+        let mut projected = BTreeMap::new();
+        let mut owners = HashMap::new();
+        let mut echoes = HashMap::new();
+        for (&index, call) in &self.0 {
+            let mut row = call.row.clone();
+            row.hidden = call.refused;
+            let scope = call.row.subagent.as_str();
+            if call.tool == Tool::Execute && !call.refused {
+                let recorded = call.id.strip_prefix(PREFIX);
+                let response = call.responses.last();
+                if let Some(cell) = recorded.or_else(|| response.map(|entry| entry.cell.as_ref())) {
+                    owners.insert((scope, cell, recorded.is_some()), index);
+                }
+                if let Some(source) = call.source.as_deref() {
+                    let group: &mut (usize, Vec<usize>) =
+                        echoes.entry((scope, call.turn, source)).or_default();
+                    if recorded.is_some() {
+                        group.0 += 1;
+                    } else {
+                        group.1.push(index);
+                    }
+                }
+                if recorded.is_some() || response.is_some() || pending(&row) {
+                    row.cell = Some(Box::new(ScriptCell {
+                        source: call.source.clone().unwrap_or_default(),
+                        ..ScriptCell::default()
+                    }));
+                }
+            }
+            projected.insert(index, row);
+        }
+        for (recorded, native) in echoes.into_values() {
+            if recorded == native.len() {
+                for index in native {
+                    projected.get_mut(&index).unwrap().hidden = true;
+                }
+            }
+        }
+        let mut output: BTreeMap<usize, Vec<&Response>> = BTreeMap::new();
+        let mut guesses = HashMap::new();
+        for (&index, call) in &self.0 {
+            if projected[&index].hidden || call.refused {
+                continue;
+            }
+            let scope = call.row.subagent.as_str();
+            let exact = |name, recorded| owners.get(&(scope, name, recorded)).copied();
+            let response = call.responses.last();
+            let mut attach = None;
+            match call.tool {
+                Tool::Execute => {
+                    output.entry(index).or_default().extend(&call.responses);
+                    if projected[&index].cell.is_some()
+                        && response.is_none()
+                        && !call.id.starts_with(PREFIX)
+                    {
+                        guesses.insert((scope, call.turn), index);
+                    }
+                }
+                Tool::Child => {
+                    attach = call
+                        .owner
+                        .strip_prefix(PREFIX)
+                        .map_or_else(
+                            || {
+                                exact(&call.owner, false)
+                                    .or_else(|| guesses.get(&(scope, call.turn)).copied())
+                            },
+                            |cell| exact(cell, true),
+                        )
+                        .map(|owner| (owner, true));
+                }
+                Tool::Wait => {
+                    let name = if call.owner.is_empty() {
+                        response.map_or("", |entry| &entry.cell)
+                    } else {
+                        &call.owner
+                    };
+                    attach = exact(name, true).map(|owner| (owner, true)).or_else(|| {
+                        let entry = response?;
+                        let owner = exact(&entry.cell, false)?;
+                        output.entry(owner).or_default().push(entry);
+                        Some((owner, false))
+                    });
+                }
+            }
+            if let Some((owner, nested)) = attach.filter(|(owner, _)| !projected[owner].hidden) {
+                projected.get_mut(&index).unwrap().hidden = true;
+                let row = projected.get_mut(&owner).unwrap();
+                if nested {
+                    if let Some(cell) = row.cell.as_mut() {
+                        cell.calls.push((call.id.clone(), call.row.clone()));
+                    }
+                }
+                for file in &call.row.attachments {
+                    if !row
+                        .attachments
+                        .iter()
+                        .any(|existing| existing.sha == file.sha)
+                    {
+                        row.attachments.push(file.clone());
+                    }
+                }
+            }
+        }
+        for (index, entries) in &mut output {
+            if let Some(cell) = projected.get_mut(index).unwrap().cell.as_mut() {
+                entries.sort_unstable_by_key(|entry| (!entry.running, entry.seq));
+                cell.responses.extend(
+                    entries
+                        .iter()
+                        .filter(|entry| !entry.text.is_empty())
+                        .map(|entry| entry.text.clone()),
+                );
+            }
+        }
+        projected
+            .into_iter()
+            .map(|(index, row)| {
+                if row.hidden {
+                    // Keep the keyed slot and file hints. The owner carries the visible content.
+                    (
+                        index,
+                        Row {
+                            id: row.id,
+                            ts: row.ts,
+                            kind: row.kind,
+                            subagent: row.subagent,
+                            diffs: row.diffs,
+                            hidden: true,
+                            ..Row::default()
+                        },
+                    )
+                } else {
+                    (index, row)
+                }
+            })
+            .filter(|(index, row)| rows.get(*index) != Some(row))
+            .collect()
+    }
+}
+
+fn pending(row: &Row) -> bool {
+    matches!(row.status.as_str(), "" | "pending" | "in_progress")
+}
+
+fn script_call(payload: &Value) -> (Option<Tool>, Value) {
+    let input = &payload["rawInput"];
+    let air = &payload["_meta"]["jetbrains"]["air"]["mcp"];
+    let name = |server, tool| {
+        if server == "agentpack" {
+            script_tool(tool)
+        } else {
+            None
+        }
+    };
+    if let Some(server) = air["server"].as_str() {
+        return (name(server, field(air, "tool")), input.clone());
+    }
+    let direct = field(&payload["_meta"]["claudeCode"], "toolName");
+    if !direct.is_empty() {
+        return (tool_title(direct), input.clone());
+    }
+    if let Some(path) = field(input, "path").strip_prefix("xd://") {
+        return (
+            tool_title(path),
+            serde_json::from_str(field(input, "content")).unwrap_or_default(),
+        );
+    }
+    for (server, tool, args) in [
+        ("server", "tool", "arguments"),
+        ("ServerName", "ToolName", "Arguments"),
+        ("providerIdentifier", "toolName", "args"),
+    ] {
+        if let Some(server_name) = input[server].as_str() {
+            return (name(server_name, field(input, tool)), input[args].clone());
+        }
+    }
+    if let Some((server, tool)) = field(input, "tool_name").split_once("__") {
+        return (name(server, tool), input["tool_input"].clone());
+    }
+    let tool = tool_title(field(payload, "title"));
+    let args = if tool.is_some() {
+        input.get("arguments").unwrap_or(input).clone()
+    } else {
+        Value::Null
+    };
+    (tool, args)
+}
+
+fn tool_title(title: &str) -> Option<Tool> {
+    let title = title.trim();
+    script_tool(
+        [
+            "mcp__agentpack__",
+            "mcp__agentpack_",
+            "mcp.agentpack.",
+            "Run mcp_agentpack_",
+            "agentpack_",
+        ]
+        .iter()
+        .find_map(|prefix| title.strip_prefix(prefix))
+        .unwrap_or(title),
+    )
+}
+
+fn script_tool(name: &str) -> Option<Tool> {
+    match name {
+        "execute" | "Execute" => Some(Tool::Execute),
+        "wait_cell" => Some(Tool::Wait),
+        _ => None,
+    }
+}
+
+fn result(value: &Value, depth: usize) -> Option<Value> {
+    if depth > 4 {
+        return None;
+    }
+    if let Some(text) = value
+        .as_str()
+        .filter(|text| text.trim_start().starts_with('{'))
+    {
+        return result(&serde_json::from_str(text).ok()?, depth + 1);
+    }
+    if let Some(content) = value.as_array() {
+        return result_content(content, depth);
+    }
+    if !value.is_object() {
+        return None;
+    }
+    if !field(value, "cell_id").is_empty() {
+        return Some(value.clone());
+    }
+    result(&value["structuredContent"], depth + 1)
+        .or_else(|| result(&value["result"], depth + 1))
+        .or_else(|| result_content(value["content"].as_array()?, depth + 1))
+}
+
+fn result_content(content: &[Value], depth: usize) -> Option<Value> {
+    content.iter().find_map(|block| {
+        result(
+            block["content"].get("text").unwrap_or(&block["text"]),
+            depth,
+        )
+    })
+}
+
+fn response_text(result: &Value) -> Box<str> {
+    let mut parts = Vec::new();
+    for key in ["output", "error"] {
+        if let Some(text) = result[key].as_str() {
+            parts.push(text.to_owned());
+        }
+    }
+    let value = &result["result"];
+    if !value.is_null() {
+        parts.push(
+            value
+                .as_str()
+                .map_or_else(|| value.to_string(), str::to_owned),
+        );
+    }
+    parts
+        .join(
+            "
+",
+        )
+        .into_boxed_str()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::conversation::Conversation;
+    use serde_json::json;
+
+    #[test]
+    fn legacy_waits_reassign_calls_and_keep_final_results_last() {
+        let mut chat = Conversation::default();
+        let mut rows = Vec::new();
+        let events = [
+            json!({"toolCallId":"a", "title":"mcp__agentpack__execute", "rawInput":{"code":"return 42"}}),
+            json!({"toolCallId":"b", "title":"mcp.agentpack.execute", "rawInput":{"server":"agentpack", "tool":"execute", "arguments":{"code":"return 43"}}}),
+            json!({"toolCallId":"child", "title":"Read notes", "_cell":"alpha"}),
+            json!({"toolCallId":"b", "status":"completed", "rawOutput":{"structuredContent":{"cell_id":"beta", "result":43}}}),
+            json!({"toolCallId":"a", "status":"completed", "rawOutput":[{"text":"{\"cell_id\":\"alpha\",\"running\":true}"}]}),
+            json!({"toolCallId":"child", "status":"completed", "rawOutput":"Fixture notes"}),
+            json!({"toolCallId":"wait1", "title":"agentpack_wait_cell", "rawInput":{"cell_id":"alpha"}}),
+            json!({"toolCallId":"wait2", "title":"wait_cell", "rawInput":{"cell_id":"alpha"}}),
+            json!({"toolCallId":"wait2", "status":"completed", "rawOutput":{"result":{"content":[{"text":"{\"cell_id\":\"alpha\",\"result\":42}"}]}},
+                "content":[{"content":{"type":"image","blob":format!("sha256:{}", "a".repeat(64)),"name":"Evidence"}}]}),
+            json!({"toolCallId":"wait1", "status":"completed", "rawOutput":{"cell_id":"alpha", "running":true, "output":"before"}}),
+            json!({"toolCallId":"orphan", "title":"wait_cell", "rawOutput":{"cell_id":"missing", "result":true}}),
+        ];
+        for (i, event) in events.into_iter().enumerate() {
+            let kind = if event["status"].is_null() {
+                "tool_call"
+            } else {
+                "tool_call_update"
+            };
+            let entry = json!({"seq":i+1, "kind":kind, "payload":event});
+            if let Some(change) = chat.ingest(entry.to_string().as_bytes()).unwrap() {
+                change.apply(&mut rows);
+            }
+            assert_eq!(rows, chat.rows());
+            if i == 2 {
+                assert_eq!(
+                    rows[1].cell.as_deref().unwrap().calls[0].0.as_ref(),
+                    "child"
+                );
+            }
+            if i == 3 {
+                assert_eq!(
+                    rows[0].cell.as_deref().unwrap().calls[0].0.as_ref(),
+                    "child"
+                );
+            }
+        }
+        let visible: Vec<_> = rows.iter().filter(|row| !row.hidden).collect();
+        assert_eq!(
+            visible.iter().map(|row| row.id).collect::<Vec<_>>(),
+            [1, 2, 11]
+        );
+        let a = visible[0].cell.as_deref().unwrap();
+        assert_eq!(a.source.as_ref(), "return 42");
+        assert_eq!(
+            a.responses,
+            [Box::<str>::from("before"), Box::<str>::from("42")]
+        );
+        assert_eq!(a.calls[0].1.text, "Fixture notes");
+        assert_eq!(visible[0].attachments[0].name.as_ref(), "Evidence");
+        assert_eq!(
+            visible[1].cell.as_deref().unwrap().responses[0].as_ref(),
+            "43"
+        );
+    }
+
+    #[test]
+    fn legacy_harness_names_and_recorded_echoes_keep_cell_identity() {
+        let input = |server: &str, tool: &str, args: &str| json!({server:"agentpack", tool:"execute", args:{"code":"return 1"}});
+        for raw in [
+            input("providerIdentifier", "toolName", "args"),
+            input("ServerName", "ToolName", "Arguments"),
+            json!({"tool_name":"agentpack__execute", "tool_input":{"code":"return 1"}}),
+            json!({"path":"xd://mcp__agentpack_execute", "content":"{\"code\":\"return 1\"}"}),
+        ] {
+            let (tool, args) = script_call(&json!({"rawInput":raw}));
+            assert!(tool == Some(Tool::Execute));
+            assert_eq!(args["code"], "return 1");
+        }
+        assert!(script_call(&json!({"title":"execute", "rawInput":{"providerIdentifier":"other","toolName":"execute"}})).0.is_none());
+        let mut chat = Conversation::default();
+        for event in [
+            r#"{"seq":1,"kind":"tool_call","payload":{"toolCallId":"native-a","title":"agentpack_execute","rawInput":{"code":"return 1"}}}"#,
+            r#"{"seq":2,"kind":"tool_call","payload":{"toolCallId":"native-b","title":"agentpack_execute","rawInput":{"code":"return 1"}}}"#,
+            r#"{"seq":3,"kind":"tool_call","payload":{"toolCallId":"script-cell-a","title":"execute","rawInput":{"code":"return 1"}}}"#,
+            r#"{"seq":4,"kind":"tool_call","payload":{"toolCallId":"script-cell-b","title":"execute","rawInput":{"code":"return 1"}}}"#,
+            r#"{"seq":5,"kind":"tool_call","payload":{"toolCallId":"wait-a","title":"wait_cell","rawInput":{"cell_id":"a"}}}"#,
+            r#"{"seq":6,"kind":"tool_call","payload":{"toolCallId":"child-b","title":"Show status","_cell":"script-cell-b"}}"#,
+            r#"{"seq":7,"kind":"tool_call","payload":{"toolCallId":"orphan","title":"Orphan","_cell":"script-cell-missing"}}"#,
+        ] {
+            chat.ingest(event.as_bytes()).unwrap();
+        }
+        let rows: Vec<_> = chat.rows().iter().filter(|row| !row.hidden).collect();
+        assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), [3, 4, 7]);
+        assert_eq!(
+            rows[0].cell.as_deref().unwrap().calls[0].0.as_ref(),
+            "wait-a"
+        );
+        assert_eq!(
+            rows[1].cell.as_deref().unwrap().calls[0].0.as_ref(),
+            "child-b"
+        );
+        assert!(rows[2].cell.is_none());
+    }
+}
