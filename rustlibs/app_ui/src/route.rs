@@ -80,11 +80,21 @@ fn parse_segments(path: &[&str], query: &str, anchor: Option<&str>) -> Result<Ro
         ["sessions", machine, id] => Ok(Route::Session { machine: Box::from(*machine), id: Box::from(*id), filters: session_q }),
         ["system"] => Ok(Route::System { query: parse_system_query(query), anchor: anchor.map(str::to_owned).map(Into::into) }),
         ["system", pane @ ("settings" | "vault")] => Ok(Route::System { query: parse_system_query(query), anchor: Some((*pane).into()) }),
-        ["usage"] | ["usage", "limits"] | ["limits"] => Ok(Route::System { query: parse_system_query(query), anchor: Some(Box::from("usage")) }),
+        ["usage"] => Ok(Route::System { query: parse_system_query(query), anchor: Some("usage".into()) }),
+        ["usage", ..] | ["limits"] => Ok(Route::System { query: SystemQuery::default(), anchor: Some("usage".into()) }),
         ["machines"] | ["machines", "topology"] => Ok(Route::System { query: SystemQuery::default(), anchor: Some(Box::from("machines")) }),
         ["machines", id] => Ok(Route::Machine { id: Box::from(*id) }),
         ["settings"] => Ok(Route::System { query: parse_system_query(query), anchor: Some(Box::from("settings")) }),
-        ["settings", pane] => Ok(Route::System { query: parse_system_query(query), anchor: Some(Box::from(*pane)) }),
+        ["settings", pane] => {
+            let anchor = match *pane {
+                "connections" => "vault",
+                "diagnostics" => "problems",
+                "replication" => "machines",
+                "agents" | "omp" | "notifications" | "sharing" | "vault" | "git" | "memory" => *pane,
+                _ => "settings",
+            };
+            Ok(Route::System { query: parse_system_query(query), anchor: Some(anchor.into()) })
+        }
         ["library"] | ["library", ..] => Ok(Route::Sessions { filters: SessionQuery::default() }),
         _ => Err(ParseError::BadPath),
     }
@@ -246,6 +256,16 @@ mod tests {
         assert_eq!(parse("/limits").unwrap(), Route::System { query: SystemQuery::default(), anchor: Some(Box::from("usage")) });
         assert_eq!(parse("/machines/topology").unwrap(), Route::System { query: SystemQuery::default(), anchor: Some(Box::from("machines")) });
         assert_eq!(parse("/settings/vault").unwrap(), Route::System { query: SystemQuery::default(), anchor: Some(Box::from("vault")) });
+        assert_eq!(parse("/usage/drill-down/older?range=month"), parse("/system#usage"));
+        assert_eq!(parse("/limits?range=month"), parse("/system#usage"));
+        for (alias, anchor) in [
+            ("connections", "vault"), ("diagnostics", "problems"), ("replication", "machines"),
+            ("agents", "agents"), ("omp", "omp"), ("notifications", "notifications"),
+            ("sharing", "sharing"), ("other", "settings"),
+        ] {
+            let params = "issue=abc&status=resolved&callback=ok&oauth_login=opaque&connection=fixture";
+            assert_eq!(parse(&format!("/settings/{alias}?{params}")), parse(&format!("/system?{params}#{anchor}")));
+        }
         assert_eq!(parse("/library/skills").unwrap(), sessions());
     }
 }
