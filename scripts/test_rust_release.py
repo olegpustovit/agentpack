@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import shlex
 import subprocess
@@ -181,9 +182,21 @@ class RustReleaseTest(unittest.TestCase):
         self.assertIn(prefix + 'agentpack-installer.sh | sh', notes)
         self.assertIn(prefix + 'agentpack-installer.ps1 | iex', notes)
         self.assertIn(prefix + 'agentpack_1.2.3_darwin_arm64.dmg', notes)
-        self.assertIn(prefix + 'agentpack-app-linux-amd64', notes)
-        self.assertIn(prefix + 'libpxui.so.2-linux-arm64', notes)
+        for arch in ('amd64', 'arm64'):
+            self.assertIn(f'curl -fLo "$d/agentpack-app" {prefix}agentpack-app-linux-{arch}', notes)
+            self.assertIn(f'curl -fLo "$d/libpxui.so.2" {prefix}libpxui.so.2-linux-{arch}', notes)
         self.assertIn('d=~/.local/share/agentpack-app', notes)
+
+    def test_publish_declares_installers_checksums_and_linux_desktop_assets(self):
+        workflow = (SCRIPTS.parent / '.github/workflows/release.yml').read_text()
+        publish = workflow.split('      - name: Publish the qualified Rust archives and notarized disk image\n', 1)[1]
+        publish = publish.split('      - name: Update the stable Homebrew cask\n', 1)[0]
+        publish = publish.replace('dist/agentpack-installer.{sh,ps1}', 'dist/agentpack-installer.sh dist/agentpack-installer.ps1')
+        for name in ('checksums.txt', 'agentpack-installer.sh', 'agentpack-installer.ps1',
+                     'agentpack-app-linux-amd64', 'libpxui.so.2-linux-amd64',
+                     'agentpack-app-linux-arm64', 'libpxui.so.2-linux-arm64'):
+            self.assertRegex(publish, rf'(?m)^ +assets\+?=\([^\n]*\bdist/{re.escape(name)}(?: |\))')
+        self.assertIn('gh release create "$GITHUB_REF_NAME" "${assets[@]}"', publish)
 
     def test_macos_dmg_checks_the_sparkle_build_before_bundling(self):
         script = (SCRIPTS.parent / "scripts/build-macos-dmg.sh").read_text()
@@ -225,9 +238,12 @@ class RustReleaseTest(unittest.TestCase):
             archive = self.package(target)
             archive.replace(output / archive.name)
         touch_linux_app_assets(output)
-        (output / 'agentpack-app-linux-arm64').unlink()
-        with self.assertRaisesRegex(ValueError, 'missing linux app asset agentpack-app-linux-arm64'):
-            builder['write_release_assets'](output, '1.2.3', release['TARGETS'], include_linux_app=True)
+        for path in builder['linux_app_asset_paths'](output):
+            with self.subTest(asset=path.name):
+                path.unlink()
+                with self.assertRaisesRegex(ValueError, f'missing linux app asset {re.escape(path.name)}'):
+                    builder['write_release_assets'](output, '1.2.3', release['TARGETS'], include_linux_app=True)
+                path.touch()
 
     def test_rejects_go_build_info(self):
         target = 'linux/amd64'
