@@ -453,6 +453,15 @@ impl App {
             });
             shell.crew.preview_addressing("fixture-thread", "@Dana review this with @Visitor");
             self.crew_fixture_rows = crate::system_data::crew_timeline_fixture();
+            let mut reply = app_core::conversation::Row {
+                id: 6,
+                title: "Dana".into(),
+                text: "The focused checks passed.\n\n[Build](/sessions/fixture-desk/session-fixture-00)\n\n[Private chat](/sessions/fixture-desk/private-fixture)".into(),
+                kind: app_core::conversation::Kind::Agent,
+                ..Default::default()
+            };
+            reply.prepare_markdown(false);
+            self.crew_fixture_rows.push(reply);
         }
     }
 
@@ -1011,6 +1020,7 @@ impl App {
             chat.set_time(now);
         }
         let mut crew_action = None;
+        let mut cached_route = None;
         let shell = self.app.shell_mut();
         shell.system.settings.theme = self.theme_preference;
         shell.prepare_palette(&self.store);
@@ -1079,7 +1089,7 @@ impl App {
                 #[cfg(all(target_os = "macos", feature = "counting"))]
                 if let Some(stream) = &mut self.stream {
                     redraw = self.app.frame_with_session(ui, &self.store, &mut |ui, _| {
-                        stream.draw(ui, self.graphics.images());
+                        stream.draw(ui, self.graphics.images(), &self.store);
                     });
                     return;
                 }
@@ -1090,6 +1100,7 @@ impl App {
                                 ui,
                                 crew_rows,
                                 &runtime.sends,
+                                &self.store,
                                 pending_crew_thread,
                                 crew_send,
                                 crew_ask,
@@ -1105,6 +1116,7 @@ impl App {
                                 ui,
                                 &self.crew_fixture_rows,
                                 &[],
+                                &self.store,
                                 None,
                                 crew_send,
                                 self.crew_fixture_asks.first().map(|ask| (ask, false)),
@@ -1127,7 +1139,7 @@ impl App {
                         })
                 } else if self.connection.is_some() && self.store.status.is_none() {
                     self.app.frame_with_session(ui, &self.store, &mut |ui, route| {
-                        self.live_view.draw_cached(ui, &self.store, self.graphics.images(), route);
+                        cached_route = self.live_view.draw_cached(ui, &self.store, self.graphics.images(), route);
                     })
                 } else {
                     self.app.frame(ui, &self.store)
@@ -1147,6 +1159,10 @@ impl App {
             return Err(error.to_string());
             #[cfg(target_os = "ios")]
             warn_platform_once(&error);
+        }
+        if let Some(route) = cached_route {
+            self.app.shell_mut().navigate(route);
+            redraw = true;
         }
         if self.ui.media_paste_requested() {
             self.clipboard_target = self.app.shell().new_sheet.attachment_target().map(AttachmentTarget::Launch).or_else(|| {

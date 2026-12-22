@@ -1,4 +1,5 @@
 use app_core::conversation::{Attachment, Kind, Row};
+use app_core::store::Store;
 use pxui::images::Images;
 use pxui::ui::{Node, SectionList, SectionPart};
 use pxui::{Button, Handle, ImageStyle, Label, Ui};
@@ -99,6 +100,7 @@ impl LiveRows {
         earlier: &[Row],
         rows: &[Row],
         images: &Images,
+        store: &Store,
         sub: Option<(&str, &str, &SessionQuery)>,
     ) -> Option<Route> {
         let filtered = sub.is_some();
@@ -128,7 +130,7 @@ impl LiveRows {
             &|i| at(i).id as i64,
             &mut |ui, part, _| match part {
                 SectionPart::Row(i) => {
-                    if let Some(next) = self.row(ui, at(i), images, sub) {
+                    if let Some(next) = self.row(ui, at(i), images, store, sub) {
                         route = Some(next);
                     }
                 }
@@ -209,6 +211,7 @@ impl LiveRows {
         ui: &mut Ui,
         row: &Row,
         images: &Images,
+        store: &Store,
         sub: Option<(&str, &str, &SessionQuery)>,
     ) -> Option<Route> {
         let mut route = None;
@@ -270,7 +273,7 @@ impl LiveRows {
                             ui.label(&row.title, Label::CAPTION.bold());
                         }
                         if let Some(text) = &row.markdown {
-                            route = markdown::draw(ui, text);
+                            route = markdown::draw(ui, text, store);
                         } else if !row.text.is_empty() {
                             self.text = Some(ui.label(&row.text, REPLY_TEXT));
                         }
@@ -358,6 +361,7 @@ fn earlier_and_live_rows_share_the_keyed_transcript() {
                 &earlier,
                 &live,
                 &images,
+                &Store::default(),
                 Some(("peer", "chat", &filters)),
             );
         });
@@ -385,7 +389,7 @@ fn live_rows_follow_growth_until_the_reader_scrolls_up() {
         view.prepare(&[], rows, "");
         ui.frame(&FrameIn::new(500.0, 300.0), &mut |ui| {
             ui.column(Node::column().h(Size::Grow), |ui| {
-                view.draw(ui, &[], rows, &images, None);
+                view.draw(ui, &[], rows, &images, &Store::default(), None);
             });
         })
         .unwrap();

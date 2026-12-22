@@ -82,12 +82,11 @@ impl LiveView {
         self.select_draft(Some(DraftTarget::Session { node: node.into(), session: session.into() }));
     }
 
-    pub fn draw_cached(&mut self, ui: &mut Ui, store: &Store, images: &Images, route: &Route) {
-        let Route::Session { machine, id, .. } = route else { return };
+    pub fn draw_cached(&mut self, ui: &mut Ui, store: &Store, images: &Images, route: &Route) -> Option<Route> {
+        let Route::Session { machine, id, .. } = route else { return None };
         ui.label("Offline", Label::CAPTION);
-        if let Some(chat) = store.cached_chats.iter().find(|chat| chat.node == *machine && chat.session == *id) {
-            self.rows.draw(ui, &[], &chat.rows, images, None);
-        }
+        let chat = store.cached_chats.iter().find(|chat| chat.node == *machine && chat.session == *id)?;
+        self.rows.draw(ui, &[], &chat.rows, images, store, None)
     }
 
     pub fn select(&mut self, key: Option<&ChatKey>) {
@@ -143,6 +142,7 @@ impl LiveView {
         ui: &mut Ui,
         rows: &[Row],
         sends: &[Sending],
+        store: &Store,
         thread: Option<&str>,
         can_send: bool,
         request: Option<(&Request, bool)>,
@@ -159,7 +159,7 @@ impl LiveView {
         ui.column(Node::column().w(Size::Grow).h(Size::Grow).gap(8.0), |ui| {
             action = self
                 .rows
-                .draw(ui, &[], rows, images, None)
+                .draw(ui, &[], rows, images, store, None)
                 .map(Action::Navigate);
             for send in sends
                 .iter()
@@ -489,7 +489,7 @@ impl LiveView {
                 && store.auth == Auth::SignedIn
                 && live.loading_chat();
             if !self.draw_loading(ui, pending) {
-                if let Some(next) = self.rows.draw(ui, earlier, rows, images, sub) {
+                if let Some(next) = self.rows.draw(ui, earlier, rows, images, store, sub) {
                     action = Some(Action::Navigate(next));
                 }
             }
@@ -921,7 +921,7 @@ fn crew_timeline_draws_build_wake_handoff_and_saved_skill() {
     let image = Images::default();
     for i in 0..3 {
         ui.frame(&FrameIn::new(740.0, 960.0).time(f64::from(i + 1)), &mut |ui| {
-            view.draw_crew(ui, &rows, &[], None, false, None, &image);
+            view.draw_crew(ui, &rows, &[], &Store::default(), None, false, None, &image);
         }).unwrap();
         view.rows.finish(&ui);
     }
@@ -945,7 +945,7 @@ fn crew_asks_hide_answered_questions_and_submit_the_open_build_request() {
     let images = Images::default();
     let mut action = None;
     let mut draw = |ui: &mut Ui| {
-        action = view.draw_crew(ui, &[], &[], Some("crew"), true, Some((&asks[0], false)), &images).or(action.take());
+        action = view.draw_crew(ui, &[], &[], &Store::default(), Some("crew"), true, Some((&asks[0], false)), &images).or(action.take());
     };
     ui.frame(&FrameIn::new(740.0, 960.0), &mut draw).unwrap();
     assert!(testing::find(&ui, Role::Label, "Needs you").is_some());

@@ -1,32 +1,33 @@
 use app_core::markdown::{Block, Link, Markdown, Span, BOLD, CODE, ITALIC, STRIKE};
+use app_core::store::Store;
 use pxui::ui::{Look, Node, Size};
 use pxui::{Button, Label, Role, TextSpan, Ui};
 
 use super::REPLY_TEXT;
 use crate::{Route, SessionQuery};
 
-pub(super) fn draw(ui: &mut Ui, markdown: &Markdown) -> Option<Route> {
+pub(super) fn draw(ui: &mut Ui, markdown: &Markdown, store: &Store) -> Option<Route> {
     let mut route = None;
-    blocks(ui, &markdown.text, &markdown.blocks, &mut route);
+    blocks(ui, &markdown.text, &markdown.blocks, store, &mut route);
     route
 }
 
-fn blocks(ui: &mut Ui, text: &str, blocks: &[Block], route: &mut Option<Route>) {
+fn blocks(ui: &mut Ui, text: &str, blocks: &[Block], store: &Store, route: &mut Option<Route>) {
     for (i, block) in blocks.iter().enumerate() {
-        ui.id(i as u64, |ui| block_view(ui, text, block, route));
+        ui.id(i as u64, |ui| block_view(ui, text, block, store, route));
     }
 }
 
-fn block_view(ui: &mut Ui, text: &str, block: &Block, route: &mut Option<Route>) {
+fn block_view(ui: &mut Ui, text: &str, block: &Block, store: &Store, route: &mut Option<Route>) {
     match block {
-        Block::Paragraph(spans) => inline(ui, text, spans, REPLY_TEXT, route),
+        Block::Paragraph(spans) => inline(ui, text, spans, REPLY_TEXT, store, route),
         Block::Heading(level, spans) => {
             let style = if *level >= 3 {
                 REPLY_TEXT.bold()
             } else {
                 Label::TITLE.wrap().grow()
             };
-            inline(ui, text, spans, style, route);
+            inline(ui, text, spans, style, store, route);
         }
         Block::List(start, items) => {
             ui.column(Node::column().gap(2.0), |ui| {
@@ -42,7 +43,7 @@ fn block_view(ui: &mut Ui, text: &str, block: &Block, route: &mut Option<Route>)
                                 ui.label("•", Label::CAPTION);
                             }
                             ui.column(Node::column().w(Size::Grow), |ui| {
-                                blocks(ui, text, item, route)
+                                blocks(ui, text, item, store, route)
                             });
                         });
                     });
@@ -68,7 +69,7 @@ fn block_view(ui: &mut Ui, text: &str, block: &Block, route: &mut Option<Route>)
         }
         Block::Quote(children) => {
             ui.column(Node::column().pad_x(12.0), |ui| {
-                blocks(ui, text, children, route);
+                blocks(ui, text, children, store, route);
             });
         }
         Block::Rule => {
@@ -96,6 +97,7 @@ fn block_view(ui: &mut Ui, text: &str, block: &Block, route: &mut Option<Route>)
                                         } else {
                                             REPLY_TEXT
                                         },
+                                        store,
                                         route,
                                     )
                                 });
@@ -105,24 +107,28 @@ fn block_view(ui: &mut Ui, text: &str, block: &Block, route: &mut Option<Route>)
                 }
             });
         }
-        Block::Image { alt, .. } => inline(ui, text, alt, REPLY_TEXT, route),
+        Block::Image { alt, .. } => inline(ui, text, alt, REPLY_TEXT, store, route),
         Block::SessionCard { node, id, name } => {
-            if ui.button("session", name, &Button::DEFAULT).clicked {
-                *route = Some(session_route(node, id));
+            if store.session(node, id).is_some() {
+                if ui.button("session", name, &Button::DEFAULT).clicked {
+                    *route = Some(session_route(node, id));
+                }
+            } else {
+                ui.label(name, REPLY_TEXT);
             }
         }
     }
 }
 
-fn inline(ui: &mut Ui, text: &str, spans: &[Span], style: Label, route: &mut Option<Route>) {
+fn inline(ui: &mut Ui, text: &str, spans: &[Span], style: Label, store: &Store, route: &mut Option<Route>) {
     let mut previous = 0;
     if spans
         .iter()
-        .any(|span| matches!(span.link, Some(Link::Session { .. })))
+        .any(|span| visible_session_link(span, store).is_some())
     {
         ui.row(Node::row().wrap(), |ui| {
             for (i, span) in spans.iter().enumerate() {
-                if let Some(Link::Session { node, id }) = &span.link {
+                if let Some((node, id)) = visible_session_link(span, store) {
                     ui.id(i as u64, |ui| {
                         styled(ui, text, &spans[previous..i], style);
                         if ui
@@ -144,6 +150,11 @@ fn inline(ui: &mut Ui, text: &str, spans: &[Span], style: Label, route: &mut Opt
     } else {
         styled(ui, text, spans, style);
     }
+}
+
+fn visible_session_link<'a>(span: &'a Span, store: &Store) -> Option<(&'a str, &'a str)> {
+    let Some(Link::Session { node, id }) = &span.link else { return None };
+    store.session(node, id).map(|_| (node.as_ref(), id.as_ref()))
 }
 
 fn styled(ui: &mut Ui, text: &str, spans: &[Span], style: Label) {
@@ -206,16 +217,24 @@ fn session_route(node: &str, id: &str) -> Route {
 fn prepared_markdown_renders_and_opens_a_session_card() {
     use pxui::testing;
     let content = Markdown::parse(
-        "## **Fixture**\n\n[Related chat](/sessions/desk/session-123)",
+        "## **Fixture**\n\n[Related chat](/sessions/desk/session-123)\n\n[Private card](/sessions/other/session-123)\n\nOpen [Private link](/sessions/other/session-456)",
         false,
         false,
     );
+    let mut store = Store::default();
+    store.sessions.push(app_core::store::SessionRow {
+        node_id: "desk".into(), id: "session-123".into(), ..Default::default()
+    });
     let mut route = None;
     let mut build = |ui: &mut Ui| {
-        route = draw(ui, &content).or(route.take());
+        route = draw(ui, &content, &store).or(route.take());
     };
     let mut ui = pxui::doc::frames(2, &mut build);
     assert!(testing::find(&ui, Role::Label, "Fixture").is_some());
+    assert!(testing::find(&ui, Role::Label, "Private card").is_some());
+    assert!(testing::find(&ui, Role::Label, "Open Private link").is_some());
+    assert!(testing::find(&ui, Role::Button, "Private card").is_none());
+    assert!(testing::find(&ui, Role::Button, "Private link").is_none());
     let card = testing::find(&ui, Role::Button, "Related chat").unwrap();
     testing::click(
         &mut ui,
@@ -236,7 +255,7 @@ fn styled_markdown_copies_a_code_block_through_the_clipboard_request() {
         false,
     );
     let mut build = |ui: &mut Ui| {
-        draw(ui, &markdown);
+        draw(ui, &markdown, &Store::default());
     };
     let mut ui = pxui::doc::frames(2, &mut build);
     let button = pxui::testing::find(&ui, Role::Button, "Copy code").unwrap();

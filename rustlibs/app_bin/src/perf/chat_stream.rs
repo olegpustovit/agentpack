@@ -54,9 +54,9 @@ impl Stream {
         Ok(count != 0)
     }
 
-    pub fn draw(&mut self, ui: &mut Ui, images: &Images) {
+    pub fn draw(&mut self, ui: &mut Ui, images: &Images, store: &app_core::store::Store) {
         ui.column(Node::column().h(Size::Grow), |ui| {
-            self.view.draw(ui, &[], &self.rows, images, None);
+            self.view.draw(ui, &[], &self.rows, images, store, None);
         });
     }
 
