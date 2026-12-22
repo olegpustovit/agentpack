@@ -4,7 +4,8 @@ use crate::apple::usage_calendar;
 #[path = "usage_calendar_linux.rs"]
 mod usage_calendar;
 use app_core::client::{Client, Error, ErrorKind};
-use app_core::conversation::{Kind as RowKind, Row};
+use app_core::conversation::{valid_id, Kind as RowKind, Row};
+use app_core::markdown::{Block, Markdown, Span};
 use app_core::readers::{
     crew as crew_read, settings as settings_read, system_actions, system_panes, threads,
 };
@@ -12,6 +13,7 @@ use app_core::readers::project::{Target, snapshots::SnapshotReply};
 use app_ui::Route;
 use app_ui::shell::project::{Action as ProjectAction, Details, Reply as ProjectReply};
 use app_ui::{crew, settings, system};
+use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -62,6 +64,7 @@ pub(super) enum Data {
     PublicVerified(Box<str>, Box<str>),
     OpenBrowser(Box<str>),
     CrewSaved(Box<str>),
+    CrewHarness(Box<str>, Result<threads::Thread, Error>),
     Project(Target, Result<ProjectReply, Error>, &'static str),
     SignedOut,
 }
@@ -72,6 +75,7 @@ pub(super) enum Request {
     LoginStatus(settings::AgentTarget, Box<str>),
     AddPeer(Box<str>),
     SaveAgent(crew::Draft),
+    CrewHarness { thread: Box<str>, rev: u64, harness: &'static str },
     Project(Target, ProjectAction),
 }
 
@@ -122,6 +126,10 @@ impl Request {
             Self::AddPeer(id) => {
                 client.add_removed_peer(&id)?;
                 collect(client, &Page::Machines)?
+            }
+            Self::CrewHarness { thread, rev, harness } => {
+                let result = client.set_crew_thread_harness(&thread, rev, harness);
+                vec![Data::CrewHarness(thread, result)]
             }
             Self::SaveAgent(draft) => {
                 let row = client.save_crew_agent(&system_panes::AgentDraft {
@@ -738,6 +746,8 @@ fn crew(client: &mut Client) -> Result<Data, Error> {
                     context: None,
                     builds,
                     updated_at: row.updated_at,
+                    harness: row.harness,
+                    rev: row.rev,
                 }
             })
             .collect();
@@ -754,6 +764,7 @@ fn crew_agent(row: crew_read::Agent) -> crew::Agent {
         id: row.id,
         rev: row.rev,
         name: row.name,
+        seed: row.seed,
         job: row.job,
         instructions: row.instructions,
         builds,
@@ -795,71 +806,129 @@ fn thread(
     let receipt = if let Some(turn) = selected {
         let key = context.unwrap_or(&turn.agent_id).into();
         let receipt = client.crew_receipt(id, &turn.id).ok();
-        let (instructions, summary, size) = receipt
-            .map(|row| {
-                let size = row.usage.and_then(|usage| {
-                    Some(format!("{} of {} tokens", usage.used?, usage.size?).into())
-                });
-                (row.instructions, row.summary, size)
-            })
-            .unwrap_or_default();
-        Some(crew::Context {
+        let mut context = crew::Context {
             key,
-            instructions,
-            summary,
-            context_size: size,
-        })
+            turn_session: turn.session_id.clone(),
+            ..Default::default()
+        };
+        if let Some(row) = receipt {
+            context.instructions = row.instructions;
+            context.summary = row.summary;
+            context.context_size = row.usage.and_then(|usage| {
+                Some(format!("{} of {} tokens", usage.used?, usage.size?).into())
+            });
+            context.harness = row.harness.filter(|value| !value.is_empty())
+                .map(|value| harness_name(&value).into());
+            context.harness_reason = row.harness_reason.filter(|value| !value.is_empty());
+            context.model = row.model.filter(|value| !value.is_empty());
+        }
+        Some(context)
     } else {
         None
     };
-    let rows = data
-        .items
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|item| {
-            let text = item
-                .body
-                .get("text")
-                .and_then(|value| value.as_str())
-                .or_else(|| item.body.get("message").and_then(|value| value.as_str()))
-                .unwrap_or_default();
-            let (kind, title) = match item.kind.as_ref() {
-                "message" if item.author_kind.as_ref() == "owner" => (RowKind::User, "You"),
-                "message" if item.author_kind.as_ref() == "agent" => (
-                    RowKind::Agent,
-                    agents
-                        .iter()
-                        .find(|agent| agent.id == item.author_id)
-                        .map_or(item.author_id.as_ref(), |agent| agent.name.as_ref()),
-                ),
-                "notice" => (RowKind::Notice, ""),
-                "summary" => (RowKind::Notice, "Summary"),
-                "wake" => (RowKind::Notice, "Wake"),
-                "question" => (RowKind::Elicitation, "Needs you"),
-                "build" => (RowKind::Tool, "Build"),
-                _ => return None,
-            };
-            let text = if text.is_empty() {
-                item.body
-                    .get("question")
-                    .or_else(|| item.body.get("title"))
-                    .and_then(|value| value.as_str())
-                    .unwrap_or_default()
-            } else {
-                text
-            };
-            let mut row = Row {
-                id: item.seq,
-                kind,
-                title: title.into(),
-                text: text.into(),
-                ..Row::default()
-            };
-            row.prepare_markdown(false);
-            Some(row)
-        })
-        .collect();
-    Ok(Data::Thread(id.into(), receipt, rows))
+    Ok(Data::Thread(id.into(), receipt, crew_rows(data.items.unwrap_or_default(), agents)))
+}
+
+fn crew_rows(items: Vec<threads::Item>, agents: &[crew::Agent]) -> Vec<Row> {
+    let mut builds = HashMap::<(Box<str>, Box<str>), usize>::new();
+    let mut rows = Vec::<Row>::with_capacity(items.len());
+    for item in items {
+        let field = |key: &str| item.body.get(key).and_then(|value| value.as_str()).unwrap_or_default();
+        let first = |keys: &[&str]| keys.iter().map(|key| field(key)).find(|text| !text.is_empty()).unwrap_or_default();
+        let author = crew::agent_name(agents, &item.author_id);
+        let mut row = Row { id: item.seq, ..Row::default() };
+        let (kind, title, text) = match item.kind.as_ref() {
+            "message" if item.author_kind.as_ref() == "owner" => (RowKind::User, "You", first(&["text", "message"])),
+            "message" if item.author_kind.as_ref() == "agent" => (RowKind::Agent, author, first(&["text", "message"])),
+            "notice" => (RowKind::Notice, "", first(&["text", "message"])),
+            "summary" => (RowKind::Notice, "Summary", first(&["text", "summary"])),
+            "wake" => (RowKind::Notice, "Woke", first(&["name", "trigger", "kind", "text"])),
+            "question" => (RowKind::Elicitation, "Needs you", first(&["question", "text"])),
+            "memory" if field("action") == "skill_saved" => {
+                row.title = format!("{author} learned a skill");
+                (RowKind::Notice, "", field("name"))
+            }
+            "handoff" => {
+                let from = crew::agent_name(agents, item.body.get("from").and_then(|value| value.as_str()).unwrap_or(&item.author_id));
+                let to = crew::agent_name(agents, field("to"));
+                row.title = format!("{from} → {to}");
+                (RowKind::Notice, "", first(&["objective", "text"]))
+            }
+            "build" => {
+                let name = field("title");
+                let (node, id) = (field("machine"), field("session_id"));
+                let mut status = first(&["state"]).replace('_', " ");
+                let result = field("result");
+                if !result.is_empty() {
+                    if !status.is_empty() { status.push_str(" · "); }
+                    status.push_str(result);
+                }
+                row.kind = RowKind::Rich;
+                if valid_id(node) && valid_id(id) {
+                    let index = builds.entry((node.into(), id.into())).or_insert(rows.len());
+                    let previous = rows.get(*index);
+                    let name = if name.is_empty() {
+                        previous.and_then(|row| row.markdown.as_ref()).and_then(|markdown| {
+                            match markdown.blocks.first()? {
+                                Block::SessionCard { name, .. } => Some(name.as_ref()),
+                                _ => None,
+                            }
+                        }).unwrap_or("Build")
+                    } else {
+                        name
+                    };
+                    let mut blocks = vec![Block::SessionCard { node: node.into(), id: id.into(), name: name.into() }];
+                    if !status.is_empty() {
+                        blocks.push(Block::Paragraph(vec![Span { range: 0..status.len(), flags: 0, link: None }]));
+                    }
+                    row.markdown = Some(Markdown { text: status, blocks });
+                    if let Some(previous) = previous {
+                        row.id = previous.id;
+                        rows[*index] = row;
+                        continue;
+                    }
+                } else {
+                    row.title = if name.is_empty() { "Build" } else { name }.into();
+                    row.text = status;
+                }
+                rows.push(row);
+                continue;
+            }
+            _ => continue,
+        };
+        row.kind = kind;
+        if row.title.is_empty() { row.title = title.into(); }
+        row.text = text.into();
+        row.prepare_markdown(false);
+        rows.push(row);
+    }
+    rows
+}
+
+#[cfg(test)]
+#[test]
+fn crew_rows_keep_build_position_and_show_the_latest_state() {
+    let item = |seq, kind: &str, body: &str| threads::Item {
+        seq,
+        kind: kind.into(),
+        body: body.parse().unwrap(),
+        ..Default::default()
+    };
+    let rows = crew_rows(vec![
+        item(1, "build", r#"{"machine":"desk","session_id":"build-a","title":"Check tests","state":"working"}"#),
+        item(2, "wake", r#"{"trigger":"Review results"}"#),
+        item(3, "handoff", r#"{"from":"dana","to":"moss","objective":"Review the branch"}"#),
+        item(4, "memory", r#"{"action":"skill_saved","name":"Build checks"}"#),
+        item(5, "build", r#"{"machine":"desk","session_id":"build-a","state":"finished","result":"Passed"}"#),
+    ], &[]);
+    assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), [1, 2, 3, 4]);
+    let card = rows[0].markdown.as_ref().unwrap();
+    assert!(matches!(&card.blocks[0], Block::SessionCard { node, id, name }
+        if node.as_ref() == "desk" && id.as_ref() == "build-a" && name.as_ref() == "Check tests"));
+    assert_eq!(card.text, "finished · Passed");
+    assert_eq!(rows[1].text, "Review results");
+    assert_eq!(rows[2].title, "dana → moss");
+    assert_eq!(rows[3].text, "Build checks");
 }
 
 fn harness_name(id: &str) -> &str {

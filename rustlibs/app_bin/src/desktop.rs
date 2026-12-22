@@ -1084,7 +1084,7 @@ impl App {
                 let shell = self.app.shell_mut();
                 match &shell.route {
                     Route::Thread { id, .. } => {
-                        self.crew_view.apply_crew(action, runtime, &self.store, Some(id), None)
+                        self.crew_view.apply_crew(action, runtime, &self.store, Some(id), shell.crew.recipient(id))
                     }
                     Route::NewThread { with } => self.crew_view.apply_crew(
                         action,

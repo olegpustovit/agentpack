@@ -7,6 +7,7 @@ pub fn crew_fixture() -> Crew {
             id: "fixture-agent".into(),
             rev: 2,
             name: "Dana".into(),
+            seed: 1,
             job: "Review build results".into(),
             instructions: "Read the latest checks".into(),
             builds: Builds::Ask,
@@ -17,17 +18,48 @@ pub fn crew_fixture() -> Crew {
             members: vec!["fixture-agent".into()],
             needs_you: true,
             working: false,
-            builds: vec![dispatch::build_origin("session-fixture-00".into(), None, "Build review")],
+            builds: vec![dispatch::build_origin(
+                "session-fixture-00".into(),
+                None,
+                "Build review",
+            )],
             updated_at: "2026-12-01T10:00:00Z".into(),
             context: Some(Context {
                 key: "fixture-agent".into(),
                 instructions: Some("Read the latest checks".into()),
                 summary: None,
                 context_size: Some("1,200 tokens".into()),
+                harness: Some("Codex".into()),
+                harness_reason: Some("Forced for this thread".into()),
+                ..Context::default()
             }),
+            rev: 1,
+            ..Thread::default()
         }],
     );
     crew
+}
+
+#[test]
+fn crew_faces_only_request_motion_for_working_agents() {
+    let crew = crew_fixture();
+    for (working, reduced, animated) in [
+        (false, false, false),
+        (true, true, false),
+        (true, false, true),
+    ] {
+        let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+        for time in [1.0, 1.01, 1.02] {
+            ui.frame(
+                &pxui::FrameIn::new(120.0, 80.0)
+                    .time(time)
+                    .reduced_motion(reduced),
+                &mut |ui| face(ui, &crew.agents, "fixture-agent", working),
+            )
+            .unwrap();
+        }
+        assert_eq!(ui.repaint_at().is_some(), animated);
+    }
 }
 
 #[cfg(test)]
@@ -36,7 +68,7 @@ fn crew_owner_sees_agents_and_a_thread_while_guest_opens_build() {
     use crate::{AppUi, SessionQuery};
     use app_core::store::Store;
     use pxui::ui::Role;
-    use pxui::{testing, FrameIn};
+    use pxui::{FrameIn, testing};
 
     let store = Store::default();
     let mut app = AppUi::new(Route::Agents);
@@ -59,6 +91,25 @@ fn crew_owner_sees_agents_and_a_thread_while_guest_opens_build() {
     })
     .unwrap();
     assert!(testing::find(&ui, Role::Label, "1,200 tokens").is_some());
+    assert!(testing::find(&ui, Role::Label, "Forced for this thread").is_some());
+    let target = testing::find(&ui, Role::Button, "Dana").unwrap();
+    for kind in [pxui::Event::POINTER_PRESSED, pxui::Event::POINTER_RELEASED] {
+        let event = pxui::Event::pointer(
+            kind,
+            0,
+            f64::from(target.x + target.w / 2.0),
+            f64::from(target.y + target.h / 2.0),
+        );
+        ui.frame(&FrameIn::new(1200.0, 800.0).events(&[event]), &mut |ui| {
+            app.frame(ui, &store);
+        })
+        .unwrap();
+    }
+    assert_eq!(
+        app.shell().crew.recipient("fixture-thread"),
+        Some("fixture-agent")
+    );
+    assert_eq!(app.shell().crew.recipient("other-thread"), None);
 
     app.shell_mut().crew.unavailable();
     ui.frame(&frame, &mut |ui| {

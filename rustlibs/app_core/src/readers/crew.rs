@@ -12,6 +12,7 @@ pub struct Agents {
 pub struct Agent {
     pub id: Box<str>,
     pub name: Box<str>,
+    pub seed: i64,
     pub harness: Box<str>,
     pub model: Box<str>,
     pub job: Box<str>,

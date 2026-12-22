@@ -149,6 +149,10 @@ pub struct Receipt {
     pub summary: Option<Box<str>>,
     pub instructions: Option<Box<str>>,
     pub usage: Option<ReceiptUsage>,
+    pub harness: Option<Box<str>>,
+    #[serde(alias = "reason")]
+    pub harness_reason: Option<Box<str>>,
+    pub model: Option<Box<str>>,
 }
 
 #[derive(Deserialize)]

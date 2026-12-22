@@ -1,8 +1,12 @@
 pub mod dispatch;
 
 use crate::Route;
-use pxui::ui::{Node, Segment, Size};
-use pxui::{AreaCallbacks, Button, Label, Segmented, TextArea, TextField, Ui};
+use app_core::store::Store;
+use pxui::ui::{Keyframe, Node, Segment, Size, key_of};
+use pxui::{
+    AreaCallbacks, Button, Dropdown, Fill, Keyframes, Label, Repeat, Rgba, Segmented, TextArea,
+    TextField, Ui,
+};
 
 #[cfg(any(test, feature = "fixtures"))]
 mod fixtures;
@@ -17,12 +21,15 @@ pub struct Crew {
     draft: Option<Draft>,
     drafted_for: Option<Box<str>>,
     action: Option<Action>,
+    recipient: Option<(Box<str>, Box<str>)>,
+    harness_pending: Option<Box<str>>,
 }
 
 pub struct Agent {
     pub id: Box<str>,
     pub rev: u64,
     pub name: Box<str>,
+    pub seed: i64,
     pub job: Box<str>,
     pub instructions: Box<str>,
     pub builds: Builds,
@@ -36,6 +43,7 @@ pub enum Builds {
     Auto,
 }
 
+#[derive(Default)]
 pub struct Thread {
     pub id: Box<str>,
     pub title: Box<str>,
@@ -45,13 +53,20 @@ pub struct Thread {
     pub context: Option<Context>,
     pub builds: Vec<dispatch::BuildOrigin>,
     pub updated_at: Box<str>,
+    pub harness: Box<str>,
+    pub rev: u64,
 }
 
+#[derive(Default)]
 pub struct Context {
     pub key: Box<str>,
     pub instructions: Option<Box<str>>,
     pub summary: Option<Box<str>>,
     pub context_size: Option<Box<str>>,
+    pub harness: Option<Box<str>>,
+    pub harness_reason: Option<Box<str>>,
+    pub model: Option<Box<str>>,
+    pub turn_session: Option<Box<str>>,
 }
 
 #[derive(Clone, Default)]
@@ -66,7 +81,26 @@ pub struct Draft {
 
 pub enum Action {
     SaveAgent(Draft),
+    ThreadHarness {
+        thread: Box<str>,
+        rev: u64,
+        harness: &'static str,
+    },
 }
+
+const HARNESSES: [&str; 8] = [
+    "", "claude", "codex", "cursor", "opencode", "omp", "grok", "agy",
+];
+const HARNESS_CHOICES: [Segment<'static>; 8] = [
+    Segment::new("Auto"),
+    Segment::new("Claude Code"),
+    Segment::new("Codex"),
+    Segment::new("Cursor"),
+    Segment::new("OpenCode"),
+    Segment::new("Oh My Pi"),
+    Segment::new("Grok"),
+    Segment::new("Antigravity"),
+];
 
 impl Crew {
     pub fn replace(&mut self, agents: Vec<Agent>, mut threads: Vec<Thread>) {
@@ -99,6 +133,32 @@ impl Crew {
             .map(|row| row.id.as_ref())
     }
 
+    pub fn recipient(&self, thread: &str) -> Option<&str> {
+        let (target, agent) = self.recipient.as_ref()?;
+        (target.as_ref() == thread
+            && self
+                .threads
+                .iter()
+                .any(|row| row.id.as_ref() == thread && row.members.contains(agent)))
+        .then_some(agent.as_ref())
+    }
+
+    pub fn finish_harness(&mut self, thread: &str, update: Option<(Box<str>, u64)>) {
+        if self.harness_pending.as_deref() == Some(thread) {
+            self.harness_pending = None;
+        }
+        if let Some((harness, rev)) = update {
+            if let Some(row) = self
+                .threads
+                .iter_mut()
+                .find(|row| row.id.as_ref() == thread && row.rev <= rev)
+            {
+                row.harness = harness;
+                row.rev = rev;
+            }
+        }
+    }
+
     pub(crate) fn draw_threads(&self, ui: &mut Ui) -> Option<Route> {
         let mut next = None;
         if ui
@@ -124,22 +184,28 @@ impl Crew {
                             context: None,
                         });
                     }
-                    if thread.needs_you {
-                        ui.label("Needs you", Label::CAPTION);
-                    } else if thread.working {
-                        ui.label("Working", Label::CAPTION);
-                    }
+                    ui.row(Node::row().gap(6.0), |ui| {
+                        for (index, member) in thread.members.iter().take(3).enumerate() {
+                            face(ui, &self.agents, member, index == 0 && thread.working);
+                            ui.label(agent_name(&self.agents, member), Label::CAPTION);
+                        }
+                        if thread.needs_you {
+                            ui.label("Needs you", Label::CAPTION);
+                        } else if thread.working {
+                            ui.label("Working", Label::CAPTION);
+                        }
+                    });
                 });
             },
         );
         next
     }
 
-    pub(crate) fn draw(&mut self, ui: &mut Ui, route: &Route) -> Option<Route> {
+    pub(crate) fn draw(&mut self, ui: &mut Ui, store: &Store, route: &Route) -> Option<Route> {
         let mut next = None;
         if let Route::Thread { id, context } = route {
             ui.column(Node::column().w(Size::Grow).pad_x(16.0).gap(8.0), |ui| {
-                next = self.draw_thread(ui, id, context.as_deref());
+                next = self.draw_thread(ui, store, id, context.as_deref());
             });
             return next;
         }
@@ -207,6 +273,7 @@ impl Crew {
         for agent in &self.agents {
             ui.id(pxui::ui::key_of(0, &agent.id), |ui| {
                 ui.row(Node::row().gap(12.0), |ui| {
+                    face(ui, &self.agents, &agent.id, false);
                     if ui
                         .button("open-agent", &agent.name, &Button::DEFAULT)
                         .clicked
@@ -222,15 +289,69 @@ impl Crew {
         next
     }
 
-    fn draw_thread(&self, ui: &mut Ui, id: &str, context: Option<&str>) -> Option<Route> {
+    fn draw_thread(
+        &mut self,
+        ui: &mut Ui,
+        store: &Store,
+        id: &str,
+        context: Option<&str>,
+    ) -> Option<Route> {
         let Some(thread) = self.threads.iter().find(|row| row.id.as_ref() == id) else {
             ui.label("Thread is unavailable", Label::TITLE);
             return None;
         };
         ui.label(thread.title(), Label::TITLE);
-        for member in &thread.members {
-            if let Some(agent) = self.agents.iter().find(|agent| &agent.id == member) {
-                ui.label(&agent.name, Label::CAPTION);
+        let target = self.recipient(id);
+        let mut recipient = None;
+        ui.row(Node::row().gap(6.0).wrap(), |ui| {
+            if ui
+                .button(
+                    "everyone",
+                    "Everyone",
+                    &Button::DEFAULT.selected(target.is_none()),
+                )
+                .clicked
+            {
+                recipient = Some(None);
+            }
+            for (index, member) in thread.members.iter().enumerate() {
+                face(ui, &self.agents, member, index == 0 && thread.working);
+                let selected = target == Some(member.as_ref());
+                if ui
+                    .button(
+                        key_of(0, member),
+                        agent_name(&self.agents, member),
+                        &Button::DEFAULT.selected(selected),
+                    )
+                    .clicked
+                {
+                    recipient = Some(Some((thread.id.clone(), member.clone())));
+                }
+            }
+        });
+        if let Some(recipient) = recipient {
+            self.recipient = recipient;
+        }
+        let pending = self.harness_pending.is_some();
+        if pending {
+            ui.label("Changing coding agent…", Label::CAPTION);
+        } else {
+            let harness = ui.dropdown(
+                "thread-harness",
+                "Coding agent",
+                &HARNESS_CHOICES,
+                HARNESSES
+                    .iter()
+                    .position(|harness| *harness == thread.harness.as_ref()),
+                &Dropdown::DEFAULT,
+            );
+            if let Some(pick) = harness.chosen.filter(|_| harness.response.changed) {
+                self.harness_pending = Some(thread.id.clone());
+                self.action = Some(Action::ThreadHarness {
+                    thread: thread.id.clone(),
+                    rev: thread.rev,
+                    harness: HARNESSES[pick],
+                });
             }
         }
         let selected = thread
@@ -241,6 +362,9 @@ impl Crew {
             ui.label("Context", Label::TITLE);
             for value in [
                 &selected.context_size,
+                &selected.harness,
+                &selected.model,
+                &selected.harness_reason,
                 &selected.instructions,
                 &selected.summary,
             ]
@@ -248,6 +372,24 @@ impl Crew {
             .flatten()
             {
                 ui.label(value, Label::BODY.wrap().grow());
+            }
+            if let Some(session) = selected.turn_session.as_deref().and_then(|id| {
+                store
+                    .sessions
+                    .iter()
+                    .chain(&store.history)
+                    .find(|row| row.id.as_ref() == id)
+            }) {
+                if ui
+                    .button("turn-source", "Open source chat", &Button::DEFAULT)
+                    .clicked
+                {
+                    return Some(Route::Session {
+                        machine: session.node_id.clone(),
+                        id: session.id.clone(),
+                        filters: Default::default(),
+                    });
+                }
             }
         }
         if let Some(receipt) = &thread.context {
@@ -337,6 +479,48 @@ impl Crew {
         }
         None
     }
+}
+
+fn face(ui: &mut Ui, agents: &[Agent], id: &str, working: bool) {
+    let Some(agent) = agents.iter().find(|row| row.id.as_ref() == id) else {
+        return;
+    };
+    const COLORS: [Rgba; 4] = [
+        Rgba::rgb(231, 173, 142),
+        Rgba::rgb(157, 188, 229),
+        Rgba::rgb(198, 173, 224),
+        Rgba::rgb(219, 194, 139),
+    ];
+    let tone = COLORS[agent.seed.rem_euclid(COLORS.len() as i64) as usize];
+    let node = ui.view_of(key_of(1 + i64::from(working), id), &agent.seed, |ui| {
+        let face = ui.node("face", Node::DEFAULT.w_px(22.0).h_px(22.0));
+        ui.canvas(&face, move |paint, rect| {
+            let x = rect.x + rect.w * 0.5;
+            let y = rect.y + rect.h * 0.5;
+            let ink = Some(Fill::new(Rgba::rgb(42, 33, 39)));
+            paint.circle((x, y), 10.0, Some(Fill::new(tone)), None);
+            paint.circle((x - 3.5, y - 1.0), 1.3, ink, None);
+            paint.circle((x + 3.5, y - 1.0), 1.3, ink, None);
+            paint.circle((x, y + 3.8), if working { 1.5 } else { 0.9 }, ink, None);
+        });
+    });
+    if working && !ui.tokens().reduced_motion {
+        ui.animate_keys(
+            &node,
+            &[
+                Keyframe::scale(0.0, 1.0, 1.0),
+                Keyframe::scale(0.7, 0.91, 0.95),
+            ],
+            &Keyframes::DEFAULT.repeat(Repeat::Forever).autoreverse(),
+        );
+    }
+}
+
+pub fn agent_name<'a>(agents: &'a [Agent], id: &'a str) -> &'a str {
+    agents
+        .iter()
+        .find(|agent| agent.id.as_ref() == id)
+        .map_or(id, |agent| agent.name.as_ref())
 }
 
 impl Thread {

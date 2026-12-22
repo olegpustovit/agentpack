@@ -1,7 +1,9 @@
-use crate::client::{Client, Error, ErrorKind, Timeout};
+use crate::client::{Client, Error, ErrorKind, Options, Timeout};
 use crate::conversation::valid_id;
 use serde::Deserialize;
 use serde_json::Value;
+use std::time::Duration;
+use ureq::http::Method;
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -16,6 +18,7 @@ pub struct Thread {
     pub title: Box<str>,
     pub lead: Box<str>,
     pub project_key: Box<str>,
+    pub harness: Box<str>,
     #[serde(alias = "agents")]
     pub members: Option<Vec<Member>>,
     pub builds: Option<Vec<Build>>,
@@ -77,6 +80,27 @@ pub struct Turn {
 impl Client {
     pub fn crew_threads(&mut self) -> Result<Threads, Error> {
         super::decode(self.read("/api/crew/threads", None, Timeout::Default)?)
+    }
+
+    pub fn set_crew_thread_harness(
+        &mut self,
+        thread: &str,
+        rev: u64,
+        harness: &str,
+    ) -> Result<Thread, Error> {
+        if !valid_id(thread) {
+            return Err(ErrorKind::InvalidResponse.into());
+        }
+        let body = serde_json::json!({"harness": harness, "model": "", "rev": rev});
+        super::decode(self.request(
+            Method::PATCH,
+            &format!("/api/crew/threads/{thread}"),
+            Some(body.to_string().as_bytes()),
+            Options {
+                timeout: Some(Duration::from_secs(15)),
+                ..Options::default()
+            },
+        )?)
     }
 
     pub fn crew_items(&mut self, thread: &str, after: Option<u64>) -> Result<Items, Error> {

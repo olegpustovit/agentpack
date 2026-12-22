@@ -750,8 +750,17 @@ impl Runtime {
         if let Some(peer) = shell.system.machines.take_add() {
             self.send_system(SystemRequest::AddPeer(peer));
         }
-        if let Some(crew::Action::SaveAgent(draft)) = shell.crew.take_action() {
-            self.send_system(SystemRequest::SaveAgent(draft));
+        if let Some(action) = shell.crew.take_action() {
+            match action {
+                crew::Action::SaveAgent(draft) => self.send_system(SystemRequest::SaveAgent(draft)),
+                crew::Action::ThreadHarness { thread, rev, harness } => {
+                    let request = SystemRequest::CrewHarness { thread: thread.clone(), rev, harness };
+                    if !self.net.command(Command::System(request)) {
+                        shell.crew.finish_harness(&thread, None);
+                        self.show_error(ErrorKind::Unreachable.into(), "Couldn't change the coding agent");
+                    }
+                }
+            }
         }
     }
 
@@ -914,6 +923,18 @@ impl Runtime {
                     shell.navigate(Route::CrewEdit { id });
                 }
             }
+            SystemData::CrewHarness(id, result) => match result {
+                Ok(row) => shell.crew.finish_harness(&id, Some((row.harness, row.rev))),
+                Err(error) => {
+                    shell.crew.finish_harness(&id, None);
+                    if error.kind == ErrorKind::SignedOut {
+                        self.sign_out(store, shell);
+                    } else {
+                        self.show_error(error, "Couldn't change the coding agent");
+                        self.reload_system();
+                    }
+                }
+            },
             SystemData::SignedOut => self.sign_out(store, shell),
         }
     }

@@ -130,6 +130,7 @@ fn crew_composer_dispatch_prefers_its_origin_then_the_agents_newest_thread() {
     crew.agents.push(Agent {
         id: "second-dana".into(),
         name: "Dana".into(),
+        seed: 2,
         rev: 0,
         job: "".into(),
         instructions: "".into(),
@@ -150,6 +151,7 @@ fn crew_composer_dispatch_prefers_its_origin_then_the_agents_newest_thread() {
         context: None,
         builds: Vec::new(),
         updated_at: "2026-12-01".into(),
+        ..Thread::default()
     });
     assert_eq!(
         crew.composer_dispatch(" @dana, check", "build-one")

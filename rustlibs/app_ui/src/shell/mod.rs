@@ -569,7 +569,7 @@ impl Shell {
                     ui.label("Checking Crew access", pxui::Label::BODY);
                     return false;
                 }
-                let next = self.crew.draw(ui, &self.route);
+                let next = self.crew.draw(ui, store, &self.route);
                 if matches!(self.route, Route::Thread { .. } | Route::NewThread { .. }) {
                     if let Some(draw) = chat.as_mut() {
                         draw(ui, &self.route);
