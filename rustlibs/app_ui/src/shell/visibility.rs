@@ -1,9 +1,10 @@
 //! Feedback for Build close and reopen actions.
 use app_core::client::{Error, ErrorKind};
-use app_core::store::SessionRow;
+use app_core::store::{SessionRow, Store};
 use pxui::Ui;
 
 use super::alerts::activity;
+use super::build_list::session_label;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Change {
@@ -73,13 +74,14 @@ impl Visibility {
         self.next.take()
     }
 
-    pub(super) fn draw(&mut self, ui: &mut Ui) -> bool {
+    pub(super) fn draw(&mut self, ui: &mut Ui, store: &Store) -> bool {
+        let title = |change: &Change| store.session(&change.node, &change.session).map_or("chat".into(), session_label);
         let pressed = match self.feedback.as_mut() {
             Some(Feedback::Closed(undo, deadline)) => {
                 let until = *deadline.get_or_insert_with(|| ui.now() + 4.0);
                 if ui.now() < until {
                     ui.repaint_after(until - ui.now());
-                    let pressed = activity(ui, "Closed chat", false, &[("Undo", true)]);
+                    let pressed = activity(ui, &format!("Closed “{}”", title(undo)), false, &[("Undo", true)]);
                     if pressed.is_some() { self.next = Some(undo.clone()); }
                     pressed
                 } else {
@@ -88,8 +90,9 @@ impl Visibility {
             }
             Some(Feedback::Failed(action, error)) => {
                 let outdated = matches!(error.kind, ErrorKind::NeedsUpdate);
-                let message = if outdated { "Needs update" } else if action.closed { "Couldn't close chat" } else { "Couldn't reopen chat" };
-                let pressed = activity(ui, message, true, &[("Retry", !outdated), ("Copy trace", error.trace.is_some()), ("Dismiss", true)]);
+                let verb = if action.closed { "close" } else { "reopen" };
+                let message = format!("Couldn't {verb} {}{}", title(action), if outdated { ": Needs update" } else { "" });
+                let pressed = activity(ui, &message, true, &[("Retry", !outdated), ("Copy trace", error.trace.is_some()), ("Dismiss", true)]);
                 match pressed {
                     Some("Copy trace") => {
                         let _ = ui.request_clipboard_write(error.trace.as_deref().unwrap_or_default());

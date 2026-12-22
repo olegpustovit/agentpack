@@ -390,14 +390,14 @@ fn picker_row_body(ui: &mut Ui, config: &PickerConfig) {
 // A picker's search: a 55 px band in title type over the results.
 fn picker_field_body(ui: &mut Ui, config: &PickerFieldConfig) {
     let pad = PICKER_PAD.get();
-    let (size, line) = if phone() { (20.0, 30.0) } else { (16.0, 23.2) };
+    let (size, line) = if phone() { (17.0, 25.5) } else { (16.0, 23.2) };
     let font = Font::BODY.size(size).weight(600).tracking(-0.02);
     ui.set_node_layout(&config.search, &Node::stack().w(Size::Grow).h_px(line + 2.0 * S[5]).pad_x(pad));
     ui.style(&config.search, &States::of(PLAIN.fill(ink(SURFACE))), State::default());
     ui.part(Part::EDITOR, Node::DEFAULT.w(Size::Grow).h(Size::Grow).margin(Edges::ZERO.l(-2.0).b(EDIT_LIFT)).inset(Edges::ZERO.l(2.0)).look(FIELD_TEXT.font(font)));
     if config.empty != 0 {
         ui.row(Node::row().w(Size::Grow).h(Size::Grow).padding(Edges::ZERO.b(2.0)).align(Align::Center), |ui| {
-            ui.label(config.text_of(&config.placeholder), TITLE.weight(600).tracking(-0.02).color(TEXT2).role(pxui::Role::Unknown));
+            ui.label(config.text_of(&config.placeholder), style(size, 600, line).tracking(-0.02).color(TEXT2).role(pxui::Role::Unknown));
         });
     }
     let limit = 480f32.min((ui.content_rect().h * 0.6).round());

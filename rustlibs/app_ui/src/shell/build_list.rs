@@ -55,6 +55,9 @@ fn open_waits(row: &SessionRow, now: u64) -> impl Iterator<Item = &app_core::sto
 }
 
 /// Why an idle chat will go on by itself: work still running, then an asked chat, then a timer.
+/// Chats of this machine come first, then each peer's in turn.
+pub(super) fn machine_rank(store: &Store, row: &SessionRow) -> usize { store.gateways.iter().position(|peer| peer.id == row.node_id).map_or(0, |at| at + 1) }
+
 fn waiting_word(row: &SessionRow, now: u64) -> Option<String> {
     let running = open_waits(row, now).filter(|item| !matches!(item.kind.as_ref(), "reply" | "wake")).count();
     if running > 0 { return Some(format!("{running} running")); }
@@ -412,7 +415,7 @@ impl BuildList {
         if find.is_empty() {
             // This machine's chats come first, then each peer's.
             let mut waiting: Vec<usize> = (0..sessions.len()).filter(|&index| listed(&sessions[index]) && state(index) == Glyph::NeedsYou).collect();
-            waiting.sort_by_key(|&index| store.gateways.iter().position(|peer| peer.id == sessions[index].node_id).map_or(0, |at| at + 1));
+            waiting.sort_by_key(|&index| machine_rank(store, &sessions[index]));
             if !waiting.is_empty() { rows.push(Listed::Heading { text: "Needs you".into(), fold: None }); }
             rows.extend(waiting.into_iter().map(|index| Listed::Chat(Row { index, title: families.title(index), child: None, needs_below: false, family: None, waiting: true })));
         }
@@ -467,11 +470,10 @@ impl BuildList {
         let mut history = std::mem::take(&mut self.history);
         let mut action = None;
         let mut asked = false;
-        // A phone's titles wrap, and a wrapped row's height is known a frame late: a kept list would stay where the first guess put it.
-        if self.finding().is_empty() && self.rename.is_none() && !kit::phone() {
+        if self.finding().is_empty() && self.rename.is_none() {
             let machines: Vec<_> = store.gateways.iter().map(|peer| (&peer.id, &peer.name, peer.online)).collect();
             let owners: Vec<_> = crew.build_owners().collect();
-            ui.view_of("build-rows", &(self.rows_revision, shown, machines, owners), |ui| self.draw_rows(ui, store, crew, shown, None, &mut |picked| action = Some(picked)));
+            ui.view_of("build-rows", &(self.rows_revision, shown, kit::phone(), machines, owners), |ui| self.draw_rows(ui, store, crew, shown, None, &mut |picked| action = Some(picked)));
         } else {
             let mut paging = |ui: &mut Ui| asked |= history.draw(ui);
             self.draw_rows(ui, store, crew, shown, Some(&mut paging), &mut |picked| action = Some(picked));
