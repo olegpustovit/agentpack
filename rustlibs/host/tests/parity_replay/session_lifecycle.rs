@@ -201,6 +201,9 @@ fn replay_lifecycle(group: &str) {
         .env("TS_SOCKET", root.join("offline.sock"))
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1");
+    if group == "snapshots" {
+        command.env("AGENTPACK_TEST_ACP", "3");
+    }
     let (gateway, address) = serve(command);
     let stop_workers = crate::worker::StopWorkers(&replay.home);
     if matches!(group, "browse" | "discovery" | "snapshots") {

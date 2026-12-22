@@ -697,7 +697,7 @@
       },
       {
         "method": "GET",
-        "path": "/api/agent-sessions?harness=codex\u0026directory=$ROOT/projects/app/.",
+        "path": "/api/agent-sessions?harness=codex\u0026directory=$ROOT/projects/app/.\u0026explicit=1",
         "request": {
           "Cookie": "agentpack_session=owner",
           "Origin": "$ORIGIN"
@@ -707,7 +707,7 @@
           "application/json"
         ],
         "body": [
-          "{\"sessions\":[]}\n"
+          "{\"sessions\":[{\"node_id\":\"fixture-cancel-node\",\"reachable\":true,\"id\":\"prior-1\",\"title\":\"Test\",\"cwd\":\"$ROOT/projects/app\"}]}\n"
         ]
       },
       {
