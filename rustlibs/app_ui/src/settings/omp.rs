@@ -150,12 +150,15 @@ impl Panes {
             ledger::form_line(ui, ledger, |ui| {
                 ui.row(Node::row().w(Size::Grow).gap(S[2]).align(Align::Baseline), |ui| {
                     if changed { ui.label("changed", *META); }
-                    ui.label(&row.label, BODY.grow().wrap());
+                    // One word is never cut: it runs out of a narrow column instead.
+                    ui.label(&row.label, if changed && !row.label.contains(' ') { *BODY } else { BODY.grow().wrap() });
                 });
                 if !row.description.is_empty() { ui.label(&row.description, META.grow().wrap()); }
                 if let Some(peer) = missing {
+                    let inline = !phone() && peer.message.len() < 40;
+                    if !inline { ui.label(&peer.message, META.color(TEXT).grow().wrap()); }
                     ui.row(FIT, |ui| {
-                        ui.label_fmt(format_args!("{} · ", peer.message), META.color(TEXT));
+                        ui.label_fmt(format_args!("{} · ", if inline { &*peer.message } else { "" }), META.color(TEXT));
                         sign_in = kit::text_button(ui, "omp-sign-in", "Sign in…", META.color(TEXT), TEXT, 17.4, false).clicked;
                     });
                 }
@@ -182,16 +185,17 @@ impl Panes {
                             let on = match pending { Some(OmpChange::Toggle(on)) => *on, Some(OmpChange::Reset) => row.inherited.as_deref() == Some("On"), _ => row.value.as_ref() == "On" };
                             if kit::switch(ui, "value", &row.label, on).clicked { *act = send(OmpChange::Toggle(!on)); }
                         }
-                        "enum" => if let Some(at) = ledger::popup(ui, "value", &row.label, self.now(row, pending), Size::Px(160.0), TEXT) { open.menu = Some((Menu::Choice(row.key.clone()), at)); },
+                        "enum" => if let Some(at) = ledger::popup(ui, "value", &row.label, self.now(row, pending), Size::Fit, TEXT2) { open.menu = Some((Menu::Choice(row.key.clone()), at)); },
                         "string" if row.names_role() => {
                             let now = self.now(row, pending);
                             let name = ROLES.iter().find(|(id, _)| *id == now).map_or(now, |(_, name)| name);
-                            if let Some(at) = ledger::popup(ui, "value", &row.label, name, Size::Px(160.0), TEXT) { open.menu = Some((Menu::Choice(row.key.clone()), at)); }
+                            if let Some(at) = ledger::popup(ui, "value", &row.label, name, Size::Fit, TEXT2) { open.menu = Some((Menu::Choice(row.key.clone()), at)); }
                         }
                         "string" | "number" => {
                             let draft = self.view.draft.as_ref().filter(|(key, _)| *key == row.key).map(|(_, text)| text);
-                            ui.row(Node::row().w_px(if row.kind.as_ref() == "number" { 120.0 } else { 208.0 }), |ui| {
-                                let input = kit::field(ui, "value", draft.map_or(self.now(row, pending), String::as_str), &Field { name: &row.label, placeholder: "Not set", ..Field::default() });
+                            let number = (row.kind.as_ref() == "number").then_some(120.0);
+                            ui.row(Node::row().w_px(number.unwrap_or(208.0)), |ui| {
+                                let input = kit::field(ui, "value", draft.map_or(self.now(row, pending), String::as_str), &Field { name: &row.label, placeholder: "Not set", quiet: true, number, ..Field::default() });
                                 if let Some(text) = input.changed { *act = Some((Some((row.key.clone(), text)), None)); return; }
                                 // Typed values apply on Enter or when the field loses focus.
                                 let Some(draft) = draft.filter(|text| self.valid(row, text) && (!input.focused || ui.key_pressed(pxui::KeyCode::Enter, pxui::Mods::NONE))) else { return };
@@ -231,7 +235,7 @@ impl Panes {
         let roles = row.names_role();
         let items: Vec<_> = if roles { ROLES.iter().map(|(id, name)| MenuItem::new(name).selected(**id == *row.editable)).collect() }
             else { row.options.iter().map(|option| MenuItem::new(option).selected(*option == row.editable)).collect() };
-        let result = ledger::menu(ui, "omp-menu", at, false, &row.label, &items, S[1]);
+        let result = kit::menu_grouped(ui, "omp-menu", at, false, &row.label, &items, S[1]);
         if let Some(index) = result.chosen {
             let value: &str = if roles { ROLES[index].0 } else { &row.options[index] };
             if *value != *row.editable { *action = Some(Action::Pane(PaneAction::Omp(key.into(), OmpChange::Edit { kind: row.kind.clone(), value: value.into() }))); }
@@ -243,18 +247,27 @@ impl Panes {
 impl Settings {
     pub(super) fn value_sheet(&mut self, ui: &mut Ui, form: &mut ValueForm) -> bool {
         ledger::sheet_head(ui, &form.label, &form.sentence);
-        ledger::area(ui, "omp-value", &mut form.text, &form.label, if form.kind.as_ref() == "lines" { "One item per line" } else { "" }, 8.0, self.open.fresh);
-        if let Some(error) = &self.open.error {
-            if matches!(error.kind, ErrorKind::InvalidResponse) { ledger::problem(ui, "Enter valid JSON."); } else { ledger::refusal(ui, "Couldn't save this setting.", error); }
-        }
-        let (cancel, save) = ledger::sheet_foot(ui, &self.open, "Cancel", "Save", true, false);
+        let (mut cancel, mut save) = (false, false);
+        ui.column(Node::column().w(Size::Grow).gap(S[2]), |ui| {
+            ledger::area(ui, "omp-value", &mut form.text, &form.label, if form.kind.as_ref() == "lines" { "One item per line" } else { "" }, 8.0, self.open.fresh);
+            if let Some(error) = &self.open.error {
+                if matches!(error.kind, ErrorKind::InvalidResponse) { ledger::problem(ui, "Enter valid JSON."); } else { ledger::refusal(ui, "Couldn't save this setting.", error); }
+            }
+            (cancel, save) = ledger::sheet_foot(ui, &self.open, "Cancel", "Save", true, false);
+        });
         if save { self.send(PaneAction::Omp(form.key.clone(), OmpChange::Edit { kind: form.kind.clone(), value: form.text.clone() })); }
         cancel
     }
 
     pub(super) fn model_sheet(&mut self, ui: &mut Ui, form: &mut ModelPicker) -> bool {
+        let mut out = false;
+        ui.column(Node::column().w(Size::Grow).gap(S[2]), |ui| out = self.model_choice(ui, form));
+        out
+    }
+
+    fn model_choice(&mut self, ui: &mut Ui, form: &mut ModelPicker) -> bool {
         ledger::sheet_head(ui, &format!("{} model", form.role), &format!("Used by every Oh My Pi session for the {} role.", form.role.to_lowercase()));
-        if let Some(query) = ui.search_field("omp-models-search", &form.query, &kit::search("Search models", "Search models")).changed.map(str::to_owned) { form.query = query; }
+        if let Some(query) = kit::field(ui, "omp-models-search", &form.query, &Field { name: "Search models", placeholder: "Search models", grab: self.open.fresh, ..Field::default() }).changed { form.query = query; }
         let catalog = match &self.panes.omp_models {
             Some(Ok(catalog)) => catalog,
             Some(Err(error)) if error.kind == ErrorKind::NeedsUpdate => { ledger::note(ui, format_args!("Needs update")); return ledger::sheet_foot(ui, &self.open, "Cancel", "", true, false).0; }
@@ -269,8 +282,8 @@ impl Settings {
         let users: Vec<_> = self.panes.omp.iter().flatten().filter(|row| row.role()).filter_map(|row| Some((row.key.strip_prefix("modelRoles.")?, model_of(&row.editable)?.0))).collect();
         let tall = (ui.content_rect().h * 0.5).min(480.0);
         ui.column(Node::column().w(Size::Grow).margin(Edges::xy(-S[2], 0.0)), |ui| {
-            columns(ui, 24.0, ["Model", "Input", "Ctx", "Max out", "$/M in·out"].map(|text| (text, META.size(12.0).weight(500))), |_| {});
-            ui.scroll_view("omp-models", Node::column().w(Size::Grow).max_h(tall - 24.0), |ui| {
+            columns(ui, 28.0, ["Model", "Input", "Ctx", "Max out", "$/M in·out"].map(|text| (text, META.size(12.0).weight(500))), |_| {});
+            kit::scroll(ui, "omp-models", Node::column().w(Size::Grow).max_h(tall - 28.0), |ui| {
                 let mut provider = "";
                 for model in &shown {
                     let owner = model.selector.split_once('/').map_or("", |(owner, _)| owner);
@@ -293,7 +306,7 @@ impl Settings {
                 ui.label("Thinking", *META);
                 let levels: Vec<&str> = std::iter::once("inherit").chain(model.thinking.iter().map(AsRef::as_ref)).collect();
                 let current = levels.iter().position(|level| **level == *form.level).unwrap_or(0);
-                if let Some(index) = kit::words(ui, "thinking", "Thinking", &levels, Some(current), *SMALL) { form.level = if index == 0 { Box::default() } else { levels[index].into() }; }
+                if let Some(index) = kit::words(ui, "thinking", "Thinking", &levels, Some(current), *BODY) { form.level = if index == 0 { Box::default() } else { levels[index].into() }; }
             }
             Some(_) => { ui.label("This model has no thinking levels.", *META); }
             None => { ui.label("Choose a model.", *META); }
@@ -356,7 +369,9 @@ fn model_row(ui: &mut Ui, model: &OmpModel, shown: &[&OmpModel], users: &[(&str,
             if shown.iter().any(|other| other.selector != model.selector && other.name == model.name && other.selector.split('/').next() == model.selector.split('/').next()) {
                 if let Some((_, id)) = model.selector.split_once('/') { ui.label(id, META.color(quiet)); }
             }
-            for (role, _) in users.iter().filter(|(_, selector)| **selector == *model.selector) { ui.label(&role.to_uppercase(), META.weight(600).color(quiet)); }
+            for (role, _) in users.iter().filter(|(_, selector)| **selector == *model.selector) {
+                ui.row(FIT.pad_x(S[1]).look(pxui::theme::Look::NONE.fill(if selected { ink(TEXT) } else { ink(SURFACE) })), |ui| { ui.label(&role.to_uppercase(), META.weight(600).color(quiet)); });
+            }
         });
     });
     ui.set_role(&press.handle, Role::Button, if selected { pxui::A11yStates::SELECTED } else { pxui::A11yStates::NONE });

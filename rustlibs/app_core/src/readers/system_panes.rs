@@ -294,7 +294,8 @@ pub struct OmpAvailability {
 
 fn merge_omp_catalogs(rows: Vec<(crate::store::Gateway, Result<Vec<OmpModel>, Error>)>) -> OmpCatalog {
     use std::collections::BTreeSet;
-    let mut models = BTreeMap::new();
+    // In the machines' order, each provider's models together.
+    let mut models: Vec<OmpModel> = Vec::new();
     let mut available = Vec::new();
     let mut older = Vec::new();
     let mut unavailable = Vec::new();
@@ -305,7 +306,9 @@ fn merge_omp_catalogs(rows: Vec<(crate::store::Gateway, Result<Vec<OmpModel>, Er
                 for model in catalog {
                     if let Some((provider, _)) = model.selector.split_once('/') {
                         providers.insert(Box::<str>::from(provider));
-                        models.entry(model.selector.clone()).or_insert(model);
+                        if models.iter().any(|known| known.selector == model.selector) { continue; }
+                        let after = models.iter().rposition(|known| known.selector.split_once('/').is_some_and(|(other, _)| other == provider));
+                        models.insert(after.map_or(models.len(), |at| at + 1), model);
                     }
                 }
                 available.push((node, providers));
@@ -315,7 +318,7 @@ fn merge_omp_catalogs(rows: Vec<(crate::store::Gateway, Result<Vec<OmpModel>, Er
         }
     }
     let mut missing = BTreeMap::new();
-    for (provider, _) in models.keys().filter_map(|selector| selector.split_once('/')) {
+    for (provider, _) in models.iter().filter_map(|model| model.selector.split_once('/')) {
         if missing.contains_key(provider) { continue; }
         let absent = available.iter().filter(|(_, providers)| !providers.contains(provider)).map(|(node, _)| node).collect::<Vec<_>>();
         if let Some(node) = absent.first() {
@@ -326,7 +329,7 @@ fn merge_omp_catalogs(rows: Vec<(crate::store::Gateway, Result<Vec<OmpModel>, Er
         }
     }
     OmpCatalog {
-        models: models.into_values().collect(), missing,
+        models, missing,
         older: if older.is_empty() { "".into() } else { format!("Needs update on {}", older.join(", ")).into() },
         unavailable: if unavailable.is_empty() { "".into() } else { format!("Couldn't load models on {}", unavailable.join(", ")).into() },
     }

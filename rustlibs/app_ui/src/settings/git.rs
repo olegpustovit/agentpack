@@ -193,7 +193,7 @@ impl Settings {
         if row.key.is_none() { items.push((Item::CreateKey, "Create key")); }
         items.extend([(Item::Separator, ""), (Item::Delete, "Delete…")]);
         let shown: Vec<_> = items.iter().map(|(item, text)| if *item == Item::Delete { MenuItem::new(text).danger() } else { MenuItem::new(text) }).collect();
-        let result = ledger::menu(ui, "git-menu", at, true, &format!("{} actions", row.label), &shown, S[1]);
+        let result = kit::menu_grouped(ui, "git-menu", at, true, &format!("{} actions", row.label), &shown, S[1]);
         let Some(chosen) = result.chosen else { return !result.dismissed };
         ui.request_frame();
         let id: Box<str> = id.into();
@@ -414,7 +414,7 @@ impl Settings {
 
     // The choices of an open sheet's value.
     pub(super) fn choice_menu(&mut self, ui: &mut Ui, key: &str, at: Rect) -> bool {
-        let pick = |ui: &mut Ui, items: &[MenuItem<'_>]| ledger::menu(ui, "choice-menu", at, false, "Choices", items, S[1]);
+        let pick = |ui: &mut Ui, items: &[MenuItem<'_>]| kit::menu_grouped(ui, "choice-menu", at, false, "Choices", items, S[1]);
         let result = match &mut self.open.sheet {
             Some(Sheet::Identity(form)) if key == "key" => {
                 let items: Vec<_> = KEYS.iter().enumerate().map(|(index, name)| {
@@ -465,15 +465,15 @@ fn candidate(ui: &mut Ui, row: &GitImportCandidate, on: &mut bool) -> Option<Rec
         ui.column(Node::column().w(Size::Grow), |ui| {
             ui.row(Node::row().w(Size::Grow).gap(S[2]).align(Align::Center), |ui| {
                 ui.disabled(row.known, |ui| if kit::switch(ui, "import", &format!("Import {}", row.email), *on).clicked { *on = !*on; });
-                ui.row(FIT.gap(S[1]), |ui| {
-                    ui.label(&row.name, BODY.weight(500));
-                    ui.label(&row.email, BODY.color(TEXT2));
-                });
+                let name = pxui::TextSpan::new(0, row.name.len() as u32).weight(500).color(ui.tokens().foreground);
+                let who = format!("{} {}", row.name, row.email);
+                let node = ui.label(&who, BODY.color(TEXT2).grow().wrap());
+                let _ = ui.text_line_box(&node, &who, BODY.color(TEXT2).grow().wrap(), &[name]);
             });
             let mut facts = if row.known { "Already added · ".to_owned() } else { String::new() } + &row.machines.join(", ");
             if let Some(login) = &row.github { facts.push_str(&format!(" · @{login}")); }
             if row.key.is_none() { facts.push_str(if row.locked { " · No importable key" } else { " · No key" }); }
-            ui.row(FIT.padding(Edges::ZERO.l(32.0 + S[2])), |ui| { ui.label(&facts, *META); });
+            ui.row(Node::row().w(Size::Grow).padding(Edges::ZERO.l(32.0 + S[2])), |ui| { ui.label(&facts, META.grow().wrap()); });
         });
         if let Some(key) = row.key.and_then(|key| row.keys.get(key)) {
             if row.keys.len() > 1 { at = ledger::popup(ui, "key", &format!("Key for {}", row.email), &key.label, Size::Fit, TEXT2); } else { ui.label(&key.label, *META); }
