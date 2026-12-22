@@ -1,10 +1,17 @@
 use crate::desktop::App;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 use app_core::store::{ChatItem, Store};
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[path = "perf/chat_stream.rs"]
+pub(super) mod chat_stream;
 
 pub(super) const WARMUP_FRAMES: usize = 82;
 pub(super) const MEASURED_FRAMES: usize = 100;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub(super) const LONG_CHAT_RSS_LIMIT: i64 = 80 << 20;
 
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub(super) fn messages(store: &mut Store, count: u64) {
     store.chats[0].items = (1..=count)
         .map(|seq| ChatItem {
@@ -20,6 +27,7 @@ pub(super) fn messages(store: &mut Store, count: u64) {
         .collect();
 }
 
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub(super) fn scroll(app: &mut App, index: usize) {
     if let Some(chat) = app.app.shell().chat.as_ref().filter(|chat| chat.scroll_handle().is_some()) {
         chat.scroll_fraction(&mut app.ui, index as f32 / (WARMUP_FRAMES + MEASURED_FRAMES - 1) as f32);
@@ -101,3 +109,51 @@ pub(super) fn run_ios() -> Result<(), String> {
         Ok(Schedule::Exit)
     }))
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(super) fn check_chat_frame_budget(name: &str, build: u64, cpu: u64, wall: u64) -> Result<(), String> {
+    if build >= 1_500_000 || cpu >= 2_500_000 || wall >= 8_000_000 {
+        return Err(format!("Performance workload {name} exceeded its frame budget"));
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn chat_frame_budgets_reject_each_limit() {
+    assert!(check_chat_frame_budget("fixture", 1_499_999, 2_499_999, 7_999_999).is_ok());
+    assert!(check_chat_frame_budget("fixture", 1_500_000, 0, 0).is_err());
+    assert!(check_chat_frame_budget("fixture", 0, 2_500_000, 0).is_err());
+    assert!(check_chat_frame_budget("fixture", 0, 0, 8_000_000).is_err());
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(super) fn present_fixture(app: &mut App, window: &mut pxui_host::Window) -> Result<(), String> {
+    let deadline = window.time() + 1.0;
+    while app.pump(window)? {
+        let now = window.time();
+        if app
+            .frame(window, now, true)?
+            .is_some_and(|frame| frame.presented)
+        {
+            return Ok(());
+        }
+        if now >= deadline {
+            break;
+        }
+        window.wait(Some((now + 1.0 / 60.0).min(deadline)));
+    }
+    Err("The performance fixture did not present its initial frame".into())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn thread_cpu_time_ns() -> std::io::Result<u64> {
+    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64)
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub(super) use mem_sys::profile::thread_cpu_time_ns;

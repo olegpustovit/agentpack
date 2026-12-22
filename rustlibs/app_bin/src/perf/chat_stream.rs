@@ -1,7 +1,7 @@
 use crate::chat_text::{ChatText, Layout};
 use crate::desktop::App;
 use crate::runtime::{wake_window, ChatInbox};
-use app_core::conversation::{row_channel, Conversation, Kind, Row, RowReceiver, RowSender, ROW_BATCH};
+use app_core::conversation::{row_channel, Conversation, Row, RowReceiver, RowSender, ROW_BATCH};
 use app_core::store::Store;
 use pxui::images::Images;
 use pxui::ui::Size;
@@ -10,9 +10,11 @@ use pxui_host::Window;
 use std::io::Write;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
-    mpsc, Arc,
+    Arc,
 };
 use std::time::{Duration, Instant};
+#[cfg(target_os = "macos")]
+use {app_core::conversation::Kind, std::sync::mpsc};
 
 const HZ: usize = 60;
 const DELTAS: usize = 200;
@@ -20,7 +22,8 @@ const FRAMES: usize = 30 * HZ;
 const TOTAL: usize = 30 * DELTAS;
 const FIRST_DELTAS: usize = 2 * ROW_BATCH;
 const WARMUP_DELTAS: usize = super::WARMUP_FRAMES * DELTAS / HZ;
-pub(super) const HISTORY_ROWS: usize = 10_000;
+#[cfg(target_os = "macos")]
+pub(crate) const HISTORY_ROWS: usize = 10_000;
 // Rounded up from the Linux counting run with 6,000 deltas (2.7 events, 39,297 layout per 1,000).
 const EVENTS_ALLOCS_PER_1000: u64 = 3;
 const LAYOUT_ALLOCS_PER_1000: u64 = 40_000;
@@ -77,7 +80,8 @@ impl Stream {
         });
     }
 
-    pub(super) fn transcript(app: &mut App, open_file: bool) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn transcript(app: &mut App, open_file: bool) -> Result<(), String> {
         let (_, _sender, rows) = row_channel(Arc::new(|| {}), |_| None).map_err(|error| error.to_string())?;
         let mut decoder = Conversation::default();
         for event in [
@@ -116,7 +120,8 @@ impl Stream {
     }
 }
 
-pub(super) struct Fixture {
+#[cfg(target_os = "macos")]
+pub(crate) struct Fixture {
     decoder: Conversation,
     sender: RowSender,
     ready: mpsc::Receiver<()>,
@@ -126,6 +131,7 @@ pub(super) struct Fixture {
     mixed: bool,
 }
 
+#[cfg(target_os = "macos")]
 impl Fixture {
     pub fn start(app: &mut App, history: usize, mixed: bool) -> Result<Self, String> {
         let text = ChatText::new(&mut app.ui).map_err(|error| error.to_string())?;
@@ -234,7 +240,7 @@ fn publish_delta(
     send.publish(update)
 }
 
-pub(super) fn run() -> Result<(), String> {
+pub(crate) fn run() -> Result<(), String> {
     mem_sys::set_peer(pxui::library_counter);
     let mut window = Window::open("Agentpack", 1200, 800)?;
     let mut app = App::open(&mut window, Store::default(), None)?;
@@ -365,7 +371,8 @@ pub(super) fn run() -> Result<(), String> {
     super::check_chat_frame_budget("chat-stream", build, cpu, work_wall)
 }
 
-pub(super) fn check_idle_wake(app: &mut App, window: &mut Window) -> Result<(), String> {
+#[cfg(target_os = "macos")]
+pub(crate) fn check_idle_wake(app: &mut App, window: &mut Window) -> Result<(), String> {
     let (mut decoder, send, rows) =
         row_channel(wake_window(window), |_| None).map_err(|error| error.to_string())?;
     let change = decoder

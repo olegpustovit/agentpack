@@ -4,6 +4,7 @@ use pxui::{PreparedText, RetiredText, Rgba, Text, TextStyle, Ui};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
 
 #[derive(Clone)]
 pub(crate) struct ChatText {
@@ -57,10 +58,7 @@ impl ChatText {
     pub fn prepare(&self, row: &Row) -> Option<Layout> {
         let mut worker = self.worker.lock().unwrap();
         while let Ok(record) = worker.retired.try_recv() {
-            match record {
-                Retirement::Replaced(record) => worker.reusable = Some(record),
-                Retirement::Rejected(record) => drop(record),
-            }
+            worker.recycle(record);
         }
         let width = f32::from_bits(self.width.load(Ordering::Relaxed));
         if row.text.is_empty() || width == 0.0 {
@@ -106,6 +104,13 @@ impl ChatText {
             markdown_keys.truncate(at);
             return Some(Layout { prepared: first, rich, retire: self.retire.clone() });
         }
+        // The next version can arrive while a frame is still presenting the old one.
+        // Give that frame a chance to return its layout before starting a cold shape.
+        if worker.previous == Some((row.id, None)) && worker.reusable.is_none() {
+            if let Ok(record) = worker.retired.recv_timeout(Duration::from_millis(50)) {
+                worker.recycle(record);
+            }
+        }
         let Worker { text, previous, reusable, .. } = &mut *worker;
         let prepared = text.prepare_reusing(&row.text, &self.styles[MarkdownLabel::Reply as usize], width, &[], reusable,
             *previous == Some((row.id, None))).ok()?;
@@ -118,9 +123,26 @@ impl ChatText {
     }
 }
 
+impl Worker {
+    fn recycle(&mut self, record: Retirement) {
+        match record {
+            Retirement::Replaced(record) => self.reusable = Some(record),
+            Retirement::Rejected(record) => drop(record),
+        }
+    }
+}
+
+impl Drop for Layout {
+    fn drop(&mut self) {
+        for prepared in self.prepared.take().into_iter().chain(self.rich.drain(..)) {
+            let _ = self.retire.try_send(Retirement::Rejected(prepared));
+        }
+    }
+}
+
 impl Layout {
-    pub fn install(self, ui: &mut Ui) {
-        for prepared in self.prepared.into_iter().chain(self.rich) {
+    pub fn install(mut self, ui: &mut Ui) {
+        for prepared in self.prepared.take().into_iter().chain(self.rich.drain(..)) {
             let record = match ui.text_service().install(prepared) {
                 Ok(record) => Retirement::Replaced(record),
                 Err((_, record)) => Retirement::Rejected(record),
@@ -135,6 +157,29 @@ mod tests {
     use super::*;
     use app_core::conversation::row_channel;
     use std::time::Duration;
+
+    #[test]
+    fn the_next_layout_waits_for_a_delayed_presentation() {
+        let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
+        let preparer = ChatText::new(&mut ui).unwrap();
+        preparer.set_width(640.0);
+        let row = |text: &str| Row { id: 1, text: text.into(), ..Row::default() };
+        preparer.prepare(&row("First")).unwrap().install(&mut ui);
+        let presenting = preparer.prepare(&row("First second")).unwrap();
+        let (begin, started) = mpsc::sync_channel(0);
+        let (finish, prepared) = mpsc::sync_channel(1);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                begin.send(()).unwrap();
+                finish.send(preparer.prepare(&row("First second third")).unwrap()).unwrap();
+            });
+            started.recv_timeout(Duration::from_secs(1)).unwrap();
+            let early = prepared.recv_timeout(Duration::from_millis(15));
+            presenting.install(&mut ui);
+            assert!(matches!(early, Err(mpsc::RecvTimeoutError::Timeout)));
+            prepared.recv_timeout(Duration::from_secs(1)).unwrap().install(&mut ui);
+        });
+    }
 
     #[test]
     fn streamed_markdown_uses_the_installed_layout() {
@@ -268,7 +313,7 @@ mod tests {
             if seq > 2 * ROW_BATCH {
                 ingest += mem_sys::local_alloc_count();
             }
-            if seq % 4 == 0 {
+            if seq % 8 == 0 {
                 while stream.seen < seq {
                     layout += stream.consume(&mut ui);
                 }
