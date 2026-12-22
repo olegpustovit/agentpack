@@ -24,7 +24,7 @@ use build_list::BuildList;
 use new_session::NewSheet;
 use project::ProjectPage;
 
-const COMPACT_WIDTH: f32 = 700.0;
+pub(crate) const COMPACT_WIDTH: f32 = 700.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListSwitch {
@@ -279,7 +279,15 @@ impl Shell {
                 (view.width - content.x - content.w).max(safe_right),
                 (view.height - content.y - content.h).max(safe_bottom),
             );
-            ui.column(Node::column().w(Size::Grow).h(Size::Grow).padding(padding), |ui| {
+            let page = ui.node("compact-page", Node::column().w(Size::Grow).h(Size::Grow).padding(padding));
+            if !matches!(self.route, Route::Agents | Route::Sessions { .. } | Route::System { .. } | Route::Login { .. })
+                && !self.alerts.confirm.open
+                && !self.new_sheet.open
+                && ui.gesture(&page, &pxui::GestureOpts::DEFAULT.edge_back()).back_committed
+            {
+                dirty |= self.compact_back();
+            }
+            ui.within(&page, &mut |ui| {
                 dirty |= self.alerts.draw(ui);
                 dirty |= self.visibility.draw(ui);
                 dirty |= self.new_sheet.draw_progress(ui, &self.route);
@@ -439,6 +447,23 @@ impl Shell {
             return true;
         }
         false
+    }
+
+    fn compact_back(&mut self) -> bool {
+        let parent = match &self.route {
+            Route::Session { machine, id, filters } if filters.sub.is_some() => Route::Session {
+                machine: machine.clone(),
+                id: id.clone(),
+                filters: SessionQuery { sub: None, ..filters.clone() },
+            },
+            Route::Session { .. } | Route::Project { .. } => Route::Sessions { filters: self.build.query.clone() },
+            Route::Thread { .. } | Route::NewThread { .. } | Route::Crew { .. } => Route::Agents,
+            Route::CrewAgent { .. } | Route::CrewEdit { .. } => Route::Crew { saved: None },
+            Route::Machine { .. } => Route::System { query: Default::default(), anchor: Some("machines".into()) },
+            _ => return false,
+        };
+        self.navigate(parent);
+        true
     }
 
     fn compact_tabs(&mut self, ui: &mut Ui) -> bool {
@@ -1021,6 +1046,34 @@ mod frame_tests {
         frame(&mut ui, &[Event::pointer(Event::POINTER_RELEASED, 0, x + 90.0, y)]);
         frame(&mut ui, &[]);
         assert!(splitter(&ui).x >= before.x + 80.0);
+    }
+
+    #[test]
+    fn compact_edge_back_pops_the_helper_then_the_session() {
+        use pxui::{FrameIn, Str, Touch};
+
+        let store = fixtures::store();
+        let row = &store.sessions[0];
+        let mut shell = Shell::new(Route::Session {
+            machine: row.node_id.clone(), id: row.id.clone(),
+            filters: SessionQuery { sub: Some("fixture-helper".into()), ..Default::default() },
+        });
+        let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+        for (index, start) in [1.0, 3.0].into_iter().enumerate() {
+            ui.frame(&FrameIn::new(390.0, 800.0).time(start), &mut |ui| { shell.frame(ui, &store); }).unwrap();
+            for (phase, x, elapsed) in [(0, 4.0, 0.01), (1, 100.0, 0.03), (1, 260.0, 0.06), (2, 260.0, 0.08)] {
+                let touch = Touch::new(1, 1, [x, 200.0], start + elapsed, 1.0, phase);
+                let mut event = Event::new(Event::TOUCH);
+                event.text = Str { ptr: (&touch as *const Touch).cast(), len: size_of::<Touch>() };
+                ui.frame(&FrameIn::new(390.0, 800.0).time(start + elapsed).events(&[event]), &mut |ui| { shell.frame(ui, &store); }).unwrap();
+            }
+            ui.frame(&FrameIn::new(390.0, 800.0).time(start + 1.0), &mut |ui| { shell.frame(ui, &store); }).unwrap();
+            if index == 0 {
+                assert!(matches!(&shell.route, Route::Session { filters, .. } if filters.sub.is_none()));
+            } else {
+                assert!(matches!(shell.route, Route::Sessions { .. }));
+            }
+        }
     }
 
     #[test]
