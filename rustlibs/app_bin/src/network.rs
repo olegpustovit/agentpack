@@ -54,7 +54,7 @@ pub(super) enum Command {
     ChatDetails(u64, ChatKey, Box<str>),
     ChatEarlier(u64, ChatKey, u64),
     LaunchRead(u64, Box<str>, app_ui::shell::new_session::Read),
-    StartSession(Box<str>, app_core::readers::launch::Start),
+    StartSession(Box<str>, app_core::readers::launch::Start, bool),
     Checkout(Checkout, bool),
     GitChange(Checkout, GitAction),
     Visibility(app_ui::shell::visibility::Change),
@@ -458,8 +458,12 @@ impl Network {
                 let result = crate::launch::read(&mut self.client, &node, &request);
                 publish(Message::LaunchRead(generation, request, result));
             }
-            Command::StartSession(node, input) => {
-                let result = self.client.start_session(&node, &input);
+            Command::StartSession(node, input, retry) => {
+                let result = if retry {
+                    self.client.retry_start_session(&node, &input)
+                } else {
+                    self.client.start_session(&node, &input)
+                };
                 publish(Message::Started(input.id, result));
             }
             Command::ChatDetails(generation, key, directory) => publish(Message::ChatDetails(
@@ -877,6 +881,83 @@ mod tests {
         assert!(matches!(reply.as_slice(), [SystemData::Project(_, Ok(Reply::Artifact(ArtifactReply::RefreshFailed(error))), _)] if error.kind == ErrorKind::Status(503)));
         let reply = SystemRequest::Project(target, Action::Artifact(ArtifactAction::List)).run(&mut client).unwrap();
         assert!(matches!(reply.as_slice(), [SystemData::Project(_, Ok(Reply::Artifact(ArtifactReply::List(_))), _)]));
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn ambiguous_move_retry_checks_the_receipt_before_replaying_the_same_review() {
+        use app_core::readers::project::{Target, artifacts::{ArtifactAction, ArtifactReply, Selection}};
+        use app_ui::shell::project::{Action, Reply};
+
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let worker = thread::spawn(move || {
+            let extract = "/api/projects/artifacts/extract?node=peer";
+            let inventory = "/api/projects/artifacts?directory=%2Ffixture&node=peer";
+            let (wire, _, first) = incoming(&server, extract);
+            assert!(first.contains(&format!(r#""operation_id":"{TRACE}""#)));
+            assert!(first.contains(r#""preview_digest":"reviewed""#));
+            answer(wire, "503 Service Unavailable", "{}");
+            answer(incoming(&server, inventory).0, "503 Service Unavailable", "{}");
+            answer(incoming(&server, inventory).0, "503 Service Unavailable", "{}");
+            answer(incoming(&server, inventory).0, "200 OK", "{}");
+            let (wire, _, retry) = incoming(&server, extract);
+            assert_eq!(retry, first);
+            answer(wire, "503 Service Unavailable", "{}");
+            let receipt = format!(r#"{{"extracted":[{{"id":"{TRACE}","name":"Fixture"}}]}}"#);
+            answer(incoming(&server, inventory).0, "200 OK", &receipt);
+            answer(incoming(&server, inventory).0, "200 OK", &receipt);
+        });
+        let mut client = Client::new(gateway, TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        let target = Target { machine: "peer".into(), directory: "/fixture".into() };
+        let request = SystemRequest::Project(target, Action::Artifact(ArtifactAction::Move {
+            selection: Selection { items: vec![("skill:fixture".into(), "expected".into())], name: "Fixture".into(),
+                saved: None, operation: Some(TRACE.into()) },
+            digest: "reviewed".into(),
+        }));
+        let retry = request.retry().unwrap();
+        let repeat = retry.retry().unwrap();
+        let reconcile = repeat.retry().unwrap();
+        for attempt in [request, retry] {
+            let reply = attempt.run(&mut client).unwrap();
+            assert!(matches!(reply.as_slice(), [SystemData::Project(_, Err(error), _)] if error.kind == ErrorKind::Status(503)));
+        }
+        for attempt in [repeat, reconcile] {
+            let reply = attempt.run(&mut client).unwrap();
+            assert!(matches!(reply.as_slice(), [SystemData::Project(_, Ok(Reply::Artifact(ArtifactReply::List(rows))), _)]
+                if rows.extracted.iter().any(|receipt| receipt.id.as_ref() == TRACE)));
+        }
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn ambiguous_launch_retry_reads_the_assigned_session_before_any_post() {
+        use app_core::readers::launch::Start;
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let id = format!("session-{TRACE}");
+        let input = Start { id: id.clone().into(), directory: "/fixture".into(), transport: "acp", ..Start::default() };
+        let worker = thread::spawn(move || {
+            let session = format!("/api/sessions/{id}?node=peer");
+            let row = format!(r#"{{"id":"{id}","transport":"acp","node_id":"peer"}}"#);
+            answer(incoming(&server, &session).0, "503 Service Unavailable", "{}");
+            answer(incoming(&server, &session).0, "200 OK", &row);
+            answer(incoming(&server, &session).0, "404 Not Found", "{}");
+            let (wire, _, body) = incoming(&server, "/api/sessions?node=peer");
+            assert!(body.contains(&format!(r#""id":"{id}""#)));
+            answer(wire, "200 OK", &row);
+            answer(incoming(&server, &format!("/api/sessions/{id}")).0, "200 OK", &row);
+        });
+        let mut client = Client::new(gateway, TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        assert!(matches!(client.retry_start_session("peer", &input), Err(error) if error.kind == ErrorKind::Status(503)));
+        for _ in 0..2 {
+            assert_eq!(client.retry_start_session("peer", &input).unwrap().id, input.id);
+        }
+        assert_eq!(client.retry_start_session("local", &input).unwrap().node_id.as_ref(), "peer");
         worker.join().unwrap();
     }
 

@@ -212,6 +212,9 @@ impl Request {
                 ProjectAction::Snapshot(action @ (SnapshotAction::List | SnapshotAction::History(_) | SnapshotAction::Preview { .. })) =>
                     ProjectAction::Snapshot(action.clone()),
                 ProjectAction::Artifact(ArtifactAction::List) => ProjectAction::Artifact(ArtifactAction::List),
+                ProjectAction::Artifact(ArtifactAction::Move { selection, digest } | ArtifactAction::RetryMove { selection, digest }) => {
+                    ProjectAction::Artifact(ArtifactAction::RetryMove { selection: selection.clone(), digest: digest.clone() })
+                }
                 ProjectAction::Package(PackageAction::Search(query)) => ProjectAction::Package(PackageAction::Search(query.clone())),
                 _ => return None,
             }),

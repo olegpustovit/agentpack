@@ -706,7 +706,7 @@ impl Runtime {
         }
         if shell.new_sheet.take_start_retry() {
             if let Some(starting) = &self.starting {
-                if let Err(error) = starting.send(&self.net) {
+                if let Err(error) = starting.send(&self.net, true) {
                     shell.new_sheet.finish_start(Err(error));
                 }
             }

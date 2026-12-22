@@ -88,7 +88,7 @@ impl Starting {
             input,
             accepted: None,
         };
-        pending.send(net)?;
+        pending.send(net, false)?;
         store
             .sessions
             .insert(0, pending.input.provisional(&pending.node));
@@ -102,8 +102,8 @@ impl Starting {
         Ok(pending)
     }
 
-    pub(super) fn send(&self, net: &NetWorker) -> Result<(), Error> {
-        if net.command(Command::StartSession(self.node.clone(), self.input.clone())) {
+    pub(super) fn send(&self, net: &NetWorker, retry: bool) -> Result<(), Error> {
+        if net.command(Command::StartSession(self.node.clone(), self.input.clone(), retry)) {
             Ok(())
         } else {
             Err(ErrorKind::Unreachable.into())

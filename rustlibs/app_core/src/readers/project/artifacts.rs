@@ -59,6 +59,7 @@ pub struct Receipt {
     pub name: Box<str>,
 }
 
+#[derive(Clone)]
 pub struct Selection {
     pub items: Vec<(Box<str>, Box<str>)>,
     pub name: Box<str>,
@@ -74,6 +75,7 @@ pub enum ArtifactAction {
         selection: Selection,
         digest: Box<str>,
     },
+    RetryMove { selection: Selection, digest: Box<str> },
     PutBack(Box<str>),
 }
 
@@ -100,6 +102,7 @@ impl Client {
         }
         let extract = "/api/projects/artifacts/extract";
         let wrote = !matches!(&action, ArtifactAction::List);
+        let retrying_move = matches!(&action, ArtifactAction::RetryMove { .. });
         match action {
             ArtifactAction::List => {}
             ArtifactAction::Save(mut selection) => {
@@ -119,16 +122,28 @@ impl Client {
                     paths: preview.paths,
                 });
             }
-            ArtifactAction::Move {
-                mut selection,
-                digest,
-            } => {
-                if digest.is_empty() || selection.operation.is_none() {
+            ArtifactAction::Move { mut selection, digest } | ArtifactAction::RetryMove { mut selection, digest } => {
+                let Some(operation) = selection.operation.clone().filter(|id| !id.is_empty() && !digest.is_empty()) else {
                     return Err(ErrorKind::InvalidResponse.into());
+                };
+                if retrying_move {
+                    let rows = self.artifact_inventory(place)?;
+                    if rows.extracted.iter().any(|receipt| receipt.id == operation) {
+                        return Ok(ArtifactReply::List(rows));
+                    }
                 }
                 let mut body = edit(place, &mut selection)?;
                 body["preview_digest"] = json!(digest);
-                self.project_write(place, Method::POST, extract, body)?;
+                if let Err(error) = self.project_write(place, Method::POST, extract, body) {
+                    if matches!(error.kind, ErrorKind::Unreachable | ErrorKind::Status(500..=599)) {
+                        match self.artifact_inventory(place) {
+                            Ok(rows) if rows.extracted.iter().any(|receipt| receipt.id == operation) => return Ok(ArtifactReply::List(rows)),
+                            Err(read) if read.kind == ErrorKind::SignedOut => return Err(read),
+                            _ => (),
+                        }
+                    }
+                    return Err(error);
+                }
             }
             ArtifactAction::PutBack(receipt) => {
                 let path = "/api/projects/artifacts/put-back";
@@ -143,16 +158,16 @@ impl Client {
                 self.project_write(place, Method::POST, path, body)?;
             }
         }
-        let inventory = self.read(
-            &place.path("/api/projects/artifacts"),
-            Some(&place.machine),
-            Timeout::Minute,
-        ).and_then(decode);
-        match inventory {
+        match self.artifact_inventory(place) {
             Ok(rows) => Ok(ArtifactReply::List(rows)),
             Err(error) if wrote && error.kind != ErrorKind::SignedOut => Ok(ArtifactReply::RefreshFailed(error)),
             Err(error) => Err(error),
         }
+    }
+
+    fn artifact_inventory(&mut self, place: &Target) -> Result<Artifacts, Error> {
+        let body = self.read(&place.path("/api/projects/artifacts"), Some(&place.machine), Timeout::Minute)?;
+        decode(body)
     }
 }
 

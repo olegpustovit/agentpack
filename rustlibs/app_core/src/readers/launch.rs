@@ -115,6 +115,10 @@ impl Start {
     }
 }
 
+fn valid_start_id(input: &Start) -> bool {
+    input.id.strip_prefix("session-").is_some_and(|id| crate::intents::parse_id(id).is_some())
+}
+
 impl Client {
     pub fn start_options(&mut self, owner: &str, target: &StartOptions) -> Result<Vec<ConfigSetting>, Error> {
         use super::query_value;
@@ -168,11 +172,33 @@ impl Client {
         Ok(self.git_identities()?.identities.unwrap_or_default())
     }
 
+    pub fn retry_start_session(&mut self, node: &str, input: &Start) -> Result<SessionRow, Error> {
+        if !valid_start_id(input) {
+            return Err(ErrorKind::InvalidResponse.into());
+        }
+        let reply = self.read(&format!("/api/sessions/{}", input.id), Some(node), Timeout::Default);
+        match reply {
+            Ok(body) => {
+                let mut row = SessionRow::from(decode::<Session>(body)?);
+                if row.id != input.id || row.transport.as_ref() != input.transport
+                    || (!matches!(node, "" | "local") && !row.node_id.is_empty() && row.node_id.as_ref() != node)
+                {
+                    return Err(ErrorKind::InvalidResponse.into());
+                }
+                if row.node_id.is_empty() {
+                    row.node_id = node.into();
+                }
+                Ok(row)
+            }
+            // Session detail returns 404 when the assigned session is absent. The start
+            // route claims this same session ID, including across concurrent requests.
+            Err(error) if error.kind == ErrorKind::NeedsUpdate => self.start_session(node, input),
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn start_session(&mut self, node: &str, input: &Start) -> Result<SessionRow, Error> {
-        if !input
-            .id
-            .strip_prefix("session-")
-            .is_some_and(|id| crate::intents::parse_id(id).is_some())
+        if !valid_start_id(input)
         {
             return Err(ErrorKind::InvalidResponse.into());
         }
