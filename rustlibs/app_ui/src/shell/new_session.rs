@@ -827,10 +827,7 @@ impl NewSheet {
         if ui.key_pressed(pxui::KeyCode::Char('v'), command) { let _ = ui.request_media_paste(); }
         let mut remove = None;
         for (i, file) in self.images.iter().enumerate() {
-            ui.id(i as u64, |ui| { ui.row(Node::row().gap(S[3]).align(Align::Center), |ui| {
-                ui.label(&file.name, *META);
-                if kit::quiet(ui, "remove-first-file", "Remove").clicked { remove = Some(i); }
-            }); });
+            if crate::chat::composer::attached(ui, i, &file.name, None) { remove = Some(i); }
         }
         if let Some(index) = remove { self.images.remove(index); dirty = true; }
         dirty

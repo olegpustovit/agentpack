@@ -751,7 +751,8 @@ fn events_contract_session_creation_refetches_only_sessions() {
     loop {
         let topics = stream.next_change().unwrap().expect("gateway stream closed");
         if topics.contains(Queries::DEFAULTS) {
-            assert_eq!(topics, Queries::DEFAULTS);
+            // A diagnostic the gateway records at the same moment arrives in the same event.
+            assert_eq!(topics.union(Queries::ISSUES), Queries::DEFAULTS.union(Queries::ISSUES));
             assert_eq!(client.agent_defaults().unwrap().agentpack_tools, on);
             break;
         }

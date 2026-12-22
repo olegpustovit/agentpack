@@ -271,21 +271,11 @@ impl Composer {
         super::column(ui, Edges::new(0.0, S[3], 0.0, S[1]), |ui| {
             if self.failed.is_some() && small(ui, "retry", "Retry").clicked { action = Some(Edit::Retry); }
             for (i, file) in self.files.iter().enumerate() {
-                ui.id(i as u64, |ui| {
-                    ui.row(Node::row().w(Size::Grow).pad(S[1]).padding(Edges::all(S[1]).b(S[1] * 2.0)).gap(S[1]).align(Align::Center), |ui| {
-                        let thumbnail = ask.images.filter(|_| image(file.name())).and_then(|images| {
-                            let (id, key) = file.preview_key();
-                            images.get(id, &key, 64.0, None)
-                        });
-                        if let Some(picture) = thumbnail {
-                            let _ = ui.image("thumbnail", "", &picture, &pxui::ImageStyle::DEFAULT.fit(pxui::draw::Fit::Cover).w_px(64.0).h_px(48.0));
-                        }
-                        ui.label(if image(file.name()) { "Image attached · " } else { "File attached · " }, *META);
-                        ui.label(file.name(), META.grow().ellipsis());
-                        let remove = small(ui, "remove-file", "Remove");
-                        if remove.clicked { action = Some(Edit::RemoveFile(i)); }
-                    });
+                let thumbnail = ask.images.filter(|_| image(file.name())).and_then(|images| {
+                    let (id, key) = file.preview_key();
+                    images.get(id, &key, 64.0, None)
                 });
+                if attached(ui, i, file.name(), thumbnail.as_ref()) { action = Some(Edit::RemoveFile(i)); }
             }
             // On a phone one line and its rule are lower than a control.
             ui.column(Node::column().w(Size::Grow).min_h(*CTL), |ui| {
@@ -588,6 +578,22 @@ impl Composer {
 // The whitespace-separated words of "text" with where each starts.
 fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
     text.split_whitespace().map(|word| (word.as_ptr() as usize - text.as_ptr() as usize, word))
+}
+
+/// One attached file, here and on New chat (web "attachment-row.tsx"); true once it is to go.
+pub(crate) fn attached(ui: &mut Ui, index: usize, name: &str, thumbnail: Option<&pxui::Image>) -> bool {
+    let mut remove = false;
+    ui.id(index as u64, |ui| {
+        ui.row(Node::row().w(Size::Grow).padding(Edges::all(S[1]).b(S[1] * 2.0)).gap(S[1]).align(Align::Center), |ui| {
+            if let Some(picture) = thumbnail {
+                let _ = ui.image("thumbnail", "", picture, &pxui::ImageStyle::DEFAULT.fit(pxui::draw::Fit::Cover).w_px(64.0).h_px(48.0));
+            }
+            ui.label(if image(name) { "Image attached · " } else { "File attached · " }, *META);
+            ui.label(name, META.grow().ellipsis());
+            remove = small(ui, "remove-file", "Remove").clicked;
+        });
+    });
+    remove
 }
 
 fn image(name: &str) -> bool {
