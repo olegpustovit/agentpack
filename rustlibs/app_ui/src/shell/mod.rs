@@ -836,7 +836,7 @@ mod frame_tests {
     }
 
     #[test]
-    fn build_context_menu_copies_the_session_id() {
+    fn build_context_menu_copies_the_link_and_shows_feedback() {
         let store = fixtures::store_with_session_rows(3);
         let row = &store.sessions[0];
         let mut shell = Shell::new(Route::Sessions {
@@ -866,7 +866,7 @@ mod frame_tests {
         let copy = ui
             .a11y_nodes()
             .iter()
-            .find(|row| row.is_role(Role::MenuItem) && ui.a11y_name_of(row) == "Copy session ID")
+            .find(|row| row.is_role(Role::MenuItem) && ui.a11y_name_of(row) == "Copy link")
             .expect("context menu");
         assert_ne!(copy.states & pxui::A11yStates::ENABLED.bits(), 0);
         assert!(testing::find(&ui, Role::MenuItem, "Rename…").is_some());
@@ -876,7 +876,10 @@ mod frame_tests {
         );
         frame(&mut ui, &[Event::pointer(Event::POINTER_PRESSED, 0, x, y)]);
         frame(&mut ui, &[Event::pointer(Event::POINTER_RELEASED, 0, x, y)]);
-        assert_eq!(ui.clipboard_request(), Some(row.id.as_ref()));
+        let link = format!("agentpack://sessions/{}/{}", row.node_id, row.id);
+        assert_eq!(ui.clipboard_request(), Some(link.as_str()));
+        frame(&mut ui, &[]);
+        assert!(testing::find(&ui, Role::MenuItem, "Copied").is_some());
     }
 
     #[test]

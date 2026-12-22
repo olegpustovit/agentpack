@@ -41,6 +41,7 @@ pub(super) struct RowMenu {
     load_move: bool,
     destination: Option<Box<str>>,
     copied_link: String,
+    copied_until: Option<f64>,
 }
 
 pub(super) enum Local {
@@ -51,6 +52,7 @@ pub(super) enum Local {
 
 impl RowMenu {
     pub fn open(&mut self, row: &SessionRow, point: Point) {
+        self.copied_until = None;
         self.open = Some((Target::new(row), point));
     }
 
@@ -106,6 +108,14 @@ impl RowMenu {
             self.command = self.retry.take();
             dirty = true;
         }
+        if let Some(until) = self.copied_until {
+            if ui.now() >= until {
+                self.open = None;
+                self.copied_until = None;
+            } else {
+                ui.repaint_after(until - ui.now());
+            }
+        }
         if let Some((target, point)) = &self.open {
             let Some(row) = target.row(store) else {
                 self.open = None;
@@ -124,7 +134,7 @@ impl RowMenu {
                             || row.conversation_state.as_ref() == "starting",
                     ),
                     MenuItem::new("Copy session ID"),
-                    MenuItem::new("Copy link"),
+                    MenuItem::new(if self.copied_until.is_some() { "Copied" } else { "Copy link" }),
                     MenuItem::new("Copy path").disabled(row.directory.is_empty()),
                     MenuItem::new(""),
                     MenuItem::new("Open in terminal").disabled(!live),
@@ -166,7 +176,10 @@ impl RowMenu {
                     .context(MenuContext::DEFAULT),
             );
             if chosen.dismissed || chosen.chosen.is_some() {
-                self.open = None;
+                if chosen.chosen != Some(2) {
+                    self.open = None;
+                    self.copied_until = None;
+                }
                 let local = match chosen.chosen {
                     Some(0) => {
                         self.rename(row);
@@ -183,7 +196,9 @@ impl RowMenu {
                             "agentpack://sessions/{}/{}",
                             row.node_id, row.id
                         );
-                        let _ = ui.request_clipboard_write(&self.copied_link);
+                        if ui.request_clipboard_write(&self.copied_link).is_ok() {
+                            self.copied_until = Some(ui.now() + 2.0);
+                        }
                         None
                     }
                     Some(3) => {
