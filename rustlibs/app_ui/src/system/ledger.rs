@@ -25,7 +25,7 @@ pub(crate) enum Line {
 
 impl Line {
     fn subject(self) -> f32 { match self { Self::Plain => 0.0, Self::Fact => 1.0, Self::Acts => 4.75 } }
-    fn head(self) -> f32 { match self { Self::Plain => 1.0, Self::Fact => 1.5, Self::Acts => 5.0 } }
+    fn head(self) -> f32 { match self { Self::Plain => 0.0, Self::Fact => 0.5, Self::Acts => 5.0 } }
 }
 
 /// Lines under one head, the first of them of kind `first`. Returns the head, to scroll to.
