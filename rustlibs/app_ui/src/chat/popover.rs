@@ -21,7 +21,7 @@ impl<'a, A: Copy> Row<'a, A> {
     pub fn head(text: &'a str) -> Self { Self::Head { text, pad: Edges::new(11.0, S[1], 11.0, S[0]), weight: 600 } }
 
     fn height(&self) -> f32 {
-        match self { Self::Head { pad, .. } => 17.4 + pad.t + pad.b, Self::Gap(h) => *h, _ => *CTL }
+        match self { Self::Head { pad, .. } => pad.t + pad.b + if kit::phone() { 21.0 } else { 17.4 }, Self::Gap(h) => *h, _ => *CTL }
     }
 
     fn action(&self) -> Option<A> {
@@ -45,6 +45,12 @@ pub(crate) fn menu_width<A>(ui: &mut Ui, rows: &[Row<'_, A>], min_w: f32) -> f32
 /// A ringed sheet, "pad" inside. The stroke only picks the theme's popup look over its panel look.
 pub(crate) fn popover(ui: &mut Ui, key: &'static str, overlay: &Overlay<'_>, pad: f32, mut f: impl FnMut(&mut Ui)) -> pxui::OverlayResponse {
     ui.popup(key, &overlay.stroke(ink(TEXT)), |ui| { ui.column(Node::column().w(Size::Grow).pad(pad - 1.0), |ui| f(ui)); })
+}
+
+/// Where a popover "w" wide over "anchor" starts: it ends with the anchor, or starts with it where the window has no room.
+pub(crate) fn over(ui: &Ui, anchor: pxui::Rect, w: f32) -> f32 {
+    let end = anchor.x + anchor.w - w;
+    if end >= 5.0 { end } else { anchor.x.min(ui.content_rect().w - w - 5.0).max(5.0) }
 }
 
 /// How tall "rows" are as a menu.

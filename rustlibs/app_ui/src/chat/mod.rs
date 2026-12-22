@@ -32,8 +32,9 @@ pub fn column(ui: &mut Ui, pad: pxui::ui::Edges, mut f: impl FnMut(&mut Ui)) {
     ui.row(Node::row().w(Size::Grow).padding(pad).justify(Justify::Center), |ui| { ui.column(Node::column().w(Size::Grow).max_w(*kit::MEASURE), |ui| f(ui)); });
 }
 
-/// A filled multi-line field "h" high; returns the new text when it changed.
-pub(crate) fn area(ui: &mut Ui, key: &'static str, name: &str, placeholder: &str, value: &str, h: f32, focus: bool) -> Option<String> {
+/// A filled multi-line field "rows" lines high; returns the new text when it changed.
+pub(crate) fn area(ui: &mut Ui, key: &'static str, name: &str, placeholder: &str, value: &str, rows: f32, focus: bool) -> Option<String> {
+    let h = rows * if kit::phone() { 25.5 } else { 20.3 } + 10.0;
     let options = pxui::ProseArea { body: *kit::BODY, name, placeholder, placeholder_ink: kit::ink(kit::TEXT2), focus: focus.then_some(true), ..pxui::ProseArea::DEFAULT };
     let node = pxui::ui::Node::column().w(pxui::Size::Grow).h_px(h).pad_x(kit::S[2] + 1.0).pad_y(kit::S[1] + 1.0).look(pxui::ui::Look::NONE.fill(kit::ink(kit::SURFACE)));
     ringed_area(ui, key, value, node, &options, kit::ink(kit::PRESS), 2.0)
@@ -63,7 +64,7 @@ pub(crate) fn fade(ui: &mut Ui, label: &Handle, color: pxui::theme::ColorToken, 
     ui.style(label, &States::of(Look::NONE.text(kit::ink(color)).opacity(opacity)), State::default());
 }
 
-const CONTEXT_HIT: Flags = Flags::CLICKABLE.or(Flags::CAPTURE_UNCLAIMED).or(Flags::HOVER_FREE);
+pub(crate) const CONTEXT_HIT: Flags = Flags::CLICKABLE.or(Flags::CAPTURE_UNCLAIMED).or(Flags::HOVER_FREE);
 
 fn context_point(ui: &Ui, handle: &Handle) -> Option<Point> {
     let signal = ui.signal(handle);

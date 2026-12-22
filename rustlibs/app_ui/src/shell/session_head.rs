@@ -183,9 +183,9 @@ impl Shell {
 
 impl Shell {
     /// The details panel: changed files, then the branch.
-    pub(super) fn session_details(&mut self, ui: &mut Ui, chat: &mut Option<&mut dyn FnMut(&mut Ui, &Route, super::ChatPart<'_>)>) -> bool {
+    pub(super) fn session_details(&mut self, ui: &mut Ui, node: Node, chat: &mut Option<&mut dyn FnMut(&mut Ui, &Route, super::ChatPart<'_>)>) -> bool {
         let mut dirty = false;
-        let node = Node::column().w_px(kit::LIST_W).h(Size::Grow).look(pxui::ui::Look::NONE.fill(kit::ink(kit::SURFACE))).flags(Flags::SCROLL.or(Flags::CLIP).or(Flags::OVER_THUMB));
+        let node = node.look(pxui::ui::Look::NONE.fill(kit::ink(kit::SURFACE))).flags(crate::chat::CONTEXT_HIT.or(Flags::SCROLL).or(Flags::CLIP).or(Flags::OVER_THUMB));
         ui.id("details", |ui| { ui.column(node, |ui| {
             ui.row(Node::row().w(Size::Grow).padding(pxui::ui::Edges::new(S[4], 0.0, S[4], S[1])).justify(pxui::ui::Justify::End), |ui| {
                 if word(ui, "hide-details", "Hide details").clicked {

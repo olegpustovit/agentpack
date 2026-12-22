@@ -340,7 +340,7 @@ impl Composer {
                     let row = kit::press(ui, i as u64, hint.label.as_ref().unwrap_or(&hint.value), Node::column().w(Size::Grow).pad_x(S[2]).pad_y(S[1]).gap(S[0]), &pxui::Pressable::DEFAULT.look(looks).selected(i == self.hint).focus_on_click(false), |ui, _| {
                         ui.row(Node::row().w(Size::Grow).gap(S[2]), |ui| {
                             let mono = META.font(kit::MONO).color(TEXT);
-                            let value = ui.label(hint.label.as_ref().unwrap_or(&hint.value), mono);
+                            let value = ui.label(hint.label.as_ref().unwrap_or(&hint.value), if hint.argument.is_empty() { mono.wrap().grow() } else { mono });
                             if let Some(at) = self.matched(&hint.value) {
                                 let _ = ui.text_line_box(&value, &hint.value, mono, &[TextSpan::new(at as u32, (at + self.query) as u32).underline(ink(TEXT))]);
                             }

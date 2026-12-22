@@ -625,6 +625,9 @@ impl Shell {
                 let (machine, id) = (machine.clone(), id.clone());
                 let mut dirty = false;
                 let details = self.head.details && row.is_some();
+                // In a window up to 1040 px wide the details cover the chat instead of sharing its width.
+                let window = ui.content_rect().w;
+                let over = window <= 1040.0;
                 ui.row(Node::row().w(Size::Grow).h(Size::Grow), |ui| {
                     ui.stack(Node::stack().w(Size::Grow).h(Size::Grow), |ui| {
                         let room = ui.content_rect().h;
@@ -663,10 +666,12 @@ impl Shell {
                         if review {
                             if let Some(draw) = chat.as_mut() { draw(ui, &self.route, ChatPart::Review); }
                         }
+                        if details && over {
+                            let (w, pane) = (LIST_W.min(window - 64.0), if kit::phone() { window } else { window - LIST_W });
+                            dirty |= self.session_details(ui, Node::column().w_px(w).h_px(room).at(pane - w, 0.0), chat);
+                        }
                     });
-                    if details {
-                        dirty |= self.session_details(ui, chat);
-                    }
+                    if details && !over { dirty |= self.session_details(ui, Node::column().w_px(LIST_W).h(Size::Grow), chat); }
                 });
                 dirty | self.session_tools.draw_dialog(ui)
             }

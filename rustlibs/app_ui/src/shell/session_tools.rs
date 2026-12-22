@@ -474,7 +474,7 @@ impl SessionTools {
                         ui.label_fmt(format_args!("Commit {changed} {}", if changed == 1 { "file" } else { "files" }), kit::TITLE.role(pxui::Role::Heading));
                         ui.label_fmt(format_args!("Stages every change in the worktree and commits it on {}.", git.branch), META.wrap().grow());
                     });
-                    text = crate::chat::area(ui, "commit-message", "Commit message", "", &self.message, 91.0, std::mem::take(&mut self.grab));
+                    text = crate::chat::area(ui, "commit-message", "Commit message", "", &self.message, 4.0, std::mem::take(&mut self.grab));
                     answer = kit::sheet_actions(ui, "Commit", self.message.trim().is_empty());
                 });
                 if answer == kit::Answer::Confirmed { accepted = Some(GitAction::Commit(self.message.trim().into())); }
