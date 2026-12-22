@@ -159,6 +159,7 @@ app-perf: app-build
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-crew-harness-error || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-crew-offline || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-crew-asks || result=1; \
+	    "$(APP_PRODUCTS)/agentpack-app" --performance-crew-choice || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-crew-new-thread || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-crew-agent || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-crew-editor || result=1; \

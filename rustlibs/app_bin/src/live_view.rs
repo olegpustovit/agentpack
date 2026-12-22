@@ -243,7 +243,7 @@ impl LiveView {
                 let Ok(seq) = request.id.parse::<u64>() else { return };
                 self.dock.apply(action, std::slice::from_ref(request));
                 let value = match self.dock.answers.pop() {
-                    Some(Answer::Permission { option_id, .. }) => Some(option_id),
+                    Some(Answer::Permission { option_id, .. } | Answer::Choice { value: option_id, .. }) => Some(option_id),
                     Some(Answer::Elicitation { values, .. }) => values.into_iter().find_map(|(_, value)| {
                         if let app_core::chat_controls::Input::Text(text) = value { Some(text.into_boxed_str()) } else { None }
                     }),
@@ -1016,11 +1016,21 @@ fn crew_timeline_draws_build_wake_handoff_and_saved_skill() {
 #[cfg(test)]
 #[test]
 fn crew_asks_hide_answered_questions_and_submit_the_open_build_request() {
-    use pxui::{Event, FrameIn, Role, testing};
-
     let asks = crate::system_data::crew_ask_fixture();
     assert_eq!(asks.len(), 1);
     assert_eq!(&*asks[0].id, "6");
+    assert!(matches!(crew_ask_click(&asks, "Start"), Answer::Permission { request_id, option_id }
+        if request_id.as_ref() == "6" && option_id.as_ref() == "start"));
+
+    let choices = crate::system_data::crew_choice_fixture();
+    assert_eq!(choices[0].options.len(), 2);
+    assert!(matches!(crew_ask_click(&choices, "review"), Answer::Choice { request_id, value }
+        if request_id.as_ref() == "8" && value.as_ref() == "review"));
+}
+
+#[cfg(test)]
+fn crew_ask_click(asks: &[Request], button: &str) -> Answer {
+    use pxui::{Event, FrameIn, Role, testing};
     let mut view = LiveView::default();
     let mut ui = Ui::new(&app_ui::Theme::ui_desc()).unwrap();
     ui.set_a11y(true);
@@ -1031,12 +1041,12 @@ fn crew_asks_hide_answered_questions_and_submit_the_open_build_request() {
     };
     ui.frame(&FrameIn::new(740.0, 960.0), &mut draw).unwrap();
     assert!(testing::find(&ui, Role::Label, "Needs you").is_some());
-    let start = testing::find(&ui, Role::Button, "Start").unwrap();
+    let start = testing::find(&ui, Role::Button, button).unwrap();
     for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
         let events = [Event::pointer(kind, 0, f64::from(start.x + start.w / 2.0), f64::from(start.y + start.h / 2.0))];
         ui.frame(&FrameIn::new(740.0, 960.0).events(&events), &mut draw).unwrap();
     }
     let Some(Action::Answer(choice)) = action else { panic!("expected a Crew approval") };
-    view.dock.apply(choice, &asks);
-    assert!(matches!(view.dock.answers.pop(), Some(Answer::Permission { request_id, option_id }) if &*request_id == "6" && &*option_id == "start"));
+    view.dock.apply(choice, asks);
+    view.dock.answers.pop().unwrap()
 }

@@ -446,6 +446,12 @@ impl NewSheet {
             .unwrap_or_default()
     }
 
+    fn worktree_base(&self) -> Option<&Checkout> {
+        self.checkouts().iter().find(|row| row.directory == self.directory
+            && row.kind.as_ref() != "worktree"
+            && row.branch.as_ref().is_some_and(|branch| !branch.is_empty()))
+    }
+
     fn start_label(&self) -> &'static str {
         if self.terminal {
             "Open terminal"
@@ -492,6 +498,7 @@ impl NewSheet {
             && (!self.show_packages(store) || !self.packages.pending())
             && !self.node.is_empty()
             && !self.directory().is_empty()
+            && (self.source == Source::Github || self.checkout.as_ref() != "new" || self.worktree_base().is_some())
             && store
                 .gateways
                 .iter()
@@ -518,6 +525,7 @@ impl NewSheet {
             None
         };
         let worktree = if github.is_none() {
+            if self.checkout.as_ref() == "new" { self.worktree_base()?; }
             self.checkout.clone()
         } else {
             "".into()
@@ -994,11 +1002,20 @@ impl NewSheet {
             }
         });
         if let Some(control) = option_open { dirty |= self.toggle_control(control); }
-        if self.source != Source::Github
-            && self.checkout.as_ref() == "new"
-            && self.checkouts().iter().any(|row| {
-                row.directory == self.directory && row.dirty.is_some_and(|dirty| dirty > 0)
-            })
+        if self.source != Source::Github && self.checkout.as_ref() == "new" {
+            if let Some(base) = self.worktree_base() {
+                ui.label_fmt(format_args!("{} · {}", base.branch.as_deref().unwrap_or_default(), base.directory), Label::CAPTION);
+            } else {
+                ui.label("Needs you", Label::CAPTION.bold());
+                ui.label("Choose a Git checkout to create a worktree.", Label::BODY);
+                if ui.button("choose-worktree-base", "Choose checkout", &Button::DEFAULT).clicked {
+                    self.checkout = "".into();
+                    dirty |= self.toggle_control(Control::Checkout);
+                }
+            }
+        }
+        if self.source != Source::Github && self.checkout.as_ref() == "new"
+            && self.worktree_base().and_then(|base| base.dirty).is_some_and(|dirty| dirty > 0)
         {
             if ui
                 .toggle(
@@ -1031,11 +1048,7 @@ impl NewSheet {
             }
             Some(Control::Checkout) => {
                 let rows = self.checkouts();
-                let main = rows.iter().any(|row| {
-                    row.directory == self.directory
-                        && row.kind.as_ref() != "worktree"
-                        && row.branch.as_ref().is_some_and(|branch| !branch.is_empty())
-                });
+                let main = self.worktree_base().is_some();
                 let selected = choose(ui, "checkouts", "Checkout", &|_| false, |out| {
                     out.push(PickRow::new("Use selected folder").detail(&self.directory));
                     for row in rows {
@@ -1255,6 +1268,42 @@ fn new_session_sheet_submits_the_selected_chat_and_keeps_progress_on_failure() {
         sheet.draw_progress(ui, &route);
     });
     assert!(testing::find(&ui, Role::Button, "Retry").is_some());
+}
+
+#[cfg(any(test, feature = "fixtures"))]
+pub fn worktree_fixture() -> NewSheet {
+    let mut sheet = fixture();
+    sheet.checkout = "new".into();
+    sheet.recent[0].checkouts = Some(vec![Checkout {
+        directory: sheet.directory.clone(), kind: "checkout".into(),
+        branch: Some("main".into()), dirty: Some(1),
+    }]);
+    sheet
+}
+
+#[test]
+fn new_session_reviews_the_worktree_base_and_requires_a_known_checkout() {
+    use pxui::{FrameIn, Role, testing};
+    let mut sheet = worktree_fixture();
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let store = Store::default();
+    let frame = FrameIn::new(1200.0, 900.0);
+    for _ in 0..3 {
+        ui.frame(&frame, &mut |ui| { sheet.draw(ui, &store); }).unwrap();
+    }
+    assert!(testing::find(&ui, Role::Label, "main · /work/agentpack").is_some());
+    assert!(testing::find(&ui, Role::Toggle, "Carry uncommitted changes").is_some());
+    assert!(sheet.start_enabled(&store));
+    sheet.start = true;
+    assert_eq!(sheet.take_start().unwrap().1.worktree.as_ref(), "new");
+    sheet.recent[0].checkouts = None;
+    ui.frame(&frame, &mut |ui| { sheet.draw(ui, &store); }).unwrap();
+    assert!(testing::find(&ui, Role::Label, "Needs you").is_some());
+    assert!(testing::find(&ui, Role::Button, "Choose checkout").is_some());
+    assert!(!sheet.start_enabled(&store));
+    sheet.start = true;
+    assert!(sheet.take_start().is_none());
 }
 
 #[cfg(test)]

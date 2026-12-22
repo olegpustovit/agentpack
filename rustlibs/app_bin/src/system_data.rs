@@ -1307,19 +1307,43 @@ fn crew_asks(items: &[threads::Item], agents: &[crew::Agent]) -> Vec<app_core::s
             "build_request" => Some(Request {
                 id, kind: RequestKind::Permission,
                 title: format!("{} wants to start a build", crew::agent_name(agents, &item.author_id)).into(),
-                detail: field("objective").or_else(|| field("summary")).map(Into::into),
+                detail: {
+                    let mut lines = Vec::new();
+                    if let Some(objective) = field("objective").or_else(|| field("summary")) {
+                        lines.push(objective.to_owned());
+                    }
+                    if let Some(scope) = field("scope") {
+                        lines.push(scope.to_owned());
+                    } else {
+                        for value in [field("project_key"), field("machine"), field("harness").map(harness_name)].into_iter().flatten() {
+                            lines.push(value.to_owned());
+                        }
+                        if let Some(check) = field("done_when") { lines.push(format!("Done when {check}")); }
+                    }
+                    (!lines.is_empty()).then(|| lines.join("\n").into())
+                },
                 options: [("start", "Start", true), ("not now", "Not now", false)].into_iter().map(|(id, label, primary)| {
                     RequestOption { id: id.into(), label: label.into(), primary, remembered: false }
                 }).collect(),
                 fields: Vec::new(),
             }),
-            "question" => Some(Request {
-                id, kind: RequestKind::Elicitation,
-                title: field("question").or_else(|| field("prompt")).or_else(|| field("text")).unwrap_or("Input needed").into(),
-                detail: None, options: Vec::new(), fields: vec![RequestField {
+            "question" => {
+                let mut options = Vec::new();
+                for option in item.body.get("options").and_then(|value| value.as_array()).into_iter().flatten() {
+                    let Some(value) = option.as_str().filter(|value| !value.trim().is_empty()) else { continue };
+                    if !options.iter().any(|entry: &RequestOption| entry.id.as_ref() == value) {
+                        options.push(RequestOption { id: value.into(), label: value.into(), primary: false, remembered: false });
+                    }
+                }
+                let fields = if options.is_empty() { vec![RequestField {
                     id: "answer".into(), label: "Answer".into(), kind: RequestFieldKind::Text, required: true,
-                }],
-            }),
+                }] } else { Vec::new() };
+                Some(Request {
+                    id, kind: RequestKind::Elicitation,
+                    title: field("question").or_else(|| field("prompt")).or_else(|| field("text")).unwrap_or("Input needed").into(),
+                    detail: None, options, fields,
+                })
+            }
             _ => None,
         }
     }).collect()
@@ -1442,6 +1466,15 @@ pub(super) fn crew_ask_fixture() -> Vec<app_core::store::Request> {
         },
         threads::Item { seq: 6, author_id: "Moss".into(), kind: "build_request".into(), body: r#"{"objective":"Verify fixture"}"#.parse().unwrap(), ..Default::default() },
     ], &[])
+}
+
+#[cfg(any(test, all(target_os = "macos", feature = "counting")))]
+pub(super) fn crew_choice_fixture() -> Vec<app_core::store::Request> {
+    crew_asks(&[threads::Item {
+        seq: 8, kind: "question".into(),
+        body: r#"{"question":"Which branch?","options":["main","review","review",""]}"#.parse().unwrap(),
+        ..Default::default()
+    }], &[])
 }
 
 #[cfg(any(test, all(target_os = "macos", feature = "counting")))]
