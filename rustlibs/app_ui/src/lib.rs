@@ -49,7 +49,7 @@ impl AppUi {
         &mut self,
         ui: &mut Ui,
         store: &Store,
-        session: &mut dyn FnMut(&mut Ui, &Route, shell::ChatPart),
+        session: &mut dyn FnMut(&mut Ui, &Route, shell::ChatPart<'_>),
     ) -> bool {
         self.shell.frame_with_session(ui, store, Some(session))
     }

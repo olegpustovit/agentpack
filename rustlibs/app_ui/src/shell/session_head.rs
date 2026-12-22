@@ -153,7 +153,7 @@ impl Shell {
 
 impl Shell {
     /// The details panel: changed files, then the branch.
-    pub(super) fn session_details(&mut self, ui: &mut Ui, chat: &mut Option<&mut dyn FnMut(&mut Ui, &Route, super::ChatPart)>) -> bool {
+    pub(super) fn session_details(&mut self, ui: &mut Ui, chat: &mut Option<&mut dyn FnMut(&mut Ui, &Route, super::ChatPart<'_>)>) -> bool {
         let mut dirty = false;
         let node = Node::column().w_px(kit::LIST_W).h(Size::Grow).look(pxui::ui::Look::NONE.fill(kit::ink(kit::SURFACE))).flags(Flags::SCROLL.or(Flags::CLIP).or(Flags::OVER_THUMB));
         ui.id("details", |ui| { ui.column(node, |ui| {

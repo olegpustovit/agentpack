@@ -34,5 +34,8 @@ jiff = { version = "1", default-features = false, features = ["std", "tzdb-zonei
 [target.'cfg(target_os = "ios")'.dependencies]
 pxui_sdl = { path = "../../pxui/crates/open/pxui_sdl" }
 
+[dev-dependencies]
+app_ui = { path = "../app_ui", features = ["fixtures"] }
+
 [build-dependencies]
 cc = "1.2.60"

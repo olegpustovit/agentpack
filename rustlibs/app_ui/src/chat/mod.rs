@@ -1,4 +1,4 @@
-mod composer;
+pub(crate) mod composer;
 mod config;
 #[cfg(any(test, feature = "fixtures"))]
 mod fixture_view;

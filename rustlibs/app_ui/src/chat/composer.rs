@@ -169,6 +169,9 @@ impl Composer {
     /// Takes the keyboard on the next frame.
     pub fn focus(&mut self) { self.focus = true; }
 
+    /// The text, for a page that draws its own field, and whether that field takes the keyboard now.
+    pub fn first_message(&mut self) -> (&mut String, bool) { (&mut self.draft, std::mem::take(&mut self.focus)) }
+
     pub fn saved_draft(&self) -> app_core::intents::Draft {
         app_core::intents::Draft {
             text: self.draft.clone(),
@@ -251,6 +254,8 @@ impl Composer {
                     });
                 });
             }
+            // On a phone one line and its rule are lower than a control.
+            ui.column(Node::column().w(Size::Grow).min_h(*CTL), |ui| {
             let line = ui.row(Node::row().w(Size::Grow).align(Align::End).gap(S[3]).padding(Edges::ZERO.t(S[0]).b(S[0] + 2.0)), |ui| {
                 let body = CHAT.line_height(24.0);
                 let lines = if self.draft.is_empty() || self.width <= 0.0 { 24.0 } else {
@@ -295,6 +300,7 @@ impl Composer {
             });
             field = Some(line);
             if self.asked && !ready { ui.row(kit::FIT.padding(Edges::ZERO.t(S[1])), |ui| { ui.label("Write a message first.", *META); }); }
+            });
             ui.row(Node::row().w(Size::Grow).min_h(*CTL).margin(Edges::ZERO.t(S[1])).align(Align::Center).gap(S[6]), |ui| {
                 if ask.attachments {
                     let attach = kit::quiet(ui, "attach", "Attach");
@@ -573,7 +579,7 @@ pub(crate) fn small_button<K: Into<pxui::Key>>(ui: &mut Ui, key: K, text: &str, 
     })
 }
 
-fn fragment(before: &str, marker: char) -> Option<(usize, &str)> {
+pub(crate) fn fragment(before: &str, marker: char) -> Option<(usize, &str)> {
     let at = before.rfind(marker)?;
     let tail = &before[at + marker.len_utf8()..];
     if (at == 0 || before[..at].ends_with(char::is_whitespace))

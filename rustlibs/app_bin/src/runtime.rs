@@ -415,6 +415,7 @@ enum PendingSend {
     Restored { text: Box<str>, files: Vec<Box<str>> },
     Crew {
         text: Box<str>,
+        files: Vec<app_core::images::Attachment>,
         agent: Option<Box<str>>,
         members: Vec<Box<str>>,
     },
@@ -444,11 +445,16 @@ impl Sending {
         }
     }
 
-    pub fn crew_text(&self) -> Option<&str> {
+    pub fn crew_post(&self) -> Option<(&str, &[app_core::images::Attachment])> {
         match &self.operation {
-            PendingSend::Crew { text, .. } => Some(text),
+            PendingSend::Crew { text, files, .. } => Some((text, files)),
             _ => None,
         }
+    }
+
+    /// A message for the Crew thread `id`; one that starts a thread has no id for it yet.
+    pub fn for_thread(&self, id: &str) -> bool {
+        self.crew_post().is_some() && (self.key.session.as_ref() == id || id == crew::STARTING && self.key.session.is_empty())
     }
 
     pub fn restored_prompt(&self) -> Option<(&str, &[Box<str>])> {
@@ -510,6 +516,7 @@ pub(super) struct Runtime {
     system_route: Option<Route>,
     crew_requested: bool,
     pub crew_items: Option<(Box<str>, crate::system_data::CrewFeed)>,
+    crew_earlier: bool,
     crew_answer: Option<(app_core::readers::threads::ThreadAnswer, bool)>,
     crew_poll: Option<(Box<str>, Option<Instant>)>,
     event_state: app_core::events::StreamState,
@@ -595,6 +602,7 @@ impl Runtime {
             system_route: None,
             crew_requested: false,
             crew_items: None,
+            crew_earlier: false,
             crew_answer: None,
             crew_poll: None,
             event_state: app_core::events::StreamState::Disconnected,
@@ -1104,11 +1112,11 @@ impl Runtime {
                 }
                 crew::Action::ReadConnections => self.send_system(SystemRequest::CrewConnections),
                 crew::Action::ReadThread => self.reload_system(),
-                crew::Action::ChangeReceiptFact(id, change) => {
-                    if !self.net.command(Command::System(SystemRequest::ChangeReceiptFact(id.clone(), change))) {
-                        shell.crew.finish_receipt_fact(&id, Err(ErrorKind::Unreachable.into()));
-                    }
+                crew::Action::StopThread(id) => {
+                    if let Some(row) = shell.crew.threads.iter_mut().find(|row| row.id == id) { row.working = false; }
+                    self.send_system(SystemRequest::StopThread(id));
                 }
+                crew::Action::ContinueThread(id) => self.send_system(SystemRequest::ContinueThread(id)),
                 crew::Action::ChangeConnectors { agent, rev, ids } => {
                     if !self.net.command(Command::System(SystemRequest::CrewConnectors { agent, rev, ids })) {
                         shell.crew.finish_connectors();
@@ -1132,7 +1140,8 @@ impl Runtime {
                 crew::Action::ThreadHarness { thread, rev, harness } => {
                     let request = SystemRequest::CrewHarness { thread: thread.clone(), rev, harness };
                     if !self.net.command(Command::System(request)) {
-                        shell.crew.harness_failed(thread, harness, ErrorKind::Unreachable.into());
+                        shell.crew.finish_harness(&thread, None);
+                        self.show_error(ErrorKind::Unreachable.into(), "Couldn't change coding agent");
                     }
                 }
             }
@@ -1285,26 +1294,17 @@ impl Runtime {
         }
     }
 
-    pub fn crew_ask(&self, thread: &str) -> Option<&app_core::store::Request> {
-        let (id, feed) = self.crew_items.as_ref()?;
-        if id.as_ref() != thread || self.crew_answer.as_ref().is_some_and(|(answer, waiting)| *waiting && answer.thread.as_ref() == thread) {
-            return None;
-        }
-        feed.asks.first()
+    /// What the Crew thread `thread` shows.
+    pub fn crew_log(&self, thread: &str) -> crate::live_view::CrewLog<'_> {
+        let feed = self.crew_items.as_ref().filter(|(id, _)| id.as_ref() == thread).map(|(_, feed)| feed);
+        let answer = self.crew_answer.as_ref().filter(|(answer, _)| answer.thread.as_ref() == thread);
+        let asks = feed.filter(|_| answer.is_none_or(|(_, waiting)| !waiting)).map_or(&[][..], |feed| &feed.asks);
+        let ask_failed = answer.is_some_and(|(answer, _)| asks.first().is_some_and(|ask| ask.seq == answer.seq));
+        crate::live_view::CrewLog { feed, asks, ask_failed, sends: &self.sends, earlier_pending: self.crew_earlier }
     }
 
-    pub fn crew_ask_failed(&self, thread: &str) -> bool {
-        self.crew_answer.as_ref().is_some_and(|(answer, waiting)| {
-            !waiting && answer.thread.as_ref() == thread && self.crew_ask(thread)
-                .is_some_and(|request| request.id.parse::<u64>() == Ok(answer.seq))
-        })
-    }
-
-    pub fn retry_crew_answer(&mut self, thread: &str) {
-        if self.crew_ask_failed(thread) {
-            let (answer, _) = self.crew_answer.as_ref().unwrap();
-            self.answer_crew(thread, answer.seq, answer.value.clone());
-        }
+    pub fn load_crew_earlier(&mut self, thread: &str, before: u64) {
+        self.crew_earlier |= self.net.command(Command::System(SystemRequest::EarlierThread(thread.into(), before)));
     }
 
     pub fn answer_crew(&mut self, thread: &str, seq: u64, value: Box<str>) {
@@ -1476,6 +1476,7 @@ impl Runtime {
             }
             SystemData::Crew(agents, threads) => {
                 shell.system.memory_available = true;
+                shell.crew.clock = crew::Clock(crate::system_data::hour_and_minute);
                 shell.crew.replace(agents, threads);
             }
             SystemData::CrewUnavailable => {
@@ -1497,7 +1498,10 @@ impl Runtime {
                         }
                     }
                     row.activity = items.activity.take();
+                    row.replied = row.members.iter().filter(|id| items.replied.contains(id)).cloned().collect();
                 }
+                shell.crew.latest = items.latest.take();
+                if let Some((_, old)) = self.crew_items.take().filter(|(thread, _)| *thread == id) { items.follow(old); }
                 self.crew_items = Some((id, items));
             }
             SystemData::ThreadProgress(id, expected, result) => match result {
@@ -1521,24 +1525,12 @@ impl Runtime {
                     }
                 }
             },
-            SystemData::ReceiptFactChanged(id, result) => {
-                if matches!(&result, Err(error) if error.kind == ErrorKind::SignedOut) {
-                    self.sign_out(store, shell);
-                } else {
-                    if result.is_ok() { self.reload_system(); }
-                    let refresh = result.as_ref().err().filter(|error| error.kind == ErrorKind::ReviewRequired).cloned();
-                    shell.crew.finish_receipt_fact(&id, result);
-                    if let Some(error) = refresh {
-                        self.show_system_error(error, "Couldn't verify forgotten memory", None);
-                    }
-                }
-            }
             SystemData::ThreadAnswered(answer, result) => {
                 if result.is_ok() {
                     self.crew_answer = None;
                     if let Some((id, feed)) = &mut self.crew_items {
                         if *id == answer.thread {
-                            feed.asks.retain(|ask| ask.id.parse::<u64>() != Ok(answer.seq));
+                            feed.asks.retain(|ask| ask.seq != answer.seq);
                         }
                     }
                     self.reload_system();
@@ -1549,6 +1541,14 @@ impl Runtime {
                         self.crew_answer = Some((answer, false));
                         self.show_error(error, "Couldn't answer the Crew request");
                     }
+                }
+            }
+            SystemData::ThreadEarlier(id, page) => {
+                self.crew_earlier = false;
+                match page {
+                    Err(error) if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
+                    Err(error) => self.show_system_error(error, "Couldn't load earlier messages", retry.take()),
+                    Ok(older) => if let Some((_, feed)) = self.crew_items.as_mut().filter(|(thread, _)| *thread == id) { feed.follow(older); },
                 }
             }
             SystemData::ThreadError(id, error) => {
@@ -1627,14 +1627,21 @@ impl Runtime {
                 }
             }
             SystemData::CrewSaved(previous, agent) => {
-                let id = agent.id.clone();
+                let (id, job) = (agent.id.clone(), agent.job.clone());
                 shell.crew.saved(agent);
-                if matches!(&shell.route, Route::CrewEdit { id } if id.as_ref() == previous.as_deref().unwrap_or("new")) {
-                    shell.navigate(if previous.is_none() {
-                        Route::Crew { saved: Some(id) }
-                    } else {
-                        Route::CrewAgent { id, oauth_login: None }
-                    });
+                if previous.is_some() {
+                    if matches!(&shell.route, Route::CrewEdit { id: current } if *current == id) {
+                        shell.navigate(Route::CrewAgent { id, oauth_login: None });
+                    }
+                } else {
+                    shell.crew.created();
+                    // Its job is its first message.
+                    if matches!(&shell.route, Route::Crew { saved: Some(saved) } if saved.as_ref() == crew::builder::PENDING)
+                        && self.send_crew(None, Some(&id), std::slice::from_ref(&id), &job, &[])
+                    {
+                        shell.crew.start_thread(vec![id], &job);
+                        shell.navigate(Route::Thread { id: crew::STARTING.into(), context: None });
+                    }
                 }
             }
             SystemData::CrewRetired(id) => {
@@ -1685,18 +1692,14 @@ impl Runtime {
                     Err(error) => self.show_system_error(error, "Couldn't delete thread", None),
                 }
             }
-            SystemData::CrewHarness(id, harness, result) => match result {
+            SystemData::CrewHarness(id, _, result) => match result {
                 Ok(row) => shell.crew.finish_harness(&id, Some((row.harness, row.rev))),
                 Err(error) => {
                     if error.kind == ErrorKind::SignedOut {
                         self.sign_out(store, shell);
                     } else {
-                        if matches!(&shell.route, Route::Thread { id: current, .. } if current == &id) {
-                            shell.crew.harness_failed(id, harness, error);
-                        } else {
-                            shell.crew.finish_harness(&id, None);
-                            self.show_system_error(error, "Couldn't change coding agent", retry.take());
-                        }
+                        shell.crew.finish_harness(&id, None);
+                        self.show_system_error(error, "Couldn't change coding agent", retry.take());
                         self.reload_system();
                     }
                 }
@@ -2020,8 +2023,8 @@ impl Runtime {
         self.next_send
     }
 
-    pub fn send_crew(&mut self, thread: Option<&str>, agent: Option<&str>, members: &[Box<str>], text: &str) -> bool {
-        self.send_crew_from(thread, agent, members, text, None)
+    pub fn send_crew(&mut self, thread: Option<&str>, agent: Option<&str>, members: &[Box<str>], text: &str, files: &[app_core::images::Attachment]) -> bool {
+        self.send_crew_from(thread, agent, members, (text, files), None)
     }
 
     pub fn dispatch_mention(
@@ -2038,7 +2041,7 @@ impl Runtime {
             Some(dispatch.thread),
             Some(dispatch.agent),
             &[],
-            &message,
+            (&message, &[]),
             Some(source.clone()),
         ))
     }
@@ -2048,11 +2051,11 @@ impl Runtime {
         thread: Option<&str>,
         agent: Option<&str>,
         members: &[Box<str>],
-        text: &str,
+        (text, files): (&str, &[app_core::images::Attachment]),
         source: Option<ChatKey>,
     ) -> bool {
         let text = text.trim();
-        if text.is_empty() || (thread.is_none() && members.is_empty()) {
+        if text.is_empty() && files.is_empty() || (thread.is_none() && members.is_empty()) {
             return false;
         }
         let tag = self.next_send.wrapping_add(1);
@@ -2067,6 +2070,7 @@ impl Runtime {
             agent: agent.clone(),
             members: members.to_vec(),
             text: text.into(),
+            files: files.to_vec(),
         }) {
             self.show_error(
                 ErrorKind::Unreachable.into(),
@@ -2075,11 +2079,14 @@ impl Runtime {
             return false;
         }
         self.next_send = tag;
+        // One thread is made at a time, so a new one replaces the one that could not be made.
+        if thread.is_none() { self.sends.retain(|send| !send.for_thread(crew::STARTING)); }
         self.sends.push(Sending {
             tag,
             key,
             operation: PendingSend::Crew {
                 text: text.into(),
+                files: files.to_vec(),
                 agent,
                 members: members.to_vec(),
             },
@@ -2101,12 +2108,13 @@ impl Runtime {
         };
         let command = match (&send.operation, send.id) {
             (PendingSend::Crew { .. }, Some(id)) => Command::CrewRetry { tag, id },
-            (PendingSend::Crew { text, agent, members }, None) => Command::CrewPost {
+            (PendingSend::Crew { text, files, agent, members }, None) => Command::CrewPost {
                 tag,
                 thread: (!send.key.session.is_empty()).then(|| send.key.session.clone()),
                 agent: agent.clone(),
                 members: members.clone(),
                 text: text.clone(),
+                files: files.clone(),
             },
             (PendingSend::Chat(_), Some(id)) => Command::Retry { tag, id },
             (PendingSend::Restored { .. }, Some(id)) => Command::Retry { tag, id },
@@ -2215,7 +2223,10 @@ impl Runtime {
                 }
             }
             Err(error) if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
-            Err(error) => self.show_system_error(error, failure, retry),
+            Err(error) => {
+                if failure == crate::system_data::SAVE_AGENT_FAILED { shell.crew.create_failed(); }
+                self.show_system_error(error, failure, retry);
+            }
         }
     }
 
@@ -2549,12 +2560,11 @@ impl Runtime {
                 Message::SystemAction(..) => {},
                 Message::CrewOpened(tag, thread) => {
                     if let Some(send) = self.sends.iter_mut().find(|send| send.tag == tag) {
-                        if send.key.session.is_empty()
-                            && matches!((&shell.route, &send.operation),
-                                (Route::NewThread { with }, PendingSend::Crew { members, .. })
-                                    if shell.crew.new_members(with.as_deref()) == members.as_slice())
-                        {
-                            shell.navigate(Route::Thread { id: thread.clone(), context: None });
+                        if send.key.session.is_empty() {
+                            shell.crew.thread_started(&thread);
+                            if matches!(&shell.route, Route::Thread { id, .. } if id.as_ref() == crew::STARTING) {
+                                shell.navigate(Route::Thread { id: thread.clone(), context: None });
+                            }
                         }
                         send.key.session = thread.clone();
                     }
@@ -2567,13 +2577,19 @@ impl Runtime {
                         self.draft_receipts.push(tag);
                     }
                     if let Some(error) = self.sends[index].finish(id, result) {
+                        self.sends[index].error = Some(error.clone());
                         let key = &self.sends[index].key;
                         if !key.session.is_empty() && matches!(error.kind, ErrorKind::Unreachable | ErrorKind::Status(503)) {
                             shell.crew.thread_read_failed(key.session.clone(), "This thread’s machine is offline");
                         }
-                        self.show_send_error(error, "Couldn't send a Crew message", tag);
+                        // On its own page the message itself says so.
+                        let shown = matches!(&shell.route, Route::Thread { id, .. } if self.sends[index].for_thread(id));
+                        if !shown || !self.visible { self.show_send_error(error, "Couldn't send a Crew message", tag); }
                     } else {
                         let send = self.sends.remove(index);
+                        if let Some((thread, feed)) = &mut self.crew_items {
+                            if *thread == send.key.session { feed.posted(send.crew_post().unwrap_or_default().0); }
+                        }
                         if send.source.is_some() && send.source.as_ref() == self.selected.as_ref() {
                             self.next_hud = self.next_hud.wrapping_add(1);
                             shell.alerts.hud_success("Sent to Crew", self.next_hud);
@@ -2756,8 +2772,9 @@ impl Runtime {
         self.images.take_attachments()
     }
 
-    pub fn request_images(&mut self, graphics: &Graphics, ui: &pxui::Ui) {
-        if let Some(key) = &self.selected {
+    /// Loads what the open Crew `thread`, or else the open chat, shows.
+    pub fn request_images(&mut self, graphics: &Graphics, ui: &pxui::Ui, thread: Option<ChatKey>) {
+        if let Some(key) = thread.as_ref().or(self.selected.as_ref()) {
             if self.visible {
                 if let Err(error) = self.images.request(self.generation, key, graphics, ui) {
                     self.show_error(error, "Couldn't load the attachment");

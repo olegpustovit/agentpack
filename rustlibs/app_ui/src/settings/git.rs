@@ -193,7 +193,7 @@ impl Settings {
         if row.key.is_none() { items.push((Item::CreateKey, "Create key")); }
         items.extend([(Item::Separator, ""), (Item::Delete, "Delete…")]);
         let shown: Vec<_> = items.iter().map(|(item, text)| if *item == Item::Delete { MenuItem::new(text).danger() } else { MenuItem::new(text) }).collect();
-        let result = ledger::menu(ui, "git-menu", at, true, &format!("{} actions", row.label), &shown, S[1]);
+        let result = kit::menu_grouped(ui, "git-menu", at, true, &format!("{} actions", row.label), &shown, S[1]);
         let Some(chosen) = result.chosen else { return !result.dismissed };
         ui.request_frame();
         let id: Box<str> = id.into();
@@ -255,7 +255,7 @@ impl Settings {
         let close = self.github_start(ui, GitHubLoginPurpose::Existing(form.identity.clone()), &mut form.scopes);
         if let (Some(login), Some(error)) = (login, &self.open.error) {
             ledger::refusal(ui, "Couldn't attach the GitHub account.", error);
-            let (cancel, retry) = ledger::sheet_foot(ui, &self.open, "Cancel", "", true);
+            let (cancel, retry) = ledger::sheet_foot(ui, &self.open, "Cancel", "", true, false);
             if retry { self.send(PaneAction::GitHubAttach { identity: form.identity.clone(), login }); }
             return close || cancel;
         }
@@ -272,7 +272,7 @@ impl Settings {
         ledger::sheet_head(ui, "GitHub SSH aliases", "Save host aliases once so agents can use them on every enrolled machine.");
         let enter = ledger::form_field(ui, "aliases", text, &Field { name: "Host names separated by commas", placeholder: "github-cx2", grab: self.open.fresh, ..Field::default() });
         if let Some(error) = &self.open.error { ledger::refusal(ui, "Couldn't save SSH aliases.", error); }
-        let (cancel, save) = ledger::sheet_foot(ui, &self.open, "Cancel", "Save aliases", true);
+        let (cancel, save) = ledger::sheet_foot(ui, &self.open, "Cancel", "Save aliases", true, false);
         if save || enter { self.send(PaneAction::GitAliases(identity.into(), text.split([',', ' ', '\n', '\t']).filter(|name| !name.is_empty()).map(Into::into).collect())); }
         cancel
     }
@@ -290,7 +290,7 @@ impl Settings {
             ui.label("Add this key to GitLab, or your host, for push and signing.", META.color(TEXT).grow().wrap());
             ui.column(Node::column().w(Size::Grow).pad(S[3]).look(pxui::theme::Look::NONE.fill(ink(SURFACE))), |ui| { ui.label(key, pxui::Label::MONO.size(12.0).line_height(17.4).grow().wrap()); });
             let copied = self.open.just_copied(ui, "new-key");
-            let (done, copy) = ledger::sheet_foot(ui, &self.open, "Done", if copied { "Copied" } else { "Copy public key" }, true);
+            let (done, copy) = ledger::sheet_foot(ui, &self.open, "Done", if copied { "Copied" } else { "Copy public key" }, true, false);
             if copy { self.open.copy(ui, "new-key", key); }
             return done;
         }
@@ -330,7 +330,7 @@ impl Settings {
         }
         if let Some(error) = &self.open.error { ledger::refusal(ui, "Couldn't create the identity.", error); }
         let draft = form.draft(login.as_deref());
-        let (cancel, create) = ledger::sheet_foot(ui, &self.open, "Cancel", "Create identity", draft.is_some());
+        let (cancel, create) = ledger::sheet_foot(ui, &self.open, "Cancel", "Create identity", draft.is_some(), false);
         if let Some(draft) = draft.filter(|_| (create || enter) && !self.open.busy) { self.send(PaneAction::CreateGit(draft)); }
         cancel
     }
@@ -403,7 +403,7 @@ impl Settings {
         }
         if let Some(error) = &self.open.error { ledger::refusal(ui, "Couldn't import the identities.", error); }
         let text = format!("Import {} {}", chosen.len(), if chosen.len() == 1 { "identity" } else { "identities" });
-        let (cancel, import) = ledger::sheet_foot(ui, &self.open, "Cancel", &text, !chosen.is_empty());
+        let (cancel, import) = ledger::sheet_foot(ui, &self.open, "Cancel", &text, !chosen.is_empty(), false);
         if import {
             let default = first.then(|| chosen[form.default].email.clone());
             let rows = chosen.into_iter().cloned().collect();
@@ -414,7 +414,7 @@ impl Settings {
 
     // The choices of an open sheet's value.
     pub(super) fn choice_menu(&mut self, ui: &mut Ui, key: &str, at: Rect) -> bool {
-        let pick = |ui: &mut Ui, items: &[MenuItem<'_>]| ledger::menu(ui, "choice-menu", at, false, "Choices", items, S[1]);
+        let pick = |ui: &mut Ui, items: &[MenuItem<'_>]| kit::menu_grouped(ui, "choice-menu", at, false, "Choices", items, S[1]);
         let result = match &mut self.open.sheet {
             Some(Sheet::Identity(form)) if key == "key" => {
                 let items: Vec<_> = KEYS.iter().enumerate().map(|(index, name)| {
@@ -465,15 +465,15 @@ fn candidate(ui: &mut Ui, row: &GitImportCandidate, on: &mut bool) -> Option<Rec
         ui.column(Node::column().w(Size::Grow), |ui| {
             ui.row(Node::row().w(Size::Grow).gap(S[2]).align(Align::Center), |ui| {
                 ui.disabled(row.known, |ui| if kit::switch(ui, "import", &format!("Import {}", row.email), *on).clicked { *on = !*on; });
-                ui.row(FIT.gap(S[1]), |ui| {
-                    ui.label(&row.name, BODY.weight(500));
-                    ui.label(&row.email, BODY.color(TEXT2));
-                });
+                let name = pxui::TextSpan::new(0, row.name.len() as u32).weight(500).color(ui.tokens().foreground);
+                let who = format!("{} {}", row.name, row.email);
+                let node = ui.label(&who, BODY.color(TEXT2).grow().wrap());
+                let _ = ui.text_line_box(&node, &who, BODY.color(TEXT2).grow().wrap(), &[name]);
             });
             let mut facts = if row.known { "Already added · ".to_owned() } else { String::new() } + &row.machines.join(", ");
             if let Some(login) = &row.github { facts.push_str(&format!(" · @{login}")); }
             if row.key.is_none() { facts.push_str(if row.locked { " · No importable key" } else { " · No key" }); }
-            ui.row(FIT.padding(Edges::ZERO.l(32.0 + S[2])), |ui| { ui.label(&facts, *META); });
+            ui.row(Node::row().w(Size::Grow).padding(Edges::ZERO.l(32.0 + S[2])), |ui| { ui.label(&facts, META.grow().wrap()); });
         });
         if let Some(key) = row.key.and_then(|key| row.keys.get(key)) {
             if row.keys.len() > 1 { at = ledger::popup(ui, "key", &format!("Key for {}", row.email), &key.label, Size::Fit, TEXT2); } else { ui.label(&key.label, *META); }

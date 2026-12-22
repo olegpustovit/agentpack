@@ -294,7 +294,8 @@ pub struct OmpAvailability {
 
 fn merge_omp_catalogs(rows: Vec<(crate::store::Gateway, Result<Vec<OmpModel>, Error>)>) -> OmpCatalog {
     use std::collections::BTreeSet;
-    let mut models = BTreeMap::new();
+    // In the machines' order, each provider's models together.
+    let mut models: Vec<OmpModel> = Vec::new();
     let mut available = Vec::new();
     let mut older = Vec::new();
     let mut unavailable = Vec::new();
@@ -305,7 +306,9 @@ fn merge_omp_catalogs(rows: Vec<(crate::store::Gateway, Result<Vec<OmpModel>, Er
                 for model in catalog {
                     if let Some((provider, _)) = model.selector.split_once('/') {
                         providers.insert(Box::<str>::from(provider));
-                        models.entry(model.selector.clone()).or_insert(model);
+                        if models.iter().any(|known| known.selector == model.selector) { continue; }
+                        let after = models.iter().rposition(|known| known.selector.split_once('/').is_some_and(|(other, _)| other == provider));
+                        models.insert(after.map_or(models.len(), |at| at + 1), model);
                     }
                 }
                 available.push((node, providers));
@@ -315,7 +318,7 @@ fn merge_omp_catalogs(rows: Vec<(crate::store::Gateway, Result<Vec<OmpModel>, Er
         }
     }
     let mut missing = BTreeMap::new();
-    for (provider, _) in models.keys().filter_map(|selector| selector.split_once('/')) {
+    for (provider, _) in models.iter().filter_map(|model| model.selector.split_once('/')) {
         if missing.contains_key(provider) { continue; }
         let absent = available.iter().filter(|(_, providers)| !providers.contains(provider)).map(|(node, _)| node).collect::<Vec<_>>();
         if let Some(node) = absent.first() {
@@ -326,7 +329,7 @@ fn merge_omp_catalogs(rows: Vec<(crate::store::Gateway, Result<Vec<OmpModel>, Er
         }
     }
     OmpCatalog {
-        models: models.into_values().collect(), missing,
+        models, missing,
         older: if older.is_empty() { "".into() } else { format!("Needs update on {}", older.join(", ")).into() },
         unavailable: if unavailable.is_empty() { "".into() } else { format!("Couldn't load models on {}", unavailable.join(", ")).into() },
     }
@@ -447,8 +450,14 @@ pub struct AgentDraft<'a> {
     pub instructions: &'a str,
     pub builds: &'a str,
     pub builds_max: u32,
-    pub harness: &'a str,
-    pub model: &'a str,
+    pub seed: i64,
+    pub traits: &'a crew::Traits,
+    pub handles: Vec<&'a str>,
+    pub hands_off: &'a str,
+    pub done_when: &'a str,
+    pub projects: &'a [crew::AgentProject],
+    pub exclude_projects: &'a [Box<str>],
+    pub exclude_machines: &'a [Box<str>],
 }
 
 pub enum GitHubLogin<'a> {
@@ -891,17 +900,20 @@ impl Client {
     }
 
     pub fn save_crew_agent(&mut self, draft: &AgentDraft<'_>) -> Result<crew::Agent, Error> {
-        let mut body = json!({
-            "name":draft.name.trim(), "job":draft.job.trim(), "instructions":draft.instructions,
-            "harness":draft.harness, "model":draft.model.trim(), "builds":draft.builds,
-            "builds_max":draft.builds_max,
-        });
-        let (method, path) = if let Some(id) = draft.id {
+        let (method, path, body) = if let Some(id) = draft.id {
             let id = id_component(id)?;
-            body["rev"] = json!(draft.rev);
-            (Method::PATCH, format!("/api/crew/agents/{id}"))
+            (Method::PATCH, format!("/api/crew/agents/{id}"), json!({
+                "name":draft.name.trim(), "seed":draft.seed, "traits":draft.traits, "instructions":draft.instructions,
+                "job":draft.job.trim(), "handles":draft.handles, "hands_off":draft.hands_off, "done_when":draft.done_when,
+                "builds":draft.builds, "builds_max":draft.builds_max, "projects":draft.projects,
+                "exclude_projects":draft.exclude_projects, "exclude_machines":draft.exclude_machines, "rev":draft.rev,
+            }))
         } else {
-            (Method::POST, "/api/crew/agents".to_owned())
+            // An empty name is chosen by the gateway, which also picks the coding agent.
+            let name = Some(draft.name.trim()).filter(|name| !name.is_empty());
+            let mut body = json!({"job":draft.job.trim(), "seed":draft.seed, "traits":draft.traits});
+            if let Some(name) = name { body["name"] = json!(name); }
+            (Method::POST, "/api/crew/agents".to_owned(), body)
         };
         decode(self.request(
             method,

@@ -75,6 +75,8 @@ pub struct Around<'a> {
     pub earlier: Option<&'a mut dyn FnMut(&mut Ui)>,
     /// Messages still on their way, after the last row.
     pub sending: Option<&'a mut dyn FnMut(&mut Ui)>,
+    /// What a thread of agents draws above a row. Returns whether the row itself follows.
+    pub row: Option<&'a mut dyn FnMut(&mut Ui, u64) -> bool>,
     /// The model in use, when the chat has a choice of them.
     pub model: Option<&'a str>,
 }
@@ -138,6 +140,8 @@ pub struct LiveRows {
     /// The time of day of a Unix time in milliseconds, where the app is.
     pub time_of_day: Option<fn(i64) -> String>,
     meta: (u64, String),
+    /// A thread of agents: its replies have no actions under them.
+    thread: bool,
 }
 
 impl Default for LiveRows {
@@ -181,6 +185,7 @@ impl Default for LiveRows {
             retrying: None,
             time_of_day: None,
             meta: (0, String::new()),
+            thread: false,
         }
     }
 }
@@ -354,6 +359,7 @@ impl LiveRows {
         sub: Option<(&str, &str, &SessionQuery)>,
         mut around: Around<'_>,
     ) -> Option<Route> {
+        self.thread = around.row.is_some();
         let files = sub.and_then(|(node, id, _)| store.session(node, id))
             .is_some_and(|chat| chat.reachable && chat.archived_at.is_none());
         let source = Source { earlier, rows, images, store, sub, files };
@@ -389,7 +395,7 @@ impl LiveRows {
                     self.mounted.end = i + 1;
                     let mut entries = keys.borrow_mut();
                     let last = i + 1 == count;
-                    let gap = if last && around.sending.is_some() { 32.0 } else { space_after(&entries[i], entries.get(i + 1), &source) };
+                    let gap = if last && around.sending.is_some() && !self.thread { 32.0 } else { space_after(&entries[i], entries.get(i + 1), &source) };
                     // Messages on their way and the Working line come after the last entry's gap.
                     let more = last && (around.sending.is_some() || self.progress_since.is_some());
                     let node = Node::column().w(Size::Grow).max_w(*MEASURE).padding(Edges::ZERO.b(if more { 0.0 } else { gap }));
@@ -397,7 +403,8 @@ impl LiveRows {
                     let mut next = None;
                     ui.row(Node::row().w(Size::Grow).justify(Justify::Center).pad_x(*ORIGIN), |ui| {
                         let column = ui.column(node, |ui| {
-                            next = self.entry(ui, entry, &source).or(next.take());
+                            let drawn = match (&mut around.row, &entry.body) { (Some(draw), Body::Row(_)) => draw(ui, entry.id), _ => true };
+                            if drawn { next = self.entry(ui, entry, &source).or(next.take()); }
                             if more { ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.t(gap)), |ui| self.draw_end(ui, &source, &mut around)); }
                         });
                         self.width = ui.rect(&column).w;
@@ -624,7 +631,7 @@ impl LiveRows {
                 let hovered = ui.hovered(&body, true);
                 ui.within(&body, &mut |ui| {
                     if !row.text.is_empty() { self.text(ui, row, reply_text(), source, &mut links); }
-                    if message && !streaming && !phone() { self.answer_actions(ui, row, hovered, source); }
+                    if message && !streaming && !phone() && !self.thread { self.answer_actions(ui, row, hovered, source); }
                 });
                 if row.image.is_some() || !row.attachments.is_empty() {
                     ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.t(if row.text.is_empty() { 0.0 } else { 4.0 })), |ui| self.attachments(ui, row, source));

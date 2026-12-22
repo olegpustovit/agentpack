@@ -92,7 +92,7 @@ struct Open {
     busy: bool,
     /// Why the sheet's last request was refused.
     error: Option<Error>,
-    /// The sheet has not been drawn yet: its first field takes the keyboard.
+    /// The sheet has not been drawn in its place yet: its first field takes the keyboard.
     fresh: bool,
     ask: Option<Ask>,
     /// What was copied last, and when (frame-clock seconds).
@@ -258,17 +258,19 @@ impl Settings {
         }
     }
 
-    /// The page's groups. Returns where they lead and the linked group's head.
+    /// The page's groups. Returns where they lead and the linked part.
     pub(crate) fn draw(&mut self, ui: &mut Ui, query: &SystemQuery, anchor: Option<&str>, problems: &mut Problems) -> (Option<Route>, Option<Handle>) {
         self.reset_views(anchor);
         let mut next = None;
         let mut target = None;
         let ledger = Ledger { wide: ui.box_of_key("ledger").map_or(!kit::phone(), |b| ui.rect(&b).w >= 600.0) };
-        ui.label("Settings", HERO.role(pxui::Role::Heading));
+        // A phone's section words already name the page.
+        if !phone() { ui.label("Settings", HERO.role(pxui::Role::Heading)); }
         let column = ui.node("ledger", Node::column().w(pxui::ui::Size::Grow));
         ui.within(&column, &mut |ui| {
             self.draw_browser(ui, ledger);
-            let chats = self.draw_defaults(ui, ledger);
+            let mut omp = None;
+            let chats = self.draw_defaults(ui, ledger, &mut omp);
             let notifications = self.draw_notifications(ui, ledger);
             let vault = self.draw_vault(ui, ledger, query, &mut next);
             let network = self.draw_network(ui, ledger);
@@ -276,7 +278,8 @@ impl Settings {
             if let Some(query) = picked { next = Some(Route::System { query, anchor: Some("problems".into()) }); }
             self.draw_account(ui, ledger);
             target = match anchor {
-                Some("agents" | "omp") => Some(chats),
+                Some("agents") => Some(chats),
+                Some("omp") => omp,
                 Some("notifications") => Some(notifications),
                 Some("vault" | "git-identities" | "connections") => Some(vault),
                 Some("sharing") => Some(network),
@@ -307,7 +310,7 @@ impl Settings {
         let Some((_, _, done @ false)) = &mut self.revealed else { return };
         *done = true;
         let (view, at) = (ui.rect(page), ui.rect(&target));
-        let offset = ui.scroll(page).settled + at.y - view.y - S[4];
+        let offset = ui.scroll(page).settled + at.y - view.y - if &**anchor == "omp" { 0.0 } else { S[1] };
         ui.set_scroll_offset(page, offset.max(0.0));
     }
 
@@ -327,18 +330,18 @@ impl Settings {
         });
     }
 
-    fn draw_defaults(&mut self, ui: &mut Ui, ledger: Ledger) -> Handle {
+    fn draw_defaults(&mut self, ui: &mut Ui, ledger: Ledger, omp: &mut Option<Handle>) -> Handle {
         let mine = self.network.as_ref().is_none_or(|network| network.can_manage);
-        ledger.group(ui, "New chats", First::Word, |_| {}, |ui| {
+        ledger.group(ui, "New chats", if mine { First::Word } else { First::Text }, |_| {}, |ui| {
             if let Some(at) = self.defaults.draw(ui, ledger, mine, &mut self.action) { self.open.menu = Some((Menu::Permissions, at)); }
             if self.show_omp || self.machine.as_ref().is_some_and(|machine| machine.omp) {
-                ledger.plain(ui, "Oh My Pi", |ui| {
+                *omp = Some(ledger.plain(ui, "Oh My Pi", |ui| {
                     if kit::word(ui, "omp", if self.show_omp { "Hide" } else { "Models" }).clicked {
                         self.show_omp = !self.show_omp;
                         if self.show_omp { self.panes.read_omp(); }
                     }
-                });
-                if self.show_omp { self.panes.draw_omp(ui, ledger, &mut self.open); }
+                }));
+                if self.show_omp { ledger.inset(ui, |ui| self.panes.draw_omp(ui, ledger, &mut self.open)); }
             }
         })
     }
@@ -350,14 +353,15 @@ impl Settings {
     }
 
     fn draw_network(&mut self, ui: &mut Ui, ledger: Ledger) -> Handle {
-        ledger.group(ui, "Network", First::Switch, |_| {}, |ui| {
+        let mine = self.network.as_ref().is_some_and(|network| network.can_manage);
+        ledger.group(ui, "Network", if mine { First::Switch } else { First::Text }, |_| {}, |ui| {
             let Some(network) = &self.network else {
                 if self.network_needs_update { ledger.row(ui, "sharing", "Update this gateway to change these.", None, Slot::None, ""); }
                 return;
             };
             let peers = Joined(&network.allowed_peers, "No additional machines or tags");
-            ledger.lead(ui, "Tailscale", network.sharing.then_some(&peers as &dyn fmt::Display), false, First::Switch, |ui| {
-                if ledger::toggle(ui, ledger, "tailscale", "Tailscale sharing", network.sharing, network.can_manage) {
+            ledger.lead(ui, "Tailscale", network.sharing.then_some(&peers as &dyn fmt::Display), false, if mine { First::Switch } else { First::Text }, |ui| {
+                if ledger::toggle(ui, ledger, "tailscale", "Tailscale sharing", network.sharing, mine) {
                     self.action = Some(Action::Sharing(!network.sharing));
                 }
             });
@@ -393,9 +397,10 @@ impl Settings {
             let answer = match &mut ask.remove_key {
                 Some(on) => kit::confirm_with(ui, "settings-ask", &ask.title, &ask.body, ask.action, true, |ui| {
                     let option = "Also remove the key from GitHub";
-                    ui.row(Node::row().w(pxui::ui::Size::Grow).justify(pxui::ui::Justify::Center).gap(S[1]).align(Align::Center), |ui| {
+                    ui.row(Node::row().w(pxui::ui::Size::Grow).justify(if phone() { pxui::ui::Justify::Start } else { pxui::ui::Justify::Center }).gap(S[1]).align(Align::Center), |ui| {
                         if kit::switch(ui, "option", option, *on).clicked { *on = !*on; }
-                        ui.label(option, BODY.color(TEXT2));
+                        // The web balances its two lines on a phone.
+                        ui.label(if phone() { "Also remove the key\nfrom GitHub" } else { option }, BODY.color(TEXT2));
                     });
                 }),
                 None => kit::confirm(ui, "settings-ask", &ask.title, &ask.body, ask.action, ask.danger),
@@ -427,6 +432,8 @@ impl Settings {
             Sheet::Model(_) => ("Oh My Pi model", 760.0),
         };
         let mut close = false;
+        // A phone's sheet starts under the window, where a field cannot take the keyboard: ask again once it has a place.
+        let placed = ui.box_of_key("settings-sheet").is_some();
         let open = kit::sheet(ui, "settings-sheet", name, width, |ui| {
             close |= match &mut sheet {
                 Sheet::SignIn(harness) => self.sign_in_sheet(ui, harness),
@@ -440,7 +447,7 @@ impl Settings {
                 Sheet::Model(form) => self.model_sheet(ui, form),
             };
         });
-        self.open.fresh = false;
+        self.open.fresh &= !placed;
         if open && !close {
             self.open.sheet = Some(sheet);
             return;
@@ -460,14 +467,14 @@ impl Settings {
         let chosen = match kind {
             Menu::Theme => {
                 let items = THEMES.map(|(theme, name)| MenuItem::new(name).selected(theme == self.theme));
-                let result = ledger::menu(ui, "theme-menu", at, true, "Theme", &items, S[1]);
+                let result = kit::menu_grouped(ui, "theme-menu", at, true, "Theme", &items, S[1]);
                 if let Some(index) = result.chosen { self.theme_change = Some(THEMES[index].0).filter(|theme| *theme != self.theme); }
                 result
             }
             Menu::Permissions => {
                 let never = self.defaults.never_asks();
                 let items = [MenuItem::new("Ask first").selected(!never), MenuItem::new("Never ask").selected(never)];
-                let result = ledger::menu(ui, "permissions-menu", at, true, "Permissions", &items, S[1]);
+                let result = kit::menu_grouped(ui, "permissions-menu", at, true, "Permissions", &items, S[1]);
                 if let Some(index) = result.chosen.filter(|index| (*index == 1) != never) {
                     self.action = Some(Action::ChangeDefault(DefaultSetting::Permissions, index == 1));
                 }
@@ -507,12 +514,12 @@ impl Notifications {
             return;
         }
         ledger.lead(ui, "Notify this device", (!self.status.is_empty()).then_some(&self.status as &dyn fmt::Display), false, First::Switch, |ui| {
-            if ledger::toggle(ui, ledger, "notify", "Notify this device", self.enabled, !self.changing) { *action = Some(Action::Notifications(!self.enabled)); }
+            if ledger::toggle(ui, ledger, "notify", "Notify this device", self.enabled, true) && !self.changing { *action = Some(Action::Notifications(!self.enabled)); }
         });
         if !self.enabled { return; }
         let mut event = |ui: &mut Ui, key: &'static str, name: &str, on: bool, change: fn(bool) -> Action| {
             ledger.lead(ui, name, None, true, First::Switch, |ui| {
-                if ledger::toggle(ui, ledger, key, name, on, !self.changing) { *action = Some(change(!on)); }
+                if ledger::toggle(ui, ledger, key, name, on, true) && !self.changing { *action = Some(change(!on)); }
             });
         };
         if let Some([needs, finished]) = self.local_preferences {
@@ -523,8 +530,10 @@ impl Notifications {
             event(ui, "notify-limit", "A limit drops below 20%", self.system_preferences[SystemKind::Limit as usize], |on| Action::SystemNotificationEvent(SystemKind::Limit, on));
             event(ui, "notify-offline", "A machine goes offline", self.system_preferences[SystemKind::Offline as usize], |on| Action::SystemNotificationEvent(SystemKind::Offline, on));
         }
-        ledger.inset(ui, |ui| { ui.row(FIT.gap(S[3]), |ui| {
-            if kit::word(ui, "notify-more", if *more { "Less" } else { "More" }).clicked { *more = !*more; }
+        ledger.inset(ui, |ui| { ui.row(FIT.gap(S[3]).padding(Edges::ZERO.l(if ledger.wide { 0.0 } else { S[4] })), |ui| {
+            ui.row(FIT.min_w(*CTL).justify(pxui::ui::Justify::End), |ui| {
+                if kit::word(ui, "notify-more", if *more { "Less" } else { "More" }).clicked { *more = !*more; }
+            });
             if self.can_test {
                 let text = match self.test { NotificationTest::Idle => "Send test", NotificationTest::Pending => "Sending test", NotificationTest::Sent => "Test sent" };
                 if kit::word(ui, "notify-test", text).clicked && self.test != NotificationTest::Pending { *action = Some(Action::TestNotification); }
