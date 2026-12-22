@@ -59,7 +59,7 @@ impl Crew {
         let aside = ui.node("context", node.h(Size::Grow).look(pxui::theme::Look::NONE.fill(kit::ink(kit::BG))).role(Role::Group));
         ui.a11y_name(&aside, &format!("{}'s context", agent.name));
         ui.within(&aside, &mut |ui| {
-            kit::scroll(ui, "context-details", Node::column().w(Size::Grow).h(Size::Grow).padding(Edges::new(pad, 0.0, pad, S[5])), |ui| {
+            kit::scroll(ui, "context-details", Node::column().w(Size::Grow).h(Size::Grow).padding(Edges::new(if over { pad } else { pad + 1.0 }, 0.0, pad, S[5])), |ui| {
                 ui.row(Node::row().w(Size::Grow).h_px(if phone { 44.0 } else { 40.0 }).justify(Justify::SpaceBetween).align(Align::Center), |ui| {
                     ui.label("Context", kit::HEAD.role(Role::Heading));
                     if kit::quiet(ui, "close-context", "Close").clicked { next = to(None); }

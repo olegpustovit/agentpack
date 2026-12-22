@@ -72,13 +72,13 @@ impl Crew {
         group_with(ui, "MCP access", Line::Plain, |ui| {
             if !wide(ui) { connect |= kit::word(ui, "connect-server", "Connect server").clicked; return; }
             // It shares the margin with the head, so its words stand on two lines.
-            let press = ui.pressable("connect-server", Node::row().w_px(50.0).padding(Edges::ZERO.t(5.0)), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
-                ui.label("Connect server", SMALL.weight(700).line_height(20.8).align(pxui::TextAlign::Center).grow().wrap());
+            let press = ui.pressable("connect-server", Node::row().w_px(48.0).margin(Edges::ZERO.l(-1.5)).padding(Edges::ZERO.t(5.0)), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
+                ui.label("Connect server", SMALL.weight(700).line_height(19.5).align(pxui::TextAlign::Center).grow().wrap());
             });
             ui.a11y_name(&press.handle, "Connect server");
             connect |= press.clicked;
         }, |ui| {
-            ui.row(Node::row().w(Size::Grow).padding(if wide(ui) { Edges::ZERO.t(7.0).b(2.0) } else { Edges::ZERO }), |ui| { ui.label_fmt(format_args!("Allow Vault connections in {}’s Crew chats and builds. Project packages have their own settings.", agent.name), META.grow().wrap()); });
+            ui.row(Node::row().w(Size::Grow).padding(if wide(ui) { Edges::ZERO.t(7.0).b(1.4) } else { Edges::ZERO }), |ui| { ui.label_fmt(format_args!("Allow Vault connections in {}’s Crew chats and builds. Project packages have their own settings.", agent.name), META.grow().wrap()); });
             match &self.connections {
                 Some(Ok(rows)) => {
                     if rows.is_empty() { ui.label("No remote connections", BODY.line_height(19.25)); }

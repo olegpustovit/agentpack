@@ -1239,7 +1239,7 @@ fn thread(
             Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
             Err(error) => context.receipt_error = Some(error),
             Ok(row) => {
-            context.instructions = row.instructions;
+            context.instructions = row.instructions.map(|text| text.split_whitespace().collect::<Vec<_>>().join(" ").into());
             context.summary = row.summary;
             context.usage = row.usage.and_then(|usage| usage.used.zip(usage.size));
             context.harness = row.harness.filter(|value| !value.is_empty());
@@ -1325,6 +1325,11 @@ fn crew_feed(items: &[threads::Item], agents: &[crew::Agent]) -> CrewFeed {
         let kind = match (item.kind.as_ref(), item.author_kind.as_ref()) {
             ("message", "owner") => {
                 (row.kind, row.text) = (RowKind::User, first_text(item, &["text", "message"]).into());
+                row.attachments = item.body.get("images").and_then(|images| images.as_array()).into_iter().flatten().filter_map(|image| {
+                    let sha = words(image.get("sha"));
+                    let file = !words(image.get("mime")).is_empty() && !words(image.get("mime")).starts_with("image/");
+                    (!sha.is_empty()).then(|| app_core::conversation::Attachment { sha, name: words(image.get("name")), size: None, file })
+                }).collect();
                 PostKind::Yours
             }
             ("message", "agent") => {

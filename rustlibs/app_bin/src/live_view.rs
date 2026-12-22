@@ -66,6 +66,13 @@ fn draft_account(store: &Store) -> Option<&str> {
 }
 
 impl DraftSlot {
+    /// How many files and bytes more fit in one message.
+    fn room(&self) -> (usize, u64) {
+        let files = self.composer.input().1;
+        let bytes = files.iter().map(app_core::images::Attachment::resident_bytes).sum();
+        (32usize.saturating_sub(files.len()), app_core::images::ATTACHMENT_LIMIT.saturating_sub(bytes))
+    }
+
     fn save(&mut self, store: &Store, live: &Runtime) -> bool {
         self.touched = true;
         self.clear_after = None;
@@ -201,7 +208,7 @@ impl LiveView {
                     None => {
                         for send in log.sends.iter().filter(|send| send.for_thread(id)) {
                             let failed = (send.state == SendState::Retry).then_some(send.error.as_ref()).flatten();
-                            ui.id(send.tag, |ui| if crew.draw_sent(ui, send.crew_text().unwrap_or_default(), failed) { retry = Some(send.tag); });
+                            ui.id(send.tag, |ui| if crew.draw_sent(ui, send.crew_post().unwrap_or_default(), failed) { retry = Some(send.tag); });
                         }
                         crew.draw_working(ui, id);
                         false
@@ -216,7 +223,7 @@ impl LiveView {
             if !writable { return; }
             if let Some(answer) = crew.draw_ask(ui, log.asks, store, log.ask_failed) { action = Some(Action::CrewAnswer(log.asks[0].seq, answer)); }
             let Some(i) = self.draft else { return };
-            if let Some(edit) = self.drafts[i].composer.draw(ui, &Ask { placeholder: "Message", ..Ask::default() }, &mut |ui| crew.draw_to(ui, id)) {
+            if let Some(edit) = self.drafts[i].composer.draw(ui, &Ask { placeholder: "Message", attachments: true, ..Ask::default() }, &mut |ui| crew.draw_to(ui, id)) {
                 action = Some(Action::Compose(edit));
             }
         });
@@ -241,7 +248,8 @@ impl LiveView {
                 if thread == Some(crew::STARTING) { return; }
                 if let Some(i) = self.draft {
                     let slot = &mut self.drafts[i];
-                    if runtime.send_crew(thread, agent, members, slot.composer.input().0) {
+                    let (text, files) = slot.composer.input();
+                    if runtime.send_crew(thread, agent, members, text, files) {
                         slot.composer.sent_live();
                         slot.touched = true;
                         slot.clear_after = Some(runtime.submitted_tag());
@@ -309,24 +317,22 @@ impl LiveView {
             if node == &key.node && session == &key.session) {
             return None;
         }
-        let files = slot.composer.input().1;
-        let bytes = files
-            .iter()
-            .map(app_core::images::Attachment::resident_bytes)
-            .sum();
-        Some((
-            32usize.saturating_sub(files.len()),
-            app_core::images::ATTACHMENT_LIMIT.saturating_sub(bytes),
-        ))
+        Some(slot.room())
+    }
+
+    /// The files and bytes the message field of the Crew `thread` still takes, when it is the open one.
+    pub fn thread_budget(&self, thread: &str) -> Option<(usize, u64)> {
+        self.drafts.get(self.draft?).filter(|slot| matches!(&slot.target, DraftTarget::Crew { thread: Some(open), .. } if open.as_ref() == thread)).map(DraftSlot::room)
     }
 
     pub fn attach_prepared(
         &mut self,
         files: Vec<app_core::images::Attachment>,
+        budget: Option<(usize, u64)>,
         store: &Store,
         live: &mut Runtime,
     ) -> bool {
-        let Some((slots, remaining)) = self.attachment_budget(store, live) else {
+        let Some((slots, remaining)) = budget else {
             return false;
         };
         if files.len() > slots

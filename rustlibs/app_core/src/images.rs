@@ -50,7 +50,7 @@ impl ImageWorker {
         self.bytes
     }
 
-    /// Call on the image worker. Only bounded RGBA and metadata return to the window.
+    /// Call on the image worker. Without a `node`, `session` is a Crew thread. Only bounded RGBA and metadata return to the window.
     pub fn preview(
         &mut self,
         client: &mut Client,
@@ -86,9 +86,13 @@ impl ImageWorker {
         {
             self.entries.remove(index).unwrap().1
         } else {
-            let path = format!("/api/sessions/{session}/blobs/{sha}");
+            let (path, node) = if node.is_empty() {
+                (format!("/api/crew/threads/{session}/blobs/{sha}"), None)
+            } else {
+                (format!("/api/sessions/{session}/blobs/{sha}"), Some(node))
+            };
             let decoded = client
-                .read(&path, Some(node), Timeout::Long)
+                .read(&path, node, Timeout::Long)
                 .map(|response| {
                     (decode_bounded(response.bytes, requested * requested, requested), response.bytes.len() as u64)
                 });
@@ -306,20 +310,36 @@ impl Client {
         Ok(())
     }
 
+    /// Uploads what a message carries, 32 files and 20 MiB at most. Without a `node`, `session` is a Crew thread.
+    pub(crate) fn upload_attachments(&mut self, node: &str, session: &str, files: &[Attachment]) -> Result<Vec<Uploaded>, crate::client::Error> {
+        if files.len() > 32 { return Err(ErrorKind::InvalidResponse.into()); }
+        let failed = |error| match error {
+            UploadError::Gateway(error) => error,
+            UploadError::File(_) | UploadError::TooLarge(_) => ErrorKind::InvalidResponse.into(),
+        };
+        if !files.is_empty() { self.check_upload(session).map_err(failed)?; }
+        let mut remaining = ATTACHMENT_LIMIT;
+        files.iter().map(|file| {
+            let bytes = file.read(remaining).map_err(failed)?;
+            remaining -= bytes.len() as u64;
+            self.upload_attachment(node, session, &bytes).map_err(failed)
+        }).collect()
+    }
+
     pub(crate) fn upload_attachment(
         &mut self,
         node: &str,
         session: &str,
         bytes: &[u8],
     ) -> Result<Uploaded, UploadError> {
-        let path = format!("/api/sessions/{session}/conversation/blobs");
+        let path = if node.is_empty() { format!("/api/crew/threads/{session}/blobs") } else { format!("/api/sessions/{session}/conversation/blobs") };
         let body = self
             .request(
                 Method::POST,
                 &path,
                 Some(bytes),
                 Options {
-                    node: Some(node),
+                    node: Some(node).filter(|node| !node.is_empty()),
                     timeout: Some(Duration::from_secs(30)),
                     mime: Some("application/octet-stream"),
                     ..Options::default()

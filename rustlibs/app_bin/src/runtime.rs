@@ -415,6 +415,7 @@ enum PendingSend {
     Restored { text: Box<str>, files: Vec<Box<str>> },
     Crew {
         text: Box<str>,
+        files: Vec<app_core::images::Attachment>,
         agent: Option<Box<str>>,
         members: Vec<Box<str>>,
     },
@@ -444,16 +445,16 @@ impl Sending {
         }
     }
 
-    pub fn crew_text(&self) -> Option<&str> {
+    pub fn crew_post(&self) -> Option<(&str, &[app_core::images::Attachment])> {
         match &self.operation {
-            PendingSend::Crew { text, .. } => Some(text),
+            PendingSend::Crew { text, files, .. } => Some((text, files)),
             _ => None,
         }
     }
 
     /// A message for the Crew thread `id`; one that starts a thread has no id for it yet.
     pub fn for_thread(&self, id: &str) -> bool {
-        self.crew_text().is_some() && (self.key.session.as_ref() == id || id == crew::STARTING && self.key.session.is_empty())
+        self.crew_post().is_some() && (self.key.session.as_ref() == id || id == crew::STARTING && self.key.session.is_empty())
     }
 
     pub fn restored_prompt(&self) -> Option<(&str, &[Box<str>])> {
@@ -1620,7 +1621,7 @@ impl Runtime {
                     shell.crew.created();
                     // Its job is its first message.
                     if matches!(&shell.route, Route::Crew { saved: Some(saved) } if saved.as_ref() == crew::builder::PENDING)
-                        && self.send_crew(None, Some(&id), std::slice::from_ref(&id), &job)
+                        && self.send_crew(None, Some(&id), std::slice::from_ref(&id), &job, &[])
                     {
                         shell.crew.start_thread(vec![id], &job);
                         shell.navigate(Route::Thread { id: crew::STARTING.into(), context: None });
@@ -1997,8 +1998,8 @@ impl Runtime {
         self.next_send
     }
 
-    pub fn send_crew(&mut self, thread: Option<&str>, agent: Option<&str>, members: &[Box<str>], text: &str) -> bool {
-        self.send_crew_from(thread, agent, members, text, None)
+    pub fn send_crew(&mut self, thread: Option<&str>, agent: Option<&str>, members: &[Box<str>], text: &str, files: &[app_core::images::Attachment]) -> bool {
+        self.send_crew_from(thread, agent, members, (text, files), None)
     }
 
     pub fn dispatch_mention(
@@ -2015,7 +2016,7 @@ impl Runtime {
             Some(dispatch.thread),
             Some(dispatch.agent),
             &[],
-            &message,
+            (&message, &[]),
             Some(source.clone()),
         ))
     }
@@ -2025,11 +2026,11 @@ impl Runtime {
         thread: Option<&str>,
         agent: Option<&str>,
         members: &[Box<str>],
-        text: &str,
+        (text, files): (&str, &[app_core::images::Attachment]),
         source: Option<ChatKey>,
     ) -> bool {
         let text = text.trim();
-        if text.is_empty() || (thread.is_none() && members.is_empty()) {
+        if text.is_empty() && files.is_empty() || (thread.is_none() && members.is_empty()) {
             return false;
         }
         let tag = self.next_send.wrapping_add(1);
@@ -2044,6 +2045,7 @@ impl Runtime {
             agent: agent.clone(),
             members: members.to_vec(),
             text: text.into(),
+            files: files.to_vec(),
         }) {
             self.show_error(
                 ErrorKind::Unreachable.into(),
@@ -2059,6 +2061,7 @@ impl Runtime {
             key,
             operation: PendingSend::Crew {
                 text: text.into(),
+                files: files.to_vec(),
                 agent,
                 members: members.to_vec(),
             },
@@ -2080,12 +2083,13 @@ impl Runtime {
         };
         let command = match (&send.operation, send.id) {
             (PendingSend::Crew { .. }, Some(id)) => Command::CrewRetry { tag, id },
-            (PendingSend::Crew { text, agent, members }, None) => Command::CrewPost {
+            (PendingSend::Crew { text, files, agent, members }, None) => Command::CrewPost {
                 tag,
                 thread: (!send.key.session.is_empty()).then(|| send.key.session.clone()),
                 agent: agent.clone(),
                 members: members.clone(),
                 text: text.clone(),
+                files: files.clone(),
             },
             (PendingSend::Chat(_), Some(id)) => Command::Retry { tag, id },
             (PendingSend::Restored { .. }, Some(id)) => Command::Retry { tag, id },
@@ -2555,7 +2559,7 @@ impl Runtime {
                     } else {
                         let send = self.sends.remove(index);
                         if let Some((thread, feed)) = &mut self.crew_items {
-                            if *thread == send.key.session { feed.posted(send.crew_text().unwrap_or_default()); }
+                            if *thread == send.key.session { feed.posted(send.crew_post().unwrap_or_default().0); }
                         }
                         if send.source.is_some() && send.source.as_ref() == self.selected.as_ref() {
                             self.next_hud = self.next_hud.wrapping_add(1);
@@ -2739,8 +2743,9 @@ impl Runtime {
         self.images.take_attachments()
     }
 
-    pub fn request_images(&mut self, graphics: &Graphics, ui: &pxui::Ui) {
-        if let Some(key) = &self.selected {
+    /// Loads what the open Crew `thread`, or else the open chat, shows.
+    pub fn request_images(&mut self, graphics: &Graphics, ui: &pxui::Ui, thread: Option<ChatKey>) {
+        if let Some(key) = thread.as_ref().or(self.selected.as_ref()) {
             if self.visible {
                 if let Err(error) = self.images.request(self.generation, key, graphics, ui) {
                     self.show_error(error, "Couldn't load the attachment");

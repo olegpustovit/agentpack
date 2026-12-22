@@ -74,6 +74,7 @@ pub(super) enum Command {
         agent: Option<Box<str>>,
         members: Vec<Box<str>>,
         text: Box<str>,
+        files: Vec<app_core::images::Attachment>,
     },
     CrewRetry {
         tag: u64,
@@ -659,8 +660,9 @@ impl Network {
                 agent,
                 members,
                 text,
+                files,
             } => {
-                self.crew_post(tag, thread, agent, &members, &text, publish);
+                self.crew_post(tag, thread, agent, &members, (&text, &files), publish);
             }
             Command::CrewRetry { tag, id } => self.dispatch_crew(tag, id, publish),
             Command::Send {
@@ -786,7 +788,7 @@ impl Network {
         thread: Option<Box<str>>,
         agent: Option<Box<str>>,
         members: &[Box<str>],
-        text: &str,
+        (text, files): (&str, &[app_core::images::Attachment]),
         publish: &dyn Fn(Message),
     ) {
         let Some(queue) = self.queue.as_mut().filter(|_| !self.account.is_empty()) else {
@@ -797,7 +799,7 @@ impl Network {
             ));
             return;
         };
-        match queue.enqueue_crew_post(&self.client, &self.account, thread.as_deref(), text, agent.as_deref(), members) {
+        match queue.enqueue_crew_post(&self.client, &self.account, thread.as_deref(), text, files, agent.as_deref(), members) {
             Ok(id) => self.dispatch_crew(tag, id, publish),
             Err(_) => publish(Message::CrewPosted(tag, None, Err(ErrorKind::Storage.into()))),
         }

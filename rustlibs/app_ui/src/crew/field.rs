@@ -1,7 +1,7 @@
 //! Crew's text fields (web crew/builder.tsx): surface fill over a 2 px ink rule.
 use crate::kit::{self, CTL, S, TEXT};
 use pxui::theme::Look;
-use pxui::ui::{Align, Node, Size};
+use pxui::ui::{Align, Edges, Node, Size};
 use pxui::{Fill, Handle, KeyCode, Label, Mods, ProseArea, Rect, Ui};
 
 fn rule(ui: &mut Ui, node: &Handle, focused: bool) {
@@ -12,7 +12,7 @@ fn rule(ui: &mut Ui, node: &Handle, focused: bool) {
 /// One line `w` wide. Returns whether Enter was pressed in it.
 pub(super) fn line(ui: &mut Ui, key: &'static str, name: &str, placeholder: &str, value: &mut String, w: Size, grab: bool) -> bool {
     let mut focused = false;
-    let node = Node::row().w(w).h_px(*CTL).pad_x(S[3]).align(Align::Center).look(Look::NONE.fill(kit::ink(kit::SURFACE)));
+    let node = Node::row().w(w).h_px(*CTL).padding(Edges::new(S[3], 0.0, S[3], 2.0)).align(Align::Center).look(Look::NONE.fill(kit::ink(kit::SURFACE)));
     let line = ui.row(node, |ui| {
         let field = kit::field(ui, key, value, &kit::Field { name, placeholder, underlined: true, grab, ..Default::default() });
         if let Some(text) = field.changed { *value = text; }
@@ -58,7 +58,7 @@ pub(super) fn area(ui: &mut Ui, key: &'static str, value: &mut String, options: 
             caret_ink: kit::ink(TEXT), focus: (tries > 0).then_some(true), selection_inks: [kit::ink(kit::SIGNAL), kit::ink(kit::SIGNAL), kit::ink(kit::ON_SIGNAL)],
             ..ProseArea::DEFAULT
         };
-        let node = Node::column().w(Size::Grow).h_px(h).pad_x(S[3]).padding(pxui::ui::Edges::new(S[3], options.pad, S[3], options.pad + 2.0)).look(Look::NONE.fill(kit::ink(kit::SURFACE)));
+        let node = Node::column().w(Size::Grow).h_px(h).pad_x(S[3]).padding(Edges::new(S[3], options.pad, S[3], options.pad + 2.0)).look(Look::NONE.fill(kit::ink(kit::SURFACE)));
         let area = ui.text_area_prose("text", value, node, &prose).expect("the field is laid out");
         let (changed, focused, handle) = (area.changed.map(str::to_owned), area.response.focused, area.response.handle);
         if let Some(text) = changed { *value = text; ui.request_frame(); }
@@ -76,5 +76,5 @@ pub(super) fn area(ui: &mut Ui, key: &'static str, value: &mut String, options: 
 
 /// What a field needs before its form can go out.
 pub(super) fn error(ui: &mut Ui, text: &str) {
-    ui.row(kit::FIT.padding(pxui::ui::Edges::ZERO.t(S[0])), |ui| { ui.label(text, kit::SMALL.color(kit::DANGER)); });
+    ui.row(kit::FIT.padding(Edges::ZERO.t(S[0])), |ui| { ui.label(text, kit::SMALL.color(kit::DANGER)); });
 }

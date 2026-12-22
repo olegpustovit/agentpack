@@ -176,13 +176,13 @@ impl Crew {
             PostKind::Build { node, session, title, state, result } => self.draw_build(ui, store, node, session, title, state, result),
             PostKind::Handoff { from, to, objective, state, messages } => self.draw_handoff(ui, post.id, from, to, objective, state, messages),
             PostKind::Line(text) => one_line(ui, 0.0, |ui| { ui.label(text, SMALL.color(TEXT2).grow().wrap()); }),
-            PostKind::Settled(text) => settled(ui, |ui| { ui.label(text, META.grow().wrap()); }),
+            PostKind::Settled(text) => settled(ui, |ui| { ui.label(text, META.line_height(20.0).grow().wrap()); }),
             PostKind::Used(ids) => {
                 let used: Vec<_> = ids.iter().filter(|id| panes.live_fact(id).is_some()).collect();
                 if used.is_empty() { return false; }
                 let open = self.expanded.contains(&post.id);
                 let text = format!("Used {} {}", used.len(), if used.len() == 1 { "memory" } else { "memories" });
-                let press = ui.pressable("used", kit::FIT.min_h(*CTL).align(Align::Center), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| { ui.label(&text, SMALL.color(TEXT2)); });
+                let press = ui.pressable("used", kit::FIT.min_h(*CTL).align(Align::Center).padding(Edges::ZERO.t(1.0).b(-1.0)), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| { ui.label(&text, SMALL.color(TEXT2)); });
                 kit::expandable(ui, &press.handle, open);
                 ui.a11y_name(&press.handle, &text);
                 if press.clicked { self.toggle(post.id); }
@@ -283,7 +283,7 @@ impl Crew {
     fn draw_handoff(&mut self, ui: &mut Ui, id: u64, from: &str, to: &str, objective: &str, state: &str, messages: &[(Box<str>, Box<str>)]) {
         let open = self.expanded.contains(&id);
         let looks = if messages.is_empty() { const { &pxui::theme::States::of(Look::NONE) } } else { &kit::WASH };
-        let row = ui.pressable("handoff", Node::row().w(Size::Grow).min_h(*CTL).gap(S[3]).align(Align::Center), &Pressable::DEFAULT.look(looks), |ui, _| {
+        let row = ui.pressable("handoff", Node::row().w(Size::Grow).min_h(*CTL).padding(Edges::ZERO.t(1.0).b(-1.0)).gap(S[3]).align(Align::Center), &Pressable::DEFAULT.look(looks), |ui, _| {
             ui.row(kit::FIT, |ui| {
                 ui.label_fmt(format_args!("{} → ", self.name(from)), *SMALL);
                 ui.label(self.name(to), SMALL.weight(650));
@@ -327,10 +327,11 @@ impl Crew {
     }
 
     /// A message on its way: it looks as it will stay. Returns whether to send it again.
-    pub fn draw_sent(&self, ui: &mut Ui, text: &str, failed: Option<&Error>) -> bool {
+    pub fn draw_sent(&self, ui: &mut Ui, (text, files): (&str, &[app_core::images::Attachment]), failed: Option<&Error>) -> bool {
         let mut retry = false;
         ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.t(24.0).b(S[3])), |ui| {
-            crate::chat::sent(ui, text);
+            if !text.is_empty() { crate::chat::sent(ui, text); }
+            for (index, file) in files.iter().enumerate() { ui.id(index as i64, |ui| { ui.label(file.name(), *META); }); }
             let Some(error) = failed else { return };
             settled(ui, |ui| {
                 ui.label("Couldn't send message", *META);
@@ -609,7 +610,7 @@ fn started(store: &Store, id: &str) -> usize {
 
 fn one_line(ui: &mut Ui, bar: f32, mut f: impl FnMut(&mut Ui)) {
     let pad = if bar > 0.0 { bar + S[4] } else { 0.0 };
-    let row = ui.row(Node::row().w(Size::Grow).min_h(*CTL).align(Align::Center).padding(Edges::ZERO.l(pad).t(1.0)), |ui| {
+    let row = ui.row(Node::row().w(Size::Grow).min_h(*CTL).align(Align::Center).padding(Edges::new(pad, 1.0, 0.0, -1.0)), |ui| {
         ui.row(Node::row().w(Size::Grow).gap(S[3]).align(Align::Center).wrap(), |ui| f(ui));
     });
     if bar > 0.0 { kit::left_bar(ui, &row, bar, kit::SIGNAL, 0.0); }

@@ -550,10 +550,15 @@ impl Queue {
         account: &str,
         thread: Option<&str>,
         text: &str,
+        files: &[crate::images::Attachment],
         to: Option<&str>,
         members: &[Box<str>],
     ) -> io::Result<Id> {
         let mut body = serde_json::json!({"text":text});
+        if !files.is_empty() {
+            let kept = files.iter().map(|file| Attachment::from_image(file).keep(self.path.parent().unwrap())).collect::<io::Result<Vec<_>>>()?;
+            body["files"] = serde_json::json!(kept);
+        }
         if let Some(to) = to {
             body["to"] = serde_json::json!([to]);
         }
@@ -635,6 +640,20 @@ impl Queue {
                 return Err(ErrorKind::InvalidResponse.into());
             }
             intent.kind = Kind::CrewMessage { thread: created.id };
+        }
+        if let Kind::CrewMessage { thread } = &intent.kind {
+            let mut body: serde_json::Value = serde_json::from_slice(intent.body.as_bytes()).map_err(|_| ErrorKind::InvalidResponse)?;
+            if let Some(files) = body.as_object_mut().and_then(|fields| fields.remove("files")) {
+                let files: Vec<String> = serde_json::from_value(files).map_err(|_| ErrorKind::InvalidResponse)?;
+                let files: Vec<_> = files.into_iter().map(crate::images::Attachment::from).collect();
+                let images = client.upload_attachments("", thread, &files)?.iter().zip(&files).map(|(upload, file)| {
+                    let mut image = serde_json::json!({"sha": upload.sha, "name": file.name(), "mime": upload.mime});
+                    if let Some((width, height)) = upload.dimensions { (image["width"], image["height"]) = (width.into(), height.into()); }
+                    image
+                }).collect::<Vec<_>>();
+                body["images"] = images.into();
+                intent.body = body.to_string().into();
+            }
         }
         intent.attempts = intent.attempts.saturating_add(1);
         let attempt = serde_json::json!({"pending": &intent});
