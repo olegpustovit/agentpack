@@ -102,6 +102,17 @@ pub struct NewSheet {
 }
 
 #[test]
+fn a_recovered_start_keeps_the_new_session_sheet_available() {
+    let mut sheet = fixture();
+    let store = Store::default();
+    assert!(sheet.start_enabled(&store));
+
+    sheet.record_start("recovered-on-another-machine".into(), false);
+
+    assert!(sheet.start_enabled(&store));
+}
+
+#[test]
 fn new_session_includes_prepared_files_only_in_the_chat_claim() {
     use app_core::images::Attachment;
     use pxui::{FrameIn, Role, testing};
@@ -517,9 +528,7 @@ impl NewSheet {
     }
 
     fn start_enabled(&self, store: &Store) -> bool {
-        self.saving.is_none() && self.progress
-            .iter()
-            .all(|progress| progress.error.is_some())
+        self.saving.is_none()
             && (!self.show_packages(store) || !self.packages.pending())
             && !self.node.is_empty()
             && !self.directory().is_empty()
