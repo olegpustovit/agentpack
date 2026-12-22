@@ -730,7 +730,7 @@ fn draw_heading(ui: &mut Ui, at: usize, text: &str, fold: Option<&Fold>, opened:
         });
         kit::expandable(ui, &press.handle, fold.open);
         if fold.root.is_some() && context(ui, &press) {
-            act(RowAction::Project(at, press_point(ui, &press)));
+            act(RowAction::Project(at, press_point(ui, &press.handle)));
         } else if press.clicked {
             act(RowAction::Fold(fold.key.clone()));
         }
@@ -740,9 +740,10 @@ fn draw_heading(ui: &mut Ui, at: usize, text: &str, fold: Option<&Fold>, opened:
 /// A secondary press, or a touch held in place.
 fn context(ui: &mut Ui, press: &Response) -> bool { press.secondary || ui.gesture(&press.handle, &pxui::GestureOpts::DEFAULT.long_press()).long_pressed }
 
-fn press_point(ui: &Ui, press: &Response) -> Point {
-    let (x, y) = ui.signal(&press.handle).press_point;
-    Point::new(x as f32, y as f32)
+/// Where a menu for the press on `node` opens: beside the pointer.
+pub(crate) fn press_point(ui: &Ui, node: &pxui::Handle) -> Point {
+    let (x, y) = ui.signal(node).press_point;
+    Point::new(x as f32 + 4.0, y as f32)
 }
 
 /// A title and one line of words, state first. The lime bar is the only decoration.
@@ -811,7 +812,7 @@ fn draw_chat(ui: &mut Ui, store: &Store, crew: &Crew, row: &Row, selected: bool,
                 });
             });
             if context(ui, &link) {
-                act(RowAction::Menu(row.index, MenuAt::Point(press_point(ui, &link))));
+                act(RowAction::Menu(row.index, MenuAt::Point(press_point(ui, &link.handle))));
             } else if ui.signal(&link.handle).double_clicked {
                 act(RowAction::Rename(row.index));
             } else if link.clicked {
@@ -878,7 +879,7 @@ fn draw_older(ui: &mut Ui, store: &Store, row: &SessionRow, index: usize, now: u
         ui.label(&meta, META.grow().ellipsis());
     });
     if context(ui, &press) {
-        act(RowAction::Menu(index, MenuAt::Point(press_point(ui, &press))));
+        act(RowAction::Menu(index, MenuAt::Point(press_point(ui, &press.handle))));
     } else if press.clicked {
         act(RowAction::Open(index));
     }

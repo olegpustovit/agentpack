@@ -175,8 +175,9 @@ pub fn underline(ui: &mut Ui, text: &Handle, label: Label) { rule_under(ui, text
 
 fn rule_under(ui: &mut Ui, text: &Handle, label: Label, h: f32) {
     let baseline = ui.text_service().measure("x", label, None).map_or(0.0, |metrics| metrics.baseline);
+    let color = label.fields().color.unwrap_or(TEXT);
     ui.canvas_over(text, move |paint, rect| {
-        paint.fill(Rect::new(rect.x, (rect.y + baseline).round() + 4.0, rect.w, h), Fill::new(ink(TEXT)));
+        paint.fill(Rect::new(rect.x, (rect.y + baseline).round() + 4.0, rect.w, h), Fill::new(ink(color)));
     });
 }
 

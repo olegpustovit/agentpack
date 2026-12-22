@@ -3,12 +3,13 @@
 use super::face::{face, Mood};
 use super::{clipped, Action, Agent, Confirming, Crew, Thread};
 use crate::kit::{self, Answer, BODY, CTL, HERO, LIST_PAD, LIST_W, META, S, TEXT, TEXT2, WASH};
+use crate::shell::build_list::press_point;
 use crate::Route;
 use app_core::store::Store;
 use app_core::time::{now_ms, short_age, utc_time_ms};
 use pxui::theme::{Look, States};
 use pxui::ui::{key_of, Align, Edges, Justify, Node, Size};
-use pxui::{Handle, MenuItem, Point, Pressable, Role, Ui};
+use pxui::{Handle, MenuItem, Pressable, Role, Ui};
 
 /// What the open menu acts on.
 pub(super) enum MenuOf {
@@ -245,11 +246,6 @@ impl Crew {
         }
         None
     }
-}
-
-pub(super) fn press_point(ui: &Ui, node: &Handle) -> Point {
-    let (x, y) = ui.signal(node).press_point;
-    Point::new(x as f32, y as f32)
 }
 
 fn agent_row(ui: &mut Ui, agent: &Agent, saved: bool) -> pxui::Response {

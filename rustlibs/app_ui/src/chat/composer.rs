@@ -284,7 +284,8 @@ impl Composer {
                     self.asked = false;
                     action = Some(Edit::Changed);
                 }
-                if focused && hint_key.is_some() { action = hint_key; }
+                // Tab has already moved the keyboard on; taking the hint brings it back.
+                if focused || matches!(hint_key, Some(Edit::Hint(_))) { action = hint_key.or(action); }
                 if std::mem::take(&mut self.focus) { ui.focus_box(&handle); }
                 if ask.attachments && focused && ui.key_pressed(KeyCode::Char('v'), command) { let _ = ui.request_media_paste(); }
                 let width = ui.rect(&handle).w;
@@ -304,7 +305,7 @@ impl Composer {
             field = Some(line);
             if self.asked && !ready { ui.row(kit::FIT.padding(Edges::ZERO.t(S[1])), |ui| { ui.label("Write a message first.", *META); }); }
             });
-            ui.row(Node::row().w(Size::Grow).min_h(*CTL).margin(Edges::ZERO.t(if kit::phone() { S[2] } else { S[1] })).align(Align::Center).gap(S[6]), |ui| {
+            ui.row(Node::row().w(Size::Grow).min_h(*CTL).margin(Edges::ZERO.t(S[1])).align(Align::Center).gap(S[6]), |ui| {
                 if ask.attachments {
                     let attach = kit::quiet(ui, "attach", "Attach");
                     ui.a11y_name(&attach.handle, "Attach files");

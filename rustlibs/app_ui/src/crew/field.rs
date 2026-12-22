@@ -126,7 +126,7 @@ pub(super) fn tagged_area(ui: &mut Ui, key: &'static str, value: &mut String, op
 }
 
 /// An open list: the page's paper in a 2 px ink ring.
-pub(super) const RING: Look = Look::NONE.fill(kit::ink(kit::BG)).shadow(Shadow { color: kit::ink(TEXT), spread: 2.0, ..Shadow::NONE });
+const RING: Look = Look::NONE.fill(kit::ink(kit::BG)).shadow(Shadow { color: kit::ink(TEXT), spread: 2.0, ..Shadow::NONE });
 
 // The names under the field; the one a key would take is filled.
 fn draw_names(ui: &mut Ui, field: &Handle, names: &[&str], at: usize) -> Option<usize> {
