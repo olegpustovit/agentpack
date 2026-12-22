@@ -1,12 +1,27 @@
 use app_core::store::{SessionRow, Store};
 use pxui::geom::{Rect, Rgba};
-use pxui::ui::{int_key, Along, Axis, Look, Node, Role, SectionList, SectionPart, Size};
+use pxui::ui::{Along, Axis, Look, Node, Role, SectionList, SectionPart, Size, int_key};
 use pxui::{Button, Fill, Icon, IconButton, Label, Paint, Point, SearchField, Ui};
+use std::collections::HashMap;
 
-use super::{history::Paging, COMPACT_WIDTH};
+use super::{COMPACT_WIDTH, history::Paging};
 use crate::route::{Route, SessionQuery};
 
 pub const MAX_VISIBLE: usize = 1024;
+const FAMILY_PREVIEW: usize = 7;
+
+enum Listed {
+    Session {
+        index: usize,
+        depth: bool,
+        family: Option<Box<str>>,
+        attention: bool,
+    },
+    More {
+        root: usize,
+        label: Box<str>,
+    },
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GroupBy {
@@ -19,8 +34,10 @@ pub struct BuildList {
     pub group_by: GroupBy,
     search: [u8; 96],
     search_len: usize,
-    visible_len: usize,
-    visible_idx: [usize; MAX_VISIBLE],
+    rows: Vec<Listed>,
+    family: Option<(Box<str>, Box<str>)>,
+    show_all: bool,
+    selected: Option<(Box<str>, Box<str>)>,
     dirty: bool,
     rows_revision: u64,
     history: Paging,
@@ -36,8 +53,10 @@ impl BuildList {
             group_by: GroupBy::Project,
             search: [0; 96],
             search_len: 0,
-            visible_len: 0,
-            visible_idx: [0; MAX_VISIBLE],
+            rows: Vec::new(),
+            family: None,
+            show_all: false,
+            selected: None,
             dirty: true,
             rows_revision: 0,
             history: Paging::default(),
@@ -50,6 +69,10 @@ impl BuildList {
     }
 
     pub fn sync_route(&mut self, route: &Route) {
+        self.selected = match route {
+            Route::Session { machine, id, .. } => Some((machine.clone(), id.clone())),
+            _ => None,
+        };
         match route {
             Route::Sessions { filters } | Route::Session { filters, .. } => {
                 let changed = self.query.q != filters.q || self.query.find != filters.find;
@@ -118,13 +141,25 @@ impl BuildList {
         if !self.dirty {
             return;
         }
-        self.visible_len = 0;
+        self.rows.clear();
         let needle = &self.search[..self.search_len];
         let needle = std::str::from_utf8(needle).unwrap_or_default().trim();
+        let all: Vec<_> = store.sessions.iter().chain(&store.history).collect();
+        let addresses: HashMap<_, _> = all
+            .iter()
+            .enumerate()
+            .map(|(index, row)| ((row.node_id.as_ref(), row.id.as_ref()), index))
+            .collect();
+        let mut families = HashMap::<usize, Vec<usize>>::new();
+        let mut order = Vec::new();
         for (index, row) in store.sessions.iter().chain(&store.history).enumerate() {
             let closed = row.closed_at.is_some() || row.archived_at.is_some();
             if (self.query.view_history && (!closed || !row.parent_id.is_empty()))
-                || (!self.query.view_history && needle.is_empty() && closed)
+                || (!self.query.view_history
+                    && needle.is_empty()
+                    && closed
+                    && !row.parent_id.is_empty())
+                || (row.transport.as_ref() == "shell" && !row.parent_id.is_empty())
             {
                 continue;
             }
@@ -146,9 +181,91 @@ impl BuildList {
             if !needle.is_empty() && !matches_find(store, row, needle) {
                 continue;
             }
-            if self.visible_len < MAX_VISIBLE {
-                self.visible_idx[self.visible_len] = index;
-                self.visible_len += 1;
+            let root = if self.query.view_history {
+                index
+            } else {
+                family_root(&all, &addresses, index)
+            };
+            let family = families.entry(root).or_insert_with(|| {
+                order.push(root);
+                Vec::new()
+            });
+            if root != index {
+                family.push(index);
+            }
+        }
+        for root in order {
+            let row = all[root];
+            let kids = &families[&root];
+            if needle.is_empty()
+                && !self.query.view_history
+                && (row.closed_at.is_some() || row.archived_at.is_some())
+                && !kids.iter().any(|&index| working(all[index]))
+            {
+                continue;
+            }
+            if self.rows.len() == MAX_VISIBLE {
+                break;
+            }
+            let chosen = |row: &SessionRow| {
+                self.selected
+                    .as_ref()
+                    .is_some_and(|(node, id)| *node == row.node_id && *id == row.id)
+            };
+            let expanded = self
+                .family
+                .as_ref()
+                .is_some_and(|(node, id)| *node == row.node_id && *id == row.id);
+            let open = expanded || !needle.is_empty();
+            let all_open = (expanded && self.show_all) || !needle.is_empty();
+            let active = kids.iter().any(|&index| working(all[index]));
+            let attention =
+                needs_attention(row) || kids.iter().any(|&index| needs_attention(all[index]));
+            let count = kids.len();
+            let family = (count != 0).then(|| {
+                if count == 1 {
+                    "1 chat".into()
+                } else {
+                    format!("{count} chats").into()
+                }
+            });
+            self.rows.push(Listed::Session {
+                index: root,
+                depth: false,
+                family,
+                attention,
+            });
+            let mut hidden = 0;
+            for (position, &index) in kids.iter().enumerate() {
+                let child = all[index];
+                let short = if active {
+                    working(child)
+                } else {
+                    position < FAMILY_PREVIEW
+                } || chosen(child);
+                hidden += usize::from(!short);
+                if self.rows.len() < MAX_VISIBLE
+                    && if open {
+                        all_open || short
+                    } else {
+                        child.parent_id.is_empty() && working(child)
+                    }
+                {
+                    self.rows.push(Listed::Session {
+                        index,
+                        depth: true,
+                        family: None,
+                        attention: needs_attention(child),
+                    });
+                }
+            }
+            if open && hidden > 0 && needle.is_empty() && self.rows.len() < MAX_VISIBLE {
+                let label = if all_open {
+                    "Show less".into()
+                } else {
+                    format!("Show {hidden} more").into()
+                };
+                self.rows.push(Listed::More { root, label });
             }
         }
         self.dirty = false;
@@ -191,16 +308,31 @@ impl BuildList {
         let compact = ui.content_rect().w < COMPACT_WIDTH;
         let mut open = None;
         let mut context = None;
+        let mut family = None;
         let mut draw_rows = |ui: &mut Ui| {
             self.draw_rows(ui, store, compact, &mut |index, action| match action {
                 RowAction::Open => open = Some(index),
                 RowAction::Context(at) => context = Some((index, at)),
+                RowAction::Family => family = Some((index, false)),
+                RowAction::FamilyMore => family = Some((index, true)),
             });
         };
-        if self.visible_len > 0 {
+        if !self.rows.is_empty() {
             ui.view_of("build-rows", &(self.rows_revision, compact), &mut draw_rows);
         } else {
             draw_rows(ui);
+        }
+        if let Some((index, more)) = family {
+            if let Some(row) = store.session_at(index) {
+                let same = self
+                    .family
+                    .as_ref()
+                    .is_some_and(|(node, id)| *node == row.node_id && *id == row.id);
+                self.family = (!same || more).then(|| (row.node_id.clone(), row.id.clone()));
+                self.show_all = more && (!same || !self.show_all);
+                self.dirty = true;
+                dirty = true;
+            }
         }
         self.pending_open = open;
         self.pending_context = context;
@@ -209,7 +341,12 @@ impl BuildList {
 
     pub fn warm_scroll_frame(&mut self, ui: &mut Ui, store: &Store) {
         self.rebuild(store);
-        self.draw_rows(ui, store, ui.content_rect().w < COMPACT_WIDTH, &mut |_, _| {});
+        self.draw_rows(
+            ui,
+            store,
+            ui.content_rect().w < COMPACT_WIDTH,
+            &mut |_, _| {},
+        );
     }
 
     fn draw_rows(
@@ -221,7 +358,7 @@ impl BuildList {
     ) {
         let height = if compact { 64.0 } else { 40.0 };
         let menu_size = if compact { 44.0 } else { 28.0 };
-        let list = SectionList::new(self.visible_len)
+        let list = SectionList::new(self.rows.len())
             .row_h(height)
             .overlay_scrollbar();
         ui.section_list(
@@ -230,7 +367,20 @@ impl BuildList {
             &|i| i as i64,
             &mut |ui, part, _| {
                 if let SectionPart::Row(i) = part {
-                    let index = self.visible_idx[i];
+                    let (index, depth, family, attention) = match &self.rows[i] {
+                        Listed::Session {
+                            index,
+                            depth,
+                            family,
+                            attention,
+                        } => (*index, *depth, family.as_deref(), *attention),
+                        Listed::More { root, label } => {
+                            if ui.button("family-more", label, &Button::DEFAULT).clicked {
+                                action(*root, RowAction::FamilyMore);
+                            }
+                            return;
+                        }
+                    };
                     if let Some(row) = store.session_at(index) {
                         if let Some(picked) = draw_row(
                             ui,
@@ -239,6 +389,9 @@ impl BuildList {
                             i as i64,
                             height,
                             menu_size,
+                            depth,
+                            family,
+                            attention,
                         ) {
                             action(index, picked);
                         }
@@ -247,6 +400,48 @@ impl BuildList {
             },
         );
     }
+}
+
+fn family_root(
+    rows: &[&SessionRow],
+    addresses: &HashMap<(&str, &str), usize>,
+    index: usize,
+) -> usize {
+    let mut current = index;
+    for _ in 0..rows.len() {
+        let row = rows[current];
+        let parent = if row.parent_id.is_empty() {
+            &row.origin_id
+        } else {
+            &row.parent_id
+        };
+        let Some(&next) = addresses
+            .get(&(row.node_id.as_ref(), parent.as_ref()))
+            .filter(|&&next| !parent.is_empty() && next != current)
+        else {
+            return current;
+        };
+        if row.parent_id.is_empty()
+            && (rows[next].project_key != row.project_key
+                || rows[next].closed_at.is_some()
+                || rows[next].archived_at.is_some())
+        {
+            return current;
+        }
+        current = next;
+    }
+    index
+}
+
+fn needs_attention(row: &SessionRow) -> bool {
+    row.conversation_state.as_ref() == "needs_you"
+}
+
+fn working(row: &SessionRow) -> bool {
+    matches!(
+        row.conversation_state.as_ref(),
+        "working" | "starting" | "needs_you"
+    ) || row.restarting
 }
 
 fn machine_name<'a>(store: &'a Store, row: &'a SessionRow) -> &'a str {
@@ -292,6 +487,8 @@ fn matches_find(store: &Store, row: &SessionRow, find: &str) -> bool {
 enum RowAction {
     Open,
     Context(Point),
+    Family,
+    FamilyMore,
 }
 
 const NEEDS_YOU: Rgba = Rgba::rgb(198, 244, 50);
@@ -310,6 +507,9 @@ fn draw_row(
     key: i64,
     height: f32,
     menu_size: f32,
+    depth: bool,
+    family: Option<&str>,
+    attention: bool,
 ) -> Option<RowAction> {
     let name = if row.name.is_empty() {
         row.title.as_ref()
@@ -330,8 +530,11 @@ fn draw_row(
             .gap(6.0)
             .pad_x(8.0),
         |ui| {
+            if depth {
+                ui.node("family-indent", Node::DEFAULT.w_px(10.0));
+            }
             let marker = Node::DEFAULT.w_px(6.0).h_px(6.0);
-            if row.conversation_state.as_ref() == "needs_you" {
+            if attention {
                 let dot = ui.node(
                     "state",
                     marker
@@ -366,6 +569,11 @@ fn draw_row(
                 action = Some(RowAction::Context(Point::new(x as f32, y as f32)));
             } else if open.clicked {
                 action = Some(RowAction::Open);
+            }
+            if let Some(label) = family {
+                if ui.button(int_key(key, 5), label, &Button::DEFAULT).clicked {
+                    action = Some(RowAction::Family);
+                }
             }
             let more = ui.icon_button(
                 int_key(key, 4),
@@ -410,5 +618,72 @@ fn build_history_renders_archived_matches_and_find_older() {
     assert!(testing::find(&ui, Role::Button, "Planning").is_some());
     assert!(testing::find(&ui, Role::Button, "Find older").is_some());
     assert!(testing::find(&ui, Role::Button, "Close").is_none());
-    assert_eq!(list.visible_len, 1);
+    assert_eq!(list.rows.len(), 1);
+}
+
+#[test]
+fn build_family_discloses_active_helpers_before_finished_nested_chats() {
+    use pxui::{FrameIn, testing};
+    let mut store = Store::default();
+    for (id, name, parent, origin, state) in [
+        ("root", "Root chat", "", "", "idle"),
+        ("active", "Active helper", "root", "", "needs_you"),
+        ("nested", "Finished nested helper", "active", "", "idle"),
+        ("origin", "Finished independent launch", "", "root", "idle"),
+    ] {
+        store.sessions.push(SessionRow {
+            id: id.into(),
+            name: name.into(),
+            parent_id: parent.into(),
+            origin_id: origin.into(),
+            node_id: "fixture-peer".into(),
+            project_key: "fixture-project".into(),
+            conversation_state: state.into(),
+            ..SessionRow::default()
+        });
+    }
+    let mut list = BuildList::new(SessionQuery::default());
+    let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
+    ui.set_a11y(true);
+    let mut draw = |ui: &mut Ui| {
+        list.draw(ui, &store);
+    };
+    let frame = FrameIn::new(700.0, 620.0);
+    ui.frame(&frame, &mut draw).unwrap();
+    assert!(testing::find(&ui, Role::Button, "Active helper").is_none());
+    assert!(testing::find(&ui, Role::Label, "Needs you").is_some());
+    for (button, visible) in [
+        ("3 chats", true),
+        ("Show 2 more", true),
+        ("Show less", false),
+        ("3 chats", false),
+    ] {
+        let at = testing::find(&ui, Role::Button, button).unwrap();
+        for kind in [pxui::Event::POINTER_PRESSED, pxui::Event::POINTER_RELEASED] {
+            let event = pxui::Event::pointer(
+                kind,
+                0,
+                f64::from(at.x + at.w / 2.0),
+                f64::from(at.y + at.h / 2.0),
+            );
+            ui.frame(&FrameIn::new(700.0, 620.0).events(&[event]), &mut draw)
+                .unwrap();
+        }
+        ui.frame(&frame, &mut draw).unwrap();
+        if button == "3 chats" {
+            assert_eq!(
+                testing::find(&ui, Role::Button, "Active helper").is_some(),
+                visible
+            );
+        } else {
+            assert_eq!(
+                testing::find(&ui, Role::Button, "Finished nested helper").is_some(),
+                visible
+            );
+            assert_eq!(
+                testing::find(&ui, Role::Button, "Finished independent launch").is_some(),
+                visible
+            );
+        }
+    }
 }
