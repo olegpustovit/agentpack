@@ -154,7 +154,8 @@ def rust_executable(sdk, profile, aps_environment="development"):
     if not archive.is_file() or any(path.stat().st_mtime > archive.stat().st_mtime for path in inputs):
         subprocess.check_call([str(inputs[0]), sdk, str(build_root)])
     print(f"Building full Rust Agentpack ({profile}, {sdk})", flush=True)
-    subprocess.check_call(["cargo", "build", "--locked", "--manifest-path", str(ROOT / "rustlibs/Cargo.toml"), "-p", "app_bin", "--bin", "agentpack-app", "--features", "pxui/static",
+    features = "pxui/static,fixtures" if profile == "debug" else "pxui/static"
+    subprocess.check_call(["cargo", "build", "--locked", "--manifest-path", str(ROOT / "rustlibs/Cargo.toml"), "-p", "app_bin", "--bin", "agentpack-app", "--features", features,
                            "--target", target] + (["--release"] if profile == "release" else []),
                           env=dict(os.environ, SDL3_DIR=str(sdl), IPHONEOS_DEPLOYMENT_TARGET="18.0", CARGO_TARGET_DIR=str(build_root),
                                    AGENTPACK_APS_ENVIRONMENT=aps_environment if sdk == "iphoneos" else "",
