@@ -174,7 +174,8 @@ class IOSCommandTests(unittest.TestCase):
         for argv, accepted in cases:
             with patch.object(ios.sys, "argv", ["ios.py"] + argv), patch.object(ios, "archive") as archive, patch.object(ios, "build") as build, contextlib.redirect_stderr(io.StringIO()):
                 if accepted:
-                    ios.main()
+                    with patch.object(ios.sys, "platform", "darwin"):
+                        ios.main()
                     archive.assert_called_once_with(ios.BUNDLE_ID, "1.2.3", "7", False)
                 else:
                     with self.assertRaises(SystemExit):
