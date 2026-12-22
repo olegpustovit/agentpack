@@ -454,7 +454,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         let end = thread_cpu_time_ns().map_err(|error| error.to_string())?;
         let allocations = mem_sys::local_alloc_count();
         if scenario == Scenario::Loading && index == WARMUP_FRAMES - 1 {
-            for label in ["Loading conversation", "Loading older chats"] {
+            for label in ["Loading conversation", "Loading older chats", "Loading earlier messages"] {
                 if pxui::testing::find(&app.ui, Role::StatusBar, label).is_none() {
                     return Err(format!("Missing {label} from the warm loading frame"));
                 }

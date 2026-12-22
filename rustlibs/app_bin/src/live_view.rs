@@ -24,6 +24,7 @@ pub(super) struct LiveView {
     shown_request: Option<Box<str>>,
     pub rows: LiveRows,
     loading: app_ui::LoadingRows,
+    earlier_loading: app_ui::LoadingRows,
     pub inspector_open: bool,
     goal_open: bool,
     goal: Goal,
@@ -107,6 +108,7 @@ impl LiveView {
         self.rows = LiveRows::default();
         self.shown_request = None;
         self.loading = Default::default();
+        self.earlier_loading = Default::default();
         self.inspector_open = false;
         self.goal_open = false;
         self.goal = Goal::default();
@@ -216,6 +218,24 @@ impl LiveView {
 
     pub(super) fn draw_loading(&mut self, ui: &mut Ui, pending: bool) -> bool {
         self.loading.draw(ui, pending, "Loading conversation")
+    }
+
+    pub(super) fn draw_earlier(
+        &mut self, ui: &mut Ui, cursor: Option<u64>, pending: bool, failed: bool,
+        unavailable: Option<&'static str>,
+    ) -> Option<Action> {
+        let mut action = None;
+        if let Some(before) = cursor {
+            if let Some(label) = unavailable {
+                ui.label(label, Label::CAPTION);
+            }
+            let label = if failed { "Retry" } else { "Load earlier messages" };
+            if ui.button("earlier", label, &Button::DEFAULT.disabled(pending || unavailable.is_some())).clicked {
+                action = Some(Action::Earlier(before));
+            }
+        }
+        self.earlier_loading.draw(ui, pending && cursor.is_some(), "Loading earlier messages");
+        action
     }
 
     pub fn clear(&mut self) {
@@ -419,27 +439,8 @@ impl LiveView {
                     }));
                 }
             }
-            if let Some(before) = before {
-                if let Some(label) = reads.earlier_unavailable {
-                    ui.label(label, Label::CAPTION);
-                }
-                let label = if reads.earlier_pending {
-                    "Working"
-                } else if reads.earlier_failed {
-                    "Retry"
-                } else {
-                    "Load earlier messages"
-                };
-                if ui
-                    .button(
-                        "earlier",
-                        label,
-                        &Button::DEFAULT.disabled(reads.earlier_pending || reads.earlier_unavailable == Some("Needs update")),
-                    )
-                    .clicked
-                {
-                    action = Some(Action::Earlier(before));
-                }
+            if let Some(load) = self.draw_earlier(ui, before, reads.earlier_pending, reads.earlier_failed, reads.earlier_unavailable) {
+                action = Some(load);
             }
             let pending = rows.is_empty()
                 && earlier.is_empty()
@@ -838,4 +839,30 @@ pub(super) fn selected_rows<'a>(store: &'a Store, live: &Runtime) -> &'a [Row] {
                 .find(|chat| chat.node == key.node && chat.session == key.session)
         })
         .map_or(&[], |chat| &chat.rows)
+}
+
+#[cfg(test)]
+#[test]
+fn earlier_history_delays_the_placeholder_keeps_rows_and_offers_retry() {
+    use pxui::{FrameIn, Role, testing};
+
+    let mut view = LiveView::default();
+    let mut ui = Ui::new(&app_ui::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    for (time, pending, failed, visible) in [
+        (1.0, true, false, false),
+        (1.29, true, false, false),
+        (1.31, true, false, true),
+        (1.32, false, true, false),
+        (1.35, true, false, false),
+        (1.4, false, false, false),
+    ] {
+        ui.frame(&FrameIn::new(740.0, 960.0).time(time), &mut |ui| {
+            view.draw_earlier(ui, Some(7), pending, failed, None);
+            ui.label("Visible message", Label::BODY);
+        }).unwrap();
+        assert_eq!(testing::find(&ui, Role::StatusBar, "Loading earlier messages").is_some(), visible);
+        assert_eq!(testing::find(&ui, Role::Button, "Retry").is_some(), failed);
+        assert!(testing::find(&ui, Role::Label, "Visible message").is_some());
+    }
 }
