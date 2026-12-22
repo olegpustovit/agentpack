@@ -431,11 +431,12 @@ impl App {
 
     #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) fn perf_show_problems(&mut self, detail: bool) {
-        use app_core::readers::problems::{Query, Response, Status};
+        use app_core::readers::problems::{Query, Status};
+        use app_ui::system::problems::Response;
         let issue = app_ui::system::problems::fixture();
         let shell = self.app.shell_mut();
         let query = if detail {
-            let id = issue.fingerprint.clone();
+            let id = issue.issue.fingerprint.clone();
             shell.system.problems.load(Query::Detail(id.clone()), Ok(Response::Detail(issue)));
             app_ui::SystemQuery { issue: Some(id), ..Default::default() }
         } else {

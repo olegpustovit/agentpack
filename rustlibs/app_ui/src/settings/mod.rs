@@ -186,7 +186,6 @@ impl Settings {
         match self.confirmation.as_ref()? {
             Action::SignOutEverywhere => Some(("Sign out everywhere?", "This signs your account out on every device.")),
             Action::AgentSignOut(_) => Some(("Sign this agent out?", "New chats stop using this sign-in on its machine. Running chats keep their session until they stop.")),
-            Action::Pane(PaneAction::Memory(_, MemoryChange::Forget)) => Some(("Forget this memory?", "The agent stops seeing this memory in future turns.")),
             Action::Pane(PaneAction::DeleteGit(_)) => Some(("Delete this Git identity?", "Its project bindings are removed. Chats started with the identity keep it until they restart.")),
             Action::Pane(PaneAction::DisconnectGitHub(_)) => Some(("Disconnect GitHub?", "New chats stop receiving this sign-in after the change syncs. Running chats keep it until they restart.")),
             Action::Pane(PaneAction::RemoveConnection(_)) => Some(("Remove this Vault entry?", "New agent sessions lose access on every enrolled machine.")),
@@ -219,7 +218,16 @@ impl Settings {
         }
     }
 
-    fn draw_login(&mut self, ui: &mut Ui) {
+    pub(crate) fn start_login(&mut self, target: AgentTarget, method: Box<str>) {
+        self.chat_login = None;
+        self.action = Some(Action::Start(target, method));
+    }
+
+    pub(crate) fn cancel_login(&mut self) {
+        if let Some(login) = self.login.take() { self.action = Some(Action::Cancel(login.target, login.id)); }
+    }
+
+    pub(crate) fn draw_login(&mut self, ui: &mut Ui) {
         if let Some(login) = &self.login {
             ui.column(Node::column().w(Size::Grow).gap(8.0), |ui| {
                 login.draw(ui, &mut self.pasted, &mut self.action);
@@ -343,8 +351,7 @@ impl Settings {
         if let Some(action) = self.panes.take_action() {
             if matches!(
                 action,
-                PaneAction::Memory(_, MemoryChange::Forget)
-                    | PaneAction::DeleteGit(_)
+                PaneAction::DeleteGit(_)
                     | PaneAction::DisconnectGitHub(_)
                     | PaneAction::RemoveConnection(_)
             ) {

@@ -1,8 +1,7 @@
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-use crate::apple::usage_calendar;
-#[cfg(target_os = "linux")]
-#[path = "usage_calendar_linux.rs"]
-mod usage_calendar;
+mod machines;
+mod usage;
+use machines::machines;
+use usage::{now, usage};
 use app_core::client::{Client, Error, ErrorKind};
 use app_core::conversation::{valid_id, Kind as RowKind, Row};
 use app_core::markdown::{Block, Markdown, Span};
@@ -56,6 +55,7 @@ impl Page {
 }
 
 pub(super) enum Data {
+    Done(&'static str),
     MovePreview(app_core::readers::session_actions::MovePreview),
     Usage(system::UsageReport),
     Machines(Vec<system::Machine>),
@@ -86,8 +86,8 @@ pub(super) enum Data {
     Login(Option<settings::Login>),
     LoginChecked(settings::AgentTarget, Box<str>, Result<settings::Login, Error>),
     Public(settings::PublicAction, Result<system_actions::PublicReport, Error>),
-    Problems(problems::Query, Result<problems::Response, Error>),
-    ProblemChanged(Box<str>, Result<problems::Issue, Error>),
+    Problems(problems::Query, Result<system::problems::Response, Error>),
+    ProblemChanged(Box<str>, Result<system::problems::Problem, Error>),
     ConnectionStarted(Result<system_panes::McpLogin, Error>),
     ConnectionStatus(Box<str>, Result<system_panes::McpLoginState, Error>),
     SecretSaved(Option<Error>),
@@ -177,6 +177,11 @@ impl Request {
             Self::ChangePeer(_, false) => "Couldn't remove the machine",
             Self::Machine(system::MachineAction::Update(_)) | Self::MachinePoll(_) => "Couldn't update Agentpack",
             Self::Machine(system::MachineAction::Worktrees(..)) => "Couldn't update the worktrees",
+            Self::Machine(system::MachineAction::Sync(_)) => "Couldn't sync the machine",
+            Self::Machine(system::MachineAction::CheckAccounts(_)) => "Couldn't check the CLI accounts",
+            Self::Machine(system::MachineAction::SignOut(..)) => "Couldn't sign the CLI out",
+            Self::Machine(system::MachineAction::StopChats) => "Couldn't stop the chats",
+            Self::Machine(system::MachineAction::StopGateway) => "Couldn't stop the gateway",
             Self::SaveAgent(_) | Self::RetireAgent(_) => "Couldn't update the Crew agent",
             Self::SaveWake(_) | Self::DeleteWake(..) => "Couldn't update the wake",
             Self::RunWake(_) => "Couldn't run the wake",
@@ -390,11 +395,11 @@ impl Request {
             }
             Self::Problems(action) => match action {
                 system::problems::Action::Read(query) => {
-                    let result = client.problems(&query);
+                    let result = read_problems(client, &query);
                     vec![Data::Problems(query, result)]
                 }
                 system::problems::Action::Change(id, change) => {
-                    let result = client.change_problem(&id, &change);
+                    let result = client.change_problem(&id, &change).map(|issue| problem(client, issue));
                     vec![Data::ProblemChanged(id, result)]
                 }
             },
@@ -456,6 +461,27 @@ impl Request {
             Self::Machine(system::MachineAction::Worktrees(id, action)) => {
                 let result = client.change_worktrees_with_receipt(&id, action, receipt).and_then(|_| machines(client, Some(&id)));
                 vec![Data::WorktreesChanged(id, result)]
+            }
+            Self::Machine(system::MachineAction::Sync(id)) => {
+                client.sync_peer(&id)?;
+                vec![Data::Done("Sync requested.")]
+            }
+            Self::Machine(system::MachineAction::CheckAccounts(id)) => {
+                client.agents(Some(&id), true)?;
+                client.machine_info(Some(&id), true)?;
+                collect(client, &Page::Machine(id))?
+            }
+            Self::Machine(system::MachineAction::SignOut(id, harness)) => {
+                client.agent_login(&harness, Some(&id), AgentLogin::SignOut)?;
+                collect(client, &Page::Machine(id))?
+            }
+            Self::Machine(system::MachineAction::StopChats) => {
+                client.stop_chats()?;
+                vec![Data::Done("Agents on the gateway machine have been stopped.")]
+            }
+            Self::Machine(system::MachineAction::StopGateway) => {
+                client.stop_gateway()?;
+                vec![Data::Done("Gateway stopped. CLI sessions keep running. Run ap gateway start on the gateway machine to reconnect.")]
             }
             Self::MachinePoll(id) => {
                 let state = client.machine_update(&id);
@@ -816,7 +842,7 @@ pub(super) fn refresh_open(
     let affected = match page {
         Page::Usage => Q::USAGE.union(Q::LIMITS),
         Page::Machines | Page::Machine(_) => Q::NODES.union(Q::AGENTS),
-        Page::Problems(_) => Q::ISSUES,
+        Page::Problems(_) => Q::ISSUES.union(Q::AGENTS).union(Q::STATUS).union(Q::DEFAULTS),
         Page::Project(_) => Q::PROJECTS.union(Q::CHECKOUT).union(Q::MCP),
         Page::Pane(Pane::Git) => Q::GIT,
         Page::Pane(Pane::Connections) => Q::MCP,
@@ -832,6 +858,7 @@ pub(super) fn refresh_open(
             if topics.contains(Q::DEFAULTS) {
                 rows.push(Data::Defaults(client.agent_defaults()));
             }
+            if topics.contains(Q::ISSUES) { rows.push(Data::Problems(OPEN_PROBLEMS, read_problems(client, &OPEN_PROBLEMS))); }
             return Ok(rows);
         }
         Page::Pane(Pane::Vault) => {
@@ -875,7 +902,7 @@ pub(super) fn collect(client: &mut Client, page: &Page) -> Result<Vec<Data>, Err
         Page::Project(target) => vec![Data::Project(target.clone(), project(client, target).map(|details| ProjectReply::Details(details, false)), "Couldn't load project")],
         Page::Machines => vec![Data::Machines(machines(client, None)?)],
         Page::Machine(id) => vec![Data::Machines(machines(client, Some(id))?)],
-        Page::Settings => vec![settings(client, false)?, Data::Defaults(client.agent_defaults())],
+        Page::Settings => vec![settings(client, false)?, Data::Defaults(client.agent_defaults()), Data::Problems(OPEN_PROBLEMS, read_problems(client, &OPEN_PROBLEMS))],
         Page::Pane(settings::Pane::Vault) => vec![
             settings_pane(client, settings::Pane::Git)?,
             settings_pane(client, settings::Pane::Connections)?,
@@ -884,7 +911,11 @@ pub(super) fn collect(client: &mut Client, page: &Page) -> Result<Vec<Data>, Err
         ],
         Page::Pane(settings::Pane::Omp) => vec![settings_pane(client, settings::Pane::Omp)?, Data::OmpModels(client.omp_models())],
         Page::Pane(pane) => vec![settings_pane(client, *pane)?],
-        Page::Problems(query) => vec![Data::Problems(query.clone(), client.problems(query))],
+        Page::Problems(query) => {
+            let mut rows = collect(client, &Page::Settings)?;
+            if *query != OPEN_PROBLEMS { rows.push(Data::Problems(query.clone(), read_problems(client, query))); }
+            rows
+        }
         Page::Crew => vec![crew(client)?],
         Page::CrewEditor => {
             let crew = crew(client)?;
@@ -941,216 +972,6 @@ fn project(client: &mut Client, target: &Target) -> Result<Details, Error> {
         }
     } else { (Vec::new(), false) };
     Ok(Details { row, apps, vault, vault_needs_update })
-}
-
-fn usage(client: &mut Client) -> Result<system::UsageReport, Error> {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| ErrorKind::InvalidResponse)?
-        .as_secs() as i64;
-    let windows = [0, 1, 2].map(|range| usage_calendar::boundaries(range, now, None));
-    let [Some(day), Some(week), Some(month)] = windows else {
-        return Err(ErrorKind::InvalidResponse.into());
-    };
-    let from = day.starts[0].min(week.starts[0]).min(month.starts[0]);
-    let end = day.starts[day.count]
-        .max(week.starts[week.count])
-        .max(month.starts[month.count]);
-    let data = client.usage(from, end)?;
-    let hours: Vec<_> = data
-        .hourly
-        .as_deref()
-        .unwrap_or_default()
-        .iter()
-        .map(|row| system::Hour {
-            start: row.hour,
-            agent: harness_name(&row.metrics.harness),
-            output_tokens: row.metrics.output_tokens,
-            cost_micros: row.metrics.cost_micros,
-        })
-        .collect();
-    let labels = day.marks[..day.count]
-        .iter()
-        .map(|hour| format!("{hour:02}:00"))
-        .collect::<Vec<_>>();
-    let day_labels = labels.iter().map(String::as_str).collect::<Vec<_>>();
-    let month_labels = month.marks[..month.count]
-        .iter()
-        .map(|day| format!("Day {day}"))
-        .collect::<Vec<_>>();
-    let month_labels = month_labels.iter().map(String::as_str).collect::<Vec<_>>();
-    let period = |bound: usage_calendar::Boundaries, labels| {
-        system::Period::prepare(
-            system::Window {
-                starts: &bound.starts[..bound.count],
-                labels,
-                end: bound.starts[bound.count],
-            },
-            &hours,
-        )
-    };
-    let limits = client
-        .limits(None)?
-        .into_iter()
-        .flat_map(|limit| {
-            let name = limit.harness;
-            limit
-                .windows
-                .unwrap_or_default()
-                .into_iter()
-                .map(move |window| system::AgentLimit {
-                    agent: harness_name(&name).into(),
-                    window: window.label,
-                    usage: window
-                        .used_percent
-                        .map(|percent| format!("{percent:.0}%").into())
-                        .unwrap_or_else(|| "—".into()),
-                    reset: window
-                        .reset_text
-                        .or(window.reset_at)
-                        .unwrap_or_else(|| "—".into()),
-                })
-        })
-        .collect();
-    Ok(system::UsageReport {
-        day: period(day, &day_labels),
-        week: period(
-            week,
-            &[
-                "Monday",
-                "Tuesday",
-                "Wednesday",
-                "Thursday",
-                "Friday",
-                "Saturday",
-                "Sunday",
-            ],
-        ),
-        month: period(month, &month_labels),
-        limits,
-    })
-}
-
-fn optional_machine_read<T>(result: Result<T, Error>, needs_update: &mut bool) -> Result<Option<T>, Error> {
-    match result {
-        Ok(value) => Ok(Some(value)),
-        Err(error) if error.kind == ErrorKind::NeedsUpdate => {
-            *needs_update = true;
-            Ok(None)
-        }
-        Err(error) if error.kind == ErrorKind::Status(403) => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
-fn machines(client: &mut Client, detail: Option<&str>) -> Result<Vec<system::Machine>, Error> {
-    let mut local = client.identity()?.node;
-    local.online = true;
-    let mut mesh_needs_update = false;
-    let (contacts, peers) = optional_machine_read(client.replication_status(), &mut mesh_needs_update)?
-        .map(|status| (status.contacts.unwrap_or_default(), status.peers.unwrap_or_default()))
-        .unwrap_or_default();
-    let settings = optional_machine_read(client.settings(), &mut mesh_needs_update)?;
-    let can_manage = settings.as_ref().is_some_and(|settings| settings.can_manage);
-    let sharing = settings.is_some_and(|settings| settings.sharing_enabled);
-    let removed = optional_machine_read(client.removed_peers(), &mut mesh_needs_update)?
-        .unwrap_or_default();
-    let schema = local.schema_version;
-    let local_id = local.id.clone();
-    let mut rows: Vec<_> = std::iter::once(local)
-        .chain(client.nodes()?.into_iter().filter(|row| row.id != local_id))
-        .map(|mut gateway| {
-            let contact = contacts.get(gateway.id.as_ref());
-            gateway.online &= contact.and_then(|row| row.reachable) != Some(false);
-            let can_change_mesh = can_manage && gateway.id != local_id
-                && peers.iter().any(|peer| peer.mesh && peer.node == gateway.id);
-            let theirs = contact
-                .and_then(|row| row.schema_version)
-                .or(gateway.schema_version);
-            let schema_mismatch = match (schema, theirs) {
-                (Some(ours), Some(theirs)) if ours != theirs => {
-                    Some(format!("schema {theirs}").into())
-                }
-                _ => None,
-            };
-            let lag = contact
-                .filter(|row| row.reachable != Some(false))
-                .and_then(|row| row.lag)
-                .unwrap_or(0);
-            let behind = if lag > 0 {
-                Some(if lag == 1 {
-                    "1 batch behind".into()
-                } else {
-                    format!("{lag} batches behind").into()
-                })
-            } else {
-                None
-            };
-            let needs_update = gateway.needs_update || contact.is_some_and(|row| row.needs_update)
-                || (gateway.id == local_id && mesh_needs_update);
-            let details = gateway
-                .version
-                .as_ref()
-                .map(|version| vec![("Version".into(), version.clone())])
-                .unwrap_or_default();
-            system::Machine {
-                gateway,
-                behind,
-                needs_update,
-                schema_mismatch,
-                removed: false,
-                can_change_mesh,
-                details,
-                maintenance: Default::default(),
-            }
-        })
-        .collect();
-    rows.retain(|row| !removed.iter().any(|gateway| gateway.id == row.gateway.id));
-    rows.extend(removed.into_iter().map(|gateway| system::Machine {
-        gateway,
-        behind: None,
-        needs_update: false,
-        schema_mismatch: None,
-        removed: true,
-        can_change_mesh: can_manage && sharing,
-        details: Vec::new(),
-        maintenance: Default::default(),
-    }));
-    if let Some(row) = detail.and_then(|id| {
-        rows.iter_mut()
-            .find(|row| row.gateway.id.as_ref() == id && row.gateway.online && !row.removed)
-    }) {
-        let node = (row.gateway.id != local_id).then_some(row.gateway.id.as_ref());
-        if let Some(info) = optional_machine_read(client.machine_info(node, false), &mut row.needs_update)? {
-            row.details = vec![
-                ("Version".into(), info.version),
-                ("OS".into(), info.os),
-                ("Architecture".into(), info.arch),
-            ];
-            if info.cores != 0 { row.details.push(("CPU cores".into(), info.cores.to_string().into())); }
-            for (label, bytes) in [("Memory", info.memory), ("Free disk", info.disk_free), ("Disk capacity", info.disk_total)] {
-                if let Some(bytes) = bytes {
-                    row.details.push((
-                        label.into(),
-                        format!("{:.1} GiB", bytes as f64 / (1_u64 << 30) as f64).into(),
-                    ));
-                }
-            }
-            for agent in info.agents.unwrap_or_default() {
-                row.details.push((harness_name(&agent.harness).into(), if agent.installed {
-                    agent.version.unwrap_or_else(|| "Installed".into())
-                } else { "Not installed".into() }));
-            }
-        }
-        let key = row.gateway.id.as_ref();
-        row.maintenance = system::Maintenance {
-            can_manage,
-            update: optional_machine_read(client.machine_update(key), &mut row.needs_update)?,
-            worktrees: optional_machine_read(client.machine_worktrees(key), &mut row.needs_update)?,
-            settings: optional_machine_read(client.machine_worktree_settings(key), &mut row.needs_update)?,
-        };
-    }
-    Ok(rows)
 }
 
 fn settings(client: &mut Client, fresh: bool) -> Result<Data, Error> {
@@ -1351,70 +1172,55 @@ fn change_memory(client: &mut Client, id: &str, change: &settings::MemoryChange)
 }
 
 fn memory(client: &mut Client) -> Result<Vec<settings::Fact>, Error> {
-    let data = client.crew_memories()?;
-    let mut rows = data.memories.unwrap_or_default();
-    let agents = if rows.iter().any(|row| row.scope.as_ref() == "agent") {
-        match client.crew_agents() {
-            Ok(rows) => rows.agents.unwrap_or_default(),
-            Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
-            Err(_) => Vec::new(),
-        }
-    } else { Vec::new() };
-    let threads = if rows.iter().any(|row| row.scope.as_ref() == "thread") {
-        match client.crew_threads() {
-            Ok(rows) => rows.threads.unwrap_or_default(),
-            Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
-            Err(_) => Vec::new(),
-        }
-    } else { Vec::new() };
-    rows.sort_by_key(|row| {
-        let scope = match row.scope.as_ref() {
-            "owner" => 0,
-            "agent" => 1,
-            "project" => 2,
-            _ => 3,
+    let mut rows = client.crew_memories()?.memories.unwrap_or_default();
+    // A name that can't be read leaves its ID; the facts themselves stay readable.
+    let agents = match client.crew_agents() {
+        Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
+        result => result.ok().and_then(|rows| rows.agents).unwrap_or_default(),
+    };
+    let threads = match client.crew_threads() {
+        Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
+        result => result.ok().and_then(|rows| rows.threads).unwrap_or_default(),
+    };
+    let agent = |id: &str| agents.iter().find(|agent| agent.id.as_ref() == id).map_or_else(|| id.into(), |agent| agent.name.clone());
+    let now = now();
+    rows.sort_by_key(|row| (
+        ["owner", "agent", "project"].iter().position(|scope| *scope == row.scope.as_ref()).unwrap_or(3),
+        !row.pinned,
+    ));
+    Ok(rows.into_iter().filter_map(|row| {
+        let state = match row.status.as_ref() {
+            "active" => settings::MemoryState::Active,
+            "proposed" | "unsure" => settings::MemoryState::Proposed,
+            "forgotten" => settings::MemoryState::Forgotten,
+            "superseded" => settings::MemoryState::Replaced,
+            _ => return None,
         };
-        (
-            row.status.as_ref() != "proposed" && row.status.as_ref() != "unsure",
-            scope,
-            !row.pinned,
-        )
-    });
-    Ok(rows
-        .into_iter()
-        .filter_map(|row| {
-            let state = match row.status.as_ref() {
-                "active" => settings::MemoryState::Active,
-                "proposed" | "unsure" => settings::MemoryState::Proposed,
-                "forgotten" => settings::MemoryState::Forgotten,
-                "superseded" => settings::MemoryState::Replaced,
-                _ => return None,
-            };
-            Some(settings::Fact {
-                id: row.id,
-                text: row.text,
-                scope: match row.scope.as_ref() {
-                    "owner" => "You".into(),
-                    "agent" => agents.iter().find(|agent| agent.id == row.scope_id)
-                        .map_or_else(|| row.scope_id.clone(), |agent| agent.name.clone()),
-                    "thread" => threads.iter().find(|thread| thread.id == row.scope_id)
-                        .map_or_else(|| "Deleted thread".into(), |thread| thread.title.clone()),
-                    "project" => row.scope_id.rsplit(['/', '\\']).find(|part| !part.is_empty())
-                        .unwrap_or(&row.scope_id).into(),
-                    _ => row.scope_id,
-                },
-                source: if row.recorded_at.is_empty() {
-                    (if row.stated { "you said" } else { "guessed" }).into()
-                } else {
-                    format!("{} · {}", if row.stated { "you said" } else { "guessed" }, row.recorded_at).into()
-                },
-                origin: valid_id(&row.source_thread).then_some((row.source_thread, row.source_seq)),
-                source_quote: row.source_quote,
-                pinned: row.pinned,
-                state,
-            })
+        let scope: Box<str> = match row.scope.as_ref() {
+            "owner" => "You".into(),
+            "agent" => agent(&row.scope_id),
+            "thread" => threads.iter().find(|thread| thread.id == row.scope_id).map_or_else(|| "a deleted thread".into(), |thread| thread.title.clone()),
+            _ => basename(row.scope_id.strip_prefix("folder:").unwrap_or(&row.scope_id)).into(),
+        };
+        let from = threads.iter().find(|thread| thread.id == row.source_thread && valid_id(&thread.id) && thread.title != scope)
+            .map(|thread| (thread.id.clone(), thread.title.clone()));
+        let source = if row.stated { "you said" } else { "guessed" };
+        let source = utc_time_ms(&row.recorded_at).map_or_else(|| source.into(), |at| format!("{source} · {}", short_age((at / 1000) as i64, now)));
+        let (lead, before) = match state {
+            settings::MemoryState::Proposed => {
+                let scope = if row.scope.as_ref() == "owner" { "all agents" } else { &scope };
+                (Some(format!("{} proposes · for {scope}", agent(&row.author)).into()), String::new())
+            }
+            settings::MemoryState::Active => (None, format!("{scope} · ")),
+            settings::MemoryState::Forgotten => (None, format!("{scope} · forgotten · ")),
+            settings::MemoryState::Replaced => (None, format!("{scope} · replaced · ")),
+        };
+        let link = if from.is_some() { " · from " } else { "" };
+        Some(settings::Fact {
+            id: row.id, text: row.text, lead, from, pinned: row.pinned, state,
+            meta: ["", "pinned · "].map(|pinned| format!("{before}{pinned}{source}{link}").into()),
         })
-        .collect())
+    }).collect())
 }
 
 fn crew(client: &mut Client) -> Result<Data, Error> {
@@ -1885,12 +1691,107 @@ fn crew_rows_keep_build_position_and_show_the_latest_state() {
     assert_eq!(rows[3].text, "Build checks");
 }
 
+const OPEN_PROBLEMS: problems::Query = problems::Query::List(problems::Status::Open);
+
+fn read_problems(client: &mut Client, query: &problems::Query) -> Result<system::problems::Response, Error> {
+    Ok(match client.problems(query)? {
+        problems::Response::List(rows) => system::problems::Response::List(rows.into_iter().map(|issue| problem_named(issue, &[])).collect()),
+        problems::Response::Detail(issue) => system::problems::Response::Detail(problem(client, issue)),
+    })
+}
+
+/// A problem with its machines named; an ID stands in for a machine that cannot be read.
+fn problem(client: &mut Client, issue: problems::Issue) -> system::problems::Problem {
+    let mut machines = client.nodes().unwrap_or_default();
+    machines.extend(client.identity().ok().map(|identity| identity.node));
+    problem_named(issue, &machines)
+}
+
+fn problem_named(issue: problems::Issue, machines: &[app_core::store::Gateway]) -> system::problems::Problem {
+    let name = |id: &str| machines.iter().find(|node| node.id.as_ref() == id).map(|node| node.name.as_ref());
+    let time = |text: &str| utc_time_ms(text).map(|at| (at / 1000) as i64);
+    let shown = |text: &str| time(text).map_or_else(|| text.into(), |at| usage::full_time(at).into());
+    let last = time(&issue.last_seen).map_or(String::new(), |at| format!(" · {}", relative_time(at, now())));
+    system::problems::Problem {
+        seen: format!("{} · {}{last}", plural(issue.count, "occurrence"), plural(issue.counts.len() as u64, "machine")).into(),
+        count: grouped(issue.count).into(),
+        machines: issue.counts.iter().map(|row| name(&row.node_id).unwrap_or(&row.node_id)).collect::<Vec<_>>().join(", ").into(),
+        first: shown(&issue.first_seen),
+        last: shown(&issue.last_seen),
+        counts: issue.counts.iter().map(|row| (
+            name(&row.node_id).unwrap_or("Machine").into(),
+            format!("{} · {} · {}", row.node_id, plural(row.count, "occurrence"), if row.last_version.is_empty() { "Version unknown" } else { &row.last_version }).into(),
+        )).collect(),
+        issue,
+    }
+}
+
+/// 1234567 as "1,234,567"
+fn grouped(value: u64) -> String {
+    let digits = value.to_string();
+    let mut text = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index != 0 && (digits.len() - index) % 3 == 0 { text.push(','); }
+        text.push(digit);
+    }
+    text
+}
+
+fn plural(count: u64, word: &str) -> String {
+    format!("{count} {word}{}", if count == 1 { "" } else { "s" })
+}
+
+fn basename(path: &str) -> &str {
+    path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or_default()
+}
+
+/// "2 hours ago", "yesterday": the largest unit that fits, rounded.
+fn relative_time(at: i64, now: i64) -> String {
+    const UNITS: [(&str, i64); 7] = [
+        ("year", 365 * 86_400), ("month", 30 * 86_400), ("week", 7 * 86_400), ("day", 86_400), ("hour", 3_600), ("minute", 60), ("second", 1),
+    ];
+    let seconds = now - at;
+    let (unit, size) = UNITS.into_iter().find(|(_, size)| seconds.abs() >= *size).unwrap_or(("second", 1));
+    let count = (seconds as f64 / size as f64 + 0.5).floor() as i64;
+    match (count, unit) {
+        (0, _) => "now".into(),
+        (1, "day") => "yesterday".into(),
+        (-1, "day") => "tomorrow".into(),
+        (1, "year" | "month" | "week") => format!("last {unit}"),
+        (-1, "year" | "month" | "week") => format!("next {unit}"),
+        (1.., _) => format!("{} ago", plural(count as u64, unit)),
+        _ => format!("in {}", plural(count.unsigned_abs(), unit)),
+    }
+}
+
+/// "now", "12 m", "2 h", "3 d".
+fn short_age(at: i64, now: i64) -> String {
+    let minutes = (now - at + 30).max(0) / 60;
+    let hours = (minutes + 30) / 60;
+    match minutes {
+        0 => "now".into(),
+        1..60 => format!("{minutes} m"),
+        _ if hours < 48 => format!("{hours} h"),
+        _ => format!("{} d", (hours + 12) / 24),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn ages_match_the_words_of_the_web_app() {
+    let ago = |seconds| relative_time(0, seconds);
+    assert_eq!([ago(0), ago(1), ago(90), ago(7_200), ago(86_400), ago(3 * 86_400), ago(8 * 86_400), ago(-7_200)],
+        ["now", "1 second ago", "2 minutes ago", "2 hours ago", "yesterday", "3 days ago", "last week", "in 2 hours"]);
+    assert_eq!([0, 29, 720, 7_200, 6 * 86_400].map(|age| short_age(0, age)), ["now", "now", "12 m", "2 h", "6 d"]);
+    assert_eq!((basename("/work/demo/"), basename("C:\\work\\demo"), basename("")), ("demo", "demo", ""));
+}
+
 pub(crate) fn harness_name(id: &str) -> &str {
     match id {
-        "claude" => "Claude Code",
+        "claude" => "Claude",
         "codex" => "Codex",
         "grok" => "Grok",
-        "cursor" | "agent" => "Cursor",
+        "cursor" | "agent" => "Cursor CLI",
         "opencode" => "OpenCode",
         "omp" => "Oh My Pi",
         "agy" => "Antigravity",

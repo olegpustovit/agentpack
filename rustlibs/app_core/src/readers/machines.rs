@@ -60,6 +60,7 @@ pub struct Worktree {
     pub dirty: u32,
     pub untracked: u32,
     pub size: u64,
+    pub last_used: Option<Box<str>>,
     pub unpushed: u32,
     pub merged: bool,
     pub parked: bool,
@@ -72,6 +73,20 @@ pub struct Worktree {
 pub struct WorktreeSettings {
     pub folder: Box<str>,
     pub clean_after: Box<str>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Topology {
+    pub peers: Option<Vec<TopologyPeer>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct TopologyPeer {
+    pub id: Box<str>,
+    pub connection: Box<str>,
+    pub last_seen: Option<Box<str>>,
 }
 
 pub enum WorktreeAction {
@@ -104,6 +119,35 @@ impl Client {
             Timeout::Default,
         )?)?
         .unwrap_or_default())
+    }
+
+    /// Every tailnet gateway, including those outside the mesh.
+    pub fn discover_nodes(&mut self) -> Result<Vec<Gateway>, Error> {
+        Ok(super::decode::<Option<Vec<Gateway>>>(self.read("/api/nodes?discover=1", None, Timeout::Default)?)?.unwrap_or_default())
+    }
+
+    pub fn topology(&mut self) -> Result<Topology, Error> {
+        super::decode(self.read("/api/topology", None, Timeout::Default)?)
+    }
+
+    pub fn latest_version(&mut self) -> Result<Box<str>, Error> {
+        #[derive(Deserialize)]
+        struct Latest { version: Box<str> }
+        Ok(super::decode::<Latest>(self.read("/api/version/latest", None, Timeout::Default)?)?.version)
+    }
+
+    pub fn sync_peer(&mut self, id: &str) -> Result<(), Error> {
+        let body = serde_json::json!({"peer": id}).to_string();
+        self.post_node("/api/library/replication/sync", Some(body.as_bytes()))
+    }
+
+    /// Stops the gateway's own chats; those owned by another device keep running.
+    pub fn stop_chats(&mut self) -> Result<(), Error> { self.post_node("/api/node/stop-agents", None) }
+
+    pub fn stop_gateway(&mut self) -> Result<(), Error> { self.post_node("/api/node/stop", None) }
+
+    fn post_node(&mut self, path: &str, body: Option<&[u8]>) -> Result<(), Error> {
+        self.request(Method::POST, path, body, Options { timeout: Some(Timeout::Long.duration()), ..Options::default() }).map(drop)
     }
 
     pub fn machine_update(&mut self, node: &str) -> Result<UpdateStatus, Error> {
