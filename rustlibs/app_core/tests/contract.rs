@@ -263,22 +263,33 @@ fn native_crew_contract_creates_a_thread_and_deduplicates_a_post() {
     let mut client = Client::new(gateway, STORAGE).unwrap();
     client.claim(EMAIL, PASSWORD, PASSWORD, None).unwrap();
     client.sign_in(EMAIL, PASSWORD).unwrap();
-    let agent = client
-        .save_crew_agent(&AgentDraft {
-            id: None,
-            rev: 0,
-            name: "Fixture",
-            job: "Review builds",
-            instructions: "",
-            builds: "never",
-            builds_max: 1,
-            harness: "",
-            model: "",
-        })
-        .unwrap();
+    let mut draft = AgentDraft {
+        id: None,
+        rev: 0,
+        name: "Fixture",
+        job: "Review builds",
+        instructions: "",
+        builds: "never",
+        builds_max: 1,
+        harness: "",
+        model: "",
+    };
+    let agent = client.save_crew_agent(&draft).unwrap();
+    draft.name = "Fixture two";
+    let second = client.save_crew_agent(&draft).unwrap();
     let thread = client
-        .create_crew_thread(&[agent.id.clone()], "Native test thread")
+        .create_crew_thread(&[agent.id.clone(), second.id.clone()], "Native test thread")
         .unwrap();
+    assert_eq!(thread.lead, agent.id);
+    assert_eq!(thread.members.as_ref().map(Vec::len), Some(2));
+    let forced = client
+        .set_crew_thread_harness(&thread.id, thread.rev, "codex")
+        .unwrap();
+    assert_eq!(forced.harness.as_ref(), "codex");
+    let auto = client
+        .set_crew_thread_harness(&thread.id, forced.rev, "")
+        .unwrap();
+    assert!(auto.harness.is_empty());
     let mut wake = app_core::readers::crew::WakeDraft {
         id: None,
         agent_id: agent.id.clone(),
@@ -322,6 +333,66 @@ fn native_crew_contract_creates_a_thread_and_deduplicates_a_post() {
             .count(),
         1
     );
+}
+
+#[test]
+fn native_terminal_promotes_the_existing_child_shell() {
+    use app_core::readers::launch::Start;
+    let Some((_process, gateway)) = serve() else {
+        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
+        return;
+    };
+    let mut client = Client::new(gateway, STORAGE).unwrap();
+    client.claim(EMAIL, PASSWORD, PASSWORD, None).unwrap();
+    client.sign_in(EMAIL, PASSWORD).unwrap();
+    let mut request = Start {
+        directory: std::env::var("HOME").unwrap().into(),
+        harness: "codex".into(),
+        mode: "default".into(),
+        transport: "acp",
+        ..Start::default()
+    };
+    request.assign_id().unwrap();
+    let parent = client.start_session("local", &request).unwrap();
+    let promoted = client
+        .open_child_shell("local", &parent.id)
+        .and_then(|child| {
+            let rows = client
+                .promote_child_shell("local", &child.id)
+                .and_then(|_| client.sessions());
+            let _ = client.stop_session("local", &child.id);
+            rows.map(|rows| (child, rows))
+        });
+    let _ = client.stop_session("local", &parent.id);
+    let (child, rows) = promoted.unwrap();
+    assert_eq!(child.parent_id, parent.id);
+    let detached = rows.iter().find(|row| row.id == child.id).unwrap();
+    assert!(detached.parent_id.is_empty() && detached.transport.as_ref() == "shell");
+}
+
+#[test]
+fn native_machine_maintenance_reads_resources_and_saves_cleanup_policy() {
+    use app_core::readers::machines::WorktreeAction;
+    let Some((_process, gateway)) = serve() else {
+        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
+        return;
+    };
+    let mut client = Client::new(gateway, STORAGE).unwrap();
+    client.claim(EMAIL, PASSWORD, PASSWORD, None).unwrap();
+    client.sign_in(EMAIL, PASSWORD).unwrap();
+    let node = "local";
+    let resources = client.machine_info(Some(node), false).unwrap();
+    assert!(resources.cores > 0);
+    assert_eq!(client.machine_update(node).unwrap().state.as_ref(), "idle");
+    assert!(client.machine_worktrees(node).unwrap().worktrees.is_empty());
+    let before = client.machine_worktree_settings(node).unwrap();
+    assert!(!before.folder.is_empty());
+    client
+        .change_worktrees(node, WorktreeAction::SetCleanup("never"))
+        .unwrap();
+    let after = client.machine_worktree_settings(node).unwrap();
+    assert_eq!(after.folder, before.folder);
+    assert_eq!(after.clean_after.as_ref(), "never");
 }
 
 #[test]
