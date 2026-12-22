@@ -359,6 +359,40 @@ fn seed_mesh_owner(db: &mut libraries::Handle) {
 
 #[cfg(unix)]
 #[test]
+fn native_archive_history_stays_readable_and_refuses_writes() {
+    let replay = Replay::new();
+    let Some(library) = pin_home(&replay.home, "db") else { return };
+    let mut db = gateway_db(&replay, &library);
+    seed_mesh_owner(&mut db);
+    sql(&mut db, "INSERT INTO mesh_settings(key,value) VALUES('main_node','rust-node'),('archive_node','rust-node');
+        INSERT INTO sessions(id,node_id,transport,harness,ended_at,closed_at,archived_at,last_seq)
+        VALUES('archived-chat','rust-node','acp','claude',1,2,3,1)");
+    let archive_path = replay.home.join("archive.db");
+    std::fs::File::create(&archive_path).unwrap();
+    let mut archive = open_db(&library, &archive_path);
+    sql(&mut archive, r#"CREATE TABLE conversation_events(session_id TEXT NOT NULL, seq INTEGER NOT NULL,
+        body TEXT NOT NULL, PRIMARY KEY(session_id,seq));
+        INSERT INTO conversation_events VALUES('archived-chat',1,'{"seq":1,"kind":"prompt","payload":{"text":"Archived fixture message"}}');"#);
+    drop(archive);
+
+    let mut command = replay.command();
+    command.args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
+    let (_server, address) = serve(command);
+    let path = "/api/sessions/archived-chat/conversation";
+    let history = replication::browser("GET", path, "", address, 200);
+    let event: Value = serde_json::from_slice(&history).unwrap();
+    assert_eq!(event["payload"]["text"], "Archived fixture message");
+    for (path, body) in [
+        ("/api/sessions/archived-chat/conversation/prompt", r#"{"text":"fixture"}"#),
+        ("/api/sessions/archived-chat/resume", "{}"),
+    ] {
+        replication::browser("POST", path, body, address, 409);
+    }
+    assert_eq!(replication::browser("GET", path, "", address, 200), history);
+}
+
+#[cfg(unix)]
+#[test]
 fn recorded_gateway_content_locations() {
     use super::{fs, Deserialize};
     #[derive(Deserialize)]
