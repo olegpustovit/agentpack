@@ -266,7 +266,7 @@ impl Shell {
         if !self.palette.open {
             dirty |= self.shortcuts(ui);
             if ui.key_pressed(KeyCode::Char('j'), palette::COMMAND.with(Mods::SHIFT)) {
-                if let Some(row) = palette::next_needs_you(&self.route, &store.sessions) {
+                if let Some(row) = palette::next_needs_you(&self.route, store) {
                     self.navigate(palette::session_route(row));
                     dirty = true;
                 }
@@ -340,7 +340,7 @@ impl Shell {
                     Route::Session { .. } | Route::Thread { .. } | Route::Login { .. } => {}
                     _ => dirty |= self.back_word(ui),
                 }
-                dirty |= self.alerts.draw_connection(ui) | self.alerts.draw_activity(ui) | self.visibility.draw(ui);
+                dirty |= self.alerts.draw_connection(ui) | self.alerts.draw_activity(ui) | self.visibility.draw(ui, store);
                 ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| dirty |= pane(self, ui));
             });
         } else {
@@ -510,7 +510,7 @@ impl Shell {
                 dirty = true;
             }
         });
-        dirty |= self.alerts.draw_activity(ui) | self.visibility.draw(ui);
+        dirty |= self.alerts.draw_activity(ui) | self.visibility.draw(ui, store);
         let y = if kit::phone() { S[1] } else { S[2] };
         // The rule over it takes a point of its own.
         let foot_pad = pxui::geom::Edges::xy(*LIST_PAD, y).t(y + 1.0);
@@ -597,9 +597,9 @@ impl Shell {
             // The chat that waits for the person, else the new chat; a phone stays on the list.
             Route::Sessions { .. } if kit::phone() => false,
             Route::Sessions { filters } => {
-                let waiting = (!filters.new).then(|| store.sessions.iter().find(|row| {
+                let waiting = (!filters.new).then(|| store.sessions.iter().filter(|row| {
                     filters.on.as_ref().is_none_or(|node| *node == row.node_id) && palette::needs_you(row)
-                })).flatten();
+                }).min_by_key(|row| build_list::machine_rank(store, row))).flatten();
                 let Some(row) = waiting else { return false };
                 self.navigate(Route::Session { machine: row.node_id.clone(), id: row.id.clone(), filters: filters.clone() });
                 true
