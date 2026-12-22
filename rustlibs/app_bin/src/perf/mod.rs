@@ -44,6 +44,7 @@ pub(super) enum Scenario {
     Machines,
     Machine,
     Settings,
+    SettingsPush,
     Pane(app_ui::settings::Pane),
     Crew(&'static str, &'static str),
     FixtureChatStream,
@@ -222,8 +223,8 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     if matches!(scenario, Scenario::Machines | Scenario::Machine) {
         app.perf_show_machines(scenario == Scenario::Machine);
     }
-    if scenario == Scenario::Settings {
-        app.perf_show_settings();
+    if matches!(scenario, Scenario::Settings | Scenario::SettingsPush) {
+        app.perf_show_settings(scenario == Scenario::SettingsPush);
     }
     if let Scenario::Pane(pane) = scenario {
         app.perf_show_settings_pane(pane);
@@ -480,6 +481,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::Machines => ("machines", MEASURED_FRAMES),
         Scenario::Machine => ("machine", MEASURED_FRAMES),
         Scenario::Settings => ("settings", MEASURED_FRAMES),
+        Scenario::SettingsPush => ("settings-push", MEASURED_FRAMES),
         Scenario::Pane(pane) => (pane.anchor(), MEASURED_FRAMES),
         Scenario::Crew(name, _) => (name, MEASURED_FRAMES),
         Scenario::FixtureChatStream => ("fixture-chat-stream", MEASURED_FRAMES),

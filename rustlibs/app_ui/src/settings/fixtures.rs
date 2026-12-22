@@ -93,10 +93,13 @@ pub fn settings_fixture() -> Settings {
             sign_out: true,
         }]),
         notifications: Some(Notifications {
-            status: None,
+            status: "Local notifications are active",
             kind: NotificationKind::Local,
             enabled: true,
             can_test: true,
+            local_preferences: Some([true, false]),
+            test: NotificationTest::Idle,
+            changing: false,
         }),
         network: Some(Network {
             can_manage: true,
@@ -130,6 +133,39 @@ pub fn settings_fixture() -> Settings {
         remote_commands: Some(true),
     }));
     settings
+}
+
+#[test]
+fn settings_device_notification_options_follow_registration() {
+    use pxui::{FrameIn, Role, testing};
+
+    let mut settings = settings_fixture();
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let frame = FrameIn::new(900.0, 900.0);
+    ui.frame(&frame, &mut |ui| settings.draw(ui)).unwrap();
+    assert!(ui.a11y_nodes().iter().any(|node| ui.a11y_name_of(node) == "Turn finishes"));
+
+    settings.notifications = Some(Notifications {
+        kind: NotificationKind::Push,
+        enabled: true,
+        can_test: false,
+        status: "Registering this device",
+        local_preferences: None,
+        test: NotificationTest::Idle,
+        changing: false,
+    });
+    ui.frame(&frame, &mut |ui| settings.draw(ui)).unwrap();
+    assert!(testing::find(&ui, Role::Label, "Registering this device").is_some());
+    assert!(testing::find(&ui, Role::Button, "Send a test notification").is_none());
+
+    let notifications = settings.notifications.as_mut().unwrap();
+    notifications.status = "Push notifications are active";
+    notifications.can_test = true;
+    notifications.test = NotificationTest::Sent;
+    ui.frame(&frame, &mut |ui| settings.draw(ui)).unwrap();
+    assert!(testing::find(&ui, Role::Button, "Send a test notification").is_some());
+    assert!(testing::find(&ui, Role::Label, "Test notification sent").is_some());
 }
 
 #[test]

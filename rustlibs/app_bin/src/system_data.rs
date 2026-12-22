@@ -313,6 +313,7 @@ impl Request {
                 },
                 settings::Action::OpenLogin(_)
                 | settings::Action::Notifications(_)
+                | settings::Action::LocalNotification(..)
                 | settings::Action::TestNotification => {
                     return Err(ErrorKind::InvalidResponse.into());
                 }

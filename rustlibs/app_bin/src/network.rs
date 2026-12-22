@@ -75,7 +75,7 @@ pub(super) enum Command {
 
 pub(super) enum Message {
     #[cfg(target_os = "ios")]
-    Push(Result<(), Error>, bool),
+    Push(app_core::intents::Kind, Box<str>, Result<(), Error>),
     Refresh(Update),
     EventState(StreamState),
     Chat(u64, ConversationWorker<Option<Layout>>),
@@ -409,17 +409,16 @@ impl Network {
             }
             #[cfg(target_os = "ios")]
             Command::Push(kind, endpoint, after) => {
-                let subscribe = matches!(kind, app_core::intents::Kind::SubscribePush);
                 let result = (|| {
                     let queue = self.queue.as_mut().ok_or(ErrorKind::Storage)?;
-                    let id = app_core::push::enqueue(queue, &self.client, &self.account, kind, &endpoint)
+                    let id = app_core::push::enqueue(queue, &self.client, &self.account, kind.clone(), &endpoint)
                         .map_err(|_| ErrorKind::Storage)?;
                     queue.dispatch(&mut self.client, &self.account, id)
                 })();
                 if let (Ok(()), Some(action)) = (&result, after) {
                     self.command(Command::System(SystemRequest::Settings(action)), publish);
                 }
-                publish(Message::Push(result, subscribe));
+                publish(Message::Push(kind, endpoint, result));
             }
             Command::Visibility(change) => {
                 let mut result = self.client.set_session_closed(&change.node, &change.session, change.closed);

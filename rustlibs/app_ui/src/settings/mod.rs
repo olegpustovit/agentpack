@@ -69,8 +69,19 @@ pub enum LoginInput {
 pub struct Notifications {
     pub kind: NotificationKind,
     pub enabled: bool,
+    pub changing: bool,
     pub can_test: bool,
-    pub status: Option<&'static str>,
+    pub status: &'static str,
+    pub local_preferences: Option<[bool; 2]>,
+    pub test: NotificationTest,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum NotificationTest {
+    #[default]
+    Idle,
+    Pending,
+    Sent,
 }
 
 pub enum NotificationKind {
@@ -112,6 +123,7 @@ pub enum Action {
     ChangeDefault(DefaultSetting, bool),
     OpenLogin(Box<str>),
     Notifications(bool),
+    LocalNotification(app_core::notify::Kind, bool),
     TestNotification,
     Sharing(bool),
     CheckPublic(Box<str>),
@@ -292,30 +304,7 @@ impl Settings {
         }
         self.draw_login(ui);
         if let Some(notifications) = &self.notifications {
-            ui.label("Notifications", Label::TITLE);
-            if let Some(status) = notifications.status {
-                ui.label(status, Label::CAPTION);
-                if !notifications.enabled {
-                    ui.label("Get notified when a chat needs you or finishes.", Label::BODY);
-                }
-            }
-            let label = match notifications.kind {
-                NotificationKind::Local => "Local notifications",
-                NotificationKind::Push => "Push notifications",
-            };
-            if ui
-                .toggle("notify", label, notifications.enabled, &Toggle::DEFAULT)
-                .changed
-            {
-                self.action = Some(Action::Notifications(!notifications.enabled));
-            }
-            if notifications.can_test
-                && ui
-                    .button("notify-test", "Send a test notification", &Button::DEFAULT)
-                    .clicked
-            {
-                self.action = Some(Action::TestNotification);
-            }
+            notifications.draw(ui, &mut self.action);
         }
         if let Some(network) = &self.network {
             ui.label("Network", Label::TITLE);
@@ -337,6 +326,44 @@ impl Settings {
         }
         let can_manage = self.network.as_ref().is_some_and(|network| network.can_manage);
         self.defaults.draw(ui, can_manage, &mut self.action);
+    }
+}
+
+impl Notifications {
+    fn draw(&self, ui: &mut Ui, action: &mut Option<Action>) {
+        use app_core::notify::Kind;
+
+        ui.label("Notifications", Label::TITLE);
+        let label = match self.kind {
+            NotificationKind::Local => "Local notifications",
+            NotificationKind::Push => "Push notifications",
+        };
+        if ui.toggle("notify", label, self.enabled, &Toggle::DEFAULT.disabled(self.changing)).changed {
+            *action = Some(Action::Notifications(!self.enabled));
+        }
+        ui.label(self.status, Label::CAPTION);
+        if self.enabled {
+            if let Some([needs, finished]) = self.local_preferences {
+                for (id, label, kind, on) in [
+                    ("notify-needs", "Needs you", Kind::NeedsYou, needs),
+                    ("notify-finished", "Turn finishes", Kind::Finished, finished),
+                ] {
+                    if ui.toggle(id, label, on, &Toggle::DEFAULT).changed {
+                        *action = Some(Action::LocalNotification(kind, !on));
+                    }
+                }
+            }
+        }
+        if self.can_test && ui.button("notify-test", "Send a test notification",
+            &Button::DEFAULT.disabled(self.test == NotificationTest::Pending)).clicked
+        {
+            *action = Some(Action::TestNotification);
+        }
+        match self.test {
+            NotificationTest::Idle => {}
+            NotificationTest::Pending => { ui.label("Sending test notification", Label::CAPTION); }
+            NotificationTest::Sent => { ui.label("Test notification sent", Label::CAPTION); }
+        }
     }
 }
 

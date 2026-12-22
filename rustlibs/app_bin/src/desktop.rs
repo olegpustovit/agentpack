@@ -325,9 +325,17 @@ impl App {
     }
 
     #[cfg(all(target_os = "macos", feature = "counting"))]
-    pub(super) fn perf_show_settings(&mut self) {
+    pub(super) fn perf_show_settings(&mut self, push: bool) {
         let shell = self.app.shell_mut();
         shell.system.settings = app_ui::settings::settings_fixture();
+        if push {
+            use app_ui::settings::{NotificationKind, NotificationTest};
+            let notifications = shell.system.settings.notifications.as_mut().unwrap();
+            notifications.kind = NotificationKind::Push;
+            notifications.status = "Push notifications are active";
+            notifications.local_preferences = None;
+            notifications.test = NotificationTest::Sent;
+        }
         shell.navigate(Route::System {
             query: Default::default(),
             anchor: Some("settings".into()),

@@ -139,6 +139,7 @@ app-perf: app-build
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-machines || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-machine || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-settings || result=1; \
+	    "$(APP_PRODUCTS)/agentpack-app" --performance-settings-push || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-vault || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-git-identities || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-connections || result=1; \

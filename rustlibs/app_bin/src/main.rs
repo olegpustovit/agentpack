@@ -83,6 +83,7 @@ fn run() -> Result<(), String> {
                         "--performance-machines" => perf::Scenario::Machines,
                         "--performance-machine" => perf::Scenario::Machine,
                         "--performance-settings" => perf::Scenario::Settings,
+                        "--performance-settings-push" => perf::Scenario::SettingsPush,
                         "--performance-vault" => perf::Scenario::Pane(app_ui::settings::Pane::Vault),
                         "--performance-git-identities" => perf::Scenario::Pane(app_ui::settings::Pane::Git),
                         "--performance-connections" => perf::Scenario::Pane(app_ui::settings::Pane::Connections),
