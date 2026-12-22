@@ -10,6 +10,8 @@ mod drafts;
 mod image_worker;
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
 mod launch;
+#[cfg(target_os = "linux")]
+mod linux_links;
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
 mod live_view;
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
@@ -32,6 +34,8 @@ mod system_data;
 fn run() -> Result<(), String> {
     let mut smoke = false;
     let mut initial_route = None;
+    #[cfg(target_os = "linux")]
+    let mut initial_url = None;
     #[cfg(feature = "fixtures")]
     let mut fixtures = false;
     #[cfg(not(feature = "fixtures"))]
@@ -43,6 +47,10 @@ fn run() -> Result<(), String> {
             Some("--smoke") => smoke = true,
             Some(url) if url.starts_with("agentpack://") => {
                 initial_route = Some(desktop::deep_link(url).ok_or("Invalid Agentpack link")?);
+                #[cfg(target_os = "linux")]
+                {
+                    initial_url = Some(url.to_owned());
+                }
             }
             #[cfg(feature = "fixtures")]
             Some("--fixtures") => fixtures = true,
@@ -148,7 +156,13 @@ fn run() -> Result<(), String> {
     if let Some(scenario) = performance {
         return perf::run(scenario, app_core::store::Store::default());
     }
-    desktop::run(smoke, fixtures, initial_route)
+    desktop::run(
+        smoke,
+        fixtures,
+        initial_route,
+        #[cfg(target_os = "linux")]
+        initial_url.as_deref(),
+    )
 }
 
 fn main() -> std::process::ExitCode {

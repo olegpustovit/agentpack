@@ -31,6 +31,8 @@ pub(super) struct App {
     #[cfg(target_os = "macos")]
     menu: Option<MenuBar>,
     pub(super) events: Vec<input::Event>,
+    #[cfg(target_os = "linux")]
+    linux_links: Option<std::sync::mpsc::Receiver<Route>>,
     wire: Events,
     pub(super) store: Store,
     pub(super) app: AppUi,
@@ -99,6 +101,8 @@ impl App {
             #[cfg(target_os = "macos")]
             menu: None,
             events: Vec::with_capacity(input::EVENT_RESERVE),
+            #[cfg(target_os = "linux")]
+            linux_links: None,
             wire: Events::default(),
             store,
             app,
@@ -697,6 +701,9 @@ impl App {
         let mut refresh_service = false;
         #[cfg(target_os = "macos")]
         let mut pending_action: Option<MenuAction> = None;
+        #[cfg(target_os = "linux")]
+        let mut open_route = self.linux_links.as_ref().and_then(|links| links.try_iter().last());
+        #[cfg(not(target_os = "linux"))]
         let mut open_route = None;
         let mut clipboard = None;
         let mut picked = None;
@@ -1542,7 +1549,19 @@ pub(super) fn run(
     smoke: bool,
     fixtures: bool,
     initial_route: Option<Route>,
+    #[cfg(target_os = "linux")] initial_url: Option<&str>,
 ) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    let listener = if smoke || fixtures {
+        None
+    } else {
+        use crate::linux_links::Launch;
+        match crate::linux_links::launch(initial_url).map_err(|error| format!("App link socket: {error}"))? {
+            Launch::Listen(socket) => Some(socket),
+            Launch::Forwarded => return Ok(()),
+            Launch::Standalone => None,
+        }
+    };
     #[cfg(target_os = "macos")]
     let warmup = MetalWarmup::start_device();
     let (mut window, mut app, setup) = std::thread::scope(|scope| {
@@ -1557,6 +1576,11 @@ pub(super) fn run(
         app.store = store;
         Ok::<_, String>((window, app, setup))
     })?;
+    #[cfg(target_os = "linux")]
+    if let Some(listener) = listener {
+        app.linux_links = Some(crate::linux_links::receive(listener, crate::runtime::wake_window(&window))
+            .map_err(|error| format!("App link listener: {error}"))?);
+    }
     #[cfg(target_os = "macos")]
     drop(warmup);
     #[cfg(feature = "fixtures")]
