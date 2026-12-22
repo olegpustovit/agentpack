@@ -517,7 +517,8 @@ pub fn left_bar(ui: &mut Ui, row: &Handle, w: f32, color: ColorToken, inset: f32
 pub fn working_line(ui: &mut Ui) {
     let still = ui.tokens().reduced_motion;
     ui.row(Node::row().w_px(24.0).h_px(2.0).flags(Flags::CLIP), |ui| {
-        let bar = ui.node("progress", Node::DEFAULT.w_px(9.6).h_px(2.0).look(PLAIN.fill(ink(TEXT))));
+        // Its own view moves without repainting the list around it.
+        let bar = ui.view_of("progress", &(), |ui| { ui.node("bar", Node::DEFAULT.w_px(9.6).h_px(2.0).look(PLAIN.fill(ink(TEXT)))); });
         if !still {
             let ease = pxui::theme::Curve::Bezier { duration: 1.2, points: [0.1, 0.9, 0.2, 1.0] };
             ui.animate_keys(&bar, &[pxui::ui::Keyframe::offset(0.0, -9.6, 0.0), pxui::ui::Keyframe::offset(1.2, 24.0, 0.0).curve(ease)], &Keyframes::DEFAULT.repeat(Repeat::Forever));
