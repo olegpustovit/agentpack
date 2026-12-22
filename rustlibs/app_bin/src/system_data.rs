@@ -1532,10 +1532,11 @@ fn problem_named(issue: problems::Issue, machines: &[app_core::store::Gateway]) 
         machines: issue.counts.iter().map(|row| name(&row.node_id).unwrap_or(&row.node_id)).collect::<Vec<_>>().join(", ").into(),
         first: shown(&issue.first_seen),
         last: shown(&issue.last_seen),
-        counts: issue.counts.iter().map(|row| (
+        counts: issue.counts.iter().map(|row| [
             name(&row.node_id).unwrap_or("Machine").into(),
-            format!("{} · {} · {}", row.node_id, plural(row.count, "occurrence"), if row.last_version.is_empty() { "Version unknown" } else { &row.last_version }).into(),
-        )).collect(),
+            row.node_id.clone(),
+            format!(" · {} · {}", plural(row.count, "occurrence"), if row.last_version.is_empty() { "Version unknown" } else { &row.last_version }).into(),
+        ]).collect(),
         issue,
     }
 }

@@ -142,7 +142,7 @@ fn a_worktree_with_changes_is_removed_only_after_its_question() {
     let frame = FrameIn::new(1200.0, 800.0);
     let mut build = |ui: &mut Ui| { system.draw_machine(ui, &store, "fixture-build"); };
     ui.frame(&frame, &mut build).unwrap();
-    let removes: Vec<_> = ui.a11y_nodes().iter().filter(|node| ui.a11y_name_of(node) == "Remove…").map(|node| node.rect).collect();
+    let removes: Vec<_> = ui.a11y_nodes().iter().filter(|node| node.role == Role::Button as u32 && ui.a11y_name_of(node) == "Remove…").map(|node| node.rect).collect();
     // The machine's own row comes first, then the worktree's.
     press(&mut ui, removes[1], &mut build);
     ui.frame(&frame, &mut build).unwrap();

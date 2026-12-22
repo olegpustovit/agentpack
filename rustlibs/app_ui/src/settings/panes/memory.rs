@@ -23,9 +23,13 @@ impl Panes {
         ui.row(Node::row().w(Size::Grow).justify(Justify::SpaceBetween).gap(S[3]).align(Align::Center), |ui| {
             ui.label("Memory", kit::HERO.role(Role::Heading));
             if self.history {
-                if kit::word(ui, "memory-history", "Back").clicked { self.history = false; }
+                if kit::word(ui, "memory-history", "Back").clicked {
+                    self.history = false;
+                    ui.request_frame();
+                }
             } else if old && kit::quiet(ui, "memory-history", "Forgotten and replaced").clicked {
                 self.history = true;
+                ui.request_frame();
             }
         });
         self.draw_facts(ui, &|_| true, &[]);

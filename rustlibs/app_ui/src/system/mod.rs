@@ -13,15 +13,32 @@ pub use machines::{Cli, Machine, MachineDetail, Machines};
 pub use machine_jobs::{MachineAction, Maintenance, WorktreeRow, Worktrees};
 pub use usage::{cli_rank, AgentLimit, Hour, LimitWindow, Period, UsageReport, Window};
 
-use crate::kit::{self, Level, BODY, CTL, META, S, TEXT, TEXT2};
-use crate::settings::{AgentTarget, LoginState, Settings};
+use crate::kit::{self, Level, BODY, CTL, META, S, TEXT};
+use crate::settings::{AgentTarget, LoginState, Pane, Settings};
 use crate::{Route, SystemQuery};
 use app_core::store::Store;
 use pxui::geom::{Edges, Rect};
 use pxui::ui::{Align, Justify, Node, Size};
-use pxui::{Fill, Pressable, Role, Ui};
+use pxui::{Button, Fill, Pressable, Role, Ui};
 use std::time::Instant;
 use usage::{Range, Request, Usage};
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum SettingsSection {
+    Notifications,
+    Sharing,
+    Agents,
+    Problems,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SettingsReveal {
+    section: SettingsSection,
+    sign_ins: Option<usize>,
+    account: bool,
+    notifications: bool,
+    network: (bool, bool),
+}
 
 #[derive(Default)]
 pub struct System {
@@ -30,6 +47,7 @@ pub struct System {
     pub settings: Settings,
     pub problems: problems::Problems,
     pub memory_available: bool,
+    revealed: Option<SettingsReveal>,
     sign_in: Option<SignIn>,
 }
 
@@ -39,18 +57,20 @@ pub struct SignIn {
     target: AgentTarget,
     title: Box<str>,
     body: Box<str>,
+    by_hand: Box<str>,
     /// Ways to sign in, as ID and button text; empty when the CLI signs in only in its own terminal.
     methods: Vec<(Box<str>, Box<str>)>,
 }
 
 impl SignIn {
-    /// `machine` is where a chosen machine runs it: its node, unless it is this one, and its name.
-    pub fn new(harness: &str, name: &str, machine: Option<(Option<Box<str>>, &str)>, methods: &[(Box<str>, Box<str>)]) -> Self {
-        let starts = machine.as_ref().map_or_else(String::new, |(_, machine)| format!("Starts on {machine}. "));
+    /// It runs on `machine`: `node`, unless that is this one. `chosen` says a person picked it.
+    pub fn new(harness: &str, name: &str, machine: &str, node: Option<Box<str>>, chosen: bool, methods: &[(Box<str>, Box<str>)]) -> Self {
+        let starts = if chosen { format!("Starts on {machine}. ") } else { String::new() };
         Self {
-            target: AgentTarget { harness: harness.into(), node: machine.and_then(|(node, _)| node) },
+            target: AgentTarget { harness: harness.into(), node },
             title: format!("Sign in to {name}").into(),
             body: format!("{starts}{name} sign-ins are shared with every enrolled machine. Sign-in links expire if not completed in time.").into(),
+            by_hand: format!("Run {name} in a terminal on {machine} to sign in.").into(),
             methods: match methods {
                 [(id, label)] => vec![(id.clone(), format!("Sign in with {label}").into())],
                 methods => methods.to_vec(),
@@ -78,6 +98,10 @@ impl System {
         self.usage.load(report);
     }
 
+    pub(crate) fn reset_reveal(&mut self) {
+        self.revealed = None;
+    }
+
     /// The section a System route shows; any other anchor is a place inside Settings, and a machine's page belongs to Machines.
     fn section(&self, route: &Route) -> usize {
         match route {
@@ -101,7 +125,7 @@ impl System {
             for (index, (id, name)) in SECTIONS.into_iter().enumerate().filter(|(index, _)| *index != 2 || self.memory_available) {
                 let on = index == selected;
                 let row = if phone { kit::FIT.min_h(*CTL).padding(Edges::ZERO.b(3.0)) } else { Node::row().w(Size::Grow).min_h(*kit::ROW_LIST).pad_x(S[4]) };
-                let press = ui.pressable(id, row.align(Align::Center), &Pressable::DEFAULT.look(&kit::WASH).selected(on), |ui, _| {
+                let press = ui.pressable(id, row.align(Align::Center).role(Role::Tab), &Pressable::DEFAULT.look(&kit::WASH).selected(on), |ui, _| {
                     ui.label(name, BODY.weight(if on { 700 } else { 500 }));
                 });
                 ui.a11y_name(&press.handle, name);
@@ -127,15 +151,19 @@ impl System {
         let Some(sign_in) = &self.sign_in else { return };
         let settings = &mut self.settings;
         let state = settings.login.as_ref().filter(|login| login.target == sign_in.target).map(|login| login.state);
-        let mut done = state == Some(LoginState::Done);
+        let done = state == Some(LoginState::Done);
         let open = kit::sheet(ui, "agent-sign-in", &sign_in.title, 520.0, |ui| {
-            ui.label(&sign_in.title, kit::TITLE.role(Role::Heading));
-            ui.label(&sign_in.body, BODY.color(TEXT2).grow().wrap());
-            if state.is_some() { done |= settings.draw_login(ui); }
+            ui.column(Node::column().w(Size::Grow).gap(S[1]), |ui| {
+                ui.label(&sign_in.title, kit::TITLE.role(Role::Heading));
+                ui.label(&sign_in.body, META.grow().wrap());
+            });
+            if state.is_some() { settings.draw_login(ui); }
             if state == Some(LoginState::Waiting) { return; }
-            if sign_in.methods.is_empty() { ui.label("Run its own login in a terminal on that machine to sign in.", kit::SMALL.color(TEXT2).grow().wrap()); }
+            if sign_in.methods.is_empty() {
+                ui.label(&sign_in.by_hand, META.grow().wrap());
+                return;
+            }
             ui.row(Node::row().w(Size::Grow).gap(S[1]).wrap().justify(Justify::End), |ui| {
-                done |= kit::button(ui, "cancel", "Cancel", Level::Edge).clicked;
                 for (index, (method, label)) in sign_in.methods.iter().enumerate() {
                     if kit::button(ui, index as i64, label, if index == 0 { Level::Primary } else { Level::Edge }).clicked {
                         settings.start_login(sign_in.target.clone(), method.clone());
@@ -159,8 +187,23 @@ impl System {
     ) -> Option<Route> {
         let route = Route::System { query: query.clone(), anchor: anchor.map(Into::into) };
         let selected = self.section(&route);
+        let section = match anchor {
+            Some("notifications") => Some(SettingsSection::Notifications),
+            Some("sharing") => Some(SettingsSection::Sharing),
+            Some("agents") => Some(SettingsSection::Agents),
+            Some("problems") => Some(SettingsSection::Problems),
+            _ => None,
+        };
+        let requested = section.map(|section| SettingsReveal {
+            section,
+            sign_ins: self.settings.agents.as_ref().map(Vec::len),
+            account: self.settings.account.is_some(),
+            notifications: self.settings.notifications.is_some(),
+            network: (self.settings.network.is_some(), self.settings.network_needs_update),
+        });
+        if requested.is_none() { self.reset_reveal(); }
         let mut next = None;
-        let mut linked = None;
+        let mut heading = None;
         let content = kit::page(ui, SECTIONS[selected].0, |ui| {
             if kit::phone() {
                 ui.row(Node::row().w(Size::Grow).margin(Edges::new(0.0, S[4] - S[7], 0.0, S[5])), |ui| next = self.draw_nav(ui, &route));
@@ -176,15 +219,66 @@ impl System {
                 }
             } else if selected == 1 {
                 next = self.machines.draw(ui, store).or(next.take());
-            } else if selected == 2 {
-                self.settings.panes.draw_memory(ui);
-                if let Some(id) = self.settings.panes.take_memory_source() { next = Some(Route::Thread { id, context: None }); }
+            } else if let Some(pane) = anchor
+                .and_then(Pane::from_anchor)
+                .filter(|pane| *pane != Pane::Memory || self.memory_available)
+            {
+                if matches!(pane, Pane::Vault | Pane::Git) {
+                    self.settings.draw_git_login(ui);
+                }
+                if pane == Pane::Vault {
+                    self.settings.draw_shared_agents(ui);
+                }
+                let linked_connection = matches!(pane, Pane::Vault | Pane::Connections);
+                if linked_connection && self.settings.panes.draw_connection_return(ui, query.oauth_login.as_deref(), query.callback.as_deref()) {
+                    next = Some(Route::System {
+                        query: SystemQuery { callback: None, oauth_login: None, connection: None, ..query.clone() },
+                        anchor: Some(pane.anchor().into()),
+                    });
+                }
+                let displayed = if pane == Pane::Vault && query.connection.is_some() { Pane::Connections } else { pane };
+                if let Some(pane) = self.settings.panes.draw(ui, displayed, query.connection.as_deref()) {
+                    next = Some(Route::System {
+                        query: query.clone(),
+                        anchor: Some(pane.anchor().into()),
+                    });
+                }
+                if let Some(id) = self.settings.panes.take_memory_source() {
+                    next = Some(Route::Thread { id, context: None });
+                }
             } else {
-                let (route, group) = self.settings.draw(ui, query, anchor, &mut self.problems);
-                (next, linked) = (route.or(next.take()), group);
+                let headings = self.settings.draw(ui);
+                let (problems, picked) = self.problems.draw(ui, query, section == Some(SettingsSection::Problems));
+                if let Some(query) = picked {
+                    next = Some(Route::System { query, anchor: Some("problems".into()) });
+                }
+                heading = match section {
+                    Some(SettingsSection::Notifications) => headings.notifications,
+                    Some(SettingsSection::Sharing) => headings.sharing,
+                    Some(SettingsSection::Agents) => headings.agents,
+                    Some(SettingsSection::Problems) => Some(problems),
+                    None => None,
+                };
+                if ui.button("open-vault", "Vault", &Button::DEFAULT).clicked {
+                    next = Some(Route::System {
+                        query: query.clone(),
+                        anchor: Some("vault".into()),
+                    });
+                }
+                if ui.button("open-omp", "Oh My Pi", &Button::DEFAULT).clicked {
+                    next = Some(Route::System {
+                        query: query.clone(),
+                        anchor: Some("omp".into()),
+                    });
+                }
             }
         });
-        if selected == 3 { self.settings.draw_over(ui, &content, linked, &self.problems); }
+        if self.revealed != requested {
+            if let Some(heading) = heading {
+                ui.reveal_descendant(&content, &heading);
+                self.revealed = requested;
+            }
+        }
         self.draw_sign_in(ui);
         next
     }

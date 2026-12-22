@@ -5,7 +5,7 @@ use pxui::geom::{Edges, Rect};
 use pxui::theme::ColorToken;
 use pxui::ui::{key_of, Align, Node, Size};
 use pxui::theme::Look;
-use pxui::{Fill, Pressable, Role, TextAlign, Ui};
+use pxui::{Label, Fill, Pressable, Role, TextAlign, Ui};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Range {
@@ -233,8 +233,6 @@ pub(super) enum Request {
     SignIn(super::SignIn),
 }
 
-const AMOUNT: f32 = 96.0;
-const SHARE: f32 = 64.0;
 const CHART: f32 = 120.0;
 
 fn swatch(ui: &mut Ui, color: ColorToken) {
@@ -298,12 +296,12 @@ impl Usage {
         let period = &report.periods[range as usize];
         let shown = self.shown.filter(|index| *index < period.bars.len());
         let index = shown.map_or(0, |index| index + 1);
-        ui.row(Node::row().gap(S[3]).wrap().align(Align::Baseline).padding(Edges::ZERO.t(S[3])), |ui| {
-            ui.label(period.amounts.get(index).map_or("No", |text| text), kit::HERO.size(56.0).line_height(56.0));
+        ui.row(Node::row().gap(S[3]).row_gap(if kit::phone() { S[2] } else { 0.0 }).wrap().align(Align::Baseline).padding(Edges::ZERO.t(S[3])), |ui| {
+            ui.label(period.amounts.get(index).map_or("No", |text| text), { let size = if kit::phone() { 64.0 } else { 56.0 }; kit::HERO.size(size).line_height(size) });
             ui.label("output tokens", *BODY);
             if shown.is_none() {
                 // A stack's baseline is its bottom, set here to the baseline of the text its button centres.
-                ui.stack(kit::FIT.h_px(*CTL / 2.0 + if kit::phone() { 5.0 } else { 4.0 }), |ui| {
+                ui.stack(kit::FIT.h_px(*CTL / 2.0 + 4.0), |ui| {
                     if kit::value(ui, "range", range.name(), BODY.weight(700), *CTL).clicked {
                         self.pinned = None;
                         request = Some(Request::Range(range.next()));
@@ -360,9 +358,10 @@ impl Usage {
 fn limit(ui: &mut Ui, row: &LimitRow) {
     let harness = &row.limit.harness;
     ui.id(key_of(0, harness), |ui| {
-        ui.column(Node::column().w(Size::Grow).pad_y(S[2]).role(Role::ListItem), |ui| {
+        let phone = kit::phone();
+        ui.column(Node::column().w(Size::Grow).pad_y(if phone { S[4] } else { S[2] }).role(Role::ListItem), |ui| {
             let name = |ui: &mut Ui| {
-                ui.row(Node::row().w_px(144.0).gap(S[3]).align(Align::Center), |ui| {
+                ui.row(if phone { Node::row().w(Size::Grow) } else { Node::row().w_px(144.0) }.gap(S[3]).align(Align::Center), |ui| {
                     swatch(ui, identity(harness));
                     ui.label(&row.limit.name, BODY.weight(700).grow().ellipsis());
                 });
@@ -375,22 +374,13 @@ fn limit(ui: &mut Ui, row: &LimitRow) {
                 });
             }
             for (index, (window, spoken)) in row.limit.windows.iter().zip(&row.spoken).enumerate() {
-                let first = index == 0;
-                ui.id(index as i64, |ui| {
+                ui.id(index as i64, |ui| if phone { stacked_window(ui, harness, window, spoken, (index == 0).then_some(&name)); } else {
+                    let first = index == 0;
                     ui.row(line.min_h(if first { *CTL } else { 20.0 }), |ui| {
                         if first { name(ui); } else { ui.node("name", Node::DEFAULT.w_px(144.0)); }
-                        let low = window.left <= 5.0;
-                        let style = if first { BODY.size(16.0).weight(700).tracking(-0.015).line_height(23.2) } else { *META };
-                        ui.label(&window.percent, if low { style.color(kit::DANGER) } else { style }.w_px(104.0));
-                        let color = if low { kit::DANGER } else { identity(harness) };
-                        let share = window.left / 100.0;
-                        let bar = ui.node("bar", Node::DEFAULT.w(Size::Grow).h_px(if first { 6.0 } else { 3.0 }).role(Role::Progress).look(Look::NONE.fill(ink(PRESS))));
-                        ui.canvas(&bar, move |paint, rect| paint.fill(Rect::new(rect.x, rect.y, rect.w * share, rect.h), Fill::new(ink(color))));
-                        ui.a11y_name(&bar, spoken);
-                        ui.row(Node::row().w_px(224.0).wrap(), |ui| {
-                            ui.label(&window.label, META.color(TEXT));
-                            if !window.reset.is_empty() { ui.label(&window.reset, *META); }
-                        });
+                        percent(ui, window, if first { BODY.size(16.0).weight(700).tracking(-0.015).line_height(23.2) } else { *META }.w_px(104.0));
+                        bar(ui, harness, window, spoken, first);
+                        ui.row(Node::row().w_px(224.0).wrap(), |ui| names(ui, window, TEXT));
                     });
                     if let Some(pace) = &window.pace {
                         ui.row(Node::row().w(Size::Grow).justify(pxui::ui::Justify::End), |ui| { ui.label(pace, META.weight(700).color(TEXT).w_px(224.0)); });
@@ -401,15 +391,52 @@ fn limit(ui: &mut Ui, row: &LimitRow) {
     });
 }
 
+fn percent(ui: &mut Ui, window: &LimitWindow, style: Label) {
+    ui.label(&window.percent, if window.left <= 5.0 { style.color(kit::DANGER) } else { style });
+}
+
+fn bar(ui: &mut Ui, harness: &str, window: &LimitWindow, spoken: &str, first: bool) {
+    let color = if window.left <= 5.0 { kit::DANGER } else { identity(harness) };
+    let share = window.left / 100.0;
+    let bar = ui.node("bar", Node::DEFAULT.w(Size::Grow).h_px(if first { 6.0 } else { 3.0 }).role(Role::Progress).look(Look::NONE.fill(ink(PRESS))));
+    ui.canvas(&bar, move |paint, rect| paint.fill(Rect::new(rect.x, rect.y, rect.w * share, rect.h), Fill::new(ink(color))));
+    ui.a11y_name(&bar, spoken);
+}
+
+fn names(ui: &mut Ui, window: &LimitWindow, color: ColorToken) {
+    ui.label(&window.label, META.color(color));
+    if !window.reset.is_empty() { ui.label(&window.reset, *META); }
+}
+
+/// A phone's limit: the CLI's `name` leads its first window, and every bar spans the page under its words.
+fn stacked_window(ui: &mut Ui, harness: &str, window: &LimitWindow, spoken: &str, name: Option<&dyn Fn(&mut Ui)>) {
+    ui.column(Node::column().w(Size::Grow).gap(S[1]).padding(Edges::ZERO.t(if name.is_some() { 0.0 } else { S[3] })), |ui| {
+        ui.row(Node::row().w(Size::Grow).gap(S[4]).align(Align::Center), |ui| match name {
+            Some(name) => {
+                name(ui);
+                percent(ui, window, HEAD.weight(700).tracking(-0.015).line_height(30.0));
+            }
+            None => {
+                ui.row(Node::row().w(Size::Grow).wrap(), |ui| names(ui, window, TEXT2));
+                percent(ui, window, *META);
+            }
+        });
+        if name.is_some() { ui.row(Node::row().w(Size::Grow).wrap(), |ui| names(ui, window, TEXT)); }
+        if let Some(pace) = &window.pace { ui.label(pace, META.weight(700).color(TEXT)); }
+        bar(ui, harness, window, spoken, name.is_some());
+    });
+}
+
 fn amounts(ui: &mut Ui, color: Option<ColorToken>, name: &str, amount: &str, share: &str, cost: &str) {
-    ui.row(Node::row().w(Size::Grow).min_h(*kit::ROW).gap(S[4]).align(Align::Center).role(Role::ListItem), |ui| {
+    let (gap, [amount_w, share_w, cost_w]) = if kit::phone() { (S[2], [72.0, 48.0, 64.0]) } else { (S[4], [96.0, 64.0, 96.0]) };
+    ui.row(Node::row().w(Size::Grow).min_h(*kit::ROW).gap(gap).align(Align::Center).role(Role::ListItem), |ui| {
         ui.row(Node::row().w(Size::Grow).gap(S[3]).align(Align::Center), |ui| {
             if let Some(color) = color { swatch(ui, color); }
             ui.label(name, BODY.grow().ellipsis());
         });
-        ui.label(amount, BODY.align(TextAlign::End).w_px(AMOUNT));
-        ui.label(share, META.align(TextAlign::End).w_px(SHARE));
-        ui.label(cost, META.align(TextAlign::End).w_px(AMOUNT));
+        ui.label(amount, BODY.align(TextAlign::End).w_px(amount_w));
+        ui.label(share, META.align(TextAlign::End).w_px(share_w));
+        ui.label(cost, META.align(TextAlign::End).w_px(cost_w));
     });
 }
 
@@ -418,8 +445,7 @@ fn chart(ui: &mut Ui, period: &Period, shown: Option<usize>, pinned: &mut Option
     let mut next = None;
     let group = ui.row(Node::row().w(Size::Grow).h_px(CHART).gap(S[1]).margin(Edges::ZERO.t(S[5])).role(Role::Group), |ui| {
         for (index, bar) in period.bars.iter().enumerate() {
-            let press = ui.pressable(index as i64, Node::DEFAULT.w(Size::Grow).h(Size::Grow).role(Role::Button), &Pressable::DEFAULT, |_, _| ());
-            ui.a11y_name(&press.handle, &period.spoken[index]);
+            let press = kit::press(ui, index as i64, &period.spoken[index], Node::DEFAULT.w(Size::Grow).h(Size::Grow), &Pressable::DEFAULT, |_, _| ());
             if press.clicked { *pinned = if *pinned == Some(index) { None } else { Some(index) }; }
             if press.hovered || press.focused { next = Some(index); }
             let bar = Arc::clone(bar);
@@ -443,7 +469,7 @@ fn chart(ui: &mut Ui, period: &Period, shown: Option<usize>, pinned: &mut Option
     ui.row(Node::row().w(Size::Grow).gap(S[1]).padding(Edges::ZERO.t(S[1])), |ui| {
         for (index, (label, _)) in period.labels.iter().enumerate() {
             // A name may run past its own bar: the ones beside it are empty.
-            let cell = ui.node(index as i64, Node::stack().w(Size::Grow).h_px(17.4));
+            let cell = ui.node(index as i64, Node::stack().w(Size::Grow).h_px(if kit::phone() { 21.0 } else { 17.4 }));
             if !label.is_empty() {
                 ui.within(&cell, &mut |ui| { ui.label(label, META.lines(1).role(Role::Unknown)); });
             }
