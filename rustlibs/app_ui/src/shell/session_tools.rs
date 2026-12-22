@@ -530,13 +530,16 @@ pub(crate) fn section_text(ui: &mut Ui, key: &'static str, title: &str, mut acti
 
 /// A ⋯ button; reports where its menu hangs when pressed.
 pub(crate) fn more_button(ui: &mut Ui, key: &'static str, name: &str) -> Option<pxui::Rect> {
-    let press = kit::press(ui, key, name, kit::FIT.w_px(*kit::CTL).h_px(*kit::CTL).align(pxui::ui::Align::Center).justify(Justify::Center), &pxui::Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
+    let (size, k) = if kit::phone() { (32.0, 17.0 / 14.0) } else { (28.0, 1.0) };
+    // It gives its line the height of a control, as every heading with an action has.
+    let mut press = None;
+    ui.row(kit::FIT.h_px(*kit::CTL).align(pxui::ui::Align::Center), |ui| press = Some(kit::press(ui, key, name, kit::FIT.w_px(size).h_px(size).align(pxui::ui::Align::Center).justify(Justify::Center), &pxui::Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
         let icon = ui.node("dots", Node::DEFAULT.w_px(14.0).h_px(14.0));
-        ui.canvas(&icon, |paint, rect| {
-            for x in [-4.1, 0.0, 4.1] { paint.circle((rect.x + 7.0 + x, rect.y + 7.0), 1.2, Some(pxui::Fill::new(kit::ink(kit::TEXT))), None); }
+        ui.canvas(&icon, move |paint, rect| {
+            for x in [-4.1, 0.0, 4.1] { paint.circle((rect.x + 7.0 + x * k, rect.y + 7.0), 1.2 * k, Some(pxui::Fill::new(kit::ink(kit::TEXT))), None); }
         });
-    });
-    press.clicked.then(|| ui.rect(&press.handle))
+    })));
+    press.filter(|press| press.clicked).map(|press| ui.rect(&press.handle))
 }
 
 // A quiet name with its value at the end of the line.
