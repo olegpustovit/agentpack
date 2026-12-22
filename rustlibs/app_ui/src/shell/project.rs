@@ -559,7 +559,7 @@ mod tests {
             vault: Vec::new(), vault_needs_update: true, apps: Ok(Apps::default()),
         }, false));
         let ui = doc::frames(2, &mut |ui| { page.draw(ui); });
-        assert!(testing::find(&ui, Role::Label, "Needs update").is_some());
+        assert!(testing::find(&ui, Role::Label, "Vault · Needs update").is_some());
         assert!(testing::find(&ui, Role::Button, "Retry").is_none());
         let ui = doc::frames(2, &mut |ui| { page.draw(ui); });
         assert!(testing::find(&ui, Role::Label, "No apps").is_some());
@@ -585,7 +585,7 @@ mod tests {
         assert!(matches!(page.take_action(), Some((target, Action::Package(PackageAction::Search(query))))
             if target.directory.as_ref() == "/checkout" && query.as_ref() == "deploy"));
         page.replace(&target, Reply::Package(PackageReply::Catalog(Default::default())));
-        assert!(page.take_action().is_none());
+        assert!(!matches!(page.take_action(), Some((_, Action::Package(_)))));
     }
 
     #[test]

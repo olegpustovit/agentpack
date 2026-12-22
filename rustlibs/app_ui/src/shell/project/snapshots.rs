@@ -365,6 +365,7 @@ fn project_snapshot_frame_lists_history_and_previews_restore() {
     use pxui::{Role, doc, testing};
     let project = Project { available: true, ..Default::default() };
     let mut view = Snapshots {
+        open: true,
         history: Some(History {
             agentpack: Snapshot {
                 id: "p".into(),
@@ -415,8 +416,8 @@ fn project_pack_move_carries_the_reviewed_checkout_and_digest() {
         ..Default::default()
     };
     let mut view = Snapshots::default();
-    let ui = doc::frames(2, &mut |ui| { view.draw(ui, Some(&project), false); });
-    assert!(testing::find(&ui, Role::Button, "Eject to repository").is_some());
+    let ui = doc::frames(2, &mut |ui| { view.draw_pack(ui, &project, false); });
+    assert!(testing::find(&ui, Role::Button, "In agentpack").is_some());
     view.move_pack = Some((PackAction::Eject, project.key.unwrap(), project.pack.unwrap().preview_digest));
     view.intent = Some(Intent::MovePack);
     assert!(matches!(view.take(), Some(SnapshotAction::MovePack { key, digest, action: PackAction::Eject })

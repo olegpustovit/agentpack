@@ -370,9 +370,9 @@ fn project_local_items_frame_shows_blockers_and_moved_receipts() {
     })
     .unwrap();
     assert!(testing::find(&ui, Role::Label, "Blocked").is_some());
-    assert!(testing::find(&ui, Role::Button, "Put back").is_some());
-    assert!(testing::find(&ui, Role::Label, "Revise the saved package").is_some());
-    let move_out = testing::find(&ui, Role::Button, "Move out").unwrap();
+    assert!(testing::find(&ui, Role::Button, "Put back Moved example").is_some());
+    assert!(testing::find(&ui, Role::Button, "Save to toolkit").is_some());
+    let move_out = testing::find(&ui, Role::Button, "Move out of repo").unwrap();
     for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
         let event = [Event {
             kind,
@@ -428,14 +428,14 @@ fn project_local_items_show_pending_save_and_restore_a_failed_move() {
     };
     let frame = FrameIn::new(860.0, 960.0).time(1.0);
     pane.begin(&ArtifactAction::Save(selection()));
-    ui.frame(&frame, &mut |ui| { pane.draw_activity(ui); pane.draw(ui, true, true); }).unwrap();
+    ui.frame(&frame, &mut |ui| { pane.draw_activity(ui); pane.draw_moving_package(ui); pane.draw(ui, true, true); }).unwrap();
     assert!(testing::find(&ui, Role::Label, "Saved").is_some());
     assert!(testing::find(&ui, Role::Label, "Saving").is_some());
     assert!(testing::find(&ui, Role::Toggle, "Original skill").is_some());
     pane.replace(ArtifactReply::Review {
         selection: selection(), digest: "fixture".into(), paths: vec!["skills/original/SKILL.md".into()],
     });
-    let mut draw = |ui: &mut Ui| { pane.draw(ui, true, false); };
+    let mut draw = |ui: &mut Ui| { pane.draw_moving_package(ui); pane.draw(ui, true, false); };
     for time in [1.1, 1.4, 1.7] {
         ui.frame(&frame.time(time), &mut draw).unwrap();
     }
@@ -455,21 +455,21 @@ fn project_local_items_show_pending_save_and_restore_a_failed_move() {
     assert!(testing::find(&ui, Role::Label, "Pending").is_some());
     assert!(matches!(pane.take(), Some(ArtifactAction::Move { .. })));
     assert!(pane.take().is_none());
-    ui.frame(&frame, &mut |ui| { pane.draw_activity(ui); pane.draw(ui, true, true); }).unwrap();
+    ui.frame(&frame, &mut |ui| { pane.draw_activity(ui); pane.draw_moving_package(ui); pane.draw(ui, true, true); }).unwrap();
     assert!(testing::find(&ui, Role::Label, "Moving").is_some());
     pane.fail();
-    ui.frame(&frame, &mut |ui| { pane.draw_activity(ui); pane.draw(ui, true, false); }).unwrap();
+    ui.frame(&frame, &mut |ui| { pane.draw_activity(ui); pane.draw_moving_package(ui); pane.draw(ui, true, false); }).unwrap();
     assert!(testing::find(&ui, Role::Toggle, "Original skill").is_some());
     assert!(testing::find(&ui, Role::Label, "Pending").is_none());
 
     pane.begin(&ArtifactAction::Move { selection: selection(), digest: "fixture".into() });
     pane.replace(ArtifactReply::RefreshFailed(app_core::client::ErrorKind::Unreachable.into()));
     pane.fail();
-    ui.frame(&frame, &mut |ui| { pane.draw_activity(ui); pane.draw(ui, true, false); }).unwrap();
+    ui.frame(&frame, &mut |ui| { pane.draw_activity(ui); pane.draw_moving_package(ui); pane.draw(ui, true, false); }).unwrap();
     assert!(testing::find(&ui, Role::Toggle, "Original skill").is_none());
     assert!(testing::find(&ui, Role::Label, "Refresh needed").is_some());
     assert!(testing::find(&ui, Role::Label, "Moving").is_none());
     pane.replace(ArtifactReply::List(Artifacts::default()));
-    ui.frame(&frame, &mut |ui| { pane.draw_activity(ui); pane.draw(ui, true, false); }).unwrap();
+    ui.frame(&frame, &mut |ui| { pane.draw_activity(ui); pane.draw_moving_package(ui); pane.draw(ui, true, false); }).unwrap();
     assert!(testing::find(&ui, Role::Label, "Refresh needed").is_none());
 }

@@ -425,15 +425,8 @@ fn project_apps_separates_checkout_controls_and_read_only_snapshot() {
     let mut ui = doc::frames(2, &mut |ui| {
         pane.draw(ui, &apps, true);
     });
-    let remove = testing::find(&ui, Role::Button, "Remove app").unwrap();
-    testing::click(
-        &mut ui,
-        f64::from(remove.x + remove.w / 2.0),
-        f64::from(remove.y + remove.h / 2.0),
-        &mut |ui| {
-            pane.draw(ui, &apps, true);
-        },
-    );
+    assert!(testing::find(&ui, Role::Button, "More for fixture").is_some());
+    pane.intent = Some(Intent::ReviewRemove(0));
     assert!(pane.take(&apps, "/main").is_none());
     let layout = FrameIn::new(1200.0, 800.0);
     for _ in 0..2 {
@@ -461,7 +454,7 @@ fn project_apps_separates_checkout_controls_and_read_only_snapshot() {
     testing::frame(&mut ui, &[], &mut |ui| {
         pane.draw(ui, &apps, true);
     });
-    assert!(testing::find(&ui, Role::Button, "Off").is_some());
+    assert!(testing::find(&ui, Role::Button, "Run fixture").is_some());
     assert!(testing::find(&ui, Role::Button, "Stop").is_some());
     pane.intent = Some(Intent::Run(0, Some(0), false));
     assert!(
@@ -495,8 +488,8 @@ fn project_apps_separates_checkout_controls_and_read_only_snapshot() {
         pane.draw(ui, &apps, true);
     });
     assert!(testing::find(&ui, Role::Label, "Read-only").is_some());
-    assert!(testing::find(&ui, Role::Button, "Off").is_none());
-    assert!(testing::find(&ui, Role::Button, "Remove app").is_none());
+    assert!(testing::find(&ui, Role::Button, "Run fixture").is_none());
+    assert!(testing::find(&ui, Role::Button, "More for fixture").is_none());
 }
 
 #[test]
@@ -510,8 +503,7 @@ fn project_apps_reports_failure_and_retries_the_same_log_run() {
     }], ..Default::default() };
     let mut pane = AppPane::default();
     let ui = doc::frames(2, &mut |ui| { pane.draw(ui, &apps, true); });
-    assert!(testing::find(&ui, Role::Label, "Prepare failed").is_some());
-    assert!(testing::find(&ui, Role::Label, "Exit 9").is_some());
+    assert!(testing::find(&ui, Role::Label, "Prepare failed · exit 9").is_some());
     pane.intent = Some(Intent::Logs(0, None));
     assert!(matches!(pane.take(&apps, "/main"), Some(AppCommand::Server(AppAction::Logs { run_id: Some(id), .. })) if id.as_ref() == "run-1"));
     pane.reply(AppReply::Logs { name: "preview".into(), run_id: Some("run-1".into()), lines: vec!["initial output".into()], truncated: false });

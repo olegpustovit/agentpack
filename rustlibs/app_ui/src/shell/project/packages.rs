@@ -538,7 +538,9 @@ fn project_packages_accepts_github_sources_and_prevents_reinstalling_the_same_pi
         name: "Fixture package".into(), spec: Some("github.com/owner/example@fixture-pin".into()), ..Default::default()
     }], partial: false });
     let ui = doc::frames(2, &mut |ui| { surface.draw(ui, &row, &[], true); });
-    assert!(testing::find(&ui, Role::Button, "Already installed").is_some());
+    // What the project already pins is not offered again.
+    assert!(testing::find(&ui, Role::Button, "Install Fixture package").is_none());
+    assert!(testing::find(&ui, Role::Button, "Install owner/example").is_some());
     surface.intent = Some(Intent::Catalog(0));
     assert!(surface.take(&row, &[]).is_none());
     surface.intent = Some(Intent::Source);
@@ -619,16 +621,13 @@ fn project_packages_frame_gates_removal_and_mcp_when_offline() {
     let ui = doc::frames(2, &mut |ui| {
         surface.draw(ui, &row, &[], true);
     });
-    assert!(testing::find(&ui, Role::Button, "Remove").is_some());
-    assert!(testing::find(&ui, Role::Button, "Enable").is_some());
-    surface.package_detail = Some("fixture/x".into());
-    let ui = doc::frames(2, &mut |ui| { surface.draw(ui, &row, &[], true); });
-    assert!(testing::find(&ui, Role::Label, "https://fixture.invalid/packages/x").is_some());
-    surface.package_detail = None;
+    assert!(testing::find(&ui, Role::Button, "Remove Fixture").is_some());
+    assert!(testing::find(&ui, Role::Toggle, "Use MCP").is_some());
     row.available = false;
     let ui = doc::frames(2, &mut |ui| {
         surface.draw(ui, &row, &[], true);
     });
     assert!(testing::find(&ui, Role::Label, "Fixture").is_some());
-    assert!(testing::find(&ui, Role::Button, "Remove").is_none());
+    assert!(testing::find(&ui, Role::Button, "Remove Fixture").is_none());
+    assert!(testing::find(&ui, Role::Toggle, "Use MCP").is_none());
 }

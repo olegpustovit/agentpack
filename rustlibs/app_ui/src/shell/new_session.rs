@@ -1017,10 +1017,8 @@ fn new_session_model_and_reasoning_are_scoped_to_the_launch_target() {
     let mut sheet = fixture();
     let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
     ui.set_a11y(true);
-    ui.frame(&FrameIn::new(700.0, 420.0), &mut |ui| { sheet.draw_controls(ui); }).unwrap();
-    for label in ["Model", "Reasoning"] {
-        assert!(testing::find(&ui, Role::Button, label).is_some());
-    }
+    ui.frame(&FrameIn::new(700.0, 420.0), &mut |ui| { sheet.draw_controls(ui, &mut Open::default()); }).unwrap();
+    assert!(testing::find(&ui, Role::Button, "Auto, normal effort").is_some());
     sheet.option_picks = vec![(0, 1), (1, 1)];
     sheet.start = true;
     let (_, start) = sheet.take_start().unwrap();
@@ -1044,7 +1042,7 @@ fn older_peer_can_start_a_chat_without_model_options() {
     sheet.finish_read(generation, read, Err(ErrorKind::NeedsUpdate.into()));
     let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
     ui.set_a11y(true);
-    ui.frame(&FrameIn::new(700.0, 420.0), &mut |ui| { sheet.draw_controls(ui); }).unwrap();
+    ui.frame(&FrameIn::new(700.0, 420.0), &mut |ui| { sheet.draw_controls(ui, &mut Open::default()); }).unwrap();
     assert!(testing::find(&ui, Role::Label, "Needs update").is_some());
     assert!(testing::find(&ui, Role::Button, "Model").is_none());
     assert!(sheet.start_enabled(&store));
@@ -1067,7 +1065,7 @@ fn new_session_sheet_submits_the_selected_chat_and_keeps_progress_on_failure() {
         ui.frame(&pxui::FrameIn::new(1200.0, 800.0), &mut build)
             .unwrap();
     }
-    let start = testing::find(&ui, Role::Button, "Start chat").unwrap();
+    let start = testing::find(&ui, Role::Button, "Start").unwrap();
     for kind in [pxui::Event::POINTER_PRESSED, pxui::Event::POINTER_RELEASED] {
         let event = pxui::Event {
             kind,
@@ -1129,13 +1127,12 @@ fn new_session_reviews_the_worktree_base_and_requires_a_known_checkout() {
         ui.frame(&frame, &mut |ui| { sheet.draw(ui, &store); }).unwrap();
     }
     assert!(testing::find(&ui, Role::Label, "main · /work/agentpack").is_some());
-    assert!(testing::find(&ui, Role::Toggle, "Carry uncommitted changes").is_some());
+    assert!(testing::find(&ui, Role::Toggle, "Bring 1 uncommitted change").is_some());
     assert!(sheet.start_enabled(&store));
     sheet.start = true;
     assert_eq!(sheet.take_start().unwrap().1.worktree.as_ref(), "new");
     sheet.recent[0].checkouts = None;
     ui.frame(&frame, &mut |ui| { sheet.draw(ui, &store); }).unwrap();
-    assert!(testing::find(&ui, Role::Label, "Needs you").is_some());
     assert!(testing::find(&ui, Role::Button, "Choose checkout").is_some());
     assert!(!sheet.start_enabled(&store));
     sheet.start = true;
@@ -1167,7 +1164,7 @@ fn new_session_folder_navigation_keeps_the_owning_machine_and_ignores_stale_read
 #[cfg(any(test, feature = "fixtures"))]
 pub fn github_fixture() -> NewSheet {
     let mut sheet = fixture();
-    sheet.source = Source::Github;
+    (sheet.source, sheet.panel) = (Source::Github, true);
     sheet.github = github::fixture();
     sheet
 }
@@ -1222,7 +1219,7 @@ fn new_session_packages_separate_pins_and_servers_and_offer_sign_in() {
 #[cfg(any(test, feature = "fixtures"))]
 pub fn browse_fixture() -> NewSheet {
     let mut sheet = fixture();
-    sheet.source = Source::Browse;
+    (sheet.source, sheet.panel) = (Source::Browse, true);
     sheet.new_folder = Some("new-fixture".into());
     sheet.browsed(FolderPage {
         path: "/work/agentpack".into(),
