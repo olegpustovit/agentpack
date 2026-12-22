@@ -1,6 +1,6 @@
 //! Galley, the shared kit: type roles, buttons, words, fields, rows, menus and dialogs with the web's exact metrics
 //! (web `ui/src/index.css`, `ui/src/components`). Screens compose these; they never style a pxui widget themselves.
-use pxui::bodies::{BodyConfig, MenuRowConfig, SearchFieldConfig, TextFieldConfig};
+use pxui::bodies::{BodyConfig, MenuRowConfig, PickerConfig, PickerFieldConfig, SearchFieldConfig, TextFieldConfig};
 use pxui::geom::{Edges, Rect, Rgba};
 use pxui::theme::{ColorToken, Font, Look, State, States};
 use pxui::ui::{Align, Justify, Node, Size};
@@ -281,13 +281,16 @@ const FILLED: States = States::of(PLAIN.fill(ink(SURFACE))).focus(PLAIN.fill(ink
 const REFUSED: States = States::of(PLAIN.fill(ink(SURFACE)).border(ink(DANGER), 2.0)).focus(PLAIN.fill(ink(SURFACE)).border(ink(TEXT), 2.0));
 const RULED: States = States::of(PLAIN.border(ink(TEXT), 2.0).sides(pxui::draw::flags::rect::BOTTOM));
 
-// The editor paints its text 2 px in from its own edge.
+// The editor paints its text 2 px in from its own edge and centres it by its size alone; CSS centres the line, which is 4 px less to
+// centre in at body and title size.
+const EDIT_LIFT: f32 = 4.0;
+
 fn editor(ui: &mut Ui, row: &Handle, variant: u16, state: State) -> Handle {
     let ruled = variant == 1;
     let pad = if ruled { 0.0 } else { S[4] - 2.0 };
     ui.set_node_layout(row, &Node::row().w(Size::Grow).h_px(*CTL).padding(Edges::xy(pad, 0.0)));
     ui.style(row, match variant { 0 => &FILLED, 1 => &RULED, _ => &REFUSED }, State::default().focused(state.focused));
-    let margin = if ruled { Edges::ZERO.l(-2.0) } else { Edges::ZERO };
+    let margin = if ruled { Edges::ZERO.l(-2.0).b(EDIT_LIFT + 2.0) } else { Edges::ZERO.b(EDIT_LIFT) };
     ui.part(Part::EDITOR, Node::DEFAULT.w(Size::Grow).h(Size::Grow).margin(margin).inset(Edges::ZERO.l(2.0)).look(FIELD_TEXT))
 }
 
@@ -323,10 +326,71 @@ fn menu_row_body(ui: &mut Ui, config: &MenuRowConfig) {
     });
 }
 
+/// Keys and technical words (12 px in the code face).
+pub static KEYS: Fit<Label> = Fit(style(12.0, 400, 17.4).color(TEXT2).font(MONO), style(14.0, 400, 21.0).color(TEXT2).font(MONO));
+
+thread_local!(static PICKER_PAD: std::cell::Cell<f32> = const { std::cell::Cell::new(12.0) });
+
+/// The inset of a `ui.picker` built inside `f`: a palette's 24 px, 12 elsewhere.
+pub fn picker_pad<T>(pad: f32, f: impl FnOnce() -> T) -> T {
+    let old = PICKER_PAD.replace(pad);
+    let out = f();
+    PICKER_PAD.set(old);
+    out
+}
+
+// A picker's row: the label, a detail that starts with "·" dim behind it, any other (a key) at the end in the code face. The row the
+// keyboard is on is inked.
+fn picker_row_body(ui: &mut Ui, config: &PickerConfig) {
+    let pad = PICKER_PAD.get();
+    if let Some(head) = config.head() {
+        let (size, line) = if phone() { (14.0, 21.0) } else { (12.0, 17.4) };
+        let top = S[3] + if config.index == 0 { 0.0 } else { S[1] };
+        ui.set_node_layout(&head, &Node::row().w(Size::Grow).h_px(line + S[0]).margin(Edges::new(pad, top - 4.0, pad, 4.0)));
+        ui.style(&head, &States::of(PLAIN.text(ink(TEXT2)).font(Font::BODY.size(size))), State::default());
+    }
+    let (state, on) = (State::from(config.state), config.current != 0);
+    ui.set_node_layout(&config.row, &Node::row().w(Size::Grow).h_px(*CTL).pad_x(pad).gap(S[3]).align(Align::Center));
+    let look = if config.unavailable != 0 { PLAIN.opacity(0.4) } else if on { PLAIN.fill(ink(TEXT)) } else if state.hovered { PRESSED } else { PLAIN };
+    ui.style(&config.row, &States::of(look), State::default());
+    let detail = config.text_of(&config.detail);
+    ui.within(&config.row, &mut |ui| {
+        let (label, dim) = if on { (BODY.color(BG), BG) } else { (*BODY, TEXT2) };
+        if detail.starts_with('·') {
+            ui.row(Node::row().w(Size::Grow).gap(S[1]), |ui| {
+                ui.label(config.text_of(&config.label), label.ellipsis());
+                ui.label(detail, label.color(dim).grow().ellipsis());
+            });
+            return;
+        }
+        ui.label(config.text_of(&config.label), label.grow().ellipsis());
+        if !detail.is_empty() && !phone() { ui.label(detail, KEYS.color(dim)); }
+    });
+}
+
+// A picker's search: a 55 px band in title type over the results.
+fn picker_field_body(ui: &mut Ui, config: &PickerFieldConfig) {
+    let pad = PICKER_PAD.get();
+    let (size, line) = if phone() { (20.0, 30.0) } else { (16.0, 23.2) };
+    let font = Font::BODY.size(size).weight(600).tracking(-0.02);
+    ui.set_node_layout(&config.search, &Node::stack().w(Size::Grow).h_px(line + 2.0 * S[5]).pad_x(pad));
+    ui.style(&config.search, &States::of(PLAIN.fill(ink(SURFACE))), State::default());
+    ui.part(Part::EDITOR, Node::DEFAULT.w(Size::Grow).h(Size::Grow).margin(Edges::ZERO.l(-2.0).b(EDIT_LIFT)).inset(Edges::ZERO.l(2.0)).look(FIELD_TEXT.font(font)));
+    if config.empty != 0 {
+        ui.row(Node::row().w(Size::Grow).h(Size::Grow).padding(Edges::ZERO.b(2.0)).align(Align::Center), |ui| {
+            ui.label(config.text_of(&config.placeholder), TITLE.weight(600).tracking(-0.02).color(TEXT2).role(pxui::Role::Unknown));
+        });
+    }
+    let limit = 480f32.min((ui.content_rect().h * 0.6).round());
+    ui.set_node_layout(&config.list, &Node::column().w(Size::Grow).h(Size::Fit).padding(Edges::xy(0.0, S[3]).b(S[4])).max_h(limit));
+}
+
 pub(crate) fn register(ui: &mut Ui) -> Result<(), pxui::Error> {
     ui.register_text_field_body("galley", text_field_body)?;
     ui.register_search_field_body("galley", search_field_body)?;
     ui.register_menu_row_body("galley", menu_row_body)?;
+    ui.register_picker_body("galley", picker_row_body)?;
+    ui.register_picker_field_body("galley", picker_field_body)?;
     Ok(())
 }
 
