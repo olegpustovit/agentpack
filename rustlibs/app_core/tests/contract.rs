@@ -420,9 +420,13 @@ fn native_terminal_promotes_the_existing_child_shell() {
     let promoted = client
         .open_child_shell("local", &parent.id)
         .and_then(|child| {
-            let rows = client
-                .promote_child_shell("local", &child.id)
-                .and_then(|_| client.sessions());
+            let rows = (|| {
+                let listed = client.child_shells("local", &parent.id)?;
+                assert!(listed.iter().any(|row| row.id == child.id && row.running));
+                client.promote_child_shell("local", &child.id)?;
+                assert!(client.child_shells("local", &parent.id)?.is_empty());
+                client.sessions()
+            })();
             let _ = client.stop_session("local", &child.id);
             rows.map(|rows| (child, rows))
         });

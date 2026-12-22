@@ -7,18 +7,21 @@ use app_core::terminal::{GridSize, Key, Modifiers, TermWorker, TerminalError, Te
 use app_ui::{
     Route,
     shell::Shell,
-    terminal::{clipboard_shortcut, committed_text, PanelIntent, TerminalPane},
+    terminal::{PanelIntent, TerminalPane, clipboard_shortcut, committed_text},
 };
 use pxui::{Event, KeyCode, Ui};
 
 pub(super) enum Request {
     Attach(ChatKey),
+    Discover(ChatKey),
+    Existing(SessionRow),
     Child(ChatKey),
     Promote(SessionRow),
 }
 
 pub(super) enum Reply {
     Attached(TermWorker, Option<SessionRow>),
+    Children(Vec<SessionRow>, TermWorker),
     Promoted(SessionRow),
 }
 
@@ -26,6 +29,16 @@ impl Request {
     pub fn run(self, client: &mut Client, tag: u64, wake: Wake) -> Result<Reply, Error> {
         let (key, child) = match self {
             Self::Attach(key) => (key, None),
+            Self::Discover(parent) => {
+                let mut shells = client.child_shells(&parent.node, &parent.session)?;
+                if shells.is_empty() {
+                    shells.push(client.open_child_shell(&parent.node, &parent.session)?);
+                }
+                let child = preferred(&shells).ok_or(ErrorKind::InvalidResponse)?;
+                let worker = attach(client, &ChatKey::from_row(child), tag, wake)?;
+                return Ok(Reply::Children(shells, worker));
+            }
+            Self::Existing(row) => (ChatKey::from_row(&row), Some(row)),
             Self::Child(parent) => {
                 let child = client.open_child_shell(&parent.node, &parent.session)?;
                 (ChatKey::from_row(&child), Some(child))
@@ -37,16 +50,26 @@ impl Request {
                 return Ok(Reply::Promoted(child));
             }
         };
-        let target = client.terminal_target(&key.node, &key.session)?;
-        let worker = TermWorker::spawn(tag, target, wake).map_err(|_| ErrorKind::Unreachable)?;
-        Ok(Reply::Attached(worker, child))
+        Ok(Reply::Attached(attach(client, &key, tag, wake)?, child))
     }
+}
+
+fn preferred(rows: &[SessionRow]) -> Option<&SessionRow> {
+    rows.iter()
+        .find(|row| row.running && row.ended_at.is_none())
+        .or_else(|| rows.first())
+}
+
+fn attach(client: &Client, key: &ChatKey, tag: u64, wake: Wake) -> Result<TermWorker, Error> {
+    let target = client.terminal_target(&key.node, &key.session)?;
+    TermWorker::spawn(tag, target, wake).map_err(|_| ErrorKind::Unreachable.into())
 }
 
 pub(super) struct LiveTerminal {
     wake: Wake,
     route: Option<ChatKey>,
     child: Option<SessionRow>,
+    children: Vec<SessionRow>,
     worker: Option<TermWorker>,
     grid: Option<GridSize>,
     tag: u64,
@@ -60,6 +83,7 @@ impl LiveTerminal {
             wake,
             route: None,
             child: None,
+            children: Vec::new(),
             worker: None,
             grid: None,
             tag: 0,
@@ -85,6 +109,7 @@ impl LiveTerminal {
         self.in_flight = false;
         self.worker = None;
         self.child = None;
+        self.children.clear();
         self.grid = None;
         self.route = session.map(ChatKey::from_row);
         self.status = TerminalStatus::Connecting;
@@ -127,6 +152,24 @@ impl LiveTerminal {
             .iter()
             .find(|row| row.id == key.session && row.node_id == key.node)?;
         let request = match intent {
+            PanelIntent::Toggle
+                if pane.open()
+                    && selected.transport.as_ref() == "acp"
+                    && self.worker.is_none()
+                    && selected.closed_at.is_none()
+                    && selected.archived_at.is_none() =>
+            {
+                if !selected.reachable {
+                    self.status = TerminalStatus::Failed(TerminalError::Unavailable);
+                    pane.set_live_status(Some(self.status));
+                    return None;
+                }
+                Request::Discover(key.clone())
+            }
+            PanelIntent::Toggle => return None,
+            PanelIntent::SelectChild(index) if selected.reachable => {
+                Request::Existing(self.children.get(index)?.clone())
+            }
             PanelIntent::OpenChild
                 if selected.transport.as_ref() == "acp"
                     && selected.reachable
@@ -140,7 +183,7 @@ impl LiveTerminal {
             }
             PanelIntent::Retry if selected.reachable => match self.child.as_ref() {
                 Some(child) => Request::Attach(ChatKey::from_row(child)),
-                None if selected.transport.as_ref() == "acp" => Request::Child(key.clone()),
+                None if selected.transport.as_ref() == "acp" => Request::Discover(key.clone()),
                 None => Request::Attach(key.clone()),
             },
             _ => return Some(ErrorKind::Unreachable.into()),
@@ -154,6 +197,7 @@ impl LiveTerminal {
         }
         if attaching {
             self.worker = None;
+            pane.clear_view();
             self.status = TerminalStatus::Connecting;
             pane.set_live_status(Some(self.status));
         }
@@ -174,17 +218,37 @@ impl LiveTerminal {
         match result {
             Ok(Reply::Attached(worker, child)) => {
                 self.worker = Some(worker);
-                if child.is_some() {
-                    self.child = child;
+                if let Some(child) = child {
+                    if !self.children.iter().any(|row| row.id == child.id) {
+                        self.children.push(child.clone());
+                    }
+                    let selected = self.children.iter().position(|row| row.id == child.id);
+                    shell.terminal.set_children(self.children.clone(), selected);
+                    self.child = Some(child);
                 }
                 self.grid = None;
                 shell.terminal.set_child(self.child.is_some());
             }
+            Ok(Reply::Children(children, worker)) => {
+                self.child = preferred(&children).cloned();
+                self.worker = Some(worker);
+                self.grid = None;
+                shell.terminal.set_child(self.child.is_some());
+                shell.terminal.set_children(
+                    children.clone(),
+                    self.child
+                        .as_ref()
+                        .and_then(|child| children.iter().position(|row| row.id == child.id)),
+                );
+                self.children = children;
+            }
             Ok(Reply::Promoted(row)) => {
                 let mut pane = std::mem::take(&mut shell.terminal);
                 pane.set_child(false);
+                pane.set_children(Vec::new(), None);
                 let key = ChatKey::from_row(&row);
                 self.child = None;
+                self.children.clear();
                 self.grid = None;
                 self.route = Some(key.clone());
                 store
@@ -201,7 +265,11 @@ impl LiveTerminal {
             }
             Err(error) => {
                 if self.worker.is_none() || self.status == TerminalStatus::Connecting {
-                    self.status = TerminalStatus::Failed(TerminalError::Connect);
+                    self.status = TerminalStatus::Failed(match error.kind {
+                        ErrorKind::NeedsUpdate => TerminalError::NeedsUpdate,
+                        ErrorKind::SignedOut => TerminalError::SignedOut,
+                        _ => TerminalError::Connect,
+                    });
                     shell.terminal.set_live_status(Some(self.status));
                 }
                 return Some(error);
@@ -228,7 +296,10 @@ impl LiveTerminal {
         let Some(worker) = &self.worker else {
             return Ok(());
         };
-        if matches!(self.status, TerminalStatus::Exited | TerminalStatus::Failed(_)) {
+        if matches!(
+            self.status,
+            TerminalStatus::Exited | TerminalStatus::Failed(_)
+        ) {
             return Ok(());
         }
         if let Some(size) = pane.grid(ui).filter(|size| Some(*size) != self.grid) {

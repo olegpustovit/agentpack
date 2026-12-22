@@ -13,7 +13,7 @@ struct Terminal {
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub(super) struct Session {
+pub(crate) struct Session {
     #[serde(flatten)]
     row: SessionRow,
     state: Terminal,

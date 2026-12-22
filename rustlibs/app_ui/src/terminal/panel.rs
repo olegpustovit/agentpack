@@ -1,4 +1,5 @@
 use super::TerminalView;
+use app_core::store::SessionRow;
 use app_core::terminal::{GridSize, TermDamage, TerminalError, TerminalStatus};
 use pxui::{Button, Handle, KeyCode, Mods, Ui, ui::Node};
 
@@ -7,6 +8,7 @@ pub enum PanelIntent {
     Toggle,
     /// Start a shell with the active chat as its parent.
     OpenChild,
+    SelectChild(usize),
     /// Detach the active child shell and navigate to its full terminal view.
     OpenAsSession,
     Retry,
@@ -25,13 +27,15 @@ pub struct TerminalPane {
     root: Option<Handle>,
     live_status: Option<TerminalStatus>,
     child: bool,
+    children: Vec<SessionRow>,
+    child_index: Option<usize>,
 }
 
 impl TerminalPane {
     pub fn apply(&mut self, ui: &mut Ui, damage: &TermDamage) -> Result<(), pxui::Error> {
         if self.view.is_none() {
             self.view = Some(TerminalView::new(ui)?);
-            self.open = true;
+            self.open |= self.live_status.is_none();
         }
         if let Some(view) = &mut self.view {
             view.apply(ui, damage);
@@ -53,6 +57,16 @@ impl TerminalPane {
 
     pub fn set_child(&mut self, child: bool) {
         self.child = child;
+    }
+
+    pub fn set_children(&mut self, children: Vec<SessionRow>, selected: Option<usize>) {
+        self.children = children;
+        self.child_index = selected;
+    }
+
+    pub fn clear_view(&mut self) {
+        self.view = None;
+        self.root = None;
     }
 
     pub fn grid(&self, ui: &Ui) -> Option<GridSize> {
@@ -81,6 +95,31 @@ impl TerminalPane {
 
     pub(crate) fn draw(&mut self, ui: &mut Ui, full: bool) -> bool {
         let mut retry = None;
+        let mut select = None;
+        if !full && self.open && !self.children.is_empty() {
+            ui.row(Node::row().gap(6.0).wrap(), |ui| {
+                for (index, row) in self.children.iter().enumerate() {
+                    let name = if !row.title.is_empty() {
+                        &row.title
+                    } else if !row.name.is_empty() {
+                        &row.name
+                    } else {
+                        &row.id
+                    };
+                    if ui
+                        .button(
+                            pxui::ui::key_of(0, &row.id),
+                            name,
+                            &Button::DEFAULT.selected(self.child_index == Some(index)),
+                        )
+                        .clicked
+                        && self.child_index != Some(index)
+                    {
+                        select = Some(PanelIntent::SelectChild(index));
+                    }
+                }
+            });
+        }
         if full || self.open {
             match self.live_status {
                 Some(TerminalStatus::Connecting) => {
@@ -101,7 +140,10 @@ impl TerminalPane {
                             "Sign in to use the terminal"
                         } else if error == TerminalError::NeedsUpdate {
                             "Needs update"
-                        } else if matches!(error, TerminalError::Connect | TerminalError::Unavailable) {
+                        } else if matches!(
+                            error,
+                            TerminalError::Connect | TerminalError::Unavailable
+                        ) {
                             "Offline"
                         } else {
                             "Failed"
@@ -141,9 +183,10 @@ impl TerminalPane {
             );
         }
         self.root = panel.terminal;
-        match retry.or(panel.intent) {
+        match retry.or(select).or(panel.intent) {
             Some(PanelIntent::Toggle) => {
                 self.open = !self.open;
+                self.intent = Some(PanelIntent::Toggle);
                 true
             }
             Some(intent) => {
@@ -252,6 +295,35 @@ fn terminal_panel_toggles_and_requests_a_child_shell() {
 }
 
 #[test]
+fn terminal_panel_selects_an_existing_child() {
+    let mut panel = TerminalPane::default();
+    panel.command(false);
+    let mut ui = pxui::doc::frames(1, &mut |_| {});
+    panel.set_children(
+        ["Project shell", "Second shell"]
+            .map(|name| SessionRow {
+                id: name.into(),
+                name: name.into(),
+                ..SessionRow::default()
+            })
+            .into(),
+        Some(0),
+    );
+    let draw = &mut |ui: &mut Ui| {
+        panel.draw(ui, false);
+    };
+    pxui::testing::frame(&mut ui, &[], draw);
+    let tab = pxui::testing::find(&ui, pxui::Role::Button, "Second shell").unwrap();
+    pxui::testing::click(
+        &mut ui,
+        f64::from(tab.x + tab.w / 2.0),
+        f64::from(tab.y + tab.h / 2.0),
+        draw,
+    );
+    assert_eq!(panel.take_intent(), Some(PanelIntent::SelectChild(1)));
+}
+
+#[test]
 fn terminal_session_route_draws_a_full_view_and_clears_on_navigation() {
     use crate::{Route, shell::Shell};
     use app_core::{
@@ -318,8 +390,13 @@ fn terminal_session_route_draws_a_full_view_and_clears_on_navigation() {
     .unwrap();
     assert!(pxui::testing::find(&ui, Role::Button, "Retry").is_some());
 
-    shell.terminal.set_live_status(Some(TerminalStatus::Failed(TerminalError::NeedsUpdate)));
-    ui.frame(&frame, &mut |ui| { shell.frame(ui, &store); }).unwrap();
+    shell
+        .terminal
+        .set_live_status(Some(TerminalStatus::Failed(TerminalError::NeedsUpdate)));
+    ui.frame(&frame, &mut |ui| {
+        shell.frame(ui, &store);
+    })
+    .unwrap();
     assert!(pxui::testing::find(&ui, Role::Label, "Needs update").is_some());
     assert!(pxui::testing::find(&ui, Role::Button, "Retry").is_none());
 

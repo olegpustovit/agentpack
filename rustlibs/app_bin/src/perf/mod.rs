@@ -126,6 +126,14 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     }
     if scenario == Scenario::Terminal {
         app.show_fixture_terminal(false)?;
+        app.app.shell_mut().terminal.set_children(
+            ["Project shell", "Second shell"].map(|name| app_core::store::SessionRow {
+                id: name.into(),
+                name: name.into(),
+                ..Default::default()
+            }).into(),
+            Some(0),
+        );
     }
     if scenario == Scenario::Palette {
         app.perf_open_palette();
@@ -674,7 +682,15 @@ impl Scenario {
             return app_core::fixtures::store();
         }
         if self == Self::SessionList {
-            return app_core::fixtures::store_with_session_rows(1000);
+            let mut store = app_core::fixtures::store_with_session_rows(1000);
+            let parent = store.sessions[0].id.clone();
+            let node = store.sessions[0].node_id.clone();
+            for row in &mut store.sessions[1..=4] {
+                row.parent_id = parent.clone();
+                row.node_id = node.clone();
+                row.transport = "acp".into();
+            }
+            return store;
         }
         let mut store = app_core::fixtures::store();
         if matches!(self, Self::Requests | Self::Inspector) {
