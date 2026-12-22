@@ -196,9 +196,9 @@ ACP limits: all writes to an existing ACP session require the recorded user and 
 
 The native app uses the gateway's HTTP APIs and authenticated event streams. The
 browser handles the gateway's OAuth sign-in, consent and MCP connection result
-pages. The gateway root returns a plain-text 404. Removing browser builds and the
-Web Push transport requires a product release after the owner signs off the Mac
-and iOS parity checklist. The owner can mark a parity item CLI-only.
+pages. The gateway root returns a plain-text 404. The native cutover ships in a
+product release after the owner signs off the [Mac and iOS parity checklist](docs/app/parity.md).
+The owner can mark a parity item CLI-only.
 
 ### Crates and reuse
 
@@ -271,7 +271,7 @@ The loopback origin is always served; Public access (node_settings `public`,
 owner-only, enabled only after a nonce self-probe over verified TLS, or pinned by
 `AGENTPACK_PUBLIC_URL`) adds one HTTPS origin. Origin, cookie name and limiter key
 are resolved per request; X-Forwarded-* counts only from a loopback peer while on.
-Browser cookies survive restarts and slide for thirty days; HTTPS uses
+OAuth browser cookies survive restarts and slide for thirty days. HTTPS uses
 `__Host-agentpack_session`, Secure, HttpOnly and SameSite=Strict. Disabling an
 account, changing its password or signing out everywhere revokes its logins and
 OAuth grants. The native app uses the same session rows and sends its token in an
@@ -284,8 +284,8 @@ Offline account administration is `gateway user add EMAIL`, `gateway user list`,
 claim window, and records explicit mesh approval after typing `trust`.
 `gateway whoami EMAIL` binds local actions to an enabled account; default mapping
 is the owner. Local bindings never replicate or fall back to owner when disabled.
-Owner reset must preserve the replicated account epoch; browser and OAuth logins
-must not revive when an email is recreated on another node.
+Owner reset must preserve the replicated account epoch so app sessions, browser
+OAuth sessions and grants stay revoked when an email is recreated on another node.
 Password commands read hidden terminal input twice and accept no password flags.
 Owner reset requires typing `reset`, then removes accounts and revokes logins.
 The Account group in Settings shows the email and sign-out actions, without user/password

@@ -1,5 +1,7 @@
 # Agentnet integration proposal
 
+This October 2026 proposal and its test results describe the former Go gateway and browser interface. For current setup, see the [installation guide](../../src/getting-started/installation.md).
+
 [Open the private proposal and interactive prototype](https://artifacts.microapps.space/a/qrj2b67pxmxq).
 
 Source: [index.html](index.html). Open it directly in a browser. It contains the architecture, migration map, proposed commands, security boundaries, platform constraints, and release gates. All machines and terminal output are explicitly simulated; it never contacts a node or installs a package.
@@ -22,12 +24,11 @@ Confirmed product decisions:
 
 Inspected starting points: Agentpack `71facfd`, sibling Agentnet `71e9fca`. Agentnet's ordinary launches inherit stdio, its web interface consumes diagnostics, and detached PTYs write to logs. Live browser terminal multiplexing is not implemented there yet.
 
-The implementation is in the working tree: owned PTY/ConPTY workers,
+The implementation at the time included owned PTY/ConPTY workers,
 automatic node participation, native-stdio presence, authenticated browser access,
 restart supervision, recent-folder APIs, locally bundled xterm.js, shared Agentnet macOS
 tokens, Tailscale discovery/WhoIs policy, explicit user services, Oracle deployment, and
-OAuth-protected Streamable HTTP MCP. The prototype remains simulated; the production
-UI is under `ui/`.
+OAuth-protected Streamable HTTP MCP. The prototype simulates the browser interface that shipped at the time.
 
 Evidence recorded so far: network race tests and compiled CLI PTY integration passed,
 including gateway shutdown/restart and final agent exit. A real browser against a live

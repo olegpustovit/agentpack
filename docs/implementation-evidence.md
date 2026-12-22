@@ -1,6 +1,8 @@
 # v0.9.2 implementation evidence
 
-Starting commit: `7004652234cbd73e0d7f656a024c947a79af2d67` (v0.8.7). The main implementation is `6ace12b5ed83edb461eb0f168c10d452272aa55b` (v0.9.0); the release endpoint is the commit identified by tag `v0.9.2`, including Windows CI corrections. Existing terminal-close cleanup changes were preserved. This delivery covers the v0.9 specification and the [gateway reference](gateway-workspace-plan.md).
+This record covers the Go implementation and former browser interface. The commands below reproduce the historical results from the v0.9.2 checkout. For the current Rust gateway and native app, see the [installation guide](src/getting-started/installation.md).
+
+Starting commit: `7004652234cbd73e0d7f656a024c947a79af2d67` (v0.8.7). The main implementation is `6ace12b5ed83edb461eb0f168c10d452272aa55b` (v0.9.0); the release endpoint is the commit identified by tag `v0.9.2`, including Windows CI corrections. Existing terminal-close cleanup changes were preserved. That delivery covered the v0.9 specification and the browser workspace plan.
 
 ## Required invariants
 
@@ -21,7 +23,7 @@ Starting commit: `7004652234cbd73e0d7f656a024c947a79af2d67` (v0.8.7). The main i
 
 ## Gateway delivery
 
-The browser implements all five required phases: the reference window/tokens and Sessions interactions; installs with per-destination state and restart choice; persisted Library/Machines/history/restore flows; opt-in registry replication and reviewable offline drafts; and PWA/reconnect timing.
+The v0.9.2 browser interface implemented the five phases of the workspace plan. They covered Sessions, package installation and restart, Library and Machines, opt-in replication and offline drafts, and PWA installation and reconnection.
 
 Registry objects are content-addressed and checked before publication. Credential values are removed before hashing, with private local bindings kept outside replicated objects. Name updates replicate independently from revision heads. Tombstones wait for enrolled-peer receipts before collection; concurrent revisions retain two heads. Restore backs up both definition files, uses the normal frozen staging path, and recovers interrupted mutations. Package records do not transfer arbitrary project trees or local-only cache bytes; drafts name missing holders and never substitute a pin or auto-apply.
 
@@ -75,10 +77,10 @@ AGENTPACK_NATIVE_PROBES=1 go test -v ./internal/harness/claude ./internal/harnes
 AGENTPACK_NATIVE_PROBES=1 go test -v ./internal/cli -run '^TestNativeRestoredPackConformance$'
 ```
 
-From `ui`, run `bun install --frozen-lockfile && bun run build`, then `bun run e2e`. `bun run check:pwa -- http://127.0.0.1:7420/` checks a running Go gateway with a persistent browser profile. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` when using a system Chromium installation.
+From `ui/` in the v0.9.2 checkout, run `bun install --frozen-lockfile && bun run build`, then `bun run e2e`. `bun run check:pwa -- http://127.0.0.1:7420/` checks a running Go gateway with a persistent browser profile. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` when using a system Chromium installation.
 
 The [two external examples](../evaluation/icse/environments/README.md) provide a short offline walkthrough. An independent agent followed those documented commands in an isolated home: minimal preflight succeeded with optional staging warnings; review lock/restore/preflight succeeded; quiet mode violated the generated-skill requirement with exit 3; default mode recovered. The checkout remained empty. The strongest fault beyond a package lock is an undeclared inherited configuration/skill: the fixture runner catches both a user settings file and a project-native skill while the lock hash stays unchanged, then verifies recovery after removing those authored inputs.
 
-Release validation uses the existing GoReleaser workflow, including Windows credentials/launch checks, package tests, generated frontend verification, installer tests, archives and checksums. Live cross-machine replication and Windows power-loss durability were not exercised locally. Registry transfer batches currently have a 64 MiB limit; previous staging generations are retained rather than automatically collected.
+The v0.9.2 release validation used GoReleaser, including Windows credentials/launch checks, package tests, generated frontend verification, installer tests, archives and checksums. Live cross-machine replication and Windows power-loss durability were not exercised locally. At v0.9.2, registry transfer batches were capped at 64 MiB and previous staging generations were retained.
 
-The broader Windows CI run for v0.9.0 caught platform-specific path and fixture assumptions after the narrower release checks had passed. v0.9.2 corrects those cases, and release publication now depends on the full Windows Go suite. The published samples above retain their measured v0.9.0 build identity.
+The broader Windows CI run for v0.9.0 caught platform-specific path and fixture assumptions after the narrower release checks had passed. v0.9.2 corrected those cases and required the full Windows Go suite before publication. The published samples above retain their measured v0.9.0 build identity.

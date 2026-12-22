@@ -1,6 +1,6 @@
 # Invisible project configuration
 
-Status: proposal. This describes a CLI change; the current CLI still requires its existing initialization flow.
+This historical proposal describes the Go CLI and its companion browser interface. See [project packs](../src/concepts/environments.md#project-packs) for the current folded pack workflow.
 
 Agentpack should launch in an uninitialized workspace without creating `agentpack.toml` or `pack.lock`. Installing the first package creates a private definition under the existing Agentpack home. `agentpack init` promotes that definition into the repository. No new home directory, daemon, database, or configuration format is needed.
 

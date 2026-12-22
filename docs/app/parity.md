@@ -2,7 +2,7 @@
 
 The web baseline is dev at 523f8887. Native locations refer to S1, S2, S2b, P1–P3 and S7.4 on dev, with S8, S9, PERF.7, SX-G, P4 and P6 also reflected. Tests and measurements cited below come from the source and commit records. P6’s counting build presented 100 warm frames with zero allocations in each of Agents, Crew, Crew thread, Crew new thread, Crew editor, Machines, Machine detail and Terminal.
 
-**done** means an existing test proves the row's behavior. **code-complete** means only an owner or platform check remains. **partial** means a fixture, protocol layer, subset, unproven platform path or failing gate exists. **missing** means the native behavior is absent from dev. The plan's parity checklist supplies the platform and performance rows. AGENTS.md and ui/STATES.md supply route and state requirements.
+**done** means an existing test proves the row's behavior. **code-complete** means only an owner or platform check remains. **partial** means a fixture, protocol layer, subset, unproven platform path or failing gate exists. **missing** means the native behavior is absent from dev. The plan's parity checklist supplies the platform and performance rows. Current route and state requirements are in [AGENTS.md](../../AGENTS.md#agentpack-app) and the [state registry](STATES.md). The web source paths below refer to the recorded baseline.
 
 ## Gateway, navigation and routes
 

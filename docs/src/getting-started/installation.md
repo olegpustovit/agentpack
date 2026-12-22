@@ -4,7 +4,7 @@ Use the native app on macOS, iOS or Linux. The CLI and gateway are available on 
 
 ## macOS desktop app
 
-1. Download the Apple Silicon macOS DMG from [GitHub Releases](https://github.com/olegpustovit/agentpack/releases). It requires macOS 13 or later.
+1. Download the Apple Silicon macOS DMG from [GitHub Releases](https://github.com/olegpustovit/agentpack/releases). It requires macOS 15 or later.
 2. Open the DMG, drag **Agentpack** to **Applications**, eject the image, and open the installed app.
 3. Click **Start Gateway** if the app asks. If prompted, allow Agentpack to run in the background in System Settings. Claim the gateway with your email and a password, or sign in to your existing account.
 
@@ -86,7 +86,7 @@ brew upgrade --cask agentpack
 
 ## Prebuilt binaries
 
-Each release publishes an Apple Silicon DMG and four CLI archives for Linux amd64, Linux arm64, macOS arm64, and Windows amd64. SHA-256 digests are in `checksums.txt`.
+Product releases ship an Apple Silicon DMG, the Linux Wayland app files, and four CLI archives for Linux amd64, Linux arm64, macOS arm64, and Windows amd64. SHA-256 digests are in `checksums.txt`.
 
 Pick a specific version from the [releases page](https://github.com/olegpustovit/agentpack/releases) if you don't want `latest`.
 

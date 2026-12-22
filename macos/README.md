@@ -15,7 +15,7 @@ Agentpack.app/Contents/
   Library/LaunchAgents/space.microapps.agentpack.desktop.gateway.plist
 ```
 
-Drag Agentpack to Applications before opening it. The app checks for a running local gateway using its bundled `ap gateway desktop-url`. A running CLI-managed gateway opens directly. Otherwise, **Start Gateway** registers the app’s per-user LaunchAgent. If macOS requests approval, enable Agentpack in Login Items, then return to the app. The window displays the gateway’s own claim or sign-in page. On upgrade, the app refreshes its own LaunchAgent registration for the new bundled executable. Provider links open in the default browser. Use **Gateway → Reconnect** if the gateway changes address while the window is open.
+Drag Agentpack to Applications before opening it. The app uses its bundled `ap gateway desktop-url` to find and connect to a running local gateway, including a CLI-managed one. Otherwise, **Start Gateway** registers the app’s per-user LaunchAgent. If macOS requests approval, enable Agentpack in Login Items, then return to the app. Use the native claim or sign-in screen in the app. On upgrade, the app refreshes its own LaunchAgent registration for the new bundled executable. Provider links open in the default browser. Use **Gateway → Reconnect** if the gateway changes address while the window is open.
 
 Quit leaves the gateway running. **Gateway → Remove Gateway Login Service** unregisters the app’s LaunchAgent. A separately managed CLI gateway can still be controlled using the CLI. Finder launches and the login service use the user’s default Agentpack data directory unless both inherit the same `AGENTPACK_HOME` or `XDG_DATA_HOME` from the login environment.
 

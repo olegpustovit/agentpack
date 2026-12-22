@@ -4,58 +4,13 @@ See the [entry README](../README.md) for a local example and current limits.
 
 ## Install
 
-Prebuilt binaries are published for every release. Pick whichever fits your platform.
-
-### Installer script
-
-macOS and Linux:
-
-```bash
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/olegpustovit/agentpack/releases/latest/download/agentpack-installer.sh | sh
-```
-
-Windows PowerShell:
-
-```powershell
-irm https://github.com/olegpustovit/agentpack/releases/latest/download/agentpack-installer.ps1 | iex
-```
-
-Both installers write only the executable to `$HOME/.local/bin` by default. They do not edit shell profiles or the user `PATH`; use `AGENTPACK_INSTALL_DIR` to select another userspace directory.
-
-### Homebrew
-
-```bash
-brew install --cask olegpustovit/tap/agentpack
-```
-
-Upgrade with `brew upgrade --cask agentpack`. Served from the shared tap
-[olegpustovit/homebrew-tap](https://github.com/olegpustovit/homebrew-tap) (`brew tap olegpustovit/tap && brew install --cask agentpack` also works).
-
-### Prebuilt binaries
-
-Download an archive for your platform from the [latest release](https://github.com/olegpustovit/agentpack/releases/latest), extract it, and put `agentpack` on your `PATH`. Supported targets:
-
-| Platform | Target |
-| --- | --- |
-| macOS (Apple Silicon) | `darwin_arm64` |
-| Linux (x86-64) | `linux_amd64` |
-| Linux (ARM64) | `linux_arm64` |
-| Windows (x86-64) | `windows_amd64` |
-
-Each release includes a SHA-256 `checksums.txt` covering every archive.
+See the [installation guide](src/getting-started/installation.md) for the Agentpack app on macOS, iOS and Linux, CLI installers, Homebrew and version-pinned archives. On Windows, Agentpack ships the CLI and gateway.
 
 ### From source
 
-From a clone of this repository, with Go 1.26 or newer and Bun 1.4.4 (for the gateway web UI):
+Use the Rust toolchain pinned in [rust-toolchain.toml](../rustlibs/rust-toolchain.toml). From the repository root, `make build` builds the host as `bin/ap`. See the [local release snapshot instructions](src/getting-started/installation.md#local-release-snapshot) to stage its pinned libraries and build a CLI archive for `make install`.
 
-```bash
-make ui-stage   # builds ui/ and embeds it; without this the gateway serves a placeholder page
-go install ./cmd/agentpack
-# or
-make install   # release build to ~/.local/bin (override: make install INSTALL_DIR=/usr/local/bin)
-```
-
-**Prerequisites (source builds only):** Go 1.26 or newer; Bun 1.4.4 for `make ui-stage`.
+On macOS and Linux, `make app-build` builds the native app and shared pxui library. `make app-run` starts the app. For the signed macOS bundle, see the [DMG release guide](../macos/RELEASING.md).
 
 ## Experimental Claude proxy mode
 
@@ -69,7 +24,7 @@ agentpack --proxy claude
 ```
 
 Authentication is resolved from `OPENAI_API_KEY` first, then from Codex auth (`~/.codex/auth.json`,
-the Codex keychain entry, or agentpack's shared Codex auth file). The Go proxy core follows
+the Codex keychain entry, or agentpack's shared Codex auth file). The proxy follows
 the Codex/OpenAI path in [raine/claude-code-proxy](https://github.com/raine/claude-code-proxy);
 thanks to [@raine](https://github.com/raine) for the original project and reference behavior.
 
@@ -139,10 +94,9 @@ Redirected harness homes do not make resume history temporary: Codex history is 
 
 ## Releasing (maintainers)
 
-Releases are automated by [GoReleaser](https://goreleaser.com): pushing a `v*` tag triggers
-`.github/workflows/release.yml`, which builds per-platform binaries (macOS arm64, Linux
-x86_64/arm64, Windows x86_64), creates archives and checksums, publishes the GitHub Release, and
-pushes the generated Homebrew cask to [olegpustovit/homebrew-tap](https://github.com/olegpustovit/homebrew-tap).
+The [Release workflow](../.github/workflows/release.yml) validates the Rust host archives and pinned libraries, builds the native macOS and Linux app assets, and publishes versioned installers and checksums for product tags. The macOS DMG is signed and notarized, and stable releases publish its Sparkle appcast. The workflow updates the Homebrew cask in the shared tap.
+
+The native cutover requires [parity sign-off](app/parity.md). See the [contributor release requirements](../AGENTS.md#release-requirements) for local deployment and validation.
 
 | Goal | Command |
 |---|---|

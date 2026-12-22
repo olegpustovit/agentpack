@@ -44,7 +44,7 @@ agentpack gateway passwd owner@example.com
 agentpack gateway reset-owner
 ```
 
-Password commands read hidden input twice from the terminal and accept no plaintext flags. Password changes and disabling revoke that account's logins. **Sign out everywhere** in Account settings also revokes its connected MCP assistants. `reset-owner` requires typing `reset`; it removes all accounts and revokes browser/OAuth logins, after which the gateway can be claimed again. Existing agents keep running.
+Password commands read hidden input twice from the terminal and accept no plaintext flags. Password changes and disabling revoke that account's logins. **Sign out everywhere** in Account settings also revokes its connected MCP assistants. `reset-owner` requires typing `reset`; it removes all accounts and revokes app sessions, OAuth browser sessions and OAuth grants, after which the gateway can be claimed again. Existing agents keep running.
 
 Subsequent deployments retain administrator credentials and application data. Activation requires a healthy gateway and a reachable public HTTPS endpoint. The installer retains the previous release directory. On activation failure it restores the previous release and service configuration, subject to the legacy cutover rule below.
 
@@ -74,7 +74,7 @@ Package changes automatically restart interactive sessions whose selected mode i
 
 ## Packages, installs, and offline work
 
-Install, remove and MCP sign-in live on each project's page in Sessions
+Install, remove and MCP sign-in live on each project's page in Build
 (`/sessions/project/…`, or **Install package…** from a chat). Search covers what
 is already installed there, packages pinned elsewhere in the mesh, saved Library
 packages, and the public catalogs. MCP credentials stay in private local bindings.
@@ -95,7 +95,7 @@ before a page commits; raw local credential bindings, terminal output and
 arbitrary project files are excluded. Deletion retains a tombstone, and CRR
 deletion clocks let an offline machine learn collection after reconnecting.
 
-Offline installs saved as drafts remain in the Sessions sidebar until reviewed.
+Saved install drafts appear under **Pending installs** on the project’s Packages page.
 Review rechecks the destination's identity, pins, and current diff before showing
 a confirmation; reconnect never installs automatically. If exact local-only
 package bytes are unavailable, the draft names their recorded holder. Registry
@@ -104,16 +104,15 @@ replication carries records, not cache file trees.
 The app fits its terminal grid to the available space when it controls the PTY.
 Reconnect replays the retained terminal bytes, which may omit older output.
 
-In a chat, **⌘J** (**Ctrl+J** on Windows and Linux) or **Ctrl+Backquote**
+In a chat, **⌘J** (**Ctrl+J** on Linux) or **Ctrl+Backquote**
 toggles the terminal panel. The first shell opens in the chat's folder or
 worktree on its machine. **Ctrl+Shift+Backquote** opens another shell. Hiding
 the panel keeps its shells running. **Open as session** moves the selected shell
 to the session list. On a machine page, the shortcut opens a shell in that
 machine's home folder. Elsewhere it returns to the last chat terminal.
-Use **⌘⇧J** (**Ctrl+Shift+J** on Windows and Linux) to jump
+Use **⌘⇧J** (**Ctrl+Shift+J** on Linux) to jump
 to the next session that needs you. Open the command palette with **⌘K**
-(**Ctrl+K** on Windows and Linux, or **Ctrl+Shift+K** inside a terminal).
-On desktop, **⌘F** (**Ctrl+F** on Windows and Linux) opens Sessions view options.
+(**Ctrl+K** on Linux, or **Ctrl+Shift+K** inside a terminal).
 
 ## Connect an MCP client
 

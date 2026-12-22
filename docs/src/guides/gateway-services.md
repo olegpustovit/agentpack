@@ -86,6 +86,6 @@ are not accepted as remote targets. A tagged public gateway must explicitly allo
 personal machines, and those machines must allow that gateway's node ID or tag.
 
 Sharing off closes tailnet access and app connections within five seconds while
-local CLI sessions continue. The public gateway's machine selector shows actual allowed,
-reachable Agentpack nodes. Folder paths and package installs apply to the selected
-machine. The public client never receives private node credentials.
+local CLI sessions continue. System → Machines in the app shows the gateway’s
+allowed, reachable Agentpack nodes. Folder paths and package installs apply to
+the selected machine. The app never receives private node credentials.
