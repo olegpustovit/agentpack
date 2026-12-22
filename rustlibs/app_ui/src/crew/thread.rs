@@ -1,6 +1,6 @@
 //! A thread (web threads/thread-pane.tsx): its head, the parts of its log a chat does not have, and who the next message goes to.
 use super::face::{face, Mood};
-use super::field::{area, Area};
+use super::field::{tagged_area, Area};
 use super::list::{landing, primary};
 use super::pick::{picker, Choice};
 use super::{harness_name, Action, Agent, Confirming, Crew, Draft, Thread, TurnActivity};
@@ -390,7 +390,7 @@ impl Crew {
         let who = running.or(turn).map(|turn| turn.agent.as_ref()).filter(|id| !id.is_empty()).unwrap_or(&thread.working_agent);
         let size = if kit::phone() { 40.0 } else { 32.0 };
         let shows = |ui: &mut Ui, mood: Mood| { if let Some(agent) = self.agent(who) { face(ui, "face", &agent.look, "", size, mood); } };
-        let row = Node::row().w(Size::Grow).gap(S[3]).align(Align::Center);
+        let row = Node::row().w(Size::Grow).gap(S[2]).align(Align::Center);
         if busy {
             let since = running.and_then(TurnActivity::started_at).or(thread.working_since).unwrap_or(ui.now());
             let name = self.name(who);
@@ -546,6 +546,7 @@ impl Crew {
         let mut members = self.new_members(with).to_vec();
         let count = members.len();
         let mut pick = std::mem::take(&mut self.pick);
+        let mut tag = std::mem::take(&mut self.tag);
         let mut submit = false;
         let (ready, named) = (!text.trim().is_empty() && count > 0, self.named(text, &members));
         kit::page(ui, "crew-pane", |ui| { ui.column(Node::column().w(Size::Grow).gap(S[5]), |ui| {
@@ -572,7 +573,8 @@ impl Crew {
             });
             ui.column(Node::column().w(Size::Grow), |ui| {
                 let max = ui.content_rect().h * 0.4;
-                submit |= area(ui, "first-message", text, &Area { name: "First message", placeholder: "Message", body: *kit::CHAT, line: 21.75, min: 120.0, max, pad: S[3], grab: fresh, enter: true });
+                let names: Vec<_> = members.iter().map(|id| self.name(id)).collect();
+                submit |= tagged_area(ui, "first-message", text, &Area { names: &names, name: "First message", placeholder: "Message", body: *kit::CHAT, line: 21.75, min: 120.0, max, pad: S[3], grab: fresh, enter: true }, &mut tag);
                 ui.row(Node::row().w(Size::Grow).justify(Justify::SpaceBetween).align(Align::Center).gap(S[5]).padding(Edges::ZERO.t(S[2])), |ui| {
                     ui.row(kit::FIT.gap(S[1]).align(Align::Center), |ui| {
                         if members.is_empty() { return; }
@@ -594,7 +596,7 @@ impl Crew {
                 }
             });
         }); });
-        self.pick = pick;
+        (self.pick, self.tag) = (pick, tag);
         if members != self.new_members(with) {
             self.new_members = Some(members);
             ui.request_frame();
@@ -678,7 +680,7 @@ fn slab_button<K: Into<pxui::Key>>(ui: &mut Ui, key: K, text: &str, filled: bool
 /// A one-line answer on the slab. Returns whether Enter was pressed in it.
 fn slab_line(ui: &mut Ui, name: &str, placeholder: &str, value: &mut String) -> bool {
     let ink = kit::ink(kit::ON_SIGNAL);
-    let prose = pxui::ProseArea { body: BODY.color(kit::ON_SIGNAL), name, placeholder, placeholder_ink: ink, caret_ink: ink, menu_input: true, ..pxui::ProseArea::DEFAULT };
+    let prose = pxui::ProseArea { body: BODY.color(kit::ON_SIGNAL), name, placeholder, placeholder_ink: ink, caret_ink: ink, menu_input: ui.key_pressed(pxui::KeyCode::Enter, pxui::Mods::NONE), ..pxui::ProseArea::DEFAULT };
     let pad = (*CTL - 2.0 - 20.3) / 2.0;
     let field = ui.text_area_prose("answer", value, Node::column().w(Size::Grow).h_px(*CTL).padding(Edges::new(S[2], pad, S[2], pad + 2.0)), &prose).expect("the field is laid out");
     let (changed, focused, handle) = (field.changed.map(|text| text.replace(['\r', '\n'], " ")), field.response.focused, field.response.handle);

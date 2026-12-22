@@ -132,7 +132,7 @@ impl Dock {
         let mut body = |ui: &mut Ui| {
             let head = |ui: &mut Ui| {
                 ui.row(Node::row().w(Size::Grow).gap(S[3]), |ui| {
-                    super::giving(ui, |ui| { ui.label(&title, ink_word(kit::HEAD.line_height(if kit::phone() { 25.0 } else { 20.0 })).wrap().grow()); });
+                    ui.label(&title, ink_word(kit::HEAD.line_height(if kit::phone() { 25.0 } else { 20.0 })).wrap().grow());
                     if asker.count > 1 { ui.label_fmt(format_args!("1 of {}", asker.count), ink_word(SMALL.line_height(20.0))); }
                 });
             };

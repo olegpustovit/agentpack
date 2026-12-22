@@ -71,6 +71,8 @@ pub struct Crew {
     /// Start was pressed on an unfinished new thread.
     tried: bool,
     first_to: Option<Box<str>>,
+    /// The @ word being written in a new thread's first message.
+    tag: field::Tag,
     /// Writes a time as the web does ("12:04 AM"); the host knows the time zone.
     pub clock: Clock,
 }

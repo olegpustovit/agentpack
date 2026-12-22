@@ -572,7 +572,8 @@ pub fn page<K: Into<Key>>(ui: &mut Ui, key: K, mut f: impl FnMut(&mut Ui)) -> Ha
 /// begins with `‹`; returns whether that was pressed. `back` names where it goes ("Back to Build"), empty for none.
 pub fn sticky_head<K: Into<Key>>(ui: &mut Ui, key: K, back: &str, mut f: impl FnMut(&mut Ui)) -> bool {
     let (key, mut pressed, phone) = (key.into(), false, phone());
-    let head = ui.row(Node::row().w(Size::Grow).justify(Justify::Center).pad_x(*ORIGIN), |ui| {
+    // The rule takes a point of its own.
+    let head = ui.row(Node::row().w(Size::Grow).justify(Justify::Center).padding(Edges::new(*ORIGIN, 0.0, *ORIGIN, if phone { 1.0 } else { 0.0 })), |ui| {
         ui.id(key, |ui| { ui.row(Node::row().w(Size::Grow).max_w(*MEASURE).min_h(if phone { 44.0 } else { 40.0 }).align(Align::Center).gap(S[4]), |ui| {
             if phone && !back.is_empty() {
                 let word = press(ui, "back", back, FIT.h_px(*CTL).min_w(24.0).align(Align::Center), &Pressable::DEFAULT.look(&WASH), |ui, _| { ui.label("‹", HEAD.weight(700)); });
