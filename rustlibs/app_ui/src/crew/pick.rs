@@ -78,7 +78,7 @@ pub(crate) fn picker_foot<'a, K: Into<Key>>(ui: &mut Ui, key: K, open: &mut Open
             }
             for (at, (index, item)) in matched().enumerate() {
                 const LIT: States = States::of(Look::NONE.fill(kit::ink(kit::PRESS)));
-                let row = ui.pressable(index as i64, Node::row().w(Size::Grow).min_h(*CTL).pad_x(S[3]).pad_y(S[1]).gap(S[2]).align(Align::Center),
+                let row = ui.pressable(index as i64, Node::row().role(pxui::Role::ListItem).w(Size::Grow).min_h(*CTL).pad_x(S[3]).pad_y(S[1]).gap(S[2]).align(Align::Center),
                     &Pressable::DEFAULT.look(if at == open.at { &LIT } else { &kit::WASH }).selected(current == Some(index)), |ui, _| {
                     if let Some(look) = item.look { face(ui, "face", look, "", 20.0, Mood::Idle); }
                     ui.label(item.label, BODY.weight(if current == Some(index) { 650 } else { 400 }).grow().ellipsis());

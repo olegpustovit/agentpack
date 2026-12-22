@@ -1,4 +1,4 @@
-mod composer;
+pub(crate) mod composer;
 mod config;
 #[cfg(any(test, feature = "fixtures"))]
 mod fixture_view;
@@ -55,8 +55,6 @@ fn ringed_area(ui: &mut Ui, key: &'static str, value: &str, node: pxui::Node, op
     changed
 }
 
-/// A line that gives way to what shares its row, as a truncated flex item does; `f` draws a label that grows.
-fn giving(ui: &mut Ui, f: impl FnMut(&mut Ui)) { ui.column(pxui::ui::Node::column().shrink(1.0), f); }
 
 /// The web's `opacity` on one label; a look's opacity stops at its own node.
 pub(crate) fn fade(ui: &mut Ui, label: &Handle, color: pxui::theme::ColorToken, opacity: f32) {
@@ -119,7 +117,7 @@ pub fn context_meter(ui: &mut pxui::Ui, label: &str, fraction: Option<f32>) {
 
 #[test]
 fn context_meter_renders_the_prepared_usage_label() {
-    let ui = pxui::doc::frames(2, &mut |ui| context_meter(ui, "25% context", Some(0.25)));
+    let ui = crate::doc::frames(2, &mut |ui| context_meter(ui, "25% context", Some(0.25)));
     assert!(pxui::testing::find(&ui, pxui::Role::Progress, "25% context").is_some());
 }
 pub use requests::{Answer, Asker, Dock, RequestAction, Value};

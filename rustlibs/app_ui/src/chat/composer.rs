@@ -254,6 +254,8 @@ impl Composer {
                     });
                 });
             }
+            // On a phone one line and its rule are lower than a control.
+            ui.column(Node::column().w(Size::Grow).min_h(*CTL), |ui| {
             let line = ui.row(Node::row().w(Size::Grow).align(Align::End).gap(S[3]).padding(Edges::ZERO.t(S[0]).b(S[0] + 2.0)), |ui| {
                 let body = CHAT.line_height(24.0);
                 let lines = if self.draft.is_empty() || self.width <= 0.0 { 24.0 } else {
@@ -288,10 +290,9 @@ impl Composer {
                     if !self.draft.is_empty() { ui.request_frame(); }
                 }
                 let looks = if ready { &kit::WASH } else { const { &pxui::ui::States::of(Look::NONE) } };
-                let word = ui.pressable("send", kit::FIT.h_px(*CTL).pad_x(S[1]).margin(Edges::ZERO.b(14.0 - *CTL / 2.0)).align(Align::Center), &pxui::Pressable::DEFAULT.look(looks), |ui, _| {
+                let word = kit::press(ui, "send", "Send", kit::FIT.h_px(*CTL).pad_x(S[1]).margin(Edges::ZERO.b(14.0 - *CTL / 2.0)).align(Align::Center), &pxui::Pressable::DEFAULT.look(looks), |ui, _| {
                     ui.label("Send", BODY.weight(650).color(if ready { TEXT } else { TEXT2 }));
                 });
-                ui.a11y_name(&word.handle, "Send");
                 if word.clicked { send = Some(false); }
             });
             ui.canvas_over(&line, |paint, rect| {
@@ -299,6 +300,7 @@ impl Composer {
             });
             field = Some(line);
             if self.asked && !ready { ui.row(kit::FIT.padding(Edges::ZERO.t(S[1])), |ui| { ui.label("Write a message first.", *META); }); }
+            });
             ui.row(Node::row().w(Size::Grow).min_h(*CTL).margin(Edges::ZERO.t(S[1])).align(Align::Center).gap(S[6]), |ui| {
                 if ask.attachments {
                     let attach = kit::quiet(ui, "attach", "Attach");
@@ -335,7 +337,7 @@ impl Composer {
                         ui.id(i as u64, |ui| { ui.row(kit::FIT.pad_x(S[2]).pad_y(S[0]), |ui| { ui.label(heading, *META); }); });
                     }
                     let looks = if i == self.hint { const { &pxui::ui::States::of(Look::NONE.fill(ink(PRESS))) } } else { &kit::WASH };
-                    let row = ui.pressable(i as u64, Node::column().w(Size::Grow).pad_x(S[2]).pad_y(S[1]).gap(S[0]), &pxui::Pressable::DEFAULT.look(looks).selected(i == self.hint).focus_on_click(false), |ui, _| {
+                    let row = kit::press(ui, i as u64, hint.label.as_ref().unwrap_or(&hint.value), Node::column().w(Size::Grow).pad_x(S[2]).pad_y(S[1]).gap(S[0]), &pxui::Pressable::DEFAULT.look(looks).selected(i == self.hint).focus_on_click(false), |ui, _| {
                         ui.row(Node::row().w(Size::Grow).gap(S[2]), |ui| {
                             let mono = META.font(kit::MONO).color(TEXT);
                             let value = ui.label(hint.label.as_ref().unwrap_or(&hint.value), mono);
@@ -346,7 +348,6 @@ impl Composer {
                         });
                         if !hint.text.is_empty() { ui.label(&hint.text, META.wrap().grow()); }
                     });
-                    ui.a11y_name(&row.handle, hint.label.as_ref().unwrap_or(&hint.value));
                     if row.clicked { pick = Some(Edit::Hint(i)); }
                 }
             });
@@ -572,15 +573,13 @@ pub(crate) fn small_button<K: Into<pxui::Key>>(ui: &mut Ui, key: K, text: &str, 
         _ => (&kit::WASH, TEXT, 0.0),
     };
     let node = kit::FIT.h_px(if kit::phone() { *CTL } else { 24.0 }).pad_x(S[3] + edge).align(Align::Center);
-    let press = ui.pressable(key, node, &pxui::Pressable::DEFAULT.look(looks).disabled(disabled), |ui, _| {
+    kit::press(ui, key, text, node, &pxui::Pressable::DEFAULT.look(looks).disabled(disabled), |ui, _| {
         let text = ui.label(text, META.weight(600).color(color));
         if disabled && level != kit::Level::Primary { super::fade(ui, &text, color, 0.4); }
-    });
-    ui.a11y_name(&press.handle, text);
-    press
+    })
 }
 
-fn fragment(before: &str, marker: char) -> Option<(usize, &str)> {
+pub(crate) fn fragment(before: &str, marker: char) -> Option<(usize, &str)> {
     let at = before.rfind(marker)?;
     let tail = &before[at + marker.len_utf8()..];
     if (at == 0 || before[..at].ends_with(char::is_whitespace))
@@ -631,7 +630,7 @@ mod tests {
                 contents: None,
             }],
         });
-        let ui = pxui::doc::frames(2, &mut |ui| { composer.draw(ui, &Ask::default(), &mut |_| {}); });
+        let ui = crate::doc::frames(2, &mut |ui| { composer.draw(ui, &Ask::default(), &mut |_| {}); });
         assert!(testing::find(&ui, Role::Label, "a.png").is_some());
         assert_eq!(composer.saved_draft().text, " edit me ");
     }
@@ -642,10 +641,10 @@ mod tests {
         let mut composer = Composer::default();
         composer.restore_draft(app_core::intents::Draft { text: "/co".into(), ..Default::default() });
         composer.refresh_hints(&["/commit".into()], &[]);
-        let ui = pxui::doc::frames(2, &mut |ui| { composer.draw(ui, &Ask { attachments: true, ..Default::default() }, &mut |_| {}); });
+        let ui = crate::doc::frames(2, &mut |ui| { composer.draw(ui, &Ask { attachments: true, ..Default::default() }, &mut |_| {}); });
         assert!(testing::find(&ui, Role::Button, "/commit").is_some());
         composer.refresh_hints(&["/continue".into()], &[]);
-        let ui = pxui::doc::frames(2, &mut |ui| { composer.draw(ui, &Ask { attachments: true, ..Default::default() }, &mut |_| {}); });
+        let ui = crate::doc::frames(2, &mut |ui| { composer.draw(ui, &Ask { attachments: true, ..Default::default() }, &mut |_| {}); });
         assert!(testing::find(&ui, Role::Button, "/commit").is_none());
         assert!(testing::find(&ui, Role::Button, "/continue").is_some());
         let hint = composer.hints.iter().position(|name| &*name.value == "/continue").unwrap();
@@ -660,7 +659,7 @@ mod tests {
         composer.restore_draft(app_core::intents::Draft { text: "Review @net".into(), ..Default::default() });
         let paths = ["src/network.rs".into(), "README.md".into()];
         composer.refresh_hints(&[], &paths);
-        let ui = pxui::doc::frames(2, &mut |ui| { composer.draw(ui, &Ask { attachments: true, ..Default::default() }, &mut |_| {}); });
+        let ui = crate::doc::frames(2, &mut |ui| { composer.draw(ui, &Ask { attachments: true, ..Default::default() }, &mut |_| {}); });
         assert!(testing::find(&ui, Role::Button, "@src/network.rs").is_some());
         assert!(testing::find(&ui, Role::Button, "@README.md").is_none());
         composer.edit(Edit::Hint(0), &[], &paths);
@@ -703,7 +702,7 @@ mod tests {
         let mut composer = Composer::default();
         let mut action = None;
         let mut build = |ui: &mut Ui| action = composer.draw(ui, &Ask { attachments: true, ..Default::default() }, &mut |_| {});
-        let mut ui = pxui::doc::frames(2, &mut build);
+        let mut ui = crate::doc::frames(2, &mut build);
         let area = testing::find(&ui, Role::TextArea, "Message").unwrap();
         testing::click(
             &mut ui,
@@ -756,9 +755,9 @@ mod tests {
         assert_eq!(fragment("see @term ", '@'), None);
         let mut composer = Composer::default();
         composer.draft.push_str("context first\n/go");
-        composer.caret.set(composer.draft.len());
+        composer.caret = composer.draft.len();
         composer.update_hints(&[], &[]);
-        assert_eq!(composer.hints[0].as_ref(), "/goal");
+        assert_eq!(&*composer.hints[0].value, "/goal");
         composer.apply(Edit::Hint(0), false, false, false, true, &[], &[]);
         assert_eq!(composer.draft, "context first\n/goal ");
     }
@@ -772,29 +771,29 @@ fn fixture_hints_suggest_gateway_and_agent_commands_and_replace_at_the_caret() {
     for (before, expected) in [
         (
             "/",
-            &["/goal", "/compact", "/fork", "/terminal", "/review"][..],
+            &["/goal", "/compact", "/terminal", "/review"][..],
         ),
         ("please /", &["/review"][..]),
         ("see\n@Term", &["@internal/terminal.go"][..]),
         ("me@term", &[][..]),
     ] {
         composer.draft = before.into();
-        composer.caret.set(before.len());
+        composer.caret = before.len();
         composer.update_hints(&commands, &paths);
         assert_eq!(
             composer
                 .hints
                 .iter()
-                .map(AsRef::as_ref)
+                .map(|hint| &*hint.value)
                 .collect::<Vec<&str>>(),
             expected
         );
     }
     composer.draft = "look @ter and explain".into();
-    composer.caret.set("look @ter".len());
+    composer.caret = "look @ter".len();
     composer.update_hints(&commands, &paths);
     composer.apply(Edit::Hint(0), false, false, false, true, &commands, &paths);
-    assert_eq!(composer.draft, "look @internal/terminal.go  and explain");
+    assert_eq!(composer.draft, "look @internal/terminal.go and explain");
     composer.apply(
         Edit::MoveHint(1),
         false,

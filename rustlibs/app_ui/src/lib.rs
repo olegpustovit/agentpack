@@ -2,6 +2,8 @@
 
 pub mod chat;
 pub mod crew;
+#[cfg(test)]
+mod doc;
 pub mod gateway;
 pub mod kit;
 mod loading;

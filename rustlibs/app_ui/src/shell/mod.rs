@@ -339,8 +339,8 @@ impl Shell {
                     }
                     // System keeps the Agents / Build switch instead of a back word.
                     Route::System { .. } | Route::Machine { .. } => dirty |= self.column_head(ui, false),
-                    // A chat and a thread carry their own way back in their head.
-                    Route::Session { .. } | Route::Thread { .. } | Route::Login { .. } => {}
+                    // These carry their own way back.
+                    Route::Session { .. } | Route::Thread { .. } | Route::CrewAgent { .. } | Route::CrewEdit { .. } | Route::Login { .. } => {}
                     _ => dirty |= self.back_word(ui),
                 }
                 dirty |= self.alerts.draw_connection(ui) | self.alerts.draw_activity(ui) | self.visibility.draw(ui, store);
@@ -788,7 +788,8 @@ mod frame_tests {
     use app_core::fixtures;
     use pxui::testing;
     use pxui::ui::Role;
-    use pxui::{doc, Event, FrameIn};
+    use crate::doc;
+    use pxui::{Event, FrameIn};
 
     #[test]
     fn attention_wraps_and_palette_opens_a_waiting_chat() {
@@ -1028,7 +1029,7 @@ mod frame_tests {
     fn compact_head_and_foot_stay_inside_the_safe_area() {
         let store = fixtures::store();
         let mut shell = Shell::new(Route::Sessions { filters: SessionQuery::default() });
-        let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
+        let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
         ui.set_a11y(true);
         let input = pxui::FrameIn::new(393.0, 852.0)
             .environment(pxui::Environment::new([54.0, 0.0, 34.0, 0.0]));
@@ -1129,12 +1130,12 @@ mod frame_tests {
             shell.frame_with_session(
                 ui,
                 &store,
-                Some(&mut |ui, _| {
+                Some(&mut |ui, _, _| {
                     ui.label("Live conversation", pxui::Label::TITLE);
                 }),
             );
         };
-        let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
+        let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
         ui.set_a11y(true);
         let mut frame = |ui: &mut Ui, events: &[Event]| {
             let input = pxui::FrameIn::new(1200.0, 800.0).events(events);
@@ -1173,7 +1174,7 @@ mod frame_tests {
         let mut build = |ui: &mut pxui::Ui| {
             let _ = shell.frame(ui, &store);
         };
-        let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
+        let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
         ui.set_a11y(true);
         ui.frame(&pxui::FrameIn::new(1200.0, 800.0), &mut build)
             .unwrap();
@@ -1207,8 +1208,8 @@ mod frame_tests {
         click(&mut app, &mut ui, &store, "Open");
         assert!(matches!(&app.shell().route, Route::Session { filters, .. }
             if filters.sub.is_some()));
-        assert!(testing::find(&ui, Role::Button, "Back to chat").is_some());
-        click(&mut app, &mut ui, &store, "Back to chat");
+        assert!(testing::find(&ui, Role::Button, "Back to the conversation").is_some());
+        click(&mut app, &mut ui, &store, "Back to the conversation");
         assert!(
             matches!(&app.shell().route, Route::Session { filters, .. } if filters.sub.is_none())
         );
@@ -1270,7 +1271,7 @@ mod frame_tests {
         app_frame(&mut app, &mut ui, &store, &[]);
         app_frame(&mut app, &mut ui, &store, &[]);
         assert!(
-            testing::find(&ui, Role::Label, "Review changes").is_some(),
+            testing::find(&ui, Role::Group, "Review changes").is_some(),
             "route {:?}, drawn {}, review {:?}",
             app.shell().route,
             app.shell().chat_drawn,
@@ -1279,7 +1280,7 @@ mod frame_tests {
                 .as_ref()
                 .and_then(ChatView::review_scroll_handle)
         );
-        assert!(testing::find(&ui, Role::Label, "src/other file.rs").is_some());
+        assert!(testing::find(&ui, Role::Button, "src/other file.rs").is_some());
         const ESCAPE: u32 = 0x11_0000 + 6;
         app_frame(
             &mut app,
@@ -1293,7 +1294,7 @@ mod frame_tests {
         assert!(matches!(&app.shell().route, Route::Session { filters, .. }
             if !filters.review && filters.file.is_none()));
         app_frame(&mut app, &mut ui, &store, &[]);
-        assert!(testing::find(&ui, Role::Label, "Review changes").is_none());
+        assert!(testing::find(&ui, Role::Group, "Review changes").is_none());
     }
 
     fn app_frame(app: &mut crate::AppUi, ui: &mut Ui, store: &Store, events: &[Event]) {

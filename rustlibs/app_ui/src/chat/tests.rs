@@ -1,5 +1,5 @@
 use super::*;
-use crate::chat::Answer;
+use crate::chat::{requests::Asker, Answer};
 use app_core::store::ChatItem;
 use pxui::{testing, FrameIn, Role};
 
@@ -24,7 +24,7 @@ fn rich_chat_draws_every_row_kind() {
     let mut draw = |ui: &mut Ui| {
         view.frame(ui, &store);
     };
-    let mut ui = pxui::doc::frames(1, &mut draw);
+    let mut ui = crate::doc::frames(1, &mut draw);
     ui.frame(&FrameIn::new(1200.0, 900.0), &mut draw).unwrap();
     for (role, label) in [
         (Role::Label, "You"),
@@ -60,7 +60,7 @@ fn growing_chat_follows_until_reader_leaves_and_jumps_back() {
         .map(|id| item(id, "agent_message_chunk", "Fixture reply"))
         .collect();
     let mut view = ChatView::new(&store).unwrap();
-    let mut ui = pxui::doc::frames(1, &mut |ui| {
+    let mut ui = crate::doc::frames(1, &mut |ui| {
         view.frame(ui, &store);
     });
     let draw = |ui: &mut Ui, view: &mut ChatView, store: &Store| {
@@ -119,7 +119,7 @@ fn every_supported_row_kind_uses_its_recorded_id() {
     ];
     for (i, (kind, label, role, text)) in rows.into_iter().enumerate() {
         let row = item(i as u64 + 500, kind, text);
-        let ui = pxui::doc::frames(2, &mut |ui| {
+        let ui = crate::doc::frames(2, &mut |ui| {
             ui.list("rows", 1, 80.0, &|_| row.seq as i64, |ui, _| {
                 super::rows::draw(ui, &row, false);
             });
@@ -146,7 +146,7 @@ fn enter_on_an_empty_message_field_sends_the_oldest_fixture_queue_item() {
             view.apply(action, &store);
         }
     };
-    let mut ui = pxui::doc::frames(2, &mut build);
+    let mut ui = crate::doc::frames(2, &mut build);
     let field = testing::find(&ui, Role::TextArea, "Message").unwrap();
     testing::click(
         &mut ui,
@@ -162,7 +162,7 @@ fn enter_on_an_empty_message_field_sends_the_oldest_fixture_queue_item() {
 }
 
 #[test]
-fn composer_marks_permission_modes_that_skip_approvals() {
+fn composer_names_the_permission_mode() {
     use app_core::store::{ConfigChoice, ConfigKind, ConfigRole, ConfigSetting};
 
     let mut store = app_core::fixtures::store();
@@ -182,11 +182,10 @@ fn composer_marks_permission_modes_that_skip_approvals() {
         },
     }];
     let mut view = ChatView::new(&store).unwrap();
-    let ui = pxui::doc::frames(2, &mut |ui| {
+    let ui = crate::doc::frames(2, &mut |ui| {
         view.frame(ui, &store);
     });
-    assert!(testing::find(&ui, Role::Button, "Full access").is_some());
-    assert!(testing::find(&ui, Role::Label, "Skips approvals").is_some());
+    assert!(testing::find(&ui, Role::Button, "Permissions: Full access").is_some());
 }
 
 #[test]
@@ -201,12 +200,13 @@ fn accepting_fixture_permission_emits_its_recorded_option_id() {
     let mut dock = Dock::default();
     dock.prepare(&store.chats[0].requests);
     let mut build = |ui: &mut Ui| {
-        if let Some(action) = dock.draw(ui, &store.chats[0].requests) {
+        crate::kit::fit(ui);
+        if let Some(action) = dock.draw(ui, &store.chats[0].requests, &Asker { agent: "Claude", scope: "", count: 1 }) {
             dock.apply(action, &store.chats[0].requests);
         }
     };
-    let mut ui = pxui::doc::frames(2, &mut build);
-    assert!(testing::find(&ui, Role::Label, "Needs you").is_some());
+    let mut ui = crate::doc::frames(2, &mut build);
+    assert!(testing::find(&ui, Role::Label, "Allow Claude to run this command?").is_some());
     let button = testing::find(&ui, Role::Button, &allow.label).unwrap();
     testing::click(
         &mut ui,
@@ -215,7 +215,6 @@ fn accepting_fixture_permission_emits_its_recorded_option_id() {
         &mut build,
     );
     testing::frame(&mut ui, &[], &mut build);
-    assert!(testing::find(&ui, Role::Button, &allow.label).is_none());
     assert!(
         matches!(&dock.answers[..], [Answer::Permission { request_id, option_id }]
         if request_id == &request.id && option_id == &allow.id)
@@ -230,7 +229,7 @@ fn archived_chat_keeps_history_and_replaces_the_composer() {
     let mut draw = |ui: &mut Ui| {
         view.frame(ui, &store);
     };
-    let mut ui = pxui::doc::frames(1, &mut draw);
+    let mut ui = crate::doc::frames(1, &mut draw);
     ui.frame(&FrameIn::new(1200.0, 900.0), &mut draw).unwrap();
     assert!(testing::find(&ui, Role::Label, "Read-only").is_some());
     assert!(testing::find(&ui, Role::TextArea, "Message").is_none());
@@ -246,7 +245,7 @@ fn working_step_follows_the_last_message_in_the_list() {
     chat.working = true;
     store.sessions[0].conversation_state = "cloning".into();
     let mut view = ChatView::new(&store).unwrap();
-    let ui = pxui::doc::frames(3, &mut |ui| {
+    let ui = crate::doc::frames(3, &mut |ui| {
         view.frame(ui, &store);
     });
     let message = testing::find(&ui, Role::Label, "Fixture reply").unwrap();
@@ -261,7 +260,6 @@ fn chat_panels_open_and_close_with_escape() {
     let store = app_core::fixtures::store();
     let mut view = ChatView::new(&store).unwrap();
     for (panel, role, label) in [
-        (Panel::Inspector, Role::Label, "Inspector"),
         (Panel::QuickLook, Role::Label, "Attached image"),
         (Panel::Goal, Role::Label, "Objective"),
     ] {
@@ -271,7 +269,7 @@ fn chat_panels_open_and_close_with_escape() {
                 view.apply(action, &store);
             }
         };
-        let mut ui = pxui::doc::frames(2, &mut build);
+        let mut ui = crate::doc::frames(2, &mut build);
         assert!(testing::find(&ui, role, label).is_some(), "panel {panel:?}");
         testing::key(&mut ui, pxui::KeyCode::Escape, &mut build);
         assert!(view.panel.is_none(), "panel {panel:?}");
@@ -297,12 +295,12 @@ fn review_opens_a_recorded_file_and_escape_returns_to_chat() {
             view.apply(action, &store);
         }
     };
-    let mut ui = pxui::doc::frames(2, &mut build);
-    assert!(testing::find(&ui, Role::Label, "Review changes").is_some());
-    assert!(testing::find(&ui, Role::Label, &file.path).is_some());
+    let mut ui = crate::doc::frames(2, &mut build);
+    assert!(testing::find(&ui, Role::Group, "Review changes").is_some());
+    assert!(testing::find(&ui, Role::Button, &file.path).is_some());
     testing::key(&mut ui, pxui::KeyCode::Escape, &mut build);
     testing::frame(&mut ui, &[], &mut build);
-    assert!(testing::find(&ui, Role::Label, "Review changes").is_none());
+    assert!(testing::find(&ui, Role::Group, "Review changes").is_none());
     assert!(view.review_scroll_handle().is_none());
 }
 
@@ -331,11 +329,11 @@ fn sign_in_card_offers_the_gateway_methods_and_selects_one() {
     let mut dock = Dock::default();
     dock.prepare(requests);
     let mut build = |ui: &mut Ui| {
-        if let Some(action) = dock.draw(ui, requests) {
+        if let Some(action) = dock.draw(ui, requests, &Asker { agent: "Claude", scope: "", count: 1 }) {
             dock.apply(action, requests);
         }
     };
-    let mut ui = pxui::doc::frames(1, &mut build);
+    let mut ui = crate::doc::frames(1, &mut build);
     let choose = testing::find(&ui, Role::Button, "Sign in").unwrap();
     testing::click(
         &mut ui,

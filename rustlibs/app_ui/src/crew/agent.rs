@@ -72,7 +72,7 @@ impl Crew {
         group_with(ui, "MCP access", Line::Plain, |ui| {
             if !wide(ui) { connect |= kit::word(ui, "connect-server", "Connect server").clicked; return; }
             // It shares the margin with the head, so its words stand on two lines.
-            let press = ui.pressable("connect-server", Node::row().w_px(48.0).margin(Edges::ZERO.l(-1.5)).padding(Edges::ZERO.t(4.5)), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
+            let press = ui.pressable("connect-server", Node::row().w_px(48.0).role(Role::Button).margin(Edges::ZERO.l(-1.5)).padding(Edges::ZERO.t(4.5)), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
                 ui.label("Connect server", SMALL.weight(700).line_height(19.5).align(pxui::TextAlign::Center).grow().wrap());
             });
             ui.a11y_name(&press.handle, "Connect server");
@@ -144,10 +144,10 @@ impl Crew {
         let item = ui.node("wake", if wide { node.pad_y(S[2]) } else { node.align(Align::Center).pad_y(S[1]).min_h(*kit::ROW_LIST) });
         ui.within(&item, &mut |ui| {
             let state = |ui: &mut Ui, toggle: &mut bool| {
-                ui.row(if wide { Node::row().w_px(STATE) } else { Node::row() }, |ui| {
+                ui.row(if wide { Node::row().w_px(STATE) } else { kit::FIT }, |ui| {
                     if paused { return; }
                     let word = if wake.enabled { "On" } else { "Off" };
-                    let press = ui.pressable("wake-state", kit::FIT.h_px(*CTL).min_w(32.0).align(Align::Center), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
+                    let press = ui.pressable("wake-state", kit::FIT.role(Role::Button).h_px(*CTL).min_w(32.0).align(Align::Center), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
                         let style = SMALL.weight(650).color(if wake.enabled { TEXT } else { TEXT2 });
                         let text = ui.label(word, style);
                         kit::underline(ui, &text, style);
@@ -181,7 +181,6 @@ impl Crew {
                 });
                 if let Some((_, since)) = self.running_wake.as_ref().filter(|(id, _)| id == &wake.id) { crate::chat::working(ui, *since, "Running trigger"); }
             });
-            if !wide { state(ui, &mut toggle); }
             let run = kit::quiet(ui, "run-wake", "Run now");
             ui.a11y_name(&run.handle, &format!("Run {} now", wake.name));
             if run.clicked && self.running_wake.is_none() {
@@ -190,6 +189,7 @@ impl Crew {
                 let retry = self.retry_wake.as_ref().filter(|run| run.id == wake.id).cloned();
                 self.action = Some(Action::RunWake(retry.unwrap_or_else(|| WakeRun::new(wake.id.clone()))));
             }
+            if !wide { state(ui, &mut toggle); }
         });
         if paused { waits(ui, &item); }
         if pxui::ui::context_clicked(&ui.signal(&item)) { self.menu = Some((MenuOf::Wake(wake.id.clone()), press_point(ui, &item))); }
@@ -215,11 +215,18 @@ pub(super) fn link(ui: &mut Ui, key: &'static str, text: &str, style: Label) -> 
     press.clicked
 }
 
+/// A name and its value: side by side, on a phone the value under the name.
+pub(super) fn pair(ui: &mut Ui, align: Align, h: f32, mut f: impl FnMut(&mut Ui)) {
+    let node = if kit::phone() { Node::column() } else { Node::row().align(align) };
+    let pair = ui.node("pair", node.w(Size::Grow).min_h(h).gap(S[2]));
+    ui.within(&pair, &mut |ui| f(ui));
+}
+
 fn charter(ui: &mut Ui, store: &Store, agent: &Agent) {
     let body = BODY.line_height(20.0).grow().wrap();
     ui.column(Node::column().w(Size::Grow).gap(S[2]).padding(Edges::ZERO.t(if wide(ui) { 6.0 } else { 0.0 })), |ui| {
         let line = |ui: &mut Ui, name: &str, f: &mut dyn FnMut(&mut Ui)| {
-            ui.id(key_of(0, name), |ui| { ui.row(Node::row().w(Size::Grow).gap(S[2]), |ui| {
+            ui.id(key_of(0, name), |ui| { pair(ui, Align::Start, 0.0, |ui| {
                 ui.label(name, META.line_height(20.0).w_px(120.0));
                 ui.column(Node::column().w(Size::Grow), |ui| f(ui));
             }); });

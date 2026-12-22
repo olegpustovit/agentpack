@@ -285,7 +285,7 @@ fn crew_dispatch_source_links_back_to_the_exact_chat() {
 #[cfg(test)]
 #[test]
 fn crew_dispatch_frame_opens_the_builds_source_thread() {
-    use pxui::{doc, testing, ui::Role};
+    use pxui::{testing, ui::Role};
     let store = app_core::fixtures::store();
     let session = store
         .sessions
@@ -301,14 +301,14 @@ fn crew_dispatch_frame_opens_the_builds_source_thread() {
     let mut draw = |ui: &mut pxui::Ui| {
         shell.frame(ui, &store);
     };
-    let mut ui = doc::frames(3, &mut draw);
+    let mut ui = pxui::Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    for _ in 0..3 { ui.frame(&pxui::FrameIn::new(1200.0, 800.0), &mut draw).unwrap(); }
     let link = testing::find(&ui, Role::Button, "from Build review").unwrap();
-    testing::click(
-        &mut ui,
-        (link.x + link.w / 2.) as f64,
-        (link.y + link.h / 2.) as f64,
-        &mut draw,
-    );
+    let at = (f64::from(link.x + link.w / 2.0), f64::from(link.y + link.h / 2.0));
+    for kind in [pxui::Event::POINTER_PRESSED, pxui::Event::POINTER_RELEASED] {
+        ui.frame(&pxui::FrameIn::new(1200.0, 800.0).events(&[pxui::Event::pointer(kind, 0, at.0, at.1)]), &mut draw).unwrap();
+    }
     assert!(
         matches!(shell.route, crate::Route::Thread { id, .. } if id.as_ref() == "fixture-thread")
     );
@@ -333,7 +333,7 @@ fn crew_thread_targets_the_first_mention_of_a_member() {
     ui.frame(&pxui::FrameIn::new(740.0, 960.0), &mut |ui| {
         crew.draw(ui, &Default::default(), &route, &mut Default::default(), Some(&mut |ui, _, part| if let crate::shell::ChatPart::Thread(crew, _) = part { crew.draw_to(ui, "fixture-thread") }));
     }).unwrap();
-    for value in ["To Dana Lee", "Outside isn't in this thread", "Auto · Codex"] {
+    for value in ["Dana Lee", "· Outside isn't in this thread", "Auto · Codex"] {
         assert!(pxui::testing::find(&ui, pxui::Role::Label, value).is_some(), "missing {value}");
     }
     assert_eq!(crew.addressing.outside.len(), 1);

@@ -1,6 +1,6 @@
 //! A thread (web threads/thread-pane.tsx): its head, the parts of its log a chat does not have, and who the next message goes to.
 use super::face::{face, Mood};
-use super::field::{area, Area};
+use super::field::{tagged_area, Area};
 use super::list::{landing, primary};
 use super::pick::{picker, Choice};
 use super::{harness_name, Action, Agent, Confirming, Crew, Draft, Thread, TurnActivity};
@@ -14,6 +14,10 @@ use app_core::time::now_ms;
 use pxui::theme::{Look, States};
 use pxui::ui::{key_of, Align, Edges, Justify, Node, Size};
 use pxui::{Fill, Label, MenuItem, Pressable, Rect, Role, Ui};
+
+/// Small and quiet words in the log, at the log's line height.
+static NOTE: kit::Fit<Label> = kit::Fit(SMALL.0.line_height(20.8), SMALL.1.line_height(22.4));
+static ASIDE: kit::Fit<Label> = kit::Fit(META.0.line_height(19.2), META.1.line_height(22.4));
 
 const HARNESSES: [&str; 7] = ["", "claude", "codex", "opencode", "cursor", "omp", "grok"];
 
@@ -190,14 +194,14 @@ impl Crew {
             }
             PostKind::Build { node, session, title, state, result } => self.draw_build(ui, store, node, session, title, state, result),
             PostKind::Handoff { from, to, objective, state, messages } => self.draw_handoff(ui, post.id, from, to, objective, state, messages),
-            PostKind::Line(text) => one_line(ui, 0.0, |ui| { ui.label(text, SMALL.color(TEXT2).grow().wrap()); }),
-            PostKind::Settled(text) => settled(ui, |ui| { ui.label(text, META.line_height(20.0).grow().wrap()); }),
+            PostKind::Line(text) => one_line(ui, 0.0, |ui, max| words(ui, text, NOTE.color(TEXT2), max)),
+            PostKind::Settled(text) => settled(ui, |ui| { ui.label(text, ASIDE.grow().wrap()); }),
             PostKind::Used(ids) => {
                 let used: Vec<_> = ids.iter().filter(|id| panes.live_fact(id).is_some()).collect();
                 if used.is_empty() { return false; }
                 let open = self.expanded.contains(&post.id);
                 let text = format!("Used {} {}", used.len(), if used.len() == 1 { "memory" } else { "memories" });
-                let press = ui.pressable("used", kit::FIT.min_h(*CTL).align(Align::Center).padding(Edges::ZERO.t(1.0).b(-1.0)), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| { ui.label(&text, SMALL.color(TEXT2)); });
+                let press = ui.pressable("used", kit::FIT.role(Role::Button).min_h(*CTL).align(Align::Center).padding(Edges::ZERO.t(1.0).b(-1.0)), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| { ui.label(&text, SMALL.color(TEXT2)); });
                 kit::expandable(ui, &press.handle, open);
                 ui.a11y_name(&press.handle, &text);
                 if press.clicked { self.toggle(post.id); }
@@ -210,8 +214,8 @@ impl Crew {
             PostKind::Notice { text, can_continue, previous } => {
                 let (mut go, mut undo) = (false, false);
                 let agent = self.agent(&post.by).filter(|agent| !agent.retired && previous.iter().any(|(key, old)| !charter_says(agent, key, old)));
-                one_line(ui, 0.0, |ui| {
-                    ui.label(text, SMALL.color(TEXT2).wrap());
+                one_line(ui, 0.0, |ui, max| {
+                    words(ui, text, NOTE.color(TEXT2), max);
                     if *can_continue && writable && self.continued != Some(post.id) { go = kit::word(ui, "continue", "Continue").clicked; }
                     if agent.is_some() { undo = kit::word(ui, "undo", "Undo").clicked; }
                 });
@@ -239,7 +243,7 @@ impl Crew {
     fn context_start(&self, ui: &mut Ui, agent: &str, yours: bool) {
         // It stands 12 px after the entry before it; the room before the person's message comes after it.
         let node = if yours { Node::row().margin(Edges::ZERO.t(S[4] - 32.0)).padding(Edges::ZERO.t(2.0).b(32.0)) } else { Node::row().padding(Edges::ZERO.t(2.0).b(S[4])) };
-        let line = ui.row(node.w(Size::Grow), |ui| { ui.label_fmt(format_args!("{}'s context starts here", self.name(agent)), META.weight(600).color(kit::TEXT).line_height(19.2)); });
+        let line = ui.row(node.w(Size::Grow), |ui| { ui.label_fmt(format_args!("{}'s context starts here", self.name(agent)), ASIDE.weight(600).color(kit::TEXT)); });
         ui.canvas_over(&line, |paint, rect| paint.fill(Rect::new(rect.x, rect.y, rect.w, 2.0), Fill::new(kit::ink(kit::TEXT))));
     }
 
@@ -249,7 +253,7 @@ impl Crew {
         ui.row(kit::FIT.gap(S[4]).align(Align::Center), |ui| {
             let link = ui.pressable("author", kit::FIT.gap(S[2]).align(Align::Center).role(Role::Link), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
                 face(ui, "face", &agent.look, "", 24.0, Mood::Idle);
-                ui.label(&agent.name, BODY.weight(650).line_height(22.4));
+                ui.label(&agent.name, BODY.weight(650).line_height(if kit::phone() { 27.2 } else { 22.4 }));
             });
             ui.a11y_name(&link.handle, &agent.name);
             if link.clicked { next = Some(Route::CrewAgent { id: agent.id.clone(), oauth_login: None }); }
@@ -257,7 +261,7 @@ impl Crew {
             let own = format!("{}@{}", agent.id, post.id);
             // The bare agent means its latest reply.
             let shown = context == own || (context == agent.id.as_ref() && self.latest.as_ref().is_some_and(|(by, id)| *by == agent.id && *id == post.id));
-            let show = ui.pressable("show-context", kit::FIT.min_h(if kit::phone() { *CTL } else { 0.0 }).align(Align::Center), &Pressable::DEFAULT.look(&kit::WASH).selected(shown), |ui, _| {
+            let show = ui.pressable("show-context", kit::FIT.role(Role::Button).min_h(if kit::phone() { *CTL } else { 0.0 }).align(Align::Center), &Pressable::DEFAULT.look(&kit::WASH).selected(shown), |ui, _| {
                 let style = if shown { META.weight(700).color(kit::TEXT) } else { *META };
                 let text = ui.label(if shown { "Shown in context" } else { "Show context" }, style);
                 if shown { kit::underline(ui, &text, style); }
@@ -308,7 +312,7 @@ impl Crew {
     fn draw_handoff(&mut self, ui: &mut Ui, id: u64, from: &str, to: &str, objective: &str, state: &str, messages: &[(Box<str>, Box<str>)]) {
         let open = self.expanded.contains(&id);
         let looks = if messages.is_empty() { const { &pxui::theme::States::of(Look::NONE) } } else { &kit::WASH };
-        let row = ui.pressable("handoff", Node::row().w(Size::Grow).min_h(*CTL).padding(Edges::ZERO.t(1.0).b(-1.0)).gap(S[3]).align(Align::Center), &Pressable::DEFAULT.look(looks), |ui, _| {
+        let row = ui.pressable("handoff", Node::row().role(Role::Button).w(Size::Grow).min_h(*CTL).padding(Edges::ZERO.t(1.0).b(-1.0)).gap(S[3]).align(Align::Center), &Pressable::DEFAULT.look(looks), |ui, _| {
             ui.row(kit::FIT, |ui| {
                 ui.label_fmt(format_args!("{} → ", self.name(from)), *SMALL);
                 ui.label(self.name(to), SMALL.weight(650));
@@ -332,17 +336,17 @@ impl Crew {
         let Some((fact, text, proposed)) = live else {
             if change == Saved::ForgetRequested || text.is_empty() { return; }
             let verb = if change == Saved::Proposed { "proposed" } else { "remembered" };
-            return one_line(ui, 0.0, |ui| { ui.label_fmt(format_args!("{who} {verb}: {text}"), SMALL.color(TEXT2).grow().wrap()); });
+            return one_line(ui, 0.0, |ui, max| words(ui, &format!("{who} {verb}: {text}"), NOTE.color(TEXT2), max));
         };
         let forget = change == Saved::ForgetRequested;
         if forget && self.expanded.contains(&post.id) { return; }
         let waits = forget || proposed;
-        let (words, yes, no) = if forget { ("wants to forget", Some(("Forget", MemoryChange::Forget)), ("Keep", MemoryChange::Dismiss)) }
+        let (verb, yes, no) = if forget { ("wants to forget", Some(("Forget", MemoryChange::Forget)), ("Keep", MemoryChange::Dismiss)) }
             else if proposed { ("wants to remember", Some(("Approve", MemoryChange::Approve)), ("Dismiss", MemoryChange::Dismiss)) }
             else { ("will remember", None, ("Undo", MemoryChange::Forget)) };
         let (mut chosen, mut kept) = (None, false);
-        one_line(ui, if waits { 6.0 } else { 0.0 }, |ui| {
-            ui.label_fmt(format_args!("{who} {words}: {text}"), SMALL.color(if waits { kit::TEXT } else { TEXT2 }).wrap());
+        one_line(ui, if waits { 6.0 } else { 0.0 }, |ui, max| {
+            words(ui, &format!("{who} {verb}: {text}"), NOTE.color(if waits { kit::TEXT } else { TEXT2 }), max);
             if !writable { return; }
             if let Some((name, change)) = &yes { if kit::word(ui, "yes", name).clicked { chosen = Some(change.clone()); } }
             if kit::quiet(ui, "no", no.0).clicked { (chosen, kept) = (Some(no.1.clone()), forget); }
@@ -386,24 +390,22 @@ impl Crew {
         let who = running.or(turn).map(|turn| turn.agent.as_ref()).filter(|id| !id.is_empty()).unwrap_or(&thread.working_agent);
         let size = if kit::phone() { 40.0 } else { 32.0 };
         let shows = |ui: &mut Ui, mood: Mood| { if let Some(agent) = self.agent(who) { face(ui, "face", &agent.look, "", size, mood); } };
-        let chat = kit::CHAT.line_height(24.0);
-        let row = Node::row().w(Size::Grow).min_h(*kit::ROW).gap(S[3]).align(Align::Center);
+        let row = Node::row().w(Size::Grow).gap(S[2]).align(Align::Center);
         if busy {
             let since = running.and_then(TurnActivity::started_at).or(thread.working_since).unwrap_or(ui.now());
             let name = self.name(who);
-            let line = ui.row(row, |ui| {
+            let line = ui.row(row.role(Role::StatusBar), |ui| {
                 shows(ui, mood);
                 ui.row(kit::FIT, |ui| match step {
                     Some(step) => {
-                        ui.label(name, chat.weight(600));
-                        ui.label_fmt(format_args!(" · {step}"), chat.color(TEXT2));
+                        ui.label(name, ASIDE.weight(600).color(kit::TEXT));
+                        ui.label_fmt(format_args!(" · {step}"), *ASIDE);
                     }
-                    None if running.is_some() => { ui.label_fmt(format_args!("{name} is working"), chat.color(TEXT2)); }
-                    None if !who.is_empty() => { ui.label_fmt(format_args!("Waiting for {name} to start"), chat.color(TEXT2)); }
-                    None => { ui.label("Waiting to start", chat.color(TEXT2)); }
+                    None if running.is_some() => { ui.label_fmt(format_args!("{name} is working"), *ASIDE); }
+                    None if !who.is_empty() => { ui.label_fmt(format_args!("Waiting for {name} to start"), *ASIDE); }
+                    None => { ui.label("Waiting to start", *ASIDE); }
                 });
-                let seconds = (ui.now() - since).max(0.0) as u64;
-                ui.label(&app_core::time::clock(seconds), META.tabular());
+                ui.label(&app_core::time::clock(((ui.now() - since).max(0.0) * 1000.0) as u64), *ASIDE);
                 ui.repaint_after(1.0);
             });
             ui.a11y_name(&line, &format!("{name} is working"));
@@ -411,8 +413,8 @@ impl Crew {
             ui.row(row, |ui| {
                 shows(ui, mood);
                 ui.row(kit::FIT, |ui| {
-                    ui.label(self.name(who), chat.weight(600));
-                    ui.label(" · Done", chat.color(TEXT2));
+                    ui.label(self.name(who), ASIDE.weight(600).color(kit::TEXT));
+                    ui.label(" · Done", *ASIDE);
                 });
             });
         } else if !thread.working && matches!(thread.last_turn.as_ref(), "failed" | "interrupted") {
@@ -421,7 +423,7 @@ impl Crew {
             let who = if thread.working_agent.is_empty() { last } else { &thread.working_agent };
             settled(ui, |ui| {
                 if let Some(agent) = self.agent(who) { face(ui, "face", &agent.look, "", size, if failed { Mood::Failed } else { Mood::Stopped }); }
-                ui.label_fmt(format_args!("{} couldn't reply. Send again to retry.", self.name(who)), META.grow().wrap());
+                ui.label_fmt(format_args!("{} couldn't reply. Send again to retry.", self.name(who)), ASIDE.grow().wrap());
             });
         }
     }
@@ -434,17 +436,20 @@ impl Crew {
         if reply.0 != ask.seq { *reply = (ask.seq, String::new()); }
         let who = self.agent(&ask.by).map_or("The agent", |agent| agent.name.as_ref());
         let look = self.agent(&ask.by).map(|agent| agent.look);
-        let title = kit::HEAD.line_height(20.0);
+        let title = kit::HEAD.line_height(if kit::phone() { 25.0 } else { 20.0 });
         let mut answer = None;
         let phone = kit::phone();
         let count = |ui: &mut Ui| { if asks.len() > 1 { ui.label_fmt(format_args!("1 of {}", asks.len()), SMALL.line_height(20.0).color(kit::ON_SIGNAL)); } };
         let slab = Node::column().w(Size::Grow).pad(S[5]).look(Look::NONE.fill(kit::ink(kit::SIGNAL)));
         let ink = |label: Label| label.color(kit::ON_SIGNAL);
-        crate::chat::column(ui, Edges::ZERO, |ui| {
+        // A phone's slab goes from edge to edge.
+        let pad = if phone { 0.0 } else { *kit::ORIGIN };
+        ui.row(Node::row().w(Size::Grow).pad_x(pad).justify(Justify::Center), |ui| { ui.column(Node::column().w(Size::Grow).max_w(*kit::MEASURE), |ui| {
             let card = ui.column(slab, |ui| match &ask.kind {
                 AskKind::Build { objective, scope, project, machine, harness, done_when } => {
-                    let node = if phone { Node::column().w(Size::Fit) } else { kit::FIT.align(Align::Center) };
-                    ui.row(node.w(Size::Grow).gap(if phone { S[3] } else { S[5] }), |ui| {
+                    let node = if phone { Node::column() } else { Node::row().align(Align::Center) };
+                    let card = ui.node("request", node.w(Size::Grow).gap(if phone { S[3] } else { S[5] }));
+                    ui.within(&card, &mut |ui| {
                         ui.column(Node::column().w(Size::Grow), |ui| {
                             ui.row(Node::row().w(Size::Grow).gap(S[3]), |ui| {
                                 if let Some(look) = &look { face(ui, "face", look, "", 24.0, Mood::Needs); }
@@ -494,7 +499,7 @@ impl Crew {
             ui.set_role(&card, Role::Group, pxui::A11yStates::NONE);
             ui.a11y_name(&card, "Requests from the agent");
             if failed { ui.label("Couldn't answer. Choose again to retry.", META.color(kit::DANGER)); }
-        });
+        }); });
         self.reply = draft;
         answer
     }
@@ -541,6 +546,7 @@ impl Crew {
         let mut members = self.new_members(with).to_vec();
         let count = members.len();
         let mut pick = std::mem::take(&mut self.pick);
+        let mut tag = std::mem::take(&mut self.tag);
         let mut submit = false;
         let (ready, named) = (!text.trim().is_empty() && count > 0, self.named(text, &members));
         kit::page(ui, "crew-pane", |ui| { ui.column(Node::column().w(Size::Grow).gap(S[5]), |ui| {
@@ -553,7 +559,7 @@ impl Crew {
                     let name = self.name(id);
                     ui.id(key_of(0, id), |ui| { ui.row(kit::FIT.gap(S[2]), |ui| {
                         ui.label(name, big.weight(650));
-                        let cross = ui.pressable("remove", kit::FIT.pad_x(S[1]), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| { ui.label("×", big.weight(650)); });
+                        let cross = ui.pressable("remove", kit::FIT.role(Role::Button).pad_x(S[1]), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| { ui.label("×", big.weight(650)); });
                         ui.a11y_name(&cross.handle, &format!("Remove {name}"));
                         if cross.clicked { gone = Some(index); }
                     }); });
@@ -567,7 +573,8 @@ impl Crew {
             });
             ui.column(Node::column().w(Size::Grow), |ui| {
                 let max = ui.content_rect().h * 0.4;
-                submit |= area(ui, "first-message", text, &Area { name: "First message", placeholder: "Message", body: *kit::CHAT, line: 21.75, min: 120.0, max, pad: S[3], grab: fresh, enter: true });
+                let names: Vec<_> = members.iter().map(|id| self.name(id)).collect();
+                submit |= tagged_area(ui, "first-message", text, &Area { names: &names, name: "First message", placeholder: "Message", body: *kit::CHAT, line: 21.75, min: 120.0, max, pad: S[3], grab: fresh, enter: true }, &mut tag);
                 ui.row(Node::row().w(Size::Grow).justify(Justify::SpaceBetween).align(Align::Center).gap(S[5]).padding(Edges::ZERO.t(S[2])), |ui| {
                     ui.row(kit::FIT.gap(S[1]).align(Align::Center), |ui| {
                         if members.is_empty() { return; }
@@ -589,7 +596,7 @@ impl Crew {
                 }
             });
         }); });
-        self.pick = pick;
+        (self.pick, self.tag) = (pick, tag);
         if members != self.new_members(with) {
             self.new_members = Some(members);
             ui.request_frame();
@@ -632,12 +639,20 @@ fn started(store: &Store, id: &str) -> usize {
     family.len() - 1
 }
 
-fn one_line(ui: &mut Ui, bar: f32, mut f: impl FnMut(&mut Ui)) {
+/// A line of the log that wraps where it must. `f` gets the width there is.
+fn one_line(ui: &mut Ui, bar: f32, mut f: impl FnMut(&mut Ui, f32)) {
     let pad = if bar > 0.0 { bar + S[4] } else { 0.0 };
-    let row = ui.row(Node::row().w(Size::Grow).min_h(*CTL).align(Align::Center).padding(Edges::new(pad, 1.0, 0.0, -1.0)), |ui| {
-        ui.row(Node::row().w(Size::Grow).gap(S[3]).align(Align::Center).wrap(), |ui| f(ui));
-    });
+    let row = ui.node("line", Node::row().w(Size::Grow).min_h(*CTL).align(Align::Center).padding(Edges::new(pad, 1.0, 0.0, -1.0)));
+    let w = ui.rect(&row).w;
+    ui.within(&row, &mut |ui| { ui.row(Node::row().w(Size::Grow).gap(S[3]).align(Align::Center).wrap(), |ui| f(ui, if w > 0.0 { w - pad } else { f32::MAX })); });
+    if ui.rect(&row).w != w { ui.request_frame(); }
     if bar > 0.0 { kit::left_bar(ui, &row, bar, kit::SIGNAL, 0.0); }
+}
+
+/// Words as wide as they are, wrapped at `max`.
+fn words(ui: &mut Ui, text: &str, label: Label, max: f32) {
+    let w = ui.text_service().width(text, label, None).unwrap_or(max).ceil();
+    ui.label(text, if w > max { label.w_px(max).wrap() } else { label });
 }
 
 fn settled(ui: &mut Ui, mut f: impl FnMut(&mut Ui)) { ui.row(Node::row().w(Size::Grow).min_h(*kit::ROW).gap(S[2]).align(Align::Center), |ui| f(ui)); }
@@ -645,7 +660,7 @@ fn settled(ui: &mut Ui, mut f: impl FnMut(&mut Ui)) { ui.row(Node::row().w(Size:
 /// A quiet word that stays pressed while what it opens is open.
 fn quiet_pressed(ui: &mut Ui, key: &'static str, text: &str, on: bool) -> pxui::Response {
     const ON: States = States::of(Look::NONE.fill(kit::ink(kit::PRESS)));
-    let press = ui.pressable(key, kit::FIT.h_px(*CTL).align(Align::Center), &Pressable::DEFAULT.look(if on { &ON } else { &kit::WASH }).selected(on), |ui, state| {
+    let press = ui.pressable(key, kit::FIT.role(Role::Button).h_px(*CTL).align(Align::Center), &Pressable::DEFAULT.look(if on { &ON } else { &kit::WASH }).selected(on), |ui, state| {
         ui.label(text, SMALL.weight(500).color(if on || state.hovered { kit::TEXT } else { TEXT2 }));
     });
     ui.a11y_name(&press.handle, text);
@@ -657,7 +672,7 @@ fn slab_button<K: Into<pxui::Key>>(ui: &mut Ui, key: K, text: &str, filled: bool
     const EDGE: States = States::of(Look::NONE.border(kit::ink(kit::ON_SIGNAL), 2.0)).hover(Look::NONE.fill(kit::ink(kit::SLAB_PRESS)).border(kit::ink(kit::ON_SIGNAL), 2.0));
     const INKED: States = States::of(Look::NONE.fill(kit::ink(kit::ON_SIGNAL))).hover(Look::NONE.fill(kit::ink(kit::ON_SIGNAL)).opacity(0.85));
     let node = Node::row().w(if grow { Size::Grow } else { Size::Fit }).h_px(*CTL).pad_x(if filled { S[5] } else { S[5] + 2.0 }).align(Align::Center).justify(Justify::Center);
-    let press = ui.pressable(key, node, &Pressable::DEFAULT.look(if filled { &INKED } else { &EDGE }), |ui, _| { ui.label(text, label.color(if filled { kit::SIGNAL } else { kit::ON_SIGNAL })); });
+    let press = ui.pressable(key, node.role(Role::Button), &Pressable::DEFAULT.look(if filled { &INKED } else { &EDGE }), |ui, _| { ui.label(text, label.color(if filled { kit::SIGNAL } else { kit::ON_SIGNAL })); });
     ui.a11y_name(&press.handle, text);
     press.clicked
 }
@@ -665,7 +680,7 @@ fn slab_button<K: Into<pxui::Key>>(ui: &mut Ui, key: K, text: &str, filled: bool
 /// A one-line answer on the slab. Returns whether Enter was pressed in it.
 fn slab_line(ui: &mut Ui, name: &str, placeholder: &str, value: &mut String) -> bool {
     let ink = kit::ink(kit::ON_SIGNAL);
-    let prose = pxui::ProseArea { body: BODY.color(kit::ON_SIGNAL), name, placeholder, placeholder_ink: ink, caret_ink: ink, menu_input: true, ..pxui::ProseArea::DEFAULT };
+    let prose = pxui::ProseArea { body: BODY.color(kit::ON_SIGNAL), name, placeholder, placeholder_ink: ink, caret_ink: ink, menu_input: ui.key_pressed(pxui::KeyCode::Enter, pxui::Mods::NONE), ..pxui::ProseArea::DEFAULT };
     let pad = (*CTL - 2.0 - 20.3) / 2.0;
     let field = ui.text_area_prose("answer", value, Node::column().w(Size::Grow).h_px(*CTL).padding(Edges::new(S[2], pad, S[2], pad + 2.0)), &prose).expect("the field is laid out");
     let (changed, focused, handle) = (field.changed.map(|text| text.replace(['\r', '\n'], " ")), field.response.focused, field.response.handle);
