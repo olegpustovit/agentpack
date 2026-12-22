@@ -1,4 +1,4 @@
-use super::super::{recording, Deserialize, Duration, Replay};
+use super::super::{http::serve_with_startup_timeout, recording, Deserialize, Duration, Replay};
 use super::pin_home;
 use super::{
     await_state, await_state_until, db_value, gateway_db, mesh, peer_http, seed_mesh_owner, serve,
@@ -229,7 +229,7 @@ fn recorded_gateway_auto_resume_after_main() {
 fn replay_auto_resume(main_online: bool) {
     use std::{fs, os::unix::fs::MetadataExt};
     let name = "TestRustAutoResumeFromMainGoParity";
-    let replay = Replay::new();
+    let mut replay = Replay::new();
     let Some(library) = pin_home(&replay.home, "db") else {
         return;
     };
@@ -286,14 +286,10 @@ fn replay_auto_resume(main_online: bool) {
         .env("AGENTPACK_TEST_ACP_FIXTURE", fixture)
         .env("AGENTPACK_TEST_REAP_INTERVAL", "20ms")
         .args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
-    let worker = WorkerCleanup(
-        replay
-            .home
-            .join("network/sessions")
-            .join(id)
-            .join("worker.json"),
-    );
-    let (server, address) = serve(command);
+    let setup_timeout = Duration::from_secs(3);
+    let setup_deadline = std::time::Instant::now() + setup_timeout;
+    let (server, address) = serve_with_startup_timeout(command, setup_timeout);
+    let workers = crate::worker::StopWorkers(&replay.home);
     browser(
         "POST",
         "/api/library/replication/sync",
@@ -301,13 +297,15 @@ fn replay_auto_resume(main_online: bool) {
         address,
         200,
     );
-    await_state(
+    await_state_until(
         &mut db,
         "SELECT json(count(*)) FROM mesh_settings WHERE key='fixture-auto-resume-pull'",
         &json!(1),
+        setup_deadline,
     );
+    // Measure the resume behavior after the recorded Main pull is visible.
+    replay.started = std::time::Instant::now();
     if main_online {
-        // Let the reaper see the recorded Main pull on its first pass over this chat.
         sql(&mut db, &interrupted);
         await_state_until(
             &mut db,
@@ -322,8 +320,24 @@ fn replay_auto_resume(main_online: bool) {
         let row: Value = serde_json::from_slice(&browser("GET", &path, "", address, 200)).unwrap();
         assert_eq!(row["resume_pending"], expected[0]);
     }
-    drop((server, worker, mesh, peer));
     replay.check_budget(name);
+    if main_online {
+        // The resumed turn can become idle before the worker publishes its stop address.
+        let record = replay
+            .home
+            .join("network/sessions")
+            .join(id)
+            .join("worker.json");
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        while !record.is_file() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "fixture worker did not publish its stop address"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    drop((workers, server, mesh, peer));
 }
 
 pub(super) struct WorkerCleanup(pub(super) std::path::PathBuf);
