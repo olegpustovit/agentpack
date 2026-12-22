@@ -552,7 +552,10 @@ impl Notifications {
         let heading = ui.label("Notifications", Label::TITLE);
         let label = match self.kind {
             NotificationKind::Local => "Local notifications",
-            NotificationKind::Push => "Push notifications",
+            NotificationKind::Push => {
+                ui.label("Get notified when a chat needs you or finishes, even when the app is closed.", Label::CAPTION.wrap().grow());
+                "Push notifications"
+            }
         };
         if ui.toggle("notify", label, self.enabled, &Toggle::DEFAULT.disabled(self.changing)).changed {
             *action = Some(Action::Notifications(!self.enabled));
@@ -591,6 +594,20 @@ impl Notifications {
         }
         heading
     }
+}
+
+#[test]
+fn settings_explains_push_before_the_enable_control() {
+    use pxui::{doc, testing, Role};
+    let notifications = Notifications {
+        kind: NotificationKind::Push, enabled: false, changing: false, can_test: false,
+        status: "Off on this device", local_preferences: None,
+        system_preferences: [true, false], test: NotificationTest::Idle,
+    };
+    let ui = doc::frames(2, &mut |ui| { notifications.draw(ui, &mut None); });
+    let explanation = testing::find(&ui, Role::Label, "Get notified when a chat needs you or finishes, even when the app is closed.").unwrap();
+    let toggle = testing::find(&ui, Role::Toggle, "Push notifications").unwrap();
+    assert!(explanation.y + explanation.h <= toggle.y);
 }
 
 #[test]

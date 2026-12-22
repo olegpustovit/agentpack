@@ -343,7 +343,8 @@ fn push_status(enabled: bool, supported: bool, permission: Permission, registrat
         (false, _, _, _) => "Off on this device",
         (_, _, Permission::Denied, _) => "Allow notifications in iOS Settings",
         (_, _, Permission::Unavailable, _) => "Couldn't request notification permission",
-        (_, _, Permission::Unknown | Permission::Requested, _) => "Waiting for notification permission",
+        (_, _, Permission::Unknown, _) => "Notification permission is required",
+        (_, _, Permission::Requested, _) => "Waiting for notification permission",
         (_, _, Permission::Granted, PushRegistration::Registering) => "Registering this device",
         (_, _, Permission::Granted, PushRegistration::Active) => "Push notifications are active",
         (_, _, Permission::Granted, PushRegistration::Failed) => "Registration failed. Turn push off and on to retry.",
@@ -2732,9 +2733,11 @@ fn note_file_hints(paths: &mut Vec<Box<str>>, revision: &mut u64, row: &Row) {
 #[cfg(test)]
 #[test]
 fn runtime_notification_settings_distinguish_os_and_apns_status() {
-    use Permission::{Denied, Granted};
+    use Permission::{Denied, Granted, Requested, Unknown};
     use PushRegistration::{Active, Failed, Registering};
 
+    assert_eq!(push_status(true, true, Unknown, Registering), "Notification permission is required");
+    assert_eq!(push_status(true, true, Requested, Registering), "Waiting for notification permission");
     assert_eq!(push_status(true, true, Denied, Registering), "Allow notifications in iOS Settings");
     assert_eq!(push_status(true, true, Granted, Registering), "Registering this device");
     assert_eq!(push_status(true, true, Granted, Active), "Push notifications are active");
