@@ -45,7 +45,7 @@ pub(super) fn draw(ui: &mut Ui, item: &ChatItem, expanded: bool) -> Option<Actio
         |ui| {
             let text = item.text.as_deref().unwrap_or_default();
             match item.kind.as_ref() {
-                "prompt" | "user_message_chunk" => user(ui, text),
+                "prompt" | "user_message_chunk" => { user(ui, text); }
                 "agent_message_chunk" | "session_message" => action = agent(ui, text),
                 "tool_call" => action = tool(ui, "Tool", item, expanded),
                 "diff" => action = diff(ui, item, expanded),
@@ -63,9 +63,9 @@ pub(super) fn draw(ui: &mut Ui, item: &ChatItem, expanded: bool) -> Option<Actio
     action
 }
 
-pub(super) fn user(ui: &mut Ui, text: &str) {
+pub(super) fn user(ui: &mut Ui, text: &str) -> pxui::Handle {
     ui.label("You", HEADER);
-    ui.label(text, BODY.bold());
+    ui.label(text, BODY.bold())
 }
 
 #[cfg(any(test, feature = "fixtures"))]
@@ -76,7 +76,8 @@ pub(super) fn sent(ui: &mut Ui, text: &str, files: &[app_core::images::Attachmen
             .pad_y(super::ROW_PADDING_Y)
             .gap(3.0),
         |ui| {
-            user(ui, text);
+            let body = user(ui, text);
+            ui.selectable_text(&body);
             for file in files {
                 ui.label(file.name(), Label::CAPTION);
             }

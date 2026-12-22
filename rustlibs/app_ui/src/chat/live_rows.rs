@@ -359,9 +359,12 @@ impl LiveRows {
                 .gap(3.0),
             |ui| {
                 match row.kind {
-                    Kind::User => super::rows::user(ui, &row.text),
+                    Kind::User => {
+                        let label = super::rows::user(ui, &row.text);
+                        markdown::select_text(ui, &row.text, &label, &mut self.content_menu);
+                    }
                     Kind::Thought if !self.expanded.contains(&row.id) => {
-                        ui.label(&row.text, REPLY_TEXT.lines(2));
+                        markdown::selectable_label(ui, &row.text, REPLY_TEXT.lines(2), &mut self.content_menu);
                     }
                     Kind::Tool => {
                         let expanded = self.expanded.iter().position(|id| *id == row.id);
@@ -389,21 +392,23 @@ impl LiveRows {
                             if let Some(cell) = &row.cell {
                                 if !cell.source.is_empty() {
                                     ui.label("Script", Label::CAPTION.bold());
-                                    ui.label(&cell.source, Label::MONO.wrap().grow());
+                                    markdown::selectable_label(ui, &cell.source, Label::MONO.wrap().grow(), &mut self.content_menu);
                                     if ui.button("copy-script", "Copy script", &Button::DEFAULT).clicked {
                                         let _ = ui.request_clipboard_write(&cell.source);
                                     }
                                 }
                                 for result in &cell.responses {
-                                    ui.label(result, Label::MONO.wrap().grow());
+                                    markdown::selectable_label(ui, result, Label::MONO.wrap().grow(), &mut self.content_menu);
                                 }
                                 for (_, call) in &cell.calls {
                                     ui.label(&call.title, Label::CAPTION.bold());
                                     ui.label(super::rows::tool_status(&call.status), Label::CAPTION);
-                                    if !call.text.is_empty() { ui.label(&call.text, Label::MONO.wrap().grow()); }
+                                    if !call.text.is_empty() {
+                                        markdown::selectable_label(ui, &call.text, Label::MONO.wrap().grow(), &mut self.content_menu);
+                                    }
                                 }
                             } else if !row.text.is_empty() {
-                                ui.label(&row.text, Label::MONO.wrap().grow());
+                                markdown::selectable_label(ui, &row.text, Label::MONO.wrap().grow(), &mut self.content_menu);
                             }
                         }
                     }
@@ -441,7 +446,7 @@ impl LiveRows {
                             if let Some(file) = links.file { self.file = Some(file); }
                             if let Some(menu) = links.copy { self.content_menu = Some(menu); }
                         } else if !row.text.is_empty() {
-                            self.text = Some(ui.label(&row.text, REPLY_TEXT));
+                            self.text = Some(markdown::selectable_label(ui, &row.text, REPLY_TEXT, &mut self.content_menu));
                         }
                     }
                 }
@@ -692,7 +697,7 @@ fn message_menu_quotes_the_selected_history_row() {
 #[test]
 fn chat_secondary_press_copies_the_nearest_content_or_the_message_row() {
     use pxui::{doc, testing, Role};
-    let text = "Reply here\n\n[reference](https://example.invalid/docs)\n\n\x60\x60\x60\nfixture code\n\x60\x60\x60";
+    let text = "Reply **here**\n\n[reference](https://example.invalid/docs)\n\n\x60\x60\x60\nfixture code\n\x60\x60\x60";
     let rows = [Row { id: 1, kind: Kind::Agent, text: text.into(), markdown: Some(app_core::markdown::Markdown::parse(text, false, false)), ..Default::default() }];
     let mut view = LiveRows::default();
     let images = Images::default();
@@ -710,6 +715,13 @@ fn chat_secondary_press_copies_the_nearest_content_or_the_message_row() {
         testing::click(&mut ui, (item.x + item.w / 2.0).into(), (item.y + item.h / 2.0).into(), &mut build);
         assert_eq!(ui.clipboard_request().map(str::trim), Some(expected));
     }
+    super::select_read_only(&mut ui, "Reply here", 6, 10, &mut build);
+    let reply = testing::find(&ui, Role::Label, "Reply here").unwrap();
+    assert!(reply.h > 0.0, "styled reply needs a line box for pointer selection");
+    super::context_click(&mut ui, reply, &mut build);
+    let item = testing::find(&ui, Role::MenuItem, "Copy selection").unwrap();
+    testing::click(&mut ui, (item.x + item.w / 2.0).into(), (item.y + item.h / 2.0).into(), &mut build);
+    assert_eq!(ui.clipboard_request(), Some("here"));
     let link = testing::find(&ui, Role::Label, "reference").unwrap();
     super::context_click(&mut ui, link, &mut build);
     let item = testing::find(&ui, Role::MenuItem, "Open link").unwrap();

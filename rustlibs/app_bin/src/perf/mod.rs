@@ -340,6 +340,20 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     if scenario == Scenario::Transcript(false) {
         pxui::testing::find(&app.ui, Role::MenuItem, "Copy row")
             .ok_or("The transcript row menu was absent on the initial frame")?;
+        app.events.clear();
+        app.events.extend([Event::KeyPressed(Key::Escape), Event::KeyReleased(Key::Escape)]);
+        let time = window.time();
+        app.frame(&mut window, time, true)?;
+        if pxui::testing::find(&app.ui, Role::MenuItem, "Copy row").is_some() {
+            return Err("The transcript row menu did not close before selection".into());
+        }
+        let label = app.ui.a11y_nodes().iter().find(|node| app.ui.a11y_name_of(node) == "Check the build output")
+            .ok_or("The transcript selection fixture was absent")?;
+        app.ui.inject_a11y(&[pxui::A11yAction { id: label.id, action_code: 64, end: 5, ..Default::default() }]);
+        present_fixture(&mut app, &mut window)?;
+        if !app.ui.a11y_nodes().iter().any(|node| app.ui.a11y_name_of(node) == "Check the build output" && node.selection == [0, 5]) {
+            return Err("The transcript did not retain the selected text".into());
+        }
         app.ui.set_a11y(false);
     }
     if matches!(scenario, Scenario::Crew("crew-menu", _)) {

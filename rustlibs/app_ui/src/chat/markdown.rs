@@ -1,7 +1,9 @@
 use app_core::markdown::{Block, Link, Markdown, Span, BOLD, CODE, ITALIC, STRIKE};
 use app_core::store::Store;
 use pxui::ui::{Look, Menu, MenuContext, MenuItem, Node, Size};
-use pxui::{Button, Label, Point, Role, TextSpan, Ui};
+use pxui::{Button, Handle, Label, Point, TextSpan, Ui};
+#[cfg(test)]
+use pxui::Role;
 
 use super::REPLY_TEXT;
 use crate::{Route, SessionQuery};
@@ -34,8 +36,22 @@ impl CopyMenu {
 }
 
 pub(super) fn copy_label(ui: &mut Ui, text: &str, style: Label, label: &'static str) -> Option<CopyMenu> {
-    let handle = ui.column(Node::column().flags(super::CONTEXT_HIT), |ui| { ui.label(text, style); });
-    super::context_point(ui, &handle).map(|point| CopyMenu { point, label, text: text.into(), open: None })
+    let mut copy = None;
+    let handle = ui.column(Node::column().flags(super::CONTEXT_HIT), |ui| { selectable_label(ui, text, style, &mut copy); });
+    copy.or_else(|| super::context_point(ui, &handle).map(|point| CopyMenu { point, label, text: text.into(), open: None }))
+}
+
+pub(super) fn selectable_label(ui: &mut Ui, text: &str, style: Label, copy: &mut Option<CopyMenu>) -> Handle {
+    let handle = ui.label(text, style);
+    select_text(ui, text, &handle, copy);
+    handle
+}
+
+pub(super) fn select_text(ui: &mut Ui, text: &str, handle: &Handle, copy: &mut Option<CopyMenu>) {
+    let Some(selected) = ui.selectable_text(handle).and_then(|range| text.get(range)) else { return };
+    if let Some(point) = super::context_point(ui, handle) {
+        *copy = Some(CopyMenu { point, label: "Copy selection", text: selected.into(), open: None });
+    }
 }
 
 pub(super) fn draw(ui: &mut Ui, markdown: &Markdown, store: &Store, card_label: &str, links: &mut Links) {
@@ -162,7 +178,7 @@ fn block_view(ui: &mut Ui, text: &str, block: &Block, store: &Store, card_label:
                         project_label(session), machine_name(store, session)), Label::CAPTION);
                 });
             } else {
-                ui.label(name, REPLY_TEXT);
+                selectable_label(ui, name, REPLY_TEXT, &mut links.copy);
             }
         }
     }
@@ -177,7 +193,7 @@ fn inline(ui: &mut Ui, text: &str, spans: &[Span], style: Label, store: &Store, 
         ui.row(Node::row().wrap(), |ui| {
             for (i, span) in spans.iter().enumerate().filter(|(_, span)| contextual(span)) {
                 ui.id(i as u64, |ui| {
-                    styled(ui, text, &spans[previous..i], style);
+                    styled(ui, text, &spans[previous..i], style, &mut links.copy);
                     let caption = text.get(span.range.clone()).unwrap_or_default();
                     let open = visible_session_link(span, store).is_some() || (files && matches!(span.link, Some(Link::TextFile(_))));
                     let handle = if open {
@@ -191,7 +207,7 @@ fn inline(ui: &mut Ui, text: &str, spans: &[Span], style: Label, store: &Store, 
                         }
                         button.handle
                     } else {
-                        ui.column(Node::column().flags(super::CONTEXT_HIT), |ui| styled(ui, text, std::slice::from_ref(span), style))
+                        ui.column(Node::column().flags(super::CONTEXT_HIT), |ui| styled(ui, text, std::slice::from_ref(span), style, &mut links.copy))
                     };
                     if let Some(point) = super::context_point(ui, &handle) {
                         links.copy = match &span.link {
@@ -204,10 +220,10 @@ fn inline(ui: &mut Ui, text: &str, spans: &[Span], style: Label, store: &Store, 
                 });
                 previous = i + 1;
             }
-            styled(ui, text, &spans[previous..], style);
+            styled(ui, text, &spans[previous..], style, &mut links.copy);
         });
     } else {
-        styled(ui, text, spans, style);
+        styled(ui, text, spans, style, &mut links.copy);
     }
 }
 
@@ -220,7 +236,7 @@ fn visible_session_link<'a>(span: &'a Span, store: &Store) -> Option<(&'a str, &
     store.session(node, id).map(|_| (node.as_ref(), id.as_ref()))
 }
 
-fn styled(ui: &mut Ui, text: &str, spans: &[Span], style: Label) {
+fn styled(ui: &mut Ui, text: &str, spans: &[Span], style: Label, copy: &mut Option<CopyMenu>) {
     let (Some(first), Some(last)) = (spans.first(), spans.last()) else {
         return;
     };
@@ -254,17 +270,11 @@ fn styled(ui: &mut Ui, text: &str, spans: &[Span], style: Label) {
         styles[count] = inline;
         count += 1;
     }
-    if count == 0 {
-        ui.label(value, style);
-    } else {
-        let node = ui.node("text", Node::DEFAULT.w(Size::Grow).role(Role::Label));
-        if ui
-            .text_spans(&node, value, style, &styles[..count])
-            .is_err()
-        {
-            ui.label(value, style);
-        }
+    let node = ui.label(value, style);
+    if count != 0 {
+        let _ = ui.text_line_box(&node, value, style, &styles[..count]);
     }
+    select_text(ui, value, &node, copy);
 }
 
 fn session_route(node: &str, id: &str) -> Route {

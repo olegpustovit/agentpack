@@ -5,6 +5,8 @@ use pxui::{
 };
 use std::fmt::Write;
 
+use super::markdown::{CopyMenu, selectable_label};
+
 pub(super) const LINE_HEIGHT: f32 = 20.0;
 
 #[derive(Clone, Copy, Debug)]
@@ -27,6 +29,7 @@ pub struct Review {
     comments: Vec<Comment>,
     editing: Option<Comment>,
     context: Option<(usize, Option<usize>, Point)>,
+    selection: Option<CopyMenu>,
 }
 
 struct Comment {
@@ -63,7 +66,7 @@ impl Review {
         let selected = self.selected?.min(files.len().saturating_sub(1));
         let size = ui.view_size();
         let mut action = None;
-        let context_open = self.context.is_some();
+        let context_open = self.context.is_some() || self.selection.is_some();
         self.list = None;
         let overlay = ui.modal(
             "review",
@@ -125,7 +128,9 @@ impl Review {
                             );
                             ui.column(Node::column().w(Size::Grow).h(Size::Grow).gap(4.0), |ui| {
                                 let file = &files[selected];
-                                let path = ui.row(Node::row().flags(super::CONTEXT_HIT), |ui| { ui.label(&file.path, Label::CAPTION); });
+                                let path = ui.row(Node::row().flags(super::CONTEXT_HIT), |ui| {
+                                    selectable_label(ui, &file.path, Label::CAPTION, &mut self.selection);
+                                });
                                 if let Some(point) = super::context_point(ui, &path) {
                                     self.context = Some((selected, None, point));
                                 }
@@ -138,7 +143,7 @@ impl Review {
                                         |ui, i| {
                                             let line = &file.lines[i];
                                             let handle = ui.row(Node::row().flags(super::CONTEXT_HIT).h_px(LINE_HEIGHT).gap(8.0).align(Align::Center), |ui| {
-                                                ui.label(&line.text, Label::MONO.ellipsis().grow());
+                                                selectable_label(ui, &line.text, Label::MONO.ellipsis().grow(), &mut self.selection);
                                                 if writable {
                                                     let comment = self.comments.iter().find(|comment| comment.matches(file, line));
                                                     if ui.button("line-comment", if comment.is_some() { "Edit comment" } else { "Comment" }, &Button::DEFAULT).clicked {
@@ -179,6 +184,9 @@ impl Review {
                                 }
                             });
                         });
+                        if self.selection.as_ref().and_then(|menu| menu.draw(ui)).is_some() {
+                            self.selection = None;
+                        }
                         if let Some((file, line, point)) = self.context {
                             let text = files.get(file).and_then(|file| match line {
                                 Some(i) => file.lines.get(i).map(|line| line.text.get(2..).unwrap_or(&line.text)),
@@ -225,7 +233,11 @@ impl Review {
             ReviewAction::Open(i) | ReviewAction::Select(i) => {
                 Some(i.min(files.len().saturating_sub(1)))
             }
-            ReviewAction::Close => None,
+            ReviewAction::Close => {
+                self.context = None;
+                self.selection = None;
+                None
+            }
             ReviewAction::Comment(file, line) => {
                 if let Some((file, line)) = files.get(file).and_then(|file| file.lines.get(line).map(|line| (file, line))) {
                     let mut text = String::with_capacity(1024);
@@ -290,6 +302,12 @@ fn review_context_copies_path_and_unadorned_line_in_read_only_chat() {
         testing::click(&mut ui, (item.x + item.w / 2.0).into(), (item.y + item.h / 2.0).into(), &mut build);
         assert_eq!(ui.clipboard_request(), Some(expected));
     }
+    super::select_read_only(&mut ui, "+     changed", 6, 13, &mut build);
+    let line = testing::find(&ui, Role::Label, "+     changed").unwrap();
+    super::context_click(&mut ui, line, &mut build);
+    let item = testing::find(&ui, Role::MenuItem, "Copy selection").unwrap();
+    testing::click(&mut ui, (item.x + item.w / 2.0).into(), (item.y + item.h / 2.0).into(), &mut build);
+    assert_eq!(ui.clipboard_request(), Some("changed"));
 }
 
 #[test]

@@ -36,6 +36,15 @@ fn context_click(ui: &mut Ui, rect: pxui::Rect, build: &mut dyn FnMut(&mut Ui)) 
     pxui::testing::frame(ui, &[], build);
 }
 
+#[cfg(test)]
+fn select_read_only(ui: &mut Ui, caption: &str, from: u32, to: u32, build: &mut dyn FnMut(&mut Ui)) {
+    let node = ui.a11y_nodes().iter().find(|node| ui.a11y_name_of(node) == caption).unwrap();
+    ui.inject_a11y(&[pxui::A11yAction { id: node.id, action_code: 64, payload: f64::from(from), end: to, ..Default::default() }]);
+    pxui::testing::frame(ui, &[], build);
+    let node = ui.a11y_nodes().iter().find(|node| ui.a11y_name_of(node) == caption).unwrap();
+    assert_eq!(node.selection, [from, to]);
+}
+
 pub fn context_meter(ui: &mut pxui::Ui, label: &str, fraction: Option<f32>) {
     ui.progress("context", label, fraction, &pxui::Progress::DEFAULT);
 }
