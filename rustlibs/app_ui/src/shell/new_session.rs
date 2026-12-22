@@ -21,7 +21,8 @@ use crate::kit::{self, BODY, HERO, META, S};
 use crate::route::Route;
 use super::build_list::harness_name;
 use pxui::geom::Edges;
-use pxui::ui::Align;
+use app_core::readers::session_git::CommitsAs;
+use pxui::ui::{Align, MenuItem};
 use pxui::{Point, Rect, Role};
 
 #[derive(Clone, Debug)]
@@ -42,7 +43,8 @@ pub enum Data {
     Found(Vec<Project>),
     Github(github::Data),
     Packages(packages::Data),
-    Options(Vec<ConfigSetting>),
+    /// What the agent offers in this folder, and who commits there.
+    Options(Vec<ConfigSetting>, Option<CommitsAs>),
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -86,6 +88,8 @@ pub struct NewSheet {
     folder: Option<FolderPage>,
     agents: Vec<AgentAccount>,
     identities: Vec<GitIdentity>,
+    git: Option<CommitsAs>,
+    git_menu: Option<Rect>,
     modes: Vec<Box<str>>,
     option_target: Option<StartOptions>,
     options: Vec<ConfigSetting>,
@@ -353,7 +357,8 @@ impl NewSheet {
                 }
             }
             Ok(Data::Packages(data)) => self.packages.apply(data),
-            Ok(Data::Options(options)) => {
+            Ok(Data::Options(options, git)) => {
+                self.git = git;
                 self.options = options;
                 self.options_need_update = false;
             }
@@ -402,7 +407,7 @@ impl NewSheet {
         if self.directory == directory {
             return;
         }
-        self.identity = None;
+        (self.identity, self.git) = (None, None);
         self.directory = directory;
         self.checkout = "".into();
         self.carry = true;
@@ -886,12 +891,16 @@ impl NewSheet {
             }
         }
         if !self.identities.is_empty() {
-            let current = self.identity.as_ref().and_then(|id| self.identities.iter().position(|row| row.id == *id));
-            let value = format!("Git: {}", current.map_or("project", |index| &*self.identities[index].label));
-            let items = (0..=self.identities.len()).map(|at| at.checked_sub(1).map_or(Choice::new("Project identity"), |at| Choice { detail: "This session only", ..Choice::new(&self.identities[at].label) }));
-            if let Some(index) = picker_foot(ui, "start-identity", picking, "Git identity", &value, quiet, items, Some(current.map_or(0, |index| index + 1)), &[]) {
-                self.identity = index.checked_sub(1).map(|index| self.identities[index].id.clone());
-                dirty = true;
+            let inherited = self.git.as_ref().and_then(CommitsAs::current).map_or("machine", |row| &*row.label);
+            let current = self.identity.as_ref().and_then(|id| self.identities.iter().find(|row| row.id == *id));
+            let value = format!("Git: {}", current.map_or(inherited, |row| &*row.label));
+            if let Some(anchor) = crate::settings::ledger::popup(ui, "start-identity", "Git identity", &value, Size::Fit, kit::TEXT) { self.git_menu = Some(anchor); }
+            if let Some(anchor) = self.git_menu {
+                let items: Vec<_> = std::iter::once(format!("Git: {inherited}")).chain(self.identities.iter().map(|row| format!("Git: {}", row.label))).collect();
+                let items: Vec<_> = items.iter().map(|text| MenuItem::new(text)).collect();
+                let menu = kit::menu_under(ui, "start-identities", anchor, false, "Git identity", &items);
+                if let Some(index) = menu.chosen { self.identity = index.checked_sub(1).map(|index| self.identities[index].id.clone()); }
+                if menu.chosen.is_some() || menu.dismissed { self.git_menu = None; dirty = true; }
             }
         }
         dirty

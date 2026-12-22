@@ -24,7 +24,8 @@ pub(super) fn read(client: &mut Client, node: &str, request: &Read) -> Result<Da
         Read::Found => client.found_folders(node).map(Data::Found),
         Read::Options(target) => client.start_options(node, target).map(|mut options| {
             options.retain(|option| matches!(option.role, app_core::store::ConfigRole::Model | app_core::store::ConfigRole::Effort));
-            Data::Options(options)
+            let place = app_core::readers::project::Target { machine: node.into(), directory: target.directory.clone() };
+            Data::Options(options, client.project_git(&place).ok().flatten())
         }),
         Read::Packages(request) => {
             use app_core::readers::system_panes::McpLoginState;
