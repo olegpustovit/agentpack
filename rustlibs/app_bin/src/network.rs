@@ -1401,7 +1401,7 @@ mod tests {
                 "/api/status",
                 r#"{"authenticated":true,"email":"native-fixture@example.com"}"#,
             ),
-            ("/api/limits", r#"{"limits":[]}"#),
+            ("/api/limits?cached=1", r#"{"limits":[]}"#),
             ("/api/crew/threads", r#"{"threads":[]}"#),
         ] {
             answer(incoming(server, path).0, "200 OK", body);

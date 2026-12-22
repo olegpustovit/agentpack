@@ -891,11 +891,10 @@ pub(super) fn schedule(g: &mut Gateway, local: &str, requested: &str) {
     }
     let home = g.archive.home.to_owned();
     let logs = g.logs.hook.logs();
-    let hub = g.events.clone();
     std::thread::spawn(move || {
-        match collect(&control, &home, STALE, &logs) {
-            Ok(_) => hub.emit(events::Message::topic("limits")),
-            Err(err) => replication::failure(&logs, "gateway.limits_refresh", &err),
+        // The state poller announces committed changes to the limits table.
+        if let Err(err) = collect(&control, &home, STALE, &logs) {
+            replication::failure(&logs, "gateway.limits_refresh", &err);
         }
         control.refreshing.store(false, Ordering::Release);
     });

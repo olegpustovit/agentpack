@@ -7,7 +7,7 @@ struct Limits {
     limits: Option<Vec<Limit>>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Limit {
     pub node_id: Option<Box<str>>,
@@ -19,7 +19,7 @@ pub struct Limit {
     pub windows: Option<Vec<Window>>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Window {
     pub id: Box<str>,
@@ -33,7 +33,15 @@ pub struct Window {
 
 impl Client {
     pub fn limits(&mut self, node: Option<&str>) -> Result<Vec<Limit>, Error> {
-        let result: Limits = super::decode(self.read("/api/limits", node, Timeout::Default)?)?;
+        self.read_limits("/api/limits", node)
+    }
+
+    pub(crate) fn cached_limits(&mut self) -> Result<Vec<Limit>, Error> {
+        self.read_limits("/api/limits?cached=1", None)
+    }
+
+    fn read_limits(&mut self, path: &str, node: Option<&str>) -> Result<Vec<Limit>, Error> {
+        let result: Limits = super::decode(self.read(path, node, Timeout::Default)?)?;
         Ok(result.limits.unwrap_or_default())
     }
 }

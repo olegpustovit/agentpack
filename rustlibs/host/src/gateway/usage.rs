@@ -224,7 +224,9 @@ fn read_report(
 pub(super) fn limits(g: &mut Gateway, _: &mut Request, call: &Call) -> Result<Reply, Failure> {
     let local = local(g.db).map_err(|_| (503, "limits state unavailable"))?;
     let node = call.arg("node").unwrap_or_default();
-    collect::schedule(g, &local, node);
+    if call.arg("cached") != Some("1") {
+        collect::schedule(g, &local, node);
+    }
     let mut snapshots = Vec::new();
     for (node, mut body) in rows(
         g.db,

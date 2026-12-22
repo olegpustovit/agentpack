@@ -389,7 +389,7 @@ pub fn refetch(client: &mut Client, queries: Queries, publish: &mut dyn FnMut(Up
         publish(Update::Status(client.status()));
     }
     if queries.contains(Queries::LIMITS) {
-        publish(Update::Limits(client.limits(None)));
+        publish(Update::Limits(client.cached_limits()));
     }
     if client.auth() == crate::auth::Auth::SignedOut {
         publish(Update::SignedOut);
