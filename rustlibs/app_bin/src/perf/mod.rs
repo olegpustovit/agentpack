@@ -23,6 +23,7 @@ pub(super) enum Scenario {
     History,
     HistoryPrepend,
     NewSession,
+    OlderNewSession,
     BrowseFolders,
     GithubSession,
     StartPackages,
@@ -51,7 +52,7 @@ pub(super) enum Scenario {
     Problems(bool),
     VaultSecret,
     VaultReturn,
-    OmpModels,
+    OmpModels(bool),
     Pane(app_ui::settings::Pane),
     OlderMachine,
     OlderSettings,
@@ -222,6 +223,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
 
     let session_sheet: Option<fn() -> app_ui::shell::new_session::NewSheet> = match scenario {
         Scenario::NewSession => Some(app_ui::shell::new_session::worktree_fixture),
+        Scenario::OlderNewSession => Some(app_ui::shell::new_session::older_worktree_fixture),
         Scenario::BrowseFolders => Some(app_ui::shell::new_session::browse_fixture),
         Scenario::GithubSession => Some(app_ui::shell::new_session::github_fixture),
         Scenario::StartPackages => Some(app_ui::shell::new_session::packages_fixture),
@@ -280,8 +282,8 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         app.perf_show_settings_pane(app_ui::settings::Pane::Vault);
         app.app.shell_mut().navigate(app_ui::parse("/system?callback=denied#vault").unwrap());
     }
-    if scenario == Scenario::OmpModels {
-        app.perf_show_omp_models();
+    if let Scenario::OmpModels(older) = scenario {
+        app.perf_show_omp_models(older);
     }
     if scenario == Scenario::SystemRetry {
         app.app.shell_mut().alerts.hud_retry_failure(
@@ -560,6 +562,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::SessionList => ("session-list", MEASURED_FRAMES),
         Scenario::History => ("build-history", MEASURED_FRAMES),
         Scenario::NewSession => ("new-session", MEASURED_FRAMES),
+        Scenario::OlderNewSession => ("older-new-session", MEASURED_FRAMES),
         Scenario::BrowseFolders => ("browse-folders", MEASURED_FRAMES),
         Scenario::GithubSession => ("github-session", MEASURED_FRAMES),
         Scenario::StartPackages => ("start-packages", MEASURED_FRAMES),
@@ -588,7 +591,8 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::Problems(true) => ("problem-detail", MEASURED_FRAMES),
         Scenario::VaultSecret => ("vault-secret", MEASURED_FRAMES),
         Scenario::VaultReturn => ("vault-return", MEASURED_FRAMES),
-        Scenario::OmpModels => ("omp-models", MEASURED_FRAMES),
+        Scenario::OmpModels(false) => ("omp-models", MEASURED_FRAMES),
+        Scenario::OmpModels(true) => ("older-omp-models", MEASURED_FRAMES),
         Scenario::Pane(pane) => (pane.anchor(), MEASURED_FRAMES),
         Scenario::OlderMachine => ("older-machine", MEASURED_FRAMES),
         Scenario::OlderSettings => ("older-settings", MEASURED_FRAMES),

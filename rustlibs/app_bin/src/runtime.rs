@@ -783,7 +783,7 @@ impl Runtime {
         if matches!(shell.route, Route::Project { .. }) {
             if let Some((target, change)) = shell.project.take_action() {
                 if let app_ui::shell::project::Action::OpenApp(url) = change {
-                    shell.project.failed(&target);
+                    shell.project.failed(&target, ErrorKind::Unreachable);
                     if platform.open_url(&url).is_err() {
                         self.show_error(
                             ErrorKind::Unreachable.into(),
@@ -796,7 +796,7 @@ impl Runtime {
                     target.clone(),
                     change,
                 ))) {
-                    shell.project.failed(&target);
+                    shell.project.failed(&target, ErrorKind::Unreachable);
                     self.show_error(
                         ErrorKind::Unreachable.into(),
                         "Couldn't send the project request",
@@ -1246,7 +1246,7 @@ impl Runtime {
                         app_core::readers::project::packages::PackageReply::Login(server, login),
                     )) => {
                         if platform.open_url(&login.authorize_url).is_err() {
-                            shell.project.failed(&target);
+                            shell.project.failed(&target, ErrorKind::Unreachable);
                             self.show_error(
                                 ErrorKind::Unreachable.into(),
                                 "Couldn't open the sign-in link",
@@ -1257,7 +1257,7 @@ impl Runtime {
                     }
                     Ok(reply) => shell.project.replace(&target, reply),
                     Err(error) => {
-                        shell.project.failed(&target);
+                        shell.project.failed(&target, error.kind.clone());
                         self.show_system_error(error, failure, retry.take());
                     }
                 }

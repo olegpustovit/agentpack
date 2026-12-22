@@ -280,8 +280,12 @@ impl Panes {
     }
 
     #[cfg(feature = "fixtures")]
-    pub fn open_omp_models_fixture(&mut self) {
-        self.omp_models = Some(Ok(super::omp::catalog_fixture()));
+    pub fn open_omp_models_fixture(&mut self, older: bool) {
+        self.omp_models = Some(if older {
+            Err(ErrorKind::NeedsUpdate.into())
+        } else {
+            Ok(super::omp::catalog_fixture())
+        });
         self.omp_picker = Some(ModelPicker::new("modelRoles.default".into(), "Default model".into()));
     }
 

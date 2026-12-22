@@ -85,6 +85,7 @@ pub struct NewSheet {
     modes: Vec<Box<str>>,
     option_target: Option<StartOptions>,
     options: Vec<ConfigSetting>,
+    options_need_update: bool,
     option_picks: Vec<(usize, usize)>,
     github: github::Picker,
     packages: packages::Packages,
@@ -262,6 +263,7 @@ impl NewSheet {
         {
             let target = StartOptions { directory: self.directory().into(), harness: self.harness.clone(), mode: self.mode.clone() };
             self.options.clear();
+            self.options_need_update = false;
             self.option_picks.clear();
             self.option_target = Some(target.clone());
             self.queue(Read::Options(target));
@@ -315,8 +317,13 @@ impl NewSheet {
                 }
             }
             Ok(Data::Packages(data)) => self.packages.apply(data),
-            Ok(Data::Options(options)) => self.options = options,
-            Err(error) if matches!(read, Read::Options(_)) && error.kind == ErrorKind::NeedsUpdate => (),
+            Ok(Data::Options(options)) => {
+                self.options = options;
+                self.options_need_update = false;
+            }
+            Err(error) if matches!(read, Read::Options(_)) && error.kind == ErrorKind::NeedsUpdate => {
+                self.options_need_update = true;
+            }
             Err(error) => self.failed_read = Some((read, error)),
         }
     }
@@ -623,6 +630,7 @@ impl NewSheet {
                         ui.label("Needs update", Label::CAPTION);
                     } else {
                         let message = match retry {
+                            Read::Options(_) => "Couldn't load agent options",
                             Read::Github(_) => "Couldn't load GitHub",
                             Read::CreateFolder { .. } => "Couldn't create folder",
                             Read::Packages(packages::Read::Catalog(_)) => {
@@ -976,6 +984,9 @@ impl NewSheet {
                 dirty |= self.toggle_control(Control::Mode);
             }
             if !self.terminal && self.options_current() {
+                if self.options_need_update {
+                    ui.label("Needs update", Label::CAPTION);
+                }
                 for (index, option) in self.options.iter().enumerate() {
                     if let ConfigKind::Choice { selected, choices } = &option.kind {
                         let pick = self.option_picks.iter().find(|(row, _)| *row == index).map_or(*selected, |(_, pick)| *pick);
@@ -1224,6 +1235,24 @@ fn new_session_model_and_reasoning_are_scoped_to_the_launch_target() {
     assert!(matches!(sheet.next_read(&Store::default()), Some((_, _, Read::Options(target))) if target.mode.as_ref() == "review"));
 }
 
+#[test]
+fn older_peer_can_start_a_chat_without_model_options() {
+    use pxui::{FrameIn, Role, testing};
+    let mut sheet = fixture();
+    sheet.option_target = None;
+    let store = Store::default();
+    let (generation, _, read) = sheet.next_read(&store).unwrap();
+    assert!(matches!(read, Read::Options(_)));
+    sheet.finish_read(generation, read, Err(ErrorKind::NeedsUpdate.into()));
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    ui.frame(&FrameIn::new(700.0, 420.0), &mut |ui| { sheet.draw_controls(ui); }).unwrap();
+    assert!(testing::find(&ui, Role::Label, "Needs update").is_some());
+    assert!(testing::find(&ui, Role::Button, "Model").is_none());
+    assert!(sheet.start_enabled(&store));
+    assert!(sheet.next_read(&store).is_none());
+}
+
 #[cfg(test)]
 #[test]
 fn new_session_sheet_submits_the_selected_chat_and_keeps_progress_on_failure() {
@@ -1278,6 +1307,15 @@ pub fn worktree_fixture() -> NewSheet {
         directory: sheet.directory.clone(), kind: "checkout".into(),
         branch: Some("main".into()), dirty: Some(1),
     }]);
+    sheet
+}
+
+#[cfg(feature = "fixtures")]
+pub fn older_worktree_fixture() -> NewSheet {
+    let mut sheet = worktree_fixture();
+    sheet.options.clear();
+    sheet.option_picks.clear();
+    sheet.options_need_update = true;
     sheet
 }
 

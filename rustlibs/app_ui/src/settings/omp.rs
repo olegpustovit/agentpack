@@ -1,5 +1,5 @@
 use super::{OmpChange, PaneAction};
-use app_core::client::Error;
+use app_core::client::{Error, ErrorKind};
 use app_core::readers::system_panes::{OmpCatalog, OmpAvailability, OmpModel};
 use pxui::{Button, Dropdown, Label, Overlay, Pick, PickRow, Picker, Segment, Ui};
 
@@ -36,9 +36,9 @@ impl ModelPicker {
                 ui.label(&self.label, Label::TITLE);
                 let catalog = match models {
                     Some(Ok(catalog)) => catalog,
-                    Some(Err(_)) => {
-                        ui.label("Couldn't load models from this gateway", Label::BODY);
-                        if ui
+                    Some(Err(error)) => {
+                        ui.label(error.kind.unavailable_label().unwrap_or("Couldn't load models from this gateway"), Label::BODY);
+                        if error.kind != ErrorKind::NeedsUpdate && ui
                             .button("retry-model-catalog", "Retry", &Button::DEFAULT)
                             .clicked
                         {
@@ -226,4 +226,19 @@ fn settings_omp_model_picker_filters_kinds_and_searches_case_insensitively() {
     assert!(!visible("Fixture Image"));
     assert!(visible("Needs update on Lab"));
     assert!(testing::find(&ui, Role::Button, "Cancel").is_some());
+}
+
+#[test]
+fn older_peer_omp_picker_offers_no_retry_for_a_missing_catalog() {
+    use pxui::{Role, doc, testing};
+    let mut picker = ModelPicker::new("modelRoles.default".into(), "Default model".into());
+    for (kind, label, retry) in [
+        (ErrorKind::NeedsUpdate, "Needs update", false),
+        (ErrorKind::Status(503), "Couldn't load models from this gateway", true),
+    ] {
+        let models = Err(kind.into());
+        let ui = doc::frames(2, &mut |ui| { picker.draw(ui, Some(&models), &mut None); });
+        assert!(testing::find(&ui, Role::Label, label).is_some());
+        assert_eq!(testing::find(&ui, Role::Button, "Retry").is_some(), retry);
+    }
 }

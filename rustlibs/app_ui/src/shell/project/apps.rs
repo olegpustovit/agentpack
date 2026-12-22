@@ -1,3 +1,4 @@
+use app_core::client::ErrorKind;
 use app_core::readers::project::{
     Apps,
     apps::{AppAction, AppReply, Instance, Spec, valid_app_name},
@@ -23,7 +24,7 @@ struct LogView {
     lines: Vec<Box<str>>,
     truncated: bool,
     next: Option<Instant>,
-    failed: bool,
+    failure: Option<ErrorKind>,
 }
 
 #[derive(Default)]
@@ -169,14 +170,15 @@ impl AppPane {
                 &[DialogButton::new("Close").cancel()],
                 &Dialog::DEFAULT,
                 &mut |ui: &mut Ui| {
-                    if logs.failed {
-                        ui.label("Couldn't load logs", Label::BODY);
-                        retry = ui.button("retry-app-logs", "Retry", &Button::DEFAULT).clicked;
+                    if let Some(error) = &logs.failure {
+                        ui.label(error.unavailable_label().unwrap_or("Couldn't load logs"), Label::BODY);
+                        retry = *error != ErrorKind::NeedsUpdate
+                            && ui.button("retry-app-logs", "Retry", &Button::DEFAULT).clicked;
                     }
                     if logs.truncated {
                         ui.label("Showing the end of the log", Label::CAPTION);
                     }
-                    if logs.lines.is_empty() && !logs.failed {
+                    if logs.lines.is_empty() && logs.failure.is_none() {
                         ui.label("No output yet", Label::BODY);
                     }
                     ui.list(
@@ -194,7 +196,7 @@ impl AppPane {
                 self.logs = None;
                 redraw = true;
             } else if retry {
-                logs.failed = false;
+                logs.failure = None;
                 logs.next = Some(Instant::now());
                 redraw = true;
             }
@@ -280,7 +282,7 @@ impl AppPane {
             Intent::Logs(i, j) => {
                 let (name, directory, instance) = selected(i, j)?;
                 let run_id = instance?.run_id.clone();
-                self.logs = Some(LogView { name: name.clone(), directory: directory.into(), run_id: run_id.clone(), lines: Vec::new(), truncated: false, next: None, failed: false });
+                self.logs = Some(LogView { name: name.clone(), directory: directory.into(), run_id: run_id.clone(), lines: Vec::new(), truncated: false, next: None, failure: None });
                 AppAction::Logs {
                     name: name.clone(),
                     directory: directory.into(),
@@ -409,7 +411,7 @@ impl AppPane {
                 if let Some(logs) = self.logs.as_mut().filter(|logs| logs.name == name && logs.run_id == run_id) {
                     logs.lines = lines;
                     logs.truncated = truncated;
-                    logs.failed = false;
+                    logs.failure = None;
                     logs.next = Some(Instant::now() + Duration::from_secs(1));
                 }
                 None
@@ -417,9 +419,9 @@ impl AppPane {
         }
     }
 
-    pub fn failed(&mut self) {
+    pub fn failed(&mut self, kind: ErrorKind) {
         if let Some(logs) = &mut self.logs {
-            logs.failed = true;
+            logs.failure = Some(kind);
             logs.next = None;
         }
     }
@@ -558,6 +560,13 @@ fn project_apps_reports_failure_and_retries_the_same_log_run() {
     assert_eq!(logs.lines[0].as_ref(), "initial output");
     logs.next = Some(Instant::now());
     assert!(matches!(pane.take(&apps, "/main"), Some(AppCommand::Server(AppAction::Logs { directory, run_id: Some(id), .. })) if id.as_ref() == "run-1" && directory.as_ref() == "/main"));
-    pane.failed();
+    pane.failed(ErrorKind::Status(500));
+    let ui = doc::frames(2, &mut |ui| { pane.draw(ui, &apps, true); });
+    assert!(testing::find(&ui, Role::Button, "Retry").is_some());
+    pane.failed(ErrorKind::NeedsUpdate);
+    let ui = doc::frames(2, &mut |ui| { pane.draw(ui, &apps, true); });
+    assert!(testing::find(&ui, Role::Label, "Needs update").is_some());
+    assert!(testing::find(&ui, Role::Button, "Retry").is_none());
+    assert_eq!(pane.logs.as_ref().unwrap().lines[0].as_ref(), "initial output");
     assert!(pane.take(&apps, "/main").is_none());
 }

@@ -66,6 +66,7 @@ pub struct Details {
     pub row: Option<Project>,
     pub apps: Result<Apps, Error>,
     pub vault: Vec<Connection>,
+    pub vault_needs_update: bool,
 }
 use pxui::{SearchField, Ui};
 
@@ -98,6 +99,7 @@ pub struct ProjectPage {
     connected: bool,
     target: Option<Target>,
     details: Option<Details>,
+    read_failure: Option<ErrorKind>,
     env: env::Env,
     section: Section,
     snapshots: snapshots::Snapshots,
@@ -119,6 +121,7 @@ impl ProjectPage {
             connected: false,
             target: None,
             details: None,
+            read_failure: None,
             env: env::Env::default(),
             section: Section::default(),
             snapshots: snapshots::Snapshots::default(),
@@ -143,6 +146,7 @@ impl ProjectPage {
                 .is_some_and(|target| target.matches(machine, folder))
             {
                 self.details = None;
+                self.read_failure = None;
                 self.env = env::Env::default();
                 self.section = Section::default();
                 self.snapshots = snapshots::Snapshots::default();
@@ -177,6 +181,7 @@ impl ProjectPage {
         self.artifacts = artifacts::LocalItems::default();
         self.snapshots = snapshots::Snapshots::default();
         self.details = None;
+        self.read_failure = None;
         self.env = env::Env::default();
         self.busy = false;
     }
@@ -185,6 +190,7 @@ impl ProjectPage {
         if self.target.as_ref() == Some(target) {
             match reply {
                 Reply::Details(details, saved) => {
+                    self.read_failure = None;
                     self.details = Some(details);
                     if saved {
                         self.env.saved();
@@ -215,6 +221,7 @@ impl ProjectPage {
                     if let Some(details) = &mut self.details {
                         details.row = row;
                         details.vault = vault;
+                        details.vault_needs_update = false;
                     }
                 }
                 Reply::App(reply) => {
@@ -229,11 +236,12 @@ impl ProjectPage {
         }
     }
 
-    pub fn failed(&mut self, target: &Target) {
+    pub fn failed(&mut self, target: &Target, kind: ErrorKind) {
         if self.target.as_ref() == Some(target) {
+            if self.details.is_none() { self.read_failure = Some(kind.clone()); }
             self.artifacts.fail();
             self.busy = false;
-            self.apps.failed();
+            self.apps.failed(kind);
             self.packages.failed();
         }
     }
@@ -340,6 +348,7 @@ impl ProjectPage {
                 ..Default::default()
             }),
             vault: Vec::new(),
+            vault_needs_update: false,
             apps: Ok(Apps {
                 source: "repo".into(),
                 apps: vec![app_core::readers::project::apps::App {
@@ -378,7 +387,10 @@ impl ProjectPage {
 
     fn draw_connected(&mut self, ui: &mut Ui) -> bool {
         let Some(details) = &self.details else {
-            ui.label("Loading project", Label::BODY);
+            let label = self.read_failure.as_ref().map_or("Loading project", |kind| {
+                kind.unavailable_label().unwrap_or("Couldn't load project")
+            });
+            ui.label(label, Label::BODY);
             return false;
         };
         let Some(row) = &details.row else {
@@ -408,6 +420,10 @@ impl ProjectPage {
         if let Some(selected) = selection.chosen.filter(|_| selection.response.changed) {
             self.section = Section::ALL[selected];
             return true;
+        }
+        if details.vault_needs_update && matches!(self.section, Section::Environment | Section::Packages) {
+            ui.label("Vault", Label::CAPTION.bold());
+            ui.label("Needs update", Label::CAPTION);
         }
         if self.section == Section::Packages {
             self.artifacts.draw_moving_package(ui);
@@ -508,6 +524,28 @@ mod tests {
     use pxui::{doc, testing};
 
     #[test]
+    fn older_peer_project_keeps_package_and_environment_views_when_optional_routes_are_missing() {
+        let mut page = ProjectPage::fixture();
+        page.connect();
+        page.sync(&crate::parse("/sessions/project/desk/%2Fcheckout").unwrap());
+        let target = page.target.clone().unwrap();
+        page.failed(&target, ErrorKind::NeedsUpdate);
+        let ui = doc::frames(2, &mut |ui| { page.draw(ui); });
+        assert!(testing::find(&ui, Role::Label, "Needs update").is_some());
+        page.replace(&target, Reply::Details(Details {
+            row: Some(Project { name: "Fixture".into(), available: true, ..Default::default() }),
+            vault: Vec::new(), vault_needs_update: true, apps: Ok(Apps::default()),
+        }, false));
+        page.section = Section::Environment;
+        let ui = doc::frames(2, &mut |ui| { page.draw(ui); });
+        assert!(testing::find(&ui, Role::Label, "Needs update").is_some());
+        assert!(testing::find(&ui, Role::Button, "Retry").is_none());
+        page.section = Section::Apps;
+        let ui = doc::frames(2, &mut |ui| { page.draw(ui); });
+        assert!(testing::find(&ui, Role::Label, "No apps").is_some());
+    }
+
+    #[test]
     fn project_package_deep_link_focuses_and_searches_once() {
         let mut page = ProjectPage::fixture();
         page.perf_fixture(Section::Packages);
@@ -516,7 +554,7 @@ mod tests {
         assert!(page.take_action().is_none());
         page.replace(&target, Reply::Details(Details {
             row: Some(Project { name: "Fixture".into(), available: true, ..Default::default() }),
-            vault: Vec::new(), apps: Ok(Apps::default()),
+            vault: Vec::new(), vault_needs_update: false, apps: Ok(Apps::default()),
         }, false));
         let ui = doc::frames(2, &mut |ui| { page.draw(ui); });
         assert!(ui.a11y_nodes().iter().any(|node| {

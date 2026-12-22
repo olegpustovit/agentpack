@@ -1,5 +1,6 @@
 use super::{Action, Crew};
 use crate::Route;
+use app_core::client::ErrorKind;
 use pxui::ui::{Node, key_of};
 use pxui::{Button, Label, Toggle, Ui};
 
@@ -46,9 +47,9 @@ impl Crew {
                     });
                 }
             }
-            Some(Err(_)) => {
-                ui.label("Couldn't load MCP connections", Label::CAPTION);
-                if ui.button("retry-connections", "Retry", &Button::DEFAULT).clicked {
+            Some(Err(error)) => {
+                ui.label(error.kind.unavailable_label().unwrap_or("Couldn't load MCP connections"), Label::CAPTION);
+                if error.kind != ErrorKind::NeedsUpdate && ui.button("retry-connections", "Retry", &Button::DEFAULT).clicked {
                     self.action = Some(Action::ReadConnections);
                 }
             }
@@ -66,4 +67,15 @@ impl Crew {
         }
         manage.then(|| Route::System { query: Default::default(), anchor: Some("connections".into()) })
     }
+}
+
+#[test]
+fn older_peer_crew_connections_keep_vault_navigation() {
+    use pxui::{Role, doc, testing};
+    let mut crew = super::crew_fixture();
+    crew.connections = Some(Err(ErrorKind::NeedsUpdate.into()));
+    let ui = doc::frames(2, &mut |ui| { crew.draw_connections(ui, "fixture-agent"); });
+    assert!(testing::find(&ui, Role::Label, "Needs update").is_some());
+    assert!(testing::find(&ui, Role::Button, "Retry").is_none());
+    assert!(testing::find(&ui, Role::Button, "Manage Vault connections").is_some());
 }

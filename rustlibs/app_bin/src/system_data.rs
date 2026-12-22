@@ -589,14 +589,14 @@ fn project(client: &mut Client, target: &Target) -> Result<Details, Error> {
     if matches!(&apps, Err(error) if error.kind == ErrorKind::SignedOut) {
         return Err(apps.err().unwrap());
     }
-    let vault = if apps.as_ref().is_ok_and(|apps| !apps.read_only()) && row.as_ref().is_some_and(|row| row.available) {
+    let (vault, vault_needs_update) = if apps.as_ref().is_ok_and(|apps| !apps.read_only()) && row.as_ref().is_some_and(|row| row.available) {
         match client.project_connections() {
-            Ok(vault) => vault,
+            Ok(vault) => (vault, false),
             Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
-            Err(_) => Vec::new(),
+            Err(error) => (Vec::new(), error.kind == ErrorKind::NeedsUpdate),
         }
-    } else { Vec::new() };
-    Ok(Details { row, apps, vault })
+    } else { (Vec::new(), false) };
+    Ok(Details { row, apps, vault, vault_needs_update })
 }
 
 fn usage(client: &mut Client) -> Result<system::UsageReport, Error> {

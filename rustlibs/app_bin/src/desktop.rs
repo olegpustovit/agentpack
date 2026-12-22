@@ -440,9 +440,9 @@ impl App {
     }
 
     #[cfg(all(target_os = "macos", feature = "counting"))]
-    pub(super) fn perf_show_omp_models(&mut self) {
+    pub(super) fn perf_show_omp_models(&mut self, older: bool) {
         self.perf_show_settings_pane(app_ui::settings::Pane::Omp);
-        self.app.shell_mut().system.settings.panes.open_omp_models_fixture();
+        self.app.shell_mut().system.settings.panes.open_omp_models_fixture(older);
     }
 
     #[cfg(all(target_os = "macos", feature = "counting"))]
