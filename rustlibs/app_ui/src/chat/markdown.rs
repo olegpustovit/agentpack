@@ -1,6 +1,6 @@
 use app_core::markdown::{Block, Link, Markdown, Span, BOLD, CODE, ITALIC, STRIKE};
 use app_core::store::Store;
-use pxui::ui::{Look, Menu, MenuContext, MenuItem, Node, Size};
+use pxui::ui::{Align, Look, Menu, MenuContext, MenuItem, Node, Size};
 use pxui::{Button, Handle, Label, Point, TextSpan, Ui};
 #[cfg(test)]
 use pxui::Role;
@@ -97,20 +97,27 @@ fn block_view(ui: &mut Ui, text: &str, block: &Block, store: &Store, card_label:
             });
         }
         Block::Code { language, range } => {
-            ui.column(Node::column().gap(2.0), |ui| {
-                let code = text.get(range.clone()).unwrap_or_default();
-                ui.row(Node::row().gap(8.0), |ui| {
-                    if !language.is_empty() {
-                        ui.label(language, Label::CAPTION);
-                    }
-                    if ui
-                        .button("copy-code", "Copy code", &Button::DEFAULT)
-                        .clicked
-                    {
-                        let _ = ui.request_clipboard_write(code);
-                    }
+            ui.row(Node::row().gap(8.0), |ui| {
+                ui.node(
+                    "code-rule",
+                    Node::DEFAULT.w_px(1.0).align_self(Align::Stretch)
+                        .look(Look::NONE.fill(ui.tokens().border())),
+                );
+                ui.column(Node::column().gap(2.0).w(Size::Grow), |ui| {
+                    let code = text.get(range.clone()).unwrap_or_default();
+                    ui.row(Node::row().gap(8.0), |ui| {
+                        if !language.is_empty() {
+                            ui.label(language, Label::CAPTION);
+                        }
+                        if ui
+                            .button("copy-code", "Copy code", &Button::DEFAULT)
+                            .clicked
+                        {
+                            let _ = ui.request_clipboard_write(code);
+                        }
+                    });
+                    if let Some(menu) = copy_label(ui, code, Label::MONO.wrap().grow(), "Copy code") { links.copy = Some(menu); }
                 });
-                if let Some(menu) = copy_label(ui, code, Label::MONO.wrap().grow(), "Copy code") { links.copy = Some(menu); }
             });
         }
         Block::Quote(children) => {
@@ -339,6 +346,10 @@ fn styled_markdown_copies_a_code_block_through_the_clipboard_request() {
     };
     let mut ui = pxui::doc::frames(2, &mut build);
     let button = pxui::testing::find(&ui, Role::Button, "Copy code").unwrap();
+    assert!(ui.layers().flat_map(|layer| layer.instances.iter()).any(|instance| {
+        let [x, y, width, height] = instance.rect;
+        width == 1.0 && x < button.x && y <= button.y && height > button.h
+    }), "a vertical rule spans the code block to the left of the copy control");
     pxui::testing::click(
         &mut ui,
         f64::from(button.x + button.w / 2.0),
