@@ -370,7 +370,8 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         }
 
         if scenario == Scenario::SessionList && index + 20 >= WARMUP_FRAMES {
-            app.perf_set_build_search(search_needle);
+            let query = if index % 2 == 0 { search_needle.as_slice() } else { b"Conversatio" };
+            app.perf_set_build_search(query);
             app.events.clear();
             let wall_start = std::time::Instant::now();
             mem_sys::local_reset();
@@ -718,7 +719,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     }
     if matches!(
         scenario,
-        Scenario::FixtureChatStream | Scenario::LongChat | Scenario::Fling
+        Scenario::SessionList | Scenario::FixtureChatStream | Scenario::LongChat | Scenario::Fling
     ) && (build[98] >= 1_500_000 || frame[98] >= 2_500_000 || wall[98] >= 8_000_000)
     {
         return Err(format!(

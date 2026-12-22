@@ -127,7 +127,7 @@ impl BuildList {
 
     pub fn finish_history(&mut self, result: Result<Box<str>, app_core::client::Error>) {
         self.history.finish(result);
-        self.dirty = true;
+        self.invalidate();
     }
 
     pub fn clear_history(&mut self) {
@@ -136,12 +136,16 @@ impl BuildList {
 
     pub fn set_search_bytes(&mut self, bytes: &[u8]) {
         let len = bytes.len().min(self.search.len());
+        if self.search_len == len && self.search[..len] == bytes[..len] {
+            return;
+        }
         self.search[..len].copy_from_slice(&bytes[..len]);
         self.search_len = len;
         self.dirty = true;
     }
 
     pub fn invalidate(&mut self) {
+        self.addresses.clear();
         self.dirty = true;
     }
 
@@ -154,10 +158,11 @@ impl BuildList {
         let needle = std::str::from_utf8(needle).unwrap_or_default().trim();
         let row_at = |index| store.session_at(index).expect("index from store");
         let count = store.sessions.len() + store.history.len();
-        self.addresses.clear();
-        self.addresses.extend(0..count);
-        self.addresses
-            .sort_unstable_by_key(|&index| address(row_at(index)));
+        if self.addresses.len() != count {
+            self.addresses.clear();
+            self.addresses.extend(0..count);
+            self.addresses.sort_unstable_by_key(|&index| address(row_at(index)));
+        }
         self.members.clear();
         self.families.clear();
         for (index, row) in store.sessions.iter().chain(&store.history).enumerate() {
@@ -552,6 +557,11 @@ fn matches_find(store: &Store, row: &SessionRow, find: &str) -> bool {
     ];
     find.split_whitespace().all(|word| {
         fields.iter().any(|field| {
+            if field.is_ascii() && word.is_ascii() {
+                return field.as_bytes().windows(word.len()).any(|part| {
+                    part.eq_ignore_ascii_case(word.as_bytes())
+                });
+            }
             field.char_indices().any(|(start, _)| {
                 let needle = word.chars().flat_map(char::to_lowercase);
                 let mut field = field[start..].chars().flat_map(char::to_lowercase);
@@ -559,6 +569,49 @@ fn matches_find(store: &Store, row: &SessionRow, find: &str) -> bool {
             })
         })
     })
+}
+
+#[test]
+fn build_search_reuses_unchanged_rows_and_matches_ascii_and_unicode() {
+    let mut store = Store::default();
+    store.sessions.push(SessionRow {
+        id: "chat".into(), name: "Conversation notes".into(), title: "ÉTUDE".into(),
+        directory: "/work/Kit".into(), ..SessionRow::default()
+    });
+    let mut list = BuildList::new(SessionQuery::default());
+    list.set_search_bytes("NOTES étude kit".as_bytes());
+    list.rebuild(&store);
+    assert!(list.rows.iter().any(|row| matches!(row, Listed::Session { .. })));
+    let revision = list.rows_revision;
+    list.set_search_bytes("NOTES étude kit".as_bytes());
+    list.rebuild(&store);
+    assert_eq!(list.rows_revision, revision);
+    list.set_search_bytes(b"does not match");
+    list.rebuild(&store);
+    assert!(list.rows.is_empty());
+    assert_ne!(list.rows_revision, revision);
+}
+
+#[test]
+fn build_search_reindexes_reordered_sessions_after_refresh() {
+    let mut store = Store::default();
+    for (id, parent) in [("chat-b", ""), ("chat-a", "chat-b")] {
+        store.sessions.push(SessionRow {
+            id: id.into(), name: id.into(), parent_id: parent.into(), ..Default::default()
+        });
+    }
+    let mut list = BuildList::new(SessionQuery::default());
+    list.set_search_bytes(b"chat");
+    list.rebuild(&store);
+    assert_eq!(list.addresses, [1, 0]);
+    list.set_search_bytes(b"chat-b");
+    list.rebuild(&store);
+    assert!(list.rows.iter().any(|row| matches!(row, Listed::Session { index: 1, depth: true, .. })));
+    store.sessions.swap(0, 1);
+    list.invalidate();
+    list.rebuild(&store);
+    assert_eq!(list.addresses, [0, 1]);
+    assert!(list.rows.iter().any(|row| matches!(row, Listed::Session { index: 0, depth: true, .. })));
 }
 
 enum RowAction {
