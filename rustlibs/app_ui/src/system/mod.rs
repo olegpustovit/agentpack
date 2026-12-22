@@ -2,6 +2,7 @@
 mod fixtures;
 mod machines;
 mod machine_jobs;
+pub mod problems;
 mod usage;
 
 #[cfg(any(test, feature = "fixtures"))]
@@ -25,6 +26,7 @@ pub struct System {
     usage: Usage,
     pub machines: Machines,
     pub settings: Settings,
+    pub problems: problems::Problems,
     pub memory_available: bool,
 }
 
@@ -103,6 +105,10 @@ impl System {
                             }
                         } else if selected == 1 {
                             next = self.machines.draw(ui, store).or(next.take());
+                        } else if anchor == Some("problems") {
+                            if let Some(query) = self.problems.draw(ui, query) {
+                                next = Some(Route::System { query, anchor: Some("problems".into()) });
+                            }
                         } else if let Some(pane) = anchor
                             .and_then(Pane::from_anchor)
                             .filter(|pane| *pane != Pane::Memory || self.memory_available)
@@ -114,6 +120,12 @@ impl System {
                                 });
                             }
                         } else {
+                            if ui.button("open-problems", "Problems", &Button::DEFAULT).clicked {
+                                next = Some(Route::System {
+                                    query: SystemQuery::default(),
+                                    anchor: Some("problems".into()),
+                                });
+                            }
                             self.settings.draw(ui);
                             if ui.button("open-vault", "Vault", &Button::DEFAULT).clicked {
                                 next = Some(Route::System {

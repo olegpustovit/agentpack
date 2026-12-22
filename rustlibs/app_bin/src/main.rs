@@ -85,6 +85,8 @@ fn run() -> Result<(), String> {
                         "--performance-settings" => perf::Scenario::Settings,
                         "--performance-settings-push" => perf::Scenario::SettingsPush,
                         "--performance-public-access" => perf::Scenario::PublicAccess,
+                        "--performance-problems" => perf::Scenario::Problems(false),
+                        "--performance-problem-detail" => perf::Scenario::Problems(true),
                         "--performance-vault" => perf::Scenario::Pane(app_ui::settings::Pane::Vault),
                         "--performance-git-identities" => perf::Scenario::Pane(app_ui::settings::Pane::Git),
                         "--performance-connections" => perf::Scenario::Pane(app_ui::settings::Pane::Connections),

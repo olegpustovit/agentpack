@@ -6,6 +6,7 @@ mod usage_calendar;
 use app_core::client::{Client, Error, ErrorKind};
 use app_core::conversation::{valid_id, Kind as RowKind, Row};
 use app_core::markdown::{Block, Markdown, Span};
+use app_core::readers::problems;
 use app_core::readers::{
     crew as crew_read, machines as machine_read, settings as settings_read, system_actions, system_panes, threads,
 };
@@ -23,6 +24,7 @@ pub(super) enum Page {
     Machine(Box<str>),
     Settings,
     Pane(settings::Pane),
+    Problems(problems::Query),
     Project(Target),
     Crew,
     CrewEditor,
@@ -32,9 +34,10 @@ pub(super) enum Page {
 impl Page {
     pub fn from_route(route: &Route) -> Option<Self> {
         Some(match route {
-            Route::System { anchor, .. } => match anchor.as_deref() {
+            Route::System { anchor, query } => match anchor.as_deref() {
                 None | Some("usage") => Self::Usage,
                 Some("machines") => Self::Machines,
+                Some("problems") => Self::Problems(system::problems::query_for(query)),
                 Some(anchor) => {
                     settings::Pane::from_anchor(anchor).map_or(Self::Settings, Self::Pane)
                 }
@@ -70,6 +73,8 @@ pub(super) enum Data {
     Login(Option<settings::Login>),
     LoginChecked(settings::AgentTarget, Box<str>, Result<settings::Login, Error>),
     Public(settings::PublicAction, Result<system_actions::PublicReport, Error>),
+    Problems(problems::Query, Result<problems::Response, Error>),
+    ProblemChanged(Box<str>, Result<problems::Issue, Error>),
     OpenBrowser(Box<str>),
     CrewSaved(Option<Box<str>>, crew::Agent),
     CrewRetired(Box<str>),
@@ -84,6 +89,7 @@ pub(super) enum Data {
 pub(super) enum Request {
     Read(Option<Page>),
     Settings(settings::Action),
+    Problems(system::problems::Action),
     LoginStatus(settings::AgentTarget, Box<str>),
     AddPeer(Box<str>),
     Machine(system::MachineAction),
@@ -105,6 +111,16 @@ impl Request {
                     .as_ref()
                     .map_or_else(|| Ok(Vec::new()), |page| collect(client, page))
             }
+            Self::Problems(action) => match action {
+                system::problems::Action::Read(query) => {
+                    let result = client.problems(&query);
+                    vec![Data::Problems(query, result)]
+                }
+                system::problems::Action::Change(id, change) => {
+                    let result = client.change_problem(&id, &change);
+                    vec![Data::ProblemChanged(id, result)]
+                }
+            },
             Self::Project(target, action) => match action {
                 ProjectAction::Env(change) => {
                     let details = client.change_project_env(&target, &change)
@@ -323,6 +339,7 @@ pub(super) fn collect(client: &mut Client, page: &Page) -> Result<Vec<Data>, Err
         Page::Pane(settings::Pane::Connections) => vec![connections(client)?],
         Page::Pane(settings::Pane::Omp) => vec![Data::Omp(omp(client)?)],
         Page::Pane(settings::Pane::Memory) => vec![Data::Memory(memory(client)?)],
+        Page::Problems(query) => vec![Data::Problems(query.clone(), client.problems(query))],
         Page::Crew => vec![crew(client)?],
         Page::CrewEditor => {
             let crew = crew(client)?;

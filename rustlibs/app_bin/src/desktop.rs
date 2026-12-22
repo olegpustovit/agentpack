@@ -361,6 +361,22 @@ impl App {
     }
 
     #[cfg(all(target_os = "macos", feature = "counting"))]
+    pub(super) fn perf_show_problems(&mut self, detail: bool) {
+        use app_core::readers::problems::{Query, Response, Status};
+        let issue = app_ui::system::problems::fixture();
+        let shell = self.app.shell_mut();
+        let query = if detail {
+            let id = issue.fingerprint.clone();
+            shell.system.problems.load(Query::Detail(id.clone()), Ok(Response::Detail(issue)));
+            app_ui::SystemQuery { issue: Some(id), ..Default::default() }
+        } else {
+            shell.system.problems.load(Query::List(Status::Open), Ok(Response::List(vec![issue])));
+            Default::default()
+        };
+        shell.navigate(Route::System { query, anchor: Some("problems".into()) });
+    }
+
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) fn perf_show_settings_pane(&mut self, pane: app_ui::settings::Pane) {
         let shell = self.app.shell_mut();
         shell.system.settings.panes = app_ui::settings::panes_fixture();

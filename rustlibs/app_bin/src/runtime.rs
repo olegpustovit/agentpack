@@ -833,6 +833,20 @@ impl Runtime {
         if let Some(peer) = shell.system.machines.take_add() {
             self.send_system(SystemRequest::AddPeer(peer));
         }
+        if let Some(action) = shell.system.problems.take_action() {
+            use app_ui::system::problems::Action;
+
+            if let Action::Change(id, change) = &action {
+                shell.system.problems.begin(id.clone(), change.clone());
+            }
+            if !self.net.command(Command::System(SystemRequest::Problems(action.clone()))) {
+                let error = ErrorKind::Unreachable.into();
+                match action {
+                    Action::Read(query) => shell.system.problems.load(query, Err(error)),
+                    Action::Change(id, _) => shell.system.problems.finish(&id, Err(error)),
+                }
+            }
+        }
         if let Some(action) = shell.system.machines.take_action() {
             let (node, update) = match &action {
                 app_ui::system::MachineAction::Update(node) => (node.clone(), true),
@@ -1053,6 +1067,10 @@ impl Runtime {
                 }
             }
             SystemData::Public(action, result) => shell.system.settings.finish_public(action, result),
+            SystemData::Problems(_, Err(error)) | SystemData::ProblemChanged(_, Err(error))
+                if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
+            SystemData::Problems(query, result) => shell.system.problems.load(query, result),
+            SystemData::ProblemChanged(id, result) => shell.system.problems.finish(&id, result),
             SystemData::OpenBrowser(url) => {
                 if notify::open_url(platform, &url).is_err() {
                     self.show_error(
