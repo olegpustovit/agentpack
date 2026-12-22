@@ -79,6 +79,9 @@ impl App {
         let theme = Theme::open(dark_theme(theme_preference, platform.appearance()))?;
         let mut ui = Ui::new(&Theme::ui_desc()).map_err(|error| error.to_string())?;
         theme.apply(&mut ui).map_err(|e| e)?;
+        #[cfg(target_os = "macos")]
+        let graphics = Graphics::open_direct(window, &mut ui).map_err(|error| error.to_string())?;
+        #[cfg(not(target_os = "macos"))]
         let graphics = Graphics::open(window, &mut ui).map_err(|error| error.to_string())?;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let accessibility = Accessibility::open(window).map_err(|error| error.to_string())?;
@@ -1501,6 +1504,22 @@ fn thread_cpu_time_ns() -> Result<u64, String> {
     mem_sys::profile::thread_cpu_time_ns().map_err(|error| error.to_string())
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn open_startup_window() -> Result<Window, String> {
+    Window::open_with("Agentpack", 1200, 800, true, true, true)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn reveal_startup(app: &mut App, window: &mut Window) -> Result<Option<Frame>, String> {
+    let mut frame = None;
+    window.show_prepared(&mut |window| {
+        let now = window.time();
+        frame = app.frame(window, now, false)?;
+        Ok(())
+    })?;
+    Ok(frame)
+}
+
 #[cfg(not(target_os = "ios"))]
 pub(super) fn run(
     smoke: bool,
@@ -1510,7 +1529,10 @@ pub(super) fn run(
     initial_route: Option<Route>,
 ) -> Result<(), String> {
     #[cfg(target_os = "macos")]
-    let warmup = MetalWarmup::start();
+    let warmup = MetalWarmup::start_device();
+    #[cfg(target_os = "macos")]
+    let mut window = open_startup_window()?;
+    #[cfg(not(target_os = "macos"))]
     let mut window = Window::open("Agentpack", 1200, 800)?;
     let config = (!fixtures && !smoke).then(app_core::gateway::config_dir).and_then(Result::ok);
     let mut app = App::open(&mut window, store, config)?;
@@ -1527,6 +1549,14 @@ pub(super) fn run(
         app.app.shell_mut().navigate(route);
         app.sync_session();
     }
+    #[cfg(target_os = "macos")]
+    let first_presented = reveal_startup(&mut app, &mut window)?.is_some_and(|frame| frame.presented);
+    #[cfg(not(target_os = "macos"))]
+    let first_presented = false;
+    if smoke && first_presented {
+        println!("APP_SMOKE_OK");
+        return Ok(());
+    }
     let mut setup = setup;
     // Let an occluded launch start its workers even if it cannot present.
     let mut startup_deadline = Some(window.time() + 0.25);
@@ -1539,7 +1569,7 @@ pub(super) fn run(
             println!("APP_SMOKE_OK");
             return Ok(());
         }
-        if startup_deadline.is_some_and(|deadline| presented || now >= deadline) {
+        if startup_deadline.is_some_and(|deadline| first_presented || presented || now >= deadline) {
             startup_deadline = None;
             app.finish_startup(&window, setup.take(), fixtures)?;
         }

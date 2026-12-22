@@ -1,8 +1,8 @@
-use crate::desktop::App;
+use crate::desktop::{open_startup_window, reveal_startup, App};
 use app_core::gateway::Gateway;
 use app_core::snapshot::Cache;
 use app_core::store::{SessionRow, Store};
-use pxui_host::{MetalWarmup, Window};
+use pxui_host::MetalWarmup;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -67,20 +67,27 @@ fn paint(scratch: &std::path::Path, gateway: Gateway, snapshot: Cache) -> Result
         return Err("The cold-start fixture needs 300 saved sessions".into());
     }
     let restored_at = Instant::now();
-    let warmup = MetalWarmup::start();
-    let mut window = Window::open("Agentpack", 1200, 800)?;
+    let warmup = MetalWarmup::start_device();
+    let mut window = open_startup_window()?;
     let window_at = Instant::now();
     let mut app = App::open(&mut window, Store::from_snapshot(restored), None)?;
     drop(warmup);
     let app_at = Instant::now();
+    let first = reveal_startup(&mut app, &mut window)?;
+    let revealed_at = Instant::now();
     let deadline = window.time() + 1.0;
-    let mut first_paint = None;
+    let mut first_paint = first.as_ref().filter(|frame| frame.presented).map(|_| revealed_at);
     let mut live_paint = None;
-    let mut gateway = Some(gateway);
+    let mut gateway = if first_paint.is_some() {
+        app.perf_start_loopback(&window, gateway, scratch.join("live"))?;
+        None
+    } else {
+        Some(gateway)
+    };
     let mut pump_wall = Duration::ZERO;
     let mut frame_wall = Duration::ZERO;
     let mut wait_wall = Duration::ZERO;
-    let mut acquire_ns = 0;
+    let mut acquire_ns = first.map_or(0, |frame| frame.acquire_ns);
     loop {
         let phase = Instant::now();
         let open = app.pump(&mut window)?;
@@ -128,13 +135,14 @@ fn paint(scratch: &std::path::Path, gateway: Gateway, snapshot: Cache) -> Result
     let elapsed = first_paint - started;
     let millis = |duration: Duration| duration.as_secs_f64() * 1000.0;
     println!(
-        "PERF cold-start sessions=300 first_paint_ms={:.3} live_paint_ms={:.3} restore_ms={:.3} window_ms={:.3} app_ms={:.3} present_ms={:.3} pump_ms={:.3} frame_ms={:.3} acquire_ms={:.3} wait_ms={:.3}",
+        "PERF cold-start sessions=300 first_paint_ms={:.3} live_paint_ms={:.3} restore_ms={:.3} window_ms={:.3} app_ms={:.3} reveal_ms={:.3} present_ms={:.3} pump_ms={:.3} frame_ms={:.3} acquire_ms={:.3} wait_ms={:.3}",
         millis(elapsed),
         live_paint.map_or(f64::INFINITY, millis),
         millis(restored_at - started),
         millis(window_at - restored_at),
         millis(app_at - window_at),
-        millis(first_paint - app_at),
+        millis(revealed_at - app_at),
+        millis(first_paint - revealed_at),
         millis(pump_wall),
         millis(frame_wall),
         acquire_ns as f64 / 1e6,
