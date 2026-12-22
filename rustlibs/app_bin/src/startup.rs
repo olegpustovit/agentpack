@@ -1,10 +1,25 @@
-use app_core::gateway;
+use app_core::auth::{Auth, AuthError};
+use app_core::client::{Client, ErrorKind};
+use app_core::conversation::Wake;
+use app_core::gateway::{self, Gateway};
+use app_core::readers::status::Status;
 use app_core::snapshot::Cache;
 use app_core::store::Store;
+use app_ui::gateway::{GatewayAction, GatewayForm};
+use app_ui::Route;
 use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 
+const BOOT_TIMEOUT: f64 = 10.0;
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub(super) const TOKEN_STORAGE: app_core::auth::TokenStorage = crate::apple::keychain::STORAGE;
+#[cfg(target_os = "linux")]
+pub(super) const TOKEN_STORAGE: app_core::auth::TokenStorage = app_core::auth::linux::STORAGE;
+
+#[derive(Clone)]
 pub(super) struct Setup {
-    pub gateway: gateway::Gateway,
+    pub gateway: Gateway,
     pub data: PathBuf,
 }
 
@@ -12,14 +27,274 @@ pub(super) fn restore() -> (Store, Option<Setup>) {
     std::thread::spawn(|| {
         let data = gateway::config_dir().ok()?;
         let gateway = gateway::load(&data).ok()?.into_iter().next()?;
-        let store = Cache::system(gateway.origin())
-            .and_then(|cache| cache.load())
-            .map(Store::from_snapshot)
-            .unwrap_or_default();
+        let saved = (TOKEN_STORAGE.load)(gateway.origin())
+            .ok()
+            .flatten();
+        let store = if saved.is_some() {
+            Cache::system(gateway.origin())
+                .and_then(|cache| cache.load())
+                .map(Store::from_snapshot)
+                .unwrap_or_default()
+        } else {
+            Store::default()
+        };
         Some((store, Some(Setup { gateway, data })))
     })
     .join()
     .ok()
     .flatten()
     .unwrap_or_default()
+}
+
+#[derive(Default)]
+pub(super) struct Connection {
+    pub form: GatewayForm,
+    pub visible: bool,
+    pub destination: Option<Route>,
+    selected: Option<Setup>,
+    worker: Option<Receiver<Outcome>>,
+    boot_until: Option<f64>,
+}
+
+enum Job {
+    Probe(Option<Setup>),
+    Address(String),
+    Authenticate(Setup, String, String, String),
+}
+
+struct Outcome {
+    selected: Option<Setup>,
+    status: Option<Status>,
+    error: Option<AuthError>,
+    unreachable: bool,
+}
+
+impl Connection {
+    pub fn start(&mut self, setup: Option<Setup>, cached: bool, now: f64, wake: Wake) {
+        self.visible = !cached;
+        self.begin(Job::Probe(setup), now, wake);
+    }
+
+    pub fn action(&mut self, action: GatewayAction, now: f64, wake: Wake) {
+        if matches!(action, GatewayAction::Redraw) {
+            return;
+        }
+        if matches!(action, GatewayAction::ViewSessions) {
+            self.visible = false;
+            return;
+        }
+        if self.worker.is_some() {
+            return;
+        }
+        let job = match action {
+            GatewayAction::Local => Job::Probe(None),
+            GatewayAction::Connect(address) => Job::Address(address),
+            GatewayAction::Retry => Job::Probe(self.selected.clone()),
+            GatewayAction::Authenticate {
+                email,
+                password,
+                confirm,
+            } => {
+                let Some(setup) = self.selected.clone() else {
+                    return;
+                };
+                Job::Authenticate(setup, email, password, confirm)
+            }
+            GatewayAction::ViewSessions | GatewayAction::Redraw => unreachable!(),
+        };
+        self.begin(job, now, wake);
+    }
+
+    pub fn signed_out(&mut self, status: Option<Status>, route: &Route) {
+        self.form = GatewayForm::default();
+        self.form.status = status;
+        self.visible = true;
+        if !matches!(route, Route::Login { .. }) {
+            self.destination = Some(route.clone());
+        }
+    }
+
+    pub fn deadline(&self) -> Option<f64> {
+        self.boot_until
+    }
+
+    pub fn drain(&mut self, now: f64, redraw: &mut bool) -> Option<(Setup, Status)> {
+        let timeout = self.boot_until.is_some_and(|until| now >= until);
+        if timeout {
+            self.boot_until = None;
+            self.form.since = None;
+            self.form.unreachable = true;
+            self.visible = true;
+            *redraw = true;
+        }
+        let outcome = match self.worker.as_ref()?.try_recv() {
+            Ok(outcome) => outcome,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Outcome {
+                selected: self.selected.clone(),
+                status: None,
+                error: Some("Couldn’t reach the gateway".into()),
+                unreachable: true,
+            },
+        };
+        self.worker = None;
+        self.selected = outcome.selected;
+        *redraw = true;
+        self.form.error = outcome.error;
+        if outcome.unreachable && !timeout && self.boot_until.is_some() {
+            return None;
+        }
+        self.boot_until = None;
+        self.form.since = None;
+        self.form.unreachable = outcome.unreachable;
+        if let (Some(setup), Some(status)) = (self.selected.as_ref(), outcome.status.as_ref()) {
+            if status.authenticated {
+                self.form = GatewayForm::default();
+                self.visible = false;
+                return Some((setup.clone(), status.clone()));
+            }
+        }
+        self.form.status = outcome.status;
+        self.visible = true;
+        None
+    }
+
+    fn begin(&mut self, job: Job, now: f64, wake: Wake) {
+        if !matches!(job, Job::Authenticate(..)) {
+            self.form = GatewayForm::default();
+            self.boot_until = Some(now + BOOT_TIMEOUT);
+        }
+        self.form.since = Some(now);
+        self.form.error = None;
+        let (send, receive) = mpsc::sync_channel(1);
+        let spawn = std::thread::Builder::new()
+            .name("gateway-connect".into())
+            .spawn(move || {
+                let outcome = connect(job, TOKEN_STORAGE);
+                let _ = send.send(outcome);
+                wake();
+            });
+        if spawn.is_ok() {
+            self.worker = Some(receive);
+        } else {
+            self.boot_until = None;
+            self.form.since = None;
+            self.form.unreachable = true;
+            self.visible = true;
+        }
+    }
+}
+
+fn connect(job: Job, storage: app_core::auth::TokenStorage) -> Outcome {
+    let (selected, credentials) = match job {
+        Job::Probe(Some(setup)) => (Ok(setup), None),
+        Job::Probe(None) => (local(), None),
+        Job::Address(address) => (setup_for_address(&address), None),
+        Job::Authenticate(setup, email, password, confirm) => {
+            (Ok(setup), Some((email, password, confirm)))
+        }
+    };
+    let mut outcome = Outcome {
+        selected: None,
+        status: None,
+        error: None,
+        unreachable: false,
+    };
+    let setup = match selected {
+        Ok(setup) => setup,
+        Err(error) => {
+            outcome.unreachable = error.message == "Couldn’t reach the gateway";
+            outcome.error = Some(error);
+            return outcome;
+        }
+    };
+    outcome.selected = Some(setup.clone());
+    let result = (|| {
+        let mut client = Client::new(setup.gateway.clone(), storage)
+            .map_err(|_| "Couldn't read your gateway sign-in.")?;
+        let status = client.status().map_err(|error| {
+            outcome.unreachable = error.kind == ErrorKind::Unreachable;
+            AuthError {
+                message: error
+                    .kind
+                    .unavailable_label()
+                    .unwrap_or("Couldn't read gateway status."),
+                trace: error.trace,
+            }
+        })?;
+        if !status.authenticated && client.auth() == Auth::SignedIn {
+            client
+                .clear_token()
+                .map_err(|_| "Couldn't clear your gateway sign-in.")?;
+        }
+        outcome.status = Some(status);
+        let mut gateways =
+            gateway::load(&setup.data).map_err(|_| "Couldn't read saved gateways.")?;
+        gateways.retain(|candidate| candidate.origin() != setup.gateway.origin());
+        gateways.insert(0, setup.gateway);
+        gateway::save(&setup.data, &gateways).map_err(|_| "Couldn't save the gateway address.")?;
+        if let Some((email, password, confirm)) = credentials {
+            let status = outcome.status.as_mut().expect("status was stored");
+            if status.joining {
+                return Err("Waiting for accounts".into());
+            }
+            if !status.claimed {
+                client.claim(
+                    &email,
+                    &password,
+                    &confirm,
+                    status.legacy.then_some(password.as_str()),
+                )?;
+                status.claimed = true;
+                status.legacy = false;
+            }
+            client.sign_in(&email, &password)?;
+            outcome.status = Some(client.status().map_err(|error| {
+                AuthError {
+                    message: error
+                        .kind
+                        .unavailable_label()
+                        .unwrap_or("Couldn't read gateway status."),
+                    trace: error.trace,
+                }
+            })?);
+        }
+        Ok(())
+    })();
+    outcome.error = result.err();
+    outcome
+}
+
+fn setup_for_address(address: &str) -> Result<Setup, AuthError> {
+    Ok(Setup {
+        gateway: Gateway::new(address, "", "Gateway")?,
+        data: gateway::config_dir().map_err(|_| "Couldn't open the app configuration.")?,
+    })
+}
+
+fn local() -> Result<Setup, AuthError> {
+    let data = gateway::config_dir().map_err(|_| "Couldn't open the app configuration.")?;
+    let bundled = std::env::current_exe()
+        .ok()
+        .map(|exe| exe.with_file_name("ap"));
+    let ap = bundled
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| PathBuf::from("ap"));
+    let gateway = gateway::local(&ap).map_err(|_| "Couldn’t reach the gateway")?;
+    Ok(Setup { gateway, data })
+}
+
+#[cfg(test)]
+#[test]
+fn gateway_boot_waits_ten_seconds_before_showing_retry() {
+    let mut connection = Connection {
+        boot_until: Some(12.0),
+        ..Connection::default()
+    };
+    let mut redraw = false;
+    assert!(connection.drain(11.999, &mut redraw).is_none());
+    assert!(!redraw && !connection.form.unreachable);
+    assert!(connection.drain(12.0, &mut redraw).is_none());
+    assert!(redraw && connection.form.unreachable);
+    assert_eq!(connection.deadline(), None);
 }

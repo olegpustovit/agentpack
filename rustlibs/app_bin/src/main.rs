@@ -64,6 +64,9 @@ fn run() -> Result<(), String> {
                         "--performance-session-menu" => perf::Scenario::SessionMenu,
                         "--performance-session-move" => perf::Scenario::SessionMove,
                         "--performance-loading" => perf::Scenario::Loading,
+                        "--performance-gateway-claim" => perf::Scenario::Gateway("gateway-claim"),
+                        "--performance-gateway-sign-in" => perf::Scenario::Gateway("gateway-sign-in"),
+                        "--performance-gateway-unreachable" => perf::Scenario::Gateway("gateway-unreachable"),
                         "--performance-memory" => perf::Scenario::Memory,
                         "--performance-terminal" => perf::Scenario::Terminal,
                         "--performance-cold-start" => perf::Scenario::ColdStart,
@@ -109,6 +112,10 @@ fn run() -> Result<(), String> {
             _ => {}
         }
     }
+    #[cfg(all(target_os = "macos", feature = "counting"))]
+    if let Some(scenario) = performance {
+        return perf::run(scenario, app_core::store::Store::default());
+    }
     #[cfg(feature = "fixtures")]
     let (store, setup) = if fixtures {
         (app_core::fixtures::store(), None)
@@ -117,10 +124,6 @@ fn run() -> Result<(), String> {
     };
     #[cfg(not(feature = "fixtures"))]
     let (store, setup) = startup::restore();
-    #[cfg(all(target_os = "macos", feature = "counting"))]
-    if let Some(scenario) = performance {
-        return perf::run(scenario, store);
-    }
     desktop::run(smoke, store, setup, fixtures)
 }
 

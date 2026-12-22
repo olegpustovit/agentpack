@@ -62,7 +62,9 @@ fn parse_segments(path: &[&str], query: &str, anchor: Option<&str>) -> Result<Ro
     let session_q = parse_session_query(query);
     match path {
         [] => Ok(Route::Agents),
-        ["login"] => Ok(Route::Login { return_to: take_query(query, "return_to") }),
+        ["login"] => Ok(Route::Login {
+            return_to: take_query(query, "return_to").filter(|target| login_destination(target).is_some()),
+        }),
         ["agents"] => Ok(Route::Agents),
         ["agents", "t", id] => Ok(Route::Thread { id: Box::from(*id), context: take_query(query, "context") }),
         ["agents", "new-thread"] => Ok(Route::NewThread { with: take_query(query, "with") }),
@@ -85,6 +87,29 @@ fn parse_segments(path: &[&str], query: &str, anchor: Option<&str>) -> Result<Ro
         ["settings", pane] => Ok(Route::System { query: parse_system_query(query), anchor: Some(Box::from(*pane)) }),
         ["library"] | ["library", ..] => Ok(Route::Sessions { filters: SessionQuery::default() }),
         _ => Err(ParseError::BadPath),
+    }
+}
+
+pub fn login_destination(target: &str) -> Option<Route> {
+    let path = target.split(['?', '#']).next()?;
+    let local = path.strip_prefix('/')?;
+    if path.contains("//") || target.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    for segment in local.split('/') {
+        let segment = decode(segment);
+        if matches!(segment.as_str(), "." | "..")
+            || segment.contains(['/', '\\'])
+            || segment.chars().any(char::is_control)
+        {
+            return None;
+        }
+    }
+    match local.split('/').next()? {
+        "" | "sessions" | "library" | "machines" | "usage" | "limits" | "settings" | "system" => {
+            parse(target).ok()
+        }
+        _ => None,
     }
 }
 
@@ -165,6 +190,22 @@ mod tests {
         assert_eq!(parse("/agents/crew/new").unwrap(), Route::CrewEdit { id: Box::from("new") });
         assert_eq!(parse("/agents/t/t1?context=agent").unwrap(), Route::Thread { id: Box::from("t1"), context: Some(Box::from("agent")) });
         assert_eq!(parse("/agents/new-thread?with=claude").unwrap(), Route::NewThread { with: Some(Box::from("claude")) });
+    }
+
+    #[test]
+    fn login_destination_rejects_external_normalized_and_credential_routes() {
+        for target in ["/", "/sessions/local/chat?q=limits#reply", "/settings/account", "/system#machines"] {
+            assert_eq!(login_destination(target), parse(target).ok());
+        }
+        for target in [
+            "//other.example/sessions", "https://example.com/sessions", "/\\other.example/sessions",
+            "/\t/other.example", "/%2F%2Fother.example/sessions", "/sessions/..%2fapi/status",
+            "/sessions/%2e%2e/status", "/sessions/local/%5cchat", "/sessions/local/%00chat",
+            "/login?return_to=/sessions", "/api/sessions", "/oauth/token", "/just-unknown",
+        ] {
+            assert_eq!(login_destination(target), None, "{target:?}");
+        }
+        assert_eq!(parse("/login?return_to=%2F%2Fother.example"), Ok(Route::Login { return_to: None }));
     }
 
     #[test]

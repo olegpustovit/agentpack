@@ -2,6 +2,7 @@
 
 pub mod chat;
 pub mod crew;
+pub mod gateway;
 mod loading;
 mod route;
 pub mod settings;
@@ -11,7 +12,7 @@ pub mod terminal;
 mod theme;
 
 pub use loading::LoadingRows;
-pub use route::{parse, ParseError, Route, SessionQuery, SystemQuery};
+pub use route::{login_destination, parse, ParseError, Route, SessionQuery, SystemQuery};
 pub use theme::Theme;
 
 use app_core::store::Store;

@@ -14,3 +14,5 @@
 
 The native foundation window uses the Ready labels “Agentpack”, “Ready” and “Switch label”.
 The native chat terminal uses “Terminal”, “New”, “Hide” and “Open as session”.
+
+First-run gateway setup uses “Connect to a gateway”, “Gateway address”, “Connect” and “Use local gateway”. Account access uses “Claim your gateway”, “Claim gateway”, “Sign in to Agentpack”, “Sign in”, “Email”, “Email for the owner account”, “Password”, “Current gateway password” and “Confirm password”. “Account recovery” shows the recovery commands. A local owner can also run ap gateway claim EMAIL. “Go to Sessions” opens cached history after a connection fails.

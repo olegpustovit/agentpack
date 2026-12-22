@@ -36,6 +36,7 @@ pub(super) struct App {
     runtime: Option<Runtime>,
     startup_focus: bool,
     startup_visible: bool,
+    connection: Option<crate::startup::Connection>,
     live_view: LiveView,
     attachment_dialog: Option<(i64, crate::network::ChatKey)>,
     clipboard_chat: Option<crate::network::ChatKey>,
@@ -92,6 +93,7 @@ impl App {
             runtime: None,
             startup_focus: false,
             startup_visible: true,
+            connection: None,
             live_view: LiveView::default(),
             attachment_dialog: None,
             clipboard_chat: None,
@@ -635,6 +637,17 @@ impl App {
             self.redraw = true;
         }
         if let Some(route) = open_route {
+            let route = match route {
+                Route::Login { ref return_to } if self.store.auth == Auth::SignedIn => {
+                    return_to.as_deref().and_then(app_ui::login_destination).unwrap_or_else(build_route)
+                }
+                route => route,
+            };
+            if let Some(connection) = &mut self.connection {
+                if self.runtime.is_none() && connection.visible {
+                    connection.destination = Some(route.clone());
+                }
+            }
             self.app.shell_mut().navigate(route);
             if let Some(runtime) = &mut self.runtime {
                 runtime.reload_system();
@@ -777,6 +790,22 @@ impl App {
         });
     }
 
+    #[cfg(all(target_os = "macos", feature = "counting"))]
+    pub(super) fn performance_gateway(&mut self, mode: &'static str) {
+        let mut connection = crate::startup::Connection::default();
+        connection.visible = true;
+        connection.form.unreachable = mode == "gateway-unreachable";
+        if !connection.form.unreachable {
+            connection.form.status = Some(app_core::readers::status::Status {
+                claimed: mode == "gateway-sign-in",
+                node_name: Some("Fixture gateway".into()),
+                ..Default::default()
+            });
+        }
+        self.connection = Some(connection);
+        self.redraw = true;
+    }
+
     pub(super) fn frame(
         &mut self,
         window: &mut Window,
@@ -785,6 +814,22 @@ impl App {
     ) -> Result<Option<Frame>, String> {
         #[cfg(all(target_os = "macos", feature = "counting"))]
         let prepare_started = thread_cpu_time_ns()?;
+        if let Some(connection) = &mut self.connection {
+            if let Some((setup, status)) = connection.drain(now, &mut self.redraw) {
+                let route = connection.destination.take().unwrap_or_else(|| self.app.shell().route.clone());
+                let route = match route {
+                    Route::Login { return_to } => return_to.as_deref()
+                        .and_then(app_ui::login_destination).unwrap_or_else(build_route),
+                    route => route,
+                };
+                self.store.apply_refresh(app_core::events::Update::Status(Ok(status)));
+                self.app.shell_mut().navigate(route);
+                self.start_runtime(window, setup)?;
+            } else if self.runtime.is_none() && connection.form.status.is_some() && !self.store.sessions.is_empty() {
+                self.store.apply_refresh(app_core::events::Update::SignedOut);
+            }
+        }
+        let mut signed_out = false;
         if let Some(runtime) = &mut self.runtime {
             runtime.sync_terminal(&self.store, self.app.shell_mut());
             let was_signed_in = self.store.auth == Auth::SignedIn;
@@ -817,21 +862,20 @@ impl App {
             if was_signed_in && self.store.auth == Auth::SignedOut {
                 self.live_view.clear();
                 self.crew_view.clear();
-                self.live_view.select(runtime.selected.as_ref());
-                #[cfg(target_os = "ios")]
-                self.app.shell_mut().navigate(Route::Login { return_to: None });
-            }
-            #[cfg(target_os = "ios")]
-            if !was_signed_in && self.store.auth == Auth::SignedIn
-                && matches!(self.app.shell_mut().route, Route::Login { .. })
-            {
-                self.app.shell_mut().navigate(Route::Sessions { filters: Default::default() });
+                signed_out = true;
             }
             runtime.sync_terminal(&self.store, self.app.shell_mut());
             self.redraw |= runtime
                 .terminal
                 .damage(&mut self.ui, &mut self.app.shell_mut().terminal)
                 .map_err(|error| error.to_string())?;
+        }
+        if signed_out {
+            self.runtime = None;
+            if let Some(connection) = &mut self.connection {
+                connection.signed_out(self.store.status.clone(), &self.app.shell().route);
+            }
+            self.redraw = true;
         }
         if let Some(runtime) = &mut self.runtime {
             self.redraw |= self
@@ -866,6 +910,7 @@ impl App {
         let build_started = thread_cpu_time_ns()?;
         let mut redraw = false;
         let mut action = None;
+        let mut gateway_action = None;
         #[cfg(all(target_os = "macos", feature = "counting"))]
         let mut build_passes = 0;
         #[cfg(feature = "fixtures")]
@@ -913,6 +958,12 @@ impl App {
                 #[cfg(all(target_os = "macos", feature = "counting"))]
                 {
                     build_passes += 1;
+                }
+                if let Some(connection) = self.connection.as_mut().filter(|connection| connection.visible) {
+                    if let Some(action) = connection.form.draw(ui, !self.store.sessions.is_empty()) {
+                        gateway_action = Some(action);
+                    }
+                    return;
                 }
                 #[cfg(all(target_os = "macos", feature = "counting"))]
                 if self.loading_fixture {
@@ -1017,6 +1068,13 @@ impl App {
         #[cfg(all(target_os = "macos", feature = "counting"))]
         let finish_ns = thread_cpu_time_ns()? - finish_started;
         self.redraw = redraw;
+        if let (Some(connection), Some(action)) = (&mut self.connection, gateway_action) {
+            if matches!(action, app_ui::gateway::GatewayAction::ViewSessions) {
+                self.app.shell_mut().navigate(build_route());
+            }
+            connection.action(action, now, crate::runtime::wake_window(window));
+            self.redraw = true;
+        }
         #[cfg(target_os = "ios")]
         let mut draft_changed = false;
         #[cfg(target_os = "ios")]
@@ -1138,6 +1196,8 @@ impl App {
             return;
         }
         let repaint = self.ui.repaint_at();
+        let deadline = [deadline, self.connection.as_ref().and_then(crate::startup::Connection::deadline)]
+            .into_iter().flatten().min_by(f64::total_cmp);
         let wake = match (repaint, deadline) {
             (Some(repaint), Some(deadline)) => Some(repaint.min(deadline)),
             _ => repaint.or(deadline),
@@ -1149,21 +1209,34 @@ impl App {
         &mut self,
         window: &Window,
         setup: Option<crate::startup::Setup>,
+        fixtures: bool,
     ) -> Result<(), String> {
-        if let Some(setup) = setup {
-            #[cfg(target_os = "ios")]
-            match app_core::drafts::Drafts::open(&setup.data, setup.gateway.origin()) {
-                Ok(drafts) => self.drafts = Some(drafts),
-                Err(error) => eprintln!("Agentpack: could not read saved composer drafts: {error}"),
-            }
-            let mut runtime = Runtime::start(
+        if !fixtures {
+            let mut connection = crate::startup::Connection::default();
+            connection.start(setup, !self.store.sessions.is_empty(), window.time(), crate::runtime::wake_window(window));
+            self.connection = Some(connection);
+            self.redraw = true;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mut menu = MenuBar::new(sparkle::start(), service::status());
+            menu.sync(&mut self.platform)?;
+            self.menu = Some(menu);
+        }
+        Ok(())
+    }
+
+    fn start_runtime(&mut self, window: &Window, setup: crate::startup::Setup) -> Result<(), String> {
+        #[cfg(target_os = "ios")]
+        match app_core::drafts::Drafts::open(&setup.data, setup.gateway.origin()) {
+            Ok(drafts) => self.drafts = Some(drafts),
+            Err(error) => eprintln!("Agentpack: could not read saved composer drafts: {error}"),
+        }
+        let mut runtime = Runtime::start(
                 window,
                 &mut self.ui,
                 setup.gateway,
-                #[cfg(any(target_os = "macos", target_os = "ios"))]
-                crate::apple::keychain::STORAGE,
-                #[cfg(target_os = "linux")]
-                app_core::auth::linux::STORAGE,
+                crate::startup::TOKEN_STORAGE,
                 setup.data,
             )
             .map_err(|error| error.to_string())?;
@@ -1177,16 +1250,13 @@ impl App {
                 &self.platform,
             );
             self.runtime = Some(runtime);
-            self.sync_session();
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let mut menu = MenuBar::new(sparkle::start(), service::status());
-            menu.sync(&mut self.platform)?;
-            self.menu = Some(menu);
-        }
+        self.sync_session();
         Ok(())
     }
+}
+
+fn build_route() -> Route {
+    Route::Sessions { filters: Default::default() }
 }
 
 fn deep_link(url: &str) -> Option<Route> {
@@ -1258,7 +1328,7 @@ pub(super) fn run(
         }
         if startup_deadline.is_some_and(|deadline| presented || now >= deadline) {
             startup_deadline = None;
-            app.finish_startup(&window, setup.take())?;
+            app.finish_startup(&window, setup.take(), fixtures)?;
         }
         app.wait_for_work(&mut window, startup_deadline);
     }

@@ -124,6 +124,9 @@ app-perf: app-build
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-session-menu || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-session-move || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-loading || result=1; \
+	    "$(APP_PRODUCTS)/agentpack-app" --performance-gateway-claim || result=1; \
+	    "$(APP_PRODUCTS)/agentpack-app" --performance-gateway-sign-in || result=1; \
+	    "$(APP_PRODUCTS)/agentpack-app" --performance-gateway-unreachable || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-terminal || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-chat-stream || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-project-snapshots || result=1; \

@@ -60,6 +60,16 @@ pub enum ErrorKind {
     GitMergeConflict,
 }
 
+impl ErrorKind {
+    pub fn unavailable_label(&self) -> Option<&'static str> {
+        match self {
+            Self::NeedsUpdate => Some("Needs update"),
+            Self::Unreachable => Some("Offline"),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub struct Error {
     pub kind: ErrorKind,
