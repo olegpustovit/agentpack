@@ -2,7 +2,7 @@
 pub use app_core::chat_controls::Input as Value;
 use crate::kit::{self, ink, BODY, CTL, META, ON_SIGNAL, S, SIGNAL, SMALL};
 use app_core::store::{Request, RequestFieldKind, RequestKind};
-use pxui::ui::{Align, Edges, Justify, Look, Node, Size, States};
+use pxui::ui::{Align, Edges, Flags, Justify, Look, Node, Size, States};
 use pxui::{KeyCode, Label, Mods, Pressable, ProseArea, Response, Role, Ui};
 
 #[derive(Clone, Copy, Debug)]
@@ -77,7 +77,7 @@ fn choice(ui: &mut Ui, key: impl Into<pxui::Key>, text: &str, detail: &str, on: 
     let node = if stacked { Node::column().w(Size::Grow).min_h(h).pad_x(pad).pad_y(S[1] + if on { 0.0 } else { 2.0 }) } else { kit::FIT.h_px(h).pad_x(pad).align(Align::Center).justify(Justify::Center) };
     let press = ui.pressable(key, node, &Pressable::DEFAULT.look(if on { &INKED } else { &EDGE }).disabled(off), |ui, _| {
         ui.label(text, if stacked { label.color(color).wrap().grow() } else { label.color(color) });
-        if !detail.is_empty() { ui.label(detail, META.color(color).wrap().grow()); }
+        if !detail.is_empty() { ui.label(detail, META.weight(600).color(color).wrap().grow()); }
     });
     ui.a11y_name(&press.handle, text);
     press
@@ -168,7 +168,7 @@ impl Dock {
                         head(ui);
                         if let Some(detail) = &request.detail {
                             let mono = if request.title.contains(' ') { *SMALL } else { SMALL.font(kit::MONO) };
-                            ui.scroll_view("command", Node::column().w(Size::Grow).max_h(128.0).margin(Edges::ZERO.t(S[1])), |ui| { ui.label(detail, ink_word(mono).wrap().grow()); });
+                            ui.id("command", |ui| ui.column(Node::column().w(Size::Grow).max_h(128.0).margin(Edges::ZERO.t(S[1])).flags(Flags::SCROLL.or(Flags::CLIP)), |ui| { ui.label(detail, ink_word(mono).wrap().grow()); }));
                         }
                         if !asker.scope.is_empty() { ui.row(Node::row().w(Size::Grow).margin(Edges::ZERO.t(S[1])), |ui| { ui.label(asker.scope, ink_word(*META).wrap().grow()); }); }
                     });
@@ -381,7 +381,7 @@ fn submit(ui: &mut Ui, primary: bool, off: bool) -> bool {
     let node = kit::FIT.h_px(if kit::phone() { *CTL } else { 24.0 }).pad_x(pad).gap(S[2]).align(Align::Center);
     let press = ui.pressable("submit", node, &Pressable::DEFAULT.look(if primary { &INKED } else { &EDGE }).disabled(off), |ui, _| {
         ui.label("Submit", META.weight(600).color(color));
-        ui.row(kit::FIT.look(Look::NONE.opacity(0.7)), |ui| { ui.label(keys, META.color(color)); });
+        ui.row(kit::FIT.look(Look::NONE.opacity(0.7)), |ui| { ui.label(keys, META.weight(600).font(kit::MONO).color(color)); });
     });
     ui.a11y_name(&press.handle, "Submit");
     press.clicked && !off

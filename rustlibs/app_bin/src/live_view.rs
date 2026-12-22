@@ -608,13 +608,13 @@ impl LiveView {
         let request = active_request(live).filter(|_| editable);
         let mut next = false;
         if let Some(controls) = live.controls() {
-            app_ui::chat::column(ui, pxui::ui::Edges::ZERO, |ui| {
+            app_ui::chat::column(ui, pxui::ui::Edges::ZERO, |ui| { ui.column(pxui::ui::Node::column().w(pxui::Size::Grow).gap(4.0), |ui| {
                 for (i, queued) in controls.queue.iter().enumerate().filter(|(_, row)| !queue_changing(live, row)) {
                     next |= !queued.steering;
                     let row = Queued { key: i as u64, text: &queued.text, images: queued.files.len(), steering: queued.steering, editable };
                     if let Some(edit) = composer.queue_row(ui, &row) { action = Some(Action::Queue(i, edit)); }
                 }
-            });
+            }); });
         }
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_millis() as i64);
         let goal = session.and_then(|row| row.goal.as_ref());

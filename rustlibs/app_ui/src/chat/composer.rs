@@ -353,7 +353,7 @@ impl Composer {
                     self.editing = None;
                     return;
                 }
-                ui.row(Node::row().w(Size::Grow), |ui| {
+                ui.row(Node::row().w(Size::Grow).look(Look::NONE.opacity(0.6)), |ui| {
                     ui.label(if row.steering { "Steering next: " } else { "Next: " }, *META);
                     if !row.text.is_empty() { ui.label(row.text, META.color(TEXT).ellipsis()); }
                     if row.images > 0 {
