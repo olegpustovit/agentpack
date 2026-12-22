@@ -865,11 +865,23 @@ mod tests {
                 "200 OK",
                 &format!(r#"{{"sha":"{sha}","mime":"application/pdf"}}"#),
             );
+            let (wire, key, file) =
+                incoming(&server, "/api/sessions/chat/conversation/blobs?node=desk");
+            assert!(key.is_none());
+            assert_eq!(file, "clipboard\0fixture");
+            let clipboard_sha = "c".repeat(64);
+            answer(
+                wire,
+                "200 OK",
+                &format!(r#"{{"sha":"{clipboard_sha}","mime":"text/plain"}}"#),
+            );
             let path = "/api/sessions/chat/conversation/prompt/images?node=desk";
             let (wire, key, body) = incoming(&server, path);
             assert!(key.as_ref().is_some_and(|id| id.len() == 32));
             assert!(body.contains(&sha));
+            assert!(body.contains(&clipboard_sha));
             assert!(body.contains(r#""name":"report.pdf""#));
+            assert!(body.contains(r#""name":"clipboard.txt""#));
             assert!(body.contains(r#""steer":true"#));
             answer(wire, "500 Fixture error", "");
             let (wire, retried_key, retried_body) = incoming(&server, path);
@@ -949,7 +961,13 @@ mod tests {
             },
             operation: Operation::Prompt {
                 text: "".into(),
-                files: vec![file.to_str().unwrap().into()],
+                files: vec![
+                    file.to_str().unwrap().into(),
+                    app_core::images::Attachment::Bytes {
+                        name: "clipboard.txt".into(),
+                        contents: Arc::new(b"clipboard\0fixture".to_vec()),
+                    },
+                ],
                 steer: true,
                 image_supported: Some(true)
             }

@@ -1,10 +1,9 @@
 use crate::client::{Client, Error, ErrorKind};
 use crate::conversation::GoalLimits;
-use crate::images::UploadError;
+use crate::images::{Attachment, UploadError, ATTACHMENT_LIMIT};
 use crate::intents::{GoalMethod, Kind};
 use crate::store::{Request, RequestField, RequestFieldKind, RequestKind, RequestOption};
 use serde_json::{json, Value};
-use std::path::Path;
 
 #[derive(Default)]
 pub struct Controls {
@@ -220,7 +219,7 @@ pub enum Operation {
     Goal(GoalChange),
     Prompt {
         text: Box<str>,
-        files: Vec<String>,
+        files: Vec<Attachment>,
         steer: bool,
         image_supported: Option<bool>,
     },
@@ -282,17 +281,24 @@ impl Operation {
                 if files.len() > 32 {
                     return Err(ErrorKind::InvalidResponse.into());
                 }
+                let upload_error = |error| match error {
+                    UploadError::Gateway(error) => error,
+                    UploadError::File(_) | UploadError::TooLarge(_) => {
+                        ErrorKind::InvalidResponse.into()
+                    }
+                };
+                if !files.is_empty() {
+                    client.check_upload(&session).map_err(upload_error)?;
+                }
                 let mut uploaded = Vec::with_capacity(files.len());
+                let mut remaining = ATTACHMENT_LIMIT;
                 for file in files {
+                    let bytes = file.read(remaining).map_err(upload_error)?;
+                    remaining -= bytes.len() as u64;
                     uploaded.push(
                         client
-                            .upload_image(node, &session, Path::new(file))
-                            .map_err(|error| match error {
-                                UploadError::Gateway(error) => error,
-                                UploadError::File(_) | UploadError::TooLarge(_) => {
-                                    ErrorKind::InvalidResponse.into()
-                                }
-                            })?,
+                            .upload_attachment(node, &session, &bytes)
+                            .map_err(upload_error)?,
                     );
                 }
                 let attachments: Vec<_> = files
@@ -301,7 +307,7 @@ impl Operation {
                     .map(|(file, uploaded)| crate::prompt::Attachment {
                         sha: &uploaded.sha,
                         mime: &uploaded.mime,
-                        name: Path::new(file).file_name().and_then(|name| name.to_str()),
+                        name: Some(file.name()),
                         width: uploaded.dimensions.map_or(0, |d| u64::from(d.0)),
                         height: uploaded.dimensions.map_or(0, |d| u64::from(d.1)),
                     })

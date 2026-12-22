@@ -1,5 +1,7 @@
 use std::{cell::Cell, collections::VecDeque};
 
+use app_core::images::Attachment;
+
 use pxui::{
     ui::{Look, Node, Size},
     AreaCallbacks, Button, KeyCode, Label, Mods, TextArea, Ui,
@@ -28,19 +30,20 @@ pub enum Edit {
     CloseHints,
     Retry,
     Changed,
+    Attach,
 }
 
 pub(super) struct Prompt {
     pub id: u64,
     pub text: String,
-    pub files: Vec<String>,
+    pub files: Vec<Attachment>,
 }
 
 pub struct Composer {
     draft: String,
     edited: String,
     caret: Cell<usize>,
-    files: Vec<String>,
+    files: Vec<Attachment>,
     pub(super) queue: VecDeque<Prompt>,
     pub(super) sent: Vec<Prompt>,
     failed: Option<(Prompt, SendMode)>,
@@ -67,7 +70,7 @@ impl Default for Composer {
 }
 
 impl Composer {
-    pub fn input(&self) -> (&str, &[String]) {
+    pub fn input(&self) -> (&str, &[Attachment]) {
         (self.draft.trim(), &self.files)
     }
 
@@ -96,9 +99,17 @@ impl Composer {
     }
 
     pub fn draw(&mut self, ui: &mut Ui) -> Option<Edit> {
+        self.draw_composer(ui, false)
+    }
+
+    pub fn draw_with_attachments(&mut self, ui: &mut Ui) -> Option<Edit> {
+        self.draw_composer(ui, true)
+    }
+
+    fn draw_composer(&mut self, ui: &mut Ui, attachments: bool) -> Option<Edit> {
         let mut action = None;
         let mut send = None;
-        let command = if cfg!(target_os = "macos") {
+        let command = if ui.platform() == pxui::Platform::Apple {
             Mods::META
         } else {
             Mods::CTRL
@@ -112,7 +123,7 @@ impl Composer {
                         ui.label("Pending", Label::CAPTION);
                         ui.label(&prompt.text, Label::BODY);
                         for file in &prompt.files {
-                            ui.label(file_name(file), Label::CAPTION);
+                            ui.label(file.name(), Label::CAPTION);
                         }
                         if ui.button("remove", "Remove", &WORD).clicked {
                             action = Some(Edit::RemoveMessage(prompt.id));
@@ -123,7 +134,7 @@ impl Composer {
             for (i, file) in self.files.iter().enumerate() {
                 ui.id(i as u64, |ui| {
                     ui.row(Node::row().gap(8.0), |ui| {
-                        ui.label(file_name(file), Label::CAPTION);
+                        ui.label(file.name(), Label::CAPTION);
                         if ui.button("remove-file", "Remove", &WORD).clicked {
                             action = Some(Edit::RemoveFile(i));
                         }
@@ -161,14 +172,18 @@ impl Composer {
                     &FIELD,
                     &AreaCallbacks::DEFAULT.on_caret_move(&|at| caret.set(at)),
                 );
-                if area.response.focused && (enter || interrupt || area.submitted) {
+                let focused = area.response.focused;
+                if focused && (enter || interrupt || area.submitted) {
                     send = Some(interrupt || area.submitted);
                 } else if let Some(text) = area.changed {
                     self.edited.clear();
                     self.edited.push_str(text);
                     action = Some(Edit::Changed);
                 }
-                if area.response.focused && !self.hints.is_empty() {
+                if attachments && focused && ui.key_pressed(KeyCode::Char('v'), command) {
+                    let _ = ui.request_media_paste();
+                }
+                if focused && !self.hints.is_empty() {
                     if ui.key_pressed(KeyCode::ArrowDown, Mods::NONE) {
                         action = Some(Edit::MoveHint(1));
                     }
@@ -181,6 +196,9 @@ impl Composer {
                     if ui.key_pressed(KeyCode::Tab, Mods::NONE) {
                         action = Some(Edit::Hint(self.hint));
                     }
+                }
+                if attachments && ui.button("attach", "Attach files", &WORD).clicked {
+                    action = Some(Edit::Attach);
                 }
                 if ui.button("send", "Send", &WORD).clicked {
                     send = Some(false);
@@ -239,6 +257,7 @@ impl Composer {
                 };
             }
             Edit::CloseHints => self.hints.clear(),
+            Edit::Attach => return false,
             Edit::Submit(interrupt) => {
                 let empty = self.draft.trim().is_empty() && self.files.is_empty();
                 let mode = send_mode(empty, active, steering, held, online, interrupt);
@@ -283,7 +302,12 @@ impl Composer {
     }
 
     pub fn attach(&mut self, paths: &[String]) {
-        self.files.extend_from_slice(paths);
+        self.files
+            .extend(paths.iter().cloned().map(Attachment::from));
+    }
+
+    pub fn attach_prepared(&mut self, files: Vec<Attachment>) {
+        self.files.extend(files);
     }
 
     fn update_hints(&mut self, commands: &[Box<str>], paths: &[Box<str>]) {
@@ -326,13 +350,6 @@ impl Composer {
             );
         }
     }
-}
-
-pub fn file_name(path: &str) -> &str {
-    std::path::Path::new(path)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(path)
 }
 
 fn fragment(before: &str, marker: char) -> Option<(usize, &str)> {
@@ -384,7 +401,7 @@ mod tests {
         composer.draft.push_str("Second");
         composer.apply(Edit::Submit(false), true, false, false, false, &[], &[]);
         assert!(composer.apply(Edit::Submit(false), true, false, false, true, &[], &[]));
-        assert_eq!(composer.sent[0].files, ["report.pdf"]);
+        assert_eq!(composer.sent[0].files[0].name(), "report.pdf");
         assert_eq!(composer.queue[0].text, "Second");
     }
 
@@ -406,6 +423,41 @@ mod tests {
     }
 
     #[test]
+    fn focused_composer_prefers_media_and_can_open_the_picker() {
+        use pxui::{testing, Event, Role};
+        let mut composer = Composer::default();
+        let mut action = None;
+        let mut build = |ui: &mut Ui| action = composer.draw_with_attachments(ui);
+        let mut ui = pxui::doc::frames(2, &mut build);
+        let area = testing::find(&ui, Role::TextArea, "Message").unwrap();
+        testing::click(
+            &mut ui,
+            f64::from(area.x + 3.0),
+            f64::from(area.y + 3.0),
+            &mut build,
+        );
+        let modifier = if ui.platform() == pxui::Platform::Apple {
+            input::Key::Meta
+        } else {
+            input::Key::Ctrl
+        };
+        let events = [
+            Event::key(Event::KEY_PRESSED, modifier.code()),
+            Event::key(Event::KEY_PRESSED, 'v' as u32),
+        ];
+        testing::frame(&mut ui, &events, &mut build);
+        assert!(ui.media_paste_requested());
+        let button = testing::find(&ui, Role::Button, "Attach files").unwrap();
+        testing::click(
+            &mut ui,
+            f64::from(button.x + button.w / 2.0),
+            f64::from(button.y + button.h / 2.0),
+            &mut build,
+        );
+        assert!(matches!(action, Some(Edit::Attach)));
+    }
+
+    #[test]
     fn retry_reuses_the_prompt_and_attachments() {
         let mut composer = Composer::default();
         composer.finish(
@@ -419,7 +471,7 @@ mod tests {
         );
         composer.apply(Edit::Retry, false, false, false, true, &[], &[]);
         assert_eq!(composer.sent[0].id, 7);
-        assert_eq!(composer.sent[0].files, ["screen.png"]);
+        assert_eq!(composer.sent[0].files[0].name(), "screen.png");
     }
 
     #[test]

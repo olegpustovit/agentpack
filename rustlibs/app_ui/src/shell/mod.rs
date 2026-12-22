@@ -694,7 +694,7 @@ mod frame_tests {
     }
 
     #[test]
-    fn build_context_menu_waits_for_the_host_clipboard_api() {
+    fn build_context_menu_copies_the_session_id() {
         let store = fixtures::store_with_session_rows(3);
         let row = &store.sessions[0];
         let mut shell = Shell::new(Route::Sessions {
@@ -726,8 +726,15 @@ mod frame_tests {
             .iter()
             .find(|row| row.is_role(Role::MenuItem) && ui.a11y_name_of(row) == "Copy session ID")
             .expect("context menu");
-        assert_eq!(copy.states & pxui::A11yStates::ENABLED.bits(), 0);
+        assert_ne!(copy.states & pxui::A11yStates::ENABLED.bits(), 0);
         assert!(testing::find(&ui, Role::MenuItem, "Rename…").is_some());
+        let (x, y) = (
+            f64::from(copy.rect.x + copy.rect.w / 2.0),
+            f64::from(copy.rect.y + copy.rect.h / 2.0),
+        );
+        frame(&mut ui, &[Event::pointer(Event::POINTER_PRESSED, 0, x, y)]);
+        frame(&mut ui, &[Event::pointer(Event::POINTER_RELEASED, 0, x, y)]);
+        assert_eq!(ui.clipboard_request(), Some(row.id.as_ref()));
     }
 
     #[test]

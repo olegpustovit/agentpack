@@ -16,7 +16,7 @@ use app_ui::{AppUi, Route, Theme};
 use pxui::{FrameIn, Ui};
 #[cfg(target_os = "macos")]
 use pxui_host::MetalWarmup;
-use pxui_host::{Accessibility, Events, Graphics, Platform, Window};
+use pxui_host::{Accessibility, ClipboardMedia, DialogKind, Events, Graphics, Platform, Window};
 
 pub(super) struct App {
     graphics: Graphics,
@@ -34,6 +34,8 @@ pub(super) struct App {
     startup_focus: bool,
     startup_visible: bool,
     live_view: LiveView,
+    attachment_dialog: Option<(i64, crate::network::ChatKey)>,
+    clipboard_chat: Option<crate::network::ChatKey>,
     crew_view: LiveView,
     #[cfg(all(target_os = "macos", feature = "counting"))]
     crew_fixture_rows: Vec<app_core::conversation::Row>,
@@ -85,6 +87,8 @@ impl App {
             startup_focus: false,
             startup_visible: true,
             live_view: LiveView::default(),
+            attachment_dialog: None,
+            clipboard_chat: None,
             crew_view: LiveView::default(),
             #[cfg(all(target_os = "macos", feature = "counting"))]
             crew_fixture_rows: Vec::new(),
@@ -425,6 +429,11 @@ impl App {
     }
 
     #[cfg(all(target_os = "macos", feature = "counting"))]
+    pub(super) fn renderer_memory(&self) -> pxui_host::RendererMemory {
+        self.graphics.renderer_memory()
+    }
+
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) fn terminal_open(&mut self) -> bool {
         self.app.shell_mut().terminal.open()
     }
@@ -501,6 +510,14 @@ impl App {
         self.handle_host_events(window)
     }
 
+    fn attachment_error(&mut self, message: &'static str) {
+        self.app
+            .shell_mut()
+            .alerts
+            .hud_failure(message, None, self.ui.frame_index() as i64);
+        self.redraw = true;
+    }
+
     fn handle_host_events(&mut self, window: &mut Window) -> Result<bool, String> {
         #[cfg(target_os = "macos")]
         let mut quit = false;
@@ -508,6 +525,9 @@ impl App {
         #[cfg(target_os = "macos")]
         let mut pending_action: Option<MenuAction> = None;
         let mut open_route = None;
+        let mut clipboard = None;
+        let mut picked = None;
+        let mut attachment_error = None;
         for event in &self.events {
             match event {
                 #[cfg(target_os = "macos")]
@@ -527,6 +547,32 @@ impl App {
                 input::Event::FocusLost => self.startup_focus = false,
                 input::Event::VisibilityChanged(visible) => self.startup_visible = *visible,
                 input::Event::FilesDropped { paths: Ok(_), .. } => self.redraw = true,
+                input::Event::ClipboardMedia(id) => {
+                    if let Some(target) = self.clipboard_chat.take() {
+                        if let Some(media) = self.platform.take_clipboard_media(*id) {
+                            clipboard = Some((target, media));
+                        }
+                    }
+                }
+                input::Event::FileDialog { id, result }
+                    if self
+                        .attachment_dialog
+                        .as_ref()
+                        .is_some_and(|(active, _)| active == id) =>
+                {
+                    if let Some((id, target)) = self.attachment_dialog.take() {
+                        match result {
+                            Ok(paths) if paths.is_empty() => {}
+                            Ok(paths) => match self.platform.take_dialog_files(window, id, paths) {
+                                Ok(files) => picked = Some((target, ClipboardMedia::Files(files))),
+                                Err(_) => {
+                                    attachment_error = Some("Couldn’t load the selected files")
+                                }
+                            },
+                            Err(_) => attachment_error = Some("Couldn’t choose files"),
+                        }
+                    }
+                }
                 input::Event::OpenUrl(url) => {
                     open_route = deep_link(url).or(open_route);
                 }
@@ -536,6 +582,21 @@ impl App {
         #[cfg(target_os = "macos")]
         if quit {
             return Ok(false);
+        }
+        if let Some(message) = attachment_error {
+            self.attachment_error(message);
+        }
+        for (target, media) in [clipboard, picked].into_iter().flatten() {
+            if let Some(runtime) = &mut self.runtime {
+                if runtime.selected.as_ref() == Some(&target) {
+                    if let Some((slots, remaining)) =
+                        self.live_view.attachment_budget(&self.store, runtime)
+                    {
+                        runtime.prepare_attachments(media, slots, remaining);
+                        self.redraw = true;
+                    }
+                }
+            }
         }
         #[cfg(target_os = "macos")]
         if let Some(action) = pending_action {
@@ -682,6 +743,20 @@ impl App {
                 &self.platform,
                 self.app.shell_mut(),
             );
+            if let Some(result) = runtime.take_attachments() {
+                let attached = match result {
+                    Ok(files) => self.live_view.attach_prepared(files, &self.store, runtime),
+                    Err(_) => false,
+                };
+                if !attached {
+                    self.app.shell_mut().alerts.hud_failure(
+                        "Couldn’t load attachments. Choose up to 32 files and 20 MiB in total.",
+                        None,
+                        self.ui.frame_index() as i64,
+                    );
+                }
+                self.redraw = true;
+            }
             if changed {
                 self.live_view.rows.changed();
                 self.crew_view.rows.changed();
@@ -848,6 +923,12 @@ impl App {
         self.platform
             .apply(window, &self.ui)
             .map_err(|error| error.to_string())?;
+        if self.ui.media_paste_requested() {
+            self.clipboard_chat = self
+                .runtime
+                .as_ref()
+                .and_then(|runtime| runtime.selected.clone());
+        }
         for event in &self.events {
             if let input::Event::FilesDropped {
                 paths: Ok(paths), ..
@@ -880,6 +961,20 @@ impl App {
             if let Some(action) = action {
                 match action {
                     live_view::Action::Navigate(route) => self.app.shell_mut().navigate(route),
+                    live_view::Action::Compose(app_ui::chat::ComposerAction::Attach) => {
+                        if self.attachment_dialog.is_none() {
+                            if let Some(target) = runtime.selected.clone() {
+                                match window.show_dialog(&[], None, DialogKind::OpenFiles) {
+                                    Ok(id) => self.attachment_dialog = Some((id, target)),
+                                    Err(_) => self.app.shell_mut().alerts.hud_failure(
+                                        "Couldn’t open the file picker",
+                                        None,
+                                        self.ui.frame_index() as i64,
+                                    ),
+                                }
+                            }
+                        }
+                    }
                     action => {
                         self.live_view
                             .apply(action, runtime, &self.store, self.app.shell_mut())

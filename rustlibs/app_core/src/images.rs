@@ -10,7 +10,7 @@ use ureq::http::Method;
 use zune_jpeg::zune_core::{colorspace::ColorSpace, options::DecoderOptions};
 use zune_jpeg::JpegDecoder;
 
-const MAX_FILE: u64 = 20 * 1024 * 1024;
+pub const ATTACHMENT_LIMIT: u64 = 20 * 1024 * 1024;
 const MAX_RGBA: usize = 64 * 1024 * 1024;
 const TOO_LARGE: &str = "Attach up to 32 files, 20 MiB in total.";
 
@@ -196,6 +196,77 @@ pub struct Uploaded {
     pub dimensions: Option<(u32, u32)>,
 }
 
+/// A draft attachment, retained across Retry. Native clipboard and selected files are read
+/// on the image worker before they enter the composer.
+#[derive(Clone)]
+pub enum Attachment {
+    Path(String),
+    Bytes {
+        name: Box<str>,
+        contents: Arc<Vec<u8>>,
+    },
+}
+
+impl From<String> for Attachment {
+    fn from(path: String) -> Self {
+        Self::Path(path)
+    }
+}
+
+impl From<&str> for Attachment {
+    fn from(path: &str) -> Self {
+        Self::Path(path.into())
+    }
+}
+
+impl Attachment {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Path(path) => Path::new(path)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(path),
+            Self::Bytes { name, .. } => name,
+        }
+    }
+
+    pub fn resident_bytes(&self) -> u64 {
+        match self {
+            Self::Path(_) => 0,
+            Self::Bytes { contents, .. } => contents.len() as u64,
+        }
+    }
+
+    pub(crate) fn read(&self, limit: u64) -> Result<std::borrow::Cow<'_, [u8]>, UploadError> {
+        match self {
+            Self::Path(path) => read_file(Path::new(path), limit).map(std::borrow::Cow::Owned),
+            Self::Bytes { contents, .. } if contents.len() as u64 <= limit => {
+                Ok(std::borrow::Cow::Borrowed(contents))
+            }
+            Self::Bytes { .. } => Err(UploadError::TooLarge(TOO_LARGE)),
+        }
+    }
+}
+
+fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>, UploadError> {
+    let file = std::fs::File::open(path).map_err(UploadError::File)?;
+    let metadata = file.metadata().map_err(UploadError::File)?;
+    if !metadata.is_file() {
+        return Err(UploadError::File(io::ErrorKind::InvalidInput.into()));
+    }
+    if metadata.len() > limit {
+        return Err(UploadError::TooLarge(TOO_LARGE));
+    }
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(UploadError::File)?;
+    if bytes.len() as u64 > limit {
+        return Err(UploadError::TooLarge(TOO_LARGE));
+    }
+    Ok(bytes)
+}
+
 impl Client {
     /// Call serially from one worker. The gateway expects the file itself as the request body.
     pub fn upload_image(
@@ -204,33 +275,33 @@ impl Client {
         session: &str,
         file: &Path,
     ) -> Result<Uploaded, UploadError> {
+        self.check_upload(session)?;
+        let bytes = read_file(file, ATTACHMENT_LIMIT)?;
+        self.upload_attachment(node, session, &bytes)
+    }
+
+    pub(crate) fn check_upload(&self, session: &str) -> Result<(), UploadError> {
         if self.token.is_none() {
             return Err(UploadError::Gateway(ErrorKind::SignedOut.into()));
         }
         if !valid_id(session) {
             return Err(UploadError::Gateway(ErrorKind::InvalidResponse.into()));
         }
-        let file = std::fs::File::open(file).map_err(UploadError::File)?;
-        let metadata = file.metadata().map_err(UploadError::File)?;
-        if !metadata.is_file() {
-            return Err(UploadError::File(io::ErrorKind::InvalidInput.into()));
-        }
-        if metadata.len() > MAX_FILE {
-            return Err(UploadError::TooLarge(TOO_LARGE));
-        }
-        let mut bytes = Vec::new();
-        file.take(MAX_FILE + 1)
-            .read_to_end(&mut bytes)
-            .map_err(UploadError::File)?;
-        if bytes.len() as u64 > MAX_FILE {
-            return Err(UploadError::TooLarge(TOO_LARGE));
-        }
+        Ok(())
+    }
+
+    pub(crate) fn upload_attachment(
+        &mut self,
+        node: &str,
+        session: &str,
+        bytes: &[u8],
+    ) -> Result<Uploaded, UploadError> {
         let path = format!("/api/sessions/{session}/conversation/blobs");
         let body = self
             .request(
                 Method::POST,
                 &path,
-                Some(&bytes),
+                Some(bytes),
                 Options {
                     node: Some(node),
                     timeout: Some(Duration::from_secs(30)),
@@ -243,7 +314,7 @@ impl Client {
         if !valid_sha(&upload.sha) {
             return Err(UploadError::Gateway(ErrorKind::InvalidResponse.into()));
         }
-        upload.dimensions = dimensions(&bytes, &upload.mime);
+        upload.dimensions = dimensions(bytes, &upload.mime);
         Ok(upload)
     }
 }

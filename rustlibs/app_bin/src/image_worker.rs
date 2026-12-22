@@ -3,9 +3,9 @@ use app_core::auth::TokenStorage;
 use app_core::client::{Client, Error, ErrorKind};
 use app_core::conversation::Wake;
 use app_core::gateway::Gateway;
-use app_core::images::{Image, ImageWorker, Preview};
-use pxui::images::{REQUEST_CAPACITY, Request};
-use pxui_host::Graphics;
+use app_core::images::{Attachment, Image, ImageWorker, Preview, ATTACHMENT_LIMIT};
+use pxui::images::{Request, REQUEST_CAPACITY};
+use pxui_host::{ClipboardMedia, Graphics};
 use std::io;
 use std::sync::{Arc, mpsc};
 
@@ -21,8 +21,19 @@ struct Batch {
     error: Option<Error>,
 }
 
+enum Work {
+    Preview(Job),
+    Attach {
+        generation: u64,
+        media: ClipboardMedia,
+        slots: usize,
+        remaining: u64,
+    },
+}
+
 pub(super) struct Images {
-    inbox: mpsc::SyncSender<Job>,
+    inbox: mpsc::SyncSender<Work>,
+    attachments: mpsc::Receiver<(u64, Result<Vec<Attachment>, Error>)>,
     results: mpsc::Receiver<Batch>,
     pending: bool,
     request: Request,
@@ -30,14 +41,31 @@ pub(super) struct Images {
 
 impl Images {
     pub fn start(gateway: Gateway, storage: TokenStorage, wake: Wake) -> io::Result<Self> {
-        let (inbox, recv) = mpsc::sync_channel::<Job>(1);
+        let (inbox, recv) = mpsc::sync_channel::<Work>(1);
         let (send, results) = mpsc::sync_channel(1);
+        let (prepared, attachments) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("gateway-images".into())
             .spawn(move || {
                 let mut client = Client::new(gateway, storage);
                 let mut cache = ImageWorker::default();
-                while let Ok(job) = recv.recv() {
+                while let Ok(work) = recv.recv() {
+                    let job = match work {
+                        Work::Preview(job) => job,
+                        Work::Attach {
+                            generation,
+                            media,
+                            slots,
+                            remaining,
+                        } => {
+                            let files = prepare_attachments(media, slots, remaining);
+                            if prepared.send((generation, files)).is_err() {
+                                break;
+                            }
+                            wake();
+                            continue;
+                        }
+                    };
                     let mut images = std::array::from_fn(|_| None);
                     let mut error = None;
                     if let Ok(client) = &mut client {
@@ -73,10 +101,37 @@ impl Images {
             })?;
         Ok(Self {
             inbox,
+            attachments,
             results,
             pending: false,
             request: Request::default(),
         })
+    }
+
+    pub fn attach(
+        &self,
+        generation: u64,
+        media: ClipboardMedia,
+        slots: usize,
+        remaining: u64,
+    ) -> bool {
+        self.inbox
+            .try_send(Work::Attach {
+                generation,
+                media,
+                slots,
+                remaining,
+            })
+            .is_ok()
+    }
+
+    pub fn take_attachments(&self, generation: u64) -> Option<Result<Vec<Attachment>, Error>> {
+        while let Ok((received, result)) = self.attachments.try_recv() {
+            if received == generation {
+                return Some(result);
+            }
+        }
+        None
     }
 
     pub fn request(&mut self, generation: u64, chat: &ChatKey, graphics: &Graphics, ui: &pxui::Ui) {
@@ -89,11 +144,11 @@ impl Images {
         }
         self.pending = self
             .inbox
-            .try_send(Job {
+            .try_send(Work::Preview(Job {
                 generation,
                 chat: chat.clone(),
                 request: std::mem::take(&mut self.request),
-            })
+            }))
             .is_ok();
     }
 
@@ -120,4 +175,63 @@ impl Images {
         }
         Ok(redraw)
     }
+}
+
+fn prepare_attachments(
+    media: ClipboardMedia,
+    slots: usize,
+    remaining: u64,
+) -> Result<Vec<Attachment>, Error> {
+    let mut remaining = remaining.min(ATTACHMENT_LIMIT);
+    match media {
+        ClipboardMedia::Image { mime, bytes }
+            if slots != 0 && !bytes.is_empty() && bytes.len() as u64 <= remaining =>
+        {
+            let name = match mime {
+                "image/png" => "Pasted image.png",
+                "image/jpeg" => "Pasted image.jpg",
+                "image/tiff" => "Pasted image.tiff",
+                _ => return Err(ErrorKind::InvalidResponse.into()),
+            };
+            Ok(vec![Attachment::Bytes {
+                name: name.into(),
+                contents: Arc::new(bytes),
+            }])
+        }
+        ClipboardMedia::Files(files) if files.len() <= slots => {
+            let mut selected = Vec::with_capacity(files.len());
+            for file in files {
+                let name = file
+                    .path()
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .ok_or(ErrorKind::InvalidResponse)?;
+                let bytes = file
+                    .read_bytes(remaining)
+                    .map_err(|_| ErrorKind::InvalidResponse)?;
+                remaining -= bytes.len() as u64;
+                selected.push(Attachment::Bytes {
+                    name: name.into(),
+                    contents: Arc::new(bytes),
+                });
+            }
+            Ok(selected)
+        }
+        _ => Err(ErrorKind::InvalidResponse.into()),
+    }
+}
+
+#[test]
+fn clipboard_worker_keeps_binary_data_and_enforces_the_draft_budget() {
+    let source = || ClipboardMedia::Image {
+        mime: "image/png",
+        bytes: vec![0x89, b'P', 0],
+    };
+    assert!(prepare_attachments(source(), 0, 3).is_err());
+    assert!(prepare_attachments(source(), 1, 2).is_err());
+    let files = prepare_attachments(source(), 1, 3).unwrap();
+    assert_eq!(files[0].name(), "Pasted image.png");
+    assert!(
+        matches!(&files[0], Attachment::Bytes { contents, .. } if contents.as_slice() == [0x89, b'P', 0])
+    );
 }

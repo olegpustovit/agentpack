@@ -6,8 +6,8 @@ use app_core::conversation::Row;
 use app_core::store::{Request, SessionRow, Store};
 use app_ui::{
     chat::{
-        file_name, inspector, live_goal_header, Answer, Composer, ComposerAction, Dock, Goal,
-        GoalAction, Inspection, LiveRows, RequestAction, Review, ReviewAction,
+        inspector, live_goal_header, Answer, Composer, ComposerAction, Dock, Goal, GoalAction,
+        Inspection, LiveRows, RequestAction, Review, ReviewAction,
     },
     Route, SessionQuery,
 };
@@ -167,6 +167,50 @@ impl LiveView {
             }
         }
         false
+    }
+
+    pub fn attachment_budget(&self, store: &Store, live: &Runtime) -> Option<(usize, u64)> {
+        if !writable(store, live) {
+            return None;
+        }
+        let (key, composer) = self.drafts.get(self.draft?)?;
+        if live.selected.as_ref() != Some(key) {
+            return None;
+        }
+        let files = composer.input().1;
+        let bytes = files
+            .iter()
+            .map(app_core::images::Attachment::resident_bytes)
+            .sum();
+        Some((
+            32usize.saturating_sub(files.len()),
+            app_core::images::ATTACHMENT_LIMIT.saturating_sub(bytes),
+        ))
+    }
+
+    pub fn attach_prepared(
+        &mut self,
+        files: Vec<app_core::images::Attachment>,
+        store: &Store,
+        live: &Runtime,
+    ) -> bool {
+        let Some((slots, remaining)) = self.attachment_budget(store, live) else {
+            return false;
+        };
+        if files.len() > slots
+            || files
+                .iter()
+                .map(app_core::images::Attachment::resident_bytes)
+                .sum::<u64>()
+                > remaining
+        {
+            return false;
+        }
+        let Some(index) = self.draft else {
+            return false;
+        };
+        self.drafts[index].1.attach_prepared(files);
+        true
     }
 
     pub fn prepare(&mut self, store: &Store, live: &mut Runtime, route: &Route) -> bool {
@@ -355,7 +399,7 @@ impl LiveView {
                         if let Some(Operation::Prompt { text, files, .. }) = send.operation() {
                             ui.label(text, Label::BODY);
                             for file in files {
-                                ui.label(file_name(file), Label::CAPTION);
+                                ui.label(file.name(), Label::CAPTION);
                             }
                             if send.state == SendState::Pending {
                                 ui.label("Pending", Label::CAPTION);
@@ -375,7 +419,7 @@ impl LiveView {
             }
             if editable {
                 if let Some(composer) = self.draft.map(|i| &mut self.drafts[i].1) {
-                    if let Some(edit) = composer.draw(ui) {
+                    if let Some(edit) = composer.draw_with_attachments(ui) {
                         action = Some(Action::Compose(edit));
                     }
                 }

@@ -1474,6 +1474,26 @@ impl Runtime {
         }
     }
 
+    pub fn prepare_attachments(
+        &mut self,
+        media: pxui_host::ClipboardMedia,
+        slots: usize,
+        bytes: u64,
+    ) -> bool {
+        if self.images.attach(self.generation, media, slots, bytes) {
+            return true;
+        }
+        self.show_error(
+            ErrorKind::Unreachable.into(),
+            "Couldn’t load attachments. Try again.",
+        );
+        false
+    }
+
+    pub fn take_attachments(&self) -> Option<Result<Vec<app_core::images::Attachment>, Error>> {
+        self.images.take_attachments(self.generation)
+    }
+
     pub fn request_images(&mut self, graphics: &Graphics, ui: &pxui::Ui) {
         if let Some(key) = &self.selected {
             if self.visible {
@@ -1600,6 +1620,6 @@ fn runtime_real_failure_rolls_pending_send_back_to_retry() {
     assert!(send.state == SendState::Retry);
     assert_eq!(send.id, Some(id));
     assert!(
-        matches!(send.operation(), Some(Operation::Prompt { text, files, .. }) if &**text == "fixture prompt" && files == &["report.pdf"])
+        matches!(send.operation(), Some(Operation::Prompt { text, files, .. }) if &**text == "fixture prompt" && files.len() == 1 && files[0].name() == "report.pdf")
     );
 }

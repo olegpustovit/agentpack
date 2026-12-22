@@ -4,8 +4,8 @@ pub use panel::{PanelFrame, PanelIntent, TerminalPane, chat_panel};
 
 use app_core::terminal::{Cell, GridSize, TermDamage};
 use pxui::{
-    Event, Handle, Label, Rgba, TextSpan, Ui,
     ui::{Flags, Look, Node, Role, Size},
+    Event, Handle, KeyCode, Label, Mods, Rect, Rgba, TextSpan, Ui,
 };
 
 const ROW: Label = Label::MONO.size(12.0).line_height(16.0);
@@ -18,6 +18,9 @@ pub struct TerminalView {
     cursor: Option<(usize, usize)>,
     cell_width: f32,
     selection: Option<(usize, usize)>,
+    marked: String,
+    copied: String,
+    composing_keys: bool,
 }
 
 #[derive(Default)]
@@ -84,6 +87,9 @@ impl TerminalView {
             cursor: None,
             cell_width,
             selection: None,
+            marked: String::new(),
+            copied: String::new(),
+            composing_keys: false,
         })
     }
 
@@ -164,6 +170,61 @@ impl TerminalView {
         }
     }
 
+    fn platform_input(&mut self, ui: &mut Ui, root: &Handle, writable: bool) {
+        self.composing_keys = false;
+        if !ui.focused(root) {
+            self.marked.clear();
+            return;
+        }
+        if clipboard_shortcut(ui, 'c') {
+            let mut selected = std::mem::take(&mut self.copied);
+            self.selected_text(&mut selected);
+            if !selected.is_empty() {
+                let _ = ui.request_clipboard_write(&selected);
+            }
+            self.copied = selected;
+        }
+        if !writable {
+            self.marked.clear();
+            return;
+        }
+        if clipboard_shortcut(ui, 'v') {
+            let _ = ui.request_paste();
+        }
+        self.composing_keys = !self.marked.is_empty();
+        for event in ui.signal_keys(root) {
+            match event.kind {
+                Event::TEXT_EDITING => {
+                    self.composing_keys = true;
+                    self.marked.clear();
+                    self.marked.push_str(pxui::event_text(event));
+                }
+                Event::TEXT_INPUT => self.marked.clear(),
+                _ => {}
+            }
+        }
+        let (col, row) = self.cursor.unwrap_or((0, 0));
+        let (x, y) = (col as f32 * self.cell_width, row as f32 * ROW_HEIGHT);
+        let _ = ui.request_text_input(root, Rect::new(x, y, self.cell_width, ROW_HEIGHT), 0.0);
+        if !self.marked.is_empty() {
+            ui.within(root, &mut |ui| {
+                let ink = ui.tokens().foreground;
+                let paper = ui.tokens().panel;
+                let width = self.marked.chars().count() as f32 * self.cell_width;
+                let marked = ui.node(
+                    "terminal-marked",
+                    Node::DEFAULT
+                        .at(x, y)
+                        .w_px(width)
+                        .h_px(ROW_HEIGHT)
+                        .look(Look::NONE.fill(paper)),
+                );
+                let span = TextSpan::new(0, self.marked.len() as u32).underline(ink);
+                let _ = ui.text_line_box(&marked, &self.marked, ROW, &[span]);
+            });
+        }
+    }
+
     pub fn draw(&self, ui: &mut Ui) -> Handle {
         self.draw_fit(ui, false)
     }
@@ -237,6 +298,15 @@ impl TerminalView {
     }
 }
 
+pub fn clipboard_shortcut(ui: &Ui, key: char) -> bool {
+    let modifiers = if ui.platform() == pxui::Platform::Apple {
+        Mods::META
+    } else {
+        Mods::CTRL.with(Mods::SHIFT)
+    };
+    ui.key_pressed(KeyCode::Char(key), modifiers)
+}
+
 pub fn committed_text(event: &Event) -> Option<(&str, bool)> {
     match event.kind {
         Event::TEXT_INPUT => Some((pxui::event_text(event), false)),
@@ -270,6 +340,36 @@ fn terminal_frame_shows_prompt_and_monochrome_attributes() {
     let mut selected = String::new();
     screen.selected_text(&mut selected);
     assert_eq!(selected, "ready");
+}
+
+#[test]
+fn terminal_requests_native_paste_and_paints_marked_text_at_the_cursor() {
+    let mut ui = pxui::doc::frames(1, &mut |_| {});
+    let mut terminal = TerminalView::new(&mut ui).unwrap();
+    let mut build = |ui: &mut Ui| {
+        let root = terminal.draw_fit(ui, true);
+        ui.focus_box(&root);
+        terminal.platform_input(ui, &root, true);
+    };
+    pxui::testing::frame(&mut ui, &[], &mut build);
+    assert!(ui.ime().is_some());
+    let mut marked = Event::new(Event::TEXT_EDITING);
+    marked.text = pxui::Str::from("字");
+    let modifier = if ui.platform() == pxui::Platform::Apple {
+        input::Key::Meta
+    } else {
+        input::Key::Ctrl
+    };
+    let mut events = vec![Event::key(Event::KEY_PRESSED, modifier.code())];
+    if modifier == input::Key::Ctrl {
+        events.push(Event::key(Event::KEY_PRESSED, input::Key::Shift.code()));
+    }
+    events.push(Event::key(Event::KEY_PRESSED, 'v' as u32));
+    events.push(marked);
+    pxui::testing::frame(&mut ui, &events, &mut build);
+    assert!(ui.paste_requested());
+    assert_eq!(terminal.marked, "字");
+    assert!(terminal.composing_keys);
 }
 
 #[test]

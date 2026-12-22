@@ -550,11 +550,15 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         let (width, height) = extent.logical;
         let (drawable_width, drawable_height) = extent.drawable;
         let bytes = app.ui.bytes();
+        let renderer = app.renderer_memory();
         println!(
-            "MEMORY logical={width}x{height} drawable={drawable_width}x{drawable_height} app_live_bytes={app_live_bytes} pxui_live_bytes={pxui_live_bytes} pxui_atlas_bytes={} pxui_glyph_list_bytes={} pxui_text_undo_bytes={} budget_mib={}",
+            "MEMORY logical={width}x{height} drawable={drawable_width}x{drawable_height} app_live_bytes={app_live_bytes} pxui_live_bytes={pxui_live_bytes} pxui_atlas_bytes={} pxui_glyph_list_bytes={} pxui_text_undo_bytes={} atlas_texture_bytes={} retained_canvas_bytes={} drawable_bytes={} budget_mib={}",
             bytes.atlas,
             bytes.glyph_lists,
             bytes.text_undo,
+            renderer.atlas_texture_bytes,
+            renderer.retained_canvas_bytes,
+            renderer.drawable_bytes,
             IDLE_FOOTPRINT_LIMIT / MIB,
         );
         // Keep the settled window alive while a profiler reads the process map.

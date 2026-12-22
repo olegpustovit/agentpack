@@ -69,7 +69,7 @@ pub(super) fn user(ui: &mut Ui, text: &str) {
 }
 
 #[cfg(any(test, feature = "fixtures"))]
-pub(super) fn sent(ui: &mut Ui, text: &str, files: &[String]) {
+pub(super) fn sent(ui: &mut Ui, text: &str, files: &[app_core::images::Attachment]) {
     ui.column(
         Node::column()
             .pad_x(16.0)
@@ -78,7 +78,7 @@ pub(super) fn sent(ui: &mut Ui, text: &str, files: &[String]) {
         |ui| {
             user(ui, text);
             for file in files {
-                ui.label(super::composer::file_name(file), Label::CAPTION);
+                ui.label(file.name(), Label::CAPTION);
             }
         },
     );

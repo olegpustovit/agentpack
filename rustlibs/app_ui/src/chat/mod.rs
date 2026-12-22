@@ -15,7 +15,7 @@ mod rows;
 #[cfg(any(test, feature = "fixtures"))]
 mod state;
 
-pub use composer::{file_name, Composer, Edit as ComposerAction};
+pub use composer::{Composer, Edit as ComposerAction};
 #[cfg(any(test, feature = "fixtures"))]
 pub use config::ConfigAction;
 pub use panels::{inspector, live_goal_header, Goal, GoalAction, Inspection, Panel};

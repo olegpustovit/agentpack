@@ -156,7 +156,9 @@ fn enter_on_an_empty_message_field_sends_the_oldest_fixture_queue_item() {
     );
     testing::key(&mut ui, pxui::KeyCode::Enter, &mut build);
     assert!(view.composers[0].queue.is_empty());
-    assert_eq!(view.composers[0].sent[0].files, ["report.pdf"]);
+    let files = &view.composers[0].sent[0].files;
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].name(), "report.pdf");
 }
 
 #[test]

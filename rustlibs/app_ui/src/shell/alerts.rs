@@ -1,5 +1,5 @@
-use pxui::{Overlay, Toast, Ui};
 use pxui::ui::{Node, Presentation, Role};
+use pxui::{Overlay, Toast, ToastAnchor, Ui};
 
 #[derive(Clone, Debug, Default)]
 pub struct Hud {
@@ -75,8 +75,16 @@ impl Alerts {
                     dirty = true;
                 }
             } else {
-                ui.toasts("shell-hud", &[Toast::new(hud.id, hud.message)], 4.0);
-                self.hud = None;
+                let toast = ui.toasts_at(
+                    "shell-hud",
+                    &[Toast::new(hud.id, hud.message)],
+                    4.0,
+                    ToastAnchor::TopRight,
+                );
+                if toast.chosen_id == Some(hud.id) {
+                    self.hud = None;
+                    dirty = true;
+                }
             }
         }
         if self.confirm.open {

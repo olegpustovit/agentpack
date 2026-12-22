@@ -324,12 +324,13 @@ impl Login {
                 }
                 if !self.code.is_empty() {
                     ui.row(Node::row().gap(12.0), |ui| {
-                        let select = ui
-                            .button("select-code", "Select code", &Button::DEFAULT)
-                            .clicked;
-                        let style = TextField::SEARCH.name("Sign-in code");
-                        let style = if select { style.grab(true) } else { style };
-                        ui.text_field("sign-in-code", &self.code, &style);
+                        ui.label(&self.code, Label::MONO);
+                        if ui
+                            .button("copy-code", "Copy code", &Button::DEFAULT)
+                            .clicked
+                        {
+                            let _ = ui.request_clipboard_write(&self.code);
+                        }
                     });
                 }
                 let name = match self.input {
@@ -339,7 +340,7 @@ impl Login {
                 };
                 if !name.is_empty() {
                     ui.label(name, Label::BODY);
-                    let field = TextField::SEARCH.name(name);
+                    let field = TextField::SEARCH.name(name).secure(true);
                     if let Some(value) = ui.text_field("paste-login", pasted, &field).changed {
                         pasted.clear();
                         pasted.push_str(value);

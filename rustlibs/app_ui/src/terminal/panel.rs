@@ -65,6 +65,10 @@ impl TerminalPane {
         self.root.as_ref().map_or(&[], |root| ui.signal_keys(root))
     }
 
+    pub fn composing_keys(&self) -> bool {
+        self.view.as_ref().is_some_and(|view| view.composing_keys)
+    }
+
     pub(crate) fn command(&mut self, child: bool) {
         if child {
             self.open = true;
@@ -122,6 +126,12 @@ impl TerminalPane {
         let mut redraw = false;
         if let Some((view, root)) = self.view.as_mut().zip(panel.terminal.as_ref()) {
             redraw = view.set_selection(view.pointer_selection(ui, root));
+            view.platform_input(
+                ui,
+                root,
+                self.live_status
+                    .is_none_or(|status| status == TerminalStatus::Ready),
+            );
         }
         self.root = panel.terminal;
         match retry.or(panel.intent) {

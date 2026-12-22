@@ -269,7 +269,15 @@ impl SessionTools {
             if let Some(git) = &self.git {
                 ui.label(&self.git_line, Label::CAPTION);
                 if !git.path.is_empty() {
-                    ui.label(&git.path, Label::CAPTION);
+                    ui.row(Node::row().gap(8.0), |ui| {
+                        ui.label(&git.path, Label::CAPTION);
+                        if ui
+                            .button("copy-worktree", "Copy path", &Button::DEFAULT)
+                            .clicked
+                        {
+                            let _ = ui.request_clipboard_write(&git.path);
+                        }
+                    });
                 }
                 if let Some((label, url)) = &self.review {
                     if ui.button("open-pr", label, &Button::DEFAULT).clicked {

@@ -1,4 +1,4 @@
-use app_core::markdown::{Block, Link, Markdown, Span, BOLD};
+use app_core::markdown::{Block, Link, Markdown, Span, BOLD, CODE, ITALIC, STRIKE};
 use pxui::ui::{Look, Node, Size};
 use pxui::{Button, Label, Role, TextSpan, Ui};
 
@@ -51,13 +51,19 @@ fn block_view(ui: &mut Ui, text: &str, block: &Block, route: &mut Option<Route>)
         }
         Block::Code { language, range } => {
             ui.column(Node::column().gap(2.0), |ui| {
-                if !language.is_empty() {
-                    ui.label(language, Label::CAPTION);
-                }
-                ui.label(
-                    text.get(range.clone()).unwrap_or_default(),
-                    Label::MONO.wrap().grow(),
-                );
+                let code = text.get(range.clone()).unwrap_or_default();
+                ui.row(Node::row().gap(8.0), |ui| {
+                    if !language.is_empty() {
+                        ui.label(language, Label::CAPTION);
+                    }
+                    if ui
+                        .button("copy-code", "Copy code", &Button::DEFAULT)
+                        .clicked
+                    {
+                        let _ = ui.request_clipboard_write(code);
+                    }
+                });
+                ui.label(code, Label::MONO.wrap().grow());
             });
         }
         Block::Quote(children) => {
@@ -149,16 +155,29 @@ fn styled(ui: &mut Ui, text: &str, spans: &[Span], style: Label) {
     };
     let mut styles = [TextSpan::new(0, 0); 256];
     let mut count = 0;
+    let code_background = ui.tokens().border();
     for span in spans
         .iter()
-        .filter(|span| span.flags & BOLD != 0 && !span.range.is_empty())
+        .filter(|span| span.flags & (BOLD | CODE | ITALIC | STRIKE) != 0 && !span.range.is_empty())
         .take(styles.len())
     {
-        styles[count] = TextSpan::new(
+        let mut inline = TextSpan::new(
             (span.range.start - first.range.start) as u32,
             (span.range.end - first.range.start) as u32,
-        )
-        .weight(700);
+        );
+        if span.flags & BOLD != 0 {
+            inline = inline.weight(700);
+        }
+        if span.flags & CODE != 0 {
+            inline = inline.code(code_background);
+        }
+        if span.flags & ITALIC != 0 {
+            inline = inline.italic();
+        }
+        if span.flags & STRIKE != 0 {
+            inline = inline.strikethrough();
+        }
+        styles[count] = inline;
         count += 1;
     }
     if count == 0 {
@@ -206,5 +225,29 @@ fn prepared_markdown_renders_and_opens_a_session_card() {
     );
     assert!(
         matches!(route, Some(Route::Session { machine, id, .. }) if &*machine == "desk" && &*id == "session-123")
+    );
+}
+
+#[test]
+fn styled_markdown_copies_a_code_block_through_the_clipboard_request() {
+    let markdown = Markdown::parse(
+        "*italic* ~~strike~~ and `inline`\n\n```rust\nlet value = 2;\n```",
+        false,
+        false,
+    );
+    let mut build = |ui: &mut Ui| {
+        draw(ui, &markdown);
+    };
+    let mut ui = pxui::doc::frames(2, &mut build);
+    let button = pxui::testing::find(&ui, Role::Button, "Copy code").unwrap();
+    pxui::testing::click(
+        &mut ui,
+        f64::from(button.x + button.w / 2.0),
+        f64::from(button.y + button.h / 2.0),
+        &mut build,
+    );
+    assert_eq!(
+        ui.clipboard_request().map(str::trim),
+        Some("let value = 2;")
     );
 }

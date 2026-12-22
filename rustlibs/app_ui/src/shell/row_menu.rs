@@ -1,4 +1,4 @@
-use super::{Alerts, visibility};
+use super::{visibility, Alerts};
 use app_core::client::Error;
 use app_core::readers::session_actions::{SessionChange, SessionCommand};
 use app_core::store::{SessionRow, Store};
@@ -7,6 +7,7 @@ use pxui::{Button, KeyCode, Mods, Overlay, Point, TextField, Ui};
 
 use super::palette::session_route;
 use crate::Route;
+use std::fmt::Write;
 
 struct Target {
     node: Box<str>,
@@ -37,6 +38,7 @@ pub(super) struct RowMenu {
     alerts: Alerts,
     move_target: Option<Target>,
     destination: Option<Box<str>>,
+    copied_link: String,
 }
 
 pub(super) enum Local {
@@ -106,9 +108,9 @@ impl RowMenu {
                         busy || row.archived_at.is_some()
                             || row.conversation_state.as_ref() == "starting",
                     ),
-                    MenuItem::new("Copy session ID").disabled(true),
-                    MenuItem::new("Copy link").disabled(true),
-                    MenuItem::new("Copy path").disabled(true),
+                    MenuItem::new("Copy session ID"),
+                    MenuItem::new("Copy link"),
+                    MenuItem::new("Copy path").disabled(row.directory.is_empty()),
                     MenuItem::new(""),
                     MenuItem::new("Open in terminal").disabled(!live),
                     MenuItem::new("Install package…").disabled(!row.reachable),
@@ -153,6 +155,24 @@ impl RowMenu {
                 let local = match chosen.chosen {
                     Some(0) => {
                         self.rename(row);
+                        None
+                    }
+                    Some(1) => {
+                        let _ = ui.request_clipboard_write(&row.id);
+                        None
+                    }
+                    Some(2) => {
+                        self.copied_link.clear();
+                        let _ = write!(
+                            self.copied_link,
+                            "agentpack://sessions/{}/{}",
+                            row.node_id, row.id
+                        );
+                        let _ = ui.request_clipboard_write(&self.copied_link);
+                        None
+                    }
+                    Some(3) => {
+                        let _ = ui.request_clipboard_write(&row.directory);
                         None
                     }
                     Some(5) => Some(Local::Terminal(session_route(row))),

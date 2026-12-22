@@ -7,7 +7,7 @@ use app_core::terminal::{GridSize, Key, Modifiers, TermWorker, TerminalError, Te
 use app_ui::{
     Route,
     shell::Shell,
-    terminal::{PanelIntent, TerminalPane, committed_text},
+    terminal::{clipboard_shortcut, committed_text, PanelIntent, TerminalPane},
 };
 use pxui::{Event, KeyCode, Ui};
 
@@ -232,7 +232,7 @@ impl LiveTerminal {
             worker.resize(size)?;
             self.grid = Some(size);
         }
-        if self.status != TerminalStatus::Ready || ui.key_down(KeyCode::Meta) {
+        if self.status != TerminalStatus::Ready {
             return Ok(());
         }
         let mods = Modifiers {
@@ -240,6 +240,7 @@ impl LiveTerminal {
             shift: ui.key_down(KeyCode::Shift),
             alt: ui.key_down(KeyCode::Alt),
         };
+        let meta = ui.key_down(KeyCode::Meta);
         let keys = pane.keys(ui);
         let committed = keys.iter().any(|event| committed_text(event).is_some());
         for event in keys {
@@ -247,7 +248,12 @@ impl LiveTerminal {
                 if !text.is_empty() {
                     worker.text(text, paste)?;
                 }
-            } else if event.kind == Event::KEY_PRESSED {
+            } else if event.kind == Event::KEY_PRESSED && !meta && !pane.composing_keys() {
+                if char::from_u32(event.code)
+                    .is_some_and(|key| matches!(key, 'c' | 'v') && clipboard_shortcut(ui, key))
+                {
+                    continue;
+                }
                 if let Some(key) = terminal_key(event.code, mods, committed) {
                     worker.key(key, mods)?;
                 }
