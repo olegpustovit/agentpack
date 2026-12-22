@@ -1,6 +1,6 @@
 //! What the agents remember (web `ui/src/features/crew/ledger.tsx`, its System page).
 use super::{ErrorKind, Fact, MemoryChange, MemoryState, PaneAction, Panes};
-use crate::kit::{self, BODY, CTL, META, S, TEXT2};
+use crate::kit::{self, BODY, META, S, TEXT2};
 use crate::system::ledger::{wide, SUBJECT};
 use pxui::geom::Edges;
 use pxui::ui::{key_of, Align, Justify, Node, Size};
@@ -142,8 +142,9 @@ impl Panes {
         let Some(edit) = &mut self.memory_edit else { return };
         let grab = !edit.held;
         let mut focused = false;
-        ui.stack(Node::stack().w(Size::Grow).h_px(*CTL).look(pxui::theme::Look::NONE.fill(kit::ink(kit::SURFACE))), |ui| {
-            let field = kit::field(ui, "edit-memory", &edit.text, &kit::Field { name: "Memory", underlined: true, grab, h: Some(if kit::phone() { 28.0 } else { 22.0 }), ..Default::default() });
+        let h = if kit::phone() { 28.0 } else { 22.0 };
+        ui.stack(Node::stack().w(Size::Grow).h_px(h).look(pxui::theme::Look::NONE.fill(kit::ink(kit::SURFACE))), |ui| {
+            let field = kit::field(ui, "edit-memory", &edit.text, &kit::Field { name: "Memory", underlined: true, grab, h: Some(h), ..Default::default() });
             if let Some(text) = field.changed { edit.text = text.chars().take(LONGEST).collect(); }
             focused = field.focused;
         });
