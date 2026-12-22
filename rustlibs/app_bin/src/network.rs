@@ -1072,6 +1072,46 @@ mod tests {
     }
 
     #[test]
+    fn runtime_startup_recovers_and_clears_a_durable_prompt() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let storage = || TokenStorage { save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))) };
+        let data = PathBuf::from(std::env::var_os("AGENTPACK_TEST_HOME").expect("run with cargo t")).join("startup-replay");
+        let account = "native-fixture@example.com";
+        let mut client = Client::new(gateway.clone(), storage()).unwrap();
+        let mut queue = Queue::open(&data).unwrap();
+        let id = queue.enqueue_operation(&mut client, account, "desk", "chat", &Operation::Prompt {
+            text: "Recover this prompt".into(), files: Vec::new(), steer: false, image_supported: None,
+        }).unwrap();
+        drop(queue);
+        let worker = thread::spawn(move || {
+            let status = r#"{"authenticated":true,"email":"native-fixture@example.com"}"#;
+            answer(incoming(&server, "/api/status").0, "200 OK", status);
+            let (wire, key, body) = incoming(&server, "/api/sessions/chat/conversation/prompt?node=desk");
+            assert_eq!(app_core::intents::parse_id(&key.unwrap()), Some(id));
+            assert!(body.contains("Recover this prompt"));
+            answer(wire, "200 OK", "{}");
+        });
+        let net = NetWorker::start(gateway, storage(), data.clone(), Arc::new(|| {}), None, None).unwrap();
+        let next = || net.messages.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(matches!(next(), Message::Refresh(Update::Status(Ok(_)))));
+        assert!(matches!(next(), Message::RecoveredPrompt(prompt) if prompt.id == id && prompt.text.as_ref() == "Recover this prompt"));
+        assert!(matches!(next(), Message::RecoveredResult(result, Ok(_)) if result == id));
+        worker.join().unwrap();
+        drop(net);
+        // Joining the stopped worker is asynchronous, so reopening may briefly see its lock.
+        let until = Instant::now() + Duration::from_secs(1);
+        loop {
+            if let Ok(queue) = Queue::open(&data) {
+                assert!(queue.pending().is_empty());
+                break;
+            }
+            assert!(Instant::now() < until, "network outbox lock not released");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
     fn runtime_worker_closes_hidden_stream_refetches_and_retries_with_the_original_key() {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let gateway = Gateway::new(

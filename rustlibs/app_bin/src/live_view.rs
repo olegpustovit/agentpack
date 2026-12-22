@@ -530,6 +530,8 @@ impl LiveView {
                     ui.label(label, Label::CAPTION);
                 } else if !session.reachable {
                     ui.label("Offline", Label::CAPTION);
+                } else if session.ended_at.is_some() && session.resume_pending {
+                    draw_chat_recovery(ui);
                 } else if let Some(since) = self.working_since {
                     let step = rows.last().filter(|row| row.kind == app_core::conversation::Kind::Tool)
                         .map(|row| row.title.as_str()).filter(|title| !title.is_empty()).unwrap_or("Thinking");
@@ -875,6 +877,10 @@ impl LiveView {
             Action::Navigate(_) | Action::RetryCrewAnswer => unreachable!("handled by the shell"),
         }
     }
+}
+
+pub(super) fn draw_chat_recovery(ui: &mut Ui) {
+    ui.label("Waiting for sign-ins to sync", Label::CAPTION);
 }
 
 fn review_route(
