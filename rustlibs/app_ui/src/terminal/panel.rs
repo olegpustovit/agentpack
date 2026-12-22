@@ -492,7 +492,10 @@ fn shell_name(row: &SessionRow) -> &str { if &*row.title == "Home" { "~" } else 
 fn zoom_button(ui: &mut Ui, key: &'static str, name: &str, on: bool, mut f: impl FnMut(&mut Ui, pxui::Label)) -> bool {
     let looks = if on { const { &States::of(Look::NONE.fill(ink(BG))) } } else { const { &States::of(Look::NONE) } };
     let h = if kit::phone() { 44.0 } else { 24.0 };
-    let press = kit::press(ui, key, name, kit::FIT.h_px(h).min_w(h).pad_x(S[2]).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(looks).selected(on).focus_on_click(false), |ui, _| {
+    // The screen keeps the keyboard: the phone's keys go away with it.
+    let mut node = kit::FIT.h_px(h).min_w(h).pad_x(S[2]).align(Align::Center).justify(Justify::Center);
+    node.flags = pxui::Flags::KEEP_FOCUS;
+    let press = kit::press(ui, key, name, node, &Pressable::DEFAULT.look(looks).selected(on).focus_on_click(false), |ui, _| {
         f(ui, if on { META.color(TEXT) } else { *META });
     });
     press.clicked

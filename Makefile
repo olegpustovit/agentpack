@@ -129,9 +129,9 @@ dmg:
 
 # Installs the Vault "Apple" secret's APNs key on this machine's gateway (run it on Main).
 apns-key:
-	@test -n "$APNS_KEY_ID" && test -n "$APNS_KEY_P8" && test -n "$APPLE_TEAM_ID" || \
+	@test -n "$$APNS_KEY_ID" && test -n "$$APNS_KEY_P8" && test -n "$$APPLE_TEAM_ID" || \
 	    { echo 'APNS_KEY_ID, APNS_KEY_P8 and APPLE_TEAM_ID are not set: name the Vault secret "Apple" in this chat first.' >&2; exit 1; }
-	@printf '%s' "$APNS_KEY_P8" | base64 --decode | ap gateway push apns-key "$APNS_KEY_ID" "$APPLE_TEAM_ID" space.microapps.agentpack
+	@printf '%s' "$$APNS_KEY_P8" | base64 --decode | ap gateway push apns-key "$$APNS_KEY_ID" "$$APPLE_TEAM_ID" space.microapps.agentpack
 
 app-perf: override APP_PROFILE = release
 app-perf: override COUNTING = 1
