@@ -3,12 +3,13 @@
 use super::face::{face, Mood};
 use super::{clipped, Action, Agent, Confirming, Crew, Thread};
 use crate::kit::{self, Answer, BODY, CTL, HERO, LIST_PAD, LIST_W, META, S, TEXT, TEXT2, WASH};
+use crate::shell::build_list::press_point;
 use crate::Route;
 use app_core::store::Store;
 use app_core::time::{now_ms, short_age, utc_time_ms};
 use pxui::theme::{Look, States};
 use pxui::ui::{key_of, Align, Edges, Justify, Node, Size};
-use pxui::{Handle, MenuItem, Point, Pressable, Role, Ui};
+use pxui::{Handle, MenuItem, Pressable, Role, Ui};
 
 /// What the open menu acts on.
 pub(super) enum MenuOf {
@@ -77,7 +78,8 @@ impl Crew {
         let (h, pad) = if phone { (72.0, *LIST_PAD) } else { (60.0, *LIST_PAD) };
         let mut landed = false;
         let node = Node::row().w(Size::Grow).h_px(h).pad_x(pad).gap(S[3]).align(Align::Center);
-        let row = ui.pressable("open-thread", node.role(Role::Link), &Pressable::DEFAULT.look(&WASH).selected(selected), |ui, _| {
+        let held = matches!(&self.menu, Some((MenuOf::Thread(id), _)) if *id == thread.id);
+        let row = ui.pressable("open-thread", node.role(Role::Link), &Pressable::DEFAULT.look(if held { &HELD } else { &WASH }).selected(selected), |ui, _| {
             landed = self.faces(ui, thread, active, mood) == Mood::Found && !thread.working && builds == 0;
             let width = if phone { ui.content_rect().w } else { LIST_W } - 2.0 * pad - S[3] - if phone { 52.0 } else { 44.0 };
             let step = thread.activity.as_ref().filter(|turn| !turn.done).and_then(|turn| turn.step.as_deref());
@@ -154,7 +156,7 @@ impl Crew {
             if self.agents.is_empty() { ui.label("No agents yet.", *META); }
             for agent in &self.agents {
                 let mut link = None;
-                ui.id(key_of(0, &agent.id), |ui| link = Some(agent_row(ui, agent, saved == Some(agent.id.as_ref()))));
+                ui.id(key_of(0, &agent.id), |ui| link = Some(agent_row(ui, agent, saved == Some(agent.id.as_ref()), matches!(&self.menu, Some((MenuOf::Agent(id), _)) if *id == agent.id))));
                 let Some(link) = link else { continue };
                 if link.secondary { menu = Some((MenuOf::Agent(agent.id.clone()), press_point(ui, &link.handle))); }
                 if link.clicked { next = Some(Route::CrewAgent { id: agent.id.clone(), oauth_login: None }); }
@@ -247,15 +249,12 @@ impl Crew {
     }
 }
 
-pub(super) fn press_point(ui: &Ui, node: &Handle) -> Point {
-    let (x, y) = ui.signal(node).press_point;
-    Point::new(x as f32, y as f32)
-}
+/// The wash of a row just saved, or whose menu is open.
+const HELD: States = States::of(Look::NONE.fill(kit::ink(kit::PRESS)));
 
-fn agent_row(ui: &mut Ui, agent: &Agent, saved: bool) -> pxui::Response {
-    const SAVED: States = States::of(Look::NONE.fill(kit::ink(kit::PRESS)));
+fn agent_row(ui: &mut Ui, agent: &Agent, saved: bool, held: bool) -> pxui::Response {
     let node = Node::row().w(Size::Grow).h_px(56.0).padding(Edges::new(3.0 + S[3], 0.0, S[3], 0.0)).gap(S[3]).align(Align::Center);
-    let link = ui.pressable("open-agent", node.role(Role::Link), &Pressable::DEFAULT.look(if saved { &SAVED } else { &WASH }).selected(saved), |ui, _| {
+    let link = ui.pressable("open-agent", node.role(Role::Link), &Pressable::DEFAULT.look(if saved || held { &HELD } else { &WASH }).selected(saved), |ui, _| {
         face(ui, "face", &agent.look, "", 32.0, Mood::Idle);
         ui.column(Node::column().w(Size::Grow), |ui| {
             ui.label(&agent.name, BODY.weight(650).grow().ellipsis());

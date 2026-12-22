@@ -11,7 +11,6 @@ pub(crate) struct ChatText {
     worker: Arc<Mutex<Worker>>,
     retire: mpsc::SyncSender<Retirement>,
     styles: [TextStyle; 4],
-
     width: Arc<AtomicU32>,
 }
 
@@ -64,7 +63,6 @@ impl ChatText {
                 markdown_row: None, markdown_keys: Vec::new() })),
             retire,
             styles,
-            
             width: Arc::default(),
         })
     }

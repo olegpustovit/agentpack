@@ -24,6 +24,8 @@ pub enum MessageAction {
     Stop,
     StopHelper(Box<str>),
     ChangeModel,
+    /// A new chat in this chat's project.
+    NewChat,
     /// The agent did not start: again, from the preparation this trace names if any.
     Start(Option<Box<str>>),
 }
@@ -121,6 +123,10 @@ pub struct LiveRows {
     preview: Option<(u64, usize)>,
     file: Option<Box<str>>,
     action_menu: Option<(u64, Point)>,
+    /// The row the open menu is about.
+    menu_row: u64,
+    /// The menu of the room around the messages.
+    pane_menu: Option<Point>,
     /// The reply whose actions hold the keyboard.
     focused: Option<u64>,
     content_menu: Option<markdown::CopyMenu>,
@@ -134,7 +140,7 @@ pub struct LiveRows {
     pub stopped: bool,
     progress_since: Option<f64>,
     progress_step: String,
-    phase: Option<(String, i64)>,
+    phase: Option<(std::borrow::Cow<'static, str>, i64)>,
     /// The live row with the retry under way.
     retrying: Option<usize>,
     /// The time of day of a Unix time in milliseconds, where the app is.
@@ -170,6 +176,8 @@ impl Default for LiveRows {
             preview: None,
             file: None,
             action_menu: None,
+            menu_row: 0,
+            pane_menu: None,
             focused: None,
             content_menu: None,
             external_link: None,
@@ -264,6 +272,7 @@ impl LiveRows {
             self.jump_to_latest();
             self.preview = None;
             self.action_menu = None;
+            self.pane_menu = None;
             self.content_menu = None;
         }
         let earliest = earlier.first().or_else(|| rows.first()).map(|row| row.id);
@@ -377,7 +386,9 @@ impl LiveRows {
         }
         self.reveal = false;
         let keys = std::cell::RefCell::new(&mut entries);
-        let list = ui.section_list(
+        let pane = ui.node("pane", Node::column().w(Size::Grow).h(Size::Grow).flags(super::CONTEXT_HIT));
+        let mut list = None;
+        ui.within(&pane, &mut |ui| list = Some(ui.section_list(
             "thread",
             &SectionList {
                 leading_height: 12.0 + if around.earlier.is_some() { *ROW + 12.0 } else { 0.0 },
@@ -414,7 +425,8 @@ impl LiveRows {
                 SectionPart::Trailing => { self.tail = Some(ui.node("end", Node::DEFAULT.h_px(END_LINE))); }
                 _ => {}
             },
-        );
+        )));
+        let list = list.expect("the pane is drawn");
         if let Some(at) = self.helpers.take() { ui.reveal(&list.handle, at); }
         self.entries = entries;
         let revision = self.selection_revision;
@@ -435,6 +447,7 @@ impl LiveRows {
                 self.action_menu = None;
             }
         }
+        self.pane_menu(ui, &pane, &source);
         if let Some(menu) = self.folds.menu.take() {
             let (done, turn) = menu.draw(ui);
             if let Some(key) = turn { self.folds.turn(key); }
@@ -532,6 +545,22 @@ impl LiveRows {
 
     pub fn text_width(&self, _: &Ui) -> Option<f32> { (self.width.is_finite() && self.width > 0.0).then_some(self.width) }
 
+    // The menu that is open is about this row.
+    fn held(&self, id: u64) -> bool { self.menu_row == id && (self.action_menu.is_some() || self.content_menu.is_some()) }
+
+    // Room around the messages offers a new chat in the same project.
+    fn pane_menu(&mut self, ui: &mut Ui, pane: &Handle, source: &Source<'_>) {
+        let Some(chat) = source.sub.and_then(|(node, id, _)| source.store.session(node, id)) else { return };
+        let taken = self.action_menu.is_some() || self.content_menu.is_some() || self.folds.menu.is_some();
+        if let Some(at) = super::context_point(ui, pane).filter(|_| !taken) { self.pane_menu = Some(at); }
+        let Some(at) = self.pane_menu else { return };
+        let folder = crate::shell::build_list::project_directory(chat);
+        let name = format!("New chat in {}", app_core::readers::session_actions::basename(folder));
+        let picked = kit::menu(ui, "pane-context", at, "Chat actions", &[MenuItem::new(&name)]);
+        if picked.chosen.is_some() { self.action = Some(MessageAction::NewChat); }
+        if picked.chosen.is_some() || picked.dismissed { self.pane_menu = None; }
+    }
+
     fn row_menu(&mut self, ui: &mut Ui, row: &Row, point: Point, source: &Source<'_>) {
         let retry = self.retry.then(|| retry_prompt(source.earlier, source.rows, row, self.retry_images)).flatten();
         let mut items = [MenuItem::new("Copy"); 4];
@@ -621,6 +650,7 @@ impl LiveRows {
         let mut route = None;
         let message = matches!(row.kind, Kind::Agent | Kind::User) && !row.text.trim().is_empty();
         let mut reply = None;
+        let held = self.held(row.id);
         let handle = ui.column(Node::column().w(Size::Grow).flags(super::CONTEXT_HIT), |ui| match row.kind {
             Kind::User => route = self.user(ui, row, source, &mut links),
             Kind::Agent => {
@@ -630,8 +660,8 @@ impl LiveRows {
                 reply = Some(body);
                 let hovered = ui.hovered(&body, true);
                 ui.within(&body, &mut |ui| {
-                    if !row.text.is_empty() { self.text(ui, row, reply_text(), source, &mut links); }
-                    if message && !streaming && !phone() && !self.thread { self.answer_actions(ui, row, hovered, source); }
+                    if !row.text.is_empty() { ui.column(held_look(Node::column().w(Size::Grow), held), |ui| self.text(ui, row, reply_text(), source, &mut links)); }
+                    if message && !streaming && !phone() && !self.thread { self.answer_actions(ui, row, hovered || held, source); }
                 });
                 if row.image.is_some() || !row.attachments.is_empty() {
                     ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.t(if row.text.is_empty() { 0.0 } else { 4.0 })), |ui| self.attachments(ui, row, source));
@@ -652,22 +682,26 @@ impl LiveRows {
         if message {
             if let Some(point) = super::context_point(ui, reply.as_ref().unwrap_or(&handle)).filter(|_| links.copy.is_none()) { self.action_menu = Some((row.id, point)); }
         }
+        if links.copy.is_some() || self.action_menu.is_some_and(|(id, _)| id == row.id) { self.menu_row = row.id; }
         self.follow_links(links).or(route)
     }
 
     fn user(&mut self, ui: &mut Ui, row: &Row, source: &Source<'_>, links: &mut markdown::Links) -> Option<Route> {
         let mut route = None;
+        let held = self.held(row.id);
         let sender = match row.extra.as_deref() { Some(Extra::Sender(sender)) => Some(sender), _ => None };
         let bar = ui.column(Node::column().w(Size::Grow).gap(8.0).padding(Edges::ZERO.l(19.0)), |ui| {
             if let Some(sender) = sender { route = sender_line(ui, sender); }
             if row.image.is_some() || !row.attachments.is_empty() { self.attachments(ui, row, source); }
             if row.text.is_empty() { return; }
-            if sender.is_some_and(|sender| sender.reply) { self.text(ui, row, reply_text(), source, links); return; }
-            let style = user_text();
-            match &row.markdown {
-                Some(tagged) => markdown::tagged(ui, tagged, source.store, style, links),
-                None => { markdown::spanned(ui, &row.text, style, &[], Some(0), &mut links.copy); }
-            }
+            ui.column(held_look(Node::column().w(Size::Grow), held), |ui| {
+                if sender.is_some_and(|sender| sender.reply) { return self.text(ui, row, reply_text(), source, links); }
+                let style = user_text();
+                match &row.markdown {
+                    Some(tagged) => markdown::tagged(ui, tagged, source.store, style, links),
+                    None => { markdown::spanned(ui, &row.text, style, &[], Some(0), &mut links.copy); }
+                }
+            });
         });
         left_bar(ui, &bar, 3.0, if sender.is_some() { TEXT2 } else { TEXT }, 0.0);
         route
@@ -856,7 +890,7 @@ impl LiveRows {
         if let Some(row) = self.retrying.filter(|_| turn && self.subagent.is_empty()).and_then(|at| source.rows.get(at)) {
             if let Some(Extra::Retry(retry)) = row.extra.as_deref() { return self.draw_retry(ui, source, row.ts, retry, model); }
         }
-        let (label, at) = match &self.phase { Some((label, at)) if turn => (label.as_str(), *at), _ => (self.progress_step.as_str(), 0) };
+        let (label, at) = match &self.phase { Some((label, at)) if turn => (label.as_ref(), *at), _ => (self.progress_step.as_str(), 0) };
         let row = ui.row(Node::row().w(Size::Grow).min_h(*CTL).gap(12.0).align(Align::Center), |ui| {
             kit::working_line(ui);
             ui.label(label, markdown::meta().ellipsis());
@@ -866,6 +900,8 @@ impl LiveRows {
         ui.a11y_name(&row, label);
     }
 }
+
+fn held_look(node: Node, held: bool) -> Node { if held { node.look(super::HELD) } else { node } }
 
 /// "Model at capacity (gpt-6.2-sol): retrying 1/5 in 5m 39s": a countdown when the agent said how long it waits, else the time since.
 fn retry_words(retry: &Retry, model: Option<&str>, reported: i64, now: i64) -> (String, Option<i64>) {

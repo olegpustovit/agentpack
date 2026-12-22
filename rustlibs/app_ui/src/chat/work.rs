@@ -4,8 +4,9 @@ use app_core::conversation::tools::{self, Tool};
 use app_core::conversation::{Kind, Row};
 use app_core::markdown::Markdown;
 use app_core::store::Store;
+use std::borrow::Cow;
 use std::cell::Cell;
-use pxui::theme::{Look, State};
+use pxui::theme::{Look, State, States};
 use pxui::ui::{Align, Node, Size};
 use pxui::geom::Edges;
 use pxui::{Flags, Label, Point, Pressable, Response, TextSpan, Ui};
@@ -229,9 +230,12 @@ fn shown(output: &Output, all: bool) -> (&str, Option<&str>) {
 
 fn step_text() -> Label { META.color(TEXT) }
 
+/// The wash of a line whose menu is open.
+const HELD: States = States::of(super::HELD);
+
 /// A line that opens: 28 px at least, on the press wash under the pointer.
-fn fold_row(ui: &mut Ui, key: &'static str, name: &str, open: bool, f: impl FnMut(&mut Ui, State)) -> Response {
-    let press = kit::press(ui, key, name, Node::row().w(Size::Grow).min_h(*CTL).gap(12.0).align(Align::Center), &Pressable::DEFAULT.look(&WASH), f);
+fn fold_row(ui: &mut Ui, key: &'static str, name: &str, open: bool, held: bool, f: impl FnMut(&mut Ui, State)) -> Response {
+    let press = kit::press(ui, key, name, Node::row().w(Size::Grow).min_h(*CTL).gap(12.0).align(Align::Center), &Pressable::DEFAULT.look(if held { &HELD } else { &WASH }), f);
     expandable(ui, &press.handle, open);
     press
 }
@@ -246,12 +250,14 @@ impl Folds {
         if key.1 == Part::Group { self.views.retain(|view| view.entry != key.0); }
     }
 
+    fn held(&self, key: (u64, Part)) -> bool { self.menu.as_ref().is_some_and(|menu| menu.key == key) }
+
     fn turned(&self, id: u64, part: Part) -> bool { self.turned.contains(&(id, part)) }
 
     /// The whole turn's work. `steps` are rows of `at`.
     pub fn draw<'a>(&mut self, ui: &mut Ui, scope: &Scope<'_>, line: &str, failed: usize, steps: &[usize], at: &dyn Fn(usize) -> &'a Row, links: &mut Links) {
         let open = self.turned(scope.entry, Part::Group);
-        let press = fold_row(ui, "work", line, open, |ui, _| {
+        let press = fold_row(ui, "work", line, open, self.held((scope.entry, Part::Group)), |ui, _| {
             ui.label(line, SMALL.color(TEXT2).ellipsis());
             if failed > 0 { ui.label_fmt(format_args!("{failed} failed"), SMALL.weight(600).color(DANGER)); }
         });
@@ -283,7 +289,7 @@ impl Folds {
         let names = names.join(", ");
         ui.id(!id, |ui| {
             let open = self.turned(id, Part::Explored);
-            let press = fold_row(ui, "explored", "Explored", open, |ui, _| {
+            let press = fold_row(ui, "explored", "Explored", open, self.held((id, Part::Explored)), |ui, _| {
                 ui.label("Explored", step_text());
                 ui.label(&names, META.grow().ellipsis());
             });
@@ -321,6 +327,7 @@ impl Folds {
     fn thought(&mut self, ui: &mut Ui, scope: &Scope<'_>, row: &Row, open: bool, text: &Markdown, folds: bool, links: &mut Links) {
         let key = (row.id, Part::Step);
         let node = Node::column().w(Size::Grow).pad_y(2.0);
+        let node = if self.held(key) { node.look(super::HELD) } else { node };
         let mut inner = Links { files: scope.files, plain: true, ..Links::default() };
         let handle = if folds {
             let press = kit::press(ui, "thought", "Thought", node, &Pressable::DEFAULT, |ui, _| {
@@ -339,7 +346,7 @@ impl Folds {
     fn tool(&mut self, ui: &mut Ui, scope: &Scope<'_>, row: &Row, view: &View, offset: &Cell<usize>, links: &mut Links) {
         let script = row.cell.is_some();
         let mut opened = false;
-        let press = fold_row(ui, "step", &view.title, view.open, |ui, _| {
+        let press = fold_row(ui, "step", &view.title, view.open, self.held((row.id, Part::Step)), |ui, _| {
             if script {
                 ui.label(&view.title, step_text().color(if view.reason.is_empty() { TEXT2 } else { DANGER }).grow().ellipsis());
                 return;
@@ -505,19 +512,19 @@ fn draw_diff(ui: &mut Ui, diff: &Diff, place: &Place<'_>, copy: &mut Option<Copy
 }
 
 /// What the agent is doing now, for the Working line, and since when.
-pub(super) fn phase<'a>(rows: impl DoubleEndedIterator<Item = &'a Row> + Clone) -> (String, i64) {
+pub(super) fn phase<'a>(rows: impl DoubleEndedIterator<Item = &'a Row> + Clone) -> (Cow<'static, str>, i64) {
     let tools = rows.clone().filter(|row| row.kind == Kind::Tool);
     if let Some((row, cell)) = tools.clone().rev().find_map(|row| row.cell.as_ref().filter(|cell| cell.error.is_empty() && (cell.running || row.status == "in_progress")).map(|cell| (row, cell))) {
         let call = cell.calls().rfind(|call| call.status == "in_progress");
-        return (cell.running_label(), call.map_or(row.ts, |call| call.ts));
+        return (cell.running_label().into(), call.map_or(row.ts, |call| call.ts));
     }
     let helpers = rows.clone().filter(|row| matches!(row.extra.as_deref(), Some(app_core::conversation::Extra::Helper(helper)) if !helper.idle)).count();
-    if helpers > 0 { return (format!("{helpers} {} working", if helpers == 1 { "helper" } else { "helpers" }), 0); }
+    if helpers > 0 { return (format!("{helpers} {} working", if helpers == 1 { "helper" } else { "helpers" }).into(), 0); }
     let last = rows.clone().rfind(|row| !matches!(row.kind, Kind::Plan | Kind::Goal));
     let compacting = last.filter(|row| row.status == "in_progress" && matches!(row.extra.as_deref(), Some(app_core::conversation::Extra::Notice(notice)) if notice.code.as_ref() == "compaction"));
     if let Some(row) = compacting { return ("Compacting context".into(), row.ts); }
     if let Some(row) = last.filter(|row| row.kind == Kind::Thought) { return ("Thinking".into(), row.ts); }
-    if let Some(row) = tools.rev().find(|row| row.cell.is_none() && row.status == "in_progress") { return (tools::running_label(row), row.ts); }
+    if let Some(row) = tools.rev().find(|row| row.cell.is_none() && row.status == "in_progress") { return (tools::running_label(row).into(), row.ts); }
     let label = if last.is_some_and(|row| row.kind == Kind::Agent) { "Writing" } else { "Working" };
     (label.into(), last.map_or(0, |row| row.ts))
 }

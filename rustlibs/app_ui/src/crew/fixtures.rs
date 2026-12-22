@@ -88,6 +88,8 @@ pub fn crew_fixture() -> Crew {
 
 #[cfg(test)]
 use pxui::{testing, Event, FrameIn, Role};
+#[cfg(test)]
+use input::Key;
 
 /// A Crew screen that a test clicks through.
 #[cfg(test)]
@@ -107,6 +109,8 @@ impl Stage {
         ui.set_a11y(true);
         let mut stage = Self { ui, crew: crew_fixture(), panes: Panes::default(), store: Store::default(), route: crate::parse(path).unwrap(), now: 1.0 };
         stage.frame(&[]);
+        // A thread asks once which agents are signed in.
+        stage.crew.take_action();
         stage
     }
 
@@ -366,6 +370,20 @@ fn a_right_click_on_a_thread_leads_to_its_agents_settings() {
         next = draw(&mut stage, &[]).or(next);
     }
     assert_eq!(next, Some(Route::CrewEdit { id: "fixture-agent".into() }));
+}
+
+#[test]
+fn crew_editor_opens_one_list_of_choices_and_the_arrows_pick_from_it() {
+    let mut stage = Stage::new("/agents/crew/fixture-agent?edit=1");
+    let body = stage.ui.a11y_nodes().iter().map(|node| stage.ui.a11y_name_of(node)).find(|name| name.starts_with("Body: ")).unwrap().to_owned();
+    assert_ne!(body, "Body: Bear");
+    stage.click(Role::Button, &body);
+    assert!(stage.shows("Waddle") && !stage.shows("Blep"), "only the body's choices show");
+    for code in [Key::ArrowDown, Key::ArrowDown, Key::ArrowDown, Key::Enter] {
+        for kind in [Event::KEY_PRESSED, Event::KEY_RELEASED] { stage.frame(&[Event::key(kind, code.code())]); }
+    }
+    stage.frame(&[]);
+    assert!(stage.shows("Body: Bear") && !stage.shows("Waddle"));
 }
 
 #[test]
