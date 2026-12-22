@@ -44,7 +44,7 @@ ifeq ($(OS),Windows_NT)
 EXE := .exe
 endif
 
-.PHONY: help all build release install uninstall check-clean fmt fmt-check lint test ci ci-full ci-full-run gate hotfix hotfix-rollout check-release-targets hooks release-check artifact dev-deploy local-release public-smoke host-smoke rust-release ship-minor ship-patch ship-dev
+.PHONY: help all build release install uninstall check-clean fmt fmt-check lint test ci ci-full ci-full-run gate hotfix app-hotfix hotfix-rollout check-release-targets hooks release-check artifact dev-deploy local-release public-smoke host-smoke rust-release ship-minor ship-patch ship-dev
 .PHONY: app-lib app-build app-run app-test app-perf app-perf-idle check-app-counting app-bundle app-install dmg apns-key
 .DEFAULT_GOAL := help
 
@@ -60,6 +60,7 @@ help:
 	@echo "ci-full          also run the host and native app suites and pxui gate"
 	@echo "gate             ci-full, skipped when this clean tree already passed it"
 	@echo "hotfix           TEST=\"name ...\": test, build and swap this machine's ap"
+	@echo "app-hotfix       build the desktop app and swap it in here and on APP_HOTFIX_HOSTS"
 	@echo "hotfix-rollout   gate, tag, push and swap every machine (HOTFIX_HOSTS)"
 
 	@echo "app-bundle       assemble the local macOS app with a qualified host archive"
@@ -77,7 +78,7 @@ pxui/Cargo.toml:
 	git submodule update --init pxui
 
 app-lib: pxui/Cargo.toml
-	cd pxui && PXUI_CONSUMER_DEFAULT_STACK=1 $(SLOT) $(CARGO) build --locked -p pxui_dylib $(APP_CARGO_PROFILE) $(APP_COUNTING) --config 'profile.app.inherits="release"' --target-dir "$(abspath $(CARGO_TARGET_DIR))"
+	cd pxui && PXUI_CONSUMER_DEFAULT_STACK=1 $(SLOT) $(CARGO) build --locked -p pxui_dylib $(APP_CARGO_PROFILE) $(APP_COUNTING) --config 'profile.app.inherits="release"' --config 'profile.hotfix={inherits="release",lto=false,incremental=true,codegen-units=256}' --target-dir "$(abspath $(CARGO_TARGET_DIR))"
 	@test "$$(readlink "$(APP_PRODUCTS)/$(APP_PXUI_ABI)")" = "$(APP_PXUI_LIB)" || ln -sfn "$(APP_PXUI_LIB)" "$(APP_PRODUCTS)/$(APP_PXUI_ABI)"
 
 ifneq ($(APP_SDL),)
@@ -270,6 +271,10 @@ gate:
 
 hotfix:
 	$(SLOT) sh scripts/hotfix.sh local $(TEST)
+
+APP_HOTFIX_HOSTS ?= olegs-macbook-air
+app-hotfix:
+	bash scripts/app-hotfix.sh $(if $(filter Darwin,$(shell uname -s)),$(APP_HOTFIX_HOSTS))
 
 hotfix-rollout:
 	$(SLOT) sh scripts/hotfix.sh rollout
