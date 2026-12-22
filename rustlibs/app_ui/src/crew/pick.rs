@@ -1,5 +1,6 @@
 //! A word that opens its choices (web `sessions/picker.tsx`): at most seven, then type to filter.
 use super::face::{face, Look as Character, Mood};
+use super::field::RING;
 use crate::kit::{self, BODY, CTL, META, S};
 use pxui::theme::{Look, States};
 use pxui::ui::{Align, Edges, Node, Size};
@@ -20,7 +21,8 @@ pub(super) struct Open {
     key: Option<Key>,
     anchor: Rect,
     filter: String,
-    at: usize,
+    /// The choice the arrows are on.
+    at: Option<usize>,
     fresh: bool,
 }
 
@@ -36,36 +38,40 @@ pub(super) fn picker<'a, K: Into<Key>>(ui: &mut Ui, key: K, open: &mut Open, nam
     ui.a11y_name(&word.handle, &format!("{name}: {value}"));
     kit_expanded(ui, &word.handle, open.key == Some(key));
     if word.clicked {
-        *open = if open.key == Some(key) { Open::default() } else { Open { key: Some(key), at: current.unwrap_or(0), fresh: true, ..Open::default() } };
+        *open = if open.key == Some(key) { Open::default() } else { Open { key: Some(key), fresh: true, ..Open::default() } };
         ui.request_frame();
     }
     if open.key != Some(key) { return None; }
     open.anchor = ui.rect(&word.handle);
     let mut pick = None;
     let window = ui.content_rect();
+    // Under its word, or over it where the page ends sooner.
     let below = open.anchor.y + open.anchor.h + S[1];
-    let overlay = Overlay::DEFAULT.name(name).w_px(384.0f32.min(window.w - S[6])).max_h_px((window.h - below - S[3]).min(480.0))
-        .padding(0.0).at(Point::new(open.anchor.x, below));
-    let many = items.clone().count() > SHOWN;
+    let rows = items.clone().count();
+    let h = rows.min(SHOWN) as f32 * *CTL + 2.0 * S[1];
+    let y = if h > window.h - below - S[3] && open.anchor.y > window.h - below { (open.anchor.y - S[1] - h).max(S[3]) } else { below };
+    let overlay = Overlay::DEFAULT.name(name).w_px(384.0f32.min(window.w - S[6])).max_h_px((window.h - y - S[3]).min(480.0))
+        .padding(0.0).at(Point::new(open.anchor.x, y));
+    let many = rows > SHOWN;
     let needle = open.filter.trim().to_lowercase();
     let matched = || items.clone().enumerate().filter(|(_, item)| needle.is_empty() || item.label.to_lowercase().contains(&needle)).take(SHOWN);
     let count = matched().count();
-    for (code, step) in [(KeyCode::ArrowDown, 1), (KeyCode::ArrowUp, count.max(1) - 1)] {
-        if ui.key_pressed(code, Mods::NONE) { open.at = (open.at + step) % count.max(1); }
+    for (code, first, step) in [(KeyCode::ArrowDown, 0, 1), (KeyCode::ArrowUp, count.max(1) - 1, count.max(1) - 1)] {
+        if ui.key_pressed(code, Mods::NONE) { open.at = Some(open.at.map_or(first, |at| (at + step) % count.max(1))); }
     }
-    if ui.key_pressed(KeyCode::Enter, Mods::NONE) && !open.fresh { pick = matched().nth(open.at).map(|(index, _)| index); }
+    if ui.key_pressed(KeyCode::Enter, Mods::NONE) && !open.fresh { pick = matched().nth(open.at.unwrap_or(0)).map(|(index, _)| index); }
     let still = ui.popup("choices", &overlay, |ui| {
-        ui.column(Node::column().w(Size::Grow).pad_y(S[1]), |ui| {
+        ui.column(Node::column().w(Size::Grow).pad_y(S[1]).look(RING), |ui| {
             if many {
                 ui.column(Node::column().w(Size::Grow).pad_x(S[3]).padding(Edges::new(S[3], 0.0, S[3], S[1])), |ui| {
                     let field = kit::field(ui, "filter", &open.filter, &kit::Field { name: "Filter", placeholder: "Type to filter", underlined: true, grab: open.fresh, ..Default::default() });
-                    if let Some(text) = field.changed { (open.filter, open.at) = (text, 0); }
+                    if let Some(text) = field.changed { (open.filter, open.at) = (text, None); }
                 });
             }
             for (at, (index, item)) in matched().enumerate() {
                 const LIT: States = States::of(Look::NONE.fill(kit::ink(kit::PRESS)));
                 let row = ui.pressable(index as i64, Node::row().role(pxui::Role::ListItem).w(Size::Grow).min_h(*CTL).pad_x(S[3]).pad_y(S[1]).gap(S[2]).align(Align::Center),
-                    &Pressable::DEFAULT.look(if at == open.at { &LIT } else { &kit::WASH }).selected(current == Some(index)), |ui, _| {
+                    &Pressable::DEFAULT.look(if Some(at) == open.at { &LIT } else { &kit::WASH }).selected(current == Some(index)), |ui, _| {
                     if let Some(look) = item.look { face(ui, "face", look, "", 20.0, Mood::Idle); }
                     ui.label(item.label, BODY.weight(if current == Some(index) { 650 } else { 400 }).grow().ellipsis());
                 });

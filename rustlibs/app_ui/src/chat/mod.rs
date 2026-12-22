@@ -62,7 +62,7 @@ pub(crate) fn fade(ui: &mut Ui, label: &Handle, color: pxui::theme::ColorToken, 
     ui.style(label, &States::of(Look::NONE.text(kit::ink(color)).opacity(opacity)), State::default());
 }
 
-const CONTEXT_HIT: Flags = Flags::CLICKABLE.or(Flags::CAPTURE_UNCLAIMED).or(Flags::HOVER_FREE);
+pub(crate) const CONTEXT_HIT: Flags = Flags::CLICKABLE.or(Flags::CAPTURE_UNCLAIMED).or(Flags::HOVER_FREE);
 
 fn context_point(ui: &Ui, handle: &Handle) -> Option<Point> {
     let signal = ui.signal(handle);

@@ -153,26 +153,23 @@ impl Panes {
                         ui.label(text, BODY.line_height(20.0).color(if row.historical() { TEXT2 } else { kit::TEXT }).grow().wrap());
                     }
                     let meta = META.line_height(20.0);
-                    ui.row(Node::row().w(Size::Grow).wrap(), |ui| {
-                        let [before, after] = &row.meta;
-                        if over && pinned {
-                            ui.label(before, meta);
-                            ui.label("pinned, over the 2,000-token cap · ", meta.color(kit::TEXT));
-                            ui.label(after, meta.wrap());
-                        } else {
-                            ui.label_fmt(format_args!("{before}{}{after}", if pinned { "pinned · " } else { "" }), meta.wrap());
-                        }
-                        if let Some((thread, title)) = &row.from {
-                            let open = ui.pressable("source", kit::FIT.role(Role::Link), &pxui::Pressable::DEFAULT, |ui, state| {
-                                let text = ui.label(title, meta.wrap());
-                                if state.hovered {
-                                    ui.canvas_over(&text, |paint, rect| paint.fill(pxui::geom::Rect::new(rect.x, rect.y + 15.0, rect.w, 1.0), pxui::Fill::new(kit::ink(TEXT2))));
-                                }
-                            });
-                            ui.a11y_name(&open.handle, title);
-                            if open.clicked { self.memory_source = Some(thread.clone()); }
-                        }
-                    });
+                    // One text, so the thread it came from wraps with the rest.
+                    let [before, after] = &row.meta;
+                    let pin = match (pinned, over) { (false, _) => "", (_, true) => "pinned, over the 2,000-token cap · ", _ => "pinned · " };
+                    let title = row.from.as_ref().map_or("", |(_, title)| title);
+                    let line = format!("{before}{pin}{after}{title}");
+                    let from = (line.len() - title.len()) as u32;
+                    let mut words = |ui: &mut Ui, hovered: bool| {
+                        let style = meta.grow().wrap();
+                        let text = ui.label(&line, style);
+                        let pin = pxui::TextSpan::new(before.len() as u32, (before.len() + pin.len()) as u32).color(kit::ink(if over { kit::TEXT } else { TEXT2 }));
+                        let link = pxui::TextSpan::new(from, line.len() as u32);
+                        let _ = ui.text_line_box(&text, &line, style, &[pin, if hovered { link.underline(kit::ink(TEXT2)) } else { link }]);
+                    };
+                    let Some((thread, title)) = &row.from else { return words(ui, false) };
+                    let open = ui.pressable("source", Node::row().w(Size::Grow).role(Role::Link), &pxui::Pressable::DEFAULT, |ui, state| words(ui, state.hovered));
+                    ui.a11y_name(&open.handle, title);
+                    if open.clicked { self.memory_source = Some(thread.clone()); }
                 });
                 ui.row(kit::FIT.gap(S[4]).padding(Edges::ZERO.l(if stacked { edge } else { 0.0 })), |ui| self.draw_fact_actions(ui, row, pinned));
             });

@@ -46,6 +46,8 @@ pub(super) struct Tag {
     closed: bool,
     /// Puts the caret where a picked name left it.
     place: bool,
+    /// The list was up a frame ago: the Tab that takes a name has already moved the keyboard on.
+    shown: bool,
 }
 
 /// The names that finish the @ word before `caret`, and where it starts. A finished name offers nothing, so Enter sends.
@@ -101,17 +103,20 @@ pub(super) fn tagged_area(ui: &mut Ui, key: &'static str, value: &mut String, op
             ui.set_state(&field, if focused { 0 } else { tries - 1 });
             ui.request_frame();
         }
-        let Some((start, names)) = hints.filter(|_| focused) else {
+        let Some((start, names)) = hints.filter(|_| focused || tag.shown && takes) else {
+            tag.shown = false;
             enter = sends && focused;
             return;
         };
         tag.at = (tag.at + step) % count;
         tag.closed = closes;
+        tag.shown = !closes;
         picked = draw_names(ui, &handle, &names, tag.at).or(picked);
         if let Some(name) = picked.and_then(|at| names.get(at)) {
             let end = tag.caret + usize::from(value[tag.caret..].starts_with(' '));
             value.replace_range(start..end, &format!("@{name} "));
             (tag.caret, tag.at, tag.place) = (start + name.len() + 2, 0, true);
+            ui.set_state(&field, 4);
         }
         if takes || picked.is_some() { ui.request_frame(); }
     });
@@ -120,9 +125,11 @@ pub(super) fn tagged_area(ui: &mut Ui, key: &'static str, value: &mut String, op
     enter
 }
 
+/// An open list: the page's paper in a 2 px ink ring.
+pub(super) const RING: Look = Look::NONE.fill(kit::ink(kit::BG)).shadow(Shadow { color: kit::ink(TEXT), spread: 2.0, ..Shadow::NONE });
+
 // The names under the field; the one a key would take is filled.
 fn draw_names(ui: &mut Ui, field: &Handle, names: &[&str], at: usize) -> Option<usize> {
-    const RING: Look = Look::NONE.fill(kit::ink(kit::BG)).shadow(Shadow { color: kit::ink(TEXT), spread: 2.0, ..Shadow::NONE });
     const HERE: States = States::of(Look::NONE.fill(kit::ink(kit::PRESS)));
     let mut picked = None;
     let rect = ui.rect(field);
@@ -132,7 +139,7 @@ fn draw_names(ui: &mut Ui, field: &Handle, names: &[&str], at: usize) -> Option<
             ui.row(kit::FIT.pad_x(S[2]).pad_y(S[0]), |ui| { ui.label("Agents", *kit::META); });
             for (index, name) in names.iter().enumerate() {
                 let looks = if index == at { &HERE } else { &kit::WASH };
-                let row = kit::press(ui, index as u64, name, Node::row().w(Size::Grow).pad_x(S[2]).pad_y(S[1]), &Pressable::DEFAULT.look(looks).selected(index == at).focus_on_click(false), |ui, _| { ui.label(name, kit::META.font(kit::MONO).color(TEXT)); });
+                let row = kit::press(ui, index as u64, name, Node::row().w(Size::Grow).pad_x(S[2]).pad_y(S[1]), &Pressable::DEFAULT.look(looks).selected(index == at).focus_on_click(false), |ui, _| { ui.label(&format!("@{name}"), kit::META.font(kit::MONO).color(TEXT)); });
                 if row.clicked { picked = Some(index); }
             }
         });

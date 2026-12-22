@@ -248,10 +248,10 @@ fn character(ui: &mut Ui, pick: &mut super::pick::Open, draft: &mut Draft) {
     }
 }
 
-fn choose(ui: &mut Ui, pick: &mut super::pick::Open, label: &str, names: &[&str], current: usize) -> Option<usize> {
+fn choose(ui: &mut Ui, pick: &mut super::pick::Open, label: &'static str, names: &[&str], current: usize) -> Option<usize> {
     let mut chosen = None;
     row(ui, label, |ui| { ui.column(Node::column().w(Size::Fit).padding(Edges::ZERO.t(if kit::phone() { 0.0 } else { 0.5 })), |ui| {
-        chosen = picker(ui, "pick", pick, label, names[current], BODY.weight(650), names.iter().map(|name| Choice::new(name)), Some(current));
+        chosen = picker(ui, label, pick, label, names[current], BODY.weight(650), names.iter().map(|name| Choice::new(name)), Some(current));
     }); });
     chosen
 }
