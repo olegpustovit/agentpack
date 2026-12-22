@@ -16,6 +16,7 @@ pub struct Limit {
     pub reachable: Option<bool>,
     pub plan: Option<Box<str>>,
     pub observed_at: Box<str>,
+    pub error: Option<Box<str>>,
     pub windows: Option<Vec<Window>>,
 }
 

@@ -256,14 +256,11 @@ impl Review {
     fn editor(&mut self, ui: &mut Ui, action: &mut Option<ReviewAction>) {
         let command = if ui.platform() == pxui::Platform::Apple { Mods::META } else { Mods::CTRL };
         let Some(editor) = &mut self.editing else { return };
-        ui.column(Node::column().w(Size::Grow).margin(Edges::all(S[1])).pad(S[2]).gap(S[1]), |ui| {
+        ui.column(Node::column().w(Size::Grow).margin(Edges::all(S[1])).pad(S[2] + 1.0).gap(S[1]), |ui| {
             let name = format!("Comment on {}:{}", editor.path, editor.number);
-            let options = pxui::ProseArea { body: *META, name: &name, focus: std::mem::take(&mut self.grab).then_some(true), ..pxui::ProseArea::DEFAULT };
-            let node = Node::column().w(Size::Grow).margin(Edges::xy(1.0, 1.0)).h_px(43.0).pad_x(S[2]).pad_y(S[1]);
-            let area = ui.text_area_prose("comment", &editor.text, node, &options).expect("the field is laid out");
-            let (focused, handle) = (area.response.focused, area.response.handle);
-            if let Some(text) = area.changed { editor.text = text.to_owned(); }
-            if focused { ui.canvas_over(&handle, |paint, rect| paint.stroke(pxui::Rect::new(rect.x - 2.5, rect.y - 2.5, rect.w + 5.0, rect.h + 5.0), pxui::Stroke::new(ink(kit::RING).with_alpha(128)).width(3.0))); }
+            let options = pxui::ProseArea { body: META.color(TEXT), name: &name, focus: std::mem::take(&mut self.grab).then_some(true), ..pxui::ProseArea::DEFAULT };
+            let node = Node::column().w(Size::Grow).h_px(45.0).pad_x(S[2] + 1.0).pad_y(S[1] + 1.0);
+            if let Some(text) = super::ringed_area(ui, "comment", &editor.text, node, &options, ink(kit::RING).with_alpha(128), 3.0) { editor.text = text; }
             let ready = !editor.text.trim().is_empty();
             ui.row(Node::row().w(Size::Grow).justify(Justify::End).gap(S[1]), |ui| {
                 if small_edge(ui, "cancel-comment", "Cancel").clicked { *action = Some(ReviewAction::CancelComment); }

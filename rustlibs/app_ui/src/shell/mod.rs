@@ -132,9 +132,6 @@ impl Shell {
     }
 
     pub fn navigate(&mut self, route: Route) {
-        if self.route != route {
-            self.system.reset_reveal();
-        }
         self.go_at = None;
         if matches!(route, Route::NewThread { .. }) && self.route != route {
             self.crew.reset_new_thread();
@@ -263,13 +260,6 @@ impl Shell {
                 row_menu::Local::Visibility(change) => {
                     self.visibility.queue(change);
                 }
-                row_menu::Local::Terminal(route) => {
-                    let chat = matches!(&route, Route::Session { machine, id, .. } if store.session(machine, id).is_some_and(|row| row.transport.as_ref() == "acp"));
-                    self.navigate(route);
-                    if chat {
-                        self.terminal.command(true);
-                    }
-                }
             }
         }
         dirty |= self.palette_frame(ui, store);
@@ -345,7 +335,7 @@ impl Shell {
                         return;
                     }
                     // System keeps the Agents / Build switch instead of a back word.
-                    Route::System { .. } => dirty |= self.column_head(ui, false),
+                    Route::System { .. } | Route::Machine { .. } => dirty |= self.column_head(ui, false),
                     // A chat and a thread carry their own way back in their head.
                     Route::Session { .. } | Route::Thread { .. } | Route::Login { .. } => {}
                     _ => dirty |= self.back_word(ui),
@@ -414,29 +404,14 @@ impl Shell {
             }
         }
         self.system.machines.schedule(ui);
-        let machine_confirm = self.system.machines.confirmation();
         let crew_confirm = self.crew.confirmation();
         self.system.settings.collect_pane_action();
-        let settings_confirm = self.system.settings.confirmation();
-        if !self.alerts.confirm.open {
-            if let Some((title, body)) = machine_confirm.or(crew_confirm) {
-                dirty = true;
-                self.alerts.confirm_irreversible(title, body);
-            } else if let Some((title, body)) = settings_confirm {
+        if let Some((title, body)) = crew_confirm {
+            if !self.alerts.confirm.open {
                 dirty = true;
                 self.alerts.confirm_irreversible(title, body);
             }
-        }
-        if machine_confirm.is_some() || crew_confirm.is_some() || settings_confirm.is_some() {
-            if let Some(confirmed) = self.alerts.take_confirmation() {
-                if machine_confirm.is_some() {
-                    self.system.machines.confirm(confirmed);
-                } else if crew_confirm.is_some() {
-                    self.crew.confirm(confirmed);
-                } else {
-                    self.system.settings.confirm(confirmed);
-                }
-            }
+            if let Some(confirmed) = self.alerts.take_confirmation() { self.crew.confirm(confirmed); }
         }
         dirty |= self.new_sheet.draw(ui, store);
         if self.new_sheet.take_dismissed() {
@@ -519,9 +494,15 @@ impl Shell {
     /// The left column, a phone's whole first page: the view words, the list, then where else there is to go.
     fn list_column(&mut self, ui: &mut Ui, store: &Store) -> bool {
         let agents = self.list == ListSwitch::Agents && self.crew.available();
-        let mut dirty = self.alerts.draw_connection(ui) | self.column_head(ui, true);
+        let system = matches!(self.route, Route::System { .. } | Route::Machine { .. });
+        let mut dirty = self.alerts.draw_connection(ui) | self.column_head(ui, !system);
         ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
-            if !agents {
+            if system {
+                if let Some(route) = self.system.draw_nav(ui, &self.route) {
+                    self.navigate(route);
+                    dirty = true;
+                }
+            } else if !agents {
                 self.build.set_menu(self.row_menu.row_opened());
                 dirty |= self.build.draw(ui, store, &self.crew);
             } else if let Some(route) = self.crew.draw_threads(ui) {
@@ -535,7 +516,6 @@ impl Shell {
         let foot_pad = pxui::geom::Edges::xy(*LIST_PAD, y).t(y + 1.0);
         let foot = ui.row(Node::row().w(Size::Grow).padding(foot_pad).gap(S[5]).align(Align::Center), |ui| {
             let crew = matches!(self.route, Route::Crew { .. } | Route::CrewAgent { .. } | Route::CrewEdit { .. });
-            let system = matches!(self.route, Route::System { .. } | Route::Machine { .. });
             if self.crew.available() && foot_word(ui, "nav-crew", "Crew", crew) {
                 self.navigate(Route::Crew { saved: None });
                 dirty = true;
@@ -561,7 +541,7 @@ impl Shell {
         let find = if agents { self.crew.find.clone() } else { self.build.query.find.clone() };
         let mut next = None;
         ui.column(Node::column().w(Size::Grow).pad_x(*LIST_PAD).padding(pxui::geom::Edges::new(*LIST_PAD, if phone { S[2] } else { S[6] }, *LIST_PAD, S[2])), |ui| {
-            ui.row(Node::row().w(Size::Grow).h_px(if find.is_some() && list && !phone { 32.0 } else { f32::max(40.0, *CTL) }).gap(S[4]).align(Align::Center), |ui| {
+            ui.row(Node::row().w(Size::Grow).h_px(if find.is_some() && list && !phone { 32.0 } else if list { f32::max(40.0, *CTL) } else { 40.0 }).gap(S[4]).align(Align::Center), |ui| {
                 ui.row(Node::row().w(Size::Grow).gap(S[4]).align(Align::Center), |ui| {
                     if crew && view_word(ui, "view-agents", "Agents", agents && !system) { go = Some(Route::Agents); }
                     if !crew && !system {
@@ -729,7 +709,7 @@ impl Shell {
                 }
             }
             Route::Machine { id } => {
-                if let Some(route) = self.system.machines.draw_detail(ui, store, id) {
+                if let Some(route) = self.system.draw_machine(ui, store, id) {
                     self.navigate(route);
                     true
                 } else {
@@ -918,51 +898,6 @@ mod frame_tests {
     }
 
     #[test]
-    fn build_context_menu_copies_the_open_chat_link() {
-        let store = fixtures::store_with_session_rows(3);
-        let row = &store.sessions[0];
-        let mut shell = Shell::new(palette::session_route(row));
-        let mut build = |ui: &mut Ui| {
-            shell.frame(ui, &store);
-        };
-        let mut ui = doc::frames(1, &mut |_| {});
-        let mut frame = |ui: &mut Ui, events: &[Event]| {
-            let time = ui.now() + 0.1;
-            ui.frame(
-                &pxui::FrameIn::new(1200.0, 800.0).time(time).events(events),
-                &mut build,
-            )
-            .unwrap();
-        };
-        for _ in 0..3 { frame(&mut ui, &[]); }
-        let target = testing::find(&ui, Role::Button, &row.name).expect("session row");
-        let (x, y) = (
-            f64::from(target.x + target.w / 2.0),
-            f64::from(target.y + target.h / 2.0),
-        );
-        frame(&mut ui, &[Event::pointer(Event::POINTER_PRESSED, 1, x, y)]);
-        frame(&mut ui, &[Event::pointer(Event::POINTER_RELEASED, 1, x, y)]);
-        frame(&mut ui, &[]);
-        let copy = ui
-            .a11y_nodes()
-            .iter()
-            .find(|row| row.is_role(Role::MenuItem) && ui.a11y_name_of(row) == "Copy link")
-            .expect("context menu");
-        assert_ne!(copy.states & pxui::A11yStates::ENABLED.bits(), 0);
-        assert!(testing::find(&ui, Role::MenuItem, "Rename…").is_some());
-        let (x, y) = (
-            f64::from(copy.rect.x + copy.rect.w / 2.0),
-            f64::from(copy.rect.y + copy.rect.h / 2.0),
-        );
-        frame(&mut ui, &[Event::pointer(Event::POINTER_PRESSED, 0, x, y)]);
-        frame(&mut ui, &[Event::pointer(Event::POINTER_RELEASED, 0, x, y)]);
-        let link = format!("agentpack://sessions/{}/{}", row.node_id, row.id);
-        assert_eq!(ui.clipboard_request(), Some(link.as_str()));
-        frame(&mut ui, &[]);
-        assert!(testing::find(&ui, Role::MenuItem, "Rename…").is_none());
-    }
-
-    #[test]
     fn build_rows_keep_their_title_metadata_and_menu_together() {
         use app_core::store::{Gateway, SessionRow};
 
@@ -1001,7 +936,7 @@ mod frame_tests {
         ] {
             let mut shell = Shell::new(Route::Agents);
             shell.crew.unavailable();
-            shell.navigate(if width < COMPACT_WIDTH { Route::Sessions { filters: SessionQuery::default() } } else { palette::session_route(&store.sessions[0]) });
+            shell.navigate(if width <= 760.0 { Route::Sessions { filters: SessionQuery::default() } } else { palette::session_route(&store.sessions[0]) });
             let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
             crate::Theme::open(false).unwrap().apply(&mut ui).unwrap();
             ui.set_a11y(true);
@@ -1019,7 +954,7 @@ mod frame_tests {
                 assert_eq!((open.h, open.x + open.w), (row_h, list_right));
                 // A phone opens the menu with a long press.
                 let more = testing::find(&ui, Role::Button, &format!("More actions for {title}"));
-                assert_eq!(more.map(|more| (more.w, more.h)), (width > COMPACT_WIDTH).then_some((28.0, 28.0)));
+                assert_eq!(more.map(|more| (more.w, more.h)), (width > 760.0).then_some((28.0, 28.0)));
             }
             let bars = ui.layers().flat_map(|layer| layer.instances.iter()).filter(|instance| instance.color == [198, 244, 50, 255]);
             // Once in "Needs you" and once in its project.

@@ -25,6 +25,10 @@ pub struct Peer {
 pub struct Contact {
     pub schema_version: Option<u32>,
     pub lag: Option<u64>,
+    pub at: Option<Box<str>>,
+    pub last_sync: Option<Box<str>>,
+    pub error: Option<Box<str>>,
+    pub needs_trust: bool,
     pub needs_update: bool,
     pub reachable: Option<bool>,
 }
@@ -46,6 +50,8 @@ pub struct GitIdentity {
     pub github: Option<GitHub>,
     pub github_ssh_aliases: Vec<Box<str>>,
     pub key: Option<GitKey>,
+    /// How many projects name it.
+    pub uses: u64,
 }
 
 #[derive(Deserialize)]
@@ -64,50 +70,80 @@ pub struct GitHub {
 pub struct GitHubProfile {
     pub login: Box<str>,
     pub name: Box<str>,
-    pub verified_emails: Vec<Box<str>>,
+    pub emails: Vec<Box<str>>,
     pub noreply: Box<str>,
+    /// The account hides its address.
+    pub private: bool,
 }
 
 pub struct GitHubIdentityDraft {
-    pub login: Box<str>,
+    /// The finished GitHub sign-in it takes its account from.
+    pub login: Option<Box<str>>,
     pub name: Box<str>,
     pub email: Box<str>,
     pub label: Box<str>,
-    pub create_key: bool,
+    pub key: GitKeyChoice,
     pub upload: bool,
 }
 
-#[derive(Clone)]
+pub enum GitKeyChoice {
+    Create,
+    Paste(String),
+    None,
+}
+
+/// What the machines commit as today, and the machines that could not say.
+#[derive(Default)]
+pub struct GitImport {
+    pub rows: Vec<GitImportCandidate>,
+    pub machines: usize,
+    pub offline: Vec<Box<str>>,
+    pub outdated: Vec<Box<str>>,
+    pub failed: Vec<Box<str>>,
+}
+
+#[derive(Clone, Default)]
 pub struct GitImportCandidate {
     pub name: Box<str>,
     pub email: Box<str>,
-    pub machine: Box<str>,
+    pub machines: Vec<Box<str>>,
+    pub github: Option<Box<str>>,
     pub keys: Vec<GitImportKey>,
     pub key: Option<usize>,
+    /// Not a placeholder address of a fresh machine.
+    pub plausible: bool,
+    /// Already an identity.
+    pub known: bool,
+    /// It has keys, but none can be imported.
+    pub locked: bool,
 }
 
 #[derive(Clone)]
 pub struct GitImportKey {
     node: Option<Box<str>>,
     path: Box<str>,
+    fingerprint: Box<str>,
     pub label: Box<str>,
+    pub on_github: bool,
 }
 
 const fn connected() -> bool {
     true
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Default, Deserialize)]
+#[serde(default)]
 pub struct GitKey {
     pub fingerprint: Box<str>,
-    #[serde(default)]
     pub public_key: Box<str>,
+    pub on_github: bool,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct Connections {
     pub credentials: Option<Vec<Connection>>,
+    pub callback_url: Box<str>,
 }
 
 #[derive(Deserialize)]
@@ -139,9 +175,14 @@ pub struct McpLoginResult {
     pub credential_id: Option<Box<str>>,
 }
 
-pub fn connection_host(address: &str) -> Option<Box<str>> {
-    let uri = address.parse::<Uri>().ok()?;
-    uri.host().map(Into::into)
+/// "Linear" for https://mcp.linear.app/sse: what a server is called.
+pub fn server_name(address: &str) -> Box<str> {
+    let Some(host) = address.parse::<Uri>().ok().filter(|uri| uri.scheme().is_some()).and_then(|uri| uri.host().map(str::to_owned)) else { return address.into() };
+    let host = ["mcp.", "api."].iter().find_map(|prefix| host.strip_prefix(prefix)).unwrap_or(&host);
+    let name = host.rsplit('.').nth(1).unwrap_or(host);
+    if name == "githubcopilot" { return "GitHub".into(); }
+    let mut letters = name.chars();
+    letters.next().map_or_else(Box::default, |first| (first.to_uppercase().collect::<String>() + letters.as_str()).into())
 }
 
 pub fn format_omp(value: &Value) -> Box<str> {
@@ -152,10 +193,42 @@ pub fn format_omp(value: &Value) -> Box<str> {
         Value::Number(number) => number.to_string().into(),
         Value::String(text) => text.as_str().into(),
         Value::Array(values) if values.is_empty() => "None".into(),
-        Value::Array(values) => format!("{} items", values.len()).into(),
+        Value::Array(values) => match values.iter().map(Value::as_str).collect::<Option<Vec<_>>>() {
+            Some(words) if words.len() <= 3 => words.join(", ").into(),
+            _ => format!("{} items", values.len()).into(),
+        },
         Value::Object(values) if values.is_empty() => "None".into(),
-        Value::Object(values) => format!("{} entries", values.len()).into(),
+        Value::Object(values) => format!("{} {}", values.len(), if values.len() == 1 { "entry" } else { "entries" }).into(),
     }
+}
+
+/// A setting's text to edit, and whether it holds one item a line.
+pub fn omp_text(kind: &str, value: Option<&Value>) -> (String, bool) {
+    let lines = match value {
+        _ if kind != "array" => None,
+        None => Some(Vec::new()),
+        Some(value) => value.as_array().and_then(|rows| rows.iter().map(Value::as_str).collect()),
+    };
+    if let Some(lines) = lines { return (lines.join("\n"), true); }
+    let text = match (value, kind) {
+        (Some(Value::String(text)), _) => text.clone(),
+        (Some(value @ (Value::Array(_) | Value::Object(_))), _) => serde_json::to_string_pretty(value).unwrap_or_default(),
+        (Some(value), _) => value.to_string(),
+        (None, "record") => "{}".into(),
+        (None, _) => String::new(),
+    };
+    (text, false)
+}
+
+#[test]
+fn omp_values_edit_as_lines_text_or_json() {
+    let edit = |kind: &str, value: Value| omp_text(kind, Some(&value));
+    assert_eq!(edit("string", json!("a/b")), ("a/b".into(), false));
+    assert_eq!(edit("number", json!(4)), ("4".into(), false));
+    assert_eq!(edit("array", json!(["smol", "slow"])), ("smol\nslow".into(), true));
+    assert_eq!(edit("array", json!([1])), ("[\n  1\n]".into(), false));
+    assert_eq!(edit("record", json!({"x": 1})), ("{\n  \"x\": 1\n}".into(), false));
+    assert_eq!((omp_text("array", None), omp_text("record", None)), ((String::new(), true), ("{}".into(), false)));
 }
 
 #[derive(Default, Deserialize)]
@@ -177,9 +250,11 @@ pub struct OmpSetting {
     pub default: Option<Value>,
     #[serde(rename = "type")]
     pub kind: Box<str>,
+    pub values: Vec<Box<str>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OmpModel {
     pub selector: Box<str>,
     pub name: Box<str>,
@@ -187,6 +262,21 @@ pub struct OmpModel {
     pub kind: Box<str>,
     #[serde(default)]
     pub thinking: Vec<Box<str>>,
+    #[serde(default)]
+    pub input: Vec<Box<str>>,
+    #[serde(default)]
+    pub context_window: u64,
+    #[serde(default)]
+    pub max_tokens: u64,
+    /// Dollars for a million tokens.
+    pub cost: Option<OmpCost>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct OmpCost {
+    pub input: f64,
+    pub output: f64,
 }
 
 #[derive(Default)]
@@ -247,7 +337,7 @@ fn chat_model() -> Box<str> { "chat".into() }
 #[test]
 fn omp_catalog_merges_peer_models_and_keeps_unknown_availability_distinct() {
     let node = |name: &str| crate::store::Gateway { id: name.into(), name: name.into(), ..Default::default() };
-    let model = |selector: &str| OmpModel { selector: selector.into(), name: selector.into(), kind: "chat".into(), thinking: Vec::new() };
+    let model = |selector: &str| OmpModel { selector: selector.into(), name: selector.into(), kind: "chat".into(), ..Default::default() };
     let catalog = merge_omp_catalogs(vec![
         (node("Desktop"), Ok(vec![model("claude/fast")])),
         (node("Lab"), Ok(vec![model("openai/fast")])),
@@ -266,6 +356,9 @@ fn omp_catalog_merges_peer_models_and_keeps_unknown_availability_distinct() {
 fn omp_value(kind: &str, input: &str) -> Result<Value, ErrorKind> {
     if matches!(kind, "string" | "enum") {
         return Ok(json!(input));
+    }
+    if kind == "lines" {
+        return Ok(input.lines().map(str::trim).filter(|line| !line.is_empty()).collect());
     }
     let value: Value = serde_json::from_slice(input.as_bytes()).map_err(|_| ErrorKind::InvalidResponse)?;
     let matches_kind = match kind {
@@ -433,50 +526,96 @@ impl Client {
         Ok(profile)
     }
 
-    pub fn create_github_identity(&mut self, draft: &GitHubIdentityDraft) -> Result<(), Error> {
-        let login = id_component(&draft.login)?;
-        let body = json!({"label":draft.label,"name":draft.name,"email":draft.email,"github_login":login,
-            "key":if draft.create_key { "create" } else { "none" }, "upload":draft.create_key && draft.upload}).to_string();
-        self.request(Method::POST, "/api/git-identities", Some(body.as_bytes()), write_options())?;
-        Ok(())
+    /// Adds an identity and returns its public key.
+    pub fn create_git_identity(&mut self, draft: &GitHubIdentityDraft) -> Result<Option<Box<str>>, Error> {
+        let (key, private) = match &draft.key {
+            GitKeyChoice::Create => ("create", None),
+            GitKeyChoice::Paste(private) => ("paste", Some(private)),
+            GitKeyChoice::None => ("none", None),
+        };
+        let mut body = json!({"label":draft.label,"name":draft.name,"email":draft.email,"key":key});
+        if let Some(login) = &draft.login {
+            body["github_login"] = json!(id_component(login)?);
+            body["upload"] = json!(draft.upload && key == "create");
+        }
+        if let Some(private) = private { body["private_key"] = json!(private); }
+        let created: GitIdentity = decode(self.request(Method::POST, "/api/git-identities", Some(body.to_string().as_bytes()), minute())?)?;
+        Ok(created.key.map(|key| key.public_key))
     }
 
-    pub fn git_import_candidates(&mut self) -> Result<Vec<GitImportCandidate>, Error> {
-        #[derive(Deserialize)]
-        struct Key { path: Box<str>, state: Box<str> }
-        #[derive(Deserialize)]
-        struct Scan { name: Box<str>, email: Box<str>, keys: Vec<Key> }
+    pub fn git_import_candidates(&mut self) -> Result<GitImport, Error> {
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct Key { path: Box<str>, fingerprint: Box<str>, state: Box<str>, on_github: bool }
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct Scan { name: Box<str>, email: Box<str>, github: Option<Box<str>>, keys: Vec<Key> }
         let known = self.git_identities()?.identities.unwrap_or_default();
+        let local = self.identity()?.node;
         let peers = self.nodes()?;
-        let mut candidates = BTreeMap::new();
-        for (node, name) in std::iter::once((None, "This gateway")).chain(peers.iter().filter(|peer| peer.online).map(|peer| (Some(peer.id.as_ref()), peer.name.as_ref()))) {
+        let mut found = GitImport::default();
+        for (node, name) in std::iter::once((None, local.name.as_ref())).chain(peers.iter().filter(|peer| peer.id != local.id).map(|peer| (Some(peer), peer.name.as_ref()))) {
+            if node.is_some_and(|peer| !peer.online) { found.offline.push(name.into()); continue; }
+            let node = node.map(|peer| peer.id.as_ref());
             let result: Result<Scan, Error> = self.read("/api/git-identities/scan", node, Timeout::Default).and_then(decode);
             let scan = match result {
                 Ok(scan) => scan,
-                Err(error) if node.is_none() || error.kind == ErrorKind::SignedOut => return Err(error),
-                Err(_) => continue,
+                Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
+                Err(error) if matches!(error.kind, ErrorKind::NeedsUpdate | ErrorKind::Status(404)) => { found.outdated.push(name.into()); continue; }
+                Err(_) => { found.failed.push(name.into()); continue; }
             };
-            if scan.name.is_empty() || !scan.email.contains('@') || known.iter().any(|row| row.email.eq_ignore_ascii_case(&scan.email)) { continue; }
-            let candidate = candidates.entry(scan.email.to_ascii_lowercase()).or_insert(GitImportCandidate {
-                name: scan.name, email: scan.email, machine: name.into(), keys: Vec::new(), key: None,
+            if scan.email.is_empty() { continue; }
+            found.machines += 1;
+            let index = found.rows.iter().position(|row| row.email.eq_ignore_ascii_case(&scan.email)).unwrap_or_else(|| {
+                let known = known.iter().any(|row| row.email.eq_ignore_ascii_case(&scan.email));
+                let plausible = !known && !placeholder_email(&scan.email);
+                found.rows.push(GitImportCandidate { name: scan.name, email: scan.email, plausible, known, ..Default::default() });
+                found.rows.len() - 1
             });
+            let row = &mut found.rows[index];
+            row.machines.push(name.into());
+            row.github = row.github.take().or(scan.github.filter(|login| !login.is_empty()));
+            row.locked |= !scan.keys.is_empty();
             for key in scan.keys.into_iter().filter(|key| key.state.as_ref() == "importable") {
+                if row.keys.iter().any(|other| other.fingerprint == key.fingerprint) { continue; }
                 let filename = key.path.rsplit(['/', '\\']).next().unwrap_or(&key.path);
                 let label = format!("{filename} · {name}").into();
-                candidate.keys.push(GitImportKey { node: node.map(Box::from), path: key.path, label });
+                row.keys.push(GitImportKey { node: node.map(Box::from), path: key.path, fingerprint: key.fingerprint, label, on_github: key.on_github });
             }
         }
-        Ok(candidates.into_values().collect())
+        for row in &mut found.rows {
+            row.key = row.keys.iter().position(|key| key.on_github).or((!row.keys.is_empty()).then_some(0));
+        }
+        found.rows.sort_by_key(|row| (!row.plausible, std::cmp::Reverse(row.machines.len())));
+        Ok(found)
     }
 
-    pub fn import_git_identities(&mut self, candidates: &[GitImportCandidate]) -> Result<(), Error> {
+    pub fn import_git_identities(&mut self, candidates: &[GitImportCandidate], default: Option<&str>) -> Result<(), Error> {
         if candidates.is_empty() { return Err(ErrorKind::InvalidResponse.into()); }
-        let batches = git_import_batches(candidates)?;
-        for (node, items) in batches {
-            let body = json!({"items":items}).to_string();
-            let options = Options { node, timeout: Some(Duration::from_secs(60)), ..Options::default() };
-            self.request(Method::POST, "/api/git-identities/import", Some(body.as_bytes()), options)?;
+        for (node, items) in git_import_batches(candidates)? {
+            let body = json!({"items":items,"default":default.unwrap_or_default()}).to_string();
+            self.request(Method::POST, "/api/git-identities/import", Some(body.as_bytes()), Options { node, ..minute() })?;
         }
+        Ok(())
+    }
+
+    pub fn set_git_aliases(&mut self, id: &str, aliases: &[Box<str>]) -> Result<(), Error> {
+        let id = id_component(id)?;
+        let body = json!({"aliases":aliases}).to_string();
+        self.request(Method::PUT, &format!("/api/git-identities/{id}/github/aliases"), Some(body.as_bytes()), write_options())?;
+        Ok(())
+    }
+
+    pub fn create_git_key(&mut self, id: &str, upload: bool) -> Result<(), Error> {
+        let id = id_component(id)?;
+        let body = json!({"upload":upload}).to_string();
+        self.request(Method::POST, &format!("/api/git-identities/{id}/key"), Some(body.as_bytes()), minute())?;
+        Ok(())
+    }
+
+    pub fn upload_git_key(&mut self, id: &str) -> Result<(), Error> {
+        let id = id_component(id)?;
+        self.request(Method::POST, &format!("/api/git-identities/{id}/github/keys"), None, minute())?;
         Ok(())
     }
 
@@ -493,22 +632,6 @@ impl Client {
         Ok(())
     }
 
-    pub fn create_git_identity(
-        &mut self,
-        label: &str,
-        name: &str,
-        email: &str,
-    ) -> Result<(), Error> {
-        let body = json!({"label":label,"name":name,"email":email,"key":"create"}).to_string();
-        self.request(
-            Method::POST,
-            "/api/git-identities",
-            Some(body.as_bytes()),
-            write_options(),
-        )?;
-        Ok(())
-    }
-
     pub fn default_git_identity(&mut self, id: &str) -> Result<(), Error> {
         let body = json!({"id":id}).to_string();
         self.request(
@@ -520,11 +643,12 @@ impl Client {
         Ok(())
     }
 
-    pub fn delete_git_identity(&mut self, id: &str) -> Result<(), Error> {
+    pub fn delete_git_identity(&mut self, id: &str, remove_key: bool) -> Result<(), Error> {
         let id = id_component(id)?;
+        let query = if remove_key { "?remove_github_key=true" } else { "" };
         self.request(
             Method::DELETE,
-            &format!("/api/git-identities/{id}"),
+            &format!("/api/git-identities/{id}{query}"),
             None,
             write_options(),
         )?;
@@ -595,12 +719,29 @@ impl Client {
         Ok(())
     }
 
+    /// Every MCP sign-in stops working until the person signs in again.
+    pub fn revoke_connections(&mut self) -> Result<(), Error> {
+        self.request(Method::POST, "/api/mcp/credentials/revoke-all", None, minute())?;
+        Ok(())
+    }
+
     pub fn start_connection(&mut self, address: &str, label: &str) -> Result<Box<str>, Error> {
         self.start_mcp_login(address, label, "/settings/connections").map(|login| login.authorize_url)
     }
 
     pub fn start_mcp_login(&mut self, address: &str, label: &str, return_to: &str) -> Result<McpLogin, Error> {
-        let body = json!({"url":address,"label":label,"return_to":return_to}).to_string();
+        self.start_mcp_app_login(address, label, return_to, "", "", &[])
+    }
+
+    /// The same with the person's own OAuth app, for the packages that install the server.
+    pub fn start_mcp_app_login(&mut self, address: &str, label: &str, return_to: &str, client_id: &str, client_secret: &str, modules: &[Box<str>]) -> Result<McpLogin, Error> {
+        let mut body = json!({"url":address,"label":label,"return_to":return_to});
+        if !client_id.is_empty() {
+            body["client_id"] = json!(client_id);
+            body["client_secret"] = json!(client_secret);
+        }
+        if !modules.is_empty() { body["modules"] = json!(modules); }
+        let body = body.to_string();
         let response: McpLogin = decode(self.request(
             Method::POST,
             "/api/mcp/logins",
@@ -841,9 +982,9 @@ fn git_import_batches(candidates: &[GitImportCandidate]) -> Result<BTreeMap<Opti
 #[test]
 fn git_import_routes_a_selected_key_to_the_gateway_that_scanned_it() {
     let mut candidate = GitImportCandidate {
-        name: "Fixture".into(), email: "fixture@example.invalid".into(), machine: "Desktop".into(),
-        keys: vec![GitImportKey { node: Some("peer".into()), path: "/home/fixture/.ssh/id_ed25519".into(), label: "Fixture key".into() }],
-        key: None,
+        name: "Fixture".into(), email: "fixture@example.invalid".into(),
+        keys: vec![GitImportKey { node: Some("peer".into()), path: "/home/fixture/.ssh/id_ed25519".into(), fingerprint: "SHA256:fixture".into(), label: "Fixture key".into(), on_github: false }],
+        ..Default::default()
     };
     let without_key = git_import_batches(std::slice::from_ref(&candidate)).unwrap();
     assert!(without_key[&None][0]["key"].is_null());
@@ -851,6 +992,27 @@ fn git_import_routes_a_selected_key_to_the_gateway_that_scanned_it() {
     let with_key = git_import_batches(std::slice::from_ref(&candidate)).unwrap();
     assert_eq!(with_key[&Some("peer")][0]["key"]["node"], "peer");
     assert_eq!(with_key[&Some("peer")][0]["email"], "fixture@example.invalid");
+}
+
+// The address a fresh machine makes up.
+fn placeholder_email(email: &str) -> bool {
+    let email = email.to_ascii_lowercase();
+    let (user, host) = email.split_once('@').unwrap_or((&email, ""));
+    matches!(user, "root" | "admin" | "user" | "ubuntu" | "ec2-user") || host == "localhost" || [".local", ".lan", ".internal"].iter().any(|end| host.ends_with(end))
+}
+
+#[test]
+fn git_import_leaves_out_placeholder_addresses_and_names_servers() {
+    for email in ["root@build", "Ubuntu@example.test", "me@localhost", "me@desk.local", "me@nas.lan"] { assert!(placeholder_email(email), "{email}"); }
+    assert!(!placeholder_email("me@example.test") && !placeholder_email("rooted@example.test"));
+    for (address, name) in [("https://mcp.linear.app/sse", "Linear"), ("https://api.githubcopilot.com/mcp", "GitHub"), ("https://localhost/mcp", "Localhost"), ("nonsense", "nonsense")] {
+        assert_eq!(server_name(address).as_ref(), name);
+    }
+}
+
+// GitHub, or another machine, takes part in the answer.
+fn minute() -> Options<'static> {
+    Options { timeout: Some(Duration::from_secs(60)), ..Options::default() }
 }
 
 fn write_options() -> Options<'static> {
@@ -904,6 +1066,7 @@ fn settings_omp_rejects_malformed_and_wrong_typed_values() {
     assert_eq!(omp_value("number", "-0.8").unwrap(), json!(-0.8));
     assert_eq!(omp_value("array", "[\"fixture\"]").unwrap(), json!(["fixture"]));
     assert_eq!(omp_value("record", "{\"enabled\":false}").unwrap(), json!({"enabled":false}));
+    assert_eq!(omp_value("lines", " one \n\ntwo").unwrap(), json!(["one", "two"]));
     assert_eq!(omp_value("enum", "manual").unwrap(), json!("manual"));
 }
 

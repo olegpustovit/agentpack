@@ -34,6 +34,8 @@ const QUIET: States = States::of(Look::NONE).hover(Look::NONE.fill(ink(PRESS)));
 
 #[derive(Default)]
 pub struct TerminalPane {
+    /// Its lines stay out of a screen reader's way.
+    pub unread: bool,
     open: bool,
     view: Option<TerminalView>,
     intent: Option<PanelIntent>,
@@ -453,7 +455,7 @@ impl TerminalPane {
             // The text is sized to a stage that was measured in the frame before.
             dirty |= stage.is_none() || view.font != font;
             view.prepare(ui, font);
-            let root = view.draw(ui);
+            let root = view.draw_lines(ui, !self.unread);
             if std::mem::take(&mut self.focus) { ui.focus_box(&root); dirty = true; }
             self.root = Some(root);
         });

@@ -6,8 +6,7 @@ use crate::kit::{self, CTL, DANGER, MARGIN, META, S, TEXT, TEXT2, WASH};
 
 pub fn copy_trace(ui: &mut Ui, trace: Option<&str>) {
     if let Some(trace) = trace {
-        ui.label(trace, pxui::Label::CAPTION);
-        if ui.button("copy-trace", "Copy trace", &pxui::Button::DEFAULT).clicked {
+        if kit::text_button(ui, "copy-trace", "Copy trace", META.weight(600), TEXT, *CTL, true).clicked {
             let _ = ui.request_clipboard_write(trace);
         }
     }

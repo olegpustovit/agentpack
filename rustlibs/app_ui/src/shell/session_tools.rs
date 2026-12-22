@@ -467,23 +467,19 @@ impl SessionTools {
         let mut accepted = None;
         let open = match dialog {
             Confirmation::Commit => {
-                let mut text = None;
+                let (mut text, mut answer) = (None, kit::Answer::Open);
                 let open = kit::sheet(ui, "git-commit", "Commit", 520.0, |ui| {
                     let changed = git.dirty + git.untracked;
                     ui.column(Node::column().w(Size::Grow).gap(S[1]), |ui| {
                         ui.label_fmt(format_args!("Commit {changed} {}", if changed == 1 { "file" } else { "files" }), kit::TITLE.role(pxui::Role::Heading));
                         ui.label_fmt(format_args!("Stages every change in the worktree and commits it on {}.", git.branch), META.wrap().grow());
                     });
-                    text = crate::chat::area(ui, "commit-message", "Commit message", "", &self.message, 94.0, false);
-                    ui.row(Node::row().w(Size::Grow).justify(Justify::End), |ui| {
-                        let ready = !self.message.trim().is_empty();
-                        if kit::button_sized(ui, "commit", "Commit", Level::Primary, 80.0, !ready).clicked {
-                            accepted = Some(GitAction::Commit(self.message.trim().into()));
-                        }
-                    });
+                    text = crate::chat::area(ui, "commit-message", "Commit message", "", &self.message, 91.0, false);
+                    answer = kit::sheet_actions(ui, "Commit", self.message.trim().is_empty());
                 });
+                if answer == kit::Answer::Confirmed { accepted = Some(GitAction::Commit(self.message.trim().into())); }
                 if let Some(text) = text { self.message = text; }
-                open
+                open && answer != kit::Answer::Cancelled
             }
             Confirmation::PullRequest => {
                 let body = format!("Pushes branch {} to origin. Once pushed, you can open the pull request or finish creating it on GitHub.", git.branch);
