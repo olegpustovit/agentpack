@@ -5,6 +5,8 @@ use std::process::{Command, ExitCode, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod native_host;
+
 const CASE_LIMIT: Duration = Duration::from_secs(5);
 // The run limit covers the tests only; compiling after an edit can take minutes on a busy host.
 const RUN_LIMIT: Duration = Duration::from_secs(60);
@@ -409,14 +411,13 @@ fn run() -> Result<bool, String> {
     if !status.success() {
         return Err(format!("building tests failed ({status})"));
     }
-    let replay = if package == "ap-host" {
-        replay_environment(build_deadline)?
-    } else {
-        Vec::new()
+    let home = TestHome::new().map_err(|error| format!("creating the test home: {error}"))?;
+    let replay = match package.as_str() {
+        "ap-host" => replay_environment(build_deadline)?,
+        "app_core" => native_host::environment(&home.0, build_deadline)?,
+        _ => Vec::new(),
     };
     let deadline = Instant::now() + RUN_LIMIT;
-
-    let home = TestHome::new().map_err(|error| format!("creating the test home: {error}"))?;
     let mut slowest = Vec::new();
     let mut passed = true;
     for artifact in artifacts.lines().filter(|line| {

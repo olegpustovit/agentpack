@@ -353,6 +353,11 @@ dependencies = [
 [[package]]
 name = "ap_t"
 version = "0.1.0"
+dependencies = [
+ "ap_abi",
+ "serde_json",
+ "sha2 0.11.3",
+]
 
 [[package]]
 name = "ap_thread"

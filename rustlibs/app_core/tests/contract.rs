@@ -1,4 +1,4 @@
-//! Run with AP_NATIVE_TEST_HOST pointing to a local, pinned development build of ap-host.
+//! Run with cargo t -p app_core, which builds an isolated, pinned gateway fixture.
 use app_core::auth::{Auth, TokenStorage};
 use app_core::client::{Client, ErrorKind};
 use app_core::gateway::Gateway;
@@ -51,7 +51,14 @@ fn serve_fixture(
     synthetic_agent: bool,
     legacy_fixture_hash: Option<&str>,
 ) -> Option<(GatewayProcess, Gateway)> {
-    let binary = std::env::var_os("AP_NATIVE_TEST_HOST")?;
+    let Some(binary) = std::env::var_os("AP_NATIVE_TEST_HOST") else {
+        assert!(
+            std::env::var_os("AP_T_ALLOW_SKIP").is_some(),
+            "AP_NATIVE_TEST_HOST is required for live gateway contracts. Run cargo t -p app_core."
+        );
+        eprintln!("Skipping live gateway contract because AP_T_ALLOW_SKIP is set and AP_NATIVE_TEST_HOST is unset");
+        return None;
+    };
     // cargo t supplies temporary HOME, AGENTPACK_HOME and XDG paths. Refuse a standalone run.
     let root = std::env::var_os("AGENTPACK_TEST_HOME").expect("run with cargo t");
     assert_eq!(std::env::var_os("AGENTPACK_HOME").as_ref(), Some(&root));
@@ -149,7 +156,6 @@ fn serve_fixture(
 fn auth_contract_claim_sign_in_and_revoke() {
     use app_core::readers::system_actions::{MutationKind, mutation_id};
     let Some((_process, gateway)) = serve() else {
-        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
         return;
     };
     let mut client = Client::new(gateway.clone(), STORAGE).unwrap();
@@ -207,7 +213,6 @@ fn auth_contract_claim_sign_in_and_revoke() {
 #[test]
 fn readers_contract_live_gateway() {
     let Some((_process, gateway)) = serve() else {
-        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
         return;
     };
     let mut client = Client::new(gateway, STORAGE).unwrap();
@@ -233,7 +238,6 @@ fn native_settings_agent_login_contract() {
     use app_core::readers::settings::DefaultSetting;
     use app_core::readers::system_actions::{AgentLogin, LoginState};
     let Some((_process, gateway)) = serve_with_agent(true) else {
-        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
         return;
     };
     let mut client = Client::new(gateway, STORAGE).unwrap();
@@ -342,7 +346,6 @@ fn native_crew_contract_creates_a_thread_and_deduplicates_a_post() {
     use app_core::intents::Queue;
     use app_core::readers::system_panes::AgentDraft;
     let Some((_process, gateway)) = serve() else {
-        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
         return;
     };
     let mut client = Client::new(gateway, STORAGE).unwrap();
@@ -449,7 +452,6 @@ fn native_crew_contract_creates_a_thread_and_deduplicates_a_post() {
 #[test]
 fn native_memory_edits_and_forgets_a_scoped_fact() {
     let Some((_process, gateway)) = serve() else {
-        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
         return;
     };
     let mut client = Client::new(gateway.clone(), STORAGE).unwrap();
@@ -479,7 +481,6 @@ fn native_memory_edits_and_forgets_a_scoped_fact() {
 fn native_terminal_promotes_the_existing_child_shell() {
     use app_core::readers::launch::Start;
     let Some((_process, gateway)) = serve() else {
-        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
         return;
     };
     let mut client = Client::new(gateway, STORAGE).unwrap();
@@ -519,7 +520,6 @@ fn native_machine_maintenance_reads_resources_and_saves_cleanup_policy() {
     use app_core::readers::machines::WorktreeAction;
     use app_core::readers::system_actions::{MutationKind, mutation_id};
     let Some((_process, gateway)) = serve() else {
-        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
         return;
     };
     let mut client = Client::new(gateway, STORAGE).unwrap();
@@ -549,7 +549,6 @@ fn native_machine_maintenance_reads_resources_and_saves_cleanup_policy() {
 fn events_contract_session_creation_refetches_only_sessions() {
     use app_core::events::{refetch, EventStream, Queries, Update};
     let Some((_process, gateway)) = serve() else {
-        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
         return;
     };
     let mut client = Client::new(gateway.clone(), STORAGE).unwrap();
@@ -623,7 +622,6 @@ fn native_launch_contract_browses_and_replays_the_same_chat_claim() {
     use app_core::readers::launch::{FirstImage, Start};
 
     let Some((_process, gateway)) = serve() else {
-        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
         return;
     };
     let mut client = Client::new(gateway, STORAGE).unwrap();
@@ -670,7 +668,6 @@ fn native_launch_contract_browses_and_replays_the_same_chat_claim() {
 fn native_launch_contract_connects_a_full_terminal() {
     use app_core::{readers::launch::Start, terminal::{TermWorker, TerminalStatus}};
     let Some((_process, gateway)) = serve_with_agent(true) else {
-        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
         return;
     };
     let mut client = Client::new(gateway, STORAGE).unwrap();
@@ -705,7 +702,6 @@ fn native_launch_contract_connects_a_full_terminal() {
 fn native_github_checkout_contract_previews_the_new_folder_without_contacting_github() {
     use app_core::readers::github::Repository;
     let Some((_process, gateway)) = serve() else {
-        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
         return;
     };
     let mut client = Client::new(gateway, STORAGE).unwrap();
@@ -735,7 +731,6 @@ fn native_local_items_move_out_and_put_back_in_the_selected_checkout() {
     // A precomputed hash of PASSWORD for the isolated legacy-claim fixture.
     const FIXTURE_HASH: &str = "$2a$04$IgmoIgmoIgmoIgmoIgmoIeV9Xcebyni3ibxm4/Q.P6WZ69cH4rbEi";
     let Some((_process, gateway)) = serve_fixture(true, Some(FIXTURE_HASH)) else {
-        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
         return;
     };
     let mut client = Client::new(gateway, STORAGE).unwrap();
@@ -786,7 +781,6 @@ fn native_local_items_move_out_and_put_back_in_the_selected_checkout() {
 fn native_vault_replacement_preserves_id_and_approvals() {
     use app_core::readers::system_panes::{AGENT_APPROVAL, SecretKind};
     let Some((_process, gateway)) = serve() else {
-        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
         return;
     };
     let mut client = Client::new(gateway, STORAGE).unwrap();
@@ -810,7 +804,6 @@ fn native_vault_replacement_preserves_id_and_approvals() {
 fn native_pending_package_reconnects_to_review_the_exact_pin_and_checkout() {
     use app_core::readers::{launch::Start, project::{Target, drafts::{Action, Reply}}};
     let Some((_process, gateway)) = serve_with_agent(true) else {
-        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
         return;
     };
     let mut client = Client::new(gateway.clone(), STORAGE).unwrap();
@@ -860,7 +853,6 @@ fn native_pending_restore_recovers_and_reconfirms_after_checkout_changes() {
     use serde_json::json;
     const FIXTURE_HASH: &str = "$2a$04$IgmoIgmoIgmoIgmoIgmoIeV9Xcebyni3ibxm4/Q.P6WZ69cH4rbEi";
     let Some((_process, gateway)) = serve_fixture(true, Some(FIXTURE_HASH)) else {
-        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
         return;
     };
     let mut client = Client::new(gateway.clone(), STORAGE).unwrap();
@@ -911,7 +903,6 @@ fn native_pending_restore_recovers_and_reconfirms_after_checkout_changes() {
 fn native_checkout_git_contract_reads_the_branch_of_the_selected_chat() {
     use app_core::readers::launch::Start;
     let Some((_process, gateway)) = serve_with_agent(true) else {
-        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
         return;
     };
     let mut client = Client::new(gateway, STORAGE).unwrap();
@@ -966,7 +957,6 @@ fn native_checkout_git_contract_reads_the_branch_of_the_selected_chat() {
 fn native_session_close_and_reopen_round_trips_the_gateway_flag() {
     use app_core::readers::launch::Start;
     let Some((_process, gateway)) = serve() else {
-        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
         return;
     };
     let mut client = Client::new(gateway, STORAGE).unwrap();
@@ -1012,7 +1002,6 @@ fn native_session_close_and_reopen_round_trips_the_gateway_flag() {
 fn native_empty_chat_stays_in_history_when_closed_in_either_order() {
     use app_core::readers::launch::Start;
     let Some((_process, gateway)) = serve() else {
-        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
         return;
     };
     let mut client = Client::new(gateway, STORAGE).unwrap();
