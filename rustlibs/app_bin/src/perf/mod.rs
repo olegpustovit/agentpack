@@ -2,6 +2,7 @@
 pub(super) mod chat_stream;
 mod cold_start;
 mod image_cache;
+mod idle;
 mod terminal;
 
 use crate::desktop::App;
@@ -42,6 +43,7 @@ fn rss_budgets_reject_one_byte_over_the_limit() {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Scenario {
     Check,
+    IdleFixture,
     Idle600,
     SessionList,
     History,
@@ -140,6 +142,9 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     if scenario == Scenario::ChatStream {
         return chat_stream::run();
     }
+    if scenario == Scenario::Idle600 {
+        return idle::run();
+    }
     if scenario == Scenario::HistoryPrepend {
         return history_prepend();
     }
@@ -154,7 +159,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     if !matches!(
         scenario,
         Scenario::Check
-            | Scenario::Idle600
+            | Scenario::IdleFixture
             | Scenario::SessionList
             | Scenario::Memory
             | Scenario::Terminal
@@ -417,7 +422,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         if index == WARMUP_FRAMES
             && matches!(
                 scenario,
-                Scenario::Check | Scenario::Idle600 | Scenario::Memory
+                Scenario::Check | Scenario::IdleFixture | Scenario::Memory
             )
         {
             app.settle_redraw();
@@ -437,7 +442,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
                 .expect("fixture chat")
                 .draft_bytes();
         }
-        if measured && matches!(scenario, Scenario::Idle600 | Scenario::Memory) {
+        if measured && matches!(scenario, Scenario::IdleFixture | Scenario::Memory) {
             if index == WARMUP_FRAMES && app.ui.repaint_at().is_some() {
                 return Err("Idle workload entered measurement with a repaint pending".into());
             }
@@ -633,7 +638,8 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
 
     let (name, expected) = match scenario {
         Scenario::Check => ("check", MEASURED_FRAMES),
-        Scenario::Idle600 => ("idle-600", 0),
+        Scenario::IdleFixture => ("idle-fixture", 0),
+        Scenario::Idle600 => unreachable!("live idle has its own probe"),
         Scenario::SessionList => ("session-list", MEASURED_FRAMES),
         Scenario::History => ("build-history", MEASURED_FRAMES),
         Scenario::NewSession => ("new-session", MEASURED_FRAMES),
@@ -812,7 +818,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     if scenario == Scenario::Memory {
         check_rss("idle", rss, IDLE_RSS_LIMIT)?;
     }
-    if scenario == Scenario::Idle600 {
+    if scenario == Scenario::IdleFixture {
         chat_stream::check_idle_wake(&mut app, &mut window)?;
     }
     if scenario == Scenario::LongChat {
@@ -825,7 +831,7 @@ impl Scenario {
     fn store(self, store: Store) -> Store {
         if matches!(
             self,
-            Self::Check | Self::Idle600 | Self::Project(_)
+            Self::Check | Self::IdleFixture | Self::Project(_)
         ) {
             return store;
         }

@@ -46,7 +46,7 @@ EXE := .exe
 endif
 
 .PHONY: help all build release install uninstall check-clean fmt fmt-check lint test ci ci-full ci-full-run gate hotfix hotfix-rollout check-release-targets hooks release-check artifact dev-deploy local-release public-smoke host-smoke rust-release ship-minor ship-patch ship-dev
-.PHONY: app-lib app-build app-run app-perf check-app-counting app-bundle app-install dmg apns-key
+.PHONY: app-lib app-build app-run app-perf app-perf-idle check-app-counting app-bundle app-install dmg apns-key
 .DEFAULT_GOAL := help
 
 help:
@@ -122,7 +122,7 @@ app-perf: override COUNTING = 1
 app-perf: app-build
 	@result=0; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-check || result=1; \
-	    "$(APP_PRODUCTS)/agentpack-app" --performance-idle-600 || result=1; \
+	    "$(APP_PRODUCTS)/agentpack-app" --performance-idle-fixture || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-session-list || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-build-history || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-history-prepend || result=1; \
@@ -184,6 +184,11 @@ app-perf: app-build
 	        "$(APP_PRODUCTS)/agentpack-app" --performance-$$scenario || result=1; \
 	    done; \
 	    exit $$result
+
+app-perf-idle: override APP_PROFILE = release
+app-perf-idle: override COUNTING = 1
+app-perf-idle: app-build
+	"$(APP_PRODUCTS)/agentpack-app" --performance-idle-600
 
 check-app-counting:
 	@features=$$(cd rustlibs && $(CARGO) tree --locked -p app_bin --target all -e normal,features -i mem_sys --prefix none) || exit $$?; \

@@ -107,6 +107,11 @@ impl Alerts {
         std::mem::take(&mut self.retry_events)
     }
 
+    #[cfg(feature = "fixtures")]
+    pub fn events_connected(&self) -> bool {
+        self.stream == Some(StreamState::Connected)
+    }
+
     fn event_label(&self, now: f64) -> Option<&'static str> {
         match self.stream? {
             StreamState::NeedsUpdate => Some("Needs update"),

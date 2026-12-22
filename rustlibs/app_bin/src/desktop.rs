@@ -1409,7 +1409,7 @@ impl App {
         window.wait(self.next_wake(window.time(), deadline));
     }
 
-    fn next_wake(&self, now: f64, deadline: Option<f64>) -> Option<f64> {
+    pub(super) fn next_wake(&self, now: f64, deadline: Option<f64>) -> Option<f64> {
         let login = self.runtime.as_ref().and_then(Runtime::login_wait)
             .map(|wait| now + wait.as_secs_f64());
         [self.ui.repaint_at(), deadline, login, self.connection.as_ref().and_then(Connection::deadline), self.pending_runtime.as_ref().map(|pending| pending.at)]

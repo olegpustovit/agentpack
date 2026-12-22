@@ -63,6 +63,7 @@ fn run() -> Result<(), String> {
                 {
                     performance = Some(match flag {
                         "--performance-check" => perf::Scenario::Check,
+                        "--performance-idle-fixture" => perf::Scenario::IdleFixture,
                         "--performance-idle-600" => perf::Scenario::Idle600,
                         "--performance-session-list" => perf::Scenario::SessionList,
                         "--performance-build-history" => perf::Scenario::History,

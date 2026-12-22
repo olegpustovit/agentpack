@@ -11,7 +11,7 @@ name = "agentpack-app"
 path = "src/main.rs"
 
 [features]
-counting = ["mem_sys/counting", "fixtures"]
+counting = ["mem_sys/counting", "fixtures", "dep:libc", "dep:tempfile"]
 fixtures = ["app_ui/fixtures"]
 sparkle = []
 
@@ -22,6 +22,10 @@ input = { path = "../../pxui/crates/open/input" }
 mem_sys = { path = "../../pxui/crates/open/mem_sys", optional = true }
 pxui = { path = "../../pxui/crates/public/pxui" }
 pxui_host = { path = "../../pxui/crates/host/pxui_host" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = { version = "0.2", optional = true }
+tempfile = { version = "3", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 jiff = { version = "1", default-features = false, features = ["std", "tzdb-zoneinfo"] }

@@ -371,10 +371,12 @@ dependencies = [
  "cc",
  "input",
  "jiff 1.1.1",
+ "libc",
  "mem_sys",
  "pxui",
  "pxui_host",
  "pxui_sdl",
+ "tempfile",
 ]
 
 [[package]]
