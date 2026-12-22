@@ -121,8 +121,9 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     }
     if scenario == Scenario::EventLoss {
         app.app.shell_mut().alerts.live_events(
-            app_core::events::StreamState::Disconnected, window.time() - 10.0,
+            app_core::events::StreamState::Disconnected, window.time() - 11.0,
         );
+        app.ui.set_a11y(true);
     }
     if scenario == Scenario::Terminal {
         app.show_fixture_terminal(false)?;
@@ -261,6 +262,11 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         app.perf_show_crew(path);
     }
     present_fixture(&mut app, &mut window)?;
+    if scenario == Scenario::EventLoss {
+        pxui::testing::find(&app.ui, Role::Label, "live updates paused")
+            .ok_or("The live-events banner was absent on the initial frame")?;
+        app.ui.set_a11y(false);
+    }
     let now = window.time();
     let mut terminal = (scenario == Scenario::Terminal)
         .then(terminal::Burst::start)
