@@ -25,6 +25,9 @@ pub struct Crew {
     available: Option<bool>,
     pub agents: Vec<Agent>,
     pub threads: Vec<Thread>,
+    thread_search: String,
+    thread_matches: Vec<usize>,
+    receipt_editor: context::FactEditor,
     draft: Option<Draft>,
     drafted_for: Option<Box<str>>,
     action: Option<Action>,
@@ -76,16 +79,34 @@ pub enum Builds {
 pub struct Thread {
     pub id: Box<str>,
     pub title: Box<str>,
+    pub last_message: Box<str>,
     pub members: Vec<Box<str>>,
     pub needs_you: bool,
     pub working: bool,
     pub working_agent: Box<str>,
     pub working_since: Option<f64>,
+    pub activity: Option<TurnActivity>,
     pub context: Option<Context>,
     pub builds: Vec<dispatch::BuildOrigin>,
     pub updated_at: Box<str>,
     pub harness: Box<str>,
     pub rev: u64,
+}
+
+#[derive(Default)]
+pub struct TurnActivity {
+    pub id: Box<str>,
+    pub agent: Box<str>,
+    pub elapsed: Option<f64>,
+    pub done: bool,
+    pub step: Option<Box<str>>,
+    pub observed: Option<f64>,
+}
+
+impl TurnActivity {
+    pub(crate) fn started_at(&self) -> Option<f64> {
+        Some(self.observed? - self.elapsed?)
+    }
 }
 
 #[derive(Default)]
@@ -100,6 +121,15 @@ pub struct Context {
     pub turn_session: Option<Box<str>>,
     pub source_node: Option<Box<str>>,
     pub detail: app_core::readers::system_panes::ReceiptDetail,
+    pub facts: Vec<ReceiptFact>,
+    pub receipt_error: Option<Error>,
+}
+
+pub struct ReceiptFact {
+    pub recorded_id: Box<str>,
+    pub live_id: Box<str>,
+    pub text: Box<str>,
+    pub scope: Box<str>,
 }
 
 #[derive(Clone, Default)]
@@ -125,6 +155,7 @@ pub enum Action {
     ChangeConnectors { agent: Box<str>, rev: u64, ids: Vec<Box<str>> },
     ReadConnections,
     ReadThread,
+    ChangeReceiptFact(Box<str>, crate::settings::MemoryChange),
     ThreadHarness {
         thread: Box<str>,
         rev: u64,
@@ -148,7 +179,7 @@ const HARNESS_CHOICES: [Segment<'static>; 8] = [
 
 impl Crew {
     pub fn replace(&mut self, agents: Vec<Agent>, mut threads: Vec<Thread>) {
-        for prior in self.threads.iter_mut().filter(|row| row.working || row.context.is_some()) {
+        for prior in self.threads.iter_mut().filter(|row| row.working || row.context.is_some() || row.activity.is_some()) {
             if let Some(row) = threads.iter_mut().find(|row| row.id == prior.id) {
                 if row.working && prior.working_agent == row.working_agent {
                     row.working_since = prior.working_since;
@@ -156,6 +187,7 @@ impl Crew {
                 if row.context.is_none() {
                     row.context = prior.context.take();
                 }
+                row.activity = prior.activity.take();
             }
         }
         threads.sort_by_key(|row| (!row.needs_you, !row.working));
@@ -168,6 +200,7 @@ impl Crew {
             }
         }
         self.threads = threads;
+        self.filter_threads();
         if let Some(members) = &mut self.new_members {
             members.retain(|id| self.agents.iter().any(|agent| agent.id == *id));
         }
@@ -245,6 +278,7 @@ impl Crew {
         };
         self.delete_failed = None;
         self.deleting = Some((index, self.threads.remove(index)));
+        self.filter_threads();
         true
     }
 
@@ -254,6 +288,7 @@ impl Crew {
             if !accepted {
                 self.delete_failed = Some(row.id.clone());
                 self.threads.insert(index.min(self.threads.len()), row);
+                self.filter_threads();
             }
         }
     }
@@ -271,6 +306,7 @@ impl Crew {
         } else {
             self.agents.push(agent);
         }
+        self.filter_threads();
     }
 
     pub(crate) fn reset_new_thread(&mut self) {
@@ -324,6 +360,33 @@ impl Crew {
         }
     }
 
+    fn filter_threads(&mut self) {
+        self.thread_matches.clear();
+        let query = self.thread_search.trim().to_lowercase();
+        if query.is_empty() {
+            return;
+        }
+        let mut text = String::new();
+        self.thread_matches.extend(self.threads.iter().enumerate().filter_map(|(index, row)| {
+            text.clear();
+            text.push_str(row.title());
+            for id in &row.members {
+                text.push(' ');
+                text.push_str(agent_name(&self.agents, id));
+            }
+            text.push(' ');
+            text.push_str(&row.last_message);
+            text.to_lowercase().contains(&query).then_some(index)
+        }));
+    }
+
+    #[cfg(feature = "fixtures")]
+    pub fn perf_thread_search(&mut self, search: &str) {
+        self.thread_search.clear();
+        self.thread_search.push_str(search);
+        self.filter_threads();
+    }
+
     pub(crate) fn draw_threads(&mut self, ui: &mut Ui) -> Option<Route> {
         let mut next = None;
         let mut open = None;
@@ -333,13 +396,26 @@ impl Crew {
         {
             next = Some(Route::NewThread { with: None });
         }
+        if let Some(text) = ui.search_field(
+            "thread-search", &self.thread_search, &pxui::SearchField::DEFAULT.name("Find a thread").placeholder("Title, agent, words"),
+        ).changed {
+            self.thread_search.clear();
+            self.thread_search.push_str(text);
+            self.filter_threads();
+        }
+        let filtered = !self.thread_search.trim().is_empty();
+        let count = if filtered { self.thread_matches.len() } else { self.threads.len() };
+        if filtered && count == 0 {
+            ui.label("No thread matches.", Label::BODY);
+        }
+        let row = |index| &self.threads[if filtered { self.thread_matches[index] } else { index }];
         ui.list(
             "crew-threads",
-            self.threads.len(),
+            count,
             48.0,
-            &|index| pxui::ui::key_of(0, &self.threads[index].id),
+            &|index| pxui::ui::key_of(0, &row(index).id),
             |ui, index| {
-                let thread = &self.threads[index];
+                let thread = row(index);
                 ui.column(Node::column().w(Size::Grow).gap(4.0), |ui| {
                     ui.row(Node::row().gap(4.0), |ui| {
                         let title = ui.button("open-thread", thread.title(), &Button::DEFAULT);
@@ -522,6 +598,9 @@ impl Crew {
         } else {
             working.working_since = None;
         }
+        if let Some(activity) = &mut working.activity {
+            activity.observed.get_or_insert_with(|| ui.now());
+        }
         let thread = &self.threads[thread_index];
         let unavailable = self.thread_unavailable(id);
         ui.row(Node::row().gap(8.0).wrap(), |ui| {
@@ -545,7 +624,22 @@ impl Crew {
                 }
             });
         }
+        let activity = thread.activity.as_ref();
+        let done = activity.filter(|turn| turn.done && !thread.working && !thread.needs_you && unavailable.is_none());
+        if let Some(turn) = done {
+            let age = turn.elapsed.unwrap_or(0.0) + ui.now() - turn.observed.unwrap_or(ui.now());
+            if age < 2.4 {
+                ui.row(Node::row().gap(8.0), |ui| {
+                    face(ui, &self.agents, &turn.agent, false);
+                    ui.label_fmt(format_args!("{} · Done", agent_name(&self.agents, &turn.agent)), Label::BODY.bold());
+                });
+                ui.repaint_after(2.4 - age);
+            }
+        }
         if let Some(since) = thread.working_since.filter(|_| !thread.needs_you && unavailable.is_none()) {
+            let running = activity.filter(|turn| !turn.done);
+            let since = running.and_then(TurnActivity::started_at).unwrap_or(since);
+            let step = running.and_then(|turn| turn.step.as_deref()).unwrap_or("Thinking");
             let agent = if thread.working_agent.is_empty() {
                 thread.members.first().map_or("", Box::as_ref)
             } else {
@@ -554,7 +648,7 @@ impl Crew {
             ui.row(Node::row().gap(8.0), |ui| {
                 face(ui, &self.agents, agent, true);
                 ui.label(agent_name(&self.agents, agent), Label::CAPTION);
-                crate::chat::working_detail(ui, since, "Thinking");
+                crate::chat::working_detail(ui, since, step);
             });
         }
         let target = self.recipient(id);
@@ -652,7 +746,9 @@ impl Crew {
             .filter(|row| Some(row.key.as_ref()) == context);
         if let Some(selected) = selected {
             ui.label("Context", Label::TITLE);
-            context::draw_receipt(ui, selected);
+            if let Some(action) = self.receipt_editor.draw_receipt(ui, selected, unavailable.is_none()) {
+                self.action = Some(action);
+            }
             if let Some(id) = &selected.turn_session {
                 let node = store.sessions.iter().chain(&store.history)
                     .find(|row| row.id == *id)

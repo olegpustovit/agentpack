@@ -53,6 +53,10 @@ pub fn crew_fixture() -> Crew {
                     }]),
                     ..Default::default()
                 },
+                facts: vec![ReceiptFact {
+                    recorded_id: "fixture-memory".into(), live_id: "current-memory".into(),
+                    text: "Use the fixture checkout".into(), scope: "thread".into(),
+                }],
                 context_size: Some("1,200 tokens".into()),
                 harness: Some("Codex".into()),
                 harness_reason: Some("Forced for this thread".into()),
@@ -523,4 +527,77 @@ fn crew_saved_roster_opens_a_profile_before_editing() {
         }
         assert_eq!(route, crate::parse(expected).unwrap());
     }
+}
+
+#[test]
+fn crew_search_matches_names_titles_and_latest_words_and_receipt_targets_the_live_fact() {
+    use pxui::{FrameIn, Role, testing};
+    let mut crew = crew_fixture();
+    crew.threads[0].last_message = "Compiler completed".into();
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let frame = FrameIn::new(740.0, 960.0);
+    for query in ["REVIEW", "dana", "compiler", "review dana"] {
+        crew.thread_search = query.into();
+        crew.filter_threads();
+        ui.frame(&frame, &mut |ui| { crew.draw_threads(ui); }).unwrap();
+        assert!(testing::find(&ui, Role::Button, "Build review").is_some());
+    }
+    crew.thread_search = "absent".into();
+    crew.filter_threads();
+    ui.frame(&frame, &mut |ui| { crew.draw_threads(ui); }).unwrap();
+    assert!(testing::find(&ui, Role::Button, "Build review").is_none());
+    assert!(testing::find(&ui, Role::Label, "No thread matches.").is_some());
+
+    let store = Store::default();
+    let mut draw = |ui: &mut Ui| { crew.draw_thread(ui, &store, "fixture-thread", Some("fixture-agent")); };
+    ui.frame(&frame, &mut draw).unwrap();
+    let edit = testing::find(&ui, Role::Button, "Edit").unwrap();
+    click_thread_menu_item(&mut ui, &frame, edit, &mut draw);
+    let input = testing::find(&ui, Role::TextField, "Memory").unwrap();
+    click_thread_menu_item(&mut ui, &frame, input, &mut draw);
+    let typed = [pxui::Event { text: pxui::Str::from(" revised"), ..pxui::Event::new(pxui::Event::TEXT_INPUT) }];
+    ui.frame(&frame.events(&typed), &mut draw).unwrap();
+    let save = testing::find(&ui, Role::Button, "Save").unwrap();
+    click_thread_menu_item(&mut ui, &frame, save, &mut draw);
+    assert!(matches!(crew.take_action(), Some(Action::ChangeReceiptFact(id, crate::settings::MemoryChange::Edit(text)))
+        if id.as_ref() == "current-memory" && text.contains("revised")));
+    crew.finish_receipt_fact("current-memory", Ok(()));
+    let mut draw = |ui: &mut Ui| { crew.draw_thread(ui, &store, "fixture-thread", Some("fixture-agent")); };
+    ui.frame(&frame, &mut draw).unwrap();
+    let forget = testing::find(&ui, Role::Button, "Forget").unwrap();
+    click_thread_menu_item(&mut ui, &frame, forget, &mut draw);
+    assert!(matches!(crew.take_action(), Some(Action::ChangeReceiptFact(id, crate::settings::MemoryChange::Forget)) if id.as_ref() == "current-memory"));
+    crew.finish_receipt_fact("current-memory", Err(app_core::client::ErrorKind::Unreachable.into()));
+    let mut draw = |ui: &mut Ui| { crew.draw_thread(ui, &store, "fixture-thread", Some("fixture-agent")); };
+    ui.frame(&frame, &mut draw).unwrap();
+    assert!(testing::find(&ui, Role::Label, "Couldn't update this fact").is_some());
+}
+
+#[test]
+fn crew_working_renders_live_step_and_done_expires() {
+    use pxui::{FrameIn, Role, testing};
+    let mut crew = crew_fixture();
+    crew.threads[0].needs_you = false;
+    crew.threads[0].working = true;
+    crew.threads[0].activity = Some(TurnActivity {
+        id: "turn".into(), agent: "fixture-agent".into(), elapsed: Some(12.0),
+        step: Some("Running tests".into()), ..TurnActivity::default()
+    });
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let store = Store::default();
+    let frame = FrameIn::new(740.0, 960.0);
+    ui.frame(&frame.time(20.0), &mut |ui| { crew.draw_thread(ui, &store, "fixture-thread", None); }).unwrap();
+    assert!(testing::find(&ui, Role::Label, "Running tests").is_some());
+    assert_eq!(crew.threads[0].activity.as_ref().and_then(TurnActivity::started_at), Some(8.0));
+    crew.threads[0].working = false;
+    crew.threads[0].activity = Some(TurnActivity {
+        id: "turn".into(), agent: "fixture-agent".into(), elapsed: Some(0.5), done: true, ..Default::default()
+    });
+    let mut draw = |ui: &mut Ui| { crew.draw_thread(ui, &store, "fixture-thread", None); };
+    ui.frame(&frame.time(21.0), &mut draw).unwrap();
+    assert!(testing::find(&ui, Role::Label, "Dana · Done").is_some());
+    ui.frame(&frame.time(23.0), &mut draw).unwrap();
+    assert!(testing::find(&ui, Role::Label, "Dana · Done").is_none());
 }

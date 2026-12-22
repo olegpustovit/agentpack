@@ -291,6 +291,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     if let Scenario::Crew(name, path) = scenario {
         app.perf_show_crew(path);
         if name == "crew-menu" {
+            app.app.shell_mut().crew.perf_thread_search("review");
             app.app.shell_mut().crew.perf_thread_menu();
             app.ui.set_a11y(true);
         }

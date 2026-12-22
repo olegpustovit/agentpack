@@ -440,6 +440,7 @@ pub(super) struct Runtime {
     crew_requested: bool,
     pub crew_items: Option<(Box<str>, crate::system_data::CrewFeed)>,
     crew_answer: Option<(app_core::readers::threads::ThreadAnswer, bool)>,
+    crew_poll: Option<(Box<str>, Option<Instant>)>,
     login_due: Option<Instant>,
     connection_login: Option<ConnectionLogin>,
     notifications_enabled: bool,
@@ -520,6 +521,7 @@ impl Runtime {
             crew_requested: false,
             crew_items: None,
             crew_answer: None,
+            crew_poll: None,
             login_due: None,
             connection_login: None,
             notifications_enabled: notification_preference.exists() == cfg!(target_os = "ios"),
@@ -941,6 +943,11 @@ impl Runtime {
                 }
                 crew::Action::ReadConnections => self.send_system(SystemRequest::CrewConnections),
                 crew::Action::ReadThread => self.reload_system(),
+                crew::Action::ChangeReceiptFact(id, change) => {
+                    if !self.net.command(Command::System(SystemRequest::ChangeReceiptFact(id.clone(), change))) {
+                        shell.crew.finish_receipt_fact(&id, Err(ErrorKind::Unreachable.into()));
+                    }
+                }
                 crew::Action::ChangeConnectors { agent, rev, ids } => {
                     if !self.net.command(Command::System(SystemRequest::CrewConnectors { agent, rev, ids })) {
                         shell.crew.finish_connectors();
@@ -1036,6 +1043,31 @@ impl Runtime {
                 self.system_route = Some(shell.route.clone());
             }
         }
+        let active_crew = if let Route::Thread { id, .. } = &shell.route {
+            shell.crew.threads.iter().find(|row| row.id == *id && row.working && !row.needs_you)
+                .filter(|_| shell.crew.thread_unavailable(id).is_none())
+                .and_then(|row| Some((id, row.activity.as_ref().filter(|turn| !turn.done)?)))
+        } else {
+            None
+        };
+        if let Some((id, turn)) = active_crew {
+            let now = Instant::now();
+            if self.crew_poll.as_ref().is_none_or(|(thread, _)| thread != id) {
+                self.crew_poll = Some((id.clone(), Some(now)));
+            }
+            if let Some((_, due)) = self.crew_poll.as_mut() {
+                if due.is_some_and(|due| now >= due) {
+                    let request = SystemRequest::ThreadProgress(id.clone(), turn.id.clone());
+                    *due = Some(now + if self.net.command(Command::System(request)) {
+                        Duration::from_secs(2)
+                    } else {
+                        Duration::from_millis(250)
+                    });
+                }
+            }
+        } else {
+            self.crew_poll = None;
+        }
         if let Some(node) = shell.system.machines.take_poll() {
             if !self.net.command(Command::System(SystemRequest::MachinePoll(node.clone()))) {
                 shell.system.machines.update_polled(&node, None, None);
@@ -1129,7 +1161,8 @@ impl Runtime {
             return None;
         }
         let connection = self.connection_login.as_ref().map(|login| login.next.unwrap_or(login.expires).min(login.expires));
-        [self.login_due, connection].into_iter().flatten().min()
+        let crew = self.crew_poll.as_ref().and_then(|(_, due)| *due);
+        [self.login_due, connection, crew].into_iter().flatten().min()
             .map(|due| due.saturating_duration_since(Instant::now()))
     }
 
@@ -1254,12 +1287,51 @@ impl Runtime {
                 shell.crew.unavailable();
                 self.crew_items = None;
             }
-            SystemData::Thread(id, context, items) => {
+            SystemData::Thread(id, context, mut items) => {
                 shell.crew.thread_read_ready(&id);
                 if let Some(row) = shell.crew.threads.iter_mut().find(|row| row.id == id) {
                     row.context = context;
+                    if let Some((next, old)) = items.activity.as_mut().zip(row.activity.as_mut()) {
+                        if next.id == old.id && next.done == old.done {
+                            if old.elapsed.is_some() {
+                                next.observed = old.observed;
+                                next.elapsed = old.elapsed;
+                            }
+                            next.step = old.step.take();
+                        }
+                    }
+                    row.activity = items.activity.take();
                 }
                 self.crew_items = Some((id, items));
+            }
+            SystemData::ThreadProgress(id, expected, result) => match result {
+                Err(error) if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
+                result => {
+                    if let Some((_, due)) = self.crew_poll.as_mut().filter(|(thread, _)| thread == &id) {
+                        match &result {
+                            Err(error) if error.kind == ErrorKind::NeedsUpdate => *due = None,
+                            Err(_) => *due = Some(Instant::now() + Duration::from_secs(10)),
+                            Ok(_) => (),
+                        }
+                    }
+                    if let Ok(progress) = result {
+                        if let Some(turn) = shell.crew.threads.iter_mut().find(|row| row.id == id && row.working)
+                            .and_then(|row| row.activity.as_mut())
+                            .filter(|turn| turn.id == expected && !turn.done)
+                        {
+                            turn.step = progress.filter(|step| step.turn_id == expected && !step.text.trim().is_empty())
+                                .map(|step| step.text);
+                        }
+                    }
+                }
+            },
+            SystemData::ReceiptFactChanged(id, result) => {
+                if matches!(&result, Err(error) if error.kind == ErrorKind::SignedOut) {
+                    self.sign_out(store, shell);
+                } else {
+                    if result.is_ok() { self.reload_system(); }
+                    shell.crew.finish_receipt_fact(&id, result);
+                }
             }
             SystemData::ThreadAnswered(answer, result) => {
                 if result.is_ok() {
@@ -2299,6 +2371,7 @@ impl Runtime {
         self.crew_requested = false;
         self.crew_items = None;
         self.crew_answer = None;
+        self.crew_poll = None;
         self.login_due = None;
         self.connection_login = None;
         shell.crew.unavailable();

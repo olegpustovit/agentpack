@@ -448,6 +448,10 @@ impl App {
             thread.working = true;
             thread.needs_you = false;
             thread.working_agent = "fixture-agent".into();
+            thread.activity = Some(app_ui::crew::TurnActivity {
+                id: "fixture-turn".into(), agent: "fixture-agent".into(),
+                elapsed: Some(12.0), step: Some("Running tests".into()), ..Default::default()
+            });
             shell.crew.agents.push(app_ui::crew::Agent {
                 id: "fixture-visitor".into(), name: "Visitor".into(), ..Default::default()
             });

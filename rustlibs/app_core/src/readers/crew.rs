@@ -50,6 +50,7 @@ pub struct Memory {
     pub kind: Box<str>,
     pub text: Box<str>,
     pub status: Box<str>,
+    pub supersedes: Box<str>,
     pub pinned: bool,
     pub recorded_at: Box<str>,
     pub stated: bool,

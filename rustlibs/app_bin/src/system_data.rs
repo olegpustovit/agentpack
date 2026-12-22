@@ -77,6 +77,8 @@ pub(super) enum Data {
     CrewUnavailable,
     Thread(Box<str>, Option<crew::Context>, CrewFeed),
     ThreadAnswered(threads::ThreadAnswer, Result<(), Error>),
+    ThreadProgress(Box<str>, Box<str>, Result<Option<threads::Progress>, Error>),
+    ReceiptFactChanged(Box<str>, Result<(), Error>),
     ThreadError(Box<str>, Error),
     Login(Option<settings::Login>),
     LoginChecked(settings::AgentTarget, Box<str>, Result<settings::Login, Error>),
@@ -103,6 +105,7 @@ pub(super) enum Data {
 pub(super) struct CrewFeed {
     pub rows: Vec<Row>,
     pub asks: Vec<app_core::store::Request>,
+    pub activity: Option<crew::TurnActivity>,
 }
 
 pub(super) enum Request {
@@ -123,6 +126,8 @@ pub(super) enum Request {
     CrewConnectors { agent: Box<str>, rev: u64, ids: Vec<Box<str>> },
     DeleteThread(Box<str>),
     AnswerThread(threads::ThreadAnswer),
+    ThreadProgress(Box<str>, Box<str>),
+    ChangeReceiptFact(Box<str>, settings::MemoryChange),
     CrewHarness { thread: Box<str>, rev: u64, harness: &'static str },
     Project(Target, ProjectAction),
 }
@@ -160,6 +165,8 @@ impl Request {
             Self::CrewConnectors { .. } => "Couldn't change MCP access",
             Self::DeleteThread(_) => "Couldn't delete thread",
             Self::AnswerThread(_) => "Couldn't send the answer",
+            Self::ThreadProgress(..) => "Couldn't load the Crew step",
+            Self::ChangeReceiptFact(..) => "Couldn't update this fact",
             Self::CrewHarness { .. } => "Couldn't change coding agent",
             Self::Project(..) => "Couldn't update the project",
         }
@@ -217,6 +224,14 @@ impl Request {
         use system_actions::AgentLogin;
         use system_panes::GitHubLogin;
         let rows = match self {
+            Self::ThreadProgress(id, turn) => {
+                let update = client.crew_progress(&id);
+                vec![Data::ThreadProgress(id, turn, update)]
+            }
+            Self::ChangeReceiptFact(id, change) => {
+                let result = change_memory(client, &id, &change);
+                vec![Data::ReceiptFactChanged(id, result)]
+            }
             Self::Read(page) => {
                 return page
                     .as_ref()
@@ -404,17 +419,7 @@ impl Request {
                 }
                 settings::Action::Pane(action) => match action {
                     settings::PaneAction::Memory(id, change) => {
-                        use settings::MemoryChange::*;
-                        let (op, text) = match &change {
-                            Approve => ("approve", None),
-                            Dismiss => ("dismiss", None),
-                            Edit(text) => ("edit", Some(text.as_str())),
-                            Pin(true) => ("pin", None),
-                            Pin(false) => ("unpin", None),
-                            Forget => ("forget", None),
-                            Restore => ("restore", None),
-                        };
-                        let result = client.edit_memory(&id, op, text);
+                        let result = change_memory(client, &id, &change);
                         vec![Data::MemoryChanged(id, result)]
                     }
                     settings::PaneAction::ReadMemory => vec![Data::Memory(memory(client))],
@@ -961,6 +966,20 @@ fn omp(client: &mut Client) -> Result<Vec<settings::OmpSetting>, Error> {
         .collect())
 }
 
+fn change_memory(client: &mut Client, id: &str, change: &settings::MemoryChange) -> Result<(), Error> {
+    use settings::MemoryChange::*;
+    let (op, text) = match change {
+        Approve => ("approve", None),
+        Dismiss => ("dismiss", None),
+        Edit(text) => ("edit", Some(text.as_str())),
+        Pin(true) => ("pin", None),
+        Pin(false) => ("unpin", None),
+        Forget => ("forget", None),
+        Restore => ("restore", None),
+    };
+    client.edit_memory(id, op, text)
+}
+
 fn memory(client: &mut Client) -> Result<Vec<settings::Fact>, Error> {
     let data = client.crew_memories()?;
     let mut rows = data.memories.unwrap_or_default();
@@ -1067,14 +1086,20 @@ fn crew(client: &mut Client) -> Result<Data, Error> {
                     let agent = build.agent_id.as_ref().and_then(|id| agents.iter().find(|agent| agent.id == *id));
                     crew::dispatch::build_origin(build.session_id, agent, &row.title)
                 }).collect();
+                let last_message = row.last_item.as_ref().and_then(|item| {
+                    let text = item.body.get("text")?;
+                    text.as_str().or_else(|| text.get("text").and_then(|text| text.as_str()))
+                }).unwrap_or_default().into();
                 crew::Thread {
                     id: row.id,
                     title: row.title,
+                    last_message,
                     members,
                     needs_you,
                     working,
                     working_agent: row.working_agent,
                     working_since: None,
+                    activity: None,
                     context: None,
                     builds,
                     updated_at: row.updated_at,
@@ -1153,7 +1178,7 @@ fn thread(
     let receipt = if let Some(turn) = selected {
         let inspecting = context.is_some();
         let key = context.unwrap_or(&turn.agent_id).into();
-        let receipt = client.crew_receipt(id, &turn.id).ok();
+        let receipt = client.crew_receipt(id, &turn.id);
         let mut context = crew::Context {
             key,
             turn_session: turn.session_id.clone(),
@@ -1166,7 +1191,10 @@ fn thread(
                 Err(_) => None,
             };
         }
-        if let Some(row) = receipt {
+        match receipt {
+            Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
+            Err(error) => context.receipt_error = Some(error),
+            Ok(row) => {
             context.instructions = row.instructions;
             context.summary = row.summary;
             context.context_size = row.usage.and_then(|usage| {
@@ -1177,14 +1205,87 @@ fn thread(
             context.harness_reason = row.harness_reason.filter(|value| !value.is_empty());
             context.model = row.model.filter(|value| !value.is_empty());
             context.detail = row.detail;
+            if inspecting && context.detail.memories.as_ref().is_some_and(|rows| !rows.is_empty()) {
+                match client.crew_memories() {
+                    Ok(rows) => context.facts = receipt_facts(&context.detail, rows.memories.as_deref().unwrap_or_default()),
+                    Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
+                    Err(error) => context.receipt_error = Some(error),
+                }
+            }
+            }
         }
         Some(context)
     } else {
         None
     };
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+    let activity = crew_activity(turns, now);
     let items = data.items.unwrap_or_default();
     let asks = crew_asks(&items, agents);
-    Ok(Data::Thread(id.into(), receipt, CrewFeed { rows: crew_rows(items, agents), asks }))
+    Ok(Data::Thread(id.into(), receipt, CrewFeed { rows: crew_rows(items, agents), asks, activity }))
+}
+
+fn crew_activity(turns: &[threads::Turn], now: u64) -> Option<crew::TurnActivity> {
+    let turn = turns.iter().find(|turn| turn.status.as_deref() == Some("running"))
+        .or_else(|| turns.iter().find(|turn| turn.status.as_deref() == Some("queued")))
+        .or_else(|| turns.last().filter(|turn| turn.status.as_deref() == Some("completed")))?;
+    let done = turn.status.as_deref() == Some("completed");
+    let timestamp = if done { &turn.ended_at } else { &turn.started_at };
+    let elapsed = timestamp.as_deref().and_then(turn_time_ms)
+        .map(|time| now.saturating_sub(time) as f64 / 1000.0);
+    if done && elapsed.is_none_or(|age| age >= 2.4) {
+        return None;
+    }
+    Some(crew::TurnActivity { id: turn.id.clone(), agent: turn.agent_id.clone(), elapsed, done, ..Default::default() })
+}
+
+// Crew turn timestamps are UTC, with an optional fractional second.
+fn turn_time_ms(timestamp: &str) -> Option<u64> {
+    let utc = timestamp.strip_suffix('Z').or_else(|| timestamp.strip_suffix("+00:00"))?;
+    let (date, time) = utc.split_once('T')?;
+    let (year, date) = date.split_once('-')?;
+    let (month, day) = date.split_once('-')?;
+    let year = u64::from(year.parse::<u16>().ok()?);
+    let month = month.parse::<usize>().ok()?.checked_sub(1)?;
+    let day = u64::from(day.parse::<u8>().ok()?);
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let months = [31, 28 + u64::from(leap), 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    if !(1970..=9999).contains(&year) || !(1..=*months.get(month)?).contains(&day) {
+        return None;
+    }
+    let leap_years = |year| year / 4 - year / 100 + year / 400;
+    let days = (year - 1970) * 365 + (leap_years(year - 1) - leap_years(1969))
+        + months[..month].iter().sum::<u64>() + day - 1;
+
+    let (hour, time) = time.split_once(':')?;
+    let (minute, second) = time.split_once(':')?;
+    let (second, fraction) = second.split_once('.').unwrap_or((second, ""));
+    let (hour, minute, second) = (hour.parse::<u8>().ok()?, minute.parse::<u8>().ok()?, second.parse::<u8>().ok()?);
+    if hour >= 24 || minute >= 60 || second >= 60 || !fraction.bytes().all(|digit| digit.is_ascii_digit()) {
+        return None;
+    }
+    let millis = fraction.bytes().chain(std::iter::repeat(b'0')).take(3)
+        .fold(0_u64, |value, digit| value * 10 + u64::from(digit - b'0'));
+    Some((days * 86_400 + u64::from(hour) * 3_600 + u64::from(minute) * 60 + u64::from(second)) * 1000 + millis)
+}
+
+fn receipt_facts(detail: &system_panes::ReceiptDetail, rows: &[crew_read::Memory]) -> Vec<crew::ReceiptFact> {
+    use system_panes::ReceiptMemory;
+    let by_id: HashMap<_, _> = rows.iter().map(|row| (row.id.as_ref(), row)).collect();
+    let mut active = HashMap::new();
+    for row in rows.iter().filter(|row| matches!(row.status.as_ref(), "active" | "proposed" | "unsure")) {
+        let mut ancestor = row;
+        while let std::collections::hash_map::Entry::Vacant(slot) = active.entry(ancestor.id.as_ref()) {
+            slot.insert(row);
+            let Some(parent) = by_id.get(ancestor.supersedes.as_ref()) else { break };
+            ancestor = parent;
+        }
+    }
+    detail.memories.iter().flatten().filter_map(|memory| {
+        let id = match memory { ReceiptMemory::Legacy(id) | ReceiptMemory::Fact { id, .. } => id };
+        let row = active.get(id.as_ref())?;
+        Some(crew::ReceiptFact { recorded_id: id.clone(), live_id: row.id.clone(), text: row.text.clone(), scope: row.scope.clone() })
+    }).collect()
 }
 
 fn crew_asks(items: &[threads::Item], agents: &[crew::Agent]) -> Vec<app_core::store::Request> {
@@ -1424,4 +1525,34 @@ fn utc_clock(timestamp: &str) -> Option<&str> {
     let minutes = clock.get(3..5)?.parse::<u8>().ok()?;
     (hours < 24 && minutes < 60 && clock.as_bytes().get(2) == Some(&b':'))
         .then(|| &clock[..5])
+}
+
+#[test]
+fn crew_receipts_follow_fact_revisions_and_live_activity_uses_the_turn_clock() {
+    let receipt = system_panes::ReceiptDetail {
+        memories: Some(vec![system_panes::ReceiptMemory::Legacy("old".into()), system_panes::ReceiptMemory::Legacy("gone".into())]),
+        ..Default::default()
+    };
+    let facts = receipt_facts(&receipt, &[
+        crew_read::Memory { id: "old".into(), status: "superseded".into(), ..Default::default() },
+        crew_read::Memory { id: "new".into(), supersedes: "old".into(), status: "active".into(), text: "updated".into(), ..Default::default() },
+        crew_read::Memory { id: "gone".into(), status: "forgotten".into(), ..Default::default() },
+    ]);
+    assert_eq!(facts.len(), 1);
+    assert_eq!(facts[0].live_id.as_ref(), "new");
+    assert_eq!(facts[0].text.as_ref(), "updated");
+
+    let mut turn = threads::Turn { id: "turn".into(), agent_id: "dana".into(), status: Some("running".into()), started_at: Some("1970-01-01T00:00:04.25Z".into()), ..Default::default() };
+    assert_eq!(crew_activity(std::slice::from_ref(&turn), 19_250).unwrap().elapsed, Some(15.0));
+    turn.status = Some("completed".into());
+    turn.ended_at = Some("1970-01-01T00:00:19Z".into());
+    assert!(crew_activity(std::slice::from_ref(&turn), 19_500).unwrap().done);
+    assert!(crew_activity(std::slice::from_ref(&turn), 22_000).is_none());
+}
+
+#[test]
+fn crew_turn_clock_accepts_utc_and_rejects_an_invalid_day() {
+    assert_eq!(turn_time_ms("2000-02-29T00:00:00.045+00:00"), Some(951_782_400_045));
+    assert_eq!(turn_time_ms("2100-02-29T00:00:00Z"), None);
+    assert_eq!(turn_time_ms("2026-01-01T25:00:00Z"), None);
 }

@@ -25,6 +25,7 @@ pub struct Thread {
     pub working: Value,
     pub working_agent: Box<str>,
     pub asks: Value,
+    pub last_item: Option<Item>,
     pub archived_at: Option<Box<str>>,
     pub updated_at: Box<str>,
     pub rev: u64,
@@ -77,6 +78,14 @@ pub struct Turn {
     pub session_id: Option<Box<str>>,
     pub status: Option<Box<str>>,
     pub trigger_seq: Option<u64>,
+    pub started_at: Option<Box<str>>,
+    pub ended_at: Option<Box<str>>,
+}
+
+#[derive(Deserialize)]
+pub struct Progress {
+    pub turn_id: Box<str>,
+    pub text: Box<str>,
 }
 
 #[derive(Clone)]
@@ -160,6 +169,17 @@ impl Client {
             write!(path, "&after={after}").unwrap();
         }
         super::decode(self.read(&path, None, Timeout::Default)?)
+    }
+
+    pub fn crew_progress(&mut self, thread: &str) -> Result<Option<Progress>, Error> {
+        if !valid_id(thread) {
+            return Err(ErrorKind::InvalidResponse.into());
+        }
+        let body = self.read(&format!("/api/crew/threads/{thread}/progress"), None, Timeout::Default)?;
+        if body.bytes.is_empty() {
+            return Ok(None);
+        }
+        super::decode(body).map(Some)
     }
 
     pub(crate) fn crew_turns(&mut self, thread: &str) -> Result<Vec<Turn>, Error> {
