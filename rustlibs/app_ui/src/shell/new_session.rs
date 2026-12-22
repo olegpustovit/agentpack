@@ -4,7 +4,7 @@ pub mod packages;
 use app_core::client::{Error, ErrorKind};
 use app_core::readers::{
     agents::AgentAccount,
-    launch::{FolderPage, Start, StartOptions},
+    launch::{FirstImage, FolderPage, Start, StartOptions},
     sessions::{Checkout, Project},
     system_panes::GitIdentity,
 };
@@ -68,6 +68,10 @@ pub struct NewSheet {
     path: String,
     new_folder: Option<String>,
     prompt: String,
+    images: Vec<FirstImage>,
+    attach: bool,
+    imports: usize,
+    attachment_target: u64,
     directory: Box<str>,
     harness: Box<str>,
     mode: Box<str>,
@@ -95,6 +99,36 @@ pub struct NewSheet {
     progress: Option<Progress>,
 }
 
+#[test]
+fn new_session_includes_prepared_files_only_in_the_chat_claim() {
+    use app_core::images::Attachment;
+    use pxui::{FrameIn, Role, testing};
+    let mut sheet = fixture();
+    let store = app_core::fixtures::store();
+    let target = sheet.attachment_target().unwrap();
+    sheet.prompt.clear();
+    sheet.attachment_started();
+    assert!(!sheet.start_enabled(&store));
+    assert!(sheet.attachment_finished(target, Ok(vec![Attachment::Bytes {
+        name: "start-report.txt".into(), contents: std::sync::Arc::new(b"abc".to_vec()),
+    }])));
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    for _ in 0..2 {
+        ui.frame(&FrameIn::new(1200.0, 900.0), &mut |ui| { sheet.draw(ui, &store); }).unwrap();
+    }
+    assert!(testing::find(&ui, Role::Label, "start-report.txt").is_some());
+    assert!(sheet.start_enabled(&store));
+    sheet.terminal = true;
+    sheet.start = true;
+    assert!(sheet.take_start().unwrap().1.first_images.is_empty());
+    sheet.terminal = false;
+    sheet.start = true;
+    let start = sheet.take_start().unwrap().1;
+    assert_eq!(&*start.first_images[0].name, "start-report.txt");
+    assert_eq!(start.first_images[0].data.as_slice(), b"abc");
+}
+
 struct Progress {
     id: Box<str>,
     error: Option<Error>,
@@ -111,6 +145,7 @@ impl NewSheet {
             since: None,
         });
         self.prompt.clear();
+        self.images.clear();
     }
 
     pub fn finish_start(&mut self, result: Result<(), Error>) {
@@ -165,8 +200,39 @@ impl NewSheet {
         let generation = self.generation.wrapping_add(1);
         *self = Self {
             generation,
+            attachment_target: self.attachment_target.wrapping_add(1),
             ..Self::default()
         };
+    }
+
+    pub fn attachment_target(&self) -> Option<u64> {
+        (self.open && !self.terminal).then_some(self.attachment_target)
+    }
+
+    pub fn take_attach(&mut self) -> Option<u64> {
+        if std::mem::take(&mut self.attach) { self.attachment_target() } else { None }
+    }
+
+    pub fn attachment_budget(&self, target: u64) -> Option<(usize, u64)> {
+        if self.attachment_target() != Some(target) { return None; }
+        Some((32usize.saturating_sub(self.images.len()), app_core::images::ATTACHMENT_LIMIT.saturating_sub(self.images.iter().map(|file| file.data.len() as u64).sum())))
+    }
+
+    pub fn attachment_started(&mut self) { self.imports += 1; }
+
+    pub fn attachment_finished(&mut self, target: u64, files: Result<Vec<app_core::images::Attachment>, Error>) -> bool {
+        if target != self.attachment_target { return true; }
+        self.imports = self.imports.saturating_sub(1);
+        let Some((slots, remaining)) = self.attachment_budget(target) else { return true; };
+        let Ok(files) = files else { return false; };
+        if files.len() > slots || files.iter().map(app_core::images::Attachment::resident_bytes).sum::<u64>() > remaining {
+            return false;
+        }
+        self.images.extend(files.into_iter().filter_map(|file| match file {
+            app_core::images::Attachment::Bytes { name, contents } if !contents.is_empty() => Some(FirstImage { name, data: contents }),
+            _ => None,
+        }));
+        true
     }
 
     pub fn take_dismissed(&mut self) -> bool {
@@ -432,7 +498,8 @@ impl NewSheet {
                 .find(|gateway| gateway.id == self.node)
                 .is_none_or(|gateway| gateway.online)
             && (self.terminal
-                || (!self.prompt.trim().is_empty()
+                || ((!self.prompt.trim().is_empty() || !self.images.is_empty())
+                    && self.imports == 0
                     && !self.harness.is_empty()
                     && self
                         .agents
@@ -478,6 +545,7 @@ impl NewSheet {
             } else {
                 self.prompt.trim().into()
             },
+            first_images: if self.terminal { Vec::new() } else { std::mem::take(&mut self.images) },
             ..Start::default()
         };
         if std::mem::take(&mut self.include_packages) {
@@ -591,11 +659,29 @@ impl NewSheet {
                         &TextArea::DEFAULT.name("First message"),
                         &AreaCallbacks::DEFAULT,
                     );
+                    let focused = draft.response.focused;
                     if let Some(value) = draft.changed {
                         self.prompt.clear();
                         self.prompt.push_str(value);
                         dirty = true;
                     }
+                    let command = if ui.platform() == pxui::Platform::Apple { pxui::Mods::META } else { pxui::Mods::CTRL };
+                    if focused && ui.key_pressed(pxui::KeyCode::Char('v'), command) {
+                        let _ = ui.request_media_paste();
+                    }
+                    let mut remove = None;
+                    for (i, file) in self.images.iter().enumerate() {
+                        ui.id(i as u64, |ui| { ui.row(Node::row().gap(8.0), |ui| {
+                            ui.label(&file.name, Label::CAPTION);
+                            if ui.button("remove-first-file", "Remove", &Button::DEFAULT).clicked { remove = Some(i); }
+                        }); });
+                    }
+                    if let Some(index) = remove { self.images.remove(index); dirty = true; }
+                    if ui.button("attach-first-files", "Attach files", &Button::DEFAULT.disabled(self.images.len() >= 32)).clicked {
+                        self.attach = true;
+                        dirty = true;
+                    }
+                    if self.imports != 0 { ui.label("Loading attachments…", Label::CAPTION); }
                 }
                 let packages = self.show_packages(store);
                 if packages {

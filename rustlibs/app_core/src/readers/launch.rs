@@ -37,6 +37,8 @@ pub struct Start {
     pub transport: &'static str,
     #[serde(skip_serializing_if = "str::is_empty")]
     pub first_message: Box<str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub first_images: Vec<FirstImage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub git_identity: Option<Box<str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -53,6 +55,24 @@ pub struct Start {
     pub mcp_servers: Vec<super::start_packages::Server>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub config: Option<serde_json::Map<String, Value>>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct FirstImage {
+    pub name: Box<str>,
+    #[serde(serialize_with = "encode_image")]
+    pub data: std::sync::Arc<Vec<u8>>,
+}
+
+impl std::fmt::Debug for FirstImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FirstImage").field("bytes", &self.data.len()).finish()
+    }
+}
+
+fn encode_image<S: serde::Serializer>(bytes: &std::sync::Arc<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    s.serialize_str(&STANDARD.encode(bytes.as_slice()))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -154,6 +174,11 @@ impl Client {
             .strip_prefix("session-")
             .is_some_and(|id| crate::intents::parse_id(id).is_some())
         {
+            return Err(ErrorKind::InvalidResponse.into());
+        }
+        if !input.first_images.is_empty() && (input.transport != "acp" || input.first_images.len() > 32
+            || input.first_images.iter().any(|file| file.data.is_empty())
+            || input.first_images.iter().map(|file| file.data.len() as u64).sum::<u64>() > crate::images::ATTACHMENT_LIMIT) {
             return Err(ErrorKind::InvalidResponse.into());
         }
         let bytes = serde_json::to_vec(input).map_err(|_| ErrorKind::InvalidResponse)?;

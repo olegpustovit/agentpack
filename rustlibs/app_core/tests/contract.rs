@@ -525,7 +525,7 @@ fn events_contract_session_creation_refetches_only_sessions() {
 
 #[test]
 fn native_launch_contract_browses_and_replays_the_same_chat_claim() {
-    use app_core::readers::launch::Start;
+    use app_core::readers::launch::{FirstImage, Start};
 
     let Some((_process, gateway)) = serve() else {
         eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
@@ -545,17 +545,21 @@ fn native_launch_contract_browses_and_replays_the_same_chat_claim() {
         harness: "codex".into(),
         mode: "default".into(),
         transport: "acp",
+        first_message: "Review the attachment".into(),
+        first_images: vec![FirstImage { name: "example.txt".into(), data: std::sync::Arc::new(b"abc".to_vec()) }],
         ..Start::default()
     };
     request.assign_id().unwrap();
     let first = client.start_session("local", &request);
     let ret = client.start_session("local", &request);
+    let attachment = client.get(&format!("/api/sessions/{}/blobs/ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", request.id)).map(<[u8]>::to_vec);
     let sessions = client.sessions();
     let _ = client.stop_session("local", &request.id);
     let first = first.unwrap();
     let ret = ret.unwrap();
     assert_eq!(first.id, ret.id);
     assert_eq!(request.id, ret.id);
+    assert_eq!(attachment.unwrap(), b"abc");
     assert_eq!(
         sessions
             .unwrap()

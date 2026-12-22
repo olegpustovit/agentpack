@@ -2050,11 +2050,12 @@ impl Runtime {
 
     pub fn prepare_attachments(
         &mut self,
+        target: crate::image_worker::AttachmentTarget,
         media: pxui_host::ClipboardMedia,
         slots: usize,
         bytes: u64,
     ) -> bool {
-        if self.images.attach(self.generation, media, slots, bytes) {
+        if self.images.attach(target, media, slots, bytes) {
             return true;
         }
         self.show_error(
@@ -2064,8 +2065,8 @@ impl Runtime {
         false
     }
 
-    pub fn take_attachments(&self) -> Option<Result<Vec<app_core::images::Attachment>, Error>> {
-        self.images.take_attachments(self.generation)
+    pub fn take_attachments(&self) -> Option<(crate::image_worker::AttachmentTarget, Result<Vec<app_core::images::Attachment>, Error>)> {
+        self.images.take_attachments()
     }
 
     pub fn request_images(&mut self, graphics: &Graphics, ui: &pxui::Ui) {

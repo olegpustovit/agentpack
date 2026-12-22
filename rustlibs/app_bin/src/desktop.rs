@@ -4,6 +4,7 @@ use crate::apple::{
     notify, service, sparkle,
 };
 use crate::live_view::{self, LiveView};
+use crate::image_worker::AttachmentTarget;
 use crate::runtime::Runtime;
 use app_core::auth::Auth;
 use app_core::preferences::ThemePreference;
@@ -43,8 +44,8 @@ pub(super) struct App {
     connection: Option<crate::startup::Connection>,
     image_namespace: usize,
     live_view: LiveView,
-    attachment_dialog: Option<(i64, crate::network::ChatKey)>,
-    clipboard_chat: Option<crate::network::ChatKey>,
+    attachment_dialog: Option<(i64, AttachmentTarget)>,
+    clipboard_target: Option<AttachmentTarget>,
     crew_view: LiveView,
     #[cfg(all(target_os = "macos", feature = "counting"))]
     crew_fixture_rows: Vec<app_core::conversation::Row>,
@@ -105,7 +106,7 @@ impl App {
             image_namespace: 0,
             live_view: LiveView::default(),
             attachment_dialog: None,
-            clipboard_chat: None,
+            clipboard_target: None,
             crew_view: LiveView::default(),
             #[cfg(all(target_os = "macos", feature = "counting"))]
             crew_fixture_rows: Vec::new(),
@@ -626,6 +627,30 @@ impl App {
         self.redraw = true;
     }
 
+    fn queue_attachments(&mut self, target: AttachmentTarget, media: ClipboardMedia) {
+        let Some(runtime) = &mut self.runtime else { return; };
+        let sheet = &mut self.app.shell_mut().new_sheet;
+        let (budget, launch) = match &target {
+            AttachmentTarget::Launch(id) => (sheet.attachment_budget(*id), true),
+            AttachmentTarget::Chat(key) if runtime.selected.as_ref() == Some(key) => (self.live_view.attachment_budget(&self.store, runtime), false),
+            AttachmentTarget::Chat(_) => return,
+        };
+        if let Some((slots, remaining)) = budget {
+            if runtime.prepare_attachments(target, media, slots, remaining) && launch {
+                sheet.attachment_started();
+            }
+            self.redraw = true;
+        }
+    }
+
+    fn pick_attachments(&mut self, window: &mut Window, target: AttachmentTarget) {
+        if self.attachment_dialog.is_some() { return; }
+        match window.show_dialog(&[], None, DialogKind::OpenFiles) {
+            Ok(id) => self.attachment_dialog = Some((id, target)),
+            Err(_) => self.attachment_error("Couldn’t open the file picker"),
+        }
+    }
+
     fn handle_host_events(&mut self, window: &mut Window) -> Result<bool, String> {
         #[cfg(target_os = "macos")]
         let mut quit = false;
@@ -635,6 +660,8 @@ impl App {
         let mut open_route = None;
         let mut clipboard = None;
         let mut picked = None;
+        let mut dropped = None;
+        let launch = self.app.shell().new_sheet.attachment_target();
         let mut attachment_error = None;
         for event in &self.events {
             match event {
@@ -654,9 +681,14 @@ impl App {
                 }
                 input::Event::FocusLost => self.startup_focus = false,
                 input::Event::VisibilityChanged(visible) => self.startup_visible = *visible,
-                input::Event::FilesDropped { paths: Ok(_), .. } => self.redraw = true,
+                input::Event::FilesDropped { paths: Ok(paths), .. } => {
+                    if let Some(target) = launch {
+                        dropped = Some((AttachmentTarget::Launch(target), ClipboardMedia::Files(paths.iter().map(|path| pxui_host::FileSelection::from(path.as_str())).collect())));
+                    }
+                    self.redraw = true;
+                }
                 input::Event::ClipboardMedia(id) => {
-                    if let Some(target) = self.clipboard_chat.take() {
+                    if let Some(target) = self.clipboard_target.take() {
                         if let Some(media) = self.platform.take_clipboard_media(*id) {
                             clipboard = Some((target, media));
                         }
@@ -694,17 +726,8 @@ impl App {
         if let Some(message) = attachment_error {
             self.attachment_error(message);
         }
-        for (target, media) in [clipboard, picked].into_iter().flatten() {
-            if let Some(runtime) = &mut self.runtime {
-                if runtime.selected.as_ref() == Some(&target) {
-                    if let Some((slots, remaining)) =
-                        self.live_view.attachment_budget(&self.store, runtime)
-                    {
-                        runtime.prepare_attachments(media, slots, remaining);
-                        self.redraw = true;
-                    }
-                }
-            }
+        for (target, media) in [clipboard, picked, dropped].into_iter().flatten() {
+            self.queue_attachments(target, media);
         }
         #[cfg(target_os = "macos")]
         if let Some(action) = pending_action {
@@ -906,10 +929,13 @@ impl App {
                 self.app.shell_mut(),
                 now,
             );
-            if let Some(result) = runtime.take_attachments() {
-                let attached = match result {
-                    Ok(files) => self.live_view.attach_prepared(files, &self.store, runtime),
-                    Err(_) => false,
+            if let Some((target, result)) = runtime.take_attachments() {
+                let attached = match target {
+                    AttachmentTarget::Launch(id) => self.app.shell_mut().new_sheet.attachment_finished(id, result),
+                    AttachmentTarget::Chat(key) if runtime.selected.as_ref() == Some(&key) => {
+                        result.is_ok_and(|files| self.live_view.attach_prepared(files, &self.store, runtime))
+                    }
+                    AttachmentTarget::Chat(_) => true,
                 };
                 if !attached {
                     self.app.shell_mut().alerts.hud_failure(
@@ -1113,16 +1139,20 @@ impl App {
             warn_platform_once(&error);
         }
         if self.ui.media_paste_requested() {
-            self.clipboard_chat = self
-                .runtime
-                .as_ref()
-                .and_then(|runtime| runtime.selected.clone());
+            self.clipboard_target = self.app.shell().new_sheet.attachment_target().map(AttachmentTarget::Launch).or_else(|| {
+                self.runtime.as_ref().and_then(|runtime| runtime.selected.clone()).map(AttachmentTarget::Chat)
+            });
+        }
+        if let Some(target) = self.app.shell_mut().new_sheet.take_attach() {
+            self.pick_attachments(window, AttachmentTarget::Launch(target));
+            redraw = true;
         }
         for event in &self.events {
             if let input::Event::FilesDropped {
                 paths: Ok(paths), ..
             } = event
             {
+                if self.app.shell().new_sheet.open { continue; }
                 if let Some(runtime) = &mut self.runtime {
                     redraw |= self.live_view.attach(paths, &self.store, runtime);
                 } else {
@@ -1172,7 +1202,7 @@ impl App {
                         if self.attachment_dialog.is_none() {
                             if let Some(target) = runtime.selected.clone() {
                                 match window.show_dialog(&[], None, DialogKind::OpenFiles) {
-                                    Ok(id) => self.attachment_dialog = Some((id, target)),
+                                    Ok(id) => self.attachment_dialog = Some((id, AttachmentTarget::Chat(target))),
                                     Err(_) => self.app.shell_mut().alerts.hud_failure(
                                         "Couldn’t open the file picker",
                                         None,

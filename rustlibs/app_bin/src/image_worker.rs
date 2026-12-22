@@ -21,10 +21,17 @@ struct Batch {
     error: Option<Error>,
 }
 
+pub(super) enum AttachmentTarget {
+    Chat(ChatKey),
+    Launch(u64),
+}
+
+type Prepared = (AttachmentTarget, Result<Vec<Attachment>, Error>);
+
 enum Work {
     Preview(Job),
     Attach {
-        generation: u64,
+        target: AttachmentTarget,
         media: ClipboardMedia,
         slots: usize,
         remaining: u64,
@@ -33,7 +40,7 @@ enum Work {
 
 pub(super) struct Images {
     inbox: mpsc::SyncSender<Work>,
-    attachments: mpsc::Receiver<(u64, Result<Vec<Attachment>, Error>)>,
+    attachments: mpsc::Receiver<Prepared>,
     results: mpsc::Receiver<Batch>,
     pending: bool,
     request: Request,
@@ -53,13 +60,13 @@ impl Images {
                     let job = match work {
                         Work::Preview(job) => job,
                         Work::Attach {
-                            generation,
+                            target,
                             media,
                             slots,
                             remaining,
                         } => {
                             let files = prepare_attachments(media, slots, remaining);
-                            if prepared.send((generation, files)).is_err() {
+                            if prepared.send((target, files)).is_err() {
                                 break;
                             }
                             wake();
@@ -110,14 +117,14 @@ impl Images {
 
     pub fn attach(
         &self,
-        generation: u64,
+        target: AttachmentTarget,
         media: ClipboardMedia,
         slots: usize,
         remaining: u64,
     ) -> bool {
         self.inbox
             .try_send(Work::Attach {
-                generation,
+                target,
                 media,
                 slots,
                 remaining,
@@ -125,13 +132,8 @@ impl Images {
             .is_ok()
     }
 
-    pub fn take_attachments(&self, generation: u64) -> Option<Result<Vec<Attachment>, Error>> {
-        while let Ok((received, result)) = self.attachments.try_recv() {
-            if received == generation {
-                return Some(result);
-            }
-        }
-        None
+    pub fn take_attachments(&self) -> Option<Prepared> {
+        self.attachments.try_recv().ok()
     }
 
     pub fn request(&mut self, generation: u64, chat: &ChatKey, graphics: &Graphics, ui: &pxui::Ui) {

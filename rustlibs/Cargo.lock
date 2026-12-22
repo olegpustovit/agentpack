@@ -383,6 +383,7 @@ version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "ap_thread",
+ "base64 0.23.1",
  "png",
  "pulldown-cmark",
  "rustls",
