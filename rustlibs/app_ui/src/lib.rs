@@ -3,6 +3,7 @@
 pub mod chat;
 pub mod crew;
 pub mod gateway;
+pub mod kit;
 mod loading;
 mod route;
 pub mod settings;

@@ -1,0 +1,387 @@
+//! Galley, the shared kit: type roles, buttons, words, fields, rows, menus and dialogs with the web's exact metrics
+//! (web `ui/src/index.css`, `ui/src/components`). Screens compose these; they never style a pxui widget themselves.
+use pxui::bodies::{BodyConfig, MenuRowConfig, SearchFieldConfig, TextFieldConfig};
+use pxui::geom::{Edges, Rect, Rgba};
+use pxui::theme::{ColorToken, Font, Look, State, States};
+use pxui::ui::{Justify, Node, Size};
+use pxui::{
+    Chosen, Fill, Flags, Handle, Key, Keyframes, Label, Menu, MenuContext, MenuItem, Overlay, Part, Point, Presentation,
+    Pressable, Repeat, Response, SearchField, TextField, Ui,
+};
+
+pub use crate::theme::*;
+
+/// The web's spacing steps `--s1`..`--s9`.
+pub const S: [f32; 9] = [2.0, 4.0, 6.0, 8.0, 12.0, 16.0, 20.0, 24.0, 32.0];
+/// `--list-w`: the left column.
+pub const LIST_W: f32 = 288.0;
+/// `--row-list`: a two-line list row.
+pub const ROW_LIST: f32 = 44.0;
+/// `--row-h`: a one-line row.
+pub const ROW: f32 = 32.0;
+/// `--ctl`: a control.
+pub const CTL: f32 = 28.0;
+/// `--margin`: the inset of banners, menus' owners and source rows.
+pub const MARGIN: f32 = 24.0;
+/// `--origin`: the inset of a page's column.
+pub const ORIGIN: f32 = 48.0;
+/// `--measure`: a page's column.
+pub const MEASURE: f32 = 760.0;
+
+/// A type role: size, weight and CSS line height, tabular figures (the web sets them on `body`), ink.
+const fn role(size: f32, weight: u16, line: f32) -> Label {
+    Label::BODY.size(size).weight(weight).line_height(line).tabular().color(TEXT)
+}
+/// `.page-title`: one per screen.
+pub const HERO: Label = role(24.0, 700, 32.0).tracking(-0.03);
+/// `.section-title`.
+pub const HEAD: Label = role(16.0, 650, 24.0).tracking(-0.01);
+/// `h2` and dialog titles.
+pub const TITLE: Label = role(16.0, 650, 20.0).tracking(-0.015);
+/// `--t-body`.
+pub const BODY: Label = role(14.0, 400, 20.3);
+/// `--t-chat`.
+pub const CHAT: Label = role(15.0, 400, 21.75);
+/// `--t-small`.
+pub const SMALL: Label = role(13.0, 400, 18.85);
+/// `--t-meta` in quiet ink.
+pub const META: Label = role(12.0, 400, 17.4).color(TEXT2);
+/// A small grey heading over a group of rows.
+pub const GROUP: Label = role(12.0, 600, 20.0).color(TEXT2);
+
+/// The colour `token` for looks and painting.
+pub const fn ink(token: ColorToken) -> Rgba { Rgba::token(token) }
+
+const PLAIN: Look = Look::NONE;
+const PRESSED: Look = PLAIN.fill(ink(PRESS));
+/// Bare until hovered, then the press wash: words, rows, headings.
+pub const WASH: States = States::of(PLAIN).hover(PRESSED).pressed(PRESSED);
+
+/// The level of a button (web `components/ui/button.tsx`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    /// Ink fill, one per view.
+    Primary,
+    /// A 2 px edge.
+    Edge,
+    /// A word at button size.
+    Ghost,
+    /// A 2 px red edge.
+    Destructive,
+    /// Red fill: the confirm button of an irreversible action.
+    Danger,
+}
+
+const PRIMARY: States = States::of(PLAIN.fill(ink(TEXT))).hover(PLAIN.fill(ink(TEXT)).opacity(0.85)).disabled(PLAIN.fill(ink(TEXT)).opacity(0.4));
+const EDGE: States = States::of(PLAIN.border(ink(TEXT), 2.0)).hover(PRESSED.border(ink(TEXT), 2.0)).pressed(PRESSED.border(ink(TEXT), 2.0)).disabled(PLAIN.border(ink(TEXT), 2.0).opacity(0.4));
+const RED_EDGE: States = States::of(PLAIN.border(ink(DANGER), 2.0)).hover(PRESSED.border(ink(DANGER), 2.0)).pressed(PRESSED.border(ink(DANGER), 2.0)).disabled(PLAIN.border(ink(DANGER), 2.0).opacity(0.4));
+const RED: States = States::of(PLAIN.fill(ink(DANGER))).disabled(PLAIN.fill(ink(DANGER)).opacity(0.4));
+
+/// A button of `level`: 28 px high, 16 px padding, 14/600. `min_w` is a dialog footer's 80, else 0.
+pub fn button_sized<K: Into<Key>>(ui: &mut Ui, key: K, text: &str, level: Level, min_w: f32, disabled: bool) -> Response {
+    let (looks, color, pad) = match level {
+        Level::Primary => (&PRIMARY, BG, 16.0),
+        Level::Edge => (&EDGE, TEXT, 18.0),
+        Level::Ghost => (&WASH, TEXT, 16.0),
+        Level::Destructive => (&RED_EDGE, DANGER, 18.0),
+        Level::Danger => (&RED, BG, 16.0),
+    };
+    let node = Node::row().h_px(CTL).min_w(min_w).pad_x(pad).center().justify(Justify::Center);
+    let press = ui.pressable(key, node, &Pressable::DEFAULT.look(looks).disabled(disabled), |ui, _| {
+        ui.label(text, BODY.weight(600).color(color));
+    });
+    ui.a11y_name(&press.handle, text);
+    press
+}
+
+pub fn button<K: Into<Key>>(ui: &mut Ui, key: K, text: &str, level: Level) -> Response { button_sized(ui, key, text, level, 0.0, false) }
+
+/// Text that is pressed: `label` at rest, `hover` ink under the pointer, on the press wash when `wash`. The word's box is its text
+/// wide and `h` high.
+pub fn text_button<K: Into<Key>>(ui: &mut Ui, key: K, text: &str, label: Label, hover: ColorToken, h: f32, wash: bool) -> Response {
+    let looks = if wash { &WASH } else { const { &States::of(PLAIN) } };
+    let press = ui.pressable(key, Node::row().h_px(h).center(), &Pressable::DEFAULT.look(looks), |ui, state| {
+        ui.label(text, if state.hovered { label.color(hover) } else { label });
+    });
+    ui.a11y_name(&press.handle, text);
+    press
+}
+
+/// A bold ink word that acts (13/700).
+pub fn word<K: Into<Key>>(ui: &mut Ui, key: K, text: &str) -> Response { text_button(ui, key, text, SMALL.weight(700), TEXT, CTL, true) }
+
+/// A grey word that acts (13/500), ink on hover.
+pub fn quiet<K: Into<Key>>(ui: &mut Ui, key: K, text: &str) -> Response { text_button(ui, key, text, SMALL.weight(500).color(TEXT2), TEXT, CTL, true) }
+
+/// A changeable value: underlined `label` text, the underline 2 px thick and 4 px under the baseline.
+pub fn value<K: Into<Key>>(ui: &mut Ui, key: K, text: &str, label: Label, h: f32) -> Response {
+    let press = ui.pressable(key, Node::row().h_px(h).center(), &Pressable::DEFAULT.look(&WASH), |ui, _| {
+        let text = ui.label(text, label);
+        underline(ui, &text, label);
+    });
+    ui.a11y_name(&press.handle, text);
+    press
+}
+
+/// Draws the web's `underline decoration-2 underline-offset-4` under a one-line label.
+pub fn underline(ui: &mut Ui, text: &Handle, label: Label) {
+    let baseline = ui.text_service().measure("x", label, None).map_or(0.0, |metrics| metrics.baseline);
+    ui.canvas_over(text, move |paint, rect| {
+        paint.fill(Rect::new(rect.x, (rect.y + baseline).round() + 4.0, rect.w, 2.0), Fill::new(ink(TEXT)));
+    });
+}
+
+/// Words of which one is current (bold ink, the rest quiet), 16 px apart; returns the word pressed.
+pub fn words<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, items: &[&str], current: Option<usize>, label: Label) -> Option<usize> {
+    let mut chosen = None;
+    ui.id(key, |ui| {
+        let row = ui.row(Node::row().gap(S[5]).center().role(pxui::Role::TabList), |ui| {
+            for (index, text) in items.iter().enumerate() {
+                let on = current == Some(index);
+                let style = if on { label.weight(700).color(TEXT) } else { label.color(TEXT2) };
+                let node = Node::row().h_px(CTL).min_w(CTL).center().justify(Justify::Center);
+                let press = ui.pressable(index as i64, node, &Pressable::DEFAULT.selected(on), |ui, state| {
+                    ui.label(text, if state.hovered { style.color(TEXT) } else { style });
+                });
+                ui.a11y_name(&press.handle, text);
+                if press.clicked { chosen = Some(index); }
+            }
+        });
+        ui.a11y_name(&row, name);
+    });
+    chosen
+}
+
+/// A switch is a word, On or Off, 28 px square at least, its text at the end.
+pub fn switch<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, on: bool) -> Response {
+    let node = Node::row().h_px(CTL).min_w(CTL).center().justify(Justify::End);
+    let press = ui.pressable(key, node, &Pressable::DEFAULT, |ui, _| {
+        if on { ui.label("On", BODY.weight(700)); } else { ui.label("Off", BODY.color(TEXT2)); }
+    });
+    ui.set_role(&press.handle, pxui::Role::Toggle, if on { pxui::A11yStates::CHECKABLE.with(pxui::A11yStates::CHECKED) } else { pxui::A11yStates::CHECKABLE });
+    ui.a11y_name(&press.handle, name);
+    press
+}
+
+/// How `field` draws and behaves; the default is a filled 28 px field.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Field<'a> {
+    pub name: &'a str,
+    pub placeholder: &'a str,
+    /// Bare with a 2 px ink rule under it, in place of the fill.
+    pub underlined: bool,
+    pub secure: bool,
+    pub email: bool,
+    /// Takes the keyboard this frame.
+    pub grab: bool,
+}
+
+/// What `field` reports: the new text, when it changed, and whether it holds the keyboard.
+pub struct FieldResponse {
+    pub changed: Option<String>,
+    pub focused: bool,
+    pub handle: Handle,
+}
+
+/// A one-line text field as wide as its parent. Enter is the caller's (`ui.key_pressed` while `focused`).
+pub fn field<K: Into<Key>>(ui: &mut Ui, key: K, value: &str, field: &Field<'_>) -> FieldResponse {
+    let mut options = TextField::DEFAULT.name(field.name).secure(field.secure).email_keyboard(field.email).variant(u16::from(field.underlined));
+    if field.grab { options = options.grab(false); }
+    let mut out = None;
+    let key = key.into();
+    let handle = ui.stack(Node::stack().w(Size::Grow).h_px(CTL), |ui| {
+        let mut result = {
+            let text = ui.text_field(key, value, &options);
+            FieldResponse { changed: text.changed.map(str::to_owned), focused: text.response.focused, handle: text.response.handle }
+        };
+        if value.is_empty() && !result.changed.as_ref().is_some_and(|text| !text.is_empty()) && !field.placeholder.is_empty() {
+            let pad = if field.underlined { 0.0 } else { S[4] };
+            ui.row(Node::row().w(Size::Grow).h(Size::Grow).pad_x(pad).center(), |ui| {
+                ui.label(field.placeholder, BODY.color(TEXT2).grow().ellipsis().role(pxui::Role::Unknown));
+            });
+        }
+        result.focused |= ui.focused(&result.handle);
+        out = Some(result);
+    });
+    let _ = handle;
+    out.expect("a stack runs its content")
+}
+
+const FIELD_TEXT: Look = PLAIN.text(ink(TEXT)).font(Font::BODY).selection(ink(SIGNAL)).caret(ink(TEXT));
+const FILLED: States = States::of(PLAIN.fill(ink(SURFACE))).focus(PLAIN.fill(ink(SURFACE)).border(ink(TEXT), 2.0));
+const RULED: States = States::of(PLAIN.border(ink(TEXT), 2.0).sides(pxui::draw::flags::rect::BOTTOM));
+
+// The editor paints its text 2 px in from its own edge.
+fn editor(ui: &mut Ui, row: &Handle, variant: u16, state: State) -> Handle {
+    let pad = if variant == 0 { S[4] - 2.0 } else { 0.0 };
+    ui.set_node_layout(row, &Node::row().w(Size::Grow).h_px(CTL).padding(Edges::xy(pad, 0.0)));
+    ui.style(row, if variant == 0 { &FILLED } else { &RULED }, State::default().focused(state.focused));
+    let margin = if variant == 0 { Edges::ZERO } else { Edges::ZERO.l(-2.0) };
+    ui.part(Part::EDITOR, Node::DEFAULT.w(Size::Grow).h(Size::Grow).margin(margin).inset(Edges::ZERO.l(2.0)).look(FIELD_TEXT))
+}
+
+fn text_field_body(ui: &mut Ui, config: &TextFieldConfig) {
+    let state = State::from(config.state);
+    let part = editor(ui, &config.row, config.variant, state);
+    if !state.focused { ui.text(&part, config.text_of(&config.value)); }
+}
+
+fn search_field_body(ui: &mut Ui, config: &SearchFieldConfig) {
+    ui.set_node_layout(&config.line, &Node::row().w(Size::Grow).h_px(CTL));
+    editor(ui, &config.well, config.variant, State::from(config.state));
+    ui.slot(config.editor);
+}
+
+// A menu's row: 12 px in, the shortcut in quiet 12 px at the end, inked while highlighted.
+fn menu_row_body(ui: &mut Ui, config: &MenuRowConfig) {
+    let state = State::from(config.state);
+    let danger = config.danger != 0;
+    let lit = state.hovered && !state.disabled;
+    let fill = if danger { DANGER } else { TEXT };
+    ui.set_node_layout(&config.row, &Node::row().w(Size::Grow).h_px(config.row_h).pad_x(S[4]).center().gap(S[3]));
+    let look = if state.disabled { PLAIN.opacity(0.4) } else if lit { PLAIN.fill(ink(fill)) } else { PLAIN };
+    ui.style(&config.row, &States::of(look), State::default());
+    let row = config.row;
+    ui.within(&row, &mut |ui| {
+        ui.label(config.text_of(&config.text), BODY.color(if lit { BG } else if danger { DANGER } else { TEXT }).grow().ellipsis());
+        if config.has_shortcut != 0 {
+            ui.row(Node::row().padding(Edges::ZERO.l(S[5])), |ui| {
+                ui.label(config.text_of(&config.shortcut), META.color(if lit { BG } else { TEXT2 }));
+            });
+        }
+    });
+}
+
+pub(crate) fn register(ui: &mut Ui) -> Result<(), pxui::Error> {
+    ui.register_text_field_body("galley", text_field_body)?;
+    ui.register_search_field_body("galley", search_field_body)?;
+    ui.register_menu_row_body("galley", menu_row_body)?;
+    Ok(())
+}
+
+/// A filled search field with a prompt; Escape clears it.
+pub const fn search<'a>(name: &'a str, placeholder: &'a str) -> SearchField<'a> { SearchField::DEFAULT.name(name).placeholder(placeholder) }
+
+/// The width of a menu of `items`: its longest row, 192 at least.
+pub fn menu_width(ui: &mut Ui, items: &[MenuItem<'_>]) -> f32 {
+    let mut text = ui.text_service();
+    items.iter().fold(192.0f32, |w, item| {
+        let label = text.width(item.text, BODY, None).unwrap_or(0.0);
+        let key = if item.shortcut.is_empty() { 0.0 } else { text.width(item.shortcut, META, None).unwrap_or(0.0) + S[3] + S[5] };
+        w.max((label + key + 28.0).ceil())
+    }).min(512.0)
+}
+
+/// A menu with its top left at `at`, kept in the window; an item with empty text is the 4 px gap between groups. Arrows, Home, End,
+/// Enter and Escape work; build it every frame until it reports `chosen` or `dismissed`.
+pub fn menu<K: Into<Key>>(ui: &mut Ui, key: K, at: Point, name: &str, items: &[MenuItem<'_>]) -> Chosen {
+    let (key, w) = (key.into(), menu_width(ui, items));
+    let opening = ui.box_of_key(key).is_none();
+    // The press that opened it is still in this frame's events.
+    let context = MenuContext { group_gap: S[1], margin: 5.0, clearance: 5.0, input_from: if opening { usize::MAX } else { 0 }, ..MenuContext::DEFAULT };
+    ui.menu(key, at, items, &Menu::DEFAULT.name(name).w_px(w).row_h(CTL).padding(2.0).context(context))
+}
+
+/// A menu 4 px under `anchor`, starting at its left edge or, with `end`, ending at its right.
+pub fn menu_under<K: Into<Key>>(ui: &mut Ui, key: K, anchor: Rect, end: bool, name: &str, items: &[MenuItem<'_>]) -> Chosen {
+    let x = if end { anchor.x + anchor.w - menu_width(ui, items) } else { anchor.x };
+    menu(ui, key, Point::new(x, anchor.y + anchor.h + 4.0), name, items)
+}
+
+/// A dialog 12 % from the top over the scrim, 24 px padded, its parts 16 px apart. Returns whether it is still open.
+pub fn sheet<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, w: f32, mut f: impl FnMut(&mut Ui)) -> bool {
+    let view = ui.content_rect();
+    let overlay = Overlay::DEFAULT.name(name).w_px(w.min(view.w - 32.0)).max_h_px(view.h * 0.76).at(Point::new(0.0, (view.h * 0.12).round())).present(Presentation::Top);
+    ui.modal(key, &overlay, |ui| {
+        ui.column(Node::column().w(Size::Grow).pad(MARGIN - 1.0).gap(S[5]), |ui| f(ui));
+    }).open
+}
+
+/// The answer to `confirm`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Open,
+    Cancelled,
+    Confirmed,
+}
+
+/// The centred alert of an irreversible action: 440 px, title, sentence, Cancel, then the action.
+pub fn confirm<K: Into<Key>>(ui: &mut Ui, key: K, title: &str, body: &str, action: &str, danger: bool) -> Answer {
+    let mut answer = Answer::Open;
+    let w = 440.0f32.min(ui.content_rect().w - 32.0);
+    let open = ui.modal(key, &Overlay::DEFAULT.name(title).w_px(w), |ui| {
+        ui.column(Node::column().w(Size::Grow).pad(MARGIN - 1.0).gap(S[2]), |ui| {
+            ui.label(title, TITLE.grow().wrap().lines(2).ellipsis().role(pxui::Role::Heading));
+            ui.label(body, BODY.color(TEXT2).grow().wrap());
+            ui.row(Node::row().w(Size::Grow).justify(Justify::End).gap(S[4]).padding(Edges::ZERO.t(S[4])), |ui| {
+                if button(ui, "cancel", "Cancel", Level::Edge).clicked { answer = Answer::Cancelled; }
+                if button(ui, "confirm", action, if danger { Level::Danger } else { Level::Primary }).clicked { answer = Answer::Confirmed; }
+            });
+        });
+    }).open;
+    if !open && answer == Answer::Open { Answer::Cancelled } else { answer }
+}
+
+/// A page: one scrolling pane with the centred 760 px column every work screen shares, 24 px from the top.
+pub fn page<K: Into<Key>>(ui: &mut Ui, key: K, mut f: impl FnMut(&mut Ui)) -> Handle {
+    ui.scroll_view(key, Node::column().w(Size::Grow).h(Size::Grow).align(pxui::ui::Align::Center), |ui| {
+        ui.column(Node::column().w(Size::Grow).max_w(MEASURE + 2.0 * ORIGIN).padding(Edges::new(ORIGIN, S[7], ORIGIN, S[8])), |ui| f(ui));
+    })
+}
+
+/// A one-line navigation row, 32 px, the current one bold beside a 3 px ink bar.
+pub fn nav_row<K: Into<Key>>(ui: &mut Ui, key: K, text: &str, selected: bool, pad: f32) -> Response {
+    let press = ui.pressable(key, Node::row().w(Size::Grow).h_px(ROW).pad_x(pad).center(), &Pressable::DEFAULT.look(&WASH).selected(selected), |ui, _| {
+        ui.label(text, BODY.weight(if selected { 600 } else { 400 }).grow().ellipsis());
+    });
+    if selected { left_bar(ui, &press.handle, 3.0, TEXT, 0.0); }
+    ui.a11y_name(&press.handle, text);
+    press
+}
+
+/// A bar down the left edge of `row`: 3 px ink on the current row, 6 px lime where a chat needs the person.
+pub fn left_bar(ui: &mut Ui, row: &Handle, w: f32, color: ColorToken, inset: f32) {
+    ui.canvas_over(row, move |paint, rect| paint.fill(Rect::new(rect.x, rect.y + inset, w, rect.h - 2.0 * inset), Fill::new(ink(color))));
+}
+
+/// The 24 px progress line of work under way.
+pub fn working_line(ui: &mut Ui) {
+    let still = ui.tokens().reduced_motion;
+    ui.row(Node::row().w_px(24.0).h_px(2.0).flags(Flags::CLIP), |ui| {
+        let bar = ui.node("progress", Node::DEFAULT.w_px(9.6).h_px(2.0).look(PLAIN.fill(ink(TEXT))));
+        if !still {
+            let ease = pxui::theme::Curve::Bezier { duration: 0.0, points: [0.1, 0.9, 0.2, 1.0] };
+            ui.animate_keys(&bar, &[pxui::ui::Keyframe::offset(0.0, -9.6, 0.0), pxui::ui::Keyframe::offset(1.2, 24.0, 0.0).curve(ease)], &Keyframes::DEFAULT.repeat(Repeat::Forever));
+        }
+    });
+}
+
+/// A limit bar: `h` px high on the surface, filled to `fraction` in `color`.
+pub fn meter<K: Into<Key>>(ui: &mut Ui, key: K, fraction: f32, h: f32, color: ColorToken) -> Handle {
+    let node = ui.node(key, Node::DEFAULT.w(Size::Grow).h_px(h).look(PLAIN.fill(ink(SURFACE))));
+    ui.canvas(&node, move |paint, rect| paint.fill(Rect::new(rect.x, rect.y, rect.w * fraction.clamp(0.0, 1.0), rect.h), Fill::new(ink(color))));
+    node
+}
+
+/// The tone of a banner's sentence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Info,
+    Warn,
+    Danger,
+}
+
+/// A sentence and its action: no box, no icon, 24 px margins.
+pub fn banner<K: Into<Key>>(ui: &mut Ui, key: K, tone: Tone, text: &str, action: &str) -> bool {
+    let mut pressed = false;
+    ui.id(key, |ui| {
+        let role = if tone == Tone::Info { pxui::Role::StatusBar } else { pxui::Role::Label };
+        let row = ui.row(Node::row().w(Size::Grow).pad_x(MARGIN).pad_y(S[2]).gap(S[4]).center().role(role), |ui| {
+            let (weight, color) = match tone { Tone::Info => (400, TEXT2), Tone::Warn => (600, TEXT), Tone::Danger => (600, DANGER) };
+            ui.label(text, BODY.weight(weight).color(color).wrap());
+            pressed = !action.is_empty() && button(ui, "action", action, Level::Ghost).clicked;
+        });
+        ui.a11y_name(&row, text);
+    });
+    pressed
+}
