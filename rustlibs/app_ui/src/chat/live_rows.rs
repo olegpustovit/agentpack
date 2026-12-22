@@ -22,6 +22,7 @@ pub struct LiveRows {
     earliest: Option<u64>,
     prepended: usize,
     indexed: Option<(usize, usize)>,
+    selection_revision: u64,
     subagent: String,
     indices: Vec<usize>,
     hidden: bool,
@@ -52,6 +53,7 @@ impl Default for LiveRows {
             earliest: None,
             prepended: 0,
             indexed: None,
+            selection_revision: 0,
             subagent: String::new(),
             indices: Vec::new(),
             hidden: false,
@@ -107,6 +109,7 @@ impl LiveRows {
 
     pub fn invalidate_index(&mut self) {
         self.indexed = None;
+        self.selection_revision = self.selection_revision.wrapping_add(1);
     }
 
     pub fn changed(&mut self) {
@@ -115,7 +118,7 @@ impl LiveRows {
             .indexed
             .is_some_and(|(earlier, live)| earlier + live <= app_core::conversation::ROW_BATCH)
         {
-            self.invalidate_index();
+            self.indexed = None;
         }
     }
 
@@ -145,6 +148,11 @@ impl LiveRows {
             self.follow = false;
             self.reveal = false;
             self.prepended += added;
+        }
+        if scope_changed || old_head.is_some_and(|id| Some(id) != earliest)
+            || self.indexed.is_some_and(|(pages, live)| earlier.len() + rows.len() < pages + live)
+        {
+            self.selection_revision = self.selection_revision.wrapping_add(1);
         }
         let start = if let Some((pages, live)) = self.indexed.filter(|&(pages, live)| {
             !scope_changed && old_head == earliest && pages == earlier.len() && live <= rows.len()
@@ -221,6 +229,10 @@ impl LiveRows {
                 _ => {}
             },
         );
+        markdown::copy_selected_rows(ui, &list.handle, count, self.selection_revision, &mut self.content_menu, &mut |i, write| {
+            let row = at(i);
+            markdown::write_row_text(row, self.expanded.contains(&row.id), write);
+        });
         if let Some((id, point)) = self.action_menu {
             if let Some(row) = earlier.iter().chain(rows).find(|row| row.id == id) {
                 self.row_menu(ui, row, point, earlier, rows);
@@ -353,10 +365,10 @@ impl LiveRows {
                 match row.kind {
                     Kind::User => {
                         let label = super::rows::user(ui, &row.text);
-                        markdown::select_text(ui, &row.text, &label, &mut self.content_menu);
+                        markdown::select_text(ui, &row.text, &label, Some(0), &mut self.content_menu);
                     }
                     Kind::Thought if !self.expanded.contains(&row.id) => {
-                        markdown::selectable_label(ui, &row.text, REPLY_TEXT.lines(2), &mut self.content_menu);
+                        markdown::selectable_label(ui, &row.text, REPLY_TEXT.lines(2), Some(0), &mut self.content_menu);
                     }
                     Kind::Tool => {
                         let expanded = self.expanded.iter().position(|id| *id == row.id);
@@ -382,25 +394,30 @@ impl LiveRows {
                                 });
                             }
                             if let Some(cell) = &row.cell {
+                                let mut offset = 0;
+                                let mut select = |ui: &mut Ui, text: &str| {
+                                    markdown::selectable_label(ui, text, Label::MONO.wrap().grow(), Some(offset), &mut self.content_menu);
+                                    if !text.is_empty() { offset += text.len() + 1; }
+                                };
                                 if !cell.source.is_empty() {
                                     ui.label("Script", Label::CAPTION.bold());
-                                    markdown::selectable_label(ui, &cell.source, Label::MONO.wrap().grow(), &mut self.content_menu);
+                                    select(ui, &cell.source);
                                     if ui.button("copy-script", "Copy script", &Button::DEFAULT).clicked {
                                         let _ = ui.request_clipboard_write(&cell.source);
                                     }
                                 }
                                 for result in &cell.responses {
-                                    markdown::selectable_label(ui, result, Label::MONO.wrap().grow(), &mut self.content_menu);
+                                    select(ui, result);
                                 }
                                 for (_, call) in &cell.calls {
                                     ui.label(&call.title, Label::CAPTION.bold());
                                     ui.label(super::rows::tool_status(&call.status), Label::CAPTION);
                                     if !call.text.is_empty() {
-                                        markdown::selectable_label(ui, &call.text, Label::MONO.wrap().grow(), &mut self.content_menu);
+                                        select(ui, &call.text);
                                     }
                                 }
                             } else if !row.text.is_empty() {
-                                markdown::selectable_label(ui, &row.text, Label::MONO.wrap().grow(), &mut self.content_menu);
+                                markdown::selectable_label(ui, &row.text, Label::MONO.wrap().grow(), Some(0), &mut self.content_menu);
                             }
                         }
                     }
@@ -432,13 +449,13 @@ impl LiveRows {
                             let card_label = if row.kind == Kind::Rich { "Build" } else { "Session" };
                             let files = sub.and_then(|(node, id, _)| store.session(node, id))
                                 .is_some_and(|chat| chat.reachable && chat.archived_at.is_none());
-                            let mut links = markdown::Links { files, ..Default::default() };
+                            let mut links = markdown::Links { files, row_selection: true, ..Default::default() };
                             markdown::draw(ui, text, store, card_label, &mut links);
                             route = links.route;
                             if let Some(file) = links.file { self.file = Some(file); }
                             if let Some(menu) = links.copy { self.content_menu = Some(menu); }
                         } else if !row.text.is_empty() {
-                            self.text = Some(markdown::selectable_label(ui, &row.text, REPLY_TEXT, &mut self.content_menu));
+                            self.text = Some(markdown::selectable_label(ui, &row.text, REPLY_TEXT, Some(0), &mut self.content_menu));
                         }
                     }
                 }
@@ -779,6 +796,33 @@ fn chat_secondary_press_copies_the_nearest_content_or_the_message_row() {
     let item = testing::find(&ui, Role::MenuItem, "Open link").unwrap();
     testing::click(&mut ui, (item.x + item.w / 2.0).into(), (item.y + item.h / 2.0).into(), &mut build);
     assert_eq!(view.take_external_link().as_deref(), Some("https://example.invalid/docs"));
+}
+
+#[test]
+fn transcript_selection_copies_rendered_blocks_and_streamed_rows() {
+    use pxui::{Role, doc, testing};
+    let mut first = Row { id: 1, text: "**First**\n\nSecond".into(), ..Default::default() };
+    first.prepare_markdown(false);
+    let last = std::cell::RefCell::new([Row { id: 2, text: "Streaming".into(), ..Default::default() }]);
+    let mut view = LiveRows::default();
+    let images = Images::default();
+    let store = Store::default();
+    let changed = std::cell::Cell::new(false);
+    let mut build = |ui: &mut Ui| {
+        let earlier = std::slice::from_ref(&first);
+        let rows = last.borrow();
+        if changed.replace(false) { view.changed(); }
+        view.prepare(earlier, &*rows, "");
+        view.draw(ui, earlier, &*rows, &images, &store, None);
+    };
+    let mut ui = doc::frames(3, &mut build);
+    let start = testing::find(&ui, Role::Label, "First").unwrap();
+    let end = testing::find(&ui, Role::Label, "Streaming").unwrap();
+    super::drag_read_only(&mut ui, start, end, &mut build);
+    last.borrow_mut()[0].text.push_str(" grows");
+    changed.set(true);
+    super::copy_read_only(&mut ui, &mut build);
+    assert_eq!(ui.clipboard_request(), Some("First\nSecond\nStreaming"));
 }
 
 #[test]

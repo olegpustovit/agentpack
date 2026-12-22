@@ -38,6 +38,30 @@ fn context_click(ui: &mut Ui, rect: pxui::Rect, build: &mut dyn FnMut(&mut Ui)) 
 }
 
 #[cfg(test)]
+fn drag_read_only(ui: &mut Ui, start: pxui::Rect, end: pxui::Rect, build: &mut dyn FnMut(&mut Ui)) {
+    use pxui::{Event, testing};
+    let start = (f64::from(start.x + 1.0), f64::from(start.y + start.h / 2.0));
+    let end = (f64::from(end.x + end.w - 1.0), f64::from(end.y + end.h / 2.0));
+    testing::frame(ui, &[
+        Event::pointer(Event::POINTER_PRESSED, 0, start.0, start.1),
+        Event::pointer(Event::POINTER_MOVED, 0, end.0, end.1),
+        Event::pointer(Event::POINTER_RELEASED, 0, end.0, end.1),
+    ], build);
+}
+
+#[cfg(test)]
+fn copy_read_only(ui: &mut Ui, build: &mut dyn FnMut(&mut Ui)) {
+    use input::Key;
+    use pxui::{Event, testing};
+    let command = if cfg!(target_os = "macos") { Key::Meta } else { Key::Ctrl };
+    testing::frame(ui, &[
+        Event { kind: Event::KEY_PRESSED, code: command.code(), ..Default::default() },
+        Event { kind: Event::KEY_PRESSED, code: Key::KeyChar('c').code(), ..Default::default() },
+        Event { kind: Event::KEY_RELEASED, code: command.code(), ..Default::default() },
+    ], build);
+}
+
+#[cfg(test)]
 fn select_read_only(ui: &mut Ui, caption: &str, from: u32, to: u32, build: &mut dyn FnMut(&mut Ui)) {
     let node = ui.a11y_nodes().iter().find(|node| ui.a11y_name_of(node) == caption).unwrap();
     ui.inject_a11y(&[pxui::A11yAction { id: node.id, action_code: 64, payload: f64::from(from), end: to, ..Default::default() }]);

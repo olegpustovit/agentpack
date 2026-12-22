@@ -129,7 +129,7 @@ impl Review {
                             ui.column(Node::column().w(Size::Grow).h(Size::Grow).gap(4.0), |ui| {
                                 let file = &files[selected];
                                 let path = ui.row(Node::row().flags(super::CONTEXT_HIT), |ui| {
-                                    selectable_label(ui, &file.path, Label::CAPTION, &mut self.selection);
+                                    selectable_label(ui, &file.path, Label::CAPTION, None, &mut self.selection);
                                 });
                                 if let Some(point) = super::context_point(ui, &path) {
                                     self.context = Some((selected, None, point));
@@ -143,7 +143,7 @@ impl Review {
                                         |ui, i| {
                                             let line = &file.lines[i];
                                             let handle = ui.row(Node::row().flags(super::CONTEXT_HIT).h_px(LINE_HEIGHT).gap(8.0).align(Align::Center), |ui| {
-                                                selectable_label(ui, &line.text, Label::MONO.ellipsis().grow(), &mut self.selection);
+                                                selectable_label(ui, &line.text, Label::MONO.ellipsis().grow(), Some(0), &mut self.selection);
                                                 if writable {
                                                     let comment = self.comments.iter().find(|comment| comment.matches(file, line));
                                                     if ui.button("line-comment", if comment.is_some() { "Edit comment" } else { "Comment" }, &Button::DEFAULT).clicked {
@@ -156,6 +156,7 @@ impl Review {
                                             }
                                         },
                                     );
+                                    super::markdown::copy_selected_rows(ui, &list.handle, file.lines.len(), 0, &mut self.selection, &mut |i, write| write(&file.lines[i].text));
                                     self.list = Some(list.handle);
                                 });
                                 if let Some(editor) = self.editing.as_mut().filter(|_| writable) {
@@ -308,6 +309,24 @@ fn review_context_copies_path_and_unadorned_line_in_read_only_chat() {
     let item = testing::find(&ui, Role::MenuItem, "Copy selection").unwrap();
     testing::click(&mut ui, (item.x + item.w / 2.0).into(), (item.y + item.h / 2.0).into(), &mut build);
     assert_eq!(ui.clipboard_request(), Some("changed"));
+}
+
+#[test]
+fn review_selection_copies_across_lines_from_the_context_menu() {
+    use app_core::review::{DiffBlock, files};
+    use pxui::{Role, doc, testing};
+    let files = files(&[DiffBlock { path: "test.rs", before: "old\n", after: "new\n", row: 1, turn: 1 }], "");
+    let mut review = Review::default();
+    review.apply(ReviewAction::Open(0), &files);
+    let mut build = |ui: &mut Ui| { review.draw(ui, &files, "", false, false); };
+    let mut ui = doc::frames(3, &mut build);
+    let start = testing::find(&ui, Role::Label, "- old").unwrap();
+    let end = testing::find(&ui, Role::Label, "+ new").unwrap();
+    super::drag_read_only(&mut ui, start, end, &mut build);
+    super::context_click(&mut ui, end, &mut build);
+    let item = testing::find(&ui, Role::MenuItem, "Copy selection").unwrap();
+    testing::click(&mut ui, (item.x + item.w / 2.0).into(), (item.y + item.h / 2.0).into(), &mut build);
+    assert_eq!(ui.clipboard_request(), Some("- old\n+ new"));
 }
 
 #[test]

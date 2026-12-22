@@ -1,3 +1,4 @@
+use app_core::conversation::{Kind, Row};
 use app_core::markdown::{Block, Link, Markdown, Span, BOLD, CODE, ITALIC, STRIKE};
 use app_core::store::Store;
 use pxui::ui::{Align, Look, Menu, MenuContext, MenuItem, Node, Size};
@@ -75,6 +76,7 @@ pub(super) struct Links {
     pub file: Option<Box<str>>,
     pub files: bool,
     pub copy: Option<CopyMenu>,
+    pub row_selection: bool,
 }
 
 pub(super) struct CopyMenu {
@@ -97,21 +99,63 @@ impl CopyMenu {
 }
 
 pub(super) fn copy_label(ui: &mut Ui, text: &str, style: Label, label: &'static str) -> Option<CopyMenu> {
+    copy_label_at(ui, text, style, label, None)
+}
+
+fn copy_label_at(ui: &mut Ui, text: &str, style: Label, label: &'static str, offset: Option<usize>) -> Option<CopyMenu> {
     let mut copy = None;
-    let handle = ui.column(Node::column().flags(super::CONTEXT_HIT), |ui| { selectable_label(ui, text, style, &mut copy); });
+    let handle = ui.column(Node::column().flags(super::CONTEXT_HIT), |ui| {
+        selectable_label(ui, text, style, offset, &mut copy);
+    });
     copy.or_else(|| super::context_point(ui, &handle).map(|point| CopyMenu { point, label, text: text.into(), open: None }))
 }
 
-pub(super) fn selectable_label(ui: &mut Ui, text: &str, style: Label, copy: &mut Option<CopyMenu>) -> Handle {
+pub(super) fn selectable_label(ui: &mut Ui, text: &str, style: Label, offset: Option<usize>, copy: &mut Option<CopyMenu>) -> Handle {
     let handle = ui.label(text, style);
-    select_text(ui, text, &handle, copy);
+    select_text(ui, text, &handle, offset, copy);
     handle
 }
 
-pub(super) fn select_text(ui: &mut Ui, text: &str, handle: &Handle, copy: &mut Option<CopyMenu>) {
-    let Some(selected) = ui.selectable_text(handle).and_then(|range| text.get(range)) else { return };
+pub(super) fn select_text(ui: &mut Ui, text: &str, handle: &Handle, offset: Option<usize>, copy: &mut Option<CopyMenu>) {
+    let range = match offset {
+        Some(offset) => ui.selectable_row_text(handle, offset),
+        None => ui.selectable_text(handle),
+    };
+    let Some(selected) = range.and_then(|range| text.get(range)) else { return };
     if let Some(point) = super::context_point(ui, handle) {
-        *copy = Some(CopyMenu { point, label: "Copy selection", text: selected.into(), open: None });
+        let text = if offset.is_some() { "" } else { selected };
+        *copy = Some(CopyMenu { point, label: "Copy selection", text: text.into(), open: None });
+    }
+}
+
+pub(super) fn copy_selected_rows(ui: &mut Ui, list: &Handle, count: usize, revision: u64, menu: &mut Option<CopyMenu>, provide: &mut dyn FnMut(usize, &mut dyn FnMut(&str))) {
+    let pending = menu.as_mut().filter(|menu| menu.label == "Copy selection" && menu.text.is_empty());
+    if let Some(text) = ui.copy_selected_rows(list, count, revision, pending.is_some(), provide) {
+        if let Some(menu) = pending { menu.text = text.into_boxed_str(); }
+    } else if pending.is_some() {
+        *menu = None;
+    }
+}
+
+pub(super) fn write_row_text(row: &Row, expanded: bool, write: &mut dyn FnMut(&str)) {
+    match row.kind {
+        Kind::Tool if expanded => {
+            if let Some(cell) = &row.cell {
+                for (i, piece) in std::iter::once(cell.source.as_ref())
+                    .chain(cell.responses.iter().map(AsRef::as_ref))
+                    .chain(cell.calls.iter().map(|(_, call)| call.text.as_str()))
+                    .filter(|text| !text.is_empty()).enumerate()
+                {
+                    if i > 0 { write("\n"); }
+                    write(piece);
+                }
+            } else {
+                write(&row.text);
+            }
+        }
+        Kind::Tool | Kind::Subagent => {}
+        Kind::User | Kind::Thought => write(&row.text),
+        _ => write(row.markdown.as_ref().map_or(row.text.as_str(), |markdown| &markdown.text)),
     }
 }
 
@@ -172,7 +216,7 @@ fn block_view(ui: &mut Ui, text: &str, block: &Block, store: &Store, card_label:
                             let _ = ui.request_clipboard_write(code);
                         }
                     });
-                    if let Some(menu) = copy_label(ui, code, CODE_TEXT, "Copy code") { links.copy = Some(menu); }
+                    if let Some(menu) = copy_label_at(ui, code, CODE_TEXT, "Copy code", links.row_selection.then_some(range.start)) { links.copy = Some(menu); }
                 });
             });
         }
@@ -241,7 +285,7 @@ fn block_view(ui: &mut Ui, text: &str, block: &Block, store: &Store, card_label:
                         project_label(session), machine_name(store, session)), Label::CAPTION);
                 });
             } else {
-                selectable_label(ui, name, REPLY_TEXT, &mut links.copy);
+                selectable_label(ui, name, REPLY_TEXT, None, &mut links.copy);
             }
         }
     }
@@ -256,7 +300,7 @@ fn inline(ui: &mut Ui, text: &str, spans: &[Span], style: Label, store: &Store, 
         ui.row(Node::row().wrap(), |ui| {
             for (i, span) in spans.iter().enumerate().filter(|(_, span)| contextual(span)) {
                 ui.id(i as u64, |ui| {
-                    styled(ui, text, &spans[previous..i], style, &mut links.copy);
+                    styled(ui, text, &spans[previous..i], style, links.row_selection, &mut links.copy);
                     let caption = text.get(span.range.clone()).unwrap_or_default();
                     let open = visible_session_link(span, store).is_some() || (files && matches!(span.link, Some(Link::TextFile(_))));
                     let handle = if open {
@@ -270,7 +314,7 @@ fn inline(ui: &mut Ui, text: &str, spans: &[Span], style: Label, store: &Store, 
                         }
                         button.handle
                     } else {
-                        ui.column(Node::column().flags(super::CONTEXT_HIT), |ui| styled(ui, text, std::slice::from_ref(span), style, &mut links.copy))
+                        ui.column(Node::column().flags(super::CONTEXT_HIT), |ui| styled(ui, text, std::slice::from_ref(span), style, links.row_selection, &mut links.copy))
                     };
                     if let Some(point) = super::context_point(ui, &handle) {
                         links.copy = match &span.link {
@@ -283,10 +327,10 @@ fn inline(ui: &mut Ui, text: &str, spans: &[Span], style: Label, store: &Store, 
                 });
                 previous = i + 1;
             }
-            styled(ui, text, &spans[previous..], style, &mut links.copy);
+            styled(ui, text, &spans[previous..], style, links.row_selection, &mut links.copy);
         });
     } else {
-        styled(ui, text, spans, style, &mut links.copy);
+        styled(ui, text, spans, style, links.row_selection, &mut links.copy);
     }
 }
 
@@ -299,14 +343,15 @@ fn visible_session_link<'a>(span: &'a Span, store: &Store) -> Option<(&'a str, &
     store.session(node, id).map(|_| (node.as_ref(), id.as_ref()))
 }
 
-fn styled(ui: &mut Ui, text: &str, spans: &[Span], style: Label, copy: &mut Option<CopyMenu>) {
+fn styled(ui: &mut Ui, text: &str, spans: &[Span], style: Label, row_selection: bool, copy: &mut Option<CopyMenu>) {
     let mut styles = [TextSpan::new(0, 0); 256];
     let Some((value, count)) = styled_text(text, spans, ui.tokens().border(), &mut styles) else { return };
     let node = ui.label(value, style);
     if count != 0 && ui.text_line_box(&node, value, style, &styles[..count]).is_err() {
         let _ = ui.text_spans(&node, value, style, &styles[..count]);
     }
-    select_text(ui, value, &node, copy);
+    let offset = spans.first().filter(|_| row_selection).map(|span| span.range.start);
+    select_text(ui, value, &node, offset, copy);
 }
 
 fn styled_text<'a>(text: &'a str, spans: &[Span], code_background: Rgba, styles: &mut [TextSpan]) -> Option<(&'a str, usize)> {

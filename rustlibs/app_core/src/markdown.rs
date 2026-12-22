@@ -116,9 +116,11 @@ impl Reader<'_> {
                         }
                         continue;
                     }
+                    self.block_break();
                     Block::Paragraph(self.spans(TagEnd::Paragraph))
                 }
                 Event::Start(Tag::Heading { level, .. }) => {
+                    self.block_break();
                     Block::Heading(level as u8, self.spans(TagEnd::Heading(level)))
                 }
                 Event::Start(Tag::BlockQuote(kind)) => {
@@ -136,6 +138,7 @@ impl Reader<'_> {
                     Block::List(order, items)
                 }
                 Event::Start(Tag::CodeBlock(kind)) => {
+                    self.block_break();
                     let start = self.text.len();
                     self.spans(TagEnd::CodeBlock);
                     let language = match kind {
@@ -151,11 +154,17 @@ impl Reader<'_> {
                         range: start..self.text.len(),
                     }
                 }
-                Event::Start(Tag::HtmlBlock) => Block::Paragraph(self.spans(TagEnd::HtmlBlock)),
+                Event::Start(Tag::HtmlBlock) => {
+                    self.block_break();
+                    Block::Paragraph(self.spans(TagEnd::HtmlBlock))
+                }
                 Event::Start(Tag::Table(_)) => Block::Table(self.table()),
                 Event::Rule => Block::Rule,
                 // Tight lists emit inline text directly inside the item.
                 event => {
+                    if !matches!(blocks.last(), Some(Block::Paragraph(_))) && !matches!(event, Event::End(_)) {
+                        self.block_break();
+                    }
                     let mut spans = Vec::new();
                     self.inline(event, 0, None, &mut spans);
                     if !spans.is_empty() {
@@ -173,12 +182,21 @@ impl Reader<'_> {
         blocks
     }
 
+    fn block_break(&mut self) {
+        if !self.text.is_empty() && !self.text.ends_with('\n') {
+            self.text.push('\n');
+        }
+    }
+
     fn table(&mut self) -> Vec<Vec<Vec<Span>>> {
         let mut rows = Vec::new();
         let mut cells = Vec::new();
         while let Some((event, _)) = self.events.next() {
             match event {
-                Event::Start(Tag::TableCell) => cells.push(self.spans(TagEnd::TableCell)),
+                Event::Start(Tag::TableCell) => {
+                    if cells.is_empty() { self.block_break(); } else { self.text.push('\t'); }
+                    cells.push(self.spans(TagEnd::TableCell));
+                }
                 Event::End(TagEnd::TableHead | TagEnd::TableRow) => {
                     rows.push(std::mem::take(&mut cells))
                 }
@@ -440,6 +458,7 @@ mod tests {
         assert!(!open_fence.text.contains("\x60\x60\x60"));
         let table = Markdown::parse("| a | b |\n| - | - |\n| 1 | 2 |", true, false);
         assert!(matches!(&table.blocks[0], Block::Table(rows) if rows.len() == 2));
+        assert_eq!(table.text, "a\tb\n1\t2");
         let first = Markdown::parse("# Title\n\nFirst paragraph.\n\nSecond par", true, false);
         let next = Markdown::parse(
             "# Title\n\nFirst paragraph.\n\nSecond paragraph grows",
