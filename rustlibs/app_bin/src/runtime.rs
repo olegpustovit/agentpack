@@ -422,6 +422,7 @@ enum PendingSend {
 }
 
 enum FailureRetry {
+    Session,
     Send(u64),
     System(Box<SystemRequest>),
 }
@@ -661,7 +662,9 @@ impl Runtime {
             Err(error) => {
                 pending.rollback(store);
                 let message = if error.kind == ErrorKind::ReviewRequired { "Review the current session before trying again." } else { command.change.failure() };
+                let retry = (error.kind != ErrorKind::ReviewRequired).then_some(FailureRetry::Session);
                 self.show_error(error, message);
+                if let Some(failure) = &mut self.failure { failure.2 = retry; }
             }
             Ok(ActionResult::Updated(Some(row))) if matches!(command.change, SessionChange::Move(_)) => {
                 store.sessions.retain(|original| !command.matches(original));
@@ -2131,6 +2134,7 @@ impl Runtime {
         use app_ui::shell::HudRetry as Retry;
         self.system_retry = None;
         let retry = match retry {
+            Some(FailureRetry::Session) => Some(Retry::Session),
             Some(FailureRetry::Send(tag)) => Some(Retry::Send(tag)),
             Some(FailureRetry::System(request)) => {
                 self.system_retry = Some((self.next_hud, request));
@@ -2148,6 +2152,8 @@ impl Runtime {
     pub fn retry_hud(&mut self, retry: app_ui::shell::HudRetry) {
         use app_ui::shell::HudRetry as Retry;
         match retry {
+            // The shell keeps the command and sends it again itself.
+            Retry::Session => {}
             Retry::Send(tag) => self.retry(tag),
             Retry::System(id) => {
                 if self.system_retry.as_ref().is_some_and(|(active, _)| *active == id) {

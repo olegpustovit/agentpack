@@ -542,12 +542,12 @@ fn crew_search_matches_names_titles_and_latest_words_and_receipt_targets_the_liv
     ui.set_a11y(true);
     let frame = FrameIn::new(740.0, 960.0);
     for query in ["REVIEW", "dana", "compiler", "review dana"] {
-        crew.thread_search = query.into();
+        crew.find = Some(query.into());
         crew.filter_threads();
         ui.frame(&frame, &mut |ui| { crew.draw_threads(ui); }).unwrap();
         assert!(testing::find(&ui, Role::Button, "Build review").is_some());
     }
-    crew.thread_search = "absent".into();
+    crew.find = Some("absent".into());
     crew.filter_threads();
     ui.frame(&frame, &mut |ui| { crew.draw_threads(ui); }).unwrap();
     assert!(testing::find(&ui, Role::Button, "Build review").is_none());

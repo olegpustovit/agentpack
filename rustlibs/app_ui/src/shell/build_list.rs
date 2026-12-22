@@ -1,27 +1,151 @@
+//! The Build column's chats: those that need the person, then each project's, then those agents started
+//! (web `features/sessions/{group,session-status}.ts`, `session-{list,row}.tsx`).
 use app_core::store::{SessionRow, Store};
-use pxui::geom::{Rect, Rgba};
-use pxui::ui::{Along, Axis, Look, Node, Role, SectionList, SectionPart, Size, int_key};
-use pxui::{Button, Fill, Icon, IconButton, Label, Paint, Point, SearchField, Ui};
-use std::io::Write;
+use app_core::time::{clock, now_ms, short_age, utc_time_ms};
+use pxui::geom::{Edges, Rect};
+use pxui::theme::{Look, States};
+use pxui::ui::{Align, Justify, Node, Role, SectionList, SectionPart, Size, key_of};
+use pxui::{Point, Pressable, Ui};
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write;
 
-use super::{COMPACT_WIDTH, history::Paging};
+use super::history::Paging;
+use crate::crew::Crew;
+use crate::kit::{self, BODY, CTL, GROUP, LIST_PAD, MARGIN, META, PRESS, ROW, ROW_LIST, S, SIGNAL, SMALL, TEXT, TEXT2, WASH, ink};
 use crate::route::{Route, SessionQuery};
 
 pub const MAX_VISIBLE: usize = 1024;
-const FAMILY_PREVIEW: usize = 7;
+/// Chats an open family shows before "Show more".
+const SHOWN: usize = 7;
+const FROM_AGENTS: &str = "From agents";
 
-enum Listed {
-    Heading { index: usize, folded: bool },
-    Session {
-        index: usize,
-        depth: bool,
-        family: usize,
-        attention: bool,
-    },
-    More {
-        root: usize,
-        hidden: Option<usize>,
-    },
+/// The state a chat's row shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Glyph { Stopped, Offline, Starting, Idle, NeedsYou, Waiting, Running, Restarting }
+
+pub(crate) fn glyph(store: &Store, row: &SessionRow, now: u64) -> Glyph {
+    let chat = row.transport.as_ref() == "acp";
+    if row.closed_at.is_some() || row.archived_at.is_some() { return Glyph::Stopped; }
+    if offline(store, row) { return Glyph::Offline; }
+    let ended = row.ended_at.is_some();
+    match row.conversation_state.as_ref() {
+        "starting" if !ended => Glyph::Starting,
+        // A stopped chat is idle: its next message resumes it.
+        _ if ended || (!row.running && !row.restarting) => if chat { Glyph::Idle } else { Glyph::Stopped },
+        "needs_you" => Glyph::NeedsYou,
+        "idle" if row.running => if open_waits(row, now).next().is_some() { Glyph::Waiting } else { Glyph::Idle },
+        "working" if row.running => Glyph::Running,
+        _ if row.restarting => Glyph::Restarting,
+        // A terminal whose agent reports no state is open, not working.
+        _ => if chat { Glyph::Running } else { Glyph::Idle },
+    }
+}
+
+fn at_work(state: Glyph) -> bool { matches!(state, Glyph::NeedsYou | Glyph::Running | Glyph::Starting) }
+
+/// Whether stopping this chat now would cut work off.
+pub(super) fn busy(store: &Store, row: &SessionRow) -> bool { at_work(glyph(store, row, now_ms())) }
+
+fn offline(store: &Store, row: &SessionRow) -> bool {
+    !row.reachable || store.gateways.iter().any(|peer| peer.id == row.node_id && !peer.online)
+}
+
+fn open_waits(row: &SessionRow, now: u64) -> impl Iterator<Item = &app_core::store::WaitItem> {
+    row.waiting.iter().filter(move |item| item.until.is_none_or(|until| until == 0 || until > now as i64))
+}
+
+/// Why an idle chat will go on by itself: work still running, then an asked chat, then a timer.
+fn waiting_word(row: &SessionRow, now: u64) -> Option<String> {
+    let running = open_waits(row, now).filter(|item| !matches!(item.kind.as_ref(), "reply" | "wake")).count();
+    if running > 0 { return Some(format!("{running} running")); }
+    if open_waits(row, now).any(|item| item.kind.as_ref() == "reply") { return Some("awaits reply".into()); }
+    let until = open_waits(row, now).find(|item| item.kind.as_ref() == "wake")?.until?;
+    // A wake-up may fire two minutes late; `until` includes them.
+    let minutes = (until - 120_000 - now as i64 + 30_000).max(0) / 60_000;
+    Some(if minutes == 0 { "wakes soon".into() } else { format!("wakes in {minutes} m") })
+}
+
+/// The row's first word: its state, or how long ago it last changed.
+fn state_word(row: &SessionRow, state: Glyph, age: bool, now: u64) -> Option<String> {
+    if state == Glyph::Waiting { return waiting_word(row, now); }
+    let word = match state {
+        Glyph::NeedsYou => "needs you",
+        Glyph::Offline => "offline",
+        Glyph::Stopped if row.archived_at.is_some() => "read-only",
+        Glyph::Stopped if row.closed_at.is_some() => "closed",
+        Glyph::Stopped if row.conversation_state.as_ref() == "needs_you" => "exited · request expired",
+        Glyph::Stopped => "exited",
+        _ => return age.then(|| row.last_event_at.as_deref().or(row.last_used.as_deref()).or(row.started_at.as_deref()))
+            .flatten().and_then(utc_time_ms).map(|at| short_age(at, now)),
+    };
+    Some(word.into())
+}
+
+/// The agent CLI's name as people know it.
+pub(crate) fn harness_name(id: &str) -> &str {
+    match id {
+        "shell" => "Shell",
+        "agent" | "cursor" => "Cursor CLI",
+        "codex" => "Codex",
+        "claude" => "Claude",
+        "agy" => "Antigravity",
+        "grok" => "Grok",
+        "omp" => "Oh My Pi",
+        "opencode" => "OpenCode",
+        _ => id,
+    }
+}
+
+/// A chat's name, else its title, else its agent; an unnamed terminal says that it is one.
+pub(crate) fn session_label(row: &SessionRow) -> String {
+    match (row.name.as_ref(), row.title.as_ref()) {
+        ("", "") if row.transport.as_ref() == "acp" => harness_name(&row.harness).into(),
+        ("", "") => format!("Terminal · {}", harness_name(&row.harness)),
+        ("", title) => title.into(),
+        (name, _) => name.into(),
+    }
+}
+
+/// The title a row shows: a name as it is; an automatic title without its role brief, shouting and the words its root says already.
+fn short_title(row: &SessionRow, root: Option<&SessionRow>) -> String {
+    if !row.name.is_empty() || row.title.is_empty() { return session_label(row); }
+    let mut text = row.title.trim_end_matches('…').trim();
+    let clause = [": ", " (", " — ", " - "].iter().filter_map(|cut| text.find(cut)).min().map_or(text, |at| text[..at].trim());
+    if clause.split_whitespace().nth(1).is_some() { text = clause; }
+    let shouts = |word: &str| word.len() >= 5 && word.starts_with(|c: char| c.is_ascii_uppercase()) && word.bytes().all(|c| c.is_ascii_uppercase() || c == b'-');
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let mut kept: Vec<String> = words.iter().enumerate().map(|(at, word)| {
+        let beside = at > 0 && shouts(words[at - 1]) || words.get(at + 1).is_some_and(|next| shouts(next));
+        if shouts(word) && beside { word.to_lowercase() } else { (*word).into() }
+    }).collect();
+    if let Some(root) = root {
+        let label = session_label(root).to_lowercase();
+        let known: HashSet<&str> = label.split_whitespace().collect();
+        let said = kept.iter().take_while(|word| known.contains(word.to_lowercase().as_str())).count();
+        if kept.len() - said >= 2 { kept.drain(..said); }
+    }
+    let text = kept.join(" ");
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
+}
+
+/// Where a chat's work belongs: its project's main checkout.
+pub(crate) fn project_directory(row: &SessionRow) -> &str { row.worktree_of.as_deref().filter(|main| !main.is_empty()).unwrap_or(&row.directory) }
+
+pub(crate) fn project_label(row: &SessionRow) -> &str {
+    let key = row.project_key.as_ref();
+    let source = if key.is_empty() || key.starts_with("local:") || key.starts_with("dir:") { project_directory(row) } else { key };
+    source.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).unwrap_or("Unknown project")
+}
+
+pub(crate) fn machine_name<'a>(store: &'a Store, row: &'a SessionRow) -> &'a str {
+    let own = || store.status.as_ref().and_then(|status| status.node_name.as_deref());
+    peer_name(store, row).or_else(own).unwrap_or(&row.node_id)
+}
+
+/// The machine's name when it is another one: the gateway lists its peers, never itself.
+fn peer_name<'a>(store: &'a Store, row: &SessionRow) -> Option<&'a str> {
+    store.gateways.iter().find(|peer| peer.id == row.node_id).map(|peer| if peer.name.is_empty() { peer.id.as_ref() } else { peer.name.as_ref() })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,16 +154,92 @@ pub enum GroupBy {
     Machine,
 }
 
+impl GroupBy {
+    fn of(query: &SessionQuery) -> Self { if query.group.as_deref() == Some("machine") { Self::Machine } else { Self::Project } }
+
+    fn group<'a>(self, store: &'a Store, row: &'a SessionRow) -> (&'a str, &'a str) {
+        let label = project_label(row);
+        match self {
+            Self::Machine => (&row.node_id, machine_name(store, row)),
+            Self::Project if row.project_key.is_empty() => (label, label),
+            Self::Project => (&row.project_key, label),
+        }
+    }
+}
+
+/// A chat under its root. `via` names the family chat that started it; `order` tells repeated titles apart.
+struct Member {
+    index: usize,
+    title: Box<str>,
+    via: Box<str>,
+    order: Option<usize>,
+}
+
+/// A chat the person started with every chat its agents started, flattened.
+struct Family {
+    root: usize,
+    title: Box<str>,
+    members: Vec<Member>,
+    needs_you: bool,
+}
+
+enum Listed {
+    Filter,
+    Heading { text: Box<str>, fold: Option<Fold> },
+    Chat(Row),
+    More { root: usize, hidden: Option<usize> },
+    Older(usize),
+    Empty,
+    Paging,
+}
+
+struct Fold {
+    key: Box<str>,
+    open: bool,
+    count: Option<usize>,
+}
+
+struct Row {
+    index: usize,
+    title: Box<str>,
+    /// Set on a family row: who started it, and its number among chats of one title.
+    child: Option<(Box<str>, Option<usize>)>,
+    needs_below: bool,
+    family: Option<(usize, bool)>,
+    /// The copy in the "Needs you" section.
+    waiting: bool,
+}
+
+/// Where a menu opens: at the pointer, or under a control with its right edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum MenuAt {
+    Point(Point),
+    Under(Rect),
+}
+
+enum RowAction {
+    Open(usize),
+    Menu(usize, MenuAt),
+    Family(usize),
+    FamilyMore(usize),
+    Fold(Box<str>),
+    ShowAll,
+    RenameText(String),
+    RenameEnd { save: bool },
+}
+
+/// The name being edited in its row.
+struct Rename {
+    node: Box<str>,
+    id: Box<str>,
+    text: String,
+    grab: bool,
+}
+
 pub struct BuildList {
     pub query: SessionQuery,
-    pub group_by: GroupBy,
-    search: [u8; 96],
-    search_len: usize,
     rows: Vec<Listed>,
-    addresses: Vec<usize>,
-    members: Vec<(usize, usize)>,
-    families: Vec<(usize, usize, usize)>,
-    folded: Vec<(GroupBy, Box<str>)>,
+    folded: Vec<Box<str>>,
     family: Option<(Box<str>, Box<str>)>,
     show_all: bool,
     selected: Option<(Box<str>, Box<str>)>,
@@ -48,20 +248,17 @@ pub struct BuildList {
     history: Paging,
     query_changed: bool,
     pub(super) pending_open: Option<usize>,
-    pub(super) pending_context: Option<(usize, pxui::Point)>,
+    pub(super) pending_menu: Option<(usize, MenuAt)>,
+    rename: Option<Rename>,
+    /// A finished edit: the chat and its new name.
+    pub(super) renamed: Option<(Box<str>, Box<str>, Box<str>)>,
 }
 
 impl BuildList {
     pub fn new(query: SessionQuery) -> Self {
         let mut list = Self {
-            group_by: group_by(&query),
-            query,
-            search: [0; 96],
-            search_len: 0,
+            query: SessionQuery::default(),
             rows: Vec::new(),
-            addresses: Vec::new(),
-            members: Vec::new(),
-            families: Vec::new(),
             folded: Vec::new(),
             family: None,
             show_all: false,
@@ -71,60 +268,36 @@ impl BuildList {
             history: Paging::default(),
             query_changed: false,
             pending_open: None,
-            pending_context: None,
+            pending_menu: None,
+            rename: None,
+            renamed: None,
         };
-        list.sync_search();
+        list.set_query(query);
         list
+    }
+
+    fn set_query(&mut self, query: SessionQuery) {
+        self.query = query;
+        if self.query.find.is_none() { self.query.find = self.query.q.clone(); }
+        self.dirty = true;
     }
 
     pub fn sync_route(&mut self, route: &Route) {
         self.selected = match route {
-            Route::Session { machine, id, .. } => Some((machine.clone(), id.clone())),
+            Route::Session { machine, id, filters } if !filters.new => Some((machine.clone(), id.clone())),
             _ => None,
         };
-        match route {
-            Route::Sessions { filters } | Route::Session { filters, .. } => {
-                let changed = self.query.q != filters.q || self.query.find != filters.find;
-                self.group_by = group_by(filters);
-                self.query = filters.clone();
-                if changed {
-                    self.sync_search();
-                }
-                self.dirty = true;
-            }
-            _ => {}
-        }
+        self.dirty = true;
+        if let Route::Sessions { filters } | Route::Session { filters, .. } = route { self.set_query(filters.clone()); }
     }
 
-    fn sync_search(&mut self) {
-        let value = self
-            .query
-            .find
-            .as_deref()
-            .or(self.query.q.as_deref())
-            .unwrap_or_default();
-        let mut len = value.len().min(self.search.len());
-        while !value.is_char_boundary(len) {
-            len -= 1;
-        }
-        self.search[..len].copy_from_slice(&value.as_bytes()[..len]);
-        self.search_len = len;
-    }
+    fn finding(&self) -> &str { self.query.find.as_deref().unwrap_or_default().trim() }
 
-    fn search(&self) -> &str {
-        std::str::from_utf8(&self.search[..self.search_len]).unwrap_or_default()
-    }
-
-    fn shows_older(&self) -> bool {
-        self.query.view_history || !self.search().trim().is_empty()
-    }
-
-    pub(super) fn query_changed(&mut self) -> bool {
-        std::mem::take(&mut self.query_changed)
-    }
+    pub(super) fn query_changed(&mut self) -> bool { std::mem::take(&mut self.query_changed) }
 
     pub fn take_history_request(&mut self) -> Option<Option<Box<str>>> {
-        self.history.take_request(self.shows_older())
+        let finding = !self.finding().is_empty();
+        self.history.take_request(finding)
     }
 
     pub fn finish_history(&mut self, result: Result<Box<str>, app_core::client::Error>) {
@@ -132,777 +305,479 @@ impl BuildList {
         self.invalidate();
     }
 
-    pub fn clear_history(&mut self) {
-        self.history = Paging::default();
-    }
+    pub fn clear_history(&mut self) { self.history = Paging::default(); }
 
-    pub fn set_search_bytes(&mut self, bytes: &[u8]) {
-        let len = bytes.len().min(self.search.len());
-        if self.search_len == len && self.search[..len] == bytes[..len] {
-            return;
-        }
-        self.search[..len].copy_from_slice(&bytes[..len]);
-        self.search_len = len;
+    pub fn set_search_bytes(&mut self, bytes: &[u8]) { self.set_find(std::str::from_utf8(bytes).ok().map(Into::into)); }
+
+    /// The words in the head's Find field; `None` closes it.
+    pub(super) fn set_find(&mut self, find: Option<Box<str>>) {
+        if self.query.find == find { return; }
+        self.query.find = find;
+        self.query_changed = true;
         self.dirty = true;
     }
 
-    pub fn invalidate(&mut self) {
-        self.addresses.clear();
+    pub fn invalidate(&mut self) { self.dirty = true; }
+
+    pub(super) fn begin_rename(&mut self, row: &SessionRow) {
+        if row.archived_at.is_some() || row.conversation_state.as_ref() == "starting" { return; }
+        let text = if row.name.is_empty() { &row.title } else { &row.name };
+        self.rename = Some(Rename { node: row.node_id.clone(), id: row.id.clone(), text: text.to_string(), grab: true });
         self.dirty = true;
     }
 
-    fn rebuild(&mut self, store: &Store) {
-        if !self.dirty {
-            return;
-        }
-        self.rows.clear();
-        let needle = &self.search[..self.search_len];
-        let needle = std::str::from_utf8(needle).unwrap_or_default().trim();
-        let row_at = |index| store.session_at(index).expect("index from store");
-        let count = store.sessions.len() + store.history.len();
-        if self.addresses.len() != count {
-            self.addresses.clear();
-            self.addresses.extend(0..count);
-            self.addresses.sort_unstable_by_key(|&index| address(row_at(index)));
-        }
-        self.members.clear();
-        self.families.clear();
-        for (index, row) in store.sessions.iter().chain(&store.history).enumerate() {
-            let closed = row.closed_at.is_some() || row.archived_at.is_some();
-            if (self.query.view_history && (!closed || !row.parent_id.is_empty()))
-                || (!self.query.view_history
-                    && needle.is_empty()
-                    && closed
-                    && !row.parent_id.is_empty())
-                || (row.transport.as_ref() == "shell" && !row.parent_id.is_empty())
-            {
-                continue;
-            }
-            if let Some(node) = self.query.on.as_deref() {
-                if row.node_id.as_ref() != node {
-                    continue;
-                }
-            }
-            if let Some(by) = self.query.by.as_deref() {
-                if row.harness.as_ref() != by {
-                    continue;
-                }
-            }
-            if let Some(project) = self.query.project.as_deref() {
-                if row.project_key.as_ref() != project && project_label(row) != project {
-                    continue;
-                }
-            }
-            if !needle.is_empty() && !matches_find(store, row, needle) {
-                continue;
-            }
-            let root = if self.query.view_history {
-                index
-            } else {
-                family_root(store, &self.addresses, index)
-            };
-            self.members.push((root, index));
-        }
-        self.members.sort_unstable();
-        let mut start = 0;
-        for group in self.members.chunk_by(|a, b| a.0 == b.0) {
-            let end = start + group.len();
-            // Keep each group's families in their original list order.
-            self.families.push((group[0].1, start, end));
-            start = end;
-        }
-        let group = self.group_by;
-        self.families.sort_unstable_by(|&(a, a_start, _), &(b, b_start, _)| {
-            let a_row = row_at(self.members[a_start].0);
-            let b_row = row_at(self.members[b_start].0);
-            group.key(a_row).cmp(group.key(b_row)).then(a.cmp(&b))
-        });
-        let mut last_group = None;
-        let mut folded = false;
-        for &(_, start, end) in &self.families {
-            let kids = &self.members[start..end];
-            let root = kids[0].0;
-            let row = row_at(root);
-            let children = || {
-                kids.iter()
-                    .map(|&(_, index)| index)
-                    .filter(|&index| index != root)
-            };
-            if needle.is_empty()
-                && !self.query.view_history
-                && (row.closed_at.is_some() || row.archived_at.is_some())
-                && !children().any(|index| working(row_at(index)))
-            {
-                continue;
-            }
-            let key = group.key(row);
-            let show_group = last_group != Some(key);
-            if self.rows.len() + usize::from(show_group) >= MAX_VISIBLE {
-                break;
-            }
-            if show_group {
-                folded = needle.is_empty() && self.folded.iter().any(|(kind, name)| *kind == group && name.as_ref() == key);
-                self.rows.push(Listed::Heading { index: root, folded });
-                last_group = Some(key);
-            }
-            if folded { continue; }
-            let chosen = |row: &SessionRow| {
-                self.selected
-                    .as_ref()
-                    .is_some_and(|(node, id)| *node == row.node_id && *id == row.id)
-            };
-            let expanded = self
-                .family
-                .as_ref()
-                .is_some_and(|(node, id)| *node == row.node_id && *id == row.id);
-            let open = expanded || !needle.is_empty();
-            let all_open = (expanded && self.show_all) || !needle.is_empty();
-            let active = children().any(|index| working(row_at(index)));
-            let attention =
-                needs_attention(row) || children().any(|index| needs_attention(row_at(index)));
-            let family = children().count();
-            self.rows.push(Listed::Session {
-                index: root,
-                depth: false,
-                family,
-                attention,
-            });
-            let mut hidden = 0;
-            for (position, index) in children().enumerate() {
-                let child = row_at(index);
-                let short = if active {
-                    working(child)
-                } else {
-                    position < FAMILY_PREVIEW
-                } || chosen(child);
-                hidden += usize::from(!short);
-                if self.rows.len() < MAX_VISIBLE
-                    && if open {
-                        all_open || short
-                    } else {
-                        child.parent_id.is_empty() && working(child)
-                    }
-                {
-                    self.rows.push(Listed::Session {
-                        index,
-                        depth: true,
-                        family: 0,
-                        attention: needs_attention(child),
-                    });
-                }
-            }
-            if open && hidden > 0 && needle.is_empty() && self.rows.len() < MAX_VISIBLE {
-                self.rows.push(Listed::More {
-                    root,
-                    hidden: (!all_open).then_some(hidden),
-                });
-            }
-        }
-        self.dirty = false;
+    fn rebuild(&mut self, store: &Store, now: u64) {
+        if !std::mem::take(&mut self.dirty) { return; }
         self.rows_revision = self.rows_revision.wrapping_add(1);
+        self.rows.clear();
+        let find = self.query.find.as_deref().unwrap_or_default().trim();
+        let group = GroupBy::of(&self.query);
+        let sessions = &store.sessions;
+        let state = |index: usize| glyph(store, &sessions[index], now);
+        let same = |address: &Option<(Box<str>, Box<str>)>, index: usize| address.as_ref().is_some_and(|(node, id)| *node == sessions[index].node_id && *id == sessions[index].id);
+        let listed = |row: &SessionRow| self.query.on.as_deref().is_none_or(|node| *node == *row.node_id)
+            && self.query.by.as_deref().is_none_or(|agent| *agent == *row.harness)
+            && self.query.project.as_deref().is_none_or(|project| *project == *row.project_key || project == project_label(row));
+
+        let families = Families::new(store, now);
+        // What a family shows: while finding its matches, closed ones too; else open chats, and a closed root while one of its chats works.
+        let show = |family: &Family, rows: &mut Vec<Listed>| -> bool {
+            let root = &sessions[family.root];
+            let mut chats: Vec<&Member> = family.members.iter()
+                .filter(|chat| listed(&sessions[chat.index]) && (!find.is_empty() || sessions[chat.index].closed_at.is_none())).collect();
+            if !listed(root) && chats.is_empty() { return false; }
+            let mut open = same(&self.family, family.root) || !listed(root);
+            if !find.is_empty() {
+                let hits: Vec<&Member> = chats.iter().copied().filter(|chat| matches_find(store, &sessions[chat.index], Some(root), find, now)).collect();
+                open = !hits.is_empty();
+                if open { chats = hits; } else if !matches_find(store, root, None, find, now) { return false; }
+            } else if root.closed_at.is_some() && !chats.iter().any(|chat| at_work(state(chat.index))) {
+                return false;
+            }
+            rows.push(Listed::Chat(Row { index: family.root, title: family.title.clone(), child: None, needs_below: family.needs_you, family: (!chats.is_empty()).then_some((chats.len(), open)), waiting: false }));
+            let all = !find.is_empty() || (self.show_all && same(&self.family, family.root));
+            let working = chats.iter().any(|chat| at_work(state(chat.index)));
+            // The open chat always stays in view.
+            let short = |at: usize, chat: &Member| if working { at_work(state(chat.index)) } else { at < SHOWN } || same(&self.selected, chat.index);
+            let hidden = chats.iter().enumerate().filter(|(at, chat)| !short(*at, chat)).count();
+            rows.extend(chats.iter().enumerate()
+                // A closed family still shows its working top-level starts: they are chats of their own, not helpers.
+                .filter(|(at, chat)| if open { all || short(*at, chat) } else { sessions[chat.index].parent_id.is_empty() && at_work(state(chat.index)) })
+                .map(|(_, chat)| Listed::Chat(Row { index: chat.index, title: chat.title.clone(), child: Some((chat.via.clone(), chat.order)), needs_below: false, family: None, waiting: false })));
+            if open && find.is_empty() && hidden > 0 { rows.push(Listed::More { root: family.root, hidden: (!all).then_some(hidden) }); }
+            true
+        };
+
+        let mut rows = Vec::new();
+        if self.query.on.is_some() || self.query.by.is_some() || self.query.project.is_some() { rows.push(Listed::Filter); }
+        if find.is_empty() {
+            let mut waiting = (0..sessions.len()).filter(|&index| listed(&sessions[index]) && state(index) == Glyph::NeedsYou).peekable();
+            if waiting.peek().is_some() { rows.push(Listed::Heading { text: "Needs you".into(), fold: None }); }
+            rows.extend(waiting.map(|index| Listed::Chat(Row { index, title: families.title(index), child: None, needs_below: false, family: None, waiting: true })));
+        }
+        let mut projects: Vec<(&str, &str, Vec<&Family>)> = Vec::new();
+        for family in &families.mine {
+            let (key, label) = group.group(store, &sessions[family.root]);
+            match projects.iter_mut().find(|project| project.0 == key) {
+                Some(project) => project.2.push(family),
+                None => projects.push((key, label, vec![family])),
+            }
+        }
+        projects.sort_by_cached_key(|(key, label, _)| (label.to_lowercase(), *key));
+        let mut any = false;
+        let mut section = |key: &str, text: &str, count_always: bool, families: &[&Family], rows: &mut Vec<Listed>| {
+            let open = !find.is_empty() || !self.folded.iter().any(|folded| **folded == *key);
+            let at = rows.len();
+            rows.push(Listed::Heading { text: text.into(), fold: None });
+            let count = families.iter().filter(|family| show(family, rows)).count();
+            any |= count > 0;
+            if !open { rows.truncate(at + 1); }
+            if count == 0 { rows.truncate(at); return; }
+            rows[at] = Listed::Heading { text: text.into(), fold: Some(Fold { key: key.into(), open, count: (count_always || !open).then_some(count) }) };
+        };
+        for (key, label, families) in &projects { section(key, label, false, families, &mut rows); }
+        section(FROM_AGENTS, FROM_AGENTS, true, &families.strays.iter().collect::<Vec<_>>(), &mut rows);
+        if !any { rows.push(Listed::Empty); }
+        if !find.is_empty() {
+            rows.extend(store.history.iter().enumerate().filter(|(_, row)| listed(row) && matches_find(store, row, None, find, now))
+                .map(|(at, _)| Listed::Older(sessions.len() + at)));
+        }
+        rows.truncate(MAX_VISIBLE);
+        if !find.is_empty() { rows.push(Listed::Paging); }
+        self.rows = rows;
     }
 
-    pub fn draw(&mut self, ui: &mut Ui, store: &Store) -> bool {
-        self.rebuild(store);
-        let mut dirty = false;
-        let build_title = ui.label("Build", pxui::Label::TITLE);
-        ui.a11y_name(&build_title, "Build list");
-        if ui
-            .button(
-                "build-history",
-                if self.query.view_history {
-                    "Open chats"
-                } else {
-                    "History"
-                },
-                &pxui::Button::DEFAULT,
-            )
-            .clicked
-        {
-            self.query.view_history = !self.query.view_history;
-            self.query_changed = true;
-            self.dirty = true;
-            dirty = true;
+    pub fn draw(&mut self, ui: &mut Ui, store: &Store, crew: &Crew) -> bool {
+        let now = now_ms();
+        self.rebuild(store, now);
+        let working = self.rows.iter().any(|row| matches!(row, Listed::Chat(Row { index, child: None, .. }) if matches!(glyph(store, &store.sessions[*index], now), Glyph::Running | Glyph::Restarting)));
+        let tick = if working { 1000 } else { 60_000 };
+        let shown = now - now % tick;
+        let timed = |index: usize| store.session_at(index).is_some_and(|row| row.last_event_at.is_some() || row.last_used.is_some() || row.started_at.is_some());
+        if self.rows.iter().any(|row| matches!(row, Listed::Chat(Row { index, child: None, .. }) | Listed::Older(index) if timed(*index))) {
+            ui.repaint_after((shown + tick - now) as f64 / 1000.0);
         }
-        if self.query.on.is_some() || self.query.by.is_some() || self.query.project.is_some() {
-            ui.row(Node::row().gap(6.0), |ui| {
-                if let Some(node) = self.query.on.as_deref() {
-                    let name = store.gateways.iter().find(|gateway| gateway.id.as_ref() == node && !gateway.name.is_empty())
-                        .map_or(node, |gateway| gateway.name.as_ref());
-                    ui.label_fmt(format_args!("On {name}"), Label::CAPTION);
-                }
-                if let Some(agent) = self.query.by.as_deref() {
-                    ui.label_fmt(format_args!("By {agent}"), Label::CAPTION);
-                }
-                if let Some(project) = self.query.project.as_deref() { ui.label(project, Label::CAPTION); }
-                if ui.button("clear-build-filters", "Show all", &Button::DEFAULT).clicked {
-                    self.query.on = None;
-                    self.query.by = None;
-                    self.query.project = None;
-                    self.query_changed = true;
-                    self.dirty = true;
-                    dirty = true;
-                }
-            });
-        }
-        let field = SearchField::DEFAULT
-            .name("Search sessions")
-            .placeholder("Name, project, machine");
-        let search = ui.search_field("build-search", self.search(), &field);
-        if let Some(value) = search.changed {
-            self.set_search_bytes(value.as_bytes());
-            self.query.find = Some(value.into());
-            self.query_changed = true;
-            dirty = true;
-        }
-        if self.shows_older() {
-            dirty |= self.history.draw(ui);
-        }
-        let compact = ui.content_rect().w < COMPACT_WIDTH;
-        let mut open = None;
-        let mut context = None;
-        let mut family = None;
-        let mut heading = None;
-        let mut draw_rows = |ui: &mut Ui| {
-            self.draw_rows(ui, store, compact, &mut |index, action| match action {
-                RowAction::Open => open = Some(index),
-                RowAction::Context(at) => context = Some((index, at)),
-                RowAction::Family => family = Some((index, false)),
-                RowAction::FamilyMore => family = Some((index, true)),
-                RowAction::Group => heading = Some(index),
-            });
-        };
-        if !self.rows.is_empty() {
-            ui.view_of("build-rows", &(self.rows_revision, compact, store.gateways.len()), &mut draw_rows);
+        let mut history = std::mem::take(&mut self.history);
+        let mut action = None;
+        let mut asked = false;
+        if self.finding().is_empty() && self.rename.is_none() {
+            let machines: Vec<_> = store.gateways.iter().map(|peer| (&peer.id, &peer.name, peer.online)).collect();
+            let owners: Vec<_> = crew.build_owners().collect();
+            ui.view_of("build-rows", &(self.rows_revision, shown, kit::phone(), machines, owners), |ui| self.draw_rows(ui, store, crew, shown, None, &mut |picked| action = Some(picked)));
         } else {
-            draw_rows(ui);
+            let mut paging = |ui: &mut Ui| asked |= history.draw(ui);
+            self.draw_rows(ui, store, crew, shown, Some(&mut paging), &mut |picked| action = Some(picked));
         }
-        if let Some((index, more)) = family {
-            if let Some(row) = store.session_at(index) {
-                let same = self
-                    .family
-                    .as_ref()
-                    .is_some_and(|(node, id)| *node == row.node_id && *id == row.id);
+        self.history = history;
+        if let Some(rename) = &mut self.rename { rename.grab = false; }
+        let Some(action) = action else { return asked; };
+        self.dirty = true;
+        match action {
+            RowAction::Open(index) => self.pending_open = Some(index),
+            RowAction::Menu(index, at) => self.pending_menu = Some((index, at)),
+            RowAction::Family(index) | RowAction::FamilyMore(index) => {
+                let row = &store.sessions[index];
+                let more = matches!(action, RowAction::FamilyMore(_));
+                let same = self.family.as_ref().is_some_and(|(node, id)| *node == row.node_id && *id == row.id);
                 self.family = (!same || more).then(|| (row.node_id.clone(), row.id.clone()));
-                self.show_all = more && (!same || !self.show_all);
-                self.dirty = true;
-                dirty = true;
+                self.show_all = more && !(same && self.show_all);
+            }
+            RowAction::Fold(key) => match self.folded.iter().position(|folded| *folded == key) {
+                Some(at) => { self.folded.swap_remove(at); }
+                None => self.folded.push(key),
+            },
+            RowAction::RenameText(text) => if let Some(rename) = &mut self.rename { rename.text = text; },
+            RowAction::RenameEnd { save } => if let Some(rename) = self.rename.take().filter(|_| save) {
+                let name = rename.text.trim();
+                let valid = !name.is_empty() && name.chars().count() <= 80 && !name.chars().any(char::is_control);
+                if valid && store.session(&rename.node, &rename.id).is_some_and(|row| session_label(row) != name) {
+                    self.renamed = Some((rename.node, rename.id, name.into()));
+                }
+            },
+            RowAction::ShowAll => {
+                (self.query.on, self.query.by, self.query.project) = (None, None, None);
+                self.query_changed = true;
             }
         }
-        if let Some(row) = heading.and_then(|index| store.session_at(index)) {
-            let key = self.group_by.key(row);
-            if let Some(index) = self.folded.iter().position(|(kind, name)| *kind == self.group_by && name.as_ref() == key) {
-                self.folded.swap_remove(index);
-            } else {
-                self.folded.push((self.group_by, key.into()));
-            }
-            self.dirty = true;
-            dirty = true;
-        }
-        self.pending_open = open;
-        self.pending_context = context;
-        dirty || context.is_some()
+        true
     }
 
     pub fn warm_scroll_frame(&mut self, ui: &mut Ui, store: &Store) {
-        self.rebuild(store);
-        self.draw_rows(
-            ui,
-            store,
-            ui.content_rect().w < COMPACT_WIDTH,
-            &mut |_, _| {},
-        );
+        let now = now_ms();
+        self.rebuild(store, now);
+        self.draw_rows(ui, store, &Crew::default(), now, None, &mut |_| {});
     }
 
-    fn draw_rows(
-        &self,
-        ui: &mut Ui,
-        store: &Store,
-        compact: bool,
-        action: &mut dyn FnMut(usize, RowAction),
-    ) {
-        let height = if compact { 64.0 } else { 40.0 };
-        let menu_size = if compact { 44.0 } else { 28.0 };
-        let list = SectionList::new(self.rows.len())
-            .row_h(height)
-            .overlay_scrollbar();
-        ui.section_list(
-            "build-sessions",
-            &list,
-            &|i| i as i64,
-            &mut |ui, part, _| {
-                if let SectionPart::Row(i) = part {
-                    let (index, depth, family, attention) = match &self.rows[i] {
-                        Listed::Heading { index, folded } => {
-                            if let Some(row) = store.session_at(*index) {
-                                let label = match self.group_by {
-                                    GroupBy::Project => project_label(row),
-                                    GroupBy::Machine => machine_name(store, row),
-                                };
-                                let button = Button::DEFAULT.selected(!folded).disabled(!self.search().trim().is_empty());
-                                if ui.button("group", label, &button).clicked {
-                                    action(*index, RowAction::Group);
-                                }
-                            }
-                            return;
+    fn draw_rows(&self, ui: &mut Ui, store: &Store, crew: &Crew, now: u64, mut paging: Option<&mut dyn FnMut(&mut Ui)>, act: &mut dyn FnMut(RowAction)) {
+        let list = SectionList::new(self.rows.len()).row_h(*ROW_LIST).measured().trail(S[5]).overlay_scrollbar();
+        ui.section_list("build-sessions", &list, &|at| self.row_key(store, at), &mut |ui, part, _| {
+            let SectionPart::Row(at) = part else { return };
+            match &self.rows[at] {
+                Listed::Filter => {
+                    ui.row(Node::row().w(Size::Grow).pad_x(*LIST_PAD).gap(S[3]).align(Align::Center), |ui| {
+                        let mut text = String::new();
+                        if let Some(node) = self.query.on.as_deref() {
+                            let name = store.gateways.iter().find(|peer| *peer.id == *node && !peer.name.is_empty()).map_or(node, |peer| &peer.name);
+                            let _ = write!(text, "On {name} ");
                         }
-                        Listed::Session {
-                            index,
-                            depth,
-                            family,
-                            attention,
-                        } => (*index, *depth, *family, *attention),
-                        Listed::More { root, hidden } => {
-                            let mut bytes = [0; 32];
-                            let label = match hidden {
-                                Some(hidden) => {
-                                    write_label(&mut bytes, format_args!("Show {hidden} more"))
-                                }
-                                None => "Show less",
-                            };
-                            if ui.button("family-more", label, &Button::DEFAULT).clicked {
-                                action(*root, RowAction::FamilyMore);
-                            }
-                            return;
-                        }
-                    };
-                    if let Some(row) = store.session_at(index) {
-                        if let Some(picked) = draw_row(
-                            ui,
-                            row,
-                            machine_name(store, row),
-                            i as i64,
-                            height,
-                            menu_size,
-                            depth,
-                            family,
-                            attention,
-                        ) {
-                            action(index, picked);
-                        }
+                        if let Some(agent) = self.query.by.as_deref() { let _ = write!(text, "By {} ", harness_name(agent)); }
+                        text.push_str(self.query.project.as_deref().unwrap_or_default());
+                        ui.label(text.trim_end(), *META);
+                        if kit::quiet(ui, "show-all", "Show all").clicked { act(RowAction::ShowAll); }
+                    });
+                }
+                Listed::Heading { text, fold } => draw_heading(ui, text, fold.as_ref(), act),
+                Listed::Chat(row) => {
+                    let selected = self.selected.as_ref().is_some_and(|(node, id)| *node == store.sessions[row.index].node_id && *id == store.sessions[row.index].id);
+                    let session = &store.sessions[row.index];
+                    match &self.rename {
+                        Some(rename) if !row.waiting && rename.node == session.node_id && rename.id == session.id => draw_rename(ui, rename, row.child.is_some(), act),
+                        _ => draw_chat(ui, store, crew, row, selected, now, act),
                     }
                 }
-            },
-        );
+                Listed::More { root, hidden } => {
+                    let text = hidden.map_or_else(|| "Show less".into(), |hidden| format!("Show {hidden} more"));
+                    let more = ui.pressable("family-more", Node::row().w(Size::Grow).h_px(*ROW).padding(Edges::ZERO.l(child_inset())).align(Align::Center), &Pressable::DEFAULT.look(&WASH), |ui, _| { ui.label(&text, SMALL.weight(700)); });
+                    ui.a11y_name(&more.handle, &text);
+                    if more.clicked { act(RowAction::FamilyMore(*root)); }
+                }
+                Listed::Older(index) => if let Some(row) = store.session_at(*index) { draw_older(ui, store, row, *index, now, act); },
+                Listed::Empty => {
+                    let text = if self.query.find.is_some() { "No open chat matches." } else { "No chats yet." };
+                    ui.row(Node::row().w(Size::Grow).pad_x(*LIST_PAD).pad_y(12.0), |ui| { ui.label(text, BODY.color(TEXT2)); });
+                }
+                Listed::Paging => {
+                    ui.column(Node::column().w(Size::Grow).pad_x(*MARGIN), |ui| if let Some(paging) = &mut paging { paging(ui); });
+                }
+            }
+        });
     }
-}
 
-fn group_by(query: &SessionQuery) -> GroupBy {
-    if query.group.as_deref() == Some("machine") { GroupBy::Machine } else { GroupBy::Project }
-}
-
-impl GroupBy {
-    fn key(self, row: &SessionRow) -> &str {
-        match self {
-            Self::Machine => &row.node_id,
-            Self::Project if row.project_key.is_empty() => &row.directory,
-            Self::Project => &row.project_key,
+    fn row_key(&self, store: &Store, at: usize) -> i64 {
+        let chat = |kind: i64, index: usize| store.session_at(index).map_or(kind, |row| key_of(key_of(kind, &row.node_id), &row.id));
+        match &self.rows[at] {
+            Listed::Filter => 1,
+            Listed::Empty => 2,
+            Listed::Paging => 3,
+            Listed::Heading { text, fold } => key_of(4, fold.as_ref().map_or(text, |fold| &fold.key)),
+            Listed::Chat(row) => chat(if row.waiting { 5 } else { 6 }, row.index),
+            Listed::More { root, .. } => chat(7, *root),
+            Listed::Older(index) => chat(8, *index),
         }
     }
 }
 
-pub(crate) fn project_label(row: &SessionRow) -> &str {
-    let key = row.project_key.as_ref();
-    let source = if key.is_empty() || key.starts_with("local:") || key.starts_with("dir:") {
-        row.directory.as_ref()
-    } else {
-        key
-    };
-    source.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).unwrap_or("Unknown project")
+/// Every open chat under the chat that started it.
+struct Families {
+    /// Chats the person started, newest first, so that activity never moves a row.
+    mine: Vec<Family>,
+    /// Agent chats whose creator is not listed.
+    strays: Vec<Family>,
 }
 
-fn address(row: &SessionRow) -> (&str, &str) {
-    (&row.node_id, &row.id)
-}
-
-fn family_root(store: &Store, addresses: &[usize], index: usize) -> usize {
-    let mut current = index;
-    for _ in 0..addresses.len() {
-        let row = store.session_at(current).expect("index from store");
-        let parent = if row.parent_id.is_empty() {
-            &row.origin_id
-        } else {
-            &row.parent_id
+impl Families {
+    fn new(store: &Store, now: u64) -> Self {
+        let sessions = &store.sessions;
+        let own = |row: &SessionRow| row.transport.as_ref() != "shell" || row.parent_id.is_empty();
+        let by_id: HashMap<&str, usize> = sessions.iter().enumerate().filter(|(_, row)| own(row)).map(|(index, row)| (row.id.as_ref(), index)).collect();
+        // The chat a row folds under: a helper's parent, else the open chat of the same project that made a top-level start.
+        let creator = |row: &SessionRow| -> Option<Option<usize>> {
+            if !row.parent_id.is_empty() { return Some(by_id.get(row.parent_id.as_ref()).copied().filter(|&index| sessions[index].id != row.id)); }
+            let origin = by_id.get(row.origin_id.as_ref()).copied()?;
+            let same = GroupBy::Project.group(store, &sessions[origin]).0 == GroupBy::Project.group(store, row).0;
+            (sessions[origin].closed_at.is_none() && same && sessions[origin].id != row.id).then_some(Some(origin))
         };
-        if parent.is_empty() {
-            return current;
+        let mut order: Vec<usize> = (0..sessions.len()).filter(|&index| own(&sessions[index])).collect();
+        // A chat still starting has no start time yet: it is the newest.
+        let started = |index: usize| sessions[index].started_at.as_deref().unwrap_or(if sessions[index].conversation_state.as_ref() == "starting" { "~" } else { "" });
+        order.sort_by(|&a, &b| started(b).cmp(started(a)));
+        let mut kids: HashMap<usize, Vec<usize>> = HashMap::new();
+        for &index in &order {
+            if let Some(Some(creator)) = creator(&sessions[index]) { kids.entry(creator).or_default().push(index); }
         }
-        let key = (row.node_id.as_ref(), parent.as_ref());
-        let Ok(found) = addresses.binary_search_by_key(&key, |&i| {
-            address(store.session_at(i).expect("index from store"))
-        }) else {
-            return current;
+        let mut seen = HashSet::new();
+        let mut family = |root: usize| {
+            if !seen.insert(root) { return None; }
+            let mut members = Vec::new();
+            let mut walk = vec![(root, false)];
+            while let Some((creator, nested)) = walk.pop() {
+                for &index in kids.get(&creator).into_iter().flatten() {
+                    if !seen.insert(index) { continue; }
+                    let via = if nested { short_title(&sessions[creator], Some(&sessions[root])) } else { String::new() };
+                    members.push(Member { index, title: short_title(&sessions[index], Some(&sessions[root])).into(), via: via.into(), order: None });
+                    walk.push((index, true));
+                }
+            }
+            members.sort_by(|a, b| started(b.index).cmp(started(a.index)).then_with(|| sessions[a.index].id.cmp(&sessions[b.index].id)));
+            // shortcut: repeats are numbered from the oldest; the web adds the local start time, which needs the time zone here.
+            let mut repeats: HashMap<String, usize> = HashMap::new();
+            for member in members.iter().rev() { *repeats.entry(member.title.to_lowercase()).or_default() += 1; }
+            repeats.retain(|_, count| *count > 1);
+            for member in &mut members {
+                if let Some(count) = repeats.get_mut(&member.title.to_lowercase()) { member.order = Some(*count); *count -= 1; }
+            }
+            let needs_you = std::iter::once(root).chain(members.iter().map(|chat| chat.index)).any(|index| glyph(store, &sessions[index], now) == Glyph::NeedsYou);
+            Some(Family { root, title: short_title(&sessions[root], None).into(), members, needs_you })
         };
-        let next = addresses[found];
-        let next_row = store.session_at(next).expect("index from store");
-        if next == current
-            || (row.parent_id.is_empty()
-                && (next_row.project_key != row.project_key
-                    || next_row.closed_at.is_some()
-                    || next_row.archived_at.is_some()))
-        {
-            return current;
+        let mut mine = Vec::new();
+        let mut strays = Vec::new();
+        for &index in &order {
+            let row = &sessions[index];
+            match creator(row) {
+                None if !row.origin_id.is_empty() || row.started_by.as_ref().is_none_or(|by| by.agent.as_deref().unwrap_or_default().is_empty()) => mine.extend(family(index)),
+                Some(Some(_)) => {}
+                _ => strays.extend(family(index)),
+            }
         }
-        current = next;
+        // A loop of creators has no top; its chats still show.
+        strays.extend(order.iter().filter_map(|&index| family(index)));
+        Self { mine, strays }
     }
-    index
+
+    fn title(&self, index: usize) -> Box<str> {
+        self.mine.iter().chain(&self.strays).find_map(|family| if family.root == index { Some(&family.title) } else {
+            family.members.iter().find(|chat| chat.index == index).map(|chat| &chat.title)
+        }).cloned().unwrap_or_default()
+    }
 }
 
-fn write_label<'a>(bytes: &'a mut [u8], label: std::fmt::Arguments<'_>) -> &'a str {
-    let capacity = bytes.len();
-    let mut rest = &mut *bytes;
-    rest.write_fmt(label).expect("family label fits");
-    let written = capacity - rest.len();
-    std::str::from_utf8(&bytes[..written]).expect("formatted UTF-8")
+/// The inset of a family row: `--s8`, on a phone `--margin` and 12.
+fn child_inset() -> f32 { if kit::phone() { *MARGIN + 12.0 } else { 24.0 } }
+
+fn draw_heading(ui: &mut Ui, text: &str, fold: Option<&Fold>, act: &mut dyn FnMut(RowAction)) {
+    ui.row(Node::row().w(Size::Grow).padding(Edges::ZERO.l(*LIST_PAD).t(S[3])), |ui| {
+        let Some(fold) = fold else {
+            ui.label(text, GROUP.role(Role::Heading));
+            return;
+        };
+        let press = ui.pressable("fold", Node::row().w(Size::Grow).h_px(*ROW).align(Align::Center), &Pressable::DEFAULT, |ui, state| {
+            let label = if state.hovered { GROUP.color(TEXT) } else { *GROUP };
+            ui.label(text, label.grow().ellipsis());
+            if let Some(count) = fold.count {
+                ui.row(Node::row().w_px(44.0).justify(Justify::Center), |ui| { ui.label(&count.to_string(), label); });
+            }
+        });
+        ui.a11y_name(&press.handle, text);
+        kit::expandable(ui, &press.handle, fold.open);
+        if press.clicked { act(RowAction::Fold(fold.key.clone())); }
+    });
 }
 
-fn needs_attention(row: &SessionRow) -> bool {
-    row.conversation_state.as_ref() == "needs_you"
-}
-
-fn working(row: &SessionRow) -> bool {
-    matches!(
-        row.conversation_state.as_ref(),
-        "working" | "starting" | "needs_you"
-    ) || row.restarting
-}
-
-pub(crate) fn machine_name<'a>(store: &'a Store, row: &'a SessionRow) -> &'a str {
-    store
-        .gateways
-        .iter()
-        .find(|gateway| gateway.id == row.node_id)
-        .filter(|gateway| !gateway.name.is_empty())
-        .map_or(row.node_id.as_ref(), |gateway| gateway.name.as_ref())
-}
-
-fn matches_find(store: &Store, row: &SessionRow, find: &str) -> bool {
-    let folder = row.directory.rsplit(['/', '\\']).next().unwrap_or_default();
-    let parent = (!row.parent_id.is_empty())
-        .then(|| store.session(&row.node_id, &row.parent_id))
-        .flatten();
-    let working = if row.conversation_state.as_ref() == "working" || row.running {
-        "working"
-    } else {
-        ""
+/// A title and one line of words, state first. The lime bar is the only decoration.
+fn draw_chat(ui: &mut Ui, store: &Store, crew: &Crew, row: &Row, selected: bool, now: u64, act: &mut dyn FnMut(RowAction)) {
+    let session = &store.sessions[row.index];
+    let state = glyph(store, session, now);
+    let needs = state == Glyph::NeedsYou;
+    let working = matches!(state, Glyph::Running | Glyph::Restarting);
+    let weight = if needs { 700 } else if selected { 650 } else if row.child.is_some() { 400 } else { 500 };
+    let harness = Some(harness_name(&session.harness).to_owned());
+    let parts = match &row.child {
+        Some((via, order)) => [
+            needs.then(|| "needs you".into()),
+            harness,
+            (!needs && !working).then(|| order.map(|order| format!("#{order}")).or_else(|| state_word(session, state, false, now))).flatten(),
+            (!via.is_empty()).then(|| format!("via {via}")),
+        ],
+        None => [
+            (!working).then(|| state_word(session, state, true, now)).flatten(),
+            harness,
+            peer_name(store, session).map(Into::into),
+            crew.build_origin(&session.id).filter(|(_, build)| !build.agent.is_empty()).map(|(_, build)| format!("for {}", build.agent)),
+        ],
     };
+    let meta = parts.into_iter().flatten().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ");
+    let phone = kit::phone();
+    let (h, inset) = if row.child.is_some() { (*ROW, child_inset()) } else { (*ROW_LIST, *LIST_PAD) };
+    let sized = |node: Node| if phone { node.min_h(h) } else { node.h_px(h) };
+    let count = row.family.map(|(count, open)| (if count == 1 { "1 chat".into() } else { format!("{count} chats") }, open));
+    let title_label = BODY.weight(weight).line_height(if phone { 22.0 } else { 20.0 });
+    let title = if phone || row.child.is_some() { row.title.as_ref().into() } else {
+        let family = count.as_ref().map_or(0.0, |(text, open)| 44f32.max(ui.text_service().width(text, META.weight(if *open { 700 } else { 500 }), None).unwrap_or(0.0) + 2.0 * S[3]));
+        kit::whole_words(ui, &row.title, title_label, kit::LIST_W - 2.0 * inset - family)
+    };
+    let outer = ui.row(sized(Node::row().w(Size::Grow)), |ui| {
+        ui.stack(sized(Node::stack().w(Size::Grow)), |ui| {
+            let node = sized(Node::row().w(Size::Grow)).padding(Edges::new(inset, if phone { S[3] } else { 0.0 }, *LIST_PAD, if phone { S[3] } else { 0.0 })).gap(S[3]).align(Align::Center);
+            let link = ui.pressable("open", node, &Pressable::DEFAULT.look(&WASH).selected(selected), |ui, _| {
+                if row.child.is_some() {
+                    ui.label(&row.title, BODY.weight(weight).grow().ellipsis());
+                    if working { progress(ui); }
+                    ui.label(&meta, if needs { META.weight(600).color(TEXT) } else { *META });
+                    return;
+                }
+                ui.column(Node::column().w(Size::Grow), |ui| {
+                    let label = title_label.grow().ellipsis();
+                    ui.label(&title, if phone { label.wrap().lines(2) } else { label });
+                    ui.row(Node::row().w(Size::Grow).h_px(17.0).gap(S[1]).align(Align::Center), |ui| {
+                        if working {
+                            ui.row(kit::FIT.gap(S[2]).align(Align::Center), |ui| {
+                                progress(ui);
+                                if let Some(since) = session.last_used.as_deref().or(session.started_at.as_deref()).and_then(utc_time_ms) {
+                                    ui.label(&clock(now.saturating_sub(since)), META.line_height(17.0));
+                                }
+                            });
+                        }
+                        ui.label(&meta, META.line_height(17.0).grow().ellipsis());
+                    });
+                });
+            });
+            ui.a11y_name(&link.handle, &session_label(session));
+            if link.secondary || ui.gesture(&link.handle, &pxui::GestureOpts::DEFAULT.long_press()).long_pressed {
+                let (x, y) = ui.signal(&link.handle).press_point;
+                act(RowAction::Menu(row.index, MenuAt::Point(Point::new(x as f32, y as f32))));
+            } else if link.clicked {
+                act(RowAction::Open(row.index));
+            }
+            if phone { return; }
+            ui.row(Node::row().w(Size::Grow).h_px(h).justify(Justify::End).align(Align::Center).padding(Edges::ZERO.r(S[3])), |ui| {
+                const SHOWN: States = States::of(Look::NONE.fill(ink(PRESS)));
+                const HIDDEN: States = States::of(Look::NONE).hover(Look::NONE.fill(ink(PRESS))).focus(Look::NONE.fill(ink(PRESS)));
+                let more = ui.pressable("more", Node::row().w_px(*CTL).h_px(*CTL).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(if link.hovered { &SHOWN } else { &HIDDEN }), |ui, state| {
+                    if link.hovered || state.hovered || state.focused { ui.label("⋯", *BODY); }
+                });
+                ui.a11y_name(&more.handle, &format!("More actions for {}", row.title));
+                if more.clicked { act(RowAction::Menu(row.index, MenuAt::Under(ui.rect(&more.handle)))); }
+            });
+        });
+        if let Some((text, open)) = &count {
+            let open = *open;
+            // Its own full-height target: the title opens the chat, the count opens its family.
+            let press = ui.pressable("family", sized(kit::FIT.min_w(44.0).pad_x(S[3])).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(&WASH), |ui, state| {
+                ui.label(text, META.weight(if open { 700 } else { 500 }).color(if open || state.hovered { TEXT } else { TEXT2 }));
+            });
+            ui.a11y_name(&press.handle, text);
+            kit::expandable(ui, &press.handle, open);
+            if press.clicked { act(RowAction::Family(row.index)); }
+        }
+    });
+    if needs || row.needs_below { kit::left_bar(ui, &outer, 6.0, SIGNAL, 2.0); } else if selected { kit::left_bar(ui, &outer, 3.0, TEXT, 2.0); }
+}
+
+/// The name in place of its row: Enter or leaving saves, Escape does not.
+fn draw_rename(ui: &mut Ui, rename: &Rename, child: bool, act: &mut dyn FnMut(RowAction)) {
+    let (h, inset) = if child { (*ROW, child_inset()) } else { (*ROW_LIST, *LIST_PAD) };
+    ui.row(Node::row().w(Size::Grow).h_px(h).padding(Edges::ZERO.l(inset).r(*LIST_PAD)).align(Align::Center), |ui| {
+        let field = kit::field(ui, "session-name", &rename.text, &kit::Field { name: "Session name", grab: rename.grab, ..Default::default() });
+        let done = field.focused && ui.key_pressed(pxui::KeyCode::Enter, pxui::Mods::NONE) || !field.focused && !rename.grab;
+        if field.focused && ui.key_pressed(pxui::KeyCode::Escape, pxui::Mods::NONE) {
+            act(RowAction::RenameEnd { save: false });
+        } else if let Some(text) = field.changed {
+            act(RowAction::RenameText(text));
+        } else if done {
+            act(RowAction::RenameEnd { save: true });
+        }
+    });
+}
+
+/// The working line, announced as "Working".
+fn progress(ui: &mut Ui) {
+    let line = ui.row(kit::FIT.role(Role::Label), kit::working_line);
+    ui.a11y_name(&line, "Working");
+}
+
+fn draw_older(ui: &mut Ui, store: &Store, row: &SessionRow, index: usize, now: u64, act: &mut dyn FnMut(RowAction)) {
+    let label = session_label(row);
+    let meta = [
+        row.last_used.as_deref().and_then(utc_time_ms).map(|at| short_age(at, now)),
+        Some(project_label(row).to_owned()),
+        peer_name(store, row).map(Into::into),
+        Some(harness_name(&row.harness).to_owned()),
+    ].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+    let press = ui.pressable("older", Node::column().w(Size::Grow).min_h(*ROW_LIST).pad_x(*MARGIN).pad_y(S[0]).justify(Justify::Center), &Pressable::DEFAULT.look(&WASH), |ui, _| {
+        ui.label(&label, BODY.grow().ellipsis());
+        ui.label(&meta, META.grow().ellipsis());
+    });
+    ui.a11y_name(&press.handle, &label);
+    if press.secondary {
+        let (x, y) = ui.signal(&press.handle).press_point;
+        act(RowAction::Menu(index, MenuAt::Point(Point::new(x as f32, y as f32))));
+    } else if press.clicked {
+        act(RowAction::Open(index));
+    }
+}
+
+/// Every word must be in the chat's title, project, machine, agent, "working" or the chat it was started from.
+fn matches_find(store: &Store, row: &SessionRow, root: Option<&SessionRow>, find: &str, now: u64) -> bool {
     let fields = [
         row.name.as_ref(),
         row.title.as_ref(),
         row.project_key.as_ref(),
-        folder,
+        project_label(row),
         machine_name(store, row),
-        row.harness.as_ref(),
-        working,
-        parent.map_or("", |parent| &parent.name),
+        harness_name(&row.harness),
+        if glyph(store, row, now) == Glyph::Running { "working" } else { "" },
+        root.map_or("", |root| if root.name.is_empty() { &root.title } else { &root.name }),
     ];
     find.split_whitespace().all(|word| {
         fields.iter().any(|field| {
             if field.is_ascii() && word.is_ascii() {
-                return field.as_bytes().windows(word.len()).any(|part| {
-                    part.eq_ignore_ascii_case(word.as_bytes())
-                });
+                return field.as_bytes().windows(word.len()).any(|part| part.eq_ignore_ascii_case(word.as_bytes()));
             }
             field.char_indices().any(|(start, _)| {
-                let needle = word.chars().flat_map(char::to_lowercase);
                 let mut field = field[start..].chars().flat_map(char::to_lowercase);
-                needle.into_iter().all(|ch| field.next() == Some(ch))
+                word.chars().flat_map(char::to_lowercase).all(|ch| field.next() == Some(ch))
             })
         })
     })
 }
 
-#[test]
-fn build_search_reuses_unchanged_rows_and_matches_ascii_and_unicode() {
-    let mut store = Store::default();
-    store.sessions.push(SessionRow {
-        id: "chat".into(), name: "Conversation notes".into(), title: "ÉTUDE".into(),
-        directory: "/work/Kit".into(), ..SessionRow::default()
-    });
-    let mut list = BuildList::new(SessionQuery::default());
-    list.set_search_bytes("NOTES étude kit".as_bytes());
-    list.rebuild(&store);
-    assert!(list.rows.iter().any(|row| matches!(row, Listed::Session { .. })));
-    let revision = list.rows_revision;
-    list.set_search_bytes("NOTES étude kit".as_bytes());
-    list.rebuild(&store);
-    assert_eq!(list.rows_revision, revision);
-    list.set_search_bytes(b"does not match");
-    list.rebuild(&store);
-    assert!(list.rows.is_empty());
-    assert_ne!(list.rows_revision, revision);
-}
-
-#[test]
-fn build_search_reindexes_reordered_sessions_after_refresh() {
-    let mut store = Store::default();
-    for (id, parent) in [("chat-b", ""), ("chat-a", "chat-b")] {
-        store.sessions.push(SessionRow {
-            id: id.into(), name: id.into(), parent_id: parent.into(), ..Default::default()
-        });
-    }
-    let mut list = BuildList::new(SessionQuery::default());
-    list.set_search_bytes(b"chat");
-    list.rebuild(&store);
-    assert_eq!(list.addresses, [1, 0]);
-    list.set_search_bytes(b"chat-b");
-    list.rebuild(&store);
-    assert!(list.rows.iter().any(|row| matches!(row, Listed::Session { index: 1, depth: true, .. })));
-    store.sessions.swap(0, 1);
-    list.invalidate();
-    list.rebuild(&store);
-    assert_eq!(list.addresses, [0, 1]);
-    assert!(list.rows.iter().any(|row| matches!(row, Listed::Session { index: 0, depth: true, .. })));
-}
-
-enum RowAction {
-    Group,
-    Open,
-    Context(Point),
-    Family,
-    FamilyMore,
-}
-
-const NEEDS_YOU: Rgba = Rgba::rgb(198, 244, 50);
-
-fn draw_more(paint: &mut Paint<'_>, rect: Rect, ink: Rgba, _: u32) {
-    let (x, y) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
-    for dx in [-5.0, 0.0, 5.0] {
-        paint.circle((x + dx, y), 1.4, Some(Fill::new(ink)), None);
-    }
-}
-
-fn draw_row(
-    ui: &mut Ui,
-    row: &SessionRow,
-    machine: &str,
-    key: i64,
-    height: f32,
-    menu_size: f32,
-    depth: bool,
-    family: usize,
-    attention: bool,
-) -> Option<RowAction> {
-    let name = if row.name.is_empty() {
-        row.title.as_ref()
-    } else {
-        row.name.as_ref()
-    };
-    let name = if name.is_empty() {
-        row.id.as_ref()
-    } else {
-        name
-    };
-    let mut action = None;
-    ui.row(
-        Node::row()
-            .w(Size::Grow)
-            .h_px(height)
-            .center()
-            .gap(6.0)
-            .pad_x(8.0),
-        |ui| {
-            if depth {
-                ui.node("family-indent", Node::DEFAULT.w_px(10.0));
-            }
-            let marker = Node::DEFAULT.w_px(6.0).h_px(6.0);
-            if attention {
-                let dot = ui.node(
-                    "state",
-                    marker
-                        .role(Role::Label)
-                        .look(Look::NONE.fill(NEEDS_YOU).radius(3.0)),
-                );
-                ui.a11y_name(&dot, "Needs you");
-            } else {
-                ui.node("state", marker);
-            }
-            let open = ui.button_content(
-                int_key(key, 3),
-                &Button::DEFAULT
-                    .size(Size::Grow, Size::Px(height))
-                    .centered()
-                    .axis(Axis::Column)
-                    .content_align(Along::Start)
-                    .name(name),
-                |ui, _| {
-                    ui.label(name, Label::BODY.weight(600).grow().ellipsis());
-                    let meta = Label::CAPTION.grow().ellipsis();
-                    let agent = row.harness.as_ref();
-                    if agent.is_empty() || machine.is_empty() {
-                        ui.label(if agent.is_empty() { machine } else { agent }, meta);
-                    } else {
-                        ui.label_fmt(format_args!("{agent} · {machine}"), meta);
-                    }
-                },
-            );
-            if open.secondary {
-                let (x, y) = ui.signal(&open.handle).press_point;
-                action = Some(RowAction::Context(Point::new(x as f32, y as f32)));
-            } else if open.clicked {
-                action = Some(RowAction::Open);
-            }
-            if family != 0 {
-                let mut bytes = [0; 32];
-                let label = if family == 1 {
-                    "1 chat"
-                } else {
-                    write_label(&mut bytes, format_args!("{family} chats"))
-                };
-                if ui.button(int_key(key, 5), label, &Button::DEFAULT).clicked {
-                    action = Some(RowAction::Family);
-                }
-            }
-            let more = ui.icon_button(
-                int_key(key, 4),
-                Icon::draw(draw_more, 0),
-                "Session actions",
-                &IconButton::sized(menu_size, menu_size),
-            );
-            if more.clicked {
-                let at = ui.rect(&more.handle);
-                action = Some(RowAction::Context(Point::new(at.x, at.y + at.h)));
-            }
-        },
-    );
-    action
-}
-
-#[cfg(test)]
-#[test]
-fn build_history_renders_archived_matches_and_find_older() {
-    use pxui::{doc, testing, ui::Role};
-
-    let mut store = Store::default();
-    let archived = SessionRow {
-        id: "old".into(),
-        name: "Planning".into(),
-        title: "Étude release".into(),
-        directory: "/work/app".into(),
-        archived_at: Some("fixture".into()),
-        ..SessionRow::default()
-    };
-    store.append_history(vec![archived.clone(), archived]);
-    assert_eq!(store.history.len(), 1);
-    let mut list = BuildList::new(SessionQuery {
-        view_history: true,
-        find: Some("étude APP".into()),
-        ..SessionQuery::default()
-    });
-    list.finish_history(Ok("next-page".into()));
-    let ui = doc::frames(3, &mut |ui| {
-        list.draw(ui, &store);
-    });
-    assert!(testing::find(&ui, Role::Button, "Planning").is_some());
-    assert!(testing::find(&ui, Role::Button, "Find older").is_some());
-    assert!(testing::find(&ui, Role::Button, "Close").is_none());
-    assert_eq!(list.rows.iter().filter(|row| matches!(row, Listed::Session { .. })).count(), 1);
-}
-
-#[test]
-fn build_family_discloses_active_helpers_before_finished_nested_chats() {
-    use pxui::{FrameIn, testing};
-    let mut store = Store::default();
-    for (id, name, parent, origin, state) in [
-        ("root", "Root chat", "", "", "idle"),
-        ("active", "Active helper", "root", "", "needs_you"),
-        ("nested", "Finished nested helper", "active", "", "idle"),
-        ("origin", "Finished independent launch", "", "root", "idle"),
-    ] {
-        store.sessions.push(SessionRow {
-            id: id.into(),
-            name: name.into(),
-            parent_id: parent.into(),
-            origin_id: origin.into(),
-            node_id: "fixture-peer".into(),
-            project_key: "fixture-project".into(),
-            conversation_state: state.into(),
-            ..SessionRow::default()
-        });
-    }
-    let mut list = BuildList::new(SessionQuery::default());
-    let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
-    ui.set_a11y(true);
-    let mut draw = |ui: &mut Ui| {
-        list.draw(ui, &store);
-    };
-    let frame = FrameIn::new(700.0, 620.0);
-    ui.frame(&frame, &mut draw).unwrap();
-    assert!(testing::find(&ui, Role::Button, "Active helper").is_none());
-    assert!(testing::find(&ui, Role::Label, "Needs you").is_some());
-    for (button, visible) in [
-        ("3 chats", true),
-        ("Show 2 more", true),
-        ("Show less", false),
-        ("3 chats", false),
-    ] {
-        let at = testing::find(&ui, Role::Button, button).unwrap();
-        for kind in [pxui::Event::POINTER_PRESSED, pxui::Event::POINTER_RELEASED] {
-            let event = pxui::Event::pointer(
-                kind,
-                0,
-                f64::from(at.x + at.w / 2.0),
-                f64::from(at.y + at.h / 2.0),
-            );
-            ui.frame(&FrameIn::new(700.0, 620.0).events(&[event]), &mut draw)
-                .unwrap();
-        }
-        ui.frame(&frame, &mut draw).unwrap();
-        if button == "3 chats" {
-            assert_eq!(
-                testing::find(&ui, Role::Button, "Active helper").is_some(),
-                visible
-            );
-        } else {
-            assert_eq!(
-                testing::find(&ui, Role::Button, "Finished nested helper").is_some(),
-                visible
-            );
-            assert_eq!(
-                testing::find(&ui, Role::Button, "Finished independent launch").is_some(),
-                visible
-            );
-        }
-    }
-}
-
-#[test]
-fn session_group_and_project_links_group_and_filter_the_build_list() {
-    use pxui::{FrameIn, Role, testing};
-    let mut store = Store::default();
-    for (id, name, machine, directory) in [("a", "First session", "fixture-a", "/work/One"), ("b", "Second session", "fixture-b", "/work/Two")] {
-        store.sessions.push(SessionRow {
-            id: id.into(), name: name.into(), node_id: machine.into(), directory: directory.into(),
-            transport: "acp".into(), harness: if id == "a" { "claude" } else { "codex" }.into(), ..Default::default()
-        });
-    }
-    let mut list = BuildList::new(SessionQuery::default());
-    let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
-    ui.set_a11y(true);
-    let frame = FrameIn::new(900.0, 620.0);
-    ui.frame(&frame, &mut |ui| { list.draw(ui, &store); }).unwrap();
-    assert!(testing::find(&ui, Role::Button, "One").is_some());
-    assert!(testing::find(&ui, Role::Button, "Two").is_some());
-    list.sync_route(&crate::parse("/sessions?group=machine&project=Two").unwrap());
-    ui.frame(&frame, &mut |ui| { list.draw(ui, &store); }).unwrap();
-    assert!(testing::find(&ui, Role::Button, "fixture-b").is_some());
-    assert!(testing::find(&ui, Role::Button, "fixture-a").is_none());
-    assert!(testing::find(&ui, Role::Label, "Second session").is_some());
-    assert!(testing::find(&ui, Role::Label, "First session").is_none());
-    let press = |ui: &mut Ui, list: &mut BuildList, name| {
-        let button = testing::find(ui, Role::Button, name).unwrap();
-        let mut build = |ui: &mut Ui| { list.draw(ui, &store); };
-        testing::click(ui, f64::from(button.x + button.w / 2.0), f64::from(button.y + button.h / 2.0), &mut build);
-        testing::frame(ui, &[], &mut build);
-    };
-    press(&mut ui, &mut list, "fixture-b");
-    assert!(testing::find(&ui, Role::Label, "Second session").is_none());
-    list.sync_route(&crate::parse("/sessions?group=machine&on=fixture-b&by=codex&find=SECOND").unwrap());
-    ui.frame(&frame, &mut |ui| { list.draw(ui, &store); }).unwrap();
-    assert!(testing::find(&ui, Role::Label, "Second session").is_some());
-    press(&mut ui, &mut list, "Show all");
-    assert!(list.query.on.is_none());
-    assert!(list.query.by.is_none());
-    assert!(list.query_changed());
-    assert_eq!(list.query.find.as_deref(), Some("SECOND"));
-}
